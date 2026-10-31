@@ -386,7 +386,7 @@ func TestNativeClaudeProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []string{"Write", "AskUserQuestion", "Bash", "BashStop", "Read", "mcp__pw__ExitPlanMode", "mcp__pw__Stop"} {
+	for _, scenario := range []string{"Write", "AskUserQuestion", "Bash", "BashStop", "Read", "mcp__pw__ExitPlanMode", "mcp__pw__Stop", "mcp__pw__Boundary"} {
 		t.Run(scenario, func(t *testing.T) {
 			tool := scenario
 			if scenario == "BashStop" {
@@ -398,6 +398,7 @@ func TestNativeClaudeProtocol(t *testing.T) {
 			var answered atomic.Bool
 			var submitted atomic.Bool
 			var advertised atomic.Bool
+			var batchSeen, stopSeen, resultSeen atomic.Bool
 			var updatedInstructions atomic.Bool
 			target := filepath.Join(workspace, "created.txt")
 			input := map[string]any{"file_path": target, "content": "from Claude"}
@@ -423,6 +424,9 @@ func TestNativeClaudeProtocol(t *testing.T) {
 					return
 				}
 				requestBody, _ := io.ReadAll(r.Body)
+				if scenario == "mcp__pw__Boundary" && requests.Load() > 0 && !bytes.Contains(requestBody, []byte("queued-direction-marker")) {
+					t.Error("batch context did not reach the next model request")
+				}
 				if strings.HasPrefix(tool, ToolPrefix) {
 					var request struct {
 						Tools []struct {
@@ -539,12 +543,26 @@ func TestNativeClaudeProtocol(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
+			if scenario == "mcp__pw__Boundary" {
+				cfg.Boundary = func(_ context.Context, request BoundaryRequest) (Decision, error) {
+					if request.Event == "PostToolBatch" {
+						batchSeen.Store(true)
+						if len(request.Calls) != 1 || request.Calls[0].ID != "toolu_test" || !resultSeen.Load() {
+							t.Errorf("batch arrived before its recorded tool result: %+v recorded=%v", request, resultSeen.Load())
+						}
+						return Decision{Context: "queued-direction-marker"}, nil
+					}
+					stopSeen.Store(request.LastAssistantMessage == "protocol-ok")
+					return Decision{}, nil
+				}
+			}
 			toolResultSeen := false
 			err := runCLI(ctx, cfg, "Use the requested tool then reply.", func(e Event) error {
 				if e.Type == "user" {
 					for _, block := range e.Message.Content {
 						if block.Type == "tool_result" && block.ToolUseID == "toolu_test" {
 							toolResultSeen = true
+							resultSeen.Store(true)
 						}
 					}
 				}
@@ -555,6 +573,9 @@ func TestNativeClaudeProtocol(t *testing.T) {
 			}
 			if !called.Load() {
 				t.Fatal("native tool bypassed permission host")
+			}
+			if scenario == "mcp__pw__Boundary" && (!batchSeen.Load() || !stopSeen.Load()) {
+				t.Fatalf("missing native boundary: batch=%v stop=%v", batchSeen.Load(), stopSeen.Load())
 			}
 			if strings.HasPrefix(tool, ToolPrefix) && (!toolResultSeen || !advertised.Load()) {
 				t.Fatalf("PW bridge result or catalog missing: result=%v advertised=%v", toolResultSeen, advertised.Load())

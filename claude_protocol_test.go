@@ -1,0 +1,190 @@
+package code
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestMain(m *testing.M) {
+	if os.Getenv("PW_CLAUDE_PROTOCOL_HOOK") == "1" && len(os.Args) == 3 && os.Args[1] == "code" && os.Args[2] == "claude-hook" {
+		ctx, cancel := context.WithTimeout(context.TODO(), 30*time.Second)
+		defer cancel()
+		if err := claudecode.ForwardHook(ctx, os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func nativeClaudeAgent(t *testing.T, handler http.HandlerFunc) *Agent {
+	t.Helper()
+	if os.Getenv("PW_TEST_CLAUDE_PROTOCOL") != "1" {
+		t.Skip("set PW_TEST_CLAUDE_PROTOCOL=1 to test the complete PW bridge with installed Claude")
+	}
+	binary, err := exec.LookPath("claude")
+	require.NoError(t, err)
+	setTestHome(t)
+	model := httptest.NewServer(handler)
+	t.Cleanup(model.Close)
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
+	dir, profile := t.TempDir(), t.TempDir()
+	script := "#!/bin/sh\nif [ \"$1\" = auth ]; then printf '%s\\n' '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'; exit 0; fi\nexport ANTHROPIC_API_KEY=pw-protocol-not-a-credential\nexport ANTHROPIC_BASE_URL=" + quote(model.URL) + "\nexport CLAUDE_CONFIG_DIR=" + quote(profile) + "\nexport CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1\nexec " + quote(binary) + " \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "claude"), []byte(script), 0700))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PW_CLAUDE_PROTOCOL_HOOK", "1")
+	a := NewAgent(AgentConfig{Model: "claude-code/haiku", Workspace: t.TempDir(), SessionId: NewSessionId(), Mode: permissions.ModeBypass})
+	t.Cleanup(func() { a.Close(t.Context()) })
+	return a
+}
+
+func writeClaudeModelResponse(t *testing.T, w http.ResponseWriter, block map[string]any, reason string, sequence int32, wait func()) {
+	t.Helper()
+	w.Header().Set("Content-Type", "text/event-stream")
+	send := func(name string, data any) {
+		encoded, err := json.Marshal(data)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, encoded)
+	}
+	send("message_start", map[string]any{"type": "message_start", "message": map[string]any{"id": fmt.Sprintf("msg_%d", sequence), "type": "message", "role": "assistant", "model": "claude-haiku-4-5-20251001", "content": []any{}, "stop_reason": nil, "stop_sequence": nil, "usage": map[string]int{"input_tokens": 10, "output_tokens": 0}}})
+	start := map[string]any{"type": block["type"]}
+	var delta map[string]any
+	if reason == "tool_use" {
+		start["id"], start["name"], start["input"] = block["id"], block["name"], map[string]any{}
+		delta = map[string]any{"type": "input_json_delta", "partial_json": "{}"}
+	} else {
+		start["text"] = ""
+		delta = map[string]any{"type": "text_delta", "text": block["text"]}
+	}
+	send("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": start})
+	send("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": delta})
+	if wait != nil {
+		w.(http.Flusher).Flush()
+		wait()
+		return
+	}
+	send("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+	send("message_delta", map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": reason, "stop_sequence": nil}, "usage": map[string]int{"output_tokens": 10}})
+	send("message_stop", map[string]any{"type": "message_stop"})
+}
+
+func TestNativeClaudeAgentSteering(t *testing.T) {
+	note := "direction-marker " + strings.Repeat("preserve all the words ", 700)
+	var requests atomic.Int32
+	a := nativeClaudeAgent(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/messages" {
+			_, _ = fmt.Fprint(w, `{"input_tokens":10}`)
+			return
+		}
+		var request struct {
+			Messages json.RawMessage `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		var block map[string]any
+		reason := "end_turn"
+		if requests.Add(1) == 1 {
+			block = map[string]any{"type": "tool_use", "id": "actual_slow", "name": "mcp__pw__Slow", "input": map[string]any{}}
+			reason = "tool_use"
+		} else {
+			assert.Contains(t, string(request.Messages), note)
+			assert.Contains(t, string(request.Messages), "page body")
+			block = map[string]any{"type": "text", "text": "direction received"}
+		}
+		writeClaudeModelResponse(t, w, block, reason, requests.Load(), nil)
+	})
+	slow := slowTool{started: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(slow.release) })
+	defer release()
+	a.currentTools().register(slow)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	events := a.RunTurnStreaming(ctx, "start the work")
+	select {
+	case <-slow.started:
+	case <-ctx.Done():
+		t.Fatal("the official CLI did not reach the native PW tool")
+	}
+	_, delivered := a.Steer(note)
+	require.True(t, delivered)
+	release()
+	for event := range events {
+		if event, ok := event.(AgentStreamEvent); ok {
+			require.NotEqual(t, "error", event.Type, event.Content)
+		}
+	}
+	require.EqualValues(t, 2, requests.Load())
+	messages := a.snapshotMessages()
+	require.Len(t, messages, 5)
+	require.Equal(t, "tool", messages[2].Role)
+	require.Equal(t, note, messages[3].Content)
+	require.Equal(t, "direction received", messages[4].Content)
+}
+
+func TestNativeClaudeAgentSendNow(t *testing.T) {
+	var requests atomic.Int32
+	a := nativeClaudeAgent(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/messages" {
+			_, _ = fmt.Fprint(w, `{"input_tokens":10}`)
+			return
+		}
+		var request struct {
+			Messages json.RawMessage `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		n := requests.Add(1)
+		if n == 1 {
+			writeClaudeModelResponse(t, w, map[string]any{"type": "text", "text": "partial reply"}, "end_turn", n, func() { <-r.Context().Done() })
+			return
+		}
+		assert.Contains(t, string(request.Messages), "partial reply")
+		assert.Contains(t, string(request.Messages), "new direction")
+		writeClaudeModelResponse(t, w, map[string]any{"type": "text", "text": "followup done"}, "end_turn", n, nil)
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	steered := false
+	for event := range a.RunTurnStreaming(ctx, "start a reply") {
+		if event, ok := event.(AgentStreamEvent); ok {
+			require.NotEqual(t, "error", event.Type, event.Content)
+			if event.Type == "chunk" && !steered {
+				steered = true
+				_, delivered := a.Steer("new direction")
+				require.True(t, delivered)
+				a.SendNow()
+			}
+		}
+	}
+	require.True(t, steered)
+	require.EqualValues(t, 2, requests.Load())
+	messages := a.snapshotMessages()
+	require.Len(t, messages, 4)
+	require.Equal(t, "partial reply", messages[1].Content)
+	require.Equal(t, "new direction", messages[2].Content)
+	require.Equal(t, "followup done", messages[3].Content)
+}

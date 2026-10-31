@@ -22,15 +22,18 @@ import (
 )
 
 type permissionHost struct {
-	url      string
-	token    string
-	server   *http.Server
-	ready    atomic.Bool
-	ctx      context.Context
-	cancel   context.CancelFunc
-	mu       sync.Mutex
-	receipts map[string]*toolReceipt
+	url         string
+	token       string
+	server      *http.Server
+	ready       atomic.Bool
+	ctx         context.Context
+	cancel      context.CancelFunc
+	mu          sync.Mutex
+	receipts    map[string]*toolReceipt
+	boundaryErr error
 }
+
+const maxHookBytes = 64 << 20
 
 type toolReceipt struct {
 	request ToolRequest
@@ -42,10 +45,10 @@ type toolReceipt struct {
 }
 
 func newPermissionHost(ctx context.Context, authorize func(context.Context, ToolRequest) (Decision, error), tools ...Tool) (*permissionHost, error) {
-	return newSessionPermissionHost(ctx, authorize, nil, tools...)
+	return newSessionPermissionHost(ctx, authorize, nil, nil, tools...)
 }
 
-func newSessionPermissionHost(ctx context.Context, authorize func(context.Context, ToolRequest) (Decision, error), started func(string, string), tools ...Tool) (*permissionHost, error) {
+func newSessionPermissionHost(ctx context.Context, authorize func(context.Context, ToolRequest) (Decision, error), started func(string, string), boundary func(context.Context, BoundaryRequest) (Decision, error), tools ...Tool) (*permissionHost, error) {
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
@@ -61,14 +64,20 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /hook", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
-			Event          string          `json:"hook_event_name"`
-			Name           string          `json:"tool_name"`
-			Input          json.RawMessage `json:"tool_input"`
-			ID             string          `json:"tool_use_id"`
-			SessionID      string          `json:"session_id"`
-			TranscriptPath string          `json:"transcript_path"`
+			Event                string          `json:"hook_event_name"`
+			Name                 string          `json:"tool_name"`
+			Input                json.RawMessage `json:"tool_input"`
+			ID                   string          `json:"tool_use_id"`
+			SessionID            string          `json:"session_id"`
+			TranscriptPath       string          `json:"transcript_path"`
+			LastAssistantMessage string          `json:"last_assistant_message"`
+			Calls                []struct {
+				Name  string          `json:"tool_name"`
+				ID    string          `json:"tool_use_id"`
+				Input json.RawMessage `json:"tool_input"`
+			} `json:"tool_calls"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&input); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxHookBytes)).Decode(&input); err != nil {
 			http.Error(w, "invalid hook input", http.StatusBadRequest)
 			return
 		}
@@ -85,12 +94,40 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 			http.Error(w, "permission host is not ready", http.StatusConflict)
 			return
 		}
+		if boundary != nil && (input.Event == "PostToolBatch" || input.Event == "Stop") {
+			request := BoundaryRequest{Event: input.Event, LastAssistantMessage: input.LastAssistantMessage}
+			for _, call := range input.Calls {
+				request.Calls = append(request.Calls, ToolRequest{Name: call.Name, ID: call.ID, Input: call.Input})
+			}
+			decision, err := invokeBoundary(hostCtx, boundary, request)
+			response := map[string]any{}
+			if err != nil {
+				if hostCtx.Err() == nil {
+					h.mu.Lock()
+					h.boundaryErr = errors.Join(h.boundaryErr, err)
+					h.mu.Unlock()
+				}
+				decision.Stop, decision.Message = true, err.Error()
+				h.cancel()
+			}
+			if decision.Stop {
+				response["continue"] = false
+				if decision.Message != "" {
+					response["stopReason"] = decision.Message
+				}
+			}
+			if decision.Context != "" {
+				response["hookSpecificOutput"] = map[string]string{"hookEventName": input.Event, "additionalContext": decision.Context}
+			}
+			_ = json.NewEncoder(w).Encode(response)
+			return
+		}
 		if input.Event == "PostToolUse" || input.Event == "PostToolUseFailure" {
 			h.mu.Lock()
 			receipt := h.receipts[input.ID]
 			h.mu.Unlock()
 			response := map[string]any{}
-			if receipt != nil {
+			if receipt != nil && boundary == nil {
 				select {
 				case <-receipt.done:
 					if receipt.result.EndTurn {
@@ -188,6 +225,15 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 	return h, nil
 }
 
+func invokeBoundary(ctx context.Context, boundary func(context.Context, BoundaryRequest) (Decision, error), request BoundaryRequest) (decision Decision, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("PW boundary panicked: %v", recovered)
+		}
+	}()
+	return boundary(ctx, request)
+}
+
 // objectSchema gives a tool schema the object type MCP requires, which external servers often omit. AddTool panics on any other type.
 func objectSchema(schema map[string]any) (map[string]any, bool) {
 	switch schema["type"] {
@@ -283,28 +329,35 @@ func ForwardHook(ctx context.Context, input io.Reader, output io.Writer) error {
 	if endpoint == "" || token == "" {
 		return errors.New("Claude permission host is unavailable")
 	}
-	data, err := io.ReadAll(io.LimitReader(input, (64<<20)+1))
+	data, err := io.ReadAll(io.LimitReader(input, maxHookBytes+1))
 	if err != nil {
 		return err
 	}
-	if len(data) > 64<<20 {
+	if len(data) > maxHookBytes {
 		return errors.New("Claude hook input is too large")
 	}
 	var hook struct {
 		Event string `json:"hook_event_name"`
 		ID    string `json:"tool_use_id"`
+		Calls []struct {
+			Name  string          `json:"tool_name"`
+			ID    string          `json:"tool_use_id"`
+			Input json.RawMessage `json:"tool_input"`
+		} `json:"tool_calls"`
 	}
 	if err := json.Unmarshal(data, &hook); err != nil {
 		return err
 	}
-	if hook.Event == "PostToolUse" || hook.Event == "PostToolUseFailure" {
-		// The host needs only the call's identity, and a tool response with an image can exceed its request limit.
+	// The host needs only the calls' identities, and a tool response with an image can exceed its request limit.
+	switch hook.Event {
+	case "PostToolUse", "PostToolUseFailure":
 		if data, err = json.Marshal(map[string]string{"hook_event_name": hook.Event, "tool_use_id": hook.ID}); err != nil {
 			return err
 		}
-	}
-	if len(data) > 4<<20 {
-		return errors.New("Claude hook input is too large")
+	case "PostToolBatch":
+		if data, err = json.Marshal(map[string]any{"hook_event_name": hook.Event, "tool_calls": hook.Calls}); err != nil {
+			return err
+		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(data))
 	if err != nil {
@@ -322,11 +375,11 @@ func ForwardHook(ctx context.Context, input io.Reader, output io.Writer) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("Claude permission host returned %d", resp.StatusCode)
 	}
-	response, err := io.ReadAll(io.LimitReader(resp.Body, (4<<20)+1))
+	response, err := io.ReadAll(io.LimitReader(resp.Body, maxHookBytes+1))
 	if err != nil {
 		return err
 	}
-	if len(response) > 4<<20 {
+	if len(response) > maxHookBytes {
 		return errors.New("Claude permission response is too large")
 	}
 	var decision struct {

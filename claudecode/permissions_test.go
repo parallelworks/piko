@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"sync"
@@ -106,6 +107,32 @@ func TestToolCompletionStopsAtThePostToolHook(t *testing.T) {
 		require.NoError(t, json.Unmarshal(output.Bytes(), &result))
 		require.Equal(t, false, result["continue"])
 		require.Equal(t, "The PW hook stopped this turn", result["stopReason"])
+	}
+}
+
+func TestBoundaryFailureCancelsTheRuntime(t *testing.T) {
+	for _, scenario := range []string{"error", "panic"} {
+		t.Run(scenario, func(t *testing.T) {
+			host, err := newSessionPermissionHost(t.Context(), func(context.Context, ToolRequest) (Decision, error) { return Decision{Behavior: "allow"}, nil }, nil, func(context.Context, BoundaryRequest) (Decision, error) {
+				if scenario == "panic" {
+					panic("boundary failed")
+				}
+				return Decision{}, errors.New("boundary failed")
+			})
+			require.NoError(t, err)
+			defer host.close()
+			t.Setenv("PW_CODE_CLAUDE_HOOK_URL", host.url+"/hook")
+			t.Setenv("PW_CODE_CLAUDE_HOOK_TOKEN", host.token)
+			require.NoError(t, ForwardHook(t.Context(), strings.NewReader(`{"hook_event_name":"SessionStart"}`), io.Discard))
+			var response bytes.Buffer
+			require.NoError(t, ForwardHook(t.Context(), strings.NewReader(`{"hook_event_name":"PostToolBatch","tool_calls":[]}`), &response))
+			require.Contains(t, response.String(), `"continue":false`)
+			require.ErrorIs(t, host.ctx.Err(), context.Canceled)
+			host.mu.Lock()
+			failure := host.boundaryErr
+			host.mu.Unlock()
+			require.ErrorContains(t, failure, "boundary failed")
+		})
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/internal/testwait"
 	"github.com/stretchr/testify/require"
 )
 
@@ -296,6 +297,14 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 				os.Exit(14)
 			}
 		}
+		if path := os.Getenv("PW_CLAUDE_EXCHANGE_LOG"); path != "" {
+			f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+			if err != nil {
+				os.Exit(16)
+			}
+			_ = json.NewEncoder(f).Encode(map[string]any{"input": input.Message.Content, "resume": flag("--resume")})
+			_ = f.Close()
+		}
 	}
 	id := flag("--session-id")
 	resumed := false
@@ -331,11 +340,21 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 	}
 
 	fmt.Printf("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":%q}\n", id)
-	if os.Getenv("PW_CLAUDE_INPUT_PARTIAL") == "1" {
+	if os.Getenv("PW_CLAUDE_INPUT_PARTIAL") == "1" && claimClaudeFixture(os.Getenv("PW_CLAUDE_PARTIAL_ONCE")) {
 		ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt)
 		defer stop()
-		fmt.Println(`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"partial answer"}}}`)
+		if started := os.Getenv("PW_CLAUDE_PARTIAL_STARTED"); started != "" {
+			if os.WriteFile(started, nil, 0600) != nil {
+				os.Exit(18)
+			}
+		} else {
+			fmt.Println(`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"partial answer"}}}`)
+		}
 		<-ctx.Done()
+		if gate := os.Getenv("PW_CLAUDE_CANCEL_GATE"); gate != "" {
+			testwait.For(t, "the interrupted fixture release", func() bool { _, err := os.Stat(gate); return err == nil })
+		}
+		fmt.Println(`{"type":"result","is_error":true,"usage":{"input_tokens":4,"output_tokens":2}}`)
 		os.Exit(0)
 	}
 	if os.Getenv("PW_CLAUDE_INPUT_ERROR") == "1" {
@@ -343,7 +362,7 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 		fmt.Println(`{"type":"result","is_error":true,"errors":["image rejected"]}`)
 		os.Exit(1)
 	}
-	if calls := os.Getenv("PW_CLAUDE_SHARED_CALLS"); calls != "" {
+	if calls := os.Getenv("PW_CLAUDE_SHARED_CALLS"); calls != "" && claimClaudeFixture(os.Getenv("PW_CLAUDE_SHARED_ONCE")) {
 		stopped, err := runClaudeSharedToolsFixture(t.Context(), calls)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -371,8 +390,27 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 		text = `{"outcome":"` + scenario + `","risk_level":"low","user_authorization":"high","rationale":"subscription review"}`
 	}
 	fmt.Printf("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":%q}]}}\n", text)
+	stop, _ := json.Marshal(map[string]string{"hook_event_name": "Stop", "last_assistant_message": text})
+	if err := claudecode.ForwardHook(t.Context(), bytes.NewReader(stop), io.Discard); err != nil {
+		os.Exit(15)
+	}
 	fmt.Printf("{\"type\":\"result\",\"result\":%q,\"usage\":{\"input_tokens\":4,\"output_tokens\":2}}\n", text)
 	os.Exit(0)
+}
+
+func claimClaudeFixture(path string) bool {
+	if path == "" {
+		return true
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if os.IsExist(err) {
+		return false
+	}
+	if err != nil {
+		os.Exit(17)
+	}
+	_ = f.Close()
+	return true
 }
 
 func TestClaudeDaemonResume(t *testing.T) {

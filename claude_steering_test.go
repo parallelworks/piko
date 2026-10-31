@@ -1,0 +1,280 @@
+package code
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
+	"github.com/parallelworks/core/internal/testwait"
+	"github.com/stretchr/testify/require"
+)
+
+type claudeLoggedExchange struct {
+	Input  json.RawMessage `json:"input"`
+	Resume string          `json:"resume"`
+}
+
+func readClaudeExchangeLog(t *testing.T, path string) []claudeLoggedExchange {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var exchanges []claudeLoggedExchange
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	for decoder.More() {
+		var exchange claudeLoggedExchange
+		require.NoError(t, decoder.Decode(&exchange))
+		exchanges = append(exchanges, exchange)
+	}
+	return exchanges
+}
+
+func TestClaudeSteeringAtToolBoundaries(t *testing.T) {
+	for _, scenario := range []string{"direction", "withdraw", "send now"} {
+		t.Run(scenario, func(t *testing.T) {
+			a, _ := claudeCompletionAgent(t)
+			a.SetPermissionModeByName(t.Context(), "bypass-permissions")
+			slow := slowTool{started: make(chan struct{}), release: make(chan struct{})}
+			release := sync.OnceFunc(func() { close(slow.release) })
+			defer release()
+			a.currentTools().register(slow)
+			logPath := filepath.Join(t.TempDir(), "exchanges.jsonl")
+			t.Setenv("PW_CLAUDE_EXCHANGE_LOG", logPath)
+			t.Setenv("PW_CLAUDE_SHARED_ONCE", filepath.Join(t.TempDir(), "called"))
+			t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"Slow","input":{}},{"name":"Bash","input":{"command":"printf ran > after.txt"}}]`)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			events := a.RunTurnStreaming(ctx, "start the work")
+			select {
+			case <-slow.started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the native tool did not start")
+			}
+			note := "direction-marker " + strings.Repeat("keep the entire instruction ", 700)
+			id, delivered := a.Steer(note)
+			require.True(t, delivered)
+			switch scenario {
+			case "withdraw":
+				require.Equal(t, []string{id}, a.withdrawUserNotes([]string{id}))
+			case "send now":
+				a.SendNow()
+			}
+			if scenario != "send now" {
+				release()
+			}
+			var notices []string
+			for event := range events {
+				if event, ok := event.(AgentStreamEvent); ok {
+					require.NotEqual(t, "error", event.Type, event.Content)
+					if event.Type == "user_note" {
+						notices = append(notices, event.NoteID)
+					}
+				}
+			}
+			exchanges := readClaudeExchangeLog(t, logPath)
+			if scenario == "withdraw" {
+				require.Len(t, exchanges, 1)
+				require.Empty(t, notices)
+			} else {
+				require.Len(t, exchanges, 2)
+				require.Contains(t, string(exchanges[1].Input), note)
+				require.Equal(t, []string{id}, notices)
+			}
+			_, statErr := os.Stat(filepath.Join(a.workspace, "after.txt"))
+			if scenario == "send now" {
+				require.ErrorIs(t, statErr, os.ErrNotExist)
+				release()
+				testwait.For(t, "the detached tool result", a.PendingSubagentWork)
+			} else {
+				require.NoError(t, statErr)
+			}
+			require.Len(t, a.RewindCheckpoints(), 1)
+			messages := a.snapshotMessages()
+			notes := 0
+			for i, message := range messages {
+				if message.Role == "user" && contentText(message.Content) == note {
+					notes++
+					require.Equal(t, "tool", messages[i-1].Role)
+				}
+			}
+			if scenario == "withdraw" {
+				require.Zero(t, notes)
+			} else {
+				require.Equal(t, 1, notes)
+			}
+		})
+	}
+}
+
+func TestClaudeSendNowDuringAReplyPreservesDirection(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	logPath := filepath.Join(t.TempDir(), "exchanges.jsonl")
+	t.Setenv("PW_CLAUDE_EXCHANGE_LOG", logPath)
+	t.Setenv("PW_CLAUDE_INPUT_PARTIAL", "1")
+	t.Setenv("PW_CLAUDE_PARTIAL_ONCE", filepath.Join(t.TempDir(), "started"))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	steered := false
+	for event := range a.RunTurnStreaming(ctx, "first request") {
+		if event, ok := event.(AgentStreamEvent); ok {
+			require.NotEqual(t, "error", event.Type, event.Content)
+			if event.Type == "chunk" && !steered {
+				steered = true
+				_, delivered := a.Steer("new direction")
+				require.True(t, delivered)
+				a.SendNow()
+			}
+		}
+	}
+	require.True(t, steered)
+	exchanges := readClaudeExchangeLog(t, logPath)
+	require.Len(t, exchanges, 2)
+	require.Contains(t, string(exchanges[1].Input), "new direction")
+	messages := a.snapshotMessages()
+	require.Len(t, messages, 4)
+	require.Equal(t, "partial answer", messages[1].Content)
+	require.Equal(t, "new direction", messages[2].Content)
+	input, output := a.UsageTokens()
+	require.EqualValues(t, 8, input)
+	require.EqualValues(t, 4, output)
+}
+
+func TestClaudeWithdrawAfterSendNowRestoresTheReply(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	logPath := filepath.Join(t.TempDir(), "exchanges.jsonl")
+	gate := filepath.Join(t.TempDir(), "release")
+	t.Setenv("PW_CLAUDE_EXCHANGE_LOG", logPath)
+	t.Setenv("PW_CLAUDE_INPUT_PARTIAL", "1")
+	t.Setenv("PW_CLAUDE_PARTIAL_ONCE", filepath.Join(t.TempDir(), "started"))
+	t.Setenv("PW_CLAUDE_CANCEL_GATE", gate)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	steered := false
+	for event := range a.RunTurnStreaming(ctx, "the original request") {
+		if event, ok := event.(AgentStreamEvent); ok {
+			require.NotEqual(t, "error", event.Type, event.Content)
+			if event.Type == "chunk" && !steered {
+				steered = true
+				id, delivered := a.Steer("withdraw this direction")
+				require.True(t, delivered)
+				a.SendNow()
+				require.Equal(t, []string{id}, a.withdrawUserNotes([]string{id}))
+				require.NoError(t, os.WriteFile(gate, []byte("ready"), 0600))
+			}
+		}
+	}
+	require.True(t, steered)
+	exchanges := readClaudeExchangeLog(t, logPath)
+	require.Len(t, exchanges, 2)
+	require.Contains(t, string(exchanges[1].Input), "the original request")
+	messages := a.snapshotMessages()
+	require.Len(t, messages, 2)
+	require.Equal(t, "the original request", messages[0].Content)
+	require.NotContains(t, contentText(messages[1].Content), "partial answer")
+}
+
+func TestClaudeWithdrawAfterSendNowBeforeOutputKeepsThePrompt(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	_, err := a.RunTurn(t.Context(), "an earlier request")
+	require.NoError(t, err)
+	logPath := filepath.Join(t.TempDir(), "exchanges.jsonl")
+	started := filepath.Join(t.TempDir(), "started")
+	gate := filepath.Join(t.TempDir(), "release")
+	t.Setenv("PW_CLAUDE_EXCHANGE_LOG", logPath)
+	t.Setenv("PW_CLAUDE_INPUT_PARTIAL", "1")
+	t.Setenv("PW_CLAUDE_PARTIAL_ONCE", filepath.Join(t.TempDir(), "claimed"))
+	t.Setenv("PW_CLAUDE_PARTIAL_STARTED", started)
+	t.Setenv("PW_CLAUDE_CANCEL_GATE", gate)
+	events := a.RunTurnStreaming(t.Context(), "the second request")
+	testwait.For(t, "the native run to start", func() bool { _, err := os.Stat(started); return err == nil })
+	id, delivered := a.Steer("withdraw this direction")
+	require.True(t, delivered)
+	a.SendNow()
+	require.Equal(t, []string{id}, a.withdrawUserNotes([]string{id}))
+	require.NoError(t, os.WriteFile(gate, []byte("ready"), 0600))
+	for event := range events {
+		if event, ok := event.(AgentStreamEvent); ok {
+			require.NotEqual(t, "error", event.Type, event.Content)
+		}
+	}
+	exchanges := readClaudeExchangeLog(t, logPath)
+	require.Len(t, exchanges, 2)
+	require.Contains(t, string(exchanges[1].Input), "the second request")
+	messages := a.snapshotMessages()
+	require.Equal(t, "the second request", contentText(messages[len(messages)-2].Content))
+	require.Equal(t, "assistant", messages[len(messages)-1].Role)
+}
+
+func TestClaudeSharesNativeBatchHookSemantics(t *testing.T) {
+	for _, scenario := range []string{"post-tool stop", "batch stop", "batch feedback"} {
+		t.Run(scenario, func(t *testing.T) {
+			a, _ := claudeCompletionAgent(t)
+			logPath := filepath.Join(t.TempDir(), "exchanges.jsonl")
+			t.Setenv("PW_CLAUDE_EXCHANGE_LOG", logPath)
+			t.Setenv("PW_CLAUDE_SHARED_ONCE", filepath.Join(t.TempDir(), "called"))
+			t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"WriteFile","input":{"path":"one.txt","content":"one"}},{"name":"WriteFile","input":{"path":"two.txt","content":"two"}}]`)
+			event := "PostToolBatch"
+			response := `{"continue":false,"stopReason":"PW batch stopped"}`
+			if scenario == "post-tool stop" {
+				event = "PostToolUse"
+			}
+			if scenario == "batch feedback" {
+				response = `{"hookSpecificOutput":{"hookEventName":"PostToolBatch","additionalContext":"batch-feedback-marker"}}`
+			}
+			binding, err := json.Marshal(map[string]any{"hooks": []map[string]string{{"command": "printf x >> hook-runs\nprintf '%s\\n' '" + response + "'"}}})
+			require.NoError(t, err)
+			cfg, warnings := hooks.ParseConfig([]hooks.Layer{{Source: "test", UserLevel: true, Hooks: map[string][]json.RawMessage{event: {binding}}}})
+			require.Empty(t, warnings)
+			a.AttachHooks(hooks.NewEngine(t.Context(), cfg, hooks.Deps{Workspace: a.workspace}))
+			var notices []string
+			queued := sync.OnceFunc(func() { a.queueUserNote(userNote{text: "direction retained after the hook stop"}) })
+			a.SetCallbacks(AgentCallbacks{
+				OnNotice: func(text string) { notices = append(notices, text) },
+				OnToolEnd: func(_, _, _ string, _ bool) {
+					if scenario == "post-tool stop" {
+						queued()
+					}
+				},
+			})
+			_, err = a.RunTurn(t.Context(), "write both files")
+			require.NoError(t, err)
+			for _, name := range []string{"one", "two"} {
+				data, err := os.ReadFile(filepath.Join(a.workspace, name+".txt"))
+				require.NoError(t, err)
+				require.Equal(t, name, string(data))
+			}
+			runs, err := os.ReadFile(filepath.Join(a.workspace, "hook-runs"))
+			require.NoError(t, err)
+			if scenario == "post-tool stop" {
+				require.Equal(t, "xx", string(runs))
+			} else {
+				require.Equal(t, "x", string(runs))
+			}
+			exchanges := readClaudeExchangeLog(t, logPath)
+			if scenario == "batch feedback" {
+				require.Len(t, exchanges, 2)
+				require.Contains(t, string(exchanges[1].Input), "batch-feedback-marker")
+			} else {
+				require.Len(t, exchanges, 1)
+				require.Equal(t, 1, strings.Count(strings.Join(notices, "\n"), "PW batch stopped"))
+				messages := a.snapshotMessages()
+				if scenario == "post-tool stop" {
+					require.Equal(t, "direction retained after the hook stop", messages[len(messages)-1].Content)
+					require.Empty(t, headerCopy(a).ClaudeSessionID)
+					_, err = a.RunTurn(t.Context(), "continue after the hook stop")
+					require.NoError(t, err)
+					transcript, err := os.ReadFile(headerCopy(a).ClaudeTranscriptPath)
+					require.NoError(t, err)
+					require.Contains(t, string(transcript), "direction retained after the hook stop")
+				} else {
+					require.Equal(t, "tool", messages[len(messages)-1].Role)
+				}
+			}
+		})
+	}
+}

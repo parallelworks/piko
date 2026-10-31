@@ -54,6 +54,12 @@ type ToolRequest struct {
 	ID    string          `json:"tool_use_id"`
 }
 
+type BoundaryRequest struct {
+	Event                string
+	Calls                []ToolRequest
+	LastAssistantMessage string
+}
+
 type Config struct {
 	Binary         string
 	Env            []string
@@ -72,6 +78,7 @@ type Config struct {
 	HookCommand    string
 	AddDirs        []string
 	Authorize      func(context.Context, ToolRequest) (Decision, error)
+	Boundary       func(context.Context, BoundaryRequest) (Decision, error)
 }
 
 type diagnosticBuffer struct{ buffer bytes.Buffer }
@@ -269,7 +276,7 @@ func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error
 		}
 	}
 
-	host, err := newSessionPermissionHost(ctx, cfg.Authorize, cfg.SessionStarted, cfg.MCPTools...)
+	host, err := newSessionPermissionHost(ctx, cfg.Authorize, cfg.SessionStarted, cfg.Boundary, cfg.MCPTools...)
 	if err != nil {
 		return err
 	}
@@ -292,6 +299,10 @@ func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error
 			"PostToolUse":        []any{map[string]any{"hooks": []any{hook}}},
 			"PostToolUseFailure": []any{map[string]any{"hooks": []any{hook}}},
 		},
+	}
+	if cfg.Boundary != nil {
+		settings["hooks"].(map[string]any)["PostToolBatch"] = []any{map[string]any{"hooks": []any{hook}}}
+		settings["hooks"].(map[string]any)["Stop"] = []any{map[string]any{"hooks": []any{hook}}}
 	}
 	data, err := json.Marshal(settings)
 	if err != nil {
@@ -348,12 +359,15 @@ func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error
 		args = append(args, "--add-dir", dir)
 	}
 	cfg.Env = append(environment(cfg), "PW_CODE_CLAUDE_HOOK_URL="+host.url+"/hook", "PW_CODE_CLAUDE_HOOK_TOKEN="+host.token, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "ENABLE_TOOL_SEARCH=false", "MCP_TOOL_TIMEOUT=86400000")
-	return streamCLI(ctx, cfg, args, bytes.NewReader(append(input, '\n')), func(event Event) error {
+	err = streamCLI(host.ctx, cfg, args, bytes.NewReader(append(input, '\n')), func(event Event) error {
 		if event.Type == "system" && event.Subtype == "init" && !host.ready.Load() {
 			return errors.New("Claude Code did not activate the required permission hook")
 		}
 		return emit(event)
 	})
+	host.mu.Lock()
+	defer host.mu.Unlock()
+	return errors.Join(err, host.boundaryErr)
 }
 
 func streamCLI(ctx context.Context, cfg Config, args []string, input io.Reader, emit func(Event) error) error {

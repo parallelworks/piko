@@ -2369,9 +2369,6 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 	}
 	wg.Wait()
 
-	var endTurn bool
-	var endReason string
-	batch := make([]hooks.BatchToolCall, 0, len(calls))
 	for i, tc := range calls {
 		if taskToolEmit && tc.Function.Name == "Task" && emit.onToolEnd != nil {
 			emit.onToolEnd(tc.Function.Name, tc.Function.Arguments, outcomes[i].text, outcomes[i].isError)
@@ -2392,11 +2389,25 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 			markSkillActivationName(&message, rec.Name)
 		}
 		a.appendMessage(message)
-		batch = append(batch, hooks.BatchToolCall{ToolName: tc.Function.Name, ToolUseID: toolUseID(tc), IsError: outcomes[i].isError})
-		if outcomes[i].endTurn && !endTurn {
-			endTurn = true
-			endReason = outcomes[i].endReason
+	}
+	return a.finishToolBatch(ctx, calls, outcomes, emit)
+}
+
+func (a *Agent) finishToolBatch(ctx context.Context, calls []parallelworks.ToolCall, outcomes []toolCallOutcome, emit turnEmitter) (string, bool, int64) {
+	var stop, endTurn bool
+	var endReason string
+	var pendingTokens int64
+	batch := make([]hooks.BatchToolCall, 0, len(calls))
+	for i, call := range calls {
+		outcome := outcomes[i]
+		pendingTokens += estimateTextTokens(outcome.text)
+		if call.Function.Name != "Task" && outcome.stopsTurn {
+			stop = true
 		}
+		if outcome.endTurn && !endTurn {
+			endTurn, endReason = true, outcome.endReason
+		}
+		batch = append(batch, hooks.BatchToolCall{ToolName: call.Function.Name, ToolUseID: toolUseID(call), IsError: outcome.isError})
 	}
 	// Notices queued mid-batch (PermissionRequest dispatches inside Bash or the
 	// file tools) surface right after the batch instead of a turn later.
@@ -2406,14 +2417,9 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 
 	notes := a.takePendingNotes()
 	a.deliverBetweenRequests(notes, emit)
-	var pendingTokens int64
-	for _, outcome := range outcomes {
-		pendingTokens += estimateTextTokens(outcome.text)
-	}
-
 	// A note the user sent mid-turn still needs its answer, and an interrupt's bare
 	// denial of its pending prompt ends the turn as an interrupt.
-	if stop != nil && len(notes) == 0 && ctx.Err() == nil {
+	if stop && len(notes) == 0 && ctx.Err() == nil {
 		return "", true, pendingTokens
 	}
 	if endTurn {

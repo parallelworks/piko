@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
@@ -199,6 +200,8 @@ func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudec
 	}
 	slices.SortFunc(tools, func(a, b ToolImpl) int { return strings.Compare(a.Name(), b.Name()) })
 	var sequential sync.Mutex
+	var stateMu sync.Mutex
+	var stopped *toolCallOutcome
 	for _, tool := range tools {
 		name := tool.Name()
 		cfg.MCPTools = append(cfg.MCPTools, claudecode.Tool{Name: name, Description: tool.Description(), Parameters: tool.Parameters(), Execute: func(ctx context.Context, request claudecode.ToolRequest) (claudecode.ToolResult, error) {
@@ -207,7 +210,18 @@ func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudec
 				defer sequential.Unlock()
 			}
 			call := parallelworks.ToolCall{ID: new(request.ID), Function: parallelworks.FunctionCall{Name: name, Arguments: string(request.Input)}}
-			outcome := a.executeToolCall(withSendNowSlot(ctx, a), call)
+			stateMu.Lock()
+			stop := stopped
+			stateMu.Unlock()
+			outcome, skip := a.skipCall(stop)
+			if !skip {
+				outcome = a.executeToolCall(withSendNowSlot(ctx, a), call)
+				if name != "Task" && outcome.stopsTurn {
+					stateMu.Lock()
+					stopped = &outcome
+					stateMu.Unlock()
+				}
+			}
 			if observed != nil {
 				observed(request, outcome)
 			}
@@ -228,6 +242,9 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	defer a.engine.ResetSkillAllowedTools()
 	a.promptDropped = prompt != "" || len(images) > 0
 	a.iterations = 0
+	a.stopHookActive = false
+	a.consecStopBlocks = 0
+	a.turnHitLimit = false
 	a.reviewDenials.reset()
 	a.wake()
 	if a.parentRoot != nil {
@@ -256,53 +273,108 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	if continuation && delivered == 0 {
 		return "", errors.New("there is no pending work to continue")
 	}
-	executable, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	messages := a.snapshotMessages()
-	mirrored := messages
-	userMessage := parallelworks.ChatMessage{Role: "user", Content: prompt}
-	if continuation {
-		if len(messages) == 0 {
-			return "", errors.New("there is no pending conversation context to continue")
-		}
-		last := messages[len(messages)-1]
-		var text bool
-		prompt, text = last.Content.(string)
-		if last.Role != "user" || !text || prompt == "" {
-			return "", errors.New("pending Claude continuation requires a text message")
-		}
-		if claudeSlashCommand(prompt) {
-			return "", claudeUnsupported("Claude CLI slash commands")
-		}
-		// The pending message is already persisted; send it as input without importing or recording it twice.
-		messages = messages[:len(messages)-1]
-		userMessage = last
-	} else {
+	var userMessage *parallelworks.ChatMessage
+	if !continuation {
 		if a.depth == 0 {
-			a.checkpoints.startTurn(emit, displayText(prompt, pastes), len(messages), a.skillRuntime.ActiveRecords(), a.retained.nextOrder())
+			a.checkpoints.startTurn(emit, displayText(prompt, pastes), a.MessageCount(), a.skillRuntime.ActiveRecords(), a.retained.nextOrder())
 			defer a.checkpoints.end()
 		}
 		expanded, referenced := a.resolveTurnFileRefs(prompt, displayText(prompt, pastes), SessionSkillActivation{}, false)
 		images = append(images, referenced...)
-		userMessage.Content = multimodalContent(expanded, images)
+		message := parallelworks.ChatMessage{Role: "user", Content: multimodalContent(expanded, images)}
 		if a.parentRoot == nil {
-			markMessageId(&userMessage)
+			markMessageId(&message)
 		}
-		markPasteRecords(&userMessage, pastes)
+		markPasteRecords(&message, pastes)
+		userMessage = &message
+		a.namePlanFile(ctx, displayText(prompt, pastes))
 	}
-	input, err := claudeHistoryContent(userMessage.Content)
+	var output strings.Builder
+	forceRebuild := false
+	for {
+		text, again, err := a.runClaudeExchange(ctx, userMessage, emit, forceRebuild)
+		output.WriteString(text)
+		if err != nil || !again {
+			return output.String(), err
+		}
+		if !a.promptDropped {
+			userMessage = nil
+		}
+		forceRebuild = true
+	}
+}
+
+func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelworks.ChatMessage, emit turnEmitter, forceRebuild bool) (string, bool, error) {
+	executable, err := os.Executable()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
+	messages := a.snapshotMessages()
+	mirrored := messages
+	continuation := userMessage == nil
+	var history []claudecode.HistoryMessage
+	var input any
+	if continuation {
+		history, err = claudeHistory(messages)
+		if err != nil {
+			return "", false, err
+		}
+		if len(history) == 0 || history[len(history)-1].Role != "user" {
+			return "", false, errors.New("there is no pending user or tool result to continue")
+		}
+		input = history[len(history)-1].Content
+		history = history[:len(history)-1]
+		cut := len(messages) - 1
+		if messages[cut].Role == "tool" {
+			for cut > 0 && messages[cut-1].Role == "tool" {
+				cut--
+			}
+		}
+		messages = messages[:cut]
+	} else {
+		input, err = claudeHistoryContent(userMessage.Content)
+		if err == nil {
+			history, err = claudeHistory(messages)
+		}
+		if err != nil {
+			return "", false, err
+		}
+	}
+	runCtx, cutRun := context.WithCancelCause(ctx)
+	defer cutRun(nil)
+	var replyMu sync.Mutex
+	var unpark func()
+	unparkReply := func() {
+		replyMu.Lock()
+		u := unpark
+		unpark = nil
+		replyMu.Unlock()
+		if u != nil {
+			u()
+		}
+	}
+	defer unparkReply()
+	parkReply := func() {
+		replyMu.Lock()
+		if unpark == nil {
+			var asked bool
+			unpark, asked = a.parkSendNow(func() { cutRun(errSentNow) })
+			if asked {
+				cutRun(errSentNow)
+			}
+		}
+		replyMu.Unlock()
+	}
+	var mu sync.Mutex
 	appendMessage := func(message parallelworks.ChatMessage) {
+		mu.Lock()
+		defer mu.Unlock()
 		mirrored = append(mirrored, message)
 		a.appendMessage(message)
 	}
 	digest := claudeHistoryDigest(messages)
 	a.headerMu.Lock()
-	resume := a.session != nil && a.session.ClaudeSessionID != ""
+	resume := !forceRebuild && a.session != nil && a.session.ClaudeSessionID != ""
 	if resume && a.session.ClaudeHistoryDigest != "" && a.session.ClaudeHistoryDigest != digest {
 		resume = false
 	}
@@ -313,11 +385,51 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		claudeID = uuid.NewString()
 	}
 	a.headerMu.Unlock()
-	var mu sync.Mutex
 	started := map[string]bool{}
 	toolNames := map[string]string{}
 	decisions := map[string]claudecode.Decision{}
 	outcomes := map[string]toolCallOutcome{}
+	recorded := map[string]bool{}
+	declared := map[string]bool{}
+	changed := make(chan struct{})
+	var assistantSeq, boundarySeq int
+	var lastAssistant string
+	signalChange := func() {
+		close(changed)
+		changed = make(chan struct{})
+	}
+	waitRecorded := func(boundaryCtx context.Context, boundary claudecode.BoundaryRequest) error {
+		waitCtx, cancel := context.WithTimeout(boundaryCtx, 5*time.Second)
+		defer cancel()
+		for {
+			mu.Lock()
+			ready := true
+			if boundary.Event == "Stop" {
+				ready = assistantSeq > boundarySeq && lastAssistant == boundary.LastAssistantMessage
+			}
+			for _, call := range boundary.Calls {
+				if boundary.Event == "PreToolUse" {
+					ready = ready && declared[call.ID]
+				} else {
+					ready = ready && recorded[call.ID]
+				}
+			}
+			updated := changed
+			mu.Unlock()
+			if ready {
+				return nil
+			}
+			select {
+			case <-updated:
+			case <-waitCtx.Done():
+				return fmt.Errorf("Claude Code did not deliver the %s conversation before its boundary: %w", boundary.Event, waitCtx.Err())
+			}
+		}
+	}
+	var boundaryMu sync.Mutex
+	var again bool
+	var contextChanged bool
+	batches := map[string]claudecode.Decision{}
 	var stop *toolCallOutcome
 	// Subagent events render a Task call at a root with a surface, as in dispatchToolCalls.
 	taskToolEmit := a.parentRoot != nil || !a.hasSubagentEventSurface()
@@ -345,14 +457,11 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		kept = true
 		a.promptDropped = false
 		if !continuation {
-			appendMessage(userMessage)
-			a.noteUserWords(userMessage)
+			appendMessage(*userMessage)
+			a.noteUserWords(*userMessage)
 			emit.promptRead()
 		}
 		a.recordProjectInstructions()
-	}
-	if !continuation {
-		a.namePlanFile(ctx, displayText(prompt, pastes))
 	}
 	cfg := a.claudeConfigWithTools(ctx, func(request claudecode.ToolRequest, outcome toolCallOutcome) {
 		mu.Lock()
@@ -364,7 +473,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	})
 	accountCfg, accountErr := claudecode.AccountConfig(a.ClaudeAccount(), false)
 	if accountErr != nil {
-		return "", accountErr
+		return "", false, accountErr
 	}
 	cfg.Env = accountCfg.Env
 	a.headerMu.Lock()
@@ -377,22 +486,18 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		var transcriptErr error
 		transcript, transcriptErr = claudecode.FindTranscript(accountCfg, claudeID)
 		if transcriptErr != nil {
-			return "", transcriptErr
+			return "", false, transcriptErr
 		}
 	}
 	if !resume {
-		history, err := claudeHistory(messages)
-		if err != nil {
-			return "", err
-		}
 		if len(history) > 0 {
 			transcript, err = paths.CachePath("code-claude", a.SessionId(), claudeID+".jsonl")
 			if err != nil {
-				return "", err
+				return "", false, err
 			}
 			cfg.SessionID = claudeID
 			if err := claudecode.WriteHistory(transcript, cfg, history); err != nil {
-				return "", err
+				return "", false, err
 			}
 			resume = true
 		}
@@ -407,6 +512,13 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	cfg.SessionID, cfg.Resume = claudeID, resume
 	cfg.HookCommand = "'" + strings.ReplaceAll(executable, "'", "'\\''") + "' code claude-hook"
 	cfg.Authorize = func(ctx context.Context, request claudecode.ToolRequest) (claudecode.Decision, error) {
+		unparkReply()
+		if err := ctx.Err(); err != nil {
+			return claudecode.Decision{}, err
+		}
+		if err := waitRecorded(ctx, claudecode.BoundaryRequest{Event: "PreToolUse", Calls: []claudecode.ToolRequest{request}}); err != nil {
+			return claudecode.Decision{}, err
+		}
 		startTool(request.ID, request.Name, string(request.Input))
 		key := request.ID + "\x00" + request.Name + "\x00" + string(request.Input)
 		mu.Lock()
@@ -431,12 +543,75 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		}
 		return d, err
 	}
-	err = claudecode.Run(ctx, cfg, input, func(event claudecode.Event) error {
+	cfg.Boundary = func(boundaryCtx context.Context, request claudecode.BoundaryRequest) (claudecode.Decision, error) {
+		boundaryMu.Lock()
+		defer boundaryMu.Unlock()
+		unparkReply()
+		if err := waitRecorded(boundaryCtx, request); err != nil {
+			return claudecode.Decision{}, err
+		}
+		before := a.MessageCount()
+		reason, stop := "", false
+		if request.Event == "PostToolBatch" {
+			var ids []string
+			var calls []parallelworks.ToolCall
+			var completed []toolCallOutcome
+			mu.Lock()
+			for _, request := range request.Calls {
+				ids = append(ids, request.ID)
+				calls = append(calls, parallelworks.ToolCall{ID: new(request.ID), Function: parallelworks.FunctionCall{Name: claudeToolName(request.Name), Arguments: string(request.Input)}})
+				completed = append(completed, outcomes[request.ID])
+			}
+			key := strings.Join(ids, "\x00")
+			if decision, found := batches[key]; found {
+				mu.Unlock()
+				return decision, nil
+			}
+			boundarySeq = assistantSeq
+			mu.Unlock()
+			reason, stop, _ = a.finishToolBatch(boundaryCtx, calls, completed, emit)
+			defer func() { batches[key] = claudecode.Decision{Stop: stop || again} }()
+		} else {
+			// As in the native loop, only direction asks for another request once a reply ends.
+			if notes := a.takePendingNotes(); len(notes) > 0 {
+				a.deliverBetweenRequests(notes, emit)
+			}
+			mu.Lock()
+			boundarySeq = assistantSeq
+			mu.Unlock()
+		}
+		after := a.snapshotMessages()
+		if len(after) > before {
+			mu.Lock()
+			mirrored = append(mirrored, after[before:]...)
+			mu.Unlock()
+			again = !stop
+			contextChanged = true
+		}
+		if reason != "" {
+			emit.notice("\n*" + reason + "*\n")
+		}
+		if request.Event == "PostToolBatch" && !again && !stop {
+			parkReply()
+		}
+		return claudecode.Decision{Stop: stop || again}, nil
+	}
+	parkReply()
+	requestModel := a.Model()
+	err = claudecode.Run(runCtx, cfg, input, func(event claudecode.Event) error {
 		if emit.onProgress != nil {
 			emit.onProgress()
 		}
-		if err := ctx.Err(); err != nil {
-			return err
+		if event.Type == "result" && event.ParentToolUseID == nil {
+			if usage := claudeUsage(event); usage != nil {
+				a.usageRecorder(ctx, "conversation").record(requestModel, StreamResult{Usage: usage}, nil, nil)
+			}
+		}
+		// Keep reading a cut or stopped run, so its final result still reports the usage it spent.
+		select {
+		case <-runCtx.Done():
+			return nil
+		default:
 		}
 		if event.Type == "system" && event.Subtype == "init" {
 			if event.SessionID != claudeID {
@@ -489,6 +664,9 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 					calls = append(calls, parallelworks.ToolCall{ID: new(block.ID), Type: new("function"), Function: parallelworks.FunctionCall{Name: claudeToolName(block.Name), Arguments: string(claudeToolInput(block.Name, block.Input))}})
 				}
 			}
+			if len(calls) > 0 {
+				unparkReply()
+			}
 			if !partial && text.Len() > 0 {
 				output.WriteString(text.String())
 				emit.chunk(text.String())
@@ -498,6 +676,14 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 			if text.Len() > 0 || len(calls) > 0 {
 				appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: text.String(), ToolCalls: calls})
 			}
+			mu.Lock()
+			for _, call := range calls {
+				declared[toolUseID(call)] = true
+			}
+			assistantSeq++
+			lastAssistant = text.String()
+			signalChange()
+			mu.Unlock()
 		case "user":
 			for _, block := range event.Message.Content {
 				if block.Type != "tool_result" {
@@ -528,9 +714,13 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 					setMessageProperty(&message, "claude_tool_error", true)
 				}
 				appendMessage(message)
-				if observed && outcome.endTurn && outcome.endReason != "" {
-					emit.notice(outcome.endReason)
+				mu.Lock()
+				recorded[block.ToolUseID] = true
+				if !observed {
+					outcomes[block.ToolUseID] = toolCallOutcome{text: result, isError: block.IsError}
 				}
+				signalChange()
+				mu.Unlock()
 			}
 			for _, n := range a.drainHookNotices() {
 				emit.notice("\n*" + n + "*\n")
@@ -538,9 +728,6 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		case "result":
 			if !event.IsError {
 				acceptPrompt()
-			}
-			if usage := claudeUsage(event); usage != nil {
-				a.usageRecorder(ctx, "conversation").record(a.Model(), StreamResult{Usage: usage}, nil, nil)
 			}
 			if output.Len() == 0 && event.Result != "" && !event.IsError {
 				output.WriteString(event.Result)
@@ -550,18 +737,45 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		}
 		return nil
 	})
-	if err != nil && pendingText.Len() > 0 {
+	unparkReply()
+	sentNow := errors.Is(context.Cause(runCtx), errSentNow) && ctx.Err() == nil
+	if err != nil && pendingText.Len() > 0 && !sentNow {
 		text := pendingText.String()
 		if ctx.Err() == nil {
 			text = interruptedAssistantContent(StreamResult{Content: text})
 		}
 		appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: text})
 	}
-	if kept || initialized || resume && err != nil {
+	if sentNow {
+		notes := a.takePendingNotes()
+		if len(notes) > 0 {
+			acceptPrompt()
+			if pendingText.Len() > 0 {
+				appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: pendingText.String()})
+			}
+			before := a.MessageCount()
+			a.deliverBetweenRequests(notes, emit)
+			after := a.snapshotMessages()
+			mu.Lock()
+			mirrored = append(mirrored, after[before:]...)
+			mu.Unlock()
+			again = true
+		} else if pendingText.Len() > 0 {
+			emit.retract(pendingText.String())
+			previous := strings.TrimSuffix(output.String(), pendingText.String())
+			output.Reset()
+			output.WriteString(previous)
+			again = true
+		} else {
+			again = !kept || len(mirrored) > 0 && mirrored[len(mirrored)-1].Role != "assistant"
+		}
+		err = nil
+	}
+	if kept || initialized || again || sentNow || resume && err != nil {
 		digest = claudeHistoryDigest(mirrored)
 		a.headerMu.Lock()
 		session := a.sessionHeaderLocked()
-		if err != nil {
+		if err != nil || again || sentNow || contextChanged {
 			// An interrupted process may have written native messages PW never received.
 			session.ClaudeSessionID = ""
 			session.ClaudeTranscriptPath = ""
@@ -570,7 +784,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		a.headerMu.Unlock()
 		err = errors.Join(err, a.saveClaudeHeader())
 	}
-	return output.String(), err
+	return output.String(), again, err
 }
 
 // saveClaudeHeader persists the native session identity only for a saved session; a reviewer or hook verifier has none.

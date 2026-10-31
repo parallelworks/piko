@@ -112,6 +112,27 @@ func runClaudeSharedToolsFixture(ctx context.Context, encoded string) (bool, err
 			return true, nil
 		}
 	}
+	var batch []map[string]any
+	for i, call := range calls {
+		batch = append(batch, map[string]any{"tool_name": claudecode.ToolPrefix + call.Name, "tool_use_id": blocks[i]["id"], "tool_input": call.Input})
+	}
+	input, err := json.Marshal(map[string]any{"hook_event_name": "PostToolBatch", "tool_calls": batch})
+	if err != nil {
+		return false, err
+	}
+	var completed bytes.Buffer
+	if err := claudecode.ForwardHook(ctx, bytes.NewReader(input), &completed); err != nil {
+		return false, err
+	}
+	var stop struct {
+		Continue *bool `json:"continue"`
+	}
+	if err := json.Unmarshal(completed.Bytes(), &stop); err != nil {
+		return false, err
+	}
+	if stop.Continue != nil && !*stop.Continue {
+		return true, nil
+	}
 	return false, nil
 }
 
@@ -234,10 +255,17 @@ func TestClaudeBridgeDoesNotExposeUnregisteredOrDisabledTools(t *testing.T) {
 
 func TestClaudeBackgroundResultContinuesWithoutAnotherUserPrompt(t *testing.T) {
 	a, _ := claudeCompletionAgent(t)
-	t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"Bash","input":{"command":"printf background-ready","run_in_background":true}}]`)
-	a.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{Allowed: true} }, nil, nil)
-	_, err := a.RunTurn(t.Context(), "start the background command")
+	gate := filepath.Join(t.TempDir(), "release")
+	command := "while [ ! -f '" + strings.ReplaceAll(gate, "'", "'\\''") + "' ]; do sleep 0.01; done; printf background-ready"
+	input, err := json.Marshal(map[string]any{"command": command, "run_in_background": true})
 	require.NoError(t, err)
+	calls, err := json.Marshal([]claudeFixtureCall{{Name: "Bash", Input: input}})
+	require.NoError(t, err)
+	t.Setenv("PW_CLAUDE_SHARED_CALLS", string(calls))
+	a.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{Allowed: true} }, nil, nil)
+	_, err = a.RunTurn(t.Context(), "start the background command")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(gate, []byte("ready"), 0600))
 	testwait.For(t, "the background result", a.PendingSubagentWork)
 	original := headerCopy(a).ClaudeSessionID
 	t.Setenv("PW_CLAUDE_SHARED_CALLS", "")
