@@ -461,7 +461,7 @@ func TestRenderEditFileNumbered(t *testing.T) {
 	// The gutter shares the changed line's background: after the plain indent, the
 	// removed line opens with a background SGR that covers the line number.
 	del := rawLineWith(out, "- x := 1")
-	if after := strings.TrimPrefix(del, diffIndent); !regexp.MustCompile(`^\x1b\[[0-9;]*48;2;`).MatchString(after) {
+	if after := strings.TrimPrefix(del, resultIndent); !regexp.MustCompile(`^\x1b\[[0-9;]*48;2;`).MatchString(after) {
 		t.Errorf("line-number gutter not covered by the diff background:\n%q", del)
 	}
 }

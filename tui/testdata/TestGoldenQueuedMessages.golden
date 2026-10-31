@@ -1,12 +1,12 @@
 > add error handling to the config loader                                     
-      - return cfg                                                              
-      + if err != nil {                                                         
-      +     return nil, err                                                     
-      + }                                                                       
-      + return cfg, nil                                                         
+    - return cfg                                                                
+    + if err != nil {                                                           
+    +     return nil, err                                                       
+    + }                                                                         
+    + return cfg, nil                                                           
                                                                                 
 me:test/model                                                                   
-Looking at the loader                                                           
+● Looking at the loader                                                         
                                                                                 
 > run hello world                                                               
                                                                                 

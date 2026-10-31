@@ -1570,7 +1570,7 @@ func TestFSExpandedHeaderShowsWholeCommand(t *testing.T) {
 	// Wrapped rows hang under the tool name: text in column 0 could forge a "●"
 	// row, and a row past the width it was given is truncated by the renderer.
 	for _, ln := range lines[1:] {
-		if got := ansi.Strip(ln); !strings.HasPrefix(got, strings.Repeat(" ", toolArgIndent)+"echo") {
+		if got := ansi.Strip(ln); !strings.HasPrefix(got, strings.Repeat(" ", stepIndent)+"echo") {
 			t.Errorf("wrapped row is not hung under the tool name: %q", got)
 		}
 	}

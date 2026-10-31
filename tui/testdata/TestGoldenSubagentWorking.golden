@@ -2,7 +2,7 @@ main
 > audit the config loader                                                       
                                                                                 
 me:test/model                                                                   
-Checking the loader for unhandled errors.                                       
+● Checking the loader for unhandled errors.                                     
                                                                                 
                                                                                 
                                                                                 

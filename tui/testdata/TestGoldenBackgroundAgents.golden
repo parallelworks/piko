@@ -1,21 +1,21 @@
 > add error handling to the config loader                                     
-I'll guard the parse and return the error.                                      
+● I'll guard the parse and return the error.                                    
                                                                                 
-  ● Update(config.go)                                                           
-    ⎿ Added 4 lines, removed 1 line                                             
-      - return cfg                                                              
-      + if err != nil {                                                         
-      +     return nil, err                                                     
-      + }                                                                       
-      + return cfg, nil                                                         
+● Update(config.go)                                                             
+  ⎿ Added 4 lines, removed 1 line                                               
+    - return cfg                                                                
+    + if err != nil {                                                           
+    +     return nil, err                                                       
+    + }                                                                         
+    + return cfg, nil                                                           
                                                                                 
-  ● 2 background agents launched (↓ to manage)                                  
-    ├ Find AI chat interface code                                               
-    └ Survey package/publishing setup                                           
+● 2 background agents launched (↓ to manage)                                    
+  ├ Find AI chat interface code                                                 
+  └ Survey package/publishing setup                                             
                                                                                 
 ✻ Waiting for 2 background agents to finish                                     
                                                                                 
-  ● Agent "Survey package/publishing setup" finished · 2m 59s                   
+● Agent "Survey package/publishing setup" finished · 2m 59s                     
 
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     

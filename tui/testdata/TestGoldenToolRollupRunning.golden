@@ -2,20 +2,20 @@ you
 > add error handling to the config loader                                       
                                                                                 
 me:test/model                                                                   
-I'll guard the parse and return the error.                                      
+● I'll guard the parse and return the error.                                    
                                                                                 
-  ● Update(config.go)                                                           
-    ⎿ Added 4 lines, removed 1 line                                             
-      - return cfg                                                              
-      + if err != nil {                                                         
-      +     return nil, err                                                     
-      + }                                                                       
-      + return cfg, nil                                                         
+● Update(config.go)                                                             
+  ⎿ Added 4 lines, removed 1 line                                               
+    - return cfg                                                                
+    + if err != nil {                                                           
+    +     return nil, err                                                       
+    + }                                                                         
+    + return cfg, nil                                                           
                                                                                 
   Searched for 2 patterns, read 1 file, ran 1 shell command                     
                                                                                 
-  ● Bash(pw workflows runs logs --run-level --tail 80 nightly-build-workflow-   
-    00001 2>&1 | tail -90)                                                      
+● Bash(pw workflows runs logs --run-level --tail 80 nightly-build-workflow-     
+  00001 2>&1 | tail -90)                                                        
 
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     

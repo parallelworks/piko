@@ -1,21 +1,21 @@
 > add error handling to the config loader                                     
-      +     return nil, err                                                     
-      + }                                                                       
-      + return cfg, nil                                                         
+    +     return nil, err                                                       
+    + }                                                                         
+    + return cfg, nil                                                           
                                                                                 
-  ● Bash(echo "=== step 1 ==="; ls /workspaces/core/packages | wc -l;           
-    echo "=== step 2 ==="; ls /workspaces/core/packages | wc -l;                
-    echo "=== step 3 ==="; ls /workspaces/core/packages | wc -l;                
-    echo "=== step 4 ==="; ls /workspaces/core/packages | wc -l;                
-    echo "=== step 5 ==="; ls /workspaces/core/packages | wc -l;                
-    echo "=== step 6 ==="; ls /workspaces/core/packages | wc -l;                
-    echo "=== step 7 ==="; ls /workspaces/core/packages | wc -l;                
-    echo "=== step 8 ==="; ls /workspaces/core/packages | wc -l;                
-    echo "=== step 9 ==="; ls /workspaces/core/packages | wc -l;                
-    echo "=== step 10 ==="; ls /workspaces/core/packages | wc -l;               
-    echo "=== step 11 ==="; ls /workspaces/core/packages | wc -l;               
-    echo "=== step 12 ==="; ls /workspaces/core/packages | wc -l;)              
-    ⎿ 14                                                                        
+● Bash(echo "=== step 1 ==="; ls /workspaces/core/packages | wc -l;             
+  echo "=== step 2 ==="; ls /workspaces/core/packages | wc -l;                  
+  echo "=== step 3 ==="; ls /workspaces/core/packages | wc -l;                  
+  echo "=== step 4 ==="; ls /workspaces/core/packages | wc -l;                  
+  echo "=== step 5 ==="; ls /workspaces/core/packages | wc -l;                  
+  echo "=== step 6 ==="; ls /workspaces/core/packages | wc -l;                  
+  echo "=== step 7 ==="; ls /workspaces/core/packages | wc -l;                  
+  echo "=== step 8 ==="; ls /workspaces/core/packages | wc -l;                  
+  echo "=== step 9 ==="; ls /workspaces/core/packages | wc -l;                  
+  echo "=== step 10 ==="; ls /workspaces/core/packages | wc -l;                 
+  echo "=== step 11 ==="; ls /workspaces/core/packages | wc -l;                 
+  echo "=== step 12 ==="; ls /workspaces/core/packages | wc -l;)                
+  ⎿ 14                                                                          
 
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     

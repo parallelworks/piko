@@ -15,6 +15,7 @@ var (
 	aiPrefixStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("2"))
 	toolNameStyle    = lipgloss.NewStyle().Bold(true)
 	toolDotStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("4")) // blue status dot
+	stepDotStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("6")) // cyan, like auto mode
 	toolGutterStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	toolArgsStyle    = lipgloss.NewStyle() // header args share the label's color: one line, one weight
 	toolResultStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))

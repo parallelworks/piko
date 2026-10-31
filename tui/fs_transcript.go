@@ -24,8 +24,8 @@ const (
 	// A collapsed tool block's body and header caps, before the "+N more" note.
 	fsToolBodyLines = 12
 	fsToolArgLines  = 10
-	// toolArgIndent keeps model args out of column 0, where they could forge a "●" row.
-	toolArgIndent = 4
+	// stepIndent is where a step's text starts, after its dot; it keeps model text out of column 0, where it could forge a "●" row.
+	stepIndent = 2
 )
 
 type bannerItem struct {
@@ -126,7 +126,7 @@ func (c *compactItem) glyph() string {
 	if c.spinnerFrame != "" {
 		return c.spinnerFrame
 	}
-	return toolDotStyle.Render("●") + " "
+	return stepDotStyle.Render("●") + " "
 }
 
 // progressTrack parks the window under reduce motion, signalled by an empty spinner frame.
@@ -153,9 +153,9 @@ func (c *compactItem) render(width int) []string {
 	if c.done {
 		return c.outcome(width).render(width)
 	}
-	header := "  " + c.glyph() + activityStyle.Render("Compacting conversation…")
+	header := c.glyph() + activityStyle.Render("Compacting conversation…")
 	meta := fmt.Sprintf("%s · esc to interrupt", c.age())
-	return []string{header, "    " + toolGutterStyle.Render(c.progressTrack()) + " " + dimStyle.Render(meta)}
+	return []string{header, "  " + toolGutterStyle.Render(c.progressTrack()) + " " + dimStyle.Render(meta)}
 }
 
 func (c *compactItem) outcome(width int) *commandAnswerItem {
@@ -250,13 +250,11 @@ func (a *askAnswerItem) render(int) []string {
 	if len(a.lines) > 1 {
 		title = "User answered the questions:"
 	}
-	out := []string{"  " + toolDotStyle.Render("●") + " " + toolNameStyle.Render(title)}
-	gutter := resultGutter()
-	for _, l := range a.lines {
+	out := []string{stepDotStyle.Render("●") + " " + toolNameStyle.Render(title)}
+	for i, l := range a.lines {
 		q := textutil.Clip(strings.ReplaceAll(l.question, "\n", " "), 100)
 		answer := cmp.Or(l.answer, "No answer")
-		out = append(out, gutter+toolResultStyle.Render("· "+q+" → "+answer))
-		gutter = strings.Repeat(" ", lipgloss.Width(resultGutter()))
+		out = append(out, resultLead(i)+toolResultStyle.Render("· "+q+" → "+answer))
 	}
 	return out
 }
@@ -283,7 +281,7 @@ func (c *commandAnswerItem) render(width int) []string {
 	body := ansi.Wrap(c.text, max(width-commandAnswerIndent, 4), "")
 	var out []string
 	for i, line := range strings.Split(body, "\n") {
-		out = append(out, shellResultLead(i)+c.style.Render(line))
+		out = append(out, resultLead(i)+c.style.Render(line))
 	}
 	return out
 }
@@ -326,10 +324,10 @@ func (b *shellEchoItem) render(width int) []string {
 	elapsed := "(" + b.elapsed.Truncate(time.Second).String() + ")"
 	rows, from := tailRows(b.tail, max(width-4, 1))
 	if len(rows) == 0 {
-		out = append(out, shellResultLead(0)+dimStyle.Render("Running… "+elapsed))
+		out = append(out, resultLead(0)+dimStyle.Render("Running… "+elapsed))
 	}
 	for i, row := range rows {
-		out = append(out, shellResultLead(i)+dimStyle.Render(row))
+		out = append(out, resultLead(i)+dimStyle.Render(row))
 	}
 	if len(rows) > 0 {
 		if hidden := b.lines - from; hidden > 0 {
@@ -338,7 +336,7 @@ func (b *shellEchoItem) render(width int) []string {
 		out = append(out, "    "+dimStyle.Render(elapsed))
 	}
 	if b.elapsed >= backgroundHintAfter {
-		out = append(out, backgroundHint("    "))
+		out = append(out, backgroundHint())
 	}
 	return out
 }
@@ -360,16 +358,16 @@ func tailRows(lines []string, width int) (rows []string, from int) {
 const backgroundHintAfter = 2 * time.Second
 
 // backgroundHint offers ctrl+b under a running command, at its result's column.
-func backgroundHint(indent string) string {
-	return indent + dimStyle.Render("("+keyLabel(globalKeys.background)+" to run in background)")
+func backgroundHint() string {
+	return resultIndent + dimStyle.Render("("+keyLabel(globalKeys.background)+" to run in background)")
 }
 
-// shellResultLead hangs a command's rows off its echo, a `!` run's or a slash command's: the first under a ⎿, the rest in line with it.
-func shellResultLead(row int) string {
+// resultLead hangs a result's rows off its step: the first under a ⎿, the rest in line with it.
+func resultLead(row int) string {
 	if row == 0 {
-		return "  " + toolGutterStyle.Render("⎿") + " "
+		return resultGutter()
 	}
-	return "    "
+	return resultIndent
 }
 
 // shellOutputItem keeps the command's own ANSI, like colored git output, so it is wrapped but never restyled.
@@ -383,7 +381,7 @@ func (b *shellOutputItem) attachesUp() bool { return true }
 func (b *shellOutputItem) render(width int) []string {
 	rows := strings.Split(ansi.Wrap(b.output, max(width-4, 1), ""), "\n")
 	for i := range rows {
-		rows[i] = shellResultLead(i) + rows[i]
+		rows[i] = resultLead(i) + rows[i]
 	}
 	return rows
 }
@@ -393,6 +391,7 @@ type assistantItem struct {
 	raw       string
 	rendered  string
 	streaming bool
+	dotOff    bool
 }
 
 func (a *assistantItem) render(int) []string {
@@ -401,7 +400,12 @@ func (a *assistantItem) render(int) []string {
 		body = a.raw
 	}
 	out := []string{aiPrefixStyle.Render(a.model)}
-	return append(out, strings.Split(body, "\n")...)
+	lead := stepDot(plainStyle, a.streaming && a.dotOff) + " "
+	for line := range strings.SplitSeq(body, "\n") {
+		out = append(out, lead+line)
+		lead = strings.Repeat(" ", stepIndent)
+	}
+	return out
 }
 
 type thinkingItem struct {
@@ -413,8 +417,6 @@ type thinkingItem struct {
 	collapsed bool
 }
 
-const thinkingIndent = 4
-
 func (t *thinkingItem) setCollapsed(v bool)  { t.collapsed = v }
 func (t *thinkingItem) isCollapsed() bool    { return t.collapsed }
 func (t *thinkingItem) canCollapse(int) bool { return !t.streaming }
@@ -423,7 +425,7 @@ func (t *thinkingItem) render(width int) []string {
 	if t.streaming {
 		return t.body(width)
 	}
-	out := []string{"  " + thinkingStyle.Render("∴ "+t.label())}
+	out := []string{thinkingStyle.Render("∴ " + t.label())}
 	if t.collapsed {
 		return out
 	}
@@ -431,7 +433,7 @@ func (t *thinkingItem) render(width int) []string {
 }
 
 func (t *thinkingItem) body(width int) []string {
-	indent := strings.Repeat(" ", thinkingIndent)
+	indent := strings.Repeat(" ", stepIndent)
 	if t.rendered != "" {
 		lines := strings.Split(t.rendered, "\n")
 		for i, line := range lines {
@@ -443,7 +445,7 @@ func (t *thinkingItem) body(width int) []string {
 	if raw == "" {
 		return nil
 	}
-	return styledLines(thinkingStyle, indent, ansi.Wrap(raw, max(width-thinkingIndent, 1), ""))
+	return styledLines(thinkingStyle, indent, ansi.Wrap(raw, max(width-stepIndent, 1), ""))
 }
 
 func (t *thinkingItem) label() string {
@@ -531,19 +533,19 @@ func (s *subagentLaunchItem) render(width int) []string {
 	if len(s.rows) == 1 {
 		noun = "agent"
 	}
-	out := []string{"  " + toolDotStyle.Render("●") + " " + boldStyle.Render(strconv.Itoa(len(s.rows))) +
+	out := []string{stepDotStyle.Render("●") + " " + boldStyle.Render(strconv.Itoa(len(s.rows))) +
 		" background " + noun + " launched " + dimStyle.Render("(↓ to manage)")}
 	for i, r := range s.rows {
 		branch := "├"
 		if i == len(s.rows)-1 {
 			branch = "└"
 		}
-		desc := textutil.Clip(r.description, max(width-6, 20))
+		desc := textutil.Clip(r.description, max(width-4, 20))
 		name := boldStyle.Render(desc)
 		if st, ok := agentColorStyle(r.color); ok {
 			name = st.Bold(true).Render(desc)
 		}
-		out = append(out, "    "+toolGutterStyle.Render(branch)+" "+name)
+		out = append(out, "  "+toolGutterStyle.Render(branch)+" "+name)
 	}
 	return out
 }
@@ -586,11 +588,11 @@ func (s *subagentItem) spinner() string {
 	if s.spinnerFrame != "" {
 		return s.spinnerFrame
 	}
-	return toolDotStyle.Render("●")
+	return stepDotStyle.Render("●")
 }
 
 func (s *subagentItem) render(width int) []string {
-	dot := toolDotStyle.Render("●")
+	dot := stepDotStyle.Render("●")
 	if st, ok := agentColorStyle(s.color); ok {
 		dot = st.Render("●")
 	}
@@ -599,30 +601,24 @@ func (s *subagentItem) render(width int) []string {
 		title = s.agentType
 	}
 	// Clip the model-controlled description to end in an ellipsis, not at the terminal edge.
-	desc := textutil.Clip(s.description, max(width-lipgloss.Width(title)-6, 20))
-	header := "  " + dot + " " + toolNameStyle.Render(title) + toolArgsStyle.Render("("+desc+")")
-	gutter := "    " + toolGutterStyle.Render("⎿") + " "
+	desc := textutil.Clip(s.description, max(width-lipgloss.Width(title)-4, 20))
+	header := dot + " " + toolNameStyle.Render(title) + toolArgsStyle.Render("("+desc+")")
+	gutter := resultGutter()
 
 	if !s.collapsed {
 		out := []string{header}
-		prefixAt := func(i int) string {
-			if i == 0 {
-				return gutter
-			}
-			return diffIndent
-		}
 		for i, a := range s.actions {
 			marker := ""
 			if !s.done && s.reviewing == 0 && i == len(s.actions)-1 {
 				marker = s.spinner() + " "
 			}
-			out = append(out, prefixAt(i)+marker+toolResultStyle.Render(a))
+			out = append(out, resultLead(i)+marker+toolResultStyle.Render(a))
 		}
 		switch {
 		case s.done:
-			out = append(out, prefixAt(len(s.actions))+s.doneStyle().Render(s.completionLabel()+" ("+s.summary+")"))
+			out = append(out, resultLead(len(s.actions))+s.doneStyle().Render(s.completionLabel()+" ("+s.summary+")"))
 		case s.reviewing > 0:
-			out = append(out, prefixAt(len(s.actions))+s.spinner()+" "+toolResultStyle.Render(reviewingWord(s.reviewing)))
+			out = append(out, resultLead(len(s.actions))+s.spinner()+" "+toolResultStyle.Render(reviewingWord(s.reviewing)))
 		case len(s.actions) == 0:
 			out = append(out, gutter+s.spinner()+" "+toolResultStyle.Render("working"))
 		}
@@ -665,6 +661,7 @@ type toolItem struct {
 	planFile bool
 	// startLine is the 1-based file line the diff begins at (0 = unknown → no gutter).
 	startLine int
+	dotOff    bool
 	// rows is argRows' last answer, valid for the width and the args it wrapped.
 	rows      []string
 	rowsWidth int
@@ -711,18 +708,26 @@ func (t *toolItem) render(width int) []string {
 		}
 	}
 	if !t.done && t.offerBackground {
-		out = append(out, backgroundHint("      "))
+		out = append(out, backgroundHint())
 	}
 	return out
 }
 
-func toolTitle(name string) string {
-	return "  " + toolDotStyle.Render("●") + " " + toolNameStyle.Render(toolHeaderFor(name).Label)
+func (t *toolItem) title() string {
+	return stepDot(stepDotStyle, !t.done && t.dotOff) + " " + toolNameStyle.Render(toolHeaderFor(t.name).Label)
+}
+
+// stepDot leads a reply or a tool call; off is the blink's dark phase while it runs.
+func stepDot(style lipgloss.Style, off bool) string {
+	if off {
+		return " "
+	}
+	return style.Render("●")
 }
 
 // headerLines wraps "● Name(args)" over rows, capped at fsToolArgLines while collapsed.
 func (t *toolItem) headerLines(width int) []string {
-	title := toolTitle(t.name)
+	title := t.title()
 	rows := t.argRows(width)
 	if len(rows) == 0 {
 		return []string{title}
@@ -734,7 +739,7 @@ func (t *toolItem) headerLines(width int) []string {
 		rows = rows[:fsToolArgLines]
 	}
 
-	pad := strings.Repeat(" ", toolArgIndent)
+	pad := strings.Repeat(" ", stepIndent)
 	out := make([]string, 0, len(rows)+1)
 	for i, r := range rows {
 		if i == 0 {
@@ -763,8 +768,8 @@ func (t *toolItem) argRows(width int) []string {
 	out := []string{}
 	if args := fullToolArgs(toolHeaderFor(t.name).Arg, t.args); args != "" {
 		// The first row starts after "● Name(", so it gets a narrower budget.
-		first := max(width-lipgloss.Width(toolTitle(t.name))-1, 1)
-		rest := max(width-toolArgIndent, 1)
+		first := max(width-lipgloss.Width(t.title())-1, 1)
+		rest := max(width-stepIndent, 1)
 		for hard := range strings.SplitSeq(args, "\n") {
 			budget := rest
 			if len(out) == 0 {
@@ -1054,7 +1059,7 @@ func (t *toolItem) resultStyle() lipgloss.Style {
 
 // resultGutter is the ⎿ lead-in of a tool's result, under its name.
 func resultGutter() string {
-	return "    " + toolGutterStyle.Render("⎿") + " "
+	return "  " + toolGutterStyle.Render("⎿") + " "
 }
 
 // resultBody is the output summary() cannot speak for: a failure's, or an ungroupable tool's.
@@ -1074,14 +1079,10 @@ func (t *toolItem) resultBody() []string {
 
 	out := make([]string, 0, len(lines)+1)
 	for i, l := range lines {
-		prefix := diffIndent
-		if i == 0 {
-			prefix = resultGutter()
-		}
-		out = append(out, prefix+style.Render(l))
+		out = append(out, resultLead(i)+style.Render(l))
 	}
 	if more > 0 {
-		out = append(out, moreLinesNote(diffIndent, more, " (ctrl+o)"))
+		out = append(out, moreLinesNote(resultIndent, more, " (ctrl+o)"))
 	}
 	return out
 }

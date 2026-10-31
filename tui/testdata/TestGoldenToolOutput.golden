@@ -2,20 +2,20 @@ you
 > add error handling to the config loader                                       
                                                                                 
 me:test/model                                                                   
-I'll guard the parse and return the error.                                      
+● I'll guard the parse and return the error.                                    
                                                                                 
-  ● Update(config.go)                                                           
-    ⎿ Added 4 lines, removed 1 line                                             
-      - return cfg                                                              
-      + if err != nil {                                                         
-      +     return nil, err                                                     
-      + }                                                                       
-      + return cfg, nil                                                         
+● Update(config.go)                                                             
+  ⎿ Added 4 lines, removed 1 line                                               
+    - return cfg                                                                
+    + if err != nil {                                                           
+    +     return nil, err                                                       
+    + }                                                                         
+    + return cfg, nil                                                           
                                                                                 
-  ● Bash(ls -1)                                                                 
-    ⎿ agent.go                                                                  
-      command.go                                                                
-      session.go                                                                
+● Bash(ls -1)                                                                   
+  ⎿ agent.go                                                                    
+    command.go                                                                  
+    session.go                                                                  
 
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     

@@ -1,21 +1,21 @@
 > add error handling to the config loader                                     
-I'll guard the parse and return the error.                                      
+● I'll guard the parse and return the error.                                    
                                                                                 
-  ● Update(config.go)                                                           
-    ⎿ Added 4 lines, removed 1 line                                             
-      - return cfg                                                              
-      + if err != nil {                                                         
-      +     return nil, err                                                     
-      + }                                                                       
-      + return cfg, nil                                                         
+● Update(config.go)                                                             
+  ⎿ Added 4 lines, removed 1 line                                               
+    - return cfg                                                                
+    + if err != nil {                                                           
+    +     return nil, err                                                       
+    + }                                                                         
+    + return cfg, nil                                                           
                                                                                 
-  ● Write(greet.go)                                                             
-    ⎿ Wrote 5 lines to greet.go                                                 
-      1  package main                                                           
-      2                                                                         
-      3  func greet() {                                                         
-      4      println("hi")                                                      
-      5  }                                                                      
+● Write(greet.go)                                                               
+  ⎿ Wrote 5 lines to greet.go                                                   
+    1  package main                                                             
+    2                                                                           
+    3  func greet() {                                                           
+    4      println("hi")                                                        
+    5  }                                                                        
 
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     

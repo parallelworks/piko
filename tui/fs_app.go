@@ -46,6 +46,7 @@ type FSModel struct {
 	subBlocks     map[string]*subagentItem // per-subagent Done block appended to the root transcript
 	reduceMotion  bool                     // cached, so the spinner line reads no preference per frame
 	reseedPending bool                     // a viewed child acted; reseed its transcript on the next spinner tick
+	dotTicks      int                      // spinner ticks, counted to time the running step's blinking dot
 	// ctrlEnterDistinct: the terminal reports ctrl+enter apart from enter, so the send-now line can name it.
 	ctrlEnterDistinct bool
 	// recap follows terminal focus and the main conversation's turns, which no one session or surface sees whole.
@@ -539,13 +540,11 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.reseedActiveFromHistory()
 				}
 			}
-			// Task glyphs patch the prerendered lines in place rather than rebuilding per tick.
-			if blocks := m.animateRunningBlocks(); len(blocks) > 0 {
-				for _, b := range blocks {
-					if !m.repaintItem(b) {
-						m.rebuild()
-						break
-					}
+			// Task glyphs and step dots patch the prerendered lines in place rather than rebuilding per tick.
+			for _, it := range append(m.animateRunningBlocks(), m.blinkRunningStep()...) {
+				if !m.repaintItem(it) {
+					m.rebuild()
+					break
 				}
 			}
 			if echo := m.stampRunningShell(); echo != nil && !m.repaintItem(echo) {
@@ -1704,7 +1703,7 @@ func renderThinking(t *thinkingItem, w int) {
 		t.rendered = ""
 		return
 	}
-	w = max(w-thinkingIndent, 1)
+	w = max(w-stepIndent, 1)
 	if t.streaming {
 		t.rendered = renderThinkingUncached(raw, w)
 		return
@@ -1722,6 +1721,7 @@ func renderAssistant(a *assistantItem, w int) {
 		a.rendered = ""
 		return
 	}
+	w = max(w-stepIndent, 1)
 	if a.streaming {
 		// Each tick's longer prefix is never reused, and caching it would evict finalized messages.
 		a.rendered = renderMarkdownUncached(a.raw, w)
@@ -2811,7 +2811,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			}
 			open = true
 			a := &assistantItem{model: model, raw: it.Text}
-			a.rendered = RenderMarkdown(it.Text, width)
+			renderAssistant(a, width)
 			out = append(out, a)
 		case "tool_call":
 			if it.ToolName == "TodoWrite" {

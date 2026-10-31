@@ -1,13 +1,13 @@
 > add error handling to the config loader                                     
-I'll guard the parse and return the error.                                      
+● I'll guard the parse and return the error.                                    
                                                                                 
-  ● Update(config.go)                                                           
-    ⎿ Added 4 lines, removed 1 line                                             
-      - return cfg                                                              
-      + if err != nil {                                                         
-      +     return nil, err                                                     
-      + }                                                                       
-      + return cfg, nil                                                         
+● Update(config.go)                                                             
+  ⎿ Added 4 lines, removed 1 line                                               
+    - return cfg                                                                
+    + if err != nil {                                                           
+    +     return nil, err                                                       
+    + }                                                                         
+    + return cfg, nil                                                           
                                                                                 
 ! go test ./...                                                                 
   ⎿ ok   github.com/acme/app/cache 0.214s                                       

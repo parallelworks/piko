@@ -21,7 +21,7 @@ const (
 	// cap covers only the changed hunks and their context.
 	maxEditDiffLines  = 100
 	maxWriteDiffLines = 50
-	diffIndent        = "      "
+	resultIndent      = "    "
 	diffContext       = 3
 )
 
@@ -48,7 +48,7 @@ func parseEditArgs(argsJSON string) (editToolArgs, bool) {
 // (line-numbered when startLine > 0); WriteFile shows the new file's contents numbered 1..N
 // with no +/- marker or background. startLine is ignored for WriteFile.
 func renderEditDiff(toolName, argsJSON string, width, startLine int) string {
-	b := &diffBuilder{pal: activeDiffTheme(), limit: max(width-len(diffIndent), 8)}
+	b := &diffBuilder{pal: activeDiffTheme(), limit: max(width-len(resultIndent), 8)}
 
 	a, ok := parseEditArgs(argsJSON)
 	if !ok {
@@ -163,12 +163,12 @@ func (b *diffBuilder) String() string {
 	}
 	out := strings.Join(b.lines, "\n")
 	if more > 0 {
-		out += "\n" + moreLinesNote(diffIndent, more, "")
+		out += "\n" + moreLinesNote(resultIndent, more, "")
 	}
 	return out
 }
 
-func (b *diffBuilder) add(rendered string) { b.lines = append(b.lines, diffIndent+rendered) }
+func (b *diffBuilder) add(rendered string) { b.lines = append(b.lines, resultIndent+rendered) }
 
 // gutter renders the right-aligned line number plus a two-space separator in the given
 // style, or "" when unnumbered. Changed lines pass the diff-block style so the number sits

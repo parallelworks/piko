@@ -518,7 +518,7 @@ func (m *FSModel) confirmDecisionLabel(d confirmDecisionMsg) string {
 	if d.approved {
 		verdict, mark, markStyle = "approved", "✓", successStyle
 	}
-	label := "  " + markStyle.Render(mark) + " " + who + " " + verdict
+	label := markStyle.Render(mark) + " " + who + " " + verdict
 	if d.agent != "" {
 		color := ""
 		if s := m.sessionByID[d.session]; s != nil {
@@ -530,7 +530,7 @@ func (m *FSModel) confirmDecisionLabel(d confirmDecisionMsg) string {
 		label += " " + d.suffix
 	}
 	// A multi-line command would render its later lines flush-left, outside the gutter.
-	command := "    " + toolGutterStyle.Render("⎿") + " " + dimStyle.Render(textutil.Clip(sanitizeLabel(d.command), 70))
+	command := resultGutter() + dimStyle.Render(textutil.Clip(sanitizeLabel(d.command), 70))
 	return label + "\n" + command
 }
 

@@ -630,11 +630,11 @@ func (m *FSModel) appendBackgroundLaunch(description, color string) {
 
 // subagentFinishedLine renders ● Agent "scan the repo" finished · 2m 59s.
 func subagentFinishedLine(description, id, color, verb string, elapsed time.Duration) string {
-	dot := toolDotStyle.Render("●")
+	dot := stepDotStyle.Render("●")
 	if verb != "finished" {
 		dot = errorStyle.Render("●")
 	}
-	line := "  " + dot + " Agent \"" + styledAgentName(description, id, color) + "\" " + verb
+	line := dot + " Agent \"" + styledAgentName(description, id, color) + "\" " + verb
 	if elapsed > 0 {
 		line += dimStyle.Render(" · " + formatAgentDuration(elapsed))
 	}
@@ -655,11 +655,11 @@ func formatAgentDuration(d time.Duration) string {
 }
 
 // animateRunningBlocks stamps the spinner onto running task blocks, which render only on the root.
-func (m *FSModel) animateRunningBlocks() []*subagentItem {
+func (m *FSModel) animateRunningBlocks() []transcriptItem {
 	if m.reduceMotion || m.activeID() != rootSessionID {
 		return nil
 	}
-	var updated []*subagentItem
+	var updated []transcriptItem
 	for _, b := range m.subBlocks {
 		if !b.done {
 			b.spinnerFrame = m.spinner.View()
@@ -694,6 +694,39 @@ func (m *FSModel) offerBackgroundForRunningCall() bool {
 	}
 	t.offerBackground = true
 	return true
+}
+
+// dotBlinkTicks spinner ticks, at the spinner's 10 frames a second, hold each phase of a running step's dot.
+const dotBlinkTicks = 5
+
+// blinkRunningStep flips the dot of the viewed session's streaming reply and running call, returning the items to repaint.
+func (m *FSModel) blinkRunningStep() []transcriptItem {
+	m.dotTicks++
+	if m.dotTicks%dotBlinkTicks != 0 {
+		return nil
+	}
+	off := !m.reduceMotion && m.dotTicks/dotBlinkTicks%2 == 1
+	s := m.cur()
+	var repaint []transcriptItem
+	if a := s.streaming; a != nil {
+		a.dotOff = off
+		repaint = append(repaint, a)
+	}
+	if t := s.lastTool; t != nil && !t.done {
+		t.dotOff = off
+		repaint = append(repaint, holderOf(s.items, t))
+	}
+	return repaint
+}
+
+// holderOf is the top-level item that draws t: the run it joined, or t itself.
+func holderOf(items []transcriptItem, t *toolItem) transcriptItem {
+	for _, it := range slices.Backward(items) {
+		if g, ok := it.(*toolGroupItem); ok && slices.Contains(g.tools, t) {
+			return g
+		}
+	}
+	return t
 }
 
 // blockSpinnerFrame is empty under reduce motion, so the block falls back to its static dot.
