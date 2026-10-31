@@ -99,13 +99,14 @@ type Block struct {
 }
 
 type Event struct {
-	Type            string   `json:"type"`
-	Subtype         string   `json:"subtype"`
-	SessionID       string   `json:"session_id"`
-	ParentToolUseID *string  `json:"parent_tool_use_id"`
-	Result          string   `json:"result"`
-	IsError         bool     `json:"is_error"`
-	Errors          []string `json:"errors"`
+	Type            string          `json:"type"`
+	Subtype         string          `json:"subtype"`
+	SessionID       string          `json:"session_id"`
+	ParentToolUseID *string         `json:"parent_tool_use_id"`
+	Result          string          `json:"result"`
+	IsError         bool            `json:"is_error"`
+	Error           json.RawMessage `json:"error"`
+	Errors          []string        `json:"errors"`
 	Message         struct {
 		Content []Block `json:"content"`
 	} `json:"message"`
@@ -123,6 +124,11 @@ type Event struct {
 		CacheRead   int64 `json:"cache_read_input_tokens"`
 		CacheCreate int64 `json:"cache_creation_input_tokens"`
 	} `json:"usage"`
+}
+
+// APIFailure reports an assistant frame Claude Code wrote for a failed request rather than model output.
+func (e Event) APIFailure() bool {
+	return e.Type == "assistant" && len(e.Error) > 0 && string(e.Error) != "null"
 }
 
 func (e *Event) UnmarshalJSON(data []byte) error {
@@ -235,7 +241,7 @@ func CheckSubscription(ctx context.Context, cfg Config) error {
 	return err
 }
 
-func Run(ctx context.Context, cfg Config, prompt string, emit func(Event) error) error {
+func Run(ctx context.Context, cfg Config, content any, emit func(Event) error) error {
 	if cfg.Binary == "" {
 		cfg.Binary = "claude"
 	}
@@ -245,10 +251,14 @@ func Run(ctx context.Context, cfg Config, prompt string, emit func(Event) error)
 	if err := CheckSubscription(ctx, cfg); err != nil {
 		return err
 	}
-	return runCLI(ctx, cfg, prompt, emit)
+	return runCLI(ctx, cfg, content, emit)
 }
 
-func runCLI(ctx context.Context, cfg Config, prompt string, emit func(Event) error) error {
+func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error) error {
+	input, err := json.Marshal(map[string]any{"type": "user", "session_id": cfg.SessionID, "parent_tool_use_id": nil, "message": map[string]any{"role": "user", "content": content}})
+	if err != nil {
+		return fmt.Errorf("encode Claude input: %w", err)
+	}
 	if cfg.Resume && cfg.TranscriptPath != "" {
 		info, err := os.Stat(cfg.TranscriptPath)
 		if err != nil {
@@ -298,7 +308,7 @@ func runCLI(ctx context.Context, cfg Config, prompt string, emit func(Event) err
 	if err := os.WriteFile(mcpPath, mcpConfig, 0600); err != nil {
 		return err
 	}
-	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--setting-sources", "", "--settings", settingsPath,
+	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--setting-sources", "", "--settings", settingsPath,
 		"--strict-mcp-config", "--mcp-config", mcpPath, "--permission-prompt-tool", "mcp__pw__approve", "--permission-mode", "default",
 		"--system-prompt-snapshot", "off"}
 	tools := cfg.Tools
@@ -338,7 +348,7 @@ func runCLI(ctx context.Context, cfg Config, prompt string, emit func(Event) err
 		args = append(args, "--add-dir", dir)
 	}
 	cfg.Env = append(environment(cfg), "PW_CODE_CLAUDE_HOOK_URL="+host.url+"/hook", "PW_CODE_CLAUDE_HOOK_TOKEN="+host.token, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "ENABLE_TOOL_SEARCH=false", "MCP_TOOL_TIMEOUT=86400000")
-	return streamCLI(ctx, cfg, args, strings.NewReader(prompt), func(event Event) error {
+	return streamCLI(ctx, cfg, args, bytes.NewReader(append(input, '\n')), func(event Event) error {
 		if event.Type == "system" && event.Subtype == "init" && !host.ready.Load() {
 			return errors.New("Claude Code did not activate the required permission hook")
 		}

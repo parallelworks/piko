@@ -77,9 +77,21 @@ func TestClaudeSubprocess(t *testing.T) {
 	if flag("--output-format") != "stream-json" || flag("--setting-sources") != "" {
 		os.Exit(13)
 	}
-	if flag("--input-format") == "stream-json" {
+	if flag("--input-format") == "stream-json" && strings.Contains(strings.Join(args, " "), "--no-session-persistence") {
 		runModelDiscoverySubprocess(t, scenario, flag)
 		os.Exit(0)
+	}
+	if flag("--input-format") == "stream-json" {
+		var input struct {
+			Type    string `json:"type"`
+			Message struct {
+				Role    string `json:"role"`
+				Content any    `json:"content"`
+			} `json:"message"`
+		}
+		if json.NewDecoder(os.Stdin).Decode(&input) != nil || input.Type != "user" || input.Message.Role != "user" || input.Message.Content != "hello" {
+			os.Exit(20)
+		}
 	}
 	completion := false
 	for _, arg := range args {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -243,7 +244,7 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 		fmt.Printf("{\"type\":\"result\",\"result\":%q,\"usage\":{\"input_tokens\":4,\"cache_read_input_tokens\":3,\"cache_creation_input_tokens\":2,\"output_tokens\":2}}\n", text)
 		os.Exit(0)
 	}
-	if flag("--input-format") == "stream-json" {
+	if flag("--input-format") == "stream-json" && strings.Contains(strings.Join(args, " "), "--no-session-persistence") {
 		var request struct {
 			RequestID string `json:"request_id"`
 			Request   struct {
@@ -280,6 +281,22 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 		os.Exit(0)
 	}
 
+	if flag("--input-format") == "stream-json" {
+		var input struct {
+			Type    string `json:"type"`
+			Message struct {
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
+		}
+		if json.NewDecoder(os.Stdin).Decode(&input) != nil || input.Type != "user" {
+			os.Exit(13)
+		}
+		if path := os.Getenv("PW_CLAUDE_INPUT_LOG"); path != "" {
+			if os.WriteFile(path, input.Message.Content, 0600) != nil {
+				os.Exit(14)
+			}
+		}
+	}
 	id := flag("--session-id")
 	resumed := false
 	transcript := ""
@@ -314,6 +331,18 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 	}
 
 	fmt.Printf("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":%q}\n", id)
+	if os.Getenv("PW_CLAUDE_INPUT_PARTIAL") == "1" {
+		ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt)
+		defer stop()
+		fmt.Println(`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"partial answer"}}}`)
+		<-ctx.Done()
+		os.Exit(0)
+	}
+	if os.Getenv("PW_CLAUDE_INPUT_ERROR") == "1" {
+		fmt.Println(`{"type":"assistant","error":"invalid_request","message":{"content":[{"type":"text","text":"image rejected"}]}}`)
+		fmt.Println(`{"type":"result","is_error":true,"errors":["image rejected"]}`)
+		os.Exit(1)
+	}
 	if calls := os.Getenv("PW_CLAUDE_SHARED_CALLS"); calls != "" {
 		stopped, err := runClaudeSharedToolsFixture(t.Context(), calls)
 		if err != nil {
@@ -379,6 +408,29 @@ func TestClaudeDaemonResume(t *testing.T) {
 	}
 	if header.ClaudeSessionID != externalID || len(messages) != 4 || fmt.Sprint(messages[3].Content) != "resumed" {
 		t.Fatalf("id=%q messages=%+v", header.ClaudeSessionID, messages)
+	}
+}
+
+func TestClaudeDaemonTurnsResumeTheNativeSession(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := rig.runner(t, ls.id)
+	var ids []string
+	for _, prompt := range []string{"first", "second"} {
+		if _, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), prompt, nil)); done == nil {
+			t.Fatalf("turn %q did not finish", prompt)
+		}
+		ids = append(ids, headerCopy(ls.agent).ClaudeSessionID)
+		if messages := ls.agent.snapshotMessages(); messageTurnEnd(messages[len(messages)-1]) == nil {
+			t.Fatalf("turn %q did not record its end", prompt)
+		}
+	}
+	if ids[0] == "" || ids[0] != ids[1] {
+		t.Fatalf("native sessions = %q", ids)
 	}
 }
 

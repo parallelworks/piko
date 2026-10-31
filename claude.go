@@ -226,7 +226,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		return "", err
 	}
 	defer a.engine.ResetSkillAllowedTools()
-	a.promptDropped = prompt != ""
+	a.promptDropped = prompt != "" || len(images) > 0
 	a.iterations = 0
 	a.reviewDenials.reset()
 	a.wake()
@@ -242,16 +242,13 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	if a.notebook != nil {
 		return "", claudeUnsupported("notebooks")
 	}
-	if len(images) > 0 {
-		return "", errors.New("image attachments are not supported in Claude subscription sessions yet")
-	}
 	if claudeSlashCommand(prompt) {
 		return "", claudeUnsupported("Claude CLI slash commands")
 	}
 	for _, n := range a.drainHookNotices() {
 		emit.notice("*" + n + "*\n")
 	}
-	continuation := prompt == ""
+	continuation := prompt == "" && len(images) == 0
 	delivered := a.deliverPendingSubagentResults() + a.deliverPendingUserNotes(emit)
 	if a.unsentShellRecord.Swap(false) {
 		delivered++
@@ -265,6 +262,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	}
 	messages := a.snapshotMessages()
 	mirrored := messages
+	userMessage := parallelworks.ChatMessage{Role: "user", Content: prompt}
 	if continuation {
 		if len(messages) == 0 {
 			return "", errors.New("there is no pending conversation context to continue")
@@ -280,9 +278,23 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		}
 		// The pending message is already persisted; send it as input without importing or recording it twice.
 		messages = messages[:len(messages)-1]
-	} else if a.depth == 0 {
-		a.checkpoints.startTurn(emit, displayText(prompt, pastes), len(messages), a.skillRuntime.ActiveRecords(), a.retained.nextOrder())
-		defer a.checkpoints.end()
+		userMessage = last
+	} else {
+		if a.depth == 0 {
+			a.checkpoints.startTurn(emit, displayText(prompt, pastes), len(messages), a.skillRuntime.ActiveRecords(), a.retained.nextOrder())
+			defer a.checkpoints.end()
+		}
+		expanded, referenced := a.resolveTurnFileRefs(prompt, displayText(prompt, pastes), SessionSkillActivation{}, false)
+		images = append(images, referenced...)
+		userMessage.Content = multimodalContent(expanded, images)
+		if a.parentRoot == nil {
+			markMessageId(&userMessage)
+		}
+		markPasteRecords(&userMessage, pastes)
+	}
+	input, err := claudeHistoryContent(userMessage.Content)
+	if err != nil {
+		return "", err
 	}
 	appendMessage := func(message parallelworks.ChatMessage) {
 		mirrored = append(mirrored, message)
@@ -322,8 +334,23 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		}
 	}
 	var output strings.Builder
+	var pendingText strings.Builder
 	partial := false
 	kept := false
+	initialized := false
+	acceptPrompt := func() {
+		if kept {
+			return
+		}
+		kept = true
+		a.promptDropped = false
+		if !continuation {
+			appendMessage(userMessage)
+			a.noteUserWords(userMessage)
+			emit.promptRead()
+		}
+		a.recordProjectInstructions()
+	}
 	if !continuation {
 		a.namePlanFile(ctx, displayText(prompt, pastes))
 	}
@@ -404,17 +431,22 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		}
 		return d, err
 	}
-	err = claudecode.Run(ctx, cfg, prompt, func(event claudecode.Event) error {
+	err = claudecode.Run(ctx, cfg, input, func(event claudecode.Event) error {
 		if emit.onProgress != nil {
 			emit.onProgress()
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if event.Type == "system" && event.Subtype == "init" {
 			if event.SessionID != claudeID {
 				return errors.New("Claude Code returned an unexpected session identity")
 			}
+			initialized = true
 			a.headerMu.Lock()
 			a.sessionHeaderLocked().ClaudeSessionID = claudeID
-			a.session.ClaudeHistoryDigest = digest
+			// Never matches until the turn settles, so a crash cannot resume a transcript holding input PW did not keep.
+			a.session.ClaudeHistoryDigest = "pending:" + digest
 			transcriptMu.Lock()
 			a.session.ClaudeTranscriptPath = transcript
 			transcriptMu.Unlock()
@@ -422,34 +454,29 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 			if err := a.saveClaudeHeader(); err != nil {
 				return err
 			}
-			if !kept {
-				kept = true
-				a.promptDropped = false
-				if !continuation {
-					appendMessage(parallelworks.ChatMessage{Role: "user", Content: prompt})
-				}
-				a.recordProjectInstructions()
-				if !continuation {
-					emit.promptRead()
-				}
-			}
 		}
 		if event.ParentToolUseID != nil {
+			return nil
+		}
+		if event.APIFailure() {
 			return nil
 		}
 		switch event.Type {
 		case "stream_event":
 			if event.Event.Type == "content_block_delta" {
+				acceptPrompt()
 				switch event.Event.Delta.Type {
 				case "text_delta":
 					partial = true
 					output.WriteString(event.Event.Delta.Text)
+					pendingText.WriteString(event.Event.Delta.Text)
 					emit.chunk(event.Event.Delta.Text)
 				case "thinking_delta":
 					emit.reasoning(event.Event.Delta.Thinking)
 				}
 			}
 		case "assistant":
+			acceptPrompt()
 			a.iterations++
 			var text strings.Builder
 			var calls []parallelworks.ToolCall
@@ -467,6 +494,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 				emit.chunk(text.String())
 			}
 			partial = false
+			pendingText.Reset()
 			if text.Len() > 0 || len(calls) > 0 {
 				appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: text.String(), ToolCalls: calls})
 			}
@@ -508,6 +536,9 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 				emit.notice("\n*" + n + "*\n")
 			}
 		case "result":
+			if !event.IsError {
+				acceptPrompt()
+			}
 			if usage := claudeUsage(event); usage != nil {
 				a.usageRecorder(ctx, "conversation").record(a.Model(), StreamResult{Usage: usage}, nil, nil)
 			}
@@ -519,15 +550,23 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		}
 		return nil
 	})
-	if kept {
+	if err != nil && pendingText.Len() > 0 {
+		text := pendingText.String()
+		if ctx.Err() == nil {
+			text = interruptedAssistantContent(StreamResult{Content: text})
+		}
+		appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: text})
+	}
+	if kept || initialized || resume && err != nil {
 		digest = claudeHistoryDigest(mirrored)
 		a.headerMu.Lock()
+		session := a.sessionHeaderLocked()
 		if err != nil {
 			// An interrupted process may have written native messages PW never received.
-			a.session.ClaudeSessionID = ""
-			a.session.ClaudeTranscriptPath = ""
+			session.ClaudeSessionID = ""
+			session.ClaudeTranscriptPath = ""
 		}
-		a.session.ClaudeHistoryDigest = digest
+		session.ClaudeHistoryDigest = digest
 		a.headerMu.Unlock()
 		err = errors.Join(err, a.saveClaudeHeader())
 	}

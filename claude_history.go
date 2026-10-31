@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
@@ -18,6 +19,12 @@ func claudeHistoryDigest(messages []parallelworks.ChatMessage) string {
 			continue
 		}
 		message.ResponsesOutput, message.ReasoningContent = nil, nil
+		// A turn's end line and recap land on its last message after the digest is recorded.
+		if message.AdditionalProperties != nil {
+			message.AdditionalProperties = maps.Clone(message.AdditionalProperties)
+			delete(message.AdditionalProperties, turnEndProperty)
+			delete(message.AdditionalProperties, recapProperty)
+		}
 		portable = append(portable, message)
 	}
 	data, err := json.Marshal(portable)
