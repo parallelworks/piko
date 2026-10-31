@@ -10,6 +10,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/stretchr/testify/require"
 )
 
 func TestClaudeHistoryPreservesRolesAndParallelToolResults(t *testing.T) {
@@ -30,7 +31,7 @@ func TestClaudeHistoryPreservesRolesAndParallelToolResults(t *testing.T) {
 		t.Fatalf("history=%+v error=%v", history, err)
 	}
 	calls := history[1].Content.([]map[string]any)
-	if history[1].Role != "assistant" || len(calls) != 3 || calls[1]["id"] != "read" || calls[1]["name"] != "Read" || !reflect.DeepEqual(calls[1]["input"], map[string]any{"file_path": "file.txt"}) {
+	if history[1].Role != "assistant" || len(calls) != 3 || calls[1]["id"] != "read" || calls[1]["name"] != "mcp__pw__ReadFile" || !reflect.DeepEqual(calls[1]["input"], map[string]any{"path": "file.txt"}) || calls[2]["name"] != "mcp__pw__Bash" {
 		t.Fatalf("tool identity or arguments changed: %+v", calls)
 	}
 	results := history[2].Content.([]map[string]any)
@@ -51,6 +52,7 @@ func TestClaudeHistoryRejectsUnrepresentableContent(t *testing.T) {
 		{Role: "user", Content: []contentPart{{Type: "unknown", Text: "must survive"}}},
 		{Role: "user", Content: []contentPart{{Type: "image_url", ImageURL: &imageURLPart{URL: "https://example.test/image.png"}}}},
 		{Role: "assistant", ToolCalls: []parallelworks.ToolCall{{ID: new("bad"), Function: parallelworks.FunctionCall{Name: "Bash", Arguments: "broken"}}}},
+		{Role: "assistant", ToolCalls: []parallelworks.ToolCall{{ID: new("bad"), Function: parallelworks.FunctionCall{Name: "Bash", Arguments: "{} {}"}}}},
 	} {
 		messages := []parallelworks.ChatMessage{message}
 		if len(message.ToolCalls) > 0 {
@@ -59,6 +61,25 @@ func TestClaudeHistoryRejectsUnrepresentableContent(t *testing.T) {
 		if _, err := claudeHistory(messages); err == nil {
 			t.Fatalf("silently discarded unsupported history: %+v", message)
 		}
+	}
+}
+
+func TestClaudeHistoryUsesThePWBridgeSchemas(t *testing.T) {
+	for _, name := range []string{"ReadFile", "WriteFile", "EditFile", "GlobSearch", "GrepSearch", "ExitPlanMode", "mcp__external__query"} {
+		t.Run(name, func(t *testing.T) {
+			messages := []parallelworks.ChatMessage{
+				{Role: "assistant", ToolCalls: []parallelworks.ToolCall{{ID: new("call"), Function: parallelworks.FunctionCall{Name: name, Arguments: `{"path":"file","value":9007199254740993}`}}}},
+				{Role: "tool", ToolCallID: new("call"), Content: "historical result"},
+			}
+			history, err := claudeHistory(messages)
+			require.NoError(t, err)
+			call := history[0].Content.([]map[string]any)[0]
+			require.Equal(t, claudecode.ToolPrefix+name, call["name"])
+			data, err := json.Marshal(call["input"])
+			require.NoError(t, err)
+			require.JSONEq(t, messages[0].ToolCalls[0].Function.Arguments, string(data))
+			require.Contains(t, string(data), "9007199254740993")
+		})
 	}
 }
 

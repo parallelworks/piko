@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 
@@ -15,14 +15,14 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/spf13/cobra"
 )
 
 const claudeModelPrefix = "claude-code/"
-const claudePlanTool = "mcp__pw__ExitPlanMode"
+const claudePlanTool = claudecode.ToolPrefix + "ExitPlanMode"
+const claudeToolInstructions = "PW tools are exposed with the " + claudecode.ToolPrefix + " prefix. When PW instructions refer to a tool by its short name, call the corresponding " + claudecode.ToolPrefix + " tool using its advertised input schema."
 
 func isClaudeModel(model string) bool { return strings.HasPrefix(model, claudeModelPrefix) }
 
@@ -75,7 +75,7 @@ func claudeUnsupported(feature string) error {
 
 func claudeCommandSupported(name string) bool {
 	switch name {
-	case "claude-code", "help", "cost", "usage", "context", "model", "effort", "permissions", "plan", "approve", "clear", "compact", "goal", "resume", "rename", "rc", "remote-control", "auth", "quit", "exit":
+	case "claude-code", "help", "status", "recap", "diff", "version", "settings", "agents", "hooks", "mcp", "tasks", "skills", "cost", "usage", "context", "model", "effort", "permissions", "plan", "approve", "clear", "compact", "goal", "resume", "rename", "rc", "remote-control", "auth", "quit", "exit":
 		return true
 	}
 	return false
@@ -112,6 +112,9 @@ func newClaudeHookCommand() *cobra.Command {
 }
 
 func claudeToolName(name string) string {
+	if native, bridged := strings.CutPrefix(name, claudecode.ToolPrefix); bridged {
+		return native
+	}
 	switch name {
 	case "Read":
 		return "ReadFile"
@@ -123,8 +126,6 @@ func claudeToolName(name string) string {
 		return "GlobSearch"
 	case "Grep":
 		return "GrepSearch"
-	case claudePlanTool:
-		return "ExitPlanMode"
 	}
 	return name
 }
@@ -149,170 +150,18 @@ func claudeToolInput(name string, input json.RawMessage) json.RawMessage {
 }
 
 func (a *Agent) claudePermission(ctx context.Context, request claudecode.ToolRequest) (claudecode.Decision, error) {
-	ctx = withToolCall(ctx, request.ID)
 	if err := ctx.Err(); err != nil {
 		return claudecode.Decision{}, err
-	}
-	deny := func(message string) (claudecode.Decision, error) {
-		return claudecode.Decision{Behavior: "deny", Message: message}, nil
 	}
 	if a.ToolsEffectivelyDisabled() {
-		return deny("Tools are disabled in this session")
+		return claudecode.Decision{Behavior: "deny", Message: "Tools are disabled in this session"}, nil
 	}
-	name := claudeToolName(request.Name)
-	registry := a.currentTools()
-	if registry.tool(name) == nil {
-		return deny("This tool is not available in this session")
+	name, bridged := strings.CutPrefix(request.Name, claudecode.ToolPrefix)
+	if !bridged || a.currentTools().tool(name) == nil {
+		return claudecode.Decision{Behavior: "deny", Message: "This tool is not available in this session"}, nil
 	}
-	if request.Name == claudePlanTool {
-		d := a.engine.Decide(name, request.Input)
-		if !d.Allow {
-			return deny(d.Reason)
-		}
-		return claudecode.Decision{Behavior: "allow", UpdatedInput: request.Input}, nil
-	}
-	if request.Name == "AskUserQuestion" {
-		var input struct {
-			Questions []serverapi.AskQuestion `json:"questions"`
-		}
-		if err := json.Unmarshal(request.Input, &input); err != nil {
-			return claudecode.Decision{}, err
-		}
-		if len(input.Questions) == 0 || a.askUser == nil {
-			return deny("No question approval surface is available")
-		}
-		answer, err := a.recordingAskUser(a.askUser)(ctx, input.Questions)
-		if err != nil {
-			return claudecode.Decision{}, err
-		}
-		if answer.Chat {
-			return deny(askChatResult(answer.Answers))
-		}
-		answers := map[string]string{}
-		for _, ans := range answer.Answers {
-			if ans.Answered() {
-				answers[ans.Question] = ans.Joined()
-			}
-		}
-		if len(answers) == 0 {
-			return deny(askResult(answer.Answers))
-		}
-		var updated map[string]json.RawMessage
-		if err := json.Unmarshal(request.Input, &updated); err != nil {
-			return claudecode.Decision{}, err
-		}
-		encoded, err := json.Marshal(answers)
-		if err != nil {
-			return claudecode.Decision{}, err
-		}
-		updated["answers"] = encoded
-		data, err := json.Marshal(updated)
-		return claudecode.Decision{Behavior: "allow", UpdatedInput: data}, err
-	}
-	if name == request.Name && name != "Bash" {
-		return deny("This tool is not supported in Claude subscription sessions")
-	}
-	var input struct {
-		Path       string `json:"file_path"`
-		SearchPath string `json:"path"`
-		Command    string `json:"command"`
-		Background bool   `json:"run_in_background"`
-	}
-	if err := json.Unmarshal(request.Input, &input); err != nil {
-		return claudecode.Decision{}, err
-	}
-	if input.Background {
-		return deny("Background commands are not supported in Claude subscription sessions")
-	}
-	d := a.engine.Decide(name, claudeToolInput(request.Name, request.Input))
-	preview := string(claudeToolInput(request.Name, request.Input))
-	if name == "Bash" {
-		preview = input.Command
-		verdict, reason := checkShellCommand(a.engine, input.Command, a.workspace, a.engine.RemoteTurn(), a.engine.RemoteCeiling(), false)
-		if verdict == shellBlocked {
-			return deny(reason)
-		}
-		if verdict != shellAllowed {
-			d.NeedsConfirm = true
-			d.Reason = reason
-		}
-	} else if d.Allow {
-		path := input.Path
-		if path == "" {
-			path = input.SearchPath
-		}
-		if path == "" {
-			path = a.workspace
-		}
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(a.workspace, path)
-		}
-		path = canonicalizeAncestor(path)
-		access := *a.currentTools().access
-		access.confirm = a.confirm
-		var denied string
-		var scopeErr error
-		if name == "WriteFile" || name == "EditFile" {
-			var escaped error
-			if !pathWithin(canonicalizeAncestor(a.workspace), path) {
-				escaped = errors.New("outside the workspace")
-			}
-			denied, scopeErr = access.authorizeFileWrite(ctx, name, claudeToolInput(request.Name, request.Input), a.workspace, path, escaped)
-		} else if !pathWithin(canonicalizeAncestor(a.workspace), path) {
-			denied, scopeErr = access.authorize(ctx, name, claudeToolInput(request.Name, request.Input), path, accessRead)
-		}
-		if scopeErr != nil {
-			if ctx.Err() != nil {
-				return claudecode.Decision{}, ctx.Err()
-			}
-			return a.claudeRejection(request, scopeErr), nil
-		}
-		if denied != "" {
-			return deny(denied)
-		}
-	}
-	if !d.Allow {
-		return deny(d.Reason)
-	}
-	if err := ctx.Err(); err != nil {
-		return claudecode.Decision{}, err
-	}
-	if d.NeedsConfirm {
-		if registry.review.applies(d.Reason) {
-			if err := registry.review.settle(ctx, name, claudeToolInput(request.Name, request.Input), d.Reason); err != nil {
-				return a.claudeRejection(request, err), nil
-			}
-			return claudecode.Decision{Behavior: "allow", UpdatedInput: request.Input}, nil
-		}
-		confirm := a.turnConfirm
-		if confirm == nil {
-			confirm = a.confirmDangerous
-		}
-		if confirm == nil {
-			return deny("This action requires approval")
-		}
-		answer := confirm(ctx, name, preview, d.Reason)
-		if rej := refusal(answer, preview, d.Reason); rej != nil {
-			return a.claudeRejection(request, rej), nil
-		}
-	}
+	// PW's registry performs policy and hooks when the bound MCP call executes.
 	return claudecode.Decision{Behavior: "allow", UpdatedInput: request.Input}, nil
-}
-
-func (a *Agent) claudeRejection(request claudecode.ToolRequest, err error) claudecode.Decision {
-	rej, ok := errors.AsType[*rejection](err)
-	if !ok {
-		return claudecode.Decision{Behavior: "deny", Message: err.Error()}
-	}
-	r := a.currentTools()
-	name, args := claudeToolName(request.Name), claudeToolInput(request.Name, request.Input)
-	var result ToolResult
-	if rej.review != nil {
-		result = r.reviewDenied(name, request.ID, args, rej.review)
-	} else {
-		result = r.rejected(name, request.ID, args, rej)
-	}
-	return claudecode.Decision{Behavior: "deny", Message: result.Text, Warning: strings.Join(result.warnings, "\n"), Stop: result.stopsTurn}
 }
 
 func (a *Agent) claudeModeInstructions() string {
@@ -328,6 +177,10 @@ func (a *Agent) claudeModeInstructions() string {
 }
 
 func (a *Agent) claudeConfig(ctx context.Context) claudecode.Config {
+	return a.claudeConfigWithTools(ctx, nil)
+}
+
+func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudecode.ToolRequest, toolCallOutcome)) claudecode.Config {
 	cfg := claudecode.Config{Binary: "claude", Workspace: a.workspace, Model: strings.TrimPrefix(a.Model(), claudeModelPrefix), Effort: a.Effort(), AddDirs: a.addDirs,
 		SystemPrompt: a.fixedSystemPrompt, MaxTurns: a.maxTurns, Tools: []string{}}
 	if a.fixedSystemPrompt == "" {
@@ -337,16 +190,33 @@ func (a *Agent) claudeConfig(ctx context.Context) claudecode.Config {
 		return cfg
 	}
 	registry := a.currentTools()
-	for _, native := range []string{"Read", "Write", "Edit", "Glob", "Grep", "Bash", "AskUserQuestion"} {
-		if registry.tool(claudeToolName(native)) != nil {
-			cfg.Tools = append(cfg.Tools, native)
+	tools := registry.snapshot()
+	if len(tools) > 0 {
+		if cfg.Instructions != "" {
+			cfg.Instructions += "\n\n"
 		}
+		cfg.Instructions += claudeToolInstructions
 	}
-	if tool := registry.tool("ExitPlanMode"); tool != nil {
-		cfg.MCPTools = []claudecode.Tool{{Name: tool.Name(), Description: tool.Description(), Parameters: tool.Parameters(), Execute: func(ctx context.Context, args json.RawMessage) (string, error) {
-			result, err := a.currentTools().Execute(ctx, parallelworks.ToolCall{Function: parallelworks.FunctionCall{Name: "ExitPlanMode", Arguments: string(args)}})
-			return result.Text, err
-		}}}
+	slices.SortFunc(tools, func(a, b ToolImpl) int { return strings.Compare(a.Name(), b.Name()) })
+	var sequential sync.Mutex
+	for _, tool := range tools {
+		name := tool.Name()
+		cfg.MCPTools = append(cfg.MCPTools, claudecode.Tool{Name: name, Description: tool.Description(), Parameters: tool.Parameters(), Execute: func(ctx context.Context, request claudecode.ToolRequest) (claudecode.ToolResult, error) {
+			if name != "Task" {
+				sequential.Lock()
+				defer sequential.Unlock()
+			}
+			call := parallelworks.ToolCall{ID: new(request.ID), Function: parallelworks.FunctionCall{Name: name, Arguments: string(request.Input)}}
+			outcome := a.executeToolCall(withSendNowSlot(ctx, a), call)
+			if observed != nil {
+				observed(request, outcome)
+			}
+			result := claudecode.ToolResult{Text: outcome.text, IsError: outcome.isError, EndTurn: outcome.endTurn || outcome.stopsTurn, EndReason: outcome.endReason}
+			for _, image := range outcome.images {
+				result.Images = append(result.Images, claudecode.ToolImage{Data: image.Data, MIME: image.Mime})
+			}
+			return result, nil
+		}})
 	}
 	return cfg
 }
@@ -355,20 +225,39 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	if err := requireClaudeCode(ctx, a.currentClient()); err != nil {
 		return "", err
 	}
-	a.promptDropped = true
+	defer a.engine.ResetSkillAllowedTools()
+	a.promptDropped = prompt != ""
 	a.iterations = 0
 	a.reviewDenials.reset()
+	a.wake()
+	if a.parentRoot != nil {
+		if note, started := a.connectOwnMCP(ctx); started && note != "" {
+			emit.notice(note)
+		}
+	}
+	a.waitMCPReady(ctx)
+	if a.parentRoot != nil {
+		a.rebuildTools()
+	}
 	if a.notebook != nil {
 		return "", claudeUnsupported("notebooks")
 	}
 	if len(images) > 0 {
 		return "", errors.New("image attachments are not supported in Claude subscription sessions yet")
 	}
-	if prompt == "" {
-		return "", errors.New("Claude subscription sessions require a prompt")
-	}
-	if command, _, _ := strings.Cut(strings.TrimSpace(prompt), " "); strings.HasPrefix(command, "/") && plausibleSlashName(strings.TrimPrefix(command, "/")) {
+	if claudeSlashCommand(prompt) {
 		return "", claudeUnsupported("Claude CLI slash commands")
+	}
+	for _, n := range a.drainHookNotices() {
+		emit.notice("*" + n + "*\n")
+	}
+	continuation := prompt == ""
+	delivered := a.deliverPendingSubagentResults() + a.deliverPendingUserNotes(emit)
+	if a.unsentShellRecord.Swap(false) {
+		delivered++
+	}
+	if continuation && delivered == 0 {
+		return "", errors.New("there is no pending work to continue")
 	}
 	executable, err := os.Executable()
 	if err != nil {
@@ -376,6 +265,25 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	}
 	messages := a.snapshotMessages()
 	mirrored := messages
+	if continuation {
+		if len(messages) == 0 {
+			return "", errors.New("there is no pending conversation context to continue")
+		}
+		last := messages[len(messages)-1]
+		var text bool
+		prompt, text = last.Content.(string)
+		if last.Role != "user" || !text || prompt == "" {
+			return "", errors.New("pending Claude continuation requires a text message")
+		}
+		if claudeSlashCommand(prompt) {
+			return "", claudeUnsupported("Claude CLI slash commands")
+		}
+		// The pending message is already persisted; send it as input without importing or recording it twice.
+		messages = messages[:len(messages)-1]
+	} else if a.depth == 0 {
+		a.checkpoints.startTurn(emit, displayText(prompt, pastes), len(messages), a.skillRuntime.ActiveRecords(), a.retained.nextOrder())
+		defer a.checkpoints.end()
+	}
 	appendMessage := func(message parallelworks.ChatMessage) {
 		mirrored = append(mirrored, message)
 		a.appendMessage(message)
@@ -397,20 +305,36 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	started := map[string]bool{}
 	toolNames := map[string]string{}
 	decisions := map[string]claudecode.Decision{}
+	outcomes := map[string]toolCallOutcome{}
+	var stop *toolCallOutcome
+	// Subagent events render a Task call at a root with a surface, as in dispatchToolCalls.
+	taskToolEmit := a.parentRoot != nil || !a.hasSubagentEventSurface()
+	emitsTool := func(name string) bool { return taskToolEmit || name != "Task" }
 	startTool := func(id, name, args string) {
 		mu.Lock()
 		defer mu.Unlock()
 		toolNames[id] = claudeToolName(name)
 		if !started[id] {
 			started[id] = true
-			emit.toolStart(claudeToolName(name), string(claudeToolInput(name, json.RawMessage(args))), id)
+			if emitsTool(toolNames[id]) {
+				emit.toolStart(toolNames[id], string(claudeToolInput(name, json.RawMessage(args))), id)
+			}
 		}
 	}
 	var output strings.Builder
 	partial := false
 	kept := false
-	a.namePlanFile(ctx, displayText(prompt, pastes))
-	cfg := a.claudeConfig(ctx)
+	if !continuation {
+		a.namePlanFile(ctx, displayText(prompt, pastes))
+	}
+	cfg := a.claudeConfigWithTools(ctx, func(request claudecode.ToolRequest, outcome toolCallOutcome) {
+		mu.Lock()
+		outcomes[request.ID] = outcome
+		if outcome.stopsTurn && stop == nil {
+			stop = &outcome
+		}
+		mu.Unlock()
+	})
 	accountCfg, accountErr := claudecode.AccountConfig(a.ClaudeAccount(), false)
 	if accountErr != nil {
 		return "", accountErr
@@ -460,14 +384,16 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		key := request.ID + "\x00" + request.Name + "\x00" + string(request.Input)
 		mu.Lock()
 		d, ok := decisions[key]
+		stopped := stop
 		mu.Unlock()
 		if ok {
 			return d, nil
 		}
-		d, err := a.claudePermission(ctx, request)
-		if d.Warning != "" {
-			emit.warning(d.Warning)
+		// Claude Code still runs the rest of a batch after a stop; the native loop skips those calls.
+		if stopped != nil {
+			return claudecode.Decision{Behavior: "deny", Message: stopped.text, Stop: true}, nil
 		}
+		d, err := a.claudePermission(ctx, request)
 		if a.drainModeNotice() != "" {
 			d.Context = a.claudeModeInstructions()
 		}
@@ -479,6 +405,9 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		return d, err
 	}
 	err = claudecode.Run(ctx, cfg, prompt, func(event claudecode.Event) error {
+		if emit.onProgress != nil {
+			emit.onProgress()
+		}
 		if event.Type == "system" && event.Subtype == "init" {
 			if event.SessionID != claudeID {
 				return errors.New("Claude Code returned an unexpected session identity")
@@ -490,15 +419,19 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 			a.session.ClaudeTranscriptPath = transcript
 			transcriptMu.Unlock()
 			a.headerMu.Unlock()
-			if err := a.saveHeader(); err != nil {
+			if err := a.saveClaudeHeader(); err != nil {
 				return err
 			}
 			if !kept {
 				kept = true
 				a.promptDropped = false
-				appendMessage(parallelworks.ChatMessage{Role: "user", Content: prompt})
+				if !continuation {
+					appendMessage(parallelworks.ChatMessage{Role: "user", Content: prompt})
+				}
 				a.recordProjectInstructions()
-				emit.promptRead()
+				if !continuation {
+					emit.promptRead()
+				}
 			}
 		}
 		if event.ParentToolUseID != nil {
@@ -545,18 +478,38 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 				result := claudeResultText(block.Content)
 				mu.Lock()
 				name := toolNames[block.ToolUseID]
+				outcome, observed := outcomes[block.ToolUseID]
 				mu.Unlock()
-				emit.toolEnd(name, "", result, block.IsError)
+				if observed {
+					for _, notice := range outcome.hookNotices {
+						emit.notice("\n*" + notice + "*\n")
+					}
+					for _, warning := range outcome.warnings {
+						emit.warning(warning)
+					}
+				}
+				if emitsTool(name) {
+					emit.toolEnd(name, "", result, block.IsError)
+				}
 				message := parallelworks.ChatMessage{Role: "tool", Content: claudeResultContent(block.Content), ToolCallID: new(block.ToolUseID)}
+				if activation := outcome.skillActivation; activation != nil {
+					markSkillActivationMessage(&message, activation.Marker)
+					markSkillActivationName(&message, activation.Name)
+				}
 				if block.IsError {
 					setMessageProperty(&message, "claude_tool_error", true)
 				}
 				appendMessage(message)
+				if observed && outcome.endTurn && outcome.endReason != "" {
+					emit.notice(outcome.endReason)
+				}
+			}
+			for _, n := range a.drainHookNotices() {
+				emit.notice("\n*" + n + "*\n")
 			}
 		case "result":
-			input := event.Usage.Input + event.Usage.CacheRead + event.Usage.CacheCreate
-			if input+event.Usage.Output > 0 {
-				a.usageRecorder(ctx, "conversation").record(a.Model(), StreamResult{Usage: &parallelworks.Usage{PromptTokens: input, CompletionTokens: event.Usage.Output, TotalTokens: input + event.Usage.Output}}, nil, nil)
+			if usage := claudeUsage(event); usage != nil {
+				a.usageRecorder(ctx, "conversation").record(a.Model(), StreamResult{Usage: usage}, nil, nil)
 			}
 			if output.Len() == 0 && event.Result != "" && !event.IsError {
 				output.WriteString(event.Result)
@@ -576,9 +529,30 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		}
 		a.session.ClaudeHistoryDigest = digest
 		a.headerMu.Unlock()
-		err = errors.Join(err, a.saveHeader())
+		err = errors.Join(err, a.saveClaudeHeader())
 	}
 	return output.String(), err
+}
+
+// saveClaudeHeader persists the native session identity only for a saved session; a reviewer or hook verifier has none.
+func (a *Agent) saveClaudeHeader() error {
+	if a.sessionId == "" {
+		return nil
+	}
+	return a.saveHeader()
+}
+
+func claudeSlashCommand(prompt string) bool {
+	command, _, _ := strings.Cut(strings.TrimSpace(prompt), " ")
+	return strings.HasPrefix(command, "/") && plausibleSlashName(strings.TrimPrefix(command, "/"))
+}
+
+func claudeUsage(event claudecode.Event) *parallelworks.Usage {
+	input := event.Usage.Input + event.Usage.CacheRead + event.Usage.CacheCreate
+	if input+event.Usage.Output == 0 {
+		return nil
+	}
+	return &parallelworks.Usage{PromptTokens: input, CompletionTokens: event.Usage.Output, TotalTokens: input + event.Usage.Output}
 }
 
 func claudeResultText(content json.RawMessage) string {

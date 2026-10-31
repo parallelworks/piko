@@ -22,7 +22,12 @@ func claudeCompletionAgent(t *testing.T) (*Agent, string) {
 	setTestHome(t)
 	installClaudeTestBinary(t)
 	var requests atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/code/settings" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"settings":{}}`))
+			return
+		}
 		requests.Add(1)
 		http.Error(w, "subscription inference must stay on the host", http.StatusInternalServerError)
 	}))

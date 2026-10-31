@@ -22,7 +22,6 @@ type Decision struct {
 	Behavior     string          `json:"behavior"`
 	Message      string          `json:"message,omitempty"`
 	UpdatedInput json.RawMessage `json:"updatedInput,omitempty"`
-	Warning      string          `json:"-"`
 	Stop         bool            `json:"-"`
 	Context      string          `json:"-"`
 }
@@ -31,7 +30,22 @@ type Tool struct {
 	Name        string
 	Description string
 	Parameters  map[string]any
-	Execute     func(context.Context, json.RawMessage) (string, error)
+	Execute     func(context.Context, ToolRequest) (ToolResult, error)
+}
+
+const ToolPrefix = "mcp__pw__"
+
+type ToolImage struct {
+	Data []byte
+	MIME string
+}
+
+type ToolResult struct {
+	Text      string
+	Images    []ToolImage
+	IsError   bool
+	EndTurn   bool
+	EndReason string
 }
 
 type ToolRequest struct {
@@ -263,8 +277,10 @@ func runCLI(ctx context.Context, cfg Config, prompt string, emit func(Event) err
 		"autoMemoryEnabled":         false,
 		"syncClaudeAiPlugins":       false,
 		"hooks": map[string]any{
-			"SessionStart": []any{map[string]any{"hooks": []any{hook}}},
-			"PreToolUse":   []any{map[string]any{"hooks": []any{hook}}},
+			"SessionStart":       []any{map[string]any{"hooks": []any{hook}}},
+			"PreToolUse":         []any{map[string]any{"hooks": []any{hook}}},
+			"PostToolUse":        []any{map[string]any{"hooks": []any{hook}}},
+			"PostToolUseFailure": []any{map[string]any{"hooks": []any{hook}}},
 		},
 	}
 	data, err := json.Marshal(settings)
@@ -274,7 +290,7 @@ func runCLI(ctx context.Context, cfg Config, prompt string, emit func(Event) err
 	if err := os.WriteFile(settingsPath, data, 0600); err != nil {
 		return err
 	}
-	mcpConfig, err := json.Marshal(map[string]any{"mcpServers": map[string]any{"pw": map[string]any{"type": "http", "url": host.url + "/mcp", "headers": map[string]string{"Authorization": "Bearer " + host.token}}}})
+	mcpConfig, err := json.Marshal(map[string]any{"mcpServers": map[string]any{"pw": map[string]any{"type": "http", "url": host.url + "/mcp", "alwaysLoad": true, "headers": map[string]string{"Authorization": "Bearer " + host.token}}}})
 	if err != nil {
 		return err
 	}
@@ -321,7 +337,7 @@ func runCLI(ctx context.Context, cfg Config, prompt string, emit func(Event) err
 	for _, dir := range cfg.AddDirs {
 		args = append(args, "--add-dir", dir)
 	}
-	cfg.Env = append(environment(cfg), "PW_CODE_CLAUDE_HOOK_URL="+host.url+"/hook", "PW_CODE_CLAUDE_HOOK_TOKEN="+host.token, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "MCP_TOOL_TIMEOUT=86400000")
+	cfg.Env = append(environment(cfg), "PW_CODE_CLAUDE_HOOK_URL="+host.url+"/hook", "PW_CODE_CLAUDE_HOOK_TOKEN="+host.token, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "ENABLE_TOOL_SEARCH=false", "MCP_TOOL_TIMEOUT=86400000")
 	return streamCLI(ctx, cfg, args, strings.NewReader(prompt), func(event Event) error {
 		if event.Type == "system" && event.Subtype == "init" && !host.ready.Load() {
 			return errors.New("Claude Code did not activate the required permission hook")

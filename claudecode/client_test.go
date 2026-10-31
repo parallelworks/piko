@@ -374,7 +374,7 @@ func TestNativeClaudeProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []string{"Write", "AskUserQuestion", "Bash", "BashStop", "Read", "mcp__pw__ExitPlanMode"} {
+	for _, scenario := range []string{"Write", "AskUserQuestion", "Bash", "BashStop", "Read", "mcp__pw__ExitPlanMode", "mcp__pw__Stop"} {
 		t.Run(scenario, func(t *testing.T) {
 			tool := scenario
 			if scenario == "BashStop" {
@@ -385,6 +385,7 @@ func TestNativeClaudeProtocol(t *testing.T) {
 			var requests atomic.Int32
 			var answered atomic.Bool
 			var submitted atomic.Bool
+			var advertised atomic.Bool
 			var updatedInstructions atomic.Bool
 			target := filepath.Join(workspace, "created.txt")
 			input := map[string]any{"file_path": target, "content": "from Claude"}
@@ -394,7 +395,7 @@ func TestNativeClaudeProtocol(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if tool == "mcp__pw__ExitPlanMode" {
+			if strings.HasPrefix(tool, ToolPrefix) {
 				input = map[string]any{"plan": "# Plan\n\nImplement and test."}
 			}
 			if tool == "AskUserQuestion" {
@@ -410,6 +411,22 @@ func TestNativeClaudeProtocol(t *testing.T) {
 					return
 				}
 				requestBody, _ := io.ReadAll(r.Body)
+				if strings.HasPrefix(tool, ToolPrefix) {
+					var request struct {
+						Tools []struct {
+							Name string `json:"name"`
+						} `json:"tools"`
+					}
+					_ = json.Unmarshal(requestBody, &request)
+					for _, available := range request.Tools {
+						if available.Name == tool {
+							advertised.Store(true)
+						}
+						if !strings.HasPrefix(available.Name, ToolPrefix) {
+							t.Errorf("PW bridge exposed built-in tool %s", available.Name)
+						}
+					}
+				}
 				if bytes.Contains(requestBody, []byte("phase-two-prompt")) {
 					updatedInstructions.Store(true)
 				}
@@ -501,20 +518,37 @@ func TestNativeClaudeProtocol(t *testing.T) {
 			if tool == "Read" {
 				cfg.Tools, cfg.SystemPrompt, cfg.MaxTurns = []string{"Read", "Glob", "Grep", "Bash"}, "reviewer-policy-test", 3
 			}
-			if tool == "mcp__pw__ExitPlanMode" {
-				cfg.MCPTools = []Tool{{Name: "ExitPlanMode", Description: "Submit a plan for pw code approval", Parameters: map[string]any{"type": "object", "properties": map[string]any{"plan": map[string]any{"type": "string"}}, "required": []string{"plan"}}, Execute: func(_ context.Context, args json.RawMessage) (string, error) {
-					submitted.Store(bytes.Contains(args, []byte("Implement and test")))
-					return "The user approved the plan and the session is now in auto mode.", nil
+			if strings.HasPrefix(tool, ToolPrefix) {
+				cfg.Tools = []string{}
+				cfg.MCPTools = []Tool{{Name: strings.TrimPrefix(tool, ToolPrefix), Description: "Submit a plan for pw code approval", Parameters: map[string]any{"type": "object", "properties": map[string]any{"plan": map[string]any{"type": "string"}}, "required": []string{"plan"}}, Execute: func(_ context.Context, request ToolRequest) (ToolResult, error) {
+					submitted.Store(request.ID == "toolu_test" && bytes.Contains(request.Input, []byte("Implement and test")))
+					return ToolResult{Text: "The user approved the plan and the session is now in auto mode.", EndTurn: scenario == "mcp__pw__Stop", EndReason: "PW stopped the tool turn"}, nil
 				}}}
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
-			err := runCLI(ctx, cfg, "Use the requested tool then reply.", func(e Event) error { return nil })
+			toolResultSeen := false
+			err := runCLI(ctx, cfg, "Use the requested tool then reply.", func(e Event) error {
+				if e.Type == "user" {
+					for _, block := range e.Message.Content {
+						if block.Type == "tool_result" && block.ToolUseID == "toolu_test" {
+							toolResultSeen = true
+						}
+					}
+				}
+				return nil
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !called.Load() {
 				t.Fatal("native tool bypassed permission host")
+			}
+			if strings.HasPrefix(tool, ToolPrefix) && (!toolResultSeen || !advertised.Load()) {
+				t.Fatalf("PW bridge result or catalog missing: result=%v advertised=%v", toolResultSeen, advertised.Load())
+			}
+			if scenario == "mcp__pw__Stop" && (!submitted.Load() || requests.Load() != 1) {
+				t.Fatalf("PW stop failed: executed=%v model requests=%d", submitted.Load(), requests.Load())
 			}
 			if tool == "Write" {
 				data, err := os.ReadFile(target)

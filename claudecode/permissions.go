@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -20,12 +22,23 @@ import (
 )
 
 type permissionHost struct {
-	url    string
-	token  string
-	server *http.Server
-	ready  atomic.Bool
-	ctx    context.Context
-	cancel context.CancelFunc
+	url      string
+	token    string
+	server   *http.Server
+	ready    atomic.Bool
+	ctx      context.Context
+	cancel   context.CancelFunc
+	mu       sync.Mutex
+	receipts map[string]*toolReceipt
+}
+
+type toolReceipt struct {
+	request ToolRequest
+	input   []byte
+	once    sync.Once
+	done    chan struct{}
+	result  ToolResult
+	err     error
 }
 
 func newPermissionHost(ctx context.Context, authorize func(context.Context, ToolRequest) (Decision, error), tools ...Tool) (*permissionHost, error) {
@@ -43,7 +56,8 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 		return nil, err
 	}
 	hostCtx, cancel := context.WithCancel(ctx)
-	h := &permissionHost{url: "http://" + listener.Addr().String(), token: hex.EncodeToString(key), ctx: hostCtx, cancel: cancel}
+	h := &permissionHost{url: "http://" + listener.Addr().String(), token: hex.EncodeToString(key), ctx: hostCtx, cancel: cancel, receipts: map[string]*toolReceipt{}}
+	registered := make(map[string]bool, len(tools))
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /hook", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
@@ -67,13 +81,46 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 			_ = json.NewEncoder(w).Encode(map[string]any{})
 			return
 		}
-		if input.Event != "PreToolUse" || !h.ready.Load() {
+		if !h.ready.Load() {
 			http.Error(w, "permission host is not ready", http.StatusConflict)
+			return
+		}
+		if input.Event == "PostToolUse" || input.Event == "PostToolUseFailure" {
+			h.mu.Lock()
+			receipt := h.receipts[input.ID]
+			h.mu.Unlock()
+			response := map[string]any{}
+			if receipt != nil {
+				select {
+				case <-receipt.done:
+					if receipt.result.EndTurn {
+						response["continue"] = false
+						if receipt.result.EndReason != "" {
+							response["stopReason"] = receipt.result.EndReason
+						}
+					}
+				default:
+				}
+			}
+			_ = json.NewEncoder(w).Encode(response)
+			return
+		}
+		if input.Event != "PreToolUse" {
+			http.Error(w, "unsupported hook event", http.StatusBadRequest)
 			return
 		}
 		decision, err := authorize(hostCtx, ToolRequest{Name: input.Name, Input: input.Input, ID: input.ID})
 		if err != nil {
 			decision = Decision{Behavior: "deny", Message: err.Error()}
+		}
+		if decision.Behavior == "allow" && !decision.Stop && registered[input.Name] {
+			args := input.Input
+			if len(decision.UpdatedInput) > 0 {
+				args = decision.UpdatedInput
+			}
+			if err := h.recordTool(ToolRequest{Name: input.Name, Input: args, ID: input.ID}); err != nil {
+				decision = Decision{Behavior: "deny", Message: err.Error()}
+			}
 		}
 		permission := "deny"
 		if decision.Behavior == "allow" {
@@ -94,16 +141,26 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 	})
 	srv := mcp.NewServer(&mcp.Implementation{Name: "pw-code-permissions", Version: "1"}, nil)
 	for _, tool := range tools {
-		srv.AddTool(&mcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.Parameters}, func(_ context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		schema, ok := objectSchema(tool.Parameters)
+		if !ok {
+			continue
+		}
+		srv.AddTool(&mcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: schema}, func(_ context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			if !h.ready.Load() {
 				return nil, errors.New("permission host is not ready")
 			}
-			text, err := tool.Execute(hostCtx, request.Params.Arguments)
+			id, _ := request.Params.Meta["claudecode/toolUseId"].(string)
+			result, err := h.executeTool(tool, id, request.Params.Arguments)
 			if err != nil {
 				return nil, err
 			}
-			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
+			content := []mcp.Content{&mcp.TextContent{Text: result.Text}}
+			for _, image := range result.Images {
+				content = append(content, &mcp.ImageContent{Data: image.Data, MIMEType: image.MIME})
+			}
+			return &mcp.CallToolResult{Content: content, IsError: result.IsError}, nil
 		})
+		registered[ToolPrefix+tool.Name] = true
 	}
 	mcp.AddTool(srv, &mcp.Tool{Name: "approve", Description: "Ask the session owner to approve a Claude Code tool call"}, func(_ context.Context, _ *mcp.CallToolRequest, input ToolRequest) (*mcp.CallToolResult, any, error) {
 		decision, err := authorize(hostCtx, input)
@@ -131,6 +188,86 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 	return h, nil
 }
 
+// objectSchema gives a tool schema the object type MCP requires, which external servers often omit. AddTool panics on any other type.
+func objectSchema(schema map[string]any) (map[string]any, bool) {
+	switch schema["type"] {
+	case "object":
+		return schema, true
+	case nil:
+		out := maps.Clone(schema)
+		if out == nil {
+			out = map[string]any{}
+		}
+		out["type"] = "object"
+		return out, true
+	default:
+		return nil, false
+	}
+}
+
+func canonicalInput(input json.RawMessage) ([]byte, error) {
+	decoder := json.NewDecoder(bytes.NewReader(input))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return nil, err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, errors.New("tool input must contain one JSON value")
+	}
+	return json.Marshal(value)
+}
+
+func (h *permissionHost) recordTool(request ToolRequest) error {
+	if request.ID == "" {
+		return errors.New("Claude Code omitted the tool call ID; update Claude Code")
+	}
+	input, err := canonicalInput(request.Input)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if previous := h.receipts[request.ID]; previous != nil {
+		if previous.request.Name != request.Name || !bytes.Equal(previous.input, input) {
+			return errors.New("Claude Code reused a tool call ID with different inputs")
+		}
+		return nil
+	}
+	h.receipts[request.ID] = &toolReceipt{request: request, input: input, done: make(chan struct{})}
+	return nil
+}
+
+func (h *permissionHost) executeTool(tool Tool, id string, args json.RawMessage) (ToolResult, error) {
+	if id == "" {
+		return ToolResult{}, errors.New("Claude Code omitted MCP tool-call metadata; update Claude Code")
+	}
+	h.mu.Lock()
+	receipt := h.receipts[id]
+	h.mu.Unlock()
+	if receipt == nil || receipt.request.Name != ToolPrefix+tool.Name {
+		return ToolResult{}, errors.New("Claude tool call has no matching permission hook")
+	}
+	input, err := canonicalInput(args)
+	if err != nil || !bytes.Equal(receipt.input, input) {
+		return ToolResult{}, errors.New("Claude tool input differs from its permission hook")
+	}
+	receipt.once.Do(func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				receipt.err = fmt.Errorf("PW tool panicked: %v", recovered)
+			}
+			close(receipt.done)
+		}()
+		if err := h.ctx.Err(); err != nil {
+			receipt.err = err
+			return
+		}
+		receipt.result, receipt.err = tool.Execute(h.ctx, receipt.request)
+	})
+	return receipt.result, receipt.err
+}
+
 func (h *permissionHost) close() {
 	h.cancel()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(h.ctx), 5*time.Second)
@@ -146,18 +283,28 @@ func ForwardHook(ctx context.Context, input io.Reader, output io.Writer) error {
 	if endpoint == "" || token == "" {
 		return errors.New("Claude permission host is unavailable")
 	}
-	data, err := io.ReadAll(io.LimitReader(input, (4<<20)+1))
+	data, err := io.ReadAll(io.LimitReader(input, (64<<20)+1))
 	if err != nil {
 		return err
 	}
-	if len(data) > 4<<20 {
+	if len(data) > 64<<20 {
 		return errors.New("Claude hook input is too large")
 	}
 	var hook struct {
 		Event string `json:"hook_event_name"`
+		ID    string `json:"tool_use_id"`
 	}
 	if err := json.Unmarshal(data, &hook); err != nil {
 		return err
+	}
+	if hook.Event == "PostToolUse" || hook.Event == "PostToolUseFailure" {
+		// The host needs only the call's identity, and a tool response with an image can exceed its request limit.
+		if data, err = json.Marshal(map[string]string{"hook_event_name": hook.Event, "tool_use_id": hook.ID}); err != nil {
+			return err
+		}
+	}
+	if len(data) > 4<<20 {
+		return errors.New("Claude hook input is too large")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(data))
 	if err != nil {

@@ -14,6 +14,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/stretchr/testify/require"
 )
 
 func TestClaudeBackendModels(t *testing.T) {
@@ -44,41 +45,74 @@ func TestClaudeBackendModels(t *testing.T) {
 }
 
 func TestClaudePermissions(t *testing.T) {
+	setTestHome(t)
+	installClaudeTestBinary(t)
 	for _, tt := range []struct {
 		name                     string
 		mode                     permissions.Mode
 		tool, input              string
 		remote, confirm, allowed bool
 	}{
-		{"edit", permissions.ModeAcceptEdits, "Write", `{"file_path":"file.txt","content":"ok"}`, false, false, true},
-		{"read-only edit", permissions.ModeReadOnly, "Write", `{"file_path":"file.txt","content":"ok"}`, false, true, false},
-		{"shell declined", permissions.ModeAcceptEdits, "Bash", `{"command":"go test ./..."}`, false, false, false},
-		{"shell approved", permissions.ModeAcceptEdits, "Bash", `{"command":"go test ./..."}`, false, true, true},
-		{"remote ignores allowlist", permissions.ModeAcceptEdits, "Bash", `{"command":"go test ./..."}`, true, false, false},
-		{"remote auto stays within ceiling", permissions.ModeAuto, "Bash", `{"command":"go test ./..."}`, true, false, false},
-		{"unknown tool", permissions.ModeBypass, "Agent", `{}`, false, true, false},
-		{"background shell", permissions.ModeBypass, "Bash", `{"command":"sleep 100","run_in_background":true}`, false, true, false},
-		{"outside declined", permissions.ModeAcceptEdits, "Read", `{"file_path":"/outside/file"}`, false, false, false},
-		{"configuration declined", permissions.ModeAcceptEdits, "Write", `{"file_path":".agents/settings.json","content":"{}"}`, false, false, false},
+		{"edit", permissions.ModeAcceptEdits, "WriteFile", `{"path":"file.txt","content":"ok"}`, false, false, true},
+		{"read-only edit", permissions.ModeReadOnly, "WriteFile", `{"path":"file.txt","content":"ok"}`, false, true, false},
+		{"shell declined", permissions.ModeAcceptEdits, "Bash", `{"command":"printf shell-ok"}`, false, false, false},
+		{"shell approved", permissions.ModeAcceptEdits, "Bash", `{"command":"printf shell-ok"}`, false, true, true},
+		{"remote ignores allowlist", permissions.ModeAcceptEdits, "Bash", `{"command":"printf shell-ok"}`, true, false, false},
+		{"remote auto stays within ceiling", permissions.ModeAuto, "Bash", `{"command":"printf shell-ok"}`, true, false, false},
+		{"background shell", permissions.ModeBypass, "Bash", `{"command":"printf shell-ok","run_in_background":true}`, false, true, true},
+		{"outside declined", permissions.ModeAcceptEdits, "ReadFile", `{"path":"/outside/file"}`, false, false, false},
+		{"configuration declined", permissions.ModeAcceptEdits, "WriteFile", `{"path":".agents/settings.json","content":"{}"}`, false, false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			a := NewAgent(AgentConfig{Model: "claude-code/default", Workspace: t.TempDir(), Mode: tt.mode, AllowRules: []permissions.Rule{{Raw: "Bash(go test *)", Source: permissions.SourceUser}}})
+			a := NewAgent(AgentConfig{Model: "claude-code/default", Workspace: t.TempDir(), Mode: tt.mode, AllowRules: []permissions.Rule{{Raw: "Bash(printf *)", Source: permissions.SourceUser}}})
 			defer a.Close(t.Context())
 			a.engine.SetRemoteTurn(tt.remote)
 			a.engine.SetRemoteCeiling(permissions.ModeAcceptEdits)
-			a.confirmDangerous = func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{Allowed: tt.confirm} }
+			a.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{Allowed: tt.confirm} }, nil, nil)
 			if tt.name != "remote ignores allowlist" {
 				a.engine.SetAllowlist(permissions.NewAllowlistRules(nil))
 			}
-			decision, err := a.claudePermission(t.Context(), claudecode.ToolRequest{Name: tt.tool, Input: json.RawMessage(tt.input), ID: "test"})
-			if err != nil || (decision.Behavior == "allow") != tt.allowed {
-				t.Fatalf("decision=%+v error=%v", decision, err)
+			result, outcome := executeClaudeTestCall(t, a, tt.tool, tt.input)
+			if (!outcome.stopsTurn && !strings.HasPrefix(result.Text, "Error:")) != tt.allowed {
+				t.Fatalf("allowed=%v result=%+v", tt.allowed, result)
 			}
 		})
 	}
 }
 
+func executeClaudeTestTool(t *testing.T, agent *Agent, name, args string) claudecode.ToolResult {
+	t.Helper()
+	result, _ := executeClaudeTestCall(t, agent, name, args)
+	return result
+}
+
+func executeClaudeTestCall(t *testing.T, agent *Agent, name, args string) (claudecode.ToolResult, toolCallOutcome) {
+	t.Helper()
+	var outcome toolCallOutcome
+	cfg := agent.claudeConfigWithTools(t.Context(), func(_ claudecode.ToolRequest, result toolCallOutcome) { outcome = result })
+	tool := findClaudeTestTool(t, cfg, name)
+	request := claudecode.ToolRequest{Name: claudecode.ToolPrefix + name, ID: "test-call", Input: json.RawMessage(args)}
+	decision, err := agent.claudePermission(t.Context(), request)
+	require.NoError(t, err)
+	require.Equal(t, "allow", decision.Behavior)
+	result, err := tool.Execute(t.Context(), request)
+	require.NoError(t, err)
+	return result, outcome
+}
+
+func findClaudeTestTool(t *testing.T, cfg claudecode.Config, name string) claudecode.Tool {
+	t.Helper()
+	for _, tool := range cfg.MCPTools {
+		if tool.Name == name {
+			return tool
+		}
+	}
+	t.Fatalf("tool %q is not advertised", name)
+	return claudecode.Tool{}
+}
+
 func TestClaudeQuestion(t *testing.T) {
+	setTestHome(t)
 	a := NewAgent(AgentConfig{Model: "claude-code/default", Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
 	defer a.Close(t.Context())
 	asked := 0
@@ -89,46 +123,35 @@ func TestClaudeQuestion(t *testing.T) {
 		}
 		return AskAnswer{Answers: []serverapi.AskQuestionAnswer{{Question: "Which?", Picked: []string{"Beta"}}, {Question: "Checks?", Picked: []string{"Lint", "Test"}}}}, nil
 	}, nil)
-	d, err := a.claudePermission(t.Context(), claudecode.ToolRequest{Name: "AskUserQuestion", ID: "toolu_1", Input: json.RawMessage(`{"questions":[` +
-		`{"question":"Which?","header":"Choice","options":[{"label":"Alpha"},{"label":"Beta"}]},` +
-		`{"question":"Checks?","header":"Checks","multiSelect":true,"options":[{"label":"Lint"},{"label":"Test"}]}]}`)})
-	if err != nil || d.Behavior != "allow" || !strings.Contains(string(d.UpdatedInput), `"Which?":"Beta"`) || !strings.Contains(string(d.UpdatedInput), `"Checks?":"Lint, Test"`) {
-		t.Fatalf("decision=%+v error=%v", d, err)
-	}
-	if asked != 1 {
-		t.Errorf("asked %d times, want both questions in one prompt", asked)
-	}
-	if kept := a.decisions.snapshot()["toolu_1"].Answers; len(kept) != 2 {
-		t.Errorf("the call kept answers %+v, want both, so history rebuilds them", kept)
-	}
+	result := executeClaudeTestTool(t, a, "AskUserQuestion", `{"questions":[`+
+		`{"question":"Which?","header":"Choice","options":[{"label":"Alpha"},{"label":"Beta"}]},`+
+		`{"question":"Checks?","header":"Checks","multiSelect":true,"options":[{"label":"Lint"},{"label":"Test"}]}]}`)
+	require.Contains(t, result.Text, "Beta")
+	require.Contains(t, result.Text, "Lint, Test")
+	require.Equal(t, 1, asked)
+	require.Len(t, a.decisions.snapshot()["test-call"].Answers, 2)
 }
 
-// A blank question is left out of the answers; only chat, or no answer at all, refuses the call.
 func TestClaudeQuestionSendsWhatWasAnswered(t *testing.T) {
 	beta := serverapi.AskQuestionAnswer{Question: "Which?", Picked: []string{"Beta"}}
 	blank := serverapi.AskQuestionAnswer{Question: "When?"}
 	for _, tc := range []struct {
-		name     string
-		answer   AskAnswer
-		behavior string
-		want     string // in the answers sent on, or opening the refusal
+		name   string
+		answer AskAnswer
+		want   string
 	}{
-		{"one left blank", AskAnswer{Answers: []serverapi.AskQuestionAnswer{beta, blank}}, "allow", `"answers":{"Which?":"Beta"}`},
-		{"none answered", AskAnswer{Answers: []serverapi.AskQuestionAnswer{{Question: "Which?"}, blank}}, "deny", "The user did not answer the questions."},
-		{"chat", AskAnswer{Answers: []serverapi.AskQuestionAnswer{beta, blank}, Chat: true}, "deny", serverapi.AskChatResultPrefix},
+		{"one left blank", AskAnswer{Answers: []serverapi.AskQuestionAnswer{beta, blank}}, `"Which?"="Beta"`},
+		{"none answered", AskAnswer{Answers: []serverapi.AskQuestionAnswer{{Question: "Which?"}, blank}}, "The user did not answer the questions."},
+		{"chat", AskAnswer{Answers: []serverapi.AskQuestionAnswer{beta, blank}, Chat: true}, serverapi.AskChatResultPrefix},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			setTestHome(t)
 			a := NewAgent(AgentConfig{Model: "claude-code/default", Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
 			defer a.Close(t.Context())
 			a.SetInteractiveCallbacks(nil, func(context.Context, []serverapi.AskQuestion) (AskAnswer, error) { return tc.answer, nil }, nil)
-			d, err := a.claudePermission(t.Context(), claudecode.ToolRequest{Name: "AskUserQuestion", Input: json.RawMessage(`{"questions":[` +
-				`{"question":"Which?","options":[{"label":"Alpha"},{"label":"Beta"}]},{"question":"When?"}]}`)})
-			if err != nil || d.Behavior != tc.behavior {
-				t.Fatalf("decision=%+v error=%v, want %s", d, err, tc.behavior)
-			}
-			if tc.behavior == "allow" && !strings.Contains(string(d.UpdatedInput), tc.want) || tc.behavior == "deny" && !strings.HasPrefix(d.Message, tc.want) {
-				t.Errorf("decision=%+v, want %q", d, tc.want)
-			}
+			result := executeClaudeTestTool(t, a, "AskUserQuestion", `{"questions":[`+
+				`{"question":"Which?","options":[{"label":"Alpha"},{"label":"Beta"}]},{"question":"When?"}]}`)
+			require.Contains(t, result.Text, tc.want)
 		})
 	}
 }
@@ -291,6 +314,17 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 	}
 
 	fmt.Printf("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":%q}\n", id)
+	if calls := os.Getenv("PW_CLAUDE_SHARED_CALLS"); calls != "" {
+		stopped, err := runClaudeSharedToolsFixture(t.Context(), calls)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(8)
+		}
+		if stopped {
+			fmt.Println(`{"type":"result","usage":{"input_tokens":4,"output_tokens":2}}`)
+			os.Exit(0)
+		}
+	}
 	if os.Getenv("PW_CLAUDE_TOOL_HISTORY_TEST") == "1" {
 		fmt.Println(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"claude_call","name":"Read","input":{"file_path":"historical.txt"}}]}}`)
 		fmt.Println(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"claude_call","content":"claude-tool-result-marker"}]}}`)
@@ -301,7 +335,7 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 	}
 	if scenario := os.Getenv("PW_CLAUDE_REVIEW_TEST"); scenario != "" {
 		policy, err := os.ReadFile(flag("--system-prompt-file"))
-		if err != nil || !strings.Contains(string(policy), "automatic approval reviewer for pw code") || flag("--tools") != "Read,Glob,Grep,Bash" || flag("--max-turns") != "8" || flag("--permission-mode") != "default" || flag("--system-prompt-snapshot") != "off" {
+		if err != nil || !strings.Contains(string(policy), "automatic approval reviewer for pw code") || flag("--tools") != "" || flag("--max-turns") != "8" || flag("--permission-mode") != "default" || flag("--system-prompt-snapshot") != "off" {
 			fmt.Fprintln(os.Stderr, "reviewer policy, tools or limits were not preserved")
 			os.Exit(3)
 		}

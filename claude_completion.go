@@ -70,9 +70,8 @@ func claudeCompletion(ctx context.Context, settings completionSettings, effort s
 			if text.Len() == 0 && !event.IsError {
 				text.WriteString(event.Result)
 			}
-			input := event.Usage.Input + event.Usage.CacheRead + event.Usage.CacheCreate
-			if input+event.Usage.Output > 0 {
-				result.Usage = &parallelworks.Usage{PromptTokens: input, CompletionTokens: event.Usage.Output, TotalTokens: input + event.Usage.Output}
+			if usage := claudeUsage(event); usage != nil {
+				result.Usage = usage
 			}
 		}
 		return nil

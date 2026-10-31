@@ -50,22 +50,12 @@ func claudeHistory(messages []parallelworks.ChatMessage) ([]claudecode.HistoryMe
 		}
 		for _, call := range message.ToolCalls {
 			var input map[string]any
-			if err := json.Unmarshal([]byte(call.Function.Arguments), &input); err != nil || input == nil {
+			decoder := json.NewDecoder(strings.NewReader(call.Function.Arguments))
+			decoder.UseNumber()
+			if err := decoder.Decode(&input); err != nil || input == nil || !json.Valid([]byte(call.Function.Arguments)) {
 				return nil, fmt.Errorf("cannot transfer arguments for tool %s", call.Function.Name)
 			}
-			name := call.Function.Name
-			switch name {
-			case "ReadFile", "WriteFile", "EditFile":
-				name = strings.TrimSuffix(name, "File")
-				if path, ok := input["path"]; ok {
-					input["file_path"] = path
-					delete(input, "path")
-				}
-			case "GlobSearch", "GrepSearch":
-				name = strings.TrimSuffix(name, "Search")
-			case "ExitPlanMode":
-				name = claudePlanTool
-			}
+			name := claudecode.ToolPrefix + call.Function.Name
 			blocks = append(blocks, map[string]any{"type": "tool_use", "id": *call.ID, "name": name, "input": input})
 		}
 		if len(blocks) == 0 {

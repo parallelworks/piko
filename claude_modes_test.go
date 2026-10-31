@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -70,14 +71,15 @@ func TestClaudeAutoReviewer(t *testing.T) {
 			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: "Run the tests"})
 			var decisions []serverapi.ToolDecision
 			a.currentTools().review.record = func(_ context.Context, d serverapi.ToolDecision) { decisions = append(decisions, d) }
-			d, err := a.claudePermission(t.Context(), claudecode.ToolRequest{Name: "Bash", Input: json.RawMessage(`{"command":"go test ./..."}`), ID: "reviewed"})
-			if err != nil || (d.Behavior == "allow") != (verdict == "allow") {
-				t.Fatalf("decision=%+v error=%v", d, err)
+			d, outcome := executeClaudeTestCall(t, a, "Bash", `{"command":"printf hi > reviewed.txt"}`)
+			_, statErr := os.Stat(filepath.Join(a.workspace, "reviewed.txt"))
+			if (statErr == nil) != (verdict == "allow") {
+				t.Fatalf("result=%+v", d)
 			}
 			if len(decisions) != 2 || decisions[0].Status != serverapi.DecisionReviewing {
 				t.Fatalf("decisions=%+v", decisions)
 			}
-			if verdict == "deny" && (!strings.Contains(d.Message, "subscription review") || d.Warning == "" || len(a.ReviewDenials()) != 1) {
+			if verdict == "deny" && (!strings.Contains(d.Text, "subscription review") || len(outcome.warnings) == 0 || len(a.ReviewDenials()) != 1) {
 				t.Fatalf("denial lost the review result: %+v", d)
 			}
 		})
@@ -91,19 +93,31 @@ func TestClaudeReviewerRestrictions(t *testing.T) {
 	reviewer := a.newReviewer("Read AGENTS.md carefully")
 	defer reviewer.Close(t.Context())
 	cfg := reviewer.claudeConfig(t.Context())
-	if cfg.SystemPrompt != reviewer.fixedSystemPrompt || !strings.Contains(cfg.SystemPrompt, "Read AGENTS.md carefully") || cfg.Instructions != "" || !slices.Equal(cfg.Tools, []string{"Read", "Glob", "Grep", "Bash"}) || cfg.MaxTurns != autoReviewMaxTurns || len(cfg.MCPTools) != 0 {
+	var names []string
+	for _, tool := range cfg.MCPTools {
+		names = append(names, tool.Name)
+	}
+	if cfg.SystemPrompt != reviewer.fixedSystemPrompt || !strings.Contains(cfg.SystemPrompt, "Read AGENTS.md carefully") || cfg.Instructions != claudeToolInstructions || !slices.Equal(names, []string{"Bash", "GlobSearch", "GrepSearch", "ReadFile"}) || cfg.MaxTurns != autoReviewMaxTurns || len(cfg.Tools) != 0 {
 		t.Fatalf("reviewer configuration lost its restrictions: %+v", cfg)
 	}
 	for _, req := range []claudecode.ToolRequest{
-		{Name: "Write", Input: json.RawMessage(`{"file_path":"file","content":"bad"}`)},
-		{Name: "AskUserQuestion", Input: json.RawMessage(`{}`)},
+		{Name: claudecode.ToolPrefix + "WriteFile", Input: json.RawMessage(`{"path":"file","content":"bad"}`)},
+		{Name: claudecode.ToolPrefix + "AskUserQuestion", Input: json.RawMessage(`{}`)},
 		{Name: claudePlanTool, Input: json.RawMessage(`{"plan":"bad"}`)},
-		{Name: "Bash", Input: json.RawMessage(`{"command":"curl https://example.com"}`)},
-		{Name: "Bash", Input: json.RawMessage(`{"command":"go test ./..."}`)},
 	} {
 		d, err := reviewer.claudePermission(t.Context(), req)
 		if err != nil || d.Behavior != "deny" {
 			t.Fatalf("reviewer allowed %+v: decision=%+v error=%v", req, d, err)
+		}
+	}
+	for _, command := range []string{"curl https://example.com", "go test ./..."} {
+		args, err := json.Marshal(map[string]string{"command": command})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := executeClaudeTestTool(t, reviewer, "Bash", string(args))
+		if !strings.HasPrefix(result.Text, "Error:") {
+			t.Fatalf("reviewer executed %q: %+v", command, result)
 		}
 	}
 }
@@ -122,13 +136,13 @@ func TestClaudeAutoScopeReview(t *testing.T) {
 				}
 				return reviewVerdict{text: "scope denied", warning: "scope review", stop: true}
 			}
-			input, err := json.Marshal(map[string]string{"file_path": path, "content": "change"})
+			input, err := json.Marshal(map[string]string{"path": path, "content": "change"})
 			if err != nil {
 				t.Fatal(err)
 			}
-			d, err := a.claudePermission(t.Context(), claudecode.ToolRequest{Name: "Write", Input: input, ID: "scope"})
-			if err != nil || !called || d.Behavior != "deny" || d.Message != "scope denied" || d.Warning != "scope review" || !d.Stop {
-				t.Fatalf("scope review lost its outcome: %+v %v", d, err)
+			d, outcome := executeClaudeTestCall(t, a, "WriteFile", string(input))
+			if !called || !strings.Contains(d.Text, "scope denied") || strings.Join(outcome.warnings, "\n") != "scope review" || !d.EndTurn {
+				t.Fatalf("scope review lost its outcome: %+v", d)
 			}
 		})
 	}
@@ -143,15 +157,16 @@ func TestClaudeReviewFailureAndDenialLimit(t *testing.T) {
 			a := NewAgent(AgentConfig{Client: orgSettingsServer(t, http.StatusOK, `{"settings":{}}`), Model: "claude-code/sonnet", Workspace: t.TempDir(), Mode: permissions.ModeAuto})
 			defer a.Close(t.Context())
 			for i := range maxConsecutiveReviewDenials {
-				d, err := a.claudePermission(t.Context(), claudecode.ToolRequest{Name: "Bash", Input: json.RawMessage(`{"command":"go test ./..."}`), ID: "reviewed"})
-				if err != nil || d.Behavior != "deny" || d.Warning == "" {
-					t.Fatalf("review did not fail closed: %+v %v", d, err)
+				d, outcome := executeClaudeTestCall(t, a, "Bash", `{"command":"printf hi > reviewed.txt"}`)
+				_, statErr := os.Stat(filepath.Join(a.workspace, "reviewed.txt"))
+				if !os.IsNotExist(statErr) || len(outcome.warnings) == 0 {
+					t.Fatalf("review did not fail closed: %+v", d)
 				}
-				if verdict == "invalid" && !strings.Contains(d.Message, "review failed") {
+				if verdict == "invalid" && !strings.Contains(d.Text, "review failed") {
 					t.Fatalf("failure was reported as a rejection: %+v", d)
 				}
-				if d.Stop != (verdict == "deny" && i == maxConsecutiveReviewDenials-1) {
-					t.Fatalf("review %d: stop=%v", i, d.Stop)
+				if d.EndTurn != (verdict == "deny" && i == maxConsecutiveReviewDenials-1) {
+					t.Fatalf("review %d: stop=%v", i, d.EndTurn)
 				}
 			}
 		})
@@ -197,24 +212,24 @@ func TestClaudePlanWorkflow(t *testing.T) {
 			}
 			runner := rig.runner(t, ls.id)
 			cfg := ls.agent.claudeConfig(t.Context())
-			if len(cfg.MCPTools) != 1 || !strings.Contains(cfg.Instructions, claudePlanTool) {
+			if len(cfg.MCPTools) == 0 || !strings.Contains(cfg.Instructions, claudePlanTool) {
 				t.Fatalf("plan tool or instructions missing: %+v", cfg)
 			}
-			write := claudecode.ToolRequest{Name: "Write", Input: json.RawMessage(`{"file_path":"file.txt","content":"implementation"}`)}
-			if d, err := ls.agent.claudePermission(t.Context(), write); err != nil || d.Behavior != "deny" {
-				t.Fatalf("implementation permitted before approval: %+v %v", d, err)
+			if result := executeClaudeTestTool(t, ls.agent, "WriteFile", `{"path":"file.txt","content":"implementation"}`); !strings.HasPrefix(result.Text, "Error:") {
+				t.Fatalf("implementation permitted before approval: %+v", result)
 			}
 			args := json.RawMessage(`{"plan":"# Plan\n\nImplement and test the change."}`)
 			if d, err := ls.agent.claudePermission(t.Context(), claudecode.ToolRequest{Name: claudePlanTool, Input: args}); err != nil || d.Behavior != "allow" {
 				t.Fatalf("plan tool denied: %+v %v", d, err)
 			}
 			result := make(chan string, 1)
+			planTool := findClaudeTestTool(t, cfg, "ExitPlanMode")
 			go func() {
-				text, err := cfg.MCPTools[0].Execute(t.Context(), args)
+				out, err := planTool.Execute(t.Context(), claudecode.ToolRequest{ID: "plan", Input: args})
 				if err != nil {
 					t.Errorf("plan: %v", err)
 				}
-				result <- text
+				result <- out.Text
 			}()
 			prompt := awaitUI[tui.PlanRequestMsg](t, runner)
 			body, err := os.ReadFile(prompt.Path)
@@ -237,8 +252,8 @@ func TestClaudePlanWorkflow(t *testing.T) {
 			if ls.agent.PermissionModeString() != want {
 				t.Fatalf("mode=%s, want %s", ls.agent.PermissionModeString(), want)
 			}
-			if d, err := ls.agent.claudePermission(t.Context(), write); err != nil || (d.Behavior == "allow") != approved {
-				t.Fatalf("write after approval: %+v %v", d, err)
+			if result := executeClaudeTestTool(t, ls.agent, "WriteFile", `{"path":"file.txt","content":"implementation"}`); (!strings.HasPrefix(result.Text, "Error:")) != approved {
+				t.Fatalf("write after approval: %+v", result)
 			}
 		})
 	}

@@ -1,0 +1,296 @@
+package code
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/internal/testwait"
+	"github.com/stretchr/testify/require"
+)
+
+type claudeFixtureCall struct {
+	Name   string          `json:"name"`
+	Input  json.RawMessage `json:"input"`
+	Replay bool            `json:"replay,omitempty"`
+}
+
+func runClaudeSharedToolsFixture(ctx context.Context, encoded string) (bool, error) {
+	var calls []claudeFixtureCall
+	if err := json.Unmarshal([]byte(encoded), &calls); err != nil {
+		return false, err
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: streamRoundTripperFunc(func(request *http.Request) (*http.Response, error) {
+		request.Header.Set("Authorization", "Bearer "+os.Getenv("PW_CODE_CLAUDE_HOOK_TOKEN"))
+		return transport.RoundTrip(request)
+	})}
+	server := strings.TrimSuffix(os.Getenv("PW_CODE_CLAUDE_HOOK_URL"), "/hook")
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "claude-protocol-fixture", Version: "1"}, nil).Connect(ctx, &mcp.StreamableClientTransport{Endpoint: server + "/mcp", HTTPClient: client, DisableStandaloneSSE: true, MaxRetries: -1}, nil)
+	if err != nil {
+		return false, err
+	}
+	defer session.Close()
+	var blocks []map[string]any
+	for i, call := range calls {
+		blocks = append(blocks, map[string]any{"type": "tool_use", "id": fmt.Sprintf("shared-%d-%d", os.Getpid(), i), "name": claudecode.ToolPrefix + call.Name, "input": call.Input})
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "assistant", "message": map[string]any{"content": blocks}}); err != nil {
+		return false, err
+	}
+	for i, call := range calls {
+		id := blocks[i]["id"].(string)
+		name := claudecode.ToolPrefix + call.Name
+		input, _ := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "tool_use_id": id, "tool_name": name, "tool_input": call.Input})
+		var approval bytes.Buffer
+		if err := claudecode.ForwardHook(ctx, bytes.NewReader(input), &approval); err != nil {
+			return false, err
+		}
+		var decision struct {
+			Output struct {
+				Permission string          `json:"permissionDecision"`
+				Input      json.RawMessage `json:"updatedInput"`
+			} `json:"hookSpecificOutput"`
+		}
+		if err := json.Unmarshal(approval.Bytes(), &decision); err != nil {
+			return false, err
+		}
+		result := &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "tool refused"}}}
+		if decision.Output.Permission == "allow" {
+			args := call.Input
+			if len(decision.Output.Input) > 0 {
+				args = decision.Output.Input
+			}
+			attempts := 1
+			if call.Replay {
+				attempts++
+			}
+			for range attempts {
+				result, err = session.CallTool(ctx, &mcp.CallToolParams{Name: call.Name, Arguments: args, Meta: mcp.Meta{"claudecode/toolUseId": id}})
+				if err != nil {
+					return false, err
+				}
+			}
+		}
+		var content []map[string]any
+		for _, block := range result.Content {
+			switch block := block.(type) {
+			case *mcp.TextContent:
+				content = append(content, map[string]any{"type": "text", "text": block.Text})
+			case *mcp.ImageContent:
+				content = append(content, map[string]any{"type": "image", "source": map[string]string{"type": "base64", "media_type": block.MIMEType, "data": base64.StdEncoding.EncodeToString(block.Data)}})
+			}
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "user", "message": map[string]any{"content": []any{map[string]any{"type": "tool_result", "tool_use_id": id, "content": content, "is_error": result.IsError}}}}); err != nil {
+			return false, err
+		}
+		var completed bytes.Buffer
+		input, _ = json.Marshal(map[string]string{"hook_event_name": "PostToolUse", "tool_use_id": id, "tool_name": name})
+		if err := claudecode.ForwardHook(ctx, bytes.NewReader(input), &completed); err != nil {
+			return false, err
+		}
+		var stop struct {
+			Continue *bool `json:"continue"`
+		}
+		if err := json.Unmarshal(completed.Bytes(), &stop); err != nil {
+			return false, err
+		}
+		if stop.Continue != nil && !*stop.Continue {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func TestClaudeDaemonToolsPreserveHistoryAndCheckpoints(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"WriteFile","input":{"path":"data.txt","content":"after"}},{"name":"Bash","input":{"command":"printf once >> replay.txt"},"replay":true}]`)
+	path := filepath.Join(rig.ws, "data.txt")
+	require.NoError(t, os.WriteFile(path, []byte("before"), 0600))
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default", PermissionMode: "accept-edits"}, false, false)
+	require.NoError(t, err)
+	ls.agent.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{Allowed: true} }, nil, nil)
+	var progress int
+	ls.agent.SetCallbacks(AgentCallbacks{OnStreamProgress: func() { progress++ }})
+	_, err = ls.agent.RunTurn(t.Context(), "make the changes")
+	require.NoError(t, err)
+	require.Positive(t, progress)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "after", string(data))
+	data, err = os.ReadFile(filepath.Join(rig.ws, "replay.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "once", string(data))
+	_, messages, _, err := LoadSession(ls.id)
+	require.NoError(t, err)
+	require.Len(t, messages, 5)
+	require.Equal(t, "WriteFile", messages[1].ToolCalls[0].Function.Name)
+	require.Equal(t, "Bash", messages[1].ToolCalls[1].Function.Name)
+	require.Equal(t, messages[1].ToolCalls[0].ID, messages[2].ToolCallID)
+	require.Equal(t, messages[1].ToolCalls[1].ID, messages[3].ToolCallID)
+	checkpoints := ls.agent.RewindCheckpoints()
+	require.Len(t, checkpoints, 1)
+	require.True(t, checkpoints[0].HasChanges)
+	_, _, _, restored, err := ls.agent.checkpoints.rewind(checkpoints[0].ID, serverapi.RewindCode, ls.agent.snapshotMessages())
+	require.NoError(t, err)
+	require.Equal(t, 1, restored)
+	data, err = os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "before", string(data))
+}
+
+func TestClaudeDaemonToolHooksRewriteAndStop(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	workspace, err := resolveWorkspace(rig.ws)
+	require.NoError(t, err)
+	rig.ws = workspace
+	t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"WriteFile","input":{"path":"original.txt","content":"model value"}}]`)
+	pre := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"path":"rewritten.txt","content":"hook value"}}}`
+	post := `{"continue":false,"stopReason":"PW stopped the tool turn"}`
+	config, err := json.Marshal(map[string]any{"hooks": map[string]any{
+		"PreToolUse":  []any{map[string]any{"matcher": "WriteFile", "hooks": []any{map[string]any{"command": "printf '%s\n' '" + pre + "'"}}}},
+		"PostToolUse": []any{map[string]any{"matcher": "WriteFile", "hooks": []any{map[string]any{"command": "printf '%s\n' '" + post + "'"}}}},
+	}})
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(rig.ws, ".agents"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(rig.ws, ".agents", "settings.json"), config, 0600))
+	require.NoError(t, saveTrustedHooksFingerprint(rig.ws, projectHooksFingerprint(LoadHookLayers(rig.ws))))
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default", PermissionMode: "accept-edits"}, false, false)
+	require.NoError(t, err)
+	require.Len(t, ls.agent.Hooks().Bindings(), 2)
+	var notices []string
+	ls.agent.SetCallbacks(AgentCallbacks{OnNotice: func(text string) { notices = append(notices, text) }})
+	_, err = ls.agent.RunTurn(t.Context(), "write the file")
+	require.NoError(t, err)
+	data, err := os.ReadFile(filepath.Join(rig.ws, "rewritten.txt"))
+	require.NoError(t, err, "history=%+v notices=%v", ls.agent.snapshotMessages(), notices)
+	require.Equal(t, "hook value", string(data))
+	_, err = os.Stat(filepath.Join(rig.ws, "original.txt"))
+	require.True(t, os.IsNotExist(err))
+	require.Contains(t, strings.Join(notices, "\n"), "PW stopped the tool turn")
+	messages := ls.agent.snapshotMessages()
+	require.Equal(t, "tool", messages[len(messages)-1].Role)
+}
+
+func TestClaudeDaemonKeepsImageToolResults(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"ReadFile","input":{"path":"image.png"}}]`)
+	image, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(rig.ws, "image.png"), image, 0600))
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default", PermissionMode: "read-only"}, false, false)
+	require.NoError(t, err)
+	_, err = ls.agent.RunTurn(t.Context(), "read the image")
+	require.NoError(t, err)
+	for _, message := range ls.agent.snapshotMessages() {
+		if message.Role != "tool" {
+			continue
+		}
+		blocks, err := claudeHistoryContent(message.Content)
+		require.NoError(t, err)
+		for _, block := range blocks {
+			if block["type"] == "image" {
+				require.Equal(t, base64.StdEncoding.EncodeToString(image), block["source"].(map[string]string)["data"])
+				return
+			}
+		}
+	}
+	t.Fatal("image tool result was lost from PW history")
+}
+
+func TestClaudeBridgeDoesNotExposeUnregisteredOrDisabledTools(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Model: "claude-code/default", Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	defer a.Close(t.Context())
+	for _, name := range []string{"Write", "Bash", "mcp__pw__Unknown"} {
+		decision, err := a.claudePermission(t.Context(), claudecode.ToolRequest{Name: name, ID: "unknown", Input: json.RawMessage(`{}`)})
+		require.NoError(t, err)
+		require.Equal(t, "deny", decision.Behavior)
+	}
+	a.SetModel("o:p/native")
+	a.disableToolsCfg, a.disableTools = true, true
+	a.SetModel("claude-code/default")
+	decision, err := a.claudePermission(t.Context(), claudecode.ToolRequest{Name: claudecode.ToolPrefix + "WriteFile", ID: "disabled", Input: json.RawMessage(`{}`)})
+	require.NoError(t, err)
+	require.Equal(t, "deny", decision.Behavior)
+	require.Empty(t, a.claudeConfig(t.Context()).MCPTools)
+}
+
+func TestClaudeBackgroundResultContinuesWithoutAnotherUserPrompt(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"Bash","input":{"command":"printf background-ready","run_in_background":true}}]`)
+	a.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{Allowed: true} }, nil, nil)
+	_, err := a.RunTurn(t.Context(), "start the background command")
+	require.NoError(t, err)
+	testwait.For(t, "the background result", a.PendingSubagentWork)
+	original := headerCopy(a).ClaudeSessionID
+	t.Setenv("PW_CLAUDE_SHARED_CALLS", "")
+	_, err = a.RunTurn(t.Context(), "")
+	require.NoError(t, err)
+	require.Equal(t, original, headerCopy(a).ClaudeSessionID)
+	require.False(t, a.PendingSubagentWork())
+	backgroundMessages := 0
+	for _, message := range a.snapshotMessages() {
+		if message.Role == "user" && strings.Contains(contentText(message.Content), "[Background command") {
+			backgroundMessages++
+		}
+	}
+	require.Equal(t, 1, backgroundMessages)
+	_, err = a.RunTurn(t.Context(), "")
+	require.ErrorContains(t, err, "no pending work")
+}
+
+func TestClaudeUsesNativeCommandControls(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	var commands []string
+	for _, command := range a.PaletteCommands() {
+		commands = append(commands, command.Name)
+	}
+	for _, name := range []string{"status", "recap", "diff", "version", "settings", "agents", "hooks", "mcp", "tasks", "skills"} {
+		require.Contains(t, commands, name)
+		if name == "diff" {
+			continue
+		}
+		output, err := a.HandleSlashCommand(t.Context(), name, "")
+		require.NoError(t, err, "/%s", name)
+		require.NotEmpty(t, output, "/%s", name)
+	}
+}
+
+func TestClaudeAdvertisesTheScopedPWRegistry(t *testing.T) {
+	setTestHome(t)
+	for _, scoped := range []bool{false, true} {
+		cfg := AgentConfig{Model: "claude-code/default", Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits}
+		if scoped {
+			cfg.OnlyTools = []string{"ReadFile", "GlobSearch"}
+		}
+		a := NewAgent(cfg)
+		var native, bridged []string
+		for _, tool := range a.currentTools().snapshot() {
+			native = append(native, tool.Name())
+		}
+		claude := a.claudeConfig(t.Context())
+		for _, tool := range claude.MCPTools {
+			bridged = append(bridged, tool.Name)
+		}
+		require.ElementsMatch(t, native, bridged)
+		require.Empty(t, claude.Tools)
+		require.NoError(t, a.Close(t.Context()))
+	}
+}

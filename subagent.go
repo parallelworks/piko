@@ -817,6 +817,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 	child := NewAgent(AgentConfig{
 		Client:                 a.currentClient(),
 		Model:                  spec.model,
+		ClaudeAccount:          a.ClaudeAccount(),
 		Effort:                 a.Effort(),
 		Allocation:             a.Allocation(),
 		Workspace:              spec.workspace,
