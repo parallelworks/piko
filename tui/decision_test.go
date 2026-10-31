@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
@@ -30,6 +31,84 @@ func TestReviewerDecisionsShowInTheTranscript(t *testing.T) {
 	}
 }
 
+// Approved calls fold together, live and resumed: each approval sits in the run under its call and shows once the run opens.
+func TestApprovedCallsFoldIntoOneRun(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "auto"}})
+	m = sizedFS(t, m, 80, 24)
+	m = runTools(t, m)
+	var history []HistoryItem
+	for _, c := range []struct {
+		tool, args string
+		decision   serverapi.ToolDecision
+		answer     tea.Msg
+	}{
+		{"Bash", `{"command":"go test ./..."}`, serverapi.ToolDecision{By: serverapi.DecisionByAutoReviewer, Status: serverapi.DecisionApproved, Action: "go test ./..."}, nil},
+		{"mcp__linear__get_issue", `{"id":"ABC-123"}`, serverapi.ToolDecision{By: serverapi.DecisionByAutoReviewer, Status: serverapi.DecisionApproved, Action: "mcp__linear__get_issue"}, nil},
+		{"Bash", `{"command":"rm -rf build"}`, serverapi.ToolDecision{By: serverapi.DecisionByUser, Username: "bob", Status: serverapi.DecisionApproved, Action: "rm -rf build"}, confirmDecisionMsg{approved: true, command: "rm -rf build"}},
+	} {
+		answer := c.answer
+		if answer == nil {
+			answer = agentDecisionMsg{Session: m.cur().id, Decision: c.decision}
+		}
+		for _, msg := range []tea.Msg{agentToolStartMsg{Name: c.tool, Args: c.args}, answer, agentToolEndMsg{Name: c.tool, Result: "ok"}} {
+			next, _ := m.Update(msg)
+			m = next.(FSModel)
+		}
+		history = append(history,
+			HistoryItem{Kind: "tool_call", ToolName: c.tool, ToolArgs: c.args, Decision: &c.decision},
+			HistoryItem{Kind: "tool_result", Text: "ok"},
+		)
+	}
+
+	want := []string{"header", "group++"}
+	if got := itemTypes(m.cur().items); !equalStrings(got, want) {
+		t.Errorf("live = %v, want %v", got, want)
+	}
+	if got := itemTypes(buildTranscriptItems(history, "me:test/model", "bob", 80, "", nil)); !equalStrings(got, want) {
+		t.Errorf("resumed = %v, want %v", got, want)
+	}
+	if body := strings.Join(m.transcript.plainLines, "\n"); strings.Contains(body, "approved") {
+		t.Errorf("a folded run shows its approvals:\n%s", body)
+	}
+	openRun(m, 0)
+	m.rebuild()
+	if got := strings.Count(strings.Join(m.transcript.plainLines, "\n"), " approved"); got != 3 {
+		t.Errorf("an opened run shows %d approvals, want 3:\n%s", got, strings.Join(m.transcript.plainLines, "\n"))
+	}
+}
+
+// A subagent's history has no record of the answer its window gave, so a reseed must keep the line.
+func TestApprovalInASubagentSurvivesAReseed(t *testing.T) {
+	m, _ := childViewing(t, []HistoryItem{
+		{Kind: "user", Text: "audit", FromMain: true},
+		{Kind: "tool_call", ToolName: "Bash", ToolArgs: `{"command":"rm -rf build"}`},
+	})
+	next, _ := m.Update(confirmDecisionMsg{approved: true, command: "rm -rf build", session: "task-1"})
+	m = next.(FSModel)
+	m.reseedActiveFromHistory()
+
+	if body := strings.Join(m.transcript.plainLines, "\n"); !strings.Contains(body, " approved") {
+		t.Errorf("the reseed dropped the approval:\n%s", body)
+	}
+}
+
+// An approval that saved rules outlasts its call, so its line stays in view under the run.
+func TestApprovalThatSavedRulesStaysInView(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m = runTools(t, m)
+	for _, msg := range []tea.Msg{
+		agentToolStartMsg{Name: "Bash", Args: `{"command":"make"}`},
+		confirmDecisionMsg{approved: true, suffix: "(rules saved for this repository)", command: "make"},
+	} {
+		next, _ := m.Update(msg)
+		m = next.(FSModel)
+	}
+	if want := []string{"header", "group", "notice"}; !equalStrings(itemTypes(m.cur().items), want) {
+		t.Errorf("items = %v, want %v", itemTypes(m.cur().items), want)
+	}
+}
+
 func TestRebuiltTranscriptSaysWhoDecided(t *testing.T) {
 	items := buildTranscriptItems([]HistoryItem{
 		{Kind: "user", Text: "deploy"},
@@ -40,8 +119,14 @@ func TestRebuiltTranscriptSaysWhoDecided(t *testing.T) {
 	}, "me:test/model", "erin", 80, "", nil)
 	var labels []string
 	for _, it := range items {
-		if n, ok := it.(*noticeItem); ok {
-			labels = append(labels, ansi.Strip(n.text))
+		members := []transcriptItem{it}
+		if g, ok := it.(*toolGroupItem); ok {
+			members = g.members
+		}
+		for _, mem := range members {
+			if n, ok := mem.(*noticeItem); ok {
+				labels = append(labels, ansi.Strip(n.text))
+			}
 		}
 	}
 	got := strings.Join(labels, "\n")

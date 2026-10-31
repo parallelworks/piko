@@ -580,15 +580,10 @@ func TestResumeRebuildsThePlanBlock(t *testing.T) {
 	}, "me:test/model", "bob", 80, "", nil)
 
 	var plan *planItem
-	var read *toolItem
 	for _, it := range items {
 		switch v := it.(type) {
 		case *planItem:
 			plan = v
-		case *toolItem:
-			if v.name == "ReadFile" {
-				read = v
-			}
 		case *askAnswerItem:
 			t.Errorf("the plan rebuilt as an answered question: %+v", v)
 		}
@@ -600,7 +595,7 @@ func TestResumeRebuildsThePlanBlock(t *testing.T) {
 		t.Errorf("plan block holds %q", plan.plan)
 	}
 	// The plan's result still takes a queue slot, or every later result pairs with the wrong block.
-	if read == nil || read.result != "ok" {
+	if read := callNamed(items, "ReadFile"); read == nil || read.result != "ok" {
 		t.Errorf("the following tool block did not get its own result: %+v", read)
 	}
 }

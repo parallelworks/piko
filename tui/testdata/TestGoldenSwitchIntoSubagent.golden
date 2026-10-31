@@ -4,8 +4,8 @@ main
 me:test/model                                                                   
 ● Checking the loader for unhandled errors.                                     
                                                                                 
-● Read(config.go)                                                               
-  ⎿ Read 1 line                                                                 
+  Read 1 file                                                                   
+                                                                                
                                                                                 
                                                                                 
                                                                                 

@@ -535,8 +535,8 @@ func TestSessionPickerPreviewCtrlOExpandsTools(t *testing.T) {
 		{Kind: "tool_result", Text: strings.Repeat("output line\n", 40)},
 	})
 	collapsed := len(p.preview.lines)
-	if joined := strings.Join(p.preview.lines, "\n"); !strings.Contains(joined, "(+39 lines)") {
-		t.Fatalf("test needs a collapsed tool block:\n%s", joined)
+	if joined := strings.Join(p.preview.lines, "\n"); !strings.Contains(joined, "Ran 1 shell command") {
+		t.Fatalf("test needs a folded tool call:\n%s", joined)
 	}
 
 	ctrlO := tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl}
@@ -764,11 +764,19 @@ func TestRenderPreviewLines(t *testing.T) {
 		{Kind: "tool_call", ToolName: "Read"},
 		{Kind: "tool_result", Text: "the file contents"},
 	}
-	joined := strings.Join(renderPreviewLines(history, "pw code", "me:test/model", 60, false), "\n")
-	// A preview reads like a resume: banner, both turns, the tool block and its result.
-	for _, want := range []string{"pw code", "hello", "hi", "Read", "the file contents"} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("preview missing %q:\n%s", want, joined)
+	// A preview reads like a resume: banner, both turns, and the call folded into its tally until ctrl+o opens it.
+	for _, c := range []struct {
+		expanded bool
+		want     []string
+	}{
+		{false, []string{"pw code", "hello", "hi", "Ran 1 tool"}},
+		{true, []string{"Read", "the file contents"}},
+	} {
+		joined := strings.Join(renderPreviewLines(history, "pw code", "me:test/model", 60, c.expanded), "\n")
+		for _, want := range c.want {
+			if !strings.Contains(joined, want) {
+				t.Errorf("preview (expanded=%v) missing %q:\n%s", c.expanded, want, joined)
+			}
 		}
 	}
 }

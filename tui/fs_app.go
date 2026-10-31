@@ -1390,7 +1390,13 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case confirmDecisionMsg:
 		// The main session's history records its own calls' answers, so a reseed redraws those under the call.
-		m.cur().items = append(m.cur().items, &noticeItem{text: m.confirmDecisionLabel(msg), style: plainStyle, local: msg.agent != "" || m.cur().id != rootSessionID})
+		line := &noticeItem{text: m.confirmDecisionLabel(msg), style: plainStyle, local: msg.agent != "" || m.cur().id != rootSessionID}
+		// A reseed keeps a local line only at the top level, and a grant outlasts the call, so only a plain approval folds.
+		if msg.approved && msg.suffix == "" && !line.local {
+			m.cur().items = appendApproval(m.cur().items, line)
+		} else {
+			m.cur().items = append(m.cur().items, line)
+		}
 		m.rebuild()
 		return m.nextConfirm()
 
@@ -2854,7 +2860,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			out = appendToolBlock(out, t)
 			pending = append(pending, t)
 			if it.Decision != nil {
-				out = append(out, &noticeItem{text: decisionLabel(*it.Decision, true), style: plainStyle})
+				out = appendDecision(out, *it.Decision, true)
 			}
 		case "tool_result":
 			if len(pending) == 0 {

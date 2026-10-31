@@ -1840,9 +1840,9 @@ func TestFSUnattendedDenialReadsAsAFailure(t *testing.T) {
 			if want := itemTexts(resumed, resumed.cur()); got != want {
 				t.Errorf("live transcript:\n%s\nresumed transcript:\n%s", got, want)
 			}
-			blk, _ := live.cur().items[len(live.cur().items)-1].(*toolItem)
+			blk := callNamed(live.cur().items, tc.tool)
 			if blk == nil {
-				t.Fatalf("no tool block last in the transcript:\n%s", got)
+				t.Fatalf("no %s call in the transcript:\n%s", tc.tool, got)
 			}
 			if line := resultGutter() + errorStyle.Render(unattendedText); !slices.Contains(blk.render(live.contentWidth()), line) {
 				t.Errorf("block does not end in the failure %q:\n%s", unattendedText, got)
@@ -1881,9 +1881,9 @@ func TestFSRejectedToolReadsAsARejection(t *testing.T) {
 			if want := itemTexts(resumed, resumed.cur()); got != want {
 				t.Errorf("live transcript:\n%s\nresumed transcript:\n%s", got, want)
 			}
-			blk, _ := live.cur().items[len(live.cur().items)-1].(*toolItem)
+			blk := callNamed(live.cur().items, tc.tool)
 			if blk == nil {
-				t.Fatalf("no tool block last in the transcript:\n%s", got)
+				t.Fatalf("no %s call in the transcript:\n%s", tc.tool, got)
 			}
 			if line := resultGutter() + toolResultStyle.Render(tc.want); !slices.Contains(blk.render(live.contentWidth()), line) {
 				t.Errorf("block does not end in the dim rejection %q:\n%s", tc.want, got)
@@ -6571,16 +6571,12 @@ func TestBuildTranscriptItemsPairsParallelTaskResults(t *testing.T) {
 	}, "me:test/model", "bob", 80, "", nil)
 
 	var subs []*subagentItem
-	var read *toolItem
 	for _, it := range built {
 		if b, ok := it.(*subagentItem); ok {
 			subs = append(subs, b)
 		}
-		if tl, ok := it.(*toolItem); ok && tl.name == "ReadFile" {
-			read = tl
-		}
 	}
-	if read == nil || read.result != "FILE CONTENTS" {
+	if read := callNamed(built, "ReadFile"); read == nil || read.result != "FILE CONTENTS" {
 		t.Fatalf("ReadFile block = %+v, want its own result", read)
 	}
 	if len(subs) != 2 {
@@ -6607,19 +6603,15 @@ func TestBuildTranscriptItemsPairsAskInMixedBatch(t *testing.T) {
 	}, "me:test/model", "bob", 80, "", nil)
 
 	var ask *askAnswerItem
-	var read *toolItem
 	for _, it := range built {
 		if a, ok := it.(*askAnswerItem); ok {
 			ask = a
-		}
-		if tl, ok := it.(*toolItem); ok && tl.name == "ReadFile" {
-			read = tl
 		}
 	}
 	if ask == nil || ask.lines[0].answer != "the recursive one" {
 		t.Fatalf("ask block = %+v, want the user's answer", ask)
 	}
-	if read == nil || read.result != "FILE CONTENTS" {
+	if read := callNamed(built, "ReadFile"); read == nil || read.result != "FILE CONTENTS" {
 		t.Fatalf("ReadFile block = %+v, want the file contents", read)
 	}
 }
@@ -6636,20 +6628,10 @@ func TestBuildTranscriptItemsSkipsTodoWrite(t *testing.T) {
 		{Kind: "tool_result", Text: "FILE CONTENTS"},
 	}, "me:test/model", "bob", 80, "", nil)
 
-	var read *toolItem
-	for _, it := range built {
-		tl, ok := it.(*toolItem)
-		if !ok {
-			continue
-		}
-		if tl.name == "TodoWrite" {
-			t.Fatal("TodoWrite should leave no transcript block")
-		}
-		if tl.name == "ReadFile" {
-			read = tl
-		}
+	if callNamed(built, "TodoWrite") != nil {
+		t.Fatal("TodoWrite should leave no transcript block")
 	}
-	if read == nil || read.result != "FILE CONTENTS" {
+	if read := callNamed(built, "ReadFile"); read == nil || read.result != "FILE CONTENTS" {
 		t.Fatalf("ReadFile block = %+v, want its own result", read)
 	}
 }

@@ -891,31 +891,34 @@ func appendToolBlock(items []transcriptItem, t *toolItem) []transcriptItem {
 		}
 		k--
 	}
-	if k == 0 {
-		return append(items, t)
-	}
-	between := items[k:]
-	switch prev := items[k-1].(type) {
-	case *toolGroupItem:
-		prev.members = append(prev.members, between...)
-		prev.add(t)
-		return items[:k]
-	case *toolItem:
-		if groupableTool(prev.name) {
-			g := &toolGroupItem{}
-			g.add(prev)
-			g.members = append(g.members, between...)
+	if k > 0 {
+		if g, ok := items[k-1].(*toolGroupItem); ok {
+			g.members = append(g.members, items[k:]...)
 			g.add(t)
-			return append(items[:k-1], g)
+			return items[:k]
 		}
 	}
-	return append(items, t)
+	g := &toolGroupItem{}
+	g.add(t)
+	return append(items, g)
+}
+
+// appendApproval files an approval in the run its call joined, so it shows under the call once the run opens.
+func appendApproval(items []transcriptItem, line *noticeItem) []transcriptItem {
+	if k := len(items); k > 0 {
+		// A verdict can arrive before its call starts, and then it answers none of a finished run's calls.
+		if g, ok := items[k-1].(*toolGroupItem); ok && g.active() {
+			g.members = append(g.members, line)
+			return items
+		}
+	}
+	return append(items, line)
 }
 
 // toolGroupItem owns its members' layout because lineOwner maps a row to one item index.
 type toolGroupItem struct {
 	tools []*toolItem
-	// members is the run in order, thoughts included; ordinals and the rollup count tools alone.
+	// members is the run in order, thoughts and approvals included; ordinals and the rollup count tools alone.
 	members   []transcriptItem
 	collapsed bool
 	// shown and owners, set by render, map a row to its member so a click finds one call.

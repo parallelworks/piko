@@ -41,6 +41,8 @@ func TestRunningCallDotBlinksUntilTheCallEnds(t *testing.T) {
 	m = tickSpinner(t, m, dotBlinkTicks)
 	next, _ = m.Update(agentToolEndMsg{Name: "Bash", Result: "ok\n"})
 	m = next.(FSModel)
+	openRun(m, 0)
+	m.rebuild()
 	if got := transcriptRow(t, m, "Bash(go test"); !strings.HasPrefix(got, "● Bash(") {
 		t.Errorf("a call that ended in the dark phase = %q, want its dot solid", got)
 	}

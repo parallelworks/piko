@@ -67,14 +67,14 @@ func TestAppendToolBlockGrouping(t *testing.T) {
 	grep := func() *toolItem { return &toolItem{name: "GrepSearch"} }
 	edit := func() *toolItem { return &toolItem{name: "EditFile"} }
 
-	t.Run("a lone call keeps its own block", func(t *testing.T) {
+	t.Run("a lone call starts a run", func(t *testing.T) {
 		got := appendToolBlock(nil, read())
-		if want := []string{"tool:ReadFile"}; !equalStrings(itemTypes(got), want) {
+		if want := []string{"group"}; !equalStrings(itemTypes(got), want) {
 			t.Errorf("items = %v, want %v", itemTypes(got), want)
 		}
 	})
 
-	t.Run("the second call promotes the pair", func(t *testing.T) {
+	t.Run("the second call joins it", func(t *testing.T) {
 		got := appendToolBlock(appendToolBlock(nil, read()), grep())
 		if want := []string{"group+"}; !equalStrings(itemTypes(got), want) {
 			t.Errorf("items = %v, want %v", itemTypes(got), want)
@@ -103,7 +103,7 @@ func TestAppendToolBlockGrouping(t *testing.T) {
 		items := appendToolBlock(nil, read())
 		items = append(items, &assistantItem{raw: "thinking"})
 		items = appendToolBlock(items, grep())
-		want := []string{"tool:ReadFile", "assistant", "tool:GrepSearch"}
+		want := []string{"group", "assistant", "group"}
 		if !equalStrings(itemTypes(items), want) {
 			t.Errorf("items = %v, want %v", itemTypes(items), want)
 		}
@@ -146,6 +146,43 @@ func TestAppendToolBlockGrouping(t *testing.T) {
 		g.collapsed = false
 		if body := ansi.Strip(strings.Join(g.render(80), "\n")); !strings.Contains(body, "Checking the count") {
 			t.Errorf("open run hides the thought:\n%s", body)
+		}
+	})
+
+	t.Run("an approval folds into its call's run", func(t *testing.T) {
+		items := appendToolBlock(nil, read())
+		items = appendDecision(items, serverapi.ToolDecision{By: serverapi.DecisionByAutoReviewer, Status: serverapi.DecisionApproved, Action: "cat a.go"}, false)
+		items = appendToolBlock(items, grep())
+		if want := []string{"group+"}; !equalStrings(itemTypes(items), want) {
+			t.Fatalf("items = %v, want %v", itemTypes(items), want)
+		}
+		if _, ok := items[0].(*toolGroupItem).members[1].(*noticeItem); !ok {
+			t.Errorf("the approval is not under its call: %T", items[0].(*toolGroupItem).members[1])
+		}
+	})
+
+	t.Run("an approval that arrives before its call stays in view", func(t *testing.T) {
+		items := appendToolBlock(nil, &toolItem{name: "ReadFile", done: true})
+		items = appendDecision(items, serverapi.ToolDecision{By: serverapi.DecisionByAutoReviewer, Status: serverapi.DecisionApproved, Action: "cat b.go"}, false)
+		if want := []string{"group", "notice"}; !equalStrings(itemTypes(items), want) {
+			t.Errorf("items = %v, want %v", itemTypes(items), want)
+		}
+	})
+
+	t.Run("an approval that saved rules stays in view", func(t *testing.T) {
+		items := appendToolBlock(nil, read())
+		items = appendDecision(items, serverapi.ToolDecision{By: serverapi.DecisionByUser, Status: serverapi.DecisionApproved, Note: "rules saved for this repository", Action: "cat a.go"}, true)
+		if want := []string{"group", "notice"}; !equalStrings(itemTypes(items), want) {
+			t.Errorf("items = %v, want %v", itemTypes(items), want)
+		}
+	})
+
+	t.Run("a denial stays in view and ends the run", func(t *testing.T) {
+		items := appendToolBlock(nil, read())
+		items = appendDecision(items, serverapi.ToolDecision{By: serverapi.DecisionByAutoReviewer, Status: serverapi.DecisionDenied, Action: "cat a.go"}, false)
+		items = appendToolBlock(items, grep())
+		if want := []string{"group", "notice", "group"}; !equalStrings(itemTypes(items), want) {
+			t.Errorf("items = %v, want %v", itemTypes(items), want)
 		}
 	})
 
@@ -460,6 +497,7 @@ func TestFSClickShowsWholeCommand(t *testing.T) {
 	m.mouseClicks = true
 	m = runTools(t, m, [3]string{"Bash", args, "14"})
 	m.rebuild()
+	m = clickRow(t, m, rowOf(t, m, "Ran 1 shell command"))
 
 	joined := strings.Join(m.transcript.plainLines, "\n")
 	if strings.Contains(joined, "step 20") {
@@ -848,28 +886,27 @@ func TestCollapseChoicesToleratesGrowth(t *testing.T) {
 	c.applyTo(nil, true) // must not panic on an empty transcript
 }
 
-// The ordinal survives a call being folded into a rollup: the call keeps its own
-// choice wherever it now sits. A position among rendered blocks would not — the
-// run takes the call's slot and everything after shifts by one.
-func TestCollapseChoicesSurvivePromotion(t *testing.T) {
+// A run and its first call share an ordinal but keep separate choices, so
+// opening one leaves the other as it was, and a call that joins later takes the default.
+func TestCollapseChoicesKeepRunsAndCallsApart(t *testing.T) {
 	var c collapseChoices
 	c.set(blockRef{ordinal: 0}, false)
 	c.set(blockRef{ordinal: 0, run: true}, false)
 
-	promoted := &toolGroupItem{tools: []*toolItem{
+	run := &toolGroupItem{tools: []*toolItem{
 		{name: "ReadFile"},
 		{name: "GrepSearch"},
 	}}
-	c.applyTo([]transcriptItem{promoted}, true)
+	c.applyTo([]transcriptItem{run}, true)
 
-	if promoted.collapsed {
+	if run.collapsed {
 		t.Error("the run did not take its own choice")
 	}
-	if promoted.tools[0].collapsed {
-		t.Error("the opened call lost its choice when it was folded into the run")
+	if run.tools[0].collapsed {
+		t.Error("the opened call did not take its own choice")
 	}
-	if !promoted.tools[1].collapsed {
-		t.Error("the newly arrived call should keep the default")
+	if !run.tools[1].collapsed {
+		t.Error("the call that joined later should keep the default")
 	}
 }
 
@@ -900,26 +937,33 @@ var oneGrepMore = []HistoryItem{
 // twoCallHistory already holds a run of two groupable calls, i.e. one rollup.
 var twoCallHistory = append(append([]HistoryItem{}, oneReadHistory...), oneGrepMore...)
 
-func loneToolIn(t *testing.T, m FSModel) *toolItem {
-	t.Helper()
-	for _, it := range m.cur().items {
-		if tl, ok := it.(*toolItem); ok {
-			return tl
+// callNamed is the last call named name, whether it stands alone or sits in a run.
+func callNamed(items []transcriptItem, name string) *toolItem {
+	var found *toolItem
+	for _, it := range items {
+		switch v := it.(type) {
+		case *toolItem:
+			if v.name == name {
+				found = v
+			}
+		case *toolGroupItem:
+			for _, tl := range v.tools {
+				if tl.name == name {
+					found = tl
+				}
+			}
 		}
 	}
-	t.Fatalf("no lone tool block: %v", itemTypes(m.cur().items))
-	return nil
+	return found
 }
 
-// The hardest case: the user opens a lone call, then history grows so the
-// rebuild folds it into a rollup. Keying by tool-call ordinal survives that;
-// keying by position among the rendered blocks does not, because the run takes
-// the call's slot and shifts everything after it. The new run is folded, so the
-// body goes off screen with it — but the choice is intact and opening the run
-// brings it straight back.
-func TestReseedKeepsExpansionAcrossPromotion(t *testing.T) {
+// The user opens a run and the call in it, then history grows the run on a
+// reseed, which rebuilds every block from scratch. Keying by tool-call ordinal
+// keeps both choices; the call that arrived takes the default.
+func TestReseedKeepsExpansionAsTheRunGrows(t *testing.T) {
 	m, childAgent := childViewing(t, oneReadHistory)
-	loneToolIn(t, m)
+	rollupIn(t, m)
+	openRun(m, 0)
 	openCall(m, 0)
 	m.rebuild()
 	if !strings.Contains(strings.Join(m.transcript.plainLines, "\n"), "UNIQUEBODY") {
@@ -933,20 +977,14 @@ func TestReseedKeepsExpansionAcrossPromotion(t *testing.T) {
 	m = next.(FSModel)
 
 	g := rollupIn(t, m)
-	if !g.collapsed {
-		t.Error("one opened member expanded the whole run around it")
-	}
-	if g.tools[0].collapsed {
-		t.Error("the opened call was folded into the run and lost its choice")
+	if g.collapsed || g.tools[0].collapsed {
+		t.Errorf("the reseed closed what the user opened: run collapsed=%v, call collapsed=%v", g.collapsed, g.tools[0].collapsed)
 	}
 	if !g.tools[1].collapsed {
 		t.Error("the newly arrived call should keep the default")
 	}
-
-	openRun(m, 0)
-	m.rebuild()
 	if !strings.Contains(strings.Join(m.transcript.plainLines, "\n"), "UNIQUEBODY") {
-		t.Error("opening the run did not bring back the call the user had opened")
+		t.Error("the opened call's body left the screen when the run grew")
 	}
 }
 
@@ -1125,7 +1163,7 @@ func TestResetDropsCollapseChoices(t *testing.T) {
 	m = runTools(t, m, [3]string{"ReadFile", `{"path":"b.go"}`, strings.Repeat("     1\tbody\n", 40)})
 	m.rebuild()
 
-	if !loneToolIn(t, m).collapsed {
+	if !rollupIn(t, m).tools[0].collapsed {
 		t.Error("the new conversation's first call inherited the old one's expansion")
 	}
 }
@@ -1148,7 +1186,7 @@ func TestCompactingReseedDropsStaleChoices(t *testing.T) {
 	next, _ = m.Update(spinner.TickMsg{})
 	m = next.(FSModel)
 
-	if !loneToolIn(t, m).collapsed {
+	if !rollupIn(t, m).tools[0].collapsed {
 		t.Error("a choice recorded before the compaction was applied to a different call")
 	}
 }

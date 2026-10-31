@@ -72,10 +72,19 @@ func (m *FSModel) applyDecision(s *agentSession, d serverapi.ToolDecision) {
 		return
 	}
 	// Not local: the session's history records the verdict, so a reseed draws it under its call instead.
-	s.items = append(s.items, &noticeItem{text: decisionLabel(d, false), style: plainStyle})
+	s.items = appendDecision(s.items, d, false)
 	if m.isActive(s.id) {
 		m.rebuild()
 	}
+}
+
+// appendDecision draws a verdict under its call; only a plain approval folds into the call's run, so denials and grants stay in view.
+func appendDecision(items []transcriptItem, d serverapi.ToolDecision, withRationale bool) []transcriptItem {
+	line := &noticeItem{text: decisionLabel(d, withRationale), style: plainStyle}
+	if d.Status == serverapi.DecisionApproved && d.Note == "" {
+		return appendApproval(items, line)
+	}
+	return append(items, line)
 }
 
 // reviewingWord is the activity line while reviews run, as Codex's footer reads.
