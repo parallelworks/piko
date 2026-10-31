@@ -83,8 +83,7 @@ type Agent struct {
 	// turnHold, when set, keeps a model, effort or allocation change for the
 	// turn boundary. Only the daemon installs it: a change landing mid-turn
 	// would switch models under the request in flight.
-	turnHold      turnSettingsHold
-	onModelChange func(string)
+	turnHold turnSettingsHold
 	// allowMu serializes allowlist edits: each reads the rules and swaps in a
 	// new list, so two at once, such as an "always allow" answer and a
 	// /permissions edit mid-turn, would drop one.
@@ -143,16 +142,18 @@ type Agent struct {
 	// kept so /skills reload re-scans commands and skills under the same approval.
 	defsWorkspace string
 
-	mcpManager     *mcpclient.Manager              // nil when no MCP servers are configured
-	mcpMu          sync.Mutex                      // guards mcpTools, mcpPrompts, mcpStatus, and the tools-registry swap
-	mcpTools       []ToolImpl                      // tools discovered from MCP servers, reused across registry rebuilds
-	mcpPrompts     map[string][]mcpclient.Prompt   // prompts discovered from MCP servers, invocable as slash commands
-	mcpStatus      map[string]*serverapi.MCPServer // per-server connection state for /mcp
-	mcpGen         map[string]int                  // per-server action counter; a stale reconnect won't override a newer action
-	mcpConnMu      map[string]*sync.Mutex          // per-server dial+apply lock (guarded by mcpMu); a stale path can only close its own session
-	mcpInitDone    chan struct{}                   // closed when the initial MCP connect round finishes; nil when no servers
-	mcpReadyOnce   sync.Once                       // guards closing mcpInitDone exactly once
-	mcpConnectOnce sync.Once
+	mcpManager       *mcpclient.Manager              // nil when no MCP servers are configured
+	mcpMu            sync.Mutex                      // guards mcpTools, mcpPrompts, mcpStatus, and the tools-registry swap
+	mcpTools         []ToolImpl                      // tools discovered from MCP servers, reused across registry rebuilds
+	mcpPrompts       map[string][]mcpclient.Prompt   // prompts discovered from MCP servers, invocable as slash commands
+	mcpStatus        map[string]*serverapi.MCPServer // per-server connection state for /mcp
+	mcpGen           map[string]int                  // per-server action counter; a stale reconnect won't override a newer action
+	mcpConnMu        map[string]*sync.Mutex          // per-server dial+apply lock (guarded by mcpMu); a stale path can only close its own session
+	mcpInitDone      chan struct{}                   // closed when the initial MCP connect round finishes; nil when no servers
+	mcpReadyOnce     sync.Once                       // guards closing mcpInitDone exactly once
+	mcpConnectOnce   sync.Once
+	mcpStatusChanged mcpStatusFunc
+	mcpPending       map[string]mcpclient.ServerResult
 
 	fileListMu sync.Mutex
 	fileList   []string  // cached workspace file list for the @ picker
@@ -466,6 +467,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 	// surface via the status callback and /mcp, never to the TUI-corrupting stderr.
 	if len(cfg.MCPServers) > 0 {
 		a.mcpManager = mcpclient.NewManager(cfg.MCPServers, nil)
+		a.mcpManager.OnChange = a.refreshMCPServer
 		a.mcpManager.Dir = cfg.Workspace
 		a.mcpInitDone = make(chan struct{})
 		a.mcpGen = make(map[string]int, len(cfg.MCPServers))
@@ -536,6 +538,9 @@ const mcpTurnReadyWait = 3 * time.Second
 // then retries any failed servers with backoff, registering tools and reporting
 // status as servers come online.
 func (a *Agent) ConnectMCPBackground(ctx context.Context, onStatus mcpStatusFunc) {
+	a.mcpMu.Lock()
+	a.mcpStatusChanged = onStatus
+	a.mcpMu.Unlock()
 	if a.mcpManager == nil {
 		a.markMCPReady()
 		return
@@ -544,6 +549,35 @@ func (a *Agent) ConnectMCPBackground(ctx context.Context, onStatus mcpStatusFunc
 		failed := a.connectMCPOnce(ctx, onStatus)
 		a.retryMCP(ctx, failed, onStatus)
 	}()
+}
+
+func (a *Agent) refreshMCPServer(result mcpclient.ServerResult) {
+	a.mcpMu.Lock()
+	info := a.mcpStatus[result.Server]
+	if info == nil || info.Disabled || !a.mcpManager.Current(result) {
+		a.mcpMu.Unlock()
+		return
+	}
+	if !info.Connected || info.Connecting {
+		if a.mcpPending == nil {
+			a.mcpPending = map[string]mcpclient.ServerResult{}
+		}
+		a.mcpPending[result.Server] = result
+		a.mcpMu.Unlock()
+		return
+	}
+	if result.Err != nil {
+		info.Err = result.Err.Error()
+	} else {
+		a.applyMCPResultLocked(result.Server, result)
+	}
+	// A failed refresh keeps the server's previous catalog, so report what stays registered.
+	tools, prompts := len(info.Tools), len(info.Prompts)
+	onStatus := a.mcpStatusChanged
+	a.mcpMu.Unlock()
+	if onStatus != nil {
+		onStatus(result.Server, tools, prompts, result.Err)
+	}
 }
 
 // connectMCPOnce runs one guarded connect attempt per server concurrently,
@@ -635,6 +669,7 @@ func (a *Agent) connectServerGuarded(ctx context.Context, name string, gen int, 
 		return mcpclient.ServerResult{Server: name}, false // superseded before dialing
 	}
 	r = a.mcpManager.ConnectServer(ctx, name)
+	statusErr := r.Err
 
 	a.mcpMu.Lock()
 	stale := a.mcpGen[name] != gen
@@ -642,7 +677,7 @@ func (a *Agent) connectServerGuarded(ctx context.Context, name string, gen int, 
 		stale = true // disabled while dialing; don't silently re-enable
 	}
 	if !stale {
-		a.applyMCPResultLocked(name, r)
+		r, statusErr = a.applyMCPConnectionLocked(name, r)
 	}
 	a.mcpMu.Unlock()
 
@@ -653,9 +688,27 @@ func (a *Agent) connectServerGuarded(ctx context.Context, name string, gen int, 
 		return r, false
 	}
 	if onStatus != nil {
-		onStatus(name, len(r.Tools), len(r.Prompts), r.Err)
+		onStatus(name, len(r.Tools), len(r.Prompts), statusErr)
 	}
 	return r, true
+}
+
+func (a *Agent) applyMCPConnectionLocked(name string, r mcpclient.ServerResult) (mcpclient.ServerResult, error) {
+	statusErr := r.Err
+	a.applyMCPResultLocked(name, r)
+	if pending, ok := a.mcpPending[name]; ok {
+		delete(a.mcpPending, name)
+		if r.Err == nil && pending.SameConnection(r) && a.mcpManager.Current(pending) {
+			if pending.Err == nil {
+				r = pending
+				a.applyMCPResultLocked(name, r)
+			} else {
+				a.mcpStatus[name].Err = pending.Err.Error()
+				statusErr = pending.Err
+			}
+		}
+	}
+	return r, statusErr
 }
 
 // MCPServers returns the state of every configured MCP server, sorted by name, for the /mcp browser.
@@ -682,13 +735,18 @@ func (a *Agent) applyMCPResultLocked(name string, r mcpclient.ServerResult) {
 		// Replace any prior registration for this server; appending would leave
 		// duplicates (and possibly closed-session tools) after a connect race.
 		prefix := permissions.MCPToolPrefix + name + "__"
+		replaced := make(map[string]bool, len(r.Tools))
+		for _, t := range r.Tools {
+			replaced[t.Name()] = true
+		}
+		// Tools that survive a catalog refresh are overwritten in place, so a concurrent lookup never misses them.
 		var stale []string
 		kept := a.mcpTools[:0]
 		for _, t := range a.mcpTools {
-			if strings.HasPrefix(t.Name(), prefix) {
-				stale = append(stale, t.Name())
-			} else {
+			if !strings.HasPrefix(t.Name(), prefix) {
 				kept = append(kept, t)
+			} else if !replaced[t.Name()] {
+				stale = append(stale, t.Name())
 			}
 		}
 		a.mcpTools = kept
@@ -697,7 +755,7 @@ func (a *Agent) applyMCPResultLocked(name string, r mcpclient.ServerResult) {
 		impls := make([]ToolImpl, len(r.Tools))
 		infos := make([]serverapi.MCPTool, len(r.Tools))
 		for i, t := range r.Tools {
-			impls[i] = t
+			impls[i] = wrapMCPTool(t)
 			full := t.Name()
 			infos[i] = serverapi.MCPTool{
 				Name:        strings.TrimPrefix(full, "mcp__"+name+"__"),
@@ -746,6 +804,7 @@ func (a *Agent) nextMCPGen(name string) int {
 	a.mcpMu.Lock()
 	defer a.mcpMu.Unlock()
 	a.mcpGen[name]++
+	delete(a.mcpPending, name)
 	return a.mcpGen[name]
 }
 
@@ -2191,6 +2250,7 @@ func (a *Agent) executeToolCall(ctx context.Context, tc parallelworks.ToolCall) 
 	return toolCallOutcome{
 		text:            toolResult.Text,
 		images:          toolResult.Images,
+		isError:         toolResult.IsError,
 		skillActivation: toolResult.skillActivation,
 		endTurn:         toolResult.EndTurn,
 		endReason:       toolResult.EndReason,
@@ -2274,6 +2334,9 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 			Role:       "tool",
 			Content:    multimodalContent(outcomes[i].text, outcomes[i].images),
 			ToolCallID: tc.ID,
+		}
+		if outcomes[i].isError {
+			setMessageProperty(&message, "claude_tool_error", true)
 		}
 		if rec := outcomes[i].skillActivation; rec != nil {
 			markSkillActivationMessage(&message, rec.Marker)
@@ -2668,9 +2731,6 @@ func (a *Agent) SetModel(model string) {
 		a.usage.SetContextLimit(ContextWindowFor(seeded), seeded == 0)
 		a.modelMetadataMu.Unlock()
 		a.refreshLiveContextEstimate()
-		if a.onModelChange != nil {
-			a.onModelChange(model)
-		}
 	}
 	a.notifyConfigChange("model", "model", old, model)
 }

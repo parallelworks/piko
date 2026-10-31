@@ -2,6 +2,7 @@ package code
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -228,6 +229,12 @@ func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudec
 			outcome, skip := a.skipCall(stop)
 			if !skip {
 				outcome = a.executeToolCall(withSendNowSlot(ctx, a), call)
+				if len(request.RuntimeInput) > 0 && !claudecode.ToolInputsEqual(request.Input, request.RuntimeInput) {
+					if exact := claudecode.ToolInputNumberContext(request.Input); exact != "" {
+						capped := registry.limitToolResult(name, ToolResult{Text: outcome.text + "\n\n" + exact, Images: outcome.images})
+						outcome.text, outcome.images = capped.Text, capped.Images
+					}
+				}
 				if name != "Task" && outcome.stopsTurn {
 					stateMu.Lock()
 					stopped = &outcome
@@ -245,6 +252,29 @@ func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudec
 		}})
 	}
 	return cfg
+}
+
+func claudeCatalogDigest(tools []claudecode.Tool) [32]byte {
+	type definition struct {
+		Name        string
+		Description string
+		Parameters  map[string]any
+	}
+	definitions := make([]definition, 0, len(tools))
+	for _, tool := range tools {
+		definitions = append(definitions, definition{tool.Name, tool.Description, tool.Parameters})
+	}
+	slices.SortFunc(definitions, func(a, b definition) int { return strings.Compare(a.Name, b.Name) })
+	data, _ := json.Marshal(definitions)
+	return sha256.Sum256(data)
+}
+
+func (a *Agent) claudeCatalogChanged(digest [32]byte) bool {
+	var tools []claudecode.Tool
+	for _, tool := range a.currentTools().snapshot() {
+		tools = append(tools, claudecode.Tool{Name: tool.Name(), Description: tool.Description(), Parameters: tool.Parameters()})
+	}
+	return digest != claudeCatalogDigest(tools)
 }
 
 func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
@@ -394,12 +424,24 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		claudeID = uuid.NewString()
 	}
 	a.headerMu.Unlock()
+	wireNames := map[string]string{}
+	nativeToolName := func(name string) string {
+		if canonical, found := wireNames[name]; found {
+			return canonical
+		}
+		return claudeToolName(name)
+	}
 	started := map[string]bool{}
 	toolNames := map[string]string{}
 	decisions := map[string]claudecode.Decision{}
 	outcomes := map[string]toolCallOutcome{}
 	recorded := map[string]bool{}
-	declared := map[string]bool{}
+	declared := map[string]parallelworks.ToolCall{}
+	streamedInputs := map[string]*strings.Builder{}
+	streamedBlocks := map[int]string{}
+	streamedNames := map[string]string{}
+	initialInputs := map[string]json.RawMessage{}
+	boundInput := map[string]bool{}
 	changed := make(chan struct{})
 	var assistantSeq, boundarySeq int
 	var lastAssistant string
@@ -418,7 +460,8 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			}
 			for _, call := range boundary.Calls {
 				if boundary.Event == "PreToolUse" {
-					ready = ready && declared[call.ID]
+					_, found := declared[call.ID]
+					ready = ready && found
 				} else {
 					ready = ready && recorded[call.ID]
 				}
@@ -447,7 +490,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 	startTool := func(id, name, args string) {
 		mu.Lock()
 		defer mu.Unlock()
-		toolNames[id] = claudeToolName(name)
+		toolNames[id] = nativeToolName(name)
 		if !started[id] {
 			started[id] = true
 			if emitsTool(toolNames[id]) {
@@ -489,6 +532,10 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		}
 		mu.Unlock()
 	})
+	for _, tool := range cfg.MCPTools {
+		wireNames[claudecode.ToolName(tool.Name)] = tool.Name
+	}
+	catalogDigest := claudeCatalogDigest(cfg.MCPTools)
 	accountCfg, accountErr := claudecode.AccountConfig(a.ClaudeAccount(), false)
 	if accountErr != nil {
 		return "", false, accountErr
@@ -550,7 +597,29 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		if stopped != nil {
 			return claudecode.Decision{Behavior: "deny", Message: stopped.text, Stop: true}, nil
 		}
-		d, err := a.claudePermission(ctx, request)
+		mu.Lock()
+		call := declared[request.ID]
+		bound := boundInput[request.ID]
+		mu.Unlock()
+		original := json.RawMessage(call.Function.Arguments)
+		matches := claudecode.ToolInputsEqual(original, request.Input)
+		if !matches {
+			runtimeInput, err := claudecode.RuntimeToolInput(original)
+			matches = err == nil && claudecode.ToolInputsEqual(runtimeInput, request.Input)
+		}
+		var err error
+		if !bound || call.Function.Name != nativeToolName(request.Name) || !matches {
+			d = claudecode.Decision{Behavior: "deny", Message: "Claude Code changed or omitted the original streamed tool request; no action was executed. Update Claude Code before retrying."}
+			emit.warning(d.Message)
+		} else {
+			exact := request
+			exact.Input = original
+			d, err = a.claudePermission(ctx, exact)
+			if err == nil && d.Behavior == "allow" {
+				d.UpdatedInput = request.Input
+				d.ExecutionInput = original
+			}
+		}
 		if a.drainModeNotice() != "" {
 			d.Context = a.claudeModeInstructions()
 		}
@@ -586,7 +655,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			mu.Lock()
 			for _, request := range request.Calls {
 				ids = append(ids, request.ID)
-				calls = append(calls, parallelworks.ToolCall{ID: new(request.ID), Function: parallelworks.FunctionCall{Name: claudeToolName(request.Name), Arguments: string(request.Input)}})
+				calls = append(calls, parallelworks.ToolCall{ID: new(request.ID), Function: parallelworks.FunctionCall{Name: nativeToolName(request.Name), Arguments: string(request.Input)}})
 				completed = append(completed, outcomes[request.ID])
 			}
 			key := strings.Join(ids, "\x00")
@@ -597,6 +666,13 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			boundarySeq = assistantSeq
 			mu.Unlock()
 			reason, stop, _ = a.finishToolBatch(boundaryCtx, calls, completed, emit)
+			if a.claudeCatalogChanged(catalogDigest) {
+				again = !stop
+				contextChanged = true
+				if !stop {
+					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder("The available tools changed. Continue the existing task using the current tool catalog and the completed tool results above.")})
+				}
+			}
 			defer func() { batches[key] = claudecode.Decision{Stop: stop || again} }()
 		} else {
 			// As in the native loop, only direction asks for another request once a reply ends.
@@ -670,6 +746,22 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		}
 		switch event.Type {
 		case "stream_event":
+			switch event.Event.Type {
+			case "message_start":
+				clear(streamedBlocks)
+			case "content_block_start":
+				block := event.Event.ContentBlock
+				if block.Type == "tool_use" {
+					streamedBlocks[event.Event.Index] = block.ID
+					streamedNames[block.ID] = block.Name
+					initialInputs[block.ID] = block.Input
+					streamedInputs[block.ID] = new(strings.Builder)
+				}
+			case "content_block_delta":
+				if builder := streamedInputs[streamedBlocks[event.Event.Index]]; builder != nil && event.Event.Delta.Type == "input_json_delta" {
+					builder.WriteString(event.Event.Delta.PartialJSON)
+				}
+			}
 			if event.Event.Type == "content_block_delta" {
 				if continuation || skillActivationMessageMarker(*userMessage) == "" {
 					acceptPrompt()
@@ -694,8 +786,21 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 				case "text":
 					text.WriteString(block.Text)
 				case "tool_use":
-					startTool(block.ID, block.Name, string(block.Input))
-					calls = append(calls, parallelworks.ToolCall{ID: new(block.ID), Type: new("function"), Function: parallelworks.FunctionCall{Name: claudeToolName(block.Name), Arguments: string(claudeToolInput(block.Name, block.Input))}})
+					input := block.Input
+					name := block.Name
+					original := initialInputs[block.ID]
+					if builder := streamedInputs[block.ID]; builder != nil && builder.Len() > 0 {
+						original = json.RawMessage(builder.String())
+					}
+					if json.Valid(original) {
+						input = original
+						name = streamedNames[block.ID]
+						mu.Lock()
+						boundInput[block.ID] = true
+						mu.Unlock()
+					}
+					startTool(block.ID, name, string(input))
+					calls = append(calls, parallelworks.ToolCall{ID: new(block.ID), Type: new("function"), Function: parallelworks.FunctionCall{Name: nativeToolName(name), Arguments: string(claudeToolInput(name, input))}})
 				}
 			}
 			if len(calls) > 0 {
@@ -713,7 +818,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			}
 			mu.Lock()
 			for _, call := range calls {
-				declared[toolUseID(call)] = true
+				declared[toolUseID(call)] = call
 			}
 			assistantSeq++
 			lastAssistant = text.String()

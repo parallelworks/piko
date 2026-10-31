@@ -41,11 +41,14 @@ type Manager struct {
 	// Dir is the working directory stdio servers spawn in. The process cwd is
 	// wrong for them under the daemon, whose cwd is wherever `daemon start`
 	// ran; empty falls back to the process cwd.
-	Dir string
+	Dir      string
+	OnChange func(ServerResult)
 
-	mu       sync.Mutex // guards sessions
-	sessions map[string]*mcp.ClientSession
-	closed   bool
+	mu        sync.Mutex // guards sessions
+	sessions  map[string]*mcp.ClientSession
+	closed    bool
+	refreshMu map[*mcp.ClientSession]*sync.Mutex
+	dirty     sync.Map
 }
 
 // ServerResult reports the outcome of connecting to one MCP server.
@@ -54,6 +57,7 @@ type ServerResult struct {
 	Tools   []Tool
 	Prompts []Prompt
 	Err     error
+	session *mcp.ClientSession
 }
 
 // NewManager returns a Manager for the given servers. logf receives non-fatal
@@ -62,7 +66,7 @@ func NewManager(servers map[string]settings.MCPServerConfig, logf func(format st
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	return &Manager{servers: servers, logf: logf, sessions: map[string]*mcp.ClientSession{}}
+	return &Manager{servers: servers, logf: logf, sessions: map[string]*mcp.ClientSession{}, refreshMu: map[*mcp.ClientSession]*sync.Mutex{}}
 }
 
 // Names returns the configured server names.
@@ -81,7 +85,13 @@ func (m *Manager) ConnectServer(ctx context.Context, name string) ServerResult {
 	if !ok {
 		return ServerResult{Server: name, Err: fmt.Errorf("unknown MCP server %q", name)}
 	}
-	session, tools, prompts, err := m.connectOne(ctx, name, cfg)
+	transport, err := buildTransport(ctx, cfg, m.Dir)
+	if err != nil {
+		return ServerResult{Server: name, Err: err}
+	}
+	ctx, cancel := context.WithTimeout(ctx, connectTimeoutFor(cfg))
+	defer cancel()
+	session, tools, prompts, err := m.connectTransport(ctx, name, transport)
 	if err != nil {
 		m.logf("mcp: server %q unavailable: %v", name, err)
 		return ServerResult{Server: name, Err: err}
@@ -90,14 +100,39 @@ func (m *Manager) ConnectServer(ctx context.Context, name string) ServerResult {
 	if m.closed {
 		m.mu.Unlock()
 		_ = session.Close()
+		m.dirty.Delete(session)
 		return ServerResult{Server: name, Err: errors.New("mcp manager closed")}
 	}
-	if old := m.sessions[name]; old != nil {
-		_ = old.Close() // replace any prior session (e.g. on reconnect)
-	}
+	old := m.sessions[name]
+	delete(m.refreshMu, old)
 	m.sessions[name] = session
+	lock := new(sync.Mutex)
+	m.refreshMu[session] = lock
 	m.mu.Unlock()
-	return ServerResult{Server: name, Tools: tools, Prompts: prompts}
+	if old != nil {
+		_ = old.Close()
+		m.dirty.Delete(old)
+	}
+	lock.Lock()
+	if _, changed := m.dirty.LoadAndDelete(session); changed {
+		tools, err = listTools(ctx, session, name)
+		if err == nil {
+			prompts = listPrompts(ctx, session, name)
+		}
+	}
+	lock.Unlock()
+	if err != nil {
+		m.mu.Lock()
+		if m.sessions[name] == session {
+			delete(m.sessions, name)
+			delete(m.refreshMu, session)
+		}
+		m.mu.Unlock()
+		_ = session.Close()
+		m.dirty.Delete(session)
+		return ServerResult{Server: name, Err: err}
+	}
+	return ServerResult{Server: name, Tools: tools, Prompts: prompts, session: session}
 }
 
 // CloseServer closes and forgets one server's session; used by disable/reconnect.
@@ -105,49 +140,100 @@ func (m *Manager) CloseServer(name string) error {
 	m.mu.Lock()
 	s := m.sessions[name]
 	delete(m.sessions, name)
+	delete(m.refreshMu, s)
 	m.mu.Unlock()
 	if s != nil {
-		return s.Close()
+		err := s.Close()
+		m.dirty.Delete(s)
+		return err
 	}
 	return nil
 }
 
-func (m *Manager) connectOne(ctx context.Context, name string, cfg settings.MCPServerConfig) (*mcp.ClientSession, []Tool, []Prompt, error) {
-	transport, err := buildTransport(ctx, cfg, m.Dir)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	// Bound connect+list; the session keeps running after this returns, so
-	// cancelling the timeout does not close it.
-	ctx, cancel := context.WithTimeout(ctx, connectTimeoutFor(cfg))
-	defer cancel()
-	return m.connectTransport(ctx, name, transport)
-}
-
 // connectTransport connects to one server, then lists and wraps its tools and prompts.
 func (m *Manager) connectTransport(ctx context.Context, name string, transport mcp.Transport) (*mcp.ClientSession, []Tool, []Prompt, error) {
-	client := mcp.NewClient(&mcp.Implementation{Name: "pw-code", Version: "1.0.0"}, nil)
+	client := mcp.NewClient(&mcp.Implementation{Name: "pw-code", Version: "1.0.0"}, &mcp.ClientOptions{
+		ToolListChangedHandler: func(ctx context.Context, request *mcp.ToolListChangedRequest) {
+			m.catalogChanged(ctx, name, request.Session)
+		},
+		PromptListChangedHandler: func(ctx context.Context, request *mcp.PromptListChangedRequest) {
+			m.catalogChanged(ctx, name, request.Session)
+		},
+	})
 	session, err := client.Connect(ctx, transport, nil)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("connect: %w", err)
 	}
-	list, err := session.ListTools(ctx, nil)
+	tools, err := listTools(ctx, session, name)
 	if err != nil {
 		_ = session.Close()
-		return nil, nil, nil, fmt.Errorf("list tools: %w", err)
-	}
-
-	tools := make([]Tool, 0, len(list.Tools))
-	for _, t := range list.Tools {
-		tools = append(tools, &mcpTool{
-			session:  session,
-			server:   name,
-			toolName: t.Name,
-			desc:     t.Description,
-			schema:   toSchemaMap(t.InputSchema),
-		})
+		m.dirty.Delete(session)
+		return nil, nil, nil, err
 	}
 	return session, tools, listPrompts(ctx, session, name), nil
+}
+
+func listTools(ctx context.Context, session *mcp.ClientSession, name string) ([]Tool, error) {
+	var tools []Tool
+	for tool, err := range session.Tools(ctx, nil) {
+		if err != nil {
+			return nil, fmt.Errorf("list tools: %w", err)
+		}
+		tools = append(tools, &mcpTool{
+			session: session, server: name, toolName: tool.Name,
+			desc: tool.Description, schema: toSchemaMap(tool.InputSchema),
+		})
+	}
+	return tools, nil
+}
+
+func (m *Manager) Current(result ServerResult) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return !m.closed && result.session != nil && m.sessions[result.Server] == result.session
+}
+
+func (result ServerResult) SameConnection(other ServerResult) bool {
+	return result.session != nil && result.session == other.session
+}
+
+func (m *Manager) catalogChanged(ctx context.Context, name string, session *mcp.ClientSession) {
+	m.mu.Lock()
+	closed := m.closed
+	m.mu.Unlock()
+	if closed {
+		return
+	}
+	m.dirty.Store(session, true)
+	// The SDK handles a session's notifications one at a time, so listing inline would hold back everything the server sends next.
+	go m.refresh(context.WithoutCancel(ctx), name, session)
+}
+
+func (m *Manager) refresh(ctx context.Context, name string, session *mcp.ClientSession) {
+	m.mu.Lock()
+	lock := m.refreshMu[session]
+	m.mu.Unlock()
+	if lock == nil {
+		return
+	}
+	lock.Lock()
+	defer lock.Unlock()
+	if _, changed := m.dirty.LoadAndDelete(session); !changed {
+		return // an earlier refresh or ConnectServer already listed after this notification
+	}
+	result := ServerResult{Server: name, session: session}
+	if !m.Current(result) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, connectTimeoutFor(m.servers[name]))
+	defer cancel()
+	result.Tools, result.Err = listTools(ctx, session, name)
+	if result.Err == nil {
+		result.Prompts = listPrompts(ctx, session, name)
+	}
+	if m.OnChange != nil && m.Current(result) {
+		m.OnChange(result)
+	}
 }
 
 // Close shuts down every open session; safe to call when nothing connected.
@@ -155,6 +241,7 @@ func (m *Manager) Close() error {
 	m.mu.Lock()
 	sessions := m.sessions
 	m.sessions = map[string]*mcp.ClientSession{}
+	m.refreshMu = map[*mcp.ClientSession]*sync.Mutex{}
 	m.closed = true
 	m.mu.Unlock()
 
@@ -163,6 +250,7 @@ func (m *Manager) Close() error {
 		if err := s.Close(); err != nil {
 			errs = append(errs, err)
 		}
+		m.dirty.Delete(s)
 	}
 	return errors.Join(errs...)
 }

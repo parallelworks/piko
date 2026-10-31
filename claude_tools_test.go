@@ -21,9 +21,10 @@ import (
 )
 
 type claudeFixtureCall struct {
-	Name   string          `json:"name"`
-	Input  json.RawMessage `json:"input"`
-	Replay bool            `json:"replay,omitempty"`
+	Name      string          `json:"name"`
+	Input     json.RawMessage `json:"input"`
+	Replay    bool            `json:"replay,omitempty"`
+	HookInput json.RawMessage `json:"hook_input,omitempty"`
 }
 
 func runClaudeSharedToolsFixture(ctx context.Context, encoded string) (bool, error) {
@@ -46,15 +47,27 @@ func runClaudeSharedToolsFixture(ctx context.Context, encoded string) (bool, err
 	defer session.Close()
 	var blocks []map[string]any
 	for i, call := range calls {
-		blocks = append(blocks, map[string]any{"type": "tool_use", "id": fmt.Sprintf("shared-%d-%d", os.Getpid(), i), "name": claudecode.ToolPrefix + call.Name, "input": call.Input})
+		blocks = append(blocks, map[string]any{"type": "tool_use", "id": fmt.Sprintf("shared-%d-%d", os.Getpid(), i), "name": claudecode.ToolName(call.Name), "input": call.Input})
+	}
+	for i, block := range blocks {
+		if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "stream_event", "event": map[string]any{"type": "content_block_start", "index": i, "content_block": block}}); err != nil {
+			return false, err
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "stream_event", "event": map[string]any{"type": "content_block_delta", "index": i, "delta": map[string]any{"type": "input_json_delta", "partial_json": string(calls[i].Input)}}}); err != nil {
+			return false, err
+		}
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "assistant", "message": map[string]any{"content": blocks}}); err != nil {
 		return false, err
 	}
 	for i, call := range calls {
 		id := blocks[i]["id"].(string)
-		name := claudecode.ToolPrefix + call.Name
-		input, _ := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "tool_use_id": id, "tool_name": name, "tool_input": call.Input})
+		name := claudecode.ToolName(call.Name)
+		hookInput := call.Input
+		if len(call.HookInput) > 0 {
+			hookInput = call.HookInput
+		}
+		input, _ := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "tool_use_id": id, "tool_name": name, "tool_input": hookInput})
 		var approval bytes.Buffer
 		if err := claudecode.ForwardHook(ctx, bytes.NewReader(input), &approval); err != nil {
 			return false, err
@@ -79,7 +92,7 @@ func runClaudeSharedToolsFixture(ctx context.Context, encoded string) (bool, err
 				attempts++
 			}
 			for range attempts {
-				result, err = session.CallTool(ctx, &mcp.CallToolParams{Name: call.Name, Arguments: args, Meta: mcp.Meta{"claudecode/toolUseId": id}})
+				result, err = session.CallTool(ctx, &mcp.CallToolParams{Name: strings.TrimPrefix(claudecode.ToolName(call.Name), claudecode.ToolPrefix), Arguments: args, Meta: mcp.Meta{"claudecode/toolUseId": id}})
 				if err != nil {
 					return false, err
 				}
@@ -114,7 +127,7 @@ func runClaudeSharedToolsFixture(ctx context.Context, encoded string) (bool, err
 	}
 	var batch []map[string]any
 	for i, call := range calls {
-		batch = append(batch, map[string]any{"tool_name": claudecode.ToolPrefix + call.Name, "tool_use_id": blocks[i]["id"], "tool_input": call.Input})
+		batch = append(batch, map[string]any{"tool_name": claudecode.ToolName(call.Name), "tool_use_id": blocks[i]["id"], "tool_input": call.Input})
 	}
 	input, err := json.Marshal(map[string]any{"hook_event_name": "PostToolBatch", "tool_calls": batch})
 	if err != nil {

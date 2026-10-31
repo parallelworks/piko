@@ -37,8 +37,9 @@ type ImageAttachment struct {
 // can view. Text-only tools are wrapped by the registry via TextResult; image
 // content is populated by image-returning tools (see #16724).
 type ToolResult struct {
-	Text   string
-	Images []ImageAttachment
+	Text    string
+	Images  []ImageAttachment
+	IsError bool
 	// EndTurn is set when a PreToolUse/PostToolUse hook returned continue:false;
 	// the turn ends with EndReason once the batch's calls finish.
 	EndTurn   bool
@@ -511,7 +512,11 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 	// Cap oversized output first, then let PostToolUse see the capped text; the
 	// PreToolUse context is prepended afterwards for the model only.
 	result = r.limitToolResult(call.Function.Name, result)
-	result = r.postToolUse(ctx, name, useID, args, result)
+	if result.IsError {
+		r.hooks.DispatchAsync(hooks.PostToolUseFailure, hooks.PostToolUseFailureInput(name, useID, args, truncateForHook(result.Text)))
+	} else {
+		result = r.postToolUse(ctx, name, useID, args, result)
+	}
 	result.Text = prependContext(result.Text, preContext)
 	result.HookNotices = append(preNotices, result.HookNotices...)
 	return result, nil

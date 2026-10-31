@@ -1025,25 +1025,17 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			ls.emit(serverapi.StreamEvent{Type: "notice", Content: "hook: " + n})
 		}
 	}
-	connectMCP := sync.OnceFunc(func() {
-		agent.ConnectMCPBackground(sessionCtx, func(server string, toolCount, promptCount int, err error) {
-			// Typed so clients re-merge the prompt palette and update the /mcp
-			// browser off it; the human-readable line rides along for watchers that
-			// render only text.
-			status := serverapi.MCPStatus{Server: server, Tools: toolCount, Prompts: promptCount}
-			if err != nil {
-				status.Err = err.Error()
-				ls.emit(serverapi.StreamEvent{Type: "warning", Content: fmt.Sprintf("mcp %s: %v", server, err)})
-			}
-			ls.emit(serverapi.StreamEvent{Type: serverapi.EventMCPStatus, Mcp: &status})
-		})
-	})
-	agent.onModelChange = func(model string) {
-		if !isClaudeModel(model) {
-			connectMCP()
+	agent.ConnectMCPBackground(sessionCtx, func(server string, toolCount, promptCount int, err error) {
+		// Typed so clients re-merge the prompt palette and update the /mcp
+		// browser off it; the human-readable line rides along for watchers that
+		// render only text.
+		status := serverapi.MCPStatus{Server: server, Tools: toolCount, Prompts: promptCount}
+		if err != nil {
+			status.Err = err.Error()
+			ls.emit(serverapi.StreamEvent{Type: "warning", Content: fmt.Sprintf("mcp %s: %v", server, err)})
 		}
-	}
-	agent.onModelChange(model)
+		ls.emit(serverapi.StreamEvent{Type: serverapi.EventMCPStatus, Mcp: &status})
+	})
 
 	s.mu.Lock()
 	if s.closed {

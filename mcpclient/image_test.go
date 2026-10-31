@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestExecuteContentPreservesMCPImages(t *testing.T) {
+func TestExecuteResultPreservesMCPImages(t *testing.T) {
 	ctx := t.Context()
 	server := mcp.NewServer(&mcp.Implementation{Name: "images", Version: "1"}, nil)
 	data := []byte("image bytes")
@@ -27,10 +27,27 @@ func TestExecuteContentPreservesMCPImages(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = clientSession.Close() })
 	tool := &mcpTool{session: clientSession, server: "images", toolName: "render"}
-	text, images, err := tool.ExecuteContent(ctx, nil)
+	result, err := tool.ExecuteResult(ctx, nil)
 	require.NoError(t, err)
-	require.Equal(t, "Rendered", text)
-	require.Len(t, images, 1)
-	require.Equal(t, "image/png", images[0].Mime)
-	require.Equal(t, data, images[0].Data)
+	require.Equal(t, "Rendered", result.Text)
+	require.Equal(t, [][]byte{data}, result.Images)
+}
+
+func TestExecuteResultDoesNotRepeatStructuredContentAlreadyInText(t *testing.T) {
+	ctx := t.Context()
+	server := mcp.NewServer(&mcp.Implementation{Name: "structured", Version: "1"}, nil)
+	text := "{\n  \"name\": \"entry\",\n  \"id\": 7\n}"
+	server.AddTool(&mcp.Tool{Name: "lookup", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}, StructuredContent: map[string]any{"id": 7, "name": "entry"}}, nil
+	})
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Connect(ctx, serverTransport, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = serverSession.Close() })
+	clientSession, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(ctx, clientTransport, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = clientSession.Close() })
+	result, err := (&mcpTool{session: clientSession, server: "structured", toolName: "lookup"}).ExecuteResult(ctx, nil)
+	require.NoError(t, err)
+	require.Equal(t, text, result.Text)
 }

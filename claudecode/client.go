@@ -19,11 +19,12 @@ import (
 )
 
 type Decision struct {
-	Behavior     string          `json:"behavior"`
-	Message      string          `json:"message,omitempty"`
-	UpdatedInput json.RawMessage `json:"updatedInput,omitempty"`
-	Stop         bool            `json:"-"`
-	Context      string          `json:"-"`
+	Behavior       string          `json:"behavior"`
+	Message        string          `json:"message,omitempty"`
+	UpdatedInput   json.RawMessage `json:"updatedInput,omitempty"`
+	ExecutionInput json.RawMessage `json:"-"`
+	Stop           bool            `json:"-"`
+	Context        string          `json:"-"`
 }
 
 type Tool struct {
@@ -49,9 +50,10 @@ type ToolResult struct {
 }
 
 type ToolRequest struct {
-	Name  string          `json:"tool_name"`
-	Input json.RawMessage `json:"input"`
-	ID    string          `json:"tool_use_id"`
+	Name         string          `json:"tool_name"`
+	Input        json.RawMessage `json:"input"`
+	ID           string          `json:"tool_use_id"`
+	RuntimeInput json.RawMessage `json:"-"`
 }
 
 type BoundaryRequest struct {
@@ -118,11 +120,14 @@ type Event struct {
 		Content []Block `json:"content"`
 	} `json:"message"`
 	Event struct {
-		Type  string `json:"type"`
-		Delta struct {
-			Type     string `json:"type"`
-			Text     string `json:"text"`
-			Thinking string `json:"thinking"`
+		Type         string `json:"type"`
+		Index        int    `json:"index"`
+		ContentBlock Block  `json:"content_block"`
+		Delta        struct {
+			Type        string `json:"type"`
+			Text        string `json:"text"`
+			Thinking    string `json:"thinking"`
+			PartialJSON string `json:"partial_json"`
 		} `json:"delta"`
 	} `json:"event"`
 	Usage struct {

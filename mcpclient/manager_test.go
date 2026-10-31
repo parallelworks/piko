@@ -1,22 +1,74 @@
 package mcpclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/internal/testwait"
+	"github.com/stretchr/testify/require"
 )
 
 type greetIn struct {
 	Name string `json:"name" jsonschema:"name to greet"`
+}
+
+func TestCatalogChangeDuringDiscoveryIsRetained(t *testing.T) {
+	server := mcp.NewServer(&mcp.Implementation{Name: "startup", Version: "1"}, nil)
+	add := func(name string) {
+		server.AddTool(&mcp.Tool{Name: name, InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: name}}}, nil
+		})
+	}
+	add("initial")
+	server.AddPrompt(&mcp.Prompt{Name: "review"}, func(context.Context, *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+		return &mcp.GetPromptResult{}, nil
+	})
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
+	var manager *Manager
+	var once sync.Once
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			data, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(data))
+			var request struct {
+				Method string `json:"method"`
+			}
+			if json.Unmarshal(data, &request) == nil && request.Method == "prompts/list" {
+				once.Do(func() {
+					add("late")
+					testwait.For(t, "the catalog notification before discovery completes", func() bool {
+						seen := false
+						manager.dirty.Range(func(_, _ any) bool { seen = true; return false })
+						return seen
+					})
+				})
+			}
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(host.Close)
+	manager = NewManager(map[string]settings.MCPServerConfig{"startup": {Type: "http", URL: host.URL}}, nil)
+	t.Cleanup(func() { manager.Close() })
+	result := manager.ConnectServer(t.Context(), "startup")
+	require.NoError(t, result.Err)
+	require.Len(t, result.Tools, 2)
+	require.NotNil(t, toolByName(result.Tools, "mcp__startup__late"))
 }
 
 type greetOut struct {

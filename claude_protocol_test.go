@@ -36,7 +36,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func nativeClaudeAgent(t *testing.T, handler http.HandlerFunc) *Agent {
+func nativeClaudeAgent(t *testing.T, handler http.HandlerFunc, configure ...func(*AgentConfig)) *Agent {
 	t.Helper()
 	if os.Getenv("PW_TEST_CLAUDE_PROTOCOL") != "1" {
 		t.Skip("set PW_TEST_CLAUDE_PROTOCOL=1 to test the complete PW bridge with installed Claude")
@@ -52,7 +52,11 @@ func nativeClaudeAgent(t *testing.T, handler http.HandlerFunc) *Agent {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "claude"), []byte(script), 0700))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("PW_CLAUDE_PROTOCOL_HOOK", "1")
-	a := NewAgent(AgentConfig{Model: "claude-code/haiku", Workspace: t.TempDir(), SessionId: NewSessionId(), Mode: permissions.ModeBypass})
+	cfg := AgentConfig{Model: "claude-code/haiku", Workspace: t.TempDir(), SessionId: NewSessionId(), Mode: permissions.ModeBypass}
+	for _, apply := range configure {
+		apply(&cfg)
+	}
+	a := NewAgent(cfg)
 	t.Cleanup(func() { a.Close(t.Context()) })
 	return a
 }
@@ -73,7 +77,12 @@ func writeClaudeModelResponse(t *testing.T, w http.ResponseWriter, block map[str
 	var delta map[string]any
 	if reason == "tool_use" {
 		start["id"], start["name"], start["input"] = block["id"], block["name"], map[string]any{}
-		delta = map[string]any{"type": "input_json_delta", "partial_json": "{}"}
+		input := block["input"]
+		if input == nil {
+			input = map[string]any{}
+		}
+		arguments, _ := json.Marshal(input)
+		delta = map[string]any{"type": "input_json_delta", "partial_json": string(arguments)}
 	} else {
 		start["text"] = ""
 		delta = map[string]any{"type": "text_delta", "text": block["text"]}

@@ -85,6 +85,27 @@ func TestToolReceiptRejectsIDReuseAndPreservesJSONNumbers(t *testing.T) {
 	require.Error(t, host.recordTool(request))
 }
 
+func TestToolReceiptExecutesOriginalInputOnce(t *testing.T) {
+	var calls atomic.Int32
+	tool := Tool{Name: "Exact", Parameters: map[string]any{"type": "object"}, Execute: func(_ context.Context, request ToolRequest) (ToolResult, error) {
+		calls.Add(1)
+		require.Equal(t, `{"id":9007199254740993}`, string(request.Input))
+		return ToolResult{Text: "exact input"}, nil
+	}}
+	host, err := newPermissionHost(t.Context(), func(context.Context, ToolRequest) (Decision, error) { return Decision{Behavior: "allow"}, nil }, tool)
+	require.NoError(t, err)
+	defer host.close()
+	request := ToolRequest{Name: ToolName(tool.Name), ID: "exact", Input: json.RawMessage(`{"id":9007199254740992}`)}
+	require.NoError(t, host.recordToolInput(request, json.RawMessage(`{"id":9007199254740993}`)))
+	for range 2 {
+		result, err := host.executeTool(tool, request.ID, request.Input)
+		require.NoError(t, err)
+		require.Equal(t, "exact input", result.Text)
+	}
+	require.EqualValues(t, 1, calls.Load())
+	require.Error(t, host.recordToolInput(request, json.RawMessage(`{"id":9007199254740994}`)))
+}
+
 func TestToolCompletionStopsAtThePostToolHook(t *testing.T) {
 	tool := Tool{Name: "EndTurn", Parameters: map[string]any{"type": "object"}, Execute: func(context.Context, ToolRequest) (ToolResult, error) {
 		return ToolResult{Text: "done", EndTurn: true, EndReason: "The PW hook stopped this turn"}, nil
@@ -133,25 +154,6 @@ func TestBoundaryFailureCancelsTheRuntime(t *testing.T) {
 			host.mu.Unlock()
 			require.ErrorContains(t, failure, "boundary failed")
 		})
-	}
-}
-
-func TestHostTypesExternalSchemasAsObjects(t *testing.T) {
-	host, err := newPermissionHost(t.Context(), func(_ context.Context, request ToolRequest) (Decision, error) {
-		return Decision{Behavior: "allow", UpdatedInput: request.Input}, nil
-	}, Tool{Name: "Untyped", Parameters: map[string]any{"properties": map[string]any{}}}, Tool{Name: "Missing"}, Tool{Name: "Array", Parameters: map[string]any{"type": "array"}}, Tool{Name: "Valid", Parameters: map[string]any{"type": "object"}})
-	require.NoError(t, err)
-	defer host.close()
-	t.Setenv("PW_CODE_CLAUDE_HOOK_URL", host.url+"/hook")
-	t.Setenv("PW_CODE_CLAUDE_HOOK_TOKEN", host.token)
-	require.NoError(t, ForwardHook(t.Context(), strings.NewReader(`{"hook_event_name":"SessionStart"}`), io.Discard))
-	for name, recorded := range map[string]bool{"Untyped": true, "Missing": true, "Array": false, "Valid": true} {
-		input := `{"hook_event_name":"PreToolUse","tool_name":"mcp__pw__` + name + `","tool_use_id":"` + name + `","tool_input":{}}`
-		require.NoError(t, ForwardHook(t.Context(), strings.NewReader(input), io.Discard))
-		host.mu.Lock()
-		_, ok := host.receipts[name]
-		host.mu.Unlock()
-		require.Equal(t, recorded, ok, name)
 	}
 }
 

@@ -65,7 +65,7 @@ func TestClaudeHistoryRejectsUnrepresentableContent(t *testing.T) {
 }
 
 func TestClaudeHistoryUsesThePWBridgeSchemas(t *testing.T) {
-	for _, name := range []string{"ReadFile", "WriteFile", "EditFile", "GlobSearch", "GrepSearch", "ExitPlanMode", "mcp__external__query"} {
+	for _, name := range []string{"ReadFile", "WriteFile", "EditFile", "GlobSearch", "GrepSearch", "ExitPlanMode", "mcp__external__query", "mcp__external__query.list", "mcp__external__" + strings.Repeat("x", 128)} {
 		t.Run(name, func(t *testing.T) {
 			messages := []parallelworks.ChatMessage{
 				{Role: "assistant", ToolCalls: []parallelworks.ToolCall{{ID: new("call"), Function: parallelworks.FunctionCall{Name: name, Arguments: `{"path":"file","value":9007199254740993}`}}}},
@@ -74,11 +74,14 @@ func TestClaudeHistoryUsesThePWBridgeSchemas(t *testing.T) {
 			history, err := claudeHistory(messages)
 			require.NoError(t, err)
 			call := history[0].Content.([]map[string]any)[0]
-			require.Equal(t, claudecode.ToolPrefix+name, call["name"])
+			require.Equal(t, claudecode.ToolName(name), call["name"])
 			data, err := json.Marshal(call["input"])
 			require.NoError(t, err)
 			require.JSONEq(t, messages[0].ToolCalls[0].Function.Arguments, string(data))
 			require.Contains(t, string(data), "9007199254740993")
+			context := history[0].Content.([]map[string]any)[1]
+			require.Contains(t, context["text"], "Exact numeric input fields")
+			require.Contains(t, context["text"], "9007199254740993")
 		})
 	}
 }

@@ -66,12 +66,11 @@ func flattenPromptMessages(msgs []*mcp.PromptMessage) string {
 // listPrompts discovers a session's prompts; servers without the prompts
 // capability yield none rather than an error.
 func listPrompts(ctx context.Context, session *mcp.ClientSession, server string) []Prompt {
-	list, err := session.ListPrompts(ctx, nil)
-	if err != nil || list == nil {
-		return nil
-	}
-	prompts := make([]Prompt, 0, len(list.Prompts))
-	for _, p := range list.Prompts {
+	var prompts []Prompt
+	for p, err := range session.Prompts(ctx, nil) {
+		if err != nil {
+			return nil
+		}
 		args := make([]PromptArgument, 0, len(p.Arguments))
 		for _, a := range p.Arguments {
 			args = append(args, PromptArgument{Name: a.Name, Description: a.Description, Required: a.Required})

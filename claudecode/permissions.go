@@ -10,9 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,12 +36,13 @@ type permissionHost struct {
 const maxHookBytes = 64 << 20
 
 type toolReceipt struct {
-	request ToolRequest
-	input   []byte
-	once    sync.Once
-	done    chan struct{}
-	result  ToolResult
-	err     error
+	request   ToolRequest
+	input     []byte
+	execution json.RawMessage
+	once      sync.Once
+	done      chan struct{}
+	result    ToolResult
+	err       error
 }
 
 func newPermissionHost(ctx context.Context, authorize func(context.Context, ToolRequest) (Decision, error), tools ...Tool) (*permissionHost, error) {
@@ -60,7 +61,22 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 	}
 	hostCtx, cancel := context.WithCancel(ctx)
 	h := &permissionHost{url: "http://" + listener.Addr().String(), token: hex.EncodeToString(key), ctx: hostCtx, cancel: cancel, receipts: map[string]*toolReceipt{}}
-	registered := make(map[string]bool, len(tools))
+	registered := make(map[string]Tool, len(tools))
+	for _, tool := range tools {
+		wire := ToolName(tool.Name)
+		if _, duplicate := registered[wire]; duplicate {
+			cancel()
+			_ = listener.Close()
+			return nil, fmt.Errorf("PW tool %q has a duplicate Claude tool name", tool.Name)
+		}
+		registered[wire] = tool
+	}
+	canonicalRequest := func(request ToolRequest) ToolRequest {
+		if tool, found := registered[request.Name]; found {
+			request.Name = ToolPrefix + tool.Name
+		}
+		return request
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /hook", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
@@ -97,7 +113,7 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 		if boundary != nil && (input.Event == "PostToolBatch" || input.Event == "Stop") {
 			request := BoundaryRequest{Event: input.Event, LastAssistantMessage: input.LastAssistantMessage}
 			for _, call := range input.Calls {
-				request.Calls = append(request.Calls, ToolRequest{Name: call.Name, ID: call.ID, Input: call.Input})
+				request.Calls = append(request.Calls, canonicalRequest(ToolRequest{Name: call.Name, ID: call.ID, Input: call.Input}))
 			}
 			decision, err := invokeBoundary(hostCtx, boundary, request)
 			response := map[string]any{}
@@ -146,16 +162,21 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 			http.Error(w, "unsupported hook event", http.StatusBadRequest)
 			return
 		}
-		decision, err := authorize(hostCtx, ToolRequest{Name: input.Name, Input: input.Input, ID: input.ID})
+		decision, err := authorize(hostCtx, canonicalRequest(ToolRequest{Name: input.Name, Input: input.Input, ID: input.ID}))
 		if err != nil {
 			decision = Decision{Behavior: "deny", Message: err.Error()}
 		}
-		if decision.Behavior == "allow" && !decision.Stop && registered[input.Name] {
+		_, available := registered[input.Name]
+		if decision.Behavior == "allow" && !decision.Stop && available {
 			args := input.Input
 			if len(decision.UpdatedInput) > 0 {
 				args = decision.UpdatedInput
 			}
-			if err := h.recordTool(ToolRequest{Name: input.Name, Input: args, ID: input.ID}); err != nil {
+			execution := args
+			if len(decision.ExecutionInput) > 0 {
+				execution = decision.ExecutionInput
+			}
+			if err := h.recordToolInput(ToolRequest{Name: input.Name, Input: args, ID: input.ID}, execution); err != nil {
 				decision = Decision{Behavior: "deny", Message: err.Error()}
 			}
 		}
@@ -178,11 +199,18 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 	})
 	srv := mcp.NewServer(&mcp.Implementation{Name: "pw-code-permissions", Version: "1"}, nil)
 	for _, tool := range tools {
-		schema, ok := objectSchema(tool.Parameters)
-		if !ok {
-			continue
+		parameters, err := toolParameters(tool)
+		if err != nil {
+			cancel()
+			_ = listener.Close()
+			return nil, err
 		}
-		srv.AddTool(&mcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: schema}, func(_ context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		name := strings.TrimPrefix(ToolName(tool.Name), ToolPrefix)
+		description := tool.Description
+		if name != tool.Name {
+			description += fmt.Sprintf("\nPW tool name: %q", tool.Name)
+		}
+		err = addBridgeTool(srv, &mcp.Tool{Name: name, Description: description, InputSchema: parameters}, func(_ context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			if !h.ready.Load() {
 				return nil, errors.New("permission host is not ready")
 			}
@@ -197,10 +225,14 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 			}
 			return &mcp.CallToolResult{Content: content, IsError: result.IsError}, nil
 		})
-		registered[ToolPrefix+tool.Name] = true
+		if err != nil {
+			cancel()
+			_ = listener.Close()
+			return nil, fmt.Errorf("register PW tool %q with Claude: %w", tool.Name, err)
+		}
 	}
 	mcp.AddTool(srv, &mcp.Tool{Name: "approve", Description: "Ask the session owner to approve a Claude Code tool call"}, func(_ context.Context, _ *mcp.CallToolRequest, input ToolRequest) (*mcp.CallToolResult, any, error) {
-		decision, err := authorize(hostCtx, input)
+		decision, err := authorize(hostCtx, canonicalRequest(input))
 		if err != nil {
 			decision = Decision{Behavior: "deny", Message: err.Error()}
 		}
@@ -225,6 +257,16 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 	return h, nil
 }
 
+func addBridgeTool(server *mcp.Server, tool *mcp.Tool, handler mcp.ToolHandler) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("%v", recovered)
+		}
+	}()
+	server.AddTool(tool, handler)
+	return nil
+}
+
 func invokeBoundary(ctx context.Context, boundary func(context.Context, BoundaryRequest) (Decision, error), request BoundaryRequest) (decision Decision, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -232,23 +274,6 @@ func invokeBoundary(ctx context.Context, boundary func(context.Context, Boundary
 		}
 	}()
 	return boundary(ctx, request)
-}
-
-// objectSchema gives a tool schema the object type MCP requires, which external servers often omit. AddTool panics on any other type.
-func objectSchema(schema map[string]any) (map[string]any, bool) {
-	switch schema["type"] {
-	case "object":
-		return schema, true
-	case nil:
-		out := maps.Clone(schema)
-		if out == nil {
-			out = map[string]any{}
-		}
-		out["type"] = "object"
-		return out, true
-	default:
-		return nil, false
-	}
 }
 
 func canonicalInput(input json.RawMessage) ([]byte, error) {
@@ -261,10 +286,18 @@ func canonicalInput(input json.RawMessage) ([]byte, error) {
 	if _, err := decoder.Token(); err != io.EOF {
 		return nil, errors.New("tool input must contain one JSON value")
 	}
+	value, err := normalizeInputNumbers(value)
+	if err != nil {
+		return nil, err
+	}
 	return json.Marshal(value)
 }
 
 func (h *permissionHost) recordTool(request ToolRequest) error {
+	return h.recordToolInput(request, request.Input)
+}
+
+func (h *permissionHost) recordToolInput(request ToolRequest, execution json.RawMessage) error {
 	if request.ID == "" {
 		return errors.New("Claude Code omitted the tool call ID; update Claude Code")
 	}
@@ -272,15 +305,18 @@ func (h *permissionHost) recordTool(request ToolRequest) error {
 	if err != nil {
 		return err
 	}
+	if _, err := canonicalInput(execution); err != nil {
+		return err
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if previous := h.receipts[request.ID]; previous != nil {
-		if previous.request.Name != request.Name || !bytes.Equal(previous.input, input) {
+		if previous.request.Name != request.Name || !bytes.Equal(previous.input, input) || !ToolInputsEqual(previous.execution, execution) {
 			return errors.New("Claude Code reused a tool call ID with different inputs")
 		}
 		return nil
 	}
-	h.receipts[request.ID] = &toolReceipt{request: request, input: input, done: make(chan struct{})}
+	h.receipts[request.ID] = &toolReceipt{request: request, input: input, execution: append(json.RawMessage(nil), execution...), done: make(chan struct{})}
 	return nil
 }
 
@@ -291,7 +327,7 @@ func (h *permissionHost) executeTool(tool Tool, id string, args json.RawMessage)
 	h.mu.Lock()
 	receipt := h.receipts[id]
 	h.mu.Unlock()
-	if receipt == nil || receipt.request.Name != ToolPrefix+tool.Name {
+	if receipt == nil || receipt.request.Name != ToolName(tool.Name) {
 		return ToolResult{}, errors.New("Claude tool call has no matching permission hook")
 	}
 	input, err := canonicalInput(args)
@@ -309,7 +345,11 @@ func (h *permissionHost) executeTool(tool Tool, id string, args json.RawMessage)
 			receipt.err = err
 			return
 		}
-		receipt.result, receipt.err = tool.Execute(h.ctx, receipt.request)
+		request := receipt.request
+		request.Name = ToolPrefix + tool.Name
+		request.RuntimeInput = request.Input
+		request.Input = receipt.execution
+		receipt.result, receipt.err = tool.Execute(h.ctx, request)
 	})
 	return receipt.result, receipt.err
 }
