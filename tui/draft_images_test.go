@@ -34,8 +34,9 @@ func TestDraftImagePreviewBeforeSend(t *testing.T) {
 		require.GreaterOrEqual(t, p.y, m.transcript.vp.Height())
 		require.LessOrEqual(t, p.y+p.rows, m.inputBoxTop)
 		require.LessOrEqual(t, p.rows, 5)
-		require.Contains(t, lines[p.y-1], []string{"[Image #1]", "[Image #2]"}[i])
+		require.Equal(t, p.x, strings.Index(lines[p.y-1], []string{"[Image #1]", "[Image #2]"}[i]))
 	}
+	require.Equal(t, placements[0].x+max(ansi.StringWidth("[Image #1]"), placements[0].cols)+2, placements[1].x)
 	_, ok := m.screenToInputCell(3, m.inputBoxTop+1, false)
 	require.True(t, ok)
 	_, ok = m.screenToInputCell(3, placements[0].y, false)

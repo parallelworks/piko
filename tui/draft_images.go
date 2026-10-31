@@ -36,16 +36,12 @@ func (m FSModel) footerWithImages(header, input, tail string) footerLayout {
 		}
 	}
 	var strip strings.Builder
-	rows := 0
-	for i, att := range atts[first:last] {
+	rows, col, x := 0, 0, 2
+	for _, att := range atts[first:last] {
 		label := ansi.Truncate(att.Placeholder, tileWidth, "…")
-		if i == 0 {
-			strip.WriteString("  ")
-		}
-		strip.WriteString(dimStyle.Render(label))
-		if i < last-first-1 {
-			strip.WriteString(strings.Repeat(" ", tileWidth+gap-ansi.StringWidth(label)))
-		}
+		width, left := ansi.StringWidth(label), x
+		strip.WriteString(strings.Repeat(" ", left-col) + dimStyle.Render(label))
+		col, x = left+width, left+width+gap
 		if m.imageOutput == nil || att.preview == nil {
 			continue
 		}
@@ -56,10 +52,11 @@ func (m FSModel) footerWithImages(header, input, tail string) footerLayout {
 		pixels, cols, height := imageSize(att.preview.bitmap, cell, tileWidth, min(5, budget-1))
 		if height > 0 {
 			footer.images = append(footer.images, imagePlacement{
-				item: att.preview, x: 2 + i*(tileWidth+gap), y: footer.inputTop + 1,
+				item: att.preview, x: left, y: footer.inputTop + 1,
 				rows: height, pixels: pixels, cols: cols, cellHeight: cell.Y,
 			})
 			rows = max(rows, height)
+			x = left + max(width, cols) + gap
 		}
 	}
 	strip.WriteString("\n")

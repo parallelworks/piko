@@ -2,9 +2,11 @@ package tui
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -59,6 +61,7 @@ func TestImagePreviewClipsAtViewportAndClearsForAnotherSession(t *testing.T) {
 	m.transcript.scrollTo(0)
 	require.NotEmpty(t, m.imagePlacements())
 	m.syncImages()
+	m.View()
 	start := m.imagePlacements()[0].y
 	m.transcript.scrollTo(start + 4)
 	placements := m.imagePlacements()
@@ -119,27 +122,47 @@ func TestImageCapabilitiesRespectMultiplexersAndCellSize(t *testing.T) {
 }
 
 func TestImageOutputRepaintsAndReleasesGraphics(t *testing.T) {
-	for _, protocol := range []graphicsProtocol{graphicsKitty, graphicsSixel} {
-		t.Run(map[graphicsProtocol]string{graphicsKitty: "kitty", graphicsSixel: "sixel"}[protocol], func(t *testing.T) {
+	erase := regexp.MustCompile(`\x1b\[\d+X`)
+	for name, protocol := range map[string]graphicsProtocol{"kitty": graphicsKitty, "sixel": graphicsSixel, "iterm": graphicsITerm} {
+		t.Run(name, func(t *testing.T) {
 			m := previewModel(t, protocol)
 			out := m.imageOutput
 			buf := out.writer.(*bytes.Buffer)
-			out.setFrame(m.imagePlacements(), m.width, m.height)
+			placements := m.imagePlacements()
+			out.setFrame(placements, m.width, m.height)
 			_, err := out.Write([]byte(ansi.SetModeAltScreenSaveCursor + "text frame"))
 			require.NoError(t, err)
-			if protocol == graphicsKitty {
+			switch protocol {
+			case graphicsKitty:
 				require.Contains(t, buf.String(), "f=100")
 				require.Contains(t, buf.String(), "a=p")
-			} else {
+			case graphicsSixel:
 				require.Contains(t, buf.String(), "\x1bP0;1q")
+			case graphicsITerm:
+				require.Contains(t, buf.String(), "\x1b]1337;File=inline=1;name=aW1hZ2UucG5n;size=")
+				require.Contains(t, buf.String(), fmt.Sprintf(";width=%d;height=%d:", placements[0].cols, placements[0].rows))
 			}
 			buf.Reset()
 			_, err = out.Write([]byte("next frame"))
 			require.NoError(t, err)
+			require.NotRegexp(t, erase, buf.String())
+			require.NotContains(t, buf.String(), "a=d")
 			if protocol == graphicsKitty {
 				require.NotContains(t, buf.String(), "f=100")
 				require.Contains(t, buf.String(), "a=p")
 			}
+			buf.Reset()
+			out.setFrame(nil, m.width, m.height)
+			_, err = out.Write([]byte("frame without images"))
+			require.NoError(t, err)
+			if protocol == graphicsKitty {
+				require.Contains(t, buf.String(), "d=I")
+			} else {
+				require.Regexp(t, erase, buf.String())
+			}
+			out.setFrame(placements, m.width, m.height)
+			_, err = out.Write([]byte("images again"))
+			require.NoError(t, err)
 			buf.Reset()
 			_, err = out.Write([]byte(ansi.ResetModeAltScreenSaveCursor))
 			require.NoError(t, err)
@@ -151,6 +174,17 @@ func TestImageOutputRepaintsAndReleasesGraphics(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestImageFrameCommitsWithItsView(t *testing.T) {
+	m := previewModel(t, graphicsKitty)
+	next, cmd := m.Update(tea.WindowSizeMsg{Width: 80, Height: 28})
+	m = next.(FSModel)
+	require.NotNil(t, cmd)
+	require.Empty(t, m.imageOutput.frame)
+	m.View()
+	require.Equal(t, m.imagePlacements(), m.imageOutput.frame)
+	require.False(t, m.imageOutput.frameChanged(m.imagePlacements(), m.width, m.height))
 }
 
 func TestImagePreviewSmallWindow(t *testing.T) {

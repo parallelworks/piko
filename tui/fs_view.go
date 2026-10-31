@@ -9,6 +9,9 @@ import (
 )
 
 func (m FSModel) View() tea.View {
+	if m.imageOutput != nil {
+		m.imageOutput.setFrame(m.imageFrame, m.width, m.height)
+	}
 	if m.quitting {
 		return tea.NewView("")
 	}

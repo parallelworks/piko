@@ -84,6 +84,7 @@ type FSModel struct {
 	inputBoxTop          int
 	inputBoxLines        int
 	draftImagePlacements []imagePlacement
+	imageFrame           []imagePlacement
 	nextDraftImage       string
 
 	footerCache string // footer rendered once by relayout, reused by View

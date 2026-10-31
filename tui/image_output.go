@@ -2,8 +2,10 @@ package tui
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"image"
+	"image/png"
 	"io"
 	"os"
 	"slices"
@@ -23,6 +25,7 @@ const (
 	graphicsNone graphicsProtocol = iota
 	graphicsKitty
 	graphicsSixel
+	graphicsITerm
 )
 
 type imagePlacement struct {
@@ -55,6 +58,9 @@ func NewImageOutput(file *os.File) *ImageOutput {
 		switch {
 		case strings.Contains(terminal, "kitty"), strings.Contains(terminal, "ghostty"), strings.Contains(terminal, "wezterm"):
 			protocol = graphicsKitty
+		// iTerm2 draws sixel at device-pixel scale and saves it without an extension, so cmd-click can't open it.
+		case strings.Contains(terminal, "iterm"):
+			protocol = graphicsITerm
 		case strings.Contains(terminal, "sixel"):
 			protocol = graphicsSixel
 		}
@@ -72,15 +78,17 @@ func (out *ImageOutput) geometry() (graphicsProtocol, image.Point) {
 	return out.protocol, out.cell
 }
 
-func (out *ImageOutput) setFrame(frame []imagePlacement, width, height int) bool {
+func (out *ImageOutput) frameChanged(frame []imagePlacement, width, height int) bool {
 	out.mu.Lock()
 	defer out.mu.Unlock()
-	screen := image.Pt(width, height)
-	if slices.Equal(out.frame, frame) && out.screen == screen {
-		return false
-	}
-	out.frame, out.screen = frame, screen
-	return true
+	return !slices.Equal(out.frame, frame) || out.screen != image.Pt(width, height)
+}
+
+// setFrame runs from View, not Update: the renderer flushes on its own ticker, so a frame set in Update can pair with the previous view's text.
+func (out *ImageOutput) setFrame(frame []imagePlacement, width, height int) {
+	out.mu.Lock()
+	defer out.mu.Unlock()
+	out.frame, out.screen = frame, image.Pt(width, height)
 }
 
 func (out *ImageOutput) Write(p []byte) (int, error) {
@@ -89,15 +97,16 @@ func (out *ImageOutput) Write(p []byte) (int, error) {
 	var b bytes.Buffer
 	if len(out.previous) > 0 {
 		b.WriteString("\x1b7\x1b[0m")
+		leaving := bytes.Contains(p, []byte(ansi.ResetModeAltScreenSaveCursor))
 		for _, place := range out.previous {
+			// Erasing a placement that is redrawn in place flickers, and its cells hold nothing else to clear.
+			if !leaving && slices.Contains(out.frame, place) {
+				continue
+			}
 			switch out.protocol {
 			case graphicsKitty:
-				deleteMode := "d=i"
-				if !slices.Contains(out.frame, place) || bytes.Contains(p, []byte(ansi.ResetModeAltScreenSaveCursor)) {
-					deleteMode = "d=I"
-				}
-				b.WriteString(ansi.KittyGraphics(nil, "a=d", deleteMode, fmt.Sprintf("i=%d", place.item.id), "q=2"))
-			case graphicsSixel:
+				b.WriteString(ansi.KittyGraphics(nil, "a=d", "d=I", fmt.Sprintf("i=%d", place.item.id), "q=2"))
+			case graphicsSixel, graphicsITerm:
 				cols := min(place.cols, out.screen.X-place.x)
 				if cols > 0 {
 					for row := range max(0, min(place.rows, out.screen.Y-place.y)) {
@@ -130,7 +139,7 @@ func (out *ImageOutput) Write(p []byte) (int, error) {
 				b.WriteString(encoded)
 			}
 			if out.protocol == graphicsKitty {
-				b.WriteString(ansi.KittyGraphics(nil, "a=p", fmt.Sprintf("i=%d", place.item.id), fmt.Sprintf("c=%d", place.cols), fmt.Sprintf("r=%d", place.rows), "C=1", "q=2"))
+				b.WriteString(ansi.KittyGraphics(nil, "a=p", fmt.Sprintf("i=%d", place.item.id), "p=1", fmt.Sprintf("c=%d", place.cols), fmt.Sprintf("r=%d", place.rows), "C=1", "q=2"))
 			}
 		}
 		b.WriteString("\x1b8")
@@ -171,6 +180,13 @@ func (out *ImageOutput) encode(place imagePlacement) string {
 			return ""
 		}
 		return ansi.SixelGraphics(0, 1, 0, payload.Bytes())
+	case graphicsITerm:
+		if err := png.Encode(&payload, cropped); err != nil {
+			return ""
+		}
+		return fmt.Sprintf("\x1b]1337;File=inline=1;name=%s;size=%d;width=%d;height=%d:%s\a",
+			base64.StdEncoding.EncodeToString([]byte("image.png")), payload.Len(), place.cols, place.rows,
+			base64.StdEncoding.EncodeToString(payload.Bytes()))
 	}
 	return payload.String()
 }

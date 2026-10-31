@@ -121,8 +121,9 @@ func (m FSModel) imagePlacements() []imagePlacement {
 	return placements
 }
 
-func (m FSModel) syncImages() tea.Cmd {
-	if m.imageOutput == nil || !m.imageOutput.setFrame(m.imagePlacements(), m.width, m.height) {
+func (m *FSModel) syncImages() tea.Cmd {
+	m.imageFrame = m.imagePlacements()
+	if m.imageOutput == nil || !m.imageOutput.frameChanged(m.imageFrame, m.width, m.height) {
 		return nil
 	}
 	// A different bitmap can occupy identical blank cells, which the text renderer does not repaint.
