@@ -49,6 +49,18 @@ func runClaudeSharedToolsFixture(ctx context.Context, encoded string) (bool, err
 	for i, call := range calls {
 		blocks = append(blocks, map[string]any{"type": "tool_use", "id": fmt.Sprintf("shared-%d-%d", os.Getpid(), i), "name": claudecode.ToolName(call.Name), "input": call.Input})
 	}
+	messageID := fmt.Sprintf("tools-%d", os.Getpid())
+	if os.Getenv("PW_CLAUDE_MISSING_RESPONSE_ID") == "1" {
+		messageID = ""
+	} else {
+		message := map[string]any{"id": messageID}
+		if usage := os.Getenv("PW_CLAUDE_TOOL_USAGE"); usage != "" {
+			message["usage"] = json.RawMessage(usage)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "stream_event", "event": map[string]any{"type": "message_start", "message": message}}); err != nil {
+			return false, err
+		}
+	}
 	for i, block := range blocks {
 		if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "stream_event", "event": map[string]any{"type": "content_block_start", "index": i, "content_block": block}}); err != nil {
 			return false, err
@@ -57,8 +69,17 @@ func runClaudeSharedToolsFixture(ctx context.Context, encoded string) (bool, err
 			return false, err
 		}
 	}
-	if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "assistant", "message": map[string]any{"content": blocks}}); err != nil {
-		return false, err
+	parts := [][]map[string]any{blocks}
+	if os.Getenv("PW_CLAUDE_SPLIT_BLOCKS") == "1" {
+		parts = nil
+		for _, block := range blocks {
+			parts = append(parts, []map[string]any{block})
+		}
+	}
+	for _, part := range parts {
+		if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "assistant", "message": map[string]any{"id": messageID, "content": part}}); err != nil {
+			return false, err
+		}
 	}
 	for i, call := range calls {
 		id := blocks[i]["id"].(string)

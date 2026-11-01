@@ -75,7 +75,7 @@ func (r usageRecorder) record(model string, result StreamResult, messages []para
 	}
 	if r.parent != nil {
 		parent := *r.parent
-		parent.estimated = parent.estimated || r.estimated
+		parent.estimated = parent.estimated || estimated
 		parent.record(model, result, messages, tools)
 	}
 	u := r.tracker

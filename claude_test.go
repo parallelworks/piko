@@ -360,6 +360,7 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 	if os.Getenv("PW_CLAUDE_INPUT_PARTIAL") == "1" && claimClaudeFixture(os.Getenv("PW_CLAUDE_PARTIAL_ONCE")) {
 		ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt)
 		defer stop()
+		fmt.Printf("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"partial-%d\"}}}\n", os.Getpid())
 		if started := os.Getenv("PW_CLAUDE_PARTIAL_STARTED"); started != "" {
 			if os.WriteFile(started, nil, 0600) != nil {
 				os.Exit(18)
@@ -379,7 +380,24 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 		fmt.Println(`{"type":"result","is_error":true,"errors":["image rejected"]}`)
 		os.Exit(1)
 	}
-	if calls := os.Getenv("PW_CLAUDE_SHARED_CALLS"); calls != "" && claimClaudeFixture(os.Getenv("PW_CLAUDE_SHARED_ONCE")) {
+	policy, _ := os.ReadFile(flag("--system-prompt-file"))
+	finalizing := strings.Contains(string(policy), limitSummaryInstruction)
+	if scenario := os.Getenv("PW_CLAUDE_FINAL_SCENARIO"); finalizing && scenario != "" {
+		if scenario == "tools" {
+			input := `{"command":"touch forbidden-finalizer-action"}`
+			fmt.Printf("{\"type\":\"assistant\",\"message\":{\"id\":\"final-%d\",\"content\":[{\"type\":\"tool_use\",\"id\":\"forbidden\",\"name\":\"mcp__pw__Bash\",\"input\":%s}]}}\n", os.Getpid(), input)
+			hook, _ := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "tool_use_id": "forbidden", "tool_name": "mcp__pw__Bash", "tool_input": json.RawMessage(input)})
+			var approval bytes.Buffer
+			if err := claudecode.ForwardHook(t.Context(), bytes.NewReader(hook), &approval); err != nil || !strings.Contains(approval.String(), `"permissionDecision":"deny"`) {
+				os.Exit(24)
+			}
+			fmt.Println(`{"type":"result","subtype":"error_max_turns","is_error":true,"errors":["maximum turns reached"]}`)
+		} else {
+			fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["finalizer authentication failed"]}`)
+		}
+		os.Exit(1)
+	}
+	if calls := os.Getenv("PW_CLAUDE_SHARED_CALLS"); calls != "" && !finalizing && claimClaudeFixture(os.Getenv("PW_CLAUDE_SHARED_ONCE")) {
 		stopped, err := runClaudeSharedToolsFixture(t.Context(), calls)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -400,13 +418,13 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 	}
 	if scenario := os.Getenv("PW_CLAUDE_REVIEW_TEST"); scenario != "" {
 		policy, err := os.ReadFile(flag("--system-prompt-file"))
-		if err != nil || !strings.Contains(string(policy), "automatic approval reviewer for pw code") || flag("--tools") != "" || flag("--max-turns") != "8" || flag("--permission-mode") != "default" || flag("--system-prompt-snapshot") != "off" {
+		if err != nil || !strings.Contains(string(policy), "automatic approval reviewer for pw code") || flag("--tools") != "" || flag("--max-turns") != "9" || flag("--permission-mode") != "default" || flag("--system-prompt-snapshot") != "off" {
 			fmt.Fprintln(os.Stderr, "reviewer policy, tools or limits were not preserved")
 			os.Exit(3)
 		}
 		text = `{"outcome":"` + scenario + `","risk_level":"low","user_authorization":"high","rationale":"subscription review"}`
 	}
-	fmt.Printf("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":%q}]}}\n", text)
+	fmt.Printf("{\"type\":\"assistant\",\"message\":{\"id\":\"answer-%d\",\"usage\":{\"input_tokens\":4,\"output_tokens\":2},\"content\":[{\"type\":\"text\",\"text\":%q}]}}\n", os.Getpid(), text)
 	stop, _ := json.Marshal(map[string]string{"hook_event_name": "Stop", "last_assistant_message": text})
 	if err := claudecode.ForwardHook(t.Context(), bytes.NewReader(stop), io.Discard); err != nil {
 		os.Exit(15)

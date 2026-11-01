@@ -410,8 +410,18 @@ func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error
 	})
 	host.mu.Lock()
 	defer host.mu.Unlock()
-	return errors.Join(err, host.boundaryErr)
+	if host.boundaryErr != nil {
+		return errors.Join(err, host.boundaryErr)
+	}
+	return err
 }
+
+type ResultError struct {
+	Subtype string
+	Message string
+}
+
+func (e *ResultError) Error() string { return "Claude Code: " + e.Message }
 
 func streamCLI(ctx context.Context, cfg Config, args []string, input io.Reader, emit func(Event) error) error {
 	runCtx, cancelRun := context.WithCancel(ctx)
@@ -437,7 +447,7 @@ func streamCLI(ctx context.Context, cfg Config, args []string, input io.Reader, 
 		if event.Type == "result" {
 			resultSeen = true
 			if event.IsError {
-				streamErr = fmt.Errorf("Claude Code: %s", strings.Join(append(event.Errors, event.Result), " "))
+				streamErr = &ResultError{Subtype: event.Subtype, Message: strings.Join(append(event.Errors, event.Result), " ")}
 			}
 		}
 		if err := emit(event); err != nil {

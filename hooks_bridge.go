@@ -45,6 +45,9 @@ const hookAgentTokenBudget = 30_000
 type agentHookRunner struct{ agent *Agent }
 
 func (r agentHookRunner) RunHookAgent(ctx context.Context, prompt string) (bool, string, error) {
+	if err := checkTurnInference(ctx); err != nil {
+		return false, "", err
+	}
 	a := r.agent
 	settings := a.completionSettings("")
 	verifier := NewAgent(AgentConfig{
@@ -57,6 +60,7 @@ func (r agentHookRunner) RunHookAgent(ctx context.Context, prompt string) (bool,
 		Mode:          permissions.ModeReadOnly,
 		MaxTurnTokens: hookAgentTokenBudget,
 	})
+	defer verifier.Close(ctx)
 	recorder := a.usageRecorder(ctx, "hook_agent")
 	verifier.usageParent = &recorder
 	verifier.SetSystemPrompt("You are a verification agent. Inspect the workspace with the available read-only tools as needed, then answer the question you are given.")

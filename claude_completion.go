@@ -28,6 +28,9 @@ func (a *Agent) completionSettings(model string) completionSettings {
 }
 
 func claudeCompletion(ctx context.Context, settings completionSettings, effort string, messages []parallelworks.ChatMessage, onProgress func()) StreamResult {
+	if err := checkTurnInference(ctx); err != nil {
+		return StreamResult{Err: err}
+	}
 	cfg, err := claudecode.AccountConfig(settings.account, false)
 	if err != nil {
 		return StreamResult{Err: err}

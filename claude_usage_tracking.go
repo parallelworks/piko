@@ -10,6 +10,7 @@ import (
 
 type claudeExchangeUsage struct {
 	steps            map[string]claudecode.TokenUsage
+	reported         map[string]bool
 	current, model   string
 	result           claudecode.TokenUsage
 	resultSeen, live bool
@@ -17,9 +18,9 @@ type claudeExchangeUsage struct {
 	account          string
 }
 
-func (u *claudeExchangeUsage) observe(a *Agent, event claudecode.Event) {
+func (u *claudeExchangeUsage) observe(a *Agent, event claudecode.Event) bool {
 	if event.ParentToolUseID != nil || event.APIFailure() {
-		return
+		return false
 	}
 	id, model, incoming := "", "", (*claudecode.TokenUsage)(nil)
 	switch event.Type {
@@ -36,6 +37,9 @@ func (u *claudeExchangeUsage) observe(a *Agent, event claudecode.Event) {
 		}
 	case "assistant":
 		id, model, incoming = event.Message.ID, event.Message.Model, event.Message.Usage
+		if id == "" {
+			id = u.current
+		}
 	case "result":
 		u.result, u.resultSeen = event.Usage, true
 		if entry, ok := event.ModelUsage[u.model]; ok {
@@ -46,18 +50,24 @@ func (u *claudeExchangeUsage) observe(a *Agent, event claudecode.Event) {
 			}
 		}
 	}
-	if id == "" || incoming == nil {
-		return
+	if id == "" {
+		return false
 	}
 	if u.steps == nil {
 		u.steps = map[string]claudecode.TokenUsage{}
+		u.reported = map[string]bool{}
 	}
-	step := u.steps[id]
-	if incoming.Input+incoming.CacheRead+incoming.CacheCreate > 0 && (event.Type != "assistant" || step.Input+step.CacheRead+step.CacheCreate == 0) {
+	if incoming != nil {
+		u.reported[id] = true
+	}
+	step, seen := u.steps[id]
+	if incoming != nil && incoming.Input+incoming.CacheRead+incoming.CacheCreate > 0 && (event.Type != "assistant" || step.Input+step.CacheRead+step.CacheCreate == 0) {
 		step.Input, step.CacheRead, step.CacheCreate = incoming.Input, incoming.CacheRead, incoming.CacheCreate
 	}
 	// Full assistant messages repeat the response-start output placeholder.
-	step.Output = max(step.Output, incoming.Output)
+	if incoming != nil {
+		step.Output = max(step.Output, incoming.Output)
+	}
 	u.steps[id] = step
 	input := step.Input + step.CacheRead + step.CacheCreate
 	if input > 0 {
@@ -67,9 +77,10 @@ func (u *claudeExchangeUsage) observe(a *Agent, event claudecode.Event) {
 		a.usage.SetLiveContext(input+step.Output, false)
 		u.live = true
 	}
+	return !seen
 }
 
-func (u *claudeExchangeUsage) finish(ctx context.Context, a *Agent, model string, cfg claudecode.Config) {
+func (u *claudeExchangeUsage) reportedUsage() claudecode.TokenUsage {
 	var observed claudecode.TokenUsage
 	for _, step := range u.steps {
 		observed.Input += step.Input
@@ -77,15 +88,15 @@ func (u *claudeExchangeUsage) finish(ctx context.Context, a *Agent, model string
 		observed.CacheCreate += step.CacheCreate
 		observed.Output += step.Output
 	}
-	tokens := u.result
-	tokens.Input = max(tokens.Input, observed.Input)
-	tokens.CacheRead = max(tokens.CacheRead, observed.CacheRead)
-	tokens.CacheCreate = max(tokens.CacheCreate, observed.CacheCreate)
-	tokens.Output = max(tokens.Output, observed.Output)
+	return claudecode.TokenUsage{Input: max(u.result.Input, observed.Input), CacheRead: max(u.result.CacheRead, observed.CacheRead), CacheCreate: max(u.result.CacheCreate, observed.CacheCreate), Output: max(u.result.Output, observed.Output)}
+}
+
+func (u *claudeExchangeUsage) finish(ctx context.Context, a *Agent, model string, cfg claudecode.Config) {
+	tokens := u.reportedUsage()
 	if usage := claudeTokenUsage(tokens); usage.TotalTokens > 0 {
 		recorder := a.usageRecorder(ctx, "conversation")
 		recorder.preserveLive = true
-		recorder.estimated = !u.resultSeen || u.result.Input+u.result.CacheRead+u.result.CacheCreate < observed.Input+observed.CacheRead+observed.CacheCreate || u.result.Output < observed.Output
+		recorder.estimated = !u.resultSeen || u.result.Input+u.result.CacheRead+u.result.CacheCreate < tokens.Input+tokens.CacheRead+tokens.CacheCreate || u.result.Output < tokens.Output
 		recorder.record(model, StreamResult{Usage: usage}, nil, nil)
 	}
 	if !u.live {

@@ -104,6 +104,118 @@ func writeClaudeModelResponse(t *testing.T, w http.ResponseWriter, block map[str
 	send("message_stop", map[string]any{"type": "message_stop"})
 }
 
+func TestNativeClaudeAgentWorkLimits(t *testing.T) {
+	for _, scenario := range []string{"steps across steering", "finalizer tool", "finalizer cancellation", "tokens"} {
+		t.Run(scenario, func(t *testing.T) {
+			var requests atomic.Int32
+			a := nativeClaudeAgent(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/messages" {
+					_, _ = fmt.Fprint(w, `{"input_tokens":10}`)
+					return
+				}
+				var request struct {
+					System   json.RawMessage `json:"system"`
+					Messages json.RawMessage `json:"messages"`
+					Tools    []struct {
+						Name string `json:"name"`
+					} `json:"tools"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+					return
+				}
+				n := requests.Add(1)
+				steps := int32(1)
+				if scenario == "steps across steering" {
+					steps = 2
+				}
+				if n <= steps {
+					usage := map[string]int{"input_tokens": 10, "output_tokens": 0}
+					if scenario == "tokens" {
+						usage = map[string]int{"input_tokens": 80, "cache_read_input_tokens": 20, "cache_creation_input_tokens": 10, "output_tokens": 0}
+					}
+					writeClaudeModelResponse(t, w, map[string]any{"type": "tool_use", "id": fmt.Sprintf("action_%d", n), "name": "mcp__pw__Bash", "input": map[string]any{"command": "printf x >> actions"}}, "tool_use", n, nil, usage)
+					return
+				}
+				assert.Contains(t, string(request.System), limitSummaryInstruction)
+				assert.Contains(t, string(request.Messages), "tool_result")
+				for _, tool := range request.Tools {
+					assert.Equal(t, "mcp__pw__approve", tool.Name)
+				}
+				if scenario == "finalizer tool" {
+					writeClaudeModelResponse(t, w, map[string]any{"type": "tool_use", "id": "forbidden_final", "name": "mcp__pw__Bash", "input": map[string]any{"command": "touch forbidden-finalizer-action"}}, "tool_use", n, nil)
+					return
+				}
+				if scenario == "finalizer cancellation" {
+					writeClaudeModelResponse(t, w, map[string]any{"type": "text", "text": "partial summary"}, "end_turn", n, func() { <-r.Context().Done() })
+					return
+				}
+				assert.Contains(t, string(request.Messages), "direction-marker")
+				writeClaudeModelResponse(t, w, map[string]any{"type": "text", "text": "Completed two checks; verification remains."}, "end_turn", n, nil)
+			}, func(cfg *AgentConfig) {
+				cfg.MaxTurns = 1
+				if scenario == "steps across steering" {
+					cfg.MaxTurns = 2
+				}
+				if scenario == "tokens" {
+					cfg.MaxTurnTokens = 100
+					cfg.MaxTurns = 0
+				}
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			previous, release := a.beginTurn()
+			require.Nil(t, previous)
+			defer release()
+			var completed int
+			a.onToolEnd = func(_, _, _ string, _ bool) {
+				completed++
+				if scenario == "steps across steering" && completed == 1 {
+					_, delivered := a.Steer("direction-marker: continue with the same turn limits")
+					require.True(t, delivered)
+				}
+			}
+			if scenario == "finalizer cancellation" {
+				a.onContent = func(text string) {
+					if strings.Contains(text, "partial summary") {
+						cancel()
+					}
+				}
+			}
+			reply, err := a.RunTurn(ctx, "inspect")
+			if scenario == "finalizer cancellation" {
+				require.ErrorIs(t, err, context.Canceled)
+			} else {
+				require.NoError(t, err)
+			}
+			require.True(t, a.turnHitLimit)
+			actions, readErr := os.ReadFile(filepath.Join(a.workspace, "actions"))
+			require.NoError(t, readErr)
+			if scenario == "steps across steering" {
+				require.EqualValues(t, 3, requests.Load())
+				require.Equal(t, "xx", string(actions))
+				require.Contains(t, reply, "Completed two checks")
+			} else {
+				require.Equal(t, "x", string(actions))
+				if scenario == "tokens" {
+					require.EqualValues(t, 1, requests.Load())
+					require.Contains(t, reply, "per-turn token budget")
+					input, output := a.usage.ownSnapshot()
+					require.EqualValues(t, 110, input)
+					require.EqualValues(t, 10, output)
+				} else {
+					require.EqualValues(t, 2, requests.Load())
+				}
+			}
+			if scenario == "finalizer tool" {
+				require.Contains(t, reply, "before a final summary was produced")
+				_, statErr := os.Stat(filepath.Join(a.workspace, "forbidden-finalizer-action"))
+				require.ErrorIs(t, statErr, os.ErrNotExist)
+			}
+		})
+	}
+}
+
 func TestNativeClaudeAgentPromptLifecycle(t *testing.T) {
 	feedback := "stop-context-marker " + strings.Repeat("retain the full hook context ", 600)
 	var requests atomic.Int32

@@ -24,6 +24,12 @@ type turnTransport struct {
 // startTurnStream picks the transport for a model: native Responses when the
 // gateway advertises support for it, chat completions otherwise.
 func startTurnStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string, transport turnTransport, opts ...parallelworks.StreamOption) <-chan streamEvent {
+	if err := checkTurnInference(ctx); err != nil {
+		ch := make(chan streamEvent, 1)
+		ch <- streamEvent{Err: err}
+		close(ch)
+		return ch
+	}
 	if transport.responses {
 		return startResponsesStream(ctx, client, model, messages, tools, allocation, effort, transport.summary, opts...)
 	}

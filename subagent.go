@@ -912,6 +912,7 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 	}
 	defer release()
 	defer child.hibernate()
+	childCtx, _ = child.withTurnWork(childCtx)
 	touch := func() {}
 	if child.stallTimeout > 0 {
 		var stop func()

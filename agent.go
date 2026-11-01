@@ -1872,6 +1872,7 @@ var errPromptRetracted = errors.New("the turn was stopped before the model read 
 // pastes locates the saved pastes expanded into userPrompt, so the transcript
 // can show the message as typed.
 func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
+	ctx, work := a.withTurnWork(ctx)
 	if isClaudeModel(a.Model()) {
 		return a.runClaudeTurn(ctx, userPrompt, pastes, emit, images)
 	}
@@ -1894,7 +1895,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 	typed := displayText(userPrompt, pastes)
 	a.namePlanFile(ctx, typed)
 	a.nameSession(ctx, typed)
-	a.iterations = 0
+	a.iterations = work.stepCount()
 	a.stopHookActive = false
 	a.consecStopBlocks = 0
 	a.turnHitLimit = false
@@ -1903,8 +1904,6 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 	// After the metadata, which picks the reviewer's effort and so its key.
 	a.prewarmReviewer(ctx)
 	a.refreshUnknownContextWindow(ctx)
-	startIn, startOut := a.usage.ownSnapshot()
-	turnStartTokens := startIn + startOut
 
 	delivered := a.deliverTurnNotices(emit)
 
@@ -2001,24 +2000,17 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 	limitNoticeSent := false
 	emptyNudgeSent := false
 	for {
-		a.iterations++
-		finalizing := a.maxTurns > 0 && a.iterations > a.maxTurns
+		if reason := a.stopAtTokenBudget(work, emit); reason != "" {
+			rollbackUnaccepted()
+			return reason, ctx.Err()
+		}
+		var finalizing bool
+		a.iterations, finalizing = work.nextStep()
 		if finalizing {
 			a.turnHitLimit = true
 			if !limitNoticeSent {
-				emit.notice(fmt.Sprintf("\n*Agentic step limit of %d reached; requesting a final summary.*\n", a.maxTurns))
+				emit.notice(stepLimitNotice(a.maxTurns))
 				limitNoticeSent = true
-			}
-		}
-		if a.maxTurnTokens > 0 {
-			curIn, curOut := a.usage.ownSnapshot()
-			if (curIn+curOut)-turnStartTokens > a.maxTurnTokens {
-				msg := fmt.Sprintf("Turn stopped: per-turn token budget of %d reached.", a.maxTurnTokens)
-				emit.notice("\n*" + msg + "*\n")
-				rollbackUnaccepted()
-				a.compactAndSave(ctx, emit)
-				a.turnHitLimit = true
-				return msg, nil
 			}
 		}
 
@@ -2104,7 +2096,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 						}
 					}
 					stageUserMessage()
-					a.iterations--
+					a.iterations = work.retryStep()
 					emit.notice("\n⚠️ Context limit reached. Compacted the conversation and retrying.\n")
 					continue
 				}
@@ -2194,12 +2186,15 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 			assistantMsg.ResponsesOutput = result.ResponsesOutput
 		}
 		if finalizing && strings.TrimSpace(result.Content) == "" {
-			assistantMsg.Content = fmt.Sprintf("Agentic step limit of %d reached before a final summary was produced.", a.maxTurns)
+			assistantMsg.Content = stepLimitFallback(a.maxTurns)
 		}
 		a.appendMessage(assistantMsg)
 		a.messageDisplayed(result.Content)
 
 		if len(result.ToolCalls) == 0 || finalizing {
+			if a.stopAtTokenBudget(work, emit) != "" {
+				return contentText(assistantMsg.Content), ctx.Err()
+			}
 			if !finalizing && !emptyNudgeSent && a.iterations > 1 && len(toolDefs) > 0 &&
 				len(assistantMsg.ResponsesOutput) == 0 && strings.TrimSpace(contentText(assistantMsg.Content)) == "" {
 				emptyNudgeSent = true
@@ -2218,6 +2213,9 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 		}
 
 		endReason, end, pendingTokens := a.dispatchToolCalls(ctx, result.ToolCalls, emit)
+		if reason := a.stopAtTokenBudget(work, emit); reason != "" {
+			return reason, ctx.Err()
+		}
 		if end {
 			a.compactAndSave(ctx, emit)
 			return endReason, nil
@@ -4290,6 +4288,7 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 		if prevDone != nil {
 			<-prevDone
 		}
+		ctx, _ = a.withTurnWork(ctx)
 		// Confirm prompts ride the same channel as tool events so the TUI sees them strictly in order;
 		// out-of-band delivery can race ahead of a buffered tool_start and leave the goroutine blocked.
 		if a.confirmDangerous != nil {
