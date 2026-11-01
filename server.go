@@ -998,8 +998,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 
 	if resumeSession != nil {
 		agent.ResumeLoadedSession(s.ctx, resumeSession, resumeMessages, resumeActivations)
-		// The transcript does not record who set a restored goal; before registration, no other client can have replaced it.
-		agent.setGoalOrigin(remote)
+		if resumeSession.Goal != nil && resumeSession.Goal.Remote == nil && agent.goalUnfinished() {
+			ls.emit(serverapi.StreamEvent{Type: "notice", Content: "This saved goal does not record its permission origin, so it uses remote permission limits. Pause and resume the goal on this host to use local permissions."})
+		}
 		// Resuming restores the model recorded in the header, which would silently
 		// undo a model the caller asked for on this request. rebuildSystemPrompt
 		// replaces the message ResumeLoadedSession just wrote; SetSystemPrompt

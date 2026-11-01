@@ -81,11 +81,11 @@ type Session struct {
 	Crons []SessionCron `json:"crons,omitempty"`
 }
 
-// SessionGoal is the persisted half of a /goal: the counters are per-run and
-// restart on resume, so only the condition and its state are worth keeping.
+// SessionGoal preserves a goal's condition, state and permission origin across runs.
 type SessionGoal struct {
 	Condition string `json:"condition"`
 	State     string `json:"state"`
+	Remote    *bool  `json:"remote,omitempty"`
 }
 
 // SessionMessage is a single message entry in the session JSONL file.

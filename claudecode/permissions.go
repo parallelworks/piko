@@ -31,6 +31,7 @@ type permissionHost struct {
 	mu          sync.Mutex
 	receipts    map[string]*toolReceipt
 	boundaryErr error
+	deferred    sync.WaitGroup
 }
 
 const maxHookBytes = 64 << 20
@@ -43,6 +44,7 @@ type toolReceipt struct {
 	done      chan struct{}
 	result    ToolResult
 	err       error
+	deferred  atomic.Bool
 }
 
 func newPermissionHost(ctx context.Context, authorize func(context.Context, ToolRequest) (Decision, error), tools ...Tool) (*permissionHost, error) {
@@ -50,6 +52,11 @@ func newPermissionHost(ctx context.Context, authorize func(context.Context, Tool
 }
 
 func newSessionPermissionHost(ctx context.Context, authorize func(context.Context, ToolRequest) (Decision, error), started func(string, string), boundary func(context.Context, BoundaryRequest) (Decision, error), tools ...Tool) (*permissionHost, error) {
+	for _, tool := range tools {
+		if tool.Deferred && boundary == nil {
+			return nil, fmt.Errorf("deferred PW tool %q requires a batch boundary", tool.Name)
+		}
+	}
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
@@ -115,7 +122,14 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 			for _, call := range input.Calls {
 				request.Calls = append(request.Calls, canonicalRequest(ToolRequest{Name: call.Name, ID: call.ID, Input: call.Input}))
 			}
-			decision, err := invokeBoundary(hostCtx, boundary, request)
+			err := h.joinDeferred(&request)
+			var decision Decision
+			if err == nil {
+				decision, err = invokeBoundary(hostCtx, boundary, request)
+			}
+			if request.Deferred {
+				decision.Stop = true
+			}
 			response := map[string]any{}
 			if err != nil {
 				if hostCtx.Err() == nil {
@@ -335,23 +349,55 @@ func (h *permissionHost) executeTool(tool Tool, id string, args json.RawMessage)
 		return ToolResult{}, errors.New("Claude tool input differs from its permission hook")
 	}
 	receipt.once.Do(func() {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				receipt.err = fmt.Errorf("PW tool panicked: %v", recovered)
+		execute := func() {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					receipt.err = fmt.Errorf("PW tool panicked: %v", recovered)
+				}
+				close(receipt.done)
+			}()
+			if err := h.ctx.Err(); err != nil {
+				receipt.err = err
+				return
 			}
-			close(receipt.done)
-		}()
-		if err := h.ctx.Err(); err != nil {
-			receipt.err = err
+			request := receipt.request
+			request.Name = ToolPrefix + tool.Name
+			request.RuntimeInput = request.Input
+			request.Input = receipt.execution
+			receipt.result, receipt.err = tool.Execute(h.ctx, request)
+		}
+		if tool.Deferred {
+			receipt.deferred.Store(true)
+			h.deferred.Go(execute)
 			return
 		}
-		request := receipt.request
-		request.Name = ToolPrefix + tool.Name
-		request.RuntimeInput = request.Input
-		request.Input = receipt.execution
-		receipt.result, receipt.err = tool.Execute(h.ctx, request)
+		execute()
 	})
+	if receipt.deferred.Load() {
+		return ToolResult{Text: DeferredToolResult}, nil
+	}
 	return receipt.result, receipt.err
+}
+
+func (h *permissionHost) joinDeferred(request *BoundaryRequest) error {
+	for _, call := range request.Calls {
+		h.mu.Lock()
+		receipt := h.receipts[call.ID]
+		h.mu.Unlock()
+		if receipt == nil || !receipt.deferred.Load() {
+			continue
+		}
+		request.Deferred = true
+		select {
+		case <-receipt.done:
+			if receipt.err != nil {
+				return receipt.err
+			}
+		case <-h.ctx.Done():
+			return h.ctx.Err()
+		}
+	}
+	return nil
 }
 
 func (h *permissionHost) close() {
@@ -361,6 +407,8 @@ func (h *permissionHost) close() {
 	if err := h.server.Shutdown(ctx); err != nil {
 		_ = h.server.Close()
 	}
+	// A run can end before its batch boundary, and deferred work still reports its outcome to the caller.
+	h.deferred.Wait()
 }
 
 // ForwardHook fails with exit code 2 at its caller so a lost host blocks the tool.

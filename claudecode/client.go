@@ -31,10 +31,14 @@ type Tool struct {
 	Name        string
 	Description string
 	Parameters  map[string]any
-	Execute     func(context.Context, ToolRequest) (ToolResult, error)
+	// Deferred lets PW join concurrent work at the mandatory batch boundary.
+	Deferred bool
+	Execute  func(context.Context, ToolRequest) (ToolResult, error)
 }
 
 const ToolPrefix = "mcp__pw__"
+
+const DeferredToolResult = "PW is joining this task at the batch boundary."
 
 type ToolImage struct {
 	Data []byte
@@ -60,6 +64,7 @@ type BoundaryRequest struct {
 	Event                string
 	Calls                []ToolRequest
 	LastAssistantMessage string
+	Deferred             bool
 }
 
 type Config struct {

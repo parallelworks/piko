@@ -10,10 +10,95 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDeferredToolRequiresBoundaryAndJoinsAuthenticatedExecutionOnce(t *testing.T) {
+	_, err := newPermissionHost(t.Context(), nil, Tool{Name: "Task", Deferred: true})
+	require.ErrorContains(t, err, "requires a batch boundary")
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		release := make(chan struct{})
+		tool := Tool{Name: "Task", Deferred: true, Execute: func(context.Context, ToolRequest) (ToolResult, error) {
+			calls.Add(1)
+			<-release
+			return ToolResult{Text: "actual task result"}, nil
+		}}
+		host := &permissionHost{ctx: t.Context(), receipts: map[string]*toolReceipt{}}
+		request := ToolRequest{Name: ToolName("Task"), ID: "task-call", Input: json.RawMessage(`{"prompt":"work"}`)}
+		require.NoError(t, host.recordTool(request))
+		for _, input := range []struct{ id, args string }{
+			{"", `{"prompt":"work"}`},
+			{"other-call", `{"prompt":"work"}`},
+			{"task-call", `{"prompt":"different"}`},
+		} {
+			_, err := host.executeTool(tool, input.id, json.RawMessage(input.args))
+			require.Error(t, err)
+		}
+		require.Zero(t, calls.Load())
+		for range 8 {
+			result, err := host.executeTool(tool, request.ID, request.Input)
+			require.NoError(t, err)
+			require.Equal(t, DeferredToolResult, result.Text)
+		}
+		joined := make(chan error, 1)
+		boundary := BoundaryRequest{Event: "PostToolBatch", Calls: []ToolRequest{request}}
+		go func() { joined <- host.joinDeferred(&boundary) }()
+		synctest.Wait()
+		require.EqualValues(t, 1, calls.Load())
+		select {
+		case <-joined:
+			t.Fatal("the batch boundary passed before the task completed")
+		default:
+		}
+		close(release)
+		synctest.Wait()
+		require.NoError(t, <-joined)
+		require.True(t, boundary.Deferred)
+		require.Equal(t, "actual task result", host.receipts[request.ID].result.Text)
+	})
+}
+
+func TestDeferredToolFailureAndCancellationReachTheBatchBoundary(t *testing.T) {
+	for _, scenario := range []string{"error", "panic", "cancel"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				tool := Tool{Name: "Task", Deferred: true, Execute: func(ctx context.Context, _ ToolRequest) (ToolResult, error) {
+					switch scenario {
+					case "panic":
+						panic("task failed")
+					case "cancel":
+						<-ctx.Done()
+						return ToolResult{}, ctx.Err()
+					default:
+						return ToolResult{}, errors.New("task failed")
+					}
+				}}
+				host := &permissionHost{ctx: ctx, receipts: map[string]*toolReceipt{}}
+				request := ToolRequest{Name: ToolName("Task"), ID: "task-call", Input: json.RawMessage(`{}`)}
+				require.NoError(t, host.recordTool(request))
+				_, err := host.executeTool(tool, request.ID, request.Input)
+				require.NoError(t, err)
+				synctest.Wait()
+				if scenario == "cancel" {
+					cancel()
+				}
+				boundary := BoundaryRequest{Event: "PostToolBatch", Calls: []ToolRequest{request}}
+				err = host.joinDeferred(&boundary)
+				if scenario == "cancel" {
+					require.ErrorIs(t, err, context.Canceled)
+				} else {
+					require.ErrorContains(t, err, "task failed")
+				}
+			})
+		})
+	}
+}
 
 func TestToolExecutionRequiresMatchingPermissionReceipt(t *testing.T) {
 	var calls atomic.Int32

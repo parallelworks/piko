@@ -27,6 +27,29 @@ type claudeFixtureCall struct {
 	HookInput json.RawMessage `json:"hook_input,omitempty"`
 }
 
+func TestClaudeTaskPanicReportsItsCompletedOutcome(t *testing.T) {
+	a := dispatchTestAgent(t, ToolRegistryConfig{SpawnSubagent: func(context.Context, SubagentRequest) (string, bool, error) {
+		panic("delegation failed")
+	}})
+	a.fixedSystemPrompt = "test instructions"
+	var observed *toolCallOutcome
+	cfg := a.claudeConfigWithTools(t.Context(), func(_ claudecode.ToolRequest, outcome toolCallOutcome) { observed = &outcome })
+	for _, tool := range cfg.MCPTools {
+		if tool.Name != "Task" {
+			continue
+		}
+		result, err := tool.Execute(t.Context(), claudecode.ToolRequest{ID: "task-panic", Input: json.RawMessage(`{"description":"work","prompt":"perform work","background":false}`)})
+		require.NoError(t, err)
+		require.True(t, result.IsError)
+		require.Contains(t, result.Text, "delegation failed")
+		require.NotNil(t, observed)
+		require.True(t, observed.isError)
+		require.Equal(t, result.Text, observed.text)
+		return
+	}
+	t.Fatal("Task is absent from the scoped adapter")
+}
+
 func runClaudeSharedToolsFixture(ctx context.Context, encoded string) (bool, error) {
 	var calls []claudeFixtureCall
 	if err := json.Unmarshal([]byte(encoded), &calls); err != nil {

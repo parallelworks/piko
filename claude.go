@@ -231,7 +231,11 @@ func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudec
 			stateMu.Unlock()
 			outcome, skip := a.skipCall(stop)
 			if !skip {
-				outcome = a.executeToolCall(withSendNowSlot(ctx, a), call)
+				if name == "Task" {
+					outcome = a.executeTaskCall(withSendNowSlot(ctx, a), call)
+				} else {
+					outcome = a.executeToolCall(withSendNowSlot(ctx, a), call)
+				}
 				if len(request.RuntimeInput) > 0 && !claudecode.ToolInputsEqual(request.Input, request.RuntimeInput) {
 					if exact := claudecode.ToolInputNumberContext(request.Input); exact != "" {
 						capped := registry.limitToolResult(name, ToolResult{Text: outcome.text + "\n\n" + exact, Images: outcome.images})
@@ -609,13 +613,54 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		}
 		a.recordProjectInstructions()
 	}
+	recordResult := func(block claudecode.Block, outcome toolCallOutcome, observed bool) {
+		result := claudeResultText(block.Content)
+		mu.Lock()
+		name := toolNames[block.ToolUseID]
+		mu.Unlock()
+		if observed {
+			for _, notice := range outcome.hookNotices {
+				emit.notice("\n*" + notice + "*\n")
+			}
+			for _, warning := range outcome.warnings {
+				emit.warning(warning)
+			}
+		}
+		if emitsTool(name) {
+			emit.toolEnd(name, "", result, block.IsError)
+		}
+		message := parallelworks.ChatMessage{Role: "tool", Content: claudeResultContent(block.Content), ToolCallID: new(block.ToolUseID)}
+		if activation := outcome.skillActivation; activation != nil {
+			markSkillActivationMessage(&message, activation.Marker)
+			markSkillActivationName(&message, activation.Name)
+		}
+		if block.IsError {
+			setMessageProperty(&message, "claude_tool_error", true)
+		}
+		appendMessage(message)
+		mu.Lock()
+		recorded[block.ToolUseID] = true
+		if !observed {
+			outcomes[block.ToolUseID] = toolCallOutcome{text: result, isError: block.IsError}
+		}
+		signalChange()
+		mu.Unlock()
+	}
+	// Acknowledged Tasks still running; each records its result when it completes, so the stream keeps flowing meanwhile.
+	deferredResults := map[string]claudecode.Block{}
 	cfg := a.claudeConfigWithTools(ctx, func(request claudecode.ToolRequest, outcome toolCallOutcome) {
 		mu.Lock()
 		outcomes[request.ID] = outcome
 		if outcome.stopsTurn && stop == nil {
 			stop = &outcome
 		}
+		block, deferred := deferredResults[request.ID]
+		delete(deferredResults, request.ID)
+		signalChange()
 		mu.Unlock()
+		if deferred {
+			recordResult(completedTaskResult(block, outcome), outcome, true)
+		}
 	})
 	if finalizing {
 		cfg.MCPTools = nil
@@ -624,8 +669,9 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 	} else if a.maxTurns > 0 {
 		cfg.MaxTurns = work.remainingSteps() + 1
 	}
-	for _, tool := range cfg.MCPTools {
+	for index, tool := range cfg.MCPTools {
 		wireNames[claudecode.ToolName(tool.Name)] = tool.Name
+		cfg.MCPTools[index].Deferred = tool.Name == "Task"
 	}
 	catalogDigest := claudeCatalogDigest(cfg.MCPTools)
 	requestAccount := a.ClaudeAccount()
@@ -783,16 +829,24 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			if !stop {
 				replaced, _ = compaction.maybe(boundaryCtx, a, pending, false, emit)
 			}
+			reminded := false
 			if a.claudeCatalogChanged(catalogDigest) || replaced {
 				again = !stop
 				contextChanged = true
 				if !stop {
 					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder("PW updated the conversation context or available tools. Continue the existing task using the current tool catalog, conversation summary and completed results above.")})
+					reminded = true
 				}
 			}
 			if !stop && work.finalizing() {
-				again, contextChanged = true, true
+				again, contextChanged, reminded = true, true, true
 				a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(limitSummaryInstruction)})
+			}
+			if request.Deferred {
+				again, contextChanged = !stop, true
+				if !stop && !reminded {
+					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder("PW completed the delegated task batch. Continue the existing task using the completed results above.")})
+				}
 			}
 			defer func() { batches[key] = claudecode.Decision{Stop: stop || again} }()
 		} else {
@@ -1023,38 +1077,20 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 				if block.Type != "tool_result" {
 					continue
 				}
-				result := claudeResultText(block.Content)
 				mu.Lock()
-				name := toolNames[block.ToolUseID]
 				outcome, observed := outcomes[block.ToolUseID]
+				acknowledged := toolNames[block.ToolUseID] == "Task" && !block.IsError && claudeResultText(block.Content) == claudecode.DeferredToolResult
+				if acknowledged && !observed {
+					deferredResults[block.ToolUseID] = block
+				}
 				mu.Unlock()
-				if observed {
-					for _, notice := range outcome.hookNotices {
-						emit.notice("\n*" + notice + "*\n")
+				if acknowledged {
+					if !observed {
+						continue
 					}
-					for _, warning := range outcome.warnings {
-						emit.warning(warning)
-					}
+					block = completedTaskResult(block, outcome)
 				}
-				if emitsTool(name) {
-					emit.toolEnd(name, "", result, block.IsError)
-				}
-				message := parallelworks.ChatMessage{Role: "tool", Content: claudeResultContent(block.Content), ToolCallID: new(block.ToolUseID)}
-				if activation := outcome.skillActivation; activation != nil {
-					markSkillActivationMessage(&message, activation.Marker)
-					markSkillActivationName(&message, activation.Name)
-				}
-				if block.IsError {
-					setMessageProperty(&message, "claude_tool_error", true)
-				}
-				appendMessage(message)
-				mu.Lock()
-				recorded[block.ToolUseID] = true
-				if !observed {
-					outcomes[block.ToolUseID] = toolCallOutcome{text: result, isError: block.IsError}
-				}
-				signalChange()
-				mu.Unlock()
+				recordResult(block, outcome, observed)
 			}
 			for _, n := range a.drainHookNotices() {
 				emit.notice("\n*" + n + "*\n")
@@ -1137,6 +1173,12 @@ func (a *Agent) saveClaudeHeader() error {
 		return nil
 	}
 	return a.saveHeader()
+}
+
+func completedTaskResult(block claudecode.Block, outcome toolCallOutcome) claudecode.Block {
+	block.Content, _ = json.Marshal(outcome.text)
+	block.IsError = outcome.isError
+	return block
 }
 
 func claudeResultText(content json.RawMessage) string {

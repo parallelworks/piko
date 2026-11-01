@@ -78,8 +78,8 @@ func claudeHistory(messages []parallelworks.ChatMessage) ([]claudecode.HistoryMe
 		if role != "assistant" && role != "user" {
 			return nil, fmt.Errorf("cannot transfer conversation role %q", role)
 		}
-		// Claude expects all results from a parallel tool batch in one user message.
-		if role == "user" && message.Role == "tool" && len(history) > 0 && history[len(history)-1].Role == "user" {
+		// Claude emits assistant blocks separately but resumes a tool batch as one message.
+		if len(history) > 0 && history[len(history)-1].Role == role && (role == "assistant" || message.Role == "tool") {
 			last := &history[len(history)-1]
 			last.Content = append(last.Content.([]map[string]any), blocks...)
 		} else {

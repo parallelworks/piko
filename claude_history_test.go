@@ -47,6 +47,29 @@ func TestClaudeHistoryPreservesRolesAndParallelToolResults(t *testing.T) {
 	}
 }
 
+func TestClaudeHistoryJoinsStreamedAssistantBlocksBeforeParallelResults(t *testing.T) {
+	messages := []parallelworks.ChatMessage{
+		{Role: "assistant", Content: "delegating"},
+		{Role: "assistant", ToolCalls: []parallelworks.ToolCall{{ID: new("first"), Function: parallelworks.FunctionCall{Name: "Task", Arguments: `{"prompt":"first"}`}}}},
+		{Role: "assistant", ToolCalls: []parallelworks.ToolCall{{ID: new("second"), Function: parallelworks.FunctionCall{Name: "Task", Arguments: `{"prompt":"second"}`}}}},
+		{Role: "tool", ToolCallID: new("first"), Content: "first complete"},
+		{Role: "tool", ToolCallID: new("second"), Content: "second complete"},
+	}
+	history, err := claudeHistory(messages)
+	require.NoError(t, err)
+	require.Len(t, history, 2)
+	blocks := history[0].Content.([]map[string]any)
+	require.Len(t, blocks, 3)
+	require.Equal(t, "delegating", blocks[0]["text"])
+	require.Equal(t, "first", blocks[1]["id"])
+	require.Equal(t, "second", blocks[2]["id"])
+	results := history[1].Content.([]map[string]any)
+	require.Len(t, results, 2)
+	require.Equal(t, "first", results[0]["tool_use_id"])
+	require.Equal(t, "second", results[1]["tool_use_id"])
+	require.Len(t, messages[1].ToolCalls, 1)
+}
+
 func TestClaudeHistoryRejectsUnrepresentableContent(t *testing.T) {
 	for _, message := range []parallelworks.ChatMessage{
 		{Role: "user", Content: []contentPart{{Type: "unknown", Text: "must survive"}}},

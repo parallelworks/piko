@@ -565,6 +565,31 @@ func TestGoalPersistsAndRestoresOnlyWhileUnfinished(t *testing.T) {
 	}
 }
 
+func TestLegacyGoalUsesRemoteAuthorityUntilExplicitlyResumedLocally(t *testing.T) {
+	setTestHome(t)
+	a := goalAgent(t, "http://unused.invalid")
+	a.SeedSessionHeader(&Session{Id: a.sessionId, Goal: &SessionGoal{Condition: "retain this goal", State: string(goalActive)}})
+	if !a.goalRemote() {
+		t.Fatal("legacy goal widened its authority without a recorded origin")
+	}
+	if _, _, err := a.setGoalFrom("pause", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.setGoalFrom("resume", false); err != nil {
+		t.Fatal(err)
+	}
+	if a.goalRemote() {
+		t.Fatal("explicit local resume did not adopt local authority")
+	}
+	saved, _, _, err := LoadSession(a.sessionId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Goal == nil || saved.Goal.Remote == nil || *saved.Goal.Remote {
+		t.Fatalf("local authority was not persisted: %+v", saved.Goal)
+	}
+}
+
 func TestClearConversationDropsGoal(t *testing.T) {
 	setTestHome(t)
 	srv, _ := verdictServer(t)

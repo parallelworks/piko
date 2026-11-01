@@ -87,6 +87,11 @@ func installNativeClaudeProtocol(t *testing.T, modelURL string) {
 
 func writeClaudeModelResponse(t *testing.T, w http.ResponseWriter, block map[string]any, reason string, sequence int32, wait func(), initialUsage ...map[string]int) {
 	t.Helper()
+	writeClaudeModelBlocks(t, w, []map[string]any{block}, reason, sequence, wait, nil, initialUsage...)
+}
+
+func writeClaudeModelBlocks(t *testing.T, w http.ResponseWriter, blocks []map[string]any, reason string, sequence int32, wait, between func(), initialUsage ...map[string]int) {
+	t.Helper()
 	w.Header().Set("Content-Type", "text/event-stream")
 	send := func(name string, data any) {
 		encoded, err := json.Marshal(data)
@@ -101,28 +106,34 @@ func writeClaudeModelResponse(t *testing.T, w http.ResponseWriter, block map[str
 		usage = initialUsage[0]
 	}
 	send("message_start", map[string]any{"type": "message_start", "message": map[string]any{"id": fmt.Sprintf("msg_%d", sequence), "type": "message", "role": "assistant", "model": "claude-haiku-4-5-20251001", "content": []any{}, "stop_reason": nil, "stop_sequence": nil, "usage": usage}})
-	start := map[string]any{"type": block["type"]}
-	var delta map[string]any
-	if reason == "tool_use" {
-		start["id"], start["name"], start["input"] = block["id"], block["name"], map[string]any{}
-		input := block["input"]
-		if input == nil {
-			input = map[string]any{}
+	for index, block := range blocks {
+		start := map[string]any{"type": block["type"]}
+		var delta map[string]any
+		if block["type"] == "tool_use" {
+			start["id"], start["name"], start["input"] = block["id"], block["name"], map[string]any{}
+			input := block["input"]
+			if input == nil {
+				input = map[string]any{}
+			}
+			arguments, _ := json.Marshal(input)
+			delta = map[string]any{"type": "input_json_delta", "partial_json": string(arguments)}
+		} else {
+			start["text"] = ""
+			delta = map[string]any{"type": "text_delta", "text": block["text"]}
 		}
-		arguments, _ := json.Marshal(input)
-		delta = map[string]any{"type": "input_json_delta", "partial_json": string(arguments)}
-	} else {
-		start["text"] = ""
-		delta = map[string]any{"type": "text_delta", "text": block["text"]}
+		send("content_block_start", map[string]any{"type": "content_block_start", "index": index, "content_block": start})
+		send("content_block_delta", map[string]any{"type": "content_block_delta", "index": index, "delta": delta})
+		if wait != nil {
+			w.(http.Flusher).Flush()
+			wait()
+			return
+		}
+		send("content_block_stop", map[string]any{"type": "content_block_stop", "index": index})
+		if between != nil && index < len(blocks)-1 {
+			w.(http.Flusher).Flush()
+			between()
+		}
 	}
-	send("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": start})
-	send("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": delta})
-	if wait != nil {
-		w.(http.Flusher).Flush()
-		wait()
-		return
-	}
-	send("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
 	send("message_delta", map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": reason, "stop_sequence": nil}, "usage": map[string]int{"output_tokens": 10}})
 	send("message_stop", map[string]any{"type": "message_stop"})
 }

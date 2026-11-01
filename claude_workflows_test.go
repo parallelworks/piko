@@ -1,6 +1,7 @@
 package code
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,6 +23,7 @@ import (
 )
 
 type workflowRequest struct {
+	Context  context.Context
 	Body     string
 	Check    bool
 	Sequence int32
@@ -31,7 +33,12 @@ type workflowReply struct {
 	Text      string
 	Tool      string
 	Arguments string
+	Tools     []workflowCall
+	// Between holds a Claude response open after each tool block but the last.
+	Between func()
 }
+
+type workflowCall struct{ Name, Arguments string }
 
 func workflowRig(t *testing.T, backend string, respond func(workflowRequest) workflowReply, configure ...func(*clientTestRig, *serverapi.CreateSessionRequest)) (*clientTestRig, *liveSession) {
 	t.Helper()
@@ -47,20 +54,31 @@ func workflowRig(t *testing.T, backend string, respond func(workflowRequest) wor
 			return
 		}
 		n := sequence.Add(1)
-		reply := respond(workflowRequest{Body: string(data), Check: strings.Contains(string(data), "completion checker"), Sequence: n})
+		reply := respond(workflowRequest{Context: r.Context(), Body: string(data), Check: strings.Contains(string(data), "completion checker"), Sequence: n})
+		calls := reply.Tools
+		if reply.Tool != "" {
+			calls = append(calls, workflowCall{Name: reply.Tool, Arguments: reply.Arguments})
+		}
 		if backend == "claude" {
-			block := map[string]any{"type": "text", "text": reply.Text}
+			blocks := []map[string]any{{"type": "text", "text": reply.Text}}
 			reason := "end_turn"
-			if reply.Tool != "" {
-				block = map[string]any{"type": "tool_use", "id": fmt.Sprintf("workflow-%d", n), "name": claudecode.ToolName(reply.Tool), "input": json.RawMessage(reply.Arguments)}
+			if len(calls) > 0 {
+				blocks = nil
+				for i, call := range calls {
+					blocks = append(blocks, map[string]any{"type": "tool_use", "id": fmt.Sprintf("workflow-%d-%d", n, i), "name": claudecode.ToolName(call.Name), "input": json.RawMessage(call.Arguments)})
+				}
 				reason = "tool_use"
 			}
-			writeClaudeModelResponse(t, w, block, reason, n, nil)
+			writeClaudeModelBlocks(t, w, blocks, reason, n, nil, reply.Between)
 			return
 		}
 		delta := map[string]any{"content": reply.Text}
-		if reply.Tool != "" {
-			delta = map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": fmt.Sprintf("workflow-%d", n), "type": "function", "function": map[string]string{"name": reply.Tool, "arguments": reply.Arguments}}}}
+		if len(calls) > 0 {
+			tools := make([]any, 0, len(calls))
+			for i, call := range calls {
+				tools = append(tools, map[string]any{"index": i, "id": fmt.Sprintf("workflow-%d-%d", n, i), "type": "function", "function": map[string]string{"name": call.Name, "arguments": call.Arguments}})
+			}
+			delta = map[string]any{"tool_calls": tools}
 		}
 		chunk, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": delta}}})
 		w.Header().Set("Content-Type", "text/event-stream")

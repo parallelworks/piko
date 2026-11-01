@@ -2310,14 +2310,7 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 			wg.Add(1)
 			go func(i int, tc parallelworks.ToolCall) {
 				defer wg.Done()
-				// A panic in one delegated task must not take down the whole
-				// session with its other subagents.
-				defer func() {
-					if r := recover(); r != nil {
-						outcomes[i] = toolCallOutcome{text: fmt.Sprintf("Error: subagent panicked: %v", r), isError: true}
-					}
-				}()
-				outcomes[i] = a.executeToolCall(withSendNowSlot(ctx, a), tc)
+				outcomes[i] = a.executeTaskCall(withSendNowSlot(ctx, a), tc)
 			}(i, tc)
 			continue
 		}
@@ -2366,6 +2359,15 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 		a.appendMessage(message)
 	}
 	return a.finishToolBatch(ctx, calls, outcomes, emit)
+}
+
+func (a *Agent) executeTaskCall(ctx context.Context, call parallelworks.ToolCall) (outcome toolCallOutcome) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			outcome = toolCallOutcome{text: fmt.Sprintf("Error: subagent panicked: %v", recovered), isError: true}
+		}
+	}()
+	return a.executeToolCall(ctx, call)
 }
 
 func (a *Agent) finishToolBatch(ctx context.Context, calls []parallelworks.ToolCall, outcomes []toolCallOutcome, emit turnEmitter) (string, bool, int64) {
