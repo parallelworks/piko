@@ -86,7 +86,8 @@ func TestServeHoldsSocketLockUntilShutdownComplete(t *testing.T) {
 		t.Fatalf("the lock must be free once teardown completes (held=%v err=%v)", held, err)
 	}
 	if !daemonFullyStopped(t.Context()) {
-		t.Fatal("a fully stopped daemon must read as stopped")
+		held, err := paths.ProbeFileLock(socketPath)
+		t.Fatalf("a fully stopped daemon must read as stopped (accepting=%v held=%v err=%v)", socketAccepting(t.Context()), held, err)
 	}
 }
 
