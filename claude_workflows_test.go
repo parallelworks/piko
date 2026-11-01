@@ -33,7 +33,7 @@ type workflowReply struct {
 	Arguments string
 }
 
-func workflowRig(t *testing.T, backend string, respond func(workflowRequest) workflowReply) (*clientTestRig, *liveSession) {
+func workflowRig(t *testing.T, backend string, respond func(workflowRequest) workflowReply, configure ...func(*clientTestRig, *serverapi.CreateSessionRequest)) (*clientTestRig, *liveSession) {
 	t.Helper()
 	var sequence atomic.Int32
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -73,7 +73,11 @@ func workflowRig(t *testing.T, backend string, respond func(workflowRequest) wor
 		modelName = "claude-code/haiku"
 	}
 	rig := newClientTestRigWithModel(t, model.URL)
-	detail, err := newDaemonConn(rig.dial).createSession(t.Context(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: modelName, PermissionMode: "bypass-permissions"})
+	request := serverapi.CreateSessionRequest{Workspace: rig.ws, Model: modelName, PermissionMode: "bypass-permissions"}
+	for _, apply := range configure {
+		apply(rig, &request)
+	}
+	detail, err := newDaemonConn(rig.dial).createSession(t.Context(), request)
 	require.NoError(t, err)
 	ls := rig.server.get(detail.Id)
 	ls.agent.modelMetadataLoaded = true
@@ -147,15 +151,9 @@ func TestWorkflowModelPausesGoalUntilUserResumes(t *testing.T) {
 			require.True(t, ls.agent.GoalStatus().Paused)
 			require.Zero(t, checks.Load())
 			runner.Close()
-			rig.server.shutdownAll("other")
-			restarted := newAppServer(t.Context(), rig.sdk, "test")
-			t.Cleanup(func() { restarted.shutdownAll("other") })
-			revived, err := restarted.ensureLive(ls.id, rig.ws, false)
-			require.NoError(t, err)
-			revived.agent.modelMetadataLoaded = true
-			suppressAutoName(revived.agent)
+			revived := restartWorkflowSession(t, rig, ls.id)
 			require.True(t, revived.agent.GoalStatus().Paused)
-			srv := httptest.NewServer(restarted.handler())
+			srv := httptest.NewServer(revived.server.handler())
 			t.Cleanup(srv.Close)
 			status, body := postJSON(t, srv.URL+"/v1/sessions/"+ls.id+"/goal", serverapi.GoalRequest{Args: "resume"})
 			require.Equal(t, http.StatusOK, status, "%s", body)
@@ -184,6 +182,23 @@ func workflowClock(ls *liveSession) *atomic.Int64 {
 	ls.schedules.now = func() time.Time { return time.Unix(0, clock.Load()) }
 	ls.schedules.mu.Unlock()
 	return clock
+}
+
+func restartWorkflowSession(t *testing.T, rig *clientTestRig, id string) *liveSession {
+	t.Helper()
+	rig.server.shutdownAll("other")
+	restarted := newAppServer(t.Context(), rig.sdk, "test")
+	t.Cleanup(func() { restarted.shutdownAll("other") })
+	return adoptWorkflowSession(t, restarted, id, rig.ws)
+}
+
+func adoptWorkflowSession(t *testing.T, server *appServer, id, workspace string) *liveSession {
+	t.Helper()
+	ls, err := server.ensureLive(id, workspace, false)
+	require.NoError(t, err)
+	ls.agent.modelMetadataLoaded = true
+	suppressAutoName(ls.agent)
+	return ls
 }
 
 func TestWorkflowFixedScheduleSurvivesDaemonRestart(t *testing.T) {
@@ -220,13 +235,7 @@ func TestWorkflowFixedScheduleSurvivesDaemonRestart(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, jobs, cronsInUTC(saved.Crons))
 			runner.Close()
-			rig.server.shutdownAll("other")
-			restarted := newAppServer(t.Context(), rig.sdk, "test")
-			t.Cleanup(func() { restarted.shutdownAll("other") })
-			revived, err := restarted.ensureLive(ls.id, rig.ws, false)
-			require.NoError(t, err)
-			revived.agent.modelMetadataLoaded = true
-			suppressAutoName(revived.agent)
+			revived := restartWorkflowSession(t, rig, ls.id)
 			restored, _ := revived.schedules.list()
 			require.Equal(t, jobs, cronsInUTC(restored))
 			clock := workflowClock(revived)
@@ -393,23 +402,13 @@ func TestWorkflowDisabledSchedulesAreNotOffered(t *testing.T) {
 			t.Setenv("CLAUDE_CODE_DISABLE_CRON", "1")
 			var catalogs atomic.Int32
 			rig, ls := workflowRig(t, backend, func(request workflowRequest) workflowReply {
-				var body struct {
-					Tools []struct {
-						Name     string
-						Function struct{ Name string }
-					}
-				}
-				if err := json.Unmarshal([]byte(request.Body), &body); !assert.NoError(t, err) {
-					return workflowReply{Text: "unreadable request"}
-				}
-				if len(body.Tools) > 0 {
+				offered := requestToolNames(t, request.Body)
+				if len(offered) > 0 {
 					catalogs.Add(1)
 				}
-				for _, offered := range body.Tools {
-					for _, tool := range []string{"CronCreate", "CronList", "CronDelete", "ScheduleWakeup"} {
-						assert.NotEqual(t, tool, offered.Function.Name)
-						assert.NotEqual(t, claudecode.ToolName(tool), offered.Name)
-					}
+				for _, tool := range []string{"CronCreate", "CronList", "CronDelete", "ScheduleWakeup"} {
+					assert.NotContains(t, offered, tool)
+					assert.NotContains(t, offered, claudecode.ToolName(tool))
 				}
 				return workflowReply{Text: "schedules are disabled"}
 			})

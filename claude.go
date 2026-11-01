@@ -310,10 +310,6 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	if a.parentRoot != nil {
 		a.rebuildTools()
 	}
-	if a.notebook != nil {
-		a.discardUnpreparedPrompt(prompt)
-		return "", claudeUnsupported("notebooks")
-	}
 	delivered := a.deliverTurnNotices(emit)
 	prepared, err := a.prepareTurnPrompt(ctx, prompt, pastes, images, emit)
 	if err != nil {

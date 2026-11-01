@@ -59,6 +59,8 @@ type Agent struct {
 	workspace     string
 	addDirs       []string
 	notebook      *serverapi.NotebookPairing
+	mainAgent     string
+	agentsJSON    string
 	messages      []parallelworks.ChatMessage
 	tools         *ToolRegistry
 	engine        *permissions.Engine
@@ -328,6 +330,8 @@ type AgentConfig struct {
 	AllowRules        []permissions.Rule
 	AddDirs           []string // extra directories the file tools may read, search, and edit without prompting
 	Notebook          *serverapi.NotebookPairing
+	MainAgent         string
+	AgentsJSON        string
 	RemoteControl     bool // the session may be driven from a remote origin
 	SessionId         string
 	DisableTools      bool // chat-only mode, no function calling
@@ -392,6 +396,8 @@ func NewAgent(cfg AgentConfig) *Agent {
 		workspace:              cfg.Workspace,
 		addDirs:                cfg.AddDirs,
 		notebook:               cfg.Notebook,
+		mainAgent:              cfg.MainAgent,
+		agentsJSON:             cfg.AgentsJSON,
 		engine:                 permissions.NewEngine(cfg.Mode, permissions.NewAllowlistRules(cfg.AllowRules)),
 		claudeAccount:          cfg.ClaudeAccount,
 		usage:                  &UsageTracker{sessionID: cfg.SessionId},
@@ -2255,6 +2261,9 @@ type toolCallOutcome struct {
 // executeToolCall runs one tool call and normalizes its outcome, mirroring the
 // error-to-text handling the tool loop has always used.
 func (a *Agent) executeToolCall(ctx context.Context, tc parallelworks.ToolCall) toolCallOutcome {
+	if a.ToolsEffectivelyDisabled() {
+		return toolCallOutcome{text: "Error: tools are disabled in this session", isError: true}
+	}
 	toolResult, err := a.currentTools().Execute(ctx, tc)
 	if err != nil {
 		return toolCallOutcome{text: fmt.Sprintf("Error: %s", err.Error()), isError: true}
@@ -4761,6 +4770,10 @@ func (a *Agent) sessionHeaderLocked() *Session {
 	a.session.Model = a.Model()
 	a.session.ClaudeAccount = a.ClaudeAccount()
 	a.session.Workspace = a.workspace
+	a.session.NoTools = a.disableToolsCfg
+	a.session.Notebook = a.notebook
+	a.session.MainAgent = a.mainAgent
+	a.session.AgentsJSON = a.agentsJSON
 	if a.engine != nil {
 		a.session.PermissionMode = a.PermissionModeString()
 	}

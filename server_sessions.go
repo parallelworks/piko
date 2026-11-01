@@ -139,6 +139,7 @@ func forkSavedSession(id, prompt string) (*Session, error) {
 		Id:           NewSessionId(), Name: name, AutoName: autoName, Model: session.Model, Workspace: session.Workspace,
 		PermissionMode: session.PermissionMode, Effort: session.Effort, Allocation: session.Allocation,
 		RemoteControl: session.RemoteControl, Owner: session.Owner, ClaudeAccount: session.ClaudeAccount,
+		NoTools: session.NoTools, Notebook: session.Notebook, MainAgent: session.MainAgent, AgentsJSON: session.AgentsJSON,
 		CreatedAt: now, UpdatedAt: now,
 	}
 	if err := SaveSession(fork); err != nil {

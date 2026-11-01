@@ -475,6 +475,15 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			return nil, err
 		}
 	}
+	if remote && req.AgentsJSON != "" {
+		return nil, problems.HostOnly.New("ad-hoc agent definitions can start MCP processes and must be supplied on the hosting machine")
+	}
+	if resumeSession != nil {
+		req.NoTools = req.NoTools || resumeSession.NoTools
+		req.Notebook = cmp.Or(req.Notebook, resumeSession.Notebook)
+		req.Agent = cmp.Or(req.Agent, resumeSession.MainAgent)
+		req.AgentsJSON = cmp.Or(req.AgentsJSON, resumeSession.AgentsJSON)
+	}
 
 	// A resumed session keeps the workspace it was started in: the header wins
 	// over a request value, since adoption happens on every message and a stray
@@ -514,17 +523,17 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 
 	// The agent definition is resolved per session — the CLI's launch-time
 	// global cannot serve a daemon hosting many sessions at once.
+	agentTypes := LoadAgentDefs(defsWorkspace)
+	if req.AgentsJSON != "" {
+		adhoc, err := ParseAgentDefsJSON(req.AgentsJSON)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(agentTypes, adhoc)
+	}
+	agentTypes = withBuiltInAgentDefs(agentTypes)
 	var mainDef *AgentDef
 	if req.Agent != "" {
-		agentTypes := LoadAgentDefs(defsWorkspace)
-		if req.AgentsJSON != "" {
-			adhoc, err := ParseAgentDefsJSON(req.AgentsJSON)
-			if err != nil {
-				return nil, err
-			}
-			maps.Copy(agentTypes, adhoc)
-		}
-		agentTypes = withBuiltInAgentDefs(agentTypes)
 		def, ok := agentTypes[req.Agent]
 		if !ok {
 			return nil, invalid(problems.AgentInvalid, "unknown agent %q; available: %s", req.Agent, strings.Join(slices.Sorted(maps.Keys(agentTypes)), ", "))
@@ -587,9 +596,6 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		}
 		if strings.TrimPrefix(model, claudeModelPrefix) == "" {
 			return nil, invalid(problems.ModelInvalid, "a Claude model or 'default' is required")
-		}
-		if req.Notebook != nil || req.NoTools || req.Agent != "" || req.AgentsJSON != "" {
-			return nil, claudeUnsupported("notebooks, custom agents and chat-only mode")
 		}
 	}
 
@@ -678,13 +684,17 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	}
 	// The definition's mode is a request clamped to the authority the caller
 	// chose, matching the subagent invariant: a repo-shipped definition can
-	// narrow the session but never raise it.
+	// narrow the session but never raise it. A recovered mode was clamped when
+	// the session started; clamping it again would undo a mode its owner chose
+	// since, such as the one an approved plan switched to.
 	if mainDef != nil && mainDef.PermissionMode != "" {
 		defMode, ok := permissions.ParseMode(mainDef.PermissionMode)
 		if !ok {
 			return nil, invalid(problems.AgentInvalid, "agent %q has invalid permissionMode %q", req.Agent, mainDef.PermissionMode)
 		}
-		mode = permissions.Clamp(defMode, mode)
+		if !unloaded && !recorded {
+			mode = permissions.Clamp(defMode, mode)
+		}
 	}
 	// A resumed session keeps the reach its owner gave it; only a new one takes
 	// the settings default. The --remote flag opens either.
@@ -793,6 +803,8 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		AllowRules:             allowRules,
 		AddDirs:                req.AddDirs,
 		Notebook:               req.Notebook,
+		MainAgent:              req.Agent,
+		AgentsJSON:             req.AgentsJSON,
 		RemoteControl:          remoteControl,
 		DisableTools:           req.NoTools,
 		SessionId:              id,
@@ -808,7 +820,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		DefsWorkspace:          defsWorkspace,
 		MCPServers:             cfgSettings.MCPServers,
 		MCPConfigPaths:         MCPConfigPaths(ws),
-		AgentTypes:             LoadAgentDefs(defsWorkspace),
+		AgentTypes:             agentTypes,
 		MaxSubagentDepth:       cfgSettings.SubagentDepth,
 		DisableTask:            cfgSettings.SubagentsDisabled(),
 		MaxConcurrentSubagents: cfgSettings.SubagentConcurrency,
@@ -830,6 +842,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	}
 	agent := NewAgent(agentCfg)
 	builtAgent = agent
+	// Skill preloads run before the first turn sets its permission origin.
+	agent.engine.SetRemoteTurn(remote)
+	agent.engine.SetRemoteCeiling(remoteCeiling())
 	// The recorded owner survives account switches; only a fresh session (or a
 	// pre-stamp header) takes the machine's current identity.
 	owner := currentPlatformSubject()

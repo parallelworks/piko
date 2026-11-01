@@ -165,10 +165,8 @@ func TestClaudeCapabilityGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, patch := range []serverapi.SessionSettingsPatch{{Allocation: new("budget")}, {SubagentDepth: new(2)}} {
-		if err := ls.applySettings(t.Context(), patch, false); err == nil {
-			t.Fatalf("accepted incompatible settings: %+v", patch)
-		}
+	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Allocation: new("budget")}, false); err == nil {
+		t.Fatal("accepted a platform allocation for a Claude subscription")
 	}
 	if _, err := ls.agent.HandleSlashCommand(t.Context(), "model", "owner:provider/model"); err != nil {
 		t.Fatal(err)

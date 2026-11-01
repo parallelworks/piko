@@ -40,6 +40,7 @@ type clientTestRig struct {
 	dial           DaemonDialer
 	sdk            *parallelworks.Client
 	ws             string
+	home           string
 }
 
 func newClientTestRig(t *testing.T) *clientTestRig {
@@ -56,7 +57,7 @@ func newClientTestRig(t *testing.T) *clientTestRig {
 // backend, for tests that need scripted replies rather than one fixed answer.
 func newClientTestRigWithModel(t *testing.T, modelURL string, opts ...parallelworks.ClientOption) *clientTestRig {
 	t.Helper()
-	setTestHome(t)
+	home := setTestHome(t)
 	disabled := &atomic.Bool{}
 	opts = append(opts, parallelworks.WithMiddleware(func(req *http.Request, next parallelworks.RoundTripFunc) (*http.Response, error) {
 		if req.URL.Path != "/api/code/settings" {
@@ -74,8 +75,9 @@ func newClientTestRigWithModel(t *testing.T, modelURL string, opts ...parallelwo
 		dial: func(ctx context.Context) (net.Conn, error) {
 			return dial(ctx, "tcp", "daemon")
 		},
-		sdk: parallelworks.NewClient(modelURL, opts...),
-		ws:  t.TempDir(),
+		sdk:  parallelworks.NewClient(modelURL, opts...),
+		ws:   t.TempDir(),
+		home: home,
 	}
 }
 
