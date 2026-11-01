@@ -16,7 +16,8 @@ type turnWork struct {
 	maxTokens   int64
 	maxSteps    int
 	steps       int
-	inflight    int64
+	inflightIn  int64
+	inflightOut int64
 	stopReason  string
 }
 
@@ -34,6 +35,7 @@ func (a *Agent) withTurnWork(ctx context.Context) (context.Context, *turnWork) {
 	if a.usageParent != nil {
 		work.parent = previous
 	}
+	a.currentWork.Store(work)
 	return context.WithValue(ctx, turnWorkKey{}, work), work
 }
 
@@ -75,7 +77,7 @@ func (w *turnWork) tokenMessage() string {
 		return ""
 	}
 	input, output := w.agent.usage.ownSnapshot()
-	if input+output-w.startTokens+w.inflight > w.maxTokens {
+	if input+output-w.startTokens+w.inflightIn+w.inflightOut > w.maxTokens {
 		return fmt.Sprintf("Turn stopped: per-turn token budget of %d reached.", w.maxTokens)
 	}
 	return ""
@@ -129,10 +131,24 @@ func stepLimitFallback(limit int) string {
 	return fmt.Sprintf("Agentic step limit of %d reached before a final summary was produced.", limit)
 }
 
-func (w *turnWork) updateInflight(tokens int64) {
+func (w *turnWork) updateInflight(input, output int64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.inflight = tokens
+	w.inflightIn, w.inflightOut = input, output
+}
+
+func (a *Agent) goalUsageSnapshot() (input, output int64) {
+	work := a.currentWork.Load()
+	if work != nil {
+		work.mu.Lock()
+		defer work.mu.Unlock()
+	}
+	input, output, _ = a.usage.snapshot()
+	if work != nil {
+		input += work.inflightIn
+		output += work.inflightOut
+	}
+	return
 }
 
 func (w *turnWork) budgetMessage() string {

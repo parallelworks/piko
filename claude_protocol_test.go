@@ -54,21 +54,10 @@ func TestMain(m *testing.M) {
 
 func nativeClaudeAgent(t *testing.T, handler http.HandlerFunc, configure ...func(*AgentConfig)) *Agent {
 	t.Helper()
-	if os.Getenv("PW_TEST_CLAUDE_PROTOCOL") != "1" {
-		t.Skip("set PW_TEST_CLAUDE_PROTOCOL=1 to test the complete PW bridge with installed Claude")
-	}
-	binary, err := exec.LookPath("claude")
-	require.NoError(t, err)
 	setTestHome(t)
 	model := httptest.NewServer(handler)
 	t.Cleanup(model.Close)
-	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
-	dir, profile := t.TempDir(), t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", profile)
-	script := "#!/bin/sh\nif [ \"$1\" = auth ]; then printf '%s\\n' '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'; exit 0; fi\nexport ANTHROPIC_API_KEY=pw-protocol-not-a-credential\nexport ANTHROPIC_BASE_URL=" + quote(model.URL) + "\nexport CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1\nexec " + quote(binary) + " \"$@\"\n"
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "claude"), []byte(script), 0700))
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("PW_CLAUDE_PROTOCOL_HOOK", "1")
+	installNativeClaudeProtocol(t, model.URL)
 	cfg := AgentConfig{Client: orgSettingsServer(t, http.StatusOK, `{"settings":{"disableClaudeCode":false}}`), Model: "claude-code/haiku", Workspace: t.TempDir(), SessionId: NewSessionId(), Mode: permissions.ModeBypass}
 	for _, apply := range configure {
 		apply(&cfg)
@@ -76,6 +65,24 @@ func nativeClaudeAgent(t *testing.T, handler http.HandlerFunc, configure ...func
 	a := NewAgent(cfg)
 	t.Cleanup(func() { a.Close(t.Context()) })
 	return a
+}
+
+func installNativeClaudeProtocol(t *testing.T, modelURL string) {
+	t.Helper()
+	if os.Getenv("PW_TEST_CLAUDE_PROTOCOL") != "1" {
+		t.Skip("set PW_TEST_CLAUDE_PROTOCOL=1 to test the complete PW bridge with installed Claude")
+	}
+	binary, err := exec.LookPath("claude")
+	require.NoError(t, err)
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
+	dir, profile := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", profile)
+	script := "#!/bin/sh\nif [ \"$1\" = auth ]; then printf '%s\\n' '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'; exit 0; fi\nexport ANTHROPIC_API_KEY=pw-protocol-not-a-credential\nexport ANTHROPIC_BASE_URL=" + quote(modelURL) + "\nexport CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1\nexec " + quote(binary) + " \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "claude"), []byte(script), 0700))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PW_CLAUDE_PROTOCOL_HOOK", "1")
+	// Each race-built hook subprocess would otherwise sleep a second after forwarding.
+	t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
 }
 
 func writeClaudeModelResponse(t *testing.T, w http.ResponseWriter, block map[string]any, reason string, sequence int32, wait func(), initialUsage ...map[string]int) {

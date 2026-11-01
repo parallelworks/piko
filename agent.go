@@ -72,6 +72,7 @@ type Agent struct {
 	remoteLink  *agentdTunnel
 	usage       *UsageTracker
 	usageParent *usageRecorder
+	currentWork atomic.Pointer[turnWork]
 	sessionId   string
 	checkpoints *checkpointStore
 	// headerMu guards the session header: turns write it from the turn goroutine

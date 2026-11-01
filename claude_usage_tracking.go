@@ -13,6 +13,7 @@ type claudeExchangeUsage struct {
 	reported         map[string]bool
 	current, model   string
 	result           claudecode.TokenUsage
+	observed         claudecode.TokenUsage
 	resultSeen, live bool
 	window           int64
 	account          string
@@ -61,6 +62,7 @@ func (u *claudeExchangeUsage) observe(a *Agent, event claudecode.Event) bool {
 		u.reported[id] = true
 	}
 	step, seen := u.steps[id]
+	previous := step
 	if incoming != nil && incoming.Input+incoming.CacheRead+incoming.CacheCreate > 0 && (event.Type != "assistant" || step.Input+step.CacheRead+step.CacheCreate == 0) {
 		step.Input, step.CacheRead, step.CacheCreate = incoming.Input, incoming.CacheRead, incoming.CacheCreate
 	}
@@ -69,6 +71,10 @@ func (u *claudeExchangeUsage) observe(a *Agent, event claudecode.Event) bool {
 		step.Output = max(step.Output, incoming.Output)
 	}
 	u.steps[id] = step
+	u.observed.Input += step.Input - previous.Input
+	u.observed.CacheRead += step.CacheRead - previous.CacheRead
+	u.observed.CacheCreate += step.CacheCreate - previous.CacheCreate
+	u.observed.Output += step.Output - previous.Output
 	input := step.Input + step.CacheRead + step.CacheCreate
 	if input > 0 {
 		if model != "" {
@@ -81,13 +87,7 @@ func (u *claudeExchangeUsage) observe(a *Agent, event claudecode.Event) bool {
 }
 
 func (u *claudeExchangeUsage) reportedUsage() claudecode.TokenUsage {
-	var observed claudecode.TokenUsage
-	for _, step := range u.steps {
-		observed.Input += step.Input
-		observed.CacheRead += step.CacheRead
-		observed.CacheCreate += step.CacheCreate
-		observed.Output += step.Output
-	}
+	observed := u.observed
 	return claudecode.TokenUsage{Input: max(u.result.Input, observed.Input), CacheRead: max(u.result.CacheRead, observed.CacheRead), CacheCreate: max(u.result.CacheCreate, observed.CacheCreate), Output: max(u.result.Output, observed.Output)}
 }
 

@@ -79,7 +79,7 @@ func claudeUnsupported(feature string) error {
 
 func claudeCommandSupported(name string) bool {
 	switch name {
-	case "claude-code", "help", "status", "recap", "diff", "version", "settings", "agents", "hooks", "mcp", "tasks", "skills", "cost", "usage", "context", "model", "effort", "permissions", "plan", "approve", "clear", "compact", "autocompact", "goal", "resume", "rename", "rewind", "fork", "rc", "remote-control", "auth", "quit", "exit":
+	case "claude-code", "help", "status", "recap", "diff", "version", "settings", "agents", "hooks", "mcp", "tasks", "skills", "cost", "usage", "context", "model", "effort", "permissions", "plan", "approve", "clear", "compact", "autocompact", "goal", "loop", "resume", "rename", "rewind", "fork", "rc", "remote-control", "auth", "quit", "exit":
 		return true
 	}
 	return false
@@ -856,9 +856,9 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 				return errClaudeStepLimit
 			}
 		}
-		if work.tokenLimited() && (event.Type == "result" || event.Message.Usage != nil || event.Event.Message.Usage != nil || event.Event.Usage != nil) {
+		if event.Type == "result" || event.Message.Usage != nil || event.Event.Message.Usage != nil || event.Event.Usage != nil {
 			tokens := exchangeUsage.reportedUsage()
-			work.updateInflight(tokens.Input + tokens.CacheRead + tokens.CacheCreate + tokens.Output)
+			work.updateInflight(tokens.Input+tokens.CacheRead+tokens.CacheCreate, tokens.Output)
 		}
 		if event.Type == "system" && event.Subtype == "compact_boundary" {
 			return errors.New("Claude Code compacted outside PW's conversation. PW preserved its history and stopped the runtime; check Claude Code's managed compaction settings before continuing")
@@ -1078,7 +1078,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 	})
 	work.mu.Lock()
 	exchangeUsage.finish(ctx, a, requestModel, cfg)
-	work.inflight = 0
+	work.inflightIn, work.inflightOut = 0, 0
 	work.mu.Unlock()
 	if resultErr, ok := errors.AsType[*claudecode.ResultError](err); finalizing && ok && resultErr.Subtype == "error_max_turns" && ctx.Err() == nil {
 		if err == resultErr { //nolint:errorlint // Preserve errors joined with a boundary failure.

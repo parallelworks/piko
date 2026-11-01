@@ -138,6 +138,23 @@ func TestClaudeTokenBudgetSpansSteeringRestarts(t *testing.T) {
 	require.EqualValues(t, 4, output)
 }
 
+func TestClaudeGoalCountsInflightUsageOnce(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	a.SetPermissionMode(t.Context(), permissions.ModeBypass)
+	suppressAutoName(a)
+	t.Setenv("PW_CLAUDE_TOOL_USAGE", `{"input_tokens":30,"output_tokens":7}`)
+	t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"create_goal","input":{"condition":"surface the evidence"}}]`)
+	_, err := a.RunTurn(t.Context(), "set the goal")
+	require.NoError(t, err)
+	require.True(t, a.goalUnfinished())
+	input, output := a.UsageTokens()
+	require.EqualValues(t, 34, input)
+	require.EqualValues(t, 9, output)
+	_, _, input, output = a.goalRun()
+	require.EqualValues(t, 4, input, "the step that created the goal precedes it")
+	require.EqualValues(t, 2, output)
+}
+
 func TestClaudeWorkLimitsRequireResponseIdentity(t *testing.T) {
 	for _, missing := range []string{"identity", "usage"} {
 		t.Run(missing, func(t *testing.T) {
