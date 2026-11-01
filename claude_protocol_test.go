@@ -21,6 +21,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/internal/testrace"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -49,6 +50,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	testrace.NoExitSleep()
 	os.Exit(m.Run())
 }
 
@@ -81,8 +83,6 @@ func installNativeClaudeProtocol(t *testing.T, modelURL string) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "claude"), []byte(script), 0700))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("PW_CLAUDE_PROTOCOL_HOOK", "1")
-	// Each race-built hook subprocess would otherwise sleep a second after forwarding.
-	t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
 }
 
 func writeClaudeModelResponse(t *testing.T, w http.ResponseWriter, block map[string]any, reason string, sequence int32, wait func(), initialUsage ...map[string]int) {
