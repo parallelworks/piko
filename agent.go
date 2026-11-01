@@ -4438,24 +4438,47 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 
 // recordInterruption closes dangling tool calls (interrupt can land before the tool loop records results) then appends the interruption marker.
 func (a *Agent) recordInterruption() {
+	a.recordInterruptionReason("by the user")
+}
+
+func (a *Agent) recordInterruptionReason(reason string) {
 	a.messagesMu.Lock()
-	var dangling []parallelworks.ToolCall
-	if n := len(a.messages); n > 0 {
-		if last := a.messages[n-1]; last.Role == "assistant" && len(last.ToolCalls) > 0 {
-			dangling = last.ToolCalls
+	a.wakeLocked()
+	// Only the stopped exchange's calls: providers reject a result appended far from an older call's tool_use.
+	start := len(a.messages)
+	for start > 0 && (a.messages[start-1].Role == "assistant" || a.messages[start-1].Role == "tool") {
+		start--
+	}
+	pending := map[string]parallelworks.ToolCall{}
+	var order []string
+	for _, message := range a.messages[start:] {
+		for _, call := range message.ToolCalls {
+			id := toolUseID(call)
+			pending[id] = call
+			order = append(order, id)
+		}
+		if message.ToolCallID != nil {
+			delete(pending, *message.ToolCallID)
 		}
 	}
 	a.messagesMu.Unlock()
-	for _, tc := range dangling {
-		a.appendMessage(parallelworks.ChatMessage{
+	for _, id := range order {
+		call, found := pending[id]
+		if !found {
+			continue
+		}
+		delete(pending, id)
+		result := parallelworks.ChatMessage{
 			Role:       "tool",
-			Content:    "Tool execution was interrupted by the user.",
-			ToolCallID: tc.ID,
-		})
+			Content:    "Tool execution was interrupted " + reason + ".",
+			ToolCallID: call.ID,
+		}
+		setMessageProperty(&result, "claude_tool_error", true)
+		a.appendMessage(result)
 	}
 	a.appendMessage(parallelworks.ChatMessage{
 		Role:    "assistant",
-		Content: "[Request interrupted by the user.]",
+		Content: "[Request interrupted " + reason + ".]",
 	})
 }
 

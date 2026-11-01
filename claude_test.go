@@ -214,6 +214,18 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 		}
 		return ""
 	}
+	if path := os.Getenv("PW_CLAUDE_POLICY_LOG"); path != "" {
+		settings := []byte(flag("--settings"))
+		if !json.Valid(settings) {
+			settings, _ = os.ReadFile(string(settings))
+		}
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			os.Exit(25)
+		}
+		_ = json.NewEncoder(file).Encode(json.RawMessage(settings))
+		_ = file.Close()
+	}
 	for _, arg := range args {
 		if arg != "--no-session-persistence" || flag("--input-format") == "stream-json" {
 			continue
@@ -424,7 +436,9 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 		}
 		text = `{"outcome":"` + scenario + `","risk_level":"low","user_authorization":"high","rationale":"subscription review"}`
 	}
+	fmt.Printf("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"answer-%d\"}}}\n", os.Getpid())
 	fmt.Printf("{\"type\":\"assistant\",\"message\":{\"id\":\"answer-%d\",\"usage\":{\"input_tokens\":4,\"output_tokens\":2},\"content\":[{\"type\":\"text\",\"text\":%q}]}}\n", os.Getpid(), text)
+	fmt.Println(`{"type":"stream_event","event":{"type":"message_stop"}}`)
 	stop, _ := json.Marshal(map[string]string{"hook_event_name": "Stop", "last_assistant_message": text})
 	if err := claudecode.ForwardHook(t.Context(), bytes.NewReader(stop), io.Discard); err != nil {
 		os.Exit(15)

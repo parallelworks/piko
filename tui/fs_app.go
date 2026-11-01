@@ -2819,7 +2819,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 		case "thinking":
 			out = appendThinking(out, &thinkingItem{raw: it.Text}, width)
 		case "assistant":
-			if strings.TrimSpace(it.Text) == interruptedMarker {
+			if isInterruptionMarker(it.Text) {
 				// Filed as the assistant's, but a status written on interrupt, not an answer.
 				out = append(out, &noticeItem{text: "  " + strings.Trim(it.Text, "[]"), style: dimStyle})
 				continue
@@ -2910,8 +2910,11 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 // backgroundStartedPrefix must match the detachment notice subagent.go writes.
 const backgroundStartedPrefix = "Started background subagent"
 
-// interruptedMarker must match the message agent.go files when the user stops a turn.
-const interruptedMarker = "[Request interrupted by the user.]"
+// isInterruptionMarker must match the message agent.go files when a turn is stopped, for any reason.
+func isInterruptionMarker(text string) bool {
+	text = strings.TrimSpace(text)
+	return strings.HasPrefix(text, "[Request interrupted ") && strings.HasSuffix(text, ".]")
+}
 
 // replaceWithBackgroundLaunch turns a replayed Task block into a row of the live launch tree.
 func replaceWithBackgroundLaunch(out []transcriptItem, blk *subagentItem) []transcriptItem {

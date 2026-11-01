@@ -1339,6 +1339,27 @@ func TestRecordInterruptionClosesDanglingToolCalls(t *testing.T) {
 	}
 }
 
+func TestRecordInterruptionLeavesEarlierUnansweredCallsAlone(t *testing.T) {
+	old, current := "call_old", "call_current"
+	a := &Agent{messages: []parallelworks.ChatMessage{
+		{Role: "user", Content: "first"},
+		{Role: "assistant", ToolCalls: []parallelworks.ToolCall{{ID: &old}}},
+		{Role: "user", Content: "second"},
+		{Role: "assistant", ToolCalls: []parallelworks.ToolCall{{ID: &current}}},
+	}}
+	a.recordInterruption()
+
+	var closed []string
+	for _, m := range a.messages {
+		if m.Role == "tool" && m.ToolCallID != nil {
+			closed = append(closed, *m.ToolCallID)
+		}
+	}
+	if !slices.Equal(closed, []string{current}) {
+		t.Errorf("closed %v, want only the stopped exchange's %q", closed, current)
+	}
+}
+
 // The session file is created lazily on the first message, so quitting without
 // sending one leaves nothing behind. Once the file exists the header write must
 // be a no-op so it can't clobber a /rename.

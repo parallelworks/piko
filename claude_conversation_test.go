@@ -259,7 +259,7 @@ func TestNativeClaudeAgentConversationOperations(t *testing.T) {
 	require.NoError(t, err)
 	header, messages, activations, err := LoadSession(forked.Id)
 	require.NoError(t, err)
-	fork := NewAgent(AgentConfig{Model: a.Model(), Workspace: a.workspace, Mode: permissions.ModeBypass})
+	fork := NewAgent(AgentConfig{Client: a.currentClient(), Model: a.Model(), Workspace: a.workspace, Mode: permissions.ModeBypass})
 	t.Cleanup(func() { fork.Close(t.Context()) })
 	fork.ResumeLoadedSession(t.Context(), header, messages, activations)
 	_, err = fork.RunTurn(t.Context(), "fork-continuation-marker")

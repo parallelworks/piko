@@ -81,6 +81,9 @@ func runClaudeSharedToolsFixture(ctx context.Context, encoded string) (bool, err
 			return false, err
 		}
 	}
+	if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "stream_event", "event": map[string]any{"type": "message_stop"}}); err != nil {
+		return false, err
+	}
 	for i, call := range calls {
 		id := blocks[i]["id"].(string)
 		name := claudecode.ToolName(call.Name)

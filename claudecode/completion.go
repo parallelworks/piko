@@ -2,6 +2,7 @@ package claudecode
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,8 +20,12 @@ func Complete(ctx context.Context, cfg Config, prompt string, emit func(Event) e
 }
 
 func runCompletion(ctx context.Context, cfg Config, prompt string, emit func(Event) error) error {
+	settings, err := json.Marshal(runtimeSettings(cfg))
+	if err != nil {
+		return err
+	}
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--tools", "", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
-		"--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--settings", `{"disableAllHooks":true,"disableClaudeAiConnectors":true,"syncClaudeAiPlugins":false,"autoMemoryEnabled":false,"env":{"DISABLE_COMPACT":"1"}}`}
+		"--setting-sources", "", "--disable-slash-commands", "--no-session-persistence", "--settings", string(settings)}
 	if cfg.Model != "" && cfg.Model != "default" {
 		args = append(args, "--model", cfg.Model)
 	}

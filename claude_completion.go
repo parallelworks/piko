@@ -37,6 +37,7 @@ func claudeCompletion(ctx context.Context, settings completionSettings, effort s
 	}
 	cfg.Model, cfg.Effort = strings.TrimPrefix(settings.model, claudeModelPrefix), effort
 	cfg.Workspace = settings.workspace
+	cfg.MaxRetries = new(0)
 	var system, prompt []string
 	for _, message := range messages {
 		text, ok := message.Content.(string)
@@ -58,6 +59,9 @@ func claudeCompletion(ctx context.Context, settings completionSettings, effort s
 	result.Err = claudecode.Complete(ctx, cfg, strings.Join(prompt, "\n\n"), func(event claudecode.Event) error {
 		if onProgress != nil {
 			onProgress()
+		}
+		if event.APIFailure() {
+			return nil
 		}
 		if event.Type == "assistant" {
 			for _, block := range event.Message.Content {

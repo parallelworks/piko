@@ -1,9 +1,11 @@
 package code
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,7 +29,21 @@ func TestMain(m *testing.M) {
 	if os.Getenv("PW_CLAUDE_PROTOCOL_HOOK") == "1" && len(os.Args) == 3 && os.Args[1] == "code" && os.Args[2] == "claude-hook" {
 		ctx, cancel := context.WithTimeout(context.TODO(), 30*time.Second)
 		defer cancel()
-		if err := claudecode.ForwardHook(ctx, os.Stdin, os.Stdout); err != nil {
+		var input io.Reader = os.Stdin
+		if path := os.Getenv("PW_CLAUDE_PROTOCOL_HOOK_LOG"); path != "" {
+			data, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				os.Exit(3)
+			}
+			file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+			if err != nil {
+				os.Exit(3)
+			}
+			_ = json.NewEncoder(file).Encode(json.RawMessage(data))
+			_ = file.Close()
+			input = bytes.NewReader(data)
+		}
+		if err := claudecode.ForwardHook(ctx, input, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
@@ -53,7 +69,7 @@ func nativeClaudeAgent(t *testing.T, handler http.HandlerFunc, configure ...func
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "claude"), []byte(script), 0700))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("PW_CLAUDE_PROTOCOL_HOOK", "1")
-	cfg := AgentConfig{Model: "claude-code/haiku", Workspace: t.TempDir(), SessionId: NewSessionId(), Mode: permissions.ModeBypass}
+	cfg := AgentConfig{Client: orgSettingsServer(t, http.StatusOK, `{"settings":{"disableClaudeCode":false}}`), Model: "claude-code/haiku", Workspace: t.TempDir(), SessionId: NewSessionId(), Mode: permissions.ModeBypass}
 	for _, apply := range configure {
 		apply(&cfg)
 	}

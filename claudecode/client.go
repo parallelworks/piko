@@ -76,6 +76,7 @@ type Config struct {
 	SystemPrompt   string
 	Tools          []string
 	MaxTurns       int
+	MaxRetries     *int
 	MCPTools       []Tool
 	HookCommand    string
 	AddDirs        []string
@@ -116,6 +117,10 @@ type Event struct {
 	IsError         bool            `json:"is_error"`
 	Error           json.RawMessage `json:"error"`
 	Errors          []string        `json:"errors"`
+	Attempt         int             `json:"attempt"`
+	MaxRetries      int             `json:"max_retries"`
+	RetryDelayMS    int64           `json:"retry_delay_ms"`
+	ErrorStatus     int             `json:"error_status"`
 	Message         struct {
 		Content []Block     `json:"content"`
 		ID      string      `json:"id"`
@@ -200,6 +205,21 @@ func environment(cfg Config) []string {
 		return cfg.Env
 	}
 	return os.Environ()
+}
+
+func runtimeSettings(cfg Config) map[string]any {
+	variables := map[string]string{"DISABLE_COMPACT": "1"}
+	if cfg.MaxRetries != nil {
+		variables["CLAUDE_CODE_MAX_RETRIES"] = strconv.Itoa(max(0, *cfg.MaxRetries))
+		variables["CLAUDE_CODE_RETRY_WATCHDOG"] = "0"
+	}
+	return map[string]any{
+		"env":                       variables,
+		"disableAllHooks":           true,
+		"disableClaudeAiConnectors": true,
+		"autoMemoryEnabled":         false,
+		"syncClaudeAiPlugins":       false,
+	}
 }
 
 func command(ctx context.Context, cfg Config, args ...string) *exec.Cmd {
@@ -330,18 +350,13 @@ func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error
 	defer os.RemoveAll(dir)
 	settingsPath := filepath.Join(dir, "settings.json")
 	hook := map[string]any{"type": "command", "command": cfg.HookCommand, "timeout": 86400}
-	settings := map[string]any{
-		"env":                       map[string]string{"DISABLE_COMPACT": "1"},
-		"disableAllHooks":           false,
-		"disableClaudeAiConnectors": true,
-		"autoMemoryEnabled":         false,
-		"syncClaudeAiPlugins":       false,
-		"hooks": map[string]any{
-			"SessionStart":       []any{map[string]any{"hooks": []any{hook}}},
-			"PreToolUse":         []any{map[string]any{"hooks": []any{hook}}},
-			"PostToolUse":        []any{map[string]any{"hooks": []any{hook}}},
-			"PostToolUseFailure": []any{map[string]any{"hooks": []any{hook}}},
-		},
+	settings := runtimeSettings(cfg)
+	settings["disableAllHooks"] = false
+	settings["hooks"] = map[string]any{
+		"SessionStart":       []any{map[string]any{"hooks": []any{hook}}},
+		"PreToolUse":         []any{map[string]any{"hooks": []any{hook}}},
+		"PostToolUse":        []any{map[string]any{"hooks": []any{hook}}},
+		"PostToolUseFailure": []any{map[string]any{"hooks": []any{hook}}},
 	}
 	if cfg.Boundary != nil {
 		settings["hooks"].(map[string]any)["PostToolBatch"] = []any{map[string]any{"hooks": []any{hook}}}
@@ -442,6 +457,11 @@ func streamCLI(ctx context.Context, cfg Config, args []string, input io.Reader, 
 		var event Event
 		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
 			streamErr = fmt.Errorf("decode Claude Code event: %w", err)
+			break
+		}
+		if cfg.MaxRetries != nil && event.Type == "system" && event.Subtype == "api_retry" &&
+			(event.Attempt > max(0, *cfg.MaxRetries) || event.MaxRetries > max(0, *cfg.MaxRetries) || event.Attempt < 0 || event.RetryDelayMS < 0) {
+			streamErr = errors.New("Claude Code exceeded PW's request retry policy. Check Claude Code's managed retry settings before continuing")
 			break
 		}
 		if event.Type == "result" {

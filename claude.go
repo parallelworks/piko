@@ -1,6 +1,7 @@
 package code
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
@@ -197,6 +199,7 @@ func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudec
 	}
 	cfg := claudecode.Config{Binary: "claude", Workspace: a.workspace, Model: strings.TrimPrefix(a.Model(), claudeModelPrefix), Effort: a.Effort(), AddDirs: a.addDirs,
 		SystemPrompt: systemPrompt, MaxTurns: a.maxTurns, Tools: []string{}}
+	cfg.MaxRetries = new(max(0, cmp.Or(a.maxRetries, maxStreamRetries)))
 	if a.fixedSystemPrompt == "" {
 		cfg.Instructions = a.claudeModeInstructions()
 	}
@@ -275,6 +278,13 @@ func (a *Agent) claudeCatalogChanged(digest [32]byte) bool {
 		tools = append(tools, claudecode.Tool{Name: tool.Name(), Description: tool.Description(), Parameters: tool.Parameters()})
 	}
 	return digest != claudeCatalogDigest(tools)
+}
+
+// Stop hook payloads use JavaScript trim(), including its treatment of BOMs.
+func claudeStopText(text string) string {
+	return strings.TrimFunc(text, func(r rune) bool {
+		return unicode.Is(unicode.Zs, r) || r >= '\t' && r <= '\r' || r == '\u2028' || r == '\u2029' || r == '\uFEFF'
+	})
 }
 
 func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
@@ -521,6 +531,9 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 	changed := make(chan struct{})
 	var assistantSeq, boundarySeq int
 	var lastAssistant string
+	assistantDone := true
+	var assistantTextID string
+	var assistantTextParts []string
 	signalChange := func() {
 		close(changed)
 		changed = make(chan struct{})
@@ -532,7 +545,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			mu.Lock()
 			ready := true
 			if boundary.Event == "Stop" {
-				ready = assistantSeq > boundarySeq && lastAssistant == boundary.LastAssistantMessage
+				ready = assistantDone && assistantSeq > boundarySeq && claudeStopText(lastAssistant) == claudeStopText(boundary.LastAssistantMessage)
 			}
 			for _, call := range boundary.Calls {
 				if boundary.Event == "PreToolUse" {
@@ -734,7 +747,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		if request.Event == "Stop" {
 			mu.Lock()
 			decision, found := stops[assistantSeq]
-			matches := lastAssistant == request.LastAssistantMessage
+			matches := assistantDone && claudeStopText(lastAssistant) == claudeStopText(request.LastAssistantMessage)
 			mu.Unlock()
 			if found && matches {
 				return decision, nil
@@ -794,7 +807,10 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 				if notes := a.takePendingNotes(); len(notes) > 0 {
 					a.deliverBetweenRequests(notes, emit)
 				}
-				a.continueAfterStopHook(boundaryCtx, emit, request.LastAssistantMessage)
+				mu.Lock()
+				text := strings.Join(assistantTextParts, "")
+				mu.Unlock()
+				a.continueAfterStopHook(boundaryCtx, emit, text)
 				again = a.MessageCount() > before
 				if replaced, _ := compaction.maybe(boundaryCtx, a, 0, false, emit); replaced {
 					contextChanged = true
@@ -853,6 +869,14 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			return nil
 		default:
 		}
+		if event.Type == "system" && event.Subtype == "api_retry" {
+			failure := "Claude connection failed"
+			if event.ErrorStatus > 0 {
+				failure = fmt.Sprintf("Claude request failed (HTTP %d)", event.ErrorStatus)
+			}
+			delay := max(time.Second, (time.Duration(event.RetryDelayMS) * time.Millisecond).Round(time.Second))
+			emit.notice(fmt.Sprintf("\n%s. Retrying in about %s (attempt %d/%d).\n", failure, delay, event.Attempt, cmp.Or(event.MaxRetries, *cfg.MaxRetries)))
+		}
 		if event.Type == "system" && event.Subtype == "init" {
 			if event.SessionID != claudeID {
 				return errors.New("Claude Code returned an unexpected session identity")
@@ -895,6 +919,14 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			switch event.Event.Type {
 			case "message_start":
 				clear(streamedBlocks)
+				mu.Lock()
+				assistantDone = false
+				mu.Unlock()
+			case "message_stop":
+				mu.Lock()
+				assistantDone = true
+				signalChange()
+				mu.Unlock()
 			case "content_block_start":
 				block := event.Event.ContentBlock
 				if block.Type == "tool_use" {
@@ -924,12 +956,12 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			}
 		case "assistant":
 			acceptPrompt()
-			var text strings.Builder
+			var textParts []string
 			var calls []parallelworks.ToolCall
 			for _, block := range event.Message.Content {
 				switch block.Type {
 				case "text":
-					text.WriteString(block.Text)
+					textParts = append(textParts, block.Text)
 				case "tool_use":
 					if finalizing {
 						// Claude's transcript keeps the refused call PW leaves out, so the next exchange rebuilds instead of resuming it.
@@ -956,22 +988,35 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			if len(calls) > 0 {
 				unparkReply()
 			}
-			if !partial && text.Len() > 0 {
-				output.WriteString(text.String())
-				emit.chunk(text.String())
+			text := strings.Join(textParts, "")
+			if !partial && text != "" {
+				output.WriteString(text)
+				emit.chunk(text)
 			}
 			partial = false
 			pendingText.Reset()
-			if text.Len() > 0 || len(calls) > 0 {
-				appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: text.String(), ToolCalls: calls})
-				a.messageDisplayed(text.String())
+			if text != "" || len(calls) > 0 {
+				appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: text, ToolCalls: calls})
+				a.messageDisplayed(text)
 			}
 			mu.Lock()
 			for _, call := range calls {
 				declared[toolUseID(call)] = call
 			}
 			assistantSeq++
-			lastAssistant = text.String()
+			id := event.Message.ID
+			if id == "" {
+				id = exchangeUsage.current
+			} else if exchangeUsage.current != "" && id != exchangeUsage.current {
+				// Claude Code's non-streaming fallback delivers a response without the end event of the stream it replaced.
+				assistantDone = true
+			}
+			if id == "" || id != assistantTextID {
+				assistantTextParts = nil
+			}
+			assistantTextID = id
+			assistantTextParts = append(assistantTextParts, textParts...)
+			lastAssistant = strings.Join(textParts, "\n")
 			signalChange()
 			mu.Unlock()
 		case "user":
