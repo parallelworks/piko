@@ -79,7 +79,7 @@ func installNativeClaudeProtocol(t *testing.T, modelURL string) {
 	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
 	dir, profile := t.TempDir(), t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", profile)
-	script := "#!/bin/sh\nif [ \"$1\" = auth ]; then printf '%s\\n' '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'; exit 0; fi\nexport ANTHROPIC_API_KEY=pw-protocol-not-a-credential\nexport ANTHROPIC_BASE_URL=" + quote(modelURL) + "\nexport CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1\nexec " + quote(binary) + " \"$@\"\n"
+	script := "#!/bin/sh\nif [ \"$1\" = auth ]; then printf '%s\\n' '{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}'; exit 0; fi\nexport ANTHROPIC_API_KEY=pw-protocol-not-a-credential\nexport ANTHROPIC_BASE_URL=" + quote(modelURL) + "\nexport ANTHROPIC_CUSTOM_HEADERS=\"X-PW-Test-Claude-Profile: $CLAUDE_CONFIG_DIR\"\nexport CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1\nexec " + quote(binary) + " \"$@\"\n"
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "claude"), []byte(script), 0700))
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("PW_CLAUDE_PROTOCOL_HOOK", "1")

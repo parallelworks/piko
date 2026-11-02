@@ -1568,6 +1568,7 @@ func (a *Agent) shareModelMetadata(child *Agent) {
 		return
 	}
 	a.modelMetadataMu.RLock()
+	account := a.ownClaudeAccount()
 	loaded := a.modelMetadataLoaded
 	responses := maps.Clone(a.responsesModels)
 	toolCalling := maps.Clone(a.toolCallingModes)
@@ -1582,6 +1583,10 @@ func (a *Agent) shareModelMetadata(child *Agent) {
 	// resolved from the shared catalog rather than copied from the parent's.
 	seeded := windows[child.Model()]
 	child.modelMetadataMu.Lock()
+	if isClaudeModel(childModel) && account != child.ownClaudeAccount() {
+		child.modelMetadataMu.Unlock()
+		return
+	}
 	child.responsesModels = responses
 	child.toolCallingModes = toolCalling
 	child.reasoningEfforts = efforts
@@ -1593,9 +1598,9 @@ func (a *Agent) shareModelMetadata(child *Agent) {
 	}
 	child.providerUsageModels = providerUsage
 	child.modelMetadataLoaded = true
-	child.modelMetadataMu.Unlock()
 	child.usage.SetPricing(a.usage.PricingSnapshot())
 	child.usage.SetContextLimit(ContextWindowFor(seeded), seeded == 0)
+	child.modelMetadataMu.Unlock()
 }
 
 // Subagent returns the live child agent for id, or nil.

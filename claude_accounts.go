@@ -18,20 +18,37 @@ import (
 )
 
 func (a *Agent) ClaudeAccount() string {
+	if a.parentRoot != nil {
+		return a.parentRoot.ClaudeAccount()
+	}
+	return a.ownClaudeAccount()
+}
+
+func (a *Agent) ownClaudeAccount() string {
 	a.modelMu.Lock()
 	defer a.modelMu.Unlock()
 	return claudecode.AccountName(a.claudeAccount)
 }
 
+func (a *Agent) syncClaudeAccount() string {
+	account := a.ClaudeAccount()
+	if a.parentRoot != nil && a.ownClaudeAccount() != account {
+		a.setClaudeAccount(account)
+	}
+	return account
+}
+
 func (a *Agent) setClaudeAccount(name string) {
+	a.modelMetadataMu.Lock()
 	a.modelMu.Lock()
 	changed := claudecode.AccountName(a.claudeAccount) != claudecode.AccountName(name)
 	a.claudeAccount = name
+	active := isClaudeModel(a.model)
 	a.modelMu.Unlock()
 	if !changed {
+		a.modelMetadataMu.Unlock()
 		return
 	}
-	a.modelMetadataMu.Lock()
 	for model := range a.contextWindows {
 		if isClaudeModel(model) {
 			delete(a.contextWindows, model)
@@ -42,15 +59,20 @@ func (a *Agent) setClaudeAccount(name string) {
 			delete(a.learnedWindows, model)
 		}
 	}
-	active := isClaudeModel(a.Model())
 	if active {
 		a.apiContextWindow = 0
 		a.modelMetadataLoaded = false
+		a.usage.SetContextLimit(defaultContextWindow, true)
 	}
 	a.modelMetadataMu.Unlock()
 	if active {
-		a.usage.SetContextLimit(defaultContextWindow, true)
 		a.refreshLiveContextEstimate()
+	}
+	if a.parentRoot == nil {
+		// An idle child would otherwise size /compact and /context against the previous profile.
+		for _, child := range a.liveSubagents() {
+			child.syncClaudeAccount()
+		}
 	}
 }
 
@@ -93,6 +115,7 @@ func handleClaudeCode(ctx context.Context, a *Agent, args string) (string, error
 }
 
 func claudeAccountCommand(ctx context.Context, a *Agent, args string, persist bool) (string, error) {
+	a = a.subagentRoot()
 	if err := requireClaudeCode(ctx, a.currentClient()); err != nil {
 		return "", err
 	}

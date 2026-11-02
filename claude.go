@@ -292,6 +292,7 @@ func claudeStopText(text string) string {
 }
 
 func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
+	a.syncClaudeAccount()
 	ctx, work := a.withTurnWork(ctx)
 	defer a.engine.ResetSkillAllowedTools()
 	a.promptDropped = prompt != "" || len(images) > 0
@@ -613,6 +614,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		}
 		a.recordProjectInstructions()
 	}
+	requestAccount := a.syncClaudeAccount()
 	recordResult := func(block claudecode.Block, outcome toolCallOutcome, observed bool) {
 		result := claudeResultText(block.Content)
 		mu.Lock()
@@ -674,7 +676,6 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		cfg.MCPTools[index].Deferred = tool.Name == "Task"
 	}
 	catalogDigest := claudeCatalogDigest(cfg.MCPTools)
-	requestAccount := a.ClaudeAccount()
 	accountCfg, accountErr := claudecode.AccountConfig(requestAccount, false)
 	if accountErr != nil {
 		return "", false, accountErr
@@ -798,6 +799,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		if err := waitRecorded(boundaryCtx, request); err != nil {
 			return claudecode.Decision{}, err
 		}
+		a.syncClaudeAccount()
 		before := a.MessageCount()
 		reason, stop := "", false
 		if request.Event == "PostToolBatch" {
@@ -830,11 +832,11 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 				replaced, _ = compaction.maybe(boundaryCtx, a, pending, false, emit)
 			}
 			reminded := false
-			if a.claudeCatalogChanged(catalogDigest) || replaced {
+			if a.claudeCatalogChanged(catalogDigest) || replaced || a.ClaudeAccount() != requestAccount {
 				again = !stop
 				contextChanged = true
 				if !stop {
-					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder("PW updated the conversation context or available tools. Continue the existing task using the current tool catalog, conversation summary and completed results above.")})
+					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder("PW updated the conversation context, available tools or Claude account. Continue the existing task using the current tool catalog, conversation summary and completed results above.")})
 					reminded = true
 				}
 			}

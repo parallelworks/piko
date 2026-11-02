@@ -25,6 +25,7 @@ import (
 type workflowRequest struct {
 	Context  context.Context
 	Body     string
+	Profile  string
 	Check    bool
 	Sequence int32
 }
@@ -54,7 +55,7 @@ func workflowRig(t *testing.T, backend string, respond func(workflowRequest) wor
 			return
 		}
 		n := sequence.Add(1)
-		reply := respond(workflowRequest{Context: r.Context(), Body: string(data), Check: strings.Contains(string(data), "completion checker"), Sequence: n})
+		reply := respond(workflowRequest{Context: r.Context(), Body: string(data), Profile: r.Header.Get("X-PW-Test-Claude-Profile"), Check: strings.Contains(string(data), "completion checker"), Sequence: n})
 		calls := reply.Tools
 		if reply.Tool != "" {
 			calls = append(calls, workflowCall{Name: reply.Tool, Arguments: reply.Arguments})

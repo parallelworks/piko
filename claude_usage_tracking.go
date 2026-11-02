@@ -106,31 +106,29 @@ func (u *claudeExchangeUsage) finish(ctx context.Context, a *Agent, model string
 		}
 		a.usage.SetLiveContextEstimate(estimate)
 	}
-	if u.window <= 0 {
-		return
-	}
-	a.modelMetadataMu.Lock()
-	// Under the lock, so an account switch's reset cannot land between this check and the write.
-	if u.account != a.ClaudeAccount() {
-		a.modelMetadataMu.Unlock()
-		return
-	}
-	window := u.window
-	if learned := a.learnedWindows[model]; learned > 0 {
-		window = min(window, learned)
-	}
-	active := model == a.Model()
-	if active {
-		a.apiContextWindow = window
-		a.modelMetadataLoaded = true
-	}
-	if a.contextWindows == nil {
-		a.contextWindows = map[string]int64{}
-	}
-	a.contextWindows[model] = window
-	a.modelMetadataMu.Unlock()
-	if active {
-		a.usage.SetContextLimit(window, false)
+	if u.window > 0 {
+		a.modelMetadataMu.Lock()
+		defer a.modelMetadataMu.Unlock()
+		// A child can see the root's selection before replacing its cached profile.
+		if u.account != a.ClaudeAccount() || u.account != a.ownClaudeAccount() {
+			return
+		}
+		window := u.window
+		if learned := a.learnedWindows[model]; learned > 0 {
+			window = min(window, learned)
+		}
+		active := model == a.Model()
+		if active {
+			a.apiContextWindow = window
+			a.modelMetadataLoaded = true
+		}
+		if a.contextWindows == nil {
+			a.contextWindows = map[string]int64{}
+		}
+		a.contextWindows[model] = window
+		if active {
+			a.usage.SetContextLimit(window, false)
+		}
 	}
 }
 

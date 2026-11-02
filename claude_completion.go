@@ -18,13 +18,17 @@ type completionSettings struct {
 
 func (a *Agent) completionSettings(model string) completionSettings {
 	a.modelMu.Lock()
-	defer a.modelMu.Unlock()
 	if model == "" {
 		model = a.model
 	} else if isClaudeModel(a.model) && !strings.Contains(model, "/") {
 		model = claudeModelPrefix + model
 	}
-	return completionSettings{model: model, account: a.claudeAccount, allocation: a.allocation, workspace: a.workspace}
+	settings := completionSettings{model: model, account: a.claudeAccount, allocation: a.allocation, workspace: a.workspace}
+	a.modelMu.Unlock()
+	if a.parentRoot != nil {
+		settings.account = a.ClaudeAccount()
+	}
+	return settings
 }
 
 func claudeCompletion(ctx context.Context, settings completionSettings, effort string, messages []parallelworks.ChatMessage, onProgress func()) StreamResult {
