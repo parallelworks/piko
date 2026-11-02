@@ -16,14 +16,18 @@ type preparedTurnPrompt struct {
 	skill        bool
 }
 
+func (a *Agent) rollbackTurnSkill(activation SessionSkillActivation) {
+	a.skillRuntime.RollbackActivation(activation.Marker)
+	a.engine.ResetSkillAllowedTools()
+}
+
 func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes []pasteRecord, images []ImageAttachment, emit turnEmitter) (preparedTurnPrompt, error) {
 	beforeHooks := userPrompt
 	pending, hasPending := activationRecordForEnvelope(a.skillRuntime.ActiveRecords(), userPrompt)
 	retained := false
 	defer func() {
 		if hasPending && !retained {
-			a.skillRuntime.RollbackActivation(pending.Marker)
-			a.engine.ResetSkillAllowedTools()
+			a.rollbackTurnSkill(pending)
 		}
 	}()
 	if pc, ok := a.takePendingCommand(); ok && a.hooks.HasHooks(hooks.UserPromptExpansion) {

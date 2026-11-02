@@ -2,6 +2,7 @@ package code
 
 import (
 	"context"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -58,7 +59,9 @@ func TestQueuedSubagentCannotSpendClearedConversationBudget(t *testing.T) {
 	for _, model := range []string{"o:p/m", "claude-code/haiku"} {
 		t.Run(model, func(t *testing.T) {
 			setTestHome(t)
-			root := NewAgent(AgentConfig{Workspace: t.TempDir(), Model: model, Mode: permissions.ModeBypass})
+			installClaudeTestBinary(t)
+			policy := orgSettingsServer(t, http.StatusOK, `{"settings":{"disableClaudeCode":false}}`)
+			root := NewAgent(AgentConfig{Client: policy, Workspace: t.TempDir(), Model: model, Mode: permissions.ModeBypass})
 			t.Cleanup(func() { require.NoError(t, root.Close(t.Context())) })
 			root.SetSubagentConcurrency(1)
 			root.subagentsMu.Lock()

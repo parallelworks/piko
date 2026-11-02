@@ -292,14 +292,14 @@ func claudeStopText(text string) string {
 }
 
 func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
-	a.syncClaudeAccount()
-	ctx, work := a.withTurnWork(ctx)
-	defer a.engine.ResetSkillAllowedTools()
 	a.promptDropped = prompt != "" || len(images) > 0
+	defer a.engine.ResetSkillAllowedTools()
 	if err := requireClaudeCode(ctx, a.currentClient()); err != nil {
 		a.discardUnpreparedPrompt(prompt)
 		return "", err
 	}
+	a.syncClaudeAccount()
+	ctx, work := a.withTurnWork(ctx)
 	a.iterations = work.stepCount()
 	a.stopHookActive = false
 	a.consecStopBlocks = 0

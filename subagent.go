@@ -1129,6 +1129,11 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		return "", fmt.Errorf("subagent_type %q is unusable from this agent: %w", req.Type, err)
 	}
 	inlineMCP, mcpSkipNote := resolveAgentMCPServers(root.hasMCPServer, def.MCPServers)
+	if isClaudeModel(model) {
+		if err := requireClaudeCode(ctx, a.currentClient()); err != nil {
+			return "", err
+		}
+	}
 
 	// Nested (inline) spawns ride the parent's slot: the parent blocks for the
 	// child's whole run, so taking a second slot from the shared root pool

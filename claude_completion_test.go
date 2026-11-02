@@ -2,6 +2,7 @@ package code
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,14 +26,14 @@ func claudeCompletionAgent(t *testing.T) (*Agent, string) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/code/settings" {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"settings":{}}`))
+			_, _ = fmt.Fprint(w, `{"settings":{"disableClaudeCode":false}}`)
 			return
 		}
 		requests.Add(1)
 		http.Error(w, "subscription inference must stay on the host", http.StatusInternalServerError)
 	}))
 	t.Cleanup(srv.Close)
-	t.Cleanup(func() { require.Zero(t, requests.Load(), "helper inference contacted the platform") })
+	t.Cleanup(func() { require.Zero(t, requests.Load(), "helper inference contacted a platform inference endpoint") })
 	_, err := claudecode.AccountConfig("work", true)
 	require.NoError(t, err)
 	logPath := filepath.Join(t.TempDir(), "completions.jsonl")

@@ -306,10 +306,12 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 	if p.Model != nil {
 		model = *p.Model
 	}
-	if isClaudeModel(model) {
+	if isClaudeModel(model) || p.SubagentModel != nil && isClaudeModel(*p.SubagentModel) {
 		if err := requireClaudeCode(ctx, agent.currentClient()); err != nil {
 			return err
 		}
+	}
+	if isClaudeModel(model) {
 		if p.Allocation != nil && *p.Allocation != "" {
 			return claudeUnsupported("allocations")
 		}
@@ -325,10 +327,6 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 		if remote && aboveRemoteCeiling(mode) {
 			return aboveCeiling(mode)
 		}
-		agent.SetPermissionModeByName(ctx, *p.PermissionMode)
-	}
-	if p.RemoteControl != nil {
-		agent.SetRemoteControl(*p.RemoteControl)
 	}
 	if p.Model != nil {
 		if err := validateEndpointModel(*p.Model); err != nil {
@@ -351,6 +349,12 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 			return invalid(problems.EffortInvalid, "invalid effort %q", *p.Effort)
 		}
 		p.Effort = &level
+	}
+	if p.PermissionMode != nil {
+		agent.SetPermissionModeByName(ctx, *p.PermissionMode)
+	}
+	if p.RemoteControl != nil {
+		agent.SetRemoteControl(*p.RemoteControl)
 	}
 	agent.changeTurnSettings(p)
 	if p.SubagentModel != nil {

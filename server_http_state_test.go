@@ -91,6 +91,25 @@ func TestSettingsApplyAtOnceOutsideATurn(t *testing.T) {
 	}
 }
 
+func TestRejectedSettingsPatchLeavesTheSessionUnchanged(t *testing.T) {
+	ls := newSettingsTestSession(t)
+	mode, remote := ls.agent.engine.Mode(), ls.agent.RemoteControl()
+	for _, p := range []serverapi.SessionSettingsPatch{
+		{PermissionMode: new("read-only"), Effort: new("extreme")},
+		{PermissionMode: new("read-only"), RemoteControl: new(!remote), Model: new("unqualified")},
+	} {
+		if err := ls.applySettings(t.Context(), p, false); err == nil {
+			t.Fatalf("patch %+v was accepted", p)
+		}
+		if got := ls.agent.engine.Mode(); got != mode {
+			t.Fatalf("a rejected patch moved the session to %s", got)
+		}
+		if ls.agent.RemoteControl() != remote {
+			t.Fatal("a rejected patch changed remote control")
+		}
+	}
+}
+
 func TestSettingsATurnDoesNotReadApplyMidTurn(t *testing.T) {
 	ls := newSettingsTestSession(t)
 	startTestTurn(ls)

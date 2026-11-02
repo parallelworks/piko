@@ -10,6 +10,7 @@ import (
 )
 
 type completionSettings struct {
+	client     *parallelworks.Client
 	model      string
 	account    string
 	allocation string
@@ -25,6 +26,7 @@ func (a *Agent) completionSettings(model string) completionSettings {
 	}
 	settings := completionSettings{model: model, account: a.claudeAccount, allocation: a.allocation, workspace: a.workspace}
 	a.modelMu.Unlock()
+	settings.client = a.currentClient()
 	if a.parentRoot != nil {
 		settings.account = a.ClaudeAccount()
 	}
@@ -35,13 +37,6 @@ func claudeCompletion(ctx context.Context, settings completionSettings, effort s
 	if err := checkTurnInference(ctx); err != nil {
 		return StreamResult{Err: err}
 	}
-	cfg, err := claudecode.AccountConfig(settings.account, false)
-	if err != nil {
-		return StreamResult{Err: err}
-	}
-	cfg.Model, cfg.Effort = strings.TrimPrefix(settings.model, claudeModelPrefix), effort
-	cfg.Workspace = settings.workspace
-	cfg.MaxRetries = new(0)
 	var system, prompt []string
 	for _, message := range messages {
 		text, ok := message.Content.(string)
@@ -57,6 +52,16 @@ func claudeCompletion(ctx context.Context, settings completionSettings, effort s
 			return StreamResult{Err: errors.New("helper inference requires system and user messages")}
 		}
 	}
+	if err := requireClaudeCode(ctx, settings.client); err != nil {
+		return StreamResult{Err: err}
+	}
+	cfg, err := claudecode.AccountConfig(settings.account, false)
+	if err != nil {
+		return StreamResult{Err: err}
+	}
+	cfg.Model, cfg.Effort = strings.TrimPrefix(settings.model, claudeModelPrefix), effort
+	cfg.Workspace = settings.workspace
+	cfg.MaxRetries = new(0)
 	cfg.SystemPrompt = strings.Join(system, "\n\n")
 	var text strings.Builder
 	var result StreamResult

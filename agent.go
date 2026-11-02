@@ -2619,7 +2619,7 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 	}
 	compacted, summary, omittedSkills, _, err := CompactMessages(
 		ctx,
-		a.currentClient(),
+		settings.client,
 		model,
 		snapshot,
 		CompactOptions{

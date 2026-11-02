@@ -32,7 +32,7 @@ func (p promptCompleter) complete(ctx context.Context, model, prompt string, onP
 	a.modelMetadataMu.RLock()
 	useResponses := a.responsesModels[model]
 	a.modelMetadataMu.RUnlock()
-	result := collectStream(startTurnStream(ctx, a.currentClient(), model, messages, nil, settings.allocation, "", turnTransport{responses: useResponses}), nil, nil, onProgress)
+	result := collectStream(startTurnStream(ctx, settings.client, model, messages, nil, settings.allocation, "", turnTransport{responses: useResponses}), nil, nil, onProgress)
 	recorder.record(model, result, messages, nil)
 	return result.Content, result.Err
 }
