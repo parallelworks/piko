@@ -324,22 +324,30 @@ esac
 	}
 }
 
-type delegatedMCPFixture struct {
+type mcpFixture struct {
 	server *mcp.Server
 	url    string
 	calls  atomic.Int32
 }
 
-func newDelegatedMCPFixture(t *testing.T, name string) *delegatedMCPFixture {
+func newDelegatedMCPFixture(t *testing.T, name string) *mcpFixture {
 	t.Helper()
-	fixture := &delegatedMCPFixture{server: mcp.NewServer(&mcp.Implementation{Name: name, Version: "1"}, nil)}
-	fixture.server.AddTool(&mcp.Tool{Name: "inspect", Description: "Inspect delegated evidence", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return newMCPFixture(t, name, mcp.Tool{Name: "inspect", Description: "Inspect delegated evidence"}, "X-Role-Auth", name+"-auth", func() *mcp.CallToolResult {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: name + "-delegated-mcp-evidence"}}}
+	})
+}
+
+func newMCPFixture(t *testing.T, name string, tool mcp.Tool, header, credential string, result func() *mcp.CallToolResult) *mcpFixture {
+	t.Helper()
+	fixture := &mcpFixture{server: mcp.NewServer(&mcp.Implementation{Name: name, Version: "1"}, nil)}
+	tool.InputSchema = map[string]any{"type": "object", "properties": map[string]any{}}
+	fixture.server.AddTool(&tool, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		fixture.calls.Add(1)
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: name + "-delegated-mcp-evidence"}}}, nil
+		return result(), nil
 	})
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return fixture.server }, nil)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Role-Auth") != name+"-auth" {
+		if r.Header.Get(header) != credential {
 			t.Errorf("%s MCP request omitted its configured authentication", name)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -351,7 +359,7 @@ func newDelegatedMCPFixture(t *testing.T, name string) *delegatedMCPFixture {
 	return fixture
 }
 
-func (f *delegatedMCPFixture) sessions() int {
+func (f *mcpFixture) sessions() int {
 	count := 0
 	for range f.server.Sessions() {
 		count++

@@ -100,9 +100,12 @@ func (e turnEmitter) toolStart(name, args, id string) {
 		e.onToolStart(name, args, id)
 	}
 }
-func (e turnEmitter) toolEnd(name, args, result string, failed bool) {
+func (e turnEmitter) toolEnd(name, args, result string, failed bool, images []ImageAttachment) {
 	if e.onToolEnd != nil {
 		e.onToolEnd(name, args, result, failed)
+	}
+	if e.onToolImages != nil && len(images) > 0 {
+		e.onToolImages(images)
 	}
 }
 
@@ -629,7 +632,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			}
 		}
 		if emitsTool(name) {
-			emit.toolEnd(name, "", result, block.IsError)
+			emit.toolEnd(name, "", result, block.IsError, outcome.images)
 		}
 		message := parallelworks.ChatMessage{Role: "tool", Content: claudeResultContent(block.Content), ToolCallID: new(block.ToolUseID)}
 		if activation := outcome.skillActivation; activation != nil {

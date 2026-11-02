@@ -2300,8 +2300,8 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 	var wg sync.WaitGroup
 	for i, tc := range calls {
 		if tc.Function.Name == "Task" {
-			if taskToolEmit && emit.onToolStart != nil {
-				emit.onToolStart(tc.Function.Name, tc.Function.Arguments, toolUseID(tc))
+			if taskToolEmit {
+				emit.toolStart(tc.Function.Name, tc.Function.Arguments, toolUseID(tc))
 			}
 			if skipped, skip := a.skipCall(stop); skip {
 				outcomes[i] = skipped
@@ -2314,9 +2314,7 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 			}(i, tc)
 			continue
 		}
-		if emit.onToolStart != nil {
-			emit.onToolStart(tc.Function.Name, tc.Function.Arguments, toolUseID(tc))
-		}
+		emit.toolStart(tc.Function.Name, tc.Function.Arguments, toolUseID(tc))
 		if skipped, skip := a.skipCall(stop); skip {
 			outcomes[i] = skipped
 		} else {
@@ -2325,18 +2323,13 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 				stop = &outcomes[i]
 			}
 		}
-		if emit.onToolEnd != nil {
-			emit.onToolEnd(tc.Function.Name, tc.Function.Arguments, outcomes[i].text, outcomes[i].isError)
-		}
-		if emit.onToolImages != nil && len(outcomes[i].images) > 0 {
-			emit.onToolImages(outcomes[i].images)
-		}
+		emit.toolEnd(tc.Function.Name, tc.Function.Arguments, outcomes[i].text, outcomes[i].isError, outcomes[i].images)
 	}
 	wg.Wait()
 
 	for i, tc := range calls {
-		if taskToolEmit && tc.Function.Name == "Task" && emit.onToolEnd != nil {
-			emit.onToolEnd(tc.Function.Name, tc.Function.Arguments, outcomes[i].text, outcomes[i].isError)
+		if taskToolEmit && tc.Function.Name == "Task" {
+			emit.toolEnd(tc.Function.Name, tc.Function.Arguments, outcomes[i].text, outcomes[i].isError, outcomes[i].images)
 		}
 		for _, n := range outcomes[i].hookNotices {
 			emit.notice("\n*" + n + "*\n")
