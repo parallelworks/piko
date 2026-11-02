@@ -35,6 +35,7 @@ type workflowReply struct {
 	Tool      string
 	Arguments string
 	Tools     []workflowCall
+	Status    int
 	// Between holds a Claude response open after each tool block but the last.
 	Between func()
 }
@@ -56,6 +57,16 @@ func workflowRig(t *testing.T, backend string, respond func(workflowRequest) wor
 		}
 		n := sequence.Add(1)
 		reply := respond(workflowRequest{Context: r.Context(), Body: string(data), Profile: r.Header.Get("X-PW-Test-Claude-Profile"), Check: strings.Contains(string(data), "completion checker"), Sequence: n})
+		if reply.Status != 0 {
+			errorType := "invalid_request_error"
+			if reply.Status == http.StatusForbidden {
+				errorType = "permission_error"
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(reply.Status)
+			_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]string{"type": errorType, "message": reply.Text}})
+			return
+		}
 		calls := reply.Tools
 		if reply.Tool != "" {
 			calls = append(calls, workflowCall{Name: reply.Tool, Arguments: reply.Arguments})
@@ -65,6 +76,9 @@ func workflowRig(t *testing.T, backend string, respond func(workflowRequest) wor
 			reason := "end_turn"
 			if len(calls) > 0 {
 				blocks = nil
+				if reply.Text != "" {
+					blocks = append(blocks, map[string]any{"type": "text", "text": reply.Text})
+				}
 				for i, call := range calls {
 					blocks = append(blocks, map[string]any{"type": "tool_use", "id": fmt.Sprintf("workflow-%d-%d", n, i), "name": claudecode.ToolName(call.Name), "input": json.RawMessage(call.Arguments)})
 				}
@@ -79,7 +93,7 @@ func workflowRig(t *testing.T, backend string, respond func(workflowRequest) wor
 			for i, call := range calls {
 				tools = append(tools, map[string]any{"index": i, "id": fmt.Sprintf("workflow-%d-%d", n, i), "type": "function", "function": map[string]string{"name": call.Name, "arguments": call.Arguments}})
 			}
-			delta = map[string]any{"tool_calls": tools}
+			delta["tool_calls"] = tools
 		}
 		chunk, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": delta}}})
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -184,14 +198,6 @@ func TestWorkflowModelPausesGoalUntilUserResumes(t *testing.T) {
 	}
 }
 
-// cronsInUTC compares schedules by instant; a reloaded session's times parse as UTC when the host zone is UTC.
-func cronsInUTC(jobs []SessionCron) []SessionCron {
-	for i := range jobs {
-		jobs[i].CreatedAt, jobs[i].ExpiresAt, jobs[i].Next = jobs[i].CreatedAt.UTC(), jobs[i].ExpiresAt.UTC(), jobs[i].Next.UTC()
-	}
-	return jobs
-}
-
 func workflowClock(ls *liveSession) *atomic.Int64 {
 	clock := &atomic.Int64{}
 	// Tomorrow, because a daemon restore judges missed runs by the real clock.
@@ -218,6 +224,19 @@ func adoptWorkflowSession(t *testing.T, server *appServer, id, workspace string)
 	ls.agent.modelMetadataLoaded = true
 	suppressAutoName(ls.agent)
 	return ls
+}
+
+func requireWorkflowSchedulesEqual(t *testing.T, expected, actual []SessionCron) {
+	t.Helper()
+	require.Len(t, actual, len(expected))
+	for i, want := range expected {
+		got := actual[i]
+		require.WithinDuration(t, want.CreatedAt, got.CreatedAt, 0)
+		require.WithinDuration(t, want.ExpiresAt, got.ExpiresAt, 0)
+		require.WithinDuration(t, want.Next, got.Next, 0)
+		want.CreatedAt, want.ExpiresAt, want.Next = got.CreatedAt, got.ExpiresAt, got.Next
+		require.Equal(t, want, got)
+	}
 }
 
 func TestWorkflowFixedScheduleSurvivesDaemonRestart(t *testing.T) {
@@ -247,16 +266,15 @@ func TestWorkflowFixedScheduleSurvivesDaemonRestart(t *testing.T) {
 			drainTurn(t, runner.RunTurnStreaming(t.Context(), "Schedule this task daily and list its details", nil))
 			awaitTurnsSettled(t, ls)
 			jobs, _ := ls.schedules.list()
-			jobs = cronsInUTC(jobs)
 			require.Len(t, jobs, 1)
 			jobID.Store(jobs[0].ID)
 			saved, _, _, err := LoadSession(ls.id)
 			require.NoError(t, err)
-			require.Equal(t, jobs, cronsInUTC(saved.Crons))
+			requireWorkflowSchedulesEqual(t, jobs, saved.Crons)
 			runner.Close()
 			revived := restartWorkflowSession(t, rig, ls.id)
 			restored, _ := revived.schedules.list()
-			require.Equal(t, jobs, cronsInUTC(restored))
+			requireWorkflowSchedulesEqual(t, jobs, restored)
 			clock := workflowClock(revived)
 			clock.Store(jobs[0].Next.Add(time.Second).UnixNano())
 			revived.schedules.tick()

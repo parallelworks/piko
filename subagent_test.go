@@ -1522,6 +1522,9 @@ func TestRehydrateClaimsIdOfEmptyTranscript(t *testing.T) {
 	if got := subagentSeq.Load(); got < 5 {
 		t.Errorf("subagentSeq = %d after an empty task-5 transcript; want >= 5 so a new spawn can't re-mint task-5", got)
 	}
+	if a.subagentsSpawned != 1 {
+		t.Errorf("spawn budget = %d after an empty child transcript; want 1", a.subagentsSpawned)
+	}
 }
 
 // An isolation:worktree child revived after its worktree was reaped fails safe

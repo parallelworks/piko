@@ -1283,7 +1283,11 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 	}
 	epoch := a.currentSubagentEpoch()
 	var usageSessions []*Session
-	for _, taskId := range ListSubagentSessionIds(a.sessionId) {
+	taskIDs := ListSubagentSessionIds(a.sessionId)
+	a.subagentsMu.Lock()
+	a.subagentsSpawned = max(a.subagentsSpawned, len(taskIDs))
+	a.subagentsMu.Unlock()
+	for _, taskId := range taskIDs {
 		// Claim the id from the filename even for a transcript we skip below (an
 		// empty/header-only fork whose first call failed): otherwise a later spawn
 		// re-mints it, writes into the stale file, and revives under the stale

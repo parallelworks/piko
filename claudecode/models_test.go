@@ -95,8 +95,8 @@ func TestDiscoverModels(t *testing.T) {
 }
 
 func TestNativeClaudeModels(t *testing.T) {
-	if os.Getenv("PW_TEST_CLAUDE_PROTOCOL") != "1" {
-		t.Skip("set PW_TEST_CLAUDE_PROTOCOL=1 to query installed Claude metadata without inference")
+	if os.Getenv("PW_TEST_CLAUDE_METADATA") != "1" {
+		t.Skip("set PW_TEST_CLAUDE_METADATA=1 to query a signed-in Claude account without inference")
 	}
 	binary, err := exec.LookPath("claude")
 	if err != nil {

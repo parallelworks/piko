@@ -140,12 +140,17 @@ func removeSubagentWorktreeIfClean(ctx context.Context, workspace string, wt sub
 	if err != nil || strings.TrimSpace(string(head)) != wt.startHead {
 		return false
 	}
-	if exec.CommandContext(ctx, "git", "-C", workspace, "worktree", "remove", "--force", wt.dir).Run() != nil {
-		return false
+	return forceRemoveSubagentWorktree(ctx, workspace, wt.dir) == nil
+}
+
+// forceRemoveSubagentWorktree deletes the worktree checkout at dir, work and all, with its temp parent.
+func forceRemoveSubagentWorktree(ctx context.Context, workspace, dir string) error {
+	if out, err := exec.CommandContext(ctx, "git", "-C", workspace, "worktree", "remove", "--force", dir).CombinedOutput(); err != nil {
+		return fmt.Errorf("git worktree remove: %w: %s", err, bytes.TrimSpace(out))
 	}
-	_ = os.Remove(filepath.Join(filepath.Dir(wt.dir), subagentSourceLink))
-	_ = os.Remove(filepath.Dir(wt.dir))
-	return true
+	_ = os.Remove(filepath.Join(filepath.Dir(dir), subagentSourceLink))
+	_ = os.Remove(filepath.Dir(dir))
+	return nil
 }
 
 // trackSubagentWorktree records an isolated child's worktree on the session
