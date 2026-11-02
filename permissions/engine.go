@@ -230,9 +230,9 @@ func (e *Engine) Decide(tool string, args json.RawMessage) Decision {
 	return e.decide(tool, args, e.remoteTurn.Load(), e.RemoteCeiling())
 }
 
-// DecideRemote decides as on a remote turn clamped to ceiling; the engine's own is refreshed only at turn start.
-func (e *Engine) DecideRemote(tool string, args json.RawMessage, ceiling Mode) Decision {
-	return e.decide(tool, args, true, ceiling)
+// DecideForOrigin uses an explicit caller's origin without changing the engine's active turn.
+func (e *Engine) DecideForOrigin(tool string, args json.RawMessage, remote bool, ceiling Mode) Decision {
+	return e.decide(tool, args, remote, ceiling)
 }
 
 func (e *Engine) decide(tool string, args json.RawMessage, remote bool, ceiling Mode) Decision {

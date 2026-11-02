@@ -109,7 +109,7 @@ func TestClaudeSkillsAndCommandsPreserveTrustAndReload(t *testing.T) {
 	t.Setenv("PW_CLAUDE_SYSTEM_LOG", systemLog)
 	for _, trusted := range []bool{false, true} {
 		if trusted {
-			_, err := a.TrustSkill("deploy")
+			_, err := a.TrustSkill(t.Context(), "deploy")
 			require.NoError(t, err)
 			_, err = a.TrustCommand("inspect")
 			require.NoError(t, err)

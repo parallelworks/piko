@@ -1127,7 +1127,7 @@ func TestSkillTrustChangesPropagateToLiveSubagents(t *testing.T) {
 	root.subagents = map[string]*Agent{"task-1": child}
 	args := json.RawMessage(`{"command":"git status"}`)
 
-	if _, err := root.TrustSkill(skill.Name); err != nil {
+	if _, err := root.TrustSkill(t.Context(), skill.Name); err != nil {
 		t.Fatal(err)
 	}
 	if !child.skillRuntime.IsTrusted(skill) {
@@ -1140,7 +1140,7 @@ func TestSkillTrustChangesPropagateToLiveSubagents(t *testing.T) {
 		t.Fatalf("trusted child skill did not receive its turn grant: %+v", decision)
 	}
 
-	if _, err := root.UntrustSkill(skill.Name); err != nil {
+	if _, err := root.UntrustSkill(t.Context(), skill.Name); err != nil {
 		t.Fatal(err)
 	}
 	if child.skillRuntime.IsTrusted(skill) {

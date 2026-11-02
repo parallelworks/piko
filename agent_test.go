@@ -583,7 +583,7 @@ func TestProjectSkillRequiresTrustForAllowedTools(t *testing.T) {
 	if decision := agent.engine.Decide("Bash", args); !decision.NeedsConfirm {
 		t.Errorf("untrusted project skill granted shell permission: %+v", decision)
 	}
-	if _, err := agent.TrustSkill("deploy"); err != nil {
+	if _, err := agent.TrustSkill(t.Context(), "deploy"); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := agent.ResolveSkill(t.Context(), "deploy", ""); !ok {

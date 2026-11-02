@@ -854,9 +854,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	agent.SetOwner(owner)
 	var skippedPreloads []string
 	if mainDef != nil {
-		preload, skipped := agent.preloadSkills(s.ctx, mainDef.Skills)
-		skippedPreloads = skipped
-		agent.systemPromptSuffix = specializationSuffix(mainDef.Prompt) + preload
+		skippedPreloads = agent.setPromptFraming(s.ctx, specializationSuffix(mainDef.Prompt), mainDef.Skills)
 		// MCP servers connect in the background here, so a definition naming
 		// only their tools cannot be known wrong yet.
 		if err := agentToolMatchError(agent, mainDef, req.Agent, true); err != nil {

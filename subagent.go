@@ -447,14 +447,8 @@ func (child *Agent) applyChildFraming(ctx context.Context, workspace string, mod
 	tools := !child.ToolsEffectivelyDisabled()
 	suffix := subagentPreamble(isolated, tools && child.hasTool("Task"), tools && child.hasTool("SendMessage"), forked)
 	suffix += specializationSuffix(def.Prompt)
-	preload, skipped := child.preloadSkills(ctx, def.Skills)
-	suffix += preload
-	child.systemPromptSuffix = suffix
-	return buildSystemPrompt(ctx, child.projectInstructions(ctx, workspace), workspace, mode, "", child.Tools(), child.skillsSnapshot(), child.ToolsEffectivelyDisabled()) + suffix, skippedSkillsNote(skipped)
-}
-
-func (a *Agent) preloadSkills(ctx context.Context, names []string) (string, []string) {
-	return skillPreload(ctx, a.engine, a.workspace, a.disableSkillShell, a.skillRuntime, a.skillsSnapshot(), names)
+	skipped := child.setPromptFraming(ctx, suffix, def.Skills)
+	return buildSystemPrompt(ctx, child.projectInstructions(ctx, workspace), workspace, mode, "", child.Tools(), child.skillsSnapshot(), child.ToolsEffectivelyDisabled()) + child.promptSuffix(), skippedSkillsNote(skipped)
 }
 
 func skippedSkillsNote(skipped []string) string {
@@ -820,6 +814,7 @@ func (spec childSpec) mcpConfigPaths() map[string]string {
 // MCP tool adapters are safe across parallel children: the SDK's jsonrpc2
 // connection multiplexes concurrent calls.
 func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
+	mutationsSeen := root.skillMutations.Load()
 	skills, commands, diagnostics := a.skillStateSnapshot()
 	disableTools := a.NoToolsMode() || spec.disableTools
 	if disableTools {
@@ -873,6 +868,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		child.engine.SetRemoteTurn(true)
 	}
 	child.parentRoot = root
+	child.skillMutationSeen = mutationsSeen
 	// A detached child's turn runs on its own goroutine; uncontained, its
 	// panic would end the daemon just as the root's would.
 	child.onTurnPanic = root.onTurnPanic
@@ -1505,6 +1501,9 @@ func (a *Agent) registerSubagent(ctx context.Context, id string, child *Agent, c
 
 	a.syncSkillStateTo(child)
 	if child.engine != nil && child.skillRuntime != nil {
+		if child.skillMutationSeen != a.skillMutations.Load() {
+			child.refreshPreloadedSkills(ctx, "")
+		}
 		child.rebuildTools()
 		child.rebuildSystemPrompt(ctx)
 	}

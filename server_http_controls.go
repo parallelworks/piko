@@ -891,5 +891,5 @@ func (ls *liveSession) runCommand(ctx context.Context, agent *Agent, name, args 
 		}
 		return claudeAccountCommand(ctx, agent, args, false)
 	}
-	return agent.HandleSlashCommand(ctx, name, args)
+	return agent.HandleSlashCommand(withSkillCommandOrigin(ctx, remote), name, args)
 }

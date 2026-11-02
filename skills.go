@@ -1698,28 +1698,14 @@ func untrustedSkillNotice(skill Skill) string {
 	return fmt.Sprintf("[Skill %q (%s) is untrusted. Its instructions were loaded, but allowed-tools and dynamic shell execution are disabled. Run /skills trust %s to enable them.]\n\n", skill.Name, skill.Source, skill.Name)
 }
 
-func skillPreload(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skills map[string]Skill, names []string) (string, []string) {
-	var b strings.Builder
-	var skipped []string
-	for _, name := range names {
-		s, ok := skills[name]
-		if !ok || !s.modelInvocable() || isReservedSlashName(name) {
-			skipped = append(skipped, name)
-			continue
-		}
-		trusted := runtime.IsTrusted(s)
-		prompt := resolveSkillPrompt(s, "")
-		prompt = renderShellInjections(ctx, workspace, prompt, newShellInjectionGate(engine, workspace, disableShell, trusted))
-		if !trusted {
-			prompt = untrustedSkillNotice(s) + prompt
-		}
-		b.WriteString("\n\n")
-		b.WriteString(prompt)
+func skillPreloadPrompt(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skill Skill, remote bool, ceiling permissions.Mode) string {
+	trusted := runtime.IsTrusted(skill)
+	prompt := resolveSkillPrompt(skill, "")
+	prompt = renderShellInjections(ctx, workspace, prompt, newShellInjectionGateForOrigin(engine, workspace, disableShell, trusted, remote, ceiling))
+	if !trusted {
+		prompt = untrustedSkillNotice(skill) + prompt
 	}
-	if b.Len() == 0 {
-		return "", skipped
-	}
-	return "\n\n# Preloaded skills\nThe skills below are already loaded. Follow their instructions as part of your task; do not invoke them again with the Skill tool." + b.String(), skipped
+	return prompt
 }
 
 func skillActivationFeedback(skill Skill, trusted bool) string {
@@ -1760,13 +1746,19 @@ type shellInjectionGate func(command string) (allowed bool, notice string)
 // can never run more shell than the model's Bash tool could without prompting.
 func newShellInjectionGate(engine *permissions.Engine, workspace string, disabled, trusted bool) shellInjectionGate {
 	return func(command string) (bool, string) {
+		return newShellInjectionGateForOrigin(engine, workspace, disabled, trusted, engine.RemoteTurn(), engine.RemoteCeiling())(command)
+	}
+}
+
+func newShellInjectionGateForOrigin(engine *permissions.Engine, workspace string, disabled, trusted, remote bool, ceiling permissions.Mode) shellInjectionGate {
+	return func(command string) (bool, string) {
 		if disabled {
 			return false, shellDisabledNotice
 		}
 		if !trusted {
 			return false, shellUntrustedNotice
 		}
-		verdict, reason := checkShellCommand(engine, command, workspace, engine.RemoteTurn(), engine.RemoteCeiling(), false)
+		verdict, reason := checkShellCommand(engine, command, workspace, remote, ceiling, false)
 		switch verdict {
 		case shellBlocked:
 			return false, fmt.Sprintf("[shell command skipped: %s]", reason)

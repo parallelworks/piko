@@ -45,12 +45,7 @@ func checkShellCommand(engine *permissions.Engine, command, workspace string, re
 	if risky && !approved {
 		return shellRisky, confirm
 	}
-	var d permissions.Decision
-	if remote {
-		d = engine.DecideRemote("Bash", bashInput(command), ceiling)
-	} else {
-		d = engine.Decide("Bash", bashInput(command))
-	}
+	d := engine.DecideForOrigin("Bash", bashInput(command), remote, ceiling)
 	switch {
 	case !d.Allow:
 		return shellBlocked, d.Reason

@@ -228,10 +228,10 @@ type Agent struct {
 	hibernated bool
 	hibMsgs    []parallelworks.ChatMessage
 	hibStamp   fileStamp
-	// systemPromptSuffix is a child's subagent preamble + specialization,
-	// re-appended whenever the system prompt is rebuilt (e.g. a settings
-	// toggle) so a rebuild can't strip the child's framing.
+
+	promptSuffixMu     sync.RWMutex
 	systemPromptSuffix string
+	preloadedSkills    []preloadedSkill
 	// fixedSystemPrompt replaces the built prompt for an agent with one job, such as the auto reviewer.
 	fixedSystemPrompt string
 	// reviewDenials counts this turn's auto-review denials.
@@ -247,6 +247,8 @@ type Agent struct {
 
 	subagentsMu       sync.Mutex                    // guards subagents, subagentCancels, subagentsSpawned, pendingResults, backgroundRuns
 	skillMutationMu   sync.Mutex                    // serializes session-wide skill mutations with child registration
+	skillMutations    atomic.Uint64                 // finished skill mutations; a child framed before one re-renders its preloads when it registers
+	skillMutationSeen uint64                        // the root's skillMutations when this child read its skill state
 	subagents         map[string]*Agent             // live child agents, kept alive for the switcher (id → child)
 	subagentCancels   map[string]context.CancelFunc // per-child turn cancel, for stop controls
 	subagentsSpawned  int                           // total spawned this session, against maxSubagentsPerSession
@@ -1083,6 +1085,7 @@ func (a *Agent) tryBeginSkillMutation() (release func(), ok bool) {
 		for _, release := range slices.Backward(releases) {
 			release()
 		}
+		root.skillMutations.Add(1)
 		root.skillMutationMu.Unlock()
 	}, true
 }
@@ -3380,7 +3383,7 @@ func (a *Agent) SkillAllowedRules() []string {
 	return a.engine.SkillAllowedTools()
 }
 
-func (a *Agent) TrustSkill(name string) (Skill, error) {
+func (a *Agent) TrustSkill(ctx context.Context, name string) (Skill, error) {
 	target := a.subagentRoot()
 	skill, ok := target.skillsSnapshot()[name]
 	if !ok || isReservedSlashName(name) {
@@ -3403,11 +3406,15 @@ func (a *Agent) TrustSkill(name string) (Skill, error) {
 		if current.skillRuntime != nil {
 			current.skillRuntime.trustContent(skill.Source, skill.resourceDir(), hash)
 		}
+		if current.preloadsSkill(name) {
+			current.refreshPreloadedSkills(ctx, name)
+			current.rebuildSystemPrompt(ctx)
+		}
 	}
 	return skill, nil
 }
 
-func (a *Agent) UntrustSkill(name string) (Skill, error) {
+func (a *Agent) UntrustSkill(ctx context.Context, name string) (Skill, error) {
 	target := a.subagentRoot()
 	skill, ok := target.skillsSnapshot()[name]
 	if !ok || isReservedSlashName(name) {
@@ -3428,6 +3435,10 @@ func (a *Agent) UntrustSkill(name string) (Skill, error) {
 		}
 		if current.engine != nil {
 			current.engine.ResetSkillAllowedTools()
+		}
+		if current.preloadsSkill(name) {
+			current.refreshPreloadedSkills(ctx, name)
+			current.rebuildSystemPrompt(ctx)
 		}
 	}
 	return skill, nil
@@ -3464,6 +3475,7 @@ func (a *Agent) SetSkillDisabled(ctx context.Context, name string, disabled bool
 			current.engine.ResetSkillAllowedTools()
 		}
 		current.rebuildTools()
+		current.refreshPreloadedSkills(ctx, name)
 		current.rebuildSystemPrompt(ctx)
 	}
 	return skill, nil
@@ -3638,7 +3650,7 @@ func (a *Agent) rebuildSystemPrompt(ctx context.Context) {
 func (a *Agent) systemPrompt(ctx context.Context) string {
 	prompt := a.fixedSystemPrompt
 	if prompt == "" {
-		prompt = buildSystemPrompt(ctx, a.projectInstructions(ctx, a.workspace), a.workspace, a.engine.Mode(), a.planPathForPrompt(), a.currentTools(), a.skillsSnapshot(), a.ToolsEffectivelyDisabled()) + a.systemPromptSuffix
+		prompt = buildSystemPrompt(ctx, a.projectInstructions(ctx, a.workspace), a.workspace, a.engine.Mode(), a.planPathForPrompt(), a.currentTools(), a.skillsSnapshot(), a.ToolsEffectivelyDisabled()) + a.promptSuffix()
 	}
 	return prompt
 }
@@ -4925,7 +4937,7 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 	}
 	a.SeedSessionHeader(session)
 	a.setToolsDisabled(a.disableToolsCfg)
-	sys := parallelworks.ChatMessage{Role: "system", Content: buildSystemPrompt(ctx, a.projectInstructions(ctx, a.workspace), a.workspace, a.engine.Mode(), a.planPathForPrompt(), a.currentTools(), skills, a.ToolsEffectivelyDisabled()) + a.systemPromptSuffix}
+	sys := parallelworks.ChatMessage{Role: "system", Content: buildSystemPrompt(ctx, a.projectInstructions(ctx, a.workspace), a.workspace, a.engine.Mode(), a.planPathForPrompt(), a.currentTools(), skills, a.ToolsEffectivelyDisabled()) + a.promptSuffix()}
 	a.messagesMu.Lock()
 	a.messages = append([]parallelworks.ChatMessage{sys}, messages...)
 	a.messagesMu.Unlock()
@@ -5928,6 +5940,7 @@ func (a *Agent) ReloadSkills(ctx context.Context) string {
 		current.messagesMu.Unlock()
 		current.engine.ResetSkillAllowedTools()
 		current.rebuildTools()
+		current.refreshPreloadedSkills(ctx, "")
 		current.rebuildSystemPrompt(ctx)
 	}
 	summary := fmt.Sprintf("Reloaded %d skill(s) and %d custom command(s).", len(skills), len(commands))
