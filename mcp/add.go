@@ -10,7 +10,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/charmbracelet/huh"
+	"charm.land/huh/v2"
 	"github.com/parallelworks/core/cmd/cli/internal/templates"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/spf13/cobra"
