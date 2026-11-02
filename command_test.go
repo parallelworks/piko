@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/testwait"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
 // Repo-controlled text must not redraw the prompt, forge a list entry, or show a different rule.
@@ -487,6 +489,29 @@ func TestTurnResultReportsActivatedSkills(t *testing.T) {
 	}
 	if turn.Model != "test-model" || turn.Iters != 3 {
 		t.Fatalf("turn result = %+v", turn)
+	}
+}
+
+// A background subagent rolls its spend into the parent's tracker while the parent's turn ends.
+func TestTurnResultReadsUsageWhileASubagentRollsUp(t *testing.T) {
+	parent, child := &UsageTracker{}, &UsageTracker{}
+	child.SetRollup(parent)
+	ls := &liveSession{agent: &Agent{model: "test-model", usage: parent}}
+
+	const calls = 200
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range calls {
+			child.AddUsage("test-model", &parallelworks.Usage{PromptTokens: 10, CompletionTokens: 1})
+		}
+	})
+	for range calls {
+		ls.turnResult(AgentStreamEvent{Type: "done"})
+	}
+	wg.Wait()
+
+	if turn := ls.turnResult(AgentStreamEvent{Type: "done"}); turn.InputTokens != 10*calls || turn.OutputTokens != calls {
+		t.Fatalf("turn tokens = %d in, %d out, want %d in, %d out", turn.InputTokens, turn.OutputTokens, 10*calls, calls)
 	}
 }
 

@@ -2010,7 +2010,7 @@ func (ls *liveSession) mainApprovalWaitingLocked() bool {
 // turnResult summarizes a finished root turn from the agent's own counters.
 func (ls *liveSession) turnResult(done AgentStreamEvent) *serverapi.TurnResult {
 	agent := ls.agent
-	u := agent.Usage()
+	input, output := agent.UsageTokens()
 	records := agent.skillRuntime.ActiveRecords()
 	skills := make([]string, len(records))
 	for i, record := range records {
@@ -2018,9 +2018,9 @@ func (ls *liveSession) turnResult(done AgentStreamEvent) *serverapi.TurnResult {
 	}
 	return &serverapi.TurnResult{
 		Iters:         done.Iters,
-		InputTokens:   u.TotalInputTokens,
-		OutputTokens:  u.TotalOutputTokens,
-		EstimatedCost: u.EstimateCost(),
+		InputTokens:   input,
+		OutputTokens:  output,
+		EstimatedCost: agent.Usage().EstimateCost(),
 		Model:         agent.Model(),
 		Skills:        skills,
 		BlockedByHook: done.Blocked,
