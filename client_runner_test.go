@@ -41,6 +41,7 @@ type clientTestRig struct {
 	sdk            *parallelworks.Client
 	ws             string
 	home           string
+	modelURL       string
 }
 
 func newClientTestRig(t *testing.T) *clientTestRig {
@@ -75,9 +76,10 @@ func newClientTestRigWithModel(t *testing.T, modelURL string, opts ...parallelwo
 		dial: func(ctx context.Context) (net.Conn, error) {
 			return dial(ctx, "tcp", "daemon")
 		},
-		sdk:  parallelworks.NewClient(modelURL, opts...),
-		ws:   t.TempDir(),
-		home: home,
+		sdk:      parallelworks.NewClient(modelURL, opts...),
+		ws:       t.TempDir(),
+		home:     home,
+		modelURL: modelURL,
 	}
 }
 

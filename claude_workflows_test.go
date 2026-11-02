@@ -26,6 +26,7 @@ type workflowRequest struct {
 	Context  context.Context
 	Body     string
 	Profile  string
+	Backend  string
 	Check    bool
 	Sequence int32
 }
@@ -46,7 +47,8 @@ func workflowRig(t *testing.T, backend string, respond func(workflowRequest) wor
 	t.Helper()
 	var sequence atomic.Int32
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || backend == "claude" && r.URL.Path != "/v1/messages" {
+		claudeWire := r.URL.Path == "/v1/messages"
+		if r.Method != http.MethodPost || !claudeWire && r.URL.Path != "/api/openai/v1/chat/completions" {
 			_, _ = fmt.Fprint(w, `{"input_tokens":10}`)
 			return
 		}
@@ -56,7 +58,11 @@ func workflowRig(t *testing.T, backend string, respond func(workflowRequest) wor
 			return
 		}
 		n := sequence.Add(1)
-		reply := respond(workflowRequest{Context: r.Context(), Body: string(data), Profile: r.Header.Get("X-PW-Test-Claude-Profile"), Check: strings.Contains(string(data), "completion checker"), Sequence: n})
+		requestBackend := "native"
+		if claudeWire {
+			requestBackend = "claude"
+		}
+		reply := respond(workflowRequest{Context: r.Context(), Body: string(data), Profile: r.Header.Get("X-PW-Test-Claude-Profile"), Backend: requestBackend, Check: strings.Contains(string(data), "completion checker"), Sequence: n})
 		if reply.Status != 0 {
 			errorType := "invalid_request_error"
 			if reply.Status == http.StatusForbidden {
@@ -71,7 +77,7 @@ func workflowRig(t *testing.T, backend string, respond func(workflowRequest) wor
 		if reply.Tool != "" {
 			calls = append(calls, workflowCall{Name: reply.Tool, Arguments: reply.Arguments})
 		}
-		if backend == "claude" {
+		if claudeWire {
 			blocks := []map[string]any{{"type": "text", "text": reply.Text}}
 			reason := "end_turn"
 			if len(calls) > 0 {
@@ -507,7 +513,10 @@ func TestWorkflowOneShotRetainsRemoteOriginAfterLocalTurn(t *testing.T) {
 			require.True(t, ls.agent.engine.RemoteTurn())
 			require.NoFileExists(t, filepath.Join(rig.ws, ".mcp.json"))
 			require.NoError(t, newDaemonConn(rig.dial).answerApproval(t.Context(), ls.id, approvals[0].Id, serverapi.ApprovalAnswer{Unattended: true}))
-			testwait.Within(t, 15*time.Second, "the remote scheduled work to finish", func() bool { return turns.Load() == 5 && !ls.goalBusy() })
+			testwait.Within(t, 15*time.Second, "the remote scheduled work and one-shot cleanup to finish", func() bool {
+				remaining, _ := ls.schedules.list()
+				return turns.Load() == 5 && !ls.goalBusy() && len(remaining) == 0
+			})
 			require.True(t, ls.agent.engine.RemoteTurn())
 			require.NoFileExists(t, filepath.Join(rig.ws, ".mcp.json"))
 			remaining, _ := ls.schedules.list()

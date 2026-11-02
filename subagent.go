@@ -128,6 +128,9 @@ type SubagentRequest struct {
 	// goroutine: a detached spawn reading it later would race /clear's id swap
 	// and could persist its transcript under the fresh conversation.
 	rootSessionId string
+	// epoch is snapshotted with rootSessionId: /clear advances it before
+	// cancelling, so a detached spawn reading it later could adopt the new one.
+	epoch int
 }
 
 // Markers prefixed to model-authored prompts sent to a child, so the child (and
@@ -441,7 +444,8 @@ func clampChildMode(sessionMode permissions.Mode, def AgentDef) (permissions.Mod
 // differently. Capabilities come from the child's own registry: depth alone
 // would claim a Task tool that an allowlist/denylist scope dropped.
 func (child *Agent) applyChildFraming(ctx context.Context, workspace string, mode permissions.Mode, isolated, forked bool, def AgentDef) (string, string) {
-	suffix := subagentPreamble(isolated, child.hasTool("Task"), child.hasTool("SendMessage"), forked)
+	tools := !child.ToolsEffectivelyDisabled()
+	suffix := subagentPreamble(isolated, tools && child.hasTool("Task"), tools && child.hasTool("SendMessage"), forked)
 	suffix += specializationSuffix(def.Prompt)
 	preload, skipped := child.preloadSkills(ctx, def.Skills)
 	suffix += preload
@@ -488,7 +492,9 @@ func (a *Agent) runSubagent(ctx context.Context, req SubagentRequest) (string, b
 	// A hook approving the delegating Task call must not silently approve every
 	// tool the subagent then runs: start the child with a clean permission slate.
 	ctx = hooks.WithoutPreApproved(ctx)
-	req.rootSessionId = a.subagentRoot().sessionId
+	root := a.subagentRoot()
+	req.rootSessionId = root.sessionId
+	req.epoch = root.currentSubagentEpoch()
 	run := a.runSubagentBlocking
 	if req.Resume {
 		run = a.resumeSubagentBlocking
@@ -521,7 +527,7 @@ func (a *Agent) runSubagent(ctx context.Context, req SubagentRequest) (string, b
 // runMovableSubagent runs a foreground task that send now can move to the background, where it reports like a background spawn.
 func (a *Agent) runMovableSubagent(ctx context.Context, req SubagentRequest, run func(context.Context, SubagentRequest) (string, error), moved <-chan struct{}) (string, bool, error) {
 	root := a.subagentRoot()
-	epoch := root.currentSubagentEpoch()
+	epoch := req.epoch
 	type outcome struct {
 		content string
 		err     error
@@ -679,7 +685,7 @@ func (a *Agent) resumeTargetMidTask(id string) bool {
 // request boundary.
 func (a *Agent) startBackgroundSubagent(parentCtx context.Context, req SubagentRequest, run func(context.Context, SubagentRequest) (string, error)) string {
 	root := a.subagentRoot()
-	epoch := root.currentSubagentEpoch()
+	epoch := req.epoch
 	ctx, cancel := context.WithCancel(context.WithoutCancel(parentCtx))
 	// Registered before the goroutine starts: the spawn may wait behind the
 	// concurrency cap or worktree setup, and x / ctrl+x must reach it there
@@ -793,6 +799,7 @@ type childSpec struct {
 	only, deny   []string
 	maxTurns     int
 	stallTimeout time.Duration
+	disableTools bool
 	color        string
 	sessionId    string
 	epoch        int // the subagent epoch this child belongs to; a stale one's results are dropped
@@ -814,6 +821,11 @@ func (spec childSpec) mcpConfigPaths() map[string]string {
 // connection multiplexes concurrent calls.
 func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 	skills, commands, diagnostics := a.skillStateSnapshot()
+	disableTools := a.NoToolsMode() || spec.disableTools
+	if disableTools {
+		// Its inline servers only serve tools it can never call.
+		spec.mcpServers = nil
+	}
 	child := NewAgent(AgentConfig{
 		Client:                 a.currentClient(),
 		Model:                  spec.model,
@@ -822,6 +834,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		Allocation:             a.Allocation(),
 		Workspace:              spec.workspace,
 		Mode:                   spec.mode,
+		DisableTools:           disableTools,
 		AddDirs:                a.addDirs,
 		Notebook:               a.notebook,
 		approvedReadDirs:       root.approvedReadDirs,
@@ -1027,10 +1040,12 @@ func (a *Agent) replaceSubagentCancel(id string, cancel context.CancelFunc) {
 // registerBackgroundRun counts a background task until its outcome queues, and makes it stoppable before its child registers.
 func (a *Agent) registerBackgroundRun(id string, cancel context.CancelFunc, epoch int) {
 	a.subagentsMu.Lock()
-	defer a.subagentsMu.Unlock()
 	if epoch != a.subagentEpoch {
+		a.subagentsMu.Unlock()
+		cancel()
 		return
 	}
+	defer a.subagentsMu.Unlock()
 	if a.backgroundRuns == nil {
 		a.backgroundRuns = map[string]bool{}
 	}
@@ -1061,8 +1076,11 @@ func (a *Agent) dropCancelIfUnregistered(id string) {
 // the delegated task, and keeps the child registered for later viewing and
 // follow-ups.
 func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	root := a.subagentRoot()
-	epoch := root.currentSubagentEpoch()
+	epoch := req.epoch
 
 	// Resolve and validate the request before taking a concurrency slot or
 	// consuming the per-session spawn budget: a mistyped subagent_type must not
@@ -1127,7 +1145,10 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		}
 		defer func() { <-slots }()
 	}
-	if err := root.reserveSubagentSlot(); err != nil {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := root.reserveSubagentSlot(epoch); err != nil {
 		return "", err
 	}
 
@@ -1369,10 +1390,9 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 				model = m
 			}
 		}
-		revivedOnly, revivedDeny, err := childToolScope(a.onlyTools, a.denyTools, def.Tools, def.Disallowed)
-		if err != nil {
-			// A def narrowed since this child persisted; revive within the
-			// session's own scope rather than failing the whole resume.
+		revivedOnly, revivedDeny, scopeErr := childToolScope(a.onlyTools, a.denyTools, def.Tools, def.Disallowed)
+		if scopeErr != nil {
+			// Keep the conversation available without granting the parent's tools.
 			revivedOnly, revivedDeny = a.onlyTools, a.denyTools
 		}
 		if lostDef {
@@ -1399,6 +1419,7 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 			deny:         revivedDeny,
 			maxTurns:     effectiveSubagentMaxTurns(a.subagentMaxTurns, def.MaxTurns),
 			stallTimeout: effectiveSubagentTimeout(a.subagentTimeoutMinutes, def.TimeoutMinutes),
+			disableTools: scopeErr != nil,
 			color:        def.Color,
 			sessionId:    childId,
 			epoch:        epoch,
@@ -1552,9 +1573,12 @@ func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentReques
 	return confirm
 }
 
-func (a *Agent) reserveSubagentSlot() error {
+func (a *Agent) reserveSubagentSlot(epoch int) error {
 	a.subagentsMu.Lock()
 	defer a.subagentsMu.Unlock()
+	if epoch != a.subagentEpoch {
+		return errors.New("session was cleared before subagent started")
+	}
 	if a.subagentsSpawned >= maxSubagentsPerSession {
 		return fmt.Errorf("subagent limit reached (%d per session); do the remaining work directly in this conversation", maxSubagentsPerSession)
 	}

@@ -185,17 +185,17 @@ func TestTaskToolDescriptionFallback(t *testing.T) {
 func TestReserveSubagentSlotCap(t *testing.T) {
 	a := &Agent{}
 	for i := range maxSubagentsPerSession {
-		if err := a.reserveSubagentSlot(); err != nil {
+		if err := a.reserveSubagentSlot(a.currentSubagentEpoch()); err != nil {
 			t.Fatalf("reserve %d failed early: %v", i, err)
 		}
 	}
-	if err := a.reserveSubagentSlot(); err == nil {
+	if err := a.reserveSubagentSlot(a.currentSubagentEpoch()); err == nil {
 		t.Fatal("reserve past the session cap should fail")
 	} else if !strings.Contains(err.Error(), "subagent limit") {
 		t.Errorf("cap error should be actionable, got %q", err)
 	}
 	a.ClearSubagents(t.Context())
-	if err := a.reserveSubagentSlot(); err != nil {
+	if err := a.reserveSubagentSlot(a.currentSubagentEpoch()); err != nil {
 		t.Errorf("ClearSubagents should reset the spawn budget: %v", err)
 	}
 }
