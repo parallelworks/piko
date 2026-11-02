@@ -262,6 +262,7 @@ func TestNativeClaudeAgentConversationOperations(t *testing.T) {
 	fork := NewAgent(AgentConfig{Client: a.currentClient(), Model: a.Model(), Workspace: a.workspace, Mode: permissions.ModeBypass})
 	t.Cleanup(func() { fork.Close(t.Context()) })
 	fork.ResumeLoadedSession(t.Context(), header, messages, activations)
+	suppressAutoName(fork)
 	_, err = fork.RunTurn(t.Context(), "fork-continuation-marker")
 	require.NoError(t, err)
 	require.Equal(t, parent, a.snapshotMessages())

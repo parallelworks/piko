@@ -9,7 +9,9 @@ import (
 )
 
 type preparedTurnPrompt struct {
-	prompt       string
+	prompt string
+	// typed is the request as the user typed it, after prompt hooks accepted or rewrote it.
+	typed        string
 	continuation bool
 	message      parallelworks.ChatMessage
 	activation   SessionSkillActivation
@@ -70,9 +72,10 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 	if userPrompt != beforeHooks {
 		pastes = nil
 	}
+	prepared.typed = displayText(userPrompt, pastes)
 	prepared.activation, prepared.skill = activationRecordForEnvelope(a.skillRuntime.ActiveRecords(), userPrompt)
 	retained = prepared.skill && hasPending && prepared.activation.Marker == pending.Marker
-	expanded, refImages := a.resolveTurnFileRefs(userPrompt, displayText(userPrompt, pastes), prepared.activation, prepared.skill)
+	expanded, refImages := a.resolveTurnFileRefs(userPrompt, prepared.typed, prepared.activation, prepared.skill)
 	images = append(images, refImages...)
 	var injected []string
 	for _, c := range a.drainHookContext() {

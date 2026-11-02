@@ -42,6 +42,7 @@ func claudeCompletionAgent(t *testing.T) (*Agent, string) {
 		Client: parallelworks.NewClient(srv.URL), Model: "claude-code/sonnet", ClaudeAccount: "work",
 		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, SessionId: NewSessionId(),
 	})
+	suppressAutoName(a)
 	t.Cleanup(func() { a.Close(t.Context()) })
 	return a, logPath
 }

@@ -1902,9 +1902,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 		// task_id or prompted from the switcher) sees the root's current tools.
 		a.rebuildTools()
 	}
-	typed := displayText(userPrompt, pastes)
-	a.namePlanFile(ctx, typed)
-	a.nameSession(ctx, typed)
+	a.namePlanFile(ctx, displayText(userPrompt, pastes))
 	a.iterations = work.stepCount()
 	a.stopHookActive = false
 	a.consecStopBlocks = 0
@@ -1921,6 +1919,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 	if err != nil {
 		return "", err
 	}
+	a.nameSession(ctx, prepared.typed)
 	userPrompt = prepared.prompt
 	continuation := prepared.continuation
 	if continuation && delivered == 0 {

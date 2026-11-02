@@ -65,6 +65,7 @@ func nativeClaudeAgent(t *testing.T, handler http.HandlerFunc, configure ...func
 		apply(&cfg)
 	}
 	a := NewAgent(cfg)
+	suppressAutoName(a)
 	t.Cleanup(func() { a.Close(t.Context()) })
 	return a
 }

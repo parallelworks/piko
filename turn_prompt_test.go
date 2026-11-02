@@ -68,6 +68,39 @@ func TestPromptHooksRollbackPendingSkills(t *testing.T) {
 	}
 }
 
+func TestSessionNamingFollowsPromptHooks(t *testing.T) {
+	for _, backend := range []string{"native", "claude"} {
+		t.Run(backend+"/blocked", func(t *testing.T) {
+			env, _ := promptLifecycleEnv(t, backend, `echo "blocked for testing" >&2; exit 2`, `{"UserPromptSubmit":[{"hooks":[{"command":"SCRIPT"}]}]}`)
+			env.agent.resetLabels()
+			_, err := env.agent.RunTurn(t.Context(), "summarize the confidential merger terms")
+			_, blocked := errors.AsType[promptBlockedError](err)
+			require.True(t, blocked, "%v", err)
+			require.False(t, namingAttempted(env.agent))
+			env.agent.naming.Wait()
+			require.Empty(t, autoNameOf(env.agent))
+			require.Empty(t, *env.requests)
+		})
+	}
+	t.Run("native/rewritten", func(t *testing.T) {
+		env, _ := promptLifecycleEnv(t, "native", `echo '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","updatedInput":{"prompt":"summarize the redacted terms"}}}'`, `{"UserPromptSubmit":[{"hooks":[{"command":"SCRIPT"}]}]}`)
+		env.agent.resetLabels()
+		_, err := env.agent.RunTurn(t.Context(), "summarize the confidential merger terms")
+		require.NoError(t, err)
+		require.True(t, namingAttempted(env.agent))
+		env.agent.naming.Wait()
+		var naming []string
+		for _, body := range *env.requests {
+			if strings.Contains(body, namingMarker) {
+				naming = append(naming, body)
+			}
+		}
+		require.Len(t, naming, 1)
+		require.Contains(t, naming[0], "summarize the redacted terms")
+		require.NotContains(t, naming[0], "confidential merger")
+	})
+}
+
 func TestClaudePolicyRefusalRunsNoPromptHooks(t *testing.T) {
 	env, input := promptLifecycleEnv(t, "claude", `touch "$PW_PROJECT_DIR/hook-ran"`, `{"UserPromptExpansion":[{"hooks":[{"command":"SCRIPT"}]}],"UserPromptSubmit":[{"hooks":[{"command":"SCRIPT"}]}]}`)
 	env.agent.clientMu.Lock()

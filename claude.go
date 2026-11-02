@@ -323,6 +323,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	if err != nil {
 		return "", err
 	}
+	a.nameSession(ctx, prepared.typed)
 	defer func() {
 		if prepared.skill && a.promptDropped {
 			a.skillRuntime.RollbackActivation(prepared.activation.Marker)
