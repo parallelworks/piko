@@ -591,6 +591,7 @@ func StartDaemon(ctx context.Context) (*serverapi.Status, error) {
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), exe, args...)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
+	cmd.Env = daemonEnv(ctx)
 	cmd.SysProcAttr = daemonSysProcAttr()
 	if err := cmd.Start(); err != nil {
 		return nil, err
