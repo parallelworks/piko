@@ -243,7 +243,7 @@ type askAnswerItem struct {
 	lines []askAnswerLine
 }
 
-type askAnswerLine struct{ question, answer string }
+type askAnswerLine struct{ question, answer, notes string }
 
 func (a *askAnswerItem) render(int) []string {
 	title := "User answered the question:"
@@ -251,10 +251,13 @@ func (a *askAnswerItem) render(int) []string {
 		title = "User answered the questions:"
 	}
 	out := []string{stepDotStyle.Render("●") + " " + toolNameStyle.Render(title)}
-	for i, l := range a.lines {
-		q := textutil.Clip(strings.ReplaceAll(l.question, "\n", " "), 100)
-		answer := cmp.Or(l.answer, "No answer")
-		out = append(out, resultLead(i)+toolResultStyle.Render("· "+q+" → "+answer))
+	for _, l := range a.lines {
+		q := textutil.Clip(sanitizeLabel(l.question), 100)
+		answer := cmp.Or(sanitizeLabel(l.answer), "No answer")
+		out = append(out, resultLead(len(out)-1)+toolResultStyle.Render("· "+q+" → "+answer))
+		if l.notes != "" {
+			out = append(out, resultIndent+toolResultStyle.Render("  Notes: "+sanitizeLabel(l.notes)))
+		}
 	}
 	return out
 }

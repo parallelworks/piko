@@ -48,11 +48,12 @@ export interface PwCodeToolDecision {
   answers?: PwCodeAskAnswer[] | null
 }
 
-/** One question's answer: the options picked and the user's own words. */
+/** One question's answer: the options picked, the user's own words, and their notes on a question with previews. */
 export interface PwCodeAskAnswer {
   question?: string
   picked?: string[] | null
   text?: string
+  notes?: string
 }
 
 export interface PwCodeHistoryItem {
@@ -77,6 +78,7 @@ export interface PwCodeImageRef {
 export interface PwCodeAskOption {
   label: string
   description?: string
+  preview?: string
 }
 
 export interface PwCodeAskQuestion {
@@ -169,7 +171,7 @@ export interface PwCodeSessionDetail {
 export interface PwCodeApprovalAnswer {
   allowed?: boolean
   denyMessage?: string
-  /** One per question, its picks and text only: the platform takes free text in just those fields. */
-  answers?: Pick<PwCodeAskAnswer, 'picked' | 'text'>[]
+  /** One per question, its picks, text and notes only: the platform takes free text in just those fields. */
+  answers?: Pick<PwCodeAskAnswer, 'picked' | 'text' | 'notes'>[]
   chat?: boolean
 }

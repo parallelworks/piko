@@ -52,6 +52,11 @@
     "submitAnswers": "답변 제출",
     "chatAboutThis": "이에 대해 대화하기",
     "noAnswer": "응답 없음",
+    "noPreview": "이 옵션에는 미리보기가 없습니다",
+    "previewOf": "미리보기: {label}",
+    "notesLabel": "메모",
+    "notesPlaceholder": "이 디자인에 대한 메모 추가…",
+    "notesOnly": "(메모만)",
     "todoPending": "할 일",
     "todoInProgress": "진행 중",
     "todoCompleted": "완료"

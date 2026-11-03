@@ -51,7 +51,7 @@ func eventPayloadBytes(ev serverapi.StreamEvent) int {
 	}
 	if ev.Decision != nil {
 		for _, a := range ev.Decision.Answers {
-			n += len(a.Question) + len(a.Text)
+			n += len(a.Question) + len(a.Text) + len(a.Notes)
 			for _, label := range a.Picked {
 				n += len(label)
 			}
@@ -66,7 +66,7 @@ func eventPayloadBytes(ev serverapi.StreamEvent) int {
 	for _, q := range ev.Approval.Questions {
 		n += len(q.Question) + len(q.Header)
 		for _, o := range q.Options {
-			n += len(o.Label) + len(o.Description)
+			n += len(o.Label) + len(o.Description) + len(o.Preview)
 		}
 	}
 	return n

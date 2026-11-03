@@ -222,6 +222,7 @@ function askQuestions(
             ...(o.description !== undefined
               ? { description: o.description }
               : {}),
+            ...(o.preview !== undefined ? { preview: o.preview } : {}),
           })),
         }
       : {}),
@@ -253,6 +254,7 @@ function askOutcome(d: PwCodeToolDecision): {
   const answers = (d.answers ?? []).map(a => ({
     ...(a.picked?.length ? { picked: a.picked } : {}),
     ...(a.text ? { text: a.text } : {}),
+    ...(a.notes ? { notes: a.notes } : {}),
   }))
   return d.status === 'denied' ? { answers, chat: true } : { answers }
 }

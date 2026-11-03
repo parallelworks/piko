@@ -52,6 +52,11 @@
     "submitAnswers": "Submit answers",
     "chatAboutThis": "Chat about this",
     "noAnswer": "No answer",
+    "noPreview": "No preview for this option",
+    "previewOf": "Preview: {label}",
+    "notesLabel": "Notes",
+    "notesPlaceholder": "Add notes on this design…",
+    "notesOnly": "(notes only)",
     "todoPending": "To do",
     "todoInProgress": "In progress",
     "todoCompleted": "Done"

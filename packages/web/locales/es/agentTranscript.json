@@ -52,6 +52,11 @@
     "submitAnswers": "Enviar respuestas",
     "chatAboutThis": "Hablar de esto",
     "noAnswer": "Sin respuesta",
+    "noPreview": "Esta opción no tiene vista previa",
+    "previewOf": "Vista previa: {label}",
+    "notesLabel": "Notas",
+    "notesPlaceholder": "Añade notas sobre este diseño…",
+    "notesOnly": "(solo notas)",
     "todoPending": "Pendiente",
     "todoInProgress": "En curso",
     "todoCompleted": "Hecho"

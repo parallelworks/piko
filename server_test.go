@@ -2878,3 +2878,16 @@ func TestCommandOutputRefusesApproveRecords(t *testing.T) {
 		}
 	}
 }
+
+// Previews are the largest strings an ask carries, so the replay budget counts them, and the notes answering them.
+func TestEventPayloadCountsAnAsksPreviewsAndNotes(t *testing.T) {
+	preview, notes := strings.Repeat("p", 4000), strings.Repeat("n", 2000)
+	ask := serverapi.StreamEvent{Approval: &serverapi.ApprovalRequest{Questions: []serverapi.AskQuestion{{Options: []serverapi.AskOption{{Preview: preview}}}}}}
+	if got := eventPayloadBytes(ask); got < len(preview) {
+		t.Errorf("an ask with a %d-byte preview counts %d bytes", len(preview), got)
+	}
+	decision := serverapi.StreamEvent{Decision: &serverapi.ToolDecision{Answers: []serverapi.AskQuestionAnswer{{Notes: notes}}}}
+	if got := eventPayloadBytes(decision); got < len(notes) {
+		t.Errorf("a decision with %d bytes of notes counts %d bytes", len(notes), got)
+	}
+}

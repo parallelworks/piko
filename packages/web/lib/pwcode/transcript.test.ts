@@ -152,7 +152,7 @@ describe('historyToMessages', () => {
     ])
   })
 
-  it('records every question with its recorded answer, and pairs the results after it', () => {
+  it('records every question with its recorded answer and notes, and pairs the results after it', () => {
     const [msg] = historyToMessages([
       item('tool_call', {
         toolName: 'AskUserQuestion',
@@ -164,7 +164,12 @@ describe('historyToMessages', () => {
           status: 'approved',
           at: '2026-10-21T00:00:00Z',
           answers: [
-            { question: 'Ship it?', picked: ['Yes'], text: 'after lunch' },
+            {
+              question: 'Ship it?',
+              picked: ['Yes'],
+              text: 'after lunch',
+              notes: 'once the freeze lifts',
+            },
             { question: 'When?' },
           ],
         },
@@ -183,7 +188,14 @@ describe('historyToMessages', () => {
         questions: [{ question: 'Ship it?' }, { question: 'When?' }],
         canAllowDirectory: false,
         resolved: true,
-        answers: [{ picked: ['Yes'], text: 'after lunch' }, {}],
+        answers: [
+          {
+            picked: ['Yes'],
+            text: 'after lunch',
+            notes: 'once the freeze lifts',
+          },
+          {},
+        ],
       },
       expect.objectContaining({
         kind: 'tool_call',
@@ -984,7 +996,7 @@ describe('approval mapping', () => {
     ).toEqual({ allowed: false, denyMessage: 'not that one' })
   })
 
-  it('maps every question of an ask, and none from a pw code that asks without them', () => {
+  it("maps every question of an ask with its options' previews, and none from a pw code that asks without them", () => {
     const ask = (extra: Partial<PwCodeApprovalRequest>) =>
       approvalToPart({
         id: 'ap1',
@@ -998,7 +1010,13 @@ describe('approval mapping', () => {
         {
           question: 'Which db?',
           header: 'Database',
-          options: [{ label: 'Postgres', description: 'Relational' }],
+          options: [
+            {
+              label: 'Postgres',
+              description: 'Relational',
+              preview: '| id | name |',
+            },
+          ],
         },
         {
           question: 'Which checks?',
@@ -1013,7 +1031,13 @@ describe('approval mapping', () => {
       {
         question: 'Which db?',
         header: 'Database',
-        options: [{ label: 'Postgres', description: 'Relational' }],
+        options: [
+          {
+            label: 'Postgres',
+            description: 'Relational',
+            preview: '| id | name |',
+          },
+        ],
       },
       {
         question: 'Which checks?',
@@ -1025,10 +1049,13 @@ describe('approval mapping', () => {
     expect(ask({}).questions).toEqual([])
   })
 
-  it('sends an ask answer as the picks and text of each question, carrying chat only when set', () => {
+  it('sends an ask answer as the picks, text and notes of each question, carrying chat only when set', () => {
     expect(
-      approvalAnswerBody({ kind: 'ask', answers: [{ picked: ['B'] }, {}] })
-    ).toEqual({ answers: [{ picked: ['B'] }, {}] })
+      approvalAnswerBody({
+        kind: 'ask',
+        answers: [{ picked: ['B'], notes: 'but bigger' }, {}],
+      })
+    ).toEqual({ answers: [{ picked: ['B'], notes: 'but bigger' }, {}] })
     expect(
       approvalAnswerBody({ kind: 'ask', answers: [{ text: 'hm' }], chat: true })
     ).toEqual({ answers: [{ text: 'hm' }], chat: true })

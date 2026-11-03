@@ -2225,8 +2225,8 @@ func TestFSSeedHistoryRebuildsRecordedAnswers(t *testing.T) {
 		}
 	}
 	want := [][]askAnswerLine{
-		{{"Which auth method?", "OAuth"}, {"Which regions?", "us, apac too"}},
-		{{"Which auth method?", askChatLabel}},
+		{{question: "Which auth method?", answer: "OAuth"}, {question: "Which regions?", answer: "us, apac too"}},
+		{{question: "Which auth method?", answer: askChatLabel}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("answer blocks = %+v, want %+v", got, want)

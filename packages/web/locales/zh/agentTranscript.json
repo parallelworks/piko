@@ -52,6 +52,11 @@
     "submitAnswers": "提交答案",
     "chatAboutThis": "就此讨论",
     "noAnswer": "未回答",
+    "noPreview": "此选项没有预览",
+    "previewOf": "预览：{label}",
+    "notesLabel": "备注",
+    "notesPlaceholder": "为此设计添加备注…",
+    "notesOnly": "（仅备注）",
     "todoPending": "待办",
     "todoInProgress": "进行中",
     "todoCompleted": "完成"

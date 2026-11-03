@@ -390,7 +390,7 @@ var confirmKeys = confirmKeyMap{
 	page:   key.NewBinding(key.WithKeys("pgup", "pgdown")),
 }
 
-// askKeyMap holds the question's keys; on its typed row digits, j, k and space type instead.
+// askKeyMap holds the question's keys; on its typed rows digits, j, k, n and space type instead.
 type askKeyMap struct {
 	up     key.Binding
 	down   key.Binding
@@ -399,6 +399,7 @@ type askKeyMap struct {
 	choose key.Binding
 	cancel key.Binding
 	page   key.Binding
+	notes  key.Binding
 }
 
 var askKeys = askKeyMap{
@@ -409,6 +410,7 @@ var askKeys = askKeyMap{
 	choose: key.NewBinding(key.WithKeys("enter")),
 	cancel: key.NewBinding(key.WithKeys("esc")),
 	page:   key.NewBinding(key.WithKeys("pgup", "pgdown")),
+	notes:  key.NewBinding(key.WithKeys("n")),
 }
 
 // planKeyMap holds the plan review's keys; on its typed row digits, j, k, home and end type instead.

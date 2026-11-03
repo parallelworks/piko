@@ -241,6 +241,43 @@ func TestAskPromptMouseFollowsWrappedRows(t *testing.T) {
 	}
 }
 
+// The model writes the question, so none of it reaches the terminal as a control sequence; the answer still names the label as asked.
+func TestAskPromptDrawsNoEscapeSequencesFromTheModel(t *testing.T) {
+	question, label := "Which\x1b[2J auth\r method?", "OAuth\x1b]0;owned\x07"
+	a, resp := testAsk(AskUserRequestMsg{Questions: []AskQuestion{{
+		Question: question,
+		Header:   "Auth\u009b31m",
+		Options:  []AskOption{{Label: label, Description: "Delegated\x1b[1A login"}, {Label: "JWT"}},
+	}}})
+	pressAsk(a, askDown, askDown)
+	drawn := []string{a.view(80, 22)}
+	pressAsk(a, tea.KeyPressMsg{Code: tea.KeyUp}, tea.KeyPressMsg{Code: tea.KeyUp}, askEnter)
+	want := askPicked(question, label)
+	requireAnswer(t, resp, want)
+	drawn = append(drawn, (&askAnswerItem{lines: askAnswerLines(want.Answers, false)}).render(80)...)
+	for _, seq := range []string{"\x1b[2J", "\x1b]0;", "\x07", "\r", "\u009b", "\x1b[1A"} {
+		for _, d := range drawn {
+			if strings.Contains(d, seq) {
+				t.Errorf("%q from the model is drawn:\n%q", seq, d)
+			}
+		}
+	}
+}
+
+// Stripped of ESC, a label's sequences draw as text and wrap, and the mouse counts the rows as drawn.
+func TestAskPromptMouseCountsTheRowsItDraws(t *testing.T) {
+	a, resp := testAsk(AskUserRequestMsg{Questions: oneQuestion("Which auth method?",
+		AskOption{Label: "OAuth" + strings.Repeat("\x1b[0m", 12)},
+		AskOption{Label: "ZEBRA"},
+	)})
+	zebra := askLine(t, a, "ZEBRA")
+	if zebra <= askLine(t, a, "OAuth")+1 {
+		t.Fatalf("the stripped label did not wrap:\n%s", ansi.Strip(a.view(40, 22)))
+	}
+	a.mouse(tea.MouseClickMsg{Button: tea.MouseLeft}, zebra)
+	requireAnswer(t, resp, askPicked("Which auth method?", "ZEBRA"))
+}
+
 // Questions and permission requests wait in one queue, first in, first out.
 func TestFSQuestionsQueueWithPermissionRequests(t *testing.T) {
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
@@ -380,7 +417,7 @@ func TestAskQuestionsMoveOnAndSubmitEveryAnswer(t *testing.T) {
 		{Question: "Which auth method?", Picked: []string{"JWT"}},
 		{Question: "Which regions?", Picked: []string{"us", "eu"}},
 	}})
-	want := askAnsweredMsg{lines: []askAnswerLine{{"Which auth method?", "JWT"}, {"Which regions?", "us, eu"}}}
+	want := askAnsweredMsg{lines: []askAnswerLine{{question: "Which auth method?", answer: "JWT"}, {question: "Which regions?", answer: "us, eu"}}}
 	if !res.close || !reflect.DeepEqual(res.intent, want) {
 		t.Errorf("result = %+v, want the prompt closed with %+v", res, want)
 	}

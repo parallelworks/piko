@@ -44,10 +44,14 @@ func (r *typedRow) prefix() string {
 
 func (r *typedRow) setPrompt() {
 	prefix := r.prefix()
-	width := lipgloss.Width(pickerPointer + prefix)
+	r.promptWith(lipgloss.Width(pickerPointer+prefix), func() string { return listRow(prefix, true) })
+}
+
+// promptWith draws first before the row's first line and indents the lines under it to match.
+func (r *typedRow) promptWith(width int, first func() string) {
 	r.input.SetPromptFunc(width, func(info textarea.PromptInfo) string {
 		if info.LineNumber == 0 {
-			return listRow(prefix, true)
+			return first()
 		}
 		return strings.Repeat(" ", width)
 	})

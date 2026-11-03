@@ -1,4 +1,3 @@
-you                                                                             
 > add error handling to the config loader                                       
                                                                                 
 me:test/model                                                                   
@@ -14,6 +13,7 @@ me:test/model
                                                                                 
 ● User answered the questions:                                                  
   ⎿ · Which auth method should we use? → OAuth                                  
+      Notes: SSO for staff only                                                 
     · Which regions should it serve? → us, eu, apac too                         
     · Anything else to know? → No answer                                        
 

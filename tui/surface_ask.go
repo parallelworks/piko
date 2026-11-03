@@ -12,6 +12,9 @@ import (
 
 const askChatLabel = "Chat about this"
 
+// askNotesOnly stands in for the answer to a question the user gave only notes.
+const askNotesOnly = "(notes only)"
+
 // askPillWidth caps a header's pill, so one long header can't push the rest off the strip.
 const askPillWidth = 48
 
@@ -27,12 +30,17 @@ type askPrompt struct {
 }
 
 type askQuestion struct {
-	AskQuestion
+	AskQuestion              // as asked, so an answer names its labels as the model wrote them
+	shown        AskQuestion // as drawn and measured
 	picker       picker
 	selected     map[int]bool
-	answer       typedRow                    // "Write my own answer…", or the only row of a question with no options
+	answer       typedRow // "Write my own answer…", or the only row of a question with no options
+	notes        typedRow // a preview question's notes, opened with n
+	editingNotes bool
+	moved        bool                        // the cursor left the row it started on, so enter in the notes picks where it is
 	given        serverapi.AskQuestionAnswer // a single-select question's answer; a multi-select one's is its ticks
 	confirmLabel string                      // a multi-select question's Next, or Submit on the last question
+	layout       previewLayout               // where the last view drew a preview question's rows
 }
 
 type askAnsweredMsg struct{ lines []askAnswerLine }
@@ -40,7 +48,7 @@ type askAnsweredMsg struct{ lines []askAnswerLine }
 func newAskPrompt(req AskUserRequestMsg) *askPrompt {
 	a := &askPrompt{req: req}
 	for i, q := range req.Questions {
-		page := &askQuestion{AskQuestion: q, selected: map[int]bool{}, answer: newAskAnswerRow(q), confirmLabel: "Next"}
+		page := &askQuestion{AskQuestion: q, shown: shownQuestion(q), selected: map[int]bool{}, answer: newAskAnswerRow(q), notes: newNotesRow(), confirmLabel: "Next"}
 		if i == len(req.Questions)-1 {
 			page.confirmLabel = "Submit"
 		}
@@ -62,6 +70,9 @@ func (a *askPrompt) keepsTranscriptLive()      {}
 func (a *askPrompt) notesToRoot()              {}
 
 func (a *askPrompt) answerKey(msg tea.KeyPressMsg) bool {
+	if key.Matches(msg, askKeys.notes) {
+		return !a.onReview() && a.questions[a.active].typedRow() == nil
+	}
 	return key.Matches(msg, askKeys.choose, askKeys.cancel)
 }
 
@@ -100,6 +111,9 @@ func (a *askPrompt) key(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
 		return a.reviewKey(msg)
 	}
 	q := a.questions[a.active]
+	if q.editingNotes {
+		return a.notesKey(q, msg)
+	}
 	if row := q.typedRow(); row != nil {
 		switch {
 		case key.Matches(msg, askKeys.choose) && q.confirmRow() >= 0:
@@ -119,6 +133,7 @@ func (a *askPrompt) key(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
 			return surfaceResult{}, row.update(msg)
 		}
 	}
+	start := q.picker.cursor
 	switch {
 	case key.Matches(msg, askKeys.up):
 		q.picker.moveUp()
@@ -132,12 +147,45 @@ func (a *askPrompt) key(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
 		if i := q.numberedRow(int(msg.String()[0] - '1')); i < q.picker.count {
 			q.picker.cursor = i
 		}
+	case key.Matches(msg, askKeys.notes):
+		q.openNotes()
 	case key.Matches(msg, askKeys.cancel):
 		return a.interrupt()
 	case key.Matches(msg, askKeys.choose):
 		return a.choose()
 	}
+	q.moved = q.moved || q.picker.cursor != start
 	return surfaceResult{}, nil
+}
+
+// notesKey types into a preview question's notes: esc closes them and keeps the text, and enter answers.
+func (a *askPrompt) notesKey(q *askQuestion, msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
+	switch {
+	case key.Matches(msg, askKeys.cancel):
+		q.editingNotes = false
+	case key.Matches(msg, askKeys.choose):
+		q.editingNotes = false
+		return a.answerWithNotes(q)
+	case !q.notes.navKey(msg.String()):
+		return surfaceResult{}, q.notes.update(msg)
+	}
+	return surfaceResult{}, nil
+}
+
+// answerWithNotes answers from the notes: given some, with the option the cursor moved to, else an earlier pick, else the notes alone.
+func (a *askPrompt) answerWithNotes(q *askQuestion) (surfaceResult, tea.Cmd) {
+	switch notes := q.notes.value(); {
+	case notes != "" && q.moved:
+		q.given = serverapi.AskQuestionAnswer{Picked: []string{q.Options[q.picker.cursor].Label}}
+	case notes == "" && len(q.given.Picked) == 0:
+		return surfaceResult{}, nil
+	}
+	return a.next()
+}
+
+// openNotes opens a preview question's notes from an option, never from the chat row.
+func (q *askQuestion) openNotes() {
+	q.editingNotes = q.ShowsPreviews() && q.picker.cursor < len(q.Options)
 }
 
 func (a *askPrompt) reviewKey(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
@@ -190,6 +238,9 @@ func (a *askPrompt) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, bo
 		return a.reviewMouse(msg, row)
 	}
 	q := a.questions[a.active]
+	if q.ShowsPreviews() {
+		return a.previewMouse(q, msg, row-a.titleRows())
+	}
 	i, hit := q.rowAt(row-a.titleRows(), a.width)
 	switch e := msg.(type) {
 	case tea.MouseMotionMsg:
@@ -209,6 +260,38 @@ func (a *askPrompt) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, bo
 		}
 	}
 	return surfaceResult{}, nil, true
+}
+
+// previewMouse moves the cursor with the pointer over the options, picks one on a click, and opens the notes on a click there.
+func (a *askPrompt) previewMouse(q *askQuestion, msg tea.MouseMsg, y int) (surfaceResult, tea.Cmd, bool) {
+	i, onNotes, hit := q.layout.at(y, msg.Mouse().X)
+	switch e := msg.(type) {
+	case tea.MouseMotionMsg:
+		// While the notes are open the cursor stays on the option enter picks.
+		if hit && !onNotes && !q.editingNotes {
+			q.moveTo(i)
+		}
+	case tea.MouseClickMsg:
+		if !hit || e.Mouse().Button != tea.MouseLeft {
+			break
+		}
+		if onNotes {
+			// From the chat row the box shows the last option's preview, so the notes open on that option.
+			q.moveTo(min(q.picker.cursor, len(q.Options)-1))
+			q.openNotes()
+			break
+		}
+		q.editingNotes = false
+		q.moveTo(i)
+		res, cmd := a.choose()
+		return res, cmd, true
+	}
+	return surfaceResult{}, nil, true
+}
+
+func (q *askQuestion) moveTo(i int) {
+	q.moved = q.moved || i != q.picker.cursor
+	q.picker.cursor = i
 }
 
 func (a *askPrompt) reviewMouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, bool) {
@@ -275,12 +358,16 @@ func (a *askPrompt) send(chat bool) (surfaceResult, tea.Cmd) {
 	return surfaceResult{close: true, intent: askAnsweredMsg{lines: askAnswerLines(answers, chat)}}, nil
 }
 
-// reply is the question's answer as it stands: a multi-select question's ticks and typed text, or what a single-select one was given.
+// reply is the question's answer as it stands: a multi-select question's ticks and typed text, or what a single-select one was given, with its notes.
 func (q *askQuestion) reply() serverapi.AskQuestionAnswer {
-	if !q.MultiSelect {
-		return q.given
+	if q.MultiSelect {
+		return serverapi.AskQuestionAnswer{Picked: q.ticked(), Text: q.answer.value()}
 	}
-	return serverapi.AskQuestionAnswer{Picked: q.ticked(), Text: q.answer.value()}
+	reply := q.given
+	if q.ShowsPreviews() {
+		reply.Notes = q.notes.value()
+	}
+	return reply
 }
 
 func (q *askQuestion) ticked() []string {
@@ -294,7 +381,10 @@ func (q *askQuestion) ticked() []string {
 }
 
 func (q *askQuestion) typedRow() *typedRow {
-	if q.picker.cursor == len(q.Options) {
+	switch {
+	case q.editingNotes:
+		return &q.notes
+	case q.picker.cursor == len(q.Options) && !q.ShowsPreviews():
 		return &q.answer
 	}
 	return nil
@@ -316,8 +406,12 @@ func (q *askQuestion) confirmRow() int {
 	return len(q.Options) + 1
 }
 
+// chatRow follows the own-answer row, which a preview question doesn't have, and a multi-select question's confirm row.
 func (q *askQuestion) chatRow() int {
-	if q.confirmRow() >= 0 {
+	switch {
+	case q.ShowsPreviews():
+		return len(q.Options)
+	case q.confirmRow() >= 0:
 		return len(q.Options) + 2
 	}
 	return len(q.Options) + 1
@@ -332,16 +426,21 @@ func (q *askQuestion) numberedRow(i int) int {
 }
 
 func (q *askQuestion) header() string {
-	if q.Header == "" {
+	if q.shown.Header == "" {
 		return "Question"
 	}
-	return q.Header
+	return q.shown.Header
 }
 
 const askHint = "↑/↓ move · enter select · esc interrupt"
 
 func (q *askQuestion) hint() string {
-	if len(q.Options) == 0 {
+	switch {
+	case q.editingNotes:
+		return "enter select · esc done"
+	case q.ShowsPreviews():
+		return "↑/↓ move · enter select · n add notes · esc interrupt"
+	case len(q.Options) == 0:
 		return "enter select · esc interrupt"
 	}
 	return askHint
@@ -351,18 +450,21 @@ func (a *askPrompt) view(width, maxHeight int) string {
 	a.width = width
 	if !a.tabbed() {
 		q := a.questions[0]
+		waiting := waitingLine(a.waiting)
 		// The waiting line goes below the rows, so the mouse's row math never counts it.
-		return strings.TrimSuffix(panelView(q.header(), q.body(width)+waitingLine(a.waiting)+"\n", q.hint(), width), "\n")
+		body := q.body(width, maxHeight-a.titleRows()-strings.Count(waiting, "\n")-2)
+		return strings.TrimSuffix(panelView(q.header(), body+waiting+"\n", q.hint(), width), "\n")
 	}
 	strip := a.strip.draw("", a.pills(), a.active, width)
 	hint := askHint
 	if !a.onReview() {
 		hint = a.questions[a.active].hint()
 	}
+	fixed := 1 + len(strip) + 2 + strings.Count(waitingLine(a.waiting), "\n")
 	// Every page draws as tall as the tallest, so switching never moves the rows under the prompt, but never past the budget.
 	pages := make([]string, 0, len(a.questions)+1)
 	for _, q := range a.questions {
-		pages = append(pages, q.body(width))
+		pages = append(pages, q.body(width, maxHeight-fixed))
 	}
 	review, _ := a.reviewBody(width)
 	pages = append(pages, review)
@@ -371,7 +473,6 @@ func (a *askPrompt) view(width, maxHeight int) string {
 		tallest = max(tallest, strings.Count(p, "\n"))
 	}
 	body := pages[a.active]
-	fixed := 1 + len(strip) + 2 + strings.Count(waitingLine(a.waiting), "\n")
 	body += strings.Repeat("\n", max(min(tallest, maxHeight-fixed)-strings.Count(body, "\n"), 0))
 	return "\n" + strings.Join(strip, "\n") + "\n" + body + waitingLine(a.waiting) + "\n" + dimStyle.Render(hint)
 }
@@ -384,7 +485,7 @@ func (a *askPrompt) pills() []string {
 		if q.reply().Answered() {
 			box = "☒ "
 		}
-		label := q.Header
+		label := q.shown.Header
 		if label == "" {
 			label = fmt.Sprintf("Q%d", i+1)
 		}
@@ -401,12 +502,15 @@ func (a *askPrompt) titleRows() int {
 	return 1 + lipgloss.Height(wrapPanelText(a.questions[0].header(), a.width, 0))
 }
 
-// body is the question's page: the question, its options, its own-answer row, a multi-select question's confirm row and the chat option.
-func (q *askQuestion) body(width int) string {
+// body is the question's page; height bounds only a preview question's box.
+func (q *askQuestion) body(width, height int) string {
+	if q.ShowsPreviews() {
+		return q.previewBody(width, height)
+	}
 	cursor := q.picker.cursor
 	var b strings.Builder
-	b.WriteString("\n" + boldStyle.Render(wrapPanelText(q.Question, width, 0)) + "\n\n")
-	for i, opt := range q.Options {
+	b.WriteString("\n" + boldStyle.Render(wrapPanelText(q.shown.Question, width, 0)) + "\n\n")
+	for i, opt := range q.shown.Options {
 		b.WriteString(askOptionRow(i, cursor == i, opt.Label, opt.Description, q.MultiSelect, q.selected[i], width))
 	}
 	b.WriteString(q.answer.view(cursor == len(q.Options), width))
@@ -445,8 +549,11 @@ func (a *askPrompt) reviewBody(width int) (string, int) {
 	}
 	for _, q := range a.questions {
 		if reply := q.reply(); reply.Answered() {
-			b.WriteString("· " + wrapPanelText(q.Question, width, 2) + "\n")
-			b.WriteString("  → " + successStyle.Render(wrapPanelText(reply.Joined(), width, 4)) + "\n")
+			b.WriteString("· " + wrapPanelText(q.shown.Question, width, 2) + "\n")
+			b.WriteString("  → " + successStyle.Render(wrapPanelText(sanitizePanelText(shownAnswer(reply)), width, 4)) + "\n")
+			if reply.Notes != "" {
+				b.WriteString("    Notes: " + wrapPanelText(sanitizePanelText(reply.Notes), width, 11) + "\n")
+			}
 		}
 	}
 	b.WriteString("\n" + dimStyle.Render("Ready to submit your answers?") + "\n")
@@ -460,9 +567,9 @@ func (a *askPrompt) reviewBody(width int) (string, int) {
 // rowAt finds the row at y, counted from the body's top; it must mirror body's layout.
 func (q *askQuestion) rowAt(y, width int) (int, bool) {
 	// Above the options: a blank line, the question and a blank line after it.
-	line := 2 + lipgloss.Height(wrapPanelText(q.Question, width, 0))
+	line := 2 + lipgloss.Height(wrapPanelText(q.shown.Question, width, 0))
 	hit := func(h int) bool { return y >= line && y < line+h }
-	for i, opt := range q.Options {
+	for i, opt := range q.shown.Options {
 		h := askOptionHeight(opt.Label, opt.Description, width, askIndent(i, q.MultiSelect))
 		if hit(h) {
 			return i, true
@@ -489,6 +596,20 @@ func (q *askQuestion) rowAt(y, width int) (int, bool) {
 		return q.chatRow(), true
 	}
 	return 0, false
+}
+
+// shownQuestion is what the model wrote, stripped of what could move the cursor or redraw other rows.
+func shownQuestion(q AskQuestion) AskQuestion {
+	shown := AskQuestion{Question: sanitizePanelText(q.Question), Header: sanitizeLabel(q.Header)}
+	for _, o := range q.Options {
+		shown.Options = append(shown.Options, AskOption{
+			Label:       sanitizeLabel(o.Label),
+			Description: sanitizePanelText(o.Description),
+			// sanitizePanelText makes a tab one space, which would flatten an indented snippet.
+			Preview: sanitizePanelText(strings.ReplaceAll(o.Preview, "\t", "    ")),
+		})
+	}
+	return shown
 }
 
 func newAskAnswerRow(q AskQuestion) typedRow {
@@ -545,10 +666,18 @@ func askBox(checked bool) string {
 func askAnswerLines(answers []serverapi.AskQuestionAnswer, chat bool) []askAnswerLine {
 	lines := make([]askAnswerLine, len(answers))
 	for i, a := range answers {
-		lines[i] = askAnswerLine{question: a.Question, answer: a.Joined()}
+		lines[i] = askAnswerLine{question: a.Question, answer: shownAnswer(a), notes: a.Notes}
 		if chat {
 			lines[i].answer = askChatLabel
 		}
 	}
 	return lines
+}
+
+// shownAnswer is an answer as the review and the answered block show it, notes aside.
+func shownAnswer(a serverapi.AskQuestionAnswer) string {
+	if !a.Chose() && a.Notes != "" {
+		return askNotesOnly
+	}
+	return a.Joined()
 }

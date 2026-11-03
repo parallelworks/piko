@@ -1,0 +1,30 @@
+> add error handling to the config loader                                                         
+me:test/model                                                                                       
+● I'll guard the parse and return the error.                                                        
+                                                                                                    
+● Update(config.go)                                                                                 
+  ⎿ Added 4 lines, removed 1 line                                                                   
+    - return cfg                                                                                    
+    + if err != nil {                                                                               
+    +     return nil, err                                                                           
+    + }                                                                                             
+    + return cfg, nil                                                                               
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  Layout
+
+  Which dashboard layout should we build?
+
+    1. Sidebar navigation           ┌─────────────────────────────────────────────┐               
+  ❯ 2. Top tabs                     │ Tabs across the top, with the charts below: │               
+    3. Single page                  │                                             │               
+                                    │ • Overview                                  │               
+                                    │ • Costs                                     │               
+                                    └─────────────────────────────────────────────┘               
+                                                                                                  
+                                    Notes: narrower                                               
+  ────────────────────────────────────────────────────────────────────────────────────────────────
+    4. Chat about this
+
+  enter select · esc done
+  me:test/model
