@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -27,6 +28,8 @@ const (
 	graphicsSixel
 	graphicsITerm
 )
+
+var lineShift = regexp.MustCompile(`\x1b\[\d*[LMST]|\x1bM`)
 
 type imagePlacement struct {
 	item             *imageItem
@@ -78,12 +81,6 @@ func (out *ImageOutput) geometry() (graphicsProtocol, image.Point) {
 	return out.protocol, out.cell
 }
 
-func (out *ImageOutput) frameChanged(frame []imagePlacement, width, height int) bool {
-	out.mu.Lock()
-	defer out.mu.Unlock()
-	return !slices.Equal(out.frame, frame) || out.screen != image.Pt(width, height)
-}
-
 // setFrame runs from View, not Update: the renderer flushes on its own ticker, so a frame set in Update can pair with the previous view's text.
 func (out *ImageOutput) setFrame(frame []imagePlacement, width, height int) {
 	out.mu.Lock()
@@ -98,9 +95,11 @@ func (out *ImageOutput) Write(p []byte) (int, error) {
 	if len(out.previous) > 0 {
 		b.WriteString("\x1b7\x1b[0m")
 		leaving := bytes.Contains(p, []byte(ansi.ResetModeAltScreenSaveCursor))
+		// Sixel and iTerm images are cell content, so the renderer's line scrolls carry them away from where they are redrawn.
+		shifting := out.protocol != graphicsKitty && lineShift.Match(p)
 		for _, place := range out.previous {
 			// Erasing a placement that is redrawn in place flickers, and its cells hold nothing else to clear.
-			if !leaving && slices.Contains(out.frame, place) {
+			if !leaving && !shifting && slices.Contains(out.frame, place) {
 				continue
 			}
 			switch out.protocol {

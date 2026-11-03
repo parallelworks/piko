@@ -75,7 +75,6 @@ func TestImagePreviewClipsAtViewportAndClearsForAnotherSession(t *testing.T) {
 	m.cur().items = []transcriptItem{&userItem{text: "Another conversation"}}
 	m.rebuild()
 	require.Empty(t, m.imagePlacements())
-	require.NotNil(t, m.syncImages())
 }
 
 func TestImagePreviewHistoryAndLiveEvents(t *testing.T) {
@@ -184,7 +183,41 @@ func TestImageFrameCommitsWithItsView(t *testing.T) {
 	require.Empty(t, m.imageOutput.frame)
 	m.View()
 	require.Equal(t, m.imagePlacements(), m.imageOutput.frame)
-	require.False(t, m.imageOutput.frameChanged(m.imagePlacements(), m.width, m.height))
+}
+
+func TestImageRowsRepaintWhenAnotherSliceOccupiesThem(t *testing.T) {
+	m := previewModel(t, graphicsITerm)
+	im := m.cur().items[len(m.cur().items)-1].(*imageItem)
+	rows := im.render(m.width)
+	require.Len(t, rows, im.rows+1)
+	require.NotEqual(t, rows[1], rows[2])
+	require.Equal(t, ansi.StringWidth(rows[1]), im.cols+4)
+	require.Empty(t, strings.TrimSpace(ansi.Strip(rows[1])))
+	other := appendImageItems(nil, []serverapi.ImageContent{previewFixture(t)})[0].(*imageItem)
+	other.cols, other.rows, other.pixels = im.cols, im.rows, im.pixels
+	require.NotEqual(t, rows[1], other.render(m.width)[1])
+}
+
+func TestCellImagesEraseBeforeLinesScroll(t *testing.T) {
+	erase := regexp.MustCompile(`\x1b\[\d+X`)
+	for name, protocol := range map[string]graphicsProtocol{"sixel": graphicsSixel, "iterm": graphicsITerm} {
+		t.Run(name, func(t *testing.T) {
+			m := previewModel(t, protocol)
+			out := m.imageOutput
+			buf := out.writer.(*bytes.Buffer)
+			out.setFrame(m.imagePlacements(), m.width, m.height)
+			_, err := out.Write([]byte(ansi.SetModeAltScreenSaveCursor + "text frame"))
+			require.NoError(t, err)
+			for _, scroll := range []string{ansi.ScrollUp(2), ansi.DeleteLine(1), ansi.InsertLine(3), ansi.ReverseIndex} {
+				buf.Reset()
+				_, err = out.Write([]byte(scroll + "scrolled frame"))
+				require.NoError(t, err)
+				written := buf.String()
+				require.Regexp(t, erase, written)
+				require.Less(t, erase.FindStringIndex(written)[0], strings.Index(written, scroll))
+			}
+		})
+	}
 }
 
 func TestImagePreviewSmallWindow(t *testing.T) {

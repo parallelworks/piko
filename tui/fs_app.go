@@ -277,7 +277,7 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmd = tea.Batch(cmd, fm.refreshClaudeAccountCompletions())
 	cmd = tea.Batch(cmd, fm.refreshClaudeUsage())
 	fm.relayout()
-	cmd = tea.Batch(cmd, fm.syncImages())
+	fm.syncImages()
 	return fm, cmd
 }
 

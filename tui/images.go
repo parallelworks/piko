@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"fmt"
+	"hash/fnv"
 	"image"
 	"math"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"sync/atomic"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/internal/clipimage"
@@ -63,7 +65,22 @@ func (im *imageItem) render(width int) []string {
 	b := im.bitmap.Bounds()
 	label := fmt.Sprintf("  Image · %d × %d", b.Dx(), b.Dy())
 	rows := []string{dimStyle.Render(label)}
-	return append(rows, slices.Repeat([]string{strings.Repeat(" ", min(im.cols+4, width))}, im.rows)...)
+	pad := min(4, width)
+	for row := range im.rows {
+		rows = append(rows, strings.Repeat(" ", pad)+imageCells(im, im.pixels, row, min(im.cols, width-pad)))
+	}
+	return rows
+}
+
+// imageCells colors the blanks under one row of a bitmap by that row's identity, so the text renderer repaints, and
+// writes a frame for the bitmap layer, whenever a different row comes to occupy them.
+func imageCells(im *imageItem, pixels image.Point, row, cols int) string {
+	if cols <= 0 {
+		return ""
+	}
+	h := fnv.New32a()
+	_, _ = fmt.Fprintf(h, "%d %d %d %d", im.id, row, pixels.X, pixels.Y)
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(fmt.Sprintf("#%06x", h.Sum32()&0xffffff))).Render(strings.Repeat(" ", cols))
 }
 
 func (m *FSModel) layoutImages(items []transcriptItem) {
@@ -121,13 +138,8 @@ func (m FSModel) imagePlacements() []imagePlacement {
 	return placements
 }
 
-func (m *FSModel) syncImages() tea.Cmd {
+func (m *FSModel) syncImages() {
 	m.imageFrame = m.imagePlacements()
-	if m.imageOutput == nil || !m.imageOutput.frameChanged(m.imageFrame, m.width, m.height) {
-		return nil
-	}
-	// A different bitmap can occupy identical blank cells, which the text renderer does not repaint.
-	return tea.Raw("\x1b7\x1b8")
 }
 
 func (m *FSModel) updateImageCapabilities(msg tea.Msg) bool {
