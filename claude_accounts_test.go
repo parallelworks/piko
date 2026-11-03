@@ -134,7 +134,7 @@ func TestClaudeAccountSwitchWaitsForTurnAndSurvivesResume(t *testing.T) {
 	}
 }
 
-func TestNativeLaunchPreferencesStaySeparateFromClaude(t *testing.T) {
+func TestLaunchFollowsTheLastBackendAndKeepsEachModel(t *testing.T) {
 	installClaudeTestBinary(t)
 	rig := newClientTestRig(t)
 	if err := SaveLastModel("o:p/native"); err != nil {
@@ -153,12 +153,28 @@ func TestNativeLaunchPreferencesStaySeparateFromClaude(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := "o:p/native"
-		if backend == "claude-code" {
+		if backend != "native" {
 			want = "claude-code/haiku"
 		}
 		if ls.agent.Model() != want {
 			t.Fatalf("backend %q selected %s", backend, ls.agent.Model())
 		}
+	}
+	if err := SaveLastModel("o:p/native"); err != nil {
+		t.Fatal(err)
+	}
+	if ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws}, false, false); err != nil || ls.agent.Model() != "o:p/native" {
+		t.Fatalf("after choosing a platform model: %v", err)
+	}
+	if err := SaveLastModel("claude-code/haiku"); err != nil {
+		t.Fatal(err)
+	}
+	if ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Allocation: "a"}, false, false); err != nil || ls.agent.Model() != "o:p/native" {
+		t.Fatalf("an allocation without a model did not start on the platform model: %v", err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	if ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws}, false, false); err != nil || ls.agent.Model() != "o:p/native" {
+		t.Fatalf("Claude Code no longer installed: %v", err)
 	}
 	legacy := settings.CodeSettings{Model: "claude-code/opus"}
 	if nativeModelPreference(legacy) != "" {

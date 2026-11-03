@@ -546,6 +546,11 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if req.Backend != "" && req.Backend != "native" && req.Backend != "claude-code" {
 		return nil, invalid(problems.ModelInvalid, "unknown backend %q", req.Backend)
 	}
+	claudeReady := false
+	if req.Backend == "" && req.Model == "" && req.Allocation == "" && resumeSession == nil && (mainDef == nil || mainDef.Model == "") {
+		req.Backend = rememberedBackend(s.ctx, s.sdkClient(), cfgSettings)
+		claudeReady = req.Backend == "claude-code"
+	}
 
 	// A resumed session's own model outranks the user's default: adoption happens
 	// on every message to a session that is not live here, so letting the default
@@ -582,8 +587,10 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		return nil, err
 	}
 	if isClaudeModel(model) {
-		if err := requireClaudeCode(s.ctx, s.sdkClient()); err != nil {
-			return nil, err
+		if !claudeReady {
+			if err := requireClaudeCode(s.ctx, s.sdkClient()); err != nil {
+				return nil, err
+			}
 		}
 		if resumeSession == nil {
 			if _, err := claudecode.AccountConfig(req.ClaudeAccount, false); err != nil {

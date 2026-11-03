@@ -1,6 +1,12 @@
 package code
 
-import "github.com/parallelworks/core/cmd/cli/settings"
+import (
+	"context"
+	"runtime"
+
+	"github.com/parallelworks/core/cmd/cli/settings"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
 
 func nativeModelPreference(c settings.CodeSettings) string {
 	if c.Model != "" && !isClaudeModel(c.Model) {
@@ -16,6 +22,14 @@ func claudeModelPreference(c settings.CodeSettings) string {
 		return c.Model
 	}
 	return claudeModelPrefix + "default"
+}
+
+// rememberedBackend falls back to native when Claude Code can no longer run here.
+func rememberedBackend(ctx context.Context, client *parallelworks.Client, c settings.CodeSettings) string {
+	if c.Backend != "claude-code" || runtime.GOOS == "windows" || requireClaudeCode(ctx, client) != nil {
+		return "native"
+	}
+	return "claude-code"
 }
 
 func (spec sessionSpec) needsModelAtLaunch(c settings.CodeSettings) bool {

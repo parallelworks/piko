@@ -44,9 +44,11 @@ const privateFilePerm os.FileMode = 0o600
 type CodeSettings struct {
 	DisableClaudeCode *bool  `json:"disableClaudeCode,omitempty"`
 	ClaudeModel       string `json:"claudeModel,omitempty"`
-	ClaudeAccount     string `json:"claudeAccount,omitempty"`
-	Model             string `json:"model,omitempty"`
-	Allocation        string `json:"allocation,omitempty"`
+	// Backend is the backend new sessions start on: "claude-code", or empty for native.
+	Backend       string `json:"backend,omitempty"`
+	ClaudeAccount string `json:"claudeAccount,omitempty"`
+	Model         string `json:"model,omitempty"`
+	Allocation    string `json:"allocation,omitempty"`
 	// Effort is the reasoning effort sent with requests (e.g. low/medium/high);
 	// empty leaves the provider default.
 	Effort         string `json:"effort,omitempty"`
@@ -856,7 +858,7 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 
 // SaveCodeModel persists the last-used model for pw code.
 func SaveCodeModel(model string) error {
-	return updateCode(func(c *CodeSettings) { c.Model = model })
+	return updateCode(func(c *CodeSettings) { c.Model, c.Backend = model, "" })
 }
 
 // SaveCodeAllocation persists the last-used allocation for pw code.
@@ -1067,6 +1069,7 @@ func SaveCodeClaudeAccount(account string) error {
 	return updateCode(func(c *CodeSettings) { c.ClaudeAccount = account })
 }
 
+// SaveCodeClaudeModel persists the last-used Claude model, and that new sessions start on Claude Code.
 func SaveCodeClaudeModel(model string) error {
-	return updateCode(func(c *CodeSettings) { c.ClaudeModel = model })
+	return updateCode(func(c *CodeSettings) { c.ClaudeModel, c.Backend = model, "claude-code" })
 }

@@ -417,10 +417,21 @@ func run(cmd *cobra.Command, args []string) error {
 	if flagAccount != "" && flagResume != "" {
 		return errors.New("resume the session first, then select its Claude account with /claude-code")
 	}
+
+	// Get authenticated SDK client.
+	sdkClient, err := codePlatformClient(cmd.Context())
+	if err != nil {
+		return err
+	}
+
+	// Resolved here so the launch checks below see the backend the session starts on.
 	effectiveBackend := flagBackend
 	if flagResume == "" {
 		if effectiveBackend == "" {
 			effectiveBackend = "native"
+			if flagModel == "" && flagAllocation == "" && (mainAgentDef == nil || mainAgentDef.Model == "") {
+				effectiveBackend = rememberedBackend(cmd.Context(), sdkClient, settings)
+			}
 		}
 		if effectiveBackend == "native" {
 			settings.Model = nativeModelPreference(settings)
@@ -458,12 +469,6 @@ func run(cmd *cobra.Command, args []string) error {
 	}
 	if flagOutputFormat != "text" && flagOutputFormat != "json" {
 		return fmt.Errorf("invalid output format %q. Must be: text, json", flagOutputFormat)
-	}
-
-	// Get authenticated SDK client.
-	sdkClient, err := codePlatformClient(cmd.Context())
-	if err != nil {
-		return err
 	}
 
 	// --resume with no argument opens the interactive session picker.

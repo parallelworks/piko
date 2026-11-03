@@ -696,6 +696,25 @@ func TestLoadSettingsRequiresWorkspaceTrust(t *testing.T) {
 	}
 }
 
+func TestWorkspaceModelOutranksTheRememberedBackend(t *testing.T) {
+	isolatedHome(t)
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	noSaveErr(t, SaveLastModel("claude-code/haiku"))
+	if got := LoadSettings(ws); got.Backend != "claude-code" {
+		t.Fatalf("remembered backend not loaded: %+v", got)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".agents", "settings.json"), []byte(`{"model":"repo:team/model"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
+	if got := LoadSettings(ws); got.Backend != "" || got.Model != "repo:team/model" {
+		t.Fatalf("workspace model did not win: %+v", got)
+	}
+}
+
 func TestLoadSettingsHonorsExplicitHistoricalCompactAt(t *testing.T) {
 	home := isolatedHome(t)
 	path := filepath.Join(home, ".config", "pw", "code.json")

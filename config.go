@@ -105,6 +105,7 @@ func LoadSettings(workspace string) settings.CodeSettings {
 	globalDisableShell := user.DisableSkillShellExecution
 	trusted := user.WorkspaceTrusted(workspace)
 	var base settings.CodeSettings
+	workspaceModel := false
 	for _, layer := range settingsLayers(workspace) {
 		if layer.hooksOnly {
 			continue
@@ -114,6 +115,7 @@ func LoadSettings(workspace string) settings.CodeSettings {
 		}
 		if s := layer.load().settings; s != nil {
 			mergeCodeSettings(&base, s)
+			workspaceModel = workspaceModel || !layer.userLevel && s.Model != ""
 		}
 	}
 	// Skill shell execution is a trust boundary: a repo-controlled workspace file
@@ -122,6 +124,9 @@ func LoadSettings(workspace string) settings.CodeSettings {
 		base.DisableSkillShellExecution = globalDisableShell
 	}
 	base.ClaudeModel = user.ClaudeModel
+	if !workspaceModel {
+		base.Backend = user.Backend
+	}
 	base.ClaudeAccount = user.ClaudeAccount
 	base.DisableClaudeCode = user.DisableClaudeCode
 	return base
