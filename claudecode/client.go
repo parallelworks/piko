@@ -273,7 +273,7 @@ func Installed() bool {
 	return err == nil
 }
 
-// executable falls back to the official installer's ~/.local/bin, which a bridge- or service-started daemon's PATH lacks.
+// executable falls back to the official installer's ~/.local/bin, which a daemon started outside a login shell lacks.
 func executable(name string) string {
 	if name != "claude" {
 		return name
