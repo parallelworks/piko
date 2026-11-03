@@ -21,6 +21,7 @@ import (
 type claudeModelCache struct {
 	mu       sync.Mutex
 	models   []parallelworks.ModelEntry
+	names    map[string]string // replaced whole and never written, so readers share it
 	expires  time.Time
 	fetch    *claudeModelFetch
 	accounts map[string]*claudeModelCache
@@ -46,9 +47,6 @@ func (c *claudeModelCache) forAccount(account string) *claudeModelCache {
 	}
 	return c.accounts[account]
 }
-func (c *claudeModelCache) load(ctx context.Context, refresh bool) ([]parallelworks.ModelEntry, error) {
-	return c.loadConfig(ctx, refresh, claudecode.Config{})
-}
 func (c *claudeModelCache) loadConfig(ctx context.Context, refresh bool, cfg claudecode.Config) ([]parallelworks.ModelEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -72,21 +70,59 @@ func (c *claudeModelCache) loadConfig(ctx context.Context, refresh bool, cfg cla
 	c.fetch = fetch
 	c.mu.Unlock()
 	catalog, err := claudecode.DiscoverModels(ctx, cfg)
+	var names map[string]string
 	if err == nil {
 		fetch.models = make([]parallelworks.ModelEntry, 0, len(catalog))
 		for _, model := range catalog {
 			fetch.models = append(fetch.models, parallelworks.ModelEntry{ID: claudeModelPrefix + model.Value, Name: new(cmp.Or(model.DisplayName, model.Value)), OwnedBy: "Claude subscription", ProviderName: new("Claude subscription"), Object: "model", ToolCallingMode: "native", ReasoningEfforts: model.SupportedEffortLevels})
 		}
+		names = claudeModelNames(catalog)
 	}
 	fetch.err = err
 	c.mu.Lock()
 	if err == nil {
-		c.models, c.expires = fetch.models, time.Now().Add(5*time.Minute)
+		c.models, c.names, c.expires = fetch.models, names, time.Now().Add(5*time.Minute)
 	}
 	c.fetch = nil
 	close(fetch.done)
 	c.mu.Unlock()
 	return slices.Clone(fetch.models), err
+}
+
+func (c *claudeModelCache) modelNames() map[string]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.names
+}
+
+// claudeModelNames names each choice as the model list does, except default, which takes the name of the model it resolves to.
+func claudeModelNames(catalog []claudecode.ModelInfo) map[string]string {
+	names := make(map[string]string, len(catalog))
+	byResolved := map[string]string{}
+	var defaultResolves string
+	for _, model := range catalog {
+		name := cmp.Or(model.DisplayName, model.Value)
+		names[claudeModelPrefix+model.Value] = name
+		switch {
+		case model.Value == "default":
+			defaultResolves = model.ResolvedModel
+		case model.ResolvedModel != "" && byResolved[model.ResolvedModel] == "":
+			byResolved[model.ResolvedModel] = name
+		}
+	}
+	if name := byResolved[defaultResolves]; name != "" {
+		names[claudeModelPrefix+"default"] = name
+	}
+	return names
+}
+
+// modelNames maps model IDs to the names shown in their place; only Claude models have one so far.
+func (a *Agent) modelNames() map[string]string {
+	return a.claudeModels.forAccount(a.ClaudeAccount()).modelNames()
+}
+
+func (a *Agent) modelName(model string) string {
+	return cmp.Or(a.modelNames()[model], model)
 }
 
 func (a *Agent) HasLocalModels() bool        { return true }

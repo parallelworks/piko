@@ -797,6 +797,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	schedules := newScheduleManager(nil)
 	agentCfg := AgentConfig{
 		ClaudeAccount:          req.ClaudeAccount,
+		ClaudeModels:           &s.claudeModels,
 		Client:                 s.sdkClient(),
 		Model:                  model,
 		Effort:                 effort,
@@ -2053,6 +2054,7 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		RemoteURL:            remoteSessionURL(agent),
 		RemoteTunnel:         ls.server.remoteTunnelSnapshot(),
 		SupportedEfforts:     agent.SupportedEfforts(),
+		ModelNames:           agent.modelNames(),
 		EffectiveEffort:      effective,
 		EffortActive:         active,
 		ToolCallingMode:      agent.ToolCallingMode(),

@@ -175,7 +175,7 @@ func (m FSModel) footerPlace() string {
 	if !mdDark {
 		modelInk, pathInk = lipgloss.Color("#8a6a1f"), lipgloss.Color("#2e7d32")
 	}
-	model := m.agent.Model()
+	model := currentModelName(m.agent)
 	if effort, active := m.agent.EffectiveEffort(); effort != "" {
 		if !active {
 			effort += " (dropped)"

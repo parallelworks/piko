@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,6 +48,26 @@ func TestModelPickerUsesSessionLocalCatalog(t *testing.T) {
 	p.update(localModelsLoadedMsg{models: []parallelworks.ModelEntry{{ID: "claude-code/opus"}}})
 	if p.loading() || p.models[0].ID != "claude-code/opus" {
 		t.Fatalf("models=%v loading=%v", p.models, p.loading())
+	}
+}
+
+type localModelsAgent struct {
+	*stubAgent
+	loads []bool
+}
+
+func (*localModelsAgent) HasLocalModels() bool { return true }
+
+func (a *localModelsAgent) LocalModels(_ context.Context, refresh bool) ([]parallelworks.ModelEntry, error) {
+	a.loads = append(a.loads, refresh)
+	return nil, nil
+}
+
+func TestFSStartupLoadsTheLocalCatalogThatNamesTheModel(t *testing.T) {
+	agent := &localModelsAgent{stubAgent: &stubAgent{model: "claude-code/opus"}}
+	collectCmdMsgs(NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}).Init())
+	if !slices.Equal(agent.loads, []bool{false}) {
+		t.Fatalf("catalog loads = %v, want one cached load at startup", agent.loads)
 	}
 }
 
@@ -141,6 +162,19 @@ func TestModelPickerSetsTheSessionModel(t *testing.T) {
 	}
 	if n, ok := res.intent.(settingMsg); !ok || n.text != "Model: me:openai/gpt-5" {
 		t.Errorf("intent = %#v, want the model notice", res.intent)
+	}
+}
+
+func TestModelPickerNoticeNamesAClaudeModel(t *testing.T) {
+	model := parallelworks.ModelEntry{ID: "claude-code/default", Name: new("Default (recommended)")}
+	names := map[string]string{model.ID: "Opus 5.5"}
+	res, _ := loadedModelPicker(t, &stubModels{names: names}, sessionModel, model).update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if n, ok := res.intent.(settingMsg); !ok || n.text != "Model: Opus 5.5" {
+		t.Errorf("intent = %#v, want the model's name in the notice", res.intent)
+	}
+	res, _ = loadedModelPicker(t, &stubModels{names: names}, subagentModel, model).update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if n, ok := res.intent.(noticeMsg); !ok || n.text != "Subagent model: Opus 5.5" {
+		t.Errorf("intent = %#v, want the model's name in the subagent notice", res.intent)
 	}
 }
 

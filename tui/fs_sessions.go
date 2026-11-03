@@ -895,8 +895,10 @@ func (s *agentSession) openTurnHeader() {
 	if assistantOpenAfter(s.items) {
 		return
 	}
-	s.items = append(s.items, &turnHeaderItem{model: s.agent.Model()})
+	s.items = append(s.items, &turnHeaderItem{model: currentModelName(s.agent)})
 }
+
+func currentModelName(agent AgentRunner) string { return agent.ModelName(agent.Model()) }
 
 // session treats an empty id as the viewed session: untagged events belong to the current view.
 func (m *FSModel) session(id string) *agentSession {

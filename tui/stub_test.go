@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -90,6 +91,7 @@ type stubAgent struct {
 	outTok           int64
 	emptyModel       bool     // Model() returns "" (unselected)
 	model            string   // Model() when set, in place of me:test/model
+	modelName        string   // ModelName for Model(), when set
 	setModel         string   // captures the last SetModel call
 	effort           string   // current effort; also captures SetEffort calls
 	supportedEfforts []string // returned by SupportedEfforts
@@ -270,6 +272,12 @@ func (s *stubAgent) Model() string {
 		return s.model
 	}
 	return "me:test/model"
+}
+func (s *stubAgent) ModelName(model string) string {
+	if model == s.Model() && s.modelName != "" {
+		return s.modelName
+	}
+	return model
 }
 func (s *stubAgent) SetModel(m string) { s.setModel = m }
 func (s *stubAgent) SetModelCatalog(models []parallelworks.ModelEntry) {
@@ -566,6 +574,7 @@ func (s *stubAgent) SendNow(context.Context) error {
 // stubModels records what the model, allocation and effort pickers ask of ModelService.
 type stubModels struct {
 	model           string
+	names           map[string]string // ModelName's names, by ID
 	savedModel      string
 	subagentModel   string
 	noTools         bool
@@ -576,6 +585,7 @@ type stubModels struct {
 	savedEffort     string
 }
 
+func (s *stubModels) ModelName(model string) string              { return cmp.Or(s.names[model], model) }
 func (s *stubModels) SetModel(model string)                      { s.model = model }
 func (s *stubModels) SaveModelPreference(model string)           { s.savedModel = model }
 func (s *stubModels) SetSubagentModel(model string)              { s.subagentModel = model }

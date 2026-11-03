@@ -477,6 +477,10 @@ func (r *ClientRunner) wirePastes(pastes []serverapi.PasteRef) []serverapi.Paste
 
 func (r *ClientRunner) Model() string { return r.snapshotState().Model }
 
+func (r *ClientRunner) ModelName(model string) string {
+	return cmp.Or(r.snapshotState().ModelNames[model], model)
+}
+
 func (r *ClientRunner) SetModel(model string) {
 	r.mu.Lock()
 	r.resumeBackend = ""

@@ -41,6 +41,14 @@ func hasSessionLocalModels(svc any) bool {
 	return ok && provider.HasLocalModels()
 }
 
+// loadLocalModelNamesCmd loads the catalog the session state names its model from; a failure waits for /model to report it.
+func loadLocalModelNamesCmd(ctx context.Context, provider localModelProvider) tea.Cmd {
+	return func() tea.Msg {
+		_, _ = provider.LocalModels(ctx, false)
+		return nil
+	}
+}
+
 // modelPickerSurface is the /model picker, which shows a spinner until its list arrives.
 type modelPickerSurface struct {
 	picker
@@ -185,11 +193,11 @@ func (p *modelPickerSurface) pick() (surfaceResult, tea.Cmd) {
 	if p.target == subagentModel {
 		// Leaves the session's model alone and skips the allocation prompt: children inherit it.
 		p.svc.SetSubagentModel(selected.ID)
-		return surfaceResult{close: true, intent: noticeMsg{text: "Subagent model: " + selected.ID, style: dimStyle}}, nil
+		return surfaceResult{close: true, intent: noticeMsg{text: "Subagent model: " + p.svc.ModelName(selected.ID), style: dimStyle}}, nil
 	}
 	p.svc.SetModel(selected.ID)
 	p.svc.SaveModelPreference(selected.ID)
-	res := surfaceResult{close: true, intent: settingMsg{text: "Model: " + selected.ID}}
+	res := surfaceResult{close: true, intent: settingMsg{text: "Model: " + p.svc.ModelName(selected.ID)}}
 	if chats.IsOrgModel(selected.ID) && p.svc.Allocation() == "" {
 		a := newAllocationPickerSurface(p.ctx, p.client, p.svc)
 		res.push = a

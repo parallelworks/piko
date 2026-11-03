@@ -84,7 +84,8 @@ func (c *childRunner) SaveImageAttachment(seq int, data []byte, mime string) (st
 func (c *childRunner) SaveTextAttachment(text string) (tui.TextAttachment, error) {
 	return c.root.SaveTextAttachment(text)
 }
-func (c *childRunner) SetModel(model string) { c.root.SetModel(model) }
+func (c *childRunner) ModelName(model string) string { return c.root.ModelName(model) }
+func (c *childRunner) SetModel(model string)         { c.root.SetModel(model) }
 func (c *childRunner) SetModelCatalog(models []parallelworks.ModelEntry) {
 	c.root.SetModelCatalog(models)
 }

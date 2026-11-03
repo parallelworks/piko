@@ -117,6 +117,19 @@ func TestFSStatusLineShowsEffectiveToolMode(t *testing.T) {
 	}
 }
 
+func TestFSClaudeModelShowsItsNameInStatusLineAndReplies(t *testing.T) {
+	agent := &stubAgent{model: "claude-code/default", modelName: "Opus 5.5", effort: "high"}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 100, 24)
+	if line := ansi.Strip(m.statusLine()); !strings.Contains(line, "Opus 5.5 high") || strings.Contains(line, "claude-code/") {
+		t.Fatalf("status line %q, want the model's name in place of its ID", line)
+	}
+	m.cur().openTurnHeader()
+	m.appendStreamTo(m.cur(), "Fixed the parser.")
+	if text := rootTranscriptText(m); strings.Count(text, "Opus 5.5") != 2 || strings.Contains(text, "claude-code/") {
+		t.Fatalf("transcript %q, want the turn header and the reply under the model's name", text)
+	}
+}
+
 // An overflowing status line is clipped by View() with no ellipsis, silently
 // losing its tail, so the line has to fit the terminal at every width.
 func TestFSStatusLineFitsEveryWidth(t *testing.T) {

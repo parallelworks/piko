@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -66,6 +68,64 @@ func TestClaudeModelsFromDaemon(t *testing.T) {
 	}
 }
 
+func TestClaudeModelNamesNameDefaultForTheModelItRuns(t *testing.T) {
+	tests := map[string]struct {
+		catalog []claudecode.ModelInfo
+		want    map[string]string
+	}{
+		"default resolves to a listed model": {
+			catalog: []claudecode.ModelInfo{
+				{Value: "default", ResolvedModel: "claude-opus-5-5", DisplayName: "Default (recommended)"},
+				{Value: "opus", ResolvedModel: "claude-opus-5-5", DisplayName: "Opus 5.5"},
+				{Value: "claude-opus-5", ResolvedModel: "claude-opus-5", DisplayName: "Opus 5"},
+				{Value: "haiku", ResolvedModel: "claude-haiku-5-5"},
+			},
+			want: map[string]string{"claude-code/default": "Opus 5.5", "claude-code/opus": "Opus 5.5", "claude-code/claude-opus-5": "Opus 5", "claude-code/haiku": "haiku"},
+		},
+		"default resolves to no listed model": {
+			catalog: []claudecode.ModelInfo{
+				{Value: "default", ResolvedModel: "claude-opus-test", DisplayName: "Default (recommended)"},
+				{Value: "sonnet", DisplayName: "Sonnet 5.5"},
+			},
+			want: map[string]string{"claude-code/default": "Default (recommended)", "claude-code/sonnet": "Sonnet 5.5"},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := claudeModelNames(tt.catalog); !maps.Equal(got, tt.want) {
+				t.Fatalf("names = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestClaudeSessionNamesItsModelFromTheDaemonCatalog(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	countFile := filepath.Join(t.TempDir(), "discoveries")
+	t.Setenv("PW_CLAUDE_MODELS_COUNT", countFile)
+	t.Setenv("PW_CLAUDE_MODELS_JSON", `[{"value":"default","resolvedModel":"claude-opus-test","displayName":"Default (recommended)"},{"value":"opus","resolvedModel":"claude-opus-test","displayName":"Opus test"},{"value":"sonnet","resolvedModel":"claude-sonnet-test","displayName":"Sonnet test"}]`)
+	// The launch picker loads the catalog before any session exists.
+	launch := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: "native"}, rig.ws, false)
+	if _, err := launch.LocalModels(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rig.runner(t, ls.id).ModelName("claude-code/default"); got != "Opus test" {
+		t.Fatalf("default is named %q, want the model it runs", got)
+	}
+	reply, err := ls.agent.HandleSlashCommand(t.Context(), "model", "sonnet")
+	if err != nil || reply != "Model changed to: Sonnet test" {
+		t.Fatalf("reply=%q err=%v", reply, err)
+	}
+	if count, err := os.ReadFile(countFile); err != nil || strings.Count(string(count), "fetch") != 1 {
+		t.Fatalf("discoveries=%q %v; the session must reuse the daemon's catalog", count, err)
+	}
+}
+
 func TestClaudeModelCacheConcurrentLoads(t *testing.T) {
 	setTestHome(t)
 	installClaudeTestBinary(t)
@@ -77,7 +137,7 @@ func TestClaudeModelCacheConcurrentLoads(t *testing.T) {
 	for range cap(results) {
 		go func() {
 			<-start
-			models, err := cache.load(t.Context(), false)
+			models, err := cache.loadConfig(t.Context(), false, claudecode.Config{})
 			if err == nil && len(models) != 2 {
 				err = fmt.Errorf("received %d models", len(models))
 			}
@@ -96,7 +156,7 @@ func TestClaudeModelCacheConcurrentLoads(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := cache.load(ctx, true); !errors.Is(err, context.Canceled) {
+	if _, err := cache.loadConfig(ctx, true, claudecode.Config{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled fetch=%v", err)
 	}
 }

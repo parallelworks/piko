@@ -201,7 +201,10 @@ func (m FSModel) Init() tea.Cmd {
 	if m.imageOutput != nil {
 		cmds = append(cmds, tea.Raw("\x1b[c\x1b[16t"))
 	}
-	if m.agent.Model() != "" && !hasSessionLocalModels(m.agent) {
+	switch {
+	case hasSessionLocalModels(m.agent):
+		cmds = append(cmds, loadLocalModelNamesCmd(m.ctx, m.agent.(localModelProvider)))
+	case m.agent.Model() != "":
 		cmds = append(cmds, fetchModelMetadataCmd(m.ctx, m.client))
 	}
 	if m.initialPrompt != "" {
@@ -1667,7 +1670,7 @@ func (m *FSModel) clearSelection() {
 func (m *FSModel) appendStreamTo(s *agentSession, chunk string) {
 	m.finalizeThinkingFor(s)
 	if s.streaming == nil {
-		s.streaming = &assistantItem{model: s.agent.Model(), streaming: true}
+		s.streaming = &assistantItem{model: currentModelName(s.agent), streaming: true}
 		s.items = append(s.items, s.streaming)
 	}
 	s.streaming.raw += chunk
@@ -2725,7 +2728,7 @@ func (m *FSModel) seedHistory(items []HistoryItem) {
 
 // seedHistoryInto seeds s, not the viewed session: a peer can rewrite main under a child's window.
 func (m *FSModel) seedHistoryInto(s *agentSession, items []HistoryItem) {
-	seeded := buildTranscriptItems(items, s.agent.Model(), s.agent.Username(), m.contentWidth(), m.sessionWorkspace, m.isPlanFile)
+	seeded := buildTranscriptItems(items, currentModelName(s.agent), s.agent.Username(), m.contentWidth(), m.sessionWorkspace, m.isPlanFile)
 	if s.id == rootSessionID {
 		noteRunningShells(seeded, s.agent.RunningShells())
 		if m.backgroundAgentsPending() {

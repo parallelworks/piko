@@ -220,6 +220,8 @@ type AgentRunner interface {
 
 // ModelService is the part of AgentRunner the /model, /allocation and /effort pickers drive.
 type ModelService interface {
+	// ModelName is the name shown in place of model's ID, or the ID when it has none.
+	ModelName(model string) string
 	SetModel(model string)
 	SaveModelPreference(model string)
 	SetSubagentModel(model string)
