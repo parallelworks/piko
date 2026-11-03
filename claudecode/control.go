@@ -29,7 +29,11 @@ func metadataRequest(ctx context.Context, cfg Config, query map[string]any) (jso
 	}
 	defer os.RemoveAll(workspace)
 	cfg.Workspace = workspace
-	cmd := command(ctx, cfg, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--tools", "", "--disable-slash-commands", "--no-session-persistence", "--settings", `{"disableAllHooks":true,"disableClaudeAiConnectors":true,"syncClaudeAiPlugins":false,"autoMemoryEnabled":false}`)
+	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--tools", "", "--disable-slash-commands", "--no-session-persistence", "--settings", `{"disableAllHooks":true,"disableClaudeAiConnectors":true,"syncClaudeAiPlugins":false,"autoMemoryEnabled":false}`}
+	if cfg.Model != "" && cfg.Model != "default" {
+		args = append(args, "--model", cfg.Model)
+	}
+	cmd := command(ctx, cfg, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

@@ -335,6 +335,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	if reason := a.stopAtTokenBudget(work, emit); reason != "" {
 		return reason, ctx.Err()
 	}
+	a.resolveClaudeContextWindow(ctx)
 	compaction := new(claudeCompaction)
 	pendingTokens := int64(0)
 	if !prepared.continuation {

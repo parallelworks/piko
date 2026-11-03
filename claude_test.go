@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -212,7 +213,8 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 		}
 		return ""
 	}
-	if path := os.Getenv("PW_CLAUDE_POLICY_LOG"); path != "" {
+	metadata := flag("--input-format") == "stream-json" && slices.Contains(args, "--no-session-persistence")
+	if path := os.Getenv("PW_CLAUDE_POLICY_LOG"); path != "" && !metadata {
 		settings := []byte(flag("--settings"))
 		if !json.Valid(settings) {
 			settings, _ = os.ReadFile(string(settings))
@@ -252,7 +254,7 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 		fmt.Printf("{\"type\":\"result\",\"result\":%q,\"usage\":{\"input_tokens\":4,\"cache_read_input_tokens\":3,\"cache_creation_input_tokens\":2,\"output_tokens\":2}}\n", text)
 		os.Exit(0)
 	}
-	if flag("--input-format") == "stream-json" && strings.Contains(strings.Join(args, " "), "--no-session-persistence") {
+	if metadata {
 		var request struct {
 			RequestID string `json:"request_id"`
 			Request   struct {
@@ -285,6 +287,24 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 				os.Exit(5)
 			}
 			fmt.Printf("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":%q,\"response\":%s}}\n", request.RequestID, usage)
+		}
+		if window := os.Getenv("PW_CLAUDE_CONTEXT_WINDOW"); window != "" {
+			// Discovery stops the process after initialize; only a context lookup asks again.
+			if json.NewDecoder(os.Stdin).Decode(&request) != nil {
+				os.Exit(0)
+			}
+			if request.Request.Subtype != "get_context_usage" {
+				os.Exit(6)
+			}
+			if path := os.Getenv("PW_CLAUDE_CONTEXT_LOG"); path != "" {
+				f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+				if err != nil {
+					os.Exit(7)
+				}
+				_, _ = fmt.Fprintf(f, "%s %s\n", os.Getenv("CLAUDE_CONFIG_DIR"), flag("--model"))
+				_ = f.Close()
+			}
+			fmt.Printf("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":%q,\"response\":{\"maxTokens\":%s}}}\n", request.RequestID, window)
 		}
 		os.Exit(0)
 	}

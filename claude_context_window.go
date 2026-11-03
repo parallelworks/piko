@@ -1,0 +1,73 @@
+package code
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+)
+
+const claudeContextLookupTimeout = 10 * time.Second
+
+// setClaudeContextWindow applies the window Claude Code reported for account's model.
+func (a *Agent) setClaudeContextWindow(account, model string, window int64) {
+	a.modelMetadataMu.Lock()
+	defer a.modelMetadataMu.Unlock()
+	// A child can see the root's selection before replacing its cached profile.
+	if account != a.ClaudeAccount() || account != a.ownClaudeAccount() {
+		return
+	}
+	if learned := a.learnedWindows[model]; learned > 0 {
+		window = min(window, learned)
+	}
+	active := model == a.Model()
+	if active {
+		a.apiContextWindow = window
+		a.modelMetadataLoaded = true
+	}
+	if a.contextWindows == nil {
+		a.contextWindows = map[string]int64{}
+	}
+	a.contextWindows[model] = window
+	if active {
+		a.usage.SetContextLimit(window, false)
+	}
+}
+
+// seedClaudeContextWindow fills an unknown Claude model's window from what Claude Code reported before.
+func (a *Agent) seedClaudeContextWindow() {
+	model, account := a.Model(), a.ClaudeAccount()
+	if !isClaudeModel(model) || a.platformContextWindow() > 0 {
+		return
+	}
+	if window := claudecode.CachedContextWindow(account, strings.TrimPrefix(model, claudeModelPrefix)); window > 0 {
+		a.setClaudeContextWindow(account, model, window)
+	}
+}
+
+// resolveClaudeContextWindow asks Claude Code for a window it never reported, once per model, so the first turn sizes compaction against it.
+func (a *Agent) resolveClaudeContextWindow(ctx context.Context) {
+	a.seedClaudeContextWindow()
+	model, account := a.Model(), a.ClaudeAccount()
+	a.modelMetadataMu.Lock()
+	if a.apiContextWindow > 0 || a.contextRefreshModel == model && a.contextRefreshTried {
+		a.modelMetadataMu.Unlock()
+		return
+	}
+	a.contextRefreshModel, a.contextRefreshTried = model, true
+	a.modelMetadataMu.Unlock()
+	cfg, err := claudecode.AccountConfig(account, false)
+	if err != nil {
+		return
+	}
+	cfg.Model = strings.TrimPrefix(model, claudeModelPrefix)
+	ctx, cancel := context.WithTimeout(ctx, claudeContextLookupTimeout)
+	defer cancel()
+	window, err := claudecode.ContextWindow(ctx, cfg)
+	if err != nil {
+		return
+	}
+	_ = claudecode.RecordContextWindow(account, cfg.Model, window)
+	a.setClaudeContextWindow(account, model, window)
+}

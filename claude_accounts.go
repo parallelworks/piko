@@ -59,6 +59,9 @@ func (a *Agent) setClaudeAccount(name string) {
 			delete(a.learnedWindows, model)
 		}
 	}
+	if isClaudeModel(a.contextRefreshModel) {
+		a.contextRefreshTried = false
+	}
 	if active {
 		a.apiContextWindow = 0
 		a.modelMetadataLoaded = false
@@ -66,6 +69,7 @@ func (a *Agent) setClaudeAccount(name string) {
 	}
 	a.modelMetadataMu.Unlock()
 	if active {
+		a.seedClaudeContextWindow()
 		a.refreshLiveContextEstimate()
 	}
 	if a.parentRoot == nil {

@@ -35,6 +35,10 @@ func runModelDiscoverySubprocess(t *testing.T, scenario string, flag func(string
 		runUsageSubprocess(t, scenario, request.RequestID)
 		return
 	}
+	if strings.HasPrefix(scenario, "context-") {
+		runContextSubprocess(scenario, request.RequestID, flag)
+		return
+	}
 	if scenario == "cancel" {
 		ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt)
 		defer stop()

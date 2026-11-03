@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -107,28 +108,8 @@ func (u *claudeExchangeUsage) finish(ctx context.Context, a *Agent, model string
 		a.usage.SetLiveContextEstimate(estimate)
 	}
 	if u.window > 0 {
-		a.modelMetadataMu.Lock()
-		defer a.modelMetadataMu.Unlock()
-		// A child can see the root's selection before replacing its cached profile.
-		if u.account != a.ClaudeAccount() || u.account != a.ownClaudeAccount() {
-			return
-		}
-		window := u.window
-		if learned := a.learnedWindows[model]; learned > 0 {
-			window = min(window, learned)
-		}
-		active := model == a.Model()
-		if active {
-			a.apiContextWindow = window
-			a.modelMetadataLoaded = true
-		}
-		if a.contextWindows == nil {
-			a.contextWindows = map[string]int64{}
-		}
-		a.contextWindows[model] = window
-		if active {
-			a.usage.SetContextLimit(window, false)
-		}
+		_ = claudecode.RecordContextWindow(u.account, strings.TrimPrefix(model, claudeModelPrefix), u.window)
+		a.setClaudeContextWindow(u.account, model, u.window)
 	}
 }
 

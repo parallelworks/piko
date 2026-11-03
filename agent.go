@@ -468,6 +468,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 	}
 	a.usage.SetContextLimit(defaultContextWindow, true)
 	a.usage.SetContextCap(a.autoCompactWindow)
+	a.seedClaudeContextWindow()
 	if cfg.SubagentDepth == 0 {
 		a.shellTasks = newShellTaskRegistry(a.currentSubagentEpoch, a.queueShellExit, a.shellsChanged)
 	}
@@ -2746,6 +2747,7 @@ func (a *Agent) SetModel(model string) {
 		a.apiContextWindow = seeded
 		a.usage.SetContextLimit(ContextWindowFor(seeded), seeded == 0)
 		a.modelMetadataMu.Unlock()
+		a.seedClaudeContextWindow()
 		a.refreshLiveContextEstimate()
 	}
 	a.notifyConfigChange("model", "model", old, model)
@@ -3904,6 +3906,12 @@ func (a *Agent) SetModelCatalog(models []parallelworks.ModelEntry) {
 	// between an outside read and the writes below would pin the old model's
 	// window durably, since modelMetadataLoaded=true suppresses the re-resolve.
 	model := a.Model()
+	// The platform catalog never lists Claude subscription models; their windows come from Claude Code.
+	for id, window := range a.contextWindows {
+		if isClaudeModel(id) {
+			contextWindows[id] = window
+		}
+	}
 	a.responsesModels = responsesModels
 	a.toolCallingModes = toolCallingModes
 	a.reasoningEfforts = reasoningEfforts
