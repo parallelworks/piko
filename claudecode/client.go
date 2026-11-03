@@ -281,8 +281,9 @@ func SubscriptionStatus(ctx context.Context, cfg Config) (AuthStatus, error) {
 	if cfg.Binary == "" {
 		cfg.Binary = "claude"
 	}
-	cmd := exec.CommandContext(ctx, cfg.Binary, "auth", "status")
-	cmd.Dir, cmd.Env = cfg.Workspace, environment(cfg)
+	cmd := command(ctx, cfg, "auth", "status")
+	cmd.Cancel = func() error { return procgroup.Kill(cmd) }
+	cmd.WaitDelay = 2 * time.Second
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	status := AuthStatus{}

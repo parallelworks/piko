@@ -132,6 +132,7 @@ func (s *appServer) handler() http.Handler {
 	s.registerStateRoutes(api)
 	s.registerModelRoutes(api)
 	s.registerClaudeAccountRoutes(api)
+	s.registerClaudeLoginRoutes(api)
 	s.registerControlRoutes(api)
 	router.Get("/v1/sessions/{id}/events", s.handleEventsWS)
 	router.Get("/v1/events", s.handleListEventsWS)
@@ -162,6 +163,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		policy := loadRemotePolicy()
 		return &statusOutput{Body: serverapi.Status{
 			ClaudeAccounts:          true,
+			ClaudeLogin:             claudecode.LoginTerminalSupported(),
 			InferenceServers:        true,
 			ClaudeInstalled:         claudecode.Installed(),
 			ClaudeCodeAllowed:       !claudeCodeLocallyDisabled(),

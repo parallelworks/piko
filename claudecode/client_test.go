@@ -21,18 +21,24 @@ import (
 
 func fakeConfig(t *testing.T, scenario string) Config {
 	t.Helper()
+	binary := fakeClaudeBinary(t, "TestClaudeSubprocess")
+	return Config{Binary: binary, Workspace: filepath.Dir(binary), SessionID: "9fdd1f59-c989-4ff8-a5d9-777a9bfb23dd", Env: append(os.Environ(), "PW_CLAUDE_TEST_HELPER=1", "PW_CLAUDE_TEST_SCENARIO="+scenario), HookCommand: "unused",
+		Authorize: func(context.Context, ToolRequest) (Decision, error) { return Decision{Behavior: "allow"}, nil }}
+}
+
+func fakeClaudeBinary(t *testing.T, subprocessTest string) string {
+	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
 	binary := filepath.Join(dir, "claude")
-	script := "#!/bin/sh\nexec '" + strings.ReplaceAll(executable, "'", "'\\''") + "' -test.run=TestClaudeSubprocess -- \"$@\"\n"
+	script := "#!/bin/sh\nexec '" + strings.ReplaceAll(executable, "'", "'\\''") + "' -test.run='" + strings.ReplaceAll(subprocessTest, "'", "'\\''") + "' -- \"$@\"\n"
 	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	return Config{Binary: binary, Workspace: dir, SessionID: "9fdd1f59-c989-4ff8-a5d9-777a9bfb23dd", Env: append(os.Environ(), "PW_CLAUDE_TEST_HELPER=1", "PW_CLAUDE_TEST_SCENARIO="+scenario), HookCommand: "unused",
-		Authorize: func(context.Context, ToolRequest) (Decision, error) { return Decision{Behavior: "allow"}, nil }}
+	return binary
 }
 
 func TestClaudeSubprocess(t *testing.T) {

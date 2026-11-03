@@ -97,6 +97,7 @@ const (
 // clients; it is the single writer for every session it runs.
 type appServer struct {
 	claudeModels      claudeModelCache
+	claudeLogins      *claudeLoginService
 	ctx               context.Context
 	client            *parallelworks.Client
 	version           string
@@ -240,6 +241,7 @@ func newAppServer(ctx context.Context, client *parallelworks.Client, version str
 		unloaded:  map[string]unloadedSession{},
 	}
 	s.refreshRemotePolicy()
+	s.claudeLogins = newClaudeLoginService(ctx, s.authorizeClaudeLogin)
 	s.tunnel = newAgentdTunnel(s)
 	if path, err := os.Executable(); err == nil {
 		s.execPath = path
@@ -1640,6 +1642,7 @@ func (ls *liveSession) clear(ctx context.Context, client string, fresh func() er
 	}
 	// The goal went with the conversation, so its pending check must not keep the new one working.
 	ls.abandonGoalCheck()
+	ls.server.claudeLogins.closeScope(ls.currentId())
 
 	s := ls.server
 	s.mu.Lock()
@@ -2968,6 +2971,9 @@ func (ls *liveSession) claimClose() bool {
 // teardown releases everything the session holds; the caller has already won
 // claimClose.
 func (ls *liveSession) teardown(reason string) {
+	if ls.server != nil {
+		ls.server.claudeLogins.closeScope(ls.currentId())
+	}
 	// Deferred unlock so a panic here leaves the lock released: guardSession's
 	// report goes through emit, which would otherwise block on it forever.
 	var cancel context.CancelCauseFunc
@@ -3126,6 +3132,7 @@ func (s *appServer) shutdownAll(reason string) {
 	pending := s.pending
 	s.pending = map[string]map[chan serverapi.StreamEvent]int64{}
 	s.mu.Unlock()
+	s.claudeLogins.close()
 	for _, watchers := range pending {
 		for ch := range watchers {
 			close(ch)
