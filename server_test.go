@@ -427,6 +427,26 @@ func TestRemoteConfirmNamesItsCallAndWhoAnswered(t *testing.T) {
 	}
 }
 
+func TestAskApprovalNamesItsCall(t *testing.T) {
+	s, _ := newTestServer(t)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(withToolCall(t.Context(), "call_9"))
+	defer cancel()
+	go func() { _, _ = ls.agent.askUser(ctx, []serverapi.AskQuestion{{Question: "Which region?"}}) }()
+	var pending []serverapi.ApprovalRequest
+	testwait.Within(t, 5*time.Second, "the question to be pending", func() bool {
+		pending = ls.pendingApprovals()
+		return len(pending) > 0
+	})
+	if pending[0].CallId != "call_9" {
+		t.Fatalf("the browser fills a question's card from its call's decision, so the question names the call, got %q", pending[0].CallId)
+	}
+}
+
 func TestServerEventsWSReplayAndLive(t *testing.T) {
 	s, srv := newTestServer(t)
 	seedSession(t, "20240101-000000-eeee", "watch me")

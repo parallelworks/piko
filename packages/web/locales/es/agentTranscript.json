@@ -45,6 +45,13 @@
     "approvalWaitingOn": "Esperando la respuesta de {name}",
     "feedbackLabel": "Indicaciones para el agente",
     "ownAnswerLabel": "Tu respuesta",
+    "typeYourAnswer": "Escribe tu respuesta…",
+    "questionsLabel": "Preguntas",
+    "questionTab": "P{n}",
+    "answeredCount": "{answered} de {total} respondidas",
+    "submitAnswers": "Enviar respuestas",
+    "chatAboutThis": "Hablar de esto",
+    "noAnswer": "Sin respuesta",
     "todoPending": "Pendiente",
     "todoInProgress": "En curso",
     "todoCompleted": "Hecho"

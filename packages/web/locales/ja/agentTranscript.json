@@ -45,6 +45,13 @@
     "approvalWaitingOn": "{name} さんの回答待ち",
     "feedbackLabel": "エージェントへの指示",
     "ownAnswerLabel": "あなたの回答",
+    "typeYourAnswer": "回答を入力…",
+    "questionsLabel": "質問",
+    "questionTab": "質問 {n}",
+    "answeredCount": "{total} 問中 {answered} 問回答済み",
+    "submitAnswers": "回答を送信",
+    "chatAboutThis": "これについて話し合う",
+    "noAnswer": "回答なし",
     "todoPending": "未着手",
     "todoInProgress": "進行中",
     "todoCompleted": "完了"

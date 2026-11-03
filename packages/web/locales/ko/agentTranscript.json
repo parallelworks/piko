@@ -45,6 +45,13 @@
     "approvalWaitingOn": "{name} 님의 응답을 기다리는 중",
     "feedbackLabel": "에이전트에게 전달할 의견",
     "ownAnswerLabel": "내 답변",
+    "typeYourAnswer": "답변을 입력하세요…",
+    "questionsLabel": "질문",
+    "questionTab": "질문 {n}",
+    "answeredCount": "{total}개 중 {answered}개 응답함",
+    "submitAnswers": "답변 제출",
+    "chatAboutThis": "이에 대해 대화하기",
+    "noAnswer": "응답 없음",
     "todoPending": "할 일",
     "todoInProgress": "진행 중",
     "todoCompleted": "완료"

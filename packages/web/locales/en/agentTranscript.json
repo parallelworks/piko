@@ -45,6 +45,13 @@
     "approvalWaitingOn": "Waiting for {name} to answer",
     "feedbackLabel": "Feedback for the agent",
     "ownAnswerLabel": "Your answer",
+    "typeYourAnswer": "Type your answer…",
+    "questionsLabel": "Questions",
+    "questionTab": "Q{n}",
+    "answeredCount": "{answered} of {total} answered",
+    "submitAnswers": "Submit answers",
+    "chatAboutThis": "Chat about this",
+    "noAnswer": "No answer",
     "todoPending": "To do",
     "todoInProgress": "In progress",
     "todoCompleted": "Done"

@@ -5,8 +5,10 @@ import {
   applyPartDelta,
   type ApprovalAnswerValue,
   type ApprovalPart,
+  type ApprovalQuestion,
+  type ApprovalQuestionAnswer,
   type ApprovalSubject,
-  askQuestionFromArgs,
+  askQuestionsFromArgs,
   type ChatMessage,
   classifyPseudoUserMessage,
   finalizeParts,
@@ -27,6 +29,7 @@ import { DateTime } from 'luxon'
 import type {
   PwCodeApprovalAnswer,
   PwCodeApprovalRequest,
+  PwCodeAskQuestion,
   PwCodeHistoryItem,
   PwCodeSessionDetail,
   PwCodeSessionState,
@@ -196,12 +199,25 @@ export function approvalToPart(req: PwCodeApprovalRequest): ApprovalPart {
     ...(req.reason !== undefined ? { reason: req.reason } : {}),
     ...(req.agent !== undefined ? { agent: req.agent } : {}),
     ...(req.mode !== undefined ? { mode: req.mode } : {}),
-    ...(req.question !== undefined ? { question: req.question } : {}),
-    ...(req.header !== undefined ? { header: req.header } : {}),
-    ...(req.multiSelect !== undefined ? { multiSelect: req.multiSelect } : {}),
-    ...(req.options !== undefined && req.options !== null
+    // An older pw code asks without questions, which the card leaves to the terminal.
+    ...(req.kind === 'ask' ? { questions: askQuestions(req.questions) } : {}),
+    ...(req.callId !== undefined ? { toolCallId: req.callId } : {}),
+    ...(req.plan !== undefined ? { plan: req.plan } : {}),
+    // The daemon clears AllowDir for answers arriving over the tunnel.
+    canAllowDirectory: false,
+  }
+}
+
+function askQuestions(
+  questions: PwCodeAskQuestion[] | null | undefined
+): ApprovalQuestion[] {
+  return (questions ?? []).map(q => ({
+    question: q.question,
+    ...(q.header ? { header: q.header } : {}),
+    ...(q.multiSelect ? { multiSelect: true } : {}),
+    ...(q.options?.length
       ? {
-          options: req.options.map(o => ({
+          options: q.options.map(o => ({
             label: o.label,
             ...(o.description !== undefined
               ? { description: o.description }
@@ -209,10 +225,7 @@ export function approvalToPart(req: PwCodeApprovalRequest): ApprovalPart {
           })),
         }
       : {}),
-    ...(req.plan !== undefined ? { plan: req.plan } : {}),
-    // The daemon clears AllowDir for answers arriving over the tunnel.
-    canAllowDirectory: false,
-  }
+  }))
 }
 
 export function approvalAnswerBody(
@@ -227,9 +240,21 @@ export function approvalAnswerBody(
     }
   }
   return {
-    text: answer.text,
+    answers: answer.answers,
     ...(answer.chat !== undefined ? { chat: answer.chat } : {}),
   }
+}
+
+/** What a recorded ask gave each question; denied is the reader choosing to chat about them instead. */
+function askOutcome(d: PwCodeToolDecision): {
+  answers: ApprovalQuestionAnswer[]
+  chat?: boolean
+} {
+  const answers = (d.answers ?? []).map(a => ({
+    ...(a.picked?.length ? { picked: a.picked } : {}),
+    ...(a.text ? { text: a.text } : {}),
+  }))
+  return d.status === 'denied' ? { answers, chat: true } : { answers }
 }
 
 /** A review still under way, or one the turn cut short, settled nothing. */
@@ -290,6 +315,20 @@ export function historyToMessages(
       parts: settleCall(message.parts ?? [], call, result),
     }
   }
+  // A question with no result yet is still waiting, and its pending approval draws it rather than a card from history.
+  const dropWaitingAsks = () => {
+    const waiting = new Set(
+      pending.flatMap(call => (call.kind === 'ask' ? [call.id] : []))
+    )
+    if (current && waiting.size > 0) {
+      current = {
+        ...current,
+        parts: (current.parts ?? []).filter(
+          p => !(p.kind === 'approval' && waiting.has(p.id))
+        ),
+      }
+    }
+  }
 
   history.forEach((item, index) => {
     switch (item.kind) {
@@ -343,17 +382,9 @@ export function historyToMessages(
           return
         }
         if (name === 'AskUserQuestion') {
-          append(
-            {
-              kind: 'approval',
-              id,
-              approvalKind: 'ask',
-              question: firstAskQuestion(args),
-              canAllowDirectory: false,
-            },
-            index
-          )
-          pending.push(askPending(id, item.decision))
+          const [card, call] = askCard(id, args, item.decision)
+          append(card, index)
+          pending.push(call)
           return
         }
         if (name === 'ExitPlanMode') {
@@ -443,6 +474,7 @@ export function historyToMessages(
         return
     }
   })
+  dropWaitingAsks()
   flush(finalizeOpen)
   return messages
 }
@@ -451,36 +483,29 @@ type PendingCall =
   | { kind: 'tool' }
   | { kind: 'hidden' }
   | { kind: 'subagent'; id: string }
-  | { kind: 'ask'; id: string; answer?: string }
+  | { kind: 'ask'; id: string }
+
+/** An ask's card, settled from its record when it has one, or else by the result that follows. */
+function askCard(
+  id: string,
+  args: string,
+  d: PwCodeToolDecision | undefined
+): [ApprovalPart, PendingCall] {
+  const card: ApprovalPart = {
+    kind: 'approval',
+    id,
+    approvalKind: 'ask',
+    questions: askQuestionsFromArgs(args),
+    canAllowDirectory: false,
+  }
+  if (!d?.answers?.length) {
+    return [card, { kind: 'ask', id }]
+  }
+  // The record holds every answer; its result still takes its slot, so later results pair.
+  return [{ ...card, resolved: true, ...askOutcome(d) }, { kind: 'hidden' }]
+}
 
 const BACKGROUND_STARTED_PREFIX = 'Started background subagent'
-
-/** The card shows one question, so a call that asked several shows its first. */
-function firstAskQuestion(args: string): string {
-  const question = askQuestionFromArgs(args)
-  if (question) {
-    return question
-  }
-  try {
-    const parsed = JSON.parse(args) as { questions?: { question?: string }[] }
-    return parsed.questions?.[0]?.question ?? ''
-  } catch {
-    return ''
-  }
-}
-
-/** A call that asked several settles with its first question's recorded answer, since its result reads them all to the model. */
-function askPending(
-  id: string,
-  d: PwCodeToolDecision | undefined
-): PendingCall {
-  const first = d?.status === 'approved' ? d.answers?.[0] : undefined
-  if (!first) {
-    return { kind: 'ask', id }
-  }
-  const answer = [...(first.picked ?? []), ...(first.text ? [first.text] : [])]
-  return { kind: 'ask', id, answer: answer.join(', ') }
-}
 
 function settleCall(
   parts: MessagePart[],
@@ -508,7 +533,7 @@ function settleCall(
     case 'ask':
       return parts.map(p =>
         p.kind === 'approval' && p.id === call.id
-          ? { ...p, resolved: true, answer: call.answer ?? result.trim() }
+          ? { ...p, resolved: true, answer: result.trim() }
           : p
       )
     default:
@@ -577,6 +602,23 @@ export function liveSessionStatus(
     return 'running'
   }
   return transcript.turnEnded ? 'idle' : status
+}
+
+/** A recorded ask settles its card with each question's answer, whether they were given here or in the terminal. */
+function answeredAsk(
+  parts: MessagePart[],
+  d: PwCodeToolDecision
+): MessagePart[] {
+  const card = parts.find(
+    (p): p is ApprovalPart => p.kind === 'approval' && p.toolCallId === d.callId
+  )
+  return card
+    ? applyPartDelta(parts, {
+        type: 'approval_resolved',
+        id: card.id,
+        ...askOutcome(d),
+      })
+    : parts
 }
 
 function newestRunningToolId(
@@ -804,6 +846,9 @@ function applyPartEvent(
           : { kind: 'error', text: ev.content ?? '' },
       ]
     case 'decision': {
+      if (ev.decision?.answers?.length) {
+        return answeredAsk(parts, ev.decision)
+      }
       const decision = ev.decision && toolDecision(ev.decision)
       return decision && ev.decision
         ? applyPartDelta(parts, {

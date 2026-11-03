@@ -26,22 +26,6 @@ func TestAskUserChatAsksTheModelToClarify(t *testing.T) {
 	}
 }
 
-// The browser's ask card reads only the single-question fields, so they repeat the first question.
-func TestAskRequestRepeatsTheFirstQuestionForTheBrowser(t *testing.T) {
-	questions := []serverapi.AskQuestion{
-		{Question: "Which auth method?", Header: "Auth", MultiSelect: true, Options: []serverapi.AskOption{{Label: "OAuth"}}},
-		{Question: "Which region?"},
-	}
-	got := askRequest(withToolCall(t.Context(), "call-1"), questions)
-	want := serverapi.ApprovalRequest{
-		Kind: serverapi.ApprovalKindAsk, CallId: "call-1", Questions: questions,
-		Question: "Which auth method?", Header: "Auth", MultiSelect: true, Options: []serverapi.AskOption{{Label: "OAuth"}},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("request = %+v, want %+v", got, want)
-	}
-}
-
 func TestAskAnswersKeepOnlyWhatWasAsked(t *testing.T) {
 	questions := []serverapi.AskQuestion{
 		{Question: "Which auth method?", Options: []serverapi.AskOption{{Label: "OAuth"}, {Label: "JWT"}}},
@@ -58,10 +42,6 @@ func TestAskAnswersKeepOnlyWhatWasAsked(t *testing.T) {
 			[]serverapi.AskQuestionAnswer{{Question: "Which auth method?", Picked: []string{"OAuth"}}, {Question: "Which regions?", Picked: []string{"us", "eu"}}}},
 		{"a question left out is blank", serverapi.ApprovalAnswer{Answers: []serverapi.AskQuestionAnswer{{Picked: []string{"OAuth"}}}},
 			[]serverapi.AskQuestionAnswer{{Question: "Which auth method?", Picked: []string{"OAuth"}}, {Question: "Which regions?"}}},
-		{"the browser's label picks it", serverapi.ApprovalAnswer{Text: "OAuth"},
-			[]serverapi.AskQuestionAnswer{{Question: "Which auth method?", Picked: []string{"OAuth"}}, {Question: "Which regions?"}}},
-		{"the browser's own text is typed", serverapi.ApprovalAnswer{Text: "PASETO"},
-			[]serverapi.AskQuestionAnswer{{Question: "Which auth method?", Text: "PASETO"}, {Question: "Which regions?"}}},
 		{"chat with nothing picked names every question", serverapi.ApprovalAnswer{Chat: true},
 			[]serverapi.AskQuestionAnswer{{Question: "Which auth method?"}, {Question: "Which regions?"}}},
 		{"no answer is none", serverapi.ApprovalAnswer{}, nil},

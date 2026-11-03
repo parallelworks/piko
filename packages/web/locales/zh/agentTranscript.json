@@ -45,6 +45,13 @@
     "approvalWaitingOn": "正在等待 {name} 答复",
     "feedbackLabel": "给代理的反馈",
     "ownAnswerLabel": "你的答案",
+    "typeYourAnswer": "输入你的答案…",
+    "questionsLabel": "问题",
+    "questionTab": "问题 {n}",
+    "answeredCount": "已回答 {answered}/{total}",
+    "submitAnswers": "提交答案",
+    "chatAboutThis": "就此讨论",
+    "noAnswer": "未回答",
     "todoPending": "待办",
     "todoInProgress": "进行中",
     "todoCompleted": "完成"

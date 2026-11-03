@@ -127,7 +127,7 @@ describe('historyToMessages', () => {
     expect(parts[1]).toMatchObject({ status: 'ok', result: 'contents' })
   })
 
-  it('records an asked question with its answer and a plan as its body', () => {
+  it('records a question asked before several per call with its result, and a plan as its body', () => {
     const [msg] = historyToMessages([
       item('tool_call', {
         toolName: 'AskUserQuestion',
@@ -144,7 +144,7 @@ describe('historyToMessages', () => {
       expect.objectContaining({
         kind: 'approval',
         approvalKind: 'ask',
-        question: 'Ship it?',
+        questions: [{ question: 'Ship it?' }],
         resolved: true,
         answer: 'Yes',
       }),
@@ -152,7 +152,7 @@ describe('historyToMessages', () => {
     ])
   })
 
-  it('records the first of several questions with its recorded answer', () => {
+  it('records every question with its recorded answer, and pairs the results after it', () => {
     const [msg] = historyToMessages([
       item('tool_call', {
         toolName: 'AskUserQuestion',
@@ -172,16 +172,76 @@ describe('historyToMessages', () => {
       item('tool_result', {
         text: 'The user answered: "Ship it?"="Yes, after lunch". Read the answers carefully.',
       }),
+      item('tool_call', { toolName: 'Bash', toolArgs: '{"command":"make"}' }),
+      item('tool_result', { text: 'built' }),
     ])
     expect(msg?.parts).toEqual([
-      expect.objectContaining({
+      {
         kind: 'approval',
+        id: expect.any(String),
         approvalKind: 'ask',
-        question: 'Ship it?',
+        questions: [{ question: 'Ship it?' }, { question: 'When?' }],
+        canAllowDirectory: false,
         resolved: true,
-        answer: 'Yes, after lunch',
+        answers: [{ picked: ['Yes'], text: 'after lunch' }, {}],
+      },
+      expect.objectContaining({
+        kind: 'tool_call',
+        name: 'Bash',
+        result: 'built',
       }),
     ])
+  })
+
+  it('leaves a question still waiting to its pending approval', () => {
+    const state = initialTranscript({
+      status: 'awaiting_approval',
+      history: [
+        item('user', { text: 'deploy it' }),
+        item('assistant', { text: 'Let me confirm.' }),
+        item('tool_call', {
+          toolName: 'AskUserQuestion',
+          toolArgs: '{"questions":[{"question":"Ship it?"}]}',
+        }),
+      ],
+      approvals: [
+        {
+          id: 'ap1',
+          kind: 'ask',
+          createdAt: '2026-10-21T00:00:00Z',
+          callId: 'c1',
+          questions: [{ question: 'Ship it?' }],
+        },
+      ],
+    })
+    const cards = (state.streaming?.parts ?? []).filter(
+      p => p.kind === 'approval'
+    )
+    expect(cards).toEqual([expect.objectContaining({ id: 'ap1' })])
+  })
+
+  it('records an ask the reader chose to chat about', () => {
+    const [msg] = historyToMessages([
+      item('tool_call', {
+        toolName: 'AskUserQuestion',
+        toolArgs: '{"questions":[{"question":"Ship it?"}]}',
+        decision: {
+          callId: 'c1',
+          by: 'user',
+          status: 'denied',
+          at: '2026-10-21T00:00:00Z',
+          answers: [{ question: 'Ship it?' }],
+        },
+      }),
+      item('tool_result', {
+        text: 'The user wants to clarify these questions.',
+      }),
+    ])
+    expect(msg?.parts?.[0]).toMatchObject({
+      resolved: true,
+      answers: [{}],
+      chat: true,
+    })
   })
 
   it('reduces a delivered subagent report to its delivery line and drops a silent one', () => {
@@ -499,8 +559,7 @@ describe('applyStreamEvent', () => {
           id: 'ap1',
           kind: 'ask',
           createdAt: '2026-09-09T00:00:00Z',
-          question: 'which?',
-          options: [{ label: 'a' }],
+          questions: [{ question: 'which?', options: [{ label: 'a' }] }],
         },
       })
     ).state
@@ -512,6 +571,40 @@ describe('applyStreamEvent', () => {
       kind: 'approval',
       approvalKind: 'ask',
       resolved: true,
+    })
+  })
+
+  it('settles an ask card with its recorded answers, wherever they were given', () => {
+    let state = applyStreamEvent(
+      empty,
+      ev(11, 'approval_request', {
+        approval: {
+          id: 'ap1',
+          kind: 'ask',
+          createdAt: '2026-09-09T00:00:00Z',
+          callId: 'c1',
+          questions: [{ question: 'Ship it?' }, { question: 'When?' }],
+        },
+      })
+    ).state
+    state = applyStreamEvent(
+      state,
+      ev(12, 'decision', {
+        decision: {
+          callId: 'c1',
+          by: 'user',
+          status: 'approved',
+          at: '2026-09-09T00:00:01Z',
+          answers: [
+            { question: 'Ship it?', picked: ['Yes'] },
+            { question: 'When?' },
+          ],
+        },
+      })
+    ).state
+    expect(state.streaming?.parts?.[0]).toMatchObject({
+      resolved: true,
+      answers: [{ picked: ['Yes'] }, {}],
     })
   })
 
@@ -891,13 +984,54 @@ describe('approval mapping', () => {
     ).toEqual({ allowed: false, denyMessage: 'not that one' })
   })
 
-  it('sends an ask answer as text, carrying chat only when set', () => {
-    expect(approvalAnswerBody({ kind: 'ask', text: 'B' })).toEqual({
-      text: 'B',
+  it('maps every question of an ask, and none from a pw code that asks without them', () => {
+    const ask = (extra: Partial<PwCodeApprovalRequest>) =>
+      approvalToPart({
+        id: 'ap1',
+        kind: 'ask',
+        createdAt: '2026-09-10T00:00:00Z',
+        ...extra,
+      })
+    const part = ask({
+      callId: 'c1',
+      questions: [
+        {
+          question: 'Which db?',
+          header: 'Database',
+          options: [{ label: 'Postgres', description: 'Relational' }],
+        },
+        {
+          question: 'Which checks?',
+          multiSelect: true,
+          options: [{ label: 'Lint' }],
+        },
+        { question: 'Anything else?', options: null },
+      ],
     })
-    expect(approvalAnswerBody({ kind: 'ask', text: 'hm', chat: true })).toEqual(
-      { text: 'hm', chat: true }
-    )
+    expect(part.toolCallId).toBe('c1')
+    expect(part.questions).toEqual([
+      {
+        question: 'Which db?',
+        header: 'Database',
+        options: [{ label: 'Postgres', description: 'Relational' }],
+      },
+      {
+        question: 'Which checks?',
+        multiSelect: true,
+        options: [{ label: 'Lint' }],
+      },
+      { question: 'Anything else?' },
+    ])
+    expect(ask({}).questions).toEqual([])
+  })
+
+  it('sends an ask answer as the picks and text of each question, carrying chat only when set', () => {
+    expect(
+      approvalAnswerBody({ kind: 'ask', answers: [{ picked: ['B'] }, {}] })
+    ).toEqual({ answers: [{ picked: ['B'] }, {}] })
+    expect(
+      approvalAnswerBody({ kind: 'ask', answers: [{ text: 'hm' }], chat: true })
+    ).toEqual({ answers: [{ text: 'hm' }], chat: true })
   })
 
   it('resolves an approval that has already moved into history', () => {

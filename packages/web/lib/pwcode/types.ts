@@ -79,20 +79,25 @@ export interface PwCodeAskOption {
   description?: string
 }
 
+export interface PwCodeAskQuestion {
+  question: string
+  header?: string
+  multiSelect?: boolean
+  options?: PwCodeAskOption[] | null
+}
+
 export interface PwCodeApprovalRequest {
   id: string
   kind: 'confirm' | 'ask' | 'plan'
   createdAt: string
   agent?: string
+  callId?: string
   tool?: string
   command?: string
-  header?: string
   mode?: string
-  multiSelect?: boolean
-  options?: PwCodeAskOption[] | null
   plan?: string
   planPath?: string
-  question?: string
+  questions?: PwCodeAskQuestion[] | null
   reason?: string
   subagentId?: string
 }
@@ -164,6 +169,7 @@ export interface PwCodeSessionDetail {
 export interface PwCodeApprovalAnswer {
   allowed?: boolean
   denyMessage?: string
-  text?: string
+  /** One per question, its picks and text only: the platform takes free text in just those fields. */
+  answers?: Pick<PwCodeAskAnswer, 'picked' | 'text'>[]
   chat?: boolean
 }

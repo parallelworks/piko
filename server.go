@@ -62,18 +62,12 @@ func eventPayloadBytes(ev serverapi.StreamEvent) int {
 	}
 	// An AskUserQuestion envelope carries each question, its header, and every
 	// option; uncounted, a session that asks a lot holds them outside the budget.
-	n += len(ev.Approval.Command) + len(ev.Approval.Reason) +
-		askQuestionBytes(serverapi.AskQuestion{Question: ev.Approval.Question, Header: ev.Approval.Header, Options: ev.Approval.Options})
+	n += len(ev.Approval.Command) + len(ev.Approval.Reason)
 	for _, q := range ev.Approval.Questions {
-		n += askQuestionBytes(q)
-	}
-	return n
-}
-
-func askQuestionBytes(q serverapi.AskQuestion) int {
-	n := len(q.Question) + len(q.Header)
-	for _, o := range q.Options {
-		n += len(o.Label) + len(o.Description)
+		n += len(q.Question) + len(q.Header)
+		for _, o := range q.Options {
+			n += len(o.Label) + len(o.Description)
+		}
 	}
 	return n
 }
@@ -929,7 +923,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			return r
 		},
 		func(ctx context.Context, questions []serverapi.AskQuestion) (AskAnswer, error) {
-			answer, ok := ls.requestApproval(ctx, askRequest(ctx, questions), ctx.Done())
+			answer, ok := ls.requestApproval(ctx, serverapi.ApprovalRequest{Kind: serverapi.ApprovalKindAsk, CallId: toolCallID(ctx), Questions: questions}, ctx.Done())
 			if !ok {
 				// A nil ctx error here means the session was torn down, not that the
 				// user dismissed the prompt, which is what an empty answer reports.
