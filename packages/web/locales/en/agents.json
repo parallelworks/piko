@@ -164,6 +164,33 @@
     "shortAccount": "Account",
     "fiveHourColumn": "5h used",
     "weekColumn": "Week used",
-    "resetsIn": "Resets in {time}"
+    "resetsIn": "Resets in {time}",
+    "addAccount": "Add account",
+    "signIn": "Sign in",
+    "signInTitle": "Sign in to Claude Code",
+    "profileOnHost": "{account} on {host}",
+    "accountName": "Account name",
+    "accountNameHelp": "Use 1–64 letters, numbers, dots, @, hyphens or underscores. This is a local label for the account.",
+    "invalidAccountName": "Choose a name with 1–64 letters, numbers, dots, @, hyphens or underscores. A single dot or two dots cannot be used as a name.",
+    "continueSignIn": "Continue to sign in",
+    "backToAccounts": "Back to accounts",
+    "loginStaysOnHost": "Your Claude Code login stays on {host}.",
+    "loadingTerminal": "Loading sign-in terminal…",
+    "signInTerminal": "Claude Code sign-in terminal",
+    "startingSignIn": "Starting sign-in…",
+    "signInInstructions": "Open Claude’s link below and follow its prompts. If Claude gives you a code, paste it into the terminal. Your login stays on {host}.",
+    "inputTooLong": "This paste is too large. Paste only the verification code.",
+    "terminalTruncated": "Earlier terminal output is no longer available.",
+    "reconnectSignIn": "Reconnect",
+    "retrySignIn": "Try again",
+    "cancelSignIn": "Cancel sign-in",
+    "signInStatus": {
+      "running": "Follow the prompts in the terminal.",
+      "checking": "Verifying sign-in…",
+      "signed_in": "Signed in as {email}. Select an account to use it.",
+      "failed": "Sign-in could not be verified. Check the terminal output and try again.",
+      "canceled": "Sign-in was canceled.",
+      "expired": "Sign-in expired. Try again."
+    }
   }
 }

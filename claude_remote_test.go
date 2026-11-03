@@ -117,3 +117,21 @@ func TestClaudeAccountsRequireInstallationOnDaemonHost(t *testing.T) {
 		t.Fatalf("installed Claude account names: %v", err)
 	}
 }
+
+func TestClaudeModelsForSignedOutAccountAskForSignIn(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	t.Setenv("PW_CLAUDE_AUTH_SIGNED_OUT", "1")
+	noSaveErr(t, settings.SaveCodeRemoteStart(true))
+	for _, remoteUser := range []string{"", "owner"} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/claude-code/models?account=default", nil)
+		if remoteUser != "" {
+			req.Header.Set("X-PW-User", remoteUser)
+		}
+		recorder := httptest.NewRecorder()
+		rig.server.handler().ServeHTTP(recorder, req)
+		if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), `"code":"claude_sign_in_required"`) {
+			t.Fatalf("remote user %q: status %d: %s", remoteUser, recorder.Code, recorder.Body)
+		}
+	}
+}

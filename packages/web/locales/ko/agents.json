@@ -164,6 +164,33 @@
     "shortAccount": "계정",
     "fiveHourColumn": "5시간 사용량",
     "weekColumn": "주간 사용량",
-    "resetsIn": "{time} 후 초기화"
+    "resetsIn": "{time} 후 초기화",
+    "addAccount": "계정 추가",
+    "signIn": "로그인",
+    "signInTitle": "Claude Code에 로그인",
+    "profileOnHost": "{host}의 {account}",
+    "accountName": "계정 이름",
+    "accountNameHelp": "영문자, 숫자, 점, @, 하이픈 또는 밑줄 1–64자를 사용하세요. 이 이름은 계정의 로컬 표시 이름입니다.",
+    "invalidAccountName": "영문자, 숫자, 점, @, 하이픈 또는 밑줄 1–64자로 이름을 지정하세요. 점 하나 또는 두 개만으로 된 이름은 사용할 수 없습니다.",
+    "continueSignIn": "로그인 계속",
+    "backToAccounts": "계정으로 돌아가기",
+    "loginStaysOnHost": "Claude Code 로그인 정보는 {host}에 저장됩니다.",
+    "loadingTerminal": "로그인 터미널 로딩 중…",
+    "signInTerminal": "Claude Code 로그인 터미널",
+    "startingSignIn": "로그인 시작 중…",
+    "signInInstructions": "아래 Claude 링크를 열고 안내를 따르세요. Claude가 코드를 제공하면 터미널에 붙여넣으세요. 로그인 정보는 {host}에 저장됩니다.",
+    "inputTooLong": "붙여넣은 내용이 너무 깁니다. 인증 코드만 붙여넣으세요.",
+    "terminalTruncated": "이전 터미널 출력은 더 이상 사용할 수 없습니다.",
+    "reconnectSignIn": "다시 연결",
+    "retrySignIn": "다시 시도",
+    "cancelSignIn": "로그인 취소",
+    "signInStatus": {
+      "running": "터미널의 안내를 따르세요.",
+      "checking": "로그인 확인 중…",
+      "signed_in": "{email} 계정으로 로그인했습니다. 사용할 계정을 선택하세요.",
+      "failed": "로그인을 확인할 수 없습니다. 터미널 출력을 확인하고 다시 시도하세요.",
+      "canceled": "로그인이 취소되었습니다.",
+      "expired": "로그인이 만료되었습니다. 다시 시도하세요."
+    }
   }
 }

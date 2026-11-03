@@ -22,6 +22,7 @@ var (
 	ClaudeLoginScope       = define("claude_login_scope", http.StatusConflict, "Claude Code sign-in already running", "This account has a sign-in running in another session. Finish or cancel it there first.")
 	ClaudeLoginInvalid     = define("claude_login_invalid", http.StatusUnprocessableEntity, "Invalid Claude Code sign-in request", "Use an account name of 1–64 letters, numbers, dots, @, hyphens or underscores, excluding the names \".\" and \"..\". Terminal input is limited to 4096 bytes and its size to 1–500 columns and 1–200 rows.")
 	ClaudeLoginFinished    = define("claude_login_finished", http.StatusConflict, "Claude Code sign-in finished", "This sign-in has finished. Refresh the accounts or start sign-in again.")
+	ClaudeSignInRequired   = define("claude_sign_in_required", http.StatusConflict, "Claude Code not signed in", "The Claude Code account is not signed in on this computer. Sign in to it from the Claude Code accounts, or with /claude-code in pw code there.")
 	ClaudeDisabled         = define("claude_disabled", http.StatusForbidden, "Claude Code disabled", "The organization disabled Claude Code through managed settings. Use an approved platform or inference endpoint model.")
 	AboveRemoteCeiling     = define("above_remote_ceiling", http.StatusForbidden, "Above the remote permission ceiling",
 		"The session runs, or would run, with permissions wider than a remote origin may drive. Continue it on the machine hosting it.")

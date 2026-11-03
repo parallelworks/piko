@@ -717,6 +717,8 @@ func mapSessionErr(err error) error {
 		return problems.LiveElsewhere.New(msgLeaseHeld).WithCause(err)
 	case errors.Is(err, errSessionClosed):
 		return problem.Status(http.StatusConflict, msgSessionClosed).WithCause(err)
+	case errors.Is(err, claudecode.ErrSignInRequired):
+		return claudeSignInErr(err)
 	case errors.Is(err, errSessionArchived):
 		return problems.SessionArchived.New(msgSessionArchived).WithCause(err)
 	// A torn first write leaves a transcript with no header: a caller problem
@@ -729,6 +731,13 @@ func mapSessionErr(err error) error {
 	// tunnel lands.
 	if _, ok := errors.AsType[*fs.PathError](err); ok {
 		return problem.Status(http.StatusInternalServerError, "cannot read the session store").WithCause(err)
+	}
+	return err
+}
+
+func claudeSignInErr(err error) error {
+	if errors.Is(err, claudecode.ErrSignInRequired) {
+		return problems.ClaudeSignInRequired.New(msgClaudeSignInRequired).WithCause(err)
 	}
 	return err
 }

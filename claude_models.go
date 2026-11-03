@@ -156,7 +156,7 @@ func (s *appServer) registerModelRoutes(api huma.API) {
 		}
 		models, err := s.claudeModels.forAccount(account).loadConfig(ctx, in.Refresh, cfg)
 		if err != nil {
-			return nil, err
+			return nil, claudeSignInErr(err)
 		}
 		return &output{Body: models}, nil
 	})
@@ -179,7 +179,7 @@ func (s *appServer) registerModelRoutes(api huma.API) {
 		}
 		models, err := ls.agent.claudeAccountModels(ctx, input.Refresh, account)
 		if err != nil {
-			return nil, err
+			return nil, claudeSignInErr(err)
 		}
 		ls.maybeEmitState()
 		return &output{Body: models}, nil

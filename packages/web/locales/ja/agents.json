@@ -164,6 +164,33 @@
     "shortAccount": "アカウント",
     "fiveHourColumn": "5時間の使用量",
     "weekColumn": "週間の使用量",
-    "resetsIn": "リセット: {time}"
+    "resetsIn": "リセット: {time}",
+    "addAccount": "アカウントを追加",
+    "signIn": "ログイン",
+    "signInTitle": "Claude Code にログイン",
+    "profileOnHost": "{host} 上の {account}",
+    "accountName": "アカウント名",
+    "accountNameHelp": "英数字、ピリオド、@、ハイフン、アンダースコアの 1–64 文字を使用します。これはアカウントのローカル名です。",
+    "invalidAccountName": "英数字、ピリオド、@、ハイフン、アンダースコアの 1–64 文字で名前を指定してください。ピリオド 1 つまたは 2 つだけの名前は使用できません。",
+    "continueSignIn": "ログインに進む",
+    "backToAccounts": "アカウントに戻る",
+    "loginStaysOnHost": "Claude Code のログイン情報は {host} に保存されます。",
+    "loadingTerminal": "ログイン端末を読み込み中…",
+    "signInTerminal": "Claude Code ログイン端末",
+    "startingSignIn": "ログインを開始中…",
+    "signInInstructions": "下の Claude のリンクを開き、案内に従ってください。Claude がコードを表示したら、端末に貼り付けます。ログイン情報は {host} に保存されます。",
+    "inputTooLong": "貼り付ける内容が長すぎます。確認コードのみを貼り付けてください。",
+    "terminalTruncated": "以前の端末出力は利用できなくなりました。",
+    "reconnectSignIn": "再接続",
+    "retrySignIn": "再試行",
+    "cancelSignIn": "ログインをキャンセル",
+    "signInStatus": {
+      "running": "端末の案内に従ってください。",
+      "checking": "ログインを確認中…",
+      "signed_in": "{email} としてログインしました。使用するアカウントを選択してください。",
+      "failed": "ログインを確認できませんでした。端末出力を確認して再試行してください。",
+      "canceled": "ログインはキャンセルされました。",
+      "expired": "ログインの有効期限が切れました。再試行してください。"
+    }
   }
 }

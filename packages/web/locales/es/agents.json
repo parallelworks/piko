@@ -164,6 +164,33 @@
     "shortAccount": "Cuenta",
     "fiveHourColumn": "Uso de 5 h",
     "weekColumn": "Uso semanal",
-    "resetsIn": "Reinicio: {time}"
+    "resetsIn": "Reinicio: {time}",
+    "addAccount": "Añadir cuenta",
+    "signIn": "Iniciar sesión",
+    "signInTitle": "Iniciar sesión en Claude Code",
+    "profileOnHost": "{account} en {host}",
+    "accountName": "Nombre de la cuenta",
+    "accountNameHelp": "Usa de 1 a 64 letras, números, puntos, @, guiones o guiones bajos. Es una etiqueta local para la cuenta.",
+    "invalidAccountName": "Elige un nombre de 1 a 64 letras, números, puntos, @, guiones o guiones bajos. No se puede usar un punto o dos puntos como nombre.",
+    "continueSignIn": "Continuar al inicio de sesión",
+    "backToAccounts": "Volver a las cuentas",
+    "loginStaysOnHost": "Tu inicio de sesión de Claude Code se guarda en {host}.",
+    "loadingTerminal": "Cargando el terminal de inicio de sesión…",
+    "signInTerminal": "Terminal de inicio de sesión de Claude Code",
+    "startingSignIn": "Iniciando sesión…",
+    "signInInstructions": "Abre el enlace de Claude de abajo y sigue sus indicaciones. Si Claude te da un código, pégalo en el terminal. El inicio de sesión se guarda en {host}.",
+    "inputTooLong": "El texto pegado es demasiado largo. Pega solo el código de verificación.",
+    "terminalTruncated": "La salida anterior del terminal ya no está disponible.",
+    "reconnectSignIn": "Reconectar",
+    "retrySignIn": "Volver a intentar",
+    "cancelSignIn": "Cancelar inicio de sesión",
+    "signInStatus": {
+      "running": "Sigue las indicaciones del terminal.",
+      "checking": "Verificando el inicio de sesión…",
+      "signed_in": "Sesión iniciada como {email}. Selecciona una cuenta para usarla.",
+      "failed": "No se pudo verificar el inicio de sesión. Revisa la salida del terminal y vuelve a intentarlo.",
+      "canceled": "Se canceló el inicio de sesión.",
+      "expired": "El inicio de sesión ha caducado. Vuelve a intentarlo."
+    }
   }
 }

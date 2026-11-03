@@ -1135,15 +1135,16 @@ func (s *appServer) adopt(id string, req serverapi.CreateSessionRequest, remote 
 }
 
 const (
-	msgSessionNotFound    = "session not found"
-	msgSessionClosed      = "session is no longer live"
-	msgSessionArchived    = "session is archived; open it from the resume picker to restore it"
-	msgRemoteControlOff   = "remote control is off for this session; run /rc on the machine hosting it"
-	msgRemoteStartOff     = "starting sessions from a remote origin is off on this machine; turn on \"Allow remote session start\" under /settings in pw code there"
-	msgRemoteControlLocal = "remote control can only be changed from the machine hosting the session"
-	msgInvalidSessionId   = "invalid session id"
-	msgQueueFull          = "too many messages queued on this session"
-	msgApprovalResolved   = "approval not found or already answered"
+	msgSessionNotFound      = "session not found"
+	msgSessionClosed        = "session is no longer live"
+	msgSessionArchived      = "session is archived; open it from the resume picker to restore it"
+	msgRemoteControlOff     = "remote control is off for this session; run /rc on the machine hosting it"
+	msgClaudeSignInRequired = "Claude Code is not signed in; open /claude-code and press l to sign in"
+	msgRemoteStartOff       = "starting sessions from a remote origin is off on this machine; turn on \"Allow remote session start\" under /settings in pw code there"
+	msgRemoteControlLocal   = "remote control can only be changed from the machine hosting the session"
+	msgInvalidSessionId     = "invalid session id"
+	msgQueueFull            = "too many messages queued on this session"
+	msgApprovalResolved     = "approval not found or already answered"
 )
 
 var (
