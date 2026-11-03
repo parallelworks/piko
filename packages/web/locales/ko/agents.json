@@ -141,7 +141,7 @@
   },
   "claude": {
     "disabled": "조직에서 Claude Code를 비활성화했습니다. 승인된 플랫폼 모델 또는 추론 엔드포인트 모델을 사용하세요.",
-    "notInstalled": "이 에이전트 호스트에 Claude Code가 설치되어 있지 않습니다. /claude-code를 사용하려면 Claude Code를 설치하고 데몬의 PATH에서 claude를 사용할 수 있도록 하세요.",
+    "notInstalled": "이 에이전트 호스트에 Claude Code가 설치되어 있지 않습니다. /claude-code를 사용하려면 공식 설치 프로그램으로 Claude Code를 설치하거나 데몬의 PATH에서 claude를 사용할 수 있도록 하세요.",
     "models": "Claude 구독",
     "loadingModels": "Claude 모델을 불러오는 중…",
     "refreshModels": "모델 새로 고침",

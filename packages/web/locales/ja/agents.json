@@ -141,7 +141,7 @@
   },
   "claude": {
     "disabled": "組織により Claude Code が無効になっています。承認済みのプラットフォームモデルまたは推論エンドポイントのモデルを使用してください。",
-    "notInstalled": "このエージェントホストに Claude Code がインストールされていません。/claude-code を使うには、インストールしてデーモンの PATH で claude を利用できるようにしてください。",
+    "notInstalled": "このエージェントホストに Claude Code がインストールされていません。/claude-code を使うには、公式インストーラーでインストールするか、デーモンの PATH で claude を利用できるようにしてください。",
     "models": "Claude サブスクリプション",
     "loadingModels": "Claude モデルを読み込み中…",
     "refreshModels": "モデルを更新",

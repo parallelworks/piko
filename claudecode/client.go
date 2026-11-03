@@ -228,7 +228,7 @@ func runtimeSettings(cfg Config) map[string]any {
 }
 
 func command(ctx context.Context, cfg Config, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, cfg.Binary, args...)
+	cmd := exec.CommandContext(ctx, executable(cfg.Binary), args...)
 	cmd.Dir, cmd.Env = cfg.Workspace, environment(cfg)
 	procgroup.Set(cmd)
 	cmd.Cancel = func() error { return procgroup.Interrupt(cmd) }
@@ -266,11 +266,30 @@ type AuthStatus struct {
 	SubscriptionType string `json:"subscriptionType"`
 }
 
-var ErrNotInstalled = errors.New("Claude Code is required; install it on the session host and make 'claude' available on the daemon's PATH")
+var ErrNotInstalled = errors.New("Claude Code is required; install it on the session host with the official installer or make 'claude' available on the daemon's PATH")
 
 func Installed() bool {
-	_, err := exec.LookPath("claude")
+	_, err := exec.LookPath(executable("claude"))
 	return err == nil
+}
+
+// executable falls back to the official installer's ~/.local/bin, which a bridge- or service-started daemon's PATH lacks.
+func executable(name string) string {
+	if name != "claude" {
+		return name
+	}
+	if _, err := exec.LookPath(name); err == nil {
+		return name
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return name
+	}
+	installed, err := exec.LookPath(filepath.Join(home, ".local", "bin", name))
+	if err != nil {
+		return name
+	}
+	return installed
 }
 
 var ErrSignInRequired = errors.New("Claude Code is not signed in; open /claude-code and press l to sign in")

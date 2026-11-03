@@ -141,7 +141,7 @@
   },
   "claude": {
     "disabled": "Claude Code is disabled by your organization. Use an approved platform or inference endpoint model.",
-    "notInstalled": "Claude Code is not installed on this agent host. Install it and make claude available on the daemon’s PATH to use /claude-code.",
+    "notInstalled": "Claude Code is not installed on this agent host. Install it with the official installer, or make claude available on the daemon’s PATH, to use /claude-code.",
     "models": "Claude subscription",
     "loadingModels": "Loading Claude models…",
     "refreshModels": "Refresh models",

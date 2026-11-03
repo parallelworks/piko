@@ -141,7 +141,7 @@
   },
   "claude": {
     "disabled": "您的组织已禁用 Claude Code。请使用获批的平台模型或推理端点模型。",
-    "notInstalled": "此代理主机未安装 Claude Code。要使用 /claude-code，请先安装，并确保守护进程的 PATH 中可以找到 claude。",
+    "notInstalled": "此代理主机未安装 Claude Code。要使用 /claude-code，请使用官方安装程序安装，或确保守护进程的 PATH 中可以找到 claude。",
     "models": "Claude 订阅",
     "loadingModels": "正在加载 Claude 模型…",
     "refreshModels": "刷新模型",

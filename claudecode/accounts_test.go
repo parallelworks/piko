@@ -3,6 +3,7 @@ package claudecode
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -83,5 +84,46 @@ func TestMissingTranscriptNeverStartsANewConversation(t *testing.T) {
 	cfg := Config{Binary: "must-not-execute", Resume: true, TranscriptPath: filepath.Join(t.TempDir(), "missing.jsonl")}
 	if err := runCLI(t.Context(), cfg, "continue", func(Event) error { return nil }); err == nil || !strings.Contains(err.Error(), "transcript is unavailable") {
 		t.Fatalf("missing history did not fail before launch: %v", err)
+	}
+}
+
+func TestOfficialInstallIsFoundWithoutClaudeOnPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fixture is a shell script")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("PATH", "/usr/bin:/bin")
+	if Installed() {
+		t.Fatal("found Claude before it was installed")
+	}
+	bin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nprintf '%s\\n' '{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"email\":\"a@example.com\"}'\n"
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !Installed() {
+		t.Fatal("did not find the official install")
+	}
+	status, err := SubscriptionStatus(t.Context(), Config{})
+	if err != nil || !status.LoggedIn || status.Email != "a@example.com" {
+		t.Fatalf("status=%+v err=%v", status, err)
+	}
+	login, err := LoginCommand(t.Context(), "work")
+	if err != nil || login.Path != filepath.Join(bin, "claude") {
+		t.Fatalf("login=%v err=%v", login, err)
+	}
+	onPath := t.TempDir()
+	if err := os.WriteFile(filepath.Join(onPath, "claude"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", onPath+string(os.PathListSeparator)+"/usr/bin:/bin")
+	login, err = LoginCommand(t.Context(), "work")
+	if err != nil || login.Path != filepath.Join(onPath, "claude") {
+		t.Fatalf("the copy on PATH did not take precedence: login=%v err=%v", login, err)
 	}
 }

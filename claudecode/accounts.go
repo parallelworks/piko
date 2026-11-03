@@ -90,7 +90,7 @@ func LoginCommand(ctx context.Context, name string) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, "claude", "auth", "login")
+	cmd := exec.CommandContext(ctx, executable("claude"), "auth", "login")
 	cmd.Env = environment(cfg)
 	return cmd, nil
 }

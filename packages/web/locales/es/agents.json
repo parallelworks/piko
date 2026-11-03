@@ -141,7 +141,7 @@
   },
   "claude": {
     "disabled": "Tu organización ha deshabilitado Claude Code. Usa un modelo de plataforma o de un endpoint de inferencia aprobado.",
-    "notInstalled": "Claude Code no está instalado en este host de agente. Instálalo y asegúrate de que claude esté disponible en el PATH del daemon para usar /claude-code.",
+    "notInstalled": "Claude Code no está instalado en este host de agente. Instálalo con el instalador oficial o asegúrate de que claude esté disponible en el PATH del daemon para usar /claude-code.",
     "models": "Suscripción a Claude",
     "loadingModels": "Cargando modelos de Claude…",
     "refreshModels": "Actualizar modelos",
