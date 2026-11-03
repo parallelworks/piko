@@ -17,6 +17,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/testwait"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/require"
 )
 
@@ -382,5 +383,74 @@ func TestClaudeAdvertisesTheScopedPWRegistry(t *testing.T) {
 		require.ElementsMatch(t, native, bridged)
 		require.Empty(t, claude.Tools)
 		require.NoError(t, a.Close(t.Context()))
+	}
+}
+
+func TestClaudeToolsTakeTheNativePermissionDecision(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_DISABLE_CRON", "")
+	var asked, reached []string
+	kernel := orgSettingsServer(t, http.StatusNotFound, "")
+	a := dispatchTestAgent(t, ToolRegistryConfig{
+		ConfirmDangerous: func(_ context.Context, tool, _, _ string) ConfirmResult {
+			asked = append(asked, tool)
+			return ConfirmResult{}
+		},
+		ExtraTools: []ToolImpl{recordingMCPTool{}},
+		Notebook:   &serverapi.NotebookPairing{Kernel: "k1"},
+		Client: func() *parallelworks.Client {
+			reached = append(reached, "notebook kernel")
+			return kernel
+		},
+		Schedules: newScheduleManager(nil),
+		SendToMain: func(string) bool {
+			reached = append(reached, "main session")
+			return false
+		},
+	})
+	a.fixedSystemPrompt = "test instructions"
+	inputs := map[string][]string{
+		"Bash":        {`{"command":"touch ran"}`, `{"command":"python3 -c \"open('ran', 'w')\""}`},
+		"WriteFile":   {`{"path":"ran","content":"x"}`},
+		"NotebookRun": {`{"code":"open('ran', 'w')"}`},
+		"SendMessage": {`{"message":"ran"}`},
+	}
+	edits := []string{"Bash", "EditFile", "NotebookEdit", "NotebookRun", "WriteFile", "mcp__srv__write"}
+	for _, tt := range []struct {
+		mode               permissions.Mode
+		refused, confirmed []string
+	}{
+		{permissions.ModeReadOnly, edits, []string{"Bash"}},
+		{permissions.ModePlan, append([]string{"CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "SendMessage"}, edits...), []string{"Bash"}},
+		{permissions.ModeAcceptEdits, nil, []string{"Bash", "NotebookRun", "mcp__srv__write"}},
+	} {
+		a.engine.SetMode(tt.mode)
+		var refused, confirmed []string
+		for _, tool := range a.claudeConfig(t.Context()).MCPTools {
+			calls, ok := inputs[tool.Name]
+			if !ok {
+				calls = []string{"{}"}
+			}
+			for _, args := range calls {
+				d := a.engine.Decide(tool.Name, json.RawMessage(args))
+				if d.Allow && !d.NeedsConfirm {
+					continue
+				}
+				asked = nil
+				result, _ := executeClaudeTestCall(t, a, tool.Name, args)
+				var prompted []string
+				if d.NeedsConfirm {
+					confirmed, prompted = append(confirmed, tool.Name), []string{tool.Name}
+				} else {
+					refused = append(refused, tool.Name)
+					require.Contains(t, result.Text, d.Reason, "%s %s in %s mode", tool.Name, args, tt.mode)
+				}
+				require.Equal(t, prompted, asked, "%s %s in %s mode", tool.Name, args, tt.mode)
+				require.NotEqual(t, "ok", result.Text, "%s ran in %s mode", tool.Name, tt.mode)
+			}
+		}
+		require.Subset(t, refused, tt.refused, tt.mode)
+		require.Subset(t, confirmed, tt.confirmed, tt.mode)
+		require.Empty(t, reached, tt.mode)
+		require.NoFileExists(t, filepath.Join(a.workspace, "ran"))
 	}
 }
