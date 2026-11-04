@@ -185,7 +185,7 @@ func TestRenderMarkdownSeparatesColorSchemes(t *testing.T) {
 	if want := renderWith(newRenderer(markdownStyle(true), 60), body, 60); dark != want {
 		t.Fatal("dark markdown differs from a fresh renderer")
 	}
-	if want := renderWith(newRenderer(thinkingMarkdownStyle(true), 60), body, 60); darkThinking != want {
+	if want := renderThinkingWith(newRenderer(thinkingMarkdownStyle(true), 60), body, 60); darkThinking != want {
 		t.Fatal("dark thinking differs from a fresh renderer")
 	}
 	mdDark = false

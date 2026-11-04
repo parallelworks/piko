@@ -1713,8 +1713,8 @@ func TestFSRunningLongCommandIsExpandable(t *testing.T) {
 	}
 }
 
-// dimSGR is what lipgloss emits for color 8 — bright black, not 38;5;8.
-const dimSGR = "\x1b[90m"
+// dimSGR is dim text's faint fallback, which tests get: they never detect the terminal's colors.
+const dimSGR = "\x1b[2m"
 
 // Dimming the whole row would leave the words in the gutter color and let it
 // bleed back in after each bold run.

@@ -1,14 +1,14 @@
 [94m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[m
 
   [1;94mPermission approval required[m
-  [90mTool          [mBash
-  [90mMode          [maccept-edits
-  [90mReason        [mrecursive/force delete
-  [90mCommand       [mrm -rf build
+  [2mTool          [mBash
+  [2mMode          [maccept-edits
+  [2mReason        [mrecursive/force delete
+  [2mCommand       [mrm -rf build
 
   [94m❯ [m[94mYes, allow this command[m
-  [90m  No, deny this command[m
-  [90m  No, and provide feedback to the agent[m
+  [2m  No, deny this command[m
+  [2m  No, and provide feedback to the agent[m
 
-  [90m↑/↓ navigate · enter select · esc deny[m
+  [2m↑/↓ navigate · enter select · esc deny[m
   [38;2;250;225;177mme:test/model[m

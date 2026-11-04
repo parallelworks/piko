@@ -66,6 +66,10 @@ func baseTextInput() textinput.Model {
 	styles.Cursor.Blink = false // match the composer, whose cursor never actually blinks
 	styles.Focused.Prompt = lipgloss.NewStyle()
 	styles.Blurred.Prompt = lipgloss.NewStyle()
+	styles.Focused.Placeholder, styles.Blurred.Placeholder = dimStyle, dimStyle
+	styles.Focused.Suggestion, styles.Blurred.Suggestion = dimStyle, dimStyle
+	styles.Blurred.Text = dimStyle
+	styles.Cursor.Color = nil
 	ti.SetStyles(styles)
 	ti.Focus()
 	return ti

@@ -37,7 +37,6 @@ var (
 		copy:    key.NewBinding(key.WithKeys("c")),
 		copyURL: key.NewBinding(key.WithKeys("u")),
 	}
-	signInCodeStyle = searchBoxStyle.Inherit(accentStyle).Bold(true).Padding(0, 2)
 )
 
 type authResultMsg struct {

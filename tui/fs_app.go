@@ -127,8 +127,6 @@ func newSpinner() spinner.Model {
 }
 
 func NewFullscreenModel(cfg Config) FSModel {
-	DetectColorScheme()
-
 	ta := newInputTextarea()
 
 	vp := viewport.New()

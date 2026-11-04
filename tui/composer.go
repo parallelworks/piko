@@ -48,10 +48,13 @@ func newTextarea(minHeight, maxHeight int) textarea.Model {
 	ta.MaxHeight = maxHeight
 	// A legacy terminal can't distinguish shift+enter from enter, so ctrl+j and alt+enter are fallbacks.
 	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
-	// The default cursor-line background is a hardcoded ANSI block that's illegible on light or custom terminal palettes.
+	// The defaults hardcode ANSI grays that are illegible on light or custom terminal palettes.
 	styles := textarea.DefaultStyles(mdDark)
 	styles.Focused.CursorLine = styles.Focused.CursorLine.UnsetBackground()
-	styles.Blurred.CursorLine = styles.Blurred.CursorLine.UnsetBackground()
+	styles.Blurred.CursorLine, styles.Blurred.Text = dimStyle, dimStyle
+	styles.Focused.Placeholder, styles.Blurred.Placeholder = dimStyle, dimStyle
+	styles.Focused.Prompt, styles.Blurred.Prompt = plainStyle, plainStyle
+	styles.Cursor.Color = nil
 	ta.SetStyles(styles)
 	ta.Focus()
 	return ta

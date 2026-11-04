@@ -1,6 +1,10 @@
 package tui
 
-import "charm.land/lipgloss/v2"
+import (
+	"image/color"
+
+	"charm.land/lipgloss/v2"
+)
 
 // pickerPointer marks the highlighted row in the interactive pickers;
 // pickerNoPointer keeps unselected rows aligned (both two columns wide).
@@ -16,15 +20,9 @@ var (
 	toolNameStyle    = lipgloss.NewStyle().Bold(true)
 	toolDotStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("4")) // blue status dot
 	stepDotStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("6")) // cyan, like auto mode
-	toolGutterStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	toolArgsStyle    = lipgloss.NewStyle() // header args share the label's color: one line, one weight
-	toolResultStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	toolArgsStyle    = lipgloss.NewStyle()                                 // header args share the label's color: one line, one weight
 	errorStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("1")).Bold(true)
 	warnStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("3")).Bold(true) // yellow — non-fatal warnings
-	dimStyle         = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	thinkingStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("8")).Italic(true)
-	todoDoneStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("8")).Strikethrough(true) // label only; the tick stays unscored
-	statusBarStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	jumpPillStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Background(lipgloss.Color("8"))
 	slashCmdStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Bold(true)
 	shellPrefixStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("5")).Bold(true) // magenta ! shell prompt
@@ -54,12 +52,8 @@ var (
 	dangerBoxStyle = centerDialogStyle.BorderForeground(lipgloss.Color("1"))
 
 	// Full-width bordered search input shared by the footer pickers. Focused shows
-	// an accent border matching the panel rule; blurred dims to signal that focus
-	// has moved to the row list.
-	searchBoxStyle = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("8")).
-			Padding(0, 1)
+	// an accent border matching the panel rule; blurred (searchBoxStyle) dims to
+	// signal that focus has moved to the row list.
 	searchBoxFocusedStyle = lipgloss.NewStyle().
 				Border(lipgloss.RoundedBorder()).
 				BorderForeground(lipgloss.Color("12")).
@@ -68,7 +62,29 @@ var (
 	// Border around a decided plan in the transcript: the same accent box as a
 	// focused field, so it reads as the object the approval pane showed.
 	planBoxStyle = searchBoxFocusedStyle
+
+	// Secondary text, in the muted color DetectColorScheme derives from the terminal's own colors.
+	dimStyle, toolGutterStyle, toolResultStyle, statusBarStyle    lipgloss.Style
+	thinkingStyle, todoDoneStyle, searchBoxStyle, signInCodeStyle lipgloss.Style
+	mutedFg                                                       color.Color
 )
+
+func init() { setMutedColor(nil) }
+
+// setMutedColor styles secondary text in c, or faint when the terminal's colors are unknown.
+// Never ANSI bright black: palettes like Solarized make it the background color.
+func setMutedColor(c color.Color) {
+	text, border := lipgloss.NewStyle().Faint(true), lipgloss.Color("8") // a border can't be faint
+	if c != nil {
+		text, border = lipgloss.NewStyle().Foreground(c), c
+	}
+	mutedFg = c
+	dimStyle, toolGutterStyle, toolResultStyle, statusBarStyle = text, text, text, text
+	thinkingStyle = text.Italic(true)
+	todoDoneStyle = text.Strikethrough(true) // label only; the tick stays unscored
+	searchBoxStyle = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(border).Padding(0, 1)
+	signInCodeStyle = searchBoxStyle.Inherit(accentStyle).Bold(true).Padding(0, 2)
+}
 
 // rowMarker is a list row's cursor marker, blank on the other rows to keep them aligned.
 func rowMarker(selected bool) string {

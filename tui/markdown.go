@@ -8,7 +8,8 @@ import (
 	"charm.land/glamour/v2"
 	"charm.land/glamour/v2/ansi"
 	"charm.land/glamour/v2/styles"
-	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
+	uv "github.com/charmbracelet/ultraviolet"
 	xansi "github.com/charmbracelet/x/ansi"
 )
 
@@ -19,16 +20,21 @@ var (
 	thinkingRenderer      *glamour.TermRenderer
 	thinkingRendererWidth int
 	thinkingRendererDark  bool
-	mdDark                bool
+	// mdDark assumes dark until DetectColorScheme hears otherwise, as lipgloss does.
+	mdDark = true
 )
 
 // trailingPad strips glamour's per-line padding (individually ANSI-wrapped spaces that bleed into adjacent printed lines).
 var trailingPad = regexp.MustCompile(`(?:\x1b\[[0-9;]*m|[ \t])+$`)
 
-// DetectColorScheme queries the terminal for dark/light background.
-// Must be called BEFORE starting the BubbleTea program.
+// DetectColorScheme reads the terminal's colors for the light/dark theme and the muted text color.
+// Call it once, before anything renders: styles built earlier keep the defaults.
 func DetectColorScheme() {
-	mdDark = lipgloss.HasDarkBackground(os.Stdin, os.Stdout)
+	fg, bg := terminalColors(os.Stdin, os.Stdout)
+	mdDark = uv.BackgroundColorEvent{Color: bg}.IsDark()
+	if profile := colorprofile.Detect(os.Stdout, os.Environ()); profile >= colorprofile.ANSI256 {
+		setMutedColor(mutedColor(fg, bg, profile))
+	}
 }
 
 // bandSGR follows the terminal's background so the band never renders dark-on-dark.
@@ -75,10 +81,14 @@ func markdownStyle(dark bool) ansi.StyleConfig {
 
 func thinkingMarkdownStyle(dark bool) ansi.StyleConfig {
 	cfg := markdownStyle(dark)
-	gray := "8"
+	var muted *string
+	if mutedFg != nil {
+		hex := hexColor(mutedFg)
+		muted = &hex
+	}
 	italic := true
 	mute := func(p *ansi.StylePrimitive) {
-		p.Color = &gray
+		p.Color = muted
 		p.BackgroundColor = nil
 	}
 	for _, b := range []*ansi.StyleBlock{
@@ -182,7 +192,27 @@ func renderMarkdownUncached(content string, width int) string {
 }
 
 func renderThinkingUncached(content string, width int) string {
-	return renderWith(getThinkingRenderer(width), content, width)
+	return renderThinkingWith(getThinkingRenderer(width), content, width)
+}
+
+func renderThinkingWith(r *glamour.TermRenderer, content string, width int) string {
+	out := renderWith(r, content, width)
+	if mutedFg == nil {
+		out = faintSGR(out)
+	}
+	return out
+}
+
+var sgrSeq = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+// faintSGR adds faint to every SGR that sets attributes, since glamour ignores StylePrimitive.Faint.
+func faintSGR(s string) string {
+	return sgrSeq.ReplaceAllStringFunc(s, func(seq string) string {
+		if seq == "\x1b[m" || seq == "\x1b[0m" {
+			return seq
+		}
+		return "\x1b[2;" + seq[len("\x1b["):]
+	})
 }
 
 func renderWith(r *glamour.TermRenderer, content string, width int) string {

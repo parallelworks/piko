@@ -7,17 +7,17 @@
     1. Sidebar navigation
   [94m❯ [m[94m2. Top tabs[m
     3. Single page
-  [90m┌──────────────────────────────────────┐[m
-  [90m│ [m[38;5;252;1mTabs[m[38;5;252m across the top, with the charts[0m[0m[90m │[m
-  [90m│ [m[38;5;252mbelow:[0m[0m                              [90m │[m
-  [90m│ [m[0m                                    [90m │[m
-  [90m│ [m[38;5;252m• [m[38;5;252mOverview[0m[0m                          [90m │[m
-  [90m│ [m[38;5;252m• [m[38;5;252mCosts[0m[0m                             [90m │[m
-  [90m└──────────────────────────────────────┘[m
+  [2m┌──────────────────────────────────────┐[m
+  [2m│ [m[38;5;252;1mTabs[m[38;5;252m across the top, with the charts[0m[0m[2m │[m
+  [2m│ [m[38;5;252mbelow:[0m[0m                              [2m │[m
+  [2m│ [m[0m                                    [2m │[m
+  [2m│ [m[38;5;252m• [m[38;5;252mOverview[0m[0m                          [2m │[m
+  [2m│ [m[38;5;252m• [m[38;5;252mCosts[0m[0m                             [2m │[m
+  [2m└──────────────────────────────────────┘[m
 
-  [94mNotes:[m [3;90mpress n to add notes[m
-  [90m──────────────────────────────────────────────[m
+  [94mNotes:[m [3;2mpress n to add notes[m
+  [2m──────────────────────────────────────────────[m
     4. Chat about this
 
-  [90m↑/↓ move · enter select · n add notes · esc interrupt[m
+  [2m↑/↓ move · enter select · n add notes · esc interrupt[m
   [38;2;250;225;177mme:test/model[m

@@ -45,12 +45,11 @@ func shortcutsGrid(list []shortcut, width int) string {
 	if len(list) == 0 {
 		return ""
 	}
-	keyStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("7"))
 	cells := make([]string, len(list))
 	widths := make([]int, len(list))
 	maxCell := 0
 	for i, s := range list {
-		cells[i] = keyStyle.Render(s.keys) + " " + dimStyle.Render(s.desc)
+		cells[i] = s.keys + " " + dimStyle.Render(s.desc)
 		widths[i] = lipgloss.Width(cells[i])
 		maxCell = max(maxCell, widths[i])
 	}

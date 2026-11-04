@@ -742,8 +742,8 @@ func commandPaletteDescription(cmd CustomCommand) string {
 var (
 	oneShotDotStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("4")) // blue tool dot, matching the transcript
 	oneShotNameStyle   = lipgloss.NewStyle().Bold(true)
-	oneShotGutterStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("8")) // dim gutter + result
-	oneShotArgsStyle   = lipgloss.NewStyle()                                 // header args match the label, as in the TUI
+	oneShotGutterStyle = lipgloss.NewStyle().Faint(true) // dim gutter + result
+	oneShotArgsStyle   = lipgloss.NewStyle()             // header args match the label, as in the TUI
 )
 
 // oneShotColor colorizes -p progress only when stderr is a terminal, so a
@@ -1181,6 +1181,7 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 		sessionWorkspace, untrusted = detail.Workspace, detail.WorkspaceUntrusted
 	}
 
+	tui.DetectColorScheme() // the banner below is styled once, in the detected colors
 	imageOutput := tui.NewImageOutput(os.Stdout)
 	cfg := tui.Config{
 		ImageOutput:      imageOutput,
