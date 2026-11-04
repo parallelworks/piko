@@ -66,6 +66,13 @@ export interface PwCodeHistoryItem {
   planBody?: string
   fromMain?: boolean
   pastes?: PwCodePasteView[] | null
+  images?: PwCodeImage[] | null
+}
+
+/** A preview of an image a user message carried, base64-encoded. */
+export interface PwCodeImage {
+  mime: string
+  data: string
 }
 
 /** An image the session saved, sent with the message that names its placeholder. */
@@ -155,6 +162,7 @@ export interface PwCodeStreamEvent {
   state?: PwCodeSessionState
   turnId?: string
   pastes?: PwCodePasteView[] | null
+  images?: PwCodeImage[] | null
 }
 
 export interface PwCodeSessionDetail {

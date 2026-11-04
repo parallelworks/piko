@@ -775,6 +775,90 @@ describe('pastes', () => {
   })
 })
 
+describe('images', () => {
+  const empty: TranscriptState = {
+    messages: [],
+    streaming: null,
+    cursor: 10,
+    turnEnded: false,
+    queued: [],
+    steered: [],
+    notes: [],
+    turnStartedAt: null,
+  }
+  const image = { mime: 'image/png', data: 'iVBORw0KGgo=' }
+  const shown = {
+    id: 'data:image/png;base64,iVBORw0KGgo=',
+    contentType: 'image/png',
+    size: 8,
+  }
+
+  it('shows the images a history item carried', () => {
+    const [message] = historyToMessages([
+      item('user', { text: 'look at [Image #1]', images: [image] }),
+    ])
+    expect(message?.attachments).toMatchObject([shown])
+  })
+
+  it('shows the images of a message another window sent', () => {
+    const after = applyStreamEvent(
+      empty,
+      ev(11, 'user_message', { content: '[Image #1]', images: [image] })
+    ).state
+    expect(after.messages[0]?.attachments).toMatchObject([shown])
+  })
+
+  it('adds the images to our own message when its echo arrives', () => {
+    const text = 'this one [Image #1]'
+    const sent = appendOwnMessage(empty, text, 'own-1')
+    const after = applyStreamEvent(
+      sent,
+      ev(11, 'user_message', { content: text, turnId: 't-1', images: [image] }),
+      { ownTurnIds: new Set(['t-1']) }
+    ).state
+    expect(after.messages).toHaveLength(1)
+    expect(after.messages[0]?.attachments).toMatchObject([shown])
+  })
+
+  it('shows the images of a note steered into the turn', () => {
+    const working = applyStreamEvent(
+      empty,
+      ev(11, 'chunk', { content: 'working' })
+    ).state
+    const after = applyStreamEvent(
+      working,
+      ev(12, 'user_note', { content: '[Image #1]', images: [image] })
+    ).state
+    expect(after.notes[0]?.attachments).toMatchObject([shown])
+  })
+
+  it('adds the images to our own steered note when it is handed over', () => {
+    const text = 'also [Image #1]'
+    let state = applyStreamEvent(
+      empty,
+      ev(11, 'chunk', { content: 'working' })
+    ).state
+    state = appendSteeredMessage(state, text, 'own-1')
+    state = applyStreamEvent(
+      state,
+      ev(12, 'user_note', { content: text, images: [image] }),
+      { echoOf: 'own-1' }
+    ).state
+    expect(state.notes).toMatchObject([{ id: 'own-1', attachments: [shown] }])
+  })
+
+  it('leaves out an image whose type is not an image', () => {
+    const [message] = historyToMessages([
+      item('user', {
+        text: '[Image #1] [Image #2]',
+        images: [{ mime: 'application/octet-stream', data: 'AAAA' }, image],
+      }),
+    ])
+    expect(message?.attachments).toMatchObject([shown])
+    expect(message?.attachments).toHaveLength(1)
+  })
+})
+
 describe('live turn seeding', () => {
   type Detail = Parameters<typeof initialTranscript>[0]
   const runningDetail = (

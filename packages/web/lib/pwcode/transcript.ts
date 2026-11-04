@@ -8,6 +8,7 @@ import {
   type ApprovalQuestion,
   type ApprovalQuestionAnswer,
   type ApprovalSubject,
+  type AttachmentRef,
   askQuestionsFromArgs,
   type ChatMessage,
   classifyPseudoUserMessage,
@@ -31,6 +32,7 @@ import type {
   PwCodeApprovalRequest,
   PwCodeAskQuestion,
   PwCodeHistoryItem,
+  PwCodeImage,
   PwCodeSessionDetail,
   PwCodeSessionState,
   PwCodeSessionStatus,
@@ -80,9 +82,11 @@ function userMessage(
   text: string,
   fromMain: boolean,
   id?: string,
-  pastes?: MessagePaste[] | null
+  pastes?: MessagePaste[] | null,
+  images?: PwCodeImage[] | null
 ): ChatMessage {
   const pseudo = classifyPseudoUserMessage('user', text)
+  const attachments = imageAttachments(images)
   return {
     id: id ?? synthId('u'),
     role: 'user',
@@ -90,7 +94,23 @@ function userMessage(
     ...(pseudo ? { pseudo } : {}),
     ...(fromMain ? { author: MAIN_SESSION_AUTHOR } : {}),
     ...(pastes?.length ? { pastes } : {}),
+    ...(attachments.length ? { attachments } : {}),
   }
+}
+
+/** The daemon sends a message's images inline, so each one's id is the data URL it shows from. */
+function imageAttachments(images?: PwCodeImage[] | null): AttachmentRef[] {
+  return (images ?? [])
+    .filter(image => image.mime.startsWith('image/'))
+    .map(image => ({
+      id: `data:${image.mime};base64,${image.data}`,
+      filename: '',
+      contentType: image.mime,
+      size:
+        Math.floor((image.data.length * 3) / 4) -
+        (image.data.match(/=*$/)?.[0].length ?? 0),
+      uploadedAt: '',
+    }))
 }
 
 function assistantMessage(parts: MessagePart[] = [], id?: string): ChatMessage {
@@ -346,7 +366,8 @@ export function historyToMessages(
             item.text ?? '',
             item.fromMain ?? false,
             `h-u-${index}`,
-            item.pastes
+            item.pastes,
+            item.images
           )
         )
         return
@@ -682,22 +703,27 @@ export function appendOwnMessage(
   }
 }
 
-/** The daemon decides inline or file when the turn starts, so our own copy
- *  takes the echo's word on how each paste was sent, and an echo naming none
- *  means the model got the placeholder as text. */
-function withSentPastes(
+/** An own message takes the pastes and images its echo says the model received. */
+function withSentPastesAndImages(
   messages: ChatMessage[],
   ev: PwCodeStreamEvent,
   id: string | undefined
 ): ChatMessage[] {
   const pastes = ev.pastes?.length ? ev.pastes : null
+  const attachments = imageAttachments(ev.images)
   const idx = messages.findLastIndex(m =>
     id ? m.id === id : m.role === 'user' && m.content === ev.content
   )
-  if (idx === -1 || (!pastes && !messages[idx]?.pastes?.length)) {
+  const message = messages[idx]
+  if (!message || (!pastes && !message.pastes?.length && !attachments.length)) {
     return messages
   }
-  return messages.map((m, i) => (i === idx ? { ...m, pastes } : m))
+  const sent: ChatMessage = {
+    ...message,
+    pastes,
+    ...(attachments.length ? { attachments } : {}),
+  }
+  return messages.map((m, i) => (i === idx ? sent : m))
 }
 
 /** Held apart until the daemon reports the model was handed it. */
@@ -991,7 +1017,10 @@ function takeEcho(
   ev: PwCodeStreamEvent
 ): TranscriptState {
   const placed = takeQueued(state, id, ev.content ?? '')
-  return { ...placed, messages: withSentPastes(placed.messages, ev, id) }
+  return {
+    ...placed,
+    messages: withSentPastesAndImages(placed.messages, ev, id),
+  }
 }
 
 /** A handed-over note leaves the steered list, or arrives from another window. */
@@ -1006,8 +1035,11 @@ function noteHandedOver(
     ...state,
     steered,
     notes: note
-      ? withSentPastes([...state.notes, note], ev, note.id)
-      : [...state.notes, userMessage(text, false, undefined, ev.pastes)],
+      ? withSentPastesAndImages([...state.notes, note], ev, note.id)
+      : [
+          ...state.notes,
+          userMessage(text, false, undefined, ev.pastes, ev.images),
+        ],
   }
 }
 
@@ -1129,7 +1161,13 @@ export function applyStreamEvent(
             ...next,
             messages: [
               ...next.messages,
-              userMessage(ev.content ?? '', false, undefined, ev.pastes),
+              userMessage(
+                ev.content ?? '',
+                false,
+                undefined,
+                ev.pastes,
+                ev.images
+              ),
             ],
           }
       next = { ...next, turnEnded: false, turnStartedAt: now() }
