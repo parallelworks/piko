@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
 	"github.com/parallelworks/core/internal/paths"
 )
 
@@ -46,6 +49,9 @@ func AccountConfig(name string, create bool) (Config, error) {
 	}
 	info, err := os.Lstat(dir)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return cfg, fmt.Errorf("Claude account %q is not on this computer; select another with /claude-code: %w", name, err)
+		}
 		return cfg, fmt.Errorf("Claude account %q is unavailable: %w", name, err)
 	}
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
@@ -83,6 +89,38 @@ func Accounts() ([]string, error) {
 	}
 	slices.Sort(names[1:])
 	return names, nil
+}
+
+// RemoveAccount signs a PW profile out with the official CLI, then deletes it unless free reports it went into use meanwhile.
+func RemoveAccount(ctx context.Context, name string, free func() error) error {
+	if AccountName(name) == "default" {
+		return errors.New("default is your existing Claude login; sign out with `claude auth logout`")
+	}
+	cfg, err := AccountConfig(name, false)
+	if err != nil {
+		return err
+	}
+	logoutCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	logout := command(logoutCtx, cfg, "auth", "logout")
+	logout.Cancel = func() error { return procgroup.Kill(logout) }
+	logout.WaitDelay = 2 * time.Second
+	logoutErr := logout.Run()
+	// Deleting a profile that is still signed in would leave its credential behind, in the keychain on macOS.
+	if _, err := SubscriptionStatus(ctx, cfg); !errors.Is(err, ErrSignInRequired) {
+		if cause := errors.Join(logoutErr, err); cause != nil {
+			return fmt.Errorf("Claude account %q was not removed because signing out failed: %w", name, cause)
+		}
+		return fmt.Errorf("Claude account %q is still signed in after `claude auth logout`, so it was not removed", name)
+	}
+	if err := free(); err != nil {
+		return err
+	}
+	dir, err := accountDirectory(name)
+	if err != nil {
+		return err
+	}
+	return os.RemoveAll(dir)
 }
 
 func LoginCommand(ctx context.Context, name string) (*exec.Cmd, error) {

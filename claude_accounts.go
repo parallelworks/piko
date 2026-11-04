@@ -3,9 +3,12 @@ package code
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -100,6 +103,13 @@ func (a *Agent) prepareClaudeAccount(ctx context.Context, name string) error {
 	a.headerMu.Unlock()
 	if id != "" && path == "" {
 		previous, err := claudecode.AccountConfig(a.ClaudeAccount(), false)
+		// A removed profile took its transcript with it; the next turn restarts Claude from PW's history.
+		if errors.Is(err, fs.ErrNotExist) {
+			a.headerMu.Lock()
+			a.sessionHeaderLocked().clearClaudeRuntime()
+			a.headerMu.Unlock()
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -138,7 +148,7 @@ func claudeAccountCommand(ctx context.Context, a *Agent, args string, persist bo
 	if !persist {
 		return "", problems.HostOnly.New("sign in to Claude Code on the machine hosting the session")
 	}
-	return "Use /claude-code to manage accounts, /claude-code login <name> to sign in, or /claude-code use <name> to select an account.", nil
+	return "Use /claude-code to manage accounts, /claude-code login <name> to sign in, /claude-code use <name> to select an account, or /claude-code remove <name> to remove one.", nil
 }
 
 func readClaudeAccounts(ctx context.Context, namesOnly bool) ([]serverapi.ClaudeAccount, error) {
@@ -242,6 +252,35 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		return &struct{}{}, nil
 	})
 
+	type removeInput struct {
+		Name       string `path:"name"`
+		RemoteUser string `header:"X-PW-User"`
+	}
+	huma.Delete(api, "/v1/claude-code/accounts/{name}", func(ctx context.Context, in *removeInput) (*struct{}, error) {
+		if err := requireClaudeCode(ctx, s.sdkClient()); err != nil {
+			return nil, err
+		}
+		if in.RemoteUser != "" {
+			return nil, problems.HostOnly.New("Claude accounts are managed on the session host")
+		}
+		free := func() error {
+			if s.claudeAccountInUse(in.Name) {
+				return problems.ClaudeAccountInUse.New("a session or sign-in on this computer uses Claude account " + in.Name)
+			}
+			return nil
+		}
+		if err := free(); err != nil {
+			return nil, err
+		}
+		if err := claudecode.RemoveAccount(ctx, in.Name, free); err != nil {
+			return nil, err
+		}
+		if err := settings.ForgetCodeClaudeAccount(in.Name); err != nil {
+			return nil, err
+		}
+		return &struct{}{}, nil
+	})
+
 	type input struct {
 		RemoteUser string `header:"X-PW-User"`
 		NamesOnly  bool   `query:"namesOnly"`
@@ -290,6 +329,19 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 			return nil, err
 		}
 		return &output{Body: accounts}, nil
+	})
+}
+
+func (s *appServer) claudeAccountInUse(name string) bool {
+	if s.claudeLogins.signingIn(name) {
+		return true
+	}
+	s.mu.Lock()
+	live := slices.Collect(maps.Values(s.sessions))
+	s.mu.Unlock()
+	return slices.ContainsFunc(live, func(ls *liveSession) bool {
+		held := ls.agent.heldTurnSettings().ClaudeAccount
+		return ls.agent.ClaudeAccount() == name || held != nil && claudecode.AccountName(*held) == name
 	})
 }
 
@@ -346,6 +398,24 @@ func (r *ClientRunner) SelectClaudeAccount(ctx context.Context, name string) err
 	}
 	return err
 }
+func (r *ClientRunner) RemoveClaudeAccount(ctx context.Context, name string) error {
+	err := r.conn.call(ctx, http.MethodDelete, "/v1/claude-code/accounts/"+url.PathEscape(name), nil, nil)
+	if daemonRouteMissing(err) {
+		return errors.New("restart the pw code daemon to remove Claude accounts")
+	}
+	if err == nil {
+		r.mu.Lock()
+		if r.pendingCreate != nil && claudecode.AccountName(r.pendingCreate.ClaudeAccount) == name {
+			r.pendingCreate.ClaudeAccount = ""
+		}
+		if claudecode.AccountName(r.state.ClaudeAccount) == name {
+			r.state.ClaudeAccount = ""
+		}
+		r.mu.Unlock()
+	}
+	return err
+}
+
 func (r *ClientRunner) ClaudeLoginCommand(name string) (*exec.Cmd, error) {
 	if r.Remote() {
 		return nil, errors.New("sign in on the machine hosting the session")

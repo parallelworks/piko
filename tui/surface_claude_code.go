@@ -19,6 +19,7 @@ type claudeAccountService interface {
 	ClaudeAccount() string
 	SelectClaudeAccount(context.Context, string) error
 	ClaudeLoginCommand(string) (*exec.Cmd, error)
+	RemoveClaudeAccount(context.Context, string) error
 }
 
 type claudeAccountsMsg struct {
@@ -28,6 +29,11 @@ type claudeAccountsMsg struct {
 	err      error
 }
 type claudeAccountSelectedMsg struct {
+	from *claudeAccountsTab
+	name string
+	err  error
+}
+type claudeAccountRemovedMsg struct {
 	from *claudeAccountsTab
 	name string
 	err  error
@@ -65,6 +71,8 @@ type claudeAccountsTab struct {
 	scroll       lineScroll
 	rows         int
 	selecting    bool
+	removing     bool
+	confirm      string
 	focusAccount string
 	usage        *claudeAccountUsageCache
 }
@@ -77,7 +85,10 @@ func (t *claudeAccountsTab) hint() string {
 	if t.detail {
 		return "↑/↓ scroll · l sign in · esc back"
 	}
-	return "↑/↓ move · enter use · → usage\nl sign in · a add · ctrl+r refresh · esc close"
+	if t.confirm != "" {
+		return "y remove · any other key keeps it"
+	}
+	return "↑/↓ move · enter use · → usage\nl sign in · a add · d remove · ctrl+r refresh · esc close"
 }
 func (t *claudeAccountsTab) closed() {
 	if t.cancel != nil {
@@ -112,6 +123,22 @@ func (t *claudeAccountsTab) selectAccount(name string) tea.Cmd {
 	return func() tea.Msg {
 		err := t.svc.SelectClaudeAccount(t.ctx, name)
 		return claudeAccountSelectedMsg{from: t, name: name, err: err}
+	}
+}
+func (t *claudeAccountsTab) confirmRemove(name string) {
+	if name == "" || name == "default" {
+		t.note = "default is your own Claude login; sign out of it with `claude auth logout`."
+		return
+	}
+	t.confirm = name
+	t.note = "Remove " + name + "? It is signed out of Claude Code and deleted from this computer."
+}
+func (t *claudeAccountsTab) remove(name string) tea.Cmd {
+	t.removing = true
+	t.note = "Removing " + name + "…"
+	return func() tea.Msg {
+		err := t.svc.RemoveClaudeAccount(t.ctx, name)
+		return claudeAccountRemovedMsg{from: t, name: name, err: err}
 	}
 }
 func (t *claudeAccountsTab) login(name string) tea.Cmd {
@@ -175,6 +202,15 @@ func (t *claudeAccountsTab) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 				}
 			}
 		}
+	case claudeAccountRemovedMsg:
+		if msg.from == t {
+			t.removing = false
+			t.note = "Removed " + msg.name
+			if msg.err != nil {
+				t.note = msg.err.Error()
+			}
+			return surfaceResult{}, t.refresh()
+		}
 	case claudeLoginDoneMsg:
 		if msg.from == t {
 			if msg.err != nil {
@@ -209,6 +245,13 @@ func (t *claudeAccountsTab) focusFromUsage() {
 	t.focusAccount = ""
 }
 func (t *claudeAccountsTab) handleKey(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
+	if name := t.confirm; name != "" {
+		t.confirm, t.note = "", ""
+		if msg.String() == "y" {
+			return surfaceResult{}, t.remove(name)
+		}
+		return surfaceResult{}, nil
+	}
 	if t.edit {
 		switch msg.String() {
 		case "esc":
@@ -254,7 +297,7 @@ func (t *claudeAccountsTab) handleKey(msg tea.KeyPressMsg) (surfaceResult, tea.C
 	case msg.String() == "a":
 		return surfaceResult{}, t.add()
 	}
-	if t.fetch.pending || t.selecting {
+	if t.fetch.pending || t.selecting || t.removing {
 		return surfaceResult{}, nil
 	}
 	switch msg.String() {
@@ -268,6 +311,11 @@ func (t *claudeAccountsTab) handleKey(msg tea.KeyPressMsg) (surfaceResult, tea.C
 		if a := t.current(); a != nil {
 			return surfaceResult{}, t.login(a.Name)
 		}
+	case "d":
+		if a := t.current(); a != nil {
+			t.confirmRemove(a.Name)
+		}
+		return surfaceResult{}, nil
 	}
 	switch t.navigate(msg, pickerNav{budget: t.rows}) {
 	case pickerActivate:
@@ -372,6 +420,10 @@ func (t *claudeAccountsTab) accountRow(i int, selected bool, width int) string {
 func (t *claudeAccountsTab) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, bool) {
 	if t.edit {
 		return surfaceResult{}, nil, false
+	}
+	if _, click := msg.(tea.MouseClickMsg); click && t.confirm != "" {
+		t.confirm, t.note = "", ""
+		return surfaceResult{}, nil, true
 	}
 	if wheel, ok := msg.(tea.MouseWheelMsg); ok && t.detail {
 		if wheel.Mouse().Button == tea.MouseWheelUp {

@@ -110,12 +110,18 @@ func typedRune(msg tea.KeyPressMsg) string {
 }
 
 func (p picker) query() string {
+	if p.search == nil {
+		return ""
+	}
 	return p.search.Value()
 }
 
 // editSearch applies a key to the search field, resetting to the top and
 // returning true when the text changed so the caller can re-filter.
 func (p *picker) editSearch(msg tea.KeyPressMsg) bool {
+	if p.search == nil {
+		return false
+	}
 	before := p.search.Value()
 	*p.search, _ = p.search.Update(normalizeRuneKey(msg))
 	if p.search.Value() == before {

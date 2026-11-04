@@ -25,6 +25,7 @@ type accountTestAgent struct {
 	err           error
 	selections    []string
 	logins        []string
+	removals      []string
 	nameRequests  int
 	nameError     error
 	usageRequests int
@@ -63,6 +64,13 @@ func (s *accountTestAgent) ClaudeLoginCommand(name string) (*exec.Cmd, error) {
 	s.logins = append(s.logins, name)
 	return nil, errors.New("fixture login unavailable")
 }
+func (s *accountTestAgent) RemoveClaudeAccount(_ context.Context, name string) error {
+	s.removals = append(s.removals, name)
+	if s.err == nil {
+		s.accounts = slices.DeleteFunc(s.accounts, func(a serverapi.ClaudeAccount) bool { return a.Name == name })
+	}
+	return s.err
+}
 func accountFixture() *accountTestAgent {
 	return &accountTestAgent{mode: "accept-edits", account: "default", accounts: []serverapi.ClaudeAccount{
 		{Name: "default", Email: "person@example.test", Plan: "max", FiveHourUsedPercent: new(30.0), WeeklyUsedPercent: new(99.0), FiveHourResetsAt: new(time.Date(2026, 10, 29, 2, 0, 0, 0, time.UTC)), WeeklyResetsAt: new(time.Date(2026, 10, 30, 17, 0, 0, 0, time.UTC)), Usage: "5-hour limit\n30% used\n\nWeekly limit\n99% used\nResets Oct 30, 2026 at 12:00 PM CDT"},
@@ -74,7 +82,7 @@ func landAccountCommands(t *testing.T, m FSModel, cmd tea.Cmd) FSModel {
 	messages := collectCmdMsgs(cmd)
 	for i := 0; i < len(messages); i++ {
 		switch messages[i].(type) {
-		case claudeAccountsMsg, claudeAccountSelectedMsg, claudeAccountNamesMsg, claudeAccountUsageMsg:
+		case claudeAccountsMsg, claudeAccountSelectedMsg, claudeAccountRemovedMsg, claudeAccountNamesMsg, claudeAccountUsageMsg:
 			next, follow := m.Update(messages[i])
 			m = next.(FSModel)
 			messages = append(messages, collectCmdMsgs(follow)...)
@@ -288,3 +296,43 @@ func goldenCombinedPicker(t *testing.T, width int) FSModel {
 }
 func TestGoldenCombinedModels(t *testing.T)       { snapshot(t, goldenCombinedPicker(t, 80)) }
 func TestGoldenCombinedModelsNarrow(t *testing.T) { snapshot(t, goldenCombinedPicker(t, 40)) }
+
+func TestClaudeAccountPanelRemovesAnAccountAfterConfirmation(t *testing.T) {
+	m, agent := accountModel(t, 80)
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'd', Text: "d"})
+	if len(agent.removals) != 0 || !strings.Contains(ansi.Strip(m.View().Content), "default is your own Claude login") {
+		t.Fatal("default was offered for removal")
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'd', Text: "d"})
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'n', Text: "n"})
+	if len(agent.removals) != 0 {
+		t.Fatal("removed an account without confirmation")
+	}
+	m.mouseClicks = true
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'd', Text: "d"})
+	next, cmd := m.Update(tea.MouseClickMsg{Y: screenLineWith(t, m, "default"), Button: tea.MouseLeft})
+	m = landAccountCommands(t, next.(FSModel), cmd)
+	next, cmd = m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	m = landAccountCommands(t, next.(FSModel), cmd)
+	if len(agent.removals) != 0 || len(agent.selections) != 0 {
+		t.Fatalf("a click left the removal armed or selected an account: removals=%v selections=%v", agent.removals, agent.selections)
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'd', Text: "d"})
+	if !strings.Contains(ansi.Strip(m.View().Content), "Remove work?") {
+		t.Fatal("removal was not confirmed first")
+	}
+	next, cmd = m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	m = landAccountCommands(t, next.(FSModel), cmd)
+	if !slices.Equal(agent.removals, []string{"work"}) || !strings.Contains(ansi.Strip(m.View().Content), "Removed work") || strings.Contains(ansi.Strip(m.View().Content), "person@work.example") {
+		t.Fatalf("removals=%v\n%s", agent.removals, ansi.Strip(m.View().Content))
+	}
+
+	agent.err = errors.New("a session on this computer uses Claude account default")
+	m.composer.textarea.SetValue("/claude-code remove default")
+	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = landAccountCommands(t, next.(FSModel), cmd)
+	if len(agent.removals) != 1 {
+		t.Fatal("/claude-code remove default reached the daemon")
+	}
+}

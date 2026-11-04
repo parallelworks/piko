@@ -2614,8 +2614,12 @@ func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 		if len(words) == 2 && words[0] == "use" {
 			return m, tea.Batch(panel.show(0), t.selectAccount(words[1])), true
 		}
+		if len(words) == 2 && words[0] == "remove" {
+			t.confirmRemove(words[1])
+			return m, panel.show(0), true
+		}
 		if len(words) > 0 && (len(words) != 1 || words[0] != "use") {
-			t.note = "Usage: /claude-code [login <name>|use <name>]"
+			t.note = "Usage: /claude-code [login <name>|use <name>|remove <name>]"
 		}
 		return m, panel.show(0), true
 	case name == "model" && args == "":

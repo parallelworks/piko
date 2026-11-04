@@ -17,6 +17,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/stretchr/testify/require"
 )
 
 func TestClaudeAccountSwitchWaitsForTurnAndSurvivesResume(t *testing.T) {
@@ -474,4 +475,83 @@ func TestClaudeAccountCompletionNeedsDaemonWithNamesEndpoint(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "restart the pw code daemon") {
 		t.Fatalf("old daemon did not offer the restart action: %v", err)
 	}
+}
+
+func TestRemovingAClaudeAccountRefusesWhileASessionUsesIt(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	for _, name := range []string{"work@pw", "spare"} {
+		_, err := claudecode.AccountConfig(name, true)
+		require.NoError(t, err)
+	}
+	noSaveErr(t, settings.SaveCodeClaudeAccount("spare"))
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/sonnet", ClaudeAccount: "work@pw"}, false, false)
+	require.NoError(t, err)
+	remove := func(name, user string) int {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/v1/claude-code/accounts/"+name, nil)
+		if user != "" {
+			request.Header.Set("X-PW-User", user)
+		}
+		response := httptest.NewRecorder()
+		rig.server.handler().ServeHTTP(response, request)
+		return response.Code
+	}
+	require.Equal(t, http.StatusConflict, remove("work@pw", ""))
+	require.Equal(t, http.StatusForbidden, remove("spare", "remote"))
+
+	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: "native"}, rig.ws, false)
+	defer runner.Close()
+	require.NoError(t, runner.RemoveClaudeAccount(t.Context(), "spare"))
+	names, err := claudecode.Accounts()
+	require.NoError(t, err)
+	require.Equal(t, []string{"default", "work@pw"}, names)
+	require.Empty(t, settings.LoadCode().ClaudeAccount, "new sessions still default to the removed account")
+	require.Equal(t, "work@pw", ls.agent.ClaudeAccount())
+
+	// A conversation whose profile is gone, its transcript with it, can still move to another account.
+	work, err := claudecode.AccountConfig("work@pw", false)
+	require.NoError(t, err)
+	require.NoError(t, os.RemoveAll(strings.TrimPrefix(work.Env[len(work.Env)-1], "CLAUDE_CONFIG_DIR=")))
+	ls.agent.headerMu.Lock()
+	ls.agent.sessionHeaderLocked().ClaudeSessionID = "native-session"
+	ls.agent.headerMu.Unlock()
+	require.NoError(t, ls.agent.prepareClaudeAccount(t.Context(), "default"))
+	ls.agent.headerMu.Lock()
+	require.Empty(t, ls.agent.sessionHeaderLocked().ClaudeSessionID, "the next turn would resume a transcript that no longer exists")
+	ls.agent.headerMu.Unlock()
+}
+
+func TestRemovingTheAccountHoldingAConversationsTranscriptRebuildsItFromHistory(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	_, err := claudecode.AccountConfig("work", true)
+	require.NoError(t, err)
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default", ClaudeAccount: "work"}, false, false)
+	require.NoError(t, err)
+	_, err = ls.agent.RunTurn(t.Context(), "first turn")
+	require.NoError(t, err)
+	require.NoError(t, ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{ClaudeAccount: new("default")}, false))
+	before := headerCopy(ls.agent)
+	require.NotEmpty(t, before.ClaudeTranscriptPath)
+
+	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: "native"}, rig.ws, false)
+	defer runner.Close()
+	require.NoError(t, runner.RemoveClaudeAccount(t.Context(), "work"))
+	require.NoFileExists(t, before.ClaudeTranscriptPath)
+
+	_, err = ls.agent.RunTurn(t.Context(), "second turn")
+	require.NoError(t, err)
+	require.NotEqual(t, before.ClaudeSessionID, headerCopy(ls.agent).ClaudeSessionID)
+}
+
+func TestRemovingTheAccountANewSessionWouldUseFallsBackToDefault(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	_, err := claudecode.AccountConfig("spare", true)
+	require.NoError(t, err)
+	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: "claude-code", ClaudeAccount: "spare"}, rig.ws, false)
+	defer runner.Close()
+	require.NoError(t, runner.SelectClaudeAccount(t.Context(), "spare"))
+	require.NoError(t, runner.RemoveClaudeAccount(t.Context(), "spare"))
+	require.Equal(t, "default", runner.ClaudeAccount())
 }

@@ -198,7 +198,12 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 		_ = f.Close()
 	}
 	if args[0] == "auth" {
-		if os.Getenv("PW_CLAUDE_AUTH_SIGNED_OUT") == "1" {
+		signedOut := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "signed-out")
+		if slices.Equal(args, []string{"auth", "logout"}) {
+			_ = os.WriteFile(signedOut, nil, 0600)
+			os.Exit(0)
+		}
+		if _, err := os.Stat(signedOut); err == nil || os.Getenv("PW_CLAUDE_AUTH_SIGNED_OUT") == "1" {
 			fmt.Println(`{"loggedIn":false,"authMethod":"none"}`)
 			os.Exit(1)
 		}

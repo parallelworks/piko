@@ -19,6 +19,6 @@ pw code
     Add account…
 
   ↑/↓ move · enter use · → usage
-  l sign in · a add · ctrl+r refresh ·
-  esc close
+  l sign in · a add · d remove ·
+  ctrl+r refresh · esc close
   me:test/model

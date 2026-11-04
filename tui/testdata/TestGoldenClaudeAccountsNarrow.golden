@@ -19,6 +19,6 @@ pw code
     ↓ 2 more
 
   ↑/↓ move · enter use · → usage
-  l sign in · a add · ctrl+r refresh ·
-  esc close
+  l sign in · a add · d remove ·
+  ctrl+r refresh · esc close
   me:test/model

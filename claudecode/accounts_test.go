@@ -1,12 +1,16 @@
 package claudecode
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestAccountProfilesIsolateCredentialsWithoutChangingTheProcess(t *testing.T) {
@@ -126,4 +130,66 @@ func TestOfficialInstallIsFoundWithoutClaudeOnPath(t *testing.T) {
 	if err != nil || login.Path != filepath.Join(onPath, "claude") {
 		t.Fatalf("the copy on PATH did not take precedence: login=%v err=%v", login, err)
 	}
+}
+
+func TestRemoveAccountSignsOutBeforeDeletingTheProfile(t *testing.T) {
+	free := func() error { return nil }
+	inUse := errors.New("a session started on the account")
+	for _, scenario := range []string{"signs-out", "stays-signed-in", "goes-into-use"} {
+		t.Run(scenario, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+			t.Setenv("PW_CLAUDE_REMOVAL_HELPER", "1")
+			t.Setenv("PW_CLAUDE_REMOVAL_SCENARIO", scenario)
+			binary := fakeClaudeBinary(t, "^TestAccountRemovalSubprocess$")
+			t.Setenv("PATH", filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
+			cfg, err := AccountConfig("work", true)
+			require.NoError(t, err)
+			dir := strings.TrimPrefix(cfg.Env[len(cfg.Env)-1], "CLAUDE_CONFIG_DIR=")
+
+			switch scenario {
+			case "signs-out":
+				require.NoError(t, RemoveAccount(t.Context(), "work", free))
+				require.NoDirExists(t, dir)
+				names, err := Accounts()
+				require.NoError(t, err)
+				require.Equal(t, []string{"default"}, names)
+			case "stays-signed-in":
+				require.ErrorContains(t, RemoveAccount(t.Context(), "work", free), "still signed in")
+				require.DirExists(t, dir)
+			case "goes-into-use":
+				require.ErrorIs(t, RemoveAccount(t.Context(), "work", func() error { return inUse }), inUse)
+				require.DirExists(t, dir)
+			}
+		})
+	}
+	require.Error(t, RemoveAccount(t.Context(), "default", free))
+	require.Error(t, RemoveAccount(t.Context(), "../work", free))
+}
+
+func TestAccountRemovalSubprocess(t *testing.T) {
+	if os.Getenv("PW_CLAUDE_REMOVAL_HELPER") != "1" {
+		return
+	}
+	args := os.Args
+	for len(args) > 0 && args[0] != "--" {
+		args = args[1:]
+	}
+	marker := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "signed-out")
+	switch strings.Join(args[1:], " ") {
+	case "auth logout":
+		if os.Getenv("PW_CLAUDE_REMOVAL_SCENARIO") != "stays-signed-in" {
+			_ = os.WriteFile(marker, nil, 0o600)
+		}
+		os.Exit(0)
+	case "auth status":
+		if _, err := os.Stat(marker); err == nil {
+			fmt.Println(`{"loggedIn":false,"authMethod":"none"}`)
+			os.Exit(1)
+		}
+		fmt.Println(`{"loggedIn":true,"authMethod":"claude.ai"}`)
+		os.Exit(0)
+	}
+	os.Exit(3)
 }

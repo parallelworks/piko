@@ -699,6 +699,12 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 	if !resume {
 		transcript = ""
 	}
+	// A removed account takes the transcripts it holds, including ones a conversation kept resuming after switching away.
+	if resume && transcript != "" {
+		if _, statErr := os.Stat(transcript); errors.Is(statErr, os.ErrNotExist) {
+			resume, transcript, claudeID = false, "", uuid.NewString()
+		}
+	}
 	if resume && transcript == "" {
 		var transcriptErr error
 		transcript, transcriptErr = claudecode.FindTranscript(accountCfg, claudeID)

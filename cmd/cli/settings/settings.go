@@ -1069,6 +1069,17 @@ func SaveCodeClaudeAccount(account string) error {
 	return updateCode(func(c *CodeSettings) { c.ClaudeAccount = account })
 }
 
+// ForgetCodeClaudeAccount returns new sessions to the default account when account was the preferred one.
+func ForgetCodeClaudeAccount(account string) error {
+	return updateCodeIf(func(c *CodeSettings) bool {
+		if c.ClaudeAccount != account {
+			return false
+		}
+		c.ClaudeAccount = ""
+		return true
+	})
+}
+
 // SaveCodeClaudeModel persists the last-used Claude model, and that new sessions start on Claude Code.
 func SaveCodeClaudeModel(model string) error {
 	return updateCode(func(c *CodeSettings) { c.ClaudeModel, c.Backend = model, "claude-code" })

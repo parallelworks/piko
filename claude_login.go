@@ -177,6 +177,17 @@ func (s *claudeLoginService) start(ctx context.Context, session, actor, account 
 	return login, nil
 }
 
+func (s *claudeLoginService) signingIn(account string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, login := range s.logins {
+		if login.info.Account == account && !login.finished() {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *claudeLoginService) find(id, actor string) (*claudeLoginRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
