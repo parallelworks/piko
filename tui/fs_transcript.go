@@ -966,19 +966,18 @@ func (g *toolGroupItem) setCollapsed(v bool)  { g.collapsed = v }
 func (g *toolGroupItem) isCollapsed() bool    { return g.collapsed }
 func (g *toolGroupItem) canCollapse(int) bool { return len(g.tools) > 0 }
 
-// holdRunningCall keeps a call in the run's line for its first moment, so a quick one never shows a block that folds
-// away as soon as it finishes; one still running after it steps out below the run.
+// holdRunningCall keeps a closed run's new call to its line for a moment, so a quick one never flashes a block.
 const holdRunningCall = time.Second
 
 func (t *toolItem) held() bool {
 	return !t.done && !t.arrived.IsZero() && time.Since(t.arrived) < holdRunningCall
 }
 
-// partition splits off the calls in flight, which sit below the run until they finish and join its count.
+// partition splits off the calls in flight that show their own block below the run until they finish.
 func (g *toolGroupItem) partition() (settled, live []transcriptItem) {
 	for _, it := range g.allMembers() {
 		if t, ok := it.(*toolItem); ok && !t.done {
-			if !t.held() {
+			if !g.collapsed || !t.held() {
 				live = append(live, t)
 			}
 			continue
@@ -1014,20 +1013,19 @@ func (g *toolGroupItem) render(width int) []string {
 	}
 	g.shown = append(slices.Clip(settled), live...)
 
-	var counted []string
-	for _, t := range g.tools {
-		if t.done || t.held() {
-			counted = append(counted, t.name)
-		}
+	names := make([]string, len(g.tools))
+	for i, t := range g.tools {
+		names[i] = t.name
 	}
+	active := g.active()
 
 	var out []string
 	g.owners = nil
-	// The rollup line shows in both states: it is the click target, so an open run can close.
-	if s := rollupSentence(counted); s != "" {
+	// The line shows in both states and from the first call on: it is the click target, and it never steps aside.
+	if s := rollupSentence(names, active); s != "" {
 		style := toolResultStyle
 		// While the run works a failure has no red block, so the line carries the color.
-		if g.active() && g.failed() {
+		if active && g.failed() {
 			style = errorStyle
 		}
 		out = append(out, "  "+style.Render(s))

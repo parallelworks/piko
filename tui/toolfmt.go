@@ -731,22 +731,23 @@ func contentLines(body string) ([]string, string) {
 var toolRollupCategories = []struct {
 	matches func(name string) bool
 	verb    string
+	active  string
 	noun    string
 }{
 	// Grep and Glob share a clause: both take a pattern, and there is no
 	// directory-listing tool to justify a second search-shaped category.
-	{func(n string) bool { return n == "GrepSearch" || n == "GlobSearch" }, "searched for", "pattern"},
-	{func(n string) bool { return n == "ReadFile" }, "read", "file"},
-	{func(n string) bool { return n == "Bash" }, "ran", "shell command"},
-	{func(n string) bool { return n == "WebFetch" }, "fetched", "URL"},
-	{func(n string) bool { return n == "Skill" }, "loaded", "skill"},
-	{func(n string) bool { return n == "SendMessage" }, "sent", "message"},
-	{func(n string) bool { return strings.HasPrefix(n, "mcp__") }, "called", "MCP tool"},
-	{func(string) bool { return true }, "ran", "tool"},
+	{func(n string) bool { return n == "GrepSearch" || n == "GlobSearch" }, "searched for", "searching for", "pattern"},
+	{func(n string) bool { return n == "ReadFile" }, "read", "reading", "file"},
+	{func(n string) bool { return n == "Bash" }, "ran", "running", "shell command"},
+	{func(n string) bool { return n == "WebFetch" }, "fetched", "fetching", "URL"},
+	{func(n string) bool { return n == "Skill" }, "loaded", "loading", "skill"},
+	{func(n string) bool { return n == "SendMessage" }, "sent", "sending", "message"},
+	{func(n string) bool { return strings.HasPrefix(n, "mcp__") }, "called", "calling", "MCP tool"},
+	{func(string) bool { return true }, "ran", "running", "tool"},
 }
 
-// rollupSentence renders "Searched for 7 patterns, read 6 files".
-func rollupSentence(names []string) string {
+// rollupSentence renders "Searched for 7 patterns, read 6 files", or "Searching for 7 patterns, reading 6 files…" while running.
+func rollupSentence(names []string, running bool) string {
 	counts := make([]int, len(toolRollupCategories))
 	for _, name := range names {
 		for i, c := range toolRollupCategories {
@@ -762,12 +763,19 @@ func rollupSentence(names []string) string {
 			continue
 		}
 		c := toolRollupCategories[i]
-		parts = append(parts, c.verb+" "+plural(n, c.noun))
+		verb := c.verb
+		if running {
+			verb = c.active
+		}
+		parts = append(parts, verb+" "+plural(n, c.noun))
 	}
 	if len(parts) == 0 {
 		return ""
 	}
 	s := strings.Join(parts, ", ")
+	if running {
+		s += "…"
+	}
 	return strings.ToUpper(s[:1]) + s[1:]
 }
 

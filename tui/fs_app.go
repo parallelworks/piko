@@ -955,10 +955,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		unread := s.unread
 		m.finalizeStreamingFor(s)
 		s.endTurn()
+		s.interruptTool()
 		if msg.Interrupted {
 			// Stopped elsewhere: a window that stops a turn ends it itself.
 			s.activity = "idle"
-			s.interruptTool()
 			if unread != nil {
 				m.takeBackPrompt(s, unread)
 			} else {
@@ -1519,7 +1519,7 @@ func (m *FSModel) showPrompt() tea.Cmd {
 	if fm, ok := next.(FSModel); ok {
 		*m = fm
 	}
-	// The asker's call has not run, so it shows as its own block rather than counted in the run's line; a root confirm names no session.
+	// The asker's call shows its block at once, so the prompt's command is in view; a root confirm names no session.
 	asker := p.session()
 	if asker == "" {
 		asker = rootSessionID

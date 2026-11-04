@@ -1,11 +1,11 @@
 > add error handling to the config loader                                     
-    + return cfg, nil                                                           
-                                                                                
 you                                                                             
 > clean the build output                                                        
                                                                                 
 me:test/model                                                                   
 ● Removing the build directory.                                                 
+                                                                                
+  Running 1 shell command…                                                      
                                                                                 
 ● Bash(rm -rf build)                                                            
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

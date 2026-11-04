@@ -268,9 +268,26 @@ func TestRollupSentence(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := rollupSentence(tt.names); got != tt.want {
+			if got := rollupSentence(tt.names, false); got != tt.want {
 				t.Errorf("rollupSentence(%v) = %q, want %q", tt.names, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRollupSentenceRunning(t *testing.T) {
+	tests := []struct {
+		names []string
+		want  string
+	}{
+		{nil, ""},
+		{[]string{"Bash", "ReadFile", "GrepSearch"}, "Searching for 1 pattern, reading 1 file, running 1 shell command…"},
+		{[]string{"WebFetch", "Skill", "SendMessage"}, "Fetching 1 URL, loading 1 skill, sending 1 message…"},
+		{[]string{"mcp__linear__get_issue", "Frobnicate"}, "Calling 1 MCP tool, running 1 tool…"},
+	}
+	for _, tt := range tests {
+		if got := rollupSentence(tt.names, true); got != tt.want {
+			t.Errorf("rollupSentence(%v, true) = %q, want %q", tt.names, got, tt.want)
+		}
 	}
 }
