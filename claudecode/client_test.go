@@ -143,6 +143,15 @@ func TestClaudeSubprocess(t *testing.T) {
 		if err != nil || !strings.Contains(string(data), `"DISABLE_COMPACT":"1"`) {
 			os.Exit(22)
 		}
+		var mcpConfig struct {
+			MCPServers map[string]struct {
+				Timeout int `json:"timeout"`
+			} `json:"mcpServers"`
+		}
+		data, err = os.ReadFile(flag("--mcp-config"))
+		if err != nil || json.Unmarshal(data, &mcpConfig) != nil || mcpConfig.MCPServers["pw"].Timeout != toolCallTimeoutMs {
+			os.Exit(31)
+		}
 	}
 	if scenario == "resume" && flag("--resume") == "" {
 		os.Exit(14)

@@ -276,6 +276,9 @@ type AuthStatus struct {
 
 var ErrNotInstalled = errors.New("Claude Code is required; install it on the session host with the official installer or make 'claude' available on the daemon's PATH")
 
+// toolCallTimeoutMs lifts Claude Code's 300s MCP idle abort for pw tools, which bound themselves as pw's own loop does.
+const toolCallTimeoutMs = 24 * 60 * 60 * 1000
+
 func Installed() bool {
 	_, err := exec.LookPath(executable("claude"))
 	return err == nil
@@ -488,7 +491,7 @@ func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error
 	if err := os.WriteFile(settingsPath, data, 0600); err != nil {
 		return err
 	}
-	mcpConfig, err := json.Marshal(map[string]any{"mcpServers": map[string]any{"pw": map[string]any{"type": "http", "url": host.url + "/mcp", "alwaysLoad": true, "headers": map[string]string{"Authorization": "Bearer " + host.token}}}})
+	mcpConfig, err := json.Marshal(map[string]any{"mcpServers": map[string]any{"pw": map[string]any{"type": "http", "url": host.url + "/mcp", "alwaysLoad": true, "timeout": toolCallTimeoutMs, "headers": map[string]string{"Authorization": "Bearer " + host.token}}}})
 	if err != nil {
 		return err
 	}
@@ -535,7 +538,7 @@ func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error
 	for _, dir := range cfg.AddDirs {
 		args = append(args, "--add-dir", dir)
 	}
-	cfg.Env = append(environment(cfg), "PW_CODE_CLAUDE_HOOK_URL="+host.url+"/hook", "PW_CODE_CLAUDE_HOOK_TOKEN="+host.token, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "ENABLE_TOOL_SEARCH=false", "MCP_TOOL_TIMEOUT=86400000")
+	cfg.Env = append(environment(cfg), "PW_CODE_CLAUDE_HOOK_URL="+host.url+"/hook", "PW_CODE_CLAUDE_HOOK_TOKEN="+host.token, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "ENABLE_TOOL_SEARCH=false", "MCP_TOOL_TIMEOUT="+strconv.Itoa(toolCallTimeoutMs))
 	err = streamCLI(host.ctx, cfg, args, bytes.NewReader(append(input, '\n')), func(event Event) error {
 		if event.Type == "system" && event.Subtype == "init" && !host.ready.Load() {
 			return errors.New("Claude Code did not activate the required permission hook")
