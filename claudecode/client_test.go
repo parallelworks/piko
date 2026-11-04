@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -52,7 +53,20 @@ func TestClaudeSubprocess(t *testing.T) {
 	args = args[1:]
 	scenario := os.Getenv("PW_CLAUDE_TEST_SCENARIO")
 	if len(args) > 0 && args[0] == "auth" {
+		if log := os.Getenv("PW_CLAUDE_TEST_AUTH_LOG"); log != "" {
+			f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+			if err != nil {
+				os.Exit(3)
+			}
+			_, _ = f.WriteString("status\n")
+			_ = f.Close()
+			if state, _ := os.ReadFile(log + ".state"); len(state) > 0 {
+				scenario = string(state)
+			}
+		}
 		switch scenario {
+		case "slow-auth":
+			time.Sleep(time.Minute) //nolint:forbidigo // outlasts the status timeout, which the test shortens.
 		case "signed-out", "signed-out-zero":
 			fmt.Println(`{"loggedIn":false,"authMethod":"none"}`)
 			if scenario == "signed-out" {
@@ -237,6 +251,125 @@ func TestSubscriptionStatusRecognizesSignedOutAccounts(t *testing.T) {
 				t.Fatalf("authentication error=%v, sign-in required=%v", err, wantSignIn)
 			}
 		})
+	}
+}
+
+// countedAuthConfig logs each `claude auth status` run, which the returned func counts.
+func countedAuthConfig(t *testing.T, scenario string) (Config, string, func() int) {
+	t.Helper()
+	cfg := fakeConfig(t, scenario)
+	log := filepath.Join(t.TempDir(), "auth.log")
+	cfg.Env = append(cfg.Env, "PW_CLAUDE_TEST_AUTH_LOG="+log)
+	key := subscriptionCheckKey(cfg)
+	t.Cleanup(func() {
+		subscriptionChecks.Lock()
+		delete(subscriptionChecks.latest, key)
+		subscriptionChecks.Unlock()
+	})
+	return cfg, log, func() int {
+		data, _ := os.ReadFile(log)
+		return strings.Count(string(data), "status\n")
+	}
+}
+
+func TestCheckSubscriptionReusesARecentPass(t *testing.T) {
+	cfg, log, checks := countedAuthConfig(t, "success")
+	for range 2 {
+		if err := CheckSubscription(t.Context(), cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := checks(); n != 1 {
+		t.Fatalf("ran auth status %d times for two checks, want 1", n)
+	}
+
+	subscriptionChecks.Lock()
+	subscriptionChecks.latest[subscriptionCheckKey(cfg)] = subscriptionCheck{started: time.Now().Add(-subscriptionCheckTTL), passed: true}
+	subscriptionChecks.Unlock()
+	if err := CheckSubscription(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if n := checks(); n != 2 {
+		t.Fatalf("an expired pass ran auth status %d times in all, want 2", n)
+	}
+
+	if err := os.WriteFile(log+".state", []byte("signed-out"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SubscriptionStatus(t.Context(), cfg); !errors.Is(err, ErrSignInRequired) {
+		t.Fatalf("status error=%v, want sign-in required", err)
+	}
+	if err := CheckSubscription(t.Context(), cfg); !errors.Is(err, ErrSignInRequired) {
+		t.Fatalf("a check after a signed-out status error=%v, want sign-in required", err)
+	}
+	if n := checks(); n != 4 {
+		t.Fatalf("ran auth status %d times in all, want 4: a failed status must clear the pass", n)
+	}
+}
+
+func TestConcurrentSubscriptionChecksShareOneStatusRun(t *testing.T) {
+	cfg, _, checks := countedAuthConfig(t, "success")
+	errs := make(chan error, 4)
+	var wg sync.WaitGroup
+	for range cap(errs) {
+		wg.Go(func() { errs <- CheckSubscription(t.Context(), cfg) })
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := checks(); n != 1 {
+		t.Fatalf("ran auth status %d times for concurrent checks, want 1", n)
+	}
+}
+
+func TestSubscriptionCheckKeepsAPassWhenTheCallerGivesUp(t *testing.T) {
+	cfg, _, checks := countedAuthConfig(t, "success")
+	if err := CheckSubscription(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := SubscriptionStatus(ctx, cfg); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled status error=%v, want context.Canceled", err)
+	}
+	if err := CheckSubscription(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if n := checks(); n != 1 {
+		t.Fatalf("ran auth status %d times, want 1: a canceled status must keep the pass", n)
+	}
+}
+
+func TestFailedRequestChecksSignInAgain(t *testing.T) {
+	cfg, _, checks := countedAuthConfig(t, "error")
+	cfg.Model, cfg.Effort = "sonnet", "low"
+	for range 2 {
+		if err := Complete(t.Context(), cfg, "helper prompt", func(Event) error { return nil }); err == nil {
+			t.Fatal("completion succeeded, want the scenario's error")
+		}
+	}
+	if n := checks(); n != 2 {
+		t.Fatalf("ran auth status %d times for two failed requests, want 2", n)
+	}
+}
+
+func TestSubscriptionStatusTimeoutSaysWhatTimedOut(t *testing.T) {
+	timeout := subscriptionStatusTimeout
+	subscriptionStatusTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { subscriptionStatusTimeout = timeout })
+	_, err := SubscriptionStatus(t.Context(), fakeConfig(t, "slow-auth"))
+	if err == nil || errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "sign-in status") {
+		t.Fatalf("error=%v, want one naming the sign-in status check", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := SubscriptionStatus(ctx, fakeConfig(t, "slow-auth")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled caller's error=%v, want context.Canceled", err)
 	}
 }
 

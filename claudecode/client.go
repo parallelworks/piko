@@ -13,9 +13,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
+	"golang.org/x/sync/singleflight"
 )
 
 type Decision struct {
@@ -300,12 +302,65 @@ func executable(name string) string {
 
 var ErrSignInRequired = errors.New("Claude Code is not signed in; open /claude-code and press l to sign in")
 
+var subscriptionStatusTimeout = 15 * time.Second
+
+// `claude auth status` takes from under a second to over 15 when cold, and every
+// turn and helper call checks first, so a recent success stands in for it.
+const subscriptionCheckTTL = 5 * time.Minute
+
+type subscriptionCheck struct {
+	started time.Time
+	passed  bool
+}
+
+var subscriptionChecks = struct {
+	sync.Mutex
+	latest map[string]subscriptionCheck
+	flight singleflight.Group
+}{latest: map[string]subscriptionCheck{}}
+
+func subscriptionCheckKey(cfg Config) string {
+	return executable(cfg.Binary) + "\x00" + strings.Join(environment(cfg), "\x00")
+}
+
+// recordSubscriptionCheck keeps the check that started last, so a slow pass cannot undo a sign-out found meanwhile.
+func recordSubscriptionCheck(key string, started time.Time, passed bool) {
+	subscriptionChecks.Lock()
+	defer subscriptionChecks.Unlock()
+	if latest, ok := subscriptionChecks.latest[key]; !ok || !latest.started.After(started) {
+		subscriptionChecks.latest[key] = subscriptionCheck{started: started, passed: passed}
+	}
+}
+
+func recentlyPassed(key string) bool {
+	subscriptionChecks.Lock()
+	check := subscriptionChecks.latest[key]
+	subscriptionChecks.Unlock()
+	// Wall-clock age, since the monotonic clock stops while the computer sleeps.
+	age := time.Now().Round(0).Sub(check.started.Round(0))
+	return check.passed && age >= 0 && age < subscriptionCheckTTL
+}
+
 func SubscriptionStatus(ctx context.Context, cfg Config) (AuthStatus, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
 	if cfg.Binary == "" {
 		cfg.Binary = "claude"
 	}
+	return recordedSubscriptionStatus(ctx, cfg, subscriptionCheckKey(cfg))
+}
+
+func recordedSubscriptionStatus(ctx context.Context, cfg Config, key string) (AuthStatus, error) {
+	started := time.Now()
+	status, err := subscriptionStatus(ctx, cfg)
+	// A caller giving up says nothing about the account.
+	if ctx.Err() == nil || !errors.Is(err, ctx.Err()) {
+		recordSubscriptionCheck(key, started, err == nil)
+	}
+	return status, err
+}
+
+func subscriptionStatus(parent context.Context, cfg Config) (AuthStatus, error) {
+	ctx, cancel := context.WithTimeout(parent, subscriptionStatusTimeout)
+	defer cancel()
 	cmd := command(ctx, cfg, "auth", "status")
 	cmd.Cancel = func() error { return procgroup.Kill(cmd) }
 	cmd.WaitDelay = 2 * time.Second
@@ -317,8 +372,11 @@ func SubscriptionStatus(ctx context.Context, cfg Config) (AuthStatus, error) {
 		if errors.Is(runErr, exec.ErrNotFound) {
 			return status, ErrNotInstalled
 		}
+		if parent.Err() != nil {
+			return status, parent.Err()
+		}
 		if ctx.Err() != nil {
-			return status, ctx.Err()
+			return status, fmt.Errorf("Claude Code did not report its sign-in status within %s; try again", subscriptionStatusTimeout)
 		}
 	}
 	if err := json.Unmarshal(out.Bytes(), &status); err != nil {
@@ -337,7 +395,37 @@ func SubscriptionStatus(ctx context.Context, cfg Config) (AuthStatus, error) {
 }
 
 func CheckSubscription(ctx context.Context, cfg Config) error {
-	_, err := SubscriptionStatus(ctx, cfg)
+	if cfg.Binary == "" {
+		cfg.Binary = "claude"
+	}
+	key := subscriptionCheckKey(cfg)
+	if recentlyPassed(key) {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// A turn and its helper requests start together, so they share one check, which outlives a caller that gives up.
+	check := subscriptionChecks.flight.DoChan(key, func() (any, error) {
+		if recentlyPassed(key) {
+			return nil, nil
+		}
+		_, err := recordedSubscriptionStatus(context.WithoutCancel(ctx), cfg, key)
+		return nil, err
+	})
+	select {
+	case result := <-check:
+		return result.Err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// recheckAfterFailure makes the next request check again, since a failed one may mean the account signed out after its last check.
+func recheckAfterFailure(ctx context.Context, cfg Config, err error) error {
+	if err != nil && ctx.Err() == nil {
+		recordSubscriptionCheck(subscriptionCheckKey(cfg), time.Now(), false)
+	}
 	return err
 }
 
@@ -351,7 +439,7 @@ func Run(ctx context.Context, cfg Config, content any, emit func(Event) error) e
 	if err := CheckSubscription(ctx, cfg); err != nil {
 		return err
 	}
-	return runCLI(ctx, cfg, content, emit)
+	return recheckAfterFailure(ctx, cfg, runCLI(ctx, cfg, content, emit))
 }
 
 func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error) error {

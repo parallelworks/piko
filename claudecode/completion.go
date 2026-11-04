@@ -16,7 +16,7 @@ func Complete(ctx context.Context, cfg Config, prompt string, emit func(Event) e
 	if err := CheckSubscription(ctx, cfg); err != nil {
 		return err
 	}
-	return runCompletion(ctx, cfg, prompt, emit)
+	return recheckAfterFailure(ctx, cfg, runCompletion(ctx, cfg, prompt, emit))
 }
 
 func runCompletion(ctx context.Context, cfg Config, prompt string, emit func(Event) error) error {
