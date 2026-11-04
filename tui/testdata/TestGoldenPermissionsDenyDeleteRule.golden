@@ -1,0 +1,24 @@
+pw code                                                                         
+                                                                                
+you                                                                             
+> add error handling to the config loader                                       
+                                                                                
+me:test/model                                                                   
+● I'll guard the parse and return the error.                                    
+                                                                                
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ Delete deny rule?                                                        │
+  │                                                                          │
+  │   Bash(git push *)                                                       │
+  │   From /home/me/.config/pw/code.json                                     │
+  │                                                                          │
+  │ Are you sure you want to delete this rule?                               │
+  │                                                                          │
+  │   1. Yes                                                                 │
+  │ ❯ 2. No                                                                  │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+  ↑/↓ choose · enter select · esc back
+  me:test/model

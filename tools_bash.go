@@ -162,8 +162,16 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		mode = permissions.Clamp(mode, t.engine.RemoteCeiling())
 	}
 
+	denied, unchecked := shellDenials(t.engine, args.Command, args.Env, t.workspace, workdir, mode)
+	if denied != "" {
+		return "Error: " + denied, nil
+	}
+
 	skipValidation := args.DangerouslyDisableSandbox != nil && *args.DangerouslyDisableSandbox && mode == permissions.ModeBypass
 
+	// At most one confirmation: destructive/out-of-workspace from the classifier, or from the engine (every non-allowlisted shell command in accept-edits, and a command read-only or plan mode can't recognize as read-only).
+	needConfirm := false
+	reason := ""
 	if !skipValidation {
 		validation := permissions.ValidateBashCommandInDir(args.Command, mode, workspace, workdir)
 		if validation.Blocked {
@@ -171,9 +179,6 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 				validation.Reason, mode), nil
 		}
 
-		// At most one confirmation: destructive/out-of-workspace from the classifier, or from the engine (every non-allowlisted shell command in accept-edits, and a command read-only or plan mode can't recognize as read-only).
-		needConfirm := false
-		reason := ""
 		destructive := validation.Risk == permissions.BashRiskDestructive && mode != permissions.ModeBypass
 		configReason := ""
 		if !destructive {
@@ -215,38 +220,46 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		// A PreToolUse hook "allow" (or an already-answered hook "ask") skips
 		// confirmation prompts, but never the hard Blocked check above.
 		if needConfirm && hooks.PreApproved(ctx) {
-			needConfirm = false
+			needConfirm, reason = false, ""
 		}
+	}
+	// Neither bypass nor a hook's allow lifts it: what the deny rules can't read could be what they refuse. It goes after any other reason, whose prefix decides whether the reviewer may answer.
+	if unchecked != "" {
+		needConfirm, reason = true, strings.TrimPrefix(reason+"; "+unchecked, "; ")
+	}
 
-		if needConfirm {
-			// A PermissionRequest hook can settle the dialog before it appears
-			// (including headless one-shot runs, which otherwise fail closed).
-			allowed, feedback, resolved, notices := resolvePermissionRequest(ctx, t.hooks, "Bash", rawArgs, reason)
-			t.notifyHookNotices(notices)
-			if resolved {
-				if !allowed {
-					return "Error: PermissionRequest hook denied Bash: " + feedback, nil
-				}
-				needConfirm = false
-			}
-		}
-
-		if needConfirm && t.review.applies(reason) {
-			if err := t.review.settle(ctx, "Bash", rawArgs, reason); err != nil {
-				return "", err
+	if needConfirm {
+		// A PermissionRequest hook can settle the dialog before it appears
+		// (including headless one-shot runs, which otherwise fail closed).
+		allowed, feedback, resolved, notices := resolvePermissionRequest(ctx, t.hooks, "Bash", rawArgs, reason)
+		t.notifyHookNotices(notices)
+		if resolved {
+			if !allowed {
+				return "Error: PermissionRequest hook denied Bash: " + feedback, nil
 			}
 			needConfirm = false
 		}
+	}
 
-		if needConfirm {
-			// Fail closed when there's no way to ask (e.g. one-shot mode).
-			if t.ConfirmDangerous == nil {
-				return fmt.Sprintf("Error: command requires confirmation but cannot prompt in this mode — %s. Re-run with --permission-mode bypass-permissions to allow.", reason), nil
+	if needConfirm && t.review.applies(reason) {
+		if err := t.review.settle(ctx, "Bash", rawArgs, reason); err != nil {
+			return "", err
+		}
+		needConfirm = false
+	}
+
+	if needConfirm {
+		// Fail closed when there's no way to ask (e.g. one-shot mode).
+		if t.ConfirmDangerous == nil {
+			hint := " Re-run with --permission-mode bypass-permissions to allow."
+			if unchecked != "" {
+				hint = ""
 			}
-			notifyPermissionPrompt(t.hooks, "Bash", reason)
-			if rej := refusal(t.ConfirmDangerous(ctx, "Bash", args.Command, reason), args.Command, reason); rej != nil {
-				return "", rej
-			}
+			return fmt.Sprintf("Error: command requires confirmation but cannot prompt in this mode — %s.%s", reason, hint), nil
+		}
+		notifyPermissionPrompt(t.hooks, "Bash", reason)
+		if rej := refusal(t.ConfirmDangerous(ctx, "Bash", args.Command, reason), args.Command, reason); rej != nil {
+			return "", rej
 		}
 	}
 

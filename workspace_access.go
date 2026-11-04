@@ -1,6 +1,7 @@
 package code
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"iter"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -175,7 +177,7 @@ func (w *workspaceAccess) prompt(ctx context.Context, tool, target, reason strin
 // The config check runs ahead of the outside-workspace ladder so a standing grant never reaches a settings file.
 func (w *workspaceAccess) authorizeFileWrite(ctx context.Context, tool string, rawArgs json.RawMessage, workspace, resolved string, escaped error) (string, error) {
 	if reason, denied := protectedPathReason(workspace, resolved); reason != "" {
-		return w.authorizeProtected(ctx, tool, rawArgs, resolved, reason, denied)
+		return w.authorizeProtected(ctx, tool, rawArgs, workspace, resolved, reason, denied)
 	}
 	if escaped != nil {
 		return w.authorize(ctx, tool, rawArgs, resolved, accessWrite)
@@ -184,13 +186,17 @@ func (w *workspaceAccess) authorizeFileWrite(ctx context.Context, tool string, r
 }
 
 // Grants and allow rules are what the workspace settings files decide, so nothing standing lifts a write into them.
-func (w *workspaceAccess) authorizeProtected(ctx context.Context, tool string, rawArgs json.RawMessage, target, reason, denied string) (string, error) {
+func (w *workspaceAccess) authorizeProtected(ctx context.Context, tool string, rawArgs json.RawMessage, workspace, target, reason, denied string) (string, error) {
 	if w == nil {
 		return failClosedProtected(target, reason), nil
 	}
 	// Unlike authorize, no remote ceiling lifts this: a config write from a remote origin is approved in person.
 	if w.engine != nil && !w.engine.RemoteTurn() && w.engine.Mode() == permissions.ModeBypass {
-		return "", nil
+		// Except in a file deny rules load from while one is set, since the write could drop it.
+		if len(w.engine.Denylist().Rules()) == 0 || !underAnyRoot(target, ruleFiles(workspace)) {
+			return "", nil
+		}
+		reason, denied = denyRulesFileReason, denyRulesFileDenied
 	}
 	if deny, settled := w.hookDecision(ctx, tool, rawArgs, reason, denied); settled {
 		return deny, nil
@@ -205,7 +211,11 @@ func (w *workspaceAccess) authorizeProtected(ctx context.Context, tool string, r
 }
 
 func failClosedProtected(target, reason string) string {
-	return "Error: writing " + target + " " + reason + " and requires confirmation but cannot prompt in this mode. Re-run with --permission-mode bypass-permissions to allow."
+	hint := " Re-run with --permission-mode bypass-permissions to allow."
+	if reason == denyRulesFileReason {
+		hint = ""
+	}
+	return "Error: writing " + target + " " + reason + " and requires confirmation but cannot prompt in this mode." + hint
 }
 
 // protectedPathReason says why a write to resolved needs confirmation ahead of any grant, with the denial wording; "" when it doesn't.
@@ -347,7 +357,7 @@ var (
 
 // namesProtectedConfig reads command as bash does and answers why it may touch pw code's configuration; "" when it doesn't.
 func namesProtectedConfig(command, workspace, workdir string) string {
-	read := shellPaths(command, workdir)
+	read := shellPaths(command, workdir, nil)
 	for _, protected := range []struct {
 		roots  []string
 		reason string
@@ -363,23 +373,34 @@ func namesProtectedConfig(command, workspace, workdir string) string {
 }
 
 func namesRoot(read shellReading, workdir string, roots []string) bool {
-	seen := map[string]bool{}
-	for _, path := range read.named {
-		for _, value := range optionValues(path) {
-			for _, candidate := range read.under(value) {
-				if seen[candidate] {
-					continue
-				}
-				seen[candidate] = true
-				if resolved, _ := ResolveSandboxedPath(workdir, candidate); underAnyRoot(resolved, roots) {
-					return true
-				}
-			}
+	for resolved := range namedPaths(read, workdir) {
+		if underAnyRoot(resolved, roots) {
+			return true
 		}
 	}
 	return slices.ContainsFunc(read.globs, func(p string) bool {
 		return slices.ContainsFunc(read.dirs, func(dir string) bool { return patternNamesRoot(dir, p, roots, read.dotGlob) })
 	})
+}
+
+// namedPaths are the paths a command's reading names, resolved, each once.
+func namedPaths(read shellReading, workdir string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		seen := map[string]bool{}
+		for _, path := range read.named {
+			for _, value := range optionValues(path) {
+				for _, candidate := range read.under(value) {
+					if seen[candidate] {
+						continue
+					}
+					seen[candidate] = true
+					if resolved, _ := ResolveSandboxedPath(workdir, candidate); !yield(resolved) {
+						return
+					}
+				}
+			}
+		}
+	}
 }
 
 // optionValues adds the path an option carries, as in `--output=.mcp.json`, `cp -t.agents` or `curl -sSo.mcp.json`.
@@ -448,8 +469,10 @@ type shellReading struct {
 	// dirs are where a relative path may resolve: the workdir first, then each directory the command changes to.
 	dirs []string
 	// dotGlob is set once the command lets a wildcard match a leading dot.
-	dotGlob  bool
-	complete bool
+	dotGlob bool
+	// unboundVars is set when the command reads a variable neither it nor its environment sets, as a for loop's, read's or printf -v's, which holds a value only known when it runs.
+	unboundVars bool
+	complete    bool
 }
 
 // under is path as each directory the command may run from reads it.
@@ -464,16 +487,22 @@ func (r shellReading) under(path string) []string {
 	return out
 }
 
-// shellPaths expands command's words as bash would: the paths they name, the globs among them, where the command moves, and whether every word was read.
-func shellPaths(command, workdir string) shellReading {
+// shellPaths expands command's words as bash would, run with these environment overrides: the paths they name, the globs among them, where the command moves, and whether every word was read.
+func shellPaths(command, workdir string, overrides map[string]string) shellReading {
 	home, _ := os.UserHomeDir()
+	pairs := os.Environ()
+	for _, name := range slices.Sorted(maps.Keys(overrides)) {
+		pairs = append(pairs, name+"="+overrides[name])
+	}
 	// mvdan reads ~+ and ~- as the homes of users named + and -.
-	pairs := append(os.Environ(), "PWD="+workdir, "HOME="+home, "HOME +="+workdir)
+	pairs = append(pairs, "PWD="+workdir, "HOME="+home, "HOME +="+workdir)
 	if old := env.OldPWD(); old != "" {
 		pairs = append(pairs, "HOME -="+old)
 	}
 	env := &shellEnv{Environ: expand.ListEnviron(pairs...), set: map[string]expand.Variable{}}
 	budget := maxGlobEntries
+	// exhausted is set once a glob may have matched less than bash would, past the budget.
+	exhausted := false
 	cfg := &expand.Config{
 		Env: env,
 		// A substitution's output is unknown until it runs; the words inside it are read where they stand.
@@ -482,6 +511,7 @@ func shellPaths(command, workdir string) shellReading {
 		// Bash matches nothing in a directory it can't read. Only a directory is opened: opening a FIFO blocks until a writer comes.
 		ReadDir2: func(dir string) ([]fs.DirEntry, error) {
 			if budget <= 0 {
+				exhausted = true
 				return nil, nil
 			}
 			if info, err := os.Stat(dir); err != nil || !info.IsDir() {
@@ -493,7 +523,9 @@ func shellPaths(command, workdir string) shellReading {
 			}
 			defer f.Close()
 			entries, _ := f.ReadDir(budget)
-			budget -= len(entries)
+			if budget -= len(entries); budget <= 0 {
+				exhausted = true
+			}
 			return entries, nil
 		},
 	}
@@ -535,9 +567,11 @@ func shellPaths(command, workdir string) shellReading {
 				read.complete = false
 				return nil, false
 			}
-			if err == nil {
-				out = append(out, f...)
+			if err != nil {
+				read.complete = false
+				continue
 			}
+			out = append(out, f...)
 		}
 		return out, true
 	}
@@ -547,6 +581,12 @@ func shellPaths(command, workdir string) shellReading {
 	pwd := workdir
 	var pushed []string
 	sources := []string{command}
+	for _, name := range []string{"BASH_ENV", "ENV"} {
+		// Bash reads the file these name, expanded as a word.
+		if v := overrides[name]; v != "" {
+			sources = append(sources, ": "+v)
+		}
+	}
 	// moveTo follows a cd or pushd, so $PWD, ~+ and globs read the new directory and relative paths are read under it too.
 	moveTo := func(dir string) {
 		if !filepath.IsAbs(dir) {
@@ -576,7 +616,7 @@ func shellPaths(command, workdir string) shellReading {
 			if name == "pushd" {
 				pushed = append(pushed, pwd)
 			}
-			moveTo(dir)
+			moveTo(cdPathTarget(dir, pwd, env.Get("CDPATH").String()))
 		case "popd":
 			if n := len(pushed); n > 0 {
 				moveTo(pushed[n-1])
@@ -586,9 +626,18 @@ func shellPaths(command, workdir string) shellReading {
 			if slices.Contains(args, "dotglob") {
 				read.dotGlob, cfg.DotGlob = true, true
 			}
+			cfg.GlobStar = cfg.GlobStar || slices.Contains(args, "globstar")
+			cfg.NoCaseGlob = cfg.NoCaseGlob || slices.Contains(args, "nocaseglob")
 		}
-		if script, ok := shellScript(args); ok {
-			sources = append(sources, script)
+		// zsh's ** matches at any depth unasked.
+		if slices.ContainsFunc(args, func(a string) bool { return strings.EqualFold(filepath.Base(a), "zsh") }) {
+			cfg.GlobStar = true
+		}
+		for _, script := range append(permissions.ShellScripts(args), permissions.HeldScripts(args)...) {
+			// A line with nothing left to unquote reads back as itself.
+			if !slices.Contains(sources, script) {
+				sources = append(sources, script)
+			}
 		}
 		for _, code := range interpreterCode(args) {
 			read.named = append(read.named, splitShellOperators(code)...)
@@ -606,6 +655,9 @@ func shellPaths(command, workdir string) shellReading {
 		parsed := commandWords(sources[i])
 		read.named = append(read.named, parsed.unparsed...)
 		read.complete = read.complete && parsed.complete
+		for _, name := range parsed.unbound {
+			read.unboundVars = read.unboundVars || !env.Environ.Get(name).IsSet()
+		}
 		for _, w := range parsed.words {
 			switch {
 			case w.call != nil:
@@ -656,8 +708,9 @@ func shellPaths(command, workdir string) shellReading {
 					return read
 				}
 				if err != nil {
-					// A word bash would refuse to expand is read as typed.
+					// A word the guard can't expand is read as typed, and may name more.
 					read.named = append(read.named, splitShellOperators(printWord(alt))...)
+					read.complete = false
 					continue
 				}
 				if read.named = append(read.named, out...); len(read.named) > maxPathFields {
@@ -687,7 +740,7 @@ func shellPaths(command, workdir string) shellReading {
 			}
 		}
 	}
-	read.complete = read.complete && !env.overflow
+	read.complete = read.complete && !env.overflow && !exhausted
 	return read
 }
 
@@ -723,6 +776,8 @@ type shellWord struct {
 type parsedCommand struct {
 	words    []shellWord
 	unparsed []string
+	// unbound are the variables the command reads that nothing in it assigns, which hold a path only known when it runs unless the environment sets them.
+	unbound  []string
 	complete bool
 }
 
@@ -733,14 +788,38 @@ func commandWords(command string) parsedCommand {
 	assigns := map[*syntax.Word]*syntax.Assign{}
 	// mvdan skips ${x@P}, @K and @k and differs from bash on @Q and @E, so a command using any of them is unchecked.
 	transforms := false
+	// refs are the variables read outside heredoc text; a whole one is a word to itself, as "$f" is.
+	var refs []*syntax.ParamExp
+	whole := map[*syntax.ParamExp]bool{}
+	bound, loops := map[string]bool{}, map[string]bool{}
+	inHeredoc := false
 	var visit func(syntax.Node) bool
 	visit = func(node syntax.Node) bool {
 		switch n := node.(type) {
 		case *syntax.ParamExp:
 			transforms = transforms || n.Exp != nil && n.Exp.Op == syntax.OtherParamOps
+			if !inHeredoc {
+				refs = append(refs, n)
+			}
 		case *syntax.Word:
 			parsed.words = append(parsed.words, shellWord{word: n, assign: assigns[n]})
+			if p := wholeParam(n); p != nil {
+				whole[p] = true
+			}
+		case *syntax.WordIter:
+			loops[n.Name.Value] = true
+		case *syntax.BinaryArithm:
+			if w, ok := n.X.(*syntax.Word); ok && (n.Op == syntax.Assgn || n.Op >= syntax.AddAssgn && n.Op <= syntax.PowAssgn) {
+				bound[w.Lit()] = true
+			}
+		case *syntax.UnaryArithm:
+			if w, ok := n.X.(*syntax.Word); ok && (n.Op == syntax.Inc || n.Op == syntax.Dec) {
+				bound[w.Lit()] = true
+			}
 		case *syntax.Assign:
+			if n.Name != nil {
+				bound[n.Name.Value] = true
+			}
 			if n.Name != nil && n.Value != nil {
 				assigns[n.Value] = n
 			}
@@ -756,11 +835,13 @@ func commandWords(command string) parsedCommand {
 				return true
 			}
 			// A heredoc's text is not paths, but an unquoted one runs the substitutions in it.
+			inHeredoc = true
 			for _, part := range n.Hdoc.Parts {
 				if _, text := part.(*syntax.Lit); !text {
 					syntax.Walk(part, visit)
 				}
 			}
+			inHeredoc = false
 			return false
 		}
 		return true
@@ -773,8 +854,31 @@ func commandWords(command string) parsedCommand {
 		syntax.Walk(file, visit)
 		return true
 	}
+	unbound := func() []string {
+		var out []string
+		for _, p := range refs {
+			if p.Param == nil {
+				out = append(out, "")
+				continue
+			}
+			name := p.Param.Value
+			switch {
+			case p.Length || len(name) == 1 && strings.Contains("?$!#-_0", name):
+				// A count or a special parameter can't spell a path.
+			case name == "@" || name[0] >= '1' && name[0] <= '9' || loops[name] && !bound[name]:
+				// Each is a word the command names, read where it stands, unless something is made of it.
+				if !whole[p] {
+					out = append(out, name)
+				}
+			case name == "*" || p.Excl || !bound[name]:
+				out = append(out, name)
+			}
+		}
+		return out
+	}
 	if collect(command) {
 		parsed.complete = !transforms
+		parsed.unbound = unbound()
 		return parsed
 	}
 	// The parser refuses some lines bash runs, so a line it can't read leaves the command unchecked.
@@ -783,7 +887,24 @@ func commandWords(command string) parsedCommand {
 			parsed.unparsed = append(parsed.unparsed, splitShellOperators(line)...)
 		}
 	}
+	parsed.unbound = unbound()
 	return parsed
+}
+
+// wholeParam is the variable a word is made of alone, as $f or "$f" are, read with nothing done to it.
+func wholeParam(word *syntax.Word) *syntax.ParamExp {
+	if len(word.Parts) != 1 {
+		return nil
+	}
+	part := word.Parts[0]
+	if dq, ok := part.(*syntax.DblQuoted); ok && len(dq.Parts) == 1 {
+		part = dq.Parts[0]
+	}
+	p, ok := part.(*syntax.ParamExp)
+	if !ok || p.Param == nil || p.Excl || p.Length || p.Width || p.Index != nil || p.Slice != nil || p.Repl != nil || p.Names != 0 || p.Exp != nil {
+		return nil
+	}
+	return p
 }
 
 // cdTarget is where a cd or pushd with args moves, or false when that is only known once it runs (cd -, pushd +1, a bare pushd).
@@ -805,50 +926,22 @@ func cdTarget(name string, args []string, home string) (string, bool) {
 	return home, name == "cd"
 }
 
-// shellNames are the shells whose -c argument is a command in bash's syntax.
-var shellNames = []string{"bash", "sh", "dash", "ash", "ksh", "mksh", "zsh"}
-
-// shellScript is what a call hands a shell to run, read from its expanded arguments: eval's, or a shell's command string.
-func shellScript(args []string) (string, bool) {
-	for i, arg := range args {
-		switch name := filepath.Base(arg); {
-		case name == "eval":
-			return strings.Join(args[i+1:], " "), true
-		case slices.Contains(shellNames, name):
-			if script, ok := commandString(args[i+1:]); ok {
-				return script, true
-			}
+// cdPathTarget is where cd finds a relative directory: under the first CDPATH entry holding it, else under the working directory.
+func cdPathTarget(dir, pwd, cdpath string) string {
+	first, _, _ := strings.Cut(dir, "/")
+	if cdpath == "" || filepath.IsAbs(dir) || first == "." || first == ".." {
+		return dir
+	}
+	for _, entry := range filepath.SplitList(cdpath) {
+		base := cmp.Or(entry, ".")
+		if !filepath.IsAbs(base) {
+			base = filepath.Join(pwd, base)
+		}
+		if info, err := os.Stat(filepath.Join(base, dir)); err == nil && info.IsDir() {
+			return filepath.Join(base, dir)
 		}
 	}
-	return "", false
-}
-
-// commandString is the command a shell given these arguments runs: with -c among its options, the first operand after all of them, as in bash -c -x 'cmd' or bash -c -- 'cmd'.
-func commandString(args []string) (string, bool) {
-	command := false
-	for i := 0; i < len(args); i++ {
-		switch a := args[i]; {
-		case a == "--":
-			i++
-		case a == "--rcfile" || a == "--init-file":
-			i++
-			continue
-		case strings.HasPrefix(a, "--"):
-			continue
-		case len(a) > 1 && (a[0] == '-' || a[0] == '+'):
-			command = command || a[0] == '-' && strings.ContainsRune(a[1:], 'c')
-			// -o and -O name an option in the next argument.
-			if strings.ContainsAny(a[1:], "oO") {
-				i++
-			}
-			continue
-		}
-		if command && i < len(args) {
-			return args[i], true
-		}
-		return "", false
-	}
-	return "", false
+	return dir
 }
 
 // interpreters run code passed as an argument, whose quoted text the shell's own reading leaves whole.

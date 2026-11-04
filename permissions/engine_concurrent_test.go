@@ -9,9 +9,11 @@ import (
 func TestEngineModeConcurrentAccess(t *testing.T) {
 	e := NewEngine(ModeReadOnly, nil)
 	args := json.RawMessage(`{"command":"ls"}`)
+	sets := [][]Rule{{{Raw: "Bash(ls:*)", Kind: KindAllow}}, {{Raw: "Bash(ls:*)", Kind: KindDeny}}}
+	e.SetRules(sets[0])
 
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 
 	go func() {
 		defer wg.Done()
@@ -24,8 +26,19 @@ func TestEngineModeConcurrentAccess(t *testing.T) {
 
 	go func() {
 		defer wg.Done()
+		for i := range 10000 {
+			e.SetRules(sets[i%2])
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
 		for range 10000 {
-			e.Decide("Bash", args)
+			// Rule sets swap whole, so a decision sees the allow rule or the deny rule, never neither and a prompt.
+			if d := e.Decide("Bash", args); d.NeedsConfirm {
+				t.Errorf("a decision read no rule set: %+v", d)
+				return
+			}
 			_ = e.Mode()
 		}
 	}()

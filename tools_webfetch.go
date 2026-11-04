@@ -15,12 +15,15 @@ import (
 
 	"github.com/giraffesyo/downmark"
 	downmarkhtml "github.com/giraffesyo/downmark/convert/html"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/netguard"
 )
 
 // WebFetchTool fetches content from a URL.
-type WebFetchTool struct{}
+type WebFetchTool struct {
+	engine *permissions.Engine
+}
 
 type webFetchArgs struct {
 	URL     string            `json:"url"`
@@ -60,6 +63,21 @@ const (
 	maxFetchReadBytes = 2 * 1024 * 1024
 )
 
+// checkRedirect stops a redirect to a host a deny rule names, since the registry checks only the requested URL.
+func (t *WebFetchTool) checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if t.engine == nil {
+		return nil
+	}
+	hop, _ := json.Marshal(webFetchArgs{URL: req.URL.String()})
+	if reason, denied := t.engine.Denylist().Denies(t.Name(), hop); denied {
+		return errors.New(reason)
+	}
+	return nil
+}
+
 func (t *WebFetchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string, error) {
 	args, err := parseArgs[webFetchArgs](rawArgs)
 	if err != nil {
@@ -74,14 +92,9 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 	}
 
 	client := &http.Client{
-		Timeout:   30 * time.Second,
-		Transport: ssrfSafeTransport(),
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-			return nil
-		},
+		Timeout:       30 * time.Second,
+		Transport:     ssrfSafeTransport(),
+		CheckRedirect: t.checkRedirect,
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, args.URL, nil)

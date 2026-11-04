@@ -527,7 +527,7 @@ func TestProjectSettingsWritePath(t *testing.T) {
 	}
 }
 
-func TestUpdateAllowRulesAt(t *testing.T) {
+func TestUpdateRulesAt(t *testing.T) {
 	xdgHome(t)
 	ws := t.TempDir()
 	path := filepath.Join(ws, ".agents", "settings.local.json")
@@ -552,7 +552,7 @@ func TestUpdateAllowRulesAt(t *testing.T) {
 		return f
 	}
 
-	if err := updateAllowRulesAt(t.Context(), ws, path, addRule("Bash(git status:*)")); err != nil {
+	if err := updateRulesAt(t.Context(), ws, path, "allow", addRule("Bash(git status:*)")); err != nil {
 		t.Fatal(err)
 	}
 	if f := readFile(); f.Permissions == nil || !slices.Equal(f.Permissions.Allow, []string{"Bash(git status:*)"}) {
@@ -571,7 +571,7 @@ func TestUpdateAllowRulesAt(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := updateAllowRulesAt(t.Context(), ws, path, addRule("Bash(go test:*)")); err != nil {
+	if err := updateRulesAt(t.Context(), ws, path, "allow", addRule("Bash(go test:*)")); err != nil {
 		t.Fatal(err)
 	}
 	f := readFile()
@@ -583,25 +583,31 @@ func TestUpdateAllowRulesAt(t *testing.T) {
 	}
 
 	// An emptied list drops allow but keeps the block's other keys.
-	if err := updateAllowRulesAt(t.Context(), ws, path, func([]string) []string { return nil }); err != nil {
+	if err := updateRulesAt(t.Context(), ws, path, "allow", func([]string) []string { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if f := readFile(); f.Permissions == nil || f.Permissions.Allow != nil || len(f.Permissions.Deny) != 1 {
 		t.Errorf("permissions after emptying allow = %+v", f.Permissions)
+	}
+	if err := updateRulesAt(t.Context(), ws, path, "deny", addRule("Bash(rm:*)")); err != nil {
+		t.Fatal(err)
+	}
+	if f := readFile(); f.Permissions.Allow != nil || !slices.Equal(f.Permissions.Deny, []string{"Bash(git push:*)", "Bash(rm:*)"}) || f.Future == nil {
+		t.Errorf("permissions after adding a deny rule = %+v", f.Permissions)
 	}
 
 	// An emptied block is dropped; an unchanged list writes nothing.
 	if err := os.WriteFile(path, []byte(`{"future":1,"permissions":{"allow":["Bash(x:*)"]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := updateAllowRulesAt(t.Context(), ws, path, func([]string) []string { return nil }); err != nil {
+	if err := updateRulesAt(t.Context(), ws, path, "allow", func([]string) []string { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if f := readFile(); f.Permissions != nil || f.Future == nil {
 		t.Errorf("emptied block should be dropped: %+v", f)
 	}
 	before, _ := os.ReadFile(path)
-	if err := updateAllowRulesAt(t.Context(), ws, path, func(rules []string) []string { return rules }); err != nil {
+	if err := updateRulesAt(t.Context(), ws, path, "allow", func(rules []string) []string { return rules }); err != nil {
 		t.Fatal(err)
 	}
 	if after, _ := os.ReadFile(path); string(after) != string(before) {
@@ -612,7 +618,7 @@ func TestUpdateAllowRulesAt(t *testing.T) {
 	if err := os.WriteFile(path, []byte("{nope"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := updateAllowRulesAt(t.Context(), ws, path, addRule("x")); err == nil {
+	if err := updateRulesAt(t.Context(), ws, path, "allow", addRule("x")); err == nil {
 		t.Error("expected parse error for malformed file")
 	}
 	if data, _ := os.ReadFile(path); string(data) != "{nope" {
@@ -621,7 +627,7 @@ func TestUpdateAllowRulesAt(t *testing.T) {
 }
 
 // A settings file the trust digest skips must be neither read nor rewritten.
-func TestUpdateAllowRulesAtRefusesSymlinkedFile(t *testing.T) {
+func TestUpdateRulesAtRefusesSymlinkedFile(t *testing.T) {
 	xdgHome(t)
 	ws := t.TempDir()
 	target := filepath.Join(ws, "payload.json")
@@ -635,7 +641,7 @@ func TestUpdateAllowRulesAtRefusesSymlinkedFile(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	if err := updateAllowRulesAt(t.Context(), ws, link, addRule("Bash(y:*)")); err == nil {
+	if err := updateRulesAt(t.Context(), ws, link, "allow", addRule("Bash(y:*)")); err == nil {
 		t.Error("rewrote through a symlink")
 	}
 	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
@@ -647,11 +653,11 @@ func TestUpdateAllowRulesAtRefusesSymlinkedFile(t *testing.T) {
 }
 
 // pw code's own write must not force a re-prompt, and must not approve content the user never saw.
-func TestSaveWorkspaceAllowRulesCarriesTrust(t *testing.T) {
+func TestSaveWorkspaceRulesCarriesTrust(t *testing.T) {
 	xdgHome(t)
 	ws := t.TempDir()
 
-	if err := SaveWorkspaceAllowRules(t.Context(), ws, "settings.local.json", addRule("Bash(git status:*)")); err != nil {
+	if err := SaveWorkspaceRules(t.Context(), ws, "settings.local.json", "allow", addRule("Bash(git status:*)")); err != nil {
 		t.Fatal(err)
 	}
 	if !LoadCode().WorkspaceTrusted(ws) {
@@ -665,7 +671,7 @@ func TestSaveWorkspaceAllowRulesCarriesTrust(t *testing.T) {
 	if LoadCode().WorkspaceTrusted(ws) {
 		t.Fatal("an edited settings file must expire trust")
 	}
-	if err := SaveWorkspaceAllowRules(t.Context(), ws, "settings.local.json", addRule("Bash(go test:*)")); err != nil {
+	if err := SaveWorkspaceRules(t.Context(), ws, "settings.local.json", "allow", addRule("Bash(go test:*)")); err != nil {
 		t.Fatal(err)
 	}
 	if LoadCode().WorkspaceTrustDecided(ws) {
@@ -673,7 +679,7 @@ func TestSaveWorkspaceAllowRulesCarriesTrust(t *testing.T) {
 	}
 
 	noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
-	if err := SaveWorkspaceAllowRules(t.Context(), ws, "settings.local.json", addRule("Bash(go vet:*)")); err != nil {
+	if err := SaveWorkspaceRules(t.Context(), ws, "settings.local.json", "allow", addRule("Bash(go vet:*)")); err != nil {
 		t.Fatal(err)
 	}
 	if !LoadCode().WorkspaceTrusted(ws) {
@@ -849,7 +855,7 @@ func TestMCPServerWritesKeepWhatUntouchedNamesResolveTo(t *testing.T) {
 				return err
 			},
 			"allow rule": func(path string) error {
-				return updateAllowRulesAt(t.Context(), filepath.Dir(filepath.Dir(path)), path, func(rules []string) []string { return append(rules, "Read") })
+				return updateRulesAt(t.Context(), filepath.Dir(filepath.Dir(path)), path, "allow", func(rules []string) []string { return append(rules, "Read") })
 			},
 		} {
 			path := filepath.Join(t.TempDir(), ".agents", "settings.json")
@@ -907,7 +913,7 @@ func TestAllowRuleWriteKeepsAMalformedSpelling(t *testing.T) {
 		path := filepath.Join(t.TempDir(), ".agents", "settings.json")
 		writeText(t, path, data)
 		before := plain(path)
-		noSaveErr(t, updateAllowRulesAt(t.Context(), filepath.Dir(filepath.Dir(path)), path, func(rules []string) []string { return append(rules, "Read") }))
+		noSaveErr(t, updateRulesAt(t.Context(), filepath.Dir(filepath.Dir(path)), path, "allow", func(rules []string) []string { return append(rules, "Read") }))
 		if after := plain(path); fmt.Sprint(after) != fmt.Sprint(before) {
 			t.Errorf("allow rule over %s: servers decode to %+v, were %+v", data, after, before)
 		}
@@ -944,7 +950,7 @@ func TestWritesRefuseARepeatedMCPServersKeyThatEndsMalformed(t *testing.T) {
 			return UpsertMCPServerAt(t.Context(), path, "z", MCPServerConfig{Command: "z"})
 		},
 		"allow rule": func(path string) error {
-			return updateAllowRulesAt(t.Context(), filepath.Dir(filepath.Dir(path)), path, func(rules []string) []string { return append(rules, "Write") })
+			return updateRulesAt(t.Context(), filepath.Dir(filepath.Dir(path)), path, "allow", func(rules []string) []string { return append(rules, "Write") })
 		},
 	} {
 		path := filepath.Join(t.TempDir(), ".agents", "settings.json")

@@ -715,7 +715,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if isClaudeModel(model) && allocation != "" {
 		return nil, claudeUnsupported("allocations")
 	}
-	allowRules := LoadAllowRules(ws)
+	rules := LoadPermissionRules(ws)
 	if remote {
 		// Asking for a mode above the ceiling remotely is refused so the caller
 		// learns its request was rejected; inheriting one from the owner's saved
@@ -741,7 +741,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		}
 	}
 	for _, raw := range req.AllowedTools {
-		allowRules = append(allowRules, permissions.Rule{Raw: raw, Source: permissions.SourceCLI})
+		rules = append(rules, permissions.Rule{Raw: raw, Source: permissions.SourceCLI, Kind: permissions.KindAllow})
 	}
 	// The saved always-allow rules stay on the engine whichever origin builds
 	// the session: origin is a property of each turn, not of the build, so the
@@ -804,7 +804,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		Allocation:             allocation,
 		Workspace:              ws,
 		Mode:                   mode,
-		AllowRules:             allowRules,
+		Rules:                  rules,
 		AddDirs:                req.AddDirs,
 		Notebook:               req.Notebook,
 		MainAgent:              req.Agent,

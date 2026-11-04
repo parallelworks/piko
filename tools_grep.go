@@ -2,6 +2,7 @@ package code
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -125,14 +126,22 @@ func (t *GrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	}
 
 	searchPath := t.workspace
+	var escaped error
 	if args.Path != "" {
-		resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
-		if err != nil {
-			if deny, err := t.access.authorize(ctx, t.Name(), rawArgs, searchTarget(resolved), accessRead); deny != "" || err != nil {
-				return deny, err
-			}
+		searchPath, escaped = ResolveSandboxedPath(t.workspace, args.Path)
+	}
+	denied := t.access.pathDenials(t.workspace)
+	if deny := denied.refuse(t.workspace, accessRead, cmp.Or(args.Path, t.workspace), searchPath); deny != "" {
+		return deny, nil
+	}
+	if escaped != nil {
+		if deny, err := t.access.authorize(ctx, t.Name(), rawArgs, searchTarget(searchPath), accessRead); deny != "" || err != nil {
+			return deny, err
 		}
-		searchPath = resolved
+	}
+	if info, statErr := os.Stat(searchPath); statErr == nil && !info.IsDir() {
+		// The refusal above judged the one file; filtering rg's output would put its path on every line.
+		denied = nil
 	}
 
 	// Resolve output mode.
@@ -154,16 +163,24 @@ func (t *GrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		offset = *args.Offset
 	}
 
-	// Try ripgrep first.
-	if rgPath, err := exec.LookPath("rg"); err == nil {
-		return t.executeRipgrep(ctx, rgPath, args, searchPath, outputMode, headLimit, offset)
+	var out string
+	if rgPath, lookErr := exec.LookPath("rg"); lookErr == nil {
+		out, err = t.executeRipgrep(ctx, rgPath, args, searchPath, outputMode, headLimit, offset, denied)
+	} else {
+		out, err = t.executeFallback(ctx, args, searchPath, outputMode, headLimit, offset, denied)
 	}
-
-	return t.executeFallback(ctx, args, searchPath, outputMode, headLimit, offset)
+	if err != nil {
+		return "", err
+	}
+	return withSearchNote(out, denied.searchNote(searchPath)), nil
 }
 
-func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepArgs, searchPath, outputMode string, headLimit, offset int) (string, error) {
+func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepArgs, searchPath, outputMode string, headLimit, offset int, denied pathDenials) (string, error) {
 	rgArgs := []string{"--color=never"}
+	// --null keeps each path exact, so the files deny rules cover can be dropped; every line then carries one.
+	if len(denied) > 0 {
+		rgArgs = append(rgArgs, "--null", "--with-filename")
+	}
 
 	// Output mode.
 	switch outputMode {
@@ -216,7 +233,8 @@ func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepA
 		rgArgs = append(rgArgs, fmt.Sprintf("--max-count=%d", headLimit))
 	}
 
-	rgArgs = append(rgArgs, args.Pattern, searchPath)
+	// -e and -- keep a pattern or path that starts with a dash from reading as an option, such as --pre=<program>.
+	rgArgs = append(rgArgs, "-e", args.Pattern, "--", searchPath)
 
 	cmd := exec.CommandContext(ctx, rgPath, rgArgs...)
 	cmd.Dir = t.workspace
@@ -234,6 +252,9 @@ func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepA
 	}
 
 	result := string(out)
+	if len(denied) > 0 {
+		result = denied.ripgrepOutput(result, outputMode, outputMode == "content" && (args.LineNums == nil || *args.LineNums))
+	}
 	// Make paths relative to workspace.
 	result = strings.ReplaceAll(result, searchPath+string(filepath.Separator), "")
 
@@ -288,7 +309,7 @@ func resolveContextLines(args grepArgs) contextSpec {
 
 var errGrepLimitReached = errors.New("limit reached")
 
-func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPath, outputMode string, headLimit, offset int) (string, error) {
+func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPath, outputMode string, headLimit, offset int, denied pathDenials) (string, error) {
 	flags := ""
 	if args.CaseInsens != nil && *args.CaseInsens {
 		flags = "(?i)"
@@ -312,6 +333,12 @@ func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPat
 			return ctxErr
 		}
 		if err != nil {
+			return nil
+		}
+		if denied.walkDenied(path, info) {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if info.IsDir() {

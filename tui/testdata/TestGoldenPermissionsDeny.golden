@@ -1,0 +1,24 @@
+pw code                                                                         
+                                                                                
+you                                                                             
+> add error handling to the config loader                                       
+                                                                                
+me:test/model                                                                   
+● I'll guard the parse and return the error.                                    
+                                                                                
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  Permissions  Recently denied   Allow   Deny                  tab/⇧tab switch
+
+  pw code will always reject requests to use denied tools.
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ ⌕ Search rules…                                                          │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+  ❯ Add a new rule…
+    Bash(git push *)  user
+    Read(.env)  project  ⚠ matches no pw code tool; did you mean ReadFile?
+
+
+  type to filter · ↑/↓ move · enter add · esc close
+  me:test/model

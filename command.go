@@ -304,7 +304,7 @@ func promptWorkspaceSettingsTrust(ws string) {
 			if s.PermissionMode != "" {
 				fmt.Println("    permissionMode: " + promptLine(s.PermissionMode))
 			}
-			rules := s.AllowRules()
+			rules := s.Rules("allow")
 			for i, rule := range rules {
 				if i == maxPromptedRules {
 					fmt.Printf("    ... and %d more\n", len(rules)-i)

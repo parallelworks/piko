@@ -9,15 +9,18 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 func testPermissionRules() serverapi.PermissionRules {
 	return serverapi.PermissionRules{
 		Rules: []PermissionRule{
-			{Rule: "WebFetch(https://go.dev/*)", Scopes: []string{"user"}},
-			{Rule: "Bash(make *)", Scopes: []string{"project", "local", "cli"}},
-			{Rule: "bash(go test *)", Scopes: []string{"local"}},
+			{Rule: "WebFetch(https://go.dev/*)", Kind: "allow", Scopes: []string{"user"}},
+			{Rule: "Bash(make *)", Kind: "allow", Scopes: []string{"project", "local", "cli"}},
+			{Rule: "bash(go test *)", Kind: "allow", Scopes: []string{"local"}},
+			{Rule: "Bash(git push *)", Kind: "deny", Scopes: []string{"user"}},
+			{Rule: "Read(.env)", Kind: "deny", Scopes: []string{"project"}},
 		},
 		Scopes: []PermissionScope{
 			{Scope: "user", Path: "/home/me/.config/pw/code.json"},
@@ -93,7 +96,7 @@ func TestPermissionsAddsARuleToTheChosenFile(t *testing.T) {
 	m = fsKey(t, u.(FSModel), tea.KeyPressMsg{Code: tea.KeyEnter})
 	requireSurface[*choiceSurface](t, m)
 
-	stub.permissionRules.Rules = append(stub.permissionRules.Rules, PermissionRule{Rule: "Bash(git status *)", Scopes: []string{"local"}})
+	stub.permissionRules.Rules = append(stub.permissionRules.Rules, PermissionRule{Rule: "Bash(git status *)", Kind: "allow", Scopes: []string{"local"}})
 	u, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = landAll(u.(FSModel), cmd)
 	if !slices.Equal(stub.slashCalls, []string{"permissions add local Bash(git status *)"}) {
@@ -152,8 +155,7 @@ func TestPermissionsDeleteAsksWithNoAsTheDefault(t *testing.T) {
 }
 
 func TestPermissionsAllowClickOpensTheRowsAction(t *testing.T) {
-	tab := &allowTab{picker: newPickerWithSearch(0), svc: &stubAgent{permissionRules: testPermissionRules()}}
-	tab.update(tabShownMsg{})
+	tab := newPermissionsSurface(&stubAgent{permissionRules: testPermissionRules()}, nil, true).tabs[permissionsAllow].(*ruleTab)
 	tab.body(80, 12)
 	firstRow := 1 + searchListTop()
 	res, _, took := tab.mouse(tea.MouseClickMsg{Button: tea.MouseLeft}, firstRow+1)
@@ -196,8 +198,7 @@ func (unreadableRules) PermissionRules() (serverapi.PermissionRules, error) {
 
 // With no settings files to offer, the scope choice would have no options to pick from.
 func TestPermissionsAddRowWaitsForTheRulesToLoad(t *testing.T) {
-	tab := &allowTab{picker: newPickerWithSearch(0), svc: unreadableRules{}}
-	tab.update(tabShownMsg{})
+	tab := newPermissionsSurface(unreadableRules{}, nil, true).tabs[permissionsAllow].(*ruleTab)
 	if res := tab.activate(); res.push != nil {
 		t.Errorf("enter on the add row with no rules loaded pushed %T", res.push)
 	}
@@ -205,7 +206,7 @@ func TestPermissionsAddRowWaitsForTheRulesToLoad(t *testing.T) {
 
 func TestPermissionsScopeChoiceWrapsALongPathWhole(t *testing.T) {
 	path := "/home/me/projects/a/deeply/nested/workspace/that/runs/long/.agents/settings.local.json"
-	c := newRuleScopeChoice("Bash(ls *)", []PermissionScope{{Scope: "local", Path: path}})
+	c := newRuleScopeChoice(permissions.KindAllow, "Bash(ls *)", []PermissionScope{{Scope: "local", Path: path}})
 	view := ansi.Strip(c.view(60, 20))
 	if !strings.Contains(strings.Join(strings.Fields(view), ""), path) {
 		t.Errorf("the file choice cut its path:\n%s", view)
@@ -217,16 +218,59 @@ func TestPermissionsScopeChoiceWrapsALongPathWhole(t *testing.T) {
 	}
 }
 
-// Both tabs fit the terminal down to 20 columns, the strip and the whole hint on screen.
+func TestPermissionsDenyTabAddsAndDeletesDenyRules(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", permissionRules: testPermissionRules()}
+	m := fsKey(t, permissionsFS(t, stub), tea.KeyPressMsg{Code: tea.KeyTab})
+	if p := requireSurface[*permissionsSurface](t, m); p.active != permissionsDeny {
+		t.Fatalf("tab moved to %d, want Deny", p.active)
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	u, _ := m.Update(tea.PasteMsg{Content: "Bash(rm *)"})
+	m = fsKey(t, u.(FSModel), tea.KeyPressMsg{Code: tea.KeyEnter})
+	if c := requireSurface[*choiceSurface](t, m); c.title != "Add deny permission rule" {
+		t.Errorf("scope choice title = %q", c.title)
+	}
+	u, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = landAll(u.(FSModel), cmd)
+
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if c := requireSurface[*deleteRuleSurface](t, m); c.title != "Delete deny rule?" || c.subject != "Bash(git push *)" {
+		t.Errorf("delete confirm = %q about %q", c.title, c.subject)
+	}
+	u, cmd = m.Update(tea.KeyPressMsg{Code: '1', Text: "1"})
+	landAll(u.(FSModel), cmd)
+	if want := []string{"permissions add deny local Bash(rm *)", "permissions remove deny Bash(git push *)"}; !slices.Equal(stub.slashCalls, want) {
+		t.Errorf("ran %q, want %q", stub.slashCalls, want)
+	}
+}
+
+// Both rule tabs show one read of the rules, taken as the panel opens and again after a change, never on a tab switch.
+func TestPermissionsReadsTheRulesOncePerChange(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", permissionRules: testPermissionRules()}
+	m := permissionsFS(t, stub)
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
+	if stub.ruleReads != 1 {
+		t.Errorf("opening and switching tabs read the rules %d times, want 1", stub.ruleReads)
+	}
+	u, cmd := m.Update(rulesChangedMsg{result: "Added deny rule"})
+	landAll(u.(FSModel), cmd)
+	if stub.ruleReads != 2 {
+		t.Errorf("a change read the rules %d times in all, want 2", stub.ruleReads)
+	}
+}
+
+// Every tab fits the terminal down to 20 columns, the strip and the whole hint on screen.
 func TestPermissionsPanelFitsNarrowTerminals(t *testing.T) {
 	for _, width := range []int{20, 40, 80} {
 		stub := &stubAgent{mode: "accept-edits", permissionRules: testPermissionRules(), reviewDenials: []ReviewDenial{
 			{Id: "1", Action: "git push --force origin main", Rationale: "Overwrites the remote branch's history."},
 		}}
 		m := submitFS(t, sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), width, 24), "/permissions")
-		for range 2 {
+		for range 3 {
 			p := requireSurface[*permissionsSurface](t, m)
-			requireOnScreen(t, m, append([]string{"Recently denied", "Allow"}, strings.Fields(p.tabs[p.active].hint())...)...)
+			requireOnScreen(t, m, append([]string{"Recently denied", "Allow", "Deny"}, strings.Fields(p.tabs[p.active].hint())...)...)
 			m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
 		}
 	}

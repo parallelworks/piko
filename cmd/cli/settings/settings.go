@@ -956,24 +956,17 @@ func SaveCodeAutoCompactWindow(n int64) error {
 
 type PermissionSettings struct {
 	Allow []string `json:"allow,omitempty"`
-	// Deny and Ask are not enforced yet; raw so a copied block round-trips a save untouched.
-	Deny json.RawMessage `json:"deny,omitempty"`
-	Ask  json.RawMessage `json:"ask,omitempty"`
+	Deny  []string `json:"deny,omitempty"`
+	// Ask is not enforced yet; raw so a copied block round-trips a save untouched.
+	Ask json.RawMessage `json:"ask,omitempty"`
 }
 
 // UnenforcedPermissionKeys names permissions keys that are set but not read for decisions.
 func (c CodeSettings) UnenforcedPermissionKeys() []string {
-	if c.Permissions == nil {
+	if c.Permissions == nil || !rawListSet(c.Permissions.Ask) {
 		return nil
 	}
-	var keys []string
-	if rawListSet(c.Permissions.Deny) {
-		keys = append(keys, "permissions.deny")
-	}
-	if rawListSet(c.Permissions.Ask) {
-		keys = append(keys, "permissions.ask")
-	}
-	return keys
+	return []string{"permissions.ask"}
 }
 
 func rawListSet(raw json.RawMessage) bool {
@@ -981,11 +974,12 @@ func rawListSet(raw json.RawMessage) bool {
 	return len(raw) > 0 && (json.Unmarshal(raw, &items) != nil || len(items) > 0)
 }
 
-func (c CodeSettings) AllowRules() []string {
+// Rules returns the rules listed under permissions.<key>, allow or deny.
+func (c CodeSettings) Rules(key string) []string {
 	if c.Permissions == nil {
 		return nil
 	}
-	return c.Permissions.Allow
+	return *c.Permissions.list(key)
 }
 
 // FoldLegacyAllowedTools moves the old allowedTools key into permissions.allow; the next save drops it.
@@ -993,24 +987,27 @@ func (c *CodeSettings) FoldLegacyAllowedTools() {
 	if len(c.LegacyAllowedTools) == 0 {
 		return
 	}
-	c.setAllowRules(append(c.LegacyAllowedTools, c.AllowRules()...))
+	*c.rules("allow") = append(c.LegacyAllowedTools, c.Rules("allow")...)
 	c.LegacyAllowedTools = nil
 }
 
-func (c *CodeSettings) setAllowRules(rules []string) {
-	*c.allowRules() = rules
-}
-
-func (c *CodeSettings) allowRules() *[]string {
+func (c *CodeSettings) rules(key string) *[]string {
 	if c.Permissions == nil {
 		c.Permissions = &PermissionSettings{}
 	}
-	return &c.Permissions.Allow
+	return c.Permissions.list(key)
 }
 
-// UpdateCodeAllowRules applies mutate to the saved allow rules under the settings lock, saving only a change.
-func UpdateCodeAllowRules(mutate func([]string) []string) error {
-	return updateCodeList((*CodeSettings).allowRules, mutate)
+func (p *PermissionSettings) list(key string) *[]string {
+	if key == "deny" {
+		return &p.Deny
+	}
+	return &p.Allow
+}
+
+// UpdateCodeRules applies mutate to the saved rules under permissions.<key> with the settings lock held, saving only a change.
+func UpdateCodeRules(key string, mutate func([]string) []string) error {
+	return updateCodeList(func(c *CodeSettings) *[]string { return c.rules(key) }, mutate)
 }
 
 // SaveCodeIncludeCoAuthoredBy persists whether pw code appends its co-authored-by

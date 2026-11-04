@@ -137,6 +137,7 @@ type stubAgent struct {
 	reviewDenials      []ReviewDenial
 	approvedDenial     string
 	permissionRules    serverapi.PermissionRules
+	ruleReads          int
 	rewindResult       RewindResult
 	rewindID           string
 	rewindMode         RewindMode
@@ -351,6 +352,7 @@ func (s *stubAgent) SetReduceMotion(v bool)                { s.reduceMotion = v 
 func (s *stubAgent) RewindCheckpoints() []RewindCheckpoint { return s.rewindCheckpoints }
 func (s *stubAgent) ReviewDenials() []ReviewDenial         { return s.reviewDenials }
 func (s *stubAgent) PermissionRules() (serverapi.PermissionRules, error) {
+	s.ruleReads++
 	return s.permissionRules, nil
 }
 func (s *stubAgent) ApproveReviewDenial(_ context.Context, id string) error {

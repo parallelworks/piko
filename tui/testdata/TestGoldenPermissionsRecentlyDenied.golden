@@ -11,7 +11,7 @@ me:test/model
     - return cfg                                                                
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  Permissions  Recently denied   Allow                         tab/⇧tab switch
+  Permissions  Recently denied   Allow   Deny                  tab/⇧tab switch
 
   Select a denied action to approve.
 

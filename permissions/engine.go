@@ -50,17 +50,23 @@ func CapabilityFor(tool string) Capability {
 	}
 }
 
+type ruleSet struct {
+	allow *Allowlist
+	deny  *Denylist
+}
+
 // DefaultRemoteCeiling caps remote permission modes, not the OS privileges of approved tools.
 const DefaultRemoteCeiling = ModeAcceptEdits
 
 // Engine decides whether a tool call is permitted under the current mode.
-// mode and allow are atomic: written from the TUI goroutine, read during tool
+// mode and rules are atomic: written from the TUI goroutine, read during tool
 // decisions on the turn goroutine.
 type Engine struct {
 	mode atomic.Int32
 	// offline refuses the shell commands that reach the network, for an agent kept off it.
 	offline atomic.Bool
-	allow   atomic.Pointer[Allowlist] // user-supplied (--allowedTools/settings/`/permissions`); swapped wholesale
+	// rules come from --allowedTools, settings and /permissions; swapped wholesale, so no decision reads new allow rules with old deny rules.
+	rules atomic.Pointer[ruleSet]
 	// A subagent's engine follows its parent's mode instead of holding its
 	// own, so changing the session's mode reaches running children in both
 	// directions; ceiling is the most authority this child may ever reach.
@@ -120,7 +126,10 @@ func NewEngine(mode Mode, allow *Allowlist) *Engine {
 	e := &Engine{skillAllow: &Allowlist{}}
 	e.mode.Store(int32(mode))
 	e.remoteCeiling.Store(int32(DefaultRemoteCeiling))
-	e.SetAllowlist(allow)
+	if allow == nil {
+		allow = &Allowlist{}
+	}
+	e.rules.Store(&ruleSet{allow: allow, deny: &Denylist{}})
 	return e
 }
 
@@ -158,25 +167,42 @@ func (e *Engine) SetMode(m Mode) {
 // Allowlist returns the current allowlist. A followed engine resolves its
 // parent's, so removing a session allow rule reaches running children at once,
 // mirroring how mode-following makes a session change the emergency brake.
-func (e *Engine) Allowlist() *Allowlist {
-	if p := e.parent.Load(); p != nil {
-		return p.Allowlist()
-	}
-	return e.allow.Load()
+func (e *Engine) Allowlist() *Allowlist { return e.ruleSet().allow }
+
+// Denylist returns the current deny rules, resolved as Allowlist is.
+func (e *Engine) Denylist() *Denylist { return e.ruleSet().deny }
+
+// Rules returns the allow rules, then the deny rules, from one snapshot.
+func (e *Engine) Rules() []Rule {
+	rules := e.ruleSet()
+	return append(rules.allow.Rules(), rules.deny.Rules()...)
 }
 
-// SetAllowlist swaps the allowlist wholesale; an in-flight decision keeps
-// reading the one it loaded. On a followed engine it edits the session's
-// allowlist, since allow rules are session-global (and persisted as such).
-func (e *Engine) SetAllowlist(a *Allowlist) {
-	if a == nil {
-		a = &Allowlist{}
-	}
+func (e *Engine) ruleSet() *ruleSet {
 	if p := e.parent.Load(); p != nil {
-		p.SetAllowlist(a)
+		return p.ruleSet()
+	}
+	return e.rules.Load()
+}
+
+// SetRules swaps every rule at once; an in-flight decision keeps reading the set
+// it loaded. On a followed engine it edits the session's rules, since rules are
+// session-global (and persisted as such).
+func (e *Engine) SetRules(rules []Rule) {
+	if p := e.parent.Load(); p != nil {
+		p.SetRules(rules)
 		return
 	}
-	e.allow.Store(a)
+	var allow, deny []Rule
+	for _, r := range rules {
+		if r.Kind == KindDeny {
+			deny = append(deny, r)
+			continue
+		}
+		r.Kind = KindAllow
+		allow = append(allow, r)
+	}
+	e.rules.Store(&ruleSet{allow: NewAllowlistRules(allow), deny: NewDenylist(deny)})
 }
 
 // AddSkillAllowedTools merges a skill's allowed-tools into the skill-grant
@@ -236,6 +262,11 @@ func (e *Engine) DecideForOrigin(tool string, args json.RawMessage, remote bool,
 }
 
 func (e *Engine) decide(tool string, args json.RawMessage, remote bool, ceiling Mode) Decision {
+	rules := e.ruleSet()
+	// A deny rule outranks every mode, bypass included, and every allow rule or grant.
+	if reason, ok := rules.deny.Denies(tool, args); ok {
+		return Decision{Allow: false, Reason: reason}
+	}
 	mode := e.Mode()
 	if remote {
 		mode = Clamp(mode, ceiling)
@@ -258,7 +289,7 @@ func (e *Engine) decide(tool string, args json.RawMessage, remote bool, ceiling 
 	// An allowlist match pre-approves the call in any non-plan mode — except on
 	// a remote turn: the saved rules are the local user's standing authority,
 	// and a remote origin gets the confirm path instead of inheriting them.
-	if !remote && e.Allowlist().Matches(tool, args) {
+	if !remote && rules.allow.Matches(tool, args) {
 		return Decision{Allow: true}
 	}
 

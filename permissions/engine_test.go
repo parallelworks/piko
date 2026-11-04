@@ -2,6 +2,7 @@ package permissions
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -268,17 +269,17 @@ func TestSetModeReflected(t *testing.T) {
 	}
 }
 
-func TestSetAllowlistSwapsLive(t *testing.T) {
+func TestSetRulesSwapsLive(t *testing.T) {
 	e := NewEngine(ModeAcceptEdits, nil)
 	args := json.RawMessage(`{"command":"git status"}`)
 	if d := e.Decide("Bash", args); !d.NeedsConfirm {
 		t.Fatalf("expected confirm before allowlisting, got %+v", d)
 	}
-	e.SetAllowlist(NewAllowlist([]string{"Bash(git status:*)"}))
+	e.SetRules([]Rule{{Raw: "Bash(git status:*)"}})
 	if d := e.Decide("Bash", args); !d.Allow || d.NeedsConfirm {
 		t.Fatalf("expected pre-approval after allowlisting, got %+v", d)
 	}
-	e.SetAllowlist(nil)
+	e.SetRules(nil)
 	if d := e.Decide("Bash", args); !d.NeedsConfirm {
 		t.Fatalf("expected confirm after clearing allowlist, got %+v", d)
 	}
@@ -354,12 +355,12 @@ func TestEngineFollowTracksAllowlist(t *testing.T) {
 	if !child.Decide("Bash", rm).Allow {
 		t.Fatal("child should inherit the session's allowlisted Bash rule")
 	}
-	parent.SetAllowlist(NewAllowlist(nil))
+	parent.SetRules(nil)
 	if child.Decide("Bash", rm).Allow {
 		t.Fatal("removing the session allow rule must stop the running child immediately")
 	}
 	// A child-window allowlist edit reaches the session (rules are session-global).
-	child.SetAllowlist(NewAllowlist([]string{"Bash(ls:*)"}))
+	child.SetRules([]Rule{{Raw: "Bash(ls:*)"}})
 	if !parent.Allowlist().Matches("Bash", json.RawMessage(`{"command":"ls -la"}`)) {
 		t.Fatal("a child allowlist edit should apply to the session allowlist")
 	}
@@ -463,11 +464,11 @@ func TestPlanSessionGatesClampedChild(t *testing.T) {
 	}
 	// An allow rule doesn't buy the child what the plan session itself would
 	// stop to ask about.
-	child.SetAllowlist(NewAllowlist([]string{"Bash(pnpm:*)"}))
+	child.SetRules([]Rule{{Raw: "Bash(pnpm:*)"}})
 	if d := child.Decide("Bash", json.RawMessage(`{"command":"pnpm run deploy"}`)); !d.NeedsConfirm {
 		t.Errorf("an allowlisted unrecognized command skipped plan's prompt: %+v", d)
 	}
-	child.SetAllowlist(nil)
+	child.SetRules(nil)
 	// Plan's own allowances don't widen the child past its narrower mode:
 	// read-only still denies edits that plan mode would permit on a plan file.
 	if d := child.Decide("EditFile", json.RawMessage(`{"path":"PLAN.md"}`)); d.Allow {
@@ -481,5 +482,68 @@ func TestPlanSessionGatesClampedChild(t *testing.T) {
 	parent.SetMode(ModeAcceptEdits)
 	if d := child.Decide("SendMessage", nil); !d.Allow {
 		t.Errorf("SendMessage still denied after the session left plan mode: %v", d.Reason)
+	}
+}
+
+// A deny rule refuses in every mode, bypass and plan included, ahead of an allow rule for the same call, a skill grant and a remote turn's clamp.
+func TestDenyRuleOutranksEveryMode(t *testing.T) {
+	rules := []Rule{
+		{Raw: "Bash(rm *)", Kind: KindAllow},
+		{Raw: "WebFetch", Kind: KindAllow},
+		{Raw: "Bash(rm *)", Kind: KindDeny},
+		{Raw: "WebFetch", Kind: KindDeny},
+	}
+	rm := json.RawMessage(`{"command":"rm -rf build"}`)
+	fetch := json.RawMessage(`{"url":"https://example.com"}`)
+	for _, mode := range []Mode{ModeReadOnly, ModeAcceptEdits, ModeBypass, ModePlan, ModeAuto} {
+		e := NewEngine(mode, nil)
+		e.SetRules(rules)
+		e.AddSkillAllowedTools([]string{"Bash(rm -rf build)"})
+		for _, d := range []Decision{e.Decide("Bash", rm), e.DecideForOrigin("Bash", rm, true, ModeBypass)} {
+			if d.Allow || d.NeedsConfirm || d.Reason != "Permission to use Bash with command rm -rf build has been denied." {
+				t.Errorf("%s: rm = %+v", mode, d)
+			}
+		}
+		if d := e.Decide("WebFetch", fetch); d.Allow || d.Reason != "Permission to use WebFetch has been denied." {
+			t.Errorf("%s: WebFetch = %+v", mode, d)
+		}
+		if d := e.Decide("Bash", json.RawMessage(`{"command":"ls"}`)); !d.Allow {
+			t.Errorf("%s: a command no rule names was refused: %+v", mode, d)
+		}
+	}
+}
+
+// A followed child reads the session's deny rules at decision time, so a rule added mid-run stops it at once.
+func TestEngineFollowTracksDenyRules(t *testing.T) {
+	parent := NewEngine(ModeBypass, nil)
+	child := NewEngine(ModeBypass, nil)
+	child.Follow(parent, ModeBypass)
+	push := json.RawMessage(`{"command":"git push"}`)
+	if !child.Decide("Bash", push).Allow {
+		t.Fatal("child refused before any deny rule")
+	}
+	parent.SetRules([]Rule{{Raw: "Bash(git push:*)", Kind: KindDeny}})
+	if child.Decide("Bash", push).Allow {
+		t.Fatal("a session deny rule must stop the running child")
+	}
+	if got := child.Rules(); len(got) != 1 || got[0].Kind != KindDeny {
+		t.Errorf("child.Rules() = %v", got)
+	}
+}
+
+func TestRulesListsAllowThenDeny(t *testing.T) {
+	e := NewEngine(ModeAcceptEdits, nil)
+	e.SetRules([]Rule{
+		{Raw: "WebFetch", Source: SourceUser, Kind: KindDeny},
+		{Raw: "ReadFile", Source: SourceCLI},
+		{Raw: "Bash(ls:*)", Source: SourceLocal, Kind: KindAllow},
+	})
+	want := []Rule{
+		{Raw: "ReadFile", Source: SourceCLI, Kind: KindAllow},
+		{Raw: "Bash(ls:*)", Source: SourceLocal, Kind: KindAllow},
+		{Raw: "WebFetch", Source: SourceUser, Kind: KindDeny},
+	}
+	if got := e.Rules(); !slices.Equal(got, want) {
+		t.Errorf("Rules() = %v, want %v", got, want)
 	}
 }

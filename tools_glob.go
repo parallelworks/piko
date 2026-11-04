@@ -1,6 +1,7 @@
 package code
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -93,14 +94,18 @@ func (t *GlobTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	}
 
 	baseDir := t.workspace
+	var escaped error
 	if args.Path != "" {
-		resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
-		if err != nil {
-			if deny, err := t.access.authorize(ctx, t.Name(), rawArgs, searchTarget(resolved), accessRead); deny != "" || err != nil {
-				return deny, err
-			}
+		baseDir, escaped = ResolveSandboxedPath(t.workspace, args.Path)
+	}
+	denied := t.access.pathDenials(t.workspace)
+	if deny := denied.refuse(t.workspace, accessRead, cmp.Or(args.Path, t.workspace), baseDir); deny != "" {
+		return deny, nil
+	}
+	if escaped != nil {
+		if deny, err := t.access.authorize(ctx, t.Name(), rawArgs, searchTarget(baseDir), accessRead); deny != "" || err != nil {
+			return deny, err
 		}
-		baseDir = resolved
 	}
 
 	var matches []globMatch
@@ -111,6 +116,12 @@ func (t *GlobTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		if err != nil {
 			//nolint:nilerr // Glob discovery skips inaccessible paths.
 			return nil // skip inaccessible paths
+		}
+		if denied.walkDenied(path, info) {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		if info.IsDir() {
 			if skipDirs[info.Name()] {
@@ -142,8 +153,9 @@ func (t *GlobTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		return "", err
 	}
 
+	note := denied.searchNote(baseDir)
 	if len(matches) == 0 {
-		return "No files matched the pattern.", nil
+		return withSearchNote("No files matched the pattern.", note), nil
 	}
 
 	sort.SliceStable(matches, func(i, j int) bool {
@@ -166,7 +178,7 @@ func (t *GlobTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	if truncated {
 		fmt.Fprintf(&result, "... (truncated at %d most recently modified results; narrow the pattern)\n", maxGlobResults)
 	}
-	return result.String(), nil
+	return withSearchNote(result.String(), note), nil
 }
 
 const maxFileListSize = 8000

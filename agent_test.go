@@ -1148,10 +1148,10 @@ func TestConfirmAllowRulesSavesLocalRules(t *testing.T) {
 	if n := agent.pendingHookNotices; len(n) != 0 {
 		t.Errorf("a rule already in force must not raise a notice: %v", n)
 	}
-	if !slices.ContainsFunc(agent.AllowRules(), func(r permissions.Rule) bool {
+	if !slices.ContainsFunc(agent.PermissionRules(), func(r permissions.Rule) bool {
 		return r.Raw == "Bash(go test *)" && r.Source == permissions.SourceLocal
 	}) {
-		t.Errorf("session rules lack the local rule: %v", agent.AllowRules())
+		t.Errorf("session rules lack the local rule: %v", agent.PermissionRules())
 	}
 	bash := func(cmd string) json.RawMessage { return json.RawMessage(`{"command":"` + cmd + `"}`) }
 	if d := agent.engine.Decide("Bash", bash("go test ./pkg")); !d.Allow || d.NeedsConfirm {

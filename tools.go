@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -222,7 +223,7 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		r.register(&CreateGoalTool{host: cfg.Goals})
 		r.register(&UpdateGoalTool{host: cfg.Goals})
 	}
-	r.register(&WebFetchTool{})
+	r.register(&WebFetchTool{engine: cfg.Engine})
 	if cfg.Schedules != nil && !cronDisabled() {
 		r.register(&CronCreateTool{manager: cfg.Schedules})
 		r.register(&CronListTool{manager: cfg.Schedules})
@@ -353,12 +354,25 @@ func approvedDirSet(dirs []string) map[string]bool {
 	return set
 }
 
+// visible returns the tools offered to the model, read per request so a deny
+// rule taking a tool away applies to the next one.
+func (r *ToolRegistry) visible() []ToolImpl {
+	tools := r.snapshot()
+	if r.engine == nil {
+		return tools
+	}
+	deny := r.engine.Denylist()
+	return slices.DeleteFunc(tools, func(t ToolImpl) bool {
+		_, denied := deny.DeniesTool(t.Name())
+		return denied
+	})
+}
+
 // Definitions returns the tool definitions in OpenAI function-calling format.
 func (r *ToolRegistry) Definitions() []parallelworks.Tool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	defs := make([]parallelworks.Tool, 0, len(r.tools))
-	for _, t := range r.tools {
+	tools := r.visible()
+	defs := make([]parallelworks.Tool, 0, len(tools))
+	for _, t := range tools {
 		defs = append(defs, parallelworks.Tool{
 			Type: "function",
 			Function: parallelworks.Function{
@@ -399,6 +413,8 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		res.HookNotices = append(append([]string(nil), preNotices...), res.HookNotices...)
 		return res
 	}
+	var hookPermission hooks.PermissionDecision
+	var hookReason string
 	if r.hooks.HasHooks(hooks.PreToolUse) {
 		out, err := r.hooks.Dispatch(ctx, hooks.PreToolUse, hooks.PreToolUseInput(name, useID, args))
 		if err != nil {
@@ -427,16 +443,22 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 				r.onToolUpdate(name, call.Function.Arguments)
 			}
 		}
-		switch out.Permission {
-		case hooks.PermissionAllow:
-			// Skip interactive confirmation only; engine denials still stand.
-			ctx = hooks.WithPreApproved(ctx)
-		case hooks.PermissionAsk:
-			if rej := r.askConfirm(ctx, t, name, args, out.PermissionReason); rej != nil {
-				return attachNotices(r.rejected(name, useID, args, rej)), nil
-			}
-			ctx = hooks.WithPreApproved(ctx)
+		hookPermission, hookReason = out.Permission, out.PermissionReason
+	}
+	// A deny rule judges the input the call would run with, and a hook's ask must not prompt for a call it refuses.
+	if reason, ok := r.engine.Denylist().Denies(name, args); ok {
+		r.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(name, useID, args, reason, "rule"))
+		return attachNotices(TextResult("Error: " + reason)), nil
+	}
+	switch hookPermission {
+	case hooks.PermissionAllow:
+		// Skip interactive confirmation only; engine denials still stand.
+		ctx = hooks.WithPreApproved(ctx)
+	case hooks.PermissionAsk:
+		if rej := r.askConfirm(ctx, t, name, args, hookReason); rej != nil {
+			return attachNotices(r.rejected(name, useID, args, rej)), nil
 		}
+		ctx = hooks.WithPreApproved(ctx)
 	}
 
 	d := r.engine.Decide(name, args)

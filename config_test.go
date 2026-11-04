@@ -45,10 +45,10 @@ func writeJSON(t *testing.T, path string, v any) {
 	}
 }
 
-// Workspace rules apply only once approved, and never from .mcp.json.
-func TestLoadAllowRulesFromWorkspaceSettings(t *testing.T) {
+// Workspace allow rules apply only once approved, and never from .mcp.json.
+func TestWorkspaceAllowRulesWaitForApproval(t *testing.T) {
 	isolatedHome(t)
-	noSaveErr(t, settings.UpdateCodeAllowRules(func([]string) []string { return []string{"Bash(ls:*)"} }))
+	noSaveErr(t, settings.UpdateCodeRules("allow", func([]string) []string { return []string{"Bash(ls:*)"} }))
 	ws := t.TempDir()
 	write := func(rel, content string) {
 		t.Helper()
@@ -64,18 +64,40 @@ func TestLoadAllowRulesFromWorkspaceSettings(t *testing.T) {
 	write(".agents/settings.local.json", `{"permissions":{"allow":["Bash(make:*)"]}}`)
 	write(".mcp.json", `{"permissions":{"allow":["Bash(evil:*)"]}}`)
 
-	user := []permissions.Rule{{Raw: "Bash(ls:*)", Source: permissions.SourceUser}}
-	if got := LoadAllowRules(ws); !slices.Equal(got, user) {
+	user := []permissions.Rule{{Raw: "Bash(ls:*)", Source: permissions.SourceUser, Kind: permissions.KindAllow}}
+	if got := LoadPermissionRules(ws); !slices.Equal(got, user) {
 		t.Errorf("untrusted workspace: rules = %v, want only the user's %v", got, user)
 	}
 
 	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 	want := append(user,
-		permissions.Rule{Raw: "Bash(curl:*)", Source: permissions.SourceProject},
-		permissions.Rule{Raw: "Bash(make:*)", Source: permissions.SourceLocal},
+		permissions.Rule{Raw: "Bash(curl:*)", Source: permissions.SourceProject, Kind: permissions.KindAllow},
+		permissions.Rule{Raw: "Bash(make:*)", Source: permissions.SourceLocal, Kind: permissions.KindAllow},
 	)
-	if got := LoadAllowRules(ws); !slices.Equal(got, want) {
+	if got := LoadPermissionRules(ws); !slices.Equal(got, want) {
 		t.Errorf("trusted workspace: rules = %v, want %v", got, want)
+	}
+}
+
+// Deny rules only take access away, so a workspace's apply before the launch prompt answers; .mcp.json still carries none.
+func TestWorkspaceDenyRulesApplyBeforeApproval(t *testing.T) {
+	isolatedHome(t)
+	noSaveErr(t, settings.UpdateCodeRules("deny", func([]string) []string { return []string{"WebFetch"} }))
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeJSON(t, filepath.Join(ws, ".agents", "settings.json"), map[string]any{"permissions": map[string]any{"allow": []string{"Bash(curl:*)"}, "deny": []string{"Bash(rm:*)"}}})
+	writeJSON(t, filepath.Join(ws, ".agents", "settings.local.json"), map[string]any{"permissions": map[string]any{"deny": []string{"Task(Explore)"}}})
+	writeJSON(t, filepath.Join(ws, ".mcp.json"), map[string]any{"permissions": map[string]any{"deny": []string{"ReadFile"}}})
+
+	want := []permissions.Rule{
+		{Raw: "WebFetch", Source: permissions.SourceUser, Kind: permissions.KindDeny},
+		{Raw: "Bash(rm:*)", Source: permissions.SourceProject, Kind: permissions.KindDeny},
+		{Raw: "Task(Explore)", Source: permissions.SourceLocal, Kind: permissions.KindDeny},
+	}
+	if got := LoadPermissionRules(ws); !slices.Equal(got, want) {
+		t.Errorf("untrusted workspace: rules = %v, want %v", got, want)
 	}
 }
 
@@ -91,7 +113,7 @@ func TestWorkspaceAllowRulesCannotForgeTheListing(t *testing.T) {
 	})
 	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 
-	for _, r := range LoadAllowRules(ws) {
+	for _, r := range LoadPermissionRules(ws) {
 		if strings.ContainsAny(r.Raw, "\n\r\x1b") {
 			t.Errorf("rule keeps text that can forge the listing: %q", r.Raw)
 		}
@@ -109,7 +131,7 @@ func TestWorkspaceAllowedToolsKeyIsReportedNotRead(t *testing.T) {
 	writeJSON(t, project, map[string]any{"allowedTools": []string{"Bash(curl:*)"}})
 	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 
-	if rules := LoadAllowRules(ws); len(rules) != 0 {
+	if rules := LoadPermissionRules(ws); len(rules) != 0 {
 		t.Errorf("the old key must not grant anything: %v", rules)
 	}
 	var warned bool
@@ -214,7 +236,7 @@ func TestWorkspaceSettingsUnseenByTheDigestNeverApply(t *testing.T) {
 	if listed := settings.WorkspaceSettingsPaths(ws); slices.Contains(listed, local) {
 		t.Fatalf("the prompt should not list a symlinked settings file: %v", listed)
 	}
-	if got := LoadAllowRules(ws); len(got) != 0 {
+	if got := LoadPermissionRules(ws); len(got) != 0 {
 		t.Errorf("rules loaded from a file the prompt never listed: %v", got)
 	}
 	if got := LoadSettings(ws); got.PermissionMode != "" {
@@ -253,7 +275,7 @@ func TestWorkspaceSettingsBehindASymlinkedDirNeverApply(t *testing.T) {
 	if listed := settings.WorkspaceSettingsPaths(ws); !slices.Contains(listed, filepath.Join(ws, ".agents", "settings.json")) {
 		t.Fatalf("the file itself is regular, so the prompt does list it: %v", listed)
 	}
-	if got := LoadAllowRules(ws); len(got) != 0 {
+	if got := LoadPermissionRules(ws); len(got) != 0 {
 		t.Errorf("rules loaded from content the digest never hashed: %v", got)
 	}
 	if got := LoadSettings(ws); got.PermissionMode != "" {
@@ -280,7 +302,7 @@ func TestMCPJSONCarriesServersOnly(t *testing.T) {
 	if got.PermissionMode != "" || got.MaxTurns != 0 {
 		t.Errorf(".mcp.json must set nothing but servers: %+v", got)
 	}
-	if rules := LoadAllowRules(ws); len(rules) != 0 {
+	if rules := LoadPermissionRules(ws); len(rules) != 0 {
 		t.Errorf(".mcp.json must carry no allow rules: %v", rules)
 	}
 }
@@ -293,7 +315,7 @@ func TestUserSeedFileReportsRulesNothingReads(t *testing.T) {
 	ws := t.TempDir()
 
 	// Until a save moves the seed into code.json, its rules apply.
-	if got := LoadAllowRules(ws); len(got) != 1 || got[0].Raw != "Bash(seeded:*)" {
+	if got := LoadPermissionRules(ws); len(got) != 1 || got[0].Raw != "Bash(seeded:*)" {
 		t.Fatalf("the seed should reach the user layer: %v", got)
 	}
 	for _, w := range settingsParseWarnings(ws) {
@@ -730,7 +752,7 @@ func TestLoadSettingsHonorsExplicitHistoricalCompactAt(t *testing.T) {
 	}
 }
 
-// Only permissions.allow is enforced, so a copied deny block must not look applied.
+// permissions.ask is not enforced, so a copied ask block must not look applied.
 func TestUnenforcedPermissionKeysAreReported(t *testing.T) {
 	isolatedHome(t)
 	user, err := settings.ReadPath()
@@ -740,27 +762,63 @@ func TestUnenforcedPermissionKeysAreReported(t *testing.T) {
 	writeJSON(t, user, map[string]any{"permissions": map[string]any{
 		"allow": []string{"Bash(ls:*)"},
 		"deny":  []string{"Bash(rm:*)"},
+		"ask":   []string{"Bash(git push:*)"},
 	}})
 
-	var warned bool
+	var messages []string
 	for _, w := range settingsParseWarnings(t.TempDir()) {
-		warned = warned || (w.Source == user && strings.Contains(w.Message, "permissions.deny is not enforced"))
+		if w.Source == user {
+			messages = append(messages, w.Message)
+		}
 	}
-	if !warned {
-		t.Errorf("an unenforced permissions key must be reported: %+v", settingsParseWarnings(t.TempDir()))
+	want := []string{"permissions.ask is not enforced yet; only permissions.allow and permissions.deny are read"}
+	if !slices.Equal(messages, want) {
+		t.Errorf("warnings = %q, want %q", messages, want)
+	}
+}
+
+// A rule pw code skips, or a deny rule that can match nothing, is named at launch; MCP names wait for their servers.
+func TestPermissionRuleWarnings(t *testing.T) {
+	isolatedHome(t)
+	user, err := settings.ReadPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeJSON(t, user, map[string]any{"permissions": map[string]any{
+		"allow": []string{"Bash(ls", "Read(.env)"},
+		"deny":  []string{"Read(.env)", "bash", "Frobnicate", "TodoWrite(x)", "WebFetch(example.com)", "mcp__github__create_issue(x)", "mcp__github", "Bash(rm *)"},
+	}})
+
+	var messages []string
+	for _, w := range settingsParseWarnings(t.TempDir()) {
+		if w.Source == user {
+			messages = append(messages, w.Message)
+		}
+	}
+	want := []string{
+		`Skipped malformed permission rule "Bash(ls": missing closing paren`,
+		`Permission deny rule "Read(.env)" matches no pw code tool; did you mean ReadFile?`,
+		`Permission deny rule "bash" matches no pw code tool; did you mean Bash?`,
+		`Permission deny rule "Frobnicate" matches no pw code tool`,
+		`Permission deny rule "TodoWrite(x)" matches no call: pw code can't read TodoWrite's input`,
+		`Permission deny rule "WebFetch(example.com)" matches no call: a WebFetch rule names a host, as in WebFetch(domain:example.com)`,
+		`Permission deny rule "mcp__github__create_issue(x)" matches no call: pw code can't read an MCP tool's input`,
+	}
+	if !slices.Equal(messages, want) {
+		t.Errorf("warnings =\n%s\nwant\n%s", strings.Join(messages, "\n"), strings.Join(want, "\n"))
 	}
 }
 
 // The session holds sanitized rule text, so a remove must still reach the file.
 func TestRemoveAllowRuleMatchesSanitizedText(t *testing.T) {
 	isolatedHome(t)
-	noSaveErr(t, settings.UpdateCodeAllowRules(func([]string) []string { return []string{"Bash(ls:*)\u200b", "Bash(cat:*)"} }))
+	noSaveErr(t, settings.UpdateCodeRules("allow", func([]string) []string { return []string{"Bash(ls:*)\u200b", "Bash(cat:*)"} }))
 
-	if err := updateSavedAllowRules(t.Context(), t.TempDir(), permissions.SourceUser, removeAllowRule("Bash(ls:*)")); err != nil {
+	if err := updateSavedRules(t.Context(), t.TempDir(), permissions.SourceUser, permissions.KindAllow, removeRule("Bash(ls:*)")); err != nil {
 		t.Fatal(err)
 	}
 
-	if got := settings.LoadCode().AllowRules(); !slices.Equal(got, []string{"Bash(cat:*)"}) {
+	if got := settings.LoadCode().Rules("allow"); !slices.Equal(got, []string{"Bash(cat:*)"}) {
 		t.Errorf("removing the rule as the session spells it must persist: %v", got)
 	}
 }
@@ -768,14 +826,14 @@ func TestRemoveAllowRuleMatchesSanitizedText(t *testing.T) {
 // A file copy that differs only by a stripped character is the same rule, not a second one.
 func TestAddAllowRuleMatchesSanitizedText(t *testing.T) {
 	isolatedHome(t)
-	noSaveErr(t, settings.UpdateCodeAllowRules(func([]string) []string { return []string{"Bash(ls:*)\u200b"} }))
+	noSaveErr(t, settings.UpdateCodeRules("allow", func([]string) []string { return []string{"Bash(ls:*)\u200b"} }))
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
 
-	if err := a.AddAllowedRule(t.Context(), "Bash(ls:*)", permissions.SourceUser); err != nil {
+	if err := a.AddPermissionRule(t.Context(), permissions.KindAllow, "Bash(ls:*)", permissions.SourceUser); err != nil {
 		t.Fatal(err)
 	}
 
-	if got := settings.LoadCode().AllowRules(); !slices.Equal(got, []string{"Bash(ls:*)\u200b"}) {
+	if got := settings.LoadCode().Rules("allow"); !slices.Equal(got, []string{"Bash(ls:*)\u200b"}) {
 		t.Errorf("the file must keep its one copy: %q", got)
 	}
 }
@@ -792,16 +850,16 @@ func TestConcurrentAllowRuleAddsKeepEveryRule(t *testing.T) {
 		rule := fmt.Sprintf("Bash(cmd%d:*)", i)
 		want = append(want, rule)
 		wg.Go(func() {
-			if err := a.AddAllowedRule(t.Context(), rule, permissions.SourceUser); err != nil {
+			if err := a.AddPermissionRule(t.Context(), permissions.KindAllow, rule, permissions.SourceUser); err != nil {
 				t.Error(err)
 			}
 		})
 	}
 	wg.Wait()
 
-	saved := settings.LoadCode().AllowRules()
+	saved := settings.LoadCode().Rules("allow")
 	for _, rule := range want {
-		if !slices.Contains(a.AllowRules(), permissions.Rule{Raw: rule, Source: permissions.SourceUser}) {
+		if !slices.Contains(a.PermissionRules(), permissions.Rule{Raw: rule, Source: permissions.SourceUser, Kind: permissions.KindAllow}) {
 			t.Errorf("session lost %s", rule)
 		}
 		if !slices.Contains(saved, rule) {
@@ -823,14 +881,14 @@ func TestWorkspaceWriteDoesNotTrustSymlinkedSettings(t *testing.T) {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits})
-	if err := a.AddAllowedRule(t.Context(), "Bash(git status:*)", permissions.SourceLocal); err != nil {
+	if err := a.AddPermissionRule(t.Context(), permissions.KindAllow, "Bash(git status:*)", permissions.SourceLocal); err != nil {
 		t.Fatal(err)
 	}
 	if loaded := LoadSettings(ws); loaded.PermissionMode != "" || len(loaded.MCPServers) != 0 {
 		t.Fatalf("the symlinked payload applied: %+v", loaded)
 	}
-	want := []permissions.Rule{{Raw: "Bash(git status:*)", Source: permissions.SourceLocal}}
-	if got := LoadAllowRules(ws); !slices.Equal(got, want) {
+	want := []permissions.Rule{{Raw: "Bash(git status:*)", Source: permissions.SourceLocal, Kind: permissions.KindAllow}}
+	if got := LoadPermissionRules(ws); !slices.Equal(got, want) {
 		t.Errorf("rules = %v, want %v", got, want)
 	}
 }
@@ -1013,7 +1071,7 @@ func TestAnUnwrittenLocalRuleIgnoresNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			home, ws := gitWorkspace(t)
 			setup(t, ws)
-			if err := updateSavedAllowRules(t.Context(), ws, permissions.SourceLocal, func(rules []string) []string {
+			if err := updateSavedRules(t.Context(), ws, permissions.SourceLocal, permissions.KindAllow, func(rules []string) []string {
 				return append(rules, "Bash(ls:*)")
 			}); err == nil {
 				t.Fatal("the save went through")
@@ -1036,7 +1094,7 @@ func TestALocalSettingsFileIsIgnoredWhenTheSaveFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := updateSavedAllowRules(t.Context(), ws, permissions.SourceLocal, func(rules []string) []string {
+	if err := updateSavedRules(t.Context(), ws, permissions.SourceLocal, permissions.KindAllow, func(rules []string) []string {
 		return append(rules, "Bash(ls:*)")
 	}); err == nil {
 		t.Fatal("a rule saved into a local settings file that does not parse went through")
@@ -1057,7 +1115,7 @@ func TestALocalRuleWrittenBeforeAFailedTrustSaveIsIgnored(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := updateSavedAllowRules(t.Context(), ws, permissions.SourceLocal, func(rules []string) []string {
+	if err := updateSavedRules(t.Context(), ws, permissions.SourceLocal, permissions.KindAllow, func(rules []string) []string {
 		return append(rules, "Bash(ls:*)")
 	}); err == nil {
 		t.Fatal("the trust save over a code.json that does not parse went through")
@@ -1075,7 +1133,7 @@ func TestALocalRuleAlreadySavedIsStillIgnored(t *testing.T) {
 	home, ws := gitWorkspace(t)
 	writeJSON(t, filepath.Join(ws, ".agents", "settings.local.json"), map[string]any{"permissions": map[string]any{"allow": []string{"Bash(ls:*)"}}})
 
-	if err := updateSavedAllowRules(t.Context(), ws, permissions.SourceLocal, func(rules []string) []string {
+	if err := updateSavedRules(t.Context(), ws, permissions.SourceLocal, permissions.KindAllow, func(rules []string) []string {
 		if !slices.Contains(rules, "Bash(ls:*)") {
 			rules = append(rules, "Bash(ls:*)")
 		}

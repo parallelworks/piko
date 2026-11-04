@@ -58,6 +58,7 @@ func (r agentHookRunner) RunHookAgent(ctx context.Context, prompt string) (bool,
 		Allocation:    settings.allocation,
 		Workspace:     a.workspace,
 		Mode:          permissions.ModeReadOnly,
+		Rules:         a.checkerDenyRules(),
 		MaxTurnTokens: hookAgentTokenBudget,
 	})
 	defer verifier.Close(ctx)

@@ -371,7 +371,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case rulesChangedMsg:
 		if msg.err != nil {
-			m.addNotice("Could not change the allow rules: "+msg.err.Error(), errorStyle)
+			m.addNotice("Could not change the permission rules: "+msg.err.Error(), errorStyle)
 		} else {
 			m.addNotice(msg.result, dimStyle)
 		}

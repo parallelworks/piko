@@ -352,7 +352,7 @@ type SkillsService interface {
 	SkillsStatus() (SkillsStatus, error)
 }
 
-// PermissionsService is the part of AgentRunner the Permissions panel's Allow tab reads.
+// PermissionsService is the part of AgentRunner the Permissions panel reads its rules from.
 type PermissionsService interface {
 	PermissionRules() (serverapi.PermissionRules, error)
 }

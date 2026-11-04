@@ -26,9 +26,20 @@ const (
 
 // checkShellCommand gates a command as the Bash tool does; approved settles its confirmations, never its refusals.
 func checkShellCommand(engine *permissions.Engine, command, workspace string, remote bool, ceiling permissions.Mode, approved bool) (shellVerdict, string) {
+	if reason, ok := engine.Denylist().Denies("Bash", bashInput(command)); ok {
+		return shellBlocked, reason
+	}
 	mode := engine.Mode()
 	if remote {
 		mode = permissions.Clamp(mode, ceiling)
+	}
+	denied, unchecked := shellDenials(engine, command, nil, workspace, workspace, mode)
+	if denied != "" {
+		return shellBlocked, denied
+	}
+	// Bypass doesn't lift it: what the deny rules can't read could be what they refuse.
+	if unchecked != "" && !approved {
+		return shellRisky, unchecked
 	}
 	validation := permissions.ValidateBashCommand(command, mode, workspace)
 	if validation.Blocked {
@@ -55,6 +66,8 @@ func checkShellCommand(engine *permissions.Engine, command, workspace string, re
 		return shellApproved, confirm
 	case d.NeedsConfirm:
 		return shellApproved, d.Reason
+	case unchecked != "":
+		return shellApproved, unchecked
 	}
 	return shellAllowed, ""
 }

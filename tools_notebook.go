@@ -50,6 +50,9 @@ func openNotebookFile(ctx context.Context, tool string, rawArgs json.RawMessage,
 		return notebookFile{path: path, remote: workspaceFileURL(rel), client: client()}, "", nil
 	}
 	resolved, err := ResolveSandboxedPath(workspace, path)
+	if deny := access.denyPath(workspace, kind, path, resolved); deny != "" {
+		return notebookFile{}, deny, nil
+	}
 	if err != nil {
 		if deny, err := access.authorize(ctx, tool, rawArgs, resolved, kind); deny != "" || err != nil {
 			return notebookFile{}, deny, err

@@ -67,13 +67,13 @@ func TestClaudePermissions(t *testing.T) {
 		{"configuration declined", permissions.ModeAcceptEdits, "WriteFile", `{"path":".agents/settings.json","content":"{}"}`, false, false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			a := NewAgent(AgentConfig{Model: "claude-code/default", Workspace: t.TempDir(), Mode: tt.mode, AllowRules: []permissions.Rule{{Raw: "Bash(printf *)", Source: permissions.SourceUser}}})
+			a := NewAgent(AgentConfig{Model: "claude-code/default", Workspace: t.TempDir(), Mode: tt.mode, Rules: []permissions.Rule{{Raw: "Bash(printf *)", Source: permissions.SourceUser}}})
 			defer a.Close(t.Context())
 			a.engine.SetRemoteTurn(tt.remote)
 			a.engine.SetRemoteCeiling(permissions.ModeAcceptEdits)
 			a.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{Allowed: tt.confirm} }, nil, nil)
 			if tt.name != "remote ignores allowlist" {
-				a.engine.SetAllowlist(permissions.NewAllowlistRules(nil))
+				a.engine.SetRules(nil)
 			}
 			result, outcome := executeClaudeTestCall(t, a, tt.tool, tt.input)
 			if (!outcome.stopsTurn && !strings.HasPrefix(result.Text, "Error:")) != tt.allowed {

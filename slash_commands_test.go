@@ -21,8 +21,10 @@ import (
 
 func rawAllowRules(a *Agent) []string {
 	var raw []string
-	for _, r := range a.AllowRules() {
-		raw = append(raw, r.Raw)
+	for _, r := range a.PermissionRules() {
+		if r.Kind == permissions.KindAllow {
+			raw = append(raw, r.Raw)
+		}
 	}
 	return raw
 }
@@ -32,9 +34,9 @@ func newPermissionsTestAgent(t *testing.T) *Agent {
 	setTestHome(t)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	return NewAgent(AgentConfig{
-		Workspace:  t.TempDir(),
-		Mode:       permissions.ModeAcceptEdits,
-		AllowRules: []permissions.Rule{{Raw: "Bash(git status:*)", Source: permissions.SourceCLI}},
+		Workspace: t.TempDir(),
+		Mode:      permissions.ModeAcceptEdits,
+		Rules:     []permissions.Rule{{Raw: "Bash(git status:*)", Source: permissions.SourceCLI, Kind: permissions.KindAllow}},
 	})
 }
 
@@ -51,7 +53,7 @@ func fileAllowRules(t *testing.T, path string) []string {
 	if err := json.Unmarshal(data, &s); err != nil {
 		t.Fatal(err)
 	}
-	return s.AllowRules()
+	return s.Rules("allow")
 }
 
 func TestHandleSlashCommandExplainsInvalidSkill(t *testing.T) {
@@ -431,9 +433,9 @@ func newScopedPermissionsAgent(t *testing.T, project, local []string) *Agent {
 	}
 	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 	return NewAgent(AgentConfig{
-		Mode:       permissions.ModeAcceptEdits,
-		Workspace:  ws,
-		AllowRules: append(LoadAllowRules(ws), permissions.Rule{Raw: "Bash(git status:*)", Source: permissions.SourceCLI}),
+		Mode:      permissions.ModeAcceptEdits,
+		Workspace: ws,
+		Rules:     append(LoadPermissionRules(ws), permissions.Rule{Raw: "Bash(git status:*)", Source: permissions.SourceCLI, Kind: permissions.KindAllow}),
 	})
 }
 
@@ -443,7 +445,7 @@ func TestHandlePermissionsListsEachRuleOnce(t *testing.T) {
 		[]string{"Bash(curl:*)", "Bash(shared:*)"},
 		[]string{"Bash(shared:*)", "Bash(make:*)"})
 	// An add lands at the end of the engine's list, so grouping must not trust read order.
-	if err := agent.AddAllowedRule(t.Context(), "Bash(ls:*)", permissions.SourceUser); err != nil {
+	if err := agent.AddPermissionRule(t.Context(), permissions.KindAllow, "Bash(ls:*)", permissions.SourceUser); err != nil {
 		t.Fatal(err)
 	}
 
@@ -584,8 +586,8 @@ func TestHandlePermissionsAddKeepsACopyPerScope(t *testing.T) {
 		}
 	}
 	for _, source := range []permissions.RuleSource{permissions.SourceProject, permissions.SourceLocal} {
-		if !slices.Contains(agent.AllowRules(), permissions.Rule{Raw: "Bash(curl:*)", Source: source}) {
-			t.Errorf("the session lacks the %s copy: %v", source, agent.AllowRules())
+		if !slices.Contains(agent.PermissionRules(), permissions.Rule{Raw: "Bash(curl:*)", Source: source, Kind: permissions.KindAllow}) {
+			t.Errorf("the session lacks the %s copy: %v", source, agent.PermissionRules())
 		}
 	}
 	out, err := handlePermissions(t.Context(), agent, "add project Bash(curl:*)")
@@ -595,7 +597,7 @@ func TestHandlePermissionsAddKeepsACopyPerScope(t *testing.T) {
 	if got := fileAllowRules(t, settings.ProjectSettingsPath(agent.workspace, "settings.json")); !slices.Equal(got, []string{"Bash(curl:*)"}) {
 		t.Errorf("the file must hold one copy: %v", got)
 	}
-	if n := len(slices.DeleteFunc(agent.AllowRules(), func(r permissions.Rule) bool { return r.Raw != "Bash(curl:*)" })); n != 2 {
+	if n := len(slices.DeleteFunc(agent.PermissionRules(), func(r permissions.Rule) bool { return r.Raw != "Bash(curl:*)" })); n != 2 {
 		t.Errorf("the session must hold one copy per scope, got %d", n)
 	}
 }
@@ -603,7 +605,7 @@ func TestHandlePermissionsAddKeepsACopyPerScope(t *testing.T) {
 // A remove that leaves a copy in some file says a rule is gone when it is not.
 func TestHandlePermissionsRemovalDeletesEveryCopy(t *testing.T) {
 	agent := newScopedPermissionsAgent(t, []string{"Bash(both:*)", "Bash(curl:*)"}, nil)
-	if err := agent.AddAllowedRule(t.Context(), "Bash(both:*)", permissions.SourceUser); err != nil {
+	if err := agent.AddPermissionRule(t.Context(), permissions.KindAllow, "Bash(both:*)", permissions.SourceUser); err != nil {
 		t.Fatal(err)
 	}
 
@@ -614,7 +616,7 @@ func TestHandlePermissionsRemovalDeletesEveryCopy(t *testing.T) {
 	if !strings.HasPrefix(out, "Removed allow rule: Bash(both:*)") || !strings.Contains(out, "user (") || !strings.Contains(out, "project (") {
 		t.Errorf("the message must name both files: %q", out)
 	}
-	if saved := settings.LoadCode().AllowRules(); slices.Contains(saved, "Bash(both:*)") {
+	if saved := settings.LoadCode().Rules("allow"); slices.Contains(saved, "Bash(both:*)") {
 		t.Errorf("the user copy should be gone from disk: %v", saved)
 	}
 	if saved := fileAllowRules(t, settings.ProjectSettingsPath(agent.workspace, "settings.json")); !slices.Equal(saved, []string{"Bash(curl:*)"}) {
@@ -635,7 +637,7 @@ func TestHandlePermissionsRemovalDeletesEveryCopy(t *testing.T) {
 // A file that refuses the delete keeps its copy, or the session claims a removal the next one undoes.
 func TestRemoveAllowedRuleKeepsTheCopyAFileRefused(t *testing.T) {
 	agent := newScopedPermissionsAgent(t, []string{"Bash(both:*)"}, nil)
-	if err := agent.AddAllowedRule(t.Context(), "Bash(both:*)", permissions.SourceUser); err != nil {
+	if err := agent.AddPermissionRule(t.Context(), permissions.KindAllow, "Bash(both:*)", permissions.SourceUser); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(settings.ProjectSettingsPath(agent.workspace, "settings.json"), []byte("{nope"), 0o644); err != nil {
@@ -649,12 +651,12 @@ func TestRemoveAllowedRuleKeepsTheCopyAFileRefused(t *testing.T) {
 	if !strings.Contains(err.Error(), "already deleted from user (") {
 		t.Errorf("the error must name the copy that is gone: %v", err)
 	}
-	if saved := settings.LoadCode().AllowRules(); slices.Contains(saved, "Bash(both:*)") {
+	if saved := settings.LoadCode().Rules("allow"); slices.Contains(saved, "Bash(both:*)") {
 		t.Errorf("the user copy should be gone from disk: %v", saved)
 	}
-	got := agent.AllowRules()
-	if !slices.Contains(got, permissions.Rule{Raw: "Bash(both:*)", Source: permissions.SourceProject}) ||
-		slices.Contains(got, permissions.Rule{Raw: "Bash(both:*)", Source: permissions.SourceUser}) {
+	got := agent.PermissionRules()
+	if !slices.Contains(got, permissions.Rule{Raw: "Bash(both:*)", Source: permissions.SourceProject, Kind: permissions.KindAllow}) ||
+		slices.Contains(got, permissions.Rule{Raw: "Bash(both:*)", Source: permissions.SourceUser, Kind: permissions.KindAllow}) {
 		t.Errorf("the session must match the files: %v", got)
 	}
 }
@@ -684,7 +686,7 @@ func TestHandlePermissionsAddIntoUnapprovedWorkspaceSaysSo(t *testing.T) {
 	if settings.LoadCode().WorkspaceTrustDecided(agent.workspace) {
 		t.Error("pw code's write must not approve a file the user never saw")
 	}
-	if got := LoadAllowRules(agent.workspace); len(got) != 0 {
+	if got := LoadPermissionRules(agent.workspace); len(got) != 0 {
 		t.Errorf("an unapproved workspace's rules must not load: %v", got)
 	}
 }
@@ -710,8 +712,8 @@ func TestHandlePermissionsListAddRemove(t *testing.T) {
 	if got := rawAllowRules(agent); !slices.Contains(got, "Bash(go test:*)") {
 		t.Fatalf("rule not applied to session: %v", got)
 	}
-	if !slices.Contains(fileAllowRules(t, localFile), "Bash(go test:*)") || slices.Contains(settings.LoadCode().AllowRules(), "Bash(go test:*)") {
-		t.Fatalf("default add must land in the local file only: local=%v user=%v", fileAllowRules(t, localFile), settings.LoadCode().AllowRules())
+	if !slices.Contains(fileAllowRules(t, localFile), "Bash(go test:*)") || slices.Contains(settings.LoadCode().Rules("allow"), "Bash(go test:*)") {
+		t.Fatalf("default add must land in the local file only: local=%v user=%v", fileAllowRules(t, localFile), settings.LoadCode().Rules("allow"))
 	}
 	if d := agent.engine.Decide("Bash", json.RawMessage(`{"command":"go test ./..."}`)); !d.Allow || d.NeedsConfirm {
 		t.Fatalf("added rule does not pre-approve live decisions: %+v", d)
@@ -720,8 +722,8 @@ func TestHandlePermissionsListAddRemove(t *testing.T) {
 	if out, err = handlePermissions(t.Context(), agent, "add user Bash(go vet:*)"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Added allow rule to user (") || !slices.Contains(settings.LoadCode().AllowRules(), "Bash(go vet:*)") || slices.Contains(fileAllowRules(t, localFile), "Bash(go vet:*)") {
-		t.Fatalf("user-scoped add must land in the user file only: %q local=%v user=%v", out, fileAllowRules(t, localFile), settings.LoadCode().AllowRules())
+	if !strings.Contains(out, "Added allow rule to user (") || !slices.Contains(settings.LoadCode().Rules("allow"), "Bash(go vet:*)") || slices.Contains(fileAllowRules(t, localFile), "Bash(go vet:*)") {
+		t.Fatalf("user-scoped add must land in the user file only: %q local=%v user=%v", out, fileAllowRules(t, localFile), settings.LoadCode().Rules("allow"))
 	}
 
 	if out, err = handlePermissions(t.Context(), agent, "add Bash(go test:*)"); err != nil || !strings.HasPrefix(out, "Added allow rule to local (") {
@@ -754,8 +756,8 @@ func TestHandlePermissionsListAddRemove(t *testing.T) {
 	if out, err = handlePermissions(t.Context(), agent, "remove Bash(go vet:*)"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Removed allow rule: Bash(go vet:*)") || slices.Contains(settings.LoadCode().AllowRules(), "Bash(go vet:*)") {
-		t.Fatalf("user rule not removed from the user file: %q %v", out, settings.LoadCode().AllowRules())
+	if !strings.Contains(out, "Removed allow rule: Bash(go vet:*)") || slices.Contains(settings.LoadCode().Rules("allow"), "Bash(go vet:*)") {
+		t.Fatalf("user rule not removed from the user file: %q %v", out, settings.LoadCode().Rules("allow"))
 	}
 
 	if out, _ = handlePermissions(t.Context(), agent, "remove 9"); !strings.Contains(out, "No rule number 9") {
@@ -1308,5 +1310,133 @@ func TestStatusInAChildsWindowCountsTheMainSessionsMCPServers(t *testing.T) {
 	child.parentRoot = root
 	if out, _ := handleStatus(t.Context(), child, ""); !strings.Contains(out, "MCP servers: 1 connected · /mcp\n") {
 		t.Errorf("want the main session's MCP servers counted in a child's window:\n%s", out)
+	}
+}
+
+func TestHandlePermissionsDenyRules(t *testing.T) {
+	agent := newPermissionsTestAgent(t)
+	user, err := settings.ReadPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	userLabel := "user (" + user + ")"
+	for _, c := range []struct{ args, want string }{
+		{"add user Bash(ls *)", "Added allow rule to " + userLabel + ": Bash(ls *)"},
+		{"add deny user Bash(rm *)", "Added deny rule to " + userLabel + ": Bash(rm *)"},
+		{"add deny user WebFetch", "Added deny rule to " + userLabel + ": WebFetch"},
+	} {
+		if out, err := handlePermissions(t.Context(), agent, c.args); err != nil || out != c.want {
+			t.Fatalf("%s = %q, %v; want %q", c.args, out, err, c.want)
+		}
+	}
+	if got := settings.LoadCode().Rules("deny"); !slices.Equal(got, []string{"Bash(rm *)", "WebFetch"}) {
+		t.Errorf("saved deny rules = %v", got)
+	}
+	if d := agent.engine.Decide("Bash", json.RawMessage(`{"command":"rm -rf x"}`)); d.Allow {
+		t.Errorf("an added deny rule doesn't refuse live decisions: %+v", d)
+	}
+
+	out, _ := handlePermissions(t.Context(), agent, "")
+	want := "Allow rules from " + userLabel + ":\n\n   1. Bash(ls *)\n\n" +
+		"Allow rules from this session (--allowedTools):\n\n   2. Bash(git status:*)\n\n" +
+		"Deny rules from " + userLabel + ":\n\n   1. Bash(rm *)\n   2. WebFetch\n\n" + permissionsUsage
+	if out != want {
+		t.Errorf("listing =\n%s\nwant\n%s", out, want)
+	}
+
+	if out, _ := handlePermissions(t.Context(), agent, "remove Bash(rm *)"); out != "Rule not found: Bash(rm *)" {
+		t.Errorf("remove without deny reached a deny rule: %q", out)
+	}
+	if out, _ := handlePermissions(t.Context(), agent, "remove deny 2"); !strings.HasPrefix(out, "Removed deny rule: WebFetch") {
+		t.Errorf("remove deny 2 = %q", out)
+	}
+	if got := settings.LoadCode().Rules("deny"); !slices.Equal(got, []string{"Bash(rm *)"}) {
+		t.Errorf("deny rules after remove = %v", got)
+	}
+	if got := settings.LoadCode().Rules("allow"); !slices.Equal(got, []string{"Bash(ls *)"}) {
+		t.Errorf("removing a deny rule touched the allow rules: %v", got)
+	}
+}
+
+// An allow rule whose whole tool a deny rule takes away can allow nothing, so adding it says so.
+func TestHandlePermissionsWarnsOfABlockedAllowRule(t *testing.T) {
+	agent := newPermissionsTestAgent(t)
+	if _, err := handlePermissions(t.Context(), agent, "add deny user Bash"); err != nil {
+		t.Fatal(err)
+	}
+	user, _ := settings.ReadPath()
+	out, err := handlePermissions(t.Context(), agent, "add user Bash(ls *)")
+	if want := "Added allow rule to user (" + user + "): Bash(ls *)\n⚠ Warning: Bash(ls *) is blocked\nBlocked by \"Bash\" deny rule (from user (" + user + "))"; err != nil || out != want {
+		t.Errorf("add = %q, %v; want %q", out, err, want)
+	}
+	if out, _ := handlePermissions(t.Context(), agent, "add user ReadFile"); strings.Contains(out, "blocked") {
+		t.Errorf("an allow rule no deny rule blocks was warned about: %q", out)
+	}
+}
+
+// A deny rule that can match no call would refuse nothing, so adding it says so.
+func TestHandlePermissionsWarnsOfAnUnenforceableDenyRule(t *testing.T) {
+	agent := newPermissionsTestAgent(t)
+	user, _ := settings.ReadPath()
+	out, err := handlePermissions(t.Context(), agent, "add deny user Read(./.env)")
+	if want := "Added deny rule to user (" + user + "): Read(./.env)\n⚠ Warning: Read(./.env) matches no pw code tool; did you mean ReadFile?"; err != nil || out != want {
+		t.Errorf("add = %q, %v; want %q", out, err, want)
+	}
+	if out, _ := handlePermissions(t.Context(), agent, "add deny user ReadFile(./.env)"); strings.Contains(out, "Warning") {
+		t.Errorf("an enforceable deny rule was warned about: %q", out)
+	}
+}
+
+// Deny rules apply from a workspace file before its approval, so adding one there makes no session-only caveat.
+func TestHandlePermissionsDenyInAnUnapprovedWorkspace(t *testing.T) {
+	agent := newPermissionsTestAgent(t)
+	out, err := handlePermissions(t.Context(), agent, "add deny project Bash(git push *)")
+	if err != nil || !strings.HasPrefix(out, "Added deny rule to project (") || strings.Contains(out, "not approved") {
+		t.Fatalf("add = %q, %v", out, err)
+	}
+	if got := LoadPermissionRules(agent.workspace); !slices.Contains(got, permissions.Rule{Raw: "Bash(git push *)", Source: permissions.SourceProject, Kind: permissions.KindDeny}) {
+		t.Errorf("the next load lacks the rule: %v", got)
+	}
+}
+
+func TestMutatesStandingGrants(t *testing.T) {
+	for _, c := range []struct {
+		name, args string
+		want       bool
+	}{
+		{"permissions", "", false},
+		{"permissions", "add Bash(ls *)", true},
+		{"permissions", "add deny WebFetch", true},
+		{"permissions", "remove deny 1", true},
+		{"permissions", "Remove 1", true},
+		{"permissions", "bypass", true},
+		{"skills", "", false},
+		{"hooks", "trust", true},
+	} {
+		if got := mutatesStandingGrants(c.name, c.args); got != c.want {
+			t.Errorf("mutatesStandingGrants(%q, %q) = %v, want %v", c.name, c.args, got, c.want)
+		}
+	}
+}
+
+// The panel's rules carry their kind, and an allow rule a bare deny rule takes away names it.
+func TestPermissionRulesCarryKindAndBlockedBy(t *testing.T) {
+	setTestHome(t)
+	agent := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, Rules: []permissions.Rule{
+		{Raw: "Bash(ls *)", Source: permissions.SourceUser, Kind: permissions.KindAllow},
+		{Raw: "ReadFile", Source: permissions.SourceCLI, Kind: permissions.KindAllow},
+		{Raw: "Bash", Source: permissions.SourceUser, Kind: permissions.KindDeny},
+		{Raw: "WebFetch(domain:example.com)", Source: permissions.SourceLocal, Kind: permissions.KindDeny},
+	}})
+	want := []serverapi.PermissionRule{
+		{Rule: "Bash(ls *)", Kind: "allow", Scopes: []string{"user"}, BlockedBy: "Bash"},
+		{Rule: "ReadFile", Kind: "allow", Scopes: []string{"cli"}},
+		{Rule: "Bash", Kind: "deny", Scopes: []string{"user"}},
+		{Rule: "WebFetch(domain:example.com)", Kind: "deny", Scopes: []string{"local"}},
+	}
+	if got := permissionRules(agent).Rules; !slices.EqualFunc(got, want, func(a, b serverapi.PermissionRule) bool {
+		return a.Rule == b.Rule && a.Kind == b.Kind && a.BlockedBy == b.BlockedBy && slices.Equal(a.Scopes, b.Scopes)
+	}) {
+		t.Errorf("rules = %+v, want %+v", got, want)
 	}
 }

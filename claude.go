@@ -210,7 +210,7 @@ func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudec
 		return cfg
 	}
 	registry := a.currentTools()
-	tools := registry.snapshot()
+	tools := registry.visible()
 	if len(tools) > 0 {
 		if cfg.Instructions != "" {
 			cfg.Instructions += "\n\n"
@@ -281,7 +281,7 @@ func claudeCatalogDigest(tools []claudecode.Tool) [32]byte {
 
 func (a *Agent) claudeCatalogChanged(digest [32]byte) bool {
 	var tools []claudecode.Tool
-	for _, tool := range a.currentTools().snapshot() {
+	for _, tool := range a.currentTools().visible() {
 		tools = append(tools, claudecode.Tool{Name: tool.Name(), Description: tool.Description(), Parameters: tool.Parameters()})
 	}
 	return digest != claudeCatalogDigest(tools)

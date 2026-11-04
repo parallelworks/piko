@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 )
 
 func fetchURL(t *testing.T, url string) string {
@@ -90,5 +92,20 @@ func TestFormatWebFetchBodyReportsTruncatedResponse(t *testing.T) {
 	}
 	if len(got) <= maxWebFetchOutputBytes {
 		t.Errorf("formatting discarded content before the shared tool-output boundary: %d bytes", len(got))
+	}
+}
+
+func TestWebFetchStopsARedirectToADeniedHost(t *testing.T) {
+	engine := permissions.NewEngine(permissions.ModeBypass, nil)
+	engine.SetRules([]permissions.Rule{{Raw: "WebFetch(domain:evil.example)", Kind: permissions.KindDeny}})
+	tool := &WebFetchTool{engine: engine}
+	for target, denied := range map[string]bool{
+		"https://evil.example/x": true,
+		"https://docs.example/x": false,
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+		if err := tool.checkRedirect(req, nil); (err != nil) != denied {
+			t.Errorf("redirect to %s: err = %v, want denied %v", target, err, denied)
+		}
 	}
 }

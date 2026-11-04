@@ -14,50 +14,108 @@ import (
 )
 
 type (
+	PermissionRules = serverapi.PermissionRules
 	PermissionRule  = serverapi.PermissionRule
 	PermissionScope = serverapi.PermissionScope
 )
 
-// ruleChangeMsg is an intent to run a /permissions subcommand that changes the allow rules.
+// ruleChangeMsg is an intent to run a /permissions subcommand that changes the rules.
 type ruleChangeMsg struct{ args string }
 
-// rulesChangedMsg carries the subcommand's answer; the Allow tab reads the rules again when it lands.
+// rulesChangedMsg carries the subcommand's answer; the panel reads the rules again when it lands.
 type rulesChangedMsg struct {
 	result string
 	err    error
 }
 
-// permissionsSurface is the Permissions panel, which /permissions opens.
-type permissionsSurface struct{ tabbedPanel }
+// permissionsSurface is the Permissions panel, which /permissions opens. It reads the rules once for both rule tabs, as it opens and after each change.
+type permissionsSurface struct {
+	tabbedPanel
+	svc PermissionsService
+}
 
 // The Permissions panel's tabs, in strip order.
 const (
 	permissionsDenied = iota
 	permissionsAllow
+	permissionsDeny
 )
 
 // newPermissionsSurface's denials are the main session's, which a child's window can't approve.
 func newPermissionsSurface(svc PermissionsService, denials []ReviewDenial, main bool) *permissionsSurface {
-	return &permissionsSurface{tabbedPanel{name: "permissions", title: "Permissions", tabs: []tab{
+	p := &permissionsSurface{svc: svc, name: "permissions", title: "Permissions", tabs: []tab{
 		permissionsDenied: &deniedTab{denials: denials, away: !main},
-		permissionsAllow:  &allowTab{picker: newPickerWithSearch(0), svc: svc},
-	}}}
+		permissionsAllow:  newRuleTab(permissions.KindAllow),
+		permissionsDeny:   newRuleTab(permissions.KindDeny),
+	}}
+	p.load()
+	return p
 }
 
-// allowTab lists the allow rules under a search box, after a row that adds one; enter on a rule asks to delete it.
-type allowTab struct {
+func (p *permissionsSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
+	if _, ok := msg.(rulesChangedMsg); ok {
+		p.load()
+	}
+	return p.tabbedPanel.update(msg)
+}
+
+// load reads the rules for both rule tabs; a failed read keeps the rules they had.
+func (p *permissionsSurface) load() {
+	got, err := p.svc.PermissionRules()
+	for _, t := range p.tabs {
+		if rt, ok := t.(*ruleTab); ok {
+			rt.setRules(got, err)
+		}
+	}
+}
+
+// ruleKindText is what a rule tab and its dialogs say for one kind of rule.
+type ruleKindText struct {
+	title, head, explain, example string
+}
+
+var ruleKindTexts = map[permissions.RuleKind]ruleKindText{
+	permissions.KindAllow: {
+		title:   "Allow",
+		head:    "pw code won't ask before using allowed tools.",
+		explain: "A rule is a tool name, with what it may do in parentheses.",
+		example: "Bash(git status *)",
+	},
+	permissions.KindDeny: {
+		title:   "Deny",
+		head:    "pw code will always reject requests to use denied tools.",
+		explain: "A rule is a tool name, with what it may not do in parentheses.",
+		example: "Bash(git push *)",
+	},
+}
+
+// ruleArgs is the /permissions arguments for verb on a rule of kind; allow is the subcommand's default.
+func ruleArgs(verb string, kind permissions.RuleKind, rest string) string {
+	if kind == permissions.KindDeny {
+		return verb + " deny " + rest
+	}
+	return verb + " " + rest
+}
+
+// ruleTab lists one kind of rule under a search box, after a row that adds one; enter on a rule asks to delete it.
+type ruleTab struct {
 	picker
-	svc     PermissionsService
-	rules   []PermissionRule // sorted, ignoring case
+	kind    permissions.RuleKind
+	rules   []PermissionRule // this kind's, sorted ignoring case
+	deny    []PermissionRule // the deny rules, which name where a blocking one comes from
 	scopes  []PermissionScope
 	loadErr error
 	shown   []PermissionRule // the add row, as an empty rule, then the rules the query matches
 	height  int              // from the last render, which keys and clicks measure against
 }
 
-func (*allowTab) title() string { return "Allow" }
+func newRuleTab(kind permissions.RuleKind) *ruleTab {
+	return &ruleTab{picker: newPickerWithSearch(0), kind: kind}
+}
 
-func (t *allowTab) hint() string {
+func (t *ruleTab) title() string { return ruleKindTexts[t.kind].title }
+
+func (t *ruleTab) hint() string {
 	esc := "esc close"
 	if t.query() != "" {
 		esc = "esc clear"
@@ -73,9 +131,8 @@ func (t *allowTab) hint() string {
 	return "type to filter · ↑/↓ move · enter delete · " + esc
 }
 
-func (t *allowTab) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
-	switch msg := msg.(type) {
-	case tea.KeyPressMsg:
+func (t *ruleTab) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
+	if msg, ok := msg.(tea.KeyPressMsg); ok {
 		switch t.navigate(msg, pickerNav{budget: t.rowBudget()}) {
 		case pickerRefilter:
 			t.refilter()
@@ -84,13 +141,11 @@ func (t *allowTab) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 		case pickerDismiss:
 			return surfaceResult{close: true}, nil
 		}
-	case tabShownMsg, rulesChangedMsg:
-		t.reload()
 	}
 	return surfaceResult{}, nil
 }
 
-func (t *allowTab) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, bool) {
+func (t *ruleTab) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, bool) {
 	clicked, took := t.listMouse(msg, row, 1+searchListTop(), t.rowBudget())
 	if clicked {
 		return t.activate(), nil, true
@@ -98,12 +153,19 @@ func (t *allowTab) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, boo
 	return surfaceResult{}, nil, took
 }
 
-// reload reads the rules again; a failed read keeps the rules it had.
-func (t *allowTab) reload() {
-	got, err := t.svc.PermissionRules()
+// setRules takes this kind's rules from a read; a failed read keeps the rules it had.
+func (t *ruleTab) setRules(got PermissionRules, err error) {
 	t.loadErr = err
 	if err == nil {
-		t.rules, t.scopes = got.Rules, got.Scopes
+		t.rules, t.deny, t.scopes = nil, nil, got.Scopes
+		for _, r := range got.Rules {
+			if r.Kind == string(t.kind) {
+				t.rules = append(t.rules, r)
+			}
+			if r.Kind == string(permissions.KindDeny) {
+				t.deny = append(t.deny, r)
+			}
+		}
 		slices.SortStableFunc(t.rules, func(a, b PermissionRule) int {
 			return strings.Compare(strings.ToLower(a.Rule), strings.ToLower(b.Rule))
 		})
@@ -111,7 +173,7 @@ func (t *allowTab) reload() {
 	t.refilter()
 }
 
-func (t *allowTab) refilter() {
+func (t *ruleTab) refilter() {
 	t.shown = nil
 	q := strings.ToLower(t.query())
 	if q == "" {
@@ -125,14 +187,14 @@ func (t *allowTab) refilter() {
 	t.setRows(len(t.shown), func(int) string { return "" })
 }
 
-func (t *allowTab) current() (PermissionRule, bool) {
+func (t *ruleTab) current() (PermissionRule, bool) {
 	if t.cursor < 0 || t.cursor >= len(t.shown) {
 		return PermissionRule{}, false
 	}
 	return t.shown[t.cursor], true
 }
 
-func (t *allowTab) activate() surfaceResult {
+func (t *ruleTab) activate() surfaceResult {
 	r, ok := t.current()
 	switch {
 	case !ok:
@@ -141,13 +203,13 @@ func (t *allowTab) activate() surfaceResult {
 		// Unloaded rules leave no file to save to; the head says why.
 		return surfaceResult{}
 	case r.Rule == "":
-		return surfaceResult{push: newRuleInputSurface(t.scopes)}
+		return surfaceResult{push: newRuleInputSurface(t.kind, t.scopes)}
 	}
 	return surfaceResult{push: newDeleteRuleSurface(r, t.scopes)}
 }
 
 // rowBudget is the body under the description and the search box, less the lines saying how many rows sit above and below once the list scrolls.
-func (t *allowTab) rowBudget() int {
+func (t *ruleTab) rowBudget() int {
 	budget := t.height - 1 - searchListTop()
 	if len(t.rows) > budget {
 		budget -= 2
@@ -155,19 +217,19 @@ func (t *allowTab) rowBudget() int {
 	return max(budget, 3)
 }
 
-func (t *allowTab) body(width, height int) string {
+func (t *ruleTab) body(width, height int) string {
 	t.height = height
-	head := dimStyle.Render("pw code won't ask before using allowed tools.")
+	head := dimStyle.Render(ruleKindTexts[t.kind].head)
 	if t.loadErr != nil {
 		head = warnStyle.Render("Couldn't load the rules: " + t.loadErr.Error())
 	}
 	empty := dimStyle.Render(fmt.Sprintf("No rules match %q", t.query()))
 	return truncateLine(head, width) + "\n" + searchListView(width, &t.picker, "Search rules…", t.rowBudget(), empty, func(itemIdx int, selected bool) string {
-		return allowRow(t.shown[itemIdx], selected && !t.onSearch())
+		return t.row(t.shown[itemIdx], selected && !t.onSearch())
 	})
 }
 
-func allowRow(r PermissionRule, selected bool) string {
+func (t *ruleTab) row(r PermissionRule, selected bool) string {
 	text := sanitizeLabel(r.Rule)
 	if r.Rule == "" {
 		text = "Add a new rule…"
@@ -176,25 +238,49 @@ func allowRow(r PermissionRule, selected bool) string {
 	if len(r.Scopes) == 0 {
 		return row
 	}
-	names := slices.Clone(r.Scopes)
+	row += "  " + dimStyle.Render(scopeNames(r.Scopes))
+	if warning := t.warning(r); warning != "" {
+		row += "  " + warnStyle.Render("⚠ "+sanitizeLabel(warning))
+	}
+	return row
+}
+
+// warning says why a rule can't do what it says: an allow rule a deny rule takes the tool from, or a deny rule that can match nothing.
+func (t *ruleTab) warning(r PermissionRule) string {
+	if t.kind == permissions.KindDeny {
+		return permissions.Unenforceable(r.Rule)
+	}
+	if r.BlockedBy == "" {
+		return ""
+	}
+	warning := fmt.Sprintf("blocked by deny rule %q", r.BlockedBy)
+	if i := slices.IndexFunc(t.deny, func(d PermissionRule) bool { return d.Rule == r.BlockedBy }); i >= 0 {
+		warning += " (" + scopeNames(t.deny[i].Scopes) + ")"
+	}
+	return warning
+}
+
+func scopeNames(scopes []string) string {
+	names := slices.Clone(scopes)
 	if i := slices.Index(names, string(permissions.SourceCLI)); i >= 0 {
 		// A --allowedTools rule lasts this session only, as /permissions says.
 		names[i] = "this session"
 	}
-	return row + "  " + dimStyle.Render(strings.Join(names, " · "))
+	return strings.Join(names, " · ")
 }
 
-// ruleInputSurface takes a new allow rule, then asks which settings file it goes to.
+// ruleInputSurface takes a new rule, then asks which settings file it goes to.
 type ruleInputSurface struct {
+	kind   permissions.RuleKind
 	input  textinput.Model
 	scopes []PermissionScope
 	err    string // why the typed rule can't be saved
 }
 
-func newRuleInputSurface(scopes []PermissionScope) *ruleInputSurface {
+func newRuleInputSurface(kind permissions.RuleKind, scopes []PermissionScope) *ruleInputSurface {
 	input := newRuleInput("")
 	input.Placeholder = "Enter permission rule…"
-	return &ruleInputSurface{input: input, scopes: scopes}
+	return &ruleInputSurface{kind: kind, input: input, scopes: scopes}
 }
 
 func (s *ruleInputSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
@@ -214,7 +300,7 @@ func (s *ruleInputSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 			s.err = err.Error()
 			return surfaceResult{}, nil
 		}
-		return surfaceResult{close: true, push: newRuleScopeChoice(rule, s.scopes)}, nil
+		return surfaceResult{close: true, push: newRuleScopeChoice(s.kind, rule, s.scopes)}, nil
 	}
 	s.err = ""
 	var cmd tea.Cmd
@@ -236,15 +322,16 @@ func (s *ruleInputSurface) view(width, _ int) string {
 	if s.err != "" {
 		hint = errorStyle.Render(wrapText(sanitizeLabel(s.err), width)) + "\n" + dimStyle.Render("edit the rule or esc back")
 	}
-	return "\n" + panelTitleStyle.Render("Add allow permission rule") + "\n\n" +
-		wrapText("A rule is a tool name, with what it may do in parentheses.", width) + "\n" +
-		wrapText("For example, "+boldStyle.Render("WebFetch")+" or "+boldStyle.Render("Bash(git status *)"), width) + "\n\n" +
+	text := ruleKindTexts[s.kind]
+	return "\n" + panelTitleStyle.Render("Add "+string(s.kind)+" permission rule") + "\n\n" +
+		wrapText(text.explain, width) + "\n" +
+		wrapText("For example, "+boldStyle.Render("WebFetch")+" or "+boldStyle.Render(text.example), width) + "\n\n" +
 		searchBoxFocusedStyle.Width(width).Render(s.input.View()) + "\n\n" +
 		hint
 }
 
-// newRuleScopeChoice asks which settings file a new allow rule goes to, this repository's own file first.
-func newRuleScopeChoice(rule string, scopes []PermissionScope) *choiceSurface {
+// newRuleScopeChoice asks which settings file a new rule goes to, this repository's own file first.
+func newRuleScopeChoice(kind permissions.RuleKind, rule string, scopes []PermissionScope) *choiceSurface {
 	var options []choiceOption
 	for _, o := range []struct{ scope, label, where string }{
 		{string(permissions.SourceLocal), "Project settings (local)", "Saved in "},
@@ -252,10 +339,10 @@ func newRuleScopeChoice(rule string, scopes []PermissionScope) *choiceSurface {
 		{string(permissions.SourceUser), "User settings", "Saved in "},
 	} {
 		if i := slices.IndexFunc(scopes, func(s PermissionScope) bool { return s.Scope == o.scope }); i >= 0 {
-			options = append(options, choiceOption{o.label, o.where + sanitizeLabel(homePath(scopes[i].Path)), ruleChangeMsg{args: "add " + o.scope + " " + rule}})
+			options = append(options, choiceOption{o.label, o.where + sanitizeLabel(homePath(scopes[i].Path)), ruleChangeMsg{args: ruleArgs("add", kind, o.scope+" "+rule)}})
 		}
 	}
-	return &choiceSurface{title: "Add allow permission rule", subject: sanitizeLabel(rule), prompt: "Where should this rule be saved?", options: options}
+	return &choiceSurface{title: "Add " + string(kind) + " permission rule", subject: sanitizeLabel(rule), prompt: "Where should this rule be saved?", options: options}
 }
 
 // deleteRuleSurface asks, in a red box, before a rule goes from every file it is in, No by default.
@@ -280,10 +367,10 @@ func newDeleteRuleSurface(r PermissionRule, scopes []PermissionScope) *deleteRul
 		from = append(from, "From --allowedTools, for this session only")
 	}
 	return &deleteRuleSurface{
-		title:   "Delete allow rule?",
+		title:   "Delete " + r.Kind + " rule?",
 		subject: sanitizeLabel(r.Rule),
 		prompt:  "Are you sure you want to delete this rule?",
-		options: []choiceOption{{label: "Yes", intent: ruleChangeMsg{args: "remove " + r.Rule}}, {label: "No"}},
+		options: []choiceOption{{label: "Yes", intent: ruleChangeMsg{args: ruleArgs("remove", permissions.RuleKind(r.Kind), r.Rule)}}, {label: "No"}},
 		cursor:  1,
 		from:    from,
 	}

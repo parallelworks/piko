@@ -339,7 +339,7 @@ func objectRepeatedAsNonObject(data []byte) (string, bool) {
 	return lost[0], true
 }
 
-func updateAllowRulesAt(ctx context.Context, workspace, path string, mutate func(rules []string) []string) error {
+func updateRulesAt(ctx context.Context, workspace, path, key string, mutate func(rules []string) []string) error {
 	read := func(p string) ([]byte, error) { return ReadWorkspaceSettingsFile(workspace, p) }
 	return updateRawSettings(ctx, path, read, func(raw map[string]json.RawMessage) (bool, error) {
 		var perms map[string]json.RawMessage
@@ -347,7 +347,7 @@ func updateAllowRulesAt(ctx context.Context, workspace, path string, mutate func
 		if err := rawKey(path, raw, "permissions", &perms); err != nil {
 			return false, err
 		}
-		if err := rawKey(path, perms, "allow", &rules); err != nil {
+		if err := rawKey(path, perms, key, &rules); err != nil {
 			return false, err
 		}
 		updated := mutate(slices.Clone(rules))
@@ -358,8 +358,8 @@ func updateAllowRulesAt(ctx context.Context, workspace, path string, mutate func
 			perms = map[string]json.RawMessage{}
 		}
 		if len(updated) == 0 {
-			delete(perms, "allow")
-		} else if err := setRawKey(perms, "allow", updated); err != nil {
+			delete(perms, key)
+		} else if err := setRawKey(perms, key, updated); err != nil {
 			return false, err
 		}
 		if len(perms) == 0 {
@@ -484,15 +484,15 @@ func resolveWithinWorkspace(workspace, path string) (string, error) {
 	return resolved, nil
 }
 
-// Trust carries forward only when the user had approved the workspace or nothing was there to approve.
-func SaveWorkspaceAllowRules(ctx context.Context, workspace, name string, mutate func(rules []string) []string) error {
+// SaveWorkspaceRules edits permissions.<key> in a workspace settings file. Trust carries forward only when the user had approved the workspace or nothing was there to approve.
+func SaveWorkspaceRules(ctx context.Context, workspace, name, key string, mutate func(rules []string) []string) error {
 	path, err := ProjectSettingsWritePath(workspace, name)
 	if err != nil {
 		return err
 	}
 	files := WorkspaceSettingsPaths(workspace)
 	trusted := len(files) == 0 || LoadCode().WorkspaceSettingsTrust[workspaceSettingsDigest(workspace, files)]
-	if err := updateAllowRulesAt(ctx, workspace, path, mutate); err != nil {
+	if err := updateRulesAt(ctx, workspace, path, key, mutate); err != nil {
 		return err
 	}
 	if trusted {

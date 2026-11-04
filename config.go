@@ -132,20 +132,29 @@ func LoadSettings(workspace string) settings.CodeSettings {
 	return base
 }
 
-func LoadAllowRules(workspace string) []permissions.Rule {
+// ruleKinds is the order rules are read and listed in.
+var ruleKinds = []permissions.RuleKind{permissions.KindAllow, permissions.KindDeny}
+
+// LoadPermissionRules reads every settings file's rules. A workspace file's allow rules wait for the user's approval; its deny rules only take access away, so they apply at once.
+func LoadPermissionRules(workspace string) []permissions.Rule {
 	trusted := settings.LoadCode().WorkspaceTrusted(workspace)
 	var rules []permissions.Rule
 	for _, layer := range settingsLayers(workspace) {
-		if layer.hooksOnly || layer.rules == "" || (!layer.userLevel && !trusted) {
+		if layer.hooksOnly || layer.rules == "" {
 			continue
 		}
 		s := layer.load().settings
 		if s == nil {
 			continue
 		}
-		// Cleaned like a skill's allowed-tools: /permissions prints rules back as a numbered list.
-		for _, raw := range sanitizeMetadataList(s.AllowRules()) {
-			rules = append(rules, permissions.Rule{Raw: raw, Source: layer.rules})
+		for _, kind := range ruleKinds {
+			if kind == permissions.KindAllow && !layer.userLevel && !trusted {
+				continue
+			}
+			// Cleaned like a skill's allowed-tools: /permissions prints rules back as a numbered list.
+			for _, raw := range sanitizeMetadataList(s.Rules(string(kind))) {
+				rules = append(rules, permissions.Rule{Raw: raw, Source: layer.rules, Kind: kind})
+			}
 		}
 	}
 	return rules
@@ -183,14 +192,16 @@ func settingsParseWarnings(workspace string) []hooks.Warning {
 		case err != nil && !os.IsNotExist(err):
 			warns = append(warns, hooks.Warning{Source: layer.source,
 				Message: fmt.Sprintf("settings file is ignored entirely: %v", err)})
-		case s != nil && layer.hooksOnly && len(s.AllowRules()) > 0:
+		case s != nil && layer.hooksOnly:
 			// The seed is copied once, so rules added to it later are read by nothing.
-			effective := settings.LoadCode().AllowRules()
-			if missing := slices.DeleteFunc(slices.Clone(s.AllowRules()), func(r string) bool {
-				return slices.Contains(effective, r)
-			}); len(missing) > 0 {
-				warns = append(warns, hooks.Warning{Source: layer.source,
-					Message: fmt.Sprintf("the allow rules %v here are read by nothing; pw code reads allow rules from %s", missing, userRulesLabel())})
+			for _, kind := range ruleKinds {
+				effective := settings.LoadCode().Rules(string(kind))
+				if missing := slices.DeleteFunc(slices.Clone(s.Rules(string(kind))), func(r string) bool {
+					return slices.Contains(effective, r)
+				}); len(missing) > 0 {
+					warns = append(warns, hooks.Warning{Source: layer.source,
+						Message: fmt.Sprintf("the %s rules %v here are read by nothing; pw code reads %s rules from %s", kind, missing, kind, userRulesLabel())})
+				}
 			}
 		case s != nil && len(s.LegacyAllowedTools) > 0:
 			warns = append(warns, hooks.Warning{Source: layer.source,
@@ -199,9 +210,29 @@ func settingsParseWarnings(workspace string) []hooks.Warning {
 		if s == nil {
 			continue
 		}
+		if layer.rules != "" && !layer.hooksOnly {
+			warns = append(warns, ruleWarnings(layer.source, s)...)
+		}
 		if keys := s.UnenforcedPermissionKeys(); len(keys) > 0 {
 			warns = append(warns, hooks.Warning{Source: layer.source,
-				Message: strings.Join(keys, " and ") + " is not enforced yet; only permissions.allow is read"})
+				Message: strings.Join(keys, " and ") + " is not enforced yet; only permissions.allow and permissions.deny are read"})
+		}
+	}
+	return warns
+}
+
+// ruleWarnings names the rules a file lists that pw code skips, and the deny rules that can match nothing.
+func ruleWarnings(source string, s *settings.CodeSettings) []hooks.Warning {
+	var warns []hooks.Warning
+	for _, kind := range ruleKinds {
+		for _, raw := range s.Rules(string(kind)) {
+			if _, err := permissions.ParseEntry(raw); err != nil {
+				warns = append(warns, hooks.Warning{Source: source, Message: "Skipped " + err.Error()})
+				continue
+			}
+			if reason := permissions.Unenforceable(raw); kind == permissions.KindDeny && reason != "" {
+				warns = append(warns, hooks.Warning{Source: source, Message: fmt.Sprintf("Permission deny rule %q %s", raw, reason)})
+			}
 		}
 	}
 	return warns
@@ -306,25 +337,25 @@ func SaveLastReduceMotion(enabled bool) error {
 }
 
 // A --allowedTools rule has no file, so a cli source is a no-op here.
-func updateSavedAllowRules(ctx context.Context, workspace string, source permissions.RuleSource, mutate func(rules []string) []string) error {
+func updateSavedRules(ctx context.Context, workspace string, source permissions.RuleSource, kind permissions.RuleKind, mutate func(rules []string) []string) error {
 	switch source {
 	case permissions.SourceUser:
-		return settings.UpdateCodeAllowRules(mutate)
+		return settings.UpdateCodeRules(string(kind), mutate)
 	case permissions.SourceProject:
-		return settings.SaveWorkspaceAllowRules(ctx, workspace, "settings.json", mutate)
+		return settings.SaveWorkspaceRules(ctx, workspace, "settings.json", string(kind), mutate)
 	case permissions.SourceLocal:
-		return settings.SaveWorkspaceAllowRules(ctx, workspace, "settings.local.json", mutate)
+		return settings.SaveWorkspaceRules(ctx, workspace, "settings.local.json", string(kind), mutate)
 	}
 	return nil
 }
 
 // The session holds the sanitized text, so a file rule with a stripped character must match too.
-func sameAllowRule(rule string) func(string) bool {
+func sameRule(rule string) func(string) bool {
 	return func(s string) bool { return s == rule || sanitizeMetadataText(s) == rule }
 }
 
-func removeAllowRule(rule string) func([]string) []string {
-	return func(rules []string) []string { return slices.DeleteFunc(rules, sameAllowRule(rule)) }
+func removeRule(rule string) func([]string) []string {
+	return func(rules []string) []string { return slices.DeleteFunc(rules, sameRule(rule)) }
 }
 
 // SavedTrustedSkills returns persisted trust decisions as canonical dir → hash.
@@ -487,7 +518,7 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	if override.PermissionMode != "" {
 		base.PermissionMode = override.PermissionMode
 	}
-	// Permissions and RemoteControl are never merged: LoadAllowRules and loadRemotePolicy read them by layer.
+	// Permissions and RemoteControl are never merged: LoadPermissionRules and loadRemotePolicy read them by layer.
 	if override.MaxTurnTokens > 0 {
 		base.MaxTurnTokens = override.MaxTurnTokens
 	}

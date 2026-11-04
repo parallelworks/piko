@@ -342,7 +342,7 @@ func TestSaveCodeSettersRoundTrip(t *testing.T) {
 	noSaveErr(t, SaveCodeMouseClicks(true))
 	noSaveErr(t, SaveCodeReduceMotion(true))
 	noSaveErr(t, SaveCodeRecap(false))
-	noSaveErr(t, UpdateCodeAllowRules(func([]string) []string { return []string{"ReadFile", "GrepSearch"} }))
+	noSaveErr(t, UpdateCodeRules("allow", func([]string) []string { return []string{"ReadFile", "GrepSearch"} }))
 	noSaveErr(t, UpdateCodeDisabledSkills(func([]DisabledSkill) []DisabledSkill {
 		return []DisabledSkill{{Name: "deploy", Source: "project", Directory: "/repo/.agents/skills/deploy"}}
 	}))
@@ -357,16 +357,16 @@ func TestSaveCodeSettersRoundTrip(t *testing.T) {
 	if got.AutoCompactWindow != 200_000 {
 		t.Errorf("auto-compact window not persisted: %+v", got)
 	}
-	if len(got.AllowRules()) != 2 {
-		t.Errorf("allow rules not persisted: %+v", got.AllowRules())
+	if len(got.Rules("allow")) != 2 {
+		t.Errorf("allow rules not persisted: %+v", got.Rules("allow"))
 	}
 	if len(got.DisabledSkills) != 1 || got.DisabledSkills[0].Name != "deploy" {
 		t.Errorf("disabled skills not persisted: %+v", got.DisabledSkills)
 	}
 
 	// Clearing the last rule must drop the key, not leave the old list behind.
-	noSaveErr(t, UpdateCodeAllowRules(func([]string) []string { return nil }))
-	if rules := LoadCode().AllowRules(); len(rules) != 0 {
+	noSaveErr(t, UpdateCodeRules("allow", func([]string) []string { return nil }))
+	if rules := LoadCode().Rules("allow"); len(rules) != 0 {
 		t.Errorf("cleared allow list lingered: %v", rules)
 	}
 
@@ -408,23 +408,31 @@ func TestLoadCodeFoldsLegacyAllowedTools(t *testing.T) {
 	}
 
 	write(`{"allowedTools":["Bash(ls:*)"],"permissions":{"allow":["ReadFile"],"deny":["Bash(rm:*)"]}}`)
-	if got := LoadCode().AllowRules(); !slices.Equal(got, []string{"Bash(ls:*)", "ReadFile"}) {
+	if got := LoadCode().Rules("allow"); !slices.Equal(got, []string{"Bash(ls:*)", "ReadFile"}) {
 		t.Errorf("legacy rules must apply ahead of permissions.allow: %v", got)
 	}
 
 	deny := []string{"Bash(rm:*)"}
-	noSaveErr(t, UpdateCodeAllowRules(func([]string) []string { return []string{"ReadFile"} }))
+	noSaveErr(t, UpdateCodeRules("allow", func([]string) []string { return []string{"ReadFile"} }))
 	if perms := permissionsBlock(); !slices.Equal(perms["allow"], []string{"ReadFile"}) || !slices.Equal(perms["deny"], deny) {
 		t.Errorf("save must write allow and keep deny: %v", perms)
 	}
 
-	noSaveErr(t, UpdateCodeAllowRules(func([]string) []string { return nil }))
+	noSaveErr(t, UpdateCodeRules("allow", func([]string) []string { return nil }))
 	if perms := permissionsBlock(); perms["allow"] != nil || !slices.Equal(perms["deny"], deny) {
 		t.Errorf("clearing allow must leave deny alone: %v", perms)
 	}
 
+	noSaveErr(t, UpdateCodeRules("allow", func([]string) []string { return []string{"ReadFile"} }))
+	noSaveErr(t, UpdateCodeRules("deny", func(rules []string) []string { return append(rules, "WebFetch") }))
+	if perms := permissionsBlock(); !slices.Equal(perms["allow"], []string{"ReadFile"}) || !slices.Equal(perms["deny"], []string{"Bash(rm:*)", "WebFetch"}) {
+		t.Errorf("a deny save must write deny and keep allow: %v", perms)
+	}
+	noSaveErr(t, UpdateCodeRules("deny", func([]string) []string { return nil }))
+	noSaveErr(t, UpdateCodeRules("allow", func([]string) []string { return nil }))
+
 	write(`{"permissions":{"allow":["ReadFile"]}}`)
-	noSaveErr(t, UpdateCodeAllowRules(func([]string) []string { return nil }))
+	noSaveErr(t, UpdateCodeRules("allow", func([]string) []string { return nil }))
 	if perms := permissionsBlock(); perms != nil {
 		t.Errorf("an emptied permissions block must be dropped: %v", perms)
 	}
@@ -433,7 +441,7 @@ func TestLoadCodeFoldsLegacyAllowedTools(t *testing.T) {
 func TestLoadNeither(t *testing.T) {
 	xdgHome(t)
 	got := LoadCode()
-	if got.Model != "" || got.Allocation != "" || got.PermissionMode != "" || len(got.AllowRules()) != 0 {
+	if got.Model != "" || got.Allocation != "" || got.PermissionMode != "" || len(got.Rules("allow")) != 0 {
 		t.Fatalf("expected empty settings, got %+v", got)
 	}
 }

@@ -19,9 +19,18 @@ const (
 	SourceLocal   RuleSource = "local"
 )
 
+// RuleKind is the settings key a rule is listed under.
+type RuleKind string
+
+const (
+	KindAllow RuleKind = "allow"
+	KindDeny  RuleKind = "deny"
+)
+
 type Rule struct {
 	Raw    string
 	Source RuleSource
+	Kind   RuleKind
 }
 
 type allowEntry struct {
@@ -30,10 +39,11 @@ type allowEntry struct {
 	pattern string // inner glob, e.g. "git status *"; empty for whole-tool entries
 	whole   bool   // true for plain "ReadFile" entries (whitelist every call)
 	source  RuleSource
+	kind    RuleKind
 }
 
 func (e allowEntry) rule() Rule {
-	return Rule{Raw: e.raw, Source: e.source}
+	return Rule{Raw: e.raw, Source: e.source, Kind: e.kind}
 }
 
 // Allowlist pre-approves specific tool invocations from --allowedTools or
@@ -58,7 +68,7 @@ func NewAllowlistRules(rules []Rule) *Allowlist {
 	a := &Allowlist{}
 	for _, r := range rules {
 		if e, err := ParseEntry(r.Raw); err == nil {
-			e.source = r.Source
+			e.source, e.kind = r.Source, r.Kind
 			a.entries = append(a.entries, e)
 		}
 	}
@@ -68,7 +78,7 @@ func NewAllowlistRules(rules []Rule) *Allowlist {
 func ParseEntry(s string) (allowEntry, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return allowEntry{}, problems.RuleInvalid.New("empty allowlist entry")
+		return allowEntry{}, problems.RuleInvalid.New("empty permission rule")
 	}
 	tool := s
 	open := strings.IndexByte(s, '(')
@@ -76,16 +86,16 @@ func ParseEntry(s string) (allowEntry, error) {
 		tool = strings.TrimSpace(s[:open])
 	}
 	if tool == "" {
-		return allowEntry{}, problems.RuleInvalid.Newf("malformed allowlist entry %q: empty tool name", s)
+		return allowEntry{}, problems.RuleInvalid.Newf("malformed permission rule %q: empty tool name", s)
 	}
 	if strings.ContainsFunc(tool, unicode.IsSpace) {
-		return allowEntry{}, problems.RuleInvalid.Newf("malformed allowlist entry %q: tool name %q contains whitespace", s, tool)
+		return allowEntry{}, problems.RuleInvalid.Newf("malformed permission rule %q: tool name %q contains whitespace", s, tool)
 	}
 	if open < 0 {
 		return allowEntry{raw: s, tool: s, whole: true}, nil
 	}
 	if !strings.HasSuffix(s, ")") {
-		return allowEntry{}, problems.RuleInvalid.Newf("malformed allowlist entry %q: missing closing paren", s)
+		return allowEntry{}, problems.RuleInvalid.Newf("malformed permission rule %q: missing closing paren", s)
 	}
 	return allowEntry{raw: s, tool: tool, pattern: s[open+1 : len(s)-1]}, nil
 }
@@ -144,7 +154,9 @@ var shellInterpreters = map[string]bool{
 	"time": true, ".": true, "su": true, "parallel": true, "strace": true, "script": true,
 	"find": true, "python": true, "perl": true, "ruby": true, "node": true, "nodejs": true,
 	"deno": true, "bun": true, "php": true, "lua": true, "awk": true, "gawk": true,
-	"mawk": true, "nawk": true, "busybox": true, "toybox": true,
+	"mawk": true, "nawk": true, "busybox": true, "toybox": true, "builtin": true, "noglob": true,
+	"nocorrect": true, "pkexec": true, "ionice": true, "taskset": true, "chrt": true, "ltrace": true,
+	"flock": true, "unshare": true, "nsenter": true,
 }
 
 // isShellInterpreter matches name against shellInterpreters by basename with

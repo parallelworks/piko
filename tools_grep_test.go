@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -30,7 +31,7 @@ func TestGrepFallbackCountsLargeNamedFile(t *testing.T) {
 	}
 	tool := &GrepTool{workspace: t.TempDir()}
 
-	out, err := tool.executeFallback(t.Context(), grepArgs{Pattern: "needle"}, path, "count", 250, 0)
+	out, err := tool.executeFallback(t.Context(), grepArgs{Pattern: "needle"}, path, "count", 250, 0, nil)
 	if err != nil {
 		t.Fatalf("executeFallback: %v", err)
 	}
@@ -45,7 +46,7 @@ func TestGrepFallbackGlobBraceGroup(t *testing.T) {
 	ws := writeGrepFixture(t)
 	tool := &GrepTool{workspace: ws}
 
-	out, err := tool.executeFallback(t.Context(), grepArgs{Pattern: "needle", Glob: "*.{ts,tsx}"}, ws, "files_with_matches", 250, 0)
+	out, err := tool.executeFallback(t.Context(), grepArgs{Pattern: "needle", Glob: "*.{ts,tsx}"}, ws, "files_with_matches", 250, 0, nil)
 	if err != nil {
 		t.Fatalf("executeFallback: %v", err)
 	}
@@ -64,7 +65,7 @@ func TestGrepFallbackStopsOnCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	if _, err := tool.executeFallback(ctx, grepArgs{Pattern: "needle"}, ws, "files_with_matches", 250, 0); !errors.Is(err, context.Canceled) {
+	if _, err := tool.executeFallback(ctx, grepArgs{Pattern: "needle"}, ws, "files_with_matches", 250, 0, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("executeFallback error = %v, want context.Canceled", err)
 	}
 }
@@ -122,12 +123,29 @@ func TestGrepFallbackPathsRelativeToSearchPath(t *testing.T) {
 	if err := os.WriteFile(file, []byte("needle\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, err := tool.executeFallback(t.Context(), grepArgs{Pattern: "needle"}, outside, "files_with_matches", 250, 0)
+	out, err := tool.executeFallback(t.Context(), grepArgs{Pattern: "needle"}, outside, "files_with_matches", 250, 0, nil)
 	if err != nil || strings.TrimSpace(out) != filepath.Join("sub", "a.txt") {
 		t.Fatalf("directory search output = %q, %v", out, err)
 	}
-	out, err = tool.executeFallback(t.Context(), grepArgs{Pattern: "needle"}, file, "content", 250, 0)
+	out, err = tool.executeFallback(t.Context(), grepArgs{Pattern: "needle"}, file, "content", 250, 0, nil)
 	if err != nil || !strings.HasPrefix(out, "a.txt:1:") {
 		t.Fatalf("file search output = %q, %v", out, err)
+	}
+}
+
+func TestGrepSearchesForAPatternThatStartsWithADash(t *testing.T) {
+	if _, err := exec.LookPath("rg"); err != nil {
+		t.Skip("ripgrep is not installed")
+	}
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "flags.txt"), []byte("--files\n--pre=pwd\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, pattern := range []string{"--files", "--pre=pwd"} {
+		raw, _ := json.Marshal(grepArgs{Pattern: pattern, OutputMode: "content"})
+		out, err := (&GrepTool{workspace: ws}).Execute(t.Context(), raw)
+		if err != nil || !strings.Contains(out, "flags.txt:") || !strings.Contains(out, ":"+pattern) {
+			t.Errorf("GrepSearch %q = %q, %v", pattern, out, err)
+		}
 	}
 }

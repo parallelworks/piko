@@ -793,7 +793,7 @@ func withMaxBody(n int) func(*huma.Operation) {
 }
 
 // mutatesStandingGrants reports whether a built-in command invocation would
-// mint permissions that outlive the answer: always-allow rules, hook trust, or
+// change what outlives the answer: the allow and deny rules, hook trust, or
 // skill execution trust.
 func mutatesStandingGrants(name, args string) bool {
 	verb := ""
@@ -802,7 +802,8 @@ func mutatesStandingGrants(name, args string) bool {
 	}
 	switch name {
 	case "permissions":
-		return verb == "add" || verb == "remove"
+		// Only the bare listing reads; whatever verb a later rule kind adds must not slip past.
+		return verb != ""
 	case "hooks":
 		return verb == "trust"
 	case "skills":

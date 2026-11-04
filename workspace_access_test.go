@@ -450,7 +450,7 @@ func TestAuthorizeProtectedLadder(t *testing.T) {
 	ws := canonicalizePath(t.TempDir())
 	target := filepath.Join(ws, ".agents", "settings.local.json")
 	protect := func(w *workspaceAccess) (string, bool) {
-		return authorized(w.authorizeProtected(t.Context(), "WriteFile", nil, target, protectedConfigReason, protectedConfigDenied))
+		return authorized(w.authorizeProtected(t.Context(), "WriteFile", nil, ws, target, protectedConfigReason, protectedConfigDenied))
 	}
 	prompts := 0
 	count := func(context.Context, string, string, string) ConfirmResult {

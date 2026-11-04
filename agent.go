@@ -87,10 +87,10 @@ type Agent struct {
 	// turn boundary. Only the daemon installs it: a change landing mid-turn
 	// would switch models under the request in flight.
 	turnHold turnSettingsHold
-	// allowMu serializes allowlist edits: each reads the rules and swaps in a
-	// new list, so two at once, such as an "always allow" answer and a
+	// rulesMu serializes rule edits: each reads the rules and swaps in a new
+	// set, so two at once, such as an "always allow" answer and a
 	// /permissions edit mid-turn, would drop one.
-	allowMu sync.Mutex
+	rulesMu sync.Mutex
 
 	// onTurnPanic, when set, contains a panic in the turn goroutine to this
 	// agent instead of letting it end the process. Only the daemon installs
@@ -331,7 +331,7 @@ type AgentConfig struct {
 	Allocation        string
 	Workspace         string
 	Mode              permissions.Mode
-	AllowRules        []permissions.Rule
+	Rules             []permissions.Rule
 	AddDirs           []string // extra directories the file tools may read, search, and edit without prompting
 	Notebook          *serverapi.NotebookPairing
 	MainAgent         string
@@ -402,7 +402,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		notebook:               cfg.Notebook,
 		mainAgent:              cfg.MainAgent,
 		agentsJSON:             cfg.AgentsJSON,
-		engine:                 permissions.NewEngine(cfg.Mode, permissions.NewAllowlistRules(cfg.AllowRules)),
+		engine:                 permissions.NewEngine(cfg.Mode, nil),
 		claudeAccount:          cfg.ClaudeAccount,
 		claudeModels:           cmp.Or(cfg.ClaudeModels, &claudeModelCache{}),
 		usage:                  &UsageTracker{sessionID: cfg.SessionId},
@@ -469,6 +469,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 			a.approvedWriteDirs.add(canon, true)
 		}
 	}
+	a.engine.SetRules(cfg.Rules)
 	a.usage.SetContextLimit(defaultContextWindow, true)
 	a.usage.SetContextCap(a.autoCompactWindow)
 	a.seedClaudeContextWindow()
@@ -3367,26 +3368,27 @@ func (a *Agent) drainModeNotice() string {
 	return ""
 }
 
-func (a *Agent) AllowRules() []permissions.Rule {
-	return a.engine.Allowlist().Rules()
+// PermissionRules returns the allow rules, then the deny rules.
+func (a *Agent) PermissionRules() []permissions.Rule {
+	return a.engine.Rules()
 }
 
-// ReloadAllowRules re-reads the settings files' rules; the session's --allowedTools rules stay.
-func (a *Agent) ReloadAllowRules() {
+// ReloadPermissionRules re-reads the settings files' rules; the session's --allowedTools rules stay.
+func (a *Agent) ReloadPermissionRules() {
 	// An edit nobody has answered for is the launch prompt's to settle; until then the rules the session was trusted with stay.
 	if !settings.LoadCode().WorkspaceTrustDecided(a.workspace) {
 		return
 	}
 	root := a.subagentRoot()
-	root.allowMu.Lock()
-	defer root.allowMu.Unlock()
-	rules := LoadAllowRules(a.workspace)
-	for _, r := range a.AllowRules() {
+	root.rulesMu.Lock()
+	defer root.rulesMu.Unlock()
+	rules := LoadPermissionRules(a.workspace)
+	for _, r := range a.PermissionRules() {
 		if r.Source == permissions.SourceCLI {
 			rules = append(rules, r)
 		}
 	}
-	a.engine.SetAllowlist(permissions.NewAllowlistRules(rules))
+	a.engine.SetRules(rules)
 }
 
 func (a *Agent) SkillAllowedRules() []string {
@@ -3537,18 +3539,18 @@ func (a *Agent) UntrustCommand(name string) (CustomCommand, error) {
 	return cmd, nil
 }
 
-// AddAllowedRule writes the file first, so a refused write leaves the session unchanged.
-func (a *Agent) AddAllowedRule(ctx context.Context, rule string, source permissions.RuleSource) error {
+// AddPermissionRule writes the file first, so a refused write leaves the session unchanged.
+func (a *Agent) AddPermissionRule(ctx context.Context, kind permissions.RuleKind, rule string, source permissions.RuleSource) error {
 	rule = strings.TrimSpace(rule)
 	if _, err := permissions.ParseEntry(rule); err != nil {
 		return err
 	}
 	root := a.subagentRoot()
-	root.allowMu.Lock()
-	defer root.allowMu.Unlock()
+	root.rulesMu.Lock()
+	defer root.rulesMu.Unlock()
 	if a.depth == 0 {
-		if err := updateSavedAllowRules(ctx, a.workspace, source, func(saved []string) []string {
-			if slices.ContainsFunc(saved, sameAllowRule(rule)) {
+		if err := updateSavedRules(ctx, a.workspace, source, kind, func(saved []string) []string {
+			if slices.ContainsFunc(saved, sameRule(rule)) {
 				return saved
 			}
 			return append(saved, rule)
@@ -3557,24 +3559,24 @@ func (a *Agent) AddAllowedRule(ctx context.Context, rule string, source permissi
 		}
 	}
 	// Each scope keeps its own copy; only the same scope dedupes.
-	added := permissions.Rule{Raw: rule, Source: source}
-	rules := a.AllowRules()
+	added := permissions.Rule{Raw: rule, Source: source, Kind: kind}
+	rules := a.PermissionRules()
 	if slices.Contains(rules, added) {
 		return nil
 	}
-	a.engine.SetAllowlist(permissions.NewAllowlistRules(append(rules, added)))
-	a.notifyConfigChange("allowlist", "permissions.allow", "", rule)
+	a.engine.SetRules(append(rules, added))
+	a.notifyRulesChange(kind, "", rule)
 	return nil
 }
 
-// RemoveAllowedRule returns the sources the rule left; a file that refuses the write keeps its session copy.
-func (a *Agent) RemoveAllowedRule(ctx context.Context, rule string) ([]permissions.RuleSource, error) {
+// RemovePermissionRule returns the sources the rule left; a file that refuses the write keeps its session copy.
+func (a *Agent) RemovePermissionRule(ctx context.Context, kind permissions.RuleKind, rule string) ([]permissions.RuleSource, error) {
 	root := a.subagentRoot()
-	root.allowMu.Lock()
-	defer root.allowMu.Unlock()
+	root.rulesMu.Lock()
+	defer root.rulesMu.Unlock()
 	var sources []permissions.RuleSource
-	for _, r := range a.AllowRules() {
-		if r.Raw == rule && !slices.Contains(sources, r.Source) {
+	for _, r := range a.PermissionRules() {
+		if r.Kind == kind && r.Raw == rule && !slices.Contains(sources, r.Source) {
 			sources = append(sources, r.Source)
 		}
 	}
@@ -3582,7 +3584,7 @@ func (a *Agent) RemoveAllowedRule(ctx context.Context, rule string) ([]permissio
 	var errs []error
 	for _, source := range sources {
 		if a.depth == 0 {
-			if err := updateSavedAllowRules(ctx, a.workspace, source, removeAllowRule(rule)); err != nil {
+			if err := updateSavedRules(ctx, a.workspace, source, kind, removeRule(rule)); err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -3590,12 +3592,20 @@ func (a *Agent) RemoveAllowedRule(ctx context.Context, rule string) ([]permissio
 		removed = append(removed, source)
 	}
 	if len(removed) > 0 {
-		a.engine.SetAllowlist(permissions.NewAllowlistRules(slices.DeleteFunc(a.AllowRules(), func(r permissions.Rule) bool {
-			return r.Raw == rule && slices.Contains(removed, r.Source)
-		})))
-		a.notifyConfigChange("allowlist", "permissions.allow", rule, "")
+		a.engine.SetRules(slices.DeleteFunc(a.PermissionRules(), func(r permissions.Rule) bool {
+			return r.Kind == kind && r.Raw == rule && slices.Contains(removed, r.Source)
+		}))
+		a.notifyRulesChange(kind, rule, "")
 	}
 	return removed, errors.Join(errs...)
+}
+
+func (a *Agent) notifyRulesChange(kind permissions.RuleKind, oldRule, newRule string) {
+	source := "allowlist"
+	if kind == permissions.KindDeny {
+		source = "denylist"
+	}
+	a.notifyConfigChange(source, "permissions."+string(kind), oldRule, newRule)
 }
 
 // AttributionEnabled reports whether pw code appends its co-authored-by trailer.
@@ -4653,10 +4663,10 @@ func (a *Agent) approveRules(ctx context.Context, command, reason string, r Conf
 		return false
 	}
 	for _, rule := range rules {
-		if slices.ContainsFunc(root.AllowRules(), func(r permissions.Rule) bool { return r.Raw == rule }) {
+		if slices.ContainsFunc(root.PermissionRules(), func(r permissions.Rule) bool { return r.Kind == permissions.KindAllow && r.Raw == rule }) {
 			continue
 		}
-		if err := root.AddAllowedRule(ctx, rule, permissions.SourceLocal); err != nil {
+		if err := root.AddPermissionRule(ctx, permissions.KindAllow, rule, permissions.SourceLocal); err != nil {
 			root.queueHookNotices("allow rule " + rule + " was not saved: " + err.Error())
 			return false
 		}

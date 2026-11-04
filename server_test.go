@@ -1933,7 +1933,7 @@ func TestMessageAdoptsWorkspacelessSessionWithSuppliedWorkspace(t *testing.T) {
 // remote ceiling, not of the build.
 func TestRemoteDriveWithholdsSavedAllowlist(t *testing.T) {
 	s, _ := newTestServer(t)
-	noSaveErr(t, settings.UpdateCodeAllowRules(func([]string) []string { return []string{"Bash(git push:*)"} }))
+	noSaveErr(t, settings.UpdateCodeRules("allow", func([]string) []string { return []string{"Bash(git push:*)"} }))
 	ws := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(ws, ".agents"), 0o755); err != nil {
 		t.Fatal(err)
@@ -2428,10 +2428,10 @@ func TestAttachReloadsAllowRulesFromSettings(t *testing.T) {
 		t.Fatalf("attach: %d", status)
 	}
 	want := []permissions.Rule{
-		{Raw: "Bash(make:*)", Source: permissions.SourceLocal},
-		{Raw: "Bash(git status:*)", Source: permissions.SourceCLI},
+		{Raw: "Bash(make:*)", Source: permissions.SourceLocal, Kind: permissions.KindAllow},
+		{Raw: "Bash(git status:*)", Source: permissions.SourceCLI, Kind: permissions.KindAllow},
 	}
-	if got := ls.agent.AllowRules(); !slices.Equal(got, want) {
+	if got := ls.agent.PermissionRules(); !slices.Equal(got, want) {
 		t.Fatalf("rules after attach = %v, want %v", got, want)
 	}
 	for _, args := range []json.RawMessage{makeTest, json.RawMessage(`{"command":"git status"}`)} {
@@ -2446,14 +2446,14 @@ func TestAttachReloadsAllowRulesFromSettings(t *testing.T) {
 	if status := attach(""); status != http.StatusOK {
 		t.Fatalf("attach: %d", status)
 	}
-	if got := ls.agent.AllowRules(); !slices.Equal(got, want) {
+	if got := ls.agent.PermissionRules(); !slices.Equal(got, want) {
 		t.Fatalf("an attach before the launch prompt answered for the edit changed the rules: %v, want %v", got, want)
 	}
 	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 	if status := attach(""); status != http.StatusOK {
 		t.Fatalf("attach: %d", status)
 	}
-	if got := ls.agent.AllowRules(); len(got) != 3 || got[1].Raw != "Bash(go test:*)" {
+	if got := ls.agent.PermissionRules(); len(got) != 3 || got[1].Raw != "Bash(go test:*)" {
 		t.Fatalf("rules after the edit was approved = %v", got)
 	}
 }
