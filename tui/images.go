@@ -69,6 +69,9 @@ func imageSize(bitmap image.Image, cell image.Point, maxCols, maxRows int) (pixe
 	return pixels, int(math.Ceil(float64(pixels.X) / float64(cell.X))), int(math.Ceil(float64(pixels.Y) / float64(cell.Y)))
 }
 
+// attachesUp sits an image under the prompt or tool call that produced it.
+func (im *imageItem) attachesUp() bool { return true }
+
 func (im *imageItem) render(width int) []string {
 	b := im.bitmap.Bounds()
 	label := fmt.Sprintf("  Image · %d × %d", b.Dx(), b.Dy())
@@ -150,6 +153,23 @@ func (m *FSModel) syncImages() {
 	m.imageFrame = m.imagePlacements()
 }
 
+// setImageFrame records the text under each placement: the renderer writes over an image only when that text changes.
+func (m FSModel) setImageFrame(lines []string) {
+	if m.imageOutput == nil {
+		return
+	}
+	under := make([]uint64, len(m.imageFrame))
+	for i, p := range m.imageFrame {
+		h := fnv.New64a()
+		for _, ln := range lines[min(p.y, len(lines)):min(p.y+p.rows, len(lines))] {
+			_, _ = h.Write([]byte(ln))
+			_, _ = h.Write([]byte{'\n'})
+		}
+		under[i] = h.Sum64()
+	}
+	m.imageOutput.setFrame(m.imageFrame, under, m.width, m.height)
+}
+
 func (m *FSModel) updateImageCapabilities(msg tea.Msg) bool {
 	if m.imageOutput == nil {
 		return false
@@ -164,9 +184,17 @@ func (m *FSModel) updateImageCapabilities(msg tea.Msg) bool {
 			changed = true
 		}
 	case uv.CellSizeEvent:
-		if msg.Width > 0 && msg.Height > 0 && msg.Width <= 256 && msg.Height <= 512 {
-			cell := image.Pt(msg.Width, msg.Height)
+		// The answer is never asked again, so a winsize that reports pixels, read on every resize, outranks it.
+		if measured, sized := ttyCell(m.imageOutput.file); sized && plausibleCell(measured) {
+			break
+		}
+		if cell := image.Pt(msg.Width, msg.Height); plausibleCell(cell) {
 			changed = m.imageOutput.cell != cell
+			m.imageOutput.cell = cell
+		}
+	case tea.WindowSizeMsg:
+		// A font size change resizes the window in cells, so this sees it too; the resize rebuilds at its new width.
+		if cell, ok := ttyCell(m.imageOutput.file); ok && plausibleCell(cell) {
 			m.imageOutput.cell = cell
 		}
 	}

@@ -9,10 +9,8 @@ import (
 )
 
 func (m FSModel) View() tea.View {
-	if m.imageOutput != nil {
-		m.imageOutput.setFrame(m.imageFrame, m.width, m.height)
-	}
 	if m.quitting {
+		m.setImageFrame(nil)
 		return tea.NewView("")
 	}
 	content := m.transcript.vp.View()
@@ -44,6 +42,7 @@ func (m FSModel) View() tea.View {
 	for i, ln := range lines {
 		lines[i] = ansi.Truncate(ln, w, "")
 	}
+	m.setImageFrame(lines)
 	v := tea.NewView(strings.Join(lines, "\n"))
 	v.AltScreen = true
 	v.MouseMode = m.mouseMode()

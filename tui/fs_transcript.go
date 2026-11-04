@@ -671,6 +671,7 @@ type toolItem struct {
 	done      bool
 	collapsed bool
 	started   time.Time // restarts while a prompt shows, which may be the one holding the call
+	arrived   time.Time // when a live call started, holding it in the run's line for a moment; zero shows it at once
 	// offerBackground is set by the spinner tick once a running Bash call is worth moving.
 	offerBackground bool
 	// hookModified flags args a PreToolUse hook rewrote, visibly not what the model sent.
@@ -965,11 +966,21 @@ func (g *toolGroupItem) setCollapsed(v bool)  { g.collapsed = v }
 func (g *toolGroupItem) isCollapsed() bool    { return g.collapsed }
 func (g *toolGroupItem) canCollapse(int) bool { return len(g.tools) > 0 }
 
+// holdRunningCall keeps a call in the run's line for its first moment, so a quick one never shows a block that folds
+// away as soon as it finishes; one still running after it steps out below the run.
+const holdRunningCall = time.Second
+
+func (t *toolItem) held() bool {
+	return !t.done && !t.arrived.IsZero() && time.Since(t.arrived) < holdRunningCall
+}
+
 // partition splits off the calls in flight, which sit below the run until they finish and join its count.
 func (g *toolGroupItem) partition() (settled, live []transcriptItem) {
 	for _, it := range g.allMembers() {
 		if t, ok := it.(*toolItem); ok && !t.done {
-			live = append(live, t)
+			if !t.held() {
+				live = append(live, t)
+			}
 			continue
 		}
 		settled = append(settled, it)
@@ -1003,17 +1014,17 @@ func (g *toolGroupItem) render(width int) []string {
 	}
 	g.shown = append(slices.Clip(settled), live...)
 
-	var finished []string
+	var counted []string
 	for _, t := range g.tools {
-		if t.done {
-			finished = append(finished, t.name)
+		if t.done || t.held() {
+			counted = append(counted, t.name)
 		}
 	}
 
 	var out []string
 	g.owners = nil
 	// The rollup line shows in both states: it is the click target, so an open run can close.
-	if s := rollupSentence(finished); s != "" {
+	if s := rollupSentence(counted); s != "" {
 		style := toolResultStyle
 		// While the run works a failure has no red block, so the line carries the color.
 		if g.active() && g.failed() {

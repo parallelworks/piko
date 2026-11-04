@@ -29,7 +29,11 @@ const (
 	graphicsITerm
 )
 
-var lineShift = regexp.MustCompile(`\x1b\[\d*[LMST]|\x1bM`)
+var (
+	// A scroll region set with DECSTBM scrolls with a plain newline, as the renderer's hard scroll does.
+	lineShift   = regexp.MustCompile(`\x1b\[\d*[LMST]|\x1bM|\x1b\[\d*;\d*r`)
+	screenErase = regexp.MustCompile(`\x1b\[[0-3]?J`)
+)
 
 type imagePlacement struct {
 	item             *imageItem
@@ -48,10 +52,13 @@ type ImageOutput struct {
 	screen   image.Point
 	mu       sync.Mutex
 	frame    []imagePlacement
+	under    []uint64 // per frame placement, a hash of the text rows it covers
 	previous []imagePlacement
 	encoded  map[imagePlacement]string
-	active   bool
-	blocked  bool
+	// unsettled counts the writes a placement is still drawn on since the text under it changed.
+	unsettled map[imagePlacement]int
+	active    bool
+	blocked   bool
 }
 
 func NewImageOutput(file *os.File) *ImageOutput {
@@ -68,7 +75,15 @@ func NewImageOutput(file *os.File) *ImageOutput {
 			protocol = graphicsSixel
 		}
 	}
-	return &ImageOutput{file: file, writer: file, protocol: protocol, cell: image.Pt(8, 16), blocked: env.Tmux() != "" || env.Zellij() != ""}
+	cell := image.Pt(8, 16)
+	if measured, ok := ttyCell(file); ok && plausibleCell(measured) {
+		cell = measured
+	}
+	return &ImageOutput{file: file, writer: file, protocol: protocol, cell: cell, blocked: env.Tmux() != "" || env.Zellij() != ""}
+}
+
+func plausibleCell(cell image.Point) bool {
+	return cell.X > 0 && cell.Y > 0 && cell.X <= 256 && cell.Y <= 512
 }
 
 func (out *ImageOutput) Fd() uintptr                { return out.file.Fd() }
@@ -82,21 +97,33 @@ func (out *ImageOutput) geometry() (graphicsProtocol, image.Point) {
 }
 
 // setFrame runs from View, not Update: the renderer flushes on its own ticker, so a frame set in Update can pair with the previous view's text.
-func (out *ImageOutput) setFrame(frame []imagePlacement, width, height int) {
+func (out *ImageOutput) setFrame(frame []imagePlacement, under []uint64, width, height int) {
 	out.mu.Lock()
 	defer out.mu.Unlock()
-	out.frame, out.screen = frame, image.Pt(width, height)
+	hashes := make([]uint64, len(frame))
+	copy(hashes, under)
+	unsettled := make(map[imagePlacement]int, len(frame))
+	for i, place := range frame {
+		// A flush between View and the renderer taking its text writes the previous view's, so a change draws on two writes.
+		if j := slices.Index(out.frame, place); j < 0 || out.under[j] != hashes[i] {
+			unsettled[place] = 2
+		} else if n := out.unsettled[place]; n > 0 {
+			unsettled[place] = n
+		}
+	}
+	out.frame, out.under, out.unsettled, out.screen = frame, hashes, unsettled, image.Pt(width, height)
 }
 
 func (out *ImageOutput) Write(p []byte) (int, error) {
 	out.mu.Lock()
 	defer out.mu.Unlock()
 	var b bytes.Buffer
+	entering := bytes.Contains(p, []byte(ansi.SetModeAltScreenSaveCursor))
+	leaving := bytes.Contains(p, []byte(ansi.ResetModeAltScreenSaveCursor))
+	// Sixel and iTerm images are cell content, so the renderer's line scrolls carry them away from where they are redrawn.
+	shifting := out.protocol != graphicsKitty && lineShift.Match(p)
 	if len(out.previous) > 0 {
 		b.WriteString("\x1b7\x1b[0m")
-		leaving := bytes.Contains(p, []byte(ansi.ResetModeAltScreenSaveCursor))
-		// Sixel and iTerm images are cell content, so the renderer's line scrolls carry them away from where they are redrawn.
-		shifting := out.protocol != graphicsKitty && lineShift.Match(p)
 		for _, place := range out.previous {
 			// Erasing a placement that is redrawn in place flickers, and its cells hold nothing else to clear.
 			if !leaving && !shifting && slices.Contains(out.frame, place) {
@@ -116,19 +143,29 @@ func (out *ImageOutput) Write(p []byte) (int, error) {
 		}
 		b.WriteString("\x1b8")
 	}
-	if bytes.Contains(p, []byte(ansi.SetModeAltScreenSaveCursor)) {
+	if entering {
 		out.active = true
 	}
-	if bytes.Contains(p, []byte(ansi.ResetModeAltScreenSaveCursor)) {
+	if leaving {
 		out.active = false
 	}
 	b.Write(p)
 	out.previous = nil
 	if out.active && out.protocol != graphicsNone && len(out.frame) > 0 {
+		// A cell image is sent again only once the frame may have written over it: each is a whole bitmap, and
+		// one per frame floods a slow link, such as the web terminal's, until it drops bytes mid-sequence.
+		wiped := entering || shifting || screenErase.Match(p)
 		b.WriteString("\x1b7")
 		cache := make(map[imagePlacement]string, len(out.frame))
 		for _, place := range out.frame {
 			encoded, ok := out.encoded[place]
+			if ok && out.unsettled[place] == 0 && !wiped && out.protocol != graphicsKitty {
+				cache[place] = encoded
+				continue
+			}
+			if out.unsettled[place] > 0 {
+				out.unsettled[place]--
+			}
 			if !ok {
 				encoded = out.encode(place)
 			}

@@ -251,6 +251,77 @@ func TestRollupCollapsedRendersOneLine(t *testing.T) {
 	}
 }
 
+// stepOut runs the viewed session's call past holdRunningCall, after which it shows as its own block.
+func stepOut(m FSModel) FSModel {
+	m.cur().lastTool.arrived = time.Now().Add(-holdRunningCall)
+	m.rebuild()
+	return m
+}
+
+// A quick call counts in the run's line from its start, so finishing changes nothing on screen.
+func TestRollupHoldsAQuickCallInItsLine(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 100, 24)
+	m = runTools(t, m, [3]string{"ReadFile", `{"path":"a.go"}`, "     1\tx\n"})
+	s, _ := m.Update(agentToolStartMsg{Name: "GrepSearch", Args: `{"pattern":"quick"}`})
+	m = s.(FSModel)
+
+	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
+	running := ansi.Strip(strings.Join(g.render(m.contentWidth()), "\n"))
+	if running != "  Searched for 1 pattern, read 1 file" {
+		t.Errorf("a call just started left the run's line:\n%s", running)
+	}
+
+	e, _ := m.Update(agentToolEndMsg{Name: "GrepSearch", Result: "hit\n"})
+	m = e.(FSModel)
+	if done := ansi.Strip(strings.Join(g.render(m.contentWidth()), "\n")); done != running {
+		t.Errorf("finishing a quick call redrew the run:\nrunning:\n%s\ndone:\n%s", running, done)
+	}
+}
+
+// A call waiting on a prompt has not run, so it is never counted as done.
+func TestRollupShowsACallWaitingOnAPrompt(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 100, 24)
+	m = runTools(t, m, [3]string{"ReadFile", `{"path":"a.go"}`, "     1\tx\n"})
+	s, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"rm -rf build"}`})
+	s, _ = s.(FSModel).Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "recursive/force delete", Result: make(chan ConfirmResult, 1)})
+	m = s.(FSModel)
+
+	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
+	lines := g.render(m.contentWidth())
+	if got := ansi.Strip(lines[0]); got != "  Read 1 file" {
+		t.Errorf("rollup line = %q, want the call waiting on the prompt left out", got)
+	}
+	if body := ansi.Strip(strings.Join(lines, "\n")); !strings.Contains(body, "rm -rf build") {
+		t.Errorf("the call waiting on the prompt is not shown:\n%s", body)
+	}
+}
+
+// A child's prompt shows over the root's window, but it is the child's call that waits on it.
+func TestPromptReleasesTheAskingSessionsCall(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 100, 24)
+	m = runTools(t, m, [3]string{"ReadFile", `{"path":"a.go"}`, "     1\tx\n"})
+	child := &agentSession{id: "task-3", name: "audit", agent: &stubAgent{mode: "accept-edits"}, taskRunning: true}
+	asked := &toolItem{name: "Bash", args: `{"command":"rm -rf build"}`, started: time.Now(), arrived: time.Now()}
+	child.items = appendToolBlock(child.items, asked)
+	child.lastTool = asked
+	m.sessions = append(m.sessions, child)
+	m.sessionByID[child.id] = child
+
+	s, _ := m.Update(agentToolStartMsg{Name: "GrepSearch", Args: `{"pattern":"quick"}`})
+	s, _ = s.(FSModel).Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "shell", Agent: "audit", Session: child.id, Result: make(chan ConfirmResult, 1)})
+	m = s.(FSModel)
+
+	if asked.held() {
+		t.Error("the child's call waiting on the prompt is still counted in its run's line")
+	}
+	if !m.cur().lastTool.held() {
+		t.Error("the root's call lost its hold to the child's prompt")
+	}
+}
+
 // A call still in flight keeps its own block under the run, which counts only
 // the calls that already finished.
 func TestRollupShowsTheRunningCall(t *testing.T) {
@@ -258,7 +329,7 @@ func TestRollupShowsTheRunningCall(t *testing.T) {
 	m = sizedFS(t, m, 100, 24)
 	m = runTools(t, m, [3]string{"ReadFile", `{"path":"a.go"}`, "     1\tx\n"})
 	s, _ := m.Update(agentToolStartMsg{Name: "GrepSearch", Args: `{"pattern":"slow"}`})
-	m = s.(FSModel)
+	m = stepOut(s.(FSModel))
 
 	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
 	lines := g.render(m.contentWidth())
@@ -292,7 +363,7 @@ func TestRunningCallShowsUnclippedArgs(t *testing.T) {
 	m = sizedFS(t, m, 100, 24)
 	m = runTools(t, m, [3]string{"Bash", `{"command":"go vet ./..."}`, "ok\n"})
 	s, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"` + command + `"}`})
-	m = s.(FSModel)
+	m = stepOut(s.(FSModel))
 
 	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
 	body := ansi.Strip(strings.Join(g.render(m.contentWidth()), "\n"))
@@ -334,7 +405,7 @@ func TestRunningRollupCarriesFailure(t *testing.T) {
 	e, _ := m.Update(agentToolEndMsg{Name: "Bash", Result: "command not found", IsError: true})
 	m = e.(FSModel)
 	s, _ = m.Update(agentToolStartMsg{Name: "ReadFile", Args: `{"path":"b.go"}`})
-	m = s.(FSModel)
+	m = stepOut(s.(FSModel))
 
 	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
 	if line := g.render(m.contentWidth())[0]; line != "  "+errorStyle.Render("Read 1 file, ran 1 shell command") {

@@ -128,7 +128,7 @@ func TestImageOutputRepaintsAndReleasesGraphics(t *testing.T) {
 			out := m.imageOutput
 			buf := out.writer.(*bytes.Buffer)
 			placements := m.imagePlacements()
-			out.setFrame(placements, m.width, m.height)
+			out.setFrame(placements, nil, m.width, m.height)
 			_, err := out.Write([]byte(ansi.SetModeAltScreenSaveCursor + "text frame"))
 			require.NoError(t, err)
 			switch protocol {
@@ -151,7 +151,7 @@ func TestImageOutputRepaintsAndReleasesGraphics(t *testing.T) {
 				require.Contains(t, buf.String(), "a=p")
 			}
 			buf.Reset()
-			out.setFrame(nil, m.width, m.height)
+			out.setFrame(nil, nil, m.width, m.height)
 			_, err = out.Write([]byte("frame without images"))
 			require.NoError(t, err)
 			if protocol == graphicsKitty {
@@ -159,7 +159,7 @@ func TestImageOutputRepaintsAndReleasesGraphics(t *testing.T) {
 			} else {
 				require.Regexp(t, erase, buf.String())
 			}
-			out.setFrame(placements, m.width, m.height)
+			out.setFrame(placements, nil, m.width, m.height)
 			_, err = out.Write([]byte("images again"))
 			require.NoError(t, err)
 			buf.Reset()
@@ -205,7 +205,7 @@ func TestCellImagesEraseBeforeLinesScroll(t *testing.T) {
 			m := previewModel(t, protocol)
 			out := m.imageOutput
 			buf := out.writer.(*bytes.Buffer)
-			out.setFrame(m.imagePlacements(), m.width, m.height)
+			out.setFrame(m.imagePlacements(), nil, m.width, m.height)
 			_, err := out.Write([]byte(ansi.SetModeAltScreenSaveCursor + "text frame"))
 			require.NoError(t, err)
 			for _, scroll := range []string{ansi.ScrollUp(2), ansi.DeleteLine(1), ansi.InsertLine(3), ansi.ReverseIndex} {
@@ -218,6 +218,46 @@ func TestCellImagesEraseBeforeLinesScroll(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Every frame resending a whole bitmap floods a slow link until it drops bytes mid-sequence and the payload prints as text.
+func TestCellImagesResendOnlyWhenTheFrameMayCoverThem(t *testing.T) {
+	for name, protocol := range map[string]graphicsProtocol{"sixel": graphicsSixel, "iterm": graphicsITerm} {
+		t.Run(name, func(t *testing.T) {
+			marker := map[graphicsProtocol]string{graphicsSixel: "\x1bP0;1q", graphicsITerm: "\x1b]1337;File="}[protocol]
+			m := previewModel(t, protocol)
+			m.syncImages()
+			out := m.imageOutput
+			buf := out.writer.(*bytes.Buffer)
+			write := func(p string) bool {
+				t.Helper()
+				buf.Reset()
+				_, err := out.Write([]byte(p))
+				require.NoError(t, err)
+				return strings.Contains(buf.String(), marker)
+			}
+			m.View()
+			require.True(t, write(ansi.SetModeAltScreenSaveCursor+"first frame"))
+			require.True(t, write("the view that set the frame"), "a flush can carry the view before the frame's")
+			m.View()
+			require.False(t, write("spinner frame"), "an image the frame left alone was sent again")
+
+			placements, under := out.frame, out.under[0]
+			out.setFrame(placements, []uint64{under + 1}, m.width, m.height)
+			require.True(t, write("the view before the selection"))
+			require.True(t, write("a selection painted over the image"), "the text under the image changed on this write")
+			require.False(t, write("spinner frame"))
+			require.True(t, write(ansi.EraseEntireScreen+"full repaint"))
+			require.True(t, write(ansi.EraseScreenBelow+"bottom cleared"))
+			require.True(t, write(ansi.SetTopBottomMargins(1, 10)+"\nregion scrolled"))
+		})
+	}
+}
+
+func TestImageSitsUnderTheStepThatMadeIt(t *testing.T) {
+	m := previewModel(t, graphicsITerm)
+	label := contentRow(t, m, "Image · 160 × 240")
+	require.Equal(t, "Show the throughput chart", strings.TrimSpace(strings.TrimPrefix(m.transcript.plainFull[label-1], ">")))
 }
 
 func TestImagePreviewSmallWindow(t *testing.T) {

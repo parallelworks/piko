@@ -810,6 +810,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			s.openTurnHeader()
 			t := &toolItem{name: msg.Name, args: msg.Args, startLine: msg.StartLine, planFile: planFileEdit(msg.Name, msg.Args, m.isPlanFile), started: time.Now()}
+			// A verdict can show before its call starts, and a call waiting on one has not run.
+			if m.host.shownPrompt() == nil {
+				t.arrived = t.started
+			}
 			s.items = appendToolBlock(s.items, t)
 			s.lastTool = t
 		}
@@ -1514,6 +1518,14 @@ func (m *FSModel) showPrompt() tea.Cmd {
 	next, shown := m.applySurfaceResult(res, cmd)
 	if fm, ok := next.(FSModel); ok {
 		*m = fm
+	}
+	// The asker's call has not run, so it shows as its own block rather than counted in the run's line; a root confirm names no session.
+	asker := p.session()
+	if asker == "" {
+		asker = rootSessionID
+	}
+	if s := m.sessionByID[asker]; s != nil && s.lastTool != nil && !s.lastTool.done {
+		s.lastTool.arrived = time.Time{}
 	}
 	m.rebuild()
 	return tea.Batch(dropped, shown, m.rearmPromptPump(p))

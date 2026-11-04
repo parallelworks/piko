@@ -3,6 +3,7 @@ package tui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/bubbles/v2/spinner"
 )
@@ -24,7 +25,7 @@ func transcriptRow(t *testing.T, m FSModel, text string) string {
 func TestRunningCallDotBlinksUntilTheCallEnds(t *testing.T) {
 	m := tailFS(t, &stubAgent{mode: "accept-edits"})
 	next, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"go test ./..."}`})
-	m = next.(FSModel)
+	m = stepOut(next.(FSModel))
 
 	if got := transcriptRow(t, m, "Bash(go test"); !strings.HasPrefix(got, "● Bash(") {
 		t.Fatalf("a call just started = %q, want its dot lit", got)
@@ -45,6 +46,21 @@ func TestRunningCallDotBlinksUntilTheCallEnds(t *testing.T) {
 	m.rebuild()
 	if got := transcriptRow(t, m, "Bash(go test"); !strings.HasPrefix(got, "● Bash(") {
 		t.Errorf("a call that ended in the dark phase = %q, want its dot solid", got)
+	}
+}
+
+// The blink's repaint is what brings a call out once its hold passes, with no event of its own.
+func TestHeldCallStepsOutOnTheBlink(t *testing.T) {
+	m := tailFS(t, &stubAgent{mode: "accept-edits"})
+	next, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"go test ./..."}`})
+	m = next.(FSModel)
+	if strings.Contains(strings.Join(m.transcript.plainFull, "\n"), "Bash(go test") {
+		t.Fatal("a call just started shows its block")
+	}
+	m.cur().lastTool.arrived = time.Now().Add(-holdRunningCall)
+	m = tickSpinner(t, m, dotBlinkTicks)
+	if got := transcriptRow(t, m, "Bash(go test"); !strings.Contains(got, "Bash(go test") {
+		t.Errorf("a call past its hold = %q, want its block", got)
 	}
 }
 
@@ -69,7 +85,7 @@ func TestReduceMotionHoldsTheRunningDotLit(t *testing.T) {
 	m := tailFS(t, &stubAgent{mode: "accept-edits"})
 	m.reduceMotion = true
 	next, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"go test ./..."}`})
-	m = next.(FSModel)
+	m = stepOut(next.(FSModel))
 
 	m = tickSpinner(t, m, dotBlinkTicks)
 	if got := transcriptRow(t, m, "Bash(go test"); !strings.HasPrefix(got, "● Bash(") {
