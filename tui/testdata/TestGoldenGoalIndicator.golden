@@ -20,5 +20,5 @@ me:test/model
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     
 ────────────────────────────────────────────────────────────────────────────────
-  ⏵⏵ accept edits on (shift+tab to cycle)              esc: stop · enter: steer
+  ⏵⏵ accept edits on (shift+tab to cycle)
   me:test/model

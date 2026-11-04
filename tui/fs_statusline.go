@@ -23,6 +23,10 @@ func (m FSModel) activityView() string {
 	}
 	// Under a surface ctrl+c reaches the turn unless the surface takes it; a typeahead or a child's delegated task shows no key.
 	interruptKey := "esc"
+	// Over a child's delegated task a draft takes esc for its clear.
+	if m.cur().phase() == phaseIdle && !m.escStopsViewedChild() {
+		interruptKey = ""
+	}
 	if m.overlayOpen() {
 		interruptKey = ""
 		owner := m.host.owner()
@@ -118,12 +122,16 @@ func footerRow(left, right string, width int) string {
 	return left + strings.Repeat(" ", width-lipgloss.Width(left)-rw) + right
 }
 
-// workingHint takes enter's action because enter steers the main turn in flight but queues behind a child's delegated task.
-func (m FSModel) workingHint(enter string) string {
-	if n := m.cur().pendingCount(); n > 0 {
-		return fmt.Sprintf("esc: stop · %d queued · ↑: edit", n)
+// queuedHint offers ↑ only at an empty input, the one ↑ recalls the queue into.
+func (m FSModel) queuedHint(empty bool) string {
+	n := m.cur().pendingCount()
+	switch {
+	case n == 0:
+		return ""
+	case !empty:
+		return fmt.Sprintf("%d queued", n)
 	}
-	return "esc: stop · enter: " + enter
+	return fmt.Sprintf("%d queued · ↑: edit", n)
 }
 
 func (m FSModel) statusLine() string {
@@ -204,22 +212,15 @@ func (m FSModel) statusHint() string {
 		}
 		return ""
 	}
-	switch m.cur().phase() {
-	case phaseTurn:
-		if m.cur().command != nil {
-			return m.workingHint("queue a message")
-		}
-		return m.workingHint("steer")
-	case phaseShell:
-		return m.workingHint("queue a message")
-	}
 	empty := strings.TrimSpace(m.composer.value()) == ""
 	switch {
+	case m.cur().phase() != phaseIdle:
+		return m.queuedHint(empty)
+	// ctrl+c asks about a turn or a `!`, but arms the exit over a child's delegated task, which leaves the window idle.
 	case m.exitArmed:
 		return exitArmedHint
-	// ctrl+c arms the exit and a draft owns esc, so only an empty box's esc stops the child.
-	case m.viewedChildWorking() && empty:
-		return m.workingHint("queue a message")
+	case m.viewedChildWorking():
+		return m.queuedHint(empty)
 	case empty:
 		return shortcutHint
 	}

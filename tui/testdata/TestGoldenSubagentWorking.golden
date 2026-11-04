@@ -20,5 +20,5 @@ me:test/model
    ○ main
    ● audit config  ReadFile config.go
   ↓ for agents
-  ⏵⏵ accept edits on (shift+tab to cycle)    esc: stop · enter: queue a message
+  ⏵⏵ accept edits on (shift+tab to cycle)
   me:test/model

@@ -1377,25 +1377,26 @@ func TestFSActivityLineForViewedSubagentTask(t *testing.T) {
 	}
 }
 
-// Enter queues into a working child, so the status line offers the stop and the
-// recall — naming esc, since ctrl+c arms the exit in this state.
+// Enter queues into a working child, so the status line offers the recall once something is queued.
 func TestFSStatusLineWhileViewedChildWorks(t *testing.T) {
 	m := viewedRunningChild(t)
 
-	if row := ansi.Strip(m.permissionLine()); !strings.Contains(row, "esc: stop · enter: queue a message") {
-		t.Errorf("permission row = %q, want the child's stop/queue hint", row)
+	if hint := m.statusHint(); hint != "" || !m.escStopsViewedChild() {
+		t.Errorf("status hint = %q (escStops=%v), want none and esc stopping the child", hint, m.escStopsViewedChild())
 	}
 
 	m.cur().queued = []string{"also check the defaults"}
-	if row := ansi.Strip(m.permissionLine()); !strings.Contains(row, "esc: stop · 1 queued · ↑: edit") {
+	if row := ansi.Strip(m.permissionLine()); !strings.Contains(row, "1 queued · ↑: edit") {
 		t.Errorf("permission row = %q, want the queued recall hint", row)
 	}
 
-	// A draft gives esc back to the two-press clear, so the hint must go too.
+	// A draft gives esc back to the two-press clear, and ↑ no longer recalls the queue.
 	m.composer.textarea.SetValue("wait")
-	row, stops := ansi.Strip(m.permissionLine()), m.escStopsViewedChild()
-	if strings.Contains(row, "esc: stop") || stops {
-		t.Errorf("permission row = %q (escStops=%v), want no stop hint while esc arms the clear", row, stops)
+	if line := ansi.Strip(m.activityView()); m.escStopsViewedChild() || strings.Contains(line, "to interrupt") {
+		t.Errorf("activity line = %q (escStops=%v), want no stop key while a draft arms the clear", line, m.escStopsViewedChild())
+	}
+	if hint := m.statusHint(); hint != "1 queued" {
+		t.Errorf("status hint = %q, want the count without ↑", hint)
 	}
 }
 
@@ -3376,8 +3377,8 @@ func TestFSRoundTripCommandHoldsAnIdleWindowsTurn(t *testing.T) {
 			next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 			m = next.(FSModel)
 			// busy keeps the spinner ticking and the elapsed time counting.
-			if !m.activityVisible() || !m.busy() || !strings.Contains(m.statusHint(), "queue a message") {
-				t.Fatalf("the window doesn't show /recap working, with typing queued: %q", m.statusHint())
+			if !m.activityVisible() || !m.busy() {
+				t.Fatal("the window doesn't show /recap working")
 			}
 			m.composer.textarea.SetValue("next")
 			next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})

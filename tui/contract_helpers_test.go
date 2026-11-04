@@ -103,11 +103,11 @@ func requireConfirm(t *testing.T, m FSModel, command string) {
 	}
 }
 
-// requireWorking fails unless the viewed window's own turn runs; enter queues behind a working delegated child instead.
+// requireWorking fails unless the viewed window's own turn runs with nothing over it; enter queues behind a working delegated child instead.
 func requireWorking(t *testing.T, m FSModel) {
 	t.Helper()
-	if row := statusRow(m); !strings.HasPrefix(row, "esc: stop · enter: steer") {
-		t.Fatalf("status line = %q, want the viewed window's turn running", row)
+	if s := m.host.owner(); s != nil || m.cur().phase() != phaseTurn || m.cur().command != nil {
+		t.Fatalf("surface %T on screen, turn phase %d, command running %t; want none and the viewed window's own turn running", s, m.cur().phase(), m.cur().command != nil)
 	}
 }
 

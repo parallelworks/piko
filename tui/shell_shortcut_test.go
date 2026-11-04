@@ -326,7 +326,7 @@ func TestTypingWhileAShellRunsQueues(t *testing.T) {
 	if !slices.Equal(m.cur().queued, []string{"fix it"}) || len(stub.steered) != 0 || m.composer.textarea.Value() != "" {
 		t.Fatalf("queued = %q, steered = %q, composer = %q; want the message queued", m.cur().queued, stub.steered, m.composer.textarea.Value())
 	}
-	if row := statusRow(m); row != "esc: stop · 1 queued · ↑: edit" {
+	if row := statusRow(m); row != "1 queued · ↑: edit" {
 		t.Errorf("status line = %q", row)
 	}
 	requirePhase(t, m, phaseShell)
