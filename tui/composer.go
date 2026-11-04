@@ -572,13 +572,14 @@ func (c *composer) clearSelection() { c.sel.clear() }
 // releaseSelection ends a drag: a bare click places the caret, and a drag returns the text it copies.
 func (c *composer) releaseSelection() string {
 	c.sel.dragging = false
-	if c.sel.anchor == c.sel.cursor {
+	lines := c.contentLines()
+	if !c.sel.expandClick(lines) && c.sel.anchor == c.sel.cursor {
 		c.sel.shown = false
 		c.moveCaretTo(c.sel.cursor)
 		return ""
 	}
 	c.sel.shown = true
-	c.sel.text = selectionTextLines(c.contentLines(), c.sel.anchor, c.sel.cursor)
+	c.sel.text = selectionTextLines(lines, c.sel.anchor, c.sel.cursor)
 	return c.sel.text
 }
 

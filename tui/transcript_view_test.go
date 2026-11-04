@@ -239,3 +239,61 @@ func TestRepaintStrayWritesGating(t *testing.T) {
 		t.Error("repaint should re-arm on a new turn")
 	}
 }
+
+func TestTranscriptMultiClickSelectsWordThenLine(t *testing.T) {
+	now := time.Unix(0, 0)
+	clickClock = func() time.Time { return now }
+	t.Cleanup(func() { clickClock = time.Now })
+	v := shownTranscript(3, "copy the_word, here")
+	click := func() (bool, string) {
+		v.press(10, 0)
+		_, clicked, text := v.release()
+		now = now.Add(100 * time.Millisecond)
+		return clicked, text
+	}
+	if clicked, _ := click(); !clicked {
+		t.Fatal("a single click selected text")
+	}
+	if clicked, text := click(); clicked || text != "the_word" {
+		t.Fatalf("double click = (%v, %q), want the word", clicked, text)
+	}
+	if clicked, text := click(); clicked || text != "copy the_word, here" {
+		t.Fatalf("triple click = (%v, %q), want the line", clicked, text)
+	}
+	if clicked, _ := click(); !clicked {
+		t.Fatal("a fourth click did not start over")
+	}
+	now = now.Add(time.Second)
+	if clicked, _ := click(); !clicked {
+		t.Fatal("a slow second click selected a word")
+	}
+}
+
+func TestClickWordSpan(t *testing.T) {
+	for _, tc := range []struct {
+		line       string
+		col        int
+		start, end int
+	}{
+		{"go build ./...", 4, 3, 8},
+		{"go build ./...", 2, 0, 0},
+		{"a.b", 1, 1, 2},
+		{"日本語 x", 2, 0, 6},
+		{"short", 9, 0, 0},
+	} {
+		if start, end := clickWordSpan(tc.line, tc.col); start != tc.start || end != tc.end {
+			t.Errorf("clickWordSpan(%q, %d) = %d, %d; want %d, %d", tc.line, tc.col, start, end, tc.start, tc.end)
+		}
+	}
+}
+
+func TestTripleClickCopiesALineWithAFlagWhole(t *testing.T) {
+	lines := []string{"🇺🇸 flag   "}
+	s := selection{clicks: 3, anchor: cell{col: 5}, cursor: cell{col: 5}}
+	if !s.expandClick(lines) {
+		t.Fatal("triple click selected nothing")
+	}
+	if got := selectionTextLines(lines, s.anchor, s.cursor); got != "🇺🇸 flag" {
+		t.Errorf("triple click copied %q, want the whole line", got)
+	}
+}

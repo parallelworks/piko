@@ -1265,6 +1265,31 @@ func TestFSInputClickNoDragDoesNotCopy(t *testing.T) {
 	}
 }
 
+func TestFSInputDoubleClickCopiesWord(t *testing.T) {
+	now := time.Unix(0, 0)
+	clickClock = func() time.Time { return now }
+	t.Cleanup(func() { clickClock = time.Now })
+
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.composer.textarea.SetValue("fix the bug")
+	m.relayout()
+	y := m.inputBoxTop + 1
+
+	var cmd tea.Cmd
+	for range 2 {
+		click, _ := m.Update(tea.MouseClickMsg{X: inputPromptWidth + 5, Y: y, Button: tea.MouseLeft})
+		m = click.(FSModel)
+		var rel tea.Model
+		rel, cmd = m.Update(tea.MouseReleaseMsg{X: inputPromptWidth + 5, Y: y, Button: tea.MouseLeft})
+		m = rel.(FSModel)
+		now = now.Add(100 * time.Millisecond)
+	}
+	if cmd == nil || !m.composer.sel.shown || m.composer.sel.text != "the" {
+		t.Fatalf("double click selected %q (shown=%v, copy=%v), want the word", m.composer.sel.text, m.composer.sel.shown, cmd != nil)
+	}
+}
+
 func TestFSLinkExtraction(t *testing.T) {
 	styled := "see " + ansi.SetHyperlink("https://example.com/x") + "link" + ansi.ResetHyperlink() + " end"
 	spans := extractLinkSpans(styled)

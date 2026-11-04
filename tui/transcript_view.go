@@ -177,7 +177,7 @@ func (t *transcriptView) drag(x, y int) {
 // release ends a drag: a bare click returns its cell, and a drag returns the text it copies.
 func (t *transcriptView) release() (click cell, clicked bool, text string) {
 	t.sel.dragging = false
-	if t.sel.anchor == t.sel.cursor {
+	if !t.sel.expandClick(t.plainFull) && t.sel.anchor == t.sel.cursor {
 		t.sel.shown = false
 		t.applyOverlays()
 		return t.sel.cursor, true, ""
@@ -393,22 +393,41 @@ func (t transcriptView) collapsibleAt(row int, items []transcriptItem, width int
 		return nil, blockRef{}, false
 	}
 	base := callsBefore(items, idx)
+	start := row
+	for start > 0 && t.lineOwner[start-1] == idx {
+		start--
+	}
 	// A run draws sub-blocks, so resolve the member under the row.
 	if g, ok := items[idx].(*toolGroupItem); ok {
-		start := row
-		for start > 0 && t.lineOwner[start-1] == idx {
-			start--
-		}
-		if k := g.memberAt(row - start); k >= 0 {
+		offset := row - start
+		if k := g.memberAt(offset); k >= 0 {
+			if !onToggle(g.tools[k], offset-g.memberStart(offset), width) {
+				return nil, blockRef{}, false
+			}
 			return g.tools[k], blockRef{ordinal: base + k}, true
 		}
 		return g, blockRef{ordinal: base, run: true}, true
 	}
 	// A block with nothing behind it, like a notice with no report, lets the click fall through.
-	if b, ok := items[idx].(collapsibleBlock); ok && b.canCollapse(width) {
+	if b, ok := items[idx].(collapsibleBlock); ok && b.canCollapse(width) && onToggle(b, row-start, width) {
 		return b, blockRef{ordinal: base}, true
 	}
 	return nil, blockRef{}, false
+}
+
+// headerRower reports how many rows a block's header wraps over; a block without it has one.
+type headerRower interface{ headerRows(width int) int }
+
+// onToggle keeps an open block's body selectable: anywhere opens a closed block, only the header closes it.
+func onToggle(b collapsibleBlock, offset, width int) bool {
+	if b.isCollapsed() {
+		return true
+	}
+	rows := 1
+	if h, ok := b.(headerRower); ok {
+		rows = h.headerRows(width)
+	}
+	return offset < rows
 }
 
 func (t transcriptView) linkAt(c cell) string {

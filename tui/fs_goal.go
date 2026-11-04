@@ -60,6 +60,8 @@ func (m FSModel) applyGoalCommandResult(msg goalCommandResultMsg) (tea.Model, te
 	return m, nil
 }
 
+const goalContinuingLine = "○ Goal not yet met… continuing"
+
 // goalProgressItem keeps what the check judged behind the same fold a tool call uses.
 type goalProgressItem struct {
 	msg       GoalProgressMsg
@@ -72,6 +74,10 @@ func (g *goalProgressItem) isCollapsed() bool   { return g.collapsed }
 // A fold that reveals nothing reads as a failed block, so only a continuing step offers one.
 func (g *goalProgressItem) canCollapse(int) bool {
 	return !g.msg.Achieved && g.msg.Err == "" && g.msg.ResumeAt.IsZero() && strings.TrimSpace(g.msg.Reason) != ""
+}
+
+func (g *goalProgressItem) headerRows(width int) int {
+	return strings.Count(ansi.Wrap(goalContinuingLine, max(width, 1), ""), "\n") + 1
 }
 
 func (g *goalProgressItem) render(width int) []string {
@@ -91,7 +97,7 @@ func (g *goalProgressItem) render(width int) []string {
 			" · " + compactCount(g.msg.Tokens) + " tokens)"
 		return []string{successStyle.Render("✓") + " " + boldStyle.Render("Goal achieved") + dimStyle.Render(meta)}
 	}
-	lines := styledLines(dimStyle, "", ansi.Wrap("○ Goal not yet met… continuing", w, ""))
+	lines := styledLines(dimStyle, "", ansi.Wrap(goalContinuingLine, w, ""))
 	if g.collapsed || !g.canCollapse(width) {
 		return lines
 	}

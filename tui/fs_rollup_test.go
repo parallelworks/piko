@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,8 +12,10 @@ import (
 
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/internal/browser"
 )
 
 // runTools drives a turn's worth of tool calls through the live event path.
@@ -1388,6 +1391,78 @@ func TestSubagentReportOpens(t *testing.T) {
 	last := m.cur().items[len(m.cur().items)-1].(*noticeItem)
 	if !last.canCollapse(80) || last.detail == "" {
 		t.Errorf("live delivery is not openable: %#v", last)
+	}
+}
+
+func fakeClickClock(t *testing.T) *time.Time {
+	t.Helper()
+	now := time.Unix(0, 0)
+	clickClock = func() time.Time { return now }
+	t.Cleanup(func() { clickClock = time.Now })
+	return &now
+}
+
+func clickTranscriptAt(t *testing.T, m FSModel, now *time.Time, x, row int) (FSModel, tea.Cmd) {
+	t.Helper()
+	y := row - m.transcript.vp.YOffset()
+	next, _ := m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+	next, cmd := next.(FSModel).Update(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseLeft})
+	*now = now.Add(100 * time.Millisecond)
+	return next.(FSModel), cmd
+}
+
+func TestDoubleClickSelectsAWordInAnOpenCallsOutput(t *testing.T) {
+	now := fakeClickClock(t)
+	m, g := runWithRollup(t, true)
+	openRun(m, 0)
+	m.rebuild()
+	m = clickRow(t, m, rowOf(t, m, `Read(a.go)`))
+	if g.tools[0].collapsed {
+		t.Fatal("clicking a call's header did not open its output")
+	}
+
+	row := rowOf(t, m, "body")
+	x := strings.Index(m.transcript.plainLines[row], "body") + 1
+	m, _ = clickTranscriptAt(t, m, now, x, row)
+	m, cmd := clickTranscriptAt(t, m, now, x, row)
+
+	if g.tools[0].collapsed {
+		t.Error("clicking the call's output closed it")
+	}
+	if cmd == nil || m.transcript.sel.text != "body" {
+		t.Errorf("double click selected %q (copy=%v), want the word", m.transcript.sel.text, cmd != nil)
+	}
+
+	m = clickRow(t, m, rowOf(t, m, `Read(a.go)`))
+	if !g.tools[0].collapsed {
+		t.Error("clicking the open call's header did not close it")
+	}
+}
+
+func TestDoubleClickOnALinkOpensItOnceAndSelectsIt(t *testing.T) {
+	now := fakeClickClock(t)
+	var opened []string
+	openLink = func(_ context.Context, url string) bool {
+		opened = append(opened, url)
+		return true
+	}
+	t.Cleanup(func() { openLink = browser.Open })
+
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
+	m = sizedFS(t, m, 80, 24)
+	m.mouseClicks = true
+	m.cur().items = append(m.cur().items, &noticeItem{text: "see " + ansi.SetHyperlink("https://example.com") + "example" + ansi.ResetHyperlink(), style: lipgloss.NewStyle()})
+	m.rebuild()
+
+	row := rowOf(t, m, "see example")
+	m, _ = clickTranscriptAt(t, m, now, 6, row)
+	m, cmd := clickTranscriptAt(t, m, now, 6, row)
+
+	if len(opened) != 1 {
+		t.Errorf("double click opened %d tabs, want 1", len(opened))
+	}
+	if cmd == nil || m.transcript.sel.text != "example" {
+		t.Errorf("double click selected %q (copy=%v), want the link text", m.transcript.sel.text, cmd != nil)
 	}
 }
 

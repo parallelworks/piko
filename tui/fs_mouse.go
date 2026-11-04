@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
+	"unicode"
 
 	"github.com/parallelworks/core/cmd/cli/internal/browser"
 
@@ -18,6 +20,7 @@ import (
 var (
 	setClipboard   = tea.SetClipboard
 	clipboardWrite = clipboard.WriteAll
+	openLink       = browser.Open
 )
 
 type clipboardCopyMsg struct {
@@ -41,20 +44,108 @@ func orderCells(a, b cell) (cell, cell) {
 	return a, b
 }
 
+// multiClickWindow is how soon a press on the same cell counts as a double or triple click.
+const multiClickWindow = 500 * time.Millisecond
+
+var clickClock = time.Now
+
 // selection is a drag across display cells, kept painted after the release until the next click.
 type selection struct {
-	dragging bool
-	shown    bool
-	anchor   cell
-	cursor   cell
-	text     string // captured at the release; a mismatch later means the rows shifted
+	dragging  bool
+	shown     bool
+	anchor    cell
+	cursor    cell
+	text      string // captured at the release; a mismatch later means the rows shifted
+	clicks    int
+	lastPress time.Time
+	pressedAt cell
 }
 
 func (s *selection) press(c cell) {
+	now := clickClock()
+	if s.clicks > 0 && s.clicks < 3 && c == s.pressedAt && now.Sub(s.lastPress) <= multiClickWindow {
+		s.clicks++
+	} else {
+		s.clicks = 1
+	}
+	s.lastPress, s.pressedAt = now, c
 	s.dragging = true
 	s.shown = false
 	s.anchor = c
 	s.cursor = c
+}
+
+// expandClick widens a bare double click to the word under it and a triple click to its line.
+func (s *selection) expandClick(lines []string) bool {
+	if s.anchor != s.cursor {
+		// A drag ends the run of clicks, so a quick click after it starts over.
+		s.clicks = 0
+		return false
+	}
+	if s.clicks < 2 || s.anchor.row < 0 || s.anchor.row >= len(lines) {
+		return false
+	}
+	line := strings.TrimRight(lines[s.anchor.row], " ")
+	start, end := 0, runeCols(line)
+	if s.clicks == 2 {
+		start, end = clickWordSpan(line, s.anchor.col)
+	}
+	if start >= end {
+		return false
+	}
+	s.anchor = cell{row: s.anchor.row, col: start}
+	s.cursor = cell{row: s.anchor.row, col: end}
+	return true
+}
+
+// runeCols counts width rune by rune as sliceCols does; ansi.StringWidth measures a flag or ZWJ emoji narrower.
+func runeCols(s string) int {
+	n := 0
+	for _, r := range s {
+		n += ansi.StringWidth(string(r))
+	}
+	return n
+}
+
+type runeClass int
+
+const (
+	classSpace runeClass = iota
+	classWord
+	classOther
+)
+
+func isWordRune(r rune) bool {
+	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r)
+}
+
+func classify(r rune) runeClass {
+	switch {
+	case unicode.IsSpace(r):
+		return classSpace
+	case isWordRune(r):
+		return classWord
+	}
+	return classOther
+}
+
+// clickWordSpan returns the display columns [start,end) of the run of like characters at col.
+func clickWordSpan(line string, col int) (int, int) {
+	start, at, class, hit := 0, 0, runeClass(-1), false
+	for _, r := range line {
+		if c := classify(r); c != class || c == classOther {
+			if hit {
+				break
+			}
+			start, class = at, c
+		}
+		at += ansi.StringWidth(string(r))
+		hit = hit || col < at
+	}
+	if !hit || class == classSpace {
+		return 0, 0
+	}
+	return start, at
 }
 
 func (s *selection) drag(c cell) {
@@ -65,6 +156,7 @@ func (s *selection) drag(c cell) {
 func (s *selection) clear() {
 	s.dragging = false
 	s.shown = false
+	s.clicks = 0
 }
 
 // linkSpan marks the display-column range of an OSC 8 hyperlink on one line.
@@ -208,31 +300,43 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !clicked {
 			return m, m.copySelection(text)
 		}
-		// The pinned-header jump is ungated by the mouse-clicks setting, like scroll itself.
-		if _, start := m.transcript.stickyHeader(m.cur().items, m.contentWidth()); start >= 0 && click.row == m.transcript.vp.YOffset() {
-			m.transcript.scrollTo(start)
-			return m, nil
-		}
-		// A WebFetch header row holds a link and a block; the link wins, behind the setting.
-		if m.mouseClicks {
-			if url := m.transcript.linkAt(click); url != "" {
-				_ = browser.Open(m.ctx, url)
-				return m, nil
-			}
-		}
-		// Expanding only changes how much transcript shows, so it is ungated too.
-		if b, ref, ok := m.transcript.collapsibleAt(click.row, m.cur().items, m.contentWidth()); ok && b.canCollapse(m.contentWidth()) {
-			opening := b.isCollapsed()
-			m.cur().collapse.set(ref, !opening)
-			if opening {
-				// Following would re-pin to the bottom and slide what just opened off screen.
-				m.transcript.setFollow(false)
-			}
-			m.rebuild()
+		// Once the rows move, the next click is on other text, so it starts no double click.
+		if m.actOnTranscriptClick(click) {
+			m.transcript.sel.clicks = 0
 		}
 		return m, nil
 	}
 	return m, nil
+}
+
+// actOnTranscriptClick reports whether a bare click moved the rows: a pinned-header jump or a toggled block.
+func (m *FSModel) actOnTranscriptClick(click cell) bool {
+	// The pinned-header jump is ungated by the mouse-clicks setting, like scroll itself.
+	if _, start := m.transcript.stickyHeader(m.cur().items, m.contentWidth()); start >= 0 && click.row == m.transcript.vp.YOffset() {
+		m.transcript.scrollTo(start)
+		return true
+	}
+	// A WebFetch header row holds a link and a block; the link wins, behind the setting.
+	if m.mouseClicks {
+		if url := m.transcript.linkAt(click); url != "" {
+			// The rows stay put, so a second click still selects the link instead of opening it again.
+			_ = openLink(m.ctx, url)
+			return false
+		}
+	}
+	// Expanding only changes how much transcript shows, so it is ungated too.
+	b, ref, ok := m.transcript.collapsibleAt(click.row, m.cur().items, m.contentWidth())
+	if !ok || !b.canCollapse(m.contentWidth()) {
+		return false
+	}
+	opening := b.isCollapsed()
+	m.cur().collapse.set(ref, !opening)
+	if opening {
+		// Following would re-pin to the bottom and slide what just opened off screen.
+		m.transcript.setFollow(false)
+	}
+	m.rebuild()
+	return true
 }
 
 // shellsPillAt reports whether screen cell x, y falls on the status line's shells count.

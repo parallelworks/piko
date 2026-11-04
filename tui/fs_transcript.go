@@ -64,6 +64,10 @@ func (n *noticeItem) setCollapsed(v bool)  { n.opened = !v }
 func (n *noticeItem) isCollapsed() bool    { return !n.opened }
 func (n *noticeItem) canCollapse(int) bool { return n.detail != "" }
 
+func (n *noticeItem) headerRows(width int) int {
+	return strings.Count(ansi.Wrap(n.text, max(width, 1), ""), "\n") + 1
+}
+
 func (n *noticeItem) render(width int) []string {
 	out := styledLines(n.style, "", ansi.Wrap(n.text, max(width, 1), ""))
 	closeRowLinks(out)
@@ -691,6 +695,8 @@ func (t *toolItem) setCollapsed(v bool)        { t.collapsed = v }
 func (t *toolItem) isCollapsed() bool          { return t.collapsed }
 func (t *toolItem) canCollapse(width int) bool { return t.collapsible(width) }
 
+func (t *toolItem) headerRows(width int) int { return len(t.headerLines(width)) }
+
 func (t *toolItem) render(width int) []string {
 	// An edit shows its whole diff even collapsed, since ctrl+o would expand everything else too.
 	// The plan file folds: the plan block below prints the same content.
@@ -1065,6 +1071,14 @@ func (g *toolGroupItem) render(width int) []string {
 	}
 
 	return out
+}
+
+// memberStart is the offset of the first row drawn by the member at offset.
+func (g *toolGroupItem) memberStart(offset int) int {
+	for offset > 0 && g.owners[offset-1] == g.owners[offset] {
+		offset--
+	}
+	return offset
 }
 
 // memberAt resolves a row to its call's index in tools, or -1 for any row that is not a call's.

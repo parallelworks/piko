@@ -6,7 +6,6 @@ import (
 	"image/color"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"charm.land/lipgloss/v2"
 	"github.com/alecthomas/chroma/v2"
@@ -414,7 +413,7 @@ func splitTokens(s string) []string {
 	var cur strings.Builder
 	curWord := false
 	for _, r := range s {
-		w := r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
+		w := isWordRune(r)
 		if cur.Len() > 0 && w != curWord {
 			toks = append(toks, cur.String())
 			cur.Reset()
