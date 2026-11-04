@@ -9,12 +9,18 @@ import (
 	"slices"
 	"sync"
 	"time"
-
-	"github.com/creack/pty"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
 )
 
 const loginOutputLimit = 64 << 10
+
+// loginProcess is the official login command attached to a terminal.
+type loginProcess interface {
+	Read([]byte) (int, error)
+	Write([]byte) (int, error)
+	Resize(columns, rows uint16) error
+	Close() error
+	Wait() (exitCode int, err error)
+}
 
 type LoginTerminalState struct {
 	Data     []byte
@@ -34,7 +40,7 @@ type LoginTerminal struct {
 	err        error
 	changed    chan struct{}
 	done       chan struct{}
-	terminal   *os.File
+	terminal   loginProcess
 	terminalMu sync.Mutex
 	writeMu    sync.Mutex
 	closed     bool
@@ -58,22 +64,11 @@ func StartLoginTerminal(ctx context.Context, account string, columns, rows uint1
 		return nil, err
 	}
 	cmd.Env = append(cmd.Env, "PWD="+cmd.Dir, "TERM=xterm-256color")
-	// The PTY creates the process group; another Setpgid request would conflict with Setsid.
-	cmd.Cancel = func() error { return procgroup.Kill(cmd) }
-	cmd.WaitDelay = 2 * time.Second
-	terminal, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: columns, Rows: rows})
+	terminal, err := startLoginProcess(ctx, cmd, columns, rows)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	pollable, err := prepareLoginTerminal(terminal)
-	if err != nil {
-		cancel()
-		_ = terminal.Close()
-		_ = cmd.Wait()
-		return nil, err
-	}
-	terminal = pollable
 	login := &LoginTerminal{
 		output: make([]byte, 0, loginOutputLimit), changed: make(chan struct{}), done: make(chan struct{}),
 		terminal: terminal, cancel: cancel,
@@ -94,7 +89,7 @@ func StartLoginTerminal(ctx context.Context, account string, columns, rows uint1
 		}
 	}()
 	go func() {
-		err := cmd.Wait()
+		exitCode, err := terminal.Wait()
 		cause := ctx.Err()
 		// Browser helpers can inherit the slave descriptor after the login command exits.
 		select {
@@ -105,7 +100,7 @@ func StartLoginTerminal(ctx context.Context, account string, columns, rows uint1
 		}
 		login.closeTerminal()
 		login.mu.Lock()
-		login.finished, login.exitCode, login.err = true, cmd.ProcessState.ExitCode(), err
+		login.finished, login.exitCode, login.err = true, exitCode, err
 		if cause != nil {
 			login.err = cause
 		}
@@ -158,9 +153,6 @@ func (l *LoginTerminal) Write(data []byte) (int, error) {
 	}
 	l.writeMu.Lock()
 	defer l.writeMu.Unlock()
-	if err := l.terminal.SetWriteDeadline(time.Now().Add(2 * time.Second)); err != nil {
-		return 0, err
-	}
 	return l.terminal.Write(data)
 }
 
@@ -173,7 +165,7 @@ func (l *LoginTerminal) Resize(columns, rows uint16) error {
 	if l.closed {
 		return os.ErrClosed
 	}
-	return resizeLoginTerminal(l.terminal, columns, rows)
+	return l.terminal.Resize(columns, rows)
 }
 
 func (l *LoginTerminal) closeTerminal() {

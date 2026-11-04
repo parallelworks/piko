@@ -3,15 +3,42 @@
 package claudecode
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"time"
 
+	"github.com/creack/pty"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
 	"golang.org/x/sys/unix"
 )
 
 func LoginTerminalSupported() bool { return true }
 
-func prepareLoginTerminal(terminal *os.File) (*os.File, error) {
+type ptyLogin struct {
+	cmd      *exec.Cmd
+	terminal *os.File
+}
+
+func startLoginProcess(_ context.Context, cmd *exec.Cmd, columns, rows uint16) (loginProcess, error) {
+	// The PTY creates the process group; another Setpgid request would conflict with Setsid.
+	cmd.Cancel = func() error { return procgroup.Kill(cmd) }
+	cmd.WaitDelay = 2 * time.Second
+	terminal, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: columns, Rows: rows})
+	if err != nil {
+		return nil, err
+	}
+	pollable, err := pollableTerminal(terminal)
+	if err != nil {
+		_ = procgroup.Kill(cmd)
+		_ = terminal.Close()
+		_ = cmd.Wait()
+		return nil, err
+	}
+	return &ptyLogin{cmd: cmd, terminal: pollable}, nil
+}
+
+func pollableTerminal(terminal *os.File) (*os.File, error) {
 	fd, err := unix.FcntlInt(terminal.Fd(), unix.F_DUPFD_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
@@ -30,8 +57,17 @@ func prepareLoginTerminal(terminal *os.File) (*os.File, error) {
 	return pollable, nil
 }
 
-func resizeLoginTerminal(terminal *os.File, columns, rows uint16) error {
-	connection, err := terminal.SyscallConn()
+func (p *ptyLogin) Read(data []byte) (int, error) { return p.terminal.Read(data) }
+
+func (p *ptyLogin) Write(data []byte) (int, error) {
+	if err := p.terminal.SetWriteDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		return 0, err
+	}
+	return p.terminal.Write(data)
+}
+
+func (p *ptyLogin) Resize(columns, rows uint16) error {
+	connection, err := p.terminal.SyscallConn()
 	if err != nil {
 		return err
 	}
@@ -43,4 +79,11 @@ func resizeLoginTerminal(terminal *os.File, columns, rows uint16) error {
 		return err
 	}
 	return resizeErr
+}
+
+func (p *ptyLogin) Close() error { return p.terminal.Close() }
+
+func (p *ptyLogin) Wait() (int, error) {
+	err := p.cmd.Wait()
+	return p.cmd.ProcessState.ExitCode(), err
 }

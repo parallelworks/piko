@@ -1,12 +1,53 @@
 package claudecode
 
 import (
-	"os"
+	"context"
+	"os/exec"
 
-	"github.com/creack/pty"
+	"github.com/parallelworks/core/internal/conpty"
+	"golang.org/x/sys/windows"
 )
 
-func LoginTerminalSupported() bool { return false }
+func LoginTerminalSupported() bool { return conpty.Supported() }
 
-func prepareLoginTerminal(*os.File) (*os.File, error)    { return nil, pty.ErrUnsupported }
-func resizeLoginTerminal(*os.File, uint16, uint16) error { return pty.ErrUnsupported }
+type conptyLogin struct {
+	pty  *conpty.Pty
+	stop func() bool
+}
+
+func startLoginProcess(ctx context.Context, cmd *exec.Cmd, columns, rows uint16) (loginProcess, error) {
+	// cmd never starts, so its lookup error would otherwise leave CreateProcess to search the working directory.
+	if cmd.Err != nil {
+		return nil, cmd.Err
+	}
+	argv := append([]string{cmd.Path}, cmd.Args[1:]...)
+	pty, err := conpty.Start(ctx, windows.ComposeCommandLine(argv), cmd.Env, cmd.Dir, uint32(columns), uint32(rows))
+	if err != nil {
+		return nil, err
+	}
+	return &conptyLogin{pty: pty, stop: context.AfterFunc(ctx, func() { _ = pty.Kill() })}, nil
+}
+
+func (c *conptyLogin) Read(data []byte) (int, error)  { return c.pty.Read(data) }
+func (c *conptyLogin) Write(data []byte) (int, error) { return c.pty.Write(data) }
+
+func (c *conptyLogin) Resize(columns, rows uint16) error {
+	return c.pty.Resize(uint32(columns), uint32(rows))
+}
+
+func (c *conptyLogin) Close() error {
+	c.pty.Close()
+	return nil
+}
+
+func (c *conptyLogin) Wait() (int, error) {
+	defer c.stop()
+	code, err := c.pty.Wait()
+	if err != nil {
+		return int(code), err
+	}
+	if code != 0 {
+		return int(code), conpty.ExitError(code)
+	}
+	return 0, nil
+}
