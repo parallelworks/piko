@@ -59,7 +59,7 @@ func TestWorkflowRestoredGoalKeepsItsPermissionOrigin(t *testing.T) {
 					t.Cleanup(func() { restarted.shutdownAll("other") })
 					revived, err := restarted.ensureLive(ls.id, rig.ws, scenario.adoption)
 					require.NoError(t, err)
-					revived.agent.modelMetadataLoaded = true
+					skipModelMetadata(revived.agent)
 					suppressAutoName(revived.agent)
 					var approvals []serverapi.ApprovalRequest
 					testwait.Within(t, 15*time.Second, "the restored goal to reach its permission decision", func() bool {

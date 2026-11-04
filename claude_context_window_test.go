@@ -133,3 +133,10 @@ func TestClaudeContextLookupWaitEndsWithTheTurn(t *testing.T) {
 		t.Fatal("a canceled turn kept waiting for another window lookup")
 	}
 }
+
+// skipModelMetadata marks a live session's model metadata loaded under its lock, which its background window lookup also writes.
+func skipModelMetadata(a *Agent) {
+	a.modelMetadataMu.Lock()
+	a.modelMetadataLoaded = true
+	a.modelMetadataMu.Unlock()
+}

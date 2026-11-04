@@ -215,7 +215,7 @@ func TestPasteWithToolsOffGoesInlineOrIsRefused(t *testing.T) {
 	})
 	require.NoError(t, err)
 	ls := rig.server.get(detail.Id)
-	ls.agent.modelMetadataLoaded = true
+	skipModelMetadata(ls.agent)
 	setContextWindow(ls.agent, 10_000)
 	require.Equal(t, int64(20_000), ls.agent.pasteInlineMaxBytes())
 	runner := rig.runner(t, detail.Id)

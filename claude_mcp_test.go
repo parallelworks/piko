@@ -104,7 +104,7 @@ func TestExternalMCPThroughNativeAndClaudeSessions(t *testing.T) {
 			}
 			ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: modelName, PermissionMode: "accept-edits"}, false, false)
 			require.NoError(t, err)
-			ls.agent.modelMetadataLoaded = true
+			skipModelMetadata(ls.agent)
 			suppressAutoName(ls.agent)
 			testwait.For(t, "external MCP connection on initial session startup", func() bool {
 				servers := ls.agent.MCPServers()

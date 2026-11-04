@@ -2527,7 +2527,7 @@ func newRemoteShellSession(t *testing.T, s *appServer, ws string) *liveSession {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ls.agent.modelMetadataLoaded = true
+	skipModelMetadata(ls.agent)
 	return ls
 }
 

@@ -45,7 +45,7 @@ func TestConversationRewindAcrossBackends(t *testing.T) {
 				installClaudeTestBinary(t)
 				ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: model, PermissionMode: "accept-edits"}, false, false)
 				require.NoError(t, err)
-				ls.agent.modelMetadataLoaded = true
+				skipModelMetadata(ls.agent)
 				file := filepath.Join(rig.ws, "data.txt")
 				require.NoError(t, os.WriteFile(file, []byte("before"), 0600))
 				_, err = ls.agent.RunTurn(t.Context(), "retain-first-marker")
@@ -99,7 +99,7 @@ func TestConversationRewindAcrossBackends(t *testing.T) {
 				resumed := NewAgent(AgentConfig{Client: rig.sdk, Model: model, Workspace: rig.ws, Mode: permissions.ModeAcceptEdits})
 				t.Cleanup(func() { resumed.Close(t.Context()) })
 				resumed.ResumeLoadedSession(t.Context(), header, messages, activations)
-				resumed.modelMetadataLoaded = true
+				skipModelMetadata(resumed)
 				t.Setenv("PW_CLAUDE_SHARED_CALLS", "")
 				edit.Store(false)
 				_, err = resumed.RunTurn(t.Context(), "continue-after-rewind")
@@ -135,7 +135,7 @@ func TestForkPreservesIndependentConversationState(t *testing.T) {
 			require.NoError(t, err)
 			ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: model, ClaudeAccount: "work", PermissionMode: "plan", Effort: "high", RemoteControl: new(true)}, false, false)
 			require.NoError(t, err)
-			ls.agent.modelMetadataLoaded = true
+			skipModelMetadata(ls.agent)
 			ls.agent.SetOwner("user:owner@example.invalid")
 			_, err = ls.agent.WritePlanFile("# Parent plan")
 			require.NoError(t, err)
@@ -176,7 +176,7 @@ func TestForkPreservesIndependentConversationState(t *testing.T) {
 			fork := NewAgent(AgentConfig{Client: rig.sdk, Model: model, Workspace: rig.ws, Mode: permissions.ModePlan})
 			t.Cleanup(func() { fork.Close(t.Context()) })
 			fork.ResumeLoadedSession(t.Context(), header, messages, activations)
-			fork.modelMetadataLoaded = true
+			skipModelMetadata(fork)
 			forkImage, err := paths.CachePath("code-images", copy.Id, filepath.Base(imagePath))
 			require.NoError(t, err)
 			require.Contains(t, promptText(messages[0]), forkImage)

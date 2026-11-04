@@ -70,7 +70,7 @@ func TestWorkflowTaskSpawnBudgetResetsOnClear(t *testing.T) {
 			require.NotEqual(t, oldID, runner.currentSession())
 			ls = rig.server.get(runner.currentSession())
 			require.NotNil(t, ls)
-			ls.agent.modelMetadataLoaded = true
+			skipModelMetadata(ls.agent)
 			suppressAutoName(ls.agent)
 			drainTurn(t, runner.RunTurnStreaming(t.Context(), "Delegate using this conversation's fresh budget", nil))
 			awaitTurnsSettled(t, ls)

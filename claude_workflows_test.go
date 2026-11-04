@@ -119,7 +119,7 @@ func workflowRig(t *testing.T, backend string, respond func(workflowRequest) wor
 	detail, err := newDaemonConn(rig.dial).createSession(t.Context(), request)
 	require.NoError(t, err)
 	ls := rig.server.get(detail.Id)
-	ls.agent.modelMetadataLoaded = true
+	skipModelMetadata(ls.agent)
 	suppressAutoName(ls.agent)
 	return rig, ls
 }
@@ -227,7 +227,7 @@ func adoptWorkflowSession(t *testing.T, server *appServer, id, workspace string)
 	t.Helper()
 	ls, err := server.ensureLive(id, workspace, false)
 	require.NoError(t, err)
-	ls.agent.modelMetadataLoaded = true
+	skipModelMetadata(ls.agent)
 	suppressAutoName(ls.agent)
 	return ls
 }

@@ -50,7 +50,7 @@ func TestWorkflowAutomaticSessionNamingPersistsAcrossRestart(t *testing.T) {
 			t.Cleanup(func() { restarted.shutdownAll("other") })
 			ls, err := restarted.ensureLive(ls.id, rig.ws, false)
 			require.NoError(t, err)
-			ls.agent.modelMetadataLoaded = true
+			skipModelMetadata(ls.agent)
 			require.Equal(t, "Scheduler task ownership", autoNameOf(ls.agent))
 			_, err = ls.submit(turnPrompt{text: "Continue after restarting the daemon", turnId: newTurnId()})
 			require.NoError(t, err)

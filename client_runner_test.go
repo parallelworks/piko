@@ -93,10 +93,7 @@ func (rig *clientTestRig) newSession(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent := rig.server.get(detail.Id).agent
-	agent.modelMetadataMu.Lock()
-	agent.modelMetadataLoaded = true
-	agent.modelMetadataMu.Unlock()
+	skipModelMetadata(rig.server.get(detail.Id).agent)
 	return detail.Id
 }
 
