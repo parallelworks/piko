@@ -786,7 +786,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			text = s.steered[i].text
 			s.steered = slices.Delete(s.steered, i, i+1)
 		}
-		s.items = append(s.items, &userItem{text: text, who: s.agent.Username()})
+		s.items = appendImageItems(append(s.items, &userItem{text: text, who: s.agent.Username()}), msg.Images)
 		if m.isActive(msg.Session) {
 			m.rebuild()
 		}
@@ -1563,7 +1563,7 @@ func (m *FSModel) startQueuedTurn(s *agentSession) tea.Cmd {
 		s.items = append(s.items, item)
 		s.lastSent = text
 		turnCtx := s.beginOwnTurn(m.ctx)
-		return tea.Batch(m.spinner.Tick, runAgentTurn(s.agent, turnCtx, prompt, m.composer.pasteRefs(text), nil, s.id))
+		return tea.Batch(m.spinner.Tick, runAgentTurn(s.agent, turnCtx, prompt, m.composer.pasteRefs(text), m.composer.takeImages(text), s.id))
 	}
 	return nil
 }
@@ -2092,12 +2092,7 @@ func (m FSModel) startTurn(echoUser string, prompt promptSpec, images []ImageAtt
 	var echo *unreadPrompt
 	if echoUser != "" {
 		echo = &unreadPrompt{item: &userItem{text: echoUser, who: m.agent.Username()}, typed: s.lastSent}
-		s.items = append(s.items, echo.item)
-		var previews []serverapi.ImageContent
-		for _, img := range images {
-			previews = append(previews, serverapi.ImageContent{Mime: img.Mime, Data: img.Data})
-		}
-		s.items = appendImageItems(s.items, previews)
+		s.items = appendAttachmentItems(append(s.items, echo.item), images)
 	}
 	m.transcript.setFollow(true)
 	if chats.IsOrgModel(m.agent.Model()) && m.agent.Allocation() == "" {
@@ -2117,7 +2112,8 @@ func (m FSModel) startTurn(echoUser string, prompt promptSpec, images []ImageAtt
 func (m FSModel) steerCurrent(text string) (tea.Model, tea.Cmd) {
 	m.idleGen++
 	s := m.cur()
-	id, delivered, err := m.agent.Steer(m.ctx, text, m.composer.pasteRefs(text))
+	images := m.composer.referencedImages(text)
+	id, delivered, err := m.agent.Steer(m.ctx, text, m.composer.pasteRefs(text), images)
 	if err != nil {
 		// Queue it anyway: a failed delivery must not lose what was typed during a turn.
 		m.addNotice("Error: "+err.Error(), errorStyle)
@@ -2129,9 +2125,10 @@ func (m FSModel) steerCurrent(text string) (tea.Model, tea.Cmd) {
 		s.queued = append(s.queued, text)
 		return m, nil
 	}
+	m.composer.takeImages(text)
 	s.lastSent = text
 	m.transcript.setFollow(true)
-	s.steered = append(s.steered, steeredNote{text: text, sent: text, id: id})
+	s.steered = append(s.steered, steeredNote{text: text, sent: text, id: id, images: images})
 	m.rebuild()
 	return m, nil
 }
@@ -2180,7 +2177,7 @@ func (m *FSModel) returnToDraft(s *agentSession, texts []string) bool {
 func (m *FSModel) takeBackPending(s *agentSession) []string {
 	texts, read := m.withdrawPending(s)
 	for _, n := range read {
-		s.items = append(s.items, &userItem{text: n.text, who: s.agent.Username()})
+		s.items = appendAttachmentItems(append(s.items, &userItem{text: n.text, who: s.agent.Username()}), n.images)
 	}
 	return texts
 }
@@ -2201,6 +2198,7 @@ func (m *FSModel) withdrawPending(s *agentSession) (texts []string, read []steer
 	for _, n := range s.steered {
 		if n.id != "" && slices.Contains(withdrawn, n.id) {
 			texts = append(texts, n.text)
+			m.composer.restoreImages(n.images)
 			continue
 		}
 		read = append(read, n)

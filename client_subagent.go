@@ -19,7 +19,7 @@ type childRunner struct {
 
 var _ tui.AgentRunner = (*childRunner)(nil)
 
-func (c *childRunner) RunTurnStreaming(ctx context.Context, prompt string, pastes []serverapi.PasteRef, _ ...tui.ImageAttachment) <-chan any {
+func (c *childRunner) RunTurnStreaming(ctx context.Context, prompt string, pastes []serverapi.PasteRef, images ...tui.ImageAttachment) <-chan any {
 	r := c.root
 	ch := make(chan any, 256)
 	r.mu.Lock()
@@ -27,7 +27,7 @@ func (c *childRunner) RunTurnStreaming(ctx context.Context, prompt string, paste
 	r.mu.Unlock()
 	pump.beginSubmit()
 	session := r.currentSession()
-	resp, err := r.conn.subagentMessage(ctx, session, c.subId, prompt, r.wirePastes(pastes))
+	resp, err := r.conn.subagentMessage(ctx, session, c.subId, serverapi.MessageRequest{Text: prompt, Pastes: r.wirePastes(pastes), Images: imageRefs(images)})
 	if err != nil {
 		pump.abortSubmit()
 		ch <- wireEvent{serverapi.StreamEvent{Type: "error", Content: err.Error(), Id: c.subId}}
@@ -267,12 +267,12 @@ func (c *childRunner) SessionRetentionDays() int          { return c.root.Sessio
 func (c *childRunner) SetSessionRetentionDays(n int)      { c.root.SetSessionRetentionDays(n) }
 func (c *childRunner) AutoCompactWindow() int64           { return c.root.AutoCompactWindow() }
 func (c *childRunner) SetAutoCompactWindow(n int64)       { c.root.SetAutoCompactWindow(n) }
-func (c *childRunner) DirectSubagent(ctx context.Context, id, text string, pastes []serverapi.PasteRef) (string, bool, error) {
-	return c.root.DirectSubagent(ctx, id, text, pastes)
+func (c *childRunner) DirectSubagent(ctx context.Context, id, text string, pastes []serverapi.PasteRef, images []tui.ImageAttachment) (string, bool, error) {
+	return c.root.DirectSubagent(ctx, id, text, pastes, images)
 }
 
-func (c *childRunner) Steer(ctx context.Context, text string, pastes []serverapi.PasteRef) (string, bool, error) {
-	return c.root.DirectSubagent(ctx, c.subId, text, pastes)
+func (c *childRunner) Steer(ctx context.Context, text string, pastes []serverapi.PasteRef, images []tui.ImageAttachment) (string, bool, error) {
+	return c.root.DirectSubagent(ctx, c.subId, text, pastes, images)
 }
 
 func (c *childRunner) WithdrawSteers(ctx context.Context, noteIDs []string) ([]string, error) {

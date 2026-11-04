@@ -558,16 +558,16 @@ func (c *daemonConn) subagentHistory(ctx context.Context, id, subId string) ([]s
 	return out, err
 }
 
-func (c *daemonConn) subagentMessage(ctx context.Context, id, subId, text string, pastes []serverapi.PasteRef) (*serverapi.MessageResponse, error) {
+func (c *daemonConn) subagentMessage(ctx context.Context, id, subId string, message serverapi.MessageRequest) (*serverapi.MessageResponse, error) {
 	var out serverapi.MessageResponse
-	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/messages", serverapi.MessageRequest{Text: text, Pastes: pastes}, &out); err != nil {
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/messages", message, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-func (c *daemonConn) sessionDirection(ctx context.Context, id, text string, pastes []serverapi.PasteRef) (noteID string, delivered bool, err error) {
-	noteID, delivered, err = c.direct(ctx, "/v1/sessions/"+url.PathEscape(id)+"/direction", text, pastes)
+func (c *daemonConn) sessionDirection(ctx context.Context, id string, direction serverapi.DirectionRequest) (noteID string, delivered bool, err error) {
+	noteID, delivered, err = c.direct(ctx, "/v1/sessions/"+url.PathEscape(id)+"/direction", direction)
 	// A daemon that predates this route keeps serving its live sessions
 	// after pw is updated, so this client meets one routinely; it took no
 	// direction, which is the same answer as a turn that ended.
@@ -577,10 +577,10 @@ func (c *daemonConn) sessionDirection(ctx context.Context, id, text string, past
 	return noteID, delivered, err
 }
 
-// direct steers text into a running turn at path, returning the id the daemon gave it.
-func (c *daemonConn) direct(ctx context.Context, path, text string, pastes []serverapi.PasteRef) (noteID string, delivered bool, err error) {
+// direct steers direction into a running turn at path, returning the id the daemon gave it.
+func (c *daemonConn) direct(ctx context.Context, path string, direction serverapi.DirectionRequest) (noteID string, delivered bool, err error) {
 	var out serverapi.DirectionResponse
-	if err := c.call(ctx, http.MethodPost, path, serverapi.DirectionRequest{Text: text, Pastes: pastes}, &out); err != nil {
+	if err := c.call(ctx, http.MethodPost, path, direction, &out); err != nil {
 		return "", false, err
 	}
 	return out.Id, out.Delivered, nil
@@ -615,8 +615,8 @@ func (c *daemonConn) sendNowAt(ctx context.Context, path string) error {
 	return nil
 }
 
-func (c *daemonConn) subagentDirection(ctx context.Context, id, subId, text string, pastes []serverapi.PasteRef) (noteID string, delivered bool, err error) {
-	return c.direct(ctx, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/direction", text, pastes)
+func (c *daemonConn) subagentDirection(ctx context.Context, id, subId string, direction serverapi.DirectionRequest) (noteID string, delivered bool, err error) {
+	return c.direct(ctx, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/direction", direction)
 }
 
 func (c *daemonConn) subagentWithdrawDirection(ctx context.Context, id, subId string, noteIDs []string) ([]string, error) {

@@ -599,7 +599,11 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err := ls.refuseForeignOwner(); err != nil {
 			return nil, mapSessionErr(err)
 		}
-		turnId, err := ls.submitChildTurn(input.SubId, input.Body.Text, input.Body.Pastes, remote)
+		images, err := ls.imageAttachments(input.Body.Images)
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		turnId, err := ls.submitChildTurn(input.SubId, input.Body.Text, input.Body.Pastes, images, remote)
 		if err != nil {
 			if errors.Is(err, ErrTurnBusy) {
 				return nil, problems.SessionBusy.New("subagent is mid-turn; interrupt it or wait")
@@ -624,7 +628,11 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err := ls.refuseForeignOwner(); err != nil {
 			return nil, mapSessionErr(err)
 		}
-		id, delivered, err := ls.agent.steerWithPastes(input.Body.Text, input.Body.Pastes, remote)
+		images, err := ls.imageAttachments(input.Body.Images)
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		id, delivered, err := ls.agent.steerWithPastes(input.Body.Text, input.Body.Pastes, images, remote)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
@@ -673,7 +681,11 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if remote {
 			child.engine.SetRemoteTurn(true)
 		}
-		id, delivered, err := ls.agent.directSubagentWithPastes(child, input.SubId, input.Body.Text, input.Body.Pastes, remote)
+		images, err := ls.imageAttachments(input.Body.Images)
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		id, delivered, err := ls.agent.directSubagentWithPastes(child, input.SubId, input.Body.Text, input.Body.Pastes, images, remote)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}

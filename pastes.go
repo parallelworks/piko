@@ -284,8 +284,8 @@ func (a *Agent) resolvePastes(pastes []sessionPaste) ([]resolvedPaste, error) {
 }
 
 // steerWithPastes is Steer for direction naming saved pastes, held to a message's size checks.
-func (a *Agent) steerWithPastes(text string, refs []serverapi.PasteRef, remote bool) (id string, delivered bool, err error) {
-	note, err := a.pasteNote(a, text, refs, remote)
+func (a *Agent) steerWithPastes(text string, refs []serverapi.PasteRef, images []ImageAttachment, remote bool) (id string, delivered bool, err error) {
+	note, err := a.pasteNote(a, text, refs, images, remote)
 	if err != nil {
 		return "", false, err
 	}
@@ -294,8 +294,8 @@ func (a *Agent) steerWithPastes(text string, refs []serverapi.PasteRef, remote b
 }
 
 // directSubagentWithPastes is DirectSubagent for direction naming saved pastes, sized for the child's model.
-func (a *Agent) directSubagentWithPastes(child *Agent, id, text string, refs []serverapi.PasteRef, remote bool) (noteID string, delivered bool, err error) {
-	note, err := a.pasteNote(child, text, refs, remote)
+func (a *Agent) directSubagentWithPastes(child *Agent, id, text string, refs []serverapi.PasteRef, images []ImageAttachment, remote bool) (noteID string, delivered bool, err error) {
+	note, err := a.pasteNote(child, text, refs, images, remote)
 	if err != nil {
 		return "", false, err
 	}
@@ -304,7 +304,7 @@ func (a *Agent) directSubagentWithPastes(child *Agent, id, text string, refs []s
 }
 
 // pasteNote expands the session's saved pastes refs name into direction for target, sized for target's model.
-func (a *Agent) pasteNote(target *Agent, text string, refs []serverapi.PasteRef, remote bool) (userNote, error) {
+func (a *Agent) pasteNote(target *Agent, text string, refs []serverapi.PasteRef, images []ImageAttachment, remote bool) (userNote, error) {
 	pastes, err := a.sessionPastes(refs, text, remote)
 	if err != nil {
 		return userNote{}, err
@@ -317,12 +317,12 @@ func (a *Agent) pasteNote(target *Agent, text string, refs []serverapi.PasteRef,
 		return userNote{}, err
 	}
 	expanded, records := expandPastes(text, resolved)
-	return userNote{text: expanded, pastes: records}, nil
+	return userNote{text: expanded, pastes: records, images: images}, nil
 }
 
 // userNoteEvent shows watchers direction as it was typed, pastes collapsed.
 func userNoteEvent(note userNote) AgentStreamEvent {
-	return AgentStreamEvent{Type: "user_note", Content: displayText(note.text, note.pastes), Pastes: pasteViews(note.text, note.pastes), NoteID: note.id}
+	return AgentStreamEvent{Type: "user_note", Content: displayText(note.text, note.pastes), Pastes: pasteViews(note.text, note.pastes), NoteID: note.id, Images: imagePreviews(note.images)}
 }
 
 func pastePointer(p resolvedPaste) string {

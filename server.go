@@ -2198,7 +2198,7 @@ func (ls *liveSession) startIfIdleLocked(p turnPrompt) bool {
 // at a time: the agent serializes overlapping turns internally, but a second
 // client's prompt silently queueing behind an invisible turn would be
 // indistinguishable from a hang.
-func (ls *liveSession) submitChildTurn(subId, text string, refs []serverapi.PasteRef, remote bool) (string, error) {
+func (ls *liveSession) submitChildTurn(subId, text string, refs []serverapi.PasteRef, images []ImageAttachment, remote bool) (string, error) {
 	child := ls.agent.subagentById(subId)
 	if child == nil {
 		return "", errSessionNotFound
@@ -2226,11 +2226,11 @@ func (ls *liveSession) submitChildTurn(subId, text string, refs []serverapi.Past
 	// The child pins its spawn origin, but a wire prompt is a new instruction
 	// whose own origin governs, exactly as the root's per-turn flag does.
 	child.engine.SetRemoteTurn(remote)
-	go ls.pumpChildTurn(child, subId, turnId, text, pastes)
+	go ls.pumpChildTurn(child, subId, turnId, text, pastes, images)
 	return turnId, nil
 }
 
-func (ls *liveSession) pumpChildTurn(child *Agent, subId, turnId, text string, pastes []sessionPaste) {
+func (ls *liveSession) pumpChildTurn(child *Agent, subId, turnId, text string, pastes []sessionPaste, images []ImageAttachment) {
 	defer ls.guardSession("a subagent turn pump")
 	defer func() {
 		ls.mu.Lock()
@@ -2246,7 +2246,7 @@ func (ls *liveSession) pumpChildTurn(child *Agent, subId, turnId, text string, p
 		return
 	}
 	text, records := expandPastes(text, resolved)
-	for msg := range child.runTurnStreaming(ls.ctx, text, records, nil) {
+	for msg := range child.runTurnStreaming(ls.ctx, text, records, images) {
 		// The child's own events carry no subagent id (it is the root of its own
 		// stream); stamping it here is what lets watchers route them to the
 		// right transcript.

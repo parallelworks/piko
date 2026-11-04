@@ -133,7 +133,7 @@ func TestClaudeSteeringWithSavedPastes(t *testing.T) {
 		t.Fatal("the PW tool did not start")
 	}
 	typed := "also " + saved.Placeholder
-	id, delivered, err := a.steerWithPastes(typed, []serverapi.PasteRef{{Placeholder: saved.Placeholder, Id: saved.Id, Session: saved.Session}}, false)
+	id, delivered, err := a.steerWithPastes(typed, []serverapi.PasteRef{{Placeholder: saved.Placeholder, Id: saved.Id, Session: saved.Session}}, nil, false)
 	require.NoError(t, err)
 	require.True(t, delivered)
 	release()

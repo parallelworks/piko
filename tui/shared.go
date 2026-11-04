@@ -204,11 +204,11 @@ type AgentRunner interface {
 	StopSubagent(id string)
 	// StopAllSubagents cancels every child subagent's in-flight turn.
 	StopAllSubagents()
-	DirectSubagent(ctx context.Context, id, text string, pastes []serverapi.PasteRef) (noteID string, delivered bool, err error)
+	DirectSubagent(ctx context.Context, id, text string, pastes []serverapi.PasteRef, images []ImageAttachment) (noteID string, delivered bool, err error)
 	// Steer delivers a message into this session's running turn, injected at
 	// the next model-call boundary, and returns the id naming it. Reports false
 	// when no turn was live to take it, so the caller submits a normal turn instead.
-	Steer(ctx context.Context, text string, pastes []serverapi.PasteRef) (noteID string, delivered bool, err error)
+	Steer(ctx context.Context, text string, pastes []serverapi.PasteRef, images []ImageAttachment) (noteID string, delivered bool, err error)
 	// WithdrawSteers takes back steered messages by id, returning those taken back; the model already has the rest.
 	WithdrawSteers(ctx context.Context, noteIDs []string) ([]string, error)
 	// SendNow has the running turn take the steered messages at once.
@@ -599,7 +599,7 @@ func agentEventMsg(evt any, session string) tea.Msg {
 		case "notice":
 			return agentNoticeMsg{Content: e.GetContent(), Session: session}
 		case "user_note":
-			return agentUserNoteMsg{Content: e.GetContent(), NoteID: e.GetNoteID(), Session: session}
+			return agentUserNoteMsg{Content: e.GetContent(), NoteID: e.GetNoteID(), Session: session, Images: e.GetImages()}
 		case "warning":
 			return agentNoticeMsg{Content: e.GetContent(), Session: session, Warn: true}
 		case "retract":

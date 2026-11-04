@@ -53,6 +53,7 @@ type agentUserNoteMsg struct {
 	Content string
 	NoteID  string
 	Session string
+	Images  []serverapi.ImageContent
 }
 
 // agentNoticeMsg delivers authoritative turn feedback outside assistant text.

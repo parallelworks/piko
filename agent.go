@@ -4146,6 +4146,10 @@ func (a *Agent) steer(note userNote) (id string, delivered bool) {
 	if !a.turnActive() {
 		return "", false
 	}
+	// A delivered note joins history at once, so images the model refuses would stay there; a turn of its own rolls them back.
+	if supported, known := a.modelVision(); len(note.images) > 0 && known && !supported {
+		return "", false
+	}
 	note = a.queueUserNote(note)
 	// The turn can end between the check and the queue; if the note is still
 	// unclaimed, pull it back so the caller runs a real follow-up turn rather
@@ -4153,8 +4157,10 @@ func (a *Agent) steer(note userNote) (id string, delivered bool) {
 	if !a.turnActive() && len(a.withdrawUserNotes([]string{note.id})) > 0 {
 		return "", false
 	}
+	words := note
+	words.images = nil
 	// Recorded now rather than at delivery, so an approval under review when the person speaks is retried with their words.
-	a.noteUserWords(note.message())
+	a.noteUserWords(words.message())
 	return note.id, true
 }
 
@@ -4164,10 +4170,11 @@ func (a *Agent) steer(note userNote) (id string, delivered bool) {
 type userNote struct {
 	id, text, messageId string
 	pastes              []pasteRecord
+	images              []ImageAttachment
 }
 
 func (n userNote) message() parallelworks.ChatMessage {
-	m := parallelworks.ChatMessage{Role: "user", Content: n.text}
+	m := parallelworks.ChatMessage{Role: "user", Content: multimodalContent(n.text, n.images)}
 	if n.messageId != "" {
 		m.AdditionalProperties = map[string]any{messageIdProperty: n.messageId}
 	}
@@ -4179,7 +4186,7 @@ func (n userNote) message() parallelworks.ChatMessage {
 // clean model-call boundary; undelivered notes lead off the agent's next turn.
 func (a *Agent) queueUserNote(note userNote) userNote {
 	if a.parentRoot == nil {
-		m := note.message()
+		m := userNote{messageId: note.messageId}.message()
 		markMessageId(&m)
 		note.messageId = messageId(m)
 	}

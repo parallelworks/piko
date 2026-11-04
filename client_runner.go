@@ -396,13 +396,9 @@ func (r *ClientRunner) RunTurnStreaming(ctx context.Context, prompt string, past
 	r.mu.Lock()
 	pump := r.pump
 	r.mu.Unlock()
-	refs := make([]serverapi.ImageRef, len(images))
-	for i, img := range images {
-		refs[i] = serverapi.ImageRef{Placeholder: img.Placeholder, Path: img.Path, Mime: img.Mime}
-	}
 	pump.beginSubmit()
 	session := r.currentSession()
-	resp, err := r.conn.sendMessage(ctx, session, serverapi.MessageRequest{Text: prompt, Images: refs, Pastes: r.wirePastes(pastes)})
+	resp, err := r.conn.sendMessage(ctx, session, serverapi.MessageRequest{Text: prompt, Images: imageRefs(images), Pastes: r.wirePastes(pastes)})
 	if err != nil {
 		pump.abortSubmit()
 		ch <- wireEvent{serverapi.StreamEvent{Type: "error", Content: err.Error()}}
@@ -1443,8 +1439,17 @@ func (r *ClientRunner) SetAutoCompactWindow(n int64) {
 	r.patch(serverapi.SessionSettingsPatch{AutoCompactWindow: &n})
 }
 
-func (r *ClientRunner) Steer(ctx context.Context, text string, pastes []serverapi.PasteRef) (string, bool, error) {
-	return r.conn.sessionDirection(ctx, r.currentSession(), text, r.wirePastes(pastes))
+func (r *ClientRunner) Steer(ctx context.Context, text string, pastes []serverapi.PasteRef, images []tui.ImageAttachment) (string, bool, error) {
+	return r.conn.sessionDirection(ctx, r.currentSession(), serverapi.DirectionRequest{Text: text, Pastes: r.wirePastes(pastes), Images: imageRefs(images)})
+}
+
+// imageRefs names images the daemon already holds, which it reads back from the session's own cache.
+func imageRefs(images []tui.ImageAttachment) []serverapi.ImageRef {
+	var refs []serverapi.ImageRef
+	for _, img := range images {
+		refs = append(refs, serverapi.ImageRef{Placeholder: img.Placeholder, Path: img.Path, Mime: img.Mime})
+	}
+	return refs
 }
 
 func (r *ClientRunner) WithdrawSteers(ctx context.Context, noteIDs []string) ([]string, error) {
@@ -1455,8 +1460,8 @@ func (r *ClientRunner) SendNow(ctx context.Context) error {
 	return r.conn.sendNow(ctx, r.currentSession())
 }
 
-func (r *ClientRunner) DirectSubagent(ctx context.Context, id, text string, pastes []serverapi.PasteRef) (string, bool, error) {
-	return r.conn.subagentDirection(ctx, r.currentSession(), id, text, r.wirePastes(pastes))
+func (r *ClientRunner) DirectSubagent(ctx context.Context, id, text string, pastes []serverapi.PasteRef, images []tui.ImageAttachment) (string, bool, error) {
+	return r.conn.subagentDirection(ctx, r.currentSession(), id, serverapi.DirectionRequest{Text: text, Pastes: r.wirePastes(pastes), Images: imageRefs(images)})
 }
 
 func (r *ClientRunner) WithdrawSubagentDirections(ctx context.Context, id string, noteIDs []string) ([]string, error) {

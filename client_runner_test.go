@@ -1082,7 +1082,7 @@ func TestClientRunnerSteer(t *testing.T) {
 	runner := rig.runner(t, id)
 	ls := rig.server.get(id)
 
-	_, delivered, err := runner.Steer(t.Context(), "look again", nil)
+	_, delivered, err := runner.Steer(t.Context(), "look again", nil, nil)
 	if err != nil || delivered {
 		t.Fatalf("idle session: delivered=%v err=%v, want false and no error", delivered, err)
 	}
@@ -1093,7 +1093,7 @@ func TestClientRunnerSteer(t *testing.T) {
 	ls.agent.turnMu.Lock()
 	ls.agent.turnDone = make(chan struct{})
 	ls.agent.turnMu.Unlock()
-	_, delivered, err = runner.Steer(t.Context(), "stop, wrong file", nil)
+	_, delivered, err = runner.Steer(t.Context(), "stop, wrong file", nil, nil)
 	if err != nil || !delivered {
 		t.Fatalf("mid-turn session: delivered=%v err=%v, want true and no error", delivered, err)
 	}
@@ -1160,7 +1160,7 @@ func TestSessionDirectionTreatsAnUnknownRouteAsUndelivered(t *testing.T) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 	})
 
-	_, delivered, err := conn.sessionDirection(t.Context(), "20260831-163013-585b9ce5", "stop, wrong file", nil)
+	_, delivered, err := conn.sessionDirection(t.Context(), "20260831-163013-585b9ce5", serverapi.DirectionRequest{Text: "stop, wrong file"})
 	if err != nil || delivered {
 		t.Fatalf("delivered=%v err=%v, want false and no error", delivered, err)
 	}
@@ -1197,7 +1197,7 @@ func TestClientRunnerDirectSubagent(t *testing.T) {
 		t.Fatal("child not registered")
 	}
 
-	_, delivered, err := runner.DirectSubagent(t.Context(), "task-1", "look again", nil)
+	_, delivered, err := runner.DirectSubagent(t.Context(), "task-1", "look again", nil, nil)
 	if err != nil || delivered {
 		t.Fatalf("idle child: delivered=%v err=%v, want false and no error", delivered, err)
 	}
@@ -1208,7 +1208,7 @@ func TestClientRunnerDirectSubagent(t *testing.T) {
 	child.turnMu.Lock()
 	child.turnDone = make(chan struct{})
 	child.turnMu.Unlock()
-	_, delivered, err = runner.DirectSubagent(t.Context(), "task-1", "focus on cmd/cli", nil)
+	_, delivered, err = runner.DirectSubagent(t.Context(), "task-1", "focus on cmd/cli", nil, nil)
 	if err != nil || !delivered {
 		t.Fatalf("mid-turn child: delivered=%v err=%v, want true and no error", delivered, err)
 	}
@@ -1217,7 +1217,7 @@ func TestClientRunnerDirectSubagent(t *testing.T) {
 	}
 	close(child.turnDone)
 
-	if _, _, err := runner.DirectSubagent(t.Context(), "task-9", "hello", nil); err == nil {
+	if _, _, err := runner.DirectSubagent(t.Context(), "task-9", "hello", nil, nil); err == nil {
 		t.Fatal("direction to an unknown child must fail")
 	}
 }

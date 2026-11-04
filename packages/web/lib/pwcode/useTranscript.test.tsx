@@ -210,7 +210,7 @@ describe('usePwCodeTranscript while a turn runs', () => {
     await act(async () => {
       await hook.result.current.sendMessage('also the docs')
     })
-    expect(steer).toHaveBeenCalledWith('also the docs', undefined)
+    expect(steer).toHaveBeenCalledWith('also the docs', undefined, undefined)
     expect(send).not.toHaveBeenCalled()
     expect(hook.result.current.transcript?.steered.map(m => m.content)).toEqual(
       ['also the docs']
@@ -244,7 +244,7 @@ describe('usePwCodeTranscript while a turn runs', () => {
     expect(send).toHaveBeenCalledTimes(3)
   })
 
-  it('sends a message with images as a turn, since steering carries text only', async () => {
+  it('steers the images a message names along with its text', async () => {
     const steer = vi.fn(async () => ({ delivered: true }))
     const { hook, send } = running(steer)
     const images: PwCodeImageRef[] = [
@@ -253,8 +253,8 @@ describe('usePwCodeTranscript while a turn runs', () => {
     await act(async () => {
       await hook.result.current.sendMessage('this one [Image #1]', { images })
     })
-    expect(steer).not.toHaveBeenCalled()
-    expect(send).toHaveBeenCalledWith('this one [Image #1]', undefined, images)
+    expect(steer).toHaveBeenCalledWith('this one [Image #1]', undefined, images)
+    expect(send).not.toHaveBeenCalled()
   })
 
   it('keeps a prompt a command resolved to out of the running turn', async () => {
@@ -281,7 +281,11 @@ describe('usePwCodeTranscript while a turn runs', () => {
         pastes: [paste],
       })
     })
-    expect(steer).toHaveBeenCalledWith(`also ${paste.placeholder}`, [paste])
+    expect(steer).toHaveBeenCalledWith(
+      `also ${paste.placeholder}`,
+      [paste],
+      undefined
+    )
     expect(hook.result.current.transcript?.steered[0]?.pastes).toEqual([paste])
   })
 

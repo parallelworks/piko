@@ -262,7 +262,7 @@ func TestDirectionWithAPasteTooBigOnceToolsGoOffIsRefused(t *testing.T) {
 
 	ls.agent.setToolsDisabled(true)
 	refs := []serverapi.PasteRef{{Placeholder: saved.Placeholder, Id: saved.Id}}
-	_, _, err = newDaemonConn(rig.dial).sessionDirection(t.Context(), id, saved.Placeholder, refs)
+	_, _, err = newDaemonConn(rig.dial).sessionDirection(t.Context(), id, serverapi.DirectionRequest{Text: saved.Placeholder, Pastes: refs})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "with tools off")
 }

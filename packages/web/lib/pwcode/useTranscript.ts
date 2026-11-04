@@ -112,7 +112,11 @@ export function usePwCodeTranscript({
     images?: PwCodeImageRef[]
   ) => Promise<PwCodeSendResult>
   /** Hands text to the running turn, as typing into a busy terminal does. */
-  steer?: (text: string, pastes?: MessagePaste[]) => Promise<PwCodeSteerResult>
+  steer?: (
+    text: string,
+    pastes?: MessagePaste[],
+    images?: PwCodeImageRef[]
+  ) => Promise<PwCodeSteerResult>
   /** Takes back a queued message, by the turn it was accepted as. */
   withdraw?: (turnId: string) => Promise<PwCodeWithdrawResult>
   onEffect: (effect: StreamEffect) => void
@@ -247,7 +251,11 @@ export function usePwCodeTranscript({
   /** True once the running turn took the text. Commands and shell escapes
    *  change what the next turn runs, so like the TUI they wait for it. */
   const trySteer = useCallback(
-    async (text: string, pastes: MessagePaste[] | undefined) => {
+    async (
+      text: string,
+      pastes: MessagePaste[] | undefined,
+      images: PwCodeImageRef[] | undefined
+    ) => {
       const steerTo = steerRef.current
       if (
         !steerTo ||
@@ -260,7 +268,7 @@ export function usePwCodeTranscript({
       const localId = `own-${ownSeq.current}`
       unechoed.current.set(localId, { text, pastes, steered: true })
       apply(state => appendSteeredMessage(state, text, localId, pastes))
-      const result = await steerTo(text, pastes)
+      const result = await steerTo(text, pastes, images)
       if ('delivered' in result && result.delivered) {
         return true
       }
@@ -277,12 +285,7 @@ export function usePwCodeTranscript({
     async (text: string, options: SendOptions = {}) => {
       const { pastes, images } = options
       setSending(true)
-      // Steering hands over text alone, so images wait for a turn of their own.
-      if (
-        options.steer !== false &&
-        !images?.length &&
-        (await trySteer(text, pastes))
-      ) {
+      if (options.steer !== false && (await trySteer(text, pastes, images))) {
         setSending(false)
         return null
       }

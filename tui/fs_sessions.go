@@ -64,7 +64,10 @@ type agentSession struct {
 }
 
 // steeredNote keeps the text as typed for this window and as sent, and the id the daemon named it by.
-type steeredNote struct{ text, sent, id string }
+type steeredNote struct {
+	text, sent, id string
+	images         []ImageAttachment
+}
 
 // readAs reports whether a user_note names this message: by id, or by text from a daemon that names none.
 func (n steeredNote) readAs(noteID, content string) bool {

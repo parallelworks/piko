@@ -168,6 +168,7 @@ type stubAgent struct {
 	directed        []string
 	directDelivered bool
 	steered         []string
+	steeredImages   [][]ImageAttachment
 	steerDelivered  bool
 	steerErr        error
 	notesTaken      []string // steered notes the model already has, so withdrawing them fails
@@ -546,14 +547,15 @@ func (s *stubAgent) SetAutoCompactWindow(int64)           {}
 func (s *stubAgent) StopSubagent(id string)               { s.stopped = append(s.stopped, id) }
 func (s *stubAgent) StopAllSubagents()                    { s.stopAllCount++ }
 func (s *stubAgent) ClearSubagents(context.Context)       { s.clearedCount++ }
-func (s *stubAgent) DirectSubagent(_ context.Context, id, text string, _ []serverapi.PasteRef) (string, bool, error) {
+func (s *stubAgent) DirectSubagent(_ context.Context, id, text string, _ []serverapi.PasteRef, _ []ImageAttachment) (string, bool, error) {
 	s.directed = append(s.directed, id+"|"+text)
 	return text, s.directDelivered, nil
 }
 
 // Steer names each message by its text, so tests take back and match it by what was typed.
-func (s *stubAgent) Steer(_ context.Context, text string, _ []serverapi.PasteRef) (string, bool, error) {
+func (s *stubAgent) Steer(_ context.Context, text string, _ []serverapi.PasteRef, images []ImageAttachment) (string, bool, error) {
 	s.steered = append(s.steered, text)
+	s.steeredImages = append(s.steeredImages, images)
 	return text, s.steerDelivered, s.steerErr
 }
 

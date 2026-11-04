@@ -51,6 +51,14 @@ func appendImageItems(items []transcriptItem, images []serverapi.ImageContent) [
 	return items
 }
 
+func appendAttachmentItems(items []transcriptItem, images []ImageAttachment) []transcriptItem {
+	previews := make([]serverapi.ImageContent, len(images))
+	for i, img := range images {
+		previews[i] = serverapi.ImageContent{Mime: img.Mime, Data: img.Data}
+	}
+	return appendImageItems(items, previews)
+}
+
 func imageSize(bitmap image.Image, cell image.Point, maxCols, maxRows int) (pixels image.Point, cols, rows int) {
 	if maxCols <= 0 || maxRows <= 0 {
 		return image.Point{}, 0, 0
