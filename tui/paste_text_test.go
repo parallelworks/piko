@@ -326,3 +326,15 @@ func TestPeerTurnErrorDoesNotRestoreOwnMessage(t *testing.T) {
 		t.Fatalf("textarea = %q, want empty after a peer's turn failed", got)
 	}
 }
+
+func TestShiftEnterAddsALinePastTheInputHeight(t *testing.T) {
+	m, _ := pasteModel(t)
+	content := strings.TrimSuffix(strings.Repeat("line\n", maxInputHeight), "\n")
+	m = paste(t, m, content)
+	u, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModShift})
+	m = u.(FSModel)
+	m = paste(t, m, "after\nmore")
+	if got, want := m.composer.textarea.Value(), content+"\nafter\nmore"; got != want {
+		t.Fatalf("textarea = %q, want %q", got, want)
+	}
+}

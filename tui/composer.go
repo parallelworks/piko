@@ -16,6 +16,8 @@ import (
 const (
 	minInputHeight = 1
 	maxInputHeight = 10
+	// maxTextareaRows matches the textarea's own cap on lines.
+	maxTextareaRows = 10000
 
 	defaultPlaceholder = "Type a message (or /help for commands)..."
 	queuedPlaceholder  = "Press up to edit queued messages"
@@ -46,6 +48,8 @@ func newTextarea(minHeight, maxHeight int) textarea.Model {
 	ta.DynamicHeight = true
 	ta.MinHeight = minHeight
 	ta.MaxHeight = maxHeight
+	// Without it the textarea refuses a newline, and truncates a paste, once the text has MaxHeight lines.
+	ta.MaxContentHeight = maxTextareaRows
 	// A legacy terminal can't distinguish shift+enter from enter, so ctrl+j and alt+enter are fallbacks.
 	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
 	// The defaults hardcode ANSI grays that are illegible on light or custom terminal palettes.
