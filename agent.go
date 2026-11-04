@@ -1736,16 +1736,7 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 		}
 		if waitOutLimit {
 			retryState.limitWaits++
-			resumeAt := time.Now().Add(retryAfter)
-			emit.warning(fmt.Sprintf("\nUsage limit reached (%v).\nResuming at %s (in about %s). Stop the turn to cancel.\n\n", result.Err, resumeAt.Format(usageLimitTimeLayout), formatLimitWait(retryAfter)))
-			// A delegated turn's stall watchdog would otherwise read the wait as a stall.
-			stillWaiting := func() bool {
-				if emit.onProgress != nil {
-					emit.onProgress()
-				}
-				return true
-			}
-			if err := waitForUsageLimit(ctx, resumeAt, stillWaiting); err != nil {
+			if err := waitOutUsageLimit(ctx, emit, result.Err, time.Now().Add(retryAfter), retryAfter); err != nil {
 				return StreamResult{Err: err}
 			}
 			continue
@@ -1762,6 +1753,18 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 			return StreamResult{Err: err}
 		}
 	}
+}
+
+// waitOutUsageLimit shows the usage-limit notice and sleeps until resumeAt.
+func waitOutUsageLimit(ctx context.Context, emit turnEmitter, cause error, resumeAt time.Time, wait time.Duration) error {
+	emit.warning(fmt.Sprintf("\nUsage limit reached (%v).\nResuming at %s (in about %s). Stop the turn to cancel.\n\n", cause, resumeAt.Format(usageLimitTimeLayout), formatLimitWait(wait)))
+	// A delegated turn's stall watchdog would otherwise read the wait as a stall.
+	return waitForUsageLimit(ctx, resumeAt, func() bool {
+		if emit.onProgress != nil {
+			emit.onProgress()
+		}
+		return true
+	})
 }
 
 // formatLimitWait rounds a long wait to minutes: "45m", "1h", "1h20m".
@@ -2493,6 +2496,9 @@ func (a *Agent) fireStopFailure(err error) {
 
 // stopFailureType maps turn errors onto the error matcher values, best-effort.
 func stopFailureType(err error) string {
+	if _, ok := errors.AsType[*claudeUsageLimitError](err); ok {
+		return "rate_limit"
+	}
 	msg := err.Error()
 	switch {
 	case strings.Contains(msg, "429") || strings.Contains(strings.ToLower(msg), "rate limit"):

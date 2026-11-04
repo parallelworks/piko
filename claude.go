@@ -355,6 +355,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	}
 	var output strings.Builder
 	forceRebuild := false
+	limitWaits := 0
 	for {
 		if reason := a.stopAtTokenBudget(work, emit); reason != "" {
 			return reason, ctx.Err()
@@ -391,6 +392,23 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(limitSummaryInstruction)})
 			userMessage, forceRebuild = nil, true
 			continue
+		}
+		// As natively, a caller that caps its retries fails at a usage limit rather than waiting it out.
+		if limited, ok := errors.AsType[*claudeUsageLimitError](err); ok && ctx.Err() == nil && a.maxRetries == 0 {
+			wait := time.Until(limited.resetsAt)
+			// Claude does not retry a spent window itself, so even a short wait is waited out here.
+			if wait <= maxUsageLimitWait && limitWaits < maxUsageLimitWaits {
+				limitWaits++
+				if waitErr := waitOutUsageLimit(ctx, emit, limited.err, limited.resetsAt, wait); waitErr != nil {
+					return output.String(), waitErr
+				}
+				if !a.promptDropped {
+					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder("PW waited for the Claude usage limit to reset. Continue the existing task.")})
+					userMessage = nil
+				}
+				forceRebuild = true
+				continue
+			}
 		}
 		if err != nil && ctx.Err() == nil && isContextLengthError(err) && !compaction.overflowRetried {
 			compaction.overflowRetried = true
@@ -432,6 +450,15 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 }
 
 var errClaudeStepLimit = errors.New("Claude exceeded the PW agentic step limit")
+
+// claudeUsageLimitError is a request Claude refused because the subscription's usage limit is reached.
+type claudeUsageLimitError struct {
+	resetsAt time.Time
+	err      error
+}
+
+func (e *claudeUsageLimitError) Error() string { return e.err.Error() }
+func (e *claudeUsageLimitError) Unwrap() error { return e.err }
 
 func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelworks.ChatMessage, emit turnEmitter, forceRebuild bool, compaction *claudeCompaction) (string, bool, error) {
 	ctx, work := a.withTurnWork(ctx)
@@ -908,9 +935,13 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 	parkReply()
 	requestModel := a.Model()
 	exchangeUsage := claudeExchangeUsage{account: requestAccount}
+	var limit claudecode.RateLimitInfo
 	err = claudecode.Run(runCtx, cfg, input, func(event claudecode.Event) error {
 		if emit.onProgress != nil {
 			emit.onProgress()
+		}
+		if event.Type == "rate_limit_event" && event.RateLimitInfo != nil {
+			limit = *event.RateLimitInfo
 		}
 		if exchangeUsage.observe(a, event) {
 			var over bool
@@ -1129,6 +1160,10 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		if err == resultErr { //nolint:errorlint // Preserve errors joined with a boundary failure.
 			err = nil
 		}
+	}
+	// A window spent while extra usage serves the requests, or one already reset, refused nothing.
+	if err != nil && limit.Status == "rejected" && !limit.IsUsingOverage && limit.ResetsAt > time.Now().Unix() {
+		err = &claudeUsageLimitError{resetsAt: time.Unix(limit.ResetsAt, 0), err: err}
 	}
 	unparkReply()
 	sentNow := errors.Is(context.Cause(runCtx), errSentNow) && ctx.Err() == nil

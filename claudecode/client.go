@@ -126,6 +126,7 @@ type Event struct {
 	MaxRetries      int             `json:"max_retries"`
 	RetryDelayMS    int64           `json:"retry_delay_ms"`
 	ErrorStatus     int             `json:"error_status"`
+	RateLimitInfo   *RateLimitInfo  `json:"rate_limit_info"`
 	Message         struct {
 		Content []Block     `json:"content"`
 		ID      string      `json:"id"`
@@ -454,6 +455,13 @@ func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error
 		return errors.Join(err, host.boundaryErr)
 	}
 	return err
+}
+
+// RateLimitInfo is a rate_limit_event's report on the subscription's usage window.
+type RateLimitInfo struct {
+	Status         string `json:"status"`
+	ResetsAt       int64  `json:"resetsAt"`
+	IsUsingOverage bool   `json:"isUsingOverage"`
 }
 
 type ResultError struct {
