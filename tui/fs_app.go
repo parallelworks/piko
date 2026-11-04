@@ -1670,7 +1670,7 @@ func (m *FSModel) clearSelection() {
 func (m *FSModel) appendStreamTo(s *agentSession, chunk string) {
 	m.finalizeThinkingFor(s)
 	if s.streaming == nil {
-		s.streaming = &assistantItem{model: currentModelName(s.agent), streaming: true}
+		s.streaming = &assistantItem{model: currentModelName(s.agent), streaming: true, headless: assistantOpenAfter(s.items)}
 		s.items = append(s.items, s.streaming)
 	}
 	s.streaming.raw += chunk
@@ -1695,6 +1695,7 @@ func (m *FSModel) appendReasoningTo(s *agentSession, chunk string) {
 			}
 		}
 		if s.thinking == nil || !s.thinking.streaming {
+			s.openTurnHeader()
 			s.thinking = &thinkingItem{streaming: true, started: started}
 			s.items = append(s.items, s.thinking)
 		}
@@ -1851,7 +1852,12 @@ func (m *FSModel) setVerbose(v bool) {
 
 // renderItemLines separates items with a blank unless one attaches up; owners holds -1 for blanks.
 func renderItemLines(items []transcriptItem, width int) (lines []string, owners []int) {
+	var prev transcriptItem
 	for i, it := range items {
+		if u, ok := it.(*userItem); ok {
+			above, ok := prev.(*userItem)
+			u.continued = ok && above.speaker() == u.speaker()
+		}
 		rendered := it.render(width)
 		if len(rendered) == 0 {
 			continue
@@ -1864,6 +1870,7 @@ func renderItemLines(items []transcriptItem, width int) (lines []string, owners 
 		for range rendered {
 			owners = append(owners, i)
 		}
+		prev = it
 	}
 	return lines, owners
 }
@@ -2748,7 +2755,7 @@ func (m *FSModel) seedHistoryInto(s *agentSession, items []HistoryItem) {
 func assistantOpenAfter(items []transcriptItem) bool {
 	for _, it := range slices.Backward(items) {
 		switch it.(type) {
-		case *userItem, *goalProgressItem:
+		case *userItem, *goalProgressItem, *shellEchoItem:
 			return false
 		case *assistantItem, *turnHeaderItem:
 			return true
@@ -2822,6 +2829,10 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			}
 			out = append(out, &noticeItem{text: "  " + strings.ReplaceAll(it.Text, "\n", "\n  "), style: dimStyle})
 		case "thinking":
+			if !open {
+				out = append(out, &turnHeaderItem{model: model})
+				open = true
+			}
 			out = appendThinking(out, &thinkingItem{raw: it.Text}, width)
 		case "assistant":
 			if isInterruptionMarker(it.Text) {
@@ -2829,8 +2840,8 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 				out = append(out, &noticeItem{text: "  " + strings.Trim(it.Text, "[]"), style: dimStyle})
 				continue
 			}
+			a := &assistantItem{model: model, raw: it.Text, headless: open}
 			open = true
-			a := &assistantItem{model: model, raw: it.Text}
 			renderAssistant(a, width)
 			out = append(out, a)
 		case "tool_call":

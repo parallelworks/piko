@@ -180,16 +180,27 @@ type userItem struct {
 	text     string
 	who      string // the author's username; "you" when unknown
 	fromMain bool   // sent by the main session's model, not typed by the user
+	// continued is derived by renderItemLines: the message right above has the same author, so this one extends its band.
+	continued bool
 }
 
-func (u *userItem) render(width int) []string {
-	header := u.who
-	if u.fromMain {
-		header = "main"
-	} else if header == "" {
-		header = "you"
+func (u *userItem) speaker() string {
+	switch {
+	case u.fromMain:
+		return "main"
+	case u.who == "":
+		return "you"
 	}
-	return append([]string{userPrefixStyle.Render(header)}, messageBandLines(u.text, width)...)
+	return u.who
+}
+
+func (u *userItem) attachesUp() bool { return u.continued }
+
+func (u *userItem) render(width int) []string {
+	if u.continued {
+		return bandLines(highlightSlashCommands(u.text), width, plainStyle, "  ")
+	}
+	return append([]string{userPrefixStyle.Render(u.speaker())}, messageBandLines(u.text, width)...)
 }
 
 // A command opens a word; matching a trailing slash lets paths like /usr/local be skipped.
@@ -207,19 +218,18 @@ func highlightSlashCommands(text string) string {
 }
 
 func messageBandLines(text string, width int) []string {
-	return bandLines(highlightSlashCommands(text), width, plainStyle)
+	return bandLines(highlightSlashCommands(text), width, plainStyle, "> ")
 }
 
 func pendingBandLines(text string, width int) []string {
-	return bandLines(text, width, dimStyle)
+	return bandLines(text, width, dimStyle, "> ")
 }
 
 // paintBackground, not a lipgloss background, so the band outlasts a /command's reset.
-func bandLines(text string, width int, fg lipgloss.Style) []string {
+func bandLines(text string, width int, fg lipgloss.Style, prefix string) []string {
 	w := max(width, 4)
 	bg := bandSGR()
 	var out []string
-	prefix := "> "
 	for line := range strings.SplitSeq(text, "\n") {
 		for wrapped := range strings.SplitSeq(ansi.Wrap(line, w-2, ""), "\n") {
 			out = append(out, paintBackground(fg.Render(prefix+wrapped), bg, w))
@@ -395,6 +405,8 @@ type assistantItem struct {
 	rendered  string
 	streaming bool
 	dotOff    bool
+	// headless replies continue a turn whose model line is already shown.
+	headless bool
 }
 
 func (a *assistantItem) render(int) []string {
@@ -402,7 +414,10 @@ func (a *assistantItem) render(int) []string {
 	if body == "" {
 		body = a.raw
 	}
-	out := []string{aiPrefixStyle.Render(a.model)}
+	var out []string
+	if !a.headless {
+		out = append(out, aiPrefixStyle.Render(a.model))
+	}
 	lead := stepDot(plainStyle, a.streaming && a.dotOff) + " "
 	for line := range strings.SplitSeq(body, "\n") {
 		out = append(out, lead+line)
@@ -501,7 +516,7 @@ func formatThinkingDuration(d time.Duration) string {
 	return fmt.Sprintf("%dm %ds", int(d.Minutes()), int(d.Seconds())%60)
 }
 
-// turnHeaderItem heads a turn that opens with a tool call, so its blocks never read as the user's.
+// turnHeaderItem heads a turn that opens with a thought or a tool call, so its blocks never read as the user's.
 type turnHeaderItem struct{ model string }
 
 func (h *turnHeaderItem) render(int) []string { return []string{aiPrefixStyle.Render(h.model)} }

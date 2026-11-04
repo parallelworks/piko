@@ -125,8 +125,8 @@ func TestFSClaudeModelShowsItsNameInStatusLineAndReplies(t *testing.T) {
 	}
 	m.cur().openTurnHeader()
 	m.appendStreamTo(m.cur(), "Fixed the parser.")
-	if text := rootTranscriptText(m); strings.Count(text, "Opus 5.5") != 2 || strings.Contains(text, "claude-code/") {
-		t.Fatalf("transcript %q, want the turn header and the reply under the model's name", text)
+	if text := rootTranscriptText(m); strings.Count(text, "Opus 5.5") != 1 || strings.Contains(text, "claude-code/") {
+		t.Fatalf("transcript %q, want one model line heading the turn, by its name", text)
 	}
 }
 
@@ -7938,4 +7938,50 @@ func historyTexts(hist []InputEntry) []string {
 		out[i] = e.Text
 	}
 	return out
+}
+
+func TestFSTurnShowsTheModelOnceAboveItsFirstThought(t *testing.T) {
+	agent := &stubAgent{modelName: "Opus 5.5"}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 100, 24)
+	m.cur().items = append(m.cur().items, &userItem{text: "why?"})
+	m = runTools(t, m)
+	m.appendReasoningTo(m.cur(), "Weighing it.")
+	m.finalizeThinkingFor(m.cur())
+	for _, msg := range []tea.Msg{agentToolStartMsg{Name: "ReadFile", Args: `{"path":"a.ts"}`}, agentToolEndMsg{Name: "ReadFile", Result: "x"}} {
+		next, _ := m.Update(msg)
+		m = next.(FSModel)
+	}
+	m.appendStreamTo(m.cur(), "Because.")
+	live := rootTranscriptText(m)
+
+	replayed := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 100, 24)
+	replayed.seedHistory([]HistoryItem{
+		{Kind: "user", Text: "why?"},
+		{Kind: "thinking", Text: "Weighing it."},
+		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"a.ts"}`},
+		{Kind: "tool_result", Text: "     1\tx\n"},
+		{Kind: "assistant", Text: "Because."},
+	})
+	replayed.rebuild()
+
+	for name, text := range map[string]string{"live": live, "replayed": rootTranscriptText(replayed)} {
+		header, thought := strings.Index(text, "Opus 5.5"), strings.Index(text, "∴")
+		if strings.Count(text, "Opus 5.5") != 1 || header < 0 || thought < header {
+			t.Errorf("%s transcript %q, want one model line, above the thought", name, text)
+		}
+	}
+}
+
+func TestFSBackToBackMessagesNameTheirAuthorOnce(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{}}), 100, 24)
+	m.seedHistory([]HistoryItem{
+		{Kind: "user", Text: "this isn't a product decision"},
+		{Kind: "user", Text: "how would we make this general?"},
+		{Kind: "user", Text: "check the billing service", FromMain: true},
+	})
+	m.rebuild()
+	text := rootTranscriptText(m)
+	if strings.Count(text, "you\n") != 1 || strings.Count(text, "main\n") != 1 {
+		t.Fatalf("transcript %q, want one name over the two messages in a row and its own over main's", text)
+	}
 }
