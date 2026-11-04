@@ -191,6 +191,11 @@ func (e Event) APIFailure() bool {
 	return e.Type == "assistant" && len(e.Error) > 0 && string(e.Error) != "null"
 }
 
+// APIRetry reports Claude Code announcing a retry of a failed request; ErrorStatus is zero for a dropped connection.
+func (e Event) APIRetry() bool {
+	return e.Type == "system" && e.Subtype == "api_retry"
+}
+
 func (e *Event) UnmarshalJSON(data []byte) error {
 	type wireEvent Event
 	frame := struct {
@@ -492,7 +497,7 @@ func streamCLI(ctx context.Context, cfg Config, args []string, input io.Reader, 
 			streamErr = fmt.Errorf("decode Claude Code event: %w", err)
 			break
 		}
-		if cfg.MaxRetries != nil && event.Type == "system" && event.Subtype == "api_retry" &&
+		if cfg.MaxRetries != nil && event.APIRetry() &&
 			(event.Attempt > max(0, *cfg.MaxRetries) || event.MaxRetries > max(0, *cfg.MaxRetries) || event.Attempt < 0 || event.RetryDelayMS < 0) {
 			streamErr = errors.New("Claude Code exceeded PW's request retry policy. Check Claude Code's managed retry settings before continuing")
 			break

@@ -19,7 +19,7 @@ import (
 )
 
 func TestClaudeRequestRetrySettings(t *testing.T) {
-	for _, kind := range []string{"conversation", "reviewer", "helper"} {
+	for _, kind := range []string{"conversation", "reviewer", "helper", "naming", "compaction"} {
 		t.Run(kind, func(t *testing.T) {
 			a, _ := claudeCompletionAgent(t)
 			t.Setenv("CLAUDE_CODE_MAX_RETRIES", "300")
@@ -37,6 +37,19 @@ func TestClaudeRequestRetrySettings(t *testing.T) {
 				_, err := (promptCompleter{agent: a}).Complete(t.Context(), "", "verify")
 				require.NoError(t, err)
 				want = "0"
+			case "naming":
+				_, err := a.generateName(t.Context(), "inspect", a.usageRecorder(t.Context(), "naming"))
+				require.NoError(t, err)
+				want = strconv.Itoa(helperConnectionRetries)
+			case "compaction":
+				for range 6 {
+					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: strings.Repeat("old conversation ", 50)})
+					a.appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: "some work"})
+				}
+				_, compacted, err := a.compactConversation(t.Context(), "manual", "")
+				require.NoError(t, err)
+				require.True(t, compacted)
+				want = strconv.Itoa(helperConnectionRetries)
 			default:
 				_, err := a.RunTurn(t.Context(), "inspect")
 				require.NoError(t, err)
@@ -161,6 +174,47 @@ func TestNativeClaudeAgentRetryPolicy(t *testing.T) {
 				require.Zero(t, output)
 				require.Empty(t, a.snapshotMessages())
 			}
+		})
+	}
+}
+
+func TestNativeClaudeNamingRetriesOnlyConnections(t *testing.T) {
+	for _, scenario := range []string{"disconnect", "server error"} {
+		t.Run(scenario, func(t *testing.T) {
+			var requests atomic.Int32
+			a := nativeClaudeAgent(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/messages" {
+					_, _ = fmt.Fprint(w, `{"input_tokens":10}`)
+					return
+				}
+				n := requests.Add(1)
+				if n == 2 {
+					writeClaudeModelResponse(t, w, map[string]any{"type": "text", "text": "done"}, "end_turn", n, nil)
+					return
+				}
+				if scenario == "disconnect" {
+					connection, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					_ = connection.Close()
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Retry-After", "0")
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = fmt.Fprint(w, `{"type":"error","error":{"type":"api_error","message":"synthetic provider failure"}}`)
+			})
+			name, err := a.generateName(t.Context(), "inspect", a.usageRecorder(t.Context(), "naming"))
+			if scenario == "disconnect" {
+				require.NoError(t, err)
+				require.Equal(t, "done", name)
+				require.EqualValues(t, 2, requests.Load())
+				return
+			}
+			require.ErrorContains(t, err, "HTTP 500")
+			require.EqualValues(t, 1, requests.Load())
 		})
 	}
 }

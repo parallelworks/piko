@@ -3,11 +3,14 @@ package code
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
+
+var helperConnectionRetries = parallelworks.DefaultRetryConfig().MaxRetries
 
 type completionSettings struct {
 	client     *parallelworks.Client
@@ -33,7 +36,8 @@ func (a *Agent) completionSettings(model string) completionSettings {
 	return settings
 }
 
-func claudeCompletion(ctx context.Context, settings completionSettings, effort string, messages []parallelworks.ChatMessage, onProgress func()) StreamResult {
+// connectionRetries matches parallelworks.WithStreamRetry, which never retries an HTTP error.
+func claudeCompletion(ctx context.Context, settings completionSettings, effort string, messages []parallelworks.ChatMessage, onProgress func(), connectionRetries int) StreamResult {
 	if err := checkTurnInference(ctx); err != nil {
 		return StreamResult{Err: err}
 	}
@@ -61,7 +65,7 @@ func claudeCompletion(ctx context.Context, settings completionSettings, effort s
 	}
 	cfg.Model, cfg.Effort = strings.TrimPrefix(settings.model, claudeModelPrefix), effort
 	cfg.Workspace = settings.workspace
-	cfg.MaxRetries = new(0)
+	cfg.MaxRetries = new(connectionRetries)
 	cfg.SystemPrompt = strings.Join(system, "\n\n")
 	var text strings.Builder
 	var result StreamResult
@@ -71,6 +75,9 @@ func claudeCompletion(ctx context.Context, settings completionSettings, effort s
 		}
 		if event.APIFailure() {
 			return nil
+		}
+		if event.APIRetry() && event.ErrorStatus > 0 {
+			return fmt.Errorf("Claude helper request failed (HTTP %d)", event.ErrorStatus)
 		}
 		if event.Type == "assistant" {
 			for _, block := range event.Message.Content {

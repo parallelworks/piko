@@ -25,7 +25,7 @@ func (p promptCompleter) complete(ctx context.Context, model, prompt string, onP
 	recorder := a.usageRecorder(ctx, "hook")
 	messages := []parallelworks.ChatMessage{{Role: "user", Content: prompt}}
 	if isClaudeModel(model) {
-		result := claudeCompletion(ctx, settings, "", messages, onProgress)
+		result := claudeCompletion(ctx, settings, "", messages, onProgress, 0)
 		recorder.record(model, result, messages, nil)
 		return result.Content, result.Err
 	}

@@ -75,7 +75,7 @@ func TestClaudeCompletionCapturesAccountAndModelTogether(t *testing.T) {
 	_, err := claudecode.AccountConfig("personal", true)
 	require.NoError(t, err)
 	a.changeTurnSettings(serverapi.SessionSettingsPatch{Model: new("claude-code/opus"), ClaudeAccount: new("personal")})
-	result := claudeCompletion(t.Context(), captured, "low", []parallelworks.ChatMessage{{Role: "system", Content: "helper policy"}, {Role: "user", Content: "helper request"}}, nil)
+	result := claudeCompletion(t.Context(), captured, "low", []parallelworks.ChatMessage{{Role: "system", Content: "helper policy"}, {Role: "user", Content: "helper request"}}, nil, 0)
 	require.NoError(t, result.Err)
 	data, err := os.ReadFile(logPath)
 	require.NoError(t, err)
@@ -156,7 +156,7 @@ func TestClaudeHelperRejectsUnsupportedContentBeforeInference(t *testing.T) {
 		{Role: "user", Content: []map[string]string{{"type": "image"}}},
 		{Role: "user", Content: "text", ToolCalls: []parallelworks.ToolCall{{Function: parallelworks.FunctionCall{Name: "Bash"}}}},
 	} {
-		result := claudeCompletion(t.Context(), a.completionSettings(""), "", []parallelworks.ChatMessage{message}, nil)
+		result := claudeCompletion(t.Context(), a.completionSettings(""), "", []parallelworks.ChatMessage{message}, nil, 0)
 		require.Error(t, result.Err)
 	}
 	_, err := os.Stat(logPath)
@@ -181,6 +181,35 @@ func TestClaudeNamingAndRecapUseIsolatedInference(t *testing.T) {
 			require.NoError(t, err)
 			require.Contains(t, string(data), "Claude subscription parity")
 			require.Empty(t, a.snapshotMessages())
+		})
+	}
+}
+
+func TestClaudeHelpersRetryConnectionsLikeNativeHelpers(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		helper string
+		err    string
+	}{
+		{name: "naming retries a dropped connection", helper: "naming"},
+		{name: "naming fails on an HTTP error", status: 500, helper: "naming", err: "HTTP 500"},
+		{name: "goal check never retries", helper: "goal", err: "retry policy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := claudeCompletionAgent(t)
+			t.Setenv("PW_CLAUDE_COMPLETION_EVENTS", fmt.Sprintf(`{"type":"system","subtype":"api_retry","attempt":1,"max_retries":%d,"retry_delay_ms":1,"error_status":%d}`, helperConnectionRetries, tc.status))
+			var err error
+			if tc.helper == "naming" {
+				_, err = a.generateName(t.Context(), "complete Claude subscription parity", a.usageRecorder(t.Context(), "naming"))
+			} else {
+				_, err = promptCompleter{agent: a}.complete(t.Context(), "haiku", "check the work", nil)
+			}
+			if tc.err == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.err)
+			}
 		})
 	}
 }

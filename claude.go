@@ -963,7 +963,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			return nil
 		default:
 		}
-		if event.Type == "system" && event.Subtype == "api_retry" {
+		if event.APIRetry() {
 			failure := "Claude connection failed"
 			if event.ErrorStatus > 0 {
 				failure = fmt.Sprintf("Claude request failed (HTTP %d)", event.ErrorStatus)

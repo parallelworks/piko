@@ -251,6 +251,9 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 			_ = json.NewEncoder(f).Encode(map[string]string{"profile": os.Getenv("CLAUDE_CONFIG_DIR"), "prompt": string(prompt), "system": string(system), "model": flag("--model"), "effort": flag("--effort")})
 			_ = f.Close()
 		}
+		if events := os.Getenv("PW_CLAUDE_COMPLETION_EVENTS"); events != "" {
+			fmt.Println(events)
+		}
 		text := os.Getenv("PW_CLAUDE_COMPLETION_REPLY")
 		if text == "" {
 			text = "helper reply"

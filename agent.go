@@ -2618,7 +2618,7 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 	var complete func(context.Context, []parallelworks.ChatMessage) StreamResult
 	if isClaudeModel(model) {
 		complete = func(ctx context.Context, messages []parallelworks.ChatMessage) StreamResult {
-			return claudeCompletion(ctx, settings, "", messages, nil)
+			return claudeCompletion(ctx, settings, "", messages, nil, helperConnectionRetries)
 		}
 	}
 	compacted, summary, omittedSkills, _, err := CompactMessages(
