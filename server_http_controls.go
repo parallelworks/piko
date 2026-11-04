@@ -315,12 +315,16 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if remote && mutatesStandingGrants(name, input.Body.Args) {
 			return nil, problems.StandingGrant.Newf("/%s %s changes standing permissions and cannot run from a remote origin", name, input.Body.Args)
 		}
+		model, account := ls.agent.Model(), ls.agent.ClaudeAccount()
 		output, err := ls.runCommand(ctx, ls.agent, name, input.Body.Args, remote)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
 		ls.announceSkillsChange(name, input.Body.Args)
 		ls.maybeEmitState()
+		if ls.agent.Model() != model || ls.agent.ClaudeAccount() != account {
+			ls.loadModelMetadata()
+		}
 		return &commandOutput{Body: serverapi.CommandResponse{Output: output}}, nil
 	})
 

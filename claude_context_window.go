@@ -46,17 +46,38 @@ func (a *Agent) seedClaudeContextWindow() {
 	}
 }
 
-// resolveClaudeContextWindow asks Claude Code for a window it never reported, once per model, so the first turn sizes compaction against it.
+// resolveClaudeContextWindow asks Claude Code for a window it never reported, once per model, so the status and the first turn's compaction use it.
 func (a *Agent) resolveClaudeContextWindow(ctx context.Context) {
-	a.seedClaudeContextWindow()
-	model, account := a.Model(), a.ClaudeAccount()
-	a.modelMetadataMu.Lock()
-	if a.apiContextWindow > 0 || a.contextRefreshModel == model && a.contextRefreshTried {
+	var account, model string
+	for {
+		a.seedClaudeContextWindow()
+		account = a.ClaudeAccount()
+		a.modelMetadataMu.Lock()
+		model = a.Model()
+		pending := a.claudeContextLookup
+		if !isClaudeModel(model) || a.apiContextWindow > 0 || pending == nil && a.contextRefreshModel == model && a.contextRefreshTried {
+			a.modelMetadataMu.Unlock()
+			return
+		}
+		if pending == nil {
+			break
+		}
 		a.modelMetadataMu.Unlock()
-		return
+		select {
+		case <-ctx.Done():
+			return
+		case <-pending:
+		}
 	}
-	a.contextRefreshModel, a.contextRefreshTried = model, true
+	done := make(chan struct{})
+	a.claudeContextLookup, a.contextRefreshModel, a.contextRefreshTried = done, model, true
 	a.modelMetadataMu.Unlock()
+	defer func() {
+		a.modelMetadataMu.Lock()
+		a.claudeContextLookup = nil
+		a.modelMetadataMu.Unlock()
+		close(done)
+	}()
 	cfg, err := claudecode.AccountConfig(account, false)
 	if err != nil {
 		return

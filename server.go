@@ -1078,6 +1078,10 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	metaCtx, cancelMeta := context.WithTimeout(ls.ctx, unknownContextRefreshTimeout)
 	agent.ensureModelMetadata(metaCtx)
 	cancelMeta()
+	// Asking Claude Code takes seconds, longer than adoption should wait.
+	if isClaudeModel(agent.Model()) {
+		ls.loadModelMetadata()
+	}
 	// `pw code --remote` is the owner turning remote control on, as /rc and a
 	// --remote resume (a settings patch) are.
 	s.tunnel.nudge(!remote && req.RemoteControl != nil && *req.RemoteControl)
@@ -1094,6 +1098,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 func (ls *liveSession) loadModelMetadata() {
 	go func() {
 		ls.agent.ensureModelMetadata(ls.ctx)
+		ls.agent.resolveClaudeContextWindow(ls.ctx)
 		ls.maybeEmitState()
 	}()
 }
@@ -1905,6 +1910,9 @@ func (ls *liveSession) lockSettled() {
 		ls.mu.Unlock()
 		ls.agent.applyTurnSettings(p)
 		ls.maybeEmitState()
+		if p.Model != nil || p.ClaudeAccount != nil {
+			ls.loadModelMetadata()
+		}
 		ls.mu.Lock()
 	}
 }

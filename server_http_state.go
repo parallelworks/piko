@@ -177,7 +177,7 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 			return nil, mapSessionErr(err)
 		}
 		state := ls.maybeEmitState()
-		if input.Body.Model != nil {
+		if input.Body.Model != nil || input.Body.ClaudeAccount != nil {
 			ls.loadModelMetadata()
 		}
 		return &stateOutput{Body: state}, nil

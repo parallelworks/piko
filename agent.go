@@ -308,6 +308,7 @@ type Agent struct {
 	contextRefreshAfter time.Time           // retry point when cold provider discovery returned an unknown active window
 	contextRefreshModel string
 	contextRefreshTried bool
+	claudeContextLookup chan struct{} // closed when the running Claude window lookup ends, so a turn can wait for it
 	providerUsageModels map[string]providerUsageTarget
 	modelAllocations    map[string]string
 	modelMetadataMu     sync.RWMutex

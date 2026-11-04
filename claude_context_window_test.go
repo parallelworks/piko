@@ -1,14 +1,17 @@
 package code
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/internal/testwait"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/require"
 )
@@ -83,4 +86,50 @@ func TestClaudeResultWindowIsReusedByLaterSessions(t *testing.T) {
 	next := NewAgent(AgentConfig{Model: a.Model(), ClaudeAccount: "work", Workspace: t.TempDir()})
 	t.Cleanup(func() { next.Close(t.Context()) })
 	require.EqualValues(t, 200_000, next.platformContextWindow())
+}
+
+func TestClaudeSessionReportsItsContextWindowBeforeAnyTurn(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	t.Setenv("PW_CLAUDE_CONTEXT_WINDOW", "1000000")
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/sonnet"}, false, false)
+	require.NoError(t, err)
+	testwait.For(t, "the opened session to report Claude's window", func() bool { return ls.agent.platformContextWindow() == 1_000_000 })
+	require.Contains(t, ls.agent.UsageStatusLine(), "/1.0M ctx")
+
+	runner := rig.runner(t, ls.id)
+	t.Setenv("PW_CLAUDE_CONTEXT_WINDOW", "200000")
+	runner.SetModel("claude-code/opus")
+	testwait.For(t, "a model picked in the picker to report its window", func() bool { return ls.agent.platformContextWindow() == 200_000 })
+
+	t.Setenv("PW_CLAUDE_CONTEXT_WINDOW", "400000")
+	_, err = runner.HandleSlashCommand(t.Context(), "model", "haiku")
+	require.NoError(t, err)
+	testwait.For(t, "a model typed with /model to report its window", func() bool { return ls.agent.platformContextWindow() == 400_000 })
+
+	startTestTurn(ls)
+	runner.SetModel("claude-code/claude-opus-5")
+	t.Setenv("PW_CLAUDE_CONTEXT_WINDOW", "500000")
+	ls.finishTurn()
+	testwait.For(t, "a model held for the turn's end to report its window", func() bool { return ls.agent.platformContextWindow() == 500_000 })
+}
+
+func TestClaudeContextLookupWaitEndsWithTheTurn(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	require.Zero(t, a.platformContextWindow())
+	a.modelMetadataMu.Lock()
+	a.claudeContextLookup = make(chan struct{})
+	a.modelMetadataMu.Unlock()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	returned := make(chan struct{})
+	go func() {
+		a.resolveClaudeContextWindow(ctx)
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a canceled turn kept waiting for another window lookup")
+	}
 }

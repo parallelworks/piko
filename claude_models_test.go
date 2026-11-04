@@ -22,6 +22,10 @@ func TestClaudeModelsFromDaemon(t *testing.T) {
 	installClaudeTestBinary(t)
 	countFile := filepath.Join(t.TempDir(), "discoveries")
 	t.Setenv("PW_CLAUDE_MODELS_COUNT", countFile)
+	// A known window keeps the session's window lookup out of the discovery count.
+	if err := claudecode.RecordContextWindow("", "default", 200_000); err != nil {
+		t.Fatal(err)
+	}
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default"}, false, false)
 	if err != nil {
 		t.Fatal(err)
@@ -108,6 +112,9 @@ func TestClaudeSessionNamesItsModelFromTheDaemonCatalog(t *testing.T) {
 	// The launch picker loads the catalog before any session exists.
 	launch := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: "native"}, rig.ws, false)
 	if _, err := launch.LocalModels(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := claudecode.RecordContextWindow("", "default", 200_000); err != nil {
 		t.Fatal(err)
 	}
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default"}, false, false)
