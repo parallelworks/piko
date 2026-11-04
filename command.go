@@ -162,7 +162,7 @@ func init() {
 	Cmd.Flags().StringVar(&flagBackend, "backend", "", "Session backend: native (default; ACTIVATE or locally configured inference servers) or claude-code (uses a local Claude subscription login)")
 	Cmd.Flags().StringVar(&flagEffort, "effort", "", "Reasoning effort: default, none, minimal, low, medium, high, xhigh, or max (support varies by model)")
 	Cmd.Flags().StringVar(&flagAllocation, "allocation", "", "Budget allocation name (required for org provider models)")
-	Cmd.Flags().StringVarP(&flagPrompt, "prompt", "p", "", "Run one prompt non-interactively and exit; approvals are auto-denied, and the saved model and allocation apply when none is given")
+	Cmd.Flags().StringVarP(&flagPrompt, "prompt", "p", "", "Run one prompt non-interactively and exit; approvals are denied (in auto mode, the auto-reviewer answers them), and the saved model and allocation apply when none is given")
 	Cmd.Flags().StringVarP(&flagWorkspace, "workspace", "w", "", "Workspace root directory (default: current directory)")
 	Cmd.Flags().StringVar(&flagPermissionMode, "permission-mode", "", "Permission mode: read-only, accept-edits, auto, bypass-permissions, plan (default: the saved mode, else accept-edits)")
 	Cmd.Flags().BoolVar(&flagSkipPermissions, "dangerously-skip-permissions", false, "Start in bypass-permissions mode and keep it in the shift+tab cycle; every tool call runs without asking")
@@ -393,7 +393,7 @@ func run(cmd *cobra.Command, args []string) error {
 	// withBuiltInAgentDefs drops a "fork" definition for every caller; only an
 	// interactive run can tell the author about it.
 	if _, ok := agentTypes["fork"]; ok {
-		fmt.Fprintln(os.Stderr, `Warning: ignoring agent definition "fork": the name is reserved for the builtin conversation fork`)
+		fmt.Fprintln(os.Stderr, `Warning: ignoring agent definition "fork": the name is reserved for the builtin /subtask agent`)
 	}
 	agentTypes = withBuiltInAgentDefs(agentTypes)
 	mainAgentDef = nil

@@ -70,7 +70,7 @@ func builtInAgentDefs() map[string]AgentDef {
 func withBuiltInAgentDefs(custom map[string]AgentDef) map[string]AgentDef {
 	defs := builtInAgentDefs()
 	maps.Copy(defs, custom)
-	// "fork" names the builtin conversation fork, which is resolved before agent
+	// "fork" names the builtin /subtask agent, which is resolved before agent
 	// types are consulted: a definition by that name would be advertised and then
 	// silently skipped at spawn, dropping every restriction it declares.
 	delete(defs, "fork")

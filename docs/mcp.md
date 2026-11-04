@@ -78,8 +78,10 @@ it with `--allowedTools`:
 pw code --allowedTools mcp__example__sample_tool -m <model>
 ```
 
-MCP tools are denied in `read-only` and `plan` modes, and run without prompting in
-`bypass-permissions` mode.
+An allow rule pre-approves a matching MCP tool in every mode except `plan`, including
+`read-only` (remote turns don't use allow rules). Without one, MCP tools are denied in `read-only` and `plan` modes, ask before each
+call in `accept-edits`, are answered by the auto-mode reviewer in `auto`, and run without
+prompting in `bypass-permissions` mode.
 
 ## Prompts as commands
 
@@ -114,7 +116,7 @@ an `npx`/`uvx` server downloading packages on first run, still comes online with
 available immediately; very slow servers light up once they connect.
 
 Run **`/mcp`** in the interactive TUI at any time to see each configured server's status (connected,
-connecting, or failed) and the tools it exposes.
+connecting, failed, or disabled) and the tools it exposes.
 
 In one-shot mode (`--prompt`), there is only a single turn, so servers connect synchronously before
 it runs — otherwise their tools wouldn't be ready in time.

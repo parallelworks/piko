@@ -40,15 +40,17 @@ Hooks are read from these files, from **lowest to highest priority**:
 |---|---|---|
 | 1 (lowest) | `~/.config/agents/settings.json` | user (vendor-neutral) |
 | 2 | `~/.config/pw/code.json` | user |
-| 3 | `<workspace>/.mcp.json` | project (cross-tool MCP file) |
-| 4 | `<workspace>/.agents/settings.json` | project |
-| 5 (highest) | `<repository>/.agents/settings.local.json` | local, git-ignored, shared by the repository's worktrees |
+| 3 | `<workspace>/.agents/settings.json` | project |
+| 4 (highest) | `<repository>/.agents/settings.local.json` | local, git-ignored, shared by the repository's worktrees |
 
 The pw-specific user file is `~/.config/pw/code.json`. On first access it is seeded from the
 vendor-neutral `~/.config/agents/settings.json` (or, older still, the `code` key of
 `~/.config/pw/settings.json`). For most settings only `code.json` is read after that seed, but
 hooks (plus `disableAllHooks` and `allowedEnvVars`) are always read live from the vendor-neutral
 file too, so a hooks block kept there keeps working.
+
+`<workspace>/.mcp.json` is not a hooks layer: pw code reads only `mcpServers` from it, so a
+`hooks` block there is ignored.
 
 **Hooks are additive across all layers** — every layer's hooks for an event run; higher-priority
 layers do not replace lower ones. Priority only decides the order hooks are listed in and which
@@ -92,7 +94,10 @@ User-level hooks are always active and never need trusting.
 
 Every payload carries a common envelope — `session_id`, `transcript_path`, `cwd`,
 `hook_event_name`, `permission_mode` — plus the event-specific fields (Claude Code's exact
-snake_case names).
+snake_case names). `permission_mode` is one of `readOnly`, `acceptEdits`, `auto`,
+`bypassPermissions`, or `plan`. A `PermissionDenied` payload's `denial_source` says who denied
+the call: `hook`, `mode`, `user`, `auto` (the auto-mode reviewer), or `unattended` (nobody could
+answer the prompt, as in a `-p` run).
 
 ### Blocking and rewriting
 
@@ -121,9 +126,9 @@ events parse and list but never fire yet — the feature they depend on does not
 | `SessionEnd` | The session ends | `reason` | | active |
 | `Setup` | pw code runs an init/maintenance mode | `trigger` | | **dormant** — needs an init/maintenance mode |
 | `UserPromptSubmit` | The user submits a prompt | | ✅ | active |
-| `UserPromptExpansion` | A custom command expands into a prompt | `command` | ✅ | active |
+| `UserPromptExpansion` | A custom command expands into a prompt | `command_name` | ✅ | active |
 | `Stop` | Right before the agent concludes its response | | ✅ | active |
-| `StopFailure` | A turn ends in an error | `error_type` | | active |
+| `StopFailure` | A turn ends in an error | `error` | | active |
 | `PreToolUse` | Before tool execution | `tool_name` | ✅ | active |
 | `PostToolUse` | After tool execution | `tool_name` | ✅ | active |
 | `PostToolUseFailure` | After a tool call fails | `tool_name` | | active |
