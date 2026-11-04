@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -195,14 +196,20 @@ func (out *ImageOutput) Write(p []byte) (int, error) {
 }
 
 func (out *ImageOutput) encode(place imagePlacement) string {
-	scaled := image.NewNRGBA(image.Rectangle{Max: place.pixels})
-	draw.ApproxBiLinear.Scale(scaled, scaled.Bounds(), place.item.bitmap, place.item.bitmap.Bounds(), draw.Src, nil)
-	top := min(place.skip*place.cellHeight, scaled.Bounds().Dy())
-	bottom := min((place.skip+place.rows)*place.cellHeight, scaled.Bounds().Dy())
+	pixels := place.pixels
+	if out.protocol == graphicsITerm {
+		pixels = place.item.itermSize(place.pixels)
+	}
+	scaled := scaleBitmap(place.item.bitmap, pixels)
+	top, bottom := place.skip*place.cellHeight, (place.skip+place.rows)*place.cellHeight
+	if pixels != place.pixels {
+		top, bottom = top*pixels.Y/place.pixels.Y, bottom*pixels.Y/place.pixels.Y
+	}
+	top, bottom = min(top, pixels.Y), min(bottom, pixels.Y)
 	if bottom <= top {
 		return ""
 	}
-	cropped := scaled.SubImage(image.Rect(0, top, scaled.Bounds().Dx(), bottom))
+	cropped := scaled.SubImage(image.Rect(0, top, pixels.X, bottom))
 	var payload bytes.Buffer
 	switch out.protocol {
 	case graphicsKitty:
@@ -225,4 +232,31 @@ func (out *ImageOutput) encode(place imagePlacement) string {
 			base64.StdEncoding.EncodeToString(payload.Bytes()))
 	}
 	return payload.String()
+}
+
+func scaleBitmap(bitmap image.Image, size image.Point) *image.NRGBA {
+	scaled := image.NewNRGBA(image.Rectangle{Max: size})
+	draw.ApproxBiLinear.Scale(scaled, scaled.Bounds(), bitmap, bitmap.Bounds(), draw.Src, nil)
+	return scaled
+}
+
+// iTerm2 cuts an OSC at 1MiB of unparsed data and prints the rest as text; base64 of this stays well under it.
+const itermMaxPNGBytes = 512 * 1024
+
+// itermSize is the largest size up to pixels whose whole PNG fits itermMaxPNGBytes, so every crop keeps one sharpness.
+func (im *imageItem) itermSize(pixels image.Point) image.Point {
+	if im.itermFrom == pixels {
+		return im.itermFit
+	}
+	fit := pixels
+	for fit.X > 1 || fit.Y > 1 {
+		var payload bytes.Buffer
+		if err := png.Encode(&payload, scaleBitmap(im.bitmap, fit)); err != nil || payload.Len() <= itermMaxPNGBytes {
+			break
+		}
+		scale := 0.9 * math.Sqrt(float64(itermMaxPNGBytes)/float64(payload.Len()))
+		fit = image.Pt(max(1, int(float64(fit.X)*scale)), max(1, int(float64(fit.Y)*scale)))
+	}
+	im.itermFrom, im.itermFit = pixels, fit
+	return fit
 }

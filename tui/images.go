@@ -25,6 +25,8 @@ type imageItem struct {
 	cols   int
 	rows   int
 	pixels image.Point
+	// itermFrom and itermFit cache itermSize; only encode touches them, under the output lock.
+	itermFrom, itermFit image.Point
 }
 
 func newImageItem(data []byte) *imageItem {

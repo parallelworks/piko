@@ -2,10 +2,12 @@ package tui
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"math/rand/v2"
 	"regexp"
 	"strings"
 	"testing"
@@ -269,4 +271,31 @@ func TestImagePreviewSmallWindow(t *testing.T) {
 		require.LessOrEqual(t, p.x+p.cols, m.width)
 		require.LessOrEqual(t, p.y+p.rows, m.transcript.vp.Height())
 	}
+}
+
+func TestITermImageStaysUnderTheTerminalsSequenceLimit(t *testing.T) {
+	noise := image.NewNRGBA(image.Rect(0, 0, 640, 480))
+	_, _ = rand.NewChaCha8([32]byte{}).Read(noise.Pix)
+	out := &ImageOutput{protocol: graphicsITerm}
+	item := &imageItem{bitmap: noise, id: 1}
+	bounds := func(place imagePlacement) image.Rectangle {
+		encoded := out.encode(place)
+		require.Less(t, len(encoded), 1<<20, "iTerm2 prints the rest of a longer sequence as text")
+		header, body, ok := strings.Cut(strings.TrimSuffix(encoded, "\a"), ":")
+		require.True(t, ok)
+		require.Contains(t, header, fmt.Sprintf(";width=%d;height=%d", place.cols, place.rows))
+		data, err := base64.StdEncoding.DecodeString(body)
+		require.NoError(t, err)
+		require.Contains(t, header, fmt.Sprintf(";size=%d;", len(data)))
+		decoded, err := png.Decode(bytes.NewReader(data))
+		require.NoError(t, err)
+		return decoded.Bounds()
+	}
+
+	full := bounds(imagePlacement{item: item, pixels: image.Pt(640, 480), rows: 12, cols: 60, cellHeight: 40})
+	require.Less(t, full.Dx(), 640)
+	require.InDelta(t, 4.0/3, float64(full.Dx())/float64(full.Dy()), 0.02)
+	scrolled := bounds(imagePlacement{item: item, pixels: image.Pt(640, 480), skip: 6, rows: 6, cols: 60, cellHeight: 40})
+	require.Equal(t, full.Dx(), scrolled.Dx(), "a partly scrolled image keeps its resolution")
+	require.InDelta(t, full.Dy()/2, scrolled.Dy(), 1)
 }
