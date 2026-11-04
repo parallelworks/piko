@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,7 +25,7 @@ func TestCheckpointRewindsFilesAndConversation(t *testing.T) {
 	}
 	store := newCheckpointStore("20240101-000000-rewind", workspace)
 	messages := []parallelworks.ChatMessage{{Role: "system", Content: "system"}, {Role: "user", Content: "first"}}
-	if err := store.begin("change config", len(messages), nil, 0); err != nil {
+	if err := store.begin("change config", len(messages), "", nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.beforeWrite(path); err != nil {
@@ -36,7 +37,7 @@ func TestCheckpointRewindsFilesAndConversation(t *testing.T) {
 	store.end()
 	messages = append(messages, parallelworks.ChatMessage{Role: "assistant", Content: "done"})
 
-	checkpoints := store.list()
+	checkpoints := store.list(messages)
 	if len(checkpoints) != 1 || !checkpoints[0].HasChanges {
 		t.Fatalf("checkpoints = %+v", checkpoints)
 	}
@@ -58,7 +59,7 @@ func TestCheckpointRemovesCreatedFile(t *testing.T) {
 	workspace := t.TempDir()
 	path := filepath.Join(workspace, "new.txt")
 	store := newCheckpointStore("20240101-000000-created", workspace)
-	if err := store.begin("create file", 1, nil, 0); err != nil {
+	if err := store.begin("create file", 1, "", nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.beforeWrite(path); err != nil {
@@ -69,7 +70,7 @@ func TestCheckpointRemovesCreatedFile(t *testing.T) {
 	}
 	store.end()
 
-	checkpoint := store.list()[0]
+	checkpoint := store.list(checkpointTestHistory)[0]
 	_, _, _, restored, err := store.rewind(checkpoint.ID, serverapi.RewindCode, []parallelworks.ChatMessage{{Role: "system"}})
 	if err != nil {
 		t.Fatal(err)
@@ -90,7 +91,7 @@ func TestCheckpointPrunesUnreferencedBlobs(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := newCheckpointStore("20240101-000000-prune", workspace)
-	if err := store.begin("edit", 1, nil, 0); err != nil {
+	if err := store.begin("edit", 1, "", nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.beforeWrite(path); err != nil {
@@ -106,7 +107,7 @@ func TestCheckpointPrunesUnreferencedBlobs(t *testing.T) {
 	if err != nil || len(blobs) != 1 {
 		t.Fatalf("blobs before rewind = %d, %v", len(blobs), err)
 	}
-	checkpoint := store.list()[0]
+	checkpoint := store.list(checkpointTestHistory)[0]
 	if _, _, _, _, err := store.rewind(checkpoint.ID, serverapi.RewindCode, []parallelworks.ChatMessage{{Role: "system"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +190,7 @@ func TestCheckpointFilesAreOwnerOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := newCheckpointStore(NewSessionId(), workspace)
-	if err := store.begin("edit", 1, nil, 0); err != nil {
+	if err := store.begin("edit", 1, "", nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.beforeWrite(path); err != nil {
@@ -218,7 +219,7 @@ func TestCheckpointFilesAreOwnerOnly(t *testing.T) {
 	if err := os.Chmod(blob, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.begin("edit again", 2, nil, 0); err != nil {
+	if err := store.begin("edit again", 2, "", nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.beforeWrite(path); err != nil {
@@ -256,7 +257,7 @@ func TestCheckpointReplacesASymlinkedBlob(t *testing.T) {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 
-	if err := store.begin("edit", 1, nil, 0); err != nil {
+	if err := store.begin("edit", 1, "", nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.beforeWrite(path); err != nil {
@@ -337,7 +338,7 @@ func TestCheckpointReplacesADirectoryAtABlob(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := store.begin("edit", 1, nil, 0); err != nil {
+	if err := store.begin("edit", 1, "", nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.beforeWrite(path); err != nil {
@@ -402,7 +403,7 @@ func TestCheckpointReplacesADirectoryAtTheIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := store.begin("edit", 1, nil, 0); err != nil {
+	if err := store.begin("edit", 1, "", nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.beforeWrite(path); err != nil {
@@ -412,7 +413,7 @@ func TestCheckpointReplacesADirectoryAtTheIndex(t *testing.T) {
 	if info, err := os.Lstat(index); err != nil || !info.Mode().IsRegular() {
 		t.Fatalf("index = %v (%v), want a regular file", info, err)
 	}
-	if got := store.list(); len(got) != 1 || !got[0].HasChanges {
+	if got := store.list(checkpointTestHistory); len(got) != 1 || !got[0].HasChanges {
 		t.Errorf("checkpoints = %+v, want the one edit recorded", got)
 	}
 }
@@ -434,7 +435,7 @@ func TestCheckpointsOffIsReportedOnce(t *testing.T) {
 	var warnings []string
 	emit := turnEmitter{onWarning: func(s string) { warnings = append(warnings, s) }}
 	for range 2 {
-		store.startTurn(emit, "edit", 1, nil, 0)
+		store.startTurn(emit, "edit", 1, "", nil, 0)
 		store.end()
 	}
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "Checkpoints are off") {
@@ -448,7 +449,7 @@ func TestCheckpointsFollowTheSessionAfterClear(t *testing.T) {
 	a := &Agent{model: "test-model", workspace: t.TempDir(), sessionId: NewSessionId(), usage: &UsageTracker{},
 		engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil)}
 	a.checkpoints = newCheckpointStore(a.sessionId, a.workspace)
-	if err := a.checkpoints.begin("old", 1, nil, 0); err != nil {
+	if err := a.checkpoints.begin("old", 1, "", nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	a.checkpoints.end()
@@ -466,10 +467,10 @@ func TestCheckpointsFollowTheSessionAfterResume(t *testing.T) {
 	setTestHome(t)
 	a := NewAgent(AgentConfig{Model: "test-model", Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
 	store := a.checkpoints
-	if got := store.list(); got != nil {
+	if got := store.list(checkpointTestHistory); got != nil {
 		t.Fatalf("checkpoints before any session = %+v, want none", got)
 	}
-	if err := store.begin("no session", 1, nil, 0); err != nil {
+	if err := store.begin("no session", 1, "", nil, 0); err != nil {
 		t.Fatalf("begin without a session = %v, want checkpoints quietly off", err)
 	}
 
@@ -486,13 +487,13 @@ func assertCheckpointsFollow(t *testing.T, a *Agent, store *checkpointStore) {
 	if a.skillRuntime != nil && a.skillRuntime.sessionID != a.sessionId {
 		t.Errorf("skill activations record to %q, not the session %q", a.skillRuntime.sessionID, a.sessionId)
 	}
-	if got := a.checkpoints.list(); len(got) != 0 {
+	if got := a.checkpoints.list(checkpointTestHistory); len(got) != 0 {
 		t.Errorf("checkpoints after the switch = %+v, want none from the earlier session", got)
 	}
 	if a.checkpoints.warnedOff {
 		t.Error("the checkpoints-off warning was not reset for the new session")
 	}
-	if err := a.checkpoints.begin("new", 1, nil, 0); err != nil {
+	if err := a.checkpoints.begin("new", 1, "", nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	a.checkpoints.end()
@@ -503,7 +504,7 @@ func assertCheckpointsFollow(t *testing.T, a *Agent, store *checkpointStore) {
 	if !strings.Contains(dir, a.sessionId) {
 		t.Errorf("checkpoints dir = %s, want it under session %s", dir, a.sessionId)
 	}
-	if got := a.checkpoints.list(); len(got) != 1 || got[0].Prompt != "new" {
+	if got := a.checkpoints.list(checkpointTestHistory); len(got) != 1 || got[0].Prompt != "new" {
 		t.Errorf("checkpoints = %+v, want only the new session's", got)
 	}
 }
@@ -516,7 +517,7 @@ func TestCheckpointReadsLeaveTheTreeAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := store.list(); len(got) != 0 {
+	if got := store.list(checkpointTestHistory); len(got) != 0 {
 		t.Errorf("list of a new store = %v", got)
 	}
 	if got := store.retainedOrder("1"); got != nil {
@@ -552,3 +553,45 @@ func TestCheckpointReadsLeaveTheTreeAlone(t *testing.T) {
 		t.Errorf("rewind left the store dir at %v, %v; want it owner-only", info, err)
 	}
 }
+
+func TestCheckpointFindsItsTurnByMessage(t *testing.T) {
+	setTestHome(t)
+	store := newCheckpointStore("20240101-000000-anchor", t.TempDir())
+	messages := []parallelworks.ChatMessage{{Role: "system", Content: "system"}, {Role: "user", Content: "first"}, {Role: "assistant", Content: "calling"}, {Role: "tool", Content: "result"}, {Role: "user", Content: "second"}, {Role: "assistant", Content: "done"}}
+	markMessageId(&messages[1])
+	markMessageId(&messages[4])
+	if err := store.begin("second", 4, messageId(messages[4]), nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	store.end()
+	repaired := slices.Delete(slices.Clone(messages), 3, 4)
+	rewound, _, _, _, err := store.rewind(store.list(repaired)[0].ID, serverapi.RewindConversation, repaired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rewound) != 3 || rewound[len(rewound)-1].Content != "calling" {
+		t.Fatalf("a history that lost a message before the turn rewinds to %+v", rewound)
+	}
+}
+
+func TestCheckpointWithoutAMessageIdRefusesACompactedConversation(t *testing.T) {
+	setTestHome(t)
+	store := newCheckpointStore("20240101-000000-legacy", t.TempDir())
+	if err := store.begin("old", 1, "", nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	store.end()
+	compacted := []parallelworks.ChatMessage{{Role: "system", Content: "system"}, {Role: "user", Content: compactSummaryMarker + " summary"}, {Role: "user", Content: "later"}}
+	if !isCompactSummaryMessage(compacted[1]) {
+		t.Fatal("the fixture's summary is not recognized as one")
+	}
+	if got := store.list(compacted); len(got) != 0 {
+		t.Fatalf("a legacy checkpoint with no code was offered after a compaction: %+v", got)
+	}
+	id := store.list(checkpointTestHistory)[0].ID
+	if _, _, _, _, err := store.rewind(id, serverapi.RewindConversation, compacted); err == nil {
+		t.Fatal("a legacy index rewound a compacted conversation it can't place")
+	}
+}
+
+var checkpointTestHistory = []parallelworks.ChatMessage{{Role: "system", Content: "system"}, {Role: "user", Content: "first"}, {Role: "assistant", Content: "done"}}

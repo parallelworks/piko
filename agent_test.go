@@ -4447,3 +4447,66 @@ func TestSteerDuringFinalAnswerIsDeliveredAndReported(t *testing.T) {
 	require.Len(t, users, 2)
 	assert.Equal(t, serverapi.HistoryItem{Kind: "user", Text: "also check the tests"}, users[1])
 }
+
+func TestRewindFollowsCompaction(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(sseHandler(func(string) (int, string) {
+		return http.StatusOK, "data: {\"choices\":[{\"delta\":{\"content\":\"compact summary\"}}]}\n\ndata: [DONE]\n\n"
+	}))
+	defer srv.Close()
+	a := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "model", Workspace: t.TempDir()})
+	a.SetModelCatalog([]parallelworks.ModelEntry{{ID: "model"}})
+	messages := compactTestMessages(strings.Repeat("old context ", 100), 8)
+	for i := 1; i < len(messages); i++ {
+		messages[i].Content = fmt.Sprintf("%s%d", messages[i].Content, i)
+		if messages[i].Role == "user" {
+			markMessageId(&messages[i])
+		}
+	}
+	a.SetMessages(messages, nil)
+	a.sessionId = NewSessionId()
+	a.checkpoints = newCheckpointStore(a.sessionId, a.workspace)
+	path := filepath.Join(a.workspace, "main.go")
+	require.NoError(t, os.WriteFile(path, []byte("before"), 0o600))
+	require.NoError(t, a.checkpoints.begin("first", 1, messageId(messages[1]), nil, 0))
+	require.NoError(t, a.checkpoints.beforeWrite(path))
+	require.NoError(t, os.WriteFile(path, []byte("after"), 0o600))
+	a.checkpoints.end()
+	require.NoError(t, a.checkpoints.begin("second", 3, messageId(messages[3]), nil, 1))
+	a.checkpoints.end()
+	last := len(messages) - 2
+	require.NoError(t, a.checkpoints.begin("latest", last, messageId(messages[last]), nil, 2))
+	a.checkpoints.end()
+
+	_, compacted, err := a.compactConversation(t.Context(), "manual", "")
+	require.NoError(t, err)
+	require.True(t, compacted)
+
+	checkpoints := a.RewindCheckpoints()
+	require.Len(t, checkpoints, 2, "a summarized checkpoint with no code to restore is not offered")
+	latest, first := checkpoints[0], checkpoints[1]
+	assert.Equal(t, "latest", latest.Prompt)
+	assert.False(t, latest.Summarized)
+	assert.Equal(t, "first", first.Prompt)
+	assert.True(t, first.Summarized)
+
+	_, err = a.Rewind(t.Context(), first.ID, serverapi.RewindConversation)
+	require.Error(t, err, "a turn the summary replaced has no conversation to go back to")
+	_, err = a.Rewind(t.Context(), first.ID, serverapi.RewindCodeAndConversation)
+	require.Error(t, err)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "after", string(data), "a rewind refused for its conversation leaves the code alone")
+	_, err = a.Rewind(t.Context(), latest.ID, serverapi.RewindConversation)
+	require.NoError(t, err)
+	got := dropLeadingSystem(a.snapshotMessages())
+	require.NotEmpty(t, got)
+	assert.True(t, isCompactSummaryMessage(got[0]), "the summary of what came before stays")
+	assert.Equal(t, messages[last-1].Content, got[len(got)-1].Content, "the conversation ends where the latest turn began")
+
+	_, err = a.Rewind(t.Context(), first.ID, serverapi.RewindCode)
+	require.NoError(t, err)
+	data, err = os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "before", string(data))
+}

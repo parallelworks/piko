@@ -23,6 +23,18 @@ func TestRewindSurfaceSelectsRestoreMode(t *testing.T) {
 	}
 }
 
+func TestRewindToACompactedTurnOffersOnlyItsCode(t *testing.T) {
+	s := newRewindSurface([]RewindCheckpoint{{ID: "one", Prompt: "first prompt", HasChanges: true, Summarized: true}})
+	s.update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if view := s.view(80, 20); !strings.Contains(view, "only its code can be restored") || strings.Contains(view, "conversation\n") {
+		t.Fatalf("view = %q", view)
+	}
+	res, _ := s.update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if intent, ok := res.intent.(rewindIntentMsg); !ok || intent.mode != RewindCode {
+		t.Fatalf("intent = %+v, want a code-only rewind", res.intent)
+	}
+}
+
 // Input waits for the rewind to land: a turn sent meanwhile would race the conversation's truncation.
 func TestFSRewindHoldsTheFooterUntilItLands(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits", rewindCheckpoints: []RewindCheckpoint{{ID: "one", Prompt: "first", HasChanges: true}}}

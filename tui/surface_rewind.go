@@ -45,6 +45,12 @@ func (r *rewindSurface) actions() []struct {
 	label string
 	mode  RewindMode
 } {
+	if r.selected != nil && r.selected.Summarized {
+		return []struct {
+			label string
+			mode  RewindMode
+		}{{"Restore code", RewindCode}}
+	}
 	actions := []struct {
 		label string
 		mode  RewindMode
@@ -113,7 +119,7 @@ func (r *rewindSurface) view(width, maxHeight int) string {
 	if r.selected == nil {
 		b.WriteString(panelTitleStyle.Render("Rewind to an earlier prompt") + "\n\n")
 		if len(r.checkpoints) == 0 {
-			b.WriteString(dimStyle.Render("No checkpoints yet"))
+			b.WriteString(dimStyle.Render("No earlier prompts to rewind to"))
 			return b.String()
 		}
 		start := max(0, r.cursor-maxHeight+5)
@@ -126,7 +132,11 @@ func (r *rewindSurface) view(width, maxHeight int) string {
 		return b.String()
 	}
 	b.WriteString(panelTitleStyle.Render("Rewind options") + "\n")
-	b.WriteString(dimStyle.Render(textutil.Clip(strings.Join(strings.Fields(r.selected.Prompt), " "), max(width-4, 10))) + "\n\n")
+	b.WriteString(dimStyle.Render(textutil.Clip(strings.Join(strings.Fields(r.selected.Prompt), " "), max(width-4, 10))) + "\n")
+	if r.selected.Summarized {
+		b.WriteString(dimStyle.Render("The conversation from here was compacted, so only its code can be restored.") + "\n")
+	}
+	b.WriteString("\n")
 	for i, action := range r.actions() {
 		b.WriteString(listRow(action.label, i == r.action) + "\n")
 	}

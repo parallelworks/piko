@@ -28,6 +28,7 @@ type rewindCheckpoint struct {
 	Prompt     string
 	CreatedAt  time.Time
 	HasChanges bool
+	Summarized bool
 }
 
 type checkpointFile struct {
@@ -37,12 +38,14 @@ type checkpointFile struct {
 }
 
 type sessionCheckpoint struct {
-	ID           string                    `json:"id"`
-	Prompt       string                    `json:"prompt"`
-	CreatedAt    time.Time                 `json:"createdAt"`
-	MessageCount int                       `json:"messageCount"`
-	Activations  []SessionSkillActivation  `json:"activations,omitempty"`
-	Files        map[string]checkpointFile `json:"files,omitempty"`
+	ID           string    `json:"id"`
+	Prompt       string    `json:"prompt"`
+	CreatedAt    time.Time `json:"createdAt"`
+	MessageCount int       `json:"messageCount"`
+	// MessageID is the turn's user message, which a rewind finds wherever compaction or repair left it.
+	MessageID   string                    `json:"messageId,omitempty"`
+	Activations []SessionSkillActivation  `json:"activations,omitempty"`
+	Files       map[string]checkpointFile `json:"files,omitempty"`
 	// RetainedOrder is the order the next retained record had when the turn began; a rewind rolls the records back to it.
 	RetainedOrder *int `json:"retainedOrder,omitempty"`
 }
@@ -196,8 +199,8 @@ func pruneCheckpointBlobs(dir string, checkpoints []sessionCheckpoint) error {
 }
 
 // startTurn begins a checkpoint, and the first time one cannot be made tells the user that /rewind will not restore files.
-func (s *checkpointStore) startTurn(emit turnEmitter, prompt string, messageCount int, activations []SessionSkillActivation, retainedOrder int) {
-	err := s.begin(prompt, messageCount, activations, retainedOrder)
+func (s *checkpointStore) startTurn(emit turnEmitter, prompt string, messageCount int, messageID string, activations []SessionSkillActivation, retainedOrder int) {
+	err := s.begin(prompt, messageCount, messageID, activations, retainedOrder)
 	if err == nil {
 		return
 	}
@@ -210,7 +213,7 @@ func (s *checkpointStore) startTurn(emit turnEmitter, prompt string, messageCoun
 	}
 }
 
-func (s *checkpointStore) begin(prompt string, messageCount int, activations []SessionSkillActivation, retainedOrder int) error {
+func (s *checkpointStore) begin(prompt string, messageCount int, messageID string, activations []SessionSkillActivation, retainedOrder int) error {
 	if s == nil {
 		return nil
 	}
@@ -225,7 +228,7 @@ func (s *checkpointStore) begin(prompt string, messageCount int, activations []S
 	}
 	id := strconv.FormatInt(time.Now().UnixNano(), 10)
 	checkpoints = append(checkpoints, sessionCheckpoint{
-		ID: id, Prompt: prompt, CreatedAt: time.Now(), MessageCount: messageCount, RetainedOrder: &retainedOrder,
+		ID: id, Prompt: prompt, CreatedAt: time.Now(), MessageCount: messageCount, MessageID: messageID, RetainedOrder: &retainedOrder,
 		Activations: append([]SessionSkillActivation(nil), activations...), Files: map[string]checkpointFile{},
 	})
 	if len(checkpoints) > maxCheckpoints {
@@ -328,7 +331,19 @@ func (s *checkpointStore) beforeWrite(path string) error {
 	return saveCheckpointsIn(dir, checkpoints)
 }
 
-func (s *checkpointStore) list() []rewindCheckpoint {
+// turnStart is where the checkpoint's turn began in messages, or -1 once they no longer hold it.
+func (cp sessionCheckpoint) turnStart(messages []parallelworks.ChatMessage) int {
+	if cp.MessageID != "" {
+		return slices.IndexFunc(messages, func(m parallelworks.ChatMessage) bool { return messageId(m) == cp.MessageID })
+	}
+	// An index from before message ids may predate a compaction, which shifted it.
+	if cp.MessageCount < 0 || cp.MessageCount > len(messages) || slices.ContainsFunc(messages, isCompactSummaryMessage) {
+		return -1
+	}
+	return cp.MessageCount
+}
+
+func (s *checkpointStore) list(messages []parallelworks.ChatMessage) []rewindCheckpoint {
 	if s == nil {
 		return nil
 	}
@@ -344,7 +359,11 @@ func (s *checkpointStore) list() []rewindCheckpoint {
 		for j := i; j < len(checkpoints) && !hasChanges; j++ {
 			hasChanges = len(checkpoints[j].Files) > 0
 		}
-		out = append(out, rewindCheckpoint{ID: cp.ID, Prompt: cp.Prompt, CreatedAt: cp.CreatedAt, HasChanges: hasChanges})
+		summarized := cp.turnStart(messages) < 0
+		if summarized && !hasChanges {
+			continue
+		}
+		out = append(out, rewindCheckpoint{ID: cp.ID, Prompt: cp.Prompt, CreatedAt: cp.CreatedAt, HasChanges: hasChanges, Summarized: summarized})
 	}
 	return out
 }
@@ -437,6 +456,11 @@ func (s *checkpointStore) rewind(id string, mode serverapi.RewindMode, messages 
 		return nil, nil, "", 0, err
 	}
 	cp := checkpoints[idx]
+	conversation := mode == serverapi.RewindConversation || mode == serverapi.RewindCodeAndConversation
+	start := cp.turnStart(messages)
+	if conversation && start < 0 {
+		return nil, nil, "", 0, errors.New("checkpoint conversation is no longer available")
+	}
 	restored := 0
 	if mode == serverapi.RewindCode || mode == serverapi.RewindCodeAndConversation {
 		restored, err = restoreCheckpointFiles(dir, checkpoints, idx)
@@ -444,11 +468,8 @@ func (s *checkpointStore) rewind(id string, mode serverapi.RewindMode, messages 
 			return nil, nil, "", restored, err
 		}
 	}
-	if mode == serverapi.RewindConversation || mode == serverapi.RewindCodeAndConversation {
-		if cp.MessageCount < 0 || cp.MessageCount > len(messages) {
-			return nil, nil, "", restored, errors.New("checkpoint conversation is no longer available")
-		}
-		messages = append([]parallelworks.ChatMessage(nil), messages[:cp.MessageCount]...)
+	if conversation {
+		messages = append([]parallelworks.ChatMessage(nil), messages[:start]...)
 		checkpoints = checkpoints[:idx]
 	} else {
 		for i := idx; i < len(checkpoints); i++ {
