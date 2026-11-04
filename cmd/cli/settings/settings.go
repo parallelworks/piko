@@ -118,8 +118,7 @@ type CodeSettings struct {
 	// may turn it on but not off a global opt-out. nil = off.
 	DisableSkillShellExecution *bool `json:"disableSkillShellExecution,omitempty"`
 	// MouseClicks lets clicks act on the full-screen UI (select picker rows,
-	// toggle blocks, drag-select); the wheel always scrolls. nil defaults to
-	// off: keystrokes only.
+	// toggle blocks, drag-select); the wheel always scrolls. nil defaults to on.
 	MouseClicks *bool `json:"mouseClicks,omitempty"`
 	// AwaySummaryEnabled recaps the session while the terminal is out of focus. nil defaults to on.
 	AwaySummaryEnabled *bool `json:"awaySummaryEnabled,omitempty"`
@@ -260,10 +259,9 @@ func (c CodeSettings) SubagentsDisabled() bool {
 }
 
 // MouseClicksEnabled reports whether mouse clicks act on the full-screen UI.
-// It defaults to false when unset: the wheel scrolls, everything else is
-// keyboard-driven.
+// It defaults to true when unset.
 func (c CodeSettings) MouseClicksEnabled() bool {
-	return c.MouseClicks != nil && *c.MouseClicks
+	return c.MouseClicks == nil || *c.MouseClicks
 }
 
 // RecapEnabled reports whether the session is recapped while the user is away. It defaults to true when unset.

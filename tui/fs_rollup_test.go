@@ -640,13 +640,13 @@ func TestClickRollupExpandsOnlyThatRun(t *testing.T) {
 	}
 }
 
-// The mouse-clicks setting defaults off, so gating the rollup behind it would
-// leave its single line a dead end for most users. Expanding is navigation, not
-// an activation, and works without the setting.
+// Gating the rollup behind the mouse-clicks setting would leave its single line
+// a dead end for anyone who turned clicks off. Expanding is navigation, not an
+// activation, and works without the setting.
 func TestClickRollupWorksWithClicksOff(t *testing.T) {
 	m, g := runWithRollup(t, false)
 	if m.mouseClicks {
-		t.Fatal("this test needs the default (clicks off)")
+		t.Fatal("this test needs clicks off")
 	}
 
 	m = clickRow(t, m, rowOf(t, m, "Searched for 1 pattern, read 1 file"))

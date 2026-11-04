@@ -1009,7 +1009,7 @@ func TestFSToolEndForcesRepaintOncePerTurn(t *testing.T) {
 }
 
 func TestFSStickyHeader(t *testing.T) {
-	// Mouse clicks default off; the pinned-header jump must still work.
+	// With mouse clicks off, the pinned-header jump must still work.
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	m.cur().items = append(m.cur().items,
@@ -6065,12 +6065,12 @@ func TestFSUserMessageBackgroundBand(t *testing.T) {
 	banded(t, (&userItem{text: "do the task", fromMain: true}).render(40), "main", "> do the task")
 }
 
-// Mouse clicks default off: the wheel scrolls and drag-selection copies, and
+// With mouse clicks off, the wheel scrolls and drag-selection copies, and
 // activations that leave the app or answer a prompt stay inert. Expanding a
 // tool block is the exception — it only changes how much transcript is on
 // screen, so it works like scroll does. Toggling the setting turns the rest of
 // the activations back on live.
-func TestFSMouseClicksDefaultOffSelectionStillWorks(t *testing.T) {
+func TestFSMouseClicksOffSelectionStillWorks(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits"}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 	m = sizedFS(t, m, 80, 10)

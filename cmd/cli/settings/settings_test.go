@@ -304,7 +304,7 @@ func TestCodeSettingsToggleDefaults(t *testing.T) {
 		{"subagents disabled", CodeSettings.SubagentsDisabled,
 			func(c *CodeSettings, v *bool) { c.DisableSubagents = v }, false},
 		{"mouse clicks", CodeSettings.MouseClicksEnabled,
-			func(c *CodeSettings, v *bool) { c.MouseClicks = v }, false},
+			func(c *CodeSettings, v *bool) { c.MouseClicks = v }, true},
 		{"auto scroll", CodeSettings.AutoScrollEnabled,
 			func(c *CodeSettings, v *bool) { c.AutoScroll = v }, true},
 		{"reduce motion", CodeSettings.ReduceMotionEnabled,
@@ -339,7 +339,7 @@ func TestSaveCodeSettersRoundTrip(t *testing.T) {
 	noSaveErr(t, SaveCodeSubagentDepth(3))
 	noSaveErr(t, SaveCodeSessionRetentionDays(7))
 	noSaveErr(t, SaveCodeAutoCompactWindow(200_000))
-	noSaveErr(t, SaveCodeMouseClicks(true))
+	noSaveErr(t, SaveCodeMouseClicks(false))
 	noSaveErr(t, SaveCodeReduceMotion(true))
 	noSaveErr(t, SaveCodeRecap(false))
 	noSaveErr(t, UpdateCodeRules("allow", func([]string) []string { return []string{"ReadFile", "GrepSearch"} }))
@@ -348,7 +348,7 @@ func TestSaveCodeSettersRoundTrip(t *testing.T) {
 	}))
 
 	got := LoadCode()
-	if !got.SubagentsDisabled() || !got.MouseClicksEnabled() || !got.ReduceMotionEnabled() || got.RecapEnabled() {
+	if !got.SubagentsDisabled() || got.MouseClicksEnabled() || !got.ReduceMotionEnabled() || got.RecapEnabled() {
 		t.Errorf("toggles not persisted: %+v", got)
 	}
 	if got.SubagentModel != "me:openai/gpt-5.2" || got.SubagentConcurrency != 4 || got.SubagentDepth != 3 || got.SessionRetentionDays != 7 {
