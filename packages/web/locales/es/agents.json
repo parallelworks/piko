@@ -59,6 +59,7 @@
     "idle": "inactiva",
     "running": "en ejecución",
     "awaiting_approval": "aprobación necesaria",
+    "awaiting_answer": "respuesta necesaria",
     "live_elsewhere": "activa en {host}"
   },
   "machine": {
@@ -100,9 +101,11 @@
     "composerPlaceholder": "Envía un mensaje a esta sesión",
     "composerLabel": "Enviar mensaje a esta sesión",
     "composerAwaiting": "Responde a la solicitud de aprobación para continuar",
+    "composerAwaitingAnswer": "Responde a la pregunta para continuar",
     "composerLiveElsewhere": "Retenida por una terminal en {host}",
     "composerUnreachable": "{machine} está inaccesible: no se pueden entregar mensajes",
     "footerAwaiting": "La sesión está en pausa hasta que apruebes o deniegues",
+    "footerAwaitingAnswer": "La sesión está en pausa hasta que respondas",
     "composerShellRunning": "Espera a que termine el comando !",
     "footerShellRunning": "Ejecutando ! {command} en la máquina…",
     "footerLiveElsewhere": "Solo lectura mientras esta sesión esté retenida por otro host",

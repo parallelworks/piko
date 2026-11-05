@@ -28,6 +28,7 @@ export {
   historyToMessages,
   initialTranscript,
   liveSessionStatus,
+  pendingApprovals,
   pendingMessages,
   resolveApprovalEverywhere,
   resumeCursor,

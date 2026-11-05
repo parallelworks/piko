@@ -59,6 +59,7 @@
     "idle": "대기",
     "running": "실행 중",
     "awaiting_approval": "승인 필요",
+    "awaiting_answer": "답변 필요",
     "live_elsewhere": "{host}에서 실행 중"
   },
   "machine": {
@@ -100,9 +101,11 @@
     "composerPlaceholder": "이 세션에 메시지 보내기",
     "composerLabel": "이 세션에 메시지",
     "composerAwaiting": "계속하려면 승인 요청에 응답하세요",
+    "composerAwaitingAnswer": "계속하려면 질문에 답하세요",
     "composerLiveElsewhere": "{host}의 터미널이 보유 중",
     "composerUnreachable": "{machine}에 연결할 수 없어 메시지를 전달할 수 없습니다",
     "footerAwaiting": "승인 또는 거부할 때까지 세션이 일시 중지됩니다",
+    "footerAwaitingAnswer": "답변할 때까지 세션이 일시 중지됩니다",
     "composerShellRunning": "! 명령이 끝날 때까지 기다리세요",
     "footerShellRunning": "머신에서 ! {command} 실행 중…",
     "footerLiveElsewhere": "이 세션이 다른 호스트에 보유된 동안 읽기 전용입니다",

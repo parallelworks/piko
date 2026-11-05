@@ -59,6 +59,7 @@
     "idle": "idle",
     "running": "running",
     "awaiting_approval": "approval needed",
+    "awaiting_answer": "answer needed",
     "live_elsewhere": "live on {host}"
   },
   "machine": {
@@ -100,9 +101,11 @@
     "composerPlaceholder": "Send a message to this session",
     "composerLabel": "Message this session",
     "composerAwaiting": "Answer the approval request to keep going",
+    "composerAwaitingAnswer": "Answer the question to keep going",
     "composerLiveElsewhere": "Held by a terminal on {host}",
     "composerUnreachable": "{machine} is unreachable, so messages cannot be delivered",
     "footerAwaiting": "The session is paused until you approve or deny",
+    "footerAwaitingAnswer": "The session is paused until you answer",
     "composerShellRunning": "Wait for the ! command to finish",
     "footerShellRunning": "Running ! {command} on the machine…",
     "footerLiveElsewhere": "Read-only while this session is held by another host",

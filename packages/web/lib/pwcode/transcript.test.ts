@@ -17,6 +17,7 @@ import {
   historyToMessages,
   initialTranscript,
   liveSessionStatus,
+  pendingApprovals,
   resolveApprovalEverywhere,
   resumeCursor,
   type TranscriptState,
@@ -935,6 +936,26 @@ describe('live turn seeding', () => {
     expect(liveSessionStatus('live_elsewhere', withApproval)).toBe(
       'live_elsewhere'
     )
+  })
+
+  it('lists the approvals still waiting, without the answered ones', () => {
+    const asked = applyStreamEvent(
+      initialTranscript(runningDetail([item('user', { text: 'pick' })])),
+      ev(11, 'approval_request', {
+        approval: {
+          id: 'ask1',
+          kind: 'ask',
+          createdAt: '2026-09-09T00:00:00Z',
+          questions: [{ question: 'Which database?' }],
+        },
+      })
+    ).state
+    expect(pendingApprovals(asked).map(p => p.approvalKind)).toEqual(['ask'])
+    const answered = applyStreamEvent(
+      asked,
+      ev(12, 'approval_resolved', { approvalId: 'ask1' })
+    ).state
+    expect(pendingApprovals(answered)).toEqual([])
   })
 })
 

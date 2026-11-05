@@ -59,6 +59,7 @@
     "idle": "アイドル",
     "running": "実行中",
     "awaiting_approval": "承認が必要",
+    "awaiting_answer": "回答が必要",
     "live_elsewhere": "{host} で稼働中"
   },
   "machine": {
@@ -100,9 +101,11 @@
     "composerPlaceholder": "このセッションにメッセージを送信",
     "composerLabel": "このセッションにメッセージ",
     "composerAwaiting": "続行するには承認リクエストに回答してください",
+    "composerAwaitingAnswer": "続行するには質問に回答してください",
     "composerLiveElsewhere": "{host} のターミナルが保持中",
     "composerUnreachable": "{machine} に到達できないため、メッセージを送信できません",
     "footerAwaiting": "承認または拒否するまでセッションは一時停止します",
+    "footerAwaitingAnswer": "回答するまでセッションは一時停止します",
     "composerShellRunning": "! コマンドが終わるまでお待ちください",
     "footerShellRunning": "マシンで ! {command} を実行中…",
     "footerLiveElsewhere": "このセッションが他のホストに保持されている間は読み取り専用です",

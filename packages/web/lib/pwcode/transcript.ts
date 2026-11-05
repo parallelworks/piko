@@ -609,6 +609,13 @@ export function initialTranscript(
   }
 }
 
+/** The approvals the live feed is still waiting on. */
+export function pendingApprovals(transcript: TranscriptState): ApprovalPart[] {
+  return (transcript.streaming?.parts ?? []).filter(
+    (p): p is ApprovalPart => p.kind === 'approval' && !p.resolved
+  )
+}
+
 /** Status as the live feed shows it; `detail.status` is only the fetch moment. */
 export function liveSessionStatus(
   status: PwCodeSessionStatus,
@@ -617,8 +624,7 @@ export function liveSessionStatus(
   if (status === 'live_elsewhere' || !transcript) {
     return status
   }
-  const parts = transcript.streaming?.parts ?? []
-  if (parts.some(p => p.kind === 'approval' && !p.resolved)) {
+  if (pendingApprovals(transcript).length > 0) {
     return 'awaiting_approval'
   }
   if (turnRunning(transcript)) {
