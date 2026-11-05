@@ -64,7 +64,7 @@ func (m FSModel) footerWithImages(header, input, tail string) footerLayout {
 		col := 0
 		for _, p := range footer.images {
 			if row < p.rows && p.x >= col {
-				strip.WriteString(strings.Repeat(" ", p.x-col) + imageCells(p.item, p.pixels, row, min(p.cols, m.width-p.x)))
+				strip.WriteString(strings.Repeat(" ", p.x-col) + imageCells(p.item, p.pixels, min(p.cols, m.width-p.x)))
 				col = min(p.x+p.cols, m.width)
 			}
 		}

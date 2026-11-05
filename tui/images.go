@@ -25,8 +25,9 @@ type imageItem struct {
 	cols   int
 	rows   int
 	pixels image.Point
-	// itermFrom and itermFit cache itermSize; only encode touches them, under the output lock.
+	// itermFrom, itermFit and scaled cache itermSize and scaledTo; only the output touches them, under its lock.
 	itermFrom, itermFit image.Point
+	scaled              *image.NRGBA
 }
 
 func newImageItem(data []byte) *imageItem {
@@ -80,19 +81,24 @@ func (im *imageItem) render(width int) []string {
 	rows := []string{dimStyle.Render(label)}
 	pad := min(4, width)
 	for row := range im.rows {
-		rows = append(rows, strings.Repeat(" ", pad)+imageCells(im, im.pixels, row, min(im.cols, width-pad)))
+		// The margin carries the row's identity, so a row moving writes a frame for the bitmap layer even when only image rows move.
+		rows = append(rows, markedBlanks(fmt.Sprintf("%d %d %v", im.id, row, im.pixels), pad)+imageCells(im, im.pixels, min(im.cols, width-pad)))
 	}
 	return rows
 }
 
-// imageCells colors the blanks under one row of a bitmap by that row's identity, so the text renderer repaints, and
-// writes a frame for the bitmap layer, whenever a different row comes to occupy them.
-func imageCells(im *imageItem, pixels image.Point, row, cols int) string {
+// imageCells colors the blanks under a bitmap by its identity, so the text renderer repaints them when other text or
+// another image comes to occupy them, and leaves them, and an image drawn into them, alone while the same image moves.
+func imageCells(im *imageItem, pixels image.Point, cols int) string {
+	return markedBlanks(fmt.Sprintf("%d %v", im.id, pixels), cols)
+}
+
+func markedBlanks(identity string, cols int) string {
 	if cols <= 0 {
 		return ""
 	}
 	h := fnv.New32a()
-	_, _ = fmt.Fprintf(h, "%d %d %d %d", im.id, row, pixels.X, pixels.Y)
+	_, _ = h.Write([]byte(identity))
 	return lipgloss.NewStyle().Foreground(lipgloss.Color(fmt.Sprintf("#%06x", h.Sum32()&0xffffff))).Render(strings.Repeat(" ", cols))
 }
 
