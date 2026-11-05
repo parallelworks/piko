@@ -7,6 +7,9 @@ import _ "embed"
 //go:embed activate/SKILL.md
 var activate string
 
+//go:embed code-review/SKILL.md
+var codeReview string
+
 //go:embed diagnose-run/SKILL.md
 var diagnoseRun string
 
@@ -14,6 +17,7 @@ var diagnoseRun string
 func Skills() map[string]string {
 	return map[string]string{
 		"activate":     activate,
+		"code-review":  codeReview,
 		"diagnose-run": diagnoseRun,
 	}
 }

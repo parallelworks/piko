@@ -1670,7 +1670,9 @@ func resolveSkillPrompt(s Skill, args string) string {
 	return fmt.Sprintf("<skill_content name=%q source=%q>\nSkill %q loaded from %s. Relative paths in these instructions resolve against that directory; open referenced files on demand with ReadFile, using absolute paths under it.%s\n\n%s\n</skill_content>", s.Name, s.Source, s.Name, strconv.Quote(s.resourceDir()), compatibility, body)
 }
 
-func prepareSkillInvocation(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skill Skill, args string, deduplicate bool) (string, bool) {
+// prepareSkillInvocation expands skill with args. invocation is what the user
+// typed to run it, empty for a model or scheduled call, which deduplicates.
+func prepareSkillInvocation(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skill Skill, args, invocation string) (string, bool) {
 	trusted := runtime.IsTrusted(skill)
 	prompt := resolveSkillPrompt(skill, args)
 	prompt = expandSkillInvocation(ctx, engine, workspace, disableShell, trusted, skill.AllowedTools, prompt)
@@ -1686,13 +1688,8 @@ func prepareSkillInvocation(ctx context.Context, engine *permissions.Engine, wor
 		ContentHash: skill.ContentHash, Source: skill.Source,
 		Feedback: skillActivationFeedback(skill, trusted),
 	}
-	if !deduplicate {
-		record.Invocation = "/" + skill.Name
-		if args != "" {
-			record.Invocation += " " + args
-		}
-	}
-	if !deduplicate {
+	if invocation != "" {
+		record.Invocation = invocation
 		var admitted bool
 		record, admitted = runtime.activatePending(record)
 		if !admitted {

@@ -517,6 +517,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		Skills:            cfg.Skills,
 		SkillRuntime:      skillRuntime,
 		DisableSkillShell: cfg.DisableSkillShell,
+		Effort:            a.Effort,
 		AddDirs:           cfg.AddDirs,
 		Notebook:          cfg.Notebook,
 		Client:            a.currentClient,
@@ -3778,6 +3779,7 @@ func (a *Agent) rebuildTools() {
 		Skills:            skills,
 		SkillRuntime:      a.skillRuntime,
 		DisableSkillShell: a.disableSkillShell,
+		Effort:            a.Effort,
 		ExtraTools:        extra,
 		AddDirs:           a.addDirs,
 		Notebook:          a.notebook,
@@ -5821,13 +5823,14 @@ func (a *Agent) ResolveScheduledPrompt(ctx context.Context, name, args, original
 	if !ok || !s.modelInvocable() || isReservedSlashName(name) {
 		return original
 	}
+	s, args, _ = withCodeReviewDefaults(s, args, a.Effort())
 	if s.Fork {
 		// As in Claude Code, a scheduled prompt waits for its fork's result.
 		s.ForegroundFork = true
 		return a.stageForkedSkill(s, args, false)
 	}
 	a.applySkillEffort(s, a.skillRuntime.IsTrusted(s))
-	prompt, activated := prepareSkillInvocation(ctx, a.engine, a.workspace, a.disableSkillShell, a.skillRuntime, s, args, true)
+	prompt, activated := prepareSkillInvocation(ctx, a.engine, a.workspace, a.disableSkillShell, a.skillRuntime, s, args, "")
 	if !activated && prompt == "" {
 		return original
 	}
@@ -5864,11 +5867,15 @@ func (a *Agent) ResolveSkill(ctx context.Context, name, args string) (string, bo
 	// The UserPromptExpansion hook fires later on the turn goroutine so blocking
 	// hooks can't stall the UI.
 	a.notePendingCommand(name, args)
+	s, skillArgs, remember := withCodeReviewDefaults(s, args, a.Effort())
+	if remember != nil {
+		a.persistGlobal(func() error { return settings.SaveCodeReview(remember.applyTo) })
+	}
 	if s.Fork {
-		return a.stageForkedSkill(s, args, true), true
+		return a.stageForkedSkill(s, skillArgs, true), true
 	}
 	a.applySkillEffort(s, a.skillRuntime.IsTrusted(s))
-	prompt, _ := prepareSkillInvocation(ctx, a.engine, a.workspace, a.disableSkillShell, a.skillRuntime, s, args, false)
+	prompt, _ := prepareSkillInvocation(ctx, a.engine, a.workspace, a.disableSkillShell, a.skillRuntime, s, skillArgs, slashInvocationText(s.Name, args))
 	return prompt, true
 }
 

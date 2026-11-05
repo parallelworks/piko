@@ -53,6 +53,8 @@ type CodeSettings struct {
 	// empty leaves the provider default.
 	Effort         string `json:"effort,omitempty"`
 	PermissionMode string `json:"permissionMode,omitempty"`
+	// CodeReview is what /code-review reuses when an invocation leaves it out.
+	CodeReview *CodeReviewSettings `json:"codeReview,omitempty"`
 	// Permissions is the permissions block; only Allow is enforced.
 	Permissions *PermissionSettings `json:"permissions,omitempty"`
 	// LegacyAllowedTools is the pre-permissions key; user-file loads fold it into Permissions.Allow.
@@ -867,6 +869,34 @@ func SaveCodeAllocation(allocation string) error {
 // SaveCodeEffort persists the last-chosen reasoning effort for pw code.
 func SaveCodeEffort(effort string) error {
 	return updateCode(func(c *CodeSettings) { c.Effort = effort })
+}
+
+// CodeReviewSettings are the last effort level and finding cap typed to /code-review.
+type CodeReviewSettings struct {
+	Level       string `json:"level,omitempty"`
+	MaxFindings string `json:"maxFindings,omitempty"`
+}
+
+// SaveCodeReview applies update to the saved /code-review defaults under the
+// settings lock, so one session's level never undoes another's cap, and writes
+// nothing when they are unchanged.
+func SaveCodeReview(update func(CodeReviewSettings) CodeReviewSettings) error {
+	return updateCodeIf(func(c *CodeSettings) bool {
+		current := CodeReviewSettings{}
+		if c.CodeReview != nil {
+			current = *c.CodeReview
+		}
+		review := update(current)
+		if current == review {
+			return false
+		}
+		if review == (CodeReviewSettings{}) {
+			c.CodeReview = nil
+		} else {
+			c.CodeReview = &review
+		}
+		return true
+	})
 }
 
 // SaveCodePermissionMode persists the last-chosen permission mode for pw code.

@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -359,5 +361,34 @@ func TestSkillToolRunsForkedSkillsAsSubagents(t *testing.T) {
 	}
 	if active := agent.skillRuntime.ActiveRecords(); len(active) != 0 {
 		t.Errorf("forked skill activated in the calling session: %+v", active)
+	}
+}
+
+func TestForkedSkillSubagentCanStartSubagents(t *testing.T) {
+	skill := Skill{Name: "review", UserInvocable: true, Description: "d", Body: "Review.", Fork: true, Source: SkillSourceUser}
+	agent, _ := newRecordingAgent(t, map[string]Skill{"review": skill})
+	if _, err := agent.runForkedSkill(t.Context(), skill, "", false); err != nil {
+		t.Fatal(err)
+	}
+	agent.subagentsMu.Lock()
+	children := slices.Collect(maps.Values(agent.subagents))
+	agent.subagentsMu.Unlock()
+	if len(children) != 1 {
+		t.Fatalf("got %d subagents, want 1", len(children))
+	}
+	if children[0].taskDisabled() {
+		t.Error("a forked skill's subagent has no Task tool; Claude Code keeps it the Agent tool up to depth 3")
+	}
+
+	agent.disableTask = true
+	if _, err := agent.runForkedSkill(t.Context(), skill, "", false); err != nil {
+		t.Fatal(err)
+	}
+	agent.subagentsMu.Lock()
+	defer agent.subagentsMu.Unlock()
+	for _, c := range agent.subagents {
+		if c != children[0] && !c.taskDisabled() {
+			t.Error("with subagents turned off, a forked skill's subagent still got the Task tool")
+		}
 	}
 }

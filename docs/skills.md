@@ -105,8 +105,12 @@ silently replace a skill you installed; a shadowed skill is surfaced by `/skills
    skill committed at the repo root is found even when you launch `pw code` from a
    subdirectory. The nearest directory wins a name collision.
 4. **Built-in** — first-party skills compiled into the `pw` binary: `activate`, which
-   carries ACTIVATE product and `pw` CLI knowledge, and `diagnose-run`, which traces a
-   failed workflow run or a dead session to its cause. They load at the
+   carries ACTIVATE product and `pw` CLI knowledge, `diagnose-run`, which traces a
+   failed workflow run or a dead session to its cause, and `code-review`, which
+   reviews the current diff, a pull request, a branch or a path for bugs at an
+   effort level (`/code-review high 123 --fix`). Leaving the level out reuses the
+   one you typed last, and a `--max-findings` choice stays until
+   `--max-findings default`. They load at the
    lowest precedence, so a skill of the same name in either directory above overrides
    one, and `/skills` shows the built-in as shadowed. They have no filesystem
    directory, so they bundle no resources and grant no resource reads, and they are

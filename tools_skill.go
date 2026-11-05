@@ -19,8 +19,16 @@ type SkillTool struct {
 	workspace    string
 	disableShell bool
 	runtime      *SkillRuntime
+	effort       func() string
 	runFork      func(context.Context, Skill, string, bool) (string, error)
 	applyEffort  func(Skill, bool)
+}
+
+func (t *SkillTool) sessionEffort() string {
+	if t.effort == nil {
+		return ""
+	}
+	return t.effort()
 }
 
 func (t *SkillTool) Name() string { return "Skill" }
@@ -81,11 +89,12 @@ func (t *SkillTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessage) 
 	if _, err := parseCommandArgs(args.Args); err != nil {
 		return TextResult(fmt.Sprintf("Error: invalid arguments for skill %q: %s", args.Name, err)), nil
 	}
+	s, skillArgs, _ := withCodeReviewDefaults(s, args.Args, t.sessionEffort())
 	if s.Fork {
 		if t.runFork == nil {
 			return TextResult(fmt.Sprintf("Error: skill %q runs as a subagent, and subagents are not available here", s.Name)), nil
 		}
-		out, err := t.runFork(ctx, s, args.Args, false)
+		out, err := t.runFork(ctx, s, skillArgs, false)
 		if err != nil {
 			return TextResult(fmt.Sprintf("Error: skill %q could not run its subagent: %v", s.Name, err)), nil
 		}
@@ -94,7 +103,7 @@ func (t *SkillTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessage) 
 	if !t.runtime.CanActivate(s.Name) {
 		return TextResult(fmt.Sprintf("Error: active skill limit (%d) reached; ask the user to clear the session or disable an active skill before activating %q", maxActiveSkillPrompts, s.Name)), nil
 	}
-	prompt, activated := prepareSkillInvocation(ctx, t.engine, t.workspace, t.disableShell, t.runtime, s, args.Args, true)
+	prompt, activated := prepareSkillInvocation(ctx, t.engine, t.workspace, t.disableShell, t.runtime, s, skillArgs, "")
 	if !activated {
 		if !t.runtime.IsActive(s.Name) {
 			return TextResult(fmt.Sprintf("Error: active skill limit (%d) reached; ask the user to clear the session or disable an active skill before activating %q", maxActiveSkillPrompts, s.Name)), nil

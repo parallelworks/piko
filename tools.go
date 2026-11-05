@@ -130,6 +130,7 @@ type ToolRegistryConfig struct {
 	ExtraTools        []ToolImpl // tools from external sources (e.g. MCP servers)
 	AddDirs           []string   // extra directories the file tools may read, search, and edit without prompting
 	Notebook          *serverapi.NotebookPairing
+	Effort            func() string                // the session's reasoning effort, the level /code-review falls back to
 	Client            func() *parallelworks.Client // the session's current client, which /auth replaces
 	// ApprovedReadDirs/ApprovedWriteDirs are the agent-owned runtime approval
 	// sets. When set they are used directly (shared by reference), so approvals
@@ -241,6 +242,7 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 			workspace:    cfg.Workspace,
 			disableShell: cfg.DisableSkillShell,
 			runtime:      cfg.SkillRuntime,
+			effort:       cfg.Effort,
 			runFork:      cfg.RunForkedSkill,
 			applyEffort:  cfg.ApplySkillEffort,
 		})
