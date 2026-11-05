@@ -282,3 +282,20 @@ func TestStopHookLifecycleMatchesAcrossBackends(t *testing.T) {
 		}
 	}
 }
+
+func TestPromptHooksBlockForkedSkillsBeforeTheyStart(t *testing.T) {
+	for _, event := range []string{"UserPromptExpansion", "UserPromptSubmit"} {
+		t.Run(event, func(t *testing.T) {
+			env, _ := promptLifecycleEnv(t, "native", `echo "blocked for testing" >&2; exit 2`, `{"`+event+`":[{"hooks":[{"command":"SCRIPT"}]}]}`)
+			skill := Skill{Name: "review", Description: "review code", UserInvocable: true, Body: "Review $ARGUMENTS", Fork: true, Source: SkillSourceUser}
+			env.agent.replaceSkillState(map[string]Skill{skill.Name: skill}, nil, nil, env.agent.workspace)
+			prompt, ok := env.agent.ResolveSkill(t.Context(), skill.Name, "auth.go")
+			require.True(t, ok)
+			_, err := env.agent.RunTurn(t.Context(), prompt)
+			_, blocked := errors.AsType[promptBlockedError](err)
+			require.True(t, blocked, "%v", err)
+			require.Empty(t, *env.requests)
+			require.Empty(t, env.agent.liveSubagents())
+		})
+	}
+}

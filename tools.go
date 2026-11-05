@@ -138,8 +138,12 @@ type ToolRegistryConfig struct {
 	ApprovedWriteDirs *approvedDirectories
 	// SessionFiles reports files the session itself owns, which any origin may
 	// read without a prompt.
-	SessionFiles     func(path string) bool
-	SpawnSubagent    SpawnSubagentFunc
+	SessionFiles  func(path string) bool
+	SpawnSubagent SpawnSubagentFunc
+	// ApplySkillEffort sets an inline skill's effort for the rest of the turn.
+	ApplySkillEffort func(Skill, bool)
+	// RunForkedSkill runs a context: fork skill as a fresh subagent.
+	RunForkedSkill   func(context.Context, Skill, string, bool) (string, error)
 	DisableTask      bool                      // omit the Task tool so a subagent can't spawn nested subagents
 	ChildrenNestable bool                      // children spawned here get their own Task tool (deep subagentDepth)
 	AgentTypes       map[string]AgentDef       // subagent types enumerated by the Task tool
@@ -237,6 +241,8 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 			workspace:    cfg.Workspace,
 			disableShell: cfg.DisableSkillShell,
 			runtime:      cfg.SkillRuntime,
+			runFork:      cfg.RunForkedSkill,
+			applyEffort:  cfg.ApplySkillEffort,
 		})
 	}
 	if !cfg.DisableTask {

@@ -19,6 +19,8 @@ type SkillTool struct {
 	workspace    string
 	disableShell bool
 	runtime      *SkillRuntime
+	runFork      func(context.Context, Skill, string, bool) (string, error)
+	applyEffort  func(Skill, bool)
 }
 
 func (t *SkillTool) Name() string { return "Skill" }
@@ -32,6 +34,9 @@ func (t *SkillTool) Header() serverapi.ToolHeader {
 func (t *SkillTool) Description() string {
 	return "Execute a skill: a pre-packaged instruction set for a specialized task, chosen from the ones listed in the Skills section of the system prompt. The skill's instructions are returned as the tool result; follow them."
 }
+
+// canMoveToBackground: a skill that runs as a subagent moves like a Task call; runSubagent decides.
+func (t *SkillTool) canMoveToBackground() bool { return t.runFork != nil }
 
 func (t *SkillTool) Parameters() map[string]any {
 	return map[string]any{
@@ -76,6 +81,16 @@ func (t *SkillTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessage) 
 	if _, err := parseCommandArgs(args.Args); err != nil {
 		return TextResult(fmt.Sprintf("Error: invalid arguments for skill %q: %s", args.Name, err)), nil
 	}
+	if s.Fork {
+		if t.runFork == nil {
+			return TextResult(fmt.Sprintf("Error: skill %q runs as a subagent, and subagents are not available here", s.Name)), nil
+		}
+		out, err := t.runFork(ctx, s, args.Args, false)
+		if err != nil {
+			return TextResult(fmt.Sprintf("Error: skill %q could not run its subagent: %v", s.Name, err)), nil
+		}
+		return TextResult(out), nil
+	}
 	if !t.runtime.CanActivate(s.Name) {
 		return TextResult(fmt.Sprintf("Error: active skill limit (%d) reached; ask the user to clear the session or disable an active skill before activating %q", maxActiveSkillPrompts, s.Name)), nil
 	}
@@ -85,6 +100,9 @@ func (t *SkillTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessage) 
 			return TextResult(fmt.Sprintf("Error: active skill limit (%d) reached; ask the user to clear the session or disable an active skill before activating %q", maxActiveSkillPrompts, s.Name)), nil
 		}
 		return TextResult(fmt.Sprintf("Skill %q is already active with the same instructions; continue using the existing skill context.", s.Name)), nil
+	}
+	if t.applyEffort != nil {
+		t.applyEffort(s, t.runtime.IsTrusted(s))
 	}
 	result := TextResult(prompt)
 	if rec, ok := activationRecordForEnvelope(t.runtime.ActiveRecords(), prompt); ok {

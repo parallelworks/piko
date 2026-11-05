@@ -21,6 +21,7 @@ type preparedTurnPrompt struct {
 func (a *Agent) rollbackTurnSkill(activation SessionSkillActivation) {
 	a.skillRuntime.RollbackActivation(activation.Marker)
 	a.engine.ResetSkillAllowedTools()
+	a.clearSkillEffort()
 }
 
 func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes []pasteRecord, images []ImageAttachment, emit turnEmitter) (preparedTurnPrompt, error) {
@@ -63,6 +64,9 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 			}
 		}
 		a.queueHookContext(out.AdditionalContext...)
+	}
+	if forked, ok := a.runStagedFork(ctx, userPrompt); ok {
+		userPrompt = forked
 	}
 
 	prepared := preparedTurnPrompt{prompt: userPrompt, continuation: userPrompt == "" && len(images) == 0}

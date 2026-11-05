@@ -473,8 +473,8 @@ func TestLoadSkillsRejectsNonStandardAndInvalidFrontmatter(t *testing.T) {
 
 func TestLoadSkillsRejectsUnsupportedBehaviorChangingFields(t *testing.T) {
 	fields := []string{
-		"agent", "allowedTools", "allowed_tools", "context", "disable_model_invocation",
-		"disallowed-tools", "disallowedTools", "effort", "hooks", "model", "paths",
+		"allowedTools", "allowed_tools", "disable_model_invocation",
+		"disallowed-tools", "disallowedTools", "hooks", "paths",
 		"shell", "user_invocable", "when_to_use",
 	}
 	for _, field := range fields {

@@ -53,6 +53,7 @@ type Agent struct {
 	modelMu       sync.Mutex // guards model, effort, and disableTools: the TUI and task_id resumes write them while a turn goroutine reads
 	effort        string     // reasoning effort sent with requests; empty = provider default
 	effortDropped bool       // the current model rejected the configured effort; stop sending it
+	skillEffort   string     // a skill's effort for the rest of the running turn; wins over effort
 	appliedEffort string     // the gateway's applied-effort report for the last turn
 	summaryDenied bool
 	allocation    string
@@ -70,6 +71,8 @@ type Agent struct {
 	// remoteControl opens the session to remote drive; /rc flips it from the
 	// UI while the daemon reads it per remote request.
 	remoteControl atomic.Bool
+	// stagedFork is a forked skill a prompt invoked, held for that prompt's turn.
+	stagedFork atomic.Pointer[stagedForkedSkill]
 	// remoteLink is the hosting daemon's platform tunnel; nil outside a daemon.
 	remoteLink  *agentdTunnel
 	usage       *UsageTracker
@@ -535,6 +538,8 @@ func NewAgent(cfg AgentConfig) *Agent {
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
 			return a.runSubagent(ctx, req)
 		},
+		ApplySkillEffort: a.applySkillEffort,
+		RunForkedSkill:   a.runForkedSkill,
 	})
 
 	return a
@@ -1891,6 +1896,7 @@ var errPromptRetracted = errors.New("the turn was stopped before the model read 
 // can show the message as typed.
 func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
 	ctx, work := a.withTurnWork(ctx)
+	defer a.clearSkillEffort()
 	if isClaudeModel(a.Model()) {
 		return a.runClaudeTurn(ctx, userPrompt, pastes, emit, images)
 	}
@@ -2875,17 +2881,23 @@ func (a *Agent) recordAppliedEffort(applied string) {
 // configured level, unless the current model already rejected it.
 func (a *Agent) requestEffort() string {
 	a.modelMu.Lock()
-	defer a.modelMu.Unlock()
-	if a.effortDropped {
+	dropped := a.effortDropped
+	a.modelMu.Unlock()
+	if dropped {
 		return ""
 	}
-	return a.effort
+	return a.turnEffort()
 }
 
+// setEffortDropped latches a rejected effort off; a skill's rejected level drops only for its turn, leaving the session's.
 func (a *Agent) setEffortDropped() {
 	a.modelMu.Lock()
+	defer a.modelMu.Unlock()
+	if a.skillEffort != "" {
+		a.skillEffort = ""
+		return
+	}
 	a.effortDropped = true
-	a.modelMu.Unlock()
 }
 
 func (a *Agent) setSummaryDenied() {
@@ -3785,6 +3797,8 @@ func (a *Agent) rebuildTools() {
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
 			return a.runSubagent(ctx, req)
 		},
+		ApplySkillEffort: a.applySkillEffort,
+		RunForkedSkill:   a.runForkedSkill,
 	})
 	a.attachRegistryHooks()
 }
@@ -5803,6 +5817,12 @@ func (a *Agent) ResolveScheduledPrompt(ctx context.Context, name, args, original
 	if !ok || !s.modelInvocable() || isReservedSlashName(name) {
 		return original
 	}
+	if s.Fork {
+		// As in Claude Code, a scheduled prompt waits for its fork's result.
+		s.ForegroundFork = true
+		return a.stageForkedSkill(s, args, false)
+	}
+	a.applySkillEffort(s, a.skillRuntime.IsTrusted(s))
 	prompt, activated := prepareSkillInvocation(ctx, a.engine, a.workspace, a.disableSkillShell, a.skillRuntime, s, args, true)
 	if !activated && prompt == "" {
 		return original
@@ -5840,6 +5860,10 @@ func (a *Agent) ResolveSkill(ctx context.Context, name, args string) (string, bo
 	// The UserPromptExpansion hook fires later on the turn goroutine so blocking
 	// hooks can't stall the UI.
 	a.notePendingCommand(name, args)
+	if s.Fork {
+		return a.stageForkedSkill(s, args, true), true
+	}
+	a.applySkillEffort(s, a.skillRuntime.IsTrusted(s))
 	prompt, _ := prepareSkillInvocation(ctx, a.engine, a.workspace, a.disableSkillShell, a.skillRuntime, s, args, false)
 	return prompt, true
 }
@@ -5941,7 +5965,10 @@ func (a *Agent) ValidateSlashPrompt(name, args string) error {
 			}
 			return problems.SkillUnavailable.Newf("skill /%s is model-only; request it by name in natural language", name)
 		}
-		if !a.skillRuntime.CanActivate(name) {
+		if skill.Fork && a.taskDisabled() {
+			return problems.SkillUnavailable.Newf("skill /%s runs as a subagent, and subagents are turned off", name)
+		}
+		if !skill.Fork && !a.skillRuntime.CanActivate(name) {
 			return problems.SkillUnavailable.Newf("skill activation limit (%d) reached; run /clear or disable an active skill before activating /%s", maxActiveSkillPrompts, name)
 		}
 	}

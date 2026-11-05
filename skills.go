@@ -50,6 +50,11 @@ type Skill struct {
 	UserInvocable          bool     // default true; false = Skill-tool-only
 	Disabled               bool     // user-level opt-out; hidden from every invocation path
 	Arguments              []string // named positional args for $name substitution
+	Fork                   bool     // context: fork; runs as a fresh subagent with the skill as its task
+	Agent                  string   // subagent type a forked skill runs as; "" = the default type
+	ForegroundFork         bool     // background: false; the invoking turn waits for the fork's result
+	Model                  string   // model for a forked skill's subagent
+	Effort                 string   // effort for the rest of the invoking turn, or a fork's subagent
 	Body                   string   // markdown body (frontmatter stripped)
 	Dir                    string   // discovered skill directory, shown to the user
 	ResourceDir            string   // canonical resource root fixed at discovery time
@@ -602,6 +607,11 @@ type skillFrontmatter struct {
 	Arguments              stringOrList      `yaml:"arguments"`
 	DisableModelInvocation bool              `yaml:"disable-model-invocation"`
 	UserInvocable          *bool             `yaml:"user-invocable"`
+	Context                string            `yaml:"context"`
+	Agent                  string            `yaml:"agent"`
+	Background             *bool             `yaml:"background"`
+	Model                  string            `yaml:"model"`
+	Effort                 string            `yaml:"effort"`
 }
 
 // parseSkillFile parses the open Agent Skills format. Nonstandard leniency is
@@ -631,8 +641,8 @@ func parseSkillFile(dirName, content, dir string) (Skill, string) {
 	}
 	unsupported := make([]string, 0, 6)
 	for _, key := range []string{
-		"agent", "allowedTools", "allowed_tools", "context", "disable_model_invocation",
-		"disallowed-tools", "disallowedTools", "effort", "hooks", "model", "paths",
+		"allowedTools", "allowed_tools", "disable_model_invocation",
+		"disallowed-tools", "disallowedTools", "hooks", "paths",
 		"shell", "user_invocable", "when_to_use",
 	} {
 		if keys[key] > 0 {
@@ -656,6 +666,10 @@ func parseSkillFile(dirName, content, dir string) (Skill, string) {
 	s.DisableModelInvocation = meta.DisableModelInvocation
 	if meta.UserInvocable != nil {
 		s.UserInvocable = *meta.UserInvocable
+	}
+	if reason := applyExecutionFrontmatter(&s, meta, keys); reason != "" {
+		s.InvalidReason = reason
+		return s, ""
 	}
 	if s.DeclaredName == "" {
 		s.InvalidReason = "required frontmatter field \"name\" is missing or empty"
@@ -697,7 +711,7 @@ func validateSkillFrontmatterTypes(fm string) error {
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		key, value := root.Content[i].Value, root.Content[i+1]
 		switch key {
-		case "name", "description", "license", "compatibility", "argument-hint":
+		case "name", "description", "license", "compatibility", "argument-hint", "context", "agent", "model", "effort":
 			if value.Kind != yaml.ScalarNode || value.Tag != "!!str" {
 				return fmt.Errorf("frontmatter field %q must be a string", key)
 			}
@@ -723,7 +737,7 @@ func validateSkillFrontmatterTypes(fm string) error {
 					return fmt.Errorf("frontmatter field %q must be a string-to-string mapping", key)
 				}
 			}
-		case "disable-model-invocation", "user-invocable":
+		case "disable-model-invocation", "user-invocable", "background":
 			if value.Kind != yaml.ScalarNode || value.Tag != "!!bool" {
 				return fmt.Errorf("frontmatter field %q must be a boolean", key)
 			}
@@ -1695,7 +1709,11 @@ func prepareSkillInvocation(ctx context.Context, engine *permissions.Engine, wor
 }
 
 func untrustedSkillNotice(skill Skill) string {
-	return fmt.Sprintf("[Skill %q (%s) is untrusted. Its instructions were loaded, but allowed-tools and dynamic shell execution are disabled. Run /skills trust %s to enable them.]\n\n", skill.Name, skill.Source, skill.Name)
+	disabled := "allowed-tools and dynamic shell execution are"
+	if skill.Model != "" || skill.Effort != "" {
+		disabled = "allowed-tools, dynamic shell execution, and its model and effort settings are"
+	}
+	return fmt.Sprintf("[Skill %q (%s) is untrusted. Its instructions were loaded, but %s disabled. Run /skills trust %s to enable them.]\n\n", skill.Name, skill.Source, disabled, skill.Name)
 }
 
 func skillPreloadPrompt(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skill Skill, remote bool, ceiling permissions.Mode) string {

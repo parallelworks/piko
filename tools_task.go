@@ -225,5 +225,9 @@ func (t *TaskTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	if err != nil || backgrounded {
 		return out, err
 	}
-	return out + fmt.Sprintf("\n\n(subagent_id: %s — pass it as task_id for follow-up work in the same context)", id), nil
+	return out + subagentFollowUpNote(id), nil
+}
+
+func subagentFollowUpNote(id string) string {
+	return fmt.Sprintf("\n\n(subagent_id: %s — pass it as task_id for follow-up work in the same context)", id)
 }

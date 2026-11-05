@@ -1,6 +1,7 @@
 package code
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -119,6 +120,11 @@ type SubagentRequest struct {
 	Background  bool   // detach from the calling turn; result queues for the next request
 	Resume      bool   // ID names an existing child; run a follow-up turn on its retained context
 	FromUser    bool   // Prompt is the user's own words (/subtask), not the main model's
+	Effort      string // per-invocation effort; "" inherits the spawner's
+	// SkillAllowedTools are a forked skill's trusted allowed-tools, granted for the child's first turn.
+	SkillAllowedTools []string
+	// skillActivation makes a forked skill active in its child, so the child reads the skill's files as an inline skill's turn does.
+	skillActivation *SessionSkillActivation
 
 	// forkHistory seeds a fork with the conversation as it stood at the call,
 	// snapshotted by runSubagent before a detached spawn waits for a slot.
@@ -787,6 +793,7 @@ type childSpec struct {
 	description  string
 	agentType    string // subagent_type name ("" for the default); the subagent hooks' matcher value
 	model        string
+	effort       string
 	workspace    string
 	mode         permissions.Mode
 	ceiling      permissions.Mode // most authority this child may reach; it tracks the parent below that
@@ -825,7 +832,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		Client:                 a.currentClient(),
 		Model:                  spec.model,
 		ClaudeAccount:          a.ClaudeAccount(),
-		Effort:                 a.Effort(),
+		Effort:                 cmp.Or(spec.effort, a.Effort()),
 		Allocation:             a.Allocation(),
 		Workspace:              spec.workspace,
 		Mode:                   spec.mode,
@@ -1120,6 +1127,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	if req.Model != "" {
 		model = req.Model
 	}
+	effort := nearestSupportedEffort(req.Effort, a.effortsFor(model))
 	childOnly, childDeny, err := childToolScope(a.onlyTools, a.denyTools, def.Tools, def.Disallowed)
 	if err != nil {
 		return "", fmt.Errorf("subagent_type %q is unusable from this agent: %w", req.Type, err)
@@ -1187,6 +1195,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		description:  req.Description,
 		agentType:    req.Type,
 		model:        model,
+		effort:       effort,
 		workspace:    workspace,
 		mode:         mode,
 		ceiling:      ceiling,
@@ -1260,6 +1269,10 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		if note != "" {
 			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, Content: note})
 		}
+	}
+	child.engine.AddSkillAllowedTools(req.SkillAllowedTools)
+	if req.skillActivation != nil {
+		child.skillRuntime.activate(*req.skillActivation, false, false)
 	}
 	content, err := runChildTurn(root, child, childCtx, req, taskFromMainMarker, nil)
 	if stopped, ok := stoppedChildResult(ctx, req, content, err); ok {

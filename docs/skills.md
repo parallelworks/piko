@@ -71,10 +71,19 @@ fields:
 | `allowed-tools` list form | list | — | A `pw code` convenience equivalent to the standard space-separated scalar. |
 | `user-invocable` | bool | `true` | `false` = the skill is hidden from the `/` palette and only the model can call it via the `Skill` tool. |
 | `disable-model-invocation` | bool | `false` | `true` = slash-only. Hidden from the model and the `Skill` tool; only you can run it via `/name`. |
+| `context` | string | — | `fork` runs the skill as a new subagent whose task is the skill's instructions and arguments. The subagent does not see the conversation, so the instructions must stand on their own. Any other value rejects the skill. |
+| `agent` | string | the default type | The subagent type a `context: fork` skill runs as: `explore`, `default`, or a custom type. Claude Code's `Explore` and `general-purpose` are accepted too. |
+| `background` | bool | `true` | With `context: fork`, `false` makes the invoking turn wait for the subagent's report instead of getting it when it finishes. One-shot runs, subagents and scheduled prompts always wait. |
+| `model` | string | the session's | With `context: fork`, the model the subagent runs on. `inherit` runs it on the session's model, even when its agent type names another. |
+| `effort` | string | the session's | Reasoning effort for the rest of the invoking turn (`low` to `max`); the session's effort is back for the next message. With `context: fork`, the subagent's effort instead. A level the model doesn't support steps down to the strongest one it does. |
 
 `user-invocable: false` and `disable-model-invocation: true` are opposite restrictions —
 one hides the skill from you, the other from the model. Setting both makes the skill
 uninvocable.
+
+These five follow Claude Code's fields of the same names. A project skill's `model`,
+`effort` and `allowed-tools` apply only once you trust it with `/skills trust`. A skill
+that runs as a subagent cannot start one where subagents are turned off.
 
 Unknown metadata that does not change behavior is retained or ignored safely. Known
 unsupported behavior-changing fields are rejected rather than silently changing model,
