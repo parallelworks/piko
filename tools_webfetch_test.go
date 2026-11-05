@@ -67,6 +67,21 @@ func TestWebFetchBlocksHostnameResolvingToInternalAddress(t *testing.T) {
 	}
 }
 
+// netguard's tests cover what a proxied fetch refuses; this checks the tool reads the proxy at all.
+func TestWebFetchUsesTheEnvironmentProxy(t *testing.T) {
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("answered by the proxy"))
+	}))
+	t.Cleanup(proxy.Close)
+	t.Setenv("HTTP_PROXY", proxy.URL)
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+
+	if got := fetchURL(t, "http://203.0.113.10/page"); !strings.Contains(got, "answered by the proxy") {
+		t.Errorf("expected the fetch to go through the proxy, got: %s", got)
+	}
+}
+
 func TestFormatWebFetchBodyConvertsHTMLToMarkdown(t *testing.T) {
 	body := []byte(`<!doctype html><html><head><title>Agent docs</title><style>.hidden{display:none}</style><script>window.secret = "noise"</script></head><body><main><h1>Skills</h1><p>Install a <a href="https://example.com/skill">skill</a>, then run <code>pw code</code>.</p><div hidden>hidden attribute</div><div aria-hidden="true">aria hidden</div><template>template content</template><svg><text>svg content</text></svg><noscript>enable scripts</noscript></main></body></html>`)
 

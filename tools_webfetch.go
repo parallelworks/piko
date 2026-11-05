@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"mime"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -93,9 +92,10 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 
 	client := &http.Client{
 		Timeout:       30 * time.Second,
-		Transport:     ssrfSafeTransport(),
+		Transport:     netguard.ProxyGuardedTransport(nil),
 		CheckRedirect: t.checkRedirect,
 	}
+	defer client.CloseIdleConnections()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, args.URL, nil)
 	if err != nil {
@@ -175,18 +175,4 @@ func isHTMLContent(contentType string, body []byte) bool {
 	}
 	prefix := strings.ToLower(string(prefixBytes))
 	return strings.HasPrefix(prefix, "<!doctype html") || strings.HasPrefix(prefix, "<html")
-}
-
-// ssrfSafeTransport refuses non-public addresses from inside the dial, so the
-// address checked is the one connected to on every hop. Validating a separate
-// lookup would leave the connection free to use a later, different answer.
-func ssrfSafeTransport() *http.Transport {
-	return guardedTransport(nil)
-}
-
-// guardedTransport takes the resolver so tests can supply a rebinding one; a
-// nil resolver is the system default.
-func guardedTransport(resolver *net.Resolver) *http.Transport {
-	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: netguard.RejectPrivateAddr, Resolver: resolver}
-	return &http.Transport{DialContext: dialer.DialContext}
 }
