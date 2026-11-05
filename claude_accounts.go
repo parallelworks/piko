@@ -18,6 +18,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/foundation/problem"
 )
 
 func (a *Agent) ClaudeAccount() string {
@@ -246,11 +247,8 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		RemoteUser string `header:"X-PW-User"`
 	}
 	huma.Delete(api, "/v1/claude-code/accounts/{name}", func(ctx context.Context, in *removeInput) (*struct{}, error) {
-		if err := requireClaudeCode(ctx, s.sdkClient()); err != nil {
+		if _, err := s.authorizeClaudeAccounts(ctx, "", in.RemoteUser); err != nil {
 			return nil, err
-		}
-		if in.RemoteUser != "" {
-			return nil, problems.HostOnly.New("Claude accounts are managed on the session host")
 		}
 		free := func() error {
 			if s.claudeAccountInUse(in.Name) {
@@ -262,7 +260,7 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 			return nil, err
 		}
 		if err := claudecode.RemoveAccount(ctx, in.Name, free); err != nil {
-			return nil, err
+			return nil, claudeAccountRemoveErr(in.Name, err)
 		}
 		if err := settings.ForgetCodeClaudeAccount(in.Name); err != nil {
 			return nil, err
@@ -323,6 +321,21 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		}
 		return &output{Body: accounts}, nil
 	})
+}
+
+// claudeAccountRemoveErr keeps a refused removal from reaching a remote caller as a 500, which reads as "may have run".
+func claudeAccountRemoveErr(name string, err error) error {
+	switch {
+	case errors.Is(err, claudecode.ErrSignOutFailed):
+		return problems.ClaudeSignOutFailed.New("Claude Code did not sign Claude account " + name + " out, so it was not removed").WithCause(err)
+	case errors.Is(err, claudecode.ErrDefaultAccount):
+		return problem.Status(http.StatusUnprocessableEntity, "default is your existing Claude login; sign out of it with `claude auth logout`").WithCause(err)
+	case errors.Is(err, claudecode.ErrInvalidAccountName):
+		return problem.Status(http.StatusUnprocessableEntity, "Claude account names contain 1–64 letters, numbers, dots, @, hyphens or underscores, and cannot be . or ..").WithCause(err)
+	case errors.Is(err, fs.ErrNotExist):
+		return problem.Status(http.StatusNotFound, "Claude account "+name+" is not on this computer").WithCause(err)
+	}
+	return err
 }
 
 func (s *appServer) claudeAccountInUse(name string) bool {

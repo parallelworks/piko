@@ -553,3 +553,53 @@ func TestRemovingTheAccountANewSessionWouldUseFallsBackToDefault(t *testing.T) {
 	require.NoError(t, runner.RemoveClaudeAccount(t.Context(), "spare"))
 	require.Equal(t, "default", runner.ClaudeAccount())
 }
+
+func TestRemoteCallerRemovesAClaudeAccountUnderRemoteStartPolicy(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	for _, name := range []string{"work", "spare"} {
+		_, err := claudecode.AccountConfig(name, true)
+		require.NoError(t, err)
+	}
+	subject := "user:owner@platform.test"
+	previous := currentPlatformSubject
+	currentPlatformSubject = func() string { return subject }
+	t.Cleanup(func() { currentPlatformSubject = previous })
+	_, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/sonnet", ClaudeAccount: "work"}, false, false)
+	require.NoError(t, err)
+	remove := func(name string) *httptest.ResponseRecorder {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/v1/claude-code/accounts/"+name, nil)
+		request.Header.Set("X-PW-User", "owner")
+		response := httptest.NewRecorder()
+		rig.server.handler().ServeHTTP(response, request)
+		return response
+	}
+	refused := func(name, code string) {
+		t.Helper()
+		response := remove(name)
+		require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+		require.Contains(t, response.Body.String(), code)
+	}
+
+	refused("spare", "remote_start_off")
+	noSaveErr(t, settings.SaveCodeRemoteStart(true))
+	subject = ""
+	refused("spare", "owner_mismatch")
+	subject = "user:owner@platform.test"
+
+	inUse := remove("work")
+	require.Equal(t, http.StatusConflict, inUse.Code, inUse.Body.String())
+	require.Contains(t, inUse.Body.String(), "claude_account_in_use")
+	require.Equal(t, http.StatusUnprocessableEntity, remove("default").Code)
+	require.Equal(t, http.StatusNotFound, remove("missing").Code)
+
+	removed := remove("spare")
+	require.Equal(t, http.StatusNoContent, removed.Code, removed.Body.String())
+	names, err := claudecode.Accounts()
+	require.NoError(t, err)
+	require.Equal(t, []string{"default", "work"}, names)
+
+	status, err := newDaemonConn(rig.dial).status(t.Context())
+	require.NoError(t, err)
+	require.True(t, status.ClaudeAccountRemove)
+}

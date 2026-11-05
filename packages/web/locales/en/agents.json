@@ -186,6 +186,9 @@
     "retrySignIn": "Try again",
     "cancelSignIn": "Cancel sign-in",
     "useThisAccount": "Use this account",
+    "remove": "Remove",
+    "removeAccount": "Remove account",
+    "removeBody": "Sign {account} out and remove it from {host}?",
     "signInStatus": {
       "running": "Follow the prompts in the terminal.",
       "checking": "Verifying sign-in…",

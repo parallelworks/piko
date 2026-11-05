@@ -186,6 +186,9 @@
     "retrySignIn": "再試行",
     "cancelSignIn": "ログインをキャンセル",
     "useThisAccount": "このアカウントを使用",
+    "remove": "削除",
+    "removeAccount": "アカウントを削除",
+    "removeBody": "{account} をログアウトして {host} から削除しますか？",
     "signInStatus": {
       "running": "端末の案内に従ってください。",
       "checking": "ログインを確認中…",

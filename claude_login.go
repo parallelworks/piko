@@ -277,10 +277,10 @@ func (s *claudeLoginService) close() {
 	wg.Wait()
 }
 
-func (s *appServer) authorizeClaudeLogin(ctx context.Context, session, actor string) (string, error) {
+func (s *appServer) authorizeClaudeAccounts(ctx context.Context, session, actor string) (string, error) {
 	subject := currentPlatformSubject()
 	if actor != "" && subject == "" {
-		return "", problems.OwnerMismatch.New("sign in to the platform on this host before starting Claude Code sign-in from the web")
+		return "", problems.OwnerMismatch.New("sign in to the platform on this host before managing Claude Code accounts from the web")
 	}
 	client := s.client
 	if s.newClient != nil {
@@ -294,7 +294,7 @@ func (s *appServer) authorizeClaudeLogin(ctx context.Context, session, actor str
 		return "", err
 	}
 	if subject != currentPlatformSubject() {
-		return "", problems.OwnerMismatch.New("the host's platform account changed while checking Claude Code sign-in policy")
+		return "", problems.OwnerMismatch.New("the host's platform account changed while checking Claude Code account policy")
 	}
 	if session == "" {
 		if actor != "" && !loadRemotePolicy().remoteStart {

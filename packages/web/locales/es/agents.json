@@ -186,6 +186,9 @@
     "retrySignIn": "Volver a intentar",
     "cancelSignIn": "Cancelar inicio de sesión",
     "useThisAccount": "Usar esta cuenta",
+    "remove": "Eliminar",
+    "removeAccount": "Eliminar cuenta",
+    "removeBody": "¿Cerrar la sesión de {account} y eliminarla de {host}?",
     "signInStatus": {
       "running": "Sigue las indicaciones del terminal.",
       "checking": "Verificando el inicio de sesión…",

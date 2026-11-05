@@ -186,6 +186,9 @@
     "retrySignIn": "다시 시도",
     "cancelSignIn": "로그인 취소",
     "useThisAccount": "이 계정 사용",
+    "remove": "제거",
+    "removeAccount": "계정 제거",
+    "removeBody": "{account}을(를) 로그아웃하고 {host}에서 제거할까요?",
     "signInStatus": {
       "running": "터미널의 안내를 따르세요.",
       "checking": "로그인 확인 중…",

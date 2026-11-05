@@ -16,6 +16,17 @@ import (
 	"github.com/parallelworks/core/internal/paths"
 )
 
+var (
+	ErrDefaultAccount     = errors.New("default is your existing Claude login; sign out with `claude auth logout`")
+	ErrInvalidAccountName = errors.New("account names must contain 1–64 letters, numbers, dots, @, hyphens or underscores, and cannot be . or ..")
+	ErrSignOutFailed      = errors.New("Claude Code did not sign the account out")
+)
+
+type signOutError struct{ error }
+
+func (e signOutError) Is(target error) bool { return target == ErrSignOutFailed }
+func (e signOutError) Unwrap() error        { return e.error }
+
 func AccountName(name string) string {
 	if name == "" {
 		return "default"
@@ -28,7 +39,7 @@ func accountDirectory(name string) (string, error) {
 		return "", errors.New("default uses your existing Claude login")
 	}
 	if len(name) > 64 || name == "." || name == ".." || strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.@") != "" {
-		return "", errors.New("account names must contain 1–64 letters, numbers, dots, @, hyphens or underscores, and cannot be . or ..")
+		return "", ErrInvalidAccountName
 	}
 	return paths.ConfigPath("claude-code", "accounts", name)
 }
@@ -94,7 +105,7 @@ func Accounts() ([]string, error) {
 // RemoveAccount signs a PW profile out with the official CLI, then deletes it unless free reports it went into use meanwhile.
 func RemoveAccount(ctx context.Context, name string, free func() error) error {
 	if AccountName(name) == "default" {
-		return errors.New("default is your existing Claude login; sign out with `claude auth logout`")
+		return ErrDefaultAccount
 	}
 	cfg, err := AccountConfig(name, false)
 	if err != nil {
@@ -109,9 +120,9 @@ func RemoveAccount(ctx context.Context, name string, free func() error) error {
 	// Deleting a profile that is still signed in would leave its credential behind, in the keychain on macOS.
 	if _, err := SubscriptionStatus(ctx, cfg); !errors.Is(err, ErrSignInRequired) {
 		if cause := errors.Join(logoutErr, err); cause != nil {
-			return fmt.Errorf("Claude account %q was not removed because signing out failed: %w", name, cause)
+			return signOutError{fmt.Errorf("Claude account %q was not removed because signing out failed: %w", name, cause)}
 		}
-		return fmt.Errorf("Claude account %q is still signed in after `claude auth logout`, so it was not removed", name)
+		return signOutError{fmt.Errorf("Claude account %q is still signed in after `claude auth logout`, so it was not removed", name)}
 	}
 	if err := free(); err != nil {
 		return err

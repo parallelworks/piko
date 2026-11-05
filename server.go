@@ -237,7 +237,7 @@ func newAppServer(ctx context.Context, client *parallelworks.Client, version str
 	}
 	s.refreshRemotePolicy()
 	s.claudeUsage = newClaudeUsageCache(ctx, readClaudeAccount)
-	s.claudeLogins = newClaudeLoginService(ctx, s.authorizeClaudeLogin, s.claudeUsage.forget)
+	s.claudeLogins = newClaudeLoginService(ctx, s.authorizeClaudeAccounts, s.claudeUsage.forget)
 	s.tunnel = newAgentdTunnel(s)
 	if path, err := os.Executable(); err == nil {
 		s.execPath = path

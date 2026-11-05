@@ -186,6 +186,9 @@
     "retrySignIn": "重试",
     "cancelSignIn": "取消登录",
     "useThisAccount": "使用此账号",
+    "remove": "移除",
+    "removeAccount": "移除账号",
+    "removeBody": "将 {account} 退出登录并从 {host} 上移除？",
     "signInStatus": {
       "running": "请按终端提示操作。",
       "checking": "正在验证登录…",

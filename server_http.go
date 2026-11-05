@@ -164,6 +164,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		return &statusOutput{Body: serverapi.Status{
 			ClaudeAccounts:          true,
 			ClaudeLogin:             claudecode.LoginTerminalSupported(),
+			ClaudeAccountRemove:     true,
 			InferenceServers:        true,
 			ClaudeInstalled:         claudecode.Installed(),
 			ClaudeCodeAllowed:       !claudeCodeLocallyDisabled(),

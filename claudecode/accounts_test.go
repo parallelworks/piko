@@ -3,6 +3,7 @@ package claudecode
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -156,7 +157,9 @@ func TestRemoveAccountSignsOutBeforeDeletingTheProfile(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, []string{"default"}, names)
 			case "stays-signed-in":
-				require.ErrorContains(t, RemoveAccount(t.Context(), "work", free), "still signed in")
+				err := RemoveAccount(t.Context(), "work", free)
+				require.ErrorContains(t, err, "still signed in")
+				require.ErrorIs(t, err, ErrSignOutFailed)
 				require.DirExists(t, dir)
 			case "goes-into-use":
 				require.ErrorIs(t, RemoveAccount(t.Context(), "work", func() error { return inUse }), inUse)
@@ -164,8 +167,12 @@ func TestRemoveAccountSignsOutBeforeDeletingTheProfile(t *testing.T) {
 			}
 		})
 	}
-	require.Error(t, RemoveAccount(t.Context(), "default", free))
-	require.Error(t, RemoveAccount(t.Context(), "../work", free))
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	require.ErrorIs(t, RemoveAccount(t.Context(), "default", free), ErrDefaultAccount)
+	require.ErrorIs(t, RemoveAccount(t.Context(), "../work", free), ErrInvalidAccountName)
+	require.ErrorIs(t, RemoveAccount(t.Context(), "missing", free), fs.ErrNotExist)
 }
 
 func TestAccountRemovalSubprocess(t *testing.T) {
