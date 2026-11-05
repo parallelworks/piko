@@ -92,6 +92,7 @@ type appServer struct {
 	claudeModels      claudeModelCache
 	claudeLogins      *claudeLoginService
 	claudeUsage       *claudeUsageCache
+	claudeUsagePolicy *claudeUsagePolicy
 	ctx               context.Context
 	client            *parallelworks.Client
 	version           string
@@ -235,8 +236,9 @@ func newAppServer(ctx context.Context, client *parallelworks.Client, version str
 		unloaded:  map[string]unloadedSession{},
 	}
 	s.refreshRemotePolicy()
+	s.claudeUsagePolicy = newClaudeUsagePolicy(s.sdkClient)
 	s.claudeUsage = newClaudeUsageCache(ctx, func(ctx context.Context, name string) claudeUsageRead {
-		return readClaudeAccountUsage(ctx, s.sdkClient(), name)
+		return readClaudeAccountUsage(ctx, s.claudeUsagePolicy.allow, name)
 	})
 	s.claudeLogins = newClaudeLoginService(ctx, s.authorizeClaudeAccounts, s.claudePolicy, s.claudeUsage.forget)
 	s.tunnel = newAgentdTunnel(s)

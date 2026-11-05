@@ -3,17 +3,23 @@ package code
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/foundation/problem"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -86,6 +92,45 @@ func TestClaudePolicyLookupFailsClosed(t *testing.T) {
 	var status serverapi.Status
 	require.NoError(t, json.Unmarshal([]byte(`{}`), &status))
 	require.False(t, status.ClaudeCodeAllowed)
+}
+
+func TestClaudeAccountPickerSharesTheOrganizationsAnswer(t *testing.T) {
+	setTestHome(t)
+	var requests atomic.Int32
+	var disabled atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"settings":{"disableClaudeCode":%t}}`, disabled.Load())
+	}))
+	t.Cleanup(srv.Close)
+	now := time.Now()
+	policy := newClaudeUsagePolicy(func() *parallelworks.Client { return parallelworks.NewClient(srv.URL) })
+	policy.now = func() time.Time { return now }
+
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Go(func() { assert.NoError(t, policy.allow(t.Context())) })
+	}
+	wg.Wait()
+	require.EqualValues(t, 1, requests.Load(), "the picker's polls and usage reads each asked the platform")
+
+	disabled.Store(true)
+	require.NoError(t, policy.allow(t.Context()))
+	now = now.Add(claudeUsagePolicyTTL)
+	requireClaudeDisabled(t, policy.allow(t.Context()))
+	requireClaudeDisabled(t, policy.allow(t.Context()))
+	require.EqualValues(t, 3, requests.Load(), "an answer older than %s stood, or a refusal was reused", claudeUsagePolicyTTL)
+
+	disabled.Store(false)
+	require.NoError(t, policy.allow(t.Context()))
+	require.NoError(t, policy.allow(t.Context()))
+	require.EqualValues(t, 4, requests.Load())
+
+	path, err := settings.FilePath()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte(`{"disableClaudeCode":true}`), 0600))
+	requireClaudeDisabled(t, policy.allow(t.Context()))
 }
 
 func TestClaudeCommandsFollowManagedPolicyWithoutMutatingCachedPalette(t *testing.T) {

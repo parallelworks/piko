@@ -19,7 +19,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/foundation/problem"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
 func (a *Agent) ClaudeAccount() string {
@@ -171,10 +170,11 @@ func (s *appServer) readClaudeAccounts(ctx context.Context, namesOnly, cached, r
 	return s.claudeUsage.accounts(ctx, names, !cached, refresh), nil
 }
 
-func readClaudeAccountUsage(ctx context.Context, client *parallelworks.Client, name string) claudeUsageRead {
+func readClaudeAccountUsage(ctx context.Context, policy claudecode.Policy, name string) claudeUsageRead {
 	read := claudeUsageRead{account: serverapi.ClaudeAccount{Name: name}}
 	entry := &read.account
-	cfg, err := claudeAccountConfig(client, name, false)
+	cfg, err := claudecode.AccountConfig(name, false)
+	cfg.Policy = policy
 	if err == nil {
 		var status claudecode.AuthStatus
 		status, err = claudecode.SubscriptionStatus(ctx, cfg)
@@ -283,7 +283,7 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 	}
 	type output struct{ Body []serverapi.ClaudeAccount }
 	huma.Get(api, "/v1/claude-code/account-names", func(ctx context.Context, in *input) (*struct{ Body []string }, error) {
-		if err := requireClaudeCode(ctx, s.sdkClient()); err != nil {
+		if err := s.requireClaudeAccounts(ctx); err != nil {
 			return nil, err
 		}
 		if in.RemoteUser != "" {
@@ -296,7 +296,7 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		return &struct{ Body []string }{Body: names}, nil
 	})
 	huma.Get(api, "/v1/claude-code/accounts", func(ctx context.Context, in *input) (*output, error) {
-		if err := requireClaudeCode(ctx, s.sdkClient()); err != nil {
+		if err := s.requireClaudeAccounts(ctx); err != nil {
 			return nil, err
 		}
 		if in.RemoteUser != "" && !loadRemotePolicy().remoteStart {
@@ -316,7 +316,7 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		Refresh    bool   `query:"refresh"`
 	}
 	huma.Get(api, "/v1/sessions/{id}/claude-code/accounts", func(ctx context.Context, in *sessionInput) (*output, error) {
-		if err := requireClaudeCode(ctx, s.sdkClient()); err != nil {
+		if err := s.requireClaudeAccounts(ctx); err != nil {
 			return nil, err
 		}
 		if _, err := s.steeredSession(in.Id, in.RemoteUser != ""); err != nil {

@@ -14,6 +14,9 @@ import (
 // claudeUsageFresh spaces out the `claude -p` process a usage read costs per account; limits move over hours, not seconds.
 const claudeUsageFresh = time.Minute
 
+// claudeUsageReads bounds the `claude` processes, about 200 MB each, that a cold read starts at once; most account lists still load in one round.
+const claudeUsageReads = 8
+
 // claudeUsageRead is one usage read: info is Claude Code's whole answer, which /usage renders, and noLimits an answer that carried none.
 type claudeUsageRead struct {
 	account  serverapi.ClaudeAccount
@@ -39,7 +42,7 @@ type claudeUsageCache struct {
 }
 
 func newClaudeUsageCache(ctx context.Context, fetch func(context.Context, string) claudeUsageRead) *claudeUsageCache {
-	return &claudeUsageCache{ctx: ctx, fetch: fetch, now: time.Now, slots: make(chan struct{}, 2), entries: map[string]*claudeUsageEntry{}}
+	return &claudeUsageCache{ctx: ctx, fetch: fetch, now: time.Now, slots: make(chan struct{}, claudeUsageReads), entries: map[string]*claudeUsageEntry{}}
 }
 
 func (c *claudeUsageCache) forget(name string) {

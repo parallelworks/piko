@@ -120,6 +120,33 @@ func TestClaudeUsageCacheAnswersAtOnceAndRefreshesInTheBackground(t *testing.T) 
 	})
 }
 
+func TestClaudeUsageCacheReadsAccountsTogether(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		usage := &slowUsage{calls: map[string]int{}, fail: map[string]bool{}}
+		cache := newClaudeUsageCache(t.Context(), usage.fetch)
+		names := []string{"default", "a", "b", "c", "d", "e"}
+		start := time.Now()
+		for _, got := range cache.accounts(t.Context(), names, true, false) {
+			if weekly(got) != 1 {
+				t.Fatalf("a waited read did not land: %+v", got)
+			}
+		}
+		if took := time.Since(start); took != 4*time.Second {
+			t.Fatalf("%d accounts took %s, want one 4s read", len(names), took)
+		}
+
+		many := make([]string, claudeUsageReads+1)
+		for i := range many {
+			many[i] = fmt.Sprint("account", i)
+		}
+		start = time.Now()
+		cache.accounts(t.Context(), many, true, false)
+		if took := time.Since(start); took != 8*time.Second {
+			t.Fatalf("%d accounts took %s, want a second round past %d reads at once", len(many), took, claudeUsageReads)
+		}
+	})
+}
+
 func TestClaudeUsageCacheForgetsRemovedAndSignedInAccounts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		usage := &slowUsage{calls: map[string]int{}, fail: map[string]bool{"work": true}}

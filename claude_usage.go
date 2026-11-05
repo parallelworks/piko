@@ -19,7 +19,7 @@ func handleClaudeUsage(ctx context.Context, agent *Agent, refresh bool) (string,
 	name := claudecode.AccountName(agent.ClaudeAccount())
 	var read claudeUsageRead
 	if agent.claudeUsage == nil {
-		read = readClaudeAccountUsage(ctx, agent.currentClient(), name)
+		read = readClaudeAccountUsage(ctx, claudePolicy(agent.currentClient()), name)
 	} else {
 		read = agent.claudeUsage.usage(ctx, name, refresh)
 	}

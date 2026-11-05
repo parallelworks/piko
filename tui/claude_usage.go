@@ -16,7 +16,8 @@ type claudeAccountUsageService interface {
 
 const (
 	claudeUsageFresh = time.Minute
-	claudeUsagePoll  = time.Second
+	// The daemon answers a poll from memory, so a short interval shows each account as its read lands.
+	claudeUsagePoll = 200 * time.Millisecond
 )
 
 type claudeAccountUsageCache struct {
