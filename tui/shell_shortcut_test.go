@@ -386,7 +386,7 @@ func TestRunningBashCallOffersTheBackgroundAfterTwoSeconds(t *testing.T) {
 	updated, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"go test ./..."}`, Session: rootSessionID})
 	m = updated.(FSModel)
 
-	m.cur().lastTool.started = time.Now().Add(-time.Second)
+	callNamed(m.cur().items, "Bash").started = time.Now().Add(-time.Second)
 	updated, _ = m.Update(spinner.TickMsg{})
 	m = updated.(FSModel)
 	if strings.Contains(strings.Join(m.transcript.plainFull, "\n"), hint) {
@@ -395,7 +395,7 @@ func TestRunningBashCallOffersTheBackgroundAfterTwoSeconds(t *testing.T) {
 
 	updated, _ = m.Update(ConfirmRequestMsg{Command: "go test ./...", Session: rootSessionID, Result: make(chan ConfirmResult, 1)})
 	m = updated.(FSModel)
-	m.cur().lastTool.started = time.Now().Add(-3 * time.Second)
+	callNamed(m.cur().items, "Bash").started = time.Now().Add(-3 * time.Second)
 	updated, _ = m.Update(spinner.TickMsg{})
 	m = updated.(FSModel)
 	if strings.Contains(strings.Join(m.transcript.plainFull, "\n"), hint) {
@@ -409,7 +409,7 @@ func TestRunningBashCallOffersTheBackgroundAfterTwoSeconds(t *testing.T) {
 		t.Fatalf("a call just approved offers the background:\n%s", strings.Join(m.transcript.plainFull, "\n"))
 	}
 
-	m.cur().lastTool.started = time.Now().Add(-3 * time.Second)
+	callNamed(m.cur().items, "Bash").started = time.Now().Add(-3 * time.Second)
 	updated, _ = m.Update(spinner.TickMsg{})
 	m = updated.(FSModel)
 	if row := contentRow(t, m, hint); row != contentRow(t, m, "go test ./...")+1 {

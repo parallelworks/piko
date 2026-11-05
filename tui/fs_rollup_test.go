@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -255,9 +256,11 @@ func TestRollupCollapsedRendersOneLine(t *testing.T) {
 	}
 }
 
-// stepOut runs the viewed session's call past holdRunningCall, after which it shows as its own block.
+// stepOut runs the viewed session's calls past holdRunningCall, after which each shows as its own block.
 func stepOut(m FSModel) FSModel {
-	m.cur().lastTool.arrived = time.Now().Add(-holdRunningCall)
+	for _, t := range m.cur().running {
+		t.arrived = time.Now().Add(-holdRunningCall)
+	}
 	m.rebuild()
 	return m
 }
@@ -302,6 +305,22 @@ func TestRollupShowsACallWaitingOnAPrompt(t *testing.T) {
 	}
 }
 
+// A prompt names no call, so a batch's calls all show, the one it asks about among them.
+func TestPromptShowsTheCallItAsksAboutInABatch(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 100, 24)
+	m = runTools(t, m, [3]string{"ReadFile", `{"path":"a.go"}`, "     1\tx\n"})
+	s, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"rm -rf build"}`, CallID: "a"})
+	s, _ = s.(FSModel).Update(agentToolStartMsg{Name: "GrepSearch", Args: `{"pattern":"quick"}`, CallID: "b"})
+	s, _ = s.(FSModel).Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "recursive/force delete", Result: make(chan ConfirmResult, 1)})
+	m = s.(FSModel)
+
+	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
+	if body := ansi.Strip(strings.Join(g.render(m.contentWidth()), "\n")); !strings.Contains(body, "rm -rf build") {
+		t.Errorf("the batch's call waiting on the prompt is not shown:\n%s", body)
+	}
+}
+
 // A child's prompt shows over the root's window, but it is the child's call that waits on it.
 func TestPromptReleasesTheAskingSessionsCall(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
@@ -310,7 +329,7 @@ func TestPromptReleasesTheAskingSessionsCall(t *testing.T) {
 	child := &agentSession{id: "task-3", name: "audit", agent: &stubAgent{mode: "accept-edits"}, taskRunning: true}
 	asked := &toolItem{name: "Bash", args: `{"command":"rm -rf build"}`, started: time.Now(), arrived: time.Now()}
 	child.items = appendToolBlock(child.items, asked)
-	child.lastTool = asked
+	child.running = []*toolItem{asked}
 	m.sessions = append(m.sessions, child)
 	m.sessionByID[child.id] = child
 
@@ -321,7 +340,7 @@ func TestPromptReleasesTheAskingSessionsCall(t *testing.T) {
 	if asked.held() {
 		t.Error("the child's call waiting on the prompt still holds back its block")
 	}
-	if !m.cur().lastTool.held() {
+	if !m.cur().running[0].held() {
 		t.Error("the root's call lost its hold to the child's prompt")
 	}
 }
@@ -471,7 +490,7 @@ func TestVerboseSeedsNewBlocksExpanded(t *testing.T) {
 	m = fsKey(t, m, tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
 	m = runTools(t, m, [3]string{"ReadFile", `{"path":"a.go"}`, strings.Repeat("     1\tx\n", 20)})
 
-	if tl := m.cur().lastTool; tl == nil || tl.collapsed {
+	if tl := callNamed(m.cur().items, "ReadFile"); tl == nil || tl.collapsed {
 		t.Fatalf("block appended under verbose should be expanded: %+v", tl)
 	}
 }
@@ -508,6 +527,44 @@ func TestRollupRowResolvesToOneMember(t *testing.T) {
 	}
 }
 
+// A batch's ends arrive out of order: Claude Code starts the whole batch before
+// any call ends, and the native agent ends a batch's Task calls after the rest.
+// Only the call id says which block an end closes.
+func TestParallelCallsEndByCallID(t *testing.T) {
+	const mcp = "mcp__linear__get_issue"
+	start := func(name, id string) tea.Msg {
+		return agentToolStartMsg{Name: name, Args: `{"id":"` + id + `"}`, CallID: id}
+	}
+	end := func(name, id string) tea.Msg { return agentToolEndMsg{Name: name, CallID: id, Result: "result " + id} }
+	tests := []struct {
+		name   string
+		events []tea.Msg
+	}{
+		{"claude code batch", []tea.Msg{start(mcp, "a"), start(mcp, "b"), start(mcp, "c"), end(mcp, "b"), end(mcp, "c"), end(mcp, "a")}},
+		{"native batch with tasks", []tea.Msg{start("Task", "a"), start("Bash", "b"), end("Bash", "b"), start("Task", "c"), end("Task", "a"), end("Task", "c")}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := runTools(t, sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 100, 24))
+			for _, ev := range tt.events {
+				next, _ := m.Update(ev)
+				m = next.(FSModel)
+			}
+
+			got := map[string]string{}
+			for _, tl := range transcriptCalls(m.cur().items) {
+				got[tl.callID] = tl.result
+				if !tl.done {
+					got[tl.callID] = "still running"
+				}
+			}
+			if want := map[string]string{"a": "result a", "b": "result b", "c": "result c"}; !maps.Equal(got, want) {
+				t.Errorf("calls = %v, want each finished with its own result %v", got, want)
+			}
+		})
+	}
+}
+
 // An interrupted call never receives its end event; close it out so it does not
 // read as forever-running inside its rollup.
 func TestInterruptFinalizesTheInFlightCall(t *testing.T) {
@@ -516,7 +573,7 @@ func TestInterruptFinalizesTheInFlightCall(t *testing.T) {
 	m = runTools(t, m, [3]string{"ReadFile", `{"path":"a.go"}`, "     1\tx\n"})
 	s, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"sleep 100"}`})
 	m = s.(FSModel)
-	pending := m.cur().lastTool
+	pending := callNamed(m.cur().items, "Bash")
 
 	m.interruptTurn()
 
@@ -1027,24 +1084,28 @@ var oneGrepMore = []HistoryItem{
 // twoCallHistory already holds a run of two groupable calls, i.e. one rollup.
 var twoCallHistory = append(append([]HistoryItem{}, oneReadHistory...), oneGrepMore...)
 
-// callNamed is the last call named name, whether it stands alone or sits in a run.
-func callNamed(items []transcriptItem, name string) *toolItem {
-	var found *toolItem
+// transcriptCalls is every call in items, whether it stands alone or sits in a run.
+func transcriptCalls(items []transcriptItem) []*toolItem {
+	var out []*toolItem
 	for _, it := range items {
 		switch v := it.(type) {
 		case *toolItem:
-			if v.name == name {
-				found = v
-			}
+			out = append(out, v)
 		case *toolGroupItem:
-			for _, tl := range v.tools {
-				if tl.name == name {
-					found = tl
-				}
-			}
+			out = append(out, v.tools...)
 		}
 	}
-	return found
+	return out
+}
+
+// callNamed is the last call named name.
+func callNamed(items []transcriptItem, name string) *toolItem {
+	for _, tl := range slices.Backward(transcriptCalls(items)) {
+		if tl.name == name {
+			return tl
+		}
+	}
+	return nil
 }
 
 // The user opens a run and the call in it, then history grows the run on a

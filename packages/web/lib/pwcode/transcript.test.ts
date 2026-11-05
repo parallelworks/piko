@@ -472,6 +472,22 @@ describe('applyStreamEvent', () => {
     expect(read).toMatchObject({ id: '12', status: 'ok', result: 'text' })
   })
 
+  it('ends the call a tool_end names when a batch of the same tool ends out of order', () => {
+    let state = empty
+    for (const e of [
+      ev(11, 'tool_start', { name: 'Read', args: '{}', callId: 'c1' }),
+      ev(12, 'tool_start', { name: 'Read', args: '{}', callId: 'c2' }),
+      ev(13, 'tool_end', { name: 'Read', result: 'first', callId: 'c1' }),
+      ev(14, 'tool_end', { name: 'Read', result: 'second', callId: 'c2' }),
+    ]) {
+      state = applyStreamEvent(state, e).state
+    }
+    expect(toolCalls(state)).toMatchObject([
+      { id: 'c1', status: 'ok', result: 'first' },
+      { id: 'c2', status: 'ok', result: 'second' },
+    ])
+  })
+
   it('puts a live decision on the call it names and skips one still under review', () => {
     const decision = (status: 'reviewing' | 'denied') => ({
       callId: 'c2',
@@ -893,6 +909,24 @@ describe('live turn seeding', () => {
       status: 'ok',
       result: 'ok',
     })
+  })
+
+  it('ends the in-flight call a live tool_end names among calls history drew', () => {
+    const state = initialTranscript(
+      runningDetail([
+        item('user', { text: 'read both' }),
+        item('tool_call', { toolName: 'Read', toolArgs: '{}', callId: 'c1' }),
+        item('tool_call', { toolName: 'Read', toolArgs: '{}', callId: 'c2' }),
+      ])
+    )
+    const after = applyStreamEvent(
+      state,
+      ev(11, 'tool_end', { name: 'Read', result: 'first', callId: 'c1' })
+    ).state
+    expect(toolCalls(after)).toMatchObject([
+      { id: 'c1', status: 'ok', result: 'first' },
+      { id: 'c2', status: 'running' },
+    ])
   })
 
   it('reports the fetched status until a turn is seen to end', () => {

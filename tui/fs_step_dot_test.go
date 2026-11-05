@@ -49,6 +49,23 @@ func TestRunningCallDotBlinksUntilTheCallEnds(t *testing.T) {
 	}
 }
 
+// A batch's calls run together, so each blinks, not just the one started last.
+func TestEveryRunningCallDotBlinks(t *testing.T) {
+	m := tailFS(t, &stubAgent{mode: "accept-edits"})
+	for _, c := range []string{"one", "two"} {
+		next, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"echo ` + c + `"}`, CallID: c})
+		m = next.(FSModel)
+	}
+	m = stepOut(m)
+
+	m = tickSpinner(t, m, dotBlinkTicks)
+	for _, c := range []string{"one", "two"} {
+		if got := transcriptRow(t, m, "Bash(echo "+c); !strings.HasPrefix(got, "  Bash(") {
+			t.Errorf("call %s did not go dark with the batch: %q", c, got)
+		}
+	}
+}
+
 // The blink's repaint is what brings a call out once its hold passes, with no event of its own.
 func TestHeldCallStepsOutOnTheBlink(t *testing.T) {
 	m := tailFS(t, &stubAgent{mode: "accept-edits"})
@@ -57,7 +74,7 @@ func TestHeldCallStepsOutOnTheBlink(t *testing.T) {
 	if strings.Contains(strings.Join(m.transcript.plainFull, "\n"), "Bash(go test") {
 		t.Fatal("a call just started shows its block")
 	}
-	m.cur().lastTool.arrived = time.Now().Add(-holdRunningCall)
+	m.cur().running[0].arrived = time.Now().Add(-holdRunningCall)
 	m = tickSpinner(t, m, dotBlinkTicks)
 	if got := transcriptRow(t, m, "Bash(go test"); !strings.Contains(got, "Bash(go test") {
 		t.Errorf("a call past its hold = %q, want its block", got)

@@ -554,7 +554,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if echo := m.stampRunningShell(); echo != nil && !m.repaintItem(echo) {
 				m.rebuild()
 			}
-			if m.offerBackgroundForRunningCall() {
+			if m.offerBackgroundForRunningCalls() {
 				m.rebuild()
 			}
 			if item := m.cur().compaction; item != nil {
@@ -806,17 +806,15 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				s.todos = todos
 			}
 		}
-		if hiddenTranscriptTool(msg.Name) {
-			s.lastTool = nil
-		} else {
+		if !hiddenTranscriptTool(msg.Name) {
 			s.openTurnHeader()
-			t := &toolItem{name: msg.Name, args: msg.Args, startLine: msg.StartLine, planFile: planFileEdit(msg.Name, msg.Args, m.isPlanFile), started: time.Now()}
+			t := &toolItem{name: msg.Name, args: msg.Args, callID: msg.CallID, startLine: msg.StartLine, planFile: planFileEdit(msg.Name, msg.Args, m.isPlanFile), started: time.Now()}
 			// A verdict can show before its call starts, and a call waiting on one has not run.
 			if m.host.shownPrompt() == nil {
 				t.arrived = t.started
 			}
 			s.items = appendToolBlock(s.items, t)
-			s.lastTool = t
+			s.running = append(s.running, t)
 		}
 		if m.isActive(msg.Session) {
 			m.rebuild()
@@ -834,11 +832,11 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if s == nil || s.events == nil {
 			return m, nil
 		}
-		if s.lastTool != nil && s.lastTool.name == msg.Name {
-			s.lastTool.args = msg.Args
+		if t := s.runningCall(msg.CallID, msg.Name); t != nil {
+			t.args = msg.Args
 			// tool_update only ever reports a PreToolUse hook rewriting the args.
-			s.lastTool.hookModified = true
-			s.lastTool.collapsed = s.lastTool.collapsible(m.contentWidth())
+			t.hookModified = true
+			t.collapsed = t.collapsible(m.contentWidth())
 		}
 		if m.isActive(msg.Session) {
 			m.rebuild()
@@ -861,10 +859,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if s == nil || s.events == nil {
 			return m, nil
 		}
-		if s.lastTool != nil {
-			s.lastTool.result = msg.Result
-			s.lastTool.isError = msg.IsError || resultFailed(s.lastTool.name, msg.Result)
-			s.lastTool.done = true
+		if t := s.runningCall(msg.CallID, msg.Name); t != nil {
+			s.endCall(t, msg.Result, msg.IsError || resultFailed(t.name, msg.Result))
 		}
 		s.requestStart = time.Now()
 		if m.isActive(msg.Session) {
@@ -896,7 +892,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.streaming.raw = msg.Content
 		}
 		m.finalizeStreamingFor(s)
-		s.lastTool = nil
 		s.endTurn()
 		s.activity = "idle"
 		// A note the turn ended without reading, past its step limit or behind a hook, runs next instead of waiting dimmed.
@@ -956,7 +951,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		unread := s.unread
 		m.finalizeStreamingFor(s)
 		s.endTurn()
-		s.interruptTool()
 		if msg.Interrupted {
 			// Stopped elsewhere: a window that stops a turn ends it itself.
 			s.activity = "idle"
@@ -1520,13 +1514,15 @@ func (m *FSModel) showPrompt() tea.Cmd {
 	if fm, ok := next.(FSModel); ok {
 		*m = fm
 	}
-	// The asker's call shows its block at once, so the prompt's command is in view; a root confirm names no session.
+	// The asker's calls show their blocks at once, so the prompt's command is in view: a prompt names no call, and a root confirm no session.
 	asker := p.session()
 	if asker == "" {
 		asker = rootSessionID
 	}
-	if s := m.sessionByID[asker]; s != nil && s.lastTool != nil && !s.lastTool.done {
-		s.lastTool.arrived = time.Time{}
+	if s := m.sessionByID[asker]; s != nil {
+		for _, t := range s.running {
+			t.arrived = time.Time{}
+		}
 	}
 	m.rebuild()
 	return tea.Batch(dropped, shown, m.rearmPromptPump(p))
@@ -1605,9 +1601,8 @@ func (m *FSModel) resetToRootSession(clearAgentChildren bool) {
 	}
 	m.cur().items = nil
 	m.cur().streaming = nil
-	m.cur().lastTool = nil
 	root := m.sessions[0]
-	root.items, root.streaming, root.lastTool = nil, nil, nil
+	root.items, root.streaming = nil, nil
 	// Choices key on tool-call ordinal, so kept ones would hit the next conversation's calls.
 	root.collapse.clear()
 	root.activity = ""
@@ -2004,7 +1999,6 @@ func (m *FSModel) stopTurn(goalPausing bool) {
 	unread := s.stopTurn()
 	m.finalizeStreamingFor(s)
 	s.activity = ""
-	s.interruptTool()
 	if s.id == rootSessionID {
 		m.markSubagentsInterrupted(false)
 	}
@@ -2758,7 +2752,6 @@ func (m *FSModel) seedHistoryInto(s *agentSession, items []HistoryItem) {
 		}
 	}
 	s.items = append(s.items, seeded...)
-	s.lastTool = nil
 	if todos, ok := todosFromHistory(items); ok {
 		s.todos = todos
 	}

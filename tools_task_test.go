@@ -106,10 +106,10 @@ func TestDispatchParallelTaskCalls(t *testing.T) {
 func TestDispatchSequentialNonTask(t *testing.T) {
 	a := dispatchTestAgent(t, ToolRegistryConfig{ExtraTools: []ToolImpl{echoTool{}}})
 
-	var starts, startIDs, ends []string
+	var starts, startIDs, ends, endIDs []string
 	emit := turnEmitter{
 		onToolStart: func(name, _, callID string) { starts, startIDs = append(starts, name), append(startIDs, callID) },
-		onToolEnd:   func(name, _, _ string, _ bool) { ends = append(ends, name) },
+		onToolEnd:   func(name, _, callID, _ string, _ bool) { ends, endIDs = append(ends, name), append(endIDs, callID) },
 	}
 	calls := []parallelworks.ToolCall{
 		{ID: new("call_e"), Function: parallelworks.FunctionCall{Name: "Echo", Arguments: `{}`}},
@@ -125,6 +125,9 @@ func TestDispatchSequentialNonTask(t *testing.T) {
 	}
 	if len(ends) != 1 || ends[0] != "Echo" {
 		t.Errorf("onToolEnd calls = %v, want [Echo]", ends)
+	}
+	if len(endIDs) != 1 || endIDs[0] != "call_e" {
+		t.Errorf("onToolEnd call ids = %v, want [call_e]", endIDs)
 	}
 	if len(a.messages) != 1 || a.messages[0].ToolCallID == nil || *a.messages[0].ToolCallID != "call_e" {
 		t.Fatalf("expected one tool message for call_e, got %+v", a.messages)
@@ -229,10 +232,10 @@ func TestDispatchTaskEmitsToolEventsInOneShot(t *testing.T) {
 		},
 	})
 
-	var starts, ends []string
+	var starts, ends, endIDs []string
 	emit := turnEmitter{
 		onToolStart: func(name, _, _ string) { starts = append(starts, name) },
-		onToolEnd:   func(name, _, _ string, _ bool) { ends = append(ends, name) },
+		onToolEnd:   func(name, _, callID, _ string, _ bool) { ends, endIDs = append(ends, name), append(endIDs, callID) },
 	}
 	calls := []parallelworks.ToolCall{
 		{ID: new("call_t"), Function: parallelworks.FunctionCall{Name: "Task", Arguments: `{"description":"t","prompt":"T"}`}},
@@ -244,6 +247,9 @@ func TestDispatchTaskEmitsToolEventsInOneShot(t *testing.T) {
 	}
 	if len(ends) != 1 || ends[0] != "Task" {
 		t.Errorf("onToolEnd calls = %v, want [Task]", ends)
+	}
+	if len(endIDs) != 1 || endIDs[0] != "call_t" {
+		t.Errorf("onToolEnd call ids = %v, want [call_t]", endIDs)
 	}
 
 	// With a streaming turn's subagent emitter installed, the same dispatch must

@@ -668,6 +668,7 @@ func (s *subagentItem) render(width int) []string {
 type toolItem struct {
 	name   string
 	args   string
+	callID string
 	result string
 	// isError also reads the result text: Bash, WebFetch and GrepSearch fail in-band with a nil
 	// error, and replayed history has no flag at all.

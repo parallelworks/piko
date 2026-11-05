@@ -19,7 +19,8 @@ type agentSession struct {
 	items     []transcriptItem
 	streaming *assistantItem
 	thinking  *thinkingItem
-	lastTool  *toolItem
+	// running holds the calls this turn started that have not ended, oldest first.
+	running []*toolItem
 	// reviewing holds the tool calls the automatic reviewer is judging, and decided those it has finished.
 	reviewing map[string]bool
 	decided   map[string]bool
@@ -122,14 +123,19 @@ type shellRun struct {
 	leaving bool // the window exits once the run lands, moved to the background
 }
 
-// interruptTool closes a tool block whose end event never arrives, or it runs forever inside its rollup.
-func (s *agentSession) interruptTool() {
-	if s.lastTool != nil && !s.lastTool.done {
-		s.lastTool.result = "(interrupted)"
-		s.lastTool.isError = true
-		s.lastTool.done = true
+// runningCall is the call an event names; a daemon older than tool_end's call id names none, so the newest call of that name stands in.
+func (s *agentSession) runningCall(callID, name string) *toolItem {
+	for _, t := range slices.Backward(s.running) {
+		if callID != "" && t.callID == callID || callID == "" && t.name == name {
+			return t
+		}
 	}
-	s.lastTool = nil
+	return nil
+}
+
+func (s *agentSession) endCall(t *toolItem, result string, isError bool) {
+	t.result, t.isError, t.done = result, isError, true
+	s.running = slices.DeleteFunc(s.running, func(r *toolItem) bool { return r == t })
 }
 
 // turnInFlight reports whether input must queue rather than submit into this session.
@@ -141,7 +147,7 @@ func (s *agentSession) turnInFlight() bool {
 
 // runningCommand reports whether s runs a `!` or a Bash call, which ctrl+b moves to the background.
 func (s *agentSession) runningCommand() bool {
-	return s.shell != nil || (s.lastTool != nil && !s.lastTool.done && s.lastTool.name == "Bash")
+	return s.shell != nil || slices.ContainsFunc(s.running, func(t *toolItem) bool { return t.name == "Bash" })
 }
 
 // activityStart falls back to started, the only clock a delegated task sets.
@@ -217,6 +223,10 @@ func (s *agentSession) endTurn() {
 	s.turnStart = time.Time{}
 	// A review the turn's end cut short sends no verdict.
 	s.reviewing = nil
+	// With the stream gone no end event can reach a call still running, which would otherwise run forever inside its rollup.
+	for len(s.running) > 0 {
+		s.endCall(s.running[0], "(interrupted)", true)
+	}
 }
 
 func (s *agentSession) beginShell(command string, cancel context.CancelFunc) *shellRun {
@@ -293,7 +303,6 @@ func (m *FSModel) reseedFromHistory(s *agentSession) {
 	s.historyStale = false
 	before := callsBefore(s.items, len(s.items))
 	s.items = nil
-	s.lastTool = nil
 	s.streaming = nil
 	// The banner is in no history, so put it back above the history, where it was drawn.
 	if s.id == rootSessionID {
@@ -682,27 +691,27 @@ func (m *FSModel) stampRunningShell() *shellEchoItem {
 	return run.echo
 }
 
-// offerBackgroundForRunningCall reports whether the viewed session's Bash call just became worth moving to the background.
-func (m *FSModel) offerBackgroundForRunningCall() bool {
-	t := m.cur().lastTool
-	if t == nil || t.done || t.name != "Bash" || t.offerBackground {
-		return false
+// offerBackgroundForRunningCalls reports whether any of the viewed session's Bash calls just became worth moving to the background.
+func (m *FSModel) offerBackgroundForRunningCalls() bool {
+	prompted := m.host.shownPrompt() != nil
+	offered := false
+	for _, t := range m.cur().running {
+		switch {
+		case t.name != "Bash" || t.offerBackground:
+		case prompted:
+			t.started = time.Now()
+		case time.Since(t.started) >= backgroundHintAfter:
+			t.offerBackground = true
+			offered = true
+		}
 	}
-	if m.host.shownPrompt() != nil {
-		t.started = time.Now()
-		return false
-	}
-	if time.Since(t.started) < backgroundHintAfter {
-		return false
-	}
-	t.offerBackground = true
-	return true
+	return offered
 }
 
 // dotBlinkTicks spinner ticks, at the spinner's 10 frames a second, hold each phase of a running step's dot.
 const dotBlinkTicks = 5
 
-// blinkRunningStep flips the dot of the viewed session's streaming reply and running call, returning the items to repaint.
+// blinkRunningStep flips the dots of the viewed session's streaming reply and running calls, returning the items to repaint.
 func (m *FSModel) blinkRunningStep() []transcriptItem {
 	m.dotTicks++
 	if m.dotTicks%dotBlinkTicks != 0 {
@@ -715,9 +724,11 @@ func (m *FSModel) blinkRunningStep() []transcriptItem {
 		a.dotOff = off
 		repaint = append(repaint, a)
 	}
-	if t := s.lastTool; t != nil && !t.done {
+	for _, t := range s.running {
 		t.dotOff = off
-		repaint = append(repaint, holderOf(s.items, t))
+		if h := holderOf(s.items, t); !slices.Contains(repaint, h) {
+			repaint = append(repaint, h)
+		}
 	}
 	return repaint
 }

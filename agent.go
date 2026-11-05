@@ -172,8 +172,8 @@ type Agent struct {
 	onNotice         func(string)      // harness diagnostics; nil falls back onto onContent
 	onRetract        func(string) bool // takes streamed text back off the surface; nil = cannot be taken back
 	onReasoning      func(string)
-	onToolStart      func(name string, args string)
-	onToolEnd        func(name, args, result string, isError bool)
+	onToolStart      func(name, args, callID string)
+	onToolEnd        func(name, args, callID, result string, isError bool)
 	confirmDangerous ConfirmFunc
 	turnConfirm      ConfirmFunc
 	subagentEmitMu   sync.Mutex
@@ -378,8 +378,6 @@ type AgentConfig struct {
 	OnReasoning      func(string)
 	OnNotice         func(string)               // harness diagnostics (retry/stop/auth); nil falls back onto OnContent
 	OnRetract        func(streamed string) bool // takes streamed text back off the surface; nil = cannot be taken back
-	OnToolStart      func(name string, args string)
-	OnToolEnd        func(name, args, result string, isError bool)
 	ConfirmDangerous ConfirmFunc
 	AskUser          AskUserFunc
 	SendToMain       func(message string) bool // gives a child the SendMessage tool targeting the root session; reports whether the message was accepted
@@ -435,8 +433,6 @@ func NewAgent(cfg AgentConfig) *Agent {
 		onReasoning:            cfg.OnReasoning,
 		onNotice:               cfg.OnNotice,
 		onRetract:              cfg.OnRetract,
-		onToolStart:            cfg.OnToolStart,
-		onToolEnd:              cfg.OnToolEnd,
 		confirmDangerous:       cfg.ConfirmDangerous,
 		askUser:                cfg.AskUser,
 		sendToMain:             cfg.SendToMain,
@@ -1830,7 +1826,7 @@ type turnEmitter struct {
 	onChunk      func(string)
 	onReasoning  func(string)
 	onToolStart  func(name, args, callID string)
-	onToolEnd    func(name, args, result string, isError bool)
+	onToolEnd    func(name, args, callID, result string, isError bool)
 	// onProgress fires for every stream event, including ones that render
 	// nothing. Only a delegated turn's stall watchdog uses it.
 	onProgress func()
@@ -2347,13 +2343,13 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 				stop = &outcomes[i]
 			}
 		}
-		emit.toolEnd(tc.Function.Name, tc.Function.Arguments, outcomes[i].text, outcomes[i].isError, outcomes[i].images)
+		emit.toolEnd(tc.Function.Name, tc.Function.Arguments, toolUseID(tc), outcomes[i].text, outcomes[i].isError, outcomes[i].images)
 	}
 	wg.Wait()
 
 	for i, tc := range calls {
 		if taskToolEmit && tc.Function.Name == "Task" {
-			emit.toolEnd(tc.Function.Name, tc.Function.Arguments, outcomes[i].text, outcomes[i].isError, outcomes[i].images)
+			emit.toolEnd(tc.Function.Name, tc.Function.Arguments, toolUseID(tc), outcomes[i].text, outcomes[i].isError, outcomes[i].images)
 		}
 		for _, n := range outcomes[i].hookNotices {
 			emit.notice("\n*" + n + "*\n")
@@ -2673,20 +2669,13 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 	return summary, true, nil
 }
 
-func (a *Agent) toolStartWithoutCall() func(name, args, callID string) {
-	if a.onToolStart == nil {
-		return nil
-	}
-	return func(name, args, _ string) { a.onToolStart(name, args) }
-}
-
 func (a *Agent) RunTurn(ctx context.Context, userPrompt string, images ...ImageAttachment) (string, error) {
 	return a.runTurn(ctx, userPrompt, nil, turnEmitter{
 		onChunk:     a.onContent,
 		onReasoning: a.onReasoning,
 		onNotice:    a.onNotice,
 		onRetract:   a.onRetract,
-		onToolStart: a.toolStartWithoutCall(),
+		onToolStart: a.onToolStart,
 		onToolEnd:   a.onToolEnd,
 		onProgress:  a.onStreamProgress,
 	}, images)
@@ -3706,8 +3695,8 @@ type AgentCallbacks struct {
 	OnReasoning func(string)
 	OnNotice    func(string)
 	OnRetract   func(streamed string) bool
-	OnToolStart func(name string, args string)
-	OnToolEnd   func(name, args, result string, isError bool)
+	OnToolStart func(name, args, callID string)
+	OnToolEnd   func(name, args, callID, result string, isError bool)
 	// OnStreamProgress fires for every stream event, whether or not it renders.
 	OnStreamProgress func()
 }
@@ -4050,7 +4039,7 @@ type AgentStreamEvent struct {
 	Interim    bool   // a subagent_delivered event carries a mid-task message, not a completion
 	NoteID     string // on user_note and subagent_user_note: the id Steer gave the message
 	StartLine  int    // 1-based file line an EditFile hunk begins at; 0 = unknown
-	CallID     string // on tool_start: the tool call's id
+	CallID     string // on tool_start, tool_update and tool_end: the tool call's id
 	Blocked    string // on "done": the reason a UserPromptSubmit/Expansion hook rejected the prompt
 	// Interrupted marks the "error" ending a turn whose context was cancelled.
 	Interrupted bool
@@ -4372,9 +4361,9 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 		// sendCtx has its own cancel so teardown can self-unwedge regardless of
 		// how the turn ctx is managed.
 		sendCtx, cancelSend := context.WithCancel(ctx)
-		a.tools.onToolUpdate = func(name, args string) {
+		a.tools.onToolUpdate = func(name, args, callID string) {
 			select {
-			case ch <- AgentStreamEvent{Type: "tool_update", Name: name, Args: args}:
+			case ch <- AgentStreamEvent{Type: "tool_update", Name: name, Args: args, CallID: callID}:
 			case <-sendCtx.Done():
 			}
 		}
@@ -4456,8 +4445,8 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 					send(AgentStreamEvent{Type: "images", Images: previews})
 				}
 			},
-			onToolEnd: func(name, _, result string, isError bool) {
-				send(AgentStreamEvent{Type: "tool_end", Name: name, Result: result, IsError: isError})
+			onToolEnd: func(name, _, callID, result string, isError bool) {
+				send(AgentStreamEvent{Type: "tool_end", Name: name, Result: result, IsError: isError, CallID: callID})
 			},
 		}
 		content, err := a.runTurn(ctx, userPrompt, pastes, emit, images)

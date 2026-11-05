@@ -279,7 +279,7 @@ func TestClaudeSharesNativeBatchHookSemantics(t *testing.T) {
 			queued := sync.OnceFunc(func() { a.queueUserNote(userNote{text: "direction retained after the hook stop"}) })
 			a.SetCallbacks(AgentCallbacks{
 				OnNotice: func(text string) { notices = append(notices, text) },
-				OnToolEnd: func(_, _, _ string, _ bool) {
+				OnToolEnd: func(_, _, _, _ string, _ bool) {
 					if scenario == "post-tool stop" {
 						queued()
 					}

@@ -206,6 +206,45 @@ func runClaudeSharedToolsFixture(ctx context.Context, encoded string) (bool, err
 	return false, nil
 }
 
+// Claude Code reports a whole batch's calls before any of them finishes, so a
+// client can only tell which call an end closes by the id it carries.
+func TestClaudeParallelToolEventsNameTheirCalls(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"ReadFile","input":{"path":"a.txt"}},{"name":"ReadFile","input":{"path":"b.txt"}}]`)
+	require.NoError(t, os.WriteFile(filepath.Join(rig.ws, "a.txt"), []byte("alpha-marker"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(rig.ws, "b.txt"), []byte("beta-marker"), 0600))
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default", PermissionMode: "accept-edits"}, false, false)
+	require.NoError(t, err)
+
+	var order, starts, ends []string
+	results := map[string]string{}
+	for message := range rig.runner(t, ls.id).RunTurnStreaming(t.Context(), "read both files", nil) {
+		event, ok := message.(wireEvent)
+		if !ok {
+			continue
+		}
+		require.NotEqual(t, "error", event.GetType(), "%s", event.GetContent())
+		switch event.GetType() {
+		case "tool_start":
+			order = append(order, "start")
+			starts = append(starts, event.GetCallID())
+		case "tool_end":
+			order = append(order, "end")
+			ends = append(ends, event.GetCallID())
+			results[event.GetCallID()] = event.GetResult()
+		}
+	}
+	awaitTurnsSettled(t, ls)
+
+	require.Equal(t, []string{"start", "start", "end", "end"}, order, "test setup: the batch should start whole before it finishes")
+	require.Len(t, starts, 2)
+	require.NotEqual(t, starts[0], starts[1])
+	require.Equal(t, starts, ends)
+	require.Contains(t, results[starts[0]], "alpha-marker")
+	require.Contains(t, results[starts[1]], "beta-marker")
+}
+
 func TestClaudeTodoReminderReachesTheRunningProcess(t *testing.T) {
 	a, _ := claudeCompletionAgent(t)
 	exchanges := filepath.Join(t.TempDir(), "exchanges.jsonl")

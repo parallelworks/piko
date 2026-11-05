@@ -970,17 +970,18 @@ func TestFSCollapseToggle(t *testing.T) {
 	e, _ := m.Update(agentToolEndMsg{Name: "Bash", Result: big.String()})
 	m = e.(FSModel)
 
-	if m.cur().lastTool == nil || !m.cur().lastTool.collapsed {
-		t.Fatalf("large tool block should start collapsed: %+v", m.cur().lastTool)
+	tl := callNamed(m.cur().items, "Bash")
+	if tl == nil || !tl.collapsed {
+		t.Fatalf("large tool block should start collapsed: %+v", tl)
 	}
-	collapsedLines := len(m.cur().lastTool.render(m.contentWidth()))
+	collapsedLines := len(tl.render(m.contentWidth()))
 
 	k, _ := m.Update(tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
 	m = k.(FSModel)
-	if m.cur().lastTool.collapsed {
+	if tl.collapsed {
 		t.Error("ctrl+o did not expand the tool block")
 	}
-	if got := len(m.cur().lastTool.render(m.contentWidth())); got <= collapsedLines {
+	if got := len(tl.render(m.contentWidth())); got <= collapsedLines {
 		t.Errorf("expanded block (%d lines) not larger than collapsed (%d)", got, collapsedLines)
 	}
 }
@@ -1794,10 +1795,11 @@ func TestFSEditDeletionKeepsLineNumbers(t *testing.T) {
 	e, _ := m.Update(agentToolEndMsg{Name: "EditFile", Result: "Edited a.go"})
 	m = e.(FSModel)
 
-	if got := m.cur().lastTool.startLine; got != 4 {
+	tl := callNamed(m.cur().items, "EditFile")
+	if got := tl.startLine; got != 4 {
 		t.Fatalf("startLine = %d, want 4", got)
 	}
-	if body := ansi.Strip(strings.Join(m.cur().lastTool.render(m.contentWidth()), "\n")); !strings.Contains(body, "4  - ") {
+	if body := ansi.Strip(strings.Join(tl.render(m.contentWidth()), "\n")); !strings.Contains(body, "4  - ") {
 		t.Errorf("removed line missing its number:\n%s", body)
 	}
 }
@@ -2210,8 +2212,8 @@ func TestFSHidesAskUserQuestionToolCall(t *testing.T) {
 	if n := toolItemCount(m.cur().items); n != 0 {
 		t.Fatalf("AskUserQuestion should not append a tool block; got %d", n)
 	}
-	if m.cur().lastTool != nil {
-		t.Fatal("lastTool should be cleared for a hidden tool")
+	if len(m.cur().running) != 0 {
+		t.Fatal("a hidden tool should not count as a running call")
 	}
 
 	respCh := make(chan AskAnswer, 1)
@@ -7740,6 +7742,7 @@ func (e testStreamEvent) GetAgentType() string                 { return "" }
 func (e testStreamEvent) GetNoteID() string                    { return "" }
 func (e testStreamEvent) GetInterim() bool                     { return false }
 func (e testStreamEvent) GetStartLine() int                    { return 0 }
+func (e testStreamEvent) GetCallID() string                    { return "" }
 func (e testStreamEvent) GetInterrupted() bool                 { return false }
 func (e testStreamEvent) GetDecision() *serverapi.ToolDecision { return nil }
 func (e testStreamEvent) GetTurnEnd() *serverapi.TurnEnd       { return nil }

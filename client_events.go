@@ -33,6 +33,7 @@ func (e wireEvent) GetAgentType() string                 { return e.ev.AgentType
 func (e wireEvent) GetNoteID() string                    { return e.ev.NoteId }
 func (e wireEvent) GetInterim() bool                     { return e.ev.Interim }
 func (e wireEvent) GetStartLine() int                    { return e.ev.StartLine }
+func (e wireEvent) GetCallID() string                    { return e.ev.CallId }
 func (e wireEvent) GetInterrupted() bool                 { return e.ev.Interrupted }
 func (e wireEvent) GetDecision() *serverapi.ToolDecision { return e.ev.Decision }
 func (e wireEvent) GetTurnEnd() *serverapi.TurnEnd       { return e.ev.TurnEnd }

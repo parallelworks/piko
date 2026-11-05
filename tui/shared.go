@@ -560,6 +560,7 @@ type AgentEvent interface {
 	GetNoteID() string
 	GetInterim() bool
 	GetStartLine() int
+	GetCallID() string
 	GetInterrupted() bool
 	GetDecision() *serverapi.ToolDecision
 	GetTurnEnd() *serverapi.TurnEnd
@@ -612,9 +613,9 @@ func agentEventMsg(evt any, session string) tea.Msg {
 		case serverapi.EventPromptRead:
 			return agentPromptReadMsg{Session: session}
 		case "tool_start":
-			return agentToolStartMsg{Name: e.GetName(), Args: e.GetArgs(), StartLine: e.GetStartLine(), Session: session}
+			return agentToolStartMsg{Name: e.GetName(), Args: e.GetArgs(), CallID: e.GetCallID(), StartLine: e.GetStartLine(), Session: session}
 		case "tool_update":
-			return agentToolUpdateMsg{Name: e.GetName(), Args: e.GetArgs(), Session: session}
+			return agentToolUpdateMsg{Name: e.GetName(), CallID: e.GetCallID(), Args: e.GetArgs(), Session: session}
 		case "decision":
 			if d := e.GetDecision(); d != nil {
 				return agentDecisionMsg{Decision: *d, Session: session}
@@ -622,7 +623,7 @@ func agentEventMsg(evt any, session string) tea.Msg {
 		case "images":
 			return agentImagesMsg{Images: e.GetImages(), Session: session}
 		case "tool_end":
-			return agentToolEndMsg{Name: e.GetName(), Result: e.GetResult(), IsError: e.GetIsError(), Session: session}
+			return agentToolEndMsg{Name: e.GetName(), CallID: e.GetCallID(), Result: e.GetResult(), IsError: e.GetIsError(), Session: session}
 		case "done":
 			return agentTurnDoneMsg{Content: e.GetContent(), Iterations: e.GetIters(), Session: session, TurnEnd: e.GetTurnEnd()}
 		case "error":

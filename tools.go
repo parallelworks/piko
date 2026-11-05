@@ -106,7 +106,7 @@ type ToolRegistry struct {
 	subagent  bool
 	// onToolUpdate reports a PreToolUse hook rewriting the args, so the UI can
 	// re-render the call.
-	onToolUpdate  func(name, args string)
+	onToolUpdate  func(name, args, callID string)
 	toolOutputMu  sync.Mutex
 	toolOutputDir string
 	access        *workspaceAccess
@@ -448,7 +448,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 			args = json.RawMessage(out.UpdatedInput)
 			call.Function.Arguments = string(out.UpdatedInput)
 			if r.onToolUpdate != nil {
-				r.onToolUpdate(name, call.Function.Arguments)
+				r.onToolUpdate(name, call.Function.Arguments, useID)
 			}
 		}
 		hookPermission, hookReason = out.Permission, out.PermissionReason

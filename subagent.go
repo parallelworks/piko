@@ -983,12 +983,12 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 			}
 			return true
 		},
-		OnToolStart: func(name, args string) {
+		OnToolStart: func(name, _, _ string) {
 			touch()
 			toolUses++
 			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, Content: name})
 		},
-		OnToolEnd:        func(name, args, result string, isError bool) { touch() },
+		OnToolEnd:        func(_, _, _, _ string, _ bool) { touch() },
 		OnStreamProgress: touch,
 	})
 	content, err := child.RunTurn(childCtx, mainAuthoredPrompt(marker, req))

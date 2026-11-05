@@ -203,7 +203,7 @@ func TestNativeClaudeAgentWorkLimits(t *testing.T) {
 			require.Nil(t, previous)
 			defer release()
 			var completed int
-			a.onToolEnd = func(_, _, _ string, _ bool) {
+			a.onToolEnd = func(_, _, _, _ string, _ bool) {
 				completed++
 				if scenario == "steps across steering" && completed == 1 {
 					_, delivered := a.Steer("direction-marker: continue with the same turn limits")

@@ -423,7 +423,8 @@ export function historyToMessages(
         append(
           {
             kind: 'tool_call',
-            id,
+            // Keyed like a live tool_start, so a turn joined mid-flight can end the calls history drew.
+            id: item.callId || id,
             name,
             args,
             status: 'running',
@@ -650,8 +651,10 @@ function answeredAsk(
     : parts
 }
 
-function newestRunningToolId(
+/** The running call an event names; a daemon older than tool_end's callId names none, so the newest call of its name stands in. */
+function runningToolId(
   parts: MessagePart[],
+  callId: string | undefined,
   name: string | undefined
 ): string | null {
   for (let i = parts.length - 1; i >= 0; i -= 1) {
@@ -660,7 +663,7 @@ function newestRunningToolId(
       p !== undefined &&
       p.kind === 'tool_call' &&
       p.status === 'running' &&
-      (name === undefined || p.name === name)
+      (callId ? p.id === callId : name === undefined || p.name === name)
     ) {
       return p.id
     }
@@ -823,7 +826,7 @@ function applyPartEvent(
         ...(ev.startLine !== undefined ? { startLine: ev.startLine } : {}),
       })
     case 'tool_update': {
-      const id = newestRunningToolId(parts, ev.name)
+      const id = runningToolId(parts, ev.callId, ev.name)
       return id === null
         ? parts
         : applyPartDelta(parts, {
@@ -833,7 +836,7 @@ function applyPartEvent(
           })
     }
     case 'tool_end': {
-      const id = newestRunningToolId(parts, ev.name)
+      const id = runningToolId(parts, ev.callId, ev.name)
       return id === null
         ? parts
         : applyPartDelta(parts, {

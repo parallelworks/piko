@@ -79,6 +79,7 @@ type agentPromptReadMsg struct {
 type agentToolStartMsg struct {
 	Name      string
 	Args      string
+	CallID    string
 	StartLine int // resolved by the producer before the edit landed; 0 = unknown
 	Session   string
 }
@@ -91,6 +92,7 @@ type agentImagesMsg struct {
 // agentToolEndMsg signals a tool finished executing.
 type agentToolEndMsg struct {
 	Name    string
+	CallID  string
 	Result  string
 	IsError bool
 	Session string
@@ -128,6 +130,7 @@ type usernameLoadedMsg struct{ name string }
 // agentToolUpdateMsg signals a PreToolUse hook rewrote the pending tool's args.
 type agentToolUpdateMsg struct {
 	Name    string
+	CallID  string
 	Args    string
 	Session string
 }
