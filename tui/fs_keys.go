@@ -563,7 +563,7 @@ func openAgentsBinding(keymap map[string][]string) key.Binding {
 // openAgentCenter lists the root's sessions: a child adopting one would append to its file.
 func (m FSModel) openAgentCenter() (tea.Model, tea.Cmd) {
 	root := m.sessions[0].agent
-	c := newAgentCenterSurface(root, m.workspace, m.banner, root.Model(), m.hiddenSessions)
+	c := newAgentCenterSurface(root, m.workspace, m.banner, m.hiddenSessions)
 	m.openSurface(c)
 	return m, c.init()
 }

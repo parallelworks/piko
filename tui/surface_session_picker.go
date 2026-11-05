@@ -57,7 +57,6 @@ type sessionPickerSurface struct {
 	expanded  bool
 	workspace string // current cwd, for the Cwd scope
 	banner    string // heads a preview, as it heads a resumed transcript
-	model     string // the current model, which a resume keeps when the session stored none
 	// stacked pickers open over the agents list, which esc goes back to.
 	stacked bool
 	now     time.Time // reference for relative ages, frozen at open
@@ -77,14 +76,13 @@ type sessionPickerSurface struct {
 }
 
 // newSessionPickerSurface's scope is the workspace for `pw code -r`, the machine for `pw agents`.
-func newSessionPickerSurface(svc SessionService, workspace, banner, model string, scope sessionScope) *sessionPickerSurface {
+func newSessionPickerSurface(svc SessionService, workspace, banner string, scope sessionScope) *sessionPickerSurface {
 	p := &sessionPickerSurface{
 		picker:    newPickerWithSearch(2),
 		svc:       svc,
 		all:       svc.ResumableSessions(),
 		workspace: workspace,
 		banner:    banner,
-		model:     model,
 		scope:     scope,
 		sortBy:    sortUpdated,
 		density:   densityCompact,
@@ -582,7 +580,7 @@ func (p *sessionPickerSurface) openPreview() {
 	if !ok {
 		return
 	}
-	p.preview = newSessionPreview(p.svc, sel, p.banner, p.model)
+	p.preview = newSessionPreview(p.svc, sel, p.banner)
 	p.previewing = true
 }
 

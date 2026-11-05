@@ -60,11 +60,11 @@ func TestApprovedCallsFoldIntoOneRun(t *testing.T) {
 		)
 	}
 
-	want := []string{"header", "group++"}
+	want := []string{"group++"}
 	if got := itemTypes(m.cur().items); !equalStrings(got, want) {
 		t.Errorf("live = %v, want %v", got, want)
 	}
-	if got := itemTypes(buildTranscriptItems(history, "me:test/model", "bob", 80, "", nil)); !equalStrings(got, want) {
+	if got := itemTypes(buildTranscriptItems(history, 80, "", nil)); !equalStrings(got, want) {
 		t.Errorf("resumed = %v, want %v", got, want)
 	}
 	if body := strings.Join(m.transcript.plainLines, "\n"); strings.Contains(body, "approved") {
@@ -104,7 +104,7 @@ func TestApprovalThatSavedRulesStaysInView(t *testing.T) {
 		next, _ := m.Update(msg)
 		m = next.(FSModel)
 	}
-	if want := []string{"header", "group", "notice"}; !equalStrings(itemTypes(m.cur().items), want) {
+	if want := []string{"group", "notice"}; !equalStrings(itemTypes(m.cur().items), want) {
 		t.Errorf("items = %v, want %v", itemTypes(m.cur().items), want)
 	}
 }
@@ -116,7 +116,7 @@ func TestRebuiltTranscriptSaysWhoDecided(t *testing.T) {
 		{Kind: "tool_result", Text: "rejected"},
 		{Kind: "tool_call", ToolName: "Bash", ToolArgs: `{"command":"rm -rf build"}`, Decision: &serverapi.ToolDecision{By: serverapi.DecisionByUser, Username: "erin", Status: serverapi.DecisionApproved, Action: "rm -rf build"}},
 		{Kind: "tool_result", Text: ""},
-	}, "me:test/model", "erin", 80, "", nil)
+	}, 80, "", nil)
 	var labels []string
 	for _, it := range items {
 		members := []transcriptItem{it}

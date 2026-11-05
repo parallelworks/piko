@@ -1,9 +1,7 @@
 pw code                                                                         
                                                                                 
-you                                                                             
 > add error handling to the config loader                                       
                                                                                 
-me:test/model                                                                   
 ● I'll guard the parse and return the error.                                    
                                                                                 
 ● Update(config.go)                                                             
@@ -15,6 +13,8 @@ me:test/model
     + return cfg, nil                                                           
                                                                                 
   Searched for 2 patterns, read 1 file, ran 1 shell command                     
+                                                                                
+                                                                                
                                                                                 
 
 ────────────────────────────────────────────────────────────────────────────────

@@ -1,18 +1,18 @@
 > add error handling to the config loader                                     
+    - return cfg                                                                
+    + if err != nil {                                                           
+    +     return nil, err                                                       
     + }                                                                         
     + return cfg, nil                                                           
                                                                                 
 ✻ Cogitated for 3m 14s · done Monday 1:00 PM                                    
                                                                                 
-you                                                                             
 > summarize the parser                                                          
                                                                                 
-me:test/model                                                                   
 ● It tokenizes, then builds the tree.                                           
                                                                                 
 ✻ Sautéed for 16s · done 2:35 PM                                                
                                                                                 
-you                                                                             
 > check both packages in the background                                         
                                                                                 
 ✻ Waiting for 2 background agents to finish                                     

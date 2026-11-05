@@ -1,8 +1,8 @@
 > add error handling to the config loader                                     
-you                                                                             
+    + return cfg, nil                                                           
+                                                                                
 > clean the build output                                                        
                                                                                 
-me:test/model                                                                   
 ● Removing the build directory.                                                 
                                                                                 
   Running 1 shell command…                                                      

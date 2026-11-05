@@ -116,7 +116,7 @@ func (s *stubSessions) SessionHistory(id string) ([]HistoryItem, error) {
 
 // openSessions opens the picker and renders it at the size the root gives it in a 120x30 terminal.
 func openSessions(svc *stubSessions) *sessionPickerSurface {
-	p := newSessionPickerSurface(svc, "", "", "me:test/model", scopeCwd)
+	p := newSessionPickerSurface(svc, "", "", scopeCwd)
 	var h surfaceHost
 	p.view(120, h.budget(30))
 	return p
@@ -154,7 +154,7 @@ func TestSessionPickerScopeFilter(t *testing.T) {
 	p := newSessionPickerSurface(&stubSessions{sessions: []SessionInfo{
 		mkSession("a", "one", "/ws/x", now, now),
 		mkSession("b", "two", "/ws/y", now, now),
-	}}, "/ws/x", "", "", scopeCwd)
+	}}, "/ws/x", "", scopeCwd)
 	if len(p.filtered) != 1 || p.filtered[0].Id != "a" {
 		t.Fatalf("cwd scope = %v, want [a]", sessionIds(p.filtered))
 	}
@@ -556,14 +556,6 @@ func TestSessionPickerPreviewCtrlOExpandsTools(t *testing.T) {
 	}
 }
 
-func TestSessionPickerPreviewModelFallback(t *testing.T) {
-	p := openPreview(t, []HistoryItem{{Kind: "assistant", Text: "hi"}})
-	// A resume keeps the current model when the session stored none, so the preview does too.
-	if p.preview.model != "me:test/model" {
-		t.Fatalf("preview of a session with no stored model should fall back to the current model, got %q", p.preview.model)
-	}
-}
-
 // A drag's stale reflow ticks must not re-render the preview at every width; the settled one does.
 func TestFSSessionPreviewReflowsOnTheSettledWidth(t *testing.T) {
 	m := goldenFS(t)
@@ -772,7 +764,7 @@ func TestRenderPreviewLines(t *testing.T) {
 		{false, []string{"pw code", "hello", "hi", "Ran 1 tool"}},
 		{true, []string{"Read", "the file contents"}},
 	} {
-		joined := strings.Join(renderPreviewLines(history, "pw code", "me:test/model", 60, c.expanded), "\n")
+		joined := strings.Join(renderPreviewLines(history, "pw code", 60, c.expanded), "\n")
 		for _, want := range c.want {
 			if !strings.Contains(joined, want) {
 				t.Errorf("preview (expanded=%v) missing %q:\n%s", c.expanded, want, joined)
@@ -940,7 +932,7 @@ func TestSessionPickerPreviewStartsAtBottom(t *testing.T) {
 		hist = append(hist, HistoryItem{Kind: "assistant", Text: fmt.Sprintf("answer %d", i)})
 	}
 	svc := &stubSessions{sessions: []SessionInfo{{Id: "a", Preview: "question 0"}}, histories: map[string][]HistoryItem{"a": hist}}
-	p := newSessionPickerSurface(svc, "", "PW BANNER", "", scopeCwd)
+	p := newSessionPickerSurface(svc, "", "PW BANNER", scopeCwd)
 	pressSessions(p, ctrlT)
 
 	body := ansi.Strip(p.view(120, 23))

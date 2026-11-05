@@ -167,11 +167,11 @@ func NewFullscreenModel(cfg Config) FSModel {
 	m.sessions = []*agentSession{root}
 	m.sessionByID = map[string]*agentSession{rootSessionID: root}
 	if cfg.AgentCenter {
-		c := newAgentCenterSurface(cfg.Agent, cfg.Workspace, cfg.Banner, cfg.Agent.Model(), m.hiddenSessions)
+		c := newAgentCenterSurface(cfg.Agent, cfg.Workspace, cfg.Banner, m.hiddenSessions)
 		m.openSurface(c)
 		m.startup = c.init()
 	} else if cfg.ResumePicker {
-		m.openSurface(newSessionPickerSurface(cfg.Agent, cfg.Workspace, cfg.Banner, cfg.Agent.Model(), scopeCwd))
+		m.openSurface(newSessionPickerSurface(cfg.Agent, cfg.Workspace, cfg.Banner, scopeCwd))
 	} else if cfg.Agent.Model() == "" {
 		p := newModelPickerSurface(m.ctx, m.client, cfg.Agent, sessionModel, m.mouseOn && m.mouseClicks)
 		m.openSurface(p)
@@ -212,7 +212,10 @@ func (m FSModel) Init() tea.Cmd {
 }
 
 func fetchUsernameCmd(ctx context.Context, agent AgentRunner) tea.Cmd {
-	return func() tea.Msg { return usernameLoadedMsg{name: agent.FetchUsername(ctx)} }
+	return func() tea.Msg {
+		agent.FetchUsername(ctx)
+		return nil
+	}
 }
 
 // Update relayouts after every message so the viewport height tracks the footer.
@@ -680,7 +683,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		root := m.sessions[0]
-		prompt := &userItem{text: msg.Text, who: m.agent.Username()}
+		prompt := &userItem{text: msg.Text}
 		root.items = appendImageItems(append(root.items, prompt), msg.Images)
 		// While this window holds its own turn it won't adopt the peer's, so this isn't its turn's prompt.
 		if root.events == nil && root.cancelTurn == nil {
@@ -792,7 +795,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			text = s.steered[i].text
 			s.steered = slices.Delete(s.steered, i, i+1)
 		}
-		s.items = appendImageItems(append(s.items, &userItem{text: text, who: s.agent.Username()}), msg.Images)
+		s.items = appendImageItems(append(s.items, &userItem{text: text}), msg.Images)
 		if m.isActive(msg.Session) {
 			m.rebuild()
 		}
@@ -812,7 +815,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		if !hiddenTranscriptTool(msg.Name) {
-			s.openTurnHeader()
 			t := &toolItem{name: msg.Name, args: msg.Args, callID: msg.CallID, startLine: msg.StartLine, planFile: planFileEdit(msg.Name, msg.Args, m.isPlanFile), started: time.Now()}
 			// A verdict can show before its call starts, and a call waiting on one has not run.
 			if m.host.shownPrompt() == nil {
@@ -1306,25 +1308,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.landClaudeAccountNames(msg)
 		return m, nil
 
-	case usernameLoadedMsg:
-		if msg.name == "" {
-			return m, nil
-		}
-		// Headers rendered before the fetch resolved still say "you"; stamp them.
-		stamp := func(items []transcriptItem) {
-			for _, it := range items {
-				if u, ok := it.(*userItem); ok && u.who == "" && !u.fromMain {
-					u.who = msg.name
-				}
-			}
-		}
-		stamp(m.cur().items)
-		for _, s := range m.sessions {
-			stamp(s.items)
-		}
-		m.rebuild()
-		return m, nil
-
 	case goalCommandResultMsg:
 		return m.applyGoalCommandResult(msg)
 	case goalConditionMsg:
@@ -1385,7 +1368,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case planDecidedMsg:
 		root := m.session(rootSessionID)
 		if msg.note != "" {
-			root.items = append(root.items, &userItem{text: msg.note, who: m.agent.Username()})
+			root.items = append(root.items, &userItem{text: msg.note})
 		}
 		m.addNoticeTo(root, msg.outcome, msg.style)
 		m.rebuild()
@@ -1572,7 +1555,7 @@ func (m *FSModel) startQueuedTurn(s *agentSession) tea.Cmd {
 			}
 			prompt = resolved
 		}
-		item := &userItem{text: text, who: s.agent.Username()}
+		item := &userItem{text: text}
 		s.unread = &unreadPrompt{item: item, typed: text}
 		s.items = append(s.items, item)
 		s.lastSent = text
@@ -1683,7 +1666,7 @@ func (m *FSModel) clearSelection() {
 func (m *FSModel) appendStreamTo(s *agentSession, chunk string) {
 	m.finalizeThinkingFor(s)
 	if s.streaming == nil {
-		s.streaming = &assistantItem{model: currentModelName(s.agent), streaming: true, headless: assistantOpenAfter(s.items)}
+		s.streaming = &assistantItem{streaming: true}
 		s.items = append(s.items, s.streaming)
 	}
 	s.streaming.raw += chunk
@@ -1708,7 +1691,6 @@ func (m *FSModel) appendReasoningTo(s *agentSession, chunk string) {
 			}
 		}
 		if s.thinking == nil || !s.thinking.streaming {
-			s.openTurnHeader()
 			s.thinking = &thinkingItem{streaming: true, started: started}
 			s.items = append(s.items, s.thinking)
 		}
@@ -1869,7 +1851,7 @@ func renderItemLines(items []transcriptItem, width int) (lines []string, owners 
 	for i, it := range items {
 		if u, ok := it.(*userItem); ok {
 			above, ok := prev.(*userItem)
-			u.continued = ok && above.speaker() == u.speaker()
+			u.continued = ok && above.fromMain == u.fromMain
 		}
 		rendered := it.render(width)
 		if len(rendered) == 0 {
@@ -2098,7 +2080,7 @@ func (m FSModel) startTurn(echoUser string, prompt promptSpec, images []ImageAtt
 	s := m.cur()
 	var echo *unreadPrompt
 	if echoUser != "" {
-		echo = &unreadPrompt{item: &userItem{text: echoUser, who: m.agent.Username()}, typed: s.lastSent}
+		echo = &unreadPrompt{item: &userItem{text: echoUser}, typed: s.lastSent}
 		s.items = appendAttachmentItems(append(s.items, echo.item), images)
 	}
 	m.transcript.setFollow(true)
@@ -2184,7 +2166,7 @@ func (m *FSModel) returnToDraft(s *agentSession, texts []string) bool {
 func (m *FSModel) takeBackPending(s *agentSession) []string {
 	texts, read := m.withdrawPending(s)
 	for _, n := range read {
-		s.items = appendAttachmentItems(append(s.items, &userItem{text: n.text, who: s.agent.Username()}), n.images)
+		s.items = appendAttachmentItems(append(s.items, &userItem{text: n.text}), n.images)
 	}
 	return texts
 }
@@ -2377,7 +2359,7 @@ var offLoopSlashCommands = map[string]bool{
 // echoCommand finalizes a streaming block first: a command answered mid-turn would otherwise echo above the rest of the reply.
 func (m *FSModel) echoCommand(s *agentSession, name, args string) *userItem {
 	m.finalizeStreamingFor(s)
-	echo := &userItem{text: slashInvocationText(name, args), who: s.agent.Username()}
+	echo := &userItem{text: slashInvocationText(name, args)}
 	s.items = append(s.items, echo)
 	return echo
 }
@@ -2549,7 +2531,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			target.compaction = &compactItem{start: time.Now(), spinnerFrame: m.blockSpinnerFrame()}
 			// Echoed like a prompt: once closed, the progress block leaves no record of the ask.
 			target.items = append(target.items,
-				&userItem{text: slashInvocationText(cmdName, cmdArgs), who: m.agent.Username()},
+				&userItem{text: slashInvocationText(cmdName, cmdArgs)},
 				target.compaction)
 			m.transcript.setFollow(true)
 			m.rebuild()
@@ -2656,7 +2638,7 @@ func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 	case name == "resume":
 		// Sessions are the root's; a child adopting one would append its transcript to it.
 		root := m.sessions[0].agent
-		m.openSurface(newSessionPickerSurface(root, m.workspace, m.banner, root.Model(), scopeCwd))
+		m.openSurface(newSessionPickerSurface(root, m.workspace, m.banner, scopeCwd))
 		return m, nil, true
 	// openPermissions and openSettings change m, so each runs before m is returned, not in the same return.
 	case name == "permissions" && args == "":
@@ -2740,7 +2722,7 @@ func (m *FSModel) seedHistory(items []HistoryItem) {
 
 // seedHistoryInto seeds s, not the viewed session: a peer can rewrite main under a child's window.
 func (m *FSModel) seedHistoryInto(s *agentSession, items []HistoryItem) {
-	seeded := buildTranscriptItems(items, currentModelName(s.agent), s.agent.Username(), m.contentWidth(), m.sessionWorkspace, m.isPlanFile)
+	seeded := buildTranscriptItems(items, m.contentWidth(), m.sessionWorkspace, m.isPlanFile)
 	if s.id == rootSessionID {
 		noteRunningShells(seeded, s.agent.RunningShells())
 		if m.backgroundAgentsPending() {
@@ -2753,23 +2735,9 @@ func (m *FSModel) seedHistoryInto(s *agentSession, items []HistoryItem) {
 	}
 }
 
-// assistantOpenAfter reports whether a header has rendered since the last user message or goal step.
-func assistantOpenAfter(items []transcriptItem) bool {
-	for _, it := range slices.Backward(items) {
-		switch it.(type) {
-		case *userItem, *goalProgressItem, *shellEchoItem:
-			return false
-		case *assistantItem, *turnHeaderItem:
-			return true
-		}
-	}
-	return false
-}
-
 // buildTranscriptItems is shared by live resume and the read-only preview so the two can't diverge.
-func buildTranscriptItems(items []HistoryItem, model, who string, width int, workspace string, isPlanFile func(string) bool) []transcriptItem {
+func buildTranscriptItems(items []HistoryItem, width int, workspace string, isPlanFile func(string) bool) []transcriptItem {
 	var out []transcriptItem
-	open := false
 	// A batch emits N tool_calls then N tool_results in order, so results pair FIFO. Every call,
 	// hidden ones too, takes a slot, or a result lands on the wrong block.
 	var pending []transcriptItem
@@ -2777,7 +2745,6 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 		switch it.Kind {
 		case "user":
 			if command, output, ok := recordedShellRun(it.Text); ok {
-				open = false
 				out = append(out, &shellEchoItem{command: command})
 				if output = strings.TrimRight(output, "\n"); output != "" {
 					out = append(out, &shellOutputItem{output: output})
@@ -2787,8 +2754,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			if isRecordedBlock(it.Text) {
 				continue
 			}
-			open = false
-			out = appendImageItems(append(out, &userItem{text: it.Text, who: who, fromMain: it.FromMain}), it.Images)
+			out = appendImageItems(append(out, &userItem{text: it.Text, fromMain: it.FromMain}), it.Images)
 		case "turn_end":
 			if it.TurnEnd != nil {
 				out = append(out, newTurnEndItem(*it.TurnEnd, time.Now()))
@@ -2797,21 +2763,18 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			out = append(out, &recapItem{text: it.Text})
 		case "plan_view":
 			// The record names the file, so this shows the plan as it is now, or its path if gone.
-			open = false
-			out = append(out, &userItem{text: it.ToolName, who: who},
+			out = append(out, &userItem{text: it.ToolName},
 				&commandAnswerItem{text: planAnswerLine(it.ToolName, it.Text, width), style: dimStyle})
 			if it.PlanBody != "" {
 				out = append(out, &planItem{plan: it.PlanBody})
 			}
 		case "goal_progress":
 			if p, ok := serverapi.DecodeGoalProgress(it.Text); ok {
-				open = false
 				out = append(out, &goalProgressItem{msg: GoalProgressFromWire(p)})
 			}
 		case "goal_view":
 			// The answer is the record: what /goal said when it ran, not a re-read like plan_view.
-			open = false
-			out = append(out, &userItem{text: it.ToolName, who: who},
+			out = append(out, &userItem{text: it.ToolName},
 				&commandAnswerItem{text: it.Text, style: lipgloss.NewStyle()})
 		case "compaction":
 			// An automatic compaction has no /compact to hang off.
@@ -2819,8 +2782,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 				out = append(out, &noticeItem{text: "  Compacted the conversation", style: dimStyle, detail: it.Text})
 				continue
 			}
-			open = false
-			out = append(out, &userItem{text: it.ToolName, who: who}, &compactItem{done: true, summary: it.Text})
+			out = append(out, &userItem{text: it.ToolName}, &compactItem{done: true, summary: it.Text})
 		case "notice":
 			// The notice's full report is for the model; the child's Task block is our record.
 			if n := parseSubagentNotice(it.Text); n != nil {
@@ -2831,10 +2793,6 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			}
 			out = append(out, &noticeItem{text: "  " + strings.ReplaceAll(it.Text, "\n", "\n  "), style: dimStyle})
 		case "thinking":
-			if !open {
-				out = append(out, &turnHeaderItem{model: model})
-				open = true
-			}
 			out = appendThinking(out, &thinkingItem{raw: it.Text}, width)
 		case "assistant":
 			if isInterruptionMarker(it.Text) {
@@ -2842,8 +2800,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 				out = append(out, &noticeItem{text: "  " + strings.Trim(it.Text, "[]"), style: dimStyle})
 				continue
 			}
-			a := &assistantItem{model: model, raw: it.Text, headless: open}
-			open = true
+			a := &assistantItem{raw: it.Text}
 			renderAssistant(a, width)
 			out = append(out, a)
 		case "tool_call":
@@ -2870,10 +2827,6 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 				out = append(out, blk)
 				pending = append(pending, blk)
 				continue
-			}
-			if !open {
-				out = append(out, &turnHeaderItem{model: model})
-				open = true
 			}
 			if it.ToolName == "Task" {
 				// Rebuild the live Task widget, not the raw call whose args carry the whole prompt.

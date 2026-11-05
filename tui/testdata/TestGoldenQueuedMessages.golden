@@ -1,11 +1,11 @@
 > add error handling to the config loader                                     
+  ⎿ Added 4 lines, removed 1 line                                               
     - return cfg                                                                
     + if err != nil {                                                           
     +     return nil, err                                                       
     + }                                                                         
     + return cfg, nil                                                           
                                                                                 
-me:test/model                                                                   
 ● Looking at the loader                                                         
                                                                                 
 > run hello world                                                               

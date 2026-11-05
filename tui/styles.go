@@ -15,8 +15,6 @@ const (
 
 var (
 	boldStyle        = lipgloss.NewStyle().Bold(true)
-	userPrefixStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("4"))
-	aiPrefixStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("2"))
 	toolNameStyle    = lipgloss.NewStyle().Bold(true)
 	toolDotStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("4")) // blue status dot
 	stepDotStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("6")) // cyan, like auto mode

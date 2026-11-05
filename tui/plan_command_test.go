@@ -197,7 +197,7 @@ func TestPlanAnswerClosesAStreamingBlockFirst(t *testing.T) {
 	updated, cmd := m.submitMessage("/plan")
 	m = updated.(FSModel)
 	root := m.sessions[0]
-	streamed := &assistantItem{model: "me:test/model", raw: "a peer's turn is mid-sentence", streaming: true}
+	streamed := &assistantItem{raw: "a peer's turn is mid-sentence", streaming: true}
 	root.items = append(root.items, streamed)
 	root.streaming = streamed
 
@@ -395,7 +395,7 @@ func TestPlanViewRehydratesFromTheSessionsRead(t *testing.T) {
 	items := buildTranscriptItems([]HistoryItem{
 		{Kind: "plan_view", ToolName: "/plan", Text: path, PlanBody: "# Plan\n\nEdited on disk."},
 		{Kind: "plan_view", ToolName: "/plan open", Text: path},
-	}, "me:test/model", "dev", 80, "", nil)
+	}, 80, "", nil)
 
 	var got []string
 	for _, it := range items {
@@ -440,7 +440,7 @@ func TestPlanEditIgnoredWithoutAnOpenCommand(t *testing.T) {
 // and the separator is dropped.
 func TestPlanAnswerAttachesToItsInvocation(t *testing.T) {
 	lines, owners := renderItemLines([]transcriptItem{
-		&userItem{text: "/plan", who: "dev"},
+		&userItem{text: "/plan"},
 		&commandAnswerItem{text: "Already in plan mode. No plan written yet.", style: dimStyle},
 	}, 80)
 

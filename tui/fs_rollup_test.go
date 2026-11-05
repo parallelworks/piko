@@ -52,8 +52,6 @@ func itemTypes(items []transcriptItem) []string {
 			}
 		case *toolItem:
 			out[i] = "tool:" + v.name
-		case *turnHeaderItem:
-			out[i] = "header"
 		case *assistantItem:
 			out[i] = "assistant"
 		case *userItem:
@@ -223,13 +221,13 @@ func TestRollupLiveAndReplayAgree(t *testing.T) {
 			HistoryItem{Kind: "tool_result", Text: c[2]},
 		)
 	}
-	replayed := buildTranscriptItems(history, "me:test/model", "bob", 80, "", nil)
+	replayed := buildTranscriptItems(history, 80, "", nil)
 
 	live := itemTypes(m.cur().items)
 	if got := itemTypes(replayed); !equalStrings(got, live) {
 		t.Errorf("replay = %v\nlive   = %v", got, live)
 	}
-	if want := []string{"header", "group++", "tool:EditFile", "group+"}; !equalStrings(live, want) {
+	if want := []string{"group++", "tool:EditFile", "group+"}; !equalStrings(live, want) {
 		t.Errorf("grouping = %v, want %v", live, want)
 	}
 }
@@ -1194,7 +1192,7 @@ func TestReseedKeepsTheDiffGutter(t *testing.T) {
 	items := buildTranscriptItems([]HistoryItem{
 		{Kind: "tool_call", ToolName: "EditFile", ToolArgs: args},
 		{Kind: "tool_result", Text: "Edited config.go: replaced 1 occurrence(s)"},
-	}, "me:test/model", "bob", 80, dir, nil)
+	}, 80, dir, nil)
 
 	for _, it := range items {
 		if tl, ok := it.(*toolItem); ok {
@@ -1433,7 +1431,7 @@ func TestAdjacentThinkingMerges(t *testing.T) {
 func TestSubagentReportOpens(t *testing.T) {
 	items := buildTranscriptItems([]HistoryItem{
 		{Kind: "notice", Text: "[Background subagent task-2 (Audit) completed]\nAll clear.\nNothing else to do.\n(pass task-2 as task_id for follow-up work in the same context)"},
-	}, "me:test/model", "bob", 80, "", nil)
+	}, 80, "", nil)
 	n, ok := items[0].(*noticeItem)
 	if !ok || n.detail != "All clear.\nNothing else to do." {
 		t.Fatalf("replayed notice = %#v", items[0])

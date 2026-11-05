@@ -305,7 +305,7 @@ func TestFSGoalStepsRehydrateFromTheirRecords(t *testing.T) {
 		record(serverapi.GoalProgress{Turns: 2, Condition: "the tests pass", Reason: "one test still fails"}),
 		record(serverapi.GoalProgress{Turns: 5, Outcome: serverapi.GoalOutcomeAchieved, ElapsedMs: 52_000, Tokens: 2100}),
 		record(serverapi.GoalProgress{Outcome: serverapi.GoalOutcomeStopped, Err: "gateway timeout"}),
-	}, "me:test/model", "dev", 80, "", nil)
+	}, 80, "", nil)
 
 	want := []GoalProgressMsg{
 		{Turns: 2, Condition: "the tests pass", Reason: "one test still fails"},
@@ -329,7 +329,7 @@ func TestFSGoalViewRehydratesTheBlock(t *testing.T) {
 		Kind:     "goal_view",
 		ToolName: "/goal the tests pass",
 		Text:     "Goal set: the tests pass",
-	}}, "me:test/model", "dev", 80, "", nil)
+	}}, 80, "", nil)
 
 	if len(items) != 2 {
 		t.Fatalf("rehydrated %d items, want the invocation and its answer", len(items))

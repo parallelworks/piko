@@ -1,8 +1,7 @@
+pw code                                                                         
                                                                                 
-you                                                                             
 > add error handling to the config loader                                       
                                                                                 
-me:test/model                                                                   
 ● I'll guard the parse and return the error.                                    
                                                                                 
 ● Update(config.go)                                                             
@@ -13,9 +12,10 @@ me:test/model
     + }                                                                         
     + return cfg, nil                                                           
                                                                                 
-dev                                                                             
 > /goal every test in cmd/cli passes and go vet is clean                        
   ⎿ Goal set: every test in cmd/cli passes and go vet is clean                  
+                                                                                
+                                                                                
 
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     

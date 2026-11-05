@@ -14,7 +14,6 @@ type sessionPreview struct {
 	title    string
 	items    []HistoryItem // raw history; rebuilt into lines when invalidated
 	err      bool
-	model    string
 	banner   string
 	lines    []string
 	width    int // 0 until lines has been rendered; reset to invalidate
@@ -23,15 +22,9 @@ type sessionPreview struct {
 	expanded bool // tool blocks expanded via ctrl+o
 }
 
-// newSessionPreview reads sel's history; a session with no stored model
-// renders with fallbackModel, as a resume of it would.
-func newSessionPreview(svc SessionService, sel SessionInfo, banner, fallbackModel string) sessionPreview {
+func newSessionPreview(svc SessionService, sel SessionInfo, banner string) sessionPreview {
 	items, err := svc.SessionHistory(sel.Id)
-	model := sel.Model
-	if model == "" {
-		model = fallbackModel
-	}
-	return sessionPreview{title: sel.Title(), items: items, err: err != nil, model: model, banner: banner, atBottom: true}
+	return sessionPreview{title: sel.Title(), items: items, err: err != nil, banner: banner, atBottom: true}
 }
 
 // scrollKey moves or re-renders the preview, reporting whether msg was one
@@ -87,7 +80,7 @@ func (v *sessionPreview) body(width, budget int) string {
 	// Resizes invalidate through the reflow debounce, so a drag doesn't re-run glamour per width.
 	if v.width == 0 {
 		w := max(width-2, 20)
-		v.lines = renderPreviewLines(v.items, v.banner, v.model, w, v.expanded)
+		v.lines = renderPreviewLines(v.items, v.banner, w, v.expanded)
 		v.width = w
 	}
 	if v.atBottom {
@@ -112,12 +105,12 @@ func (v *sessionPreview) body(width, budget int) string {
 }
 
 // renderPreviewLines renders a session's history the way a resume would show it.
-func renderPreviewLines(history []HistoryItem, banner, model string, width int, expanded bool) []string {
+func renderPreviewLines(history []HistoryItem, banner string, width int, expanded bool) []string {
 	var items []transcriptItem
 	if banner != "" {
 		items = append(items, &bannerItem{text: banner})
 	}
-	items = append(items, buildTranscriptItems(history, model, "", width, "", nil)...)
+	items = append(items, buildTranscriptItems(history, width, "", nil)...)
 	collapseChoices{}.applyTo(items, !expanded)
 	lines, _ := renderItemLines(items, width)
 	return lines
@@ -131,8 +124,8 @@ type snapshotSurface struct {
 	height  int
 }
 
-func newSnapshotSurface(svc SessionService, sel SessionInfo, banner, model string) *snapshotSurface {
-	return &snapshotSurface{preview: newSessionPreview(svc, sel, banner, model), host: sel.LiveHost}
+func newSnapshotSurface(svc SessionService, sel SessionInfo, banner string) *snapshotSurface {
+	return &snapshotSurface{preview: newSessionPreview(svc, sel, banner), host: sel.LiveHost}
 }
 
 func (*snapshotSurface) fullScreen() {}

@@ -123,10 +123,6 @@ type SubagentEventMsg struct {
 	Chain       bool
 }
 
-// usernameLoadedMsg delivers the authenticated username once resolved, so
-// transcript headers can name the person instead of "you".
-type usernameLoadedMsg struct{ name string }
-
 // agentToolUpdateMsg signals a PreToolUse hook rewrote the pending tool's args.
 type agentToolUpdateMsg struct {
 	Name    string

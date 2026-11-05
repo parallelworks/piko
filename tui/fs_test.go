@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -117,16 +116,15 @@ func TestFSStatusLineShowsEffectiveToolMode(t *testing.T) {
 	}
 }
 
-func TestFSClaudeModelShowsItsNameInStatusLineAndReplies(t *testing.T) {
+func TestFSClaudeModelShowsItsNameInStatusLineNotReplies(t *testing.T) {
 	agent := &stubAgent{model: "claude-code/default", modelName: "Opus 5.5", effort: "high"}
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 100, 24)
 	if line := ansi.Strip(m.statusLine()); !strings.Contains(line, "Opus 5.5 high") || strings.Contains(line, "claude-code/") {
 		t.Fatalf("status line %q, want the model's name in place of its ID", line)
 	}
-	m.cur().openTurnHeader()
 	m.appendStreamTo(m.cur(), "Fixed the parser.")
-	if text := rootTranscriptText(m); strings.Count(text, "Opus 5.5") != 1 || strings.Contains(text, "claude-code/") {
-		t.Fatalf("transcript %q, want one model line heading the turn, by its name", text)
+	if text := rootTranscriptText(m); strings.Contains(text, "Opus 5.5") || strings.Contains(text, "claude-code/") {
+		t.Fatalf("transcript %q, want the reply with no model line over it", text)
 	}
 }
 
@@ -527,11 +525,7 @@ func TestWrapPanelText(t *testing.T) {
 
 func TestUserItemWraps(t *testing.T) {
 	long := "please refactor the config loader so it validates every field up front and returns a single aggregated error"
-	lines := (&userItem{text: long}).render(40)
-	if lines[0] != userPrefixStyle.Render("you") {
-		t.Fatalf("first line = %q, want the \"you\" prefix", lines[0])
-	}
-	body := lines[1:]
+	body := (&userItem{text: long}).render(40)
 	if len(body) < 2 {
 		t.Fatalf("long message did not wrap: %q", body)
 	}
@@ -1015,7 +1009,7 @@ func TestFSStickyHeader(t *testing.T) {
 	m = sizedFS(t, m, 80, 24)
 	m.cur().items = append(m.cur().items,
 		&userItem{text: "refactor the config loader"},
-		&assistantItem{model: "me:test/model", rendered: strings.Repeat("body line\n", 60)},
+		&assistantItem{rendered: strings.Repeat("body line\n", 60)},
 	)
 	m.rebuild()
 
@@ -1505,7 +1499,7 @@ func fsMaxWidth(lines []string) int {
 
 func TestFSReflowOnResize(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m.cur().items = []transcriptItem{&assistantItem{model: "m", raw: strings.Repeat("word ", 50)}}
+	m.cur().items = []transcriptItem{&assistantItem{raw: strings.Repeat("word ", 50)}}
 
 	m = sizedFS(t, m, 40, 20)
 	narrow := fsMaxWidth(m.transcript.plainLines)
@@ -1867,7 +1861,7 @@ func TestFSUnattendedDenialReadsAsAFailure(t *testing.T) {
 			result := serverapi.UnattendedToolUse(tc.what)
 			agent := &stubAgent{mode: "accept-edits", username: "bob"}
 			live := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
-			live.cur().items = append(live.cur().items, &userItem{text: "clean up", who: "bob"})
+			live.cur().items = append(live.cur().items, &userItem{text: "clean up"})
 			live = runTools(t, live, [3]string{tc.tool, tc.args, result})
 			resumed := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
 			resumed.seedHistory([]HistoryItem{
@@ -1908,7 +1902,7 @@ func TestFSRejectedToolReadsAsARejection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			agent := &stubAgent{mode: "accept-edits", username: "bob"}
 			live := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
-			live.cur().items = append(live.cur().items, &userItem{text: "clean up", who: "bob"})
+			live.cur().items = append(live.cur().items, &userItem{text: "clean up"})
 			live = runTools(t, live, [3]string{tc.tool, tc.args, tc.result})
 			resumed := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
 			resumed.seedHistory([]HistoryItem{
@@ -2964,7 +2958,7 @@ func TestCompactionRebuildsFromHistory(t *testing.T) {
 	items := buildTranscriptItems([]HistoryItem{
 		{Kind: "compaction", ToolName: "/compact keep the API", Text: "## Manual summary"},
 		{Kind: "compaction", Text: "## Automatic summary"},
-	}, "me:test/model", "dev", 80, "", nil)
+	}, 80, "", nil)
 	for _, want := range []string{"/compact keep the API", "Compacted (ctrl+o to see full summary)", "Compacted the conversation"} {
 		if !transcriptHas(items, want) {
 			t.Errorf("rebuilt transcript lacks %q", want)
@@ -4497,7 +4491,7 @@ func TestReplayedBackgroundTasksRebuildLaunchGroup(t *testing.T) {
 		{Kind: "tool_result", Text: "Started background subagent task-2 (scan pkg). Its result will be delivered to you when it completes."},
 		{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"description":"inline check","prompt":"p"}`},
 		{Kind: "tool_result", Text: "all clear\n\n(subagent_id: task-3 — pass it as task_id for follow-up work in the same context)"},
-	}, "me:test/model", "bob", 80, "", nil)
+	}, 80, "", nil)
 
 	var launch *subagentLaunchItem
 	blocks := 0
@@ -5014,26 +5008,6 @@ func TestResumeShowsTheResumedSessionsProject(t *testing.T) {
 	}
 }
 
-// A child transcript labels the main session's messages "main"; only messages
-// the human typed render as "you".
-func TestFSUserItemFromMainHeader(t *testing.T) {
-	items := buildTranscriptItems([]HistoryItem{
-		{Kind: "user", Text: "count the files", FromMain: true},
-		{Kind: "user", Text: "typed directly"},
-	}, "m", "", 80, "", nil)
-	if len(items) != 2 {
-		t.Fatalf("got %d items", len(items))
-	}
-	first := strings.Join(items[0].render(80), "\n")
-	second := strings.Join(items[1].render(80), "\n")
-	if !strings.Contains(ansi.Strip(first), "main") || strings.Contains(ansi.Strip(first), "you") {
-		t.Errorf("main-authored message rendered %q, want a main header", ansi.Strip(first))
-	}
-	if !strings.Contains(ansi.Strip(second), "you") {
-		t.Errorf("user message rendered %q, want a you header", ansi.Strip(second))
-	}
-}
-
 // A confirm from a session the user is not viewing shows in place, labeled with
 // the owning agent's name — the view is never yanked into another session.
 // ctrl+x (stop all) must finalize every session's streaming item and drop every
@@ -5043,7 +5017,7 @@ func TestStopAllSessionsFinalizesAndClearsNonViewed(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	root := m.sessions[0]
-	root.streaming = &assistantItem{model: "m", streaming: true, raw: "half-written"}
+	root.streaming = &assistantItem{streaming: true, raw: "half-written"}
 	root.items = append(root.items, root.streaming)
 	root.queued = []string{"foo"}
 	root.events = make(chan any)
@@ -5255,26 +5229,17 @@ func TestFSPasteInTheAgentListLandsInTheComposer(t *testing.T) {
 	}
 }
 
-// Transcript headers and permission decisions carry the authenticated username:
-// prompts echo as the person, earlier "you" headers re-stamp once the name
-// loads, and approvals say who approved what for which agent.
+// Approvals say who approved what for which agent, by the authenticated username.
 func TestFSUsernameIdentity(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits", username: "bob"}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 	m = sizedFS(t, m, 80, 24)
-	m.cur().items = append(m.cur().items, &userItem{text: "typed before the name loaded"})
-
-	next, _ := m.Update(usernameLoadedMsg{name: "bob"})
-	m = next.(FSModel)
-	if u := m.cur().items[len(m.cur().items)-1].(*userItem); u.who != "bob" {
-		t.Errorf("pre-load item header = %q, want re-stamped username", u.who)
-	}
 
 	child := &agentSession{id: "task-3", name: "audit", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true, taskRunning: true, color: "blue"}
 	m.sessions = append(m.sessions, child)
 	m.sessionByID["task-3"] = child
 	resp := make(chan ConfirmResult, 1)
-	next, _ = m.Update(ConfirmRequestMsg{Command: "find . | wc -l", Reason: "shell", Agent: "audit", Session: "task-3", Result: resp})
+	next, _ := m.Update(ConfirmRequestMsg{Command: "find . | wc -l", Reason: "shell", Agent: "audit", Session: "task-3", Result: resp})
 	m = next.(FSModel)
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(FSModel)
@@ -5984,7 +5949,7 @@ func TestFSToolFirstTurnRendersLikeItsResume(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			agent := &stubAgent{mode: "accept-edits", username: "bob"}
 			live := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
-			live.cur().items = append(live.cur().items, &userItem{text: "check it", who: "bob"})
+			live.cur().items = append(live.cur().items, &userItem{text: "check it"})
 			live = runTools(t, live)
 			for _, msg := range tc.live {
 				next, _ := live.Update(msg)
@@ -5998,53 +5963,11 @@ func TestFSToolFirstTurnRendersLikeItsResume(t *testing.T) {
 			if want := itemTexts(resumed, resumed.cur()); got != want {
 				t.Errorf("live transcript:\n%s\nresumed transcript:\n%s", got, want)
 			}
-			lines := strings.Split(got, "\n")
-			prompt := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "check it") })
-			if prompt < 0 || prompt+1 >= len(lines) || strings.TrimSpace(lines[prompt+1]) != "me:test/model" {
-				t.Errorf("no model line right under the prompt:\n%s", got)
-			}
 		})
 	}
 }
 
-func TestFSTaskAfterToolCallAddsNoModelLine(t *testing.T) {
-	for _, background := range []bool{false, true} {
-		t.Run(fmt.Sprintf("background=%t", background), func(t *testing.T) {
-			m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}})
-			m = sizedFS(t, m, 80, 24)
-			m.cur().items = append(m.cur().items, &userItem{text: "vet and scan"})
-			m = runTools(t, m, [3]string{"Bash", `{"command":"go vet"}`, "ok"})
-			next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan the repo", Background: background})
-			m = next.(FSModel)
-
-			text := itemTexts(m, m.cur())
-			if !strings.Contains(text, "scan the repo") {
-				t.Fatalf("no Task block in the transcript:\n%s", text)
-			}
-			if n := strings.Count(text, "me:test/model"); n != 1 {
-				t.Errorf("model lines = %d, want 1:\n%s", n, text)
-			}
-		})
-	}
-}
-
-func TestFSHiddenToolOpensNoModelLine(t *testing.T) {
-	for _, name := range slices.Sorted(maps.Keys(hiddenTranscriptTools)) {
-		t.Run(name, func(t *testing.T) {
-			m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
-			m.cur().items = append(m.cur().items, &userItem{text: "plan it"})
-			m = runTools(t, m)
-			next, _ := m.Update(agentToolStartMsg{Name: name, Args: `{}`})
-			m = next.(FSModel)
-
-			if text := itemTexts(m, m.cur()); strings.Contains(text, "me:test/model") {
-				t.Errorf("a hidden %s drew a model line:\n%s", name, text)
-			}
-		})
-	}
-}
-
-func TestFSUnviewedSessionToolFirstTurnOpensModelLine(t *testing.T) {
+func TestFSUnviewedSessionToolLandsInItsOwnTranscript(t *testing.T) {
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
 	child := &agentSession{id: "task-1", name: "scan", agent: &stubAgent{mode: "accept-edits"}, cancelTurn: func() {}}
 	child.items = append(child.items, &userItem{text: "vet it"})
@@ -6056,41 +5979,34 @@ func TestFSUnviewedSessionToolFirstTurnOpensModelLine(t *testing.T) {
 	next, _ = m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"go vet"}`, Session: "task-1"})
 	m = next.(FSModel)
 
-	lines := strings.Split(itemTexts(m, child), "\n")
-	prompt := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "vet it") })
-	if prompt < 0 || prompt+1 >= len(lines) || strings.TrimSpace(lines[prompt+1]) != "me:test/model" {
-		t.Errorf("the unviewed child's tool-first turn has no model line:\n%s", strings.Join(lines, "\n"))
+	if got, want := itemTypes(child.items), []string{"user", "group"}; !equalStrings(got, want) {
+		t.Errorf("unviewed child items = %v, want %v", got, want)
 	}
-	if root := itemTexts(m, m.sessions[0]); strings.Contains(root, "me:test/model") {
-		t.Errorf("the child's model line landed in the viewed window:\n%s", root)
+	if got := itemTypes(m.sessions[0].items); slices.Contains(got, "group") {
+		t.Errorf("the child's tool call landed in the viewed window: %v", got)
 	}
 }
 
 // The band marks a turn's prompt whoever wrote it: a leader's relayed prompt in
-// a child window is shaded like the user's own, and only the header says who spoke.
+// a child window is shaded like the user's own.
 func TestFSUserMessageBackgroundBand(t *testing.T) {
-	banded := func(t *testing.T, lines []string, header, text string) {
+	banded := func(t *testing.T, lines []string, text string) {
 		t.Helper()
-		if len(lines) != 2 {
-			t.Fatalf("lines = %d, want header+text", len(lines))
+		if len(lines) != 1 {
+			t.Fatalf("lines = %d, want just the band", len(lines))
 		}
-		if got := ansi.Strip(lines[0]); got != header {
-			t.Fatalf("header = %q, want %q", got, header)
+		if !strings.Contains(lines[0], "\x1b[48;") {
+			t.Fatalf("band line has no background: %q", lines[0])
 		}
-		for i, ln := range lines[1:] {
-			if !strings.Contains(ln, "\x1b[48;") {
-				t.Fatalf("band line %d has no background: %q", i+1, ln)
-			}
-			if w := ansi.StringWidth(ln); w != 40 {
-				t.Fatalf("band line %d width = %d, want edge-to-edge 40", i+1, w)
-			}
+		if w := ansi.StringWidth(lines[0]); w != 40 {
+			t.Fatalf("band line width = %d, want edge-to-edge 40", w)
 		}
-		if got := strings.TrimSpace(ansi.Strip(lines[1])); got != text {
+		if got := strings.TrimSpace(ansi.Strip(lines[0])); got != text {
 			t.Fatalf("band changed the text: %q", got)
 		}
 	}
-	banded(t, (&userItem{text: "hello there", who: "bob"}).render(40), "bob", "> hello there")
-	banded(t, (&userItem{text: "do the task", fromMain: true}).render(40), "main", "> do the task")
+	banded(t, (&userItem{text: "hello there"}).render(40), "> hello there")
+	banded(t, (&userItem{text: "do the task", fromMain: true}).render(40), "> do the task")
 }
 
 // With mouse clicks off, the wheel scrolls and drag-selection copies, and
@@ -6543,7 +6459,7 @@ func TestFSSelectionSurvivesRunningAgentTicks(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 	m = sizedFS(t, m, 80, 12)
-	m.cur().items = append(m.cur().items, &userItem{text: "please copy this prompt text", who: "bob"})
+	m.cur().items = append(m.cur().items, &userItem{text: "please copy this prompt text"})
 	for i := range 30 {
 		m.cur().items = append(m.cur().items, &noticeItem{text: fmt.Sprintf("transcript line %d with words", i), style: dimStyle})
 	}
@@ -6609,7 +6525,7 @@ func TestBuildTranscriptItemsPairsParallelTaskResults(t *testing.T) {
 		{Kind: "tool_result", Text: "REPORT FROM A"},
 		{Kind: "tool_result", Text: "REPORT FROM B"},
 		{Kind: "assistant", Text: "done"},
-	}, "me:test/model", "bob", 80, "", nil)
+	}, 80, "", nil)
 
 	var subs []*subagentItem
 	for _, it := range built {
@@ -6641,7 +6557,7 @@ func TestBuildTranscriptItemsPairsAskInMixedBatch(t *testing.T) {
 		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"x.go"}`},
 		{Kind: "tool_result", Text: "the recursive one"},
 		{Kind: "tool_result", Text: "FILE CONTENTS"},
-	}, "me:test/model", "bob", 80, "", nil)
+	}, 80, "", nil)
 
 	var ask *askAnswerItem
 	for _, it := range built {
@@ -6667,7 +6583,7 @@ func TestBuildTranscriptItemsSkipsTodoWrite(t *testing.T) {
 		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"x.go"}`},
 		{Kind: "tool_result", Text: "Todos have been modified successfully."},
 		{Kind: "tool_result", Text: "FILE CONTENTS"},
-	}, "me:test/model", "bob", 80, "", nil)
+	}, 80, "", nil)
 
 	if callNamed(built, "TodoWrite") != nil {
 		t.Fatal("TodoWrite should leave no transcript block")
@@ -6683,7 +6599,7 @@ func TestBuildTranscriptItemsRendersTaskAsSubagentBlock(t *testing.T) {
 		{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"background":false,"description":"Memorize user codeword","prompt":"Memorize this exact codeword forever: PELICAN-42"}`},
 		{Kind: "tool_result", Text: "Stored codeword: PELICAN-42.\n\n(subagent_id: task-1)"},
 		{Kind: "assistant", Text: "stored"},
-	}, "me:test/model", "bob", 80, "", nil)
+	}, 80, "", nil)
 	var blk *subagentItem
 	for _, it := range built {
 		if b, ok := it.(*subagentItem); ok {
@@ -6729,7 +6645,7 @@ func TestFSCustomAgentTypeVisible(t *testing.T) {
 	built := buildTranscriptItems([]HistoryItem{
 		{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"description":"find session writes","subagent_type":"scout","prompt":"long prompt"}`},
 		{Kind: "tool_result", Text: "found it"},
-	}, "me:test/model", "bob", 80, "", nil)
+	}, 80, "", nil)
 	for _, it := range built {
 		if b, ok := it.(*subagentItem); ok {
 			if b.agentType != "scout" {
@@ -6762,7 +6678,7 @@ func TestFSDefaultAgentTypeHidden(t *testing.T) {
 	built := buildTranscriptItems([]HistoryItem{
 		{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"description":"find session writes","subagent_type":"default","prompt":"long prompt"}`},
 		{Kind: "tool_result", Text: "found it"},
-	}, "me:test/model", "bob", 80, "", nil)
+	}, 80, "", nil)
 	for _, it := range built {
 		if b, ok := it.(*subagentItem); ok {
 			if b.agentType != "" {
@@ -7983,8 +7899,8 @@ func historyTexts(hist []InputEntry) []string {
 	return out
 }
 
-func TestFSTurnShowsTheModelOnceAboveItsFirstThought(t *testing.T) {
-	agent := &stubAgent{modelName: "Opus 5.5"}
+func TestFSTranscriptNamesNoSpeaker(t *testing.T) {
+	agent := &stubAgent{modelName: "Opus 5.5", username: "bob"}
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 100, 24)
 	m.cur().items = append(m.cur().items, &userItem{text: "why?"})
 	m = runTools(t, m)
@@ -8008,14 +7924,13 @@ func TestFSTurnShowsTheModelOnceAboveItsFirstThought(t *testing.T) {
 	replayed.rebuild()
 
 	for name, text := range map[string]string{"live": live, "replayed": rootTranscriptText(replayed)} {
-		header, thought := strings.Index(text, "Opus 5.5"), strings.Index(text, "∴")
-		if strings.Count(text, "Opus 5.5") != 1 || header < 0 || thought < header {
-			t.Errorf("%s transcript %q, want one model line, above the thought", name, text)
+		if strings.Contains(text, "Opus 5.5") || strings.Contains(text, "bob") || !strings.Contains(text, "∴") {
+			t.Errorf("%s transcript %q, want the thought and reply with no name over them", name, text)
 		}
 	}
 }
 
-func TestFSBackToBackMessagesNameTheirAuthorOnce(t *testing.T) {
+func TestFSBackToBackMessagesShareABand(t *testing.T) {
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{}}), 100, 24)
 	m.seedHistory([]HistoryItem{
 		{Kind: "user", Text: "this isn't a product decision"},
@@ -8024,7 +7939,7 @@ func TestFSBackToBackMessagesNameTheirAuthorOnce(t *testing.T) {
 	})
 	m.rebuild()
 	text := rootTranscriptText(m)
-	if strings.Count(text, "you\n") != 1 || strings.Count(text, "main\n") != 1 {
-		t.Fatalf("transcript %q, want one name over the two messages in a row and its own over main's", text)
+	if strings.Count(text, "> ") != 2 || !strings.Contains(text, "\n  how would we make this general?") {
+		t.Fatalf("transcript %q, want the two messages in a row in one band and main's in its own", text)
 	}
 }

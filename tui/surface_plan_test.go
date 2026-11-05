@@ -577,7 +577,7 @@ func TestResumeRebuildsThePlanBlock(t *testing.T) {
 		{Kind: "tool_result", Text: "The user approved the plan."},
 		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"main.go"}`},
 		{Kind: "tool_result", Text: "ok"},
-	}, "me:test/model", "bob", 80, "", nil)
+	}, 80, "", nil)
 
 	var plan *planItem
 	for _, it := range items {

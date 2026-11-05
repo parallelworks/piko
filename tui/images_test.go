@@ -87,7 +87,7 @@ func TestImagePreviewHistoryAndLiveEvents(t *testing.T) {
 		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"throughput.png"}`},
 		{Kind: "tool_result", Text: "Read image throughput.png", Images: []serverapi.ImageContent{img}},
 	}
-	items := buildTranscriptItems(history, "model", "you", 76, "", nil)
+	items := buildTranscriptItems(history, 76, "", nil)
 	require.IsType(t, &imageItem{}, items[len(items)-1])
 	m := previewModel(t, graphicsKitty)
 	m.cur().events = make(chan any)

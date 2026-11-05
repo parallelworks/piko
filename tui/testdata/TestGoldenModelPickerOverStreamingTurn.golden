@@ -1,4 +1,5 @@
 > add error handling to the config loader                                     
+                                                                                
 ● Update(config.go)                                                             
   ⎿ Added 4 lines, removed 1 line                                               
     - return cfg                                                                
@@ -7,7 +8,6 @@
     + }                                                                         
     + return cfg, nil                                                           
                                                                                 
-me:test/model                                                                   
 ● Looking at the loader                                                         
                                                                                 
 ⣾ Thinking…  (ctrl+c to interrupt)                                              

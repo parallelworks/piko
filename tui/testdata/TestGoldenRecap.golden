@@ -1,16 +1,16 @@
 > add error handling to the config loader                                     
+    - return cfg                                                                
+    + if err != nil {                                                           
+    +     return nil, err                                                       
     + }                                                                         
     + return cfg, nil                                                           
                                                                                 
-you                                                                             
 > add a session recap                                                           
                                                                                 
-me:test/model                                                                   
 ● Done: the daemon writes it and the TUI draws it.                              
                                                                                 
 ※ recap: Adding a session recap to pw code; next, run the tests.                
                                                                                 
-you                                                                             
 > now the setting                                                               
                                                                                 
 ※ recap: Adding a session recap and its /settings row to pw code, so a          

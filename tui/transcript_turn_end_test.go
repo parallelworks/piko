@@ -18,7 +18,7 @@ func TestGoldenTurnEndLines(t *testing.T) {
 	m.cur().items = append(m.cur().items,
 		newTurnEndItem(serverapi.TurnEnd{DurationMs: 194_000, EndedAt: now.Add(-50 * time.Hour)}, now),
 		&userItem{text: "summarize the parser"},
-		&assistantItem{model: "me:test/model", rendered: RenderMarkdown("It tokenizes, then builds the tree.", m.contentWidth())},
+		&assistantItem{rendered: RenderMarkdown("It tokenizes, then builds the tree.", m.contentWidth())},
 		newTurnEndItem(serverapi.TurnEnd{DurationMs: 16_000, EndedAt: now.Add(-25 * time.Minute)}, now),
 		&userItem{text: "check both packages in the background"},
 		liveTurnEndItem(serverapi.TurnEnd{PendingAgents: 2}, 0),

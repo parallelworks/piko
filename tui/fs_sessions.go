@@ -463,9 +463,6 @@ func (m *FSModel) applySubagentStart(id, description string, background bool, co
 	} else if background {
 		m.appendBackgroundLaunch(desc, color)
 	} else {
-		if root := m.session(rootSessionID); root != nil {
-			root.openTurnHeader()
-		}
 		block := &subagentItem{description: desc, background: background, color: color, agentType: agentType}
 		m.subBlocks[id] = block
 		m.appendToRoot(block)
@@ -626,7 +623,6 @@ func (m *FSModel) appendBackgroundLaunch(description, color string) {
 	if root == nil {
 		return
 	}
-	root.openTurnHeader()
 	row := subagentLaunchRow{description: description, color: color}
 	if len(root.items) > 0 {
 		if group, ok := root.items[len(root.items)-1].(*subagentLaunchItem); ok {
@@ -903,13 +899,6 @@ func (m *FSModel) appendToRoot(item transcriptItem) {
 		return
 	}
 	root.items = append(root.items, item)
-}
-
-func (s *agentSession) openTurnHeader() {
-	if assistantOpenAfter(s.items) {
-		return
-	}
-	s.items = append(s.items, &turnHeaderItem{model: currentModelName(s.agent)})
 }
 
 func currentModelName(agent AgentRunner) string { return agent.ModelName(agent.Model()) }
