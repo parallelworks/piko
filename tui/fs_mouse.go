@@ -285,7 +285,7 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 			c, _ := m.screenToInputCell(e.Mouse().X, e.Mouse().Y, true)
 			m.composer.dragSelection(c)
 		} else if m.transcript.sel.dragging {
-			m.transcript.drag(e.Mouse().X, e.Mouse().Y)
+			return m, m.transcript.drag(e.Mouse().X, e.Mouse().Y)
 		}
 		return m, nil
 

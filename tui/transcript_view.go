@@ -30,7 +30,9 @@ type transcriptView struct {
 	searchRanges  [][][2]int // per-line display-column match ranges (for highlighting)
 	searchIdx     int
 
-	sel selection
+	sel          selection
+	dragX, dragY int // the pointer's last screen cell during a drag, which can lie past the view
+	edgeArmed    bool
 
 	baseLines    []string     // rendered transcript lines before search/selection overlays
 	plainLines   []string     // ANSI-stripped visible (truncated) lines, for search/link mapping
@@ -44,6 +46,8 @@ type transcriptView struct {
 const (
 	mdTickFloor   = 30 * time.Millisecond
 	mdTickCeiling = 250 * time.Millisecond
+
+	edgeScrollInterval = 40 * time.Millisecond
 )
 
 func (t *transcriptView) markDirty() { t.mdDirty = true }
@@ -114,6 +118,10 @@ func (t *transcriptView) wheel(button tea.MouseButton) {
 		t.vp.ScrollDown(wheelStep)
 		t.follow = t.vp.AtBottom()
 	}
+	if t.sel.dragging {
+		t.sel.drag(t.dragCell())
+		t.applyOverlays()
+	}
 }
 
 // page keeps the chat scrollable behind an overlay, whose arrows drive its own list.
@@ -164,14 +172,73 @@ func (t *transcriptView) press(x, y int) bool {
 	if y >= t.vp.Height() || t.vp.YOffset()+y >= len(t.plainLines) {
 		return false
 	}
+	t.dragX, t.dragY = x, y
 	t.sel.press(t.screenToCell(x, y))
 	t.applyOverlays()
 	return true
 }
 
-func (t *transcriptView) drag(x, y int) {
-	t.sel.drag(t.screenToCell(x, y))
+// drag returns a tick that keeps scrolling while the pointer holds past the view's top or bottom.
+func (t *transcriptView) drag(x, y int) tea.Cmd {
+	t.dragX, t.dragY = x, y
+	t.sel.drag(t.dragCell())
 	t.applyOverlays()
+	return t.armEdgeScroll()
+}
+
+// edgeDir is -1 with the pointer on or above the top row, 1 below the last, while there is more to scroll to.
+func (t transcriptView) edgeDir() int {
+	switch {
+	case t.dragY <= 0 && !t.vp.AtTop():
+		return -1
+	case t.dragY >= t.vp.Height() && !t.vp.AtBottom():
+		return 1
+	}
+	return 0
+}
+
+func (t *transcriptView) armEdgeScroll() tea.Cmd {
+	if t.edgeArmed || !t.sel.dragging || t.edgeDir() == 0 {
+		return nil
+	}
+	t.edgeArmed = true
+	return tea.Tick(edgeScrollInterval, func(time.Time) tea.Msg { return edgeScrollMsg{} })
+}
+
+// edgeScroll moves the view a line toward the held edge and stretches the selection to follow.
+func (t *transcriptView) edgeScroll() tea.Cmd {
+	t.edgeArmed = false
+	if !t.sel.dragging {
+		return nil
+	}
+	switch t.edgeDir() {
+	case -1:
+		t.vp.ScrollUp(1)
+		t.follow = false
+	case 1:
+		t.vp.ScrollDown(1)
+		t.follow = t.vp.AtBottom()
+	default:
+		return nil
+	}
+	t.sel.drag(t.dragCell())
+	t.applyOverlays()
+	return t.armEdgeScroll()
+}
+
+// dragCell pins a pointer past the view to its edge row: the top row's start, or the bottom row's end.
+func (t transcriptView) dragCell() cell {
+	switch {
+	case t.dragY < 0:
+		return t.screenToCell(0, 0)
+	case t.dragY >= t.vp.Height():
+		c := t.screenToCell(0, t.vp.Height()-1)
+		if c.row < len(t.plainFull) {
+			c.col = ansi.StringWidth(t.plainFull[c.row])
+		}
+		return c
+	}
+	return t.screenToCell(t.dragX, t.dragY)
 }
 
 // release ends a drag: a bare click returns its cell, and a drag returns the text it copies.

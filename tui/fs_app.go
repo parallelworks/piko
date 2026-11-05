@@ -532,6 +532,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseWheelMsg, tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
 		return m.handleMouse(msg)
 
+	case edgeScrollMsg:
+		return m, m.transcript.edgeScroll()
+
 	case spinner.TickMsg:
 		// A surface's spinner ticks are its own; this runs on the root's, or on ID 0, which bubbles gives every spinner.
 		if (msg.ID == 0 || msg.ID == m.spinner.ID()) && m.busy() {

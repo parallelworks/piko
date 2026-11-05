@@ -177,6 +177,49 @@ func TestTranscriptKeepsAScrolledUpReaderInPlace(t *testing.T) {
 	}
 }
 
+func TestTranscriptDragPastAnEdgeScrollsTheSelectionOn(t *testing.T) {
+	v := shownTranscript(3, numberedLines(10))
+	v.press(0, 1)
+	cmd := v.drag(5, -1)
+	for steps := 0; cmd != nil; steps++ {
+		if steps > 20 {
+			t.Fatal("the edge scroll never stopped at the top")
+		}
+		cmd = v.edgeScroll()
+	}
+	if !v.vp.AtTop() || v.follow {
+		t.Fatalf("a drag held above the view left it at offset %d, following %v", v.vp.YOffset(), v.follow)
+	}
+	cmd = v.drag(5, 3)
+	for steps := 0; cmd != nil; steps++ {
+		if steps > 20 {
+			t.Fatal("the edge scroll never stopped at the bottom")
+		}
+		cmd = v.edgeScroll()
+	}
+	if !v.vp.AtBottom() {
+		t.Fatalf("a drag held below the view left it at offset %d", v.vp.YOffset())
+	}
+	_, clicked, text := v.release()
+	if clicked || !strings.Contains(text, "line 00010 of 00010") {
+		t.Fatalf("the drag copied %q, want it to run through the last line", text)
+	}
+	if v.edgeScroll() != nil {
+		t.Fatal("the edge scroll kept going after the release")
+	}
+}
+
+func TestTranscriptWheelDuringADragStretchesTheSelection(t *testing.T) {
+	v := shownTranscript(3, numberedLines(10))
+	v.press(0, 2)
+	v.drag(4, 0)
+	v.wheel(tea.MouseWheelUp)
+	_, _, text := v.release()
+	if !strings.HasPrefix(text, " 00006 of 00010\nline 00007") {
+		t.Fatalf("the wheel under a drag copied %q, want the rows it scrolled in", text)
+	}
+}
+
 func TestTranscriptClearSelectionUnpaintsIt(t *testing.T) {
 	v := shownTranscript(3, "copy this")
 	v.press(0, 0)
