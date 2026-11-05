@@ -3817,9 +3817,6 @@ func (a *Agent) confirm(ctx context.Context, tool, command, reason string) Confi
 
 // UsageStatusLine returns a compact usage summary for the status bar.
 func (a *Agent) UsageStatusLine() string {
-	if serverapi.IsClaudeModel(a.Model()) {
-		return "Claude subscription · " + a.usage.StatusLine()
-	}
 	return a.usage.StatusLine()
 }
 
