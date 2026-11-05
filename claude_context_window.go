@@ -79,7 +79,7 @@ func (a *Agent) resolveClaudeContextWindow(ctx context.Context) {
 		a.modelMetadataMu.Unlock()
 		close(done)
 	}()
-	cfg, err := claudeAccountConfig(a.currentClient(), account, false)
+	cfg, err := claudeAccountConfig(a.currentClient(), account)
 	if err != nil {
 		return
 	}

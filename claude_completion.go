@@ -60,7 +60,7 @@ func claudeCompletion(ctx context.Context, settings completionSettings, effort s
 	if err := requireClaudeCode(ctx, settings.client); err != nil {
 		return StreamResult{Err: err}
 	}
-	cfg, err := claudeAccountConfig(settings.client, settings.account, false)
+	cfg, err := claudeAccountConfig(settings.client, settings.account)
 	if err != nil {
 		return StreamResult{Err: err}
 	}

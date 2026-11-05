@@ -823,4 +823,7 @@ func TestClaudeCodeNeverStartsWithoutPassingItsPolicy(t *testing.T) {
 	_, err = LoginCommand(t.Context(), "work", deny)
 	require.ErrorIs(t, err, refused)
 	require.NoFileExists(t, marker)
+	names, err := Accounts()
+	require.NoError(t, err)
+	require.Equal(t, []string{"default"}, names, "a refused sign-in left an empty profile behind")
 }

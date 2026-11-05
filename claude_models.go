@@ -136,7 +136,7 @@ func (a *Agent) claudeAccountModels(ctx context.Context, refresh bool, account s
 	if err := requireClaudeCode(ctx, a.currentClient()); err != nil {
 		return nil, err
 	}
-	cfg, err := claudeAccountConfig(a.currentClient(), account, false)
+	cfg, err := claudeAccountConfig(a.currentClient(), account)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +176,8 @@ func (s *appServer) registerModelRoutes(api huma.API) {
 		RemoteUser string `header:"X-PW-User"`
 	}
 	huma.Get(api, "/v1/claude-code/models", func(ctx context.Context, in *catalogInput) (*output, error) {
-		if err := requireClaudeCode(ctx, s.sdkClient()); err != nil {
+		client := s.sdkClient()
+		if err := requireClaudeCode(ctx, client); err != nil {
 			return nil, err
 		}
 		if in.RemoteUser != "" && !loadRemotePolicy().remoteStart {
@@ -186,7 +187,7 @@ func (s *appServer) registerModelRoutes(api huma.API) {
 		if account == "" {
 			account = userLevelSettings().ClaudeAccount
 		}
-		cfg, err := claudeAccountConfig(s.sdkClient(), account, false)
+		cfg, err := claudeAccountConfig(client, account)
 		if err != nil {
 			return nil, err
 		}

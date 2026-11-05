@@ -88,7 +88,7 @@ func (a *Agent) prepareClaudeAccount(ctx context.Context, name string) error {
 	if err := requireClaudeCode(ctx, a.currentClient()); err != nil {
 		return err
 	}
-	cfg, err := claudeAccountConfig(a.currentClient(), name, false)
+	cfg, err := claudeAccountConfig(a.currentClient(), name)
 	if err != nil {
 		return err
 	}
@@ -103,7 +103,7 @@ func (a *Agent) prepareClaudeAccount(ctx context.Context, name string) error {
 	id, path := header.ClaudeSessionID, header.ClaudeTranscriptPath
 	a.headerMu.Unlock()
 	if id != "" && path == "" {
-		previous, err := claudeAccountConfig(a.currentClient(), a.ClaudeAccount(), false)
+		previous, err := claudeAccountConfig(a.currentClient(), a.ClaudeAccount())
 		// A removed profile took its transcript with it; the next turn restarts Claude from PW's history.
 		if errors.Is(err, fs.ErrNotExist) {
 			a.headerMu.Lock()
@@ -230,13 +230,14 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		}
 	}
 	huma.Post(api, "/v1/claude-code/account", func(ctx context.Context, in *selectInput) (*struct{}, error) {
-		if err := requireClaudeCode(ctx, s.sdkClient()); err != nil {
+		client := s.sdkClient()
+		if err := requireClaudeCode(ctx, client); err != nil {
 			return nil, err
 		}
 		if in.RemoteUser != "" {
 			return nil, problems.HostOnly.New("Claude accounts are managed on the session host")
 		}
-		cfg, err := claudeAccountConfig(s.sdkClient(), in.Body.Name, false)
+		cfg, err := claudeAccountConfig(client, in.Body.Name)
 		if err != nil {
 			return nil, err
 		}

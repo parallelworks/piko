@@ -139,12 +139,12 @@ func RemoveAccount(ctx context.Context, name string, policy Policy, free func() 
 }
 
 func LoginCommand(ctx context.Context, name string, policy Policy) (*exec.Cmd, error) {
-	cfg, err := AccountConfig(name, true)
-	if err != nil {
+	// Before AccountConfig creates the profile, so a refused sign-in leaves no empty account behind.
+	if err := (Config{Policy: policy}).allowed(ctx); err != nil {
 		return nil, err
 	}
-	cfg.Policy = policy
-	if err := cfg.allowed(ctx); err != nil {
+	cfg, err := AccountConfig(name, true)
+	if err != nil {
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, executable("claude"), "auth", "login")

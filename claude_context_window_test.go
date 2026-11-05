@@ -76,18 +76,30 @@ func TestClaudeContextLookupFailureIsNotRetriedEveryTurn(t *testing.T) {
 	require.Equal(t, 1, strings.Count(string(data), "fetch"))
 }
 
-func TestClaudeContextLookupWaitsForClaudePolicy(t *testing.T) {
-	a, _ := claudeCompletionAgent(t)
-	processes := filepath.Join(t.TempDir(), "metadata")
-	t.Setenv("PW_CLAUDE_MODELS_COUNT", processes)
-	t.Setenv("PW_CLAUDE_CONTEXT_WINDOW", "1000000")
-	path, err := settings.FilePath()
-	require.NoError(t, err)
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
-	require.NoError(t, os.WriteFile(path, []byte(`{"disableClaudeCode":true}`), 0600))
-	a.resolveClaudeContextWindow(t.Context())
-	require.NoFileExists(t, processes)
-	require.Zero(t, a.platformContextWindow())
+func TestClaudeContextLookupRespectsClaudePolicy(t *testing.T) {
+	for _, source := range []string{"organization", "local"} {
+		t.Run(source, func(t *testing.T) {
+			rig := newClientTestRig(t)
+			installClaudeTestBinary(t)
+			processes := filepath.Join(t.TempDir(), "metadata")
+			t.Setenv("PW_CLAUDE_MODELS_COUNT", processes)
+			t.Setenv("PW_CLAUDE_CONTEXT_WINDOW", "1000000")
+			a := NewAgent(AgentConfig{Client: rig.sdk, Model: "claude-code/sonnet", Workspace: rig.ws})
+			suppressAutoName(a)
+			t.Cleanup(func() { a.Close(t.Context()) })
+			if source == "organization" {
+				rig.claudeDisabled.Store(true)
+			} else {
+				path, err := settings.FilePath()
+				require.NoError(t, err)
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+				require.NoError(t, os.WriteFile(path, []byte(`{"disableClaudeCode":true}`), 0o600))
+			}
+			a.resolveClaudeContextWindow(t.Context())
+			require.NoFileExists(t, processes)
+			require.Zero(t, a.platformContextWindow())
+		})
+	}
 }
 
 func TestClaudeResultWindowIsReusedByLaterSessions(t *testing.T) {

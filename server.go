@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
@@ -601,7 +602,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			}
 		}
 		if resumeSession == nil {
-			if _, err := claudeAccountConfig(s.sdkClient(), req.ClaudeAccount, false); err != nil {
+			if _, err := claudecode.AccountConfig(req.ClaudeAccount, false); err != nil {
 				return nil, err
 			}
 		}

@@ -705,7 +705,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		cfg.MCPTools[index].Deferred = tool.Name == "Task"
 	}
 	catalogDigest := claudeCatalogDigest(cfg.MCPTools)
-	accountCfg, accountErr := claudeAccountConfig(a.currentClient(), requestAccount, false)
+	accountCfg, accountErr := claudeAccountConfig(a.currentClient(), requestAccount)
 	if accountErr != nil {
 		return "", false, accountErr
 	}
