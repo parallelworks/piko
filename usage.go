@@ -25,7 +25,9 @@ type UsageTracker struct {
 	// LastInputTokens is the live context-window size (drops after compaction, unlike the cumulative total).
 	LastInputTokens    int64
 	lastInputEstimated bool
-	totalsEstimated    bool
+	// latestPrompt is the latest request's input, cached tokens included, without its reply.
+	latestPrompt    int64
+	totalsEstimated bool
 	// ownInput/ownOutput count only this agent's own model calls — the rollup
 	// never adds to them — so the per-turn token budget measures the turn's own
 	// spend rather than aborting on tokens its background children burned.
@@ -134,6 +136,7 @@ func (u *UsageTracker) resetLocked() {
 	u.TotalCachedTokens = 0
 	u.LastInputTokens = 0
 	u.lastInputEstimated = false
+	u.latestPrompt = 0
 	u.totalsEstimated = false
 	u.ownInput, u.ownOutput = 0, 0
 	u.Turns = 0
@@ -220,6 +223,12 @@ func (u *UsageTracker) LiveContextTokens() int64 {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return u.LastInputTokens
+}
+
+func (u *UsageTracker) latestPromptTokens() int64 {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.latestPrompt
 }
 
 func (u *UsageTracker) EstimateCost() float64 {

@@ -730,7 +730,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if s == nil || s.events == nil {
 			return m, nil
 		}
-		s.activity = "responding"
 		m.appendStreamTo(s, msg.Content)
 		if m.isActive(msg.Session) {
 			return m, tea.Batch(m.transcript.armTick(), readNextAgentEvent(s.events, msg.Session))
@@ -742,7 +741,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if s == nil || s.events == nil {
 			return m, nil
 		}
-		s.activity = "thinking"
 		m.appendReasoningTo(s, msg.Content)
 		if m.isActive(msg.Session) {
 			return m, tea.Batch(m.transcript.armTick(), readNextAgentEvent(s.events, msg.Session))
@@ -806,7 +804,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if s == nil || s.events == nil {
 			return m, nil
 		}
-		s.activity = toolHeaderFor(msg.Name).Label
 		m.finalizeStreamingFor(s)
 		if msg.Name == "TodoWrite" {
 			// The args carry the whole list, so the panel needn't wait for the result.
@@ -900,7 +897,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.finalizeStreamingFor(s)
 		s.endTurn()
-		s.activity = "idle"
 		// A note the turn ended without reading, past its step limit or behind a hook, runs next instead of waiting dimmed.
 		if len(s.steered) > 0 {
 			s.queued = m.takeBackPending(s)
@@ -912,10 +908,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.items = append(s.items, liveTurnEndItem(*msg.TurnEnd, s.agent.RunningShells()))
 		}
 		recap := m.recapAfter(msg.Session, msg.TurnEnd)
-		if s.id != rootSessionID {
-			// A prompted turn makes this the freshest child, or the fold hides the one just used.
-			s.doneAt = time.Now()
-		}
 		if !active {
 			return m, tea.Batch(m.startQueuedTurn(s), recap)
 		}
@@ -960,14 +952,13 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.endTurn()
 		if msg.Interrupted {
 			// Stopped elsewhere: a window that stops a turn ends it itself.
-			s.activity = "idle"
+			s.stopped = true
 			if unread == nil {
 				m.addNoticeTo(s, "  (interrupted)", dimStyle)
 			}
 		} else {
 			// Read or not, a prompt that failed stays where it was sent.
 			unread = nil
-			s.activity = "error"
 			s.failed = true
 			s.items = append(s.items, &noticeItem{text: "Agent error: " + msg.Err.Error(), style: errorStyle, local: true})
 			if msg.TurnEnd != nil {
@@ -1593,7 +1584,6 @@ func (m *FSModel) resetToRootSession(clearAgentChildren bool) {
 	root.items, root.streaming = nil, nil
 	// Choices key on tool-call ordinal, so kept ones would hit the next conversation's calls.
 	root.collapse.clear()
-	root.activity = ""
 	root.draft = ""
 	// An abandoned conversation's plan must not stay pinned over the next one.
 	root.todos = nil
@@ -1985,7 +1975,6 @@ func (m *FSModel) stopTurn(goalPausing bool) {
 	pending := m.takeBackPending(s)
 	unread := s.stopTurn()
 	m.finalizeStreamingFor(s)
-	s.activity = ""
 	if s.id == rootSessionID {
 		m.markSubagentsInterrupted(false)
 	}
@@ -2370,7 +2359,7 @@ func (m FSModel) runOffLoopCommand(name, args string) (tea.Model, tea.Cmd) {
 	echo := m.echoCommand(s, name, args)
 	ctx, cancel := context.WithCancel(m.ctx)
 	var spin tea.Cmd
-	if !s.turnInFlight() && s.shell == nil {
+	if !s.working() {
 		s.beginCommand(cancel, echo)
 		spin = m.spinner.Tick
 	}
@@ -2784,10 +2773,9 @@ func buildTranscriptItems(items []HistoryItem, width int, workspace string, isPl
 			}
 			out = append(out, &userItem{text: it.ToolName}, &compactItem{done: true, summary: it.Text})
 		case "notice":
-			// The notice's full report is for the model; the child's Task block is our record.
 			if n := parseSubagentNotice(it.Text); n != nil {
-				if !n.silent {
-					out = append(out, &noticeItem{text: subagentDeliveryLine(n.description, n.id, "", n.preview, n.interim), detail: n.body, style: plainStyle, delivery: n})
+				if !n.stopped {
+					out = append(out, &taskNoticeItem{notice: *n})
 				}
 				continue
 			}

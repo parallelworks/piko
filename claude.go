@@ -427,7 +427,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 			}
 			if compacted {
 				if !a.promptDropped {
-					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder("PW reduced the conversation context after a context limit error. Continue the existing task using the summary and completed results above.")})
+					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder("PW reduced the conversation context after a context limit error. Continue the existing task using the summary and results above.")})
 					userMessage = nil
 				}
 				forceRebuild = true
@@ -883,7 +883,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 				again = !stop
 				contextChanged = true
 				if !stop {
-					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder("PW updated the conversation context, available tools or Claude account. Continue the existing task using the current tool catalog, conversation summary and completed results above.")})
+					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder("PW updated the conversation context, available tools or Claude account. Continue the existing task using the current tool catalog, conversation summary and results above.")})
 					reminded = true
 				}
 			}

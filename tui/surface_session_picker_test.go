@@ -987,7 +987,7 @@ func TestFSResumePickWhileMainWorksLeavesItRunning(t *testing.T) {
 	for name, open := range map[string]func(FSModel) FSModel{
 		"from a child's window": func(m FSModel) FSModel {
 			m = beginTurn(t, m, "refactor the parser")
-			child := &agentSession{id: "task-1", name: "scan", agent: &stubAgent{mode: "accept-edits"}, activity: "idle"}
+			child := &agentSession{id: "task-1", name: "scan", agent: &stubAgent{mode: "accept-edits"}}
 			m.sessions = append(m.sessions, child)
 			m.sessionByID[child.id] = child
 			m.switchSession(1)

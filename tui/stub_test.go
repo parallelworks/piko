@@ -146,6 +146,7 @@ type stubAgent struct {
 	rewindMode         RewindMode
 
 	shells         []serverapi.Shell // returned by Shells
+	subagentUsage  map[string]serverapi.SubagentUsage
 	shellTail      serverapi.ShellOutput
 	mcpServers     []MCPServerInfo
 	reconnected    []string        // captures ReconnectMCPServer calls
@@ -534,6 +535,9 @@ func (s *stubAgent) MCPPromptCommands() []SlashCommandInfo { return s.mcpPromptC
 func (s *stubAgent) ResolveMCPPrompt(_ context.Context, name, args string) (string, error) {
 	s.promptResolved = append(s.promptResolved, name+"|"+args)
 	return s.promptText, nil
+}
+func (s *stubAgent) SubagentUsage() map[string]serverapi.SubagentUsage {
+	return s.subagentUsage
 }
 func (s *stubAgent) Subagent(id string) AgentRunner { return s.subagentsByID[id] }
 func (s *stubAgent) Subagents() []SubagentInfo      { return s.subagentInfos }

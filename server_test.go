@@ -1550,6 +1550,33 @@ func TestSubagentCompletionWakesIdleSession(t *testing.T) {
 	})
 }
 
+// A child running outside any turn of the session still pushes its tokens to every window.
+func TestASubagentOutsideATurnPushesItsTokens(t *testing.T) {
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\n"+
+			"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1200,\"completion_tokens\":30}}\n\ndata: [DONE]\n\n")
+	}))
+	defer model.Close()
+	s, _ := newTestServerFor(t, model.URL)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, _, unwatch := ls.watch(0, false)
+	defer unwatch()
+
+	if _, _, err := ls.agent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "probe", Prompt: "look"}); err != nil {
+		t.Fatal(err)
+	}
+	want := serverapi.SubagentUsage{InputTokens: 1200, OutputTokens: 30, LatestInputTokens: 1200}
+	for {
+		if awaitState(t, events).SubagentUsage["task-1"] == want {
+			return
+		}
+	}
+}
+
 // A watcher that falls a full buffer behind must have its feed closed rather
 // than events silently skipped: a hole in the sequence it is never told about
 // leaves it permanently out of date.

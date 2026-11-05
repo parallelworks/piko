@@ -38,7 +38,11 @@ func (m FSModel) activityView() string {
 	return renderActivity(m.spinner.View(), m.reduceMotion, s.activityStart(), word, in, out, s.pendingCount(), interruptKey)
 }
 
+// permissionLine is the mode row, which says what the keys do instead while the caret browses the agent rows.
 func (m FSModel) permissionLine() string {
+	if m.switcher.browsing() {
+		return truncateLine("  "+dimStyle.Render(m.switcher.browseHint(m.sessions, m.active)), m.lineW())
+	}
 	perm := m.agent.PermissionModeString()
 	var indicator string
 	var style lipgloss.Style
@@ -66,10 +70,14 @@ func (m FSModel) permissionLine() string {
 	cycle := dimStyle.Render(" (shift+tab to cycle)")
 	var extras string
 	if pill := m.shellsPill(); pill != "" {
-		extras = dimStyle.Render("  ·  ") + pill
+		extras = dimStyle.Render(" · ") + pill
+	}
+	if hint := m.manageHint(); hint != "" {
+		cycle = ""
+		extras += dimStyle.Render(" · " + hint)
 	}
 	if m.copyNote != "" {
-		extras += dimStyle.Render("  ·  " + m.copyNote)
+		extras += dimStyle.Render(" · " + m.copyNote)
 	}
 	// The key hint rides on the right; narrowing drops the cycle hint before it, then it.
 	hint := m.statusHint()
@@ -86,14 +94,18 @@ func (m FSModel) shellsPill() string {
 	if n == 0 {
 		return ""
 	}
-	label := plural(n, "shell")
+	return shellsPillStyle.Reverse(m.switcher.onShells()).Render(plural(n, "shell"))
+}
+
+// manageHint names the way into the shells count and the agent list, in the mode cycle's place.
+func (m FSModel) manageHint() string {
 	switch {
 	case m.switcher.onShells():
-		return shellsPillStyle.Reverse(true).Render(label) + dimStyle.Render(" (enter to view tasks)")
-	case strings.TrimSpace(m.composer.value()) == "":
-		return shellsPillStyle.Render(label) + dimStyle.Render(" (↓ to manage)")
+		return "enter to view tasks"
+	case m.shellsPillShown() || m.switcher.visible(m.sessions, m.active):
+		return "↓ to manage"
 	}
-	return shellsPillStyle.Render(label)
+	return ""
 }
 
 // footerMinLeft is the narrowest a cut left side is still worth showing beside the right.

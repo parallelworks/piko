@@ -251,7 +251,7 @@ func failedBeforeReply(s *agentSession) bool {
 		switch it.(type) {
 		case *userItem:
 			return true
-		case *noticeItem:
+		case *noticeItem, *taskNoticeItem:
 			continue
 		default:
 			return false

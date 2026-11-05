@@ -339,7 +339,7 @@ func (m *FSModel) actOnTranscriptClick(click cell) bool {
 	return true
 }
 
-// shellsPillAt reports whether screen cell x, y falls on the status line's shells count.
+// shellsPillAt reports whether screen cell x, y falls on the mode row's shells count.
 func (m FSModel) shellsPillAt(x, y int) bool {
 	pill := ansi.Strip(m.shellsPill())
 	lines := strings.Split(m.footerCache, "\n")

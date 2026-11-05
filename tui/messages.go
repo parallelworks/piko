@@ -108,12 +108,12 @@ type SubagentEventMsg struct {
 	Type        string
 	ID          string
 	Description string
-	Action      string // an action line, or on subagent_delivered the whole report
+	Action      string
 	Summary     string
 	IsError     bool
 	Background  bool
 	Color       string
-	Interim     bool   // a subagent_delivered event carries a mid-task message, not a completion
+	Notice      string // on subagent_delivered: the notice the main conversation recorded
 	AgentType   string // custom agent type the child runs as; empty for plain Task children
 	NoteID      string // on subagent_user_note: the id the child's Steer gave the message
 	// Decision is on subagent_decision: who answered one of the child's approvals, or a review of one starting.

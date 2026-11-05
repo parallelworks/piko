@@ -123,6 +123,7 @@ func (u *UsageTracker) addRecord(record SessionUsage, own, updateLive bool) {
 	if updateLive && record.Usage.PromptTokens > 0 {
 		u.LastInputTokens = record.Usage.PromptTokens + record.Usage.CompletionTokens
 		u.lastInputEstimated = record.Estimated
+		u.latestPrompt = record.Usage.PromptTokens
 	}
 }
 

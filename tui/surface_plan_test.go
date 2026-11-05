@@ -234,7 +234,7 @@ func TestPlanPromptPutsThePlanInTheTranscript(t *testing.T) {
 // The outcome goes to the root, where the plan block is: the child's transcript is about to be discarded.
 func TestPlanApproveWithClearFromAChildWindow(t *testing.T) {
 	m, ch, _ := planFS(t)
-	child := &agentSession{id: "task-1", name: "audit", agent: &stubAgent{mode: "plan"}, activity: "idle"}
+	child := &agentSession{id: "task-1", name: "audit", agent: &stubAgent{mode: "plan"}}
 	m.sessions = append(m.sessions, child)
 	m.sessionByID["task-1"] = child
 	m.switchSession(1)
@@ -833,7 +833,7 @@ func TestPlanAnsweredOverAChildWindowActsOnTheRoot(t *testing.T) {
 		m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "plan"}})
 		m = sizedFS(t, m, 80, 24)
 		m.cur().events = make(chan any, 1)
-		child := &agentSession{id: "task-1", name: "audit", agent: &stubAgent{mode: "plan"}, activity: "running"}
+		child := &agentSession{id: "task-1", name: "audit", agent: &stubAgent{mode: "plan"}}
 		child.events = make(chan any, 1)
 		m.sessions = append(m.sessions, child)
 		m.sessionByID["task-1"] = child

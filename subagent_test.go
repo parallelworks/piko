@@ -193,11 +193,40 @@ func TestDeliverEmitsSubagentDelivered(t *testing.T) {
 	if len(delivered) != 2 {
 		t.Fatalf("delivered events = %d, want 2 (got %+v)", len(delivered), events)
 	}
-	if delivered[0].Summary != "438 Go files" || delivered[0].Interim {
+	if delivered[0].Summary != "438 Go files" {
 		t.Errorf("completion event = %+v, want first non-empty line preview", delivered[0])
 	}
-	if delivered[1].Summary != "hit a blocker" || !delivered[1].Interim {
+	if delivered[1].Summary != "hit a blocker" {
 		t.Errorf("interim event = %+v", delivered[1])
+	}
+	for i, ev := range delivered {
+		if recorded := contentText(a.messages[i].Content); ev.Notice != recorded {
+			t.Errorf("event %d notice = %q, want the recorded %q", i, ev.Notice, recorded)
+		}
+	}
+}
+
+// A background child's notice records how long it ran, so a resumed transcript shows it too.
+func TestDeliveredNoticeRecordsRunTime(t *testing.T) {
+	tests := []struct {
+		name    string
+		outcome subagentOutcome
+		head    string
+	}{
+		{name: "completed", outcome: subagentOutcome{content: "done", elapsed: 179*time.Second + 400*time.Millisecond}, head: "[Background subagent task-1 (probe) completed after 2m59s]"},
+		{name: "failed", outcome: subagentOutcome{err: errors.New("provider overloaded"), elapsed: 4 * time.Second}, head: "[Background subagent task-1 (probe) failed after 4s]"},
+		{name: "under a second", outcome: subagentOutcome{content: "done", elapsed: 300 * time.Millisecond}, head: "[Background subagent task-1 (probe) completed]"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+			tt.outcome.id, tt.outcome.description = "task-1", "probe"
+			a.queueSubagentOutcome(tt.outcome, a.currentSubagentEpoch())
+			a.deliverPendingSubagentResults()
+			if head, _, _ := strings.Cut(contentText(a.messages[0].Content), "\n"); head != tt.head {
+				t.Errorf("notice head = %q, want %q", head, tt.head)
+			}
+		})
 	}
 }
 
@@ -751,8 +780,8 @@ func TestSubagentUsesSessionDefaultsUnlessTypeOverrides(t *testing.T) {
 	}
 }
 
-// A child the user canceled must not surface a "reported back" notice under
-// whatever the user types next; the model alone learns no result is coming.
+// A child the user canceled draws nothing more, since its stop was drawn when it
+// happened; the model alone learns no result is coming.
 func TestDeliverCanceledChildSkipsNotice(t *testing.T) {
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
 	var events []subagentEventMsg

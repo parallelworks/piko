@@ -200,6 +200,8 @@ type AgentRunner interface {
 	PendingSubagentWork() bool
 	// RunningShells counts the main session's background commands still running.
 	RunningShells() int
+	// SubagentUsage holds each of the session's children's own token counts, keyed by id.
+	SubagentUsage() map[string]serverapi.SubagentUsage
 	Username() string
 	FetchUsername(ctx context.Context)
 
@@ -567,7 +569,7 @@ type AgentEvent interface {
 	GetColor() string
 	GetAgentType() string
 	GetNoteID() string
-	GetInterim() bool
+	GetNotice() string
 	GetStartLine() int
 	GetCallID() string
 	GetInterrupted() bool
@@ -663,7 +665,7 @@ func agentEventMsg(evt any, session string) tea.Msg {
 		case "subagent_decision":
 			return SubagentEventMsg{Type: "subagent_decision", ID: e.GetID(), Decision: e.GetDecision(), Session: session, Chain: true}
 		case "subagent_delivered":
-			return SubagentEventMsg{Type: "subagent_delivered", ID: e.GetID(), Description: e.GetName(), Summary: e.GetResult(), Action: e.GetContent(), Interim: e.GetInterim(), Session: session, Chain: true}
+			return SubagentEventMsg{Type: "subagent_delivered", ID: e.GetID(), Notice: e.GetNotice(), Session: session, Chain: true}
 		}
 	}
 

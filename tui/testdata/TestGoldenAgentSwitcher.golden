@@ -11,14 +11,14 @@ pw code
     +     return nil, err                                                       
     + }                                                                         
     + return cfg, nil                                                           
-                                                                                
 
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     
 ────────────────────────────────────────────────────────────────────────────────
-   ● main  delegating
-   ⣾  Summarize Go files in cmd/dev  ReadFile main.go
-   ⣾  Summarize Go files in cmd/cli  GrepSearch func
-  ↓ for agents
-  ⏵⏵ accept edits on (shift+tab to cycle)                       ? for shortcuts
+  ⏵⏵ accept edits on · ↓ to manage                              ? for shortcuts
+
+  ● main
+  ○ explore  Explore request forms                                 41.2k tokens
+  ○ Task     Summarize Go files in cmd/dev and every packag…  42s · 6.1k tokens
+
   me:test/model

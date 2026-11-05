@@ -1983,7 +1983,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 			Type: m.Type, Content: m.Content, Name: m.Name, Args: m.Args, Images: m.Images,
 			Result: m.Result, IsError: m.IsError, Iters: m.Iters, Id: m.ID,
 			Background: m.Background, Color: m.Color, AgentType: m.AgentType,
-			Interim: m.Interim, StartLine: m.StartLine, TurnId: turnId,
+			Notice: m.Notice, StartLine: m.StartLine, TurnId: turnId,
 			Interrupted: m.Interrupted, Pastes: m.Pastes, NoteId: m.NoteID, Decision: m.Decision, CallId: m.CallID,
 			TurnEnd: m.TurnEnd,
 		}
@@ -2011,9 +2011,10 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 		ls.emit(serverapi.StreamEvent{
 			Type: m.Type, Id: m.ID, Name: m.Description, Content: m.Action,
 			Result: m.Summary, IsError: m.IsError, Background: m.Background,
-			Color: m.Color, AgentType: m.AgentType, Interim: m.Interim, TurnId: turnId,
+			Color: m.Color, AgentType: m.AgentType, Notice: m.Notice, TurnId: turnId,
 			NoteId: m.NoteID, Decision: m.Decision, Interrupted: m.Interrupted,
 		})
+		ls.emitSubagentUsage()
 	case subagentWorkQueuedMsg:
 		ls.scheduleAutoWake()
 	case sessionNameMsg, worktreeChangedMsg:
@@ -2120,6 +2121,7 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		SessionRetentionDays: agent.SessionRetentionDays(),
 		AutoCompactWindow:    agent.AutoCompactWindow(),
 		BackgroundShells:     agent.shellTasks.Running(),
+		SubagentUsage:        agent.SubagentUsage(),
 		Attribution:          agent.AttributionEnabled(),
 		Goal:                 agent.GoalStatus(),
 		PasteInlineMaxBytes:  agent.pasteInlineMaxBytes(),
@@ -2136,6 +2138,14 @@ func (ls *liveSession) emitShellsState() {
 	ls.emitState(func(state serverapi.SessionState) serverapi.SessionState {
 		state.BackgroundShells = ls.agent.shellTasks.Running()
 		state.PendingSubagentWork = ls.agent.PendingSubagentWork()
+		return state
+	})
+}
+
+// emitSubagentUsage pushes the children's tokens, since a background child's events come outside any turn's state diff; it patches rather than re-reading settings.
+func (ls *liveSession) emitSubagentUsage() {
+	ls.emitState(func(state serverapi.SessionState) serverapi.SessionState {
+		state.SubagentUsage = ls.agent.SubagentUsage()
 		return state
 	})
 }

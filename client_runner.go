@@ -1405,6 +1405,10 @@ func (r *ClientRunner) refreshSubagents() []serverapi.Subagent {
 func (r *ClientRunner) PendingSubagentWork() bool { return r.snapshotState().PendingSubagentWork }
 func (r *ClientRunner) RunningShells() int        { return r.snapshotState().BackgroundShells }
 
+func (r *ClientRunner) SubagentUsage() map[string]serverapi.SubagentUsage {
+	return r.snapshotState().SubagentUsage
+}
+
 func (r *ClientRunner) Username() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()

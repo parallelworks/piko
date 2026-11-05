@@ -38,11 +38,11 @@ var (
 	escKey   = tea.KeyPressMsg{Code: tea.KeyEscape}
 )
 
-// Too narrow for the key hint, the status line drops it but keeps the count whole, the cycle hint having gone first.
+// Too narrow for the key hint on the right, the mode row drops it but keeps the count and the way to it whole.
 func TestANarrowStatusLineKeepsTheShellsCount(t *testing.T) {
 	m, _ := pillFS(t, false)
 	m = sizedFS(t, m, 52, 24)
-	if footer := footerText(m); !strings.Contains(footer, "1 shell (↓ to manage)") || strings.Contains(footer, "shift+tab") {
+	if footer := footerText(m); !strings.Contains(footer, "1 shell · ↓ to manage") || strings.Contains(footer, shortcutHint) {
 		t.Errorf("status line at 52 columns:\n%s", footer)
 	}
 }
@@ -61,25 +61,25 @@ func TestDownReachesTheShellsCount(t *testing.T) {
 	}
 }
 
-// The count is the agent list's last stop: ↓ past the last row reaches it, and ↑ goes back up.
-func TestTheShellsCountFollowsTheAgentList(t *testing.T) {
+// The count sits above the agent list, so it is ↓'s first stop: the rows come after it, and ↑ goes back up through it.
+func TestTheShellsCountLeadsTheAgentList(t *testing.T) {
 	m, _ := pillFS(t, true)
+	m = pressKeys(t, m, downKey)
+	if !m.switcher.onShells() {
+		t.Fatal("↓ from the input did not reach the count first")
+	}
+	if footer := footerText(m); strings.Contains(footer, "❯") {
+		t.Errorf("an agent row has the caret while the count does:\n%s", footer)
+	}
 	m = pressKeys(t, m, downKey, downKey)
 	if !m.switcher.browsing() || m.switcher.cursor != 1 {
 		t.Fatalf("want the caret on the child's row, got browsing=%v cursor=%d", m.switcher.browsing(), m.switcher.cursor)
 	}
-	m = pressKeys(t, m, downKey)
+	m = pressKeys(t, m, upKey, upKey)
 	if !m.switcher.onShells() {
-		t.Fatal("↓ past the last row did not reach the count")
+		t.Fatal("↑ off the top row did not go back to the count")
 	}
-	if footer := footerText(m); strings.Contains(footer, "❯") {
-		t.Errorf("an agent row keeps the caret while the count has it:\n%s", footer)
-	}
-	m = pressKeys(t, m, upKey)
-	if !m.switcher.browsing() || m.switcher.cursor != 1 {
-		t.Fatalf("↑ from the count: browsing=%v cursor=%d, want the last row", m.switcher.browsing(), m.switcher.cursor)
-	}
-	m = pressKeys(t, m, downKey, downKey)
+	m = pressKeys(t, m, enterKey)
 	requireSurface[*shellsSurface](t, m)
 }
 
@@ -99,13 +99,26 @@ func TestLeavingTheShellsCount(t *testing.T) {
 
 // The last command ending takes the count away, and the caret with it.
 func TestTheShellsCountGoesWithTheLastCommand(t *testing.T) {
-	m, stub := pillFS(t, true)
-	m = pressKeys(t, m, downKey, downKey, downKey)
-	stub.shells = nil
-	next, _ := m.Update(StateRefreshMsg{})
-	m = next.(FSModel)
-	if !m.switcher.browsing() || m.switcher.cursor != 1 {
-		t.Errorf("after the count went: browsing=%v cursor=%d, want the last row", m.switcher.browsing(), m.switcher.cursor)
+	for _, tc := range []struct {
+		name      string
+		withChild bool
+	}{
+		{"onto the viewed agent's row", true},
+		{"back to the input with no list", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, stub := pillFS(t, tc.withChild)
+			m = pressKeys(t, m, downKey)
+			stub.shells = nil
+			next, _ := m.Update(StateRefreshMsg{})
+			m = next.(FSModel)
+			switch {
+			case tc.withChild && (!m.switcher.browsing() || m.switcher.cursor != 0):
+				t.Errorf("after the count went: browsing=%v cursor=%d, want main's row", m.switcher.browsing(), m.switcher.cursor)
+			case !tc.withChild && m.switcher.focused:
+				t.Error("the caret stayed in the footer with nothing left to stop on")
+			}
+		})
 	}
 }
 
@@ -121,7 +134,7 @@ func screenCell(t *testing.T, m FSModel, text string) (x, y int) {
 	return 0, 0
 }
 
-// With clicks on, clicking the count or its hint opens /tasks, as enter on it does.
+// With clicks on, clicking the count opens /tasks, as enter on it does; the ↓ hint beside it serves the agent list too.
 func TestClickingTheShellsCount(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -130,7 +143,7 @@ func TestClickingTheShellsCount(t *testing.T) {
 		opens  bool
 	}{
 		{"on the count", true, "1 shell", true},
-		{"on its hint", true, "↓ to manage", true},
+		{"on the hint beside it", true, "↓ to manage", false},
 		{"beside it", true, "accept edits", false},
 		{"with clicks off", false, "1 shell", false},
 	} {
@@ -143,5 +156,18 @@ func TestClickingTheShellsCount(t *testing.T) {
 				t.Errorf("panel opened = %v, want %v", opened, tc.opens)
 			}
 		})
+	}
+}
+
+// In `!` mode the caret in the footer still gets the mode row, so its hint shows in place of shell mode's.
+func TestShellModeShowsTheFooterCaretsHint(t *testing.T) {
+	m, _ := pillFS(t, true)
+	m = pressKeys(t, typeFS(t, m, "!"), downKey)
+	if footer := footerText(m); !strings.Contains(footer, "1 shell · enter to view tasks") || strings.Contains(footer, "shell mode") {
+		t.Errorf("on the count in shell mode:\n%s", footer)
+	}
+	m = pressKeys(t, m, downKey)
+	if footer := footerText(m); !strings.Contains(footer, "esc input") || strings.Contains(footer, "shell mode") {
+		t.Errorf("on a row in shell mode:\n%s", footer)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -87,17 +88,24 @@ func taskCallFromArgs(argsJSON string) (description, agentType string) {
 // child reports back.
 var subagentNoticeHeads = map[string]bool{"Background subagent": true, "Message from subagent": true}
 
-// subagentNotice is a parsed delivery header. silent marks the interrupted
-// form, which the live path writes for the model alone — the child's own block
-// already reads interrupted — so a replay must not draw a line for it either.
+// subagentNotice is a background task's delivery as the conversation recorded it, or a stop drawn live.
 type subagentNotice struct {
-	id, description, preview string
+	id, description string
 	// body is the report itself, without the closing line addressed to the model.
-	body            string
-	interim, silent bool
+	body    string
+	interim bool
+	// stopped is the user's own stop, drawn live as it happens, so a replay draws nothing.
+	stopped  bool
+	failed   bool
+	elapsed  time.Duration
+	shell    bool
+	exitCode int
 }
 
-// parseSubagentNotice reads a "[Background subagent <id> (<desc>) completed]"
+// unescapeNoticeField undoes the daemon's bracket escaping, which keeps a label from closing the header.
+var unescapeNoticeField = strings.NewReplacer(`\[`, "[", `\]`, "]")
+
+// parseSubagentNotice reads a "[Background subagent <id> (<desc>) completed after 2m59s]"
 // header; nil for any other notice, which keeps its full text.
 func parseSubagentNotice(text string) *subagentNotice {
 	head, body, _ := strings.Cut(strings.TrimSpace(text), "\n")
@@ -124,17 +132,30 @@ func parseSubagentNotice(text string) *subagentNotice {
 	if end < 0 {
 		return nil
 	}
+	tail := strings.TrimSpace(rest[end+1:])
 	n := &subagentNotice{
 		id:          id,
-		description: rest[:end],
+		description: unescapeNoticeField.Replace(rest[:end]),
 		interim:     kind == "Message from",
-		// The user's own interrupt or stop draws nothing live, so it replays as nothing.
-		silent: strings.Contains(rest[end+1:], "was interrupted") || strings.Contains(rest[end+1:], "was stopped by the user"),
+		shell:       shell,
+		stopped:     strings.Contains(tail, "was interrupted") || strings.Contains(tail, "was stopped by the user"),
 	}
 	if shell {
-		n.preview = strings.TrimSpace(rest[end+1:])
+		if n.stopped {
+			return n
+		}
+		code, ok := strings.CutPrefix(tail, "exited with code ")
+		exit, err := strconv.Atoi(code)
+		if !ok || err != nil {
+			return nil
+		}
+		n.exitCode = exit
 		return n
 	}
+	verb, after, _ := strings.Cut(tail, " after ")
+	n.failed = verb == "failed"
+	// Older sessions recorded no run time.
+	n.elapsed, _ = time.ParseDuration(after)
 	// The closing "(pass <id> as task_id …)" line is addressed to the model, and
 	// is the whole body when an interrupted child returned no report.
 	lines := strings.Split(body, "\n")
@@ -142,7 +163,6 @@ func parseSubagentNotice(text string) *subagentNotice {
 		body = strings.Join(lines[:k-1], "\n")
 	}
 	n.body = strings.TrimSpace(body)
-	n.preview = firstNonEmptyLine(body, 70)
 	return n
 }
 

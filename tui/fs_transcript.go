@@ -51,11 +51,9 @@ type noticeItem struct {
 	text  string
 	style lipgloss.Style
 	local bool // written by the UI, not derived from the conversation history
-	// detail, such as a child's delivered report, shows only while the notice is opened.
+	// detail, such as an automatic compaction's summary, shows only while the notice is opened.
 	detail string
 	opened bool
-	// Kept so a rebuilt delivery line can take its child's color once the child registers.
-	delivery *subagentNotice
 }
 
 const noticeDetailIndent = 4
@@ -76,6 +74,67 @@ func (n *noticeItem) render(width int) []string {
 	}
 	indent := strings.Repeat(" ", noticeDetailIndent)
 	return append(out, styledLines(plainStyle, indent, RenderMarkdown(n.detail, max(width-noticeDetailIndent, 1)))...)
+}
+
+// taskNoticeItem is a background agent's or command's line in the main transcript, opening to what it delivered.
+type taskNoticeItem struct {
+	notice subagentNotice
+	color  string // the child's, which a rebuilt line takes once the child registers
+	opened bool
+}
+
+func (t *taskNoticeItem) setCollapsed(v bool)      { t.opened = !v }
+func (t *taskNoticeItem) isCollapsed() bool        { return !t.opened }
+func (t *taskNoticeItem) canCollapse(int) bool     { return t.notice.body != "" }
+func (t *taskNoticeItem) headerRows(width int) int { return len(t.headerLines(width)) }
+
+func (t *taskNoticeItem) render(width int) []string {
+	out := t.headerLines(width)
+	if t.notice.body == "" || !t.opened {
+		return out
+	}
+	indent := strings.Repeat(" ", noticeDetailIndent)
+	return append(out, styledLines(plainStyle, indent, RenderMarkdown(t.notice.body, max(width-noticeDetailIndent, 1)))...)
+}
+
+func (t *taskNoticeItem) headerLines(width int) []string {
+	mark, text := t.line()
+	lines := strings.Split(ansi.Wrap(text, max(width-stepIndent, 1), ""), "\n")
+	lead := mark + " "
+	for i, line := range lines {
+		lines[i] = lead + line
+		lead = strings.Repeat(" ", stepIndent)
+	}
+	return lines
+}
+
+// line renders ● Agent "scan the repo" finished · 2m 59s, a command's exit, or a running agent's message.
+func (t *taskNoticeItem) line() (mark, text string) {
+	n := t.notice
+	name := styledAgentName(n.description, n.id, t.color)
+	switch {
+	case n.interim:
+		text = dimStyle.Render("Message from ") + name
+		if n.body != "" && !t.opened {
+			text += dimStyle.Render(" (ctrl+o to expand)")
+		}
+		return dimStyle.Render("›"), text
+	case n.shell && n.exitCode == 0:
+		return stepDotStyle.Render("●"), "Background command \"" + name + "\" completed (exit code 0)"
+	case n.shell:
+		return errorStyle.Render("●"), "Background command \"" + name + "\" failed with exit code " + strconv.Itoa(n.exitCode)
+	}
+	verb, dot := "finished", stepDotStyle
+	if n.stopped {
+		verb, dot = "interrupted", errorStyle
+	} else if n.failed {
+		verb, dot = "failed", errorStyle
+	}
+	text = "Agent \"" + name + "\" " + verb
+	if n.elapsed > 0 {
+		text += dimStyle.Render(" · " + formatAgentDuration(n.elapsed))
+	}
+	return dot.Render("●"), text
 }
 
 // styledLines returns one entry per display line, or repaintItem's line accounting drifts.
@@ -601,10 +660,7 @@ func (s *subagentItem) render(width int) []string {
 	if st, ok := agentColorStyle(s.color); ok {
 		dot = st.Render("●")
 	}
-	title := "Task"
-	if s.agentType != "" {
-		title = s.agentType
-	}
+	title := agentTitle(s.agentType)
 	// Clip the model-controlled description to end in an ellipsis, not at the terminal edge.
 	desc := textutil.Clip(s.description, max(width-lipgloss.Width(title)-4, 20))
 	header := dot + " " + toolNameStyle.Render(title) + toolArgsStyle.Render("("+desc+")")

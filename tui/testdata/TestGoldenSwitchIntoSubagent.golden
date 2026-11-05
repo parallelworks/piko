@@ -12,13 +12,13 @@
                                                                                 
                                                                                 
                                                                                 
-                                                                                
 
 ─ @task-1 · audit config ───────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     
 ────────────────────────────────────────────────────────────────────────────────
-   ○ main
-   ● audit config  idle
-  ↓ for agents
-  ⏵⏵ accept edits on (shift+tab to cycle)                       ? for shortcuts
+  ⏵⏵ accept edits on · ↓ to manage                              ? for shortcuts
+
+  ○ main
+  ● Task  audit config
+
   me:test/model

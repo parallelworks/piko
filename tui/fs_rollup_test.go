@@ -1061,7 +1061,7 @@ func childViewing(t *testing.T, hist []HistoryItem) (FSModel, *stubAgent) {
 	childAgent := &stubAgent{mode: "accept-edits", convHistory: hist}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 100, 40)
-	child := &agentSession{id: "task-1", name: "audit", agent: childAgent, fromHistory: true, activity: "working", taskRunning: true}
+	child := &agentSession{id: "task-1", name: "audit", agent: childAgent, fromHistory: true, taskRunning: true}
 	m.sessions = append(m.sessions, child)
 	m.sessionByID["task-1"] = child
 	m.switchSession(1)
@@ -1432,8 +1432,8 @@ func TestSubagentReportOpens(t *testing.T) {
 	items := buildTranscriptItems([]HistoryItem{
 		{Kind: "notice", Text: "[Background subagent task-2 (Audit) completed]\nAll clear.\nNothing else to do.\n(pass task-2 as task_id for follow-up work in the same context)"},
 	}, 80, "", nil)
-	n, ok := items[0].(*noticeItem)
-	if !ok || n.detail != "All clear.\nNothing else to do." {
+	n, ok := items[0].(*taskNoticeItem)
+	if !ok || n.notice.body != "All clear.\nNothing else to do." {
 		t.Fatalf("replayed notice = %#v", items[0])
 	}
 	if body := ansi.Strip(strings.Join(n.render(80), "\n")); strings.Contains(body, "Nothing else") {
@@ -1446,9 +1446,9 @@ func TestSubagentReportOpens(t *testing.T) {
 
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.applySubagentEvent(SubagentEventMsg{Type: "subagent_delivered", ID: "task-2", Description: "Audit", Summary: "All clear.", Action: "All clear.\nNothing else to do."})
-	last := m.cur().items[len(m.cur().items)-1].(*noticeItem)
-	if !last.canCollapse(80) || last.detail == "" {
+	m.applySubagentEvent(deliveredMsg("task-2", "Audit", "completed", "All clear.\nNothing else to do."))
+	last := m.cur().items[len(m.cur().items)-1].(*taskNoticeItem)
+	if !last.canCollapse(80) || last.notice.body == "" {
 		t.Errorf("live delivery is not openable: %#v", last)
 	}
 }

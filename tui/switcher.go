@@ -8,7 +8,8 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
+	"charm.land/lipgloss/v2"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // switcher is the agent list under the input; it reads the root's sessions and never stores them.
@@ -35,7 +36,7 @@ type openTasksMsg struct{}
 // idleEvictMsg fires after the whole panel has sat idle for idleEvictDelay.
 type idleEvictMsg struct{ gen int }
 
-// idleEvictDelay leaves a finished row up to read its Done summary, which the transcript lacks.
+// idleEvictDelay keeps a finished row up long enough to open; the transcript keeps its record after.
 const idleEvictDelay = 20 * time.Second
 
 const idleRowsShown = 3
@@ -43,7 +44,7 @@ const idleRowsShown = 3
 // summaryAnchor stands for the summary row; no session id can collide with it.
 const summaryAnchor = "\x00summary"
 
-// shellsAnchor stands for the status line's shells count, the agent list's stop after its last row.
+// shellsAnchor stands for the mode row's shells count, the stop between the input and the agent rows.
 const shellsAnchor = "\x00shells"
 
 // switcherRow is a session's line, or the summary standing in for the idle rows folded behind it.
@@ -80,7 +81,7 @@ func (w switcher) rows(sessions []*agentSession, active int) []switcherRow {
 	return rows
 }
 
-// idleRowsKept keeps the newest finishers, whose Done summary is still worth reading.
+// idleRowsKept keeps the newest finishers, the ones likeliest to be opened next.
 func idleRowsKept(sessions []*agentSession, active int) map[int]bool {
 	idle := idleRowIndexes(sessions, active)
 	keep := make(map[int]bool, len(idle))
@@ -126,17 +127,24 @@ func (w switcher) onShells() bool { return w.focused && w.anchor == shellsAnchor
 // browsing reports the caret on the agent list's rows rather than on the shells count.
 func (w switcher) browsing() bool { return w.focused && w.anchor != shellsAnchor }
 
+// enter takes the caret from the input to the shells count, or straight to the viewed agent's row.
 func (w *switcher) enter(sessions []*agentSession, active int, shells bool) bool {
-	switch {
-	case w.visible(sessions, active):
-		w.cursor = rowIndexOf(w.rows(sessions, active), active)
-		w.anchor = sessions[active].id
-	case shells:
+	if shells {
+		w.focused = true
 		w.anchor = shellsAnchor
-	default:
+		return true
+	}
+	return w.focusRows(sessions, active)
+}
+
+// focusRows puts the caret on the viewed agent's row, reporting false when no list shows.
+func (w *switcher) focusRows(sessions []*agentSession, active int) bool {
+	if !w.visible(sessions, active) {
 		return false
 	}
 	w.focused = true
+	w.cursor = rowIndexOf(w.rows(sessions, active), active)
+	w.anchor = sessions[active].id
 	return true
 }
 
@@ -149,16 +157,6 @@ func (w *switcher) leave() {
 
 // blur drops only the focus, keeping an expanded fold and the anchor.
 func (w *switcher) blur() { w.focused = false }
-
-func (w *switcher) leaveShells(sessions []*agentSession, active int) {
-	if !w.visible(sessions, active) {
-		w.leave()
-		return
-	}
-	rows := w.rows(sessions, active)
-	w.cursor = len(rows) - 1
-	w.setAnchor(rows, sessions)
-}
 
 func (w *switcher) setAnchor(rows []switcherRow, sessions []*agentSession) {
 	if w.cursor < 0 || w.cursor >= len(rows) {
@@ -176,8 +174,12 @@ func (w *switcher) setAnchor(rows []switcherRow, sessions []*agentSession) {
 func (w *switcher) reanchor(sessions []*agentSession, active int, shells func() bool) {
 	if w.anchor == shellsAnchor {
 		// Asked only here: reanchor runs every update, and the count takes the client's lock.
-		if !shells() {
-			w.leaveShells(sessions, active)
+		if shells() {
+			return
+		}
+		// Under a prompt the list is blurred, and the count going must not take the keys back from it.
+		if !w.focused || !w.focusRows(sessions, active) {
+			w.leave()
 		}
 		return
 	}
@@ -241,14 +243,15 @@ func (w *switcher) handleKey(msg tea.KeyPressMsg, sessions []*agentSession, acti
 		if w.cursor < len(rows)-1 {
 			w.cursor++
 			w.setAnchor(rows, sessions)
-		} else if shells {
-			w.anchor = shellsAnchor
 		}
 	case key.Matches(msg, switcherKeys.up):
-		if w.cursor > 0 {
+		switch {
+		case w.cursor > 0:
 			w.cursor--
 			w.setAnchor(rows, sessions)
-		} else {
+		case shells:
+			w.anchor = shellsAnchor
+		default:
 			w.leave()
 		}
 	case key.Matches(msg, switcherKeys.open):
@@ -279,14 +282,17 @@ func (w *switcher) handleKey(msg tea.KeyPressMsg, sessions []*agentSession, acti
 	return nil, true
 }
 
+// handleShellsKey: ↓ goes on to the agent rows, or opens /tasks as enter does when no list shows.
 func (w *switcher) handleShellsKey(msg tea.KeyPressMsg, sessions []*agentSession, active int) (tea.Msg, bool) {
 	switch {
-	case key.Matches(msg, shellsPillKeys.open):
+	case key.Matches(msg, switcherKeys.down):
+		if w.focusRows(sessions, active) {
+			return nil, true
+		}
 		return openTasksMsg{}, true
-	case key.Matches(msg, shellsPillKeys.up):
-		w.leaveShells(sessions, active)
-		return nil, true
-	case key.Matches(msg, shellsPillKeys.leave):
+	case key.Matches(msg, switcherKeys.open):
+		return openTasksMsg{}, true
+	case key.Matches(msg, switcherKeys.up), key.Matches(msg, switcherKeys.back):
 		w.leave()
 		return nil, true
 	}
@@ -345,96 +351,160 @@ func rowIndexOf(entries []switcherRow, session int) int {
 	return 0
 }
 
-// view: ● marks the viewed agent, and the ❯ browse caret switches only on enter.
-func (w switcher) view(sessions []*agentSession, active, height int, runningDot string) string {
+// Agent label column bounds: descriptions line up behind short types, and a long type can't crowd them out.
+const (
+	agentLabelMin = 4
+	agentLabelMax = 28
+)
+
+func agentTitle(agentType string) string {
+	if agentType == "" {
+		return "Task"
+	}
+	return agentType
+}
+
+// view pins main above the agent rows, whose window scrolls under it; ● marks the viewed agent and ❯ the caret.
+func (w switcher) view(sessions []*agentSession, active, width, height int, now time.Time, usage map[string]serverapi.SubagentUsage) string {
 	entries := w.rows(sessions, active)
-	rows := make([]string, 0, len(entries))
+	cols := agentColumns{width: width}
+	stats := make([]string, len(entries))
 	for i, r := range entries {
-		caret := " "
-		if w.browsing() && i == w.cursor {
-			caret = boldStyle.Render("❯")
-		}
-		if r.session < 0 {
-			// "…" and a "more" count, not ○, so the summary cannot read as an agent row.
-			rows = append(rows, " "+caret+" "+dimStyle.Render("… "+plural(r.folded, "more idle agent")))
+		if r.session < 0 || sessions[r.session].id == rootSessionID {
 			continue
 		}
-		rows = append(rows, agentRow(sessions[r.session], r.session == active, caret, runningDot))
+		s := sessions[r.session]
+		cols.label = max(cols.label, lipgloss.Width(agentTitle(s.agentType)))
+		stats[i] = agentStats(s.elapsed(now), usage[s.id])
+		cols.stats = max(cols.stats, lipgloss.Width(stats[i]))
+	}
+	cols.label = min(max(cols.label, agentLabelMin), agentLabelMax)
+	lines := make([]string, len(entries))
+	for i, r := range entries {
+		selected := w.browsing() && i == w.cursor
+		switch {
+		case r.session < 0:
+			// "…" and a "more" count, not ○, so the summary cannot read as an agent row.
+			lines[i] = rowMarker(selected) + rowStyle(false, selected).Render("… "+plural(r.folded, "more idle agent"))
+		case sessions[r.session].id == rootSessionID:
+			st := rowStyle(r.session == active, selected)
+			lines[i] = rowMarker(selected) + st.Render(agentGlyph(r.session == active)+" main")
+		default:
+			lines[i] = cols.row(sessions[r.session], r.session == active, selected, stats[i])
+		}
 	}
 	// Windowed like the pickers: an unbounded footer would push the status line off screen.
-	var b strings.Builder
-	maxRows := pickerRowBudget(height, 12)
+	agents := lines[1:]
+	budget := pickerRowBudget(height, 13)
 	start := 0
-	if len(rows) > maxRows {
+	if len(agents) > budget {
 		anchor := rowIndexOf(entries, active)
 		if w.browsing() {
 			anchor = w.cursor
 		}
-		start = min(max(anchor-maxRows/2, 0), len(rows)-maxRows)
+		start = min(max(anchor-1-budget/2, 0), len(agents)-budget)
 	}
-	end := min(start+maxRows, len(rows))
+	end := min(start+budget, len(agents))
+	head := lines[0]
 	if start > 0 {
-		b.WriteString(dimStyle.Render(fmt.Sprintf("   ↑ %d more", start)) + "\n")
+		head = footerRow(head, dimStyle.Render(fmt.Sprintf("↑ %d more", start)), width)
 	}
-	for _, row := range rows[start:end] {
-		b.WriteString(row + "\n")
+	var b strings.Builder
+	b.WriteString(head + "\n")
+	for _, line := range agents[start:end] {
+		b.WriteString(line + "\n")
 	}
-	if hidden := len(rows) - end; hidden > 0 {
-		b.WriteString(dimStyle.Render(fmt.Sprintf("   ↓ %d more", hidden)) + "\n")
+	if hidden := len(agents) - end; hidden > 0 {
+		b.WriteString(dimStyle.Render(fmt.Sprintf("  ↓ %d more", hidden)) + "\n")
 	}
-	b.WriteString(dimStyle.Render("  "+w.hint(entries, w.expanded && foldable(sessions, active))) + "\n")
 	return b.String()
 }
 
-// hint variants must fit 80 columns with the indent (View truncates); the longest is 80.
-func (w switcher) hint(entries []switcherRow, refolds bool) string {
-	if !w.browsing() {
-		return "↓ for agents"
-	}
-	if w.cursor < len(entries) && entries[w.cursor].session < 0 {
-		return "↑/↓ select · enter expand · esc input · ctrl+x stop & clear all"
-	}
-	if refolds {
-		// Drops "↑/↓ select" to fit: a shared label must read the same in every variant.
-		return "enter view · esc collapse · x stop/dismiss · ctrl+x stop & clear all"
-	}
-	return "↑/↓ select · enter view · esc input · x stop/dismiss · ctrl+x stop & clear all"
+// agentColumns lines the rows up: every label pads to one width, and every row's stats end at the right edge.
+type agentColumns struct {
+	label, stats, width int
 }
 
-func agentRow(s *agentSession, viewed bool, caret, runningDot string) string {
-	dot := toolGutterStyle.Render("○")
+func (c agentColumns) row(s *agentSession, viewed, selected bool, stats string) string {
+	st := rowStyle(viewed, selected)
+	label := padRight(truncateLine(agentTitle(s.agentType), c.label), c.label)
+	lead := rowMarker(selected) + agentDot(s, viewed, st) + st.Render(" "+label+"  ")
+	// Too narrow for both, the description outranks the stats.
+	room := c.width - lipgloss.Width(lead) - 2 - c.stats
+	if stats == "" || room < footerMinLeft {
+		return truncateLine(lead+st.Render(s.name), c.width)
+	}
+	return lead + st.Render(padRight(truncateLine(s.name, room), room)+"  "+padLeft(stats, c.stats))
+}
+
+func rowStyle(viewed, selected bool) lipgloss.Style {
+	switch {
+	case viewed:
+		return boldStyle
+	case selected:
+		return lipgloss.NewStyle()
+	}
+	return dimStyle
+}
+
+func agentGlyph(viewed bool) string {
 	if viewed {
-		dot = toolDotStyle.Render("●")
-	} else if s.taskRunning || s.events != nil {
-		dot = runningDot
+		return "●"
 	}
-	if st, ok := agentColorStyle(s.color); ok && !s.taskRunning && s.events == nil {
-		glyph := "○"
-		if viewed {
-			glyph = "●"
+	return "○"
+}
+
+func agentDot(s *agentSession, viewed bool, row lipgloss.Style) string {
+	glyph := agentGlyph(viewed)
+	switch {
+	case s.failed || s.stopped:
+		return errorStyle.Render(glyph)
+	case s.working():
+		if st, ok := agentColorStyle(s.color); ok {
+			return st.Render(glyph)
 		}
-		dot = st.Render(glyph)
+	case !s.doneAt.IsZero():
+		return successStyle.Render(glyph)
 	}
-	name := s.name
-	if viewed {
-		name = boldStyle.Render(name)
-	} else {
-		name = toolNameStyle.Render(name)
+	return row.Render(glyph)
+}
+
+// agentStats counts the latest request's input once, not each request's rereading of the context, plus all the output.
+func agentStats(elapsed time.Duration, usage serverapi.SubagentUsage) string {
+	var parts []string
+	if elapsed >= time.Second {
+		parts = append(parts, formatAgentDuration(elapsed))
 	}
-	row := " " + caret + " " + dot + " " + name
-	if s.agentType != "" {
-		row += dimStyle.Render(" · " + sanitizeLabel(s.agentType))
+	if tokens := usage.LatestInputTokens + usage.OutputTokens; tokens > 0 {
+		parts = append(parts, compactCount(tokens)+" tokens")
 	}
-	activity := s.activity
-	if n := len(s.reviewing); n > 0 {
-		activity = reviewingWord(n)
+	return strings.Join(parts, " · ")
+}
+
+// browseHint names what the keys do on the row under the caret; the longest fits 80 columns with its indent.
+func (w switcher) browseHint(sessions []*agentSession, active int) string {
+	rows := w.rows(sessions, active)
+	r := rows[min(max(w.cursor, 0), len(rows)-1)]
+	var parts []string
+	switch {
+	case r.session < 0:
+		parts = append(parts, "enter expand")
+	case r.session == active:
+		parts = append(parts, "↑/↓ select")
+	default:
+		parts = append(parts, "enter view")
 	}
-	if activity != "" {
-		activityStyle := dimStyle
-		if s.failed {
-			activityStyle = errorStyle
+	if r.session >= 0 {
+		switch s := sessions[r.session]; {
+		case s.dismissable():
+			parts = append(parts, "x dismiss")
+		case s.working():
+			parts = append(parts, "x stop")
 		}
-		row += activityStyle.Render("  " + textutil.Clip(sanitizeLabel(activity), 60))
 	}
-	return row
+	esc := "esc input"
+	if w.expanded && foldable(sessions, active) {
+		esc = "esc collapse"
+	}
+	return strings.Join(append(parts, esc, "ctrl+x stop & clear all"), " · ")
 }

@@ -190,6 +190,7 @@ type subagentOutcome struct {
 	// shellStopped: the user stopped this background command; err is context.Canceled, so it wakes nothing.
 	shellStopped bool
 	detached     bool // the result of a tool call send now left running; id is the call's
+	elapsed      time.Duration
 }
 
 type subagentWorkQueuedMsg struct{}
@@ -277,8 +278,9 @@ func (a *Agent) deliverPendingSubagentResults() int {
 			continue
 		}
 		if r.shellExit != nil {
-			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: fmt.Sprintf("[Background command %s (%s) exited with code %d]\n(use BashOutput with bash_id %s to read its output)", r.id, desc, *r.shellExit, r.id)})
-			a.emitSubagent(AgentStreamEvent{Type: "subagent_delivered", ID: r.id, Name: r.description, Result: fmt.Sprintf("exited with code %d", *r.shellExit)})
+			content := fmt.Sprintf("[Background command %s (%s) exited with code %d]\n(use BashOutput with bash_id %s to read its output)", r.id, desc, *r.shellExit, r.id)
+			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: content})
+			a.emitSubagent(AgentStreamEvent{Type: "subagent_delivered", ID: r.id, Result: fmt.Sprintf("exited with code %d", *r.shellExit), Notice: content})
 			continue
 		}
 		if r.detached {
@@ -287,10 +289,8 @@ func (a *Agent) deliverPendingSubagentResults() int {
 			continue
 		}
 		if errors.Is(r.err, context.Canceled) {
-			// The user stopped this child themselves: its task block already
-			// reads interrupted, and a "reported back" notice would surface
-			// under whatever the user types next. Tell only the model, so it
-			// does not wait for a result that is never coming.
+			// The user stopped this child and the TUI drew the stop then; tell only
+			// the model, so it doesn't wait for a result that never comes.
 			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: fmt.Sprintf("[Background subagent %s (%s) was interrupted by the user and returned no result]\n(pass %s as task_id to resume it)", r.id, desc, r.id)})
 			continue
 		}
@@ -303,12 +303,15 @@ func (a *Agent) deliverPendingSubagentResults() int {
 			}
 			verb = "failed"
 		}
+		if d := r.elapsed.Truncate(time.Second); d > 0 {
+			verb += " after " + d.String()
+		}
 		content := fmt.Sprintf("[Background subagent %s (%s) %s]\n%s\n(pass %s as task_id for follow-up work in the same context)", r.id, desc, verb, body, r.id)
 		if r.interim {
 			content = fmt.Sprintf("[Message from subagent %s (%s) — it is still working]\n%s\n(pass %s as task_id to send it direction)", r.id, desc, body, r.id)
 		}
 		a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: content})
-		a.emitSubagent(AgentStreamEvent{Type: "subagent_delivered", ID: r.id, Name: r.description, Result: previewLine(body), Content: body, Interim: r.interim})
+		a.emitSubagent(AgentStreamEvent{Type: "subagent_delivered", ID: r.id, Result: previewLine(body), Content: body, Notice: content})
 	}
 	return len(pending)
 }
@@ -532,6 +535,7 @@ func (a *Agent) runMovableSubagent(ctx context.Context, req SubagentRequest, run
 		content string
 		err     error
 	}
+	start := time.Now()
 	task := startLetGo(ctx, func(childCtx context.Context) outcome {
 		content, err := run(childCtx, req)
 		return outcome{content, err}
@@ -544,7 +548,7 @@ func (a *Agent) runMovableSubagent(ctx context.Context, req SubagentRequest, run
 	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, Name: req.Description, Background: true})
 	task.finish(func(o outcome) {
 		root.dropCancelIfUnregistered(req.ID)
-		a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, content: o.content, err: o.err}, epoch)
+		a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, content: o.content, err: o.err, elapsed: time.Since(start)}, epoch)
 	})
 	return fmt.Sprintf("The user sent a message while subagent %s (%s) ran, so it moved to the background and keeps working. Its result will be delivered to you when it completes; answer the message now, and do not wait or poll. Pass %s as task_id to send it follow-up work.", req.ID, req.Description, req.ID), true, nil
 }
@@ -691,17 +695,18 @@ func (a *Agent) startBackgroundSubagent(parentCtx context.Context, req SubagentR
 	// concurrency cap or worktree setup, and x / ctrl+x must reach it there
 	// too — not let it start running after the user stopped everything.
 	root.registerBackgroundRun(req.ID, cancel, epoch)
+	start := time.Now()
 	go func() {
 		defer cancel()
 		defer root.dropCancelIfUnregistered(req.ID)
 		// A panic in a detached child must not take down the whole session.
 		defer func() {
 			if r := recover(); r != nil {
-				a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, err: fmt.Errorf("subagent panicked: %v", r)}, epoch)
+				a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, err: fmt.Errorf("subagent panicked: %v", r), elapsed: time.Since(start)}, epoch)
 			}
 		}()
 		content, err := run(ctx, req)
-		a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, content: content, err: err}, epoch)
+		a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, content: content, err: err, elapsed: time.Since(start)}, epoch)
 	}()
 	return fmt.Sprintf("%s %s (%s). Its result will be delivered to you when it completes; continue with other work or end your turn — do not wait or poll. Pass %s as task_id to send it follow-up work.", backgroundStartedPrefix, req.ID, req.Description, req.ID)
 }
@@ -1730,6 +1735,26 @@ func (a *Agent) Subagents() []serverapi.Subagent {
 	return out
 }
 
+func (a *Agent) SubagentUsage() map[string]serverapi.SubagentUsage {
+	root := a.subagentRoot()
+	root.subagentsMu.Lock()
+	defer root.subagentsMu.Unlock()
+	var out map[string]serverapi.SubagentUsage
+	for id, child := range root.subagents {
+		// Its own: a grandchild registers at the root and counts on its own row.
+		in, output := child.usage.ownSnapshot()
+		usage := serverapi.SubagentUsage{InputTokens: in, OutputTokens: output, LatestInputTokens: child.usage.latestPromptTokens()}
+		if usage == (serverapi.SubagentUsage{}) {
+			continue
+		}
+		if out == nil {
+			out = map[string]serverapi.SubagentUsage{}
+		}
+		out[id] = usage
+	}
+	return out
+}
+
 // StopSubagent cancels the child's in-flight turn (its initial task or a
 // user-prompted turn started on the same context).
 func (a *Agent) StopSubagent(id string) {
@@ -1865,7 +1890,7 @@ func (a *Agent) emitSubagent(ev AgentStreamEvent) {
 			IsError:     ev.IsError,
 			Background:  ev.Background,
 			Color:       ev.Color,
-			Interim:     ev.Interim,
+			Notice:      ev.Notice,
 			AgentType:   ev.AgentType,
 			NoteID:      ev.NoteID,
 			Decision:    ev.Decision,
@@ -1883,7 +1908,7 @@ type subagentEventMsg struct {
 	IsError     bool
 	Background  bool
 	Color       string
-	Interim     bool
+	Notice      string
 	AgentType   string
 	NoteID      string
 	Decision    *serverapi.ToolDecision

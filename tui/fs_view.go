@@ -2,6 +2,7 @@ package tui
 
 import (
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -159,20 +160,20 @@ func (m FSModel) layoutFooter() footerLayout {
 	header := b.String()
 	b.Reset()
 	input := m.inputView() + "\n"
-	if m.switcher.visible(m.sessions, m.active) {
-		b.WriteString(m.switcherView())
-	}
-
+	list := m.switcherView()
 	if m.cur().phase() == phaseIdle && m.composer.showShortcuts {
-		b.WriteString("\n" + shortcutsGrid(fullscreenShortcuts, m.width))
+		b.WriteString(list + "\n" + shortcutsGrid(fullscreenShortcuts, m.width))
 		return m.footerWithImages(header, input, b.String())
 	}
 
 	switch {
-	case m.cur().phase() == phaseIdle && m.composer.shell:
+	case m.cur().phase() == phaseIdle && m.composer.shell && !m.switcher.focused:
 		b.WriteString(footerRow(shellHintLine(), statusBarStyle.Render(m.statusHint()), m.lineW()) + "\n")
 	case m.hintRowAbove():
 		b.WriteString(m.permissionLine() + "\n")
+	}
+	if list != "" {
+		b.WriteString(list + "\n")
 	}
 	b.WriteString(m.statusLineView())
 	return m.footerWithImages(header, input, b.String())
@@ -322,16 +323,12 @@ func (m FSModel) sendNowLine() string {
 
 func (m FSModel) shellsPillShown() bool { return m.sessions[0].agent.RunningShells() > 0 }
 
+// switcherView is the agent list under a blank line, or nothing when it would show only main.
 func (m FSModel) switcherView() string {
-	return m.switcher.view(m.sessions, m.active, m.height, m.runningDot())
-}
-
-// runningDot uses the activity line's static glyph under reduce motion.
-func (m FSModel) runningDot() string {
-	if m.reduceMotion {
-		return staticActivityGlyph
+	if !m.switcher.visible(m.sessions, m.active) {
+		return ""
 	}
-	return m.spinner.View()
+	return "\n" + m.switcher.view(m.sessions, m.active, m.lineW(), m.height, time.Now(), m.sessions[0].agent.SubagentUsage())
 }
 
 func (m FSModel) inputView() string {

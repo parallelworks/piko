@@ -171,7 +171,7 @@ func TestPlanAnswerFilesToTheRootWindow(t *testing.T) {
 	m := planCommandModel(t, agent)
 	updated, cmd := m.submitMessage("/plan")
 	m = updated.(FSModel)
-	child := &agentSession{id: "task-1", name: "audit config", agent: &stubAgent{mode: "plan"}, activity: "idle"}
+	child := &agentSession{id: "task-1", name: "audit config", agent: &stubAgent{mode: "plan"}}
 	m.sessions = append(m.sessions, child)
 	m.sessionByID[child.id] = child
 	m.switchSession(1)
@@ -220,7 +220,7 @@ func TestPlanTurnReturnsToTheMainWindow(t *testing.T) {
 	m := planCommandModel(t, agent)
 	updated, cmd := m.submitMessage("/plan add a Subtract function")
 	m = updated.(FSModel)
-	child := &agentSession{id: "task-1", name: "audit config", agent: &stubAgent{mode: "plan"}, activity: "idle"}
+	child := &agentSession{id: "task-1", name: "audit config", agent: &stubAgent{mode: "plan"}}
 	m.sessions = append(m.sessions, child)
 	m.sessionByID[child.id] = child
 	m.switchSession(1)
@@ -254,7 +254,7 @@ func TestConfirmStaysUpWhenAPlanTurnStarts(t *testing.T) {
 			m := planCommandModel(t, agent)
 			updated, cmd := m.submitMessage("/plan add a Subtract function")
 			m = updated.(FSModel)
-			child := &agentSession{id: "task-1", name: "audit config", agent: &stubAgent{mode: "accept-edits"}, activity: "idle"}
+			child := &agentSession{id: "task-1", name: "audit config", agent: &stubAgent{mode: "accept-edits"}}
 			m.sessions = append(m.sessions, child)
 			m.sessionByID[child.id] = child
 			if tc.viewChild {
@@ -292,7 +292,7 @@ func TestPlanCommandRefusesFromAChildWindow(t *testing.T) {
 			agent := &stubAgent{mode: "accept-edits"}
 			m := planCommandModel(t, agent)
 			childAgent := &stubAgent{mode: "accept-edits"}
-			child := &agentSession{id: "task-1", name: "audit config", agent: childAgent, activity: "idle"}
+			child := &agentSession{id: "task-1", name: "audit config", agent: childAgent}
 			m.sessions = append(m.sessions, child)
 			m.sessionByID["task-1"] = child
 			m.switchSession(1)

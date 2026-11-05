@@ -98,7 +98,7 @@ var diffKeys = diffKeyMap{
 	pageDown: key.NewBinding(key.WithKeys("pgdown")),
 }
 
-// switcherKeyMap holds the agent list's keys while its caret is on a row.
+// switcherKeyMap holds the agent list's keys while its caret is on a row or on the shells count before them.
 type switcherKeyMap struct {
 	down    key.Binding
 	up      key.Binding
@@ -130,19 +130,6 @@ var searchKeys = searchKeyMap{
 	next:  key.NewBinding(key.WithKeys("enter", "down", "ctrl+n")),
 	prev:  key.NewBinding(key.WithKeys("up", "ctrl+p")),
 	back:  key.NewBinding(key.WithKeys("backspace")),
-}
-
-// shellsPillKeyMap holds the keys on the status line's shells count, the agent list's last stop.
-type shellsPillKeyMap struct {
-	open  key.Binding
-	up    key.Binding
-	leave key.Binding
-}
-
-var shellsPillKeys = shellsPillKeyMap{
-	open:  key.NewBinding(key.WithKeys("enter", "down", "ctrl+n")),
-	up:    key.NewBinding(key.WithKeys("up", "ctrl+p")),
-	leave: key.NewBinding(key.WithKeys("esc")),
 }
 
 // browserKeyMap holds the drill-down keys the /mcp and /hooks browsers share.

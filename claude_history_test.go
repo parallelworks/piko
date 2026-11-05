@@ -70,6 +70,57 @@ func TestClaudeHistoryJoinsStreamedAssistantBlocksBeforeParallelResults(t *testi
 	require.Len(t, messages[1].ToolCalls, 1)
 }
 
+func TestClaudeHistoryGroupsResultsByReply(t *testing.T) {
+	call := func(id string) parallelworks.ChatMessage {
+		return parallelworks.ChatMessage{Role: "assistant", ToolCalls: []parallelworks.ToolCall{{ID: new(id), Function: parallelworks.FunctionCall{Name: "Bash", Arguments: `{}`}}}}
+	}
+	result := func(id string) parallelworks.ChatMessage {
+		return parallelworks.ChatMessage{Role: "tool", ToolCallID: new(id), Content: "ran"}
+	}
+	tests := []struct {
+		name     string
+		messages []parallelworks.ChatMessage
+		want     []string
+	}{
+		{
+			name: "a result between a reply's calls",
+			messages: []parallelworks.ChatMessage{
+				{Role: "assistant", Content: "starting"}, call("bash-1"), call("bash-2"), result("bash-1"),
+				call("task-1"), call("task-2"), result("bash-2"), result("task-1"), result("task-2"),
+				{Role: "user", Content: "continue"},
+			},
+			want: []string{"assistant: starting bash-1 bash-2 task-1 task-2", "user: bash-1 bash-2 task-1 task-2", "user: continue"},
+		},
+		{
+			name:     "consecutive replies stay apart",
+			messages: []parallelworks.ChatMessage{call("bash-1"), result("bash-1"), call("bash-2"), result("bash-2")},
+			want:     []string{"assistant: bash-1", "user: bash-1", "assistant: bash-2", "user: bash-2"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			history, err := claudeHistory(tt.messages)
+			require.NoError(t, err)
+			var got []string
+			for _, message := range history {
+				var parts []string
+				for _, block := range message.Content.([]map[string]any) {
+					switch block["type"] {
+					case "text":
+						parts = append(parts, block["text"].(string))
+					case "tool_use":
+						parts = append(parts, block["id"].(string))
+					case "tool_result":
+						parts = append(parts, block["tool_use_id"].(string))
+					}
+				}
+				got = append(got, message.Role+": "+strings.Join(parts, " "))
+			}
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestClaudeExchangeInputExplainsTheReplyClaudeCodeAddsOnResume(t *testing.T) {
 	start := parallelworks.ChatMessage{Role: "user", Content: "start the work"}
 	call := parallelworks.ChatMessage{Role: "assistant", Content: "checking", ToolCalls: []parallelworks.ToolCall{{ID: new("shell"), Function: parallelworks.FunctionCall{Name: "Bash", Arguments: `{"command":"pwd"}`}}}}

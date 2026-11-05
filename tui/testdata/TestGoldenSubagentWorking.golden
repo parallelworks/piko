@@ -9,7 +9,6 @@
                                                                                 
                                                                                 
                                                                                 
-                                                                                
 ⣾ Percolating…  (esc to interrupt)                                              
   ⎿ ■ read the loader                                                           
     □ report findings                                                           
@@ -17,8 +16,9 @@
 ─ @task-1 · audit config ───────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     
 ────────────────────────────────────────────────────────────────────────────────
-   ○ main
-   ● audit config  ReadFile config.go
-  ↓ for agents
-  ⏵⏵ accept edits on (shift+tab to cycle)
+  ⏵⏵ accept edits on · ↓ to manage
+
+  ○ main
+  ● Task  audit config
+
   me:test/model

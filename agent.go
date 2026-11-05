@@ -4063,7 +4063,7 @@ type AgentStreamEvent struct {
 	Background bool   // subagent runs detached from the spawning turn
 	Color      string // agent-type display color for the child's dot
 	AgentType  string // custom agent type (subagent_type) the child runs as
-	Interim    bool   // a subagent_delivered event carries a mid-task message, not a completion
+	Notice     string // on subagent_delivered: the notice the main conversation recorded
 	NoteID     string // on user_note and subagent_user_note: the id Steer gave the message
 	StartLine  int    // 1-based file line an EditFile hunk begins at; 0 = unknown
 	CallID     string // on tool_start, tool_update and tool_end: the tool call's id

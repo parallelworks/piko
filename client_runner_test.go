@@ -269,7 +269,7 @@ func TestBackgroundResultWakesEveryWindowAfterTheTurn(t *testing.T) {
 		wake := awaitUI[tui.TurnStartedMsg](t, window)
 		select {
 		case evt := <-wake.Events:
-			if ev, ok := evt.(tui.AgentEvent); !ok || ev.GetType() != "subagent_delivered" || ev.GetID() != "task-1" {
+			if ev, ok := evt.(tui.AgentEvent); !ok || ev.GetType() != "subagent_delivered" || ev.GetID() != "task-1" || !strings.HasPrefix(ev.GetNotice(), "[Background subagent task-1 (build) completed") {
 				t.Fatalf("window %d: the continuation opened with %#v, want task-1's delivery", i, evt)
 			}
 		case <-time.After(15 * time.Second):
@@ -1181,6 +1181,17 @@ func TestWithdrawAndSendNowToleratesAnOlderDaemon(t *testing.T) {
 	}
 	if err := conn.subagentSendNow(t.Context(), id, "task-1"); err != nil {
 		t.Errorf("subagent send now: %v", err)
+	}
+}
+
+func TestAChildWindowCountsItsOwnTokens(t *testing.T) {
+	root := &ClientRunner{}
+	root.setState(serverapi.SessionState{InputTokens: 9000, OutputTokens: 900, SubagentUsage: map[string]serverapi.SubagentUsage{
+		"task-1": {InputTokens: 1200, OutputTokens: 30, LatestInputTokens: 1200},
+	}})
+	child := &childRunner{root: root, subId: "task-1"}
+	if in, out := child.UsageTokens(); in != 1200 || out != 30 {
+		t.Errorf("child window counts %d in, %d out, want its own 1200 in, 30 out", in, out)
 	}
 }
 

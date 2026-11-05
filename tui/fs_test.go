@@ -4127,6 +4127,25 @@ func TestFSStopSessionTargetsRoot(t *testing.T) {
 	}
 }
 
+func TestStoppingAChildsShellLeavesItsRowUnstopped(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "a", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true, background: true}
+	child.beginShell("make test", func() {})
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	before := len(m.sessions[0].items)
+
+	m.stopSession(1)
+
+	if child.stopped {
+		t.Error("stopping the user's own `!` in a child's window marked the agent's run stopped")
+	}
+	if len(m.sessions[0].items) != before {
+		t.Errorf("stopping a child's `!` drew a line in the main transcript: %#v", m.sessions[0].items[before:])
+	}
+}
+
 // A session switch (/clear here, a picker resume below) must return to the
 // update loop before the agent work runs: done inline it blocks rendering and
 // every key — including the one that would quit — for as long as the old
@@ -4384,21 +4403,17 @@ func TestFSBackgroundSubagentLifecycle(t *testing.T) {
 	if root.turnCtxs[0].Err() == nil {
 		t.Fatal("esc did not stop the root turn")
 	}
-	if !s.taskRunning || s.activity == "interrupted" {
+	if !s.taskRunning || strings.Contains(agentRowOf(t, m, "long scan"), errorStyle.Render("○")) {
 		t.Error("root interrupt wrongly stopped the background child")
-	}
-
-	next, _ = m.Update(SubagentEventMsg{Type: "subagent_action", ID: "task-8", Action: "GrepSearch"})
-	m = next.(FSModel)
-	if s.activity != "GrepSearch" {
-		t.Errorf("activity = %q", s.activity)
 	}
 
 	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-8", Summary: "5 tool uses"})
 	m = next.(FSModel)
-	if s.taskRunning || !strings.HasPrefix(s.activity, "Done") {
+	if s.taskRunning || !strings.Contains(agentRowOf(t, m, "long scan"), successStyle.Render("○")) {
 		t.Error("background end not applied to the session")
 	}
+	next, _ = m.Update(deliveredMsg("task-8", "long scan", "completed", "Scanned 40 files."))
+	m = next.(FSModel)
 	if got := rootTranscriptText(m); !strings.Contains(got, `Agent "long scan" finished`) {
 		t.Errorf("no finished line for the background task:\n%s", got)
 	}
@@ -4468,6 +4483,8 @@ func TestFSBackgroundResumeAnnouncesLaunch(t *testing.T) {
 	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan repo", Background: true})
 	m = next.(FSModel)
 	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "2 tool uses"})
+	m = next.(FSModel)
+	next, _ = m.Update(deliveredMsg("task-1", "scan repo", "completed", "Done."))
 	m = next.(FSModel)
 
 	next, _ = m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "follow up on the scan", Background: true})
@@ -5097,11 +5114,11 @@ func TestFSBackgroundSessionConfirmLabeledInPlace(t *testing.T) {
 func TestFSSubagentDeliveredNoticeAppendsToRoot(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	next, _ := m.Update(SubagentEventMsg{Type: "subagent_delivered", ID: "task-1", Description: "probe", Summary: "438 Go files"})
+	next, _ := m.Update(deliveredMsg("task-1", "probe", "completed", "438 Go files"))
 	m = next.(FSModel)
 	var found bool
 	for _, it := range m.cur().items {
-		if n, ok := it.(*noticeItem); ok && strings.Contains(ansi.Strip(n.text), "probe reported back: 438 Go files") {
+		if n, ok := it.(*taskNoticeItem); ok && strings.Contains(ansi.Strip(strings.Join(n.render(80), "\n")), `Agent "probe" finished`) {
 			found = true
 		}
 	}
@@ -5113,11 +5130,11 @@ func TestFSSubagentDeliveredNoticeAppendsToRoot(t *testing.T) {
 	m.sessions = append(m.sessions, child)
 	m.sessionByID["task-2"] = child
 	m.switchSession(1)
-	next, _ = m.Update(SubagentEventMsg{Type: "subagent_delivered", ID: "task-2", Description: "child", Summary: "hit a blocker", Interim: true})
+	next, _ = m.Update(messageMsg("task-2", "child", "hit a blocker"))
 	m = next.(FSModel)
 	found = false
 	for _, it := range m.sessions[0].items {
-		if n, ok := it.(*noticeItem); ok && strings.Contains(ansi.Strip(n.text), "message from child: hit a blocker") {
+		if n, ok := it.(*taskNoticeItem); ok && strings.Contains(ansi.Strip(strings.Join(n.render(80), "\n")), "Message from child") {
 			found = true
 		}
 	}
@@ -5328,8 +5345,8 @@ func TestFSStoppedTaskEndsOnOneInterruptedLine(t *testing.T) {
 			if strings.Count(got, `Agent "long scan" interrupted`) != 1 || strings.Contains(strings.ToLower(got), "failed") {
 				t.Fatalf("want one interrupted line and no failure:\n%s", got)
 			}
-			if s := m.sessionByID["task-1"]; s != nil && (s.activity != "interrupted" || s.failed) {
-				t.Fatalf("agent row reads %q, failed %v", s.activity, s.failed)
+			if s := m.sessionByID["task-1"]; s != nil && (s.failed || !strings.Contains(agentRowOf(t, m, "long scan"), errorStyle.Render("○"))) {
+				t.Fatalf("want the row's dot red for the stop, not the task failed: failed=%v", s.failed)
 			}
 		})
 	}
@@ -5364,6 +5381,35 @@ func TestFSStoppedTaskBlockReadsInterrupted(t *testing.T) {
 	}
 }
 
+// x on a child's prompted turn freezes that turn's run time, not the hour since its task began.
+func TestStoppingAChildsTurnKeepsItsOwnRunTime(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	child := &agentSession{id: "task-1", name: "scan", agent: &stubAgent{mode: "accept-edits"}, started: time.Now().Add(-time.Hour), doneAt: time.Now().Add(-59 * time.Minute), ranFor: time.Minute}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	child.beginTurn(func() {})
+	child.openTurn(make(chan any))
+	m.stopSession(1)
+	row := agentRowOf(t, m, "scan")
+	if !strings.Contains(row, errorStyle.Render("○")) || strings.Contains(ansi.Strip(row), "1h") || strings.Contains(ansi.Strip(row), "1m") {
+		t.Errorf("row = %q, want a red dot and the stopped turn's own few seconds", ansi.Strip(row))
+	}
+}
+
+// A stop that races the task's own end gives way to the daemon's word that it finished.
+func TestATaskThatFinishesDespiteAStopReadsDone(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan", Background: true})
+	m = next.(FSModel)
+	m.stopSession(1)
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "2 tool uses"})
+	m = next.(FSModel)
+	if row := agentRowOf(t, m, "scan"); !strings.Contains(row, successStyle.Render("○")) {
+		t.Errorf("row = %q, want a green dot once the daemon says the task finished", row)
+	}
+}
+
 func TestFSSubagentFailureUsesFailedLabels(t *testing.T) {
 	stub := &stubAgent{
 		mode:          "accept-edits",
@@ -5376,15 +5422,14 @@ func TestFSSubagentFailureUsesFailedLabels(t *testing.T) {
 	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "provider overloaded", IsError: true})
 	m = next.(FSModel)
 
-	if got := m.sessionByID["task-1"].activity; got != "Failed (provider overloaded)" {
-		t.Fatalf("failed child activity = %q", got)
-	}
+	next, _ = m.Update(deliveredMsg("task-1", "audit", "failed", "Error: provider overloaded"))
+	m = next.(FSModel)
 	rendered := rootTranscriptText(m)
 	if !strings.Contains(rendered, `Agent "audit" failed`) || strings.Contains(rendered, `Agent "audit" finished`) {
 		t.Fatalf("failed task rendered as:\n%s", rendered)
 	}
-	if sw := m.switcherView(); !strings.Contains(sw, errorStyle.Render("  Failed (provider overloaded)")) {
-		t.Fatalf("switcher row does not use error style for the failure:\n%q", sw)
+	if row := agentRowOf(t, m, "audit"); !strings.Contains(row, errorStyle.Render("○")) {
+		t.Fatalf("the failed agent's dot isn't red: %q", row)
 	}
 	if n := failureNotices(m.sessionByID["task-1"]); n != 1 {
 		t.Fatalf("failure notices on the child transcript = %d, want 1", n)
@@ -5404,12 +5449,12 @@ func TestFSSubagentFailureUsesFailedLabels(t *testing.T) {
 	next, _ = m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "audit", Background: true})
 	m = next.(FSModel)
 	if s := m.sessionByID["task-1"]; s.failed {
-		t.Fatal("rerun did not clear the failed mark; the new run's activity would render in error style")
+		t.Fatal("rerun did not clear the failed mark; the new run's dot would stay red")
 	}
 	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "2 tool uses"})
 	m = next.(FSModel)
-	if sw := m.switcherView(); strings.Contains(sw, errorStyle.Render("  Done (2 tool uses)")) {
-		t.Fatalf("successful rerun still painted in error style:\n%q", sw)
+	if row := agentRowOf(t, m, "audit"); !strings.Contains(row, successStyle.Render("○")) {
+		t.Fatalf("a successful rerun's dot isn't green: %q", row)
 	}
 	if n := failureNotices(m.sessionByID["task-1"]); n != 1 {
 		t.Fatalf("failure notices after a successful rerun = %d, want the original 1", n)
@@ -5434,6 +5479,8 @@ func TestFSStopKeyDismissesFinishedChild(t *testing.T) {
 	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan", Background: true})
 	m = next.(FSModel)
 	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "2 tool uses"})
+	m = next.(FSModel)
+	next, _ = m.Update(deliveredMsg("task-1", "scan", "completed", "Done."))
 	m = next.(FSModel)
 
 	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
@@ -5466,7 +5513,7 @@ func TestFSStopKeyDismissesFinishedChild(t *testing.T) {
 	press(tea.KeyPressMsg{Code: tea.KeyDown})
 	press(tea.KeyPressMsg{Code: 'x', Text: "x"})
 	s := m.sessionByID["task-1"]
-	if s == nil || s.activity != "interrupted" || len(stub.stopped) != 1 {
+	if s == nil || !strings.Contains(agentRowOf(t, m, "scan"), errorStyle.Render("○")) || len(stub.stopped) != 1 {
 		t.Fatalf("running child not stopped in place: %+v stopped=%v", s, stub.stopped)
 	}
 }
@@ -5502,6 +5549,8 @@ func idleChildrenFS(t *testing.T, n int) FSModel {
 		next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: id, Description: fmt.Sprintf("scout %d", i), Background: true})
 		m = next.(FSModel)
 		next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: id, Summary: "2 tool uses"})
+		m = next.(FSModel)
+		next, _ = m.Update(deliveredMsg(id, fmt.Sprintf("scout %d", i), "completed", "Done."))
 		m = next.(FSModel)
 	}
 	return m
@@ -6637,8 +6686,7 @@ func TestFSCustomAgentTypeVisible(t *testing.T) {
 	if launch.rows[0].color != "cyan" {
 		t.Fatalf("launch row lost the agent color: %+v", launch.rows[0])
 	}
-	row := ansi.Strip(m.switcherView())
-	if !strings.Contains(row, "· scout") {
+	if row := ansi.Strip(agentRowOf(t, m, "find session writes")); !strings.Contains(row, "○ scout  find session writes") {
 		t.Fatalf("switcher row does not name the custom agent: %q", row)
 	}
 
@@ -7109,9 +7157,6 @@ func TestFSSubagentActionFlattened(t *testing.T) {
 	if strings.Contains(block.actions[0], "\n") {
 		t.Errorf("action kept its newline: %q", block.actions[0])
 	}
-	if strings.Contains(m.sessionByID["task-1"].activity, "\n") {
-		t.Errorf("switcher activity kept its newline: %q", m.sessionByID["task-1"].activity)
-	}
 	if len(m.transcript.lineOwner) != len(m.transcript.plainLines) {
 		t.Errorf("owners (%d) and rendered lines (%d) diverged", len(m.transcript.lineOwner), len(m.transcript.plainLines))
 	}
@@ -7191,9 +7236,6 @@ func TestFSReduceMotionStopsSubagentAnimation(t *testing.T) {
 	}
 	if blocks := m.animateRunningBlocks(); blocks != nil {
 		t.Errorf("reduce motion still animates %d blocks", len(blocks))
-	}
-	if m.runningDot() != staticActivityGlyph {
-		t.Error("switcher dot still animates under reduce motion")
 	}
 }
 
@@ -7657,6 +7699,8 @@ type testStreamEvent struct {
 	interrupted bool
 }
 
+var _ AgentEvent = testStreamEvent{}
+
 func (e testStreamEvent) GetImages() []serverapi.ImageContent  { return e.images }
 func (e testStreamEvent) GetType() string                      { return e.typ }
 func (e testStreamEvent) GetContent() string                   { return e.content }
@@ -7670,7 +7714,7 @@ func (e testStreamEvent) GetBackground() bool                  { return false }
 func (e testStreamEvent) GetColor() string                     { return "" }
 func (e testStreamEvent) GetAgentType() string                 { return "" }
 func (e testStreamEvent) GetNoteID() string                    { return "" }
-func (e testStreamEvent) GetInterim() bool                     { return false }
+func (e testStreamEvent) GetNotice() string                    { return "" }
 func (e testStreamEvent) GetStartLine() int                    { return 0 }
 func (e testStreamEvent) GetCallID() string                    { return "" }
 func (e testStreamEvent) GetInterrupted() bool                 { return e.interrupted }

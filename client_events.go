@@ -31,7 +31,7 @@ func (e wireEvent) GetBackground() bool                  { return e.ev.Backgroun
 func (e wireEvent) GetColor() string                     { return e.ev.Color }
 func (e wireEvent) GetAgentType() string                 { return e.ev.AgentType }
 func (e wireEvent) GetNoteID() string                    { return e.ev.NoteId }
-func (e wireEvent) GetInterim() bool                     { return e.ev.Interim }
+func (e wireEvent) GetNotice() string                    { return e.ev.Notice }
 func (e wireEvent) GetStartLine() int                    { return e.ev.StartLine }
 func (e wireEvent) GetCallID() string                    { return e.ev.CallId }
 func (e wireEvent) GetInterrupted() bool                 { return e.ev.Interrupted }
@@ -664,7 +664,7 @@ func subagentEventFromWire(ev serverapi.StreamEvent) tui.SubagentEventMsg {
 		Background:  ev.Background,
 		Color:       ev.Color,
 		AgentType:   ev.AgentType,
-		Interim:     ev.Interim,
+		Notice:      ev.Notice,
 		NoteID:      ev.NoteId,
 		Decision:    ev.Decision,
 		Interrupted: ev.Interrupted,

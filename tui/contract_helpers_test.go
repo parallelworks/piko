@@ -53,13 +53,15 @@ func footerText(m FSModel) string {
 	return ansi.Strip(f)
 }
 
-// statusRow is the key hint on screen: at the right of the mode row when one is drawn, else the status line's left.
+// statusRow is the key hint on screen: at the right of the mode row under the input box when one is drawn, else the status line's left.
 func statusRow(m FSModel) string {
 	rows := strings.Split(footerText(m), "\n")
 	last := len(rows) - 1
-	if m.hintRowAbove() && last > 0 {
-		parts := strings.Split(strings.TrimSpace(rows[last-1]), "  ")
-		return strings.TrimSpace(parts[len(parts)-1])
+	for i := last - 1; m.hintRowAbove() && i > 0; i-- {
+		if strings.HasPrefix(rows[i-1], "─") {
+			parts := strings.Split(strings.TrimSpace(rows[i]), "  ")
+			return strings.TrimSpace(parts[len(parts)-1])
+		}
 	}
 	hint, _, _ := strings.Cut(strings.TrimSpace(rows[last]), "  ")
 	return hint

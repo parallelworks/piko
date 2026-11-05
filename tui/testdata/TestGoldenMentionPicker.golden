@@ -9,16 +9,16 @@ pw code
     - return cfg                                                                
     + if err != nil {                                                           
     +     return nil, err                                                       
-    + }                                                                         
   ❯ task-1  Summarize Go files in cmd/dev · explore  working
     task-2  Review auth changes · reviewer
     cmd/cli/tasks.go
 ────────────────────────────────────────────────────────────────────────────────
 > tell @task                                                                    
 ────────────────────────────────────────────────────────────────────────────────
-   ● main
-   ⣾  Summarize Go files in cmd/dev · explore  ReadFile main.go
-   ○ Review auth changes · reviewer  Done (9 tool uses)
-  ↓ for agents
-  ⏵⏵ accept edits on (shift+tab to cycle)
+  ⏵⏵ accept edits on · ↓ to manage
+
+  ● main
+  ○ explore   Summarize Go files in cmd/dev
+  ○ reviewer  Review auth changes
+
   me:test/model

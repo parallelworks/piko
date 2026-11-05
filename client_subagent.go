@@ -85,6 +85,11 @@ func (c *childRunner) Model() string {
 	return c.root.Model()
 }
 
+func (c *childRunner) UsageTokens() (int64, int64) {
+	own := c.root.SubagentUsage()[c.subId]
+	return own.InputTokens, own.OutputTokens
+}
+
 // The child shares the session's control surface; mutating it from a child
 // window is not a TUI affordance, so setters fall through to the root.
 
@@ -110,7 +115,6 @@ func (c *childRunner) Allocation() string                 { return c.root.Alloca
 func (c *childRunner) EffectiveAllocation() string        { return c.root.EffectiveAllocation() }
 func (c *childRunner) SetAllocation(allocation string)    { c.root.SetAllocation(allocation) }
 func (c *childRunner) UsageStatusLine() string            { return c.root.UsageStatusLine() }
-func (c *childRunner) UsageTokens() (int64, int64)        { return c.root.UsageTokens() }
 func (c *childRunner) SaveModelPreference(model string)   { c.root.SaveModelPreference(model) }
 func (c *childRunner) SaveEffortPreference(effort string) { c.root.SaveEffortPreference(effort) }
 func (c *childRunner) SaveAllocationPreference(allocation string) {
@@ -264,6 +268,9 @@ func (c *childRunner) PendingSubagentWork() bool          { return c.root.Pendin
 func (c *childRunner) RunningShells() int                 { return c.root.RunningShells() }
 func (c *childRunner) Username() string                   { return c.root.Username() }
 func (c *childRunner) FetchUsername(ctx context.Context)  { c.root.FetchUsername(ctx) }
+func (c *childRunner) SubagentUsage() map[string]serverapi.SubagentUsage {
+	return c.root.SubagentUsage()
+}
 func (c *childRunner) SubagentsDisabled() bool            { return c.root.SubagentsDisabled() }
 func (c *childRunner) SetSubagentsDisabled(disabled bool) { c.root.SetSubagentsDisabled(disabled) }
 func (c *childRunner) SubagentConcurrency() int           { return c.root.SubagentConcurrency() }

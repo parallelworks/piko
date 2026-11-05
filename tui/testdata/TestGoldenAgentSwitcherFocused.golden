@@ -12,13 +12,13 @@ pw code
     + }                                                                         
     + return cfg, nil                                                           
                                                                                 
-                                                                                
 
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     
 ────────────────────────────────────────────────────────────────────────────────
-   ● main
- ❯ ⣾  Summarize Go files in cmd/dev  ReadFile main.go
-  ↑/↓ select · enter view · esc input · x stop/dismiss · ctrl+x stop & clear all
-  ⏵⏵ accept edits on (shift+tab to cycle)                       ? for shortcuts
+  enter view · x stop · esc input · ctrl+x stop & clear all
+
+  ● main
+❯ ○ explore  Explore request forms
+
   me:test/model

@@ -104,7 +104,7 @@ func claudeHistoryDigest(messages []parallelworks.ChatMessage) string {
 
 func claudeHistory(messages []parallelworks.ChatMessage) ([]claudecode.HistoryMessage, error) {
 	var history []claudecode.HistoryMessage
-	for _, message := range repairToolCallPairing(messages) {
+	for _, message := range keepRepliesWhole(repairToolCallPairing(messages)) {
 		if message.Role == "system" {
 			continue
 		}
@@ -151,6 +151,31 @@ func claudeHistory(messages []parallelworks.ChatMessage) ([]claudecode.HistoryMe
 		}
 	}
 	return history, nil
+}
+
+// keepRepliesWhole moves a result recorded mid-reply to after the reply's last block, where Claude Code expects it.
+func keepRepliesWhole(messages []parallelworks.ChatMessage) []parallelworks.ChatMessage {
+	out := make([]parallelworks.ChatMessage, 0, len(messages))
+	var held []parallelworks.ChatMessage
+	unanswered := map[string]bool{}
+	for _, message := range messages {
+		if message.Role == "tool" {
+			delete(unanswered, *message.ToolCallID)
+			held = append(held, message)
+			continue
+		}
+		// No reply starts while a call of the last one waits for its result, so a block arriving then is still that reply's.
+		if message.Role != "assistant" || len(unanswered) == 0 {
+			out = append(out, held...)
+			held = nil
+			clear(unanswered)
+		}
+		for _, call := range message.ToolCalls {
+			unanswered[*call.ID] = true
+		}
+		out = append(out, message)
+	}
+	return append(out, held...)
 }
 
 func claudeHistoryContent(content any) ([]map[string]any, error) {

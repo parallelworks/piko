@@ -126,16 +126,16 @@ func newTestPump(t *testing.T) (*eventPump, *ClientRunner) {
 func TestAutoWakeDeliveryReachesTheTUI(t *testing.T) {
 	const message = "Halfway through.\nThe config loader has no tests."
 	tests := []struct {
-		name    string
-		interim bool
+		name   string
+		notice string
 	}{
-		{name: "report"},
-		{name: "message", interim: true},
+		{name: "report", notice: "[Background subagent task-1 (audit) completed after 2m59s]\n" + message + "\n(pass task-1 as task_id for follow-up work in the same context)"},
+		{name: "message", notice: "[Message from subagent task-1 (audit) — it is still working]\n" + message + "\n(pass task-1 as task_id to send it direction)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p, r := newTestPump(t)
-			p.dispatch(serverapi.StreamEvent{Seq: 1, TurnId: "wake", Type: "subagent_delivered", Id: "task-1", Name: "audit", Result: "Halfway through.", Content: message, Interim: tt.interim})
+			p.dispatch(serverapi.StreamEvent{Seq: 1, TurnId: "wake", Type: "subagent_delivered", Id: "task-1", Notice: tt.notice})
 			p.dispatch(serverapi.StreamEvent{Seq: 2, TurnId: "wake", Type: "chunk", Content: "Noted."})
 			p.dispatch(serverapi.StreamEvent{Seq: 3, TurnId: "wake", Type: "done"})
 
@@ -161,8 +161,8 @@ func TestAutoWakeDeliveryReachesTheTUI(t *testing.T) {
 			if want := []string{"subagent_delivered", "chunk", "done"}; !slices.Equal(types, want) {
 				t.Fatalf("the wake turn streamed %v, want %v", types, want)
 			}
-			if d.GetID() != "task-1" || d.GetName() != "audit" || d.GetResult() != "Halfway through." || d.GetContent() != message || d.GetInterim() != tt.interim {
-				t.Errorf("delivery = id %q name %q preview %q body %q interim %v", d.GetID(), d.GetName(), d.GetResult(), d.GetContent(), d.GetInterim())
+			if d.GetID() != "task-1" || d.GetNotice() != tt.notice {
+				t.Errorf("delivery = id %q notice %q", d.GetID(), d.GetNotice())
 			}
 		})
 	}
