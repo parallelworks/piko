@@ -19,7 +19,7 @@ const orgSettingsTimeout = 10 * time.Second
 var orgLayer orgSettings
 
 // orgExcludedKeys are never taken from the organization: each runs code, grants approval, deletes the member's data, or is read per settings file.
-var orgExcludedKeys = []string{"permissions", "allowedTools", "permissionMode", "remoteControl", "mcpServers", "hooks", "disableAllHooks", "disableSkillShellExecution", "allowedEnvVars", "trustedSkills", "disabledSkills", "workspaceSettingsTrust", "sessionRetentionDays"}
+var orgExcludedKeys = []string{"permissions", "allowedTools", "permissionMode", "remoteControl", "mcpServers", "hooks", "disableAllHooks", "disableSkillShellExecution", "allowedEnvVars", "webFetchAllowedPrivateNetworks", "trustedSkills", "disabledSkills", "workspaceSettingsTrust", "sessionRetentionDays"}
 
 type orgSettings struct {
 	mu      sync.Mutex

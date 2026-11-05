@@ -9,6 +9,8 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -92,7 +94,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 
 	client := &http.Client{
 		Timeout:       30 * time.Second,
-		Transport:     netguard.ProxyGuardedTransport(nil),
+		Transport:     netguard.ProxyGuardedTransportWith(nil, allowPrivateNetworks(userLevelSettings().WebFetchAllowedPrivateNetworks)),
 		CheckRedirect: t.checkRedirect,
 	}
 	defer client.CloseIdleConnections()
@@ -128,6 +130,34 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 	result := formatWebFetchBody(ctx, resp.Header.Get("Content-Type"), body, responseTruncated)
 
 	return fmt.Sprintf("HTTP %d\n\n%s", resp.StatusCode, result), nil
+}
+
+// allowPrivateNetworks is netguard.RequirePublic except for the ranges in entries.
+func allowPrivateNetworks(entries []string) func(netip.Addr) error {
+	var allowed []netip.Prefix
+	for _, entry := range entries {
+		if prefix, ok := parsePrivateNetwork(entry); ok {
+			allowed = append(allowed, prefix)
+		}
+	}
+	return func(ip netip.Addr) error {
+		if slices.ContainsFunc(allowed, func(prefix netip.Prefix) bool { return prefix.Contains(ip) }) {
+			return nil
+		}
+		return netguard.RequirePublic(ip)
+	}
+}
+
+// parsePrivateNetwork reads one webFetchAllowedPrivateNetworks entry, an IP address or a CIDR range.
+func parsePrivateNetwork(entry string) (netip.Prefix, bool) {
+	entry = strings.TrimSpace(entry)
+	if prefix, err := netip.ParsePrefix(entry); err == nil {
+		return prefix.Masked(), true
+	}
+	if addr, err := netip.ParseAddr(entry); err == nil && addr.Zone() == "" {
+		return netip.PrefixFrom(addr, addr.BitLen()), true
+	}
+	return netip.Prefix{}, false
 }
 
 func formatWebFetchBody(ctx context.Context, contentType string, body []byte, responseTruncated bool) string {

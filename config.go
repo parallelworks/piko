@@ -227,6 +227,25 @@ func settingsParseWarnings(workspace string) []hooks.Warning {
 			warns = append(warns, hooks.Warning{Source: layer.source,
 				Message: strings.Join(keys, " and ") + " is not enforced yet; only permissions.allow and permissions.deny are read"})
 		}
+		warns = append(warns, privateNetworkWarnings(layer, s.WebFetchAllowedPrivateNetworks)...)
+	}
+	return warns
+}
+
+func privateNetworkWarnings(layer settingsLayer, entries []string) []hooks.Warning {
+	if len(entries) == 0 {
+		return nil
+	}
+	if !layer.userLevel || layer.hooksOnly {
+		return []hooks.Warning{{Source: layer.source,
+			Message: "webFetchAllowedPrivateNetworks is ignored here; pw code reads it only from " + userSettingsLabel()}}
+	}
+	var warns []hooks.Warning
+	for _, entry := range entries {
+		if _, ok := parsePrivateNetwork(entry); !ok {
+			warns = append(warns, hooks.Warning{Source: layer.source,
+				Message: fmt.Sprintf("webFetchAllowedPrivateNetworks entry %q is skipped: it is not an IP address or CIDR range", entry)})
+		}
 	}
 	return warns
 }

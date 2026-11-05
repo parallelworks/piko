@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/settings"
 )
 
 func fetchURL(t *testing.T, url string) string {
@@ -27,6 +28,7 @@ func fetchURL(t *testing.T, url string) string {
 
 // A fetch of an internal address must be refused by the SSRF-safe dialer.
 func TestWebFetchBlocksInternalAddress(t *testing.T) {
+	setTestHome(t)
 	for _, url := range []string{
 		"http://169.254.169.254/latest/meta-data/", // cloud metadata
 		"http://10.1.2.3/",
@@ -48,6 +50,7 @@ func TestWebFetchBlocksInternalAddress(t *testing.T) {
 // listener is running, so reaching it would produce a response rather than a
 // connection error.
 func TestWebFetchBlocksHostnameResolvingToInternalAddress(t *testing.T) {
+	setTestHome(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("reached the internal listener"))
 	}))
@@ -69,6 +72,7 @@ func TestWebFetchBlocksHostnameResolvingToInternalAddress(t *testing.T) {
 
 // netguard's tests cover what a proxied fetch refuses; this checks the tool reads the proxy at all.
 func TestWebFetchUsesTheEnvironmentProxy(t *testing.T) {
+	setTestHome(t)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("answered by the proxy"))
 	}))
@@ -79,6 +83,47 @@ func TestWebFetchUsesTheEnvironmentProxy(t *testing.T) {
 
 	if got := fetchURL(t, "http://203.0.113.10/page"); !strings.Contains(got, "answered by the proxy") {
 		t.Errorf("expected the fetch to go through the proxy, got: %s", got)
+	}
+}
+
+func TestWebFetchReachesAnAllowedPrivateNetwork(t *testing.T) {
+	home := setTestHome(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("reached the allowed listener"))
+	}))
+	t.Cleanup(server.Close)
+	writeUserSettings(t, home, map[string]any{"webFetchAllowedPrivateNetworks": []string{"127.0.0.0/8", "not-a-range"}})
+
+	if got := fetchURL(t, server.URL+"/"); !strings.Contains(got, "reached the allowed listener") {
+		t.Errorf("expected the allowed range to be fetched, got: %s", got)
+	}
+	if got := fetchURL(t, "http://10.1.2.3/"); !strings.Contains(got, "non-public address") {
+		t.Errorf("expected an address outside the allowed range to be refused, got: %s", got)
+	}
+}
+
+// A repository's settings must not open private networks, so only the user's own file is read.
+func TestWebFetchAllowedPrivateNetworksComeOnlyFromTheUserFile(t *testing.T) {
+	home := setTestHome(t)
+	ws := t.TempDir()
+	writeUserSettings(t, home, map[string]any{"webFetchAllowedPrivateNetworks": []string{"198.18.0.0/15", "10.0.0.5", "not-a-range"}})
+	project := settings.ProjectSettingsPath(ws, "settings.json")
+	writeJSON(t, project, map[string]any{"webFetchAllowedPrivateNetworks": []string{"10.0.0.0/8"}})
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
+
+	var invalid, ignored int
+	for _, w := range settingsParseWarnings(ws) {
+		switch {
+		case strings.Contains(w.Message, `"not-a-range" is skipped`):
+			invalid++
+		case w.Source == project && strings.Contains(w.Message, "webFetchAllowedPrivateNetworks is ignored here"):
+			ignored++
+		case strings.Contains(w.Message, "webFetchAllowedPrivateNetworks"):
+			t.Errorf("unexpected warning from %s: %s", w.Source, w.Message)
+		}
+	}
+	if invalid != 1 || ignored != 1 {
+		t.Errorf("want one warning for the invalid entry and one for the workspace file, got %d and %d: %+v", invalid, ignored, settingsParseWarnings(ws))
 	}
 }
 

@@ -109,6 +109,8 @@ type CodeSettings struct {
 	DisableAllHooks *bool                        `json:"disableAllHooks,omitempty"`
 	// AllowedEnvVars whitelists ${VAR} interpolation in http hook headers.
 	AllowedEnvVars []string `json:"allowedEnvVars,omitempty"`
+	// WebFetchAllowedPrivateNetworks are addresses and CIDR ranges WebFetch may reach though not public; only the user's own file sets them.
+	WebFetchAllowedPrivateNetworks []string `json:"webFetchAllowedPrivateNetworks,omitempty"`
 	// TrustedSkills records user-approved project skills, bound to the complete
 	// bundle hash so editing instructions or resources requires re-approval.
 	// Project settings never merge this field, so a repository cannot trust
