@@ -460,10 +460,7 @@ func (m *FSModel) stopSession(idx int) {
 	}
 	// Viewed or not: an open streaming item would splice the next reply onto the interrupted one.
 	m.finalizeStreamingFor(s)
-	if unread != nil {
-		m.takeBackPrompt(s, unread)
-	}
-	m.returnToDraft(s, pending)
+	m.handBack(s, unread, pending)
 	m.rebuild()
 }
 

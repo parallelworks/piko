@@ -110,24 +110,37 @@ func TestAStopAfterTheModelReadThePromptKeepsIt(t *testing.T) {
 	}
 }
 
-// A steer replaces lastSent, but the stop hands back the prompt the model never read, after the steer sent since.
-func TestAStopAfterASteerHandsBackThePromptAfterTheSteer(t *testing.T) {
+// A steer replaces lastSent, but the stop hands back the prompt the model never read, in the order
+// both were sent.
+func TestAStopAfterASteerHandsBackThePromptBeforeTheSteer(t *testing.T) {
 	m := submitFS(t, workingFS(t, &stubAgent{mode: "accept-edits", steerDelivered: true}), "also check the tests")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
 
-	if got := m.composer.textarea.Value(); got != "also check the tests\nrefactor the parser" {
-		t.Errorf("composer = %q, want the steer and then the unread prompt back", got)
+	if got := m.composer.textarea.Value(); got != "refactor the parser\nalso check the tests" {
+		t.Errorf("composer = %q, want the unread prompt and then the steer back", got)
 	}
 }
 
-// What was typed while the turn ran stays, with the prompt handed back after it.
+// What was typed while the turn ran stays, after the prompt handed back.
 func TestAPromptHandedBackKeepsTheDraft(t *testing.T) {
 	m := workingFS(t, &stubAgent{mode: "accept-edits"})
 	m.composer.textarea.SetValue("and the docs")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
 
-	if got := m.composer.textarea.Value(); got != "and the docs refactor the parser" {
-		t.Errorf("composer = %q, want the draft then the prompt", got)
+	if got := m.composer.textarea.Value(); got != "refactor the parser\nand the docs" {
+		t.Errorf("composer = %q, want the prompt then the draft", got)
+	}
+}
+
+// A stop from elsewhere hands back the same way: the unread prompt, the steers after it, then the draft.
+func TestAStopFromElsewhereHandsBackInTheOrderSent(t *testing.T) {
+	m := submitFS(t, workingFS(t, &stubAgent{mode: "accept-edits", steerDelivered: true}), "in pw code")
+	m.composer.textarea.SetValue("and the docs")
+	next, _ := m.Update(agentErrorMsg{Err: context.Canceled, Session: rootSessionID, Interrupted: true})
+	m = next.(FSModel)
+
+	if got := m.composer.textarea.Value(); got != "refactor the parser\nin pw code\nand the docs" {
+		t.Errorf("composer = %q, want the prompt, the steer, then the draft", got)
 	}
 }
 
@@ -445,8 +458,8 @@ func TestExitStaysWhenTheGoalWontPause(t *testing.T) {
 	if !slices.Equal(stub.turnPrompts, []string{"refactor the parser"}) {
 		t.Errorf("sent %q, want only the stopped turn's prompt", stub.turnPrompts)
 	}
-	if got := m.composer.textarea.Value(); got != "also fix the docs\nrefactor the parser" {
-		t.Errorf("composer = %q, want the queued message and the unread prompt back", got)
+	if got := m.composer.textarea.Value(); got != "refactor the parser\nalso fix the docs" {
+		t.Errorf("composer = %q, want the unread prompt and the queued message back", got)
 	}
 }
 

@@ -106,7 +106,7 @@ func TestImageEventReachesTranscriptPump(t *testing.T) {
 func TestImagePreviewRemovedWithUnreadPrompt(t *testing.T) {
 	m := previewModel(t, graphicsKitty)
 	prompt := m.cur().items[0].(*userItem)
-	m.takeBackPrompt(m.cur(), &unreadPrompt{item: prompt})
+	m.handBack(m.cur(), &unreadPrompt{item: prompt}, nil)
 	require.Empty(t, m.cur().items)
 }
 

@@ -961,12 +961,12 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Interrupted {
 			// Stopped elsewhere: a window that stops a turn ends it itself.
 			s.activity = "idle"
-			if unread != nil {
-				m.takeBackPrompt(s, unread)
-			} else {
+			if unread == nil {
 				m.addNoticeTo(s, "  (interrupted)", dimStyle)
 			}
 		} else {
+			// Read or not, a prompt that failed stays where it was sent.
+			unread = nil
 			s.activity = "error"
 			s.failed = true
 			s.items = append(s.items, &noticeItem{text: "Agent error: " + msg.Err.Error(), style: errorStyle, local: true})
@@ -975,7 +975,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		recap := m.recapAfter(msg.Session, msg.TurnEnd)
-		returned := m.returnPending(s)
+		returned := m.handBack(s, unread, m.takeBackPending(s))
 		if !m.isActive(msg.Session) {
 			return m, recap
 		}
@@ -2009,10 +2009,7 @@ func (m *FSModel) stopTurn(goalPausing bool) {
 	if s.id == rootSessionID {
 		m.markSubagentsInterrupted(false)
 	}
-	if unread != nil {
-		m.takeBackPrompt(s, unread)
-	}
-	m.returnToDraft(s, pending)
+	m.handBack(s, unread, pending)
 	if unread == nil || goalPausing {
 		notice := "  (interrupted)"
 		if goalPausing {
@@ -2023,34 +2020,26 @@ func (m *FSModel) stopTurn(goalPausing bool) {
 	m.rebuild()
 }
 
-// takeBackPrompt removes a prompt the model never read, which the window that sent it gets back to edit.
-func (m *FSModel) takeBackPrompt(s *agentSession, prompt *unreadPrompt) {
-	if start := slices.Index(s.items, transcriptItem(prompt.item)); start >= 0 {
-		end := start + 1
-		for end < len(s.items) {
-			if _, image := s.items[end].(*imageItem); !image {
-				break
+// handBack gives a stop's unread text back to edit in the order it was sent: the prompt the
+// model never read (out of the transcript too), the messages sent after it, then what was typed since.
+func (m *FSModel) handBack(s *agentSession, prompt *unreadPrompt, pending []string) bool {
+	var texts []string
+	if prompt != nil {
+		if start := slices.Index(s.items, transcriptItem(prompt.item)); start >= 0 {
+			end := start + 1
+			for end < len(s.items) {
+				if _, image := s.items[end].(*imageItem); !image {
+					break
+				}
+				end++
 			}
-			end++
+			s.items = slices.Delete(s.items, start, end)
 		}
-		s.items = slices.Delete(s.items, start, end)
+		if prompt.typed != "" {
+			texts = append(texts, prompt.typed)
+		}
 	}
-	if prompt.typed == "" {
-		return
-	}
-	if m.isActive(s.id) {
-		m.composer.setValue(withDraft(m.composer.value(), prompt.typed))
-		return
-	}
-	s.draft = withDraft(s.draft, prompt.typed)
-}
-
-// withDraft hands a prompt back after what was typed since, so neither is lost.
-func withDraft(draft, prompt string) string {
-	if strings.TrimSpace(draft) == "" {
-		return prompt
-	}
-	return draft + " " + prompt
+	return m.returnToDraft(s, append(texts, pending...))
 }
 
 // pauseGoalCmd reports only a failure; the interrupt notice already said what happened.
