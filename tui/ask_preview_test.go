@@ -119,6 +119,30 @@ func TestAskAnswerBlockFlattensTheNotes(t *testing.T) {
 	}
 }
 
+// A narrow window wraps the whole question, answer and notes, each hanging under its own text.
+func TestAskAnswerBlockWrapsToTheWindow(t *testing.T) {
+	rows := (&askAnswerItem{lines: askAnswerLines([]serverapi.AskQuestionAnswer{{
+		Question: "Which authentication strategy should the deployment adopt for its public API?",
+		Picked:   []string{"OAuth with refresh tokens"},
+		Notes:    "keep the existing session cookies working for the admin console",
+	}}, false)}).render(40)
+	for i := range rows {
+		rows[i] = ansi.Strip(rows[i])
+	}
+	want := []string{
+		"  ⎿ · Which authentication strategy",
+		"      should the deployment adopt for",
+		"      its public API? → OAuth with",
+		"      refresh tokens",
+		"      Notes: keep the existing session",
+		"             cookies working for the",
+		"             admin console",
+	}
+	if !slices.Equal(rows[1:], want) {
+		t.Errorf("the answered block at 40 columns draws\n%s\nwant\n%s", strings.Join(rows[1:], "\n"), strings.Join(want, "\n"))
+	}
+}
+
 // Enter in empty notes keeps an earlier pick, and with nothing picked only closes them.
 func TestAskPreviewEmptyNotesKeepAnEarlierPick(t *testing.T) {
 	a, resp := askPreview(AskQuestion{Question: "Anything else?"})

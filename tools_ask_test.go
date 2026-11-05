@@ -61,7 +61,7 @@ func TestAskAnswersKeepOnlyWhatWasAsked(t *testing.T) {
 func TestAskUserResultCarriesThePicksPreviewAndNotes(t *testing.T) {
 	const layout, regions = "Which layout?", "Which regions?"
 	const args = `{"questions":[` +
-		`{"question":"Which layout?","options":[{"label":"Sidebar","preview":"| nav | body |\n"},{"label":"Tabs"}]},` +
+		`{"question":"Which layout?","options":[{"label":"Sidebar","description":"Navigation on the left","preview":"| nav | body |\n"},{"label":"Tabs","description":"Navigation across the top"}]},` +
 		`{"question":"Which regions?","multiSelect":true,"options":[{"label":"us","preview":"us-east-1"},{"label":"eu"}]}]}`
 	for _, tc := range []struct {
 		name    string
@@ -101,6 +101,7 @@ func TestAskUserRefusesWhatItCannotAsk(t *testing.T) {
 		`{"questions":[{"question":""}]}`,
 		`{"questions":[{"question":"Which?"},{"question":"Which?"}]}`,
 		`{"questions":[{"question":"Which?","options":[{"label":"a"},{"label":"a"}]}]}`,
+		`{"questions":[{"question":"Which?","options":[{"label":"a","description":"first"},{"label":"b"}]}]}`,
 	} {
 		if _, err := tool.Execute(t.Context(), []byte(args)); err == nil {
 			t.Errorf("%s was asked, want it refused", args)
