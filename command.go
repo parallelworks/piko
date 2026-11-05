@@ -1249,10 +1249,60 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 		discardUnusedSession(cleanupCtx, conn, createdId)
 	}
 
+	leaveWorktreeOnExit(context.WithoutCancel(ctx), conn, runner.SessionId())
+
 	hintCtx, cancelHint := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancelHint()
 	fmt.Print(exitHint(hintCtx, conn, runner.SessionId(), spec, stopped, moved))
 	return nil
+}
+
+// leaveWorktreeOnExit settles a worktree EnterWorktree created when the TUI leaves a session with no work running. One
+// holding nothing git sees, in a session the user never named, is removed; otherwise the user keeps or removes it,
+// and a kept one is where resuming the session returns.
+func leaveWorktreeOnExit(ctx context.Context, conn *daemonConn, id string) {
+	if id == "" {
+		return
+	}
+	detail, err := conn.sessionDetail(ctx, id)
+	if err != nil || detail.Status != serverapi.SessionStatusIdle {
+		return
+	}
+	wt, err := conn.sessionWorktree(ctx, id)
+	if err != nil || wt.Name == "" {
+		return
+	}
+	remove := wt.Changes == "" && detail.Name == ""
+	if !remove {
+		if !term.IsTerminal(int(os.Stdin.Fd())) {
+			return
+		}
+		fmt.Printf("\nThis session works in the worktree %s", wt.Root)
+		if wt.Branch != "" {
+			fmt.Printf(" on branch %s", wt.Branch)
+		}
+		fmt.Println(".")
+		if wt.Changes != "" {
+			fmt.Println(wt.Changes)
+		}
+		fmt.Print("Keep it, or remove it with its branch and everything in it? [K/r] ")
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		answer := strings.ToLower(strings.TrimSpace(line))
+		remove = answer == "r" || answer == "remove"
+	}
+	if !remove {
+		fmt.Printf("Kept the worktree %s.\n", wt.Root)
+		return
+	}
+	msg, err := conn.exitWorktree(ctx, id, serverapi.ExitWorktreeRequest{Action: "remove", Discard: true})
+	switch {
+	case err != nil:
+		fmt.Fprintf(os.Stderr, "Removing the worktree %s failed: %v\n", wt.Root, err)
+	case strings.HasPrefix(msg, "Removed"):
+		fmt.Printf("Removed the worktree %s.\n", wt.Root)
+	default:
+		fmt.Println(msg)
+	}
 }
 
 // exitHint tells the user how to get back to the session the TUI leaves, and

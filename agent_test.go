@@ -2813,7 +2813,7 @@ func TestWorktreeIsolatedSubagent(t *testing.T) {
 func TestRemoveSubagentWorktreeKeepsDirty(t *testing.T) {
 	ws := t.TempDir()
 	gitInit(t, ws)
-	wt, err := addSubagentWorktree(t.Context(), ws)
+	wt, err := addSubagentWorktree(t.Context(), ws, settings.WorktreeBaseHead)
 	if err != nil {
 		t.Skipf("worktree add failed: %v", err)
 	}

@@ -198,7 +198,7 @@ func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudec
 			systemPrompt = a.systemPrompt(ctx)
 		}
 	}
-	cfg := claudecode.Config{Binary: "claude", Workspace: a.workspace, Model: strings.TrimPrefix(a.Model(), serverapi.ClaudeModelPrefix), Effort: a.turnEffort(), AddDirs: a.addDirs,
+	cfg := claudecode.Config{Binary: "claude", Workspace: a.cwd(), Model: strings.TrimPrefix(a.Model(), serverapi.ClaudeModelPrefix), Effort: a.turnEffort(), AddDirs: a.addDirs,
 		SystemPrompt: systemPrompt, MaxTurns: a.maxTurns, Tools: []string{}}
 	cfg.MaxRetries = new(max(0, cmp.Or(a.maxRetries, maxStreamRetries)))
 	if a.fixedSystemPrompt == "" {

@@ -86,12 +86,12 @@ var Specs = []EventSpec{
 	{Name: TaskCreated, Description: "When a task is created", Dormant: true, DormantNote: "fires when pw code gains a task system"},
 	{Name: TaskCompleted, Description: "When a task is completed", Dormant: true, DormantNote: "fires when pw code gains a task system"},
 	{Name: ConfigChange, Description: "When settings change mid-session", MatcherField: "source"},
-	{Name: CwdChanged, Description: "When the working directory changes", Dormant: true, DormantNote: "the workspace is fixed for the life of a pw code run"},
+	{Name: CwdChanged, Description: "When the working directory changes", Dormant: true, DormantNote: "a cd in pw code's Bash doesn't carry over to the next call"},
 	{Name: DirectoryAdded, Description: "When a directory is added to the workspace mid-session", Dormant: true, DormantNote: "extra directories are fixed at launch via --add-dir"},
 	{Name: FileChanged, Description: "When pw code edits a workspace file", MatcherField: "file_path"},
 	{Name: InstructionsLoaded, Description: "When instruction files are loaded", MatcherField: "file_path"},
-	{Name: WorktreeCreate, Description: "When a git worktree is created", Dormant: true, DormantNote: "fires when pw code gains worktree isolation"},
-	{Name: WorktreeRemove, Description: "When a git worktree is removed", Dormant: true, DormantNote: "fires when pw code gains worktree isolation"},
+	{Name: WorktreeCreate, Description: "When a worktree is created, in place of git"},
+	{Name: WorktreeRemove, Description: "When a worktree a WorktreeCreate hook made is removed"},
 	{Name: PreCompact, Description: "Before conversation compaction", MatcherField: "trigger", Blockable: true},
 	{Name: PostCompact, Description: "After conversation compaction", MatcherField: "trigger"},
 	{Name: Elicitation, Description: "When an MCP server requests user input", MatcherField: "server", Dormant: true, DormantNote: "fires when pw code surfaces MCP elicitation requests"},
@@ -155,6 +155,8 @@ type Outcome struct {
 
 	AdditionalContext []string
 	SystemMessages    []string
+	// WorktreePath is where a WorktreeCreate hook made the worktree, as it ran or absolute.
+	WorktreePath string
 	// HookErrors are non-blocking failures, surfaced but never fatal.
 	HookErrors []HookError
 }

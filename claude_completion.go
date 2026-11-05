@@ -28,7 +28,7 @@ func (a *Agent) completionSettings(model string) completionSettings {
 	} else if serverapi.IsClaudeModel(a.model) && !strings.Contains(model, "/") {
 		model = serverapi.ClaudeModelPrefix + model
 	}
-	settings := completionSettings{model: model, account: a.claudeAccount, allocation: a.allocation, workspace: a.workspace}
+	settings := completionSettings{model: model, account: a.claudeAccount, allocation: a.allocation, workspace: a.cwd()}
 	a.modelMu.Unlock()
 	settings.client = a.currentClient()
 	if a.parentRoot != nil {

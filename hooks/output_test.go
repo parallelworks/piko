@@ -25,6 +25,20 @@ func TestInterpretExitZeroPlainStdout(t *testing.T) {
 	}
 }
 
+func TestWorktreeCreateNamesItsPath(t *testing.T) {
+	banner := "\x1b]0;title\x07\x1b[1;32mwelcome\x1b[0m\n/tmp/wt/feature  \n\n"
+	if got := merge([]hookResult{interpret(WorktreeCreate, cmdDef("x"), execResult{stdout: []byte(banner)})}).WorktreePath; got != "/tmp/wt/feature" {
+		t.Errorf("command hook path = %q", got)
+	}
+	reply := `{"hookSpecificOutput":{"hookEventName":"WorktreeCreate","worktreePath":"/tmp/wt/http"}}`
+	if got := merge([]hookResult{interpret(WorktreeCreate, HookDef{Type: "http", URL: "http://x"}, execResult{stdout: []byte(reply)})}).WorktreePath; got != "/tmp/wt/http" {
+		t.Errorf("http hook path = %q", got)
+	}
+	if out := merge([]hookResult{interpret(WorktreeCreate, cmdDef("x"), execResult{exitCode: 1, stderr: []byte("no")})}); out.WorktreePath != "" || len(out.HookErrors) != 1 {
+		t.Errorf("a failed hook = %+v", out)
+	}
+}
+
 func TestInterpretExitTwo(t *testing.T) {
 	res := interpret(PreToolUse, cmdDef("x"), execResult{exitCode: 2, stderr: []byte("dangerous\n")})
 	if !res.block || res.permission != PermissionDeny || res.permReason != "dangerous" {

@@ -130,6 +130,9 @@ func LoadAgentDefs(workspace string) map[string]AgentDef {
 	return defs
 }
 
+// adhocAgentSource is the Source of a definition --agents passed.
+const adhocAgentSource = "--agents"
+
 // ParseAgentDefsJSON parses ad-hoc agent definitions passed on the command
 // line (--agents), keyed by name, mirroring the frontmatter fields.
 func ParseAgentDefsJSON(s string) (map[string]AgentDef, error) {
@@ -175,7 +178,7 @@ func ParseAgentDefsJSON(s string) (map[string]AgentDef, error) {
 			MaxTurns: d.MaxTurns, TimeoutMinutes: d.TimeoutMinutes,
 			Background: d.Background, Color: d.Color,
 			InitialPrompt: d.InitialPrompt, Skills: d.Skills, MCPServers: servers,
-			Prompt: d.Prompt, Source: "--agents",
+			Prompt: d.Prompt, Source: adhocAgentSource,
 		}
 	}
 	return defs, nil

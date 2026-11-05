@@ -157,7 +157,10 @@ type ToolRegistryConfig struct {
 	Detach           detachFunc                // root-only: send now leaves a detachable call running and this delivers its result
 	Checkpoints      *checkpointStore
 	Schedules        *scheduleManager
-	Goals            goalHost // root-only: the session goal /goal also drives
+	Goals            goalHost     // root-only: the session goal /goal also drives
+	Worktrees        worktreeHost // EnterWorktree and ExitWorktree move the agent's directory
+	// Isolation keeps the tools out of the checkouts a session that entered a worktree left.
+	Isolation *worktreeIsolation
 }
 
 // NewToolRegistry creates a registry with all built-in tools.
@@ -191,12 +194,13 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 	if writeDirs == nil {
 		writeDirs = newApprovedDirectories(approvedDirSet(cfg.AddDirs))
 	}
-	r.access = &workspaceAccess{engine: cfg.Engine, confirm: cfg.ConfirmDangerous, review: r.review, read: readDirs, write: writeDirs, sessionFiles: cfg.SessionFiles}
+	r.access = &workspaceAccess{engine: cfg.Engine, confirm: cfg.ConfirmDangerous, review: r.review, read: readDirs, write: writeDirs, sessionFiles: cfg.SessionFiles, isolation: cfg.Isolation}
 	r.register(&BashTool{
 		workspace:        cfg.Workspace,
 		engine:           cfg.Engine,
 		ConfirmDangerous: cfg.ConfirmDangerous,
 		review:           r.review,
+		isolation:        cfg.Isolation,
 		shells:           cfg.ShellTasks,
 		mainShells:       cfg.MainShellTasks,
 	})
@@ -227,6 +231,12 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		r.register(&GetGoalTool{host: cfg.Goals})
 		r.register(&CreateGoalTool{host: cfg.Goals})
 		r.register(&UpdateGoalTool{host: cfg.Goals})
+	}
+	if cfg.Worktrees != nil {
+		r.register(&EnterWorktreeTool{host: cfg.Worktrees})
+		if cfg.Worktrees.leavesWorktrees() {
+			r.register(&ExitWorktreeTool{host: cfg.Worktrees})
+		}
 	}
 	r.register(&WebFetchTool{engine: cfg.Engine})
 	if cfg.Schedules != nil && !cronDisabled() {

@@ -527,7 +527,7 @@ func TestCollectInstructionsReadsAnIsolatedSubagentsLocalFilesFromTheDelegatingC
 	}
 	isolate := func(t *testing.T, workspace string) string {
 		t.Helper()
-		wt, err := addSubagentWorktree(t.Context(), workspace)
+		wt, err := addSubagentWorktree(t.Context(), workspace, settings.WorktreeBaseHead)
 		if err != nil {
 			t.Fatalf("addSubagentWorktree: %v", err)
 		}

@@ -48,6 +48,8 @@ type Session struct {
 	Notebook             *serverapi.NotebookPairing `json:"notebook,omitempty"`
 	MainAgent            string                     `json:"main_agent,omitempty"`
 	AgentsJSON           string                     `json:"agents_json,omitempty"`
+	// Worktree is where the session works after EnterWorktree moved it, which a resume returns to; Workspace stays where it launched.
+	Worktree *SessionWorktree `json:"worktree,omitempty"`
 	// PermissionMode, Effort, and Allocation record what the session was
 	// running with; none of them is recoverable from the messages, and without
 	// them a daemon restart re-adopts a read-only session at the user's saved
@@ -75,6 +77,8 @@ type Session struct {
 	// Children persist flat under the root, so a revived depth>1 child has no way
 	// to recover its intermediate parent's narrower scope and is failed safe.
 	Depth int `json:"depth,omitempty"`
+	// HookIsolation marks a child isolated in a worktree a WorktreeCreate hook made, which revives there as its own.
+	HookIsolation bool `json:"hook_isolation,omitempty"`
 	// Goal is the session's standing /goal condition. Resume restores it only
 	// while it is active or paused; an achieved or cleared one is history.
 	Goal  *SessionGoal  `json:"goal,omitempty"`

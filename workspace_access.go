@@ -61,6 +61,7 @@ type workspaceAccess struct {
 	read         *approvedDirectories
 	write        *approvedDirectories
 	sessionFiles func(path string) bool
+	isolation    *worktreeIsolation
 }
 
 func (w *workspaceAccess) set(kind accessKind) *approvedDirectories {
@@ -221,7 +222,7 @@ func failClosedProtected(target, reason string) string {
 // protectedPathReason says why a write to resolved needs confirmation ahead of any grant, with the denial wording; "" when it doesn't.
 func protectedPathReason(workspace, resolved string) (reason, denied string) {
 	switch {
-	case underAnyRoot(resolved, protectedConfigRoots(workspace)):
+	case underAnyRoot(resolved, protectedConfigRoots(workspace)) && !underAnyRoot(resolved, protectedConfigExempt(workspace)):
 		return protectedConfigReason, protectedConfigDenied
 	case underAnyRoot(resolved, protectedMetadataRoots(workspace)):
 		return protectedMetadataReason, protectedMetadataDenied
@@ -359,10 +360,10 @@ var (
 func namesProtectedConfig(command, workspace, workdir string) string {
 	read := shellPaths(command, workdir, nil)
 	for _, protected := range []struct {
-		roots  []string
-		reason string
-	}{{protectedConfigRoots(workspace), protectedConfigReason}, {protectedMetadataRoots(workspace), protectedMetadataReason}} {
-		if namesRoot(read, workdir, protected.roots) {
+		roots, exempt []string
+		reason        string
+	}{{protectedConfigRoots(workspace), protectedConfigExempt(workspace), protectedConfigReason}, {protectedMetadataRoots(workspace), nil, protectedMetadataReason}} {
+		if namesRoot(read, workdir, protected.roots, protected.exempt...) {
 			return protected.reason
 		}
 	}
@@ -372,15 +373,45 @@ func namesProtectedConfig(command, workspace, workdir string) string {
 	return ""
 }
 
-func namesRoot(read shellReading, workdir string, roots []string) bool {
+// protectedConfigExempt is the folder inside .agents that holds no configuration: the worktrees EnterWorktree makes.
+func protectedConfigExempt(workspace string) []string {
+	return []string{canonicalizeAncestor(filepath.Join(canonicalizePath(workspace), ".agents", "worktrees"))}
+}
+
+// namesRoot reports a command naming a path in roots, leaving out what lies in exempt.
+func namesRoot(read shellReading, workdir string, roots []string, exempt ...string) bool {
 	for resolved := range namedPaths(read, workdir) {
-		if underAnyRoot(resolved, roots) {
+		if underAnyRoot(resolved, roots) && !underAnyRoot(resolved, exempt) {
 			return true
 		}
 	}
 	return slices.ContainsFunc(read.globs, func(p string) bool {
-		return slices.ContainsFunc(read.dirs, func(dir string) bool { return patternNamesRoot(dir, p, roots, read.dotGlob) })
+		return slices.ContainsFunc(read.dirs, func(dir string) bool {
+			return patternNamesRoot(dir, p, roots, read.dotGlob) && !globWithin(dir, p, exempt)
+		})
 	})
+}
+
+// globWithin reports a glob whose literal leading directories lie in one of roots, with no .. after them, so it matches nothing outside them.
+func globWithin(workdir, glob string, roots []string) bool {
+	if len(roots) == 0 {
+		return false
+	}
+	if !strings.HasPrefix(glob, "/") {
+		glob = pattern.QuoteMeta(workdir, 0) + "/" + glob
+	}
+	comps := strings.Split(strings.TrimPrefix(glob, "/"), "/")
+	prefix := []string{"/"}
+	for i, c := range comps {
+		if pattern.HasMeta(c, 0) {
+			if slices.Contains(comps[i:], "..") {
+				return false
+			}
+			break
+		}
+		prefix = append(prefix, unescapeGlob(c))
+	}
+	return underAnyRoot(canonicalizeAncestor(filepath.Join(prefix...)), roots)
 }
 
 // namedPaths are the paths a command's reading names, resolved, each once.
@@ -468,6 +499,12 @@ type shellReading struct {
 	named, globs []string
 	// dirs are where a relative path may resolve: the workdir first, then each directory the command changes to.
 	dirs []string
+	// gitDirs are where a git call is pointed with -C, --git-dir, --work-tree, GIT_DIR or GIT_WORK_TREE.
+	gitDirs []string
+	// unknownDir is set when the command moves to a directory the guard can't read.
+	unknownDir bool
+	// opaque says why the guard can't tell from the text what the command runs, or where it points git.
+	opaque string
 	// dotGlob is set once the command lets a wildcard match a leading dot.
 	dotGlob bool
 	// unboundVars is set when the command reads a variable neither it nor its environment sets, as a for loop's, read's or printf -v's, which holds a value only known when it runs.
@@ -578,6 +615,45 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 	setString := func(name, v string) {
 		_ = env.Set(name, expand.Variable{Set: true, Kind: expand.String, Str: v})
 	}
+	opaque := func(why string) {
+		if read.opaque == "" {
+			read.opaque = why
+		}
+	}
+	// unknown reports a word whose value is only known when the command runs: a substitution, or a variable nothing sets.
+	unknown := func(word *syntax.Word) bool {
+		found := false
+		syntax.Walk(word, func(node syntax.Node) bool {
+			switch n := node.(type) {
+			case *syntax.CmdSubst, *syntax.ProcSubst:
+				found = true
+			case *syntax.ParamExp:
+				found = n.Param == nil || n.Excl || !env.Get(n.Param.Value).IsSet()
+			}
+			return !found
+		})
+		return found
+	}
+	// gitOptionUnknown reports a word the guard can't read where git takes the options that point it somewhere: before its subcommand.
+	gitOptionUnknown := func(words []*syntax.Word, fields [][]string) bool {
+		value := false
+		for i, word := range words {
+			if unknown(word) {
+				return true
+			}
+			for _, f := range fields[i] {
+				switch {
+				case value:
+					value = false
+				case f == "--" || !strings.HasPrefix(f, "-"):
+					return false
+				default:
+					value = !strings.Contains(f, "=") && permissions.GitGlobalFlagTakesValue(f)
+				}
+			}
+		}
+		return false
+	}
 	pwd := workdir
 	var pushed []string
 	sources := []string{command}
@@ -605,12 +681,29 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 			read.dirs = append(read.dirs, pwd)
 		}
 	}
+	// readGit reads where a git call with these arguments points git, with the variables a wrapper such as env set for it.
+	readGit := func(args, assigned []string) {
+		read.gitDirs = append(read.gitDirs, permissions.GitDirectories(args, pwd)...)
+		for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE"} {
+			if v := env.Get(name); v.IsSet() && v.String() != "" {
+				read.gitDirs = append(read.gitDirs, absPath(pwd, v.String()))
+			}
+		}
+		for _, a := range assigned {
+			if k, v, ok := strings.Cut(a, "="); ok && v != "" && (k == "GIT_DIR" || k == "GIT_WORK_TREE") {
+				read.gitDirs = append(read.gitDirs, absPath(pwd, v))
+			}
+		}
+	}
 	readCall := func(args []string) {
+		if at := wrappedGit(args); at > 0 {
+			readGit(args[at+1:], args[1:at])
+		}
 		switch name := filepath.Base(args[0]); name {
 		case "cd", "pushd":
 			dir, known := cdTarget(name, args[1:], home)
 			if !known {
-				read.complete = false
+				read.complete, read.unknownDir = false, true
 				return
 			}
 			if name == "pushd" {
@@ -622,6 +715,8 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 				moveTo(pushed[n-1])
 				pushed = pushed[:n-1]
 			}
+		case "git":
+			readGit(args[1:], nil)
 		case "shopt":
 			if slices.Contains(args, "dotglob") {
 				read.dotGlob, cfg.DotGlob = true, true
@@ -655,6 +750,12 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 		parsed := commandWords(sources[i])
 		read.named = append(read.named, parsed.unparsed...)
 		read.complete = read.complete && parsed.complete
+		if len(parsed.unparsed) > 0 {
+			opaque("part of it doesn't parse as bash")
+		}
+		if parsed.opaque != "" {
+			opaque(parsed.opaque)
+		}
 		for _, name := range parsed.unbound {
 			read.unboundVars = read.unboundVars || !env.Environ.Get(name).IsSet()
 		}
@@ -662,6 +763,7 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 			switch {
 			case w.call != nil:
 				var args []string
+				var perWord [][]string
 				readAll := true
 				for _, word := range w.call {
 					out, ok := argFields(&whole, word)
@@ -670,8 +772,35 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 						break
 					}
 					args = append(args, out...)
+					perWord = append(perWord, out)
+				}
+				if !readAll {
+					opaque("pw code can't expand all of its words")
 				}
 				if readAll && len(args) > 0 {
+					// A substitution reads as empty here, which would turn cd "$(...)" into a cd that stays put.
+					name := filepath.Base(args[0])
+					if (name == "cd" || name == "pushd") && slices.ContainsFunc(w.call[1:], substitutes) {
+						read.unknownDir = true
+					}
+					switch {
+					case name == "git" && gitOptionUnknown(w.call[1:], perWord[1:]):
+						opaque("an option git reads before its subcommand is only known when the command runs")
+					case name == "eval" && slices.ContainsFunc(w.call[1:], substitutes):
+						opaque("eval runs text a substitution produces")
+					case len(permissions.ShellScripts(args)) > 0 && slices.ContainsFunc(w.call[1:], substitutes):
+						opaque("the script it hands a shell holds a substitution's output")
+					}
+					if name == "git" || wrappedGit(args) > 0 {
+						for _, a := range w.prefix {
+							if a.Name == nil || a.Value == nil || a.Name.Value != "GIT_DIR" && a.Name.Value != "GIT_WORK_TREE" {
+								continue
+							}
+							if v, ok := value(a.Value); ok && v != "" {
+								read.gitDirs = append(read.gitDirs, absPath(pwd, v))
+							}
+						}
+					}
 					readCall(args)
 				}
 				continue
@@ -744,6 +873,19 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 	return read
 }
 
+// substitutes reports a word holding a command or process substitution, whose output is only known when it runs.
+func substitutes(word *syntax.Word) bool {
+	found := false
+	syntax.Walk(word, func(node syntax.Node) bool {
+		switch node.(type) {
+		case *syntax.CmdSubst, *syntax.ProcSubst:
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
 // unboundedWord reports a word whose expansion the guard can't keep small: too many parameters, or a ${x//pat/repl} whose replacement isn't a short literal, which multiplies one value by another.
 func unboundedWord(word *syntax.Word) bool {
 	params, unbounded := 0, false
@@ -769,6 +911,8 @@ type shellWord struct {
 	word   *syntax.Word
 	assign *syntax.Assign
 	call   []*syntax.Word
+	// prefix are the call's own assignments, as in GIT_DIR=x git log, which are read after it.
+	prefix []*syntax.Assign
 	array  *syntax.Assign
 }
 
@@ -779,6 +923,41 @@ type parsedCommand struct {
 	// unbound are the variables the command reads that nothing in it assigns, which hold a path only known when it runs unless the environment sets them.
 	unbound  []string
 	complete bool
+	// opaque says why the text doesn't spell out what the command runs: a command name computed when it runs, or an expansion that can run one.
+	opaque string
+}
+
+// gitWrappers run the command their arguments name, as env, nice or sudo do.
+var gitWrappers = map[string]bool{
+	"env": true, "command": true, "exec": true, "builtin": true, "nohup": true, "nice": true, "time": true,
+	"timeout": true, "stdbuf": true, "setsid": true, "ionice": true, "sudo": true, "doas": true, "flock": true,
+	"taskset": true, "chrt": true, "noglob": true, "xargs": true,
+}
+
+// wrappedGit is where git stands in a call a wrapper runs it from, or 0.
+func wrappedGit(args []string) int {
+	if !gitWrappers[filepath.Base(args[0])] {
+		return 0
+	}
+	for i, a := range args[1:] {
+		if filepath.Base(a) == "git" {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// computedWord reports a word holding an expansion, whose value is only known when the command runs.
+func computedWord(word *syntax.Word) bool {
+	found := false
+	syntax.Walk(word, func(node syntax.Node) bool {
+		switch node.(type) {
+		case *syntax.ParamExp, *syntax.CmdSubst, *syntax.ProcSubst, *syntax.ArithmExp:
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // commandWords parses command as bash, a line at a time when the whole fails, since bash runs the lines before a syntax error.
@@ -800,6 +979,13 @@ func commandWords(command string) parsedCommand {
 			transforms = transforms || n.Exp != nil && n.Exp.Op == syntax.OtherParamOps
 			if !inHeredoc {
 				refs = append(refs, n)
+			}
+			if n.Excl && n.Names == 0 && n.Index == nil && parsed.opaque == "" {
+				parsed.opaque = "a ${!name} expansion reads a variable another one names, whose subscript can run a command"
+			}
+		case *syntax.CmdSubst:
+			if (n.TempFile || n.ReplyVar) && parsed.opaque == "" {
+				parsed.opaque = "a ${ command; } substitution runs a command in the shell itself"
 			}
 		case *syntax.Word:
 			parsed.words = append(parsed.words, shellWord{word: n, assign: assigns[n]})
@@ -828,7 +1014,10 @@ func commandWords(command string) parsedCommand {
 			}
 		case *syntax.CallExpr:
 			if len(n.Args) > 0 {
-				parsed.words = append(parsed.words, shellWord{call: n.Args})
+				parsed.words = append(parsed.words, shellWord{call: n.Args, prefix: n.Assigns})
+				if computedWord(n.Args[0]) && parsed.opaque == "" {
+					parsed.opaque = "its command name is only known when it runs"
+				}
 			}
 		case *syntax.Redirect:
 			if n.Hdoc == nil {

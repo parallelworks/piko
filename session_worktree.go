@@ -1,9 +1,11 @@
 package code
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,29 +15,30 @@ import (
 	"github.com/parallelworks/core/internal/paths"
 )
 
-// sessionWorktree is a worktree a new session was started in: dir is the
-// checkout root, workspace the session's directory inside it.
+// sessionWorktree is a worktree pw code made: dir is the checkout root, workspace the session's directory inside it,
+// parent the topmost folder made to hold it and branch the branch made for it, if any.
 type sessionWorktree struct {
 	source    string
 	dir       string
 	workspace string
+	parent    string
+	branch    string
 }
 
 func sessionWorktreesDir() (string, error) {
 	return paths.StatePath("code-worktrees")
 }
 
-// addSessionWorktree checks out the default branch of the workspace's
-// repository, detached, in a new worktree under the state dir. It is the
-// user's to keep once a session runs in it.
+// addSessionWorktree checks out the commit worktree.baseRef names, detached, in a new worktree under the state dir. It
+// is the user's to keep once a session runs in it.
 func addSessionWorktree(ctx context.Context, workspace string) (sessionWorktree, error) {
 	root := gitRoot(ctx, workspace)
 	if root == "" {
 		return sessionWorktree{}, fmt.Errorf("not a git repository: %s", workspace)
 	}
-	base, ok := defaultBranchRef(ctx, workspace)
-	if !ok {
-		return sessionWorktree{}, fmt.Errorf("no default branch found in %s", root)
+	base, err := worktreeBase(ctx, workspace, LoadSettings(workspace).WorktreeBaseRef(), true)
+	if err != nil {
+		return sessionWorktree{}, err
 	}
 	worktrees, err := sessionWorktreesDir()
 	if err != nil {
@@ -55,13 +58,11 @@ func addSessionWorktree(ctx context.Context, workspace string) (sessionWorktree,
 		return sessionWorktree{}, err
 	}
 	dir := filepath.Join(parent, filepath.Base(root))
-	// Uncancelled: killed mid-checkout, git leaves a locked half-made worktree
-	// that neither prune nor a plain remove clears.
-	if out, err := exec.CommandContext(context.WithoutCancel(ctx), "git", "-C", workspace, "worktree", "add", "--detach", dir, base).CombinedOutput(); err != nil {
+	if err := gitAddWorktree(ctx, workspace, dir, "", base); err != nil {
 		_ = os.RemoveAll(parent)
-		return sessionWorktree{}, fmt.Errorf("git worktree add: %s", strings.TrimSpace(string(out)))
+		return sessionWorktree{}, err
 	}
-	wt := sessionWorktree{source: workspace, dir: dir}
+	wt := sessionWorktree{source: workspace, dir: dir, parent: parent}
 	if err := ctx.Err(); err != nil {
 		wt.remove(ctx)
 		return sessionWorktree{}, err
@@ -70,36 +71,52 @@ func addSessionWorktree(ctx context.Context, workspace string) (sessionWorktree,
 	return wt, nil
 }
 
+// gitAddWorktree checks out base in a new worktree at dir: on a new branch without an upstream when branch is set,
+// else detached.
+func gitAddWorktree(ctx context.Context, source, dir, branch, base string) error {
+	args := []string{"-C", source, "worktree", "add", "--detach", dir, base}
+	if branch != "" {
+		args = []string{"-C", source, "worktree", "add", "--no-track", "-b", branch, dir, base}
+	}
+	// Uncancelled: killed mid-checkout, git leaves a locked half-made worktree
+	// that neither prune nor a plain remove clears.
+	if out, err := exec.CommandContext(context.WithoutCancel(ctx), "git", args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("git worktree add: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 // remove deletes a worktree no session ever ran in, such as one whose
 // session was refused; the zero value removes nothing.
 func (w sessionWorktree) remove(ctx context.Context) {
-	if w.dir == "" {
-		return
-	}
-	_ = exec.CommandContext(context.WithoutCancel(ctx), "git", "-C", w.source, "worktree", "remove", "--force", w.dir).Run()
-	_ = os.Remove(filepath.Dir(w.dir))
+	_ = w.removeChecked(ctx)
 }
 
-// defaultBranchRef names the commit a new worktree starts from: a remote's
-// HEAD, origin's first, else the first of origin/main, origin/master, main and
-// master that exists.
-func defaultBranchRef(ctx context.Context, workspace string) (string, bool) {
-	remotes, _ := runGitCmd(ctx, workspace, "remote")
-	names := strings.Fields(remotes)
-	for i, name := range names {
-		if name == "origin" {
-			names[0], names[i] = names[i], names[0]
+// removeChecked deletes the worktree, the branch made for it and the empty
+// folders that held it, reporting what git refused.
+func (w sessionWorktree) removeChecked(ctx context.Context) error {
+	if w.dir == "" {
+		return nil
+	}
+	ctx = context.WithoutCancel(ctx)
+	var errs []error
+	if out, err := exec.CommandContext(ctx, "git", "-C", w.source, "worktree", "remove", "--force", w.dir).CombinedOutput(); err != nil {
+		errs = append(errs, fmt.Errorf("git worktree remove: %s", strings.TrimSpace(string(out))))
+	}
+	if w.branch != "" {
+		if out, err := exec.CommandContext(ctx, "git", "-C", w.source, "branch", "-D", w.branch).CombinedOutput(); err != nil {
+			errs = append(errs, fmt.Errorf("git branch -D: %s", strings.TrimSpace(string(out))))
 		}
 	}
-	for _, name := range names {
-		if ref, err := runGitCmd(ctx, workspace, "symbolic-ref", "--quiet", "refs/remotes/"+name+"/HEAD"); err == nil {
-			return strings.TrimSpace(ref), true
+	removeEmptyFolders(w.dir, cmp.Or(w.parent, filepath.Dir(w.dir)))
+	return errors.Join(errs...)
+}
+
+// removeEmptyFolders removes the empty folders holding dir, up to and including top.
+func removeEmptyFolders(dir, top string) {
+	for d := filepath.Dir(dir); underRoot(d, top) && d != filepath.Dir(d); d = filepath.Dir(d) {
+		if os.Remove(d) != nil {
+			return
 		}
 	}
-	for _, ref := range []string{"refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master"} {
-		if _, err := runGitCmd(ctx, workspace, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); err == nil {
-			return ref, true
-		}
-	}
-	return "", false
 }

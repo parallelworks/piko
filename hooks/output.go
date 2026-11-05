@@ -3,6 +3,7 @@ package hooks
 import (
 	"bytes"
 	"encoding/json"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -34,6 +35,7 @@ type hookSpecificOutput struct {
 	Decision                 *permissionDecisionObject `json:"decision,omitempty"`
 	UpdatedInput             json.RawMessage           `json:"updatedInput,omitempty"`
 	AdditionalContext        string                    `json:"additionalContext,omitempty"`
+	WorktreePath             string                    `json:"worktreePath,omitempty"`
 }
 
 // hookOutput is the stdout reply JSON.
@@ -62,6 +64,7 @@ type hookResult struct {
 	updatedInput  []byte
 	addedContext  string
 	systemMessage string
+	worktreePath  string
 	hookErr       *HookError // non-blocking failure
 }
 
@@ -114,6 +117,11 @@ func interpret(ev Event, def HookDef, r execResult) hookResult {
 
 func interpretSuccess(ev Event, def HookDef, res *hookResult, r execResult) {
 	trimmed := bytes.TrimSpace(r.stdout)
+	// A command hook names the worktree on its last line, after whatever a shell printed; an HTTP hook in its reply.
+	if ev == WorktreeCreate && def.kind() != "http" {
+		res.worktreePath = lastLine(ansiEscape.ReplaceAllString(string(trimmed), ""))
+		return
+	}
 	if len(trimmed) > 0 && trimmed[0] == '{' {
 		var out hookOutput
 		if err := json.Unmarshal(trimmed, &out); err == nil {
@@ -138,6 +146,9 @@ func interpretSuccess(ev Event, def HookDef, res *hookResult, r execResult) {
 
 func applyOutput(ev Event, res *hookResult, out hookOutput) {
 	spec, _ := Spec(ev)
+	if ev == WorktreeCreate && out.HookSpecificOutput != nil {
+		res.worktreePath = out.HookSpecificOutput.WorktreePath
+	}
 	if out.Continue != nil && !*out.Continue {
 		res.noContinue = true
 		res.stopReason = out.StopReason
@@ -236,4 +247,12 @@ func firstLine(b []byte) string {
 	s := strings.TrimSpace(string(b))
 	first, _, _ := strings.Cut(s, "\n")
 	return first
+}
+
+// ansiEscape matches CSI and OSC terminal escape sequences, which a shell banner may print ahead of a hook's own output.
+var ansiEscape = regexp.MustCompile(`\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\))`)
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
 }

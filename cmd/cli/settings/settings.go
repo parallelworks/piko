@@ -88,6 +88,8 @@ type CodeSettings struct {
 	// SubagentModel is the model delegated tasks run on when neither the agent
 	// definition nor the Task call names one; empty = inherit the session's.
 	SubagentModel string `json:"subagentModel,omitempty"`
+	// Worktree configures the git worktrees pw code creates.
+	Worktree *WorktreeSettings `json:"worktree,omitempty"`
 	// SessionRetentionDays deletes session transcripts (and their subagent
 	// transcripts) older than this on startup; 0 or negative = keep forever
 	// (the default — the sweep is opt-in).
@@ -869,6 +871,27 @@ func SaveCodeAllocation(allocation string) error {
 // SaveCodeEffort persists the last-chosen reasoning effort for pw code.
 func SaveCodeEffort(effort string) error {
 	return updateCode(func(c *CodeSettings) { c.Effort = effort })
+}
+
+// WorktreeSettings configure the git worktrees pw code creates.
+type WorktreeSettings struct {
+	// BaseRef is what a new worktree branches from: "fresh", the default, for the remote's default branch, or
+	// "head" for the current HEAD of where the session works.
+	BaseRef string `json:"baseRef,omitempty"`
+}
+
+// Worktree base refs.
+const (
+	WorktreeBaseFresh = "fresh"
+	WorktreeBaseHead  = "head"
+)
+
+// WorktreeBaseRef is the worktree.baseRef setting, "fresh" unless set to "head".
+func (c CodeSettings) WorktreeBaseRef() string {
+	if c.Worktree != nil && c.Worktree.BaseRef == WorktreeBaseHead {
+		return WorktreeBaseHead
+	}
+	return WorktreeBaseFresh
 }
 
 // CodeReviewSettings are the last effort level and finding cap typed to /code-review.

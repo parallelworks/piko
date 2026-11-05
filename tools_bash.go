@@ -28,6 +28,7 @@ type BashTool struct {
 	// ConfirmDangerous is called for destructive or out-of-workspace commands; nil means fail closed.
 	ConfirmDangerous ConfirmFunc
 	review           *autoReviewer
+	isolation        *worktreeIsolation
 	// queueNotices surfaces hook notices from the confirm path (set by
 	// attachRegistryHooks; nil in tests).
 	queueNotices func(notices ...string)
@@ -165,6 +166,9 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	denied, unchecked := shellDenials(t.engine, args.Command, args.Env, t.workspace, workdir, mode)
 	if denied != "" {
 		return "Error: " + denied, nil
+	}
+	if refused := t.isolation.refuseShell(args.Command, args.Env, workdir); refused != "" {
+		return "Error: " + refused, nil
 	}
 
 	skipValidation := args.DangerouslyDisableSandbox != nil && *args.DangerouslyDisableSandbox && mode == permissions.ModeBypass

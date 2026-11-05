@@ -76,7 +76,7 @@ func (a *Agent) refreshPreloadedSkills(ctx context.Context, name string) []strin
 			skipped = append(skipped, entry.name)
 			continue
 		}
-		entry.prompt = skillPreloadPrompt(ctx, a.engine, a.workspace, a.disableSkillShell, a.skillRuntime, skill, remote, ceiling)
+		entry.prompt = skillPreloadPrompt(ctx, a.engine, a.cwd(), a.disableSkillShell, a.skillRuntime, skill, remote, ceiling)
 	}
 	a.promptSuffixMu.Lock()
 	a.preloadedSkills = preloads
@@ -94,8 +94,9 @@ func (a *Agent) promptSuffix() string {
 			b.WriteString(entry.prompt)
 		}
 	}
+	suffix := a.worktreePrompt() + a.systemPromptSuffix
 	if b.Len() == 0 {
-		return a.systemPromptSuffix
+		return suffix
 	}
-	return a.systemPromptSuffix + "\n\n# Preloaded skills\nThe skills below are already loaded. Follow their instructions as part of your task; do not invoke them again with the Skill tool." + b.String()
+	return suffix + "\n\n# Preloaded skills\nThe skills below are already loaded. Follow their instructions as part of your task; do not invoke them again with the Skill tool." + b.String()
 }

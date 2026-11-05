@@ -355,6 +355,18 @@ func (c *daemonConn) workspaceDiff(ctx context.Context, id string) (serverapi.Wo
 	return out, err
 }
 
+func (c *daemonConn) sessionWorktree(ctx context.Context, id string) (serverapi.SessionWorktree, error) {
+	var out serverapi.SessionWorktree
+	err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/worktree", nil, &out)
+	return out, err
+}
+
+func (c *daemonConn) exitWorktree(ctx context.Context, id string, req serverapi.ExitWorktreeRequest) (string, error) {
+	var out serverapi.ExitWorktreeResponse
+	err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/worktree/exit", req, &out)
+	return out.Message, err
+}
+
 func (c *daemonConn) reviewDenials(ctx context.Context, id string) ([]serverapi.ReviewDenial, error) {
 	var out []serverapi.ReviewDenial
 	if err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/review-denials", nil, &out); err != nil {

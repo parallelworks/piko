@@ -16,9 +16,9 @@ import (
 )
 
 // loadHookConfig reads, gates, and parses the hook config from all settings
-// layers.
-func loadHookConfig(workspace string) (hooks.Config, []hooks.Warning) {
-	layers, trustWarns := gateProjectHooks(workspace, LoadHookLayers(workspace))
+// layers where the session works, which launched in launch.
+func loadHookConfig(workspace, launch string) (hooks.Config, []hooks.Warning) {
+	layers, trustWarns := gateProjectHooks(workspace, launch, LoadHookLayers(workspace))
 	cfg, warns := hooks.ParseConfig(layers)
 	return cfg, append(append(settingsParseWarnings(workspace), trustWarns...), warns...)
 }
@@ -29,7 +29,7 @@ type hookStatusMsg struct{ Text string }
 // newHookEngine builds the session's hook engine from the settings snapshot.
 // Returned warnings should be shown once at startup.
 func newHookEngine(ctx context.Context, workspace string, agent *Agent) (*hooks.Engine, []hooks.Warning) {
-	cfg, warns := loadHookConfig(workspace)
+	cfg, warns := loadHookConfig(workspace, workspace)
 	transcript, _ := sessionFilePath(agent.sessionId)
 	var status hookStatus
 	engine := hooks.NewEngine(ctx, cfg, hooks.Deps{
@@ -261,7 +261,7 @@ func (a *Agent) fireSessionStartAsync(source string) {
 // startup (printed directly in one-shot text mode).
 func startHooks(ctx context.Context, agent *Agent, resumeSession *Session, printText bool) []string {
 	if agent.hooks.HasHooks(hooks.InstructionsLoaded) {
-		for _, f := range CollectInstructionPaths(ctx, agent.workspace) {
+		for _, f := range CollectInstructionPaths(ctx, agent.cwd()) {
 			agent.hooks.DispatchAsync(hooks.InstructionsLoaded, hooks.InstructionsLoadedInput(f, "startup"))
 		}
 	}

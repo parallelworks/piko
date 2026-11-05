@@ -33,6 +33,9 @@ func merge(results []hookResult) Outcome {
 		if r.systemMessage != "" {
 			out.SystemMessages = append(out.SystemMessages, r.systemMessage)
 		}
+		if r.worktreePath != "" {
+			out.WorktreePath = r.worktreePath
+		}
 	}
 	return out
 }

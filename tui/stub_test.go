@@ -99,6 +99,7 @@ type stubAgent struct {
 	effortInactive   bool     // EffectiveEffort reports the configured level as dropped
 	toolCallingMode  string
 	noTools          bool
+	worktreeDir      string
 	reauthCount      int                    // captures SignIn and ReauthenticateWithCredential calls
 	signInLines      []string               // SignIn writes these, as the platform login prints its other lines
 	signInBrowser    *auth.BrowserPrompt    // SignIn shows this browser link, when set
@@ -296,6 +297,7 @@ func (s *stubAgent) ToolsEffectivelyDisabled() bool { return s.noTools }
 func (s *stubAgent) Effort() string                 { return s.effort }
 func (s *stubAgent) SetEffort(e string)             { s.effort = e }
 func (s *stubAgent) SupportedEfforts() []string     { return s.supportedEfforts }
+func (s *stubAgent) WorktreeDir() string            { return s.worktreeDir }
 func (s *stubAgent) EffectiveEffort() (string, bool) {
 	if s.effort == "" {
 		return "", true

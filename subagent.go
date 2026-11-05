@@ -822,6 +822,7 @@ type childSpec struct {
 	epoch        int // the subagent epoch this child belongs to; a stale one's results are dropped
 	mcpServers   map[string]settings.MCPServerConfig
 	mcpSource    string
+	isolated     bool // runs in a worktree of its own
 }
 
 // mcpConfigPaths names mcpSource, the agent definition, for each of its servers.
@@ -857,6 +858,8 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		AddDirs:                a.addDirs,
 		Notebook:               a.notebook,
 		approvedReadDirs:       root.approvedReadDirs,
+		spawnIsolation:         a.isolation(),
+		isolatedChild:          spec.isolated,
 		CompactAt:              a.compactAt,
 		AutoCompactWindow:      a.AutoCompactWindow(),
 		MaxTurnTokens:          a.maxTurnTokens,
@@ -864,7 +867,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		MaxSubagentDepth:       a.childDepthLimit(spec),
 		SubagentMaxTurns:       a.subagentMaxTurns,
 		SubagentTimeoutMinutes: a.subagentTimeoutMinutes,
-		AgentTypes:             a.agentDefs,
+		AgentTypes:             a.agentDefsSnapshot(),
 		OnlyTools:              spec.only,
 		DenyTools:              spec.deny,
 		MaxTurns:               spec.maxTurns,
@@ -1123,9 +1126,9 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	}
 	if req.Type != "" && !isFork {
 		var known bool
-		def, known = a.agentDefs[req.Type]
+		def, known = a.agentDefsSnapshot()[req.Type]
 		if !known {
-			return "", fmt.Errorf("unknown subagent_type %q; %s", req.Type, availableSubagentTypes(a.agentDefs))
+			return "", fmt.Errorf("unknown subagent_type %q; %s", req.Type, availableSubagentTypes(a.agentDefsSnapshot()))
 		}
 		// An unparseable mode must not silently fall back to the session's full
 		// authority: a definition written to restrict its child fails loudly.
@@ -1179,12 +1182,12 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		return "", err
 	}
 
-	workspace := a.workspace
+	workspace := a.cwd()
 	ceiling := childModeCeiling(def)
 	var isolated *subagentWorktree
 	var isolationNote string
 	if def.Isolation == "worktree" {
-		wt, err := addSubagentWorktree(ctx, a.workspace)
+		wt, err := a.addIsolationWorktree(ctx, req.ID)
 		if err != nil {
 			// Isolation was requested but couldn't be provided; running at the
 			// definition's authority against the real tree would void the sandbox.
@@ -1196,7 +1199,9 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		} else {
 			workspace = wt.workspace
 			isolated = &wt
-			root.trackSubagentWorktree(req.ID, wt)
+			if !wt.hook {
+				root.trackSubagentWorktree(req.ID, wt)
+			}
 			isolationNote = "isolated worktree " + wt.dir
 		}
 	}
@@ -1227,9 +1232,10 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		epoch:        epoch,
 		mcpServers:   inlineMCP,
 		mcpSource:    def.Source,
+		isolated:     isolated != nil,
 	})
 	if childSessionId != "" {
-		child.session = &Session{UsageVersion: 1, Id: childSessionId, Description: req.Description, AgentType: req.Type, Depth: a.depth + 1}
+		child.session = &Session{UsageVersion: 1, Id: childSessionId, Description: req.Description, AgentType: req.Type, Depth: a.depth + 1, HookIsolation: isolated != nil && isolated.hook}
 	}
 
 	childCtx, cancel := context.WithCancel(ctx)
@@ -1363,7 +1369,7 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 		ceiling := childModeCeiling(def)
 		lostDef := false
 		if hdr.AgentType != "" && hdr.AgentType != "fork" {
-			if d, ok := a.agentDefs[hdr.AgentType]; ok {
+			if d, ok := a.agentDefsSnapshot()[hdr.AgentType]; ok {
 				def = d
 				mode, _ = clampChildMode(mode, def)
 				ceiling = childModeCeiling(def)
@@ -1386,13 +1392,13 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 			ceiling = permissions.ModeReadOnly
 			lostDef = true
 		}
-		workspace := a.workspace
+		workspace := a.cwd()
 		isolated := false
 		// Only a path with our temp-worktree layout may be revived as isolated:
 		// a non-isolated child persists the workspace it ran in, so resuming its
 		// session from anywhere else would otherwise re-track a real checkout for
 		// reaping and hand the child write authority over it.
-		if hdr.Workspace != "" && hdr.Workspace != a.workspace && isSubagentWorktreePath(hdr.Workspace) {
+		if hdr.Workspace != "" && hdr.Workspace != workspace && (isSubagentWorktreePath(hdr.Workspace) || hdr.HookIsolation) {
 			// A dirty isolated worktree survives session close; keep the child
 			// in it when it still exists so its uncommitted work stays reachable.
 			if st, err := os.Stat(hdr.Workspace); err == nil && st.IsDir() {
@@ -1400,10 +1406,13 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 				isolated = true
 				// Re-track it so /clear can reap it once it holds no work. dir is
 				// the checkout root (hdr.Workspace may be a subpath of it), and
-				// startHead comes from the parent workspace: reading the
+				// startHead is where a new one would start: reading the
 				// worktree's own HEAD would defeat the advanced-commits check
-				// and delete a worktree carrying the child's commits.
-				a.trackSubagentWorktree(taskId, subagentWorktree{dir: subagentWorktreeRoot(hdr.Workspace), workspace: hdr.Workspace, startHead: gitHead(ctx, a.workspace)})
+				// and delete a worktree carrying the child's commits. One a
+				// hook made is the user's to remove.
+				if !hdr.HookIsolation {
+					a.trackSubagentWorktree(taskId, subagentWorktree{dir: subagentWorktreeRoot(hdr.Workspace), workspace: hdr.Workspace, startHead: isolationStart(ctx, a.cwd())})
+				}
 			}
 		}
 		if def.Isolation == "worktree" && !isolated {
@@ -1458,12 +1467,14 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 			epoch:        epoch,
 			mcpServers:   inlineMCP,
 			mcpSource:    def.Source,
+			isolated:     isolated,
 		})
 		child.isFork = hdr.AgentType == "fork"
 		req := SubagentRequest{ID: taskId, Description: hdr.Description, Type: hdr.AgentType}
 		child.SetInteractiveCallbacks(a.subagentConfirmFunc(ctx, req, child), nil, nil)
+		child.restoreWorktree(ctx, hdr.Worktree)
 
-		sys, _ := child.applyChildFraming(ctx, workspace, mode, isolated, hdr.AgentType == "fork", def)
+		sys, _ := child.applyChildFraming(ctx, child.cwd(), mode, isolated, hdr.AgentType == "fork", def)
 		// Revive as a hibernated shell: the transcript stays on disk until the
 		// child is viewed or prompted, so resuming a many-children session is
 		// cheap on memory.

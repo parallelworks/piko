@@ -19,7 +19,7 @@ type Capability int
 const (
 	// CapRead covers read-only and planning tools.
 	CapRead Capability = iota
-	// CapEdit covers file-mutating tools (WriteFile, EditFile, NotebookEdit).
+	// CapEdit covers file-mutating tools (WriteFile, EditFile, NotebookEdit) and the worktree tools, which create, move and remove checkouts.
 	CapEdit
 	// CapBash covers tools that execute shell commands.
 	CapBash
@@ -39,7 +39,7 @@ func CapabilityFor(tool string) Capability {
 	switch {
 	case strings.HasPrefix(tool, MCPToolPrefix):
 		return CapMCP
-	case tool == "WriteFile" || tool == "EditFile" || tool == "NotebookEdit":
+	case tool == "WriteFile" || tool == "EditFile" || tool == "NotebookEdit" || tool == "EnterWorktree" || tool == "ExitWorktree":
 		return CapEdit
 	case tool == "Bash":
 		return CapBash

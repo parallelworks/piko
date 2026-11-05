@@ -65,6 +65,8 @@ type AgentRunner interface {
 	// level when reported, and active=false when the configured level was
 	// dropped rather than applied.
 	EffectiveEffort() (level string, active bool)
+	// WorktreeDir is where the session works in the worktree it moved into, "" while it works where it launched.
+	WorktreeDir() string
 	UsageStatusLine() string
 	// UsageTokens returns cumulative input and output token counts for the
 	// live activity indicator's ↑/↓ display.

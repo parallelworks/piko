@@ -515,6 +515,8 @@ func (r *ClientRunner) EffectiveEffort() (string, bool) {
 	return s.EffectiveEffort, s.EffortActive
 }
 
+func (r *ClientRunner) WorktreeDir() string { return r.snapshotState().Worktree }
+
 func (r *ClientRunner) Allocation() string { return r.snapshotState().Allocation }
 
 func (r *ClientRunner) EffectiveAllocation() string {

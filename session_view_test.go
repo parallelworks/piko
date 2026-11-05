@@ -208,25 +208,6 @@ func TestCreateSessionInWorktree(t *testing.T) {
 	}
 }
 
-func TestDefaultBranchRefIgnoresTheCheckedOutBranch(t *testing.T) {
-	repo := t.TempDir()
-	for _, args := range [][]string{
-		{"init", "-q", "-b", "main"},
-		{"commit", "-q", "--allow-empty", "-m", "init"},
-		{"checkout", "-q", "-b", "feature"},
-		{"commit", "-q", "--allow-empty", "-m", "wip"},
-	} {
-		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", repo}, args...)...)
-		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v %s", args, err, out)
-		}
-	}
-	if ref, ok := defaultBranchRef(t.Context(), repo); !ok || ref != "refs/heads/main" {
-		t.Fatalf("default branch = %q %v, want refs/heads/main", ref, ok)
-	}
-}
-
 func TestListingCarriesTokensAndLastError(t *testing.T) {
 	s, srv := newTestServer(t)
 	const id = "20240101-000000-gggg"

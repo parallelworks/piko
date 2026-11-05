@@ -182,6 +182,14 @@ func FileChangedInput(filePath, changeType, toolName string) Input {
 	}}
 }
 
+func WorktreeCreateInput(name string) Input {
+	return Input{Fields: map[string]any{"name": name}}
+}
+
+func WorktreeRemoveInput(worktreePath string) Input {
+	return Input{Fields: map[string]any{"worktree_path": worktreePath}}
+}
+
 func InstructionsLoadedInput(filePath, loadReason string) Input {
 	return Input{MatchValue: filePath, Fields: map[string]any{
 		"file_path":   filePath,
@@ -194,7 +202,7 @@ func (d Deps) envelope(ev Event, in Input) ([]byte, error) {
 	fields := map[string]any{
 		"session_id":      d.SessionID,
 		"transcript_path": d.TranscriptPath,
-		"cwd":             d.Workspace,
+		"cwd":             d.cwd(),
 		"hook_event_name": string(ev),
 	}
 	if d.PermissionMode != nil {

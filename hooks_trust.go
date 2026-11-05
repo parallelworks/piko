@@ -89,10 +89,16 @@ func projectHooksFingerprint(layers []hooks.Layer) string {
 }
 
 // gateProjectHooks strips project-layer hooks unless the user has trusted the
-// current config; a warning tells them how to review and enable.
-func gateProjectHooks(workspace string, layers []hooks.Layer) ([]hooks.Layer, []hooks.Warning) {
+// current config; a warning tells them how to review and enable. In a
+// worktree of the checkout at launch, hooks trusted there stay trusted while
+// they are the same.
+func gateProjectHooks(workspace, launch string, layers []hooks.Layer) ([]hooks.Layer, []hooks.Warning) {
 	fp := projectHooksFingerprint(layers)
-	if fp == "" || (fp != unmarshalableFingerprint && fp == loadHooksTrust().Workspaces[workspace]) {
+	trust := loadHooksTrust().Workspaces
+	if fp == "" || (fp != unmarshalableFingerprint && fp == trust[workspace]) {
+		return layers, nil
+	}
+	if launch != workspace && fp != unmarshalableFingerprint && projectHooksFingerprint(rebaseHookLayers(layers, workspace, launch)) == trust[launch] {
 		return layers, nil
 	}
 	var kept []hooks.Layer
@@ -111,8 +117,8 @@ func gateProjectHooks(workspace string, layers []hooks.Layer) ([]hooks.Layer, []
 // untrustedProjectBindings lists the gated project hooks so /hooks can show
 // what /hooks trust would enable. It takes the caller's layer snapshot so the
 // listing and the recorded reviewed-fingerprint describe the same bytes.
-func untrustedProjectBindings(workspace string, layers []hooks.Layer) []hooks.BindingInfo {
-	if _, warns := gateProjectHooks(workspace, layers); len(warns) == 0 {
+func untrustedProjectBindings(workspace, launch string, layers []hooks.Layer) []hooks.BindingInfo {
+	if _, warns := gateProjectHooks(workspace, launch, layers); len(warns) == 0 {
 		return nil
 	}
 	var project []hooks.Layer

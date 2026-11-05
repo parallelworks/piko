@@ -28,7 +28,7 @@ func runCommand(ctx context.Context, deps Deps, def HookDef, payload []byte) exe
 	} else {
 		cmd = exec.CommandContext(ctx, "bash", "-c", def.Command)
 	}
-	cmd.Dir = deps.Workspace
+	cmd.Dir = deps.cwd()
 	cmd.Stdin = bytes.NewReader(payload)
 	base := os.Environ()
 	if deps.Env != nil {

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -194,8 +195,8 @@ func (m FSModel) footerPlace() string {
 	if model != "" {
 		parts = append(parts, lipgloss.NewStyle().Foreground(modelInk).Render(model))
 	}
-	if m.sessionWorkspace != "" {
-		parts = append(parts, lipgloss.NewStyle().Foreground(pathInk).Render(homePath(m.sessionWorkspace)))
+	if place := cmp.Or(m.agent.WorktreeDir(), m.sessionWorkspace); place != "" {
+		parts = append(parts, lipgloss.NewStyle().Foreground(pathInk).Render(homePath(place)))
 	}
 	if len(parts) == 0 {
 		return ""

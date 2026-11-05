@@ -58,7 +58,7 @@ type Agent struct {
 	appliedEffort string     // the gateway's applied-effort report for the last turn
 	summaryDenied bool
 	allocation    string
-	workspace     string
+	workspace     string // where the session launched; cwd() is where it works
 	addDirs       []string
 	notebook      *serverapi.NotebookPairing
 	mainAgent     string
@@ -66,6 +66,15 @@ type Agent struct {
 	messages      []parallelworks.ChatMessage
 	tools         *ToolRegistry
 	engine        *permissions.Engine
+	// worktree is the worktree the agent entered, read without a lock by request and UI goroutines; worktreeMu serializes entering and leaving it.
+	worktree   atomic.Pointer[activeWorktree]
+	worktreeMu sync.Mutex
+	// worktreeNotice is what resuming said about a worktree the session couldn't return to, until the daemon shows it.
+	worktreeNotice string
+	// spawnIsolation is what kept a subagent's spawner out of a checkout it left, which holds for the subagent too.
+	spawnIsolation *worktreeIsolation
+	// isolatedChild marks a subagent that runs in a worktree of its own, which it has no ExitWorktree to leave.
+	isolatedChild bool
 	// modeNotice is a permission-mode change waiting to be announced on the next
 	// user message; the TUI writes it, the turn goroutine takes it.
 	modeNotice atomic.Pointer[string]
@@ -149,6 +158,8 @@ type Agent struct {
 	// defsWorkspace is the workspace only when its definition files are trusted;
 	// kept so /skills reload re-scans commands and skills under the same approval.
 	defsWorkspace string
+	// worktreeDefs are the folders followProjectConfig last read skills, commands and agent types from, once a worktree moved them.
+	worktreeDefs [3]string
 
 	mcpManager       *mcpclient.Manager              // nil when no MCP servers are configured
 	mcpMu            sync.Mutex                      // guards mcpTools, mcpPrompts, mcpStatus, and the tools-registry swap
@@ -364,6 +375,8 @@ type AgentConfig struct {
 	LogCtx            context.Context // carries the logger for what the agent cannot hand to a daemon
 
 	approvedReadDirs *approvedDirectories
+	spawnIsolation   *worktreeIsolation
+	isolatedChild    bool
 
 	// MaxConcurrentSubagents bounds simultaneous subagent tasks; 0 = default (10).
 	MaxConcurrentSubagents int
@@ -422,6 +435,8 @@ func NewAgent(cfg AgentConfig) *Agent {
 		disableToolsCfg:        cfg.DisableTools,
 		disableTask:            cfg.DisableTask || cfg.SubagentDepth >= maxDepth,
 		depth:                  cfg.SubagentDepth,
+		spawnIsolation:         cfg.spawnIsolation,
+		isolatedChild:          cfg.isolatedChild,
 		maxSubagentDepth:       maxDepth,
 		subagentMaxTurns:       cfg.SubagentMaxTurns,
 		subagentTimeoutMinutes: cfg.SubagentTimeoutMinutes,
@@ -538,6 +553,8 @@ func NewAgent(cfg AgentConfig) *Agent {
 		Checkpoints:       a.checkpoints,
 		Schedules:         a.schedules,
 		Goals:             a.goalTools(),
+		Worktrees:         a.worktreeTools(),
+		Isolation:         a.isolation(),
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
 			return a.runSubagent(ctx, req)
 		},
@@ -3017,7 +3034,7 @@ func (a *Agent) SubagentConcurrency() int {
 // SubagentModel returns the default model for delegated tasks; empty means
 // children inherit the session's model.
 func (a *Agent) SubagentModel() string {
-	return LoadSettings(a.subagentRoot().workspace).SubagentModel
+	return LoadSettings(a.subagentRoot().cwd()).SubagentModel
 }
 
 // SetSubagentModel persists the default model for delegated tasks. Empty
@@ -3387,13 +3404,13 @@ func (a *Agent) PermissionRules() []permissions.Rule {
 // ReloadPermissionRules re-reads the settings files' rules; the session's --allowedTools rules stay.
 func (a *Agent) ReloadPermissionRules() {
 	// An edit nobody has answered for is the launch prompt's to settle; until then the rules the session was trusted with stay.
-	if !settings.LoadCode().WorkspaceTrustDecided(a.workspace) {
+	if !settings.LoadCode().WorkspaceTrustDecided(a.cwd()) {
 		return
 	}
 	root := a.subagentRoot()
 	root.rulesMu.Lock()
 	defer root.rulesMu.Unlock()
-	rules := LoadPermissionRules(a.workspace)
+	rules := LoadPermissionRules(a.cwd())
 	for _, r := range a.PermissionRules() {
 		if r.Source == permissions.SourceCLI {
 			rules = append(rules, r)
@@ -3560,7 +3577,7 @@ func (a *Agent) AddPermissionRule(ctx context.Context, kind permissions.RuleKind
 	root.rulesMu.Lock()
 	defer root.rulesMu.Unlock()
 	if a.depth == 0 {
-		if err := updateSavedRules(ctx, a.workspace, source, kind, func(saved []string) []string {
+		if err := updateSavedRules(ctx, a.cwd(), source, kind, func(saved []string) []string {
 			if slices.ContainsFunc(saved, sameRule(rule)) {
 				return saved
 			}
@@ -3595,7 +3612,7 @@ func (a *Agent) RemovePermissionRule(ctx context.Context, kind permissions.RuleK
 	var errs []error
 	for _, source := range sources {
 		if a.depth == 0 {
-			if err := updateSavedRules(ctx, a.workspace, source, kind, removeRule(rule)); err != nil {
+			if err := updateSavedRules(ctx, a.cwd(), source, kind, removeRule(rule)); err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -3621,7 +3638,7 @@ func (a *Agent) notifyRulesChange(kind permissions.RuleKind, oldRule, newRule st
 
 // AttributionEnabled reports whether pw code appends its co-authored-by trailer.
 func (a *Agent) AttributionEnabled() bool {
-	return LoadSettings(a.workspace).AttributionEnabled()
+	return LoadSettings(a.cwd()).AttributionEnabled()
 }
 
 // SetAttribution persists the co-authored-by preference and rebuilds the system
@@ -3634,7 +3651,7 @@ func (a *Agent) SetAttribution(ctx context.Context, enabled bool) {
 // AutoScrollEnabled reports whether the full-screen transcript follows new
 // output. It defaults to true when unset.
 func (a *Agent) AutoScrollEnabled() bool {
-	return LoadSettings(a.workspace).AutoScrollEnabled()
+	return LoadSettings(a.cwd()).AutoScrollEnabled()
 }
 
 // SetAutoScroll persists the auto-scroll (follow) preference.
@@ -3644,7 +3661,7 @@ func (a *Agent) SetAutoScroll(enabled bool) {
 
 // MouseClicksEnabled reports whether mouse clicks act on the full-screen UI.
 func (a *Agent) MouseClicksEnabled() bool {
-	return LoadSettings(a.workspace).MouseClicksEnabled()
+	return LoadSettings(a.cwd()).MouseClicksEnabled()
 }
 
 // SetMouseClicks persists the mouse-click preference.
@@ -3655,7 +3672,7 @@ func (a *Agent) SetMouseClicks(enabled bool) {
 // ReduceMotionEnabled reports whether spinner animation is suppressed. It
 // defaults to false when unset.
 func (a *Agent) ReduceMotionEnabled() bool {
-	return LoadSettings(a.workspace).ReduceMotionEnabled()
+	return LoadSettings(a.cwd()).ReduceMotionEnabled()
 }
 
 // SetReduceMotion persists the reduce-motion preference.
@@ -3681,7 +3698,7 @@ func (a *Agent) rebuildSystemPrompt(ctx context.Context) {
 func (a *Agent) systemPrompt(ctx context.Context) string {
 	prompt := a.fixedSystemPrompt
 	if prompt == "" {
-		prompt = buildSystemPrompt(ctx, a.projectInstructions(ctx, a.workspace), a.workspace, a.engine.Mode(), a.planPathForPrompt(), a.currentTools(), a.skillsSnapshot(), a.ToolsEffectivelyDisabled()) + a.promptSuffix()
+		prompt = buildSystemPrompt(ctx, a.projectInstructions(ctx, a.cwd()), a.cwd(), a.engine.Mode(), a.planPathForPrompt(), a.currentTools(), a.skillsSnapshot(), a.ToolsEffectivelyDisabled()) + a.promptSuffix()
 	}
 	return prompt
 }
@@ -3762,7 +3779,7 @@ func (a *Agent) rebuildTools() {
 	defer a.mcpMu.Unlock()
 	approvePlan, savePlan := a.planToolHooks()
 	a.tools = NewToolRegistry(ToolRegistryConfig{
-		Workspace:         a.workspace,
+		Workspace:         a.cwd(),
 		Engine:            a.engine,
 		ConfirmDangerous:  a.confirm,
 		AutoReview:        a.autoReview,
@@ -3783,7 +3800,7 @@ func (a *Agent) rebuildTools() {
 		SessionFiles:      a.ownsSavedPaste,
 		DisableTask:       a.taskDisabled(),
 		ChildrenNestable:  a.childrenCanNest(),
-		AgentTypes:        a.agentDefs,
+		AgentTypes:        a.agentDefsSnapshot(),
 		OnlyTools:         a.onlyTools,
 		DenyTools:         a.denyTools,
 		SendToMain:        a.sendToMain,
@@ -3794,6 +3811,8 @@ func (a *Agent) rebuildTools() {
 		Checkpoints:       a.checkpoints,
 		Schedules:         a.schedules,
 		Goals:             a.goalTools(),
+		Worktrees:         a.worktreeTools(),
+		Isolation:         a.isolation(),
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
 			return a.runSubagent(ctx, req)
 		},
@@ -4437,7 +4456,7 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 				// Resolved here, not in the TUI: the event only has to reach a buffered
 				// channel, which this turn's own write outruns, and a deletion's hunk can
 				// only be found while the file is still pre-edit.
-				send(AgentStreamEvent{Type: "tool_start", Name: name, Args: args, CallID: callID, StartLine: serverapi.DiffStartLine(a.workspace, name, args)})
+				send(AgentStreamEvent{Type: "tool_start", Name: name, Args: args, CallID: callID, StartLine: serverapi.DiffStartLine(a.cwd(), name, args)})
 			},
 			onToolImages: func(images []ImageAttachment) {
 				if previews := imagePreviews(images); len(previews) > 0 {
@@ -4821,6 +4840,7 @@ func (a *Agent) sessionHeaderLocked() *Session {
 	a.session.Model = a.Model()
 	a.session.ClaudeAccount = a.ClaudeAccount()
 	a.session.Workspace = a.workspace
+	a.session.Worktree = a.worktreeRecord()
 	a.session.NoTools = a.disableToolsCfg
 	a.session.Notebook = a.notebook
 	a.session.MainAgent = a.mainAgent
@@ -4968,6 +4988,8 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 	a.switchSession(session.Id)
 	a.restoreDecisions(session)
 	a.restoreProjectInstructions(session)
+	// Ahead of the header and the children: a header save would drop the record, and a child revives where the session works.
+	a.restoreWorktree(ctx, session.Worktree)
 	// Restart the adopted session's retention clock: nothing else writes the
 	// file until the first new turn, and a sweep must not see a stale mtime.
 	TouchSession(session.Id)
@@ -4981,7 +5003,7 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 	}
 	a.SeedSessionHeader(session)
 	a.setToolsDisabled(a.disableToolsCfg)
-	sys := parallelworks.ChatMessage{Role: "system", Content: buildSystemPrompt(ctx, a.projectInstructions(ctx, a.workspace), a.workspace, a.engine.Mode(), a.planPathForPrompt(), a.currentTools(), skills, a.ToolsEffectivelyDisabled()) + a.promptSuffix()}
+	sys := parallelworks.ChatMessage{Role: "system", Content: buildSystemPrompt(ctx, a.projectInstructions(ctx, a.cwd()), a.cwd(), a.engine.Mode(), a.planPathForPrompt(), a.currentTools(), skills, a.ToolsEffectivelyDisabled()) + a.promptSuffix()}
 	a.messagesMu.Lock()
 	a.messages = append([]parallelworks.ChatMessage{sys}, messages...)
 	a.messagesMu.Unlock()
@@ -5311,7 +5333,7 @@ func (a *Agent) runShortcut(ctx context.Context, command string, run shortcutRun
 	defer cancel()
 	task := a.shellTasks.newTask(command, "")
 	moved, stopMoving := a.shortcutMover(run.client)
-	output, cause, err := a.shellTasks.foreground(runCtx, task, a.workspace, run.shell, nil, foregroundHooks{byUser: moved, watch: run.watch})
+	output, cause, err := a.shellTasks.foreground(runCtx, task, a.cwd(), run.shell, nil, foregroundHooks{byUser: moved, watch: run.watch})
 	stopMoving()
 	if err != nil {
 		return shortcutResult{output: output}, fmt.Errorf("%w: %w", errSessionClosed, err)
@@ -5439,7 +5461,7 @@ func innerTag(text, tag string) (string, bool) {
 // walked once and cached to keep typing responsive.
 func (a *Agent) SearchFiles(query string) []string {
 	if isPathLikeQuery(query) {
-		return listPathCompletions(query, a.workspace)
+		return listPathCompletions(query, a.cwd())
 	}
 	return RankFiles(a.workspaceFiles(), query, 12)
 }
@@ -5453,13 +5475,17 @@ func (a *Agent) workspaceFiles() []string {
 	defer a.fileListMu.Unlock()
 	if a.fileListAt.IsZero() {
 		a.fileListAt = time.Now()
-		a.fileList = ListWorkspaceFiles(a.workspace)
+		a.fileList = ListWorkspaceFiles(a.cwd())
 	} else if time.Since(a.fileListAt) > fileListTTL {
-		a.fileListAt = time.Now()
+		walkedAt := time.Now()
+		a.fileListAt = walkedAt
 		go func() {
-			files := ListWorkspaceFiles(a.workspace)
+			files := ListWorkspaceFiles(a.cwd())
 			a.fileListMu.Lock()
-			a.fileList = files
+			// A move to or from a worktree since the walk started resets the list, which this walk must not refill.
+			if a.fileListAt.Equal(walkedAt) {
+				a.fileList = files
+			}
 			a.fileListMu.Unlock()
 		}()
 	}
@@ -5645,6 +5671,7 @@ func (a *Agent) resolveFileRefs(prompt string) (string, []ImageAttachment) {
 	b.WriteString(prompt)
 	var images []ImageAttachment
 	seen := map[string]bool{}
+	cwd := a.cwd()
 	for field := range strings.FieldsSeq(prompt) {
 		if !strings.HasPrefix(field, "@") || len(field) == 1 {
 			continue
@@ -5664,8 +5691,8 @@ func (a *Agent) resolveFileRefs(prompt string) (string, []ImageAttachment) {
 			continue
 		}
 
-		full := resolveWorkspacePath(a.workspace, ref)
-		if rel, err := filepath.Rel(a.workspace, full); err != nil || strings.HasPrefix(rel, "..") {
+		full := resolveWorkspacePath(cwd, ref)
+		if rel, err := filepath.Rel(cwd, full); err != nil || strings.HasPrefix(rel, "..") {
 			continue // outside the workspace
 		}
 		data, err := os.ReadFile(full)
@@ -5725,7 +5752,7 @@ func (a *Agent) resolveTurnFileRefs(prompt, typed string, activation SessionSkil
 // The mime is taken from the fitted bytes since FitImage re-encodes oversized
 // images to PNG.
 func (a *Agent) loadImageRef(ref string) (ImageAttachment, bool) {
-	img, ok := readFittedImage(resolveWorkspacePath(a.workspace, ref))
+	img, ok := readFittedImage(resolveWorkspacePath(a.cwd(), ref))
 	if !ok {
 		return ImageAttachment{}, false
 	}
@@ -5833,7 +5860,7 @@ func (a *Agent) ResolveScheduledPrompt(ctx context.Context, name, args, original
 		return a.stageForkedSkill(s, args, false)
 	}
 	a.applySkillEffort(s, a.skillRuntime.IsTrusted(s))
-	prompt, activated := prepareSkillInvocation(ctx, a.engine, a.workspace, a.disableSkillShell, a.skillRuntime, s, args, "")
+	prompt, activated := prepareSkillInvocation(ctx, a.engine, a.cwd(), a.disableSkillShell, a.skillRuntime, s, args, "")
 	if !activated && prompt == "" {
 		return original
 	}
@@ -5878,7 +5905,7 @@ func (a *Agent) ResolveSkill(ctx context.Context, name, args string) (string, bo
 		return a.stageForkedSkill(s, skillArgs, true), true
 	}
 	a.applySkillEffort(s, a.skillRuntime.IsTrusted(s))
-	prompt, _ := prepareSkillInvocation(ctx, a.engine, a.workspace, a.disableSkillShell, a.skillRuntime, s, skillArgs, slashInvocationText(s.Name, args))
+	prompt, _ := prepareSkillInvocation(ctx, a.engine, a.cwd(), a.disableSkillShell, a.skillRuntime, s, skillArgs, slashInvocationText(s.Name, args))
 	return prompt, true
 }
 
@@ -5901,7 +5928,7 @@ func (a *Agent) ResolveCustomCommand(ctx context.Context, name, args string) (st
 	if args != "" && !fullArgsConsumed {
 		prompt += "\n\nARGUMENTS: " + args
 	}
-	prompt = expandSkillInvocation(ctx, a.engine, a.workspace, a.disableSkillShell, trusted, cmd.AllowedTools, prompt)
+	prompt = expandSkillInvocation(ctx, a.engine, a.cwd(), a.disableSkillShell, trusted, cmd.AllowedTools, prompt)
 	if !trusted && (len(cmd.AllowedTools) > 0 || declaresShellInjections(cmd.Body)) {
 		prompt = fmt.Sprintf("[Command %q (%s) is untrusted. Its prompt was loaded, but allowed-tools and dynamic shell execution are disabled. Run /skills trust %s to enable them.]\n\n%s", cmd.Name, cmd.Source, cmd.Name, prompt)
 	}
@@ -5996,9 +6023,10 @@ func (a *Agent) ValidateSlashPrompt(name, args string) error {
 func (a *Agent) ReloadSkills(ctx context.Context) string {
 	target := a.subagentRoot()
 	defsWorkspace := target.defsWorkspaceSnapshot()
-	skills, diags := LoadSkillsWithDiagnostics(defsWorkspace)
+	skillsDir, commandsDir, _ := target.definitionDirs()
+	skills, diags := LoadSkillsWithDiagnostics(skillsDir)
 	applySavedDisabledSkills(skills)
-	commands := LoadCustomCommands(ctx, defsWorkspace)
+	commands := LoadCustomCommands(ctx, commandsDir)
 	target.replaceSkillState(skills, commands, diags, defsWorkspace)
 	for _, current := range target.skillStateAgents() {
 		records := current.skillRuntime.ActiveRecords()

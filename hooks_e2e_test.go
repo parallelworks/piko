@@ -149,7 +149,7 @@ func TestHooksProjectHooksInertUntilTrusted(t *testing.T) {
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("untrusted project hook executed")
 	}
-	if got := untrustedProjectBindings(ws, LoadHookLayers(ws)); len(got) != 1 {
+	if got := untrustedProjectBindings(ws, ws, LoadHookLayers(ws)); len(got) != 1 {
 		t.Errorf("untrusted hooks should be listable for /hooks, got %+v", got)
 	}
 

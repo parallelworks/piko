@@ -105,6 +105,7 @@ func (c *childRunner) Effort() string                     { return c.root.Effort
 func (c *childRunner) SetEffort(effort string)            { c.root.SetEffort(effort) }
 func (c *childRunner) SupportedEfforts() []string         { return c.root.SupportedEfforts() }
 func (c *childRunner) EffectiveEffort() (string, bool)    { return c.root.EffectiveEffort() }
+func (c *childRunner) WorktreeDir() string                { return c.root.WorktreeDir() }
 func (c *childRunner) Allocation() string                 { return c.root.Allocation() }
 func (c *childRunner) EffectiveAllocation() string        { return c.root.EffectiveAllocation() }
 func (c *childRunner) SetAllocation(allocation string)    { c.root.SetAllocation(allocation) }

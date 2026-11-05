@@ -1,0 +1,725 @@
+package code
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/internal/env"
+	"github.com/parallelworks/core/cmd/cli/settings"
+)
+
+// SessionWorktree is the worktree EnterWorktree moved a session or subagent into.
+type SessionWorktree struct {
+	// Root is the worktree's checkout root and Dir the directory in it the agent works in.
+	Root string `json:"root"`
+	Dir  string `json:"dir"`
+	// Name is set for a worktree EnterWorktree created or reopened by name, which ExitWorktree may remove. Branch is the
+	// branch git made for it and Base the commit that branch started from; Hook marks one a WorktreeCreate hook made.
+	Name   string `json:"name,omitempty"`
+	Branch string `json:"branch,omitempty"`
+	Base   string `json:"base,omitempty"`
+	Hook   bool   `json:"hook,omitempty"`
+}
+
+// activeWorktree is the agent's worktree with the checkouts it must stay out of while it works there.
+type activeWorktree struct {
+	SessionWorktree
+	mains []string
+}
+
+func (w *activeWorktree) isolation() *worktreeIsolation {
+	return &worktreeIsolation{root: w.Root, mains: w.mains}
+}
+
+// worktreeIsolation keeps an agent that entered a worktree out of the checkouts it left.
+type worktreeIsolation struct {
+	root  string
+	mains []string
+}
+
+func (iso *worktreeIsolation) blocks(path string) bool {
+	if iso == nil || path == "" {
+		return false
+	}
+	p := canonicalizeAncestor(path)
+	return underAnyRoot(p, iso.mains) && !underRoot(p, iso.root)
+}
+
+// refuseWrite is the file tools' refusal for a write into a checkout the session left.
+func (iso *worktreeIsolation) refuseWrite(path string) string {
+	if !iso.blocks(path) {
+		return ""
+	}
+	return fmt.Sprintf("Error: %s is in the main checkout, and this session works in the worktree at %s. Edit the worktree's copy, or leave the worktree with ExitWorktree first.", path, iso.root)
+}
+
+// refuseShell says why a command can't run: it runs in, moves to or points git at a checkout the session left, or
+// pw code can't tell from its text where it moves or what it runs. Which files a command writes is left to the
+// permission mode.
+func (iso *worktreeIsolation) refuseShell(command string, env map[string]string, workdir string) string {
+	if iso == nil {
+		return ""
+	}
+	if iso.blocks(workdir) {
+		return fmt.Sprintf("the command would run in the main checkout %s, and this session works in the worktree at %s. Run it in the worktree, or leave the worktree with ExitWorktree first.", workdir, iso.root)
+	}
+	read := shellPaths(command, workdir, env)
+	if read.opaque != "" {
+		return fmt.Sprintf("pw code can't verify that this command keeps git inside the worktree at %s: %s. Split it into plain, separate commands whose names and git options are spelled out, run from the worktree.", iso.root, read.opaque)
+	}
+	for _, dir := range read.dirs[1:] {
+		if iso.blocks(dir) {
+			return fmt.Sprintf("the command changes to %s in the main checkout, and this session works in the worktree at %s.", dir, iso.root)
+		}
+	}
+	for _, dir := range read.gitDirs {
+		if iso.blocks(dir) {
+			return fmt.Sprintf("the command points git at %s in the main checkout, and this session works in the worktree at %s.", dir, iso.root)
+		}
+	}
+	if read.unknownDir {
+		return fmt.Sprintf("the command changes to a directory pw code can't read before it runs, which could be the main checkout this session left for the worktree at %s. Set workdir instead.", iso.root)
+	}
+	return ""
+}
+
+// worktreeHost moves an agent between where it started and a worktree.
+type worktreeHost interface {
+	enterWorktree(ctx context.Context, name, path string) (string, error)
+	exitWorktree(ctx context.Context, action string, discard bool) (string, error)
+	// entersOnly is set for a subagent, which can enter a worktree under .agents/worktrees but not create one.
+	entersOnly() bool
+	leavesWorktrees() bool
+}
+
+func (a *Agent) entersOnly() bool { return a.depth > 0 }
+
+// worktreeChangedMsg tells the daemon the session's directory moved, so its state shows the new one.
+type worktreeChangedMsg struct{}
+
+const (
+	worktreeBranchPrefix = "worktree-"
+	maxWorktreeName      = 64
+	enterWorktreeReason  = "moves the session's working directory, write access and project configuration to a worktree outside .agents/worktrees"
+	// A fresh worktree fetches the remote's default branch when the repository went this long without a fetch, for at most worktreeFetchTimeout.
+	worktreeFetchInterval = 24 * time.Hour
+	worktreeFetchTimeout  = 5 * time.Second
+)
+
+var worktreeNameSegment = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+func validateWorktreeName(name string) error {
+	if len(name) > maxWorktreeName {
+		return fmt.Errorf("worktree name is longer than %d characters", maxWorktreeName)
+	}
+	for seg := range strings.SplitSeq(name, "/") {
+		if seg == "." || seg == ".." || !worktreeNameSegment.MatchString(seg) {
+			return fmt.Errorf("worktree name %q: each /-separated part may hold only letters, digits, dots, underscores and dashes", name)
+		}
+	}
+	return nil
+}
+
+func randomWorktreeName() (string, error) {
+	b := make([]byte, 3)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return "wt-" + hex.EncodeToString(b), nil
+}
+
+// cwd is where the agent works: the worktree it entered, or the directory it started in.
+func (a *Agent) cwd() string {
+	if wt := a.worktree.Load(); wt != nil {
+		return wt.Dir
+	}
+	return a.workspace
+}
+
+// WorktreeDir is the session's directory in the worktree it entered, or "" while it works where it launched.
+func (a *Agent) WorktreeDir() string {
+	if wt := a.worktree.Load(); wt != nil {
+		return wt.Dir
+	}
+	return ""
+}
+
+func (a *Agent) worktreeRecord() *SessionWorktree {
+	if wt := a.worktree.Load(); wt != nil {
+		rec := wt.SessionWorktree
+		return &rec
+	}
+	return nil
+}
+
+// isolation is what keeps this agent out of the checkouts it left: its own while it works in a worktree it entered,
+// else whatever held where it was spawned.
+func (a *Agent) isolation() *worktreeIsolation {
+	if wt := a.worktree.Load(); wt != nil {
+		return wt.isolation()
+	}
+	return a.spawnIsolation
+}
+
+// worktreeTools hosts EnterWorktree and ExitWorktree, for an agent with a session to record where it works.
+func (a *Agent) worktreeTools() worktreeHost {
+	if a.sessionId == "" {
+		return nil
+	}
+	return a
+}
+
+// leavesWorktrees reports whether the agent gets ExitWorktree: all but a subagent isolated in a worktree of its own.
+func (a *Agent) leavesWorktrees() bool {
+	return a.depth == 0 || !a.isolatedChild
+}
+
+// mainCheckoutRoot is the root of the main checkout of dir's repository, which its linked worktrees hang off, or ""
+// outside git.
+func mainCheckoutRoot(ctx context.Context, dir string) string {
+	if common, err := runGitCmd(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil {
+		if common = strings.TrimSpace(common); filepath.Base(common) == ".git" {
+			return canonicalizePath(filepath.Dir(common))
+		}
+	}
+	if root := gitRoot(ctx, dir); root != "" {
+		return canonicalizePath(root)
+	}
+	return ""
+}
+
+// managedWorktreesDir is where EnterWorktree makes worktrees: .agents/worktrees in the main checkout of dir's
+// repository.
+func managedWorktreesDir(ctx context.Context, dir string) string {
+	if root := mainCheckoutRoot(ctx, dir); root != "" {
+		return filepath.Join(root, ".agents", "worktrees")
+	}
+	return ""
+}
+
+// worktreeMains are the checkouts an agent in a worktree stays out of: the repository it started in and, when that is
+// itself a linked worktree, the main checkout it links to. Outside git it is the directory it started in.
+func worktreeMains(ctx context.Context, start string) []string {
+	var mains []string
+	for _, dir := range []string{gitRoot(ctx, start), mainCheckoutRoot(ctx, start)} {
+		if dir == "" {
+			continue
+		}
+		if dir = canonicalizePath(dir); !slices.Contains(mains, dir) {
+			mains = append(mains, dir)
+		}
+	}
+	if len(mains) == 0 {
+		mains = append(mains, canonicalizePath(start))
+	}
+	return mains
+}
+
+func isDirectory(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+func listWorktrees(ctx context.Context, dir string) []string {
+	out, err := runGitCmd(ctx, dir, "worktree", "list", "--porcelain")
+	if err != nil {
+		return nil
+	}
+	var roots []string
+	for line := range strings.SplitSeq(out, "\n") {
+		if p, ok := strings.CutPrefix(line, "worktree "); ok {
+			roots = append(roots, canonicalizePath(p))
+		}
+	}
+	return roots
+}
+
+// symlinkBelow is the first symlink path runs through inside root, or "": a symlink committed to the repository
+// could aim a worktree outside it.
+func symlinkBelow(root, path string) string {
+	if root == "" || !filepath.IsAbs(path) {
+		return ""
+	}
+	cur := filepath.VolumeName(path) + string(filepath.Separator)
+	rest := strings.TrimPrefix(filepath.Clean(path), cur)
+	for part := range strings.SplitSeq(rest, string(filepath.Separator)) {
+		if part == "" {
+			continue
+		}
+		next := filepath.Join(cur, part)
+		info, err := os.Lstat(next)
+		if err != nil {
+			return ""
+		}
+		if info.Mode()&os.ModeSymlink != 0 && underRoot(canonicalizePath(cur), root) {
+			return next
+		}
+		cur = next
+	}
+	return ""
+}
+
+func (a *Agent) enterWorktree(ctx context.Context, name, path string) (string, error) {
+	if name != "" && path != "" {
+		return "", errors.New("name and path are mutually exclusive")
+	}
+	if a.depth > 0 && path == "" {
+		return "Error: a subagent can't create a worktree. Enter one that already exists under .agents/worktrees with path.", nil
+	}
+	a.worktreeMu.Lock()
+	defer a.worktreeMu.Unlock()
+	current := a.worktree.Load()
+	if path != "" {
+		next, msg, err := a.existingWorktree(ctx, path, current)
+		if next == nil {
+			return msg, err
+		}
+		a.switchWorktree(ctx, next)
+		return fmt.Sprintf("Switched to the worktree at %s; work continues in %s. Use ExitWorktree with action \"keep\" to return to %s.", next.Root, next.Dir, a.workspace), nil
+	}
+	if current != nil {
+		return fmt.Sprintf("Error: this session already works in the worktree at %s. Switch to another with path, or leave this one with ExitWorktree before creating a new one.", current.Root), nil
+	}
+	next, reopened, err := a.createWorktree(ctx, name)
+	if err != nil {
+		return "Error: " + err.Error(), nil
+	}
+	a.switchWorktree(ctx, next)
+	switch {
+	case next.Hook:
+		return fmt.Sprintf("The WorktreeCreate hook created the worktree at %s, and the session now works in it. Use ExitWorktree to leave it.", next.Root), nil
+	case reopened:
+		return fmt.Sprintf("Reopened the existing worktree at %s, and the session now works in it. Use ExitWorktree to leave it.", next.Root), nil
+	}
+	return fmt.Sprintf("Created worktree at %s on branch %s. The session now works in the worktree. Use ExitWorktree to leave it.", next.Root, next.Branch), nil
+}
+
+// createWorktree makes the named worktree: with the WorktreeCreate hooks when there are any, else with git. A git
+// worktree of that name that already exists is reopened.
+func (a *Agent) createWorktree(ctx context.Context, name string) (*activeWorktree, bool, error) {
+	if name == "" {
+		generated, err := randomWorktreeName()
+		if err != nil {
+			return nil, false, err
+		}
+		name = generated
+	} else if err := validateWorktreeName(name); err != nil {
+		return nil, false, err
+	}
+	if a.hooks.HasHooks(hooks.WorktreeCreate) {
+		wt, err := a.hookWorktree(ctx, name)
+		return wt, false, err
+	}
+	return a.gitWorktree(ctx, name)
+}
+
+func (a *Agent) gitWorktree(ctx context.Context, name string) (*activeWorktree, bool, error) {
+	main := mainCheckoutRoot(ctx, a.workspace)
+	if main == "" {
+		return nil, false, fmt.Errorf("%s is not in a git repository; a WorktreeCreate hook can make worktrees outside git", a.workspace)
+	}
+	dir := filepath.Join(main, ".agents", "worktrees", filepath.FromSlash(name))
+	if link := symlinkBelow(main, dir); link != "" {
+		return nil, false, fmt.Errorf("%s is a symlink, which could aim the worktree outside the repository; remove it and try again", link)
+	}
+	wt := &activeWorktree{Root: dir, Name: name, Branch: worktreeBranchPrefix + name, mains: worktreeMains(ctx, a.workspace)}
+	baseRef := LoadSettings(a.workspace).WorktreeBaseRef()
+	if _, err := os.Lstat(dir); err == nil {
+		if !slices.Contains(listWorktrees(ctx, a.workspace), dir) {
+			return nil, false, fmt.Errorf("%s exists but is not a worktree of this repository; pick another name", dir)
+		}
+		if base, err := worktreeBase(ctx, a.workspace, baseRef, false); err == nil {
+			if fork, err := runGitCmd(ctx, dir, "merge-base", "HEAD", base); err == nil {
+				wt.Base = strings.TrimSpace(fork)
+			}
+		}
+		wt.Dir = worktreeChildDir(ctx, a.workspace, dir)
+		return wt, true, nil
+	}
+	base, err := worktreeBase(ctx, a.workspace, baseRef, true)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return nil, false, err
+	}
+	removal := wt.removal(a.workspace)
+	if err := gitAddWorktree(ctx, a.workspace, dir, wt.Branch, base); err != nil {
+		// Only the folders: what git refused may be another session's worktree of the same name.
+		removeEmptyFolders(dir, removal.parent)
+		return nil, false, err
+	}
+	head, err := runGitCmd(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		_ = removal.removeChecked(ctx)
+		return nil, false, fmt.Errorf("read the new worktree's HEAD: %w", err)
+	}
+	wt.Base = strings.TrimSpace(head)
+	wt.Dir = worktreeChildDir(ctx, a.workspace, dir)
+	return wt, false, nil
+}
+
+// removal is how a worktree git made for EnterWorktree goes away: with its branch and the folders its name made below
+// .agents/worktrees.
+func (w SessionWorktree) removal(source string) sessionWorktree {
+	top := w.Root
+	for range strings.Count(w.Name, "/") {
+		top = filepath.Dir(top)
+	}
+	return sessionWorktree{source: source, dir: w.Root, parent: top, branch: w.Branch}
+}
+
+// worktreeBase is the commit a new worktree branches from: with baseRef "head" the HEAD of dir, else origin's
+// default branch (origin/HEAD), kept current first when fetch is set, and dir's HEAD when origin has none.
+func worktreeBase(ctx context.Context, dir, baseRef string, fetch bool) (string, error) {
+	if baseRef != settings.WorktreeBaseHead {
+		if fetch {
+			refreshOriginHead(ctx, dir)
+		}
+		if ref, err := runGitCmd(ctx, dir, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil {
+			ref = strings.TrimSpace(ref)
+			if _, err := runGitCmd(ctx, dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); err == nil {
+				return ref, nil
+			}
+		}
+	}
+	head, err := runGitCmd(ctx, dir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("%s has no commit to start a worktree from", dir)
+	}
+	return strings.TrimSpace(head), nil
+}
+
+// refreshOriginHead keeps origin's default branch current: it asks origin which branch that is when the repository
+// hasn't recorded it, and fetches the branch when the repository went worktreeFetchInterval without a fetch. Both
+// together take at most worktreeFetchTimeout and never ask for a password, passphrase or host key.
+func refreshOriginHead(ctx context.Context, dir string) {
+	if _, err := runGitCmd(ctx, dir, "remote", "get-url", "origin"); err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, worktreeFetchTimeout)
+	defer cancel()
+	ref, err := runGitCmd(ctx, dir, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+	if err != nil {
+		if quietGit(ctx, dir, "remote", "set-head", "origin", "--auto") != nil {
+			return
+		}
+		if ref, err = runGitCmd(ctx, dir, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err != nil {
+			return
+		}
+	}
+	if fetchedWithin(ctx, dir, worktreeFetchInterval) {
+		return
+	}
+	if branch, ok := strings.CutPrefix(strings.TrimSpace(ref), "origin/"); ok && branch != "" {
+		_ = quietGit(ctx, dir, "fetch", "--quiet", "--no-tags", "origin", branch)
+	}
+}
+
+// fetchedWithin reports whether dir's repository was fetched within d, by its own FETCH_HEAD or its main checkout's.
+func fetchedWithin(ctx context.Context, dir string, d time.Duration) bool {
+	var files []string
+	if own, err := runGitCmd(ctx, dir, "rev-parse", "--path-format=absolute", "--git-path", "FETCH_HEAD"); err == nil {
+		files = append(files, strings.TrimSpace(own))
+	}
+	if common, err := runGitCmd(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil {
+		files = append(files, filepath.Join(strings.TrimSpace(common), "FETCH_HEAD"))
+	}
+	return slices.ContainsFunc(files, func(f string) bool {
+		info, err := os.Stat(f)
+		return err == nil && time.Since(info.ModTime()) < d
+	})
+}
+
+// quietGit runs git with no terminal to ask on: a prompt for credentials or a new host key fails the call instead.
+func quietGit(ctx context.Context, dir string, args ...string) error {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(childEnv(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "SSH_ASKPASS_REQUIRE=never")
+	if env.GitSSHCommand() == "" {
+		cmd.Env = append(cmd.Env, "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
+	}
+	cmd.WaitDelay = time.Second
+	return cmd.Run()
+}
+
+// hookWorktree has the WorktreeCreate hooks make the worktree in place of git, and checks the path they name.
+func (a *Agent) hookWorktree(ctx context.Context, name string) (*activeWorktree, error) {
+	ranIn := a.subagentRoot().cwd()
+	out := a.dispatchHook(ctx, hooks.WorktreeCreate, hooks.WorktreeCreateInput(name))
+	if len(out.HookErrors) > 0 {
+		return nil, fmt.Errorf("the WorktreeCreate hook failed: %s", out.HookErrors[0].Summary)
+	}
+	if out.WorktreePath == "" {
+		return nil, errors.New("the WorktreeCreate hook named no worktree path")
+	}
+	dir, err := hookWorktreePath(ranIn, out.WorktreePath, mainCheckoutRoot(ctx, a.workspace))
+	if err != nil {
+		return nil, err
+	}
+	mains := worktreeMains(ctx, a.workspace)
+	if slices.Contains(mains, dir) {
+		return nil, fmt.Errorf("the WorktreeCreate hook named %s, the checkout the session started in, not a separate worktree", dir)
+	}
+	return &activeWorktree{Root: dir, Dir: dir, Name: name, Hook: true, mains: mains}, nil
+}
+
+// hookWorktreePath is the directory a WorktreeCreate hook named, a relative path read from where the hook ran. It
+// refuses an absolute path holding . or .., a path through a symlink inside the repository, and anything not a
+// directory.
+func hookWorktreePath(ranIn, path, repoRoot string) (string, error) {
+	if filepath.IsAbs(path) {
+		for seg := range strings.SplitSeq(filepath.ToSlash(path), "/") {
+			if seg == "." || seg == ".." {
+				return "", fmt.Errorf("the WorktreeCreate hook named %s, an absolute path with a %q part; return a normalized path", path, seg)
+			}
+		}
+	}
+	dir := absPath(ranIn, path)
+	if link := symlinkBelow(repoRoot, dir); link != "" {
+		return "", fmt.Errorf("the WorktreeCreate hook named %s, which runs through the symlink %s inside the repository; return a path that doesn't", path, link)
+	}
+	if !isDirectory(dir) {
+		return "", fmt.Errorf("the WorktreeCreate hook named %s, which is not a directory pw code can enter", dir)
+	}
+	return canonicalizePath(dir), nil
+}
+
+// existingWorktree checks a path EnterWorktree may switch into. A nil worktree comes with what to tell the model, or
+// the rejection of the approval it needed.
+func (a *Agent) existingWorktree(ctx context.Context, path string, current *activeWorktree) (*activeWorktree, string, error) {
+	dir := canonicalizePath(absPath(a.cwd(), path))
+	if !isDirectory(dir) {
+		return nil, fmt.Sprintf("Error: %s is not a directory.", dir), nil
+	}
+	root := ""
+	if top := gitRoot(ctx, dir); top != "" {
+		root = canonicalizePath(top)
+	}
+	if root == "" || !slices.Contains(listWorktrees(ctx, a.workspace), root) {
+		return nil, fmt.Sprintf("Error: %s is not in a worktree of the repository at %s (see git worktree list).", dir, a.workspace), nil
+	}
+	mains := worktreeMains(ctx, a.workspace)
+	if slices.Contains(mains, root) {
+		return nil, fmt.Sprintf("Error: %s is the checkout this agent started in. Use ExitWorktree to return to it.", root), nil
+	}
+	if current != nil && current.Root == root {
+		return nil, fmt.Sprintf("Already working in the worktree at %s.", root), nil
+	}
+	managed := false
+	if dirs := managedWorktreesDir(ctx, a.workspace); dirs != "" {
+		managed = underRoot(root, dirs)
+	}
+	if !managed {
+		switch {
+		case a.depth > 0:
+			return nil, fmt.Sprintf("Error: a subagent can only enter a worktree under %s.", managedWorktreesDir(ctx, a.workspace)), nil
+		case current != nil:
+			return nil, fmt.Sprintf("Error: from a worktree, the session can only switch into another under .agents/worktrees. Leave this one with ExitWorktree before entering %s.", root), nil
+		}
+		if err := a.approveWorktreePath(ctx, root); err != nil {
+			return nil, "", err
+		}
+	}
+	return &activeWorktree{Root: root, Dir: dir, mains: mains}, "", nil
+}
+
+// approveWorktreePath asks a person before the session moves into a worktree outside .agents/worktrees; only bypass
+// skips it, and the auto reviewer never answers it.
+func (a *Agent) approveWorktreePath(ctx context.Context, root string) error {
+	mode := a.engine.Mode()
+	if a.engine.RemoteTurn() {
+		mode = permissions.Clamp(mode, a.engine.RemoteCeiling())
+	}
+	if mode == permissions.ModeBypass {
+		return nil
+	}
+	notifyPermissionPrompt(a.hooks, "EnterWorktree", enterWorktreeReason)
+	command := "EnterWorktree " + root
+	if rej := refusal(a.confirm(ctx, "EnterWorktree", command, enterWorktreeReason), command, enterWorktreeReason); rej != nil {
+		return rej
+	}
+	return nil
+}
+
+func (a *Agent) exitWorktree(ctx context.Context, action string, discard bool) (string, error) {
+	if action != "keep" && action != "remove" {
+		return "", fmt.Errorf("action must be \"keep\" or \"remove\", not %q", action)
+	}
+	a.worktreeMu.Lock()
+	defer a.worktreeMu.Unlock()
+	wt := a.worktree.Load()
+	if wt == nil {
+		return fmt.Sprintf("No worktree session is active, so nothing changed. Work continues in %s.", a.workspace), nil
+	}
+	if action == "keep" {
+		a.switchWorktree(ctx, nil)
+		return fmt.Sprintf("Left the worktree at %s, which stays on disk. Work continues in %s again.", wt.Root, a.workspace), nil
+	}
+	if wt.Name == "" {
+		return fmt.Sprintf("Error: ExitWorktree removes only a worktree EnterWorktree created by name, and %s was entered by path. Use action \"keep\".", wt.Root), nil
+	}
+	if n := a.shellTasks.Running(); n > 0 {
+		return fmt.Sprintf("Error: %d background command(s) are still running. Stop them with KillShell before removing the worktree they may be using.", n), nil
+	}
+	if !discard {
+		if wt.Hook {
+			return "Error: the WorktreeCreate hook made this worktree, so pw code can't check it for work that removing it would delete. Confirm with the user, then call again with discard_changes: true, or use action \"keep\".", nil
+		}
+		if changes := worktreeChanges(ctx, wt.SessionWorktree); changes != "" {
+			return "Error: the worktree holds work that removing it would delete:\n" + changes + "\nConfirm with the user, then call again with discard_changes: true, or use action \"keep\".", nil
+		}
+	}
+	a.switchWorktree(ctx, nil)
+	if err := a.removeWorktree(ctx, wt.SessionWorktree); err != nil {
+		return fmt.Sprintf("Left the worktree; work continues in %s again. Removing %s failed, so it stays on disk: %v", a.workspace, wt.Root, err), nil
+	}
+	if wt.Hook {
+		return fmt.Sprintf("Removed the worktree at %s. Work continues in %s again.", wt.Root, a.workspace), nil
+	}
+	return fmt.Sprintf("Removed the worktree at %s and its branch %s. Work continues in %s again.", wt.Root, wt.Branch, a.workspace), nil
+}
+
+// removeWorktree deletes a worktree EnterWorktree created. One a hook made goes through the WorktreeRemove hooks, or
+// as git worktree remove --force would remove it when there are none, and keeps any branch the hook made.
+func (a *Agent) removeWorktree(ctx context.Context, wt SessionWorktree) error {
+	if !wt.Hook {
+		return wt.removal(a.workspace).removeChecked(ctx)
+	}
+	if !a.hooks.HasHooks(hooks.WorktreeRemove) {
+		return sessionWorktree{source: a.workspace, dir: wt.Root, parent: wt.Root}.removeChecked(ctx)
+	}
+	out := a.dispatchHook(ctx, hooks.WorktreeRemove, hooks.WorktreeRemoveInput(wt.Root))
+	if _, err := os.Lstat(wt.Root); len(out.HookErrors) > 0 && err == nil {
+		return fmt.Errorf("the WorktreeRemove hook failed: %s", out.HookErrors[0].Summary)
+	}
+	return nil
+}
+
+// worktreeChanges lists what removing a created worktree would lose: uncommitted files and commits since its base.
+func worktreeChanges(ctx context.Context, wt SessionWorktree) string {
+	var b strings.Builder
+	if status, err := runGitCmd(ctx, wt.Root, "status", "--porcelain", "--untracked-files=normal"); err != nil {
+		fmt.Fprintf(&b, "- its status could not be read: %v\n", err)
+	} else if status = strings.TrimSpace(status); status != "" {
+		fmt.Fprintf(&b, "Uncommitted files:\n%s\n", clipLines(status, 20))
+	}
+	if wt.Base != "" {
+		if count, err := runGitCmd(ctx, wt.Root, "rev-list", "--count", wt.Base+"..HEAD"); err != nil {
+			fmt.Fprintf(&b, "- its commits could not be read: %v\n", err)
+		} else if n, _ := strconv.Atoi(strings.TrimSpace(count)); n > 0 {
+			log, _ := runGitCmd(ctx, wt.Root, "log", "--oneline", wt.Base+"..HEAD")
+			fmt.Fprintf(&b, "%d commit(s) since %s:\n%s\n", n, wt.Base, clipLines(strings.TrimSpace(log), 20))
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func clipLines(s string, limit int) string {
+	lines := strings.Split(s, "\n")
+	if len(lines) <= limit {
+		return s
+	}
+	return strings.Join(lines[:limit], "\n") + fmt.Sprintf("\n… and %d more", len(lines)-limit)
+}
+
+// switchWorktree points the agent at next, or back where it started when next is nil: its tools, file picker,
+// system prompt and, for the session, hooks and project configuration follow, and the header records where it works
+// so a resume returns there.
+func (a *Agent) switchWorktree(ctx context.Context, next *activeWorktree) {
+	a.worktree.Store(next)
+	a.followWorktree(ctx)
+	a.rebuildSystemPrompt(ctx)
+	a.recordProjectInstructions()
+	a.updateSessionHeader(func(*Session) {})
+	if a.depth == 0 && a.uiSend != nil {
+		a.uiSend(worktreeChangedMsg{})
+	}
+}
+
+// followWorktree moves what reads the agent's directory to where it now works. A subagent's move stays its own: the
+// session's hooks and configuration stay where the session works.
+func (a *Agent) followWorktree(ctx context.Context) {
+	a.rebuildTools()
+	if a.depth == 0 {
+		a.hooks.SetCwd(a.cwd())
+		a.followProjectConfig(ctx)
+	}
+	a.fileListMu.Lock()
+	a.fileList, a.fileListAt = nil, time.Time{}
+	a.fileListMu.Unlock()
+}
+
+// restoreWorktree returns a resumed agent to the worktree it worked in. One that is gone or no longer a worktree of
+// the repository leaves it where it started, with a notice saying so.
+func (a *Agent) restoreWorktree(ctx context.Context, rec *SessionWorktree) {
+	a.worktreeMu.Lock()
+	defer a.worktreeMu.Unlock()
+	var next *activeWorktree
+	a.worktreeNotice = ""
+	if rec != nil {
+		switch {
+		case !isDirectory(rec.Dir):
+			a.worktreeNotice = fmt.Sprintf("Your worktree %s no longer exists, so the session continues in %s.", rec.Root, a.workspace)
+		case !rec.Hook && !slices.Contains(listWorktrees(ctx, a.workspace), canonicalizePath(rec.Root)):
+			a.worktreeNotice = fmt.Sprintf("%s is no longer a worktree of the repository at %s, so the session continues there instead.", rec.Root, a.workspace)
+		default:
+			next = &activeWorktree{SessionWorktree: *rec, mains: worktreeMains(ctx, a.workspace)}
+		}
+	}
+	if next == nil && a.worktree.Load() == nil {
+		return
+	}
+	a.worktree.Store(next)
+	a.followWorktree(ctx)
+}
+
+// WorktreeState is the session's worktree with what removing it would delete. git sees no changes in a worktree a
+// hook made outside git.
+func (a *Agent) WorktreeState(ctx context.Context) serverapi.SessionWorktree {
+	wt := a.worktree.Load()
+	if wt == nil {
+		return serverapi.SessionWorktree{}
+	}
+	out := serverapi.SessionWorktree{Root: wt.Root, Name: wt.Name, Branch: wt.Branch, Hook: wt.Hook}
+	if wt.Name != "" && (!wt.Hook || gitRoot(ctx, wt.Root) != "") {
+		out.Changes = worktreeChanges(ctx, wt.SessionWorktree)
+	}
+	return out
+}
+
+// TakeWorktreeNotice returns, once, what resuming said about a worktree the session could not return to.
+func (a *Agent) TakeWorktreeNotice() string {
+	a.worktreeMu.Lock()
+	defer a.worktreeMu.Unlock()
+	notice := a.worktreeNotice
+	a.worktreeNotice = ""
+	return notice
+}
+
+// worktreePrompt tells the model it works in a worktree, which the working directory alone doesn't say.
+func (a *Agent) worktreePrompt() string {
+	wt := a.worktree.Load()
+	if wt == nil {
+		wt = a.subagentRoot().worktree.Load()
+		if wt == nil || !underRoot(canonicalizePath(a.cwd()), wt.Root) {
+			return ""
+		}
+	}
+	mains := strings.Join(wt.mains, " and ")
+	return fmt.Sprintf("\n\n# Worktree\nYou work in a git worktree at %s, an isolated copy of the repository at %s. Run commands from the worktree and edit its files; edits, commands and git calls aimed at %s are refused until ExitWorktree.", wt.Root, mains, mains)
+}

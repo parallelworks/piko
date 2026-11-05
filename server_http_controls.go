@@ -19,6 +19,16 @@ type clearInput struct {
 	RemoteUser string `header:"X-PW-User"`
 }
 
+type exitWorktreeInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.ExitWorktreeRequest
+}
+
+type exitWorktreeOutput struct {
+	Body serverapi.ExitWorktreeResponse
+}
+
 type clearSessionInput struct {
 	Id         string `path:"id"`
 	RemoteUser string `header:"X-PW-User"`
@@ -211,6 +221,26 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, err
 		}
 		return &struct{ Body serverapi.WorkspaceDiff }{Body: ls.agent.WorkspaceDiff(ctx)}, nil
+	})
+
+	huma.Get(api, "/v1/sessions/{id}/worktree", func(ctx context.Context, input *clearInput) (*struct{ Body serverapi.SessionWorktree }, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		return &struct{ Body serverapi.SessionWorktree }{Body: ls.agent.WorktreeState(ctx)}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/worktree/exit", func(ctx context.Context, input *exitWorktreeInput) (*exitWorktreeOutput, error) {
+		ls, err := s.steeredSession(input.Id, input.RemoteUser != "")
+		if err != nil {
+			return nil, err
+		}
+		msg, err := ls.agent.exitWorktree(ctx, input.Body.Action, input.Body.Discard)
+		if err != nil {
+			return nil, err
+		}
+		return &exitWorktreeOutput{Body: serverapi.ExitWorktreeResponse{Message: msg}}, nil
 	})
 
 	huma.Get(api, "/v1/sessions/{id}/review-denials", func(ctx context.Context, input *clearInput) (*struct{ Body []serverapi.ReviewDenial }, error) {

@@ -1007,6 +1007,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 
 	if resumeSession != nil {
 		agent.ResumeLoadedSession(s.ctx, resumeSession, resumeMessages, resumeActivations)
+		if notice := agent.TakeWorktreeNotice(); notice != "" {
+			ls.emit(serverapi.StreamEvent{Type: "notice", Content: notice})
+		}
 		if resumeSession.Goal != nil && resumeSession.Goal.Remote == nil && agent.goalUnfinished() {
 			ls.emit(serverapi.StreamEvent{Type: "notice", Content: "This saved goal does not record its permission origin, so it uses remote permission limits. Pause and resume the goal on this host to use local permissions."})
 		}
@@ -1981,7 +1984,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 		})
 	case subagentWorkQueuedMsg:
 		ls.scheduleAutoWake()
-	case sessionNameMsg:
+	case sessionNameMsg, worktreeChangedMsg:
 		ls.maybeEmitState()
 	case shellsChangedMsg:
 		ls.emitShellsState()
@@ -2089,6 +2092,7 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		Goal:                 agent.GoalStatus(),
 		PasteInlineMaxBytes:  agent.pasteInlineMaxBytes(),
 		PasteSessions:        true,
+		Worktree:             agent.WorktreeDir(),
 	}
 }
 

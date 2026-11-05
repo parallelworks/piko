@@ -1,6 +1,7 @@
 package hooks
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -28,7 +29,9 @@ type MCPCaller interface {
 // Deps is everything the engine needs from the host; nil optional deps make
 // the corresponding hook type fail non-blocking with a clear message.
 type Deps struct {
+	// Workspace is the project directory, where the session launched; Cwd is where it works, which a worktree moves.
 	Workspace      string
+	Cwd            string
 	SessionID      string
 	TranscriptPath string
 	PermissionMode func() string
@@ -134,6 +137,20 @@ func (e *Engine) SetSession(sessionID, transcriptPath string) {
 	defer e.mu.Unlock()
 	e.deps.SessionID = sessionID
 	e.deps.TranscriptPath = transcriptPath
+}
+
+// SetCwd moves where hooks run and the cwd they read after the session enters or leaves a worktree; the project directory stays where the session launched.
+func (e *Engine) SetCwd(cwd string) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.deps.Cwd = cwd
+}
+
+func (d Deps) cwd() string {
+	return cmp.Or(d.Cwd, d.Workspace)
 }
 
 // Dispatch runs the event's hooks in parallel and merges their results; a nil

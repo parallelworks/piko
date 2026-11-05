@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 )
 
 // subagentWorktree is a temporary git worktree an isolated child runs in.
@@ -19,6 +21,8 @@ type subagentWorktree struct {
 	dir       string
 	workspace string
 	startHead string
+	// hook marks one a WorktreeCreate hook made, which stays when the child finishes.
+	hook bool
 }
 
 // subagentWorktreeTempPrefix names the MkdirTemp parent addSubagentWorktree
@@ -52,10 +56,37 @@ func subagentWorktreeRoot(dir string) string {
 	}
 }
 
+// addIsolationWorktree makes the worktree an isolated subagent runs in: with the WorktreeCreate hooks when there are
+// any, else a temporary one git makes at the commit worktree.baseRef names.
+func (a *Agent) addIsolationWorktree(ctx context.Context, taskID string) (subagentWorktree, error) {
+	if a.hooks.HasHooks(hooks.WorktreeCreate) {
+		wt, err := a.hookWorktree(ctx, "agent-"+taskID)
+		if err != nil {
+			return subagentWorktree{}, err
+		}
+		return subagentWorktree{dir: wt.Root, workspace: wt.Dir, hook: true}, nil
+	}
+	return addSubagentWorktree(ctx, a.cwd(), LoadSettings(a.cwd()).WorktreeBaseRef())
+}
+
+// isolationStart is the commit a temporary worktree of dir's repository would start at now.
+func isolationStart(ctx context.Context, dir string) string {
+	base, err := worktreeBase(ctx, dir, LoadSettings(dir).WorktreeBaseRef(), false)
+	if err != nil {
+		return ""
+	}
+	commit, err := runGitCmd(ctx, dir, "rev-parse", "--verify", "--quiet", base+"^{commit}")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(commit)
+}
+
 // addSubagentWorktree creates a detached temporary worktree of the workspace
-// repo, so an isolated child's edits cannot touch the shared tree.
-func addSubagentWorktree(ctx context.Context, workspace string) (subagentWorktree, error) {
-	head, err := exec.CommandContext(ctx, "git", "-C", workspace, "rev-parse", "HEAD").Output()
+// repo at the commit baseRef names, so an isolated child's edits cannot touch
+// the shared tree.
+func addSubagentWorktree(ctx context.Context, workspace, baseRef string) (subagentWorktree, error) {
+	base, err := worktreeBase(ctx, workspace, baseRef, true)
 	if err != nil {
 		return subagentWorktree{}, fmt.Errorf("not a git repository (or no commits): %s", workspace)
 	}
@@ -67,10 +98,11 @@ func addSubagentWorktree(ctx context.Context, workspace string) (subagentWorktre
 	// created 0700 and never deleted while in use — deleting it and letting
 	// git re-create the path would let another local user plant it in between.
 	dir := filepath.Join(parent, "wt")
-	if out, err := exec.CommandContext(ctx, "git", "-C", workspace, "worktree", "add", "--detach", dir).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(ctx, "git", "-C", workspace, "worktree", "add", "--detach", dir, base).CombinedOutput(); err != nil {
 		_ = os.RemoveAll(parent)
 		return subagentWorktree{}, fmt.Errorf("git worktree add: %s", strings.TrimSpace(string(out)))
 	}
+	head := gitHead(ctx, dir)
 	// git checks out the whole repository, so a session launched from a repo
 	// subdirectory must run the child at the matching subpath — otherwise its
 	// workspace silently widens to the repo root and every relative path the
@@ -82,7 +114,7 @@ func addSubagentWorktree(ctx context.Context, workspace string) (subagentWorktre
 		source = subagentWorktreeSource(root)
 	}
 	_ = os.Symlink(source, filepath.Join(parent, subagentSourceLink))
-	return subagentWorktree{dir: dir, workspace: workspaceDir, startHead: strings.TrimSpace(string(head))}, nil
+	return subagentWorktree{dir: dir, workspace: workspaceDir, startHead: head}, nil
 }
 
 const subagentSourceLink = "source"

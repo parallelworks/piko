@@ -1184,7 +1184,7 @@ func TestCleanupSkipsDotNamedTranscripts(t *testing.T) {
 // paths keep resolving and the child's scope isn't silently widened.
 func TestAddSubagentWorktreeMapsSubpath(t *testing.T) {
 	repo := initTestRepo(t)
-	wt, err := addSubagentWorktree(context.Background(), filepath.Join(repo, "packages", "web"))
+	wt, err := addSubagentWorktree(context.Background(), filepath.Join(repo, "packages", "web"), settings.WorktreeBaseHead)
 	if err != nil {
 		t.Fatalf("addSubagentWorktree: %v", err)
 	}
@@ -1211,7 +1211,7 @@ func TestAddSubagentWorktreeMapsSubpath(t *testing.T) {
 // removal.
 func TestRemoveSubagentWorktreeReapsIgnoredOnlyContent(t *testing.T) {
 	repo := initTestRepo(t)
-	wt, err := addSubagentWorktree(context.Background(), repo)
+	wt, err := addSubagentWorktree(context.Background(), repo, settings.WorktreeBaseHead)
 	if err != nil {
 		t.Fatalf("addSubagentWorktree: %v", err)
 	}
@@ -1234,7 +1234,7 @@ func TestRemoveSubagentWorktreeReapsIgnoredOnlyContent(t *testing.T) {
 // A tracked, uncommitted change is real work and must keep the worktree alive.
 func TestRemoveSubagentWorktreeKeepsTrackedChanges(t *testing.T) {
 	repo := initTestRepo(t)
-	wt, err := addSubagentWorktree(context.Background(), repo)
+	wt, err := addSubagentWorktree(context.Background(), repo, settings.WorktreeBaseHead)
 	if err != nil {
 		t.Fatalf("addSubagentWorktree: %v", err)
 	}
@@ -1255,7 +1255,7 @@ func TestRemoveSubagentWorktreeKeepsTrackedChanges(t *testing.T) {
 func TestReapCleanSubagentWorktreesRemovesCleanWorktree(t *testing.T) {
 	repo := initTestRepo(t)
 	root := NewAgent(AgentConfig{Workspace: repo, Mode: permissions.ModeBypass})
-	wt, err := addSubagentWorktree(context.Background(), repo)
+	wt, err := addSubagentWorktree(context.Background(), repo, settings.WorktreeBaseHead)
 	if err != nil {
 		t.Skipf("worktree add: %v", err)
 	}
