@@ -11,6 +11,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/testwait"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/require"
@@ -73,6 +74,20 @@ func TestClaudeContextLookupFailureIsNotRetriedEveryTurn(t *testing.T) {
 	data, err := os.ReadFile(processes)
 	require.NoError(t, err)
 	require.Equal(t, 1, strings.Count(string(data), "fetch"))
+}
+
+func TestClaudeContextLookupWaitsForClaudePolicy(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	processes := filepath.Join(t.TempDir(), "metadata")
+	t.Setenv("PW_CLAUDE_MODELS_COUNT", processes)
+	t.Setenv("PW_CLAUDE_CONTEXT_WINDOW", "1000000")
+	path, err := settings.FilePath()
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+	require.NoError(t, os.WriteFile(path, []byte(`{"disableClaudeCode":true}`), 0600))
+	a.resolveClaudeContextWindow(t.Context())
+	require.NoFileExists(t, processes)
+	require.Zero(t, a.platformContextWindow())
 }
 
 func TestClaudeResultWindowIsReusedByLaterSessions(t *testing.T) {

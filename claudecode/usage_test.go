@@ -84,7 +84,7 @@ func TestNativeClaudeUsage(t *testing.T) {
 	if os.Getenv("PW_TEST_CLAUDE_METADATA") != "1" {
 		t.Skip("set PW_TEST_CLAUDE_METADATA=1 to read signed-in Claude usage without inference")
 	}
-	info, err := GetUsage(t.Context(), Config{})
+	info, err := GetUsage(t.Context(), Config{Policy: allowClaude})
 	if err != nil {
 		t.Fatal(err)
 	}

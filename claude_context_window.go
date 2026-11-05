@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 const claudeContextLookupTimeout = 10 * time.Second
@@ -38,10 +39,10 @@ func (a *Agent) setClaudeContextWindow(account, model string, window int64) {
 // seedClaudeContextWindow fills an unknown Claude model's window from what Claude Code reported before.
 func (a *Agent) seedClaudeContextWindow() {
 	model, account := a.Model(), a.ClaudeAccount()
-	if !isClaudeModel(model) || a.platformContextWindow() > 0 {
+	if !serverapi.IsClaudeModel(model) || a.platformContextWindow() > 0 {
 		return
 	}
-	if window := claudecode.CachedContextWindow(account, strings.TrimPrefix(model, claudeModelPrefix)); window > 0 {
+	if window := claudecode.CachedContextWindow(account, strings.TrimPrefix(model, serverapi.ClaudeModelPrefix)); window > 0 {
 		a.setClaudeContextWindow(account, model, window)
 	}
 }
@@ -55,7 +56,7 @@ func (a *Agent) resolveClaudeContextWindow(ctx context.Context) {
 		a.modelMetadataMu.Lock()
 		model = a.Model()
 		pending := a.claudeContextLookup
-		if !isClaudeModel(model) || a.apiContextWindow > 0 || pending == nil && a.contextRefreshModel == model && a.contextRefreshTried {
+		if !serverapi.IsClaudeModel(model) || a.apiContextWindow > 0 || pending == nil && a.contextRefreshModel == model && a.contextRefreshTried {
 			a.modelMetadataMu.Unlock()
 			return
 		}
@@ -78,11 +79,11 @@ func (a *Agent) resolveClaudeContextWindow(ctx context.Context) {
 		a.modelMetadataMu.Unlock()
 		close(done)
 	}()
-	cfg, err := claudecode.AccountConfig(account, false)
+	cfg, err := claudeAccountConfig(a.currentClient(), account, false)
 	if err != nil {
 		return
 	}
-	cfg.Model = strings.TrimPrefix(model, claudeModelPrefix)
+	cfg.Model = strings.TrimPrefix(model, serverapi.ClaudeModelPrefix)
 	ctx, cancel := context.WithTimeout(ctx, claudeContextLookupTimeout)
 	defer cancel()
 	window, err := claudecode.ContextWindow(ctx, cfg)

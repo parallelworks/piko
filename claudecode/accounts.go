@@ -103,7 +103,7 @@ func Accounts() ([]string, error) {
 }
 
 // RemoveAccount signs a PW profile out with the official CLI, then deletes it unless free reports it went into use meanwhile.
-func RemoveAccount(ctx context.Context, name string, free func() error) error {
+func RemoveAccount(ctx context.Context, name string, policy Policy, free func() error) error {
 	if AccountName(name) == "default" {
 		return ErrDefaultAccount
 	}
@@ -111,9 +111,13 @@ func RemoveAccount(ctx context.Context, name string, free func() error) error {
 	if err != nil {
 		return err
 	}
+	cfg.Policy = policy
 	logoutCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	logout := command(logoutCtx, cfg, "auth", "logout")
+	logout, err := command(logoutCtx, cfg, "auth", "logout")
+	if err != nil {
+		return err
+	}
 	logout.Cancel = func() error { return procgroup.Kill(logout) }
 	logout.WaitDelay = 2 * time.Second
 	logoutErr := logout.Run()
@@ -134,9 +138,13 @@ func RemoveAccount(ctx context.Context, name string, free func() error) error {
 	return os.RemoveAll(dir)
 }
 
-func LoginCommand(ctx context.Context, name string) (*exec.Cmd, error) {
+func LoginCommand(ctx context.Context, name string, policy Policy) (*exec.Cmd, error) {
 	cfg, err := AccountConfig(name, true)
 	if err != nil {
+		return nil, err
+	}
+	cfg.Policy = policy
+	if err := cfg.allowed(ctx); err != nil {
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, executable("claude"), "auth", "login")

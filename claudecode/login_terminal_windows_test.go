@@ -110,7 +110,7 @@ func windowsLoginFinished(t *testing.T, login *LoginTerminal) LoginTerminalState
 func TestLoginTerminalWindowsInputResizeAndProfile(t *testing.T) {
 	home := windowsLoginFixture(t, "input")
 	// Wide enough that ConPTY never wraps the temporary paths it echoes.
-	login, err := StartLoginTerminal(t.Context(), "work", 300, 24)
+	login, err := StartLoginTerminal(t.Context(), "work", allowClaude, 300, 24)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, login.Close()) })
 	output := windowsLoginOutput(t, login, "login-ready")
@@ -132,7 +132,7 @@ func TestLoginTerminalWindowsInputResizeAndProfile(t *testing.T) {
 
 func TestLoginTerminalWindowsFailureKeepsOfficialOutput(t *testing.T) {
 	windowsLoginFixture(t, "failure")
-	login, err := StartLoginTerminal(t.Context(), "work", 300, 24)
+	login, err := StartLoginTerminal(t.Context(), "work", allowClaude, 300, 24)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, login.Close()) })
 	state := windowsLoginFinished(t, login)
@@ -143,7 +143,7 @@ func TestLoginTerminalWindowsFailureKeepsOfficialOutput(t *testing.T) {
 
 func TestLoginTerminalWindowsCancellationStopsTheLogin(t *testing.T) {
 	windowsLoginFixture(t, "cancel")
-	login, err := StartLoginTerminal(t.Context(), "work", 300, 24)
+	login, err := StartLoginTerminal(t.Context(), "work", allowClaude, 300, 24)
 	require.NoError(t, err)
 	windowsLoginOutput(t, login, "login-waiting")
 	require.NoError(t, login.Close())

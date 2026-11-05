@@ -106,7 +106,7 @@ func TestNativeClaudeModels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	models, err := DiscoverModels(t.Context(), Config{Binary: binary})
+	models, err := DiscoverModels(t.Context(), Config{Policy: allowClaude, Binary: binary})
 	if err != nil {
 		t.Fatal(err)
 	}

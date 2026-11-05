@@ -30,7 +30,7 @@ func TestResumeSessionBackendFlag(t *testing.T) {
 					}
 					spec := sessionSpec{backend: requested, resumeId: ls.id, workspace: rig.ws}
 					detail, err := spec.open(t.Context(), newDaemonConn(rig.dial))
-					mismatch := requested != "" && ((requested == "claude-code") != isClaudeModel(model))
+					mismatch := requested != "" && ((requested == "claude-code") != serverapi.IsClaudeModel(model))
 					if mismatch {
 						if err == nil || !strings.Contains(err.Error(), "but --backend=") {
 							t.Fatalf("mismatched backend=%+v %v", detail, err)

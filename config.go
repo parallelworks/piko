@@ -13,6 +13,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/configdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 )
 
@@ -289,7 +290,7 @@ func (l settingsLayer) mcpServerFile(name string) string {
 
 // SaveLastModel persists the last-used model via the shared settings package.
 func SaveLastModel(model string) error {
-	if isClaudeModel(model) {
+	if serverapi.IsClaudeModel(model) {
 		return settings.SaveCodeClaudeModel(model)
 	}
 	return settings.SaveCodeModel(model)

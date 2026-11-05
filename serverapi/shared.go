@@ -35,3 +35,8 @@ func (c SlashCommand) Label() string {
 
 // AgentColorNames is ordered for auto-assignment, red last so it keeps its error connotation longest; clients must render every name.
 var AgentColorNames = []string{"blue", "green", "yellow", "purple", "cyan", "orange", "pink", "red"}
+
+// ClaudeModelPrefix marks a model that runs through Claude Code instead of a platform provider.
+const ClaudeModelPrefix = "claude-code/"
+
+func IsClaudeModel(model string) bool { return strings.HasPrefix(model, ClaudeModelPrefix) }

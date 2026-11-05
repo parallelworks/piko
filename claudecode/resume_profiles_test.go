@@ -58,7 +58,7 @@ func TestNativeClaudeResumeAcrossProfiles(t *testing.T) {
 	}
 	environment = append(environment, "ANTHROPIC_API_KEY=profile-test-dummy", "ANTHROPIC_BASE_URL="+model.URL, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "PW_CLAUDE_LIVE_HOOK=1")
 	dirs := []string{t.TempDir(), t.TempDir()}
-	cfg := Config{Binary: binary, Workspace: t.TempDir(), Model: "haiku", SessionID: "96ba0c65-19ee-4fd4-85d1-2ba827e7ef47", Tools: []string{}, HookCommand: "'" + executable + "' -test.run=TestHookSubprocess", Authorize: func(context.Context, ToolRequest) (Decision, error) { return Decision{Behavior: "deny"}, nil }}
+	cfg := Config{Policy: allowClaude, Binary: binary, Workspace: t.TempDir(), Model: "haiku", SessionID: "96ba0c65-19ee-4fd4-85d1-2ba827e7ef47", Tools: []string{}, HookCommand: "'" + executable + "' -test.run=TestHookSubprocess", Authorize: func(context.Context, ToolRequest) (Decision, error) { return Decision{Behavior: "deny"}, nil }}
 	path := ""
 	cfg.SessionStarted = func(id, p string) {
 		mu.Lock()

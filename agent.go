@@ -1898,7 +1898,7 @@ var errPromptRetracted = errors.New("the turn was stopped before the model read 
 func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
 	ctx, work := a.withTurnWork(ctx)
 	defer a.clearSkillEffort()
-	if isClaudeModel(a.Model()) {
+	if serverapi.IsClaudeModel(a.Model()) {
 		return a.runClaudeTurn(ctx, userPrompt, pastes, emit, images)
 	}
 	defer a.engine.ResetSkillAllowedTools()
@@ -2625,7 +2625,7 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 	model := settings.model
 	recorder := a.usageRecorder(ctx, "compaction")
 	var complete func(context.Context, []parallelworks.ChatMessage) StreamResult
-	if isClaudeModel(model) {
+	if serverapi.IsClaudeModel(model) {
 		complete = func(ctx context.Context, messages []parallelworks.ChatMessage) StreamResult {
 			return claudeCompletion(ctx, settings, "", messages, nil, helperConnectionRetries)
 		}
@@ -2743,7 +2743,7 @@ func (a *Agent) SetModel(model string) {
 	a.appliedEffort = ""
 	a.modelMu.Unlock()
 	if changed {
-		if isClaudeModel(old) != isClaudeModel(model) {
+		if serverapi.IsClaudeModel(old) != serverapi.IsClaudeModel(model) {
 			a.messagesMu.Lock()
 			a.messages = repairToolCallPairing(a.messages)
 			a.messagesMu.Unlock()
@@ -2835,7 +2835,7 @@ func (a *Agent) SupportedEfforts() []string {
 }
 
 func (a *Agent) effortsFor(model string) []string {
-	if isClaudeModel(model) {
+	if serverapi.IsClaudeModel(model) {
 		cache := a.claudeModels.forAccount(a.ClaudeAccount())
 		cache.mu.Lock()
 		defer cache.mu.Unlock()
@@ -3818,7 +3818,7 @@ func (a *Agent) confirm(ctx context.Context, tool, command, reason string) Confi
 
 // UsageStatusLine returns a compact usage summary for the status bar.
 func (a *Agent) UsageStatusLine() string {
-	if isClaudeModel(a.Model()) {
+	if serverapi.IsClaudeModel(a.Model()) {
 		return "Claude subscription · " + a.usage.StatusLine()
 	}
 	return a.usage.StatusLine()
@@ -3833,7 +3833,7 @@ func (a *Agent) UsageTokens() (int64, int64) {
 // ensureModelMetadata resolves per-model pricing and capabilities once per
 // session; non-fatal — models without a rate contribute no cost.
 func (a *Agent) ensureModelMetadata(ctx context.Context) {
-	if isClaudeModel(a.Model()) {
+	if serverapi.IsClaudeModel(a.Model()) {
 		return
 	}
 	a.modelMetadataMu.RLock()
@@ -3942,7 +3942,7 @@ func (a *Agent) SetModelCatalog(models []parallelworks.ModelEntry) {
 	model := a.Model()
 	// The platform catalog never lists Claude subscription models; their windows come from Claude Code.
 	for id, window := range a.contextWindows {
-		if isClaudeModel(id) {
+		if serverapi.IsClaudeModel(id) {
 			contextWindows[id] = window
 		}
 	}
@@ -5019,7 +5019,7 @@ func (a *Agent) Rewind(_ context.Context, checkpointID string, mode serverapi.Re
 	}
 	if mode == serverapi.RewindConversation || mode == serverapi.RewindCodeAndConversation {
 		a.replaceMessages(newMessages, activations)
-		if isClaudeModel(a.Model()) {
+		if serverapi.IsClaudeModel(a.Model()) {
 			// A header with no digest would otherwise resume the transcript that still holds the discarded turns.
 			a.updateSessionHeader((*Session).clearClaudeRuntime)
 		}
@@ -5835,7 +5835,7 @@ func (a *Agent) ResolveScheduledPrompt(ctx context.Context, name, args, original
 // ok is false for every other name, so the caller falls through to skills and
 // custom commands.
 func (a *Agent) ResolvePromptCommand(ctx context.Context, name, args string) (string, bool) {
-	if isClaudeModel(a.Model()) && !claudeCommandSupported(name) {
+	if serverapi.IsClaudeModel(a.Model()) && !claudeCommandSupported(name) {
 		return "", false
 	}
 	c, ok := promptSlashCommand(name)
@@ -5911,7 +5911,7 @@ func (a *Agent) SlashPromptNames() []string {
 		}
 	}
 	for name, c := range SlashCommands() {
-		if c.Prompt && c.available() && (!isClaudeModel(a.Model()) || claudeCommandSupported(name)) {
+		if c.Prompt && c.available() && (!serverapi.IsClaudeModel(a.Model()) || claudeCommandSupported(name)) {
 			set[name] = struct{}{}
 		}
 	}
@@ -5925,7 +5925,7 @@ func (a *Agent) SlashPromptNames() []string {
 // to the cancellable turn goroutine.
 func (a *Agent) HasSlashPrompt(name string) bool {
 	if _, ok := promptSlashCommand(name); ok {
-		return !isClaudeModel(a.Model()) || claudeCommandSupported(name)
+		return !serverapi.IsClaudeModel(a.Model()) || claudeCommandSupported(name)
 	}
 	if isReservedSlashName(name) {
 		return false
@@ -6013,7 +6013,7 @@ func (a *Agent) ReloadSkills(ctx context.Context) string {
 func (a *Agent) PaletteCommands() []serverapi.SlashCommand {
 	skills, commands, _ := a.skillStateSnapshot()
 	commandsInfo := slashCommandInfos(commands, skills)
-	if isClaudeModel(a.Model()) {
+	if serverapi.IsClaudeModel(a.Model()) {
 		commandsInfo = slices.DeleteFunc(commandsInfo, func(c serverapi.SlashCommand) bool {
 			return isReservedSlashName(c.Name) && !claudeCommandSupported(c.Name)
 		})
@@ -6023,7 +6023,7 @@ func (a *Agent) PaletteCommands() []serverapi.SlashCommand {
 
 // HandleSlashCommand executes a slash command and returns the output.
 func (a *Agent) HandleSlashCommand(ctx context.Context, name, args string) (string, error) {
-	if isClaudeModel(a.Model()) && isReservedSlashName(name) && !claudeCommandSupported(name) {
+	if serverapi.IsClaudeModel(a.Model()) && isReservedSlashName(name) && !claudeCommandSupported(name) {
 		return "", claudeUnsupported("/" + name)
 	}
 	// A Prompt built-in's output is a directive for the model, so dispatching it

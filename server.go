@@ -19,7 +19,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
@@ -236,8 +235,8 @@ func newAppServer(ctx context.Context, client *parallelworks.Client, version str
 		unloaded:  map[string]unloadedSession{},
 	}
 	s.refreshRemotePolicy()
-	s.claudeUsage = newClaudeUsageCache(ctx, readClaudeAccount)
-	s.claudeLogins = newClaudeLoginService(ctx, s.authorizeClaudeAccounts, s.claudeUsage.forget)
+	s.claudeUsage = newClaudeUsageCache(ctx, s.readClaudeAccount)
+	s.claudeLogins = newClaudeLoginService(ctx, s.authorizeClaudeAccounts, s.claudePolicy, s.claudeUsage.forget)
 	s.tunnel = newAgentdTunnel(s)
 	if path, err := os.Executable(); err == nil {
 		s.execPath = path
@@ -571,10 +570,10 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			model = nativeModelPreference(cfgSettings)
 		}
 	}
-	if req.Backend == "native" && isClaudeModel(model) {
+	if req.Backend == "native" && serverapi.IsClaudeModel(model) {
 		return nil, invalid(problems.ModelInvalid, "select a platform model for the native backend")
 	}
-	if req.Backend == "claude-code" && !isClaudeModel(model) {
+	if req.Backend == "claude-code" && !serverapi.IsClaudeModel(model) {
 		return nil, invalid(problems.ModelInvalid, "select a Claude Code model for the Claude Code backend")
 	}
 	if model == "" {
@@ -588,18 +587,18 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if err := validateEndpointModel(model); err != nil {
 		return nil, err
 	}
-	if isClaudeModel(model) {
+	if serverapi.IsClaudeModel(model) {
 		if !claudeReady {
 			if err := requireClaudeCode(s.ctx, s.sdkClient()); err != nil {
 				return nil, err
 			}
 		}
 		if resumeSession == nil {
-			if _, err := claudecode.AccountConfig(req.ClaudeAccount, false); err != nil {
+			if _, err := claudeAccountConfig(s.sdkClient(), req.ClaudeAccount, false); err != nil {
 				return nil, err
 			}
 		}
-		if strings.TrimPrefix(model, claudeModelPrefix) == "" {
+		if strings.TrimPrefix(model, serverapi.ClaudeModelPrefix) == "" {
 			return nil, invalid(problems.ModelInvalid, "a Claude model or 'default' is required")
 		}
 	}
@@ -655,7 +654,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	default:
 		allocation = cfgSettings.Allocation
 	}
-	if isClaudeModel(model) && req.Allocation == "" {
+	if serverapi.IsClaudeModel(model) && req.Allocation == "" {
 		allocation = ""
 	}
 
@@ -714,7 +713,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	case remote:
 		remoteControl = true
 	}
-	if isClaudeModel(model) && allocation != "" {
+	if serverapi.IsClaudeModel(model) && allocation != "" {
 		return nil, claudeUnsupported("allocations")
 	}
 	rules := LoadPermissionRules(ws)
@@ -1081,7 +1080,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	agent.ensureModelMetadata(metaCtx)
 	cancelMeta()
 	// Asking Claude Code takes seconds, longer than adoption should wait.
-	if isClaudeModel(agent.Model()) {
+	if serverapi.IsClaudeModel(agent.Model()) {
 		ls.loadModelMetadata()
 	}
 	// `pw code --remote` is the owner turning remote control on, as /rc and a

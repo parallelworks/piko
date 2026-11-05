@@ -11,8 +11,8 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
-func handleClaudeUsage(ctx context.Context, account string) (string, error) {
-	cfg, err := claudecode.AccountConfig(account, false)
+func handleClaudeUsage(ctx context.Context, client *parallelworks.Client, account string) (string, error) {
+	cfg, err := claudeAccountConfig(client, account, false)
 	if err != nil {
 		return "", err
 	}

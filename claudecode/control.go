@@ -33,7 +33,10 @@ func metadataRequest(ctx context.Context, cfg Config, query map[string]any) (jso
 	if cfg.Model != "" && cfg.Model != "default" {
 		args = append(args, "--model", cfg.Model)
 	}
-	cmd := command(ctx, cfg, args...)
+	cmd, err := command(ctx, cfg, args...)
+	if err != nil {
+		return nil, err
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

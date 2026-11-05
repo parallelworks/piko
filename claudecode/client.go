@@ -89,7 +89,14 @@ type Config struct {
 	AddDirs        []string
 	Authorize      func(context.Context, ToolRequest) (Decision, error)
 	Boundary       func(context.Context, BoundaryRequest) (Decision, error)
+	// Policy runs before every launch of Claude Code; a Config without one never launches it.
+	Policy Policy
 }
+
+// Policy reports whether Claude Code may run now.
+type Policy func(context.Context) error
+
+var ErrNoPolicy = errors.New("Claude Code cannot start without a policy check")
 
 type diagnosticBuffer struct{ buffer bytes.Buffer }
 
@@ -235,13 +242,23 @@ func runtimeSettings(cfg Config) map[string]any {
 	}
 }
 
-func command(ctx context.Context, cfg Config, args ...string) *exec.Cmd {
+func command(ctx context.Context, cfg Config, args ...string) (*exec.Cmd, error) {
+	if err := cfg.allowed(ctx); err != nil {
+		return nil, err
+	}
 	cmd := exec.CommandContext(ctx, executable(cfg.Binary), args...)
 	cmd.Dir, cmd.Env = cfg.Workspace, environment(cfg)
 	procgroup.Set(cmd)
 	cmd.Cancel = func() error { return procgroup.Interrupt(cmd) }
 	cmd.WaitDelay = 5 * time.Second
-	return cmd
+	return cmd, nil
+}
+
+func (c Config) allowed(ctx context.Context) error {
+	if c.Policy == nil {
+		return ErrNoPolicy
+	}
+	return c.Policy(ctx)
 }
 
 func scanEvents(input io.Reader) *bufio.Scanner {
@@ -364,7 +381,10 @@ func recordedSubscriptionStatus(ctx context.Context, cfg Config, key string) (Au
 func subscriptionStatus(parent context.Context, cfg Config) (AuthStatus, error) {
 	ctx, cancel := context.WithTimeout(parent, subscriptionStatusTimeout)
 	defer cancel()
-	cmd := command(ctx, cfg, "auth", "status")
+	cmd, err := command(ctx, cfg, "auth", "status")
+	if err != nil {
+		return AuthStatus{}, err
+	}
 	cmd.Cancel = func() error { return procgroup.Kill(cmd) }
 	cmd.WaitDelay = 2 * time.Second
 	var out bytes.Buffer
@@ -570,7 +590,10 @@ func (e *ResultError) Error() string { return "Claude Code: " + e.Message }
 func streamCLI(ctx context.Context, cfg Config, args []string, input io.Reader, emit func(Event) error) error {
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
-	cmd := command(runCtx, cfg, args...)
+	cmd, err := command(runCtx, cfg, args...)
+	if err != nil {
+		return err
+	}
 	cmd.Stdin = input
 	var diagnostics diagnosticBuffer
 	cmd.Stderr = &diagnostics

@@ -96,7 +96,7 @@ func TestNativeClaudeContextWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := time.Now()
-	window, err := ContextWindow(t.Context(), Config{Binary: binary, Model: "opus"})
+	window, err := ContextWindow(t.Context(), Config{Policy: allowClaude, Binary: binary, Model: "opus"})
 	if err != nil {
 		t.Fatal(err)
 	}

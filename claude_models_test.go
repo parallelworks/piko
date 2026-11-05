@@ -144,7 +144,7 @@ func TestClaudeModelCacheConcurrentLoads(t *testing.T) {
 	for range cap(results) {
 		go func() {
 			<-start
-			models, err := cache.loadConfig(t.Context(), false, claudecode.Config{})
+			models, err := cache.loadConfig(t.Context(), false, claudecode.Config{Policy: func(context.Context) error { return nil }})
 			if err == nil && len(models) != 2 {
 				err = fmt.Errorf("received %d models", len(models))
 			}

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -108,7 +109,7 @@ func (u *claudeExchangeUsage) finish(ctx context.Context, a *Agent, model string
 		a.usage.SetLiveContextEstimate(estimate)
 	}
 	if u.window > 0 {
-		_ = claudecode.RecordContextWindow(u.account, strings.TrimPrefix(model, claudeModelPrefix), u.window)
+		_ = claudecode.RecordContextWindow(u.account, strings.TrimPrefix(model, serverapi.ClaudeModelPrefix), u.window)
 		a.setClaudeContextWindow(u.account, model, u.window)
 	}
 }

@@ -49,7 +49,7 @@ func TestNativeClaudeImportedHistory(t *testing.T) {
 			environment = append(environment, v)
 		}
 	}
-	cfg := Config{Binary: binary, Workspace: t.TempDir(), Model: "haiku", SessionID: "41f3c35e-7393-4511-a2a1-64f9fb88c1bb", Tools: []string{}, HookCommand: "'" + executable + "' -test.run=TestHookSubprocess", Authorize: func(context.Context, ToolRequest) (Decision, error) {
+	cfg := Config{Policy: allowClaude, Binary: binary, Workspace: t.TempDir(), Model: "haiku", SessionID: "41f3c35e-7393-4511-a2a1-64f9fb88c1bb", Tools: []string{}, HookCommand: "'" + executable + "' -test.run=TestHookSubprocess", Authorize: func(context.Context, ToolRequest) (Decision, error) {
 		t.Error("import replayed a tool")
 		return Decision{Behavior: "deny"}, nil
 	}}

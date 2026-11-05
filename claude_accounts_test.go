@@ -228,11 +228,11 @@ func TestBackendSwitchKeepsConversationAndWaitsForTurn(t *testing.T) {
 	before := len(ls.agent.snapshotMessages())
 	startTestTurn(ls)
 	runner.SetModel("claude-code/default")
-	if isClaudeModel(ls.agent.Model()) {
+	if serverapi.IsClaudeModel(ls.agent.Model()) {
 		t.Fatal("changed runtime under a running turn")
 	}
 	ls.finishTurn()
-	if runner.SessionId() != id || !isClaudeModel(ls.agent.Model()) || len(ls.agent.snapshotMessages()) != before {
+	if runner.SessionId() != id || !serverapi.IsClaudeModel(ls.agent.Model()) || len(ls.agent.snapshotMessages()) != before {
 		t.Fatal("backend change replaced the conversation")
 	}
 	t.Setenv("PW_CLAUDE_TOOL_HISTORY_TEST", "1")

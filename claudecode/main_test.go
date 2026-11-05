@@ -1,6 +1,7 @@
 package claudecode
 
 import (
+	"context"
 	"os"
 	"testing"
 
@@ -11,3 +12,5 @@ func TestMain(m *testing.M) {
 	testrace.NoExitSleep()
 	os.Exit(m.Run())
 }
+
+func allowClaude(context.Context) error { return nil }

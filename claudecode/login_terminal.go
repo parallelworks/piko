@@ -48,12 +48,12 @@ type LoginTerminal struct {
 	config     Config
 }
 
-func StartLoginTerminal(ctx context.Context, account string, columns, rows uint16) (*LoginTerminal, error) {
+func StartLoginTerminal(ctx context.Context, account string, policy Policy, columns, rows uint16) (*LoginTerminal, error) {
 	if err := loginTerminalSize(columns, rows); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	cmd, err := LoginCommand(ctx, account)
+	cmd, err := LoginCommand(ctx, account, policy)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -72,7 +72,7 @@ func StartLoginTerminal(ctx context.Context, account string, columns, rows uint1
 	login := &LoginTerminal{
 		output: make([]byte, 0, loginOutputLimit), changed: make(chan struct{}), done: make(chan struct{}),
 		terminal: terminal, cancel: cancel,
-		config: Config{Binary: cmd.Path, Workspace: cmd.Dir, Env: slices.Clone(cmd.Env)},
+		config: Config{Policy: policy, Binary: cmd.Path, Workspace: cmd.Dir, Env: slices.Clone(cmd.Env)},
 	}
 	drained := make(chan struct{})
 	go func() {

@@ -68,7 +68,7 @@ func TestNativeClaudeCompletion(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(workspace, ".claude", "settings.json"), settings, 0600))
 	for _, policy := range []string{"isolated-helper-policy", ""} {
 		var output string
-		err = runCompletion(ctx, Config{Binary: binary, Workspace: workspace, Env: environment, Model: "haiku", SystemPrompt: policy}, "isolated-helper-prompt", func(event Event) error {
+		err = runCompletion(ctx, Config{Policy: allowClaude, Binary: binary, Workspace: workspace, Env: environment, Model: "haiku", SystemPrompt: policy}, "isolated-helper-prompt", func(event Event) error {
 			if event.Type == "result" {
 				output = event.Result
 			}

@@ -41,7 +41,7 @@ func nativeProtocolConfig(t *testing.T, modelURL string) Config {
 		}
 	}
 	environment = append(environment, "ANTHROPIC_API_KEY=pw-input-test-not-a-credential", "ANTHROPIC_BASE_URL="+modelURL, "CLAUDE_CONFIG_DIR="+t.TempDir(), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "PW_CLAUDE_LIVE_HOOK=1")
-	return Config{Binary: binary, Env: environment, Workspace: t.TempDir(), Model: "haiku", SessionID: uuid.NewString(), Tools: []string{}, HookCommand: "'" + strings.ReplaceAll(executable, "'", "'\\''") + "' -test.run=TestHookSubprocess", Authorize: func(context.Context, ToolRequest) (Decision, error) {
+	return Config{Policy: allowClaude, Binary: binary, Env: environment, Workspace: t.TempDir(), Model: "haiku", SessionID: uuid.NewString(), Tools: []string{}, HookCommand: "'" + strings.ReplaceAll(executable, "'", "'\\''") + "' -test.run=TestHookSubprocess", Authorize: func(context.Context, ToolRequest) (Decision, error) {
 		t.Error("the input test attempted a tool call")
 		return Decision{Behavior: "deny"}, nil
 	}}
@@ -127,7 +127,7 @@ func TestLiveClaudeImage(t *testing.T) {
 		{"type": "text", "text": "Name the dominant color in this image in one lowercase English word. Do not call tools."},
 		{"type": "image", "source": map[string]string{"type": "base64", "media_type": "image/png", "data": base64.StdEncoding.EncodeToString(data.Bytes())}},
 	}
-	cfg := Config{Binary: binary, Workspace: t.TempDir(), SessionID: uuid.NewString(), Model: "haiku", Tools: []string{}, Env: append(os.Environ(), "PW_CLAUDE_LIVE_HOOK=1"), HookCommand: "'" + strings.ReplaceAll(executable, "'", "'\\''") + "' -test.run=TestHookSubprocess", Authorize: func(context.Context, ToolRequest) (Decision, error) {
+	cfg := Config{Policy: allowClaude, Binary: binary, Workspace: t.TempDir(), SessionID: uuid.NewString(), Model: "haiku", Tools: []string{}, Env: append(os.Environ(), "PW_CLAUDE_LIVE_HOOK=1"), HookCommand: "'" + strings.ReplaceAll(executable, "'", "'\\''") + "' -test.run=TestHookSubprocess", Authorize: func(context.Context, ToolRequest) (Decision, error) {
 		t.Error("vision verification attempted a tool call")
 		return Decision{Behavior: "deny"}, nil
 	}}

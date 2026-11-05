@@ -47,23 +47,23 @@ func (a *Agent) setClaudeAccount(name string) {
 	a.modelMu.Lock()
 	changed := claudecode.AccountName(a.claudeAccount) != claudecode.AccountName(name)
 	a.claudeAccount = name
-	active := isClaudeModel(a.model)
+	active := serverapi.IsClaudeModel(a.model)
 	a.modelMu.Unlock()
 	if !changed {
 		a.modelMetadataMu.Unlock()
 		return
 	}
 	for model := range a.contextWindows {
-		if isClaudeModel(model) {
+		if serverapi.IsClaudeModel(model) {
 			delete(a.contextWindows, model)
 		}
 	}
 	for model := range a.learnedWindows {
-		if isClaudeModel(model) {
+		if serverapi.IsClaudeModel(model) {
 			delete(a.learnedWindows, model)
 		}
 	}
-	if isClaudeModel(a.contextRefreshModel) {
+	if serverapi.IsClaudeModel(a.contextRefreshModel) {
 		a.contextRefreshTried = false
 	}
 	if active {
@@ -88,7 +88,7 @@ func (a *Agent) prepareClaudeAccount(ctx context.Context, name string) error {
 	if err := requireClaudeCode(ctx, a.currentClient()); err != nil {
 		return err
 	}
-	cfg, err := claudecode.AccountConfig(name, false)
+	cfg, err := claudeAccountConfig(a.currentClient(), name, false)
 	if err != nil {
 		return err
 	}
@@ -103,7 +103,7 @@ func (a *Agent) prepareClaudeAccount(ctx context.Context, name string) error {
 	id, path := header.ClaudeSessionID, header.ClaudeTranscriptPath
 	a.headerMu.Unlock()
 	if id != "" && path == "" {
-		previous, err := claudecode.AccountConfig(a.ClaudeAccount(), false)
+		previous, err := claudeAccountConfig(a.currentClient(), a.ClaudeAccount(), false)
 		// A removed profile took its transcript with it; the next turn restarts Claude from PW's history.
 		if errors.Is(err, fs.ErrNotExist) {
 			a.headerMu.Lock()
@@ -170,9 +170,9 @@ func (s *appServer) readClaudeAccounts(ctx context.Context, namesOnly, cached, r
 	return s.claudeUsage.accounts(ctx, names, !cached, refresh), nil
 }
 
-func readClaudeAccount(ctx context.Context, name string) serverapi.ClaudeAccount {
+func (s *appServer) readClaudeAccount(ctx context.Context, name string) serverapi.ClaudeAccount {
 	entry := serverapi.ClaudeAccount{Name: name}
-	cfg, err := claudecode.AccountConfig(name, false)
+	cfg, err := claudeAccountConfig(s.sdkClient(), name, false)
 	if err == nil {
 		var status claudecode.AuthStatus
 		status, err = claudecode.SubscriptionStatus(ctx, cfg)
@@ -229,7 +229,7 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		if in.RemoteUser != "" {
 			return nil, problems.HostOnly.New("Claude accounts are managed on the session host")
 		}
-		cfg, err := claudecode.AccountConfig(in.Body.Name, false)
+		cfg, err := claudeAccountConfig(s.sdkClient(), in.Body.Name, false)
 		if err != nil {
 			return nil, err
 		}
@@ -259,7 +259,7 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		if err := free(); err != nil {
 			return nil, err
 		}
-		if err := claudecode.RemoveAccount(ctx, in.Name, free); err != nil {
+		if err := claudecode.RemoveAccount(ctx, in.Name, s.claudePolicy, free); err != nil {
 			return nil, claudeAccountRemoveErr(in.Name, err)
 		}
 		if err := settings.ForgetCodeClaudeAccount(in.Name); err != nil {
@@ -430,5 +430,5 @@ func (r *ClientRunner) ClaudeLoginCommand(name string) (*exec.Cmd, error) {
 	if err := requireClaudeCode(r.ctx, r.CurrentClient()); err != nil {
 		return nil, err
 	}
-	return claudecode.LoginCommand(r.ctx, name)
+	return claudecode.LoginCommand(r.ctx, name, claudePolicy(r.CurrentClient()))
 }

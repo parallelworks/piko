@@ -14,6 +14,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -74,7 +75,7 @@ func (c *claudeModelCache) loadConfig(ctx context.Context, refresh bool, cfg cla
 	if err == nil {
 		fetch.models = make([]parallelworks.ModelEntry, 0, len(catalog))
 		for _, model := range catalog {
-			fetch.models = append(fetch.models, parallelworks.ModelEntry{ID: claudeModelPrefix + model.Value, Name: new(cmp.Or(model.DisplayName, model.Value)), OwnedBy: "Claude subscription", ProviderName: new("Claude subscription"), Object: "model", ToolCallingMode: "native", ReasoningEfforts: model.SupportedEffortLevels})
+			fetch.models = append(fetch.models, parallelworks.ModelEntry{ID: serverapi.ClaudeModelPrefix + model.Value, Name: new(cmp.Or(model.DisplayName, model.Value)), OwnedBy: "Claude subscription", ProviderName: new("Claude subscription"), Object: "model", ToolCallingMode: "native", ReasoningEfforts: model.SupportedEffortLevels})
 		}
 		names = claudeModelNames(catalog)
 	}
@@ -102,7 +103,7 @@ func claudeModelNames(catalog []claudecode.ModelInfo) map[string]string {
 	var defaultResolves string
 	for _, model := range catalog {
 		name := cmp.Or(model.DisplayName, model.Value)
-		names[claudeModelPrefix+model.Value] = name
+		names[serverapi.ClaudeModelPrefix+model.Value] = name
 		switch {
 		case model.Value == "default":
 			defaultResolves = model.ResolvedModel
@@ -111,7 +112,7 @@ func claudeModelNames(catalog []claudecode.ModelInfo) map[string]string {
 		}
 	}
 	if name := byResolved[defaultResolves]; name != "" {
-		names[claudeModelPrefix+"default"] = name
+		names[serverapi.ClaudeModelPrefix+"default"] = name
 	}
 	return names
 }
@@ -126,7 +127,7 @@ func (a *Agent) modelName(model string) string {
 }
 
 func (a *Agent) HasLocalModels() bool        { return true }
-func (r *ClientRunner) HasLocalModels() bool { return isClaudeModel(r.Model()) }
+func (r *ClientRunner) HasLocalModels() bool { return serverapi.IsClaudeModel(r.Model()) }
 
 func (a *Agent) LocalModels(ctx context.Context, refresh bool) ([]parallelworks.ModelEntry, error) {
 	return a.claudeAccountModels(ctx, refresh, a.ClaudeAccount())
@@ -136,7 +137,7 @@ func (a *Agent) claudeAccountModels(ctx context.Context, refresh bool, account s
 	if err := requireClaudeCode(ctx, a.currentClient()); err != nil {
 		return nil, err
 	}
-	cfg, err := claudecode.AccountConfig(account, false)
+	cfg, err := claudeAccountConfig(a.currentClient(), account, false)
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +187,7 @@ func (s *appServer) registerModelRoutes(api huma.API) {
 		if account == "" {
 			account = settings.LoadCode().ClaudeAccount
 		}
-		cfg, err := claudecode.AccountConfig(account, false)
+		cfg, err := claudeAccountConfig(s.sdkClient(), account, false)
 		if err != nil {
 			return nil, err
 		}

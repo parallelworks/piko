@@ -58,7 +58,7 @@ func TestAccountProfilesIsolateCredentialsWithoutChangingTheProcess(t *testing.T
 
 func TestExplicitTranscriptResumeKeepsItsSourceAcrossProfiles(t *testing.T) {
 	dir := t.TempDir()
-	cfg := Config{Env: []string{"CLAUDE_CONFIG_DIR=" + dir}, SessionID: "native-session"}
+	cfg := Config{Policy: allowClaude, Env: []string{"CLAUDE_CONFIG_DIR=" + dir}, SessionID: "native-session"}
 	original := filepath.Join(dir, "projects", "workspace", "native-session.jsonl")
 	if err := os.MkdirAll(filepath.Dir(original), 0700); err != nil {
 		t.Fatal(err)
@@ -86,7 +86,7 @@ func TestExplicitTranscriptResumeKeepsItsSourceAcrossProfiles(t *testing.T) {
 }
 
 func TestMissingTranscriptNeverStartsANewConversation(t *testing.T) {
-	cfg := Config{Binary: "must-not-execute", Resume: true, TranscriptPath: filepath.Join(t.TempDir(), "missing.jsonl")}
+	cfg := Config{Policy: allowClaude, Binary: "must-not-execute", Resume: true, TranscriptPath: filepath.Join(t.TempDir(), "missing.jsonl")}
 	if err := runCLI(t.Context(), cfg, "continue", func(Event) error { return nil }); err == nil || !strings.Contains(err.Error(), "transcript is unavailable") {
 		t.Fatalf("missing history did not fail before launch: %v", err)
 	}
@@ -114,11 +114,11 @@ func TestOfficialInstallIsFoundWithoutClaudeOnPath(t *testing.T) {
 	if !Installed() {
 		t.Fatal("did not find the official install")
 	}
-	status, err := SubscriptionStatus(t.Context(), Config{})
+	status, err := SubscriptionStatus(t.Context(), Config{Policy: allowClaude})
 	if err != nil || !status.LoggedIn || status.Email != "a@example.com" {
 		t.Fatalf("status=%+v err=%v", status, err)
 	}
-	login, err := LoginCommand(t.Context(), "work")
+	login, err := LoginCommand(t.Context(), "work", allowClaude)
 	if err != nil || login.Path != filepath.Join(bin, "claude") {
 		t.Fatalf("login=%v err=%v", login, err)
 	}
@@ -127,7 +127,7 @@ func TestOfficialInstallIsFoundWithoutClaudeOnPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", onPath+string(os.PathListSeparator)+"/usr/bin:/bin")
-	login, err = LoginCommand(t.Context(), "work")
+	login, err = LoginCommand(t.Context(), "work", allowClaude)
 	if err != nil || login.Path != filepath.Join(onPath, "claude") {
 		t.Fatalf("the copy on PATH did not take precedence: login=%v err=%v", login, err)
 	}
@@ -151,18 +151,18 @@ func TestRemoveAccountSignsOutBeforeDeletingTheProfile(t *testing.T) {
 
 			switch scenario {
 			case "signs-out":
-				require.NoError(t, RemoveAccount(t.Context(), "work", free))
+				require.NoError(t, RemoveAccount(t.Context(), "work", allowClaude, free))
 				require.NoDirExists(t, dir)
 				names, err := Accounts()
 				require.NoError(t, err)
 				require.Equal(t, []string{"default"}, names)
 			case "stays-signed-in":
-				err := RemoveAccount(t.Context(), "work", free)
+				err := RemoveAccount(t.Context(), "work", allowClaude, free)
 				require.ErrorContains(t, err, "still signed in")
 				require.ErrorIs(t, err, ErrSignOutFailed)
 				require.DirExists(t, dir)
 			case "goes-into-use":
-				require.ErrorIs(t, RemoveAccount(t.Context(), "work", func() error { return inUse }), inUse)
+				require.ErrorIs(t, RemoveAccount(t.Context(), "work", allowClaude, func() error { return inUse }), inUse)
 				require.DirExists(t, dir)
 			}
 		})
@@ -170,9 +170,9 @@ func TestRemoveAccountSignsOutBeforeDeletingTheProfile(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	require.ErrorIs(t, RemoveAccount(t.Context(), "default", free), ErrDefaultAccount)
-	require.ErrorIs(t, RemoveAccount(t.Context(), "../work", free), ErrInvalidAccountName)
-	require.ErrorIs(t, RemoveAccount(t.Context(), "missing", free), fs.ErrNotExist)
+	require.ErrorIs(t, RemoveAccount(t.Context(), "default", allowClaude, free), ErrDefaultAccount)
+	require.ErrorIs(t, RemoveAccount(t.Context(), "../work", allowClaude, free), ErrInvalidAccountName)
+	require.ErrorIs(t, RemoveAccount(t.Context(), "missing", allowClaude, free), fs.ErrNotExist)
 }
 
 func TestAccountRemovalSubprocess(t *testing.T) {

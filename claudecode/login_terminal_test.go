@@ -66,7 +66,7 @@ func TestLoginTerminalInputResizeAndProfile(t *testing.T) {
 	for _, account := range []string{"default", "giraffesyo@pw"} {
 		t.Run(account, func(t *testing.T) {
 			home := loginTerminalFixture(t, "input")
-			login, err := StartLoginTerminal(t.Context(), account, 80, 24)
+			login, err := StartLoginTerminal(t.Context(), account, allowClaude, 80, 24)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, login.Close()) })
 			state := awaitLoginTerminal(t, login, "login-ready")
@@ -109,7 +109,7 @@ func TestLoginTerminalInputResizeAndProfile(t *testing.T) {
 
 func TestLoginTerminalOutputIsBoundedAndReplayable(t *testing.T) {
 	loginTerminalFixture(t, "output")
-	login, err := StartLoginTerminal(t.Context(), "work", 80, 24)
+	login, err := StartLoginTerminal(t.Context(), "work", allowClaude, 80, 24)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, login.Close()) })
 	state := waitLoginTerminal(t, login)
@@ -128,7 +128,7 @@ func TestLoginTerminalOutputIsBoundedAndReplayable(t *testing.T) {
 
 func TestLoginTerminalCancellationStopsItsProcessGroup(t *testing.T) {
 	loginTerminalFixture(t, "cancel")
-	login, err := StartLoginTerminal(t.Context(), "work", 80, 24)
+	login, err := StartLoginTerminal(t.Context(), "work", allowClaude, 80, 24)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, login.Close()) })
 	state := awaitLoginTerminal(t, login, "child-address=")
@@ -170,7 +170,7 @@ func TestLoginTerminalCancellationStopsItsProcessGroup(t *testing.T) {
 
 func TestLoginTerminalFailureKeepsOfficialOutput(t *testing.T) {
 	loginTerminalFixture(t, "failure")
-	login, err := StartLoginTerminal(t.Context(), "work", 80, 24)
+	login, err := StartLoginTerminal(t.Context(), "work", allowClaude, 80, 24)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, login.Close()) })
 	state := waitLoginTerminal(t, login)
@@ -182,7 +182,7 @@ func TestLoginTerminalFailureKeepsOfficialOutput(t *testing.T) {
 
 func TestLoginTerminalBlockedInputHasDeadline(t *testing.T) {
 	loginTerminalFixture(t, "blocked-input")
-	login, err := StartLoginTerminal(t.Context(), "work", 80, 24)
+	login, err := StartLoginTerminal(t.Context(), "work", allowClaude, 80, 24)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, login.Close()) })
 	awaitLoginTerminal(t, login, "input-blocked-ready")
@@ -199,7 +199,7 @@ func TestLoginTerminalDrainsWhenHelperInheritsTerminal(t *testing.T) {
 	loginTerminalFixture(t, "inherited-terminal")
 	addressFile := filepath.Join(t.TempDir(), "address")
 	t.Setenv("PW_CLAUDE_LOGIN_CHILD_ADDRESS", addressFile)
-	login, err := StartLoginTerminal(t.Context(), "work", 80, 24)
+	login, err := StartLoginTerminal(t.Context(), "work", allowClaude, 80, 24)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		data, _ := os.ReadFile(addressFile)
@@ -220,9 +220,9 @@ func TestLoginTerminalDrainsWhenHelperInheritsTerminal(t *testing.T) {
 
 func TestLoginTerminalRejectsInvalidProfileAndSize(t *testing.T) {
 	home := loginTerminalFixture(t, "input")
-	_, err := StartLoginTerminal(t.Context(), "../escape", 80, 24)
+	_, err := StartLoginTerminal(t.Context(), "../escape", allowClaude, 80, 24)
 	require.Error(t, err)
-	_, err = StartLoginTerminal(t.Context(), "work", 0, 24)
+	_, err = StartLoginTerminal(t.Context(), "work", allowClaude, 0, 24)
 	require.Error(t, err)
 	require.NoDirExists(t, filepath.Join(home, ".config", "pw", "claude-code", "accounts", "work"))
 }
@@ -245,7 +245,7 @@ func TestNativeClaudeLoginTerminal(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	login, err := StartLoginTerminal(ctx, "sign-in-fixture", 80, 24)
+	login, err := StartLoginTerminal(ctx, "sign-in-fixture", allowClaude, 80, 24)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, login.Close()) })
 	t.Cleanup(func() {
@@ -281,6 +281,7 @@ func TestSubscriptionStatusCancellationStopsItsChildren(t *testing.T) {
 	t.Setenv("PW_CLAUDE_LOGIN_CHILD_ADDRESS", addressFile)
 	cfg, err := AccountConfig("work", true)
 	require.NoError(t, err)
+	cfg.Policy = allowClaude
 	ctx, cancel := context.WithCancel(t.Context())
 	result := make(chan error, 1)
 	done := make(chan struct{})

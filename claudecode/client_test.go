@@ -13,17 +13,20 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func fakeConfig(t *testing.T, scenario string) Config {
 	t.Helper()
 	binary := fakeClaudeBinary(t, "TestClaudeSubprocess")
-	return Config{Binary: binary, Workspace: filepath.Dir(binary), SessionID: "9fdd1f59-c989-4ff8-a5d9-777a9bfb23dd", Env: append(os.Environ(), "PW_CLAUDE_TEST_HELPER=1", "PW_CLAUDE_TEST_SCENARIO="+scenario), HookCommand: "unused",
+	return Config{Policy: allowClaude, Binary: binary, Workspace: filepath.Dir(binary), SessionID: "9fdd1f59-c989-4ff8-a5d9-777a9bfb23dd", Env: append(os.Environ(), "PW_CLAUDE_TEST_HELPER=1", "PW_CLAUDE_TEST_SCENARIO="+scenario), HookCommand: "unused",
 		Authorize: func(context.Context, ToolRequest) (Decision, error) { return Decision{Behavior: "allow"}, nil }}
 }
 
@@ -510,7 +513,7 @@ func TestLiveClaudeCLI(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
-	cfg := Config{Binary: binary, Workspace: t.TempDir(), SessionID: "8de513c9-04fa-4f02-83dc-" + fmt.Sprintf("%012x", time.Now().UnixMilli()&0xffffffffffff),
+	cfg := Config{Policy: allowClaude, Binary: binary, Workspace: t.TempDir(), SessionID: "8de513c9-04fa-4f02-83dc-" + fmt.Sprintf("%012x", time.Now().UnixMilli()&0xffffffffffff),
 		Env: append(os.Environ(), "PW_CLAUDE_LIVE_HOOK=1"), HookCommand: "'" + executable + "' -test.run=TestHookSubprocess", Model: "haiku",
 		Authorize: func(_ context.Context, r ToolRequest) (Decision, error) {
 			t.Logf("tool: %s", r.Name)
@@ -669,7 +672,7 @@ func TestNativeClaudeProtocol(t *testing.T) {
 				environment = append(environment, value)
 			}
 			environment = append(environment, "ANTHROPIC_API_KEY=pw-protocol-test-not-a-credential", "ANTHROPIC_BASE_URL="+model.URL, "CLAUDE_CONFIG_DIR="+t.TempDir(), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "PW_CLAUDE_LIVE_HOOK=1")
-			cfg := Config{Binary: binary, Workspace: workspace, Model: "haiku", SessionID: fmt.Sprintf("8de513c9-04fa-4f02-83dc-%012x", time.Now().UnixNano()&0xffffffffffff), Env: environment, HookCommand: "'" + executable + "' -test.run=TestHookSubprocess",
+			cfg := Config{Policy: allowClaude, Binary: binary, Workspace: workspace, Model: "haiku", SessionID: fmt.Sprintf("8de513c9-04fa-4f02-83dc-%012x", time.Now().UnixNano()&0xffffffffffff), Env: environment, HookCommand: "'" + executable + "' -test.run=TestHookSubprocess",
 				Authorize: func(_ context.Context, request ToolRequest) (Decision, error) {
 					called.Store(true)
 					if request.Name != tool {
@@ -779,4 +782,25 @@ func TestNativeClaudeProtocol(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestClaudeCodeNeverStartsWithoutPassingItsPolicy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fixture is a shell script")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	marker := filepath.Join(t.TempDir(), "started")
+	binary := filepath.Join(t.TempDir(), "claude")
+	require.NoError(t, os.WriteFile(binary, []byte("#!/bin/sh\ntouch '"+marker+"'\n"), 0700))
+	refused := errors.New("refused")
+	deny := func(context.Context) error { return refused }
+	_, err := SubscriptionStatus(t.Context(), Config{Binary: binary})
+	require.ErrorIs(t, err, ErrNoPolicy)
+	_, err = ContextWindow(t.Context(), Config{Binary: binary, Policy: deny})
+	require.ErrorIs(t, err, refused)
+	_, err = LoginCommand(t.Context(), "work", deny)
+	require.ErrorIs(t, err, refused)
+	require.NoFileExists(t, marker)
 }

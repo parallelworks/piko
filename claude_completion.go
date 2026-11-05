@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -24,8 +25,8 @@ func (a *Agent) completionSettings(model string) completionSettings {
 	a.modelMu.Lock()
 	if model == "" {
 		model = a.model
-	} else if isClaudeModel(a.model) && !strings.Contains(model, "/") {
-		model = claudeModelPrefix + model
+	} else if serverapi.IsClaudeModel(a.model) && !strings.Contains(model, "/") {
+		model = serverapi.ClaudeModelPrefix + model
 	}
 	settings := completionSettings{model: model, account: a.claudeAccount, allocation: a.allocation, workspace: a.workspace}
 	a.modelMu.Unlock()
@@ -59,11 +60,11 @@ func claudeCompletion(ctx context.Context, settings completionSettings, effort s
 	if err := requireClaudeCode(ctx, settings.client); err != nil {
 		return StreamResult{Err: err}
 	}
-	cfg, err := claudecode.AccountConfig(settings.account, false)
+	cfg, err := claudeAccountConfig(settings.client, settings.account, false)
 	if err != nil {
 		return StreamResult{Err: err}
 	}
-	cfg.Model, cfg.Effort = strings.TrimPrefix(settings.model, claudeModelPrefix), effort
+	cfg.Model, cfg.Effort = strings.TrimPrefix(settings.model, serverapi.ClaudeModelPrefix), effort
 	cfg.Workspace = settings.workspace
 	cfg.MaxRetries = new(connectionRetries)
 	cfg.SystemPrompt = strings.Join(system, "\n\n")

@@ -19,20 +19,18 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/spf13/cobra"
 )
 
-const claudeModelPrefix = "claude-code/"
 const claudePlanTool = claudecode.ToolPrefix + "ExitPlanMode"
 const claudeToolInstructions = "PW tools are exposed with the " + claudecode.ToolPrefix + " prefix. When PW instructions refer to a tool by its short name, call the corresponding " + claudecode.ToolPrefix + " tool using its advertised input schema."
 
-func isClaudeModel(model string) bool { return strings.HasPrefix(model, claudeModelPrefix) }
-
 func checkSessionBackend(requested, model string) error {
 	actual := "native"
-	if isClaudeModel(model) {
+	if serverapi.IsClaudeModel(model) {
 		actual = "claude-code"
 	}
 	if requested != "" && requested != actual {
@@ -44,7 +42,7 @@ func checkSessionBackend(requested, model string) error {
 func backendModel(backend, model string, resume bool) (string, error) {
 	switch backend {
 	case "", "native":
-		if backend == "native" && isClaudeModel(model) {
+		if backend == "native" && serverapi.IsClaudeModel(model) {
 			return "", errors.New("a Claude model requires the claude-code backend")
 		}
 		return model, nil
@@ -56,10 +54,10 @@ func backendModel(backend, model string, resume bool) (string, error) {
 			if resume {
 				return "", nil
 			}
-			return claudeModelPrefix + "default", nil
+			return serverapi.ClaudeModelPrefix + "default", nil
 		}
-		if isClaudeModel(model) {
-			if strings.TrimPrefix(model, claudeModelPrefix) == "" {
+		if serverapi.IsClaudeModel(model) {
+			if strings.TrimPrefix(model, serverapi.ClaudeModelPrefix) == "" {
 				return "", errors.New("a Claude model or 'default' is required")
 			}
 			return model, nil
@@ -67,7 +65,7 @@ func backendModel(backend, model string, resume bool) (string, error) {
 		if strings.Contains(model, "/") {
 			return "", errors.New("use a Claude model name such as sonnet with --backend claude-code")
 		}
-		return claudeModelPrefix + model, nil
+		return serverapi.ClaudeModelPrefix + model, nil
 	default:
 		return "", fmt.Errorf("unknown backend %q; expected native or claude-code", backend)
 	}
@@ -200,7 +198,7 @@ func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudec
 			systemPrompt = a.systemPrompt(ctx)
 		}
 	}
-	cfg := claudecode.Config{Binary: "claude", Workspace: a.workspace, Model: strings.TrimPrefix(a.Model(), claudeModelPrefix), Effort: a.turnEffort(), AddDirs: a.addDirs,
+	cfg := claudecode.Config{Binary: "claude", Workspace: a.workspace, Model: strings.TrimPrefix(a.Model(), serverapi.ClaudeModelPrefix), Effort: a.turnEffort(), AddDirs: a.addDirs,
 		SystemPrompt: systemPrompt, MaxTurns: a.maxTurns, Tools: []string{}}
 	cfg.MaxRetries = new(max(0, cmp.Or(a.maxRetries, maxStreamRetries)))
 	if a.fixedSystemPrompt == "" {
@@ -708,11 +706,11 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		cfg.MCPTools[index].Deferred = tool.Name == "Task"
 	}
 	catalogDigest := claudeCatalogDigest(cfg.MCPTools)
-	accountCfg, accountErr := claudecode.AccountConfig(requestAccount, false)
+	accountCfg, accountErr := claudeAccountConfig(a.currentClient(), requestAccount, false)
 	if accountErr != nil {
 		return "", false, accountErr
 	}
-	cfg.Env = accountCfg.Env
+	cfg.Env, cfg.Policy = accountCfg.Env, accountCfg.Policy
 	a.headerMu.Lock()
 	transcript := a.sessionHeaderLocked().ClaudeTranscriptPath
 	a.headerMu.Unlock()

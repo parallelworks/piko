@@ -46,6 +46,21 @@ func requireClaudeCodePolicy(ctx context.Context, client *parallelworks.Client) 
 	return nil
 }
 
+// claudeAccountConfig gives an account config that launches Claude Code only while the org and local policy allow it.
+func claudeAccountConfig(client *parallelworks.Client, account string, create bool) (claudecode.Config, error) {
+	cfg, err := claudecode.AccountConfig(account, create)
+	cfg.Policy = claudePolicy(client)
+	return cfg, err
+}
+
+func (s *appServer) claudePolicy(ctx context.Context) error {
+	return requireClaudeCodePolicy(ctx, s.sdkClient())
+}
+
+func claudePolicy(client *parallelworks.Client) claudecode.Policy {
+	return func(ctx context.Context) error { return requireClaudeCodePolicy(ctx, client) }
+}
+
 func claudeCodeCommands(ctx context.Context, client *parallelworks.Client, commands []serverapi.SlashCommand) []serverapi.SlashCommand {
 	isClaude := func(c serverapi.SlashCommand) bool { return c.Name == "claude-code" }
 	if !slices.ContainsFunc(commands, isClaude) || requireClaudeCodePolicy(ctx, client) == nil {

@@ -98,13 +98,14 @@ type claudeLoginService struct {
 	mu        sync.Mutex
 	ctx       context.Context
 	authorize func(context.Context, string, string) (string, error)
+	policy    claudecode.Policy
 	exited    func(account string)
 	logins    map[string]*claudeLoginRecord
 	closed    bool
 }
 
-func newClaudeLoginService(ctx context.Context, authorize func(context.Context, string, string) (string, error), exited func(account string)) *claudeLoginService {
-	return &claudeLoginService{ctx: ctx, authorize: authorize, exited: exited, logins: map[string]*claudeLoginRecord{}}
+func newClaudeLoginService(ctx context.Context, authorize func(context.Context, string, string) (string, error), policy claudecode.Policy, exited func(account string)) *claudeLoginService {
+	return &claudeLoginService{ctx: ctx, authorize: authorize, policy: policy, exited: exited, logins: map[string]*claudeLoginRecord{}}
 }
 
 func (s *claudeLoginService) start(ctx context.Context, session, actor, account string, columns, rows uint16) (*claudeLoginRecord, error) {
@@ -165,7 +166,7 @@ func (s *claudeLoginService) start(ctx context.Context, session, actor, account 
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, claudeLoginLifetime)
 	expiresAt, _ := ctx.Deadline()
-	terminal, err := claudecode.StartLoginTerminal(ctx, account, columns, rows)
+	terminal, err := claudecode.StartLoginTerminal(ctx, account, s.policy, columns, rows)
 	if err != nil {
 		cancel()
 		return nil, err

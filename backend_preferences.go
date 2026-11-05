@@ -4,24 +4,25 @@ import (
 	"context"
 	"runtime"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
 func nativeModelPreference(c settings.CodeSettings) string {
-	if c.Model != "" && !isClaudeModel(c.Model) {
+	if c.Model != "" && !serverapi.IsClaudeModel(c.Model) {
 		return c.Model
 	}
 	return ""
 }
 func claudeModelPreference(c settings.CodeSettings) string {
-	if isClaudeModel(c.ClaudeModel) {
+	if serverapi.IsClaudeModel(c.ClaudeModel) {
 		return c.ClaudeModel
 	}
-	if isClaudeModel(c.Model) {
+	if serverapi.IsClaudeModel(c.Model) {
 		return c.Model
 	}
-	return claudeModelPrefix + "default"
+	return serverapi.ClaudeModelPrefix + "default"
 }
 
 // rememberedBackend falls back to native when Claude Code can no longer run here.

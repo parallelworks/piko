@@ -55,7 +55,7 @@ func TestConversationRewindAcrossBackends(t *testing.T) {
 				t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"WriteFile","input":{"path":"data.txt","content":"after"}}]`)
 				_, err = ls.agent.RunTurn(t.Context(), "discard-second-marker")
 				require.NoError(t, err)
-				if isClaudeModel(model) {
+				if serverapi.IsClaudeModel(model) {
 					require.True(t, edit.Load(), "Claude used platform inference")
 				}
 				checkpoints := ls.agent.RewindCheckpoints()
@@ -105,7 +105,7 @@ func TestConversationRewindAcrossBackends(t *testing.T) {
 				_, err = resumed.RunTurn(t.Context(), "continue-after-rewind")
 				require.NoError(t, err)
 				var request string
-				if isClaudeModel(model) {
+				if serverapi.IsClaudeModel(model) {
 					current := headerCopy(resumed)
 					data, err := os.ReadFile(current.ClaudeTranscriptPath)
 					require.NoError(t, err)
@@ -198,7 +198,7 @@ func TestForkPreservesIndependentConversationState(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, image, data)
 			require.Equal(t, "work", fork.ClaudeAccount())
-			if isClaudeModel(model) {
+			if serverapi.IsClaudeModel(model) {
 				require.NotEqual(t, parent.ClaudeSessionID, headerCopy(fork).ClaudeSessionID)
 			}
 			body, path := fork.SavedPlan()
