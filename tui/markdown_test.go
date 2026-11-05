@@ -78,6 +78,30 @@ func TestRenderMarkdownPreservesSingleNewlines(t *testing.T) {
 	}
 }
 
+func TestRenderMarkdownBareURLParens(t *testing.T) {
+	cases := []struct {
+		name, src, want string
+	}{
+		{"closing paren then comma", "PR (https://example.com/pull/1), done", "https://example.com/pull/1"},
+		{"closing paren then period", "PR (https://example.com/pull/1).", "https://example.com/pull/1"},
+		{"closing paren", "PR (https://example.com/pull/1) done", "https://example.com/pull/1"},
+		{"balanced parens", "see https://en.wikipedia.org/wiki/Go_(language), ok", "https://en.wikipedia.org/wiki/Go_(language)"},
+		{"balanced parens inside parens", "(https://en.wikipedia.org/wiki/Go_(language)), ok", "https://en.wikipedia.org/wiki/Go_(language)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetMarkdownCache(t)
+			m := osc8Re.FindStringSubmatch(RenderMarkdown(tc.src, 120))
+			if m == nil {
+				t.Fatalf("no link rendered for %q", tc.src)
+			}
+			if uri, text := m[1], stripANSI.ReplaceAllString(m[2], ""); uri != tc.want || text != tc.want {
+				t.Errorf("link = %q (text %q), want %q", uri, text, tc.want)
+			}
+		})
+	}
+}
+
 // A long line in a fenced block must wrap with every continuation still inside
 // the block's gutter, or the block's left edge goes ragged.
 func TestRenderMarkdownKeepsCodeBlockGutter(t *testing.T) {
