@@ -42,10 +42,10 @@ type Deps struct {
 	HTTPClient *http.Client
 	Logf       func(format string, args ...any)
 
-	// OnHookStart/OnHookEnd bracket a sync dispatch so the host can name the
-	// running hook. Cleared for async dispatches.
-	OnHookStart func(event string, displays []string)
-	OnHookEnd   func()
+	// OnHookStart runs as a sync dispatch begins so the host can name the
+	// running hook; the dispatch calls the func it returns when it ends.
+	// Cleared for async dispatches.
+	OnHookStart func(event string, displays []string) (end func())
 }
 
 // Engine dispatches lifecycle events to configured hooks. Config changes take
@@ -182,9 +182,8 @@ func (e *Engine) dispatch(ctx context.Context, ev Event, in Input, deps Deps) (O
 		for i, d := range syncDefs {
 			displays[i] = d.Display()
 		}
-		deps.OnHookStart(string(ev), displays)
-		if deps.OnHookEnd != nil {
-			defer deps.OnHookEnd()
+		if end := deps.OnHookStart(string(ev), displays); end != nil {
+			defer end()
 		}
 	}
 
@@ -309,7 +308,7 @@ func (e *Engine) DispatchAsyncOutcome(ev Event, in Input, fn func(Outcome)) {
 	spec, _ := Spec(ev)
 	deps := e.depsSnapshot()
 	// Background dispatches must not flash "running hook" into the host UI.
-	deps.OnHookStart, deps.OnHookEnd = nil, nil
+	deps.OnHookStart = nil
 	// The outer bound must accommodate the slowest selected hook, not just the
 	// event default, or a larger per-hook timeout is silently clamped.
 	timeout := spec.timeout()

@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
@@ -29,6 +31,7 @@ type hookStatusMsg struct{ Text string }
 func newHookEngine(ctx context.Context, workspace string, agent *Agent) (*hooks.Engine, []hooks.Warning) {
 	cfg, warns := loadHookConfig(workspace)
 	transcript, _ := sessionFilePath(agent.sessionId)
+	var status hookStatus
 	engine := hooks.NewEngine(ctx, cfg, hooks.Deps{
 		Workspace:      workspace,
 		SessionID:      agent.sessionId,
@@ -38,9 +41,9 @@ func newHookEngine(ctx context.Context, workspace string, agent *Agent) (*hooks.
 		Agent:          agentHookRunner{agent},
 		MCP:            mcpHookCaller{agent},
 		Env:            agent.terminalEnv.apply,
-		OnHookStart: func(event string, displays []string) {
+		OnHookStart: func(event string, displays []string) func() {
 			if agent.uiSend == nil {
-				return
+				return nil
 			}
 			label := "Running " + event + " hook"
 			if len(displays) > 1 {
@@ -48,16 +51,55 @@ func newHookEngine(ctx context.Context, workspace string, agent *Agent) (*hooks.
 			} else if len(displays) == 1 {
 				label += ": " + truncateHookLabel(displays[0])
 			}
-			agent.uiSend(hookStatusMsg{Text: label})
-		},
-		OnHookEnd: func() {
-			if agent.uiSend == nil {
-				return
-			}
-			agent.uiSend(hookStatusMsg{})
+			return status.start(agent.uiSend, label)
 		},
 	})
 	return engine, warns
+}
+
+// hookStatusDelay is how long a hook runs before the status line names it, so a quick one doesn't flash.
+var hookStatusDelay = time.Second
+
+// hookStatus tracks dispatches by identity: subagents and the shell share one engine, so dispatches overlap.
+type hookStatus struct {
+	mu    sync.Mutex
+	shown []*hookDispatch
+}
+
+type hookDispatch struct {
+	label string
+	ended bool
+}
+
+func (h *hookStatus) start(send func(any) bool, label string) (end func()) {
+	d := &hookDispatch{label: label}
+	timer := time.AfterFunc(hookStatusDelay, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if !d.ended {
+			h.shown = append(h.shown, d)
+			send(hookStatusMsg{Text: d.label})
+		}
+	})
+	return func() {
+		timer.Stop()
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		d.ended = true
+		i := slices.Index(h.shown, d)
+		if i < 0 {
+			return
+		}
+		h.shown = slices.Delete(h.shown, i, i+1)
+		if i < len(h.shown) {
+			return
+		}
+		var next hookStatusMsg
+		if len(h.shown) > 0 {
+			next.Text = h.shown[len(h.shown)-1].label
+		}
+		send(next)
+	}
 }
 
 func truncateHookLabel(s string) string {
