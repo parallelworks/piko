@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -187,14 +188,49 @@ func runClaudeSharedToolsFixture(ctx context.Context, encoded string) (bool, err
 	}
 	var stop struct {
 		Continue *bool `json:"continue"`
+		Output   struct {
+			AdditionalContext string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
 	}
 	if err := json.Unmarshal(completed.Bytes(), &stop); err != nil {
 		return false, err
+	}
+	if path := os.Getenv("PW_CLAUDE_BATCH_CONTEXT_LOG"); path != "" {
+		if err := os.WriteFile(path, []byte(stop.Output.AdditionalContext), 0600); err != nil {
+			return false, err
+		}
 	}
 	if stop.Continue != nil && !*stop.Continue {
 		return true, nil
 	}
 	return false, nil
+}
+
+func TestClaudeTodoReminderReachesTheRunningProcess(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	exchanges := filepath.Join(t.TempDir(), "exchanges.jsonl")
+	batchContext := filepath.Join(t.TempDir(), "batch-context")
+	t.Setenv("PW_CLAUDE_EXCHANGE_LOG", exchanges)
+	t.Setenv("PW_CLAUDE_BATCH_CONTEXT_LOG", batchContext)
+	t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"GlobSearch","input":{"pattern":"*.go"}}]`)
+	// Nine responses since the plan, so the turn's tool batch is the tenth.
+	history := slices.Concat([]parallelworks.ChatMessage{{Role: "user", Content: "fix the parser"}}, todoStep("plan", "TodoWrite", reminderPlan), searchSteps(8), []parallelworks.ChatMessage{{Role: "assistant", Content: "paused"}})
+	a.SetMessages(append(a.snapshotMessages(), history...), nil)
+	_, err := a.RunTurn(t.Context(), "keep going")
+	require.NoError(t, err)
+	data, err := os.ReadFile(batchContext)
+	require.NoError(t, err)
+	require.Equal(t, todoReminderNudge+reminderPlanContents, string(data))
+	require.Len(t, readClaudeExchangeLog(t, exchanges), 1, "the reminder restarted the Claude Code process")
+	messages := a.snapshotMessages()
+	at := slices.IndexFunc(messages, func(m parallelworks.ChatMessage) bool { return m.AdditionalProperties[todoReminderProperty] == true })
+	require.Positive(t, at, "the reminder is missing from PW's history")
+	require.Equal(t, "tool", messages[at-1].Role)
+	_, err = a.RunTurn(t.Context(), "next")
+	require.NoError(t, err)
+	log := readClaudeExchangeLog(t, exchanges)
+	require.Len(t, log, 2)
+	require.NotEmpty(t, log[1].Resume, "recording the reminder broke resuming the Claude Code session")
 }
 
 func TestClaudeDaemonToolsPreserveHistoryAndCheckpoints(t *testing.T) {

@@ -921,10 +921,15 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		if reason != "" {
 			emit.notice("\n*" + reason + "*\n")
 		}
+		decision := claudecode.Decision{Stop: stop || again}
 		if request.Event == "PostToolBatch" && !again && !stop {
+			// Recorded after the history check above, so the running process takes it as hook context instead of restarting.
+			if reminder := a.todoReminder(); reminder != "" {
+				appendMessage(todoReminderMessage(reminder))
+				decision.Context = reminder
+			}
 			parkReply()
 		}
-		decision := claudecode.Decision{Stop: stop || again}
 		if request.Event == "Stop" {
 			stops[boundarySeq] = decision
 		}

@@ -2258,6 +2258,9 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 				emit.notice(fmt.Sprintf("\n⚠️ Auto-compaction failed: %v. Continuing with the full history.\n", compactErr))
 			}
 		}
+		if reminder := a.todoReminder(); reminder != "" {
+			a.appendMessage(todoReminderMessage(reminder))
+		}
 	}
 }
 
