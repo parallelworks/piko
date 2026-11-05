@@ -67,6 +67,8 @@ type BoundaryRequest struct {
 	Calls                []ToolRequest
 	LastAssistantMessage string
 	Deferred             bool
+	// Send hands the running Claude Code user messages that its next request carries; only a PostToolBatch boundary has one.
+	Send func(context.Context, []UserMessage) error
 }
 
 type Config struct {
@@ -122,22 +124,42 @@ type Block struct {
 	IsError   bool            `json:"is_error"`
 }
 
+// Blocks reads message content, which Claude Code writes as plain text when it replays a text prompt.
+type Blocks []Block
+
+func (b *Blocks) UnmarshalJSON(data []byte) error {
+	var text string
+	if json.Unmarshal(data, &text) == nil {
+		*b = nil
+		if text != "" {
+			*b = Blocks{{Type: "text", Text: text}}
+		}
+		return nil
+	}
+	return json.Unmarshal(data, (*[]Block)(b))
+}
+
 type Event struct {
-	Type            string          `json:"type"`
-	Subtype         string          `json:"subtype"`
-	SessionID       string          `json:"session_id"`
-	ParentToolUseID *string         `json:"parent_tool_use_id"`
-	Result          string          `json:"result"`
-	IsError         bool            `json:"is_error"`
-	Error           json.RawMessage `json:"error"`
-	Errors          []string        `json:"errors"`
-	Attempt         int             `json:"attempt"`
-	MaxRetries      int             `json:"max_retries"`
-	RetryDelayMS    int64           `json:"retry_delay_ms"`
-	ErrorStatus     int             `json:"error_status"`
-	RateLimitInfo   *RateLimitInfo  `json:"rate_limit_info"`
-	Message         struct {
-		Content []Block     `json:"content"`
+	Type            string  `json:"type"`
+	Subtype         string  `json:"subtype"`
+	SessionID       string  `json:"session_id"`
+	UUID            string  `json:"uuid"`
+	IsReplay        bool    `json:"isReplay"`
+	ParentToolUseID *string `json:"parent_tool_use_id"`
+	Response        struct {
+		RequestID string `json:"request_id"`
+	} `json:"response"`
+	Result        string          `json:"result"`
+	IsError       bool            `json:"is_error"`
+	Error         json.RawMessage `json:"error"`
+	Errors        []string        `json:"errors"`
+	Attempt       int             `json:"attempt"`
+	MaxRetries    int             `json:"max_retries"`
+	RetryDelayMS  int64           `json:"retry_delay_ms"`
+	ErrorStatus   int             `json:"error_status"`
+	RateLimitInfo *RateLimitInfo  `json:"rate_limit_info"`
+	Message       struct {
+		Content Blocks      `json:"content"`
 		ID      string      `json:"id"`
 		Model   string      `json:"model"`
 		Usage   *TokenUsage `json:"usage"`
@@ -209,13 +231,17 @@ func (e *Event) UnmarshalJSON(data []byte) error {
 	type wireEvent Event
 	frame := struct {
 		*wireEvent
-		Event json.RawMessage `json:"event"`
+		Event    json.RawMessage `json:"event"`
+		Response json.RawMessage `json:"response"`
 	}{wireEvent: (*wireEvent)(e)}
 	if err := json.Unmarshal(data, &frame); err != nil {
 		return err
 	}
-	if e.Type == "stream_event" {
+	switch e.Type {
+	case "stream_event":
 		return json.Unmarshal(frame.Event, &e.Event)
+	case "control_response":
+		return json.Unmarshal(frame.Response, &e.Response)
 	}
 	return nil
 }
@@ -466,7 +492,7 @@ func Run(ctx context.Context, cfg Config, content any, emit func(Event) error) e
 }
 
 func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error) error {
-	input, err := json.Marshal(map[string]any{"type": "user", "session_id": cfg.SessionID, "parent_tool_use_id": nil, "message": map[string]any{"role": "user", "content": content}})
+	input, err := json.Marshal(userFrame(cfg.SessionID, UserMessage{Content: content}))
 	if err != nil {
 		return fmt.Errorf("encode Claude input: %w", err)
 	}
@@ -480,7 +506,9 @@ func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error
 		}
 	}
 
-	host, err := newSessionPermissionHost(ctx, cfg.Authorize, cfg.SessionStarted, cfg.Boundary, cfg.MCPTools...)
+	live, stdin := newLiveInput(cfg.SessionID, append(input, '\n'))
+	defer live.close()
+	host, err := newSessionPermissionHost(ctx, cfg.Authorize, cfg.SessionStarted, cfg.Boundary, live, cfg.MCPTools...)
 	if err != nil {
 		return err
 	}
@@ -519,7 +547,7 @@ func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error
 	if err := os.WriteFile(mcpPath, mcpConfig, 0600); err != nil {
 		return err
 	}
-	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--setting-sources", "", "--settings", settingsPath,
+	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages", "--setting-sources", "", "--settings", settingsPath,
 		"--strict-mcp-config", "--mcp-config", mcpPath, "--permission-prompt-tool", "mcp__pw__approve", "--permission-mode", "default",
 		"--system-prompt-snapshot", "off", "--disable-slash-commands"}
 	tools := cfg.Tools
@@ -559,7 +587,7 @@ func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error
 		args = append(args, "--add-dir", dir)
 	}
 	cfg.Env = append(environment(cfg), "PW_CODE_CLAUDE_HOOK_URL="+host.url+"/hook", "PW_CODE_CLAUDE_HOOK_TOKEN="+host.token, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "ENABLE_TOOL_SEARCH=false", "MCP_TOOL_TIMEOUT="+strconv.Itoa(toolCallTimeoutMs))
-	err = streamCLI(host.ctx, cfg, args, bytes.NewReader(append(input, '\n')), func(event Event) error {
+	err = streamCLI(host.ctx, cfg, args, stdin, live, func(event Event) error {
 		if event.Type == "system" && event.Subtype == "init" && !host.ready.Load() {
 			return errors.New("Claude Code did not activate the required permission hook")
 		}
@@ -587,7 +615,7 @@ type ResultError struct {
 
 func (e *ResultError) Error() string { return "Claude Code: " + e.Message }
 
-func streamCLI(ctx context.Context, cfg Config, args []string, input io.Reader, emit func(Event) error) error {
+func streamCLI(ctx context.Context, cfg Config, args []string, input io.Reader, live *liveInput, emit func(Event) error) error {
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 	cmd, err := command(runCtx, cfg, args...)
@@ -604,7 +632,7 @@ func streamCLI(ctx context.Context, cfg Config, args []string, input io.Reader, 
 	defer stdout.Close()
 	scanner := scanEvents(stdout)
 	var streamErr error
-	resultSeen := false
+	resultSeen, held := false, false
 	for scanner.Scan() {
 		var event Event
 		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
@@ -616,8 +644,19 @@ func streamCLI(ctx context.Context, cfg Config, args []string, input io.Reader, 
 			streamErr = errors.New("Claude Code exceeded PW's request retry policy. Check Claude Code's managed retry settings before continuing")
 			break
 		}
+		if live != nil && event.Type == "control_response" {
+			live.acknowledge(event.Response.RequestID)
+			continue
+		}
+		if event.Type == "user" && event.IsReplay {
+			live.take(event.UUID)
+		}
 		if event.Type == "result" {
 			resultSeen = true
+			held = live.holding()
+			if !held {
+				live.close()
+			}
 			if event.IsError {
 				streamErr = &ResultError{Subtype: event.Subtype, Message: strings.Join(append(event.Errors, event.Result), " ")}
 			}
@@ -626,12 +665,23 @@ func streamCLI(ctx context.Context, cfg Config, args []string, input io.Reader, 
 			streamErr = err
 			break
 		}
+		if held {
+			break
+		}
 	}
+	if held {
+		// Claude Code would answer the held message once its input ends, in a turn PW doesn't run; PW keeps the message in its own history.
+		_ = procgroup.Kill(cmd)
+	}
+	live.close()
 	readErr := scanner.Err()
 	if streamErr != nil || readErr != nil {
 		cancelRun()
 	}
 	err = <-waited
+	if held {
+		err = nil
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

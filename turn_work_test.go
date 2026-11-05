@@ -118,11 +118,11 @@ func TestClaudeStepLimitBoundsStopHookContinuation(t *testing.T) {
 	require.Equal(t, "xx", string(data))
 }
 
-func TestClaudeTokenBudgetSpansSteeringRestarts(t *testing.T) {
+func TestClaudeTokenBudgetSpansRestarts(t *testing.T) {
 	a, _ := claudeCompletionAgent(t)
 	a.SetPermissionMode(t.Context(), permissions.ModeBypass)
 	a.maxTurnTokens = 10
-	a.currentTools().register(sendNowTool{press: func() { a.queueUserNote(userNote{text: "continue"}) }})
+	a.currentTools().register(sendNowTool{press: func() { a.currentTools().register(mcpStubTool{name: "new-catalog-tool"}) }})
 	t.Setenv("PW_CLAUDE_TOOL_USAGE", `{"input_tokens":4,"output_tokens":2}`)
 	t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"Check","input":{}},{"name":"Bash","input":{"command":"printf x >> actions"}}]`)
 	reply, err := a.RunTurn(t.Context(), "inspect")

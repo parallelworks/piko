@@ -44,5 +44,5 @@ func runCompletion(ctx context.Context, cfg Config, prompt string, emit func(Eve
 		}
 		args = append(args, "--system-prompt-file", path)
 	}
-	return streamCLI(ctx, cfg, args, strings.NewReader(prompt), emit)
+	return streamCLI(ctx, cfg, args, strings.NewReader(prompt), nil, emit)
 }

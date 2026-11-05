@@ -70,6 +70,45 @@ func TestClaudeHistoryJoinsStreamedAssistantBlocksBeforeParallelResults(t *testi
 	require.Len(t, messages[1].ToolCalls, 1)
 }
 
+func TestClaudeExchangeInputExplainsTheReplyClaudeCodeAddsOnResume(t *testing.T) {
+	start := parallelworks.ChatMessage{Role: "user", Content: "start the work"}
+	call := parallelworks.ChatMessage{Role: "assistant", Content: "checking", ToolCalls: []parallelworks.ToolCall{{ID: new("shell"), Function: parallelworks.FunctionCall{Name: "Bash", Arguments: `{"command":"pwd"}`}}}}
+	result := parallelworks.ChatMessage{Role: "tool", ToolCallID: new("shell"), Content: "/work"}
+	reply := parallelworks.ChatMessage{Role: "assistant", Content: "done"}
+	prompt := parallelworks.ChatMessage{Role: "user", Content: "next request"}
+	direction := parallelworks.ChatMessage{Role: "user", Content: "also check the tests"}
+	background := parallelworks.ChatMessage{Role: "user", Content: "[Background command completed]"}
+	reminder := parallelworks.ChatMessage{Role: "user", Content: "PW updated the tools"}
+	note := map[string]any{"type": "text", "text": systemReminder(claudeResumedReplyNote)}
+	text := func(s string) map[string]any { return map[string]any{"type": "text", "text": s} }
+	for _, scenario := range []struct {
+		name     string
+		messages []parallelworks.ChatMessage
+		prompt   *parallelworks.ChatMessage
+		held     int
+		tail     string
+		input    []map[string]any
+	}{
+		{"prompt after a reply", []parallelworks.ChatMessage{start, reply}, &prompt, 2, "assistant", []map[string]any{text("next request")}},
+		{"prompt after tool results", []parallelworks.ChatMessage{start, call, result}, &prompt, 3, "user", []map[string]any{note, text("next request")}},
+		{"direction after tool results", []parallelworks.ChatMessage{start, call, result, direction}, nil, 3, "user", []map[string]any{note, text("also check the tests")}},
+		{"tool results", []parallelworks.ChatMessage{start, call, result}, nil, 3, "user", []map[string]any{note}},
+		{"message after a reply", []parallelworks.ChatMessage{start, reply, background}, nil, 2, "assistant", []map[string]any{text("[Background command completed]")}},
+		{"direction and a reminder after tool results", []parallelworks.ChatMessage{start, call, result, direction, reminder}, nil, 3, "user", []map[string]any{note, text("also check the tests"), text("PW updated the tools")}},
+		{"messages after a reply", []parallelworks.ChatMessage{start, reply, background, direction}, nil, 2, "assistant", []map[string]any{text("[Background command completed]"), text("also check the tests")}},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			history, held, input, err := claudeExchangeInput(scenario.messages, scenario.prompt)
+			require.NoError(t, err)
+			require.Equal(t, scenario.messages[:scenario.held], held)
+			require.Equal(t, scenario.tail, history[len(history)-1].Role)
+			require.Equal(t, scenario.input, input)
+		})
+	}
+	_, _, _, err := claudeExchangeInput([]parallelworks.ChatMessage{start, reply}, nil)
+	require.ErrorContains(t, err, "no pending user or tool result")
+}
+
 func TestClaudeHistoryRejectsUnrepresentableContent(t *testing.T) {
 	for _, message := range []parallelworks.ChatMessage{
 		{Role: "user", Content: []contentPart{{Type: "unknown", Text: "must survive"}}},

@@ -224,7 +224,7 @@ func TestBoundaryFailureCancelsTheRuntime(t *testing.T) {
 					panic("boundary failed")
 				}
 				return Decision{}, errors.New("boundary failed")
-			})
+			}, nil)
 			require.NoError(t, err)
 			defer host.close()
 			t.Setenv("PW_CODE_CLAUDE_HOOK_URL", host.url+"/hook")

@@ -52,7 +52,7 @@ func TestClaudeTaskPanicReportsItsCompletedOutcome(t *testing.T) {
 	t.Fatal("Task is absent from the scoped adapter")
 }
 
-func runClaudeSharedToolsFixture(ctx context.Context, encoded string) (bool, error) {
+func runClaudeSharedToolsFixture(ctx context.Context, encoded string, streamed <-chan json.RawMessage) (bool, error) {
 	var calls []claudeFixtureCall
 	if err := json.Unmarshal([]byte(encoded), &calls); err != nil {
 		return false, err
@@ -203,7 +203,7 @@ func runClaudeSharedToolsFixture(ctx context.Context, encoded string) (bool, err
 	if stop.Continue != nil && !*stop.Continue {
 		return true, nil
 	}
-	return false, nil
+	return false, replayClaudeInput(streamed)
 }
 
 // Claude Code reports a whole batch's calls before any of them finishes, so a

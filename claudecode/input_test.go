@@ -143,3 +143,41 @@ func TestLiveClaudeImage(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "red", strings.TrimSuffix(strings.TrimSpace(strings.ToLower(reply)), "."))
 }
+
+func TestLiveInputReturnsOnceClaudeCodeHasReadTheMessages(t *testing.T) {
+	live, stdin := newLiveInput("session", []byte("{\"type\":\"user\"}\n"))
+	frames := json.NewDecoder(stdin)
+	var frame struct {
+		Type      string `json:"type"`
+		UUID      string `json:"uuid"`
+		RequestID string `json:"request_id"`
+	}
+	require.NoError(t, frames.Decode(&frame))
+	for _, ending := range []string{"answered", "closed"} {
+		sent := make(chan error, 1)
+		go func() { sent <- live.Send(t.Context(), []UserMessage{{UUID: ending, Content: "direction"}}) }()
+		require.NoError(t, frames.Decode(&frame))
+		require.Equal(t, "user", frame.Type)
+		require.Equal(t, ending, frame.UUID)
+		require.NoError(t, frames.Decode(&frame))
+		require.Equal(t, "control_request", frame.Type)
+		if ending == "answered" {
+			live.acknowledge(frame.RequestID)
+			require.NoError(t, <-sent)
+			require.True(t, live.holding())
+			live.take(ending)
+			require.False(t, live.holding())
+		} else {
+			live.close()
+			require.ErrorIs(t, <-sent, errInputClosed)
+		}
+	}
+	require.ErrorIs(t, live.Send(t.Context(), nil), errInputClosed)
+	unread, _ := newLiveInput("session", nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, unread.Send(ctx, []UserMessage{{UUID: "unread", Content: "direction"}}), context.Canceled)
+	require.True(t, unread.holding())
+	unread.close()
+	require.ErrorIs(t, frames.Decode(&frame), io.EOF)
+}

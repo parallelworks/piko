@@ -468,33 +468,9 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 	messages := a.snapshotMessages()
 	mirrored := messages
 	continuation := userMessage == nil
-	var history []claudecode.HistoryMessage
-	var input any
-	if continuation {
-		history, err = claudeHistory(messages)
-		if err != nil {
-			return "", false, err
-		}
-		if len(history) == 0 || history[len(history)-1].Role != "user" {
-			return "", false, errors.New("there is no pending user or tool result to continue")
-		}
-		input = history[len(history)-1].Content
-		history = history[:len(history)-1]
-		cut := len(messages) - 1
-		if messages[cut].Role == "tool" {
-			for cut > 0 && messages[cut-1].Role == "tool" {
-				cut--
-			}
-		}
-		messages = messages[:cut]
-	} else {
-		input, err = claudeHistoryContent(userMessage.Content)
-		if err == nil {
-			history, err = claudeHistory(messages)
-		}
-		if err != nil {
-			return "", false, err
-		}
+	history, messages, input, err := claudeExchangeInput(messages, userMessage)
+	if err != nil {
+		return "", false, err
 	}
 	runCtx, cutRun := context.WithCancelCause(ctx)
 	defer cutRun(nil)
@@ -601,6 +577,29 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 	var boundaryMu sync.Mutex
 	var again bool
 	var contextChanged bool
+	// sent maps each message handed to the running process to the reply it followed, until Claude Code echoes it.
+	sent := map[string]int{}
+	sentLate := false
+	sendNotes := func(ctx context.Context, send func(context.Context, []claudecode.UserMessage) error, notes []parallelworks.ChatMessage) bool {
+		input, ok := claudeUserMessages(notes)
+		if !ok {
+			return false
+		}
+		mu.Lock()
+		for _, message := range input {
+			sent[message.UUID] = assistantSeq
+		}
+		mu.Unlock()
+		if send(ctx, input) == nil {
+			return true
+		}
+		mu.Lock()
+		for _, message := range input {
+			delete(sent, message.UUID)
+		}
+		mu.Unlock()
+		return false
+	}
 	batches := map[string]claudecode.Decision{}
 	stops := map[int]claudecode.Decision{}
 	var stop *toolCallOutcome
@@ -837,7 +836,12 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		}
 		a.syncClaudeAccount()
 		before := a.MessageCount()
+		// A call that stopped the turn denies every later call in this process, even once a note keeps the turn going.
+		mu.Lock()
+		halted := stop != nil
+		mu.Unlock()
 		reason, stop := "", false
+		notes := 0
 		if request.Event == "PostToolBatch" {
 			var ids []string
 			var calls []parallelworks.ToolCall
@@ -856,7 +860,14 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			boundarySeq = assistantSeq
 			mu.Unlock()
 			var pending int64
-			reason, stop, pending = a.finishToolBatch(boundaryCtx, calls, completed, emit)
+			batchEmit := emit
+			batchEmit.onUserNote = func(note userNote) {
+				notes++
+				if emit.onUserNote != nil {
+					emit.onUserNote(note)
+				}
+			}
+			reason, stop, pending = a.finishToolBatch(boundaryCtx, calls, completed, batchEmit)
 			if current := a.snapshotMessages(); len(current) > before {
 				pending += estimateMessagesTokens(current[before:])
 			}
@@ -896,6 +907,12 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 					a.deliverBetweenRequests(notes, emit)
 				}
 				mu.Lock()
+				missed := len(sent) > 0
+				mu.Unlock()
+				if missed {
+					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(claudeMissedNoteReminder)})
+				}
+				mu.Lock()
 				text := strings.Join(assistantTextParts, "")
 				mu.Unlock()
 				a.continueAfterStopHook(boundaryCtx, emit, text)
@@ -909,11 +926,16 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			mu.Unlock()
 		}
 		after := a.snapshotMessages()
-		if len(after) > before {
+		// A person's direction rides the running process's next request, where Claude Code labels it as theirs; anything else restarts it.
+		streamed := false
+		if len(after)-before == notes && notes > 0 && !halted && !stop && !again && !contextChanged && request.Send != nil {
+			streamed = sendNotes(boundaryCtx, request.Send, after[before:])
+		}
+		if len(after) > before && !streamed {
 			again = !stop
 			contextChanged = true
 		}
-		if contextChanged {
+		if contextChanged || streamed {
 			mu.Lock()
 			mirrored = after
 			mu.Unlock()
@@ -1117,6 +1139,15 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			signalChange()
 			mu.Unlock()
 		case "user":
+			if event.IsReplay {
+				mu.Lock()
+				if reply, found := sent[event.UUID]; found {
+					delete(sent, event.UUID)
+					sentLate = sentLate || reply != assistantSeq
+				}
+				mu.Unlock()
+				return nil
+			}
 			if finalizing {
 				return nil
 			}
@@ -1202,6 +1233,12 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		}
 		err = nil
 	}
+	mu.Lock()
+	// Direction Claude Code took after a later reply, or never took, leaves its transcript out of step with PW's history.
+	if sentLate || len(sent) > 0 {
+		contextChanged = true
+	}
+	mu.Unlock()
 	if kept || initialized || again || sentNow || resume && err != nil {
 		digest = claudeHistoryDigest(mirrored)
 		a.headerMu.Lock()

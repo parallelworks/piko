@@ -48,10 +48,10 @@ type toolReceipt struct {
 }
 
 func newPermissionHost(ctx context.Context, authorize func(context.Context, ToolRequest) (Decision, error), tools ...Tool) (*permissionHost, error) {
-	return newSessionPermissionHost(ctx, authorize, nil, nil, tools...)
+	return newSessionPermissionHost(ctx, authorize, nil, nil, nil, tools...)
 }
 
-func newSessionPermissionHost(ctx context.Context, authorize func(context.Context, ToolRequest) (Decision, error), started func(string, string), boundary func(context.Context, BoundaryRequest) (Decision, error), tools ...Tool) (*permissionHost, error) {
+func newSessionPermissionHost(ctx context.Context, authorize func(context.Context, ToolRequest) (Decision, error), started func(string, string), boundary func(context.Context, BoundaryRequest) (Decision, error), live *liveInput, tools ...Tool) (*permissionHost, error) {
 	for _, tool := range tools {
 		if tool.Deferred && boundary == nil {
 			return nil, fmt.Errorf("deferred PW tool %q requires a batch boundary", tool.Name)
@@ -123,6 +123,9 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 				request.Calls = append(request.Calls, canonicalRequest(ToolRequest{Name: call.Name, ID: call.ID, Input: call.Input}))
 			}
 			err := h.joinDeferred(&request)
+			if input.Event == "PostToolBatch" && live != nil {
+				request.Send = live.Send
+			}
 			var decision Decision
 			if err == nil {
 				decision, err = invokeBoundary(hostCtx, boundary, request)

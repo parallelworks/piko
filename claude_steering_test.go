@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,29 @@ func readClaudeExchangeLog(t *testing.T, path string) []claudeLoggedExchange {
 	return exchanges
 }
 
+// readClaudeStreamedLog returns the text of each message the fake Claude Code received while it ran.
+func readClaudeStreamedLog(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var texts []string
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	for decoder.More() {
+		var message struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		}
+		require.NoError(t, decoder.Decode(&message))
+		var text strings.Builder
+		for _, block := range message.Content {
+			text.WriteString(block.Text)
+		}
+		texts = append(texts, text.String())
+	}
+	return texts
+}
+
 func TestClaudeSteeringAtToolBoundaries(t *testing.T) {
 	for _, scenario := range []string{"direction", "withdraw", "send now"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -46,6 +70,8 @@ func TestClaudeSteeringAtToolBoundaries(t *testing.T) {
 			a.currentTools().register(slow)
 			logPath := filepath.Join(t.TempDir(), "exchanges.jsonl")
 			t.Setenv("PW_CLAUDE_EXCHANGE_LOG", logPath)
+			streamedPath := filepath.Join(t.TempDir(), "streamed.jsonl")
+			t.Setenv("PW_CLAUDE_STREAMED_LOG", streamedPath)
 			t.Setenv("PW_CLAUDE_SHARED_ONCE", filepath.Join(t.TempDir(), "called"))
 			t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"Slow","input":{}},{"name":"Bash","input":{"command":"printf ran > after.txt"}}]`)
 			ctx, cancel := context.WithCancel(t.Context())
@@ -77,13 +103,12 @@ func TestClaudeSteeringAtToolBoundaries(t *testing.T) {
 					}
 				}
 			}
-			exchanges := readClaudeExchangeLog(t, logPath)
+			require.Len(t, readClaudeExchangeLog(t, logPath), 1)
 			if scenario == "withdraw" {
-				require.Len(t, exchanges, 1)
 				require.Empty(t, notices)
+				require.NoFileExists(t, streamedPath)
 			} else {
-				require.Len(t, exchanges, 2)
-				require.Contains(t, string(exchanges[1].Input), note)
+				require.Equal(t, []string{note}, readClaudeStreamedLog(t, streamedPath))
 				require.Equal(t, []string{id}, notices)
 			}
 			_, statErr := os.Stat(filepath.Join(a.workspace, "after.txt"))
@@ -112,6 +137,142 @@ func TestClaudeSteeringAtToolBoundaries(t *testing.T) {
 	}
 }
 
+func TestClaudeHandsMidBatchDirectionToTheRunningProcess(t *testing.T) {
+	for _, taken := range []bool{true, false} {
+		t.Run(fmt.Sprintf("taken=%t", taken), func(t *testing.T) {
+			a, _ := claudeCompletionAgent(t)
+			a.SetPermissionModeByName(t.Context(), "bypass-permissions")
+			slow := slowTool{started: make(chan struct{}), release: make(chan struct{})}
+			release := sync.OnceFunc(func() { close(slow.release) })
+			defer release()
+			a.currentTools().register(slow)
+			logPath := filepath.Join(t.TempDir(), "exchanges.jsonl")
+			t.Setenv("PW_CLAUDE_EXCHANGE_LOG", logPath)
+			streamedPath := filepath.Join(t.TempDir(), "streamed.jsonl")
+			t.Setenv("PW_CLAUDE_STREAMED_LOG", streamedPath)
+			if !taken {
+				t.Setenv("PW_CLAUDE_IGNORE_STREAMED", "1")
+			}
+			t.Setenv("PW_CLAUDE_SHARED_ONCE", filepath.Join(t.TempDir(), "called"))
+			t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"Slow","input":{}}]`)
+			events := a.RunTurnStreaming(t.Context(), "start the work")
+			select {
+			case <-slow.started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the native tool did not start")
+			}
+			_, delivered := a.Steer("also merged the other PR")
+			require.True(t, delivered)
+			release()
+			for event := range events {
+				if event, ok := event.(AgentStreamEvent); ok {
+					require.NotEqual(t, "error", event.Type, event.Content)
+				}
+			}
+			messages := a.snapshotMessages()
+			notes := 0
+			for i, message := range messages {
+				require.NotEqual(t, "late answer", contentText(message.Content))
+				if message.Role == "user" && contentText(message.Content) == "also merged the other PR" {
+					notes++
+					require.Equal(t, "tool", messages[i-1].Role)
+				}
+			}
+			require.Equal(t, 1, notes)
+			session := headerCopy(a)
+			require.NotEmpty(t, session.ClaudeSessionID)
+			exchanges := readClaudeExchangeLog(t, logPath)
+			if taken {
+				require.Len(t, exchanges, 1)
+				require.Equal(t, []string{"also merged the other PR"}, readClaudeStreamedLog(t, streamedPath))
+			} else {
+				require.Len(t, exchanges, 2)
+				require.Contains(t, string(exchanges[1].Input), claudeMissedNoteReminder)
+				transcript, err := os.ReadFile(exchanges[1].Resume)
+				require.NoError(t, err)
+				require.Contains(t, string(transcript), "also merged the other PR")
+			}
+
+			_, err := a.RunTurn(t.Context(), "the next request")
+			require.NoError(t, err)
+			next := readClaudeExchangeLog(t, logPath)
+			require.Len(t, next, len(exchanges)+1)
+			last := next[len(next)-1]
+			require.Equal(t, session.ClaudeTranscriptPath, last.Resume)
+			require.NotContains(t, string(last.Input), "No response requested")
+			require.Contains(t, string(last.Input), "the next request")
+		})
+	}
+}
+
+func TestClaudeRestartsForDirectionAfterARejectionStoppedTheBatch(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	a.engine.SetRules(nil)
+	a.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{} }, nil, nil)
+	logPath := filepath.Join(t.TempDir(), "exchanges.jsonl")
+	t.Setenv("PW_CLAUDE_EXCHANGE_LOG", logPath)
+	streamedPath := filepath.Join(t.TempDir(), "streamed.jsonl")
+	t.Setenv("PW_CLAUDE_STREAMED_LOG", streamedPath)
+	t.Setenv("PW_CLAUDE_SHARED_ONCE", filepath.Join(t.TempDir(), "called"))
+	t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"Bash","input":{"command":"printf ran > after.txt"}}]`)
+	for event := range a.RunTurnStreaming(t.Context(), "start the work") {
+		switch event := event.(type) {
+		case confirmRequestMsg:
+			_, delivered := a.Steer("try the other approach")
+			require.True(t, delivered)
+			event.Result <- ConfirmResult{}
+		case AgentStreamEvent:
+			require.NotEqual(t, "error", event.Type, event.Content)
+		}
+	}
+	exchanges := readClaudeExchangeLog(t, logPath)
+	require.Len(t, exchanges, 2)
+	require.Contains(t, string(exchanges[1].Input), "try the other approach")
+	require.NoFileExists(t, streamedPath)
+	require.NoFileExists(t, filepath.Join(a.workspace, "after.txt"))
+}
+
+func TestClaudeExplainsTheReplyClaudeCodeAddsWhenARestartEndsOnToolResults(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	a.SetPermissionModeByName(t.Context(), "bypass-permissions")
+	a.currentTools().register(sendNowTool{press: func() { a.currentTools().register(mcpStubTool{name: "new-catalog-tool"}) }})
+	logPath := filepath.Join(t.TempDir(), "exchanges.jsonl")
+	t.Setenv("PW_CLAUDE_EXCHANGE_LOG", logPath)
+	t.Setenv("PW_CLAUDE_SHARED_ONCE", filepath.Join(t.TempDir(), "called"))
+	t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"Check","input":{}}]`)
+	_, err := a.RunTurn(t.Context(), "start the work")
+	require.NoError(t, err)
+	exchanges := readClaudeExchangeLog(t, logPath)
+	require.Len(t, exchanges, 2)
+	transcript, err := os.ReadFile(exchanges[1].Resume)
+	require.NoError(t, err)
+	var tail struct {
+		Type    string `json:"type"`
+		Message struct {
+			Content []struct {
+				Type string `json:"type"`
+			} `json:"content"`
+		} `json:"message"`
+	}
+	for line := range strings.Lines(string(transcript)) {
+		var record struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal([]byte(line), &record) == nil && record.Type != "" {
+			require.NoError(t, json.Unmarshal([]byte(line), &tail))
+		}
+	}
+	require.Equal(t, "user", tail.Type)
+	require.Equal(t, "tool_result", tail.Message.Content[0].Type)
+	inputs := make([][]map[string]any, len(exchanges))
+	for i, exchange := range exchanges {
+		require.NoError(t, json.Unmarshal(exchange.Input, &inputs[i]))
+	}
+	note := map[string]any{"type": "text", "text": systemReminder(claudeResumedReplyNote)}
+	require.Equal(t, note, inputs[1][0])
+	require.NotContains(t, inputs[0], note)
+}
+
 func TestClaudeSteeringWithSavedPastes(t *testing.T) {
 	a, _ := claudeCompletionAgent(t)
 	slow := slowTool{started: make(chan struct{}), release: make(chan struct{})}
@@ -122,6 +283,8 @@ func TestClaudeSteeringWithSavedPastes(t *testing.T) {
 	t.Setenv("PW_CLAUDE_SHARED_ONCE", filepath.Join(t.TempDir(), "once"))
 	logPath := filepath.Join(t.TempDir(), "exchanges.jsonl")
 	t.Setenv("PW_CLAUDE_EXCHANGE_LOG", logPath)
+	streamedPath := filepath.Join(t.TempDir(), "streamed.jsonl")
+	t.Setenv("PW_CLAUDE_STREAMED_LOG", streamedPath)
 	saved, err := a.SaveTextAttachment("first pasted instruction\nsecond pasted instruction\n")
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -150,9 +313,10 @@ func TestClaudeSteeringWithSavedPastes(t *testing.T) {
 	require.Equal(t, id, notes[0].NoteID)
 	require.Equal(t, typed, notes[0].Content)
 	require.Len(t, notes[0].Pastes, 1)
-	exchanges := readClaudeExchangeLog(t, logPath)
-	require.Len(t, exchanges, 2)
-	require.Contains(t, string(exchanges[1].Input), "second pasted instruction")
+	require.Len(t, readClaudeExchangeLog(t, logPath), 1)
+	streamed := readClaudeStreamedLog(t, streamedPath)
+	require.Len(t, streamed, 1)
+	require.Contains(t, streamed[0], "second pasted instruction")
 }
 
 func TestClaudeSendNowDuringAReplyPreservesDirection(t *testing.T) {

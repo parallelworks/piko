@@ -8,9 +8,70 @@ import (
 	"maps"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
+
+// claudeResumedReplyNote answers the "No response requested." reply Claude Code adds when it resumes a transcript that ends on a user message.
+const claudeResumedReplyNote = `If the reply "No response requested." appears just above, Claude Code added it when PW resumed the conversation here. You did not write it. Continue from the messages above.`
+
+// claudeMissedNoteReminder follows a reply Claude Code finished before it passed on a message the user sent during it.
+const claudeMissedNoteReminder = `You replied before receiving the user's message above. Address it now.`
+
+// claudeExchangeInput splits the conversation into the transcript Claude Code resumes, the messages it holds and the input sent after it.
+func claudeExchangeInput(messages []parallelworks.ChatMessage, prompt *parallelworks.ChatMessage) ([]claudecode.HistoryMessage, []parallelworks.ChatMessage, []map[string]any, error) {
+	var input []map[string]any
+	if prompt != nil {
+		content, err := claudeHistoryContent(prompt.Content)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		input = content
+	} else {
+		// Claude Code resumes a transcript that ends on a tool call as cut off, so tool results stay in the transcript.
+		cut := len(messages)
+		for cut > 0 && messages[cut-1].Role == "user" {
+			cut--
+		}
+		for _, message := range messages[cut:] {
+			content, err := claudeHistoryContent(message.Content)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			input = append(input, content...)
+		}
+		messages = messages[:cut]
+	}
+	history, err := claudeHistory(messages)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	resumesOnUser := len(history) > 0 && history[len(history)-1].Role == "user"
+	if prompt == nil && len(input) == 0 && !resumesOnUser {
+		return nil, nil, nil, errors.New("there is no pending user or tool result to continue")
+	}
+	if resumesOnUser {
+		input = append([]map[string]any{{"type": "text", "text": systemReminder(claudeResumedReplyNote)}}, input...)
+	}
+	return history, messages, input, nil
+}
+
+// claudeUserMessages converts user messages for a running Claude Code, each with the UUID it echoes when the model receives it.
+func claudeUserMessages(messages []parallelworks.ChatMessage) ([]claudecode.UserMessage, bool) {
+	input := make([]claudecode.UserMessage, 0, len(messages))
+	for _, message := range messages {
+		if message.Role != "user" {
+			return nil, false
+		}
+		content, err := claudeHistoryContent(message.Content)
+		if err != nil || len(content) == 0 {
+			return nil, false
+		}
+		input = append(input, claudecode.UserMessage{UUID: uuid.NewString(), Content: content})
+	}
+	return input, true
+}
 
 func (s *Session) clearClaudeRuntime() {
 	s.ClaudeSessionID, s.ClaudeTranscriptPath, s.ClaudeHistoryDigest = "", "", ""

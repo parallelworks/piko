@@ -321,8 +321,10 @@ func TestNativeClaudeAgentSteering(t *testing.T) {
 			block = map[string]any{"type": "tool_use", "id": "actual_slow", "name": "mcp__pw__Slow", "input": map[string]any{}}
 			reason = "tool_use"
 		} else {
-			assert.Contains(t, string(request.Messages), note)
+			// Claude Code trims the end of a message it takes mid-turn.
+			assert.Contains(t, string(request.Messages), strings.TrimSpace(note))
 			assert.Contains(t, string(request.Messages), "page body")
+			assert.NotContains(t, string(request.Messages), "No response requested")
 			block = map[string]any{"type": "text", "text": "direction received"}
 		}
 		writeClaudeModelResponse(t, w, block, reason, requests.Load(), nil)
@@ -353,6 +355,7 @@ func TestNativeClaudeAgentSteering(t *testing.T) {
 	require.Equal(t, "tool", messages[2].Role)
 	require.Equal(t, note, messages[3].Content)
 	require.Equal(t, "direction received", messages[4].Content)
+	require.NotEmpty(t, headerCopy(a).ClaudeSessionID, "Claude Code echoed the note after the reply that carried it")
 }
 
 func TestNativeClaudeAgentSendNow(t *testing.T) {

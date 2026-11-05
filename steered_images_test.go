@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -113,6 +114,8 @@ func TestSteeredImagesReachTheModel(t *testing.T) {
 		installClaudeTestBinary(t)
 		logPath := filepath.Join(t.TempDir(), "exchanges.jsonl")
 		t.Setenv("PW_CLAUDE_EXCHANGE_LOG", logPath)
+		streamedPath := filepath.Join(t.TempDir(), "streamed.jsonl")
+		t.Setenv("PW_CLAUDE_STREAMED_LOG", streamedPath)
 		t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"Slow","input":{}}]`)
 		t.Setenv("PW_CLAUDE_SHARED_ONCE", filepath.Join(t.TempDir(), "once"))
 		ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default"}, false, false)
@@ -132,9 +135,10 @@ func TestSteeredImagesReachTheModel(t *testing.T) {
 		release()
 		_, done := drainTurn(t, events)
 		require.NotNil(t, done)
-		exchanges := readClaudeExchangeLog(t, logPath)
-		require.Len(t, exchanges, 2)
-		require.Contains(t, string(exchanges[1].Input), claudeTestPNG)
+		require.Len(t, readClaudeExchangeLog(t, logPath), 1)
+		streamed, err := os.ReadFile(streamedPath)
+		require.NoError(t, err)
+		require.Contains(t, string(streamed), claudeTestPNG)
 		requireSteeredImageSaved(t, ls.id)
 	})
 }

@@ -317,6 +317,7 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 		os.Exit(0)
 	}
 
+	streamed := make(chan json.RawMessage, 16)
 	if flag("--input-format") == "stream-json" {
 		var input struct {
 			Type    string `json:"type"`
@@ -324,9 +325,11 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 				Content json.RawMessage `json:"content"`
 			} `json:"message"`
 		}
-		if json.NewDecoder(os.Stdin).Decode(&input) != nil || input.Type != "user" {
+		frames := json.NewDecoder(os.Stdin)
+		if frames.Decode(&input) != nil || input.Type != "user" {
 			os.Exit(13)
 		}
+		go readClaudeInput(frames, streamed)
 		if path := os.Getenv("PW_CLAUDE_INPUT_LOG"); path != "" {
 			if os.WriteFile(path, input.Message.Content, 0600) != nil {
 				os.Exit(14)
@@ -436,7 +439,7 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 		os.Exit(1)
 	}
 	if calls := os.Getenv("PW_CLAUDE_SHARED_CALLS"); calls != "" && !finalizing && claimClaudeFixture(os.Getenv("PW_CLAUDE_SHARED_ONCE")) {
-		stopped, err := runClaudeSharedToolsFixture(t.Context(), calls)
+		stopped, err := runClaudeSharedToolsFixture(t.Context(), calls, streamed)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(8)
@@ -475,7 +478,82 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 		}
 	}
 	fmt.Printf("{\"type\":\"result\",\"result\":%q,\"usage\":{\"input_tokens\":4,\"output_tokens\":2}}\n", text)
+	if os.Getenv("PW_CLAUDE_IGNORE_STREAMED") != "" {
+		// Claude Code answers a message it still holds once its input ends.
+		held := 0
+		for range streamed {
+			held++
+		}
+		if held > 0 {
+			fmt.Println(`{"type":"assistant","message":{"id":"late-answer","content":[{"type":"text","text":"late answer"}]}}`)
+			fmt.Println(`{"type":"result","result":"late answer"}`)
+		}
+	}
 	os.Exit(0)
+}
+
+// readClaudeInput plays Claude Code's stdin reader: it answers control requests at once and holds user messages for the next request.
+func readClaudeInput(frames *json.Decoder, streamed chan<- json.RawMessage) {
+	defer close(streamed)
+	for {
+		var frame json.RawMessage
+		if frames.Decode(&frame) != nil {
+			return
+		}
+		var head struct {
+			Type      string `json:"type"`
+			RequestID string `json:"request_id"`
+		}
+		if json.Unmarshal(frame, &head) != nil {
+			return
+		}
+		switch head.Type {
+		case "control_request":
+			fmt.Printf("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":%q,\"response\":{}}}\n", head.RequestID)
+		case "user":
+			streamed <- frame
+		}
+	}
+}
+
+// replayClaudeInput echoes the messages that arrived during a batch, as Claude Code does when its next request carries them.
+func replayClaudeInput(streamed <-chan json.RawMessage) error {
+	if os.Getenv("PW_CLAUDE_IGNORE_STREAMED") != "" {
+		return nil
+	}
+	for {
+		select {
+		case frame, ok := <-streamed:
+			if !ok {
+				return nil
+			}
+			var message struct {
+				UUID    string          `json:"uuid"`
+				Message json.RawMessage `json:"message"`
+			}
+			if err := json.Unmarshal(frame, &message); err != nil {
+				return err
+			}
+			if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "user", "isReplay": true, "uuid": message.UUID, "parent_tool_use_id": nil, "message": message.Message}); err != nil {
+				return err
+			}
+			if path := os.Getenv("PW_CLAUDE_STREAMED_LOG"); path != "" {
+				f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+				if err != nil {
+					return err
+				}
+				err = json.NewEncoder(f).Encode(message.Message)
+				if closeErr := f.Close(); err == nil {
+					err = closeErr
+				}
+				if err != nil {
+					return err
+				}
+			}
+		default:
+			return nil
+		}
+	}
 }
 
 func claimClaudeFixture(path string) bool {
