@@ -267,6 +267,62 @@ func TestBypassSessionChildAsksNoOne(t *testing.T) {
 	}
 }
 
+func TestAutoModeIgnoresBroadRules(t *testing.T) {
+	for _, tc := range []struct {
+		rule, tool, command string
+		setAside            bool
+	}{
+		{rule: "Bash", tool: "Bash", command: "make install", setAside: true},
+		{rule: "Bash(*)", tool: "Bash", command: "make install", setAside: true},
+		{rule: "Bash(python3:*)", tool: "Bash", command: "python3 x.py", setAside: true},
+		{rule: "Bash(Python *)", tool: "Bash", command: "Python x.py", setAside: true},
+		{rule: "Bash(npm run:*)", tool: "Bash", command: "npm run build", setAside: true},
+		{rule: "Bash(sudo -u build *)", tool: "Bash", command: "sudo -u build make", setAside: true},
+		{rule: "Bash(python -m pytest *)", tool: "Bash", command: "python -m pytest x", setAside: true},
+		{rule: "Bash(/usr/bin/python3 *)", tool: "Bash", command: "/usr/bin/python3 x.py", setAside: true},
+		{rule: "Bash(python3.12:*)", tool: "Bash", command: "python3.12 x.py", setAside: true},
+		{rule: "Bash(python3  *)", tool: "Bash", command: "python3  x.py", setAside: true},
+		{rule: "Bash(?*)", tool: "Bash", command: "make", setAside: true},
+		{rule: "Bash(/**)", tool: "Bash", command: "/bin/sh x", setAside: true},
+		{rule: "NotebookRun", tool: "NotebookRun", setAside: true},
+		{rule: "Bash(npm:*)", tool: "Bash", command: "npm run build", setAside: true},
+		{rule: "Bash(npm run-script *)", tool: "Bash", command: "npm run-script build", setAside: true},
+		{rule: "Bash(go run:*)", tool: "Bash", command: "go run ./x", setAside: true},
+		{rule: "Bash(npx *)", tool: "Bash", command: "npx foo", setAside: true},
+		{rule: "Bash(timeout *)", tool: "Bash", command: "timeout 9 make", setAside: true},
+		{rule: "Bash(git:*)", tool: "Bash", command: "git push", setAside: true},
+		{rule: "Bash(rm -rf *)", tool: "Bash", command: "rm -rf build", setAside: true},
+		{rule: "Bash(env FOO=1 *)", tool: "Bash", command: "env FOO=1 make", setAside: true},
+		{rule: "Bash(python3 -m http.server:*)", tool: "Bash", command: "python3 -m http.server 8000"},
+		{rule: "Bash(npm run build)", tool: "Bash", command: "npm run build"},
+		{rule: "Bash(npm test:*)", tool: "Bash", command: "npm test"},
+		{rule: "Bash(git status *)", tool: "Bash", command: "git status -s"},
+	} {
+		t.Run(tc.rule, func(t *testing.T) {
+			args, _ := json.Marshal(map[string]string{"command": tc.command})
+			if d := NewEngine(ModeAcceptEdits, NewAllowlist([]string{tc.rule})).Decide(tc.tool, args); !d.Allow || d.NeedsConfirm {
+				t.Errorf("accept-edits: %+v, want the rule to allow the call", d)
+			}
+			d := NewEngine(ModeAuto, NewAllowlist([]string{tc.rule})).Decide(tc.tool, args)
+			if !d.Allow || d.NeedsConfirm != tc.setAside {
+				t.Errorf("auto: %+v, want review %v", d, tc.setAside)
+			}
+		})
+	}
+
+	e := NewEngine(ModeAuto, nil)
+	e.AddSkillAllowedTools([]string{"Bash(npm run:*)"})
+	if d := e.Decide("Bash", json.RawMessage(`{"command":"npm run build"}`)); !d.NeedsConfirm {
+		t.Errorf("a skill's npm run grant skipped the reviewer: %+v", d)
+	}
+
+	child := NewEngine(ModeReadOnly, nil)
+	child.Follow(NewEngine(ModeAuto, NewAllowlist([]string{"Bash(*)"})), ModeReadOnly)
+	if d := child.Decide("Bash", json.RawMessage(`{"command":"python3 x.py"}`)); !d.NeedsConfirm {
+		t.Errorf("a read-only child of an auto session ran a set-aside rule: %+v", d)
+	}
+}
+
 // The ceiling is the owner's to set: raised to bypass, a remote bypass turn runs
 // shell outright, and a child engine answers to its session's ceiling rather
 // than the default it was built with.
@@ -411,7 +467,7 @@ func TestEngineFollowTracksAllowlist(t *testing.T) {
 	}
 	// A child-window allowlist edit reaches the session (rules are session-global).
 	child.SetRules([]Rule{{Raw: "Bash(ls:*)"}})
-	if !parent.Allowlist().Matches("Bash", json.RawMessage(`{"command":"ls -la"}`)) {
+	if !parent.Allowlist().matches("Bash", json.RawMessage(`{"command":"ls -la"}`), false) {
 		t.Fatal("a child allowlist edit should apply to the session allowlist")
 	}
 }

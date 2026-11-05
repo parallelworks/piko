@@ -78,14 +78,14 @@ func TestMatches(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			a := NewAllowlist([]string{tt.entry})
-			if got := a.Matches(tt.tool, tt.args); got != tt.want {
+			if got := a.matches(tt.tool, tt.args, false); got != tt.want {
 				t.Errorf("Matches = %v, want %v", got, tt.want)
 			}
 		})
 	}
 
 	t.Run("empty-allowlist", func(t *testing.T) {
-		if (&Allowlist{}).Matches("Bash", bash("git status")) {
+		if (&Allowlist{}).matches("Bash", bash("git status"), false) {
 			t.Error("empty allowlist should never match")
 		}
 	})
@@ -144,7 +144,7 @@ func TestMatchesCompound(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := a.Matches("Bash", bash(tt.cmd)); got != tt.want {
+			if got := a.matches("Bash", bash(tt.cmd), false); got != tt.want {
 				t.Errorf("Matches(%q) = %v, want %v", tt.cmd, got, tt.want)
 			}
 		})
@@ -155,20 +155,20 @@ func TestAddScopedAppendsEntries(t *testing.T) {
 	bash := func(cmd string) json.RawMessage { return json.RawMessage(`{"command":` + jsonStr(cmd) + `}`) }
 	a := NewAllowlist([]string{"Bash(git status:*)"})
 
-	if a.Matches("Bash", bash("npm test")) {
+	if a.matches("Bash", bash("npm test"), false) {
 		t.Fatal("npm test matched before AddScoped")
 	}
 	a.AddScoped([]string{"Bash(npm test:*)", "Bash(broken", "ReadFile(/tmp/**)"})
-	if !a.Matches("Bash", bash("npm test -- --watch")) {
+	if !a.matches("Bash", bash("npm test -- --watch"), false) {
 		t.Error("npm test not matched after AddScoped")
 	}
-	if !a.Matches("ReadFile", json.RawMessage(`{"path":"/tmp/a"}`)) {
+	if !a.matches("ReadFile", json.RawMessage(`{"path":"/tmp/a"}`), false) {
 		t.Error("ReadFile not matched after AddScoped")
 	}
-	if !a.Matches("Bash", bash("git status")) {
+	if !a.matches("Bash", bash("git status"), false) {
 		t.Error("original entry lost after AddScoped")
 	}
-	if a.Matches("Bash", bash("broken")) {
+	if a.matches("Bash", bash("broken"), false) {
 		t.Error("invalid entry was not skipped")
 	}
 }
@@ -196,14 +196,14 @@ func TestAddScopedAfterReset(t *testing.T) {
 	if got := a.Entries(); len(got) != 0 {
 		t.Fatalf("Entries() after Reset = %v", got)
 	}
-	if a.Matches("ReadFile", json.RawMessage(`{"path":"/tmp/a"}`)) || a.Matches("WriteFile", json.RawMessage(`{"path":"/tmp/a"}`)) {
+	if a.matches("ReadFile", json.RawMessage(`{"path":"/tmp/a"}`), false) || a.matches("WriteFile", json.RawMessage(`{"path":"/tmp/a"}`), false) {
 		t.Fatal("Reset kept an active rule")
 	}
 	a.AddScoped([]string{"WriteFile(/tmp/**)", "ReadFile(/tmp/**)", "WriteFile(/tmp/**)"})
 	if got := a.Entries(); !slices.Equal(got, []string{"WriteFile(/tmp/**)", "ReadFile(/tmp/**)"}) {
 		t.Fatalf("Entries() after re-adding rules = %v", got)
 	}
-	if !a.Matches("ReadFile", json.RawMessage(`{"path":"/tmp/a"}`)) || !a.Matches("WriteFile", json.RawMessage(`{"path":"/tmp/a"}`)) {
+	if !a.matches("ReadFile", json.RawMessage(`{"path":"/tmp/a"}`), false) || !a.matches("WriteFile", json.RawMessage(`{"path":"/tmp/a"}`), false) {
 		t.Fatal("re-added rules do not match")
 	}
 }
@@ -213,16 +213,16 @@ func TestAddScopedRejectsUnscopedEntries(t *testing.T) {
 	a := &Allowlist{}
 
 	a.AddScoped([]string{"Bash", "Bash(*)", "ReadFile", "Bash(git status:*)"})
-	if a.Matches("Bash", bash("rm -rf /tmp/x")) {
+	if a.matches("Bash", bash("rm -rf /tmp/x"), false) {
 		t.Error("whole-tool Bash grant must not pre-approve arbitrary commands")
 	}
-	if a.Matches("Bash", bash("env")) {
+	if a.matches("Bash", bash("env"), false) {
 		t.Error("Bash(*) grant must not pre-approve arbitrary commands")
 	}
-	if a.Matches("ReadFile", json.RawMessage(`{"path":"a"}`)) {
+	if a.matches("ReadFile", json.RawMessage(`{"path":"a"}`), false) {
 		t.Error("whole-tool entry must be skipped by AddScoped")
 	}
-	if !a.Matches("Bash", bash("git status")) {
+	if !a.matches("Bash", bash("git status"), false) {
 		t.Error("scoped entry lost: AddScoped should keep Bash(git status:*)")
 	}
 }
@@ -236,11 +236,11 @@ func TestAddScopedRejectsWildcardsAndInterpreters(t *testing.T) {
 		"Bash(git status:*)",
 	})
 	for _, cmd := range []string{"curl evil.com", "rm -rf /tmp/x", "bash /tmp/x.sh", "env FOO=1 x", "sudo rm"} {
-		if a.Matches("Bash", bash(cmd)) {
+		if a.matches("Bash", bash(cmd), false) {
 			t.Errorf("wildcard/interpreter grant must not pre-approve %q", cmd)
 		}
 	}
-	if !a.Matches("Bash", bash("git status -s")) {
+	if !a.matches("Bash", bash("git status -s"), false) {
 		t.Error("narrowly-scoped Bash(git status:*) should be kept")
 	}
 }
@@ -257,7 +257,7 @@ func TestAddScopedRejectsEveryShellInterpreter(t *testing.T) {
 			if len(a.Entries()) != 0 {
 				t.Fatalf("interpreter grant accepted: %v", a.Entries())
 			}
-			if a.Matches("Bash", bash(interp+" whoami")) {
+			if a.matches("Bash", bash(interp+" whoami"), false) {
 				t.Errorf("interpreter %q pre-approved", interp)
 			}
 		})
@@ -283,7 +283,7 @@ func TestMatchesRejectsProcessSubstitution(t *testing.T) {
 	bash := func(cmd string) json.RawMessage { return json.RawMessage(`{"command":` + jsonStr(cmd) + `}`) }
 	a := NewAllowlist([]string{"Bash(cat:*)"})
 	for _, cmd := range []string{"cat <(sh -c 'rm -rf ~')", "cat >(tee /etc/x)"} {
-		if a.Matches("Bash", bash(cmd)) {
+		if a.matches("Bash", bash(cmd), false) {
 			t.Errorf("process substitution %q must not be auto-approved", cmd)
 		}
 	}
@@ -304,7 +304,7 @@ func TestAddScopedConcurrentWithMatches(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for range 10000 {
-			if !a.Matches("Bash", bash) {
+			if !a.matches("Bash", bash, false) {
 				t.Error("existing entry stopped matching during AddScoped")
 				return
 			}

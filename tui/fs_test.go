@@ -722,15 +722,15 @@ func ruleRowFS(t *testing.T, command string) (FSModel, chan ConfirmResult) {
 }
 
 func TestFSConfirmRuleFieldEditsAndSaves(t *testing.T) {
-	m, res := ruleRowFS(t, "pnpm --version")
-	if got := confirmShown(m).rowLabel(confirmAllowRules); got != confirmRuleLead+"pnpm *" {
+	m, res := ruleRowFS(t, "make --version")
+	if got := confirmShown(m).rowLabel(confirmAllowRules); got != confirmRuleLead+"make *" {
 		t.Fatalf("seeded row = %q", got)
 	}
 	for _, r := range " -k" {
 		model, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 		m = model.(FSModel)
 	}
-	if got := confirmShown(m).rules.Value(); got != "pnpm * -k" {
+	if got := confirmShown(m).rules.Value(); got != "make * -k" {
 		t.Fatalf("typing on the rule row must edit the field, j/k included: %q", got)
 	}
 	for range 3 {
@@ -739,7 +739,7 @@ func TestFSConfirmRuleFieldEditsAndSaves(t *testing.T) {
 	}
 	model, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = model.(FSModel)
-	if got := <-res; !slices.Equal(got.AllowRules, []string{"Bash(pnpm *)"}) || !got.Allowed {
+	if got := <-res; !slices.Equal(got.AllowRules, []string{"Bash(make *)"}) || !got.Allowed {
 		t.Errorf("enter answered %+v", got)
 	}
 	if m.host.prompting() {
@@ -748,7 +748,7 @@ func TestFSConfirmRuleFieldEditsAndSaves(t *testing.T) {
 }
 
 func TestFSConfirmRuleFieldRefusesRulesThatMissTheCommand(t *testing.T) {
-	m, res := ruleRowFS(t, "pnpm --version")
+	m, res := ruleRowFS(t, "make --version")
 	confirmShown(m).rules.SetValue("git status *")
 	model, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = model.(FSModel)
@@ -769,10 +769,10 @@ func TestFSConfirmRuleFieldRefusesRulesThatMissTheCommand(t *testing.T) {
 }
 
 func TestFSConfirmRuleFieldTakesPasteAndScrolls(t *testing.T) {
-	m, _ := ruleRowFS(t, "pnpm --version")
+	m, _ := ruleRowFS(t, "make --version")
 	model, _ := m.Update(tea.PasteMsg{Content: " run lint --filter=web"})
 	m = model.(FSModel)
-	if got, want := confirmShown(m).rules.Value(), "pnpm * run lint --filter=web"; got != want {
+	if got, want := confirmShown(m).rules.Value(), "make * run lint --filter=web"; got != want {
 		t.Fatalf("a paste on the rule row = %q, want %q", got, want)
 	}
 	for _, r := range strings.Repeat("x", 60) {
@@ -785,7 +785,7 @@ func TestFSConfirmRuleFieldTakesPasteAndScrolls(t *testing.T) {
 			row = line
 		}
 	}
-	if lipgloss.Width(row) > 80 || strings.Contains(row, "pnpm") {
+	if lipgloss.Width(row) > 80 || strings.Contains(row, "make") {
 		t.Errorf("the field must scroll the typed tail into view, not keep showing the seed: %q", row)
 	}
 }

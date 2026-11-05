@@ -90,7 +90,7 @@ func covers(rules []string, command string) bool {
 	a := NewAllowlist(rules)
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return a.matchesBash(command)
+	return a.matchesBash(command, false)
 }
 
 func plainWord(w string) bool {

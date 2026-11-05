@@ -1163,7 +1163,7 @@ func TestConfirmAllowRulesSavesLocalRules(t *testing.T) {
 
 	agent.applyConfirmAnswer(t.Context(), "rm -rf build", "recursive/force delete", ConfirmResult{Allowed: true, AllowRules: []string{"Bash(rm *)"}})
 	agent.applyConfirmAnswer(t.Context(), "go vet ./...", permissions.ShellConfirmReason, ConfirmResult{Allowed: false, AllowRules: []string{"Bash(go vet *)"}})
-	agent.applyConfirmAnswer(t.Context(), "go vet ./...", permissions.ShellConfirmReason, ConfirmResult{Allowed: true, AllowRules: []string{"Bash(pnpm *)"}})
+	agent.applyConfirmAnswer(t.Context(), "go vet ./...", permissions.ShellConfirmReason, ConfirmResult{Allowed: true, AllowRules: []string{"Bash(make *)"}})
 	if got := fileAllowRules(t, localFile); len(got) != 2 {
 		t.Errorf("a destructive, denied or uncovering answer must not save a rule: %v", got)
 	}

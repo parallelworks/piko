@@ -304,8 +304,11 @@ func (e *Engine) decideInMode(tool string, args json.RawMessage, remote bool, ce
 
 	// An allowlist match pre-approves the call in any non-plan mode — except on
 	// a remote turn: the saved rules are the local user's standing authority,
-	// and a remote origin gets the confirm path instead of inheriting them.
-	if !remote && rules.allow.Matches(tool, args) {
+	// and a remote origin gets the confirm path instead of inheriting them. Auto
+	// mode sets aside a rule that would run any code without the reviewer, in a
+	// subagent it narrowed too, or the session's model could delegate around it.
+	setAside := mode == ModeAuto || e.SessionMode() == ModeAuto
+	if !remote && rules.allow.matches(tool, args, setAside) {
 		return Decision{Allow: true}
 	}
 
@@ -347,7 +350,7 @@ func (e *Engine) decideInMode(tool string, args json.RawMessage, remote bool, ce
 			// Skill allowed-tools suppress the confirmation; otherwise Bash
 			// prompts. Not on a remote turn: a grant staged by a remote skill
 			// invocation must still round-trip an approval.
-			if !remote && e.skillAllow.Matches(tool, args) {
+			if !remote && e.skillAllow.matches(tool, args, setAside) {
 				return Decision{Allow: true}
 			}
 			return Decision{Allow: true, NeedsConfirm: true, Reason: ShellConfirmReason}

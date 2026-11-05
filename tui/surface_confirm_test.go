@@ -99,10 +99,10 @@ func TestConfirmPromptPastesIntoItsTypedRows(t *testing.T) {
 		t.Errorf("feedback row = %q, want the paste with its newline", got)
 	}
 
-	rules, _ := testConfirm(ConfirmRequestMsg{Command: "pnpm --version", Reason: permissions.ShellConfirmReason})
+	rules, _ := testConfirm(ConfirmRequestMsg{Command: "make --version", Reason: permissions.ShellConfirmReason})
 	pressConfirm(rules, tea.KeyDown)
 	rules.paste(" run lint")
-	if got := rules.rules.Value(); got != "pnpm * run lint" {
+	if got := rules.rules.Value(); got != "make * run lint" {
 		t.Errorf("rule row = %q, want the paste appended", got)
 	}
 }
