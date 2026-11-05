@@ -894,7 +894,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			if request.Deferred {
 				again, contextChanged = !stop, true
 				if !stop && !reminded {
-					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder("PW completed the delegated task batch. Continue the existing task using the completed results above.")})
+					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(claudeTaskBatchReminder)})
 				}
 			}
 			defer func() { batches[key] = claudecode.Decision{Stop: stop || again} }()

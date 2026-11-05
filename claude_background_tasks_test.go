@@ -273,6 +273,10 @@ func TestWorkflowBackgroundTaskCompletionWakesDetachedSessionOnce(t *testing.T) 
 					return workflowReply{Tool: "Task", Arguments: `{"description":"Detached check","prompt":"detached-child-work","background":true}`}
 				case 2:
 					assert.NotContains(t, request.Body, "detached-final-child-evidence")
+					assert.NotContains(t, request.Body, "completed the delegated task batch")
+					if backend == "claude" {
+						assert.Contains(t, request.Body, "the notice above is not that result")
+					}
 					return workflowReply{Text: "the child is working in the background"}
 				default:
 					assert.Equal(t, 1, strings.Count(request.Body, "detached-final-child-evidence"))

@@ -19,6 +19,9 @@ const claudeResumedReplyNote = `If the reply "No response requested." appears ju
 // claudeMissedNoteReminder follows a reply Claude Code finished before it passed on a message the user sent during it.
 const claudeMissedNoteReminder = `You replied before receiving the user's message above. Address it now.`
 
+// claudeTaskBatchReminder resumes Claude Code after a Task batch, whose results may only say that a subagent started or took a message mid-task.
+const claudeTaskBatchReminder = `PW ran the Task calls above. Continue the existing task from what they returned. A subagent started in the background, or sent a message while mid-task, is still working: its result arrives in a later message, and the notice above is not that result.`
+
 // claudeExchangeInput splits the conversation into the transcript Claude Code resumes, the messages it holds and the input sent after it.
 func claudeExchangeInput(messages []parallelworks.ChatMessage, prompt *parallelworks.ChatMessage) ([]claudecode.HistoryMessage, []parallelworks.ChatMessage, []map[string]any, error) {
 	var input []map[string]any
