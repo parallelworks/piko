@@ -180,6 +180,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 			MachineId:               s.machineId(),
 			StoreId:                 s.storeId(),
 			TerminalEnv:             true,
+			SessionImages:           true,
 		}}, nil
 	})
 
@@ -296,6 +297,15 @@ func (s *appServer) registerRoutes(api huma.API) {
 			return nil, err
 		}
 		return &sessionDetailOutput{Body: *detail}, nil
+	})
+
+	// The remote gate covers this as it covers the transcript it is part of.
+	huma.Get(api, "/v1/sessions/{id}/images/{ref}", func(ctx context.Context, input *sessionImageInput) (*sessionImageOutput, error) {
+		data, mime, err := s.sessionImage(input.Id, input.Ref)
+		if err != nil {
+			return nil, err
+		}
+		return &sessionImageOutput{ContentType: mime, CacheControl: serverapi.OriginalImageCacheControl, ContentTypeOptions: "nosniff", Body: data}, nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/messages", func(ctx context.Context, input *messageInput) (*messageOutput, error) {
@@ -620,6 +630,19 @@ type createSessionOutput struct {
 type sessionDetailOutput struct {
 	Body serverapi.SessionDetail
 }
+
+type sessionImageInput struct {
+	Id  string `path:"id"`
+	Ref string `path:"ref"`
+}
+
+type sessionImageOutput struct {
+	ContentType        string `header:"Content-Type"`
+	CacheControl       string `header:"Cache-Control"`
+	ContentTypeOptions string `header:"X-Content-Type-Options"`
+	Body               []byte
+}
+
 type messageInput struct {
 	Id         string `path:"id"`
 	RemoteUser string `header:"X-PW-User"`
@@ -890,6 +913,59 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 	}
 	detail.History = wireHistory(append(compactedHistory(compacted.spans, decisions), messagesToHistory(entriesToMessages(entries[compacted.skip:]), decisions)...))
 	return detail, nil
+}
+
+// sessionImage finds the image a ref names in the session's conversation, then
+// in its transcript, which alone holds what compaction took out and what a
+// stopped session said.
+func (s *appServer) sessionImage(id, ref string) ([]byte, string, error) {
+	if err := checkSessionId(id); err != nil {
+		return nil, "", mapSessionErr(err)
+	}
+	if !serverapi.OriginalRefPattern.MatchString(ref) {
+		return nil, "", problem.Status(http.StatusBadRequest, "invalid image reference")
+	}
+	digest := serverapi.OriginalRefDigest(ref)
+	data, found := []byte(nil), false
+	if ls := s.get(id); ls != nil {
+		data, found = ls.agent.findImage(digest)
+	}
+	missing := problem.Status(http.StatusNotFound, "the session has no such image")
+	if !found {
+		path, err := sessionFilePath(id)
+		if err != nil {
+			return nil, "", mapSessionErr(err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, "", problem.Status(http.StatusNotFound, "session not found")
+			}
+			return nil, "", mapSessionErr(err)
+		}
+		if s.imageIndex.lacks(id, info, digest) {
+			return nil, "", missing
+		}
+		var compacted compactionLog
+		_, entries, _, _, err := readSessionEntries(id, &compacted)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, "", problem.Status(http.StatusNotFound, "session not found")
+			}
+			return nil, "", mapSessionErr(err)
+		}
+		for _, span := range compacted.spans {
+			entries = append(entries, span.messages...)
+		}
+		messages := entriesToMessages(entries)
+		s.imageIndex.record(id, info, messages)
+		data, found = findImage(messages, digest)
+	}
+	mime, ok := serverapi.ServedImageType(data)
+	if !found || !ok {
+		return nil, "", missing
+	}
+	return data, mime, nil
 }
 
 // compactedHistory shows what each compaction took out of the conversation,

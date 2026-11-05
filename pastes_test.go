@@ -396,7 +396,7 @@ func TestSteeredPasteReachesWatchersAsTyped(t *testing.T) {
 	a := &Agent{}
 	a.queueUserNote(steeredPaste(""))
 	var handed []AgentStreamEvent
-	a.deliverPendingUserNotes(turnEmitter{onUserNote: func(n userNote) { handed = append(handed, userNoteEvent(n)) }})
+	a.deliverPendingUserNotes(turnEmitter{onUserNote: func(n userNote) { handed = append(handed, a.userNoteEvent(n)) }})
 
 	users := userItems(messagesToHistory(a.messages, nil))
 	require.Len(t, users, 1)

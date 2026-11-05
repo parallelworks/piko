@@ -3,16 +3,22 @@ package code
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/require"
@@ -114,4 +120,173 @@ func TestImageResultsStreamAndRemainInHistory(t *testing.T) {
 		}
 	}
 	t.Fatal("image result was missing from history")
+}
+
+func encodedPNG(t *testing.T, width, height int) []byte {
+	t.Helper()
+	var data bytes.Buffer
+	require.NoError(t, png.Encode(&data, image.NewRGBA(image.Rect(0, 0, width, height))))
+	return data.Bytes()
+}
+
+func TestImagePreviewsNameTheirOriginals(t *testing.T) {
+	original := encodedPNG(t, 2880, 1800)
+	images := []ImageAttachment{{Data: original, Mime: "image/png"}, {Data: original, Mime: "image/png"}}
+	streamed := imagePreviews(images)
+	history := messagesToHistory([]parallelworks.ChatMessage{{Role: "user", Content: multimodalContent("two shots", images)}}, nil)
+	require.Len(t, history, 1)
+	require.Equal(t, streamed, history[0].Images)
+	require.Len(t, streamed, 2)
+	require.Equal(t, serverapi.OriginalRef(original, 0), streamed[0].Ref)
+	require.Equal(t, serverapi.OriginalRef(original, 1), streamed[1].Ref)
+	for _, preview := range streamed {
+		require.Equal(t, "image/png", preview.OriginalMime)
+		require.Equal(t, len(original), preview.OriginalSize)
+		require.Regexp(t, serverapi.OriginalRefPattern, preview.Ref)
+		require.Equal(t, serverapi.ImageDigest(original), serverapi.OriginalRefDigest(preview.Ref))
+	}
+}
+
+func seedImageSession(t *testing.T, id string, remoteControl bool, content any) {
+	t.Helper()
+	require.NoError(t, SaveSession(&Session{Id: id, Model: "m", Workspace: "/w", RemoteControl: remoteControl, CreatedAt: time.Now(), UpdatedAt: time.Now()}))
+	require.NoError(t, AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: content}, ""))
+}
+
+type imageReply struct {
+	status int
+	header http.Header
+	body   []byte
+}
+
+func getImage(t *testing.T, base, id, ref string) imageReply {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/v1/sessions/"+id+"/images/"+ref, nil)
+	require.NoError(t, err)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return imageReply{status: resp.StatusCode, header: resp.Header, body: body}
+}
+
+func TestSessionImageServesTheOriginal(t *testing.T) {
+	_, local := newTestServer(t)
+	remote := newTestRemoteBridge(t, local)
+	original := encodedPNG(t, 2880, 1800)
+	content := multimodalContent("look", []ImageAttachment{{Data: original, Mime: "image/png"}})
+	openId, closedId := "20240101-000000-1a1a", "20240101-000000-2b2b"
+	seedImageSession(t, openId, true, content)
+	seedImageSession(t, closedId, false, content)
+	detail := getJSON[serverapi.SessionDetail](t, local.URL+"/v1/sessions/"+openId)
+	require.Len(t, detail.History, 1)
+	require.Len(t, detail.History[0].Images, 1)
+	ref := detail.History[0].Images[0].Ref
+
+	for name, base := range map[string]string{"local": local.URL, "remote": remote.URL} {
+		reply := getImage(t, base, openId, ref)
+		require.Equal(t, http.StatusOK, reply.status, "%s: %s", name, reply.body)
+		require.Equal(t, original, reply.body, name)
+		require.Equal(t, "image/png", reply.header.Get("Content-Type"), name)
+		require.Equal(t, "nosniff", reply.header.Get("X-Content-Type-Options"), name)
+		require.Equal(t, "private, max-age=31536000, immutable", reply.header.Get("Cache-Control"), name)
+	}
+
+	reply := getImage(t, local.URL, closedId, ref)
+	require.Equal(t, http.StatusOK, reply.status, "the owner reads a session without remote control: %s", reply.body)
+	reply = getImage(t, remote.URL, closedId, ref)
+	require.Equal(t, http.StatusForbidden, reply.status, "%s", reply.body)
+	require.Contains(t, string(reply.body), string(problems.RemoteControlOff.Code))
+
+	other := serverapi.OriginalRef(encodedPNG(t, 4, 4), 0)
+	require.Equal(t, http.StatusNotFound, getImage(t, local.URL, openId, other).status)
+	require.Equal(t, http.StatusNotFound, getImage(t, local.URL, "20249999-999999-ffff", ref).status)
+	for _, bad := range []string{"abc", serverapi.ImageDigest(original), serverapi.ImageDigest(original) + "-01", strings.ToUpper(ref)} {
+		require.Equal(t, http.StatusBadRequest, getImage(t, local.URL, openId, bad).status, bad)
+	}
+}
+
+func TestSessionImageRefusesWhatIsNotARasterImage(t *testing.T) {
+	_, srv := newTestServer(t)
+	svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)
+	id := "20240101-000000-3c3c"
+	seedImageSession(t, id, true, []contentPart{{Type: "image_url", ImageURL: &imageURLPart{URL: "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(svg)}}})
+	require.Equal(t, http.StatusNotFound, getImage(t, srv.URL, id, serverapi.OriginalRef(svg, 0)).status)
+}
+
+func TestSessionImageReadsALiveSession(t *testing.T) {
+	s, srv := newTestServer(t)
+	unsaved, saved := encodedPNG(t, 30, 20), encodedPNG(t, 20, 30)
+	id := NewSessionId()
+	ls, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	require.NoError(t, err)
+
+	// A turn holds its prompt out of the transcript until the model takes it.
+	ls.agent.messagesMu.Lock()
+	ls.agent.messages = append(ls.agent.messages, parallelworks.ChatMessage{Role: "user", Content: multimodalContent("unsaved", []ImageAttachment{{Data: unsaved, Mime: "image/png"}})})
+	ls.agent.messagesMu.Unlock()
+	reply := getImage(t, srv.URL, id, serverapi.OriginalRef(unsaved, 0))
+	require.Equal(t, http.StatusOK, reply.status, "%s", reply.body)
+	require.Equal(t, unsaved, reply.body)
+
+	ls.agent.appendMessage(parallelworks.ChatMessage{Role: "user", Content: multimodalContent("saved", []ImageAttachment{{Data: saved, Mime: "image/png"}})})
+	ls.agent.hibernate()
+	reply = getImage(t, srv.URL, id, serverapi.OriginalRef(saved, 0))
+	require.Equal(t, http.StatusOK, reply.status, "hibernated: %s", reply.body)
+	require.Equal(t, saved, reply.body)
+}
+
+func TestSessionImageOpensAnEchoedImageThatNeverJoinedTheConversation(t *testing.T) {
+	s, srv := newTestServer(t)
+	blocked := encodedPNG(t, 24, 16)
+	id := NewSessionId()
+	ls, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	require.NoError(t, err)
+
+	previews := ls.agent.echoedImages.previews([]ImageAttachment{{Data: blocked, Mime: "image/png"}})
+	require.Len(t, previews, 1)
+	reply := getImage(t, srv.URL, id, previews[0].Ref)
+	require.Equal(t, http.StatusOK, reply.status, "%s", reply.body)
+	require.Equal(t, blocked, reply.body)
+}
+
+func TestEchoedImagesDropTheOldestPastTheirBudget(t *testing.T) {
+	var echoed echoedImages
+	data := make([]byte, maxEchoedImageBytes/3+1)
+	for _, digest := range []string{"first", "second", "third"} {
+		echoed.remember(digest, data)
+	}
+	_, kept := echoed.find("first")
+	require.False(t, kept)
+	for _, digest := range []string{"second", "third"} {
+		_, kept = echoed.find(digest)
+		require.True(t, kept, digest)
+	}
+	echoed.remember("whole", make([]byte, maxEchoedImageBytes+1))
+	_, kept = echoed.find("whole")
+	require.False(t, kept, "an image over the whole budget is not kept")
+}
+
+func TestSessionImageMissDoesNotReadAnUnchangedFileAgain(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file whatever its mode")
+	}
+	_, srv := newTestServer(t)
+	first, later := encodedPNG(t, 12, 8), encodedPNG(t, 8, 12)
+	id := "20240101-000000-4d4d"
+	seedImageSession(t, id, true, multimodalContent("first", []ImageAttachment{{Data: first, Mime: "image/png"}}))
+	laterRef := serverapi.OriginalRef(later, 0)
+	require.Equal(t, http.StatusNotFound, getImage(t, srv.URL, id, laterRef).status)
+
+	path, err := sessionFilePath(id)
+	require.NoError(t, err)
+	require.NoError(t, os.Chmod(path, 0))
+	require.Equal(t, http.StatusNotFound, getImage(t, srv.URL, id, laterRef).status, "the index answers a miss without the file")
+	require.NoError(t, os.Chmod(path, 0o600))
+
+	require.NoError(t, AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: multimodalContent("later", []ImageAttachment{{Data: later, Mime: "image/png"}})}, ""))
+	reply := getImage(t, srv.URL, id, laterRef)
+	require.Equal(t, http.StatusOK, reply.status, "a changed file is read again: %s", reply.body)
+	require.Equal(t, later, reply.body)
 }

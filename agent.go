@@ -225,6 +225,8 @@ type Agent struct {
 	// messagesMu guards a.messages: the TUI goroutine reads it via
 	// ConversationHistory while a subagent's turn goroutine appends to it.
 	messagesMu sync.Mutex
+	// echoedImages holds the originals of images watchers were shown.
+	echoedImages echoedImages
 	// hibernated (guarded by messagesMu) marks a finished child whose
 	// conversation buffer was released; the session file holds the transcript
 	// and wake() reloads it on the next view or turn. hibMsgs/hibStamp cache
@@ -4415,7 +4417,7 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 				send(AgentStreamEvent{Type: "chunk", Content: chunk})
 			},
 			onUserNote: func(note userNote) {
-				send(userNoteEvent(note))
+				send(a.userNoteEvent(note))
 			},
 			onPromptRead: func() {
 				send(AgentStreamEvent{Type: serverapi.EventPromptRead})
@@ -5043,6 +5045,18 @@ func (a *Agent) historyAfter(skip int) []serverapi.HistoryItem {
 	return messagesToHistory(msgs[min(skip, len(msgs)):], a.decisions.snapshot())
 }
 
+// findImage decodes and hashes every image it passes, so it scans a copy
+// rather than holding up the turn's appends.
+func (a *Agent) findImage(digest string) ([]byte, bool) {
+	a.messagesMu.Lock()
+	msgs := slices.Clone(a.conversationLocked())
+	a.messagesMu.Unlock()
+	if data, ok := findImage(msgs, digest); ok {
+		return data, true
+	}
+	return a.echoedImages.find(digest)
+}
+
 // Compacted reports whether the conversation opens with a compaction summary,
 // so what came before it survives only in the transcript.
 func (a *Agent) Compacted() bool {
@@ -5611,8 +5625,8 @@ func textParts(c any) []string {
 }
 
 const (
-	maxRefImageReadBytes = 25 << 20 // refuse to slurp an absurd file for an @image ref
-	maxRefImageBytes     = 5 << 20  // per-image budget sent to the model (mirrors the paste path)
+	maxRefImageReadBytes = serverapi.MaxOriginalImageBytes // refuse to slurp an absurd file for an @image ref
+	maxRefImageBytes     = 5 << 20                         // per-image budget sent to the model (mirrors the paste path)
 	maxRefImageDim       = 8000
 )
 

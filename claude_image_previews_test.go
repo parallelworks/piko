@@ -42,6 +42,18 @@ func previewTestImages(t *testing.T) []serverapi.ImageContent {
 	return []serverapi.ImageContent{{Mime: "image/png", Data: encodedPNG.Bytes()}, {Mime: "image/jpeg", Data: encodedJPEG.Bytes()}}
 }
 
+// withOriginalRefs is images as a tool result's previews: each names its
+// original by position, and these fixtures are small enough to be their own previews.
+func withOriginalRefs(images []serverapi.ImageContent) []serverapi.ImageContent {
+	want := slices.Clone(images)
+	for i := range want {
+		want[i].Ref = serverapi.OriginalRef(want[i].Data, i)
+		want[i].OriginalMime = want[i].Mime
+		want[i].OriginalSize = len(want[i].Data)
+	}
+	return want
+}
+
 func historyToolImagePreviews(items []serverapi.HistoryItem) []serverapi.ImageContent {
 	var images []serverapi.ImageContent
 	for _, item := range items {
@@ -88,6 +100,7 @@ func TestWorkflowToolImagePreviewsAndHistorySurviveRestart(t *testing.T) {
 						"pictures": map[string]any{"type": "http", "url": external.url, "headers": map[string]string{"X-Preview-Auth": "fixture-auth"}},
 					}})
 				})
+				want := withOriginalRefs(expected)
 				runner := rig.runner(t, ls.id)
 				var order []string
 				var previews []serverapi.ImageContent
@@ -105,7 +118,7 @@ func TestWorkflowToolImagePreviewsAndHistorySurviveRestart(t *testing.T) {
 				awaitTurnsSettled(t, ls)
 				require.EqualValues(t, 2, requests.Load())
 				if assert.Len(t, previews, len(expected), "the daemon did not deliver every live tool preview") {
-					assert.Equal(t, expected, previews)
+					assert.Equal(t, want, previews)
 					assert.Equal(t, 1, imageEvents)
 					toolEnd := slices.Index(order, "tool_end")
 					require.GreaterOrEqual(t, toolEnd, 0, "the tool never reported its completion")
@@ -113,12 +126,12 @@ func TestWorkflowToolImagePreviewsAndHistorySurviveRestart(t *testing.T) {
 				}
 				history, err := runner.SessionHistory(ls.id)
 				require.NoError(t, err)
-				assert.Equal(t, expected, historyToolImagePreviews(history))
+				assert.Equal(t, want, historyToolImagePreviews(history))
 				runner.Close()
 				ls = restartWorkflowSession(t, rig, ls.id)
-				assert.Equal(t, expected, historyToolImagePreviews(ls.agent.ConversationHistory()))
+				assert.Equal(t, want, historyToolImagePreviews(ls.agent.ConversationHistory()))
 				submitWorkflow(t, ls, "Continue from the retained diagram after restart", &requests, 3)
-				assert.Equal(t, expected, historyToolImagePreviews(ls.agent.ConversationHistory()))
+				assert.Equal(t, want, historyToolImagePreviews(ls.agent.ConversationHistory()))
 				input, output := ls.agent.UsageTokens()
 				require.EqualValues(t, 60, input+output)
 				if external != nil {
@@ -134,6 +147,7 @@ func TestWorkflowToolImagesSurviveAccountAndBackendHandoff(t *testing.T) {
 		t.Run(backend, func(t *testing.T) {
 			images := previewTestImages(t)
 			external := newImagePreviewMCPFixture(t, images)
+			want := withOriginalRefs(images)
 			var requests atomic.Int32
 			rig, ls := workflowRig(t, backend, func(request workflowRequest) workflowReply {
 				n := requests.Add(1)
@@ -172,7 +186,7 @@ func TestWorkflowToolImagesSurviveAccountAndBackendHandoff(t *testing.T) {
 			runner := rig.runner(t, ls.id)
 			drainTurn(t, runner.RunTurnStreaming(t.Context(), "Render images for later account and model changes", nil))
 			awaitTurnsSettled(t, ls)
-			require.Equal(t, images, historyToolImagePreviews(ls.agent.ConversationHistory()))
+			require.Equal(t, want, historyToolImagePreviews(ls.agent.ConversationHistory()))
 			require.NoError(t, ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{ClaudeAccount: new("work"), Model: new("claude-code/haiku")}, false))
 			submitWorkflow(t, ls, "Continue on the selected Claude account", &requests, 3)
 			runtimeBeforeBackend := headerCopy(ls.agent).ClaudeSessionID
@@ -182,13 +196,13 @@ func TestWorkflowToolImagesSurviveAccountAndBackendHandoff(t *testing.T) {
 			require.NoError(t, ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Model: new("claude-code/haiku")}, false))
 			submitWorkflow(t, ls, "Continue in a fresh Claude runtime", &requests, 5)
 			require.NotEqual(t, runtimeBeforeBackend, headerCopy(ls.agent).ClaudeSessionID)
-			require.Equal(t, images, historyToolImagePreviews(ls.agent.ConversationHistory()))
+			require.Equal(t, want, historyToolImagePreviews(ls.agent.ConversationHistory()))
 			runner.Close()
 			ls = restartWorkflowSession(t, rig, sessionID)
 			require.Equal(t, sessionID, ls.id)
 			require.Equal(t, "work", ls.agent.ClaudeAccount())
 			submitWorkflow(t, ls, "Continue after restarting the daemon", &requests, 6)
-			require.Equal(t, images, historyToolImagePreviews(ls.agent.ConversationHistory()))
+			require.Equal(t, want, historyToolImagePreviews(ls.agent.ConversationHistory()))
 			require.EqualValues(t, 1, external.calls.Load())
 			input, output := ls.agent.UsageTokens()
 			require.EqualValues(t, 120, input+output)

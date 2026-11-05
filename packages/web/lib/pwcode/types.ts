@@ -69,10 +69,15 @@ export interface PwCodeHistoryItem {
   images?: PwCodeImage[] | null
 }
 
-/** A preview of an image a user message carried, base64-encoded. */
+/** A preview of an image a message carried, base64-encoded; ref names the
+ *  full-size image when the daemon can serve it, and originalMime and
+ *  originalSize describe that image. */
 export interface PwCodeImage {
   mime: string
   data: string
+  ref?: string
+  originalMime?: string
+  originalSize?: number
 }
 
 /** An image the session saved, sent with the message that names its placeholder. */

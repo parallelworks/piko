@@ -321,8 +321,8 @@ func (a *Agent) pasteNote(target *Agent, text string, refs []serverapi.PasteRef,
 }
 
 // userNoteEvent shows watchers direction as it was typed, pastes collapsed.
-func userNoteEvent(note userNote) AgentStreamEvent {
-	return AgentStreamEvent{Type: "user_note", Content: displayText(note.text, note.pastes), Pastes: pasteViews(note.text, note.pastes), NoteID: note.id, Images: imagePreviews(note.images)}
+func (a *Agent) userNoteEvent(note userNote) AgentStreamEvent {
+	return AgentStreamEvent{Type: "user_note", Content: displayText(note.text, note.pastes), Pastes: pasteViews(note.text, note.pastes), NoteID: note.id, Images: a.echoedImages.previews(note.images)}
 }
 
 func pastePointer(p resolvedPaste) string {

@@ -15,6 +15,7 @@ export type {
   PwCodeSessionStatus,
   PwCodeStreamEvent,
 } from './types'
+export { isSessionImageUrl, sessionImageUrl } from './images'
 export { sessionStatusVariant } from './session'
 export {
   appendOwnMessage,
@@ -26,6 +27,7 @@ export {
   dropMessage,
   type GoalNotice,
   historyToMessages,
+  type ImageUrl,
   initialTranscript,
   liveSessionStatus,
   pendingApprovals,

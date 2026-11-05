@@ -46,7 +46,7 @@ const eventBufferBytes = 8 << 20
 func eventPayloadBytes(ev serverapi.StreamEvent) int {
 	n := len(ev.Content) + len(ev.Args) + len(ev.Result) + len(ev.Name)
 	for _, img := range ev.Images {
-		n += len(img.Data) + len(img.Mime)
+		n += len(img.Data) + len(img.Mime) + len(img.Ref)
 	}
 	if ev.Decision != nil {
 		for _, a := range ev.Decision.Answers {
@@ -93,6 +93,7 @@ type appServer struct {
 	claudeLogins      *claudeLoginService
 	claudeUsage       *claudeUsageCache
 	claudeUsagePolicy *claudeUsagePolicy
+	imageIndex        sessionImageIndex
 	ctx               context.Context
 	client            *parallelworks.Client
 	version           string
@@ -1828,7 +1829,7 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	// message as it was typed, at the moment the turn starts. Auto-wake
 	// continuations have no text and echo nothing.
 	if p.text != "" {
-		ls.emit(serverapi.StreamEvent{Type: serverapi.EventUserMessage, TurnId: p.turnId, Content: p.text, Pastes: resolvedPasteViews(pastes), Images: imagePreviews(p.images)})
+		ls.emit(serverapi.StreamEvent{Type: serverapi.EventUserMessage, TurnId: p.turnId, Content: p.text, Pastes: resolvedPasteViews(pastes), Images: ls.agent.echoedImages.previews(p.images)})
 	}
 	text, records := ls.agent.expandTurnPastes(p.value(ctx), pastes)
 	ch := ls.beginTurnStream(ctx, text, records, p.images)

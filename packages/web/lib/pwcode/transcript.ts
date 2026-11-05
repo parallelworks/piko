@@ -72,6 +72,9 @@ export type StreamEffect =
 
 const MAIN_SESSION_AUTHOR = { id: 'main', username: 'main session' }
 
+/** Where the host serves the full-size image a preview's ref names. */
+export type ImageUrl = (ref: string) => string
+
 let synthCounter = 0
 function synthId(prefix: string): string {
   synthCounter += 1
@@ -83,10 +86,11 @@ function userMessage(
   fromMain: boolean,
   id?: string,
   pastes?: MessagePaste[] | null,
-  images?: PwCodeImage[] | null
+  images?: PwCodeImage[] | null,
+  imageUrl?: ImageUrl
 ): ChatMessage {
   const pseudo = classifyPseudoUserMessage('user', text)
-  const attachments = imageAttachments(images)
+  const attachments = imageAttachments(images, imageUrl)
   return {
     id: id ?? synthId('u'),
     role: 'user',
@@ -98,19 +102,29 @@ function userMessage(
   }
 }
 
-/** The daemon sends a message's images inline, so each one's id is the data URL it shows from. */
-function imageAttachments(images?: PwCodeImage[] | null): AttachmentRef[] {
+/** The daemon sends a preview of each image inline; one whose original it
+ *  names opens at full size from the host, any other from its preview. */
+function imageAttachments(
+  images?: PwCodeImage[] | null,
+  imageUrl?: ImageUrl
+): AttachmentRef[] {
   return (images ?? [])
     .filter(image => image.mime.startsWith('image/'))
-    .map(image => ({
-      id: `data:${image.mime};base64,${image.data}`,
-      filename: '',
-      contentType: image.mime,
-      size:
+    .map(image => {
+      const preview = `data:${image.mime};base64,${image.data}`
+      const previewSize =
         Math.floor((image.data.length * 3) / 4) -
-        (image.data.match(/=*$/)?.[0].length ?? 0),
-      uploadedAt: '',
-    }))
+        (image.data.match(/=*$/)?.[0].length ?? 0)
+      const original = image.ref && imageUrl ? imageUrl(image.ref) : undefined
+      return {
+        id: original ?? preview,
+        previewUrl: preview,
+        filename: '',
+        contentType: (original && image.originalMime) || image.mime,
+        size: original ? (image.originalSize ?? 0) : previewSize,
+        uploadedAt: '',
+      }
+    })
 }
 
 function assistantMessage(parts: MessagePart[] = [], id?: string): ChatMessage {
@@ -302,6 +316,7 @@ export function historyToMessages(
     finalizeOpen?: boolean
     goalNotice?: GoalNotice | undefined
     compactionNotice?: CompactionNotice | undefined
+    imageUrl?: ImageUrl | undefined
   } = {}
 ): ChatMessage[] {
   const finalizeOpen = options.finalizeOpen ?? true
@@ -367,7 +382,8 @@ export function historyToMessages(
             item.fromMain ?? false,
             `h-u-${index}`,
             item.pastes,
-            item.images
+            item.images,
+            options.imageUrl
           )
         )
         return
@@ -574,15 +590,17 @@ export function resumeCursor(detail: PwCodeSessionDetail): number {
 
 export function initialTranscript(
   detail: PwCodeSessionDetail,
-  goalNotice?: GoalNotice,
-  compactionNotice?: CompactionNotice
+  options: {
+    goalNotice?: GoalNotice | undefined
+    compactionNotice?: CompactionNotice | undefined
+    imageUrl?: ImageUrl | undefined
+  } = {}
 ): TranscriptState {
   const running =
     detail.status === 'running' || detail.status === 'awaiting_approval'
   const messages = historyToMessages(detail.history ?? [], {
+    ...options,
     finalizeOpen: !running,
-    goalNotice,
-    compactionNotice,
   })
   let streaming: ChatMessage | null = null
   // A turn in flight keeps its history-seeded parts so open calls can complete.
@@ -716,10 +734,11 @@ export function appendOwnMessage(
 function withSentPastesAndImages(
   messages: ChatMessage[],
   ev: PwCodeStreamEvent,
-  id: string | undefined
+  id: string | undefined,
+  imageUrl: ImageUrl | undefined
 ): ChatMessage[] {
   const pastes = ev.pastes?.length ? ev.pastes : null
-  const attachments = imageAttachments(ev.images)
+  const attachments = imageAttachments(ev.images, imageUrl)
   const idx = messages.findLastIndex(m =>
     id ? m.id === id : m.role === 'user' && m.content === ev.content
   )
@@ -1023,12 +1042,13 @@ function takeQueued(
 function takeEcho(
   state: TranscriptState,
   id: string | undefined,
-  ev: PwCodeStreamEvent
+  ev: PwCodeStreamEvent,
+  imageUrl: ImageUrl | undefined
 ): TranscriptState {
   const placed = takeQueued(state, id, ev.content ?? '')
   return {
     ...placed,
-    messages: withSentPastesAndImages(placed.messages, ev, id),
+    messages: withSentPastesAndImages(placed.messages, ev, id, imageUrl),
   }
 }
 
@@ -1036,7 +1056,8 @@ function takeEcho(
 function noteHandedOver(
   state: TranscriptState,
   id: string | undefined,
-  ev: PwCodeStreamEvent
+  ev: PwCodeStreamEvent,
+  imageUrl: ImageUrl | undefined
 ): TranscriptState {
   const text = ev.content ?? ''
   const [note, steered] = takeOwn(state.steered, id, text)
@@ -1044,10 +1065,10 @@ function noteHandedOver(
     ...state,
     steered,
     notes: note
-      ? withSentPastesAndImages([...state.notes, note], ev, note.id)
+      ? withSentPastesAndImages([...state.notes, note], ev, note.id, imageUrl)
       : [
           ...state.notes,
-          userMessage(text, false, undefined, ev.pastes, ev.images),
+          userMessage(text, false, undefined, ev.pastes, ev.images, imageUrl),
         ],
   }
 }
@@ -1070,6 +1091,7 @@ export function applyStreamEvent(
     /** The own message this user_message or user_note echoes, when known. */
     echoOf?: string | undefined
     goalNotice?: GoalNotice | undefined
+    imageUrl?: ImageUrl | undefined
   } = {}
 ): { state: TranscriptState; effects: StreamEffect[] } {
   const now = options.now ?? nowIso
@@ -1165,7 +1187,7 @@ export function applyStreamEvent(
         (!!ev.content && !!options.ownTexts?.has(ev.content))
       next = finishTurn(next)
       next = ownEcho
-        ? takeEcho(next, options.echoOf, ev)
+        ? takeEcho(next, options.echoOf, ev, options.imageUrl)
         : {
             ...next,
             messages: [
@@ -1175,7 +1197,8 @@ export function applyStreamEvent(
                 false,
                 undefined,
                 ev.pastes,
-                ev.images
+                ev.images,
+                options.imageUrl
               ),
             ],
           }
@@ -1183,7 +1206,7 @@ export function applyStreamEvent(
       break
     }
     case 'user_note':
-      next = noteHandedOver(next, options.echoOf, ev)
+      next = noteHandedOver(next, options.echoOf, ev, options.imageUrl)
       break
     case 'approval_resolved':
       if (ev.approvalId) {

@@ -804,8 +804,10 @@ describe('images', () => {
     turnStartedAt: null,
   }
   const image = { mime: 'image/png', data: 'iVBORw0KGgo=' }
+  const preview = 'data:image/png;base64,iVBORw0KGgo='
   const shown = {
-    id: 'data:image/png;base64,iVBORw0KGgo=',
+    id: preview,
+    previewUrl: preview,
     contentType: 'image/png',
     size: 8,
   }
@@ -873,6 +875,70 @@ describe('images', () => {
     ])
     expect(message?.attachments).toMatchObject([shown])
     expect(message?.attachments).toHaveLength(1)
+  })
+
+  describe('at full size', () => {
+    const digest = 'ab'.repeat(32)
+    const original = { originalMime: 'image/webp', originalSize: 2_400_000 }
+    const first = { ...image, ...original, ref: `${digest}-0` }
+    const second = { ...image, ...original, ref: `${digest}-1` }
+    const imageUrl = (ref: string) =>
+      `/api/agents/machines/m/sessions/s/images/${ref}`
+    const full = (ref: string) => ({
+      ...shown,
+      id: imageUrl(ref),
+      contentType: 'image/webp',
+      size: 2_400_000,
+    })
+
+    it('opens each image from the original its ref names, keeping the preview as its thumbnail', () => {
+      const state = initialTranscript(
+        {
+          status: 'idle',
+          history: [item('user', { text: 'twice', images: [first, second] })],
+        },
+        { imageUrl }
+      )
+      expect(state.messages[0]?.attachments).toEqual([
+        { ...full(first.ref), filename: '', uploadedAt: '' },
+        { ...full(second.ref), filename: '', uploadedAt: '' },
+      ])
+    })
+
+    it('opens the images of messages and notes from the feed at full size', () => {
+      let state = applyStreamEvent(
+        empty,
+        ev(11, 'user_message', { content: '[Image #1]', images: [first] }),
+        { imageUrl }
+      ).state
+      expect(state.messages[0]?.attachments).toMatchObject([full(first.ref)])
+      state = appendSteeredMessage(state, 'also [Image #1]', 'own-1')
+      state = applyStreamEvent(
+        state,
+        ev(12, 'user_note', { content: 'also [Image #1]', images: [second] }),
+        { echoOf: 'own-1', imageUrl }
+      ).state
+      expect(state.notes).toMatchObject([
+        { id: 'own-1', attachments: [full(second.ref)] },
+      ])
+    })
+
+    it('opens an image from its preview when nothing serves its original', () => {
+      const [message] = historyToMessages([
+        item('user', { text: '[Image #1] [Image #2]', images: [first, image] }),
+      ])
+      expect(message?.attachments).toMatchObject([shown, shown])
+      const [served] = historyToMessages(
+        [
+          item('user', {
+            text: '[Image #1] [Image #2]',
+            images: [first, image],
+          }),
+        ],
+        { imageUrl }
+      )
+      expect(served?.attachments).toMatchObject([full(first.ref), shown])
+    })
   })
 })
 
