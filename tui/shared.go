@@ -225,8 +225,11 @@ type AgentRunner interface {
 type ModelService interface {
 	// ModelName is the name shown in place of model's ID, or the ID when it has none.
 	ModelName(model string) string
+	Model() string
 	SetModel(model string)
 	SaveModelPreference(model string)
+	// SubagentModel is the default for delegated tasks; empty means children inherit the session's.
+	SubagentModel() string
 	SetSubagentModel(model string)
 	// ToolsEffectivelyDisabled is true under the launch flag or after the model rejected tools at runtime.
 	ToolsEffectivelyDisabled() bool
@@ -244,9 +247,6 @@ type ModelService interface {
 // SettingsService is the part of AgentRunner the /settings menu drives, and the pickers it pushes.
 type SettingsService interface {
 	ModelService
-	Model() string
-	// SubagentModel is the default for delegated tasks; empty means children inherit the session's.
-	SubagentModel() string
 	PermissionModeString() string
 	CyclePermissionMode(ctx context.Context) string
 	AttributionEnabled() bool

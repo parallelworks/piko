@@ -67,8 +67,10 @@ type modelPickerSurface struct {
 	platformModels, claudeModels []parallelworks.ModelEntry
 	endpointModels               []parallelworks.ModelEntry
 	issues                       providerIssueSet // connections that cannot serve their models
-	hintRows                     int
-	maxHeight                    int // from the last render, which keys measure against
+	// want is the model the cursor lands on as the catalogs arrive, until the user moves it.
+	want      string
+	hintRows  int
+	maxHeight int // from the last render, which keys measure against
 }
 
 func newModelPickerSurface(ctx context.Context, client *parallelworks.Client, svc ModelService, target modelTarget, clicks bool) *modelPickerSurface {
@@ -129,6 +131,25 @@ func (p *modelPickerSurface) show(models []parallelworks.ModelEntry) {
 	p.picker = newPickerWithSearch(0)
 	p.all = sortModelsByProvider(models)
 	p.refilter()
+	p.selectModel(p.currentModel())
+}
+
+// currentModel is the model the target is set to now.
+func (p *modelPickerSurface) currentModel() string {
+	if p.target == subagentModel {
+		return p.svc.SubagentModel()
+	}
+	return p.svc.Model()
+}
+
+// selectModel puts the cursor on the model when the list shows it.
+func (p *modelPickerSurface) selectModel(id string) {
+	if id == "" {
+		return
+	}
+	if i := slices.IndexFunc(p.models, func(m parallelworks.ModelEntry) bool { return m.ID == id }); i >= 0 {
+		p.cursor = i
+	}
 }
 
 func (p *modelPickerSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
@@ -164,6 +185,7 @@ func (p *modelPickerSurface) handleKey(msg tea.KeyPressMsg) (surfaceResult, tea.
 		}
 		return surfaceResult{}, nil
 	}
+	p.want = ""
 	if key.Matches(msg, modelPickerKeys.refresh) {
 		return surfaceResult{}, p.refresh()
 	}
@@ -210,7 +232,11 @@ func (p *modelPickerSurface) mouse(msg tea.MouseMsg, row int) (surfaceResult, te
 	if p.fetch.pending {
 		return surfaceResult{}, nil, false
 	}
+	cursor, scroll := p.cursor, p.scroll
 	clicked, took := p.listMouse(msg, row, searchPickerFirstRow(), p.rowBudget())
+	if p.cursor != cursor || p.scroll != scroll {
+		p.want = ""
+	}
 	if clicked {
 		res, cmd := p.pick()
 		return res, cmd, true
@@ -272,6 +298,8 @@ func (p *modelPickerSurface) view(width, maxHeight int) string {
 		placeholder: "Search models…",
 		hint:        hint,
 	}
+	// The list can land with the cursor below the window, before a render has measured it.
+	p.followCursor(p.rowBudget())
 	noTools := p.svc.ToolsEffectivelyDisabled()
 	return strings.TrimSuffix(searchPickerView(width, &p.picker, chrome, p.rowBudget(), empty, func(itemIdx int, selected bool) string {
 		model := p.models[itemIdx]

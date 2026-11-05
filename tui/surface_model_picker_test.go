@@ -238,6 +238,53 @@ func TestModelPickerHandsAnOrgModelToTheAllocationPicker(t *testing.T) {
 	}
 }
 
+func TestModelPickerOpensOnTheCurrentModel(t *testing.T) {
+	models := make([]parallelworks.ModelEntry, 30)
+	for i := range models {
+		models[i] = parallelworks.ModelEntry{ID: fmt.Sprintf("model-%d", i)}
+	}
+	p := loadedModelPicker(t, &stubModels{model: "model-25", subagentModel: "model-3"}, sessionModel, models...)
+	if p.cursor != 25 {
+		t.Fatalf("cursor = %d, want 25 (the session's model)", p.cursor)
+	}
+	if view := ansi.Strip(p.view(80, 17)); !strings.Contains(view, pickerPointer+"model-25") {
+		t.Errorf("the current model is not on screen:\n%s", view)
+	}
+	p = loadedModelPicker(t, &stubModels{model: "model-25", subagentModel: "model-3"}, subagentModel, models...)
+	if p.cursor != 3 {
+		t.Errorf("cursor = %d, want 3 (the subagent model)", p.cursor)
+	}
+	p = loadedModelPicker(t, &stubModels{model: "gone"}, sessionModel, models...)
+	if p.cursor != 0 {
+		t.Errorf("cursor = %d, want the top when the current model is not listed", p.cursor)
+	}
+}
+
+func TestCombinedPickerLandsOnTheCurrentModelWhenItsCatalogArrives(t *testing.T) {
+	platform := pickerCatalogMsg{gen: 1, models: []parallelworks.ModelEntry{{ID: "o:p/a"}, {ID: "o:p/b"}}}
+	claude := pickerCatalogMsg{gen: 1, claude: true, models: []parallelworks.ModelEntry{{ID: "claude-code/haiku"}, {ID: "claude-code/opus"}}}
+	open := func() *modelPickerSurface {
+		p := newModelPickerSurface(t.Context(), nil, &combinedTestModels{model: "claude-code/opus"}, sessionModel, false)
+		p.refresh()
+		p.closed()
+		platform.from, claude.from = p, p
+		return p
+	}
+	p := open()
+	p.update(platform)
+	p.update(claude)
+	if got := p.models[p.cursor].ID; got != "claude-code/opus" {
+		t.Errorf("cursor on %q, want the current model once its catalog landed", got)
+	}
+	p = open()
+	p.update(platform)
+	p.update(tea.KeyPressMsg{Code: tea.KeyDown})
+	p.update(claude)
+	if got := p.models[p.cursor].ID; got != "o:p/b" {
+		t.Errorf("cursor on %q, want it left where the user moved it", got)
+	}
+}
+
 func TestModelPickerPageKeysPageTheCursor(t *testing.T) {
 	models := make([]parallelworks.ModelEntry, 30)
 	for i := range models {

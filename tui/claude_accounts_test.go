@@ -215,7 +215,6 @@ type combinedTestModels struct {
 
 func (*combinedTestModels) UsesUnifiedModelPicker() bool { return true }
 func (*combinedTestModels) HasLocalModels() bool         { return true }
-func (s *combinedTestModels) Model() string              { return s.model }
 func (s *combinedTestModels) LocalModels(context.Context, bool) ([]parallelworks.ModelEntry, error) {
 	if s.failure {
 		return nil, errors.New("sign in required")

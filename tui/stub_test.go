@@ -597,8 +597,10 @@ type stubModels struct {
 }
 
 func (s *stubModels) ModelName(model string) string              { return cmp.Or(s.names[model], model) }
+func (s *stubModels) Model() string                              { return s.model }
 func (s *stubModels) SetModel(model string)                      { s.model = model }
 func (s *stubModels) SaveModelPreference(model string)           { s.savedModel = model }
+func (s *stubModels) SubagentModel() string                      { return s.subagentModel }
 func (s *stubModels) SetSubagentModel(model string)              { s.subagentModel = model }
 func (s *stubModels) ToolsEffectivelyDisabled() bool             { return s.noTools }
 func (s *stubModels) Allocation() string                         { return s.allocation }
@@ -628,11 +630,9 @@ type stubSettings struct {
 	ceilingCycles  int
 }
 
-func (s *stubSettings) Model() string { return s.model }
 func (s *stubSettings) HandleSlashCommand(context.Context, string, string) (string, error) {
 	return "", nil
 }
-func (s *stubSettings) SubagentModel() string        { return s.subagentModel }
 func (s *stubSettings) PermissionModeString() string { return s.mode }
 func (s *stubSettings) CyclePermissionMode(context.Context) string {
 	m, _ := permissions.ParseMode(s.mode)

@@ -48,6 +48,7 @@ func (p *modelPickerSurface) fetchCombined(refresh bool) tea.Cmd {
 	p.all = nil
 	p.models = nil
 	p.picker = newPickerWithSearch(0)
+	p.want = p.currentModel()
 	commands := []tea.Cmd{func() tea.Msg {
 		msg := pickerCatalogMsg{from: p, gen: gen}
 		if p.client == nil || p.client.PlatformHost() == "" {
@@ -82,8 +83,8 @@ func (p *modelPickerSurface) landCatalog(msg pickerCatalogMsg) {
 	if msg.from != p || msg.gen != p.gen {
 		return
 	}
-	selected := ""
-	if p.cursor >= 0 && p.cursor < len(p.models) {
+	selected := p.want
+	if selected == "" && p.cursor >= 0 && p.cursor < len(p.models) {
 		selected = p.models[p.cursor].ID
 	}
 	p.sources--
@@ -107,11 +108,7 @@ func (p *modelPickerSurface) landCatalog(msg pickerCatalogMsg) {
 	}
 	p.all = sortModelsByProvider(slices.Concat(p.platformModels, p.claudeModels, p.endpointModels))
 	p.refilter()
-	if selected != "" {
-		if i := slices.IndexFunc(p.models, func(m parallelworks.ModelEntry) bool { return m.ID == selected }); i >= 0 {
-			p.cursor = i
-		}
-	}
+	p.selectModel(selected)
 	p.fetch.pending = len(p.all) == 0 && p.sources > 0
 	if p.sources == 0 {
 		p.closed()
