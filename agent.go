@@ -4622,24 +4622,22 @@ func (a *Agent) Username() string {
 }
 
 // FetchUsername resolves and caches the authenticated username via the whoami
-// endpoint; repeated calls return the cached value.
-func (a *Agent) FetchUsername(ctx context.Context) string {
-	if u := a.Username(); u != "" {
-		return u
+// endpoint; once one is cached it does nothing.
+func (a *Agent) FetchUsername(ctx context.Context) {
+	if a.Username() != "" {
+		return
 	}
 	client := a.currentClient()
 	if client == nil {
-		return ""
+		return
 	}
 	whoami, err := client.GetWhoami(ctx)
 	if err != nil || whoami == nil {
-		return ""
+		return
 	}
-	name := strings.TrimPrefix(*whoami, jwt.UserSubjectPrefix+":")
 	a.usernameMu.Lock()
-	a.username = name
+	a.username = strings.TrimPrefix(*whoami, jwt.UserSubjectPrefix+":")
 	a.usernameMu.Unlock()
-	return name
 }
 
 // ConfirmResult holds the user's decision from a permission prompt.

@@ -263,9 +263,7 @@ func (c *childRunner) Subagents() []serverapi.Subagent    { return c.root.Subage
 func (c *childRunner) PendingSubagentWork() bool          { return c.root.PendingSubagentWork() }
 func (c *childRunner) RunningShells() int                 { return c.root.RunningShells() }
 func (c *childRunner) Username() string                   { return c.root.Username() }
-func (c *childRunner) FetchUsername(ctx context.Context) string {
-	return c.root.FetchUsername(ctx)
-}
+func (c *childRunner) FetchUsername(ctx context.Context)  { c.root.FetchUsername(ctx) }
 func (c *childRunner) SubagentsDisabled() bool            { return c.root.SubagentsDisabled() }
 func (c *childRunner) SetSubagentsDisabled(disabled bool) { c.root.SetSubagentsDisabled(disabled) }
 func (c *childRunner) SubagentConcurrency() int           { return c.root.SubagentConcurrency() }

@@ -201,7 +201,7 @@ type AgentRunner interface {
 	// RunningShells counts the main session's background commands still running.
 	RunningShells() int
 	Username() string
-	FetchUsername(ctx context.Context) string
+	FetchUsername(ctx context.Context)
 
 	// StopSubagent cancels a child subagent's in-flight turn.
 	StopSubagent(id string)

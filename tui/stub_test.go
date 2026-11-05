@@ -160,7 +160,7 @@ type stubAgent struct {
 	idleNotified    int                    // NotifyIdle calls
 	recapCtx        context.Context        // the last RequestRecap's
 	recapOff        bool                   // RecapEnabled returns its opposite, so the zero value is on
-	username        string                 // returned by Username/FetchUsername
+	username        string                 // returned by Username
 	turnPrompts     []string               // captures RunTurnStreaming prompts
 	turnPastes      [][]serverapi.PasteRef // captures RunTurnStreaming pastes
 	turnCtxs        []context.Context      // captures RunTurnStreaming contexts
@@ -535,12 +535,12 @@ func (s *stubAgent) ResolveMCPPrompt(_ context.Context, name, args string) (stri
 	s.promptResolved = append(s.promptResolved, name+"|"+args)
 	return s.promptText, nil
 }
-func (s *stubAgent) Subagent(id string) AgentRunner       { return s.subagentsByID[id] }
-func (s *stubAgent) Subagents() []SubagentInfo            { return s.subagentInfos }
-func (s *stubAgent) PendingSubagentWork() bool            { return s.pendingWork }
-func (s *stubAgent) RunningShells() int                   { return len(s.shells) }
-func (s *stubAgent) Username() string                     { return s.username }
-func (s *stubAgent) FetchUsername(context.Context) string { return s.username }
+func (s *stubAgent) Subagent(id string) AgentRunner { return s.subagentsByID[id] }
+func (s *stubAgent) Subagents() []SubagentInfo      { return s.subagentInfos }
+func (s *stubAgent) PendingSubagentWork() bool      { return s.pendingWork }
+func (s *stubAgent) RunningShells() int             { return len(s.shells) }
+func (s *stubAgent) Username() string               { return s.username }
+func (s *stubAgent) FetchUsername(context.Context)  {}
 
 // The settings menu's own tests use stubSettings; these only feed the root's view of it.
 func (s *stubAgent) AttributionEnabled() bool             { return false }

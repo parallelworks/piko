@@ -1411,19 +1411,17 @@ func (r *ClientRunner) Username() string {
 	return r.username
 }
 
-func (r *ClientRunner) FetchUsername(ctx context.Context) string {
-	if u := r.Username(); u != "" {
-		return u
+func (r *ClientRunner) FetchUsername(ctx context.Context) {
+	if r.Username() != "" {
+		return
 	}
 	whoami, err := r.CurrentClient().GetWhoami(ctx)
 	if err != nil || whoami == nil {
-		return ""
+		return
 	}
-	name := strings.TrimPrefix(*whoami, jwt.UserSubjectPrefix+":")
 	r.mu.Lock()
-	r.username = name
+	r.username = strings.TrimPrefix(*whoami, jwt.UserSubjectPrefix+":")
 	r.mu.Unlock()
-	return name
 }
 
 func (r *ClientRunner) SubagentsDisabled() bool { return r.snapshotState().SubagentsDisabled }
