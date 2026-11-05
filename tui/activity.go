@@ -18,12 +18,19 @@ var activityStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("13"))
 var activityWords = []string{
 	"Thinking", "Cogitating", "Pondering", "Percolating", "Ruminating",
 	"Noodling", "Conjuring", "Simmering", "Marinating", "Tinkering",
-	"Scheming", "Brewing", "Wrangling", "Finagling", "Spelunking",
+	"Brewing", "Wrangling", "Spelunking",
 	"Puttering", "Composing", "Synthesizing", "Deliberating", "Mulling",
-	"Contemplating", "Vibing", "Whittling", "Concocting", "Formulating",
+	"Contemplating", "Vibing", "Whittling", "Formulating",
 	"Hatching", "Herding", "Ideating", "Manifesting", "Moseying",
 	"Musing", "Percussing", "Reticulating", "Schlepping", "Stewing",
-	"Transmuting", "Wibbling", "Crunching", "Forging", "Cooking",
+	"Transmuting", "Wibbling", "Crunching", "Cooking",
+	"Sautéing", "Braising", "Roasting", "Baking", "Whisking",
+	"Kneading", "Basting", "Searing", "Flambéing", "Caramelizing",
+	"Julienning", "Blanching", "Glazing", "Proofing",
+	"Deglazing", "Seasoning", "Fermenting", "Grilling", "Toasting",
+	"Salting", "Peppering", "Steaming", "Dicing",
+	"Zesting", "Plating", "Emulsifying", "Tempering",
+	"Brining", "Infusing", "Drizzling", "Broiling",
 }
 
 // randomActivityWord picks the status word for a turn. Chosen once when the
