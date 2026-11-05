@@ -316,6 +316,10 @@ func (c *daemonConn) interrupt(ctx context.Context, id, turnId string, retract b
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/interrupt", serverapi.InterruptRequest{TurnId: turnId, Retract: retract}, nil)
 }
 
+func (c *daemonConn) withdrawQueued(ctx context.Context, id, turnId string) error {
+	return c.call(ctx, http.MethodDelete, "/v1/sessions/"+url.PathEscape(id)+"/queued/"+url.PathEscape(turnId), nil, nil)
+}
+
 func (c *daemonConn) stop(ctx context.Context, id string) error {
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/stop", nil, nil)
 }

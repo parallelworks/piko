@@ -217,6 +217,13 @@ func fetchUsernameCmd(ctx context.Context, agent AgentRunner) tea.Cmd {
 
 // Update relayouts after every message so the viewport height tracks the footer.
 func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if ev, ok := msg.(streamEventMsg); ok {
+		if s := m.session(ev.session); s == nil || s.events != ev.events {
+			drainEvents(ev.events)
+			return m, nil
+		}
+		msg = ev.msg
+	}
 	var usagePoll tea.Cmd
 	switch msg := msg.(type) {
 	case claudeAccountsMsg:
@@ -608,6 +615,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// A start after an interrupt finds cancelTurn cleared and must not reopen the turn.
 		if s.cancelTurn == nil {
+			drainEvents(msg.events)
 			return m, nil
 		}
 		s.openTurn(msg.events)
@@ -626,13 +634,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.releaseCommand()
 		}
 		if s.events != nil || s.cancelTurn != nil {
-			// Ours is already consuming, and the pump blocks on an unread channel, so drain it
-			// and reseed when ours ends.
+			// Ours is already consuming, so drain it and reseed when ours ends.
 			s.historyStale = true
-			go func() {
-				for range msg.Events {
-				}
-			}()
+			drainEvents(msg.Events)
 			return m, nil
 		}
 		if msg.Cancel != nil {

@@ -2326,8 +2326,14 @@ func (ls *liveSession) requestApproval(ctx context.Context, req serverapi.Approv
 	}
 	ls.approvals[req.Id] = pending
 	ls.timing.approvalsWaiting(ls.mainApprovalWaitingLocked(), req.CreatedAt)
+	// Names the main session's turn that asked, so a client holding a stopped turn's channel
+	// as well puts the prompt on the one it still reads.
+	var turnId string
+	if req.SubagentId == "" {
+		turnId = ls.turnId
+	}
 	ls.mu.Unlock()
-	ls.emit(serverapi.StreamEvent{Type: serverapi.EventApprovalRequest, Approval: &req})
+	ls.emit(serverapi.StreamEvent{Type: serverapi.EventApprovalRequest, Approval: &req, TurnId: turnId})
 
 	viaAnswer := false
 	defer func() {

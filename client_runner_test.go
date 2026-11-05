@@ -1574,6 +1574,43 @@ func TestStopHandsBackThePromptTheWindowShowedNoReplyTo(t *testing.T) {
 	}
 }
 
+// A message sent while another turn still runs waits in the daemon's queue. Stopping it there
+// withdraws it: the daemon's interrupt stops only the running turn, so the message would run
+// later where the window that stopped it no longer shows it.
+func TestStoppingAQueuedMessageWithdrawsIt(t *testing.T) {
+	srv, _ := stopOnRequest(t, "Once upon")
+	rig := newClientTestRigWithModel(t, srv.URL)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	ls := rig.server.get(id)
+
+	runner.RunTurnStreaming(t.Context(), "write a story", nil)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	queued := runner.RunTurnStreaming(ctx, "write a poem", nil)
+	ls.mu.Lock()
+	waiting := len(ls.queued)
+	ls.mu.Unlock()
+	if waiting != 1 {
+		t.Fatalf("%d messages queued behind the running turn, want 1", waiting)
+	}
+	cancel(tui.ErrPromptUnread)
+
+	select {
+	case _, open := <-queued:
+		if open {
+			t.Fatal("the withdrawn message's turn sent an event")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the stopped message's turn never ended")
+	}
+	ls.mu.Lock()
+	waiting = len(ls.queued)
+	ls.mu.Unlock()
+	if waiting != 0 {
+		t.Fatalf("%d messages still queued after the stop", waiting)
+	}
+}
+
 // A window watching another client's turn hands its prompt back the same way.
 func TestWatcherTakeBackHandsBackTheSendersPrompt(t *testing.T) {
 	srv, _ := stopOnRequest(t, "Once upon")

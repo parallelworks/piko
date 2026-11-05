@@ -154,7 +154,7 @@ func (p *eventPump) start(detail *serverapi.SessionDetail) {
 		p.runner.sendUI(msg)
 	}
 	for _, req := range detail.Approvals {
-		p.handleApproval(req)
+		p.handleApproval(req, detail.TurnId)
 	}
 	close(p.opened)
 }
@@ -331,7 +331,7 @@ func (p *eventPump) dispatch(ev serverapi.StreamEvent) {
 		return
 	case serverapi.EventApprovalRequest:
 		if ev.Approval != nil {
-			p.handleApproval(*ev.Approval)
+			p.handleApproval(*ev.Approval, ev.TurnId)
 		}
 		return
 	case serverapi.EventApprovalResolved:
@@ -520,6 +520,17 @@ func (p *eventPump) forgetTurn(turnId string) {
 	delete(p.turns, turnId)
 }
 
+// dropTurn ends a turn the daemon withdrew from its queue, which no event will ever end.
+func (p *eventPump) dropTurn(turnId string) {
+	p.mu.Lock()
+	turn := p.turns[turnId]
+	delete(p.turns, turnId)
+	p.mu.Unlock()
+	if turn != nil {
+		turn.finish()
+	}
+}
+
 // watchShell hands fn the progress of the `!` run that named replyId, until stop returns.
 func (p *eventPump) watchShell(replyId string, fn func(serverapi.ShellProgress)) (stop func()) {
 	p.mu.Lock()
@@ -547,7 +558,7 @@ func (p *eventPump) shellProgress(replyId string, progress serverapi.ShellProgre
 // handleApproval converts an approval envelope into the modal message the TUI
 // already understands, posts the answer back over REST, and keeps the Done
 // channel so a resolution elsewhere dismisses the local prompt.
-func (p *eventPump) handleApproval(req serverapi.ApprovalRequest) {
+func (p *eventPump) handleApproval(req serverapi.ApprovalRequest, turnId string) {
 	r := p.runner
 	ca := &clientApproval{done: make(chan struct{})}
 	p.mu.Lock()
@@ -587,7 +598,7 @@ func (p *eventPump) handleApproval(req serverapi.ApprovalRequest) {
 		// A root confirm belongs to the running turn's channel so it stays
 		// ordered after the tool_start that raised it; subagent confirms are
 		// out-of-band, exactly as in-process.
-		if req.SubagentId == "" && p.sendToActiveRootTurn(msg) {
+		if req.SubagentId == "" && p.sendToRootTurn(turnId, msg) {
 			return
 		}
 		r.sendUI(msg)
@@ -614,13 +625,13 @@ func (p *eventPump) handleApproval(req serverapi.ApprovalRequest) {
 	}
 }
 
-// sendToActiveRootTurn pushes a confirm onto the root turn this client is
-// consuming, reporting whether one was live to take it.
-func (p *eventPump) sendToActiveRootTurn(msg tui.ConfirmRequestMsg) bool {
+// sendToRootTurn pushes a confirm onto the root turn that asked, reporting whether this client
+// is consuming it. A daemon that names no turn gets whichever root turn this client holds.
+func (p *eventPump) sendToRootTurn(turnId string, msg tui.ConfirmRequestMsg) bool {
 	p.mu.Lock()
 	var turn *boundTurn
-	for _, t := range p.turns {
-		if t.subId == "" {
+	for id, t := range p.turns {
+		if t.subId == "" && (turnId == "" || id == turnId) {
 			turn = t
 			break
 		}

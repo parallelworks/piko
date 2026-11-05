@@ -586,11 +586,29 @@ func readNextAgentEvent(ch <-chan any, session string) tea.Cmd {
 		// event this TUI does not render is skipped, not returned.
 		for evt := range ch {
 			if msg := agentEventMsg(evt, session); msg != nil {
-				return msg
+				return streamEventMsg{events: ch, session: session, msg: msg}
 			}
 		}
 		return nil
 	}
+}
+
+// streamEventMsg is an event read off a turn's channel. A read left waiting on a turn the
+// window stopped can return after the next turn opens, so Update checks the channel is still
+// the session's before acting on it.
+type streamEventMsg struct {
+	events  <-chan any
+	session string
+	msg     tea.Msg
+}
+
+// drainEvents empties a turn channel the window no longer reads: the client's event pump
+// blocks on a full one, and every later event of the session waits behind it.
+func drainEvents(ch <-chan any) {
+	go func() {
+		for range ch {
+		}
+	}()
 }
 
 func agentEventMsg(evt any, session string) tea.Msg {

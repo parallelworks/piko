@@ -408,7 +408,7 @@ func (r *ClientRunner) RunTurnStreaming(ctx context.Context, prompt string, past
 	pump.bindTurn(resp.TurnId, "", ch)
 	// The TUI cancels the turn context to interrupt; no local turn goroutine
 	// watches it, so relay the cancellation to the daemon.
-	go r.relayInterrupt(ctx, session, "", resp.TurnId)
+	go r.relayInterrupt(ctx, session, "", resp.TurnId, resp.Queued)
 	return ch
 }
 
@@ -416,7 +416,7 @@ func (r *ClientRunner) RunTurnStreaming(ctx context.Context, prompt string, past
 // subagent stop) the TUI expects it to mean. The TUI also cancels the context
 // once a turn ends, so the relay names the turn: by then the daemon can be on
 // the next queued one. A window that switched away leaves the turn running.
-func (r *ClientRunner) relayInterrupt(ctx context.Context, session, subId, turnId string) {
+func (r *ClientRunner) relayInterrupt(ctx context.Context, session, subId, turnId string, queued bool) {
 	select {
 	case <-ctx.Done():
 		if r.ctx.Err() != nil || r.currentSession() != session {
@@ -424,6 +424,15 @@ func (r *ClientRunner) relayInterrupt(ctx context.Context, session, subId, turnI
 		}
 		if subId != "" {
 			_ = r.conn.subagentStop(r.ctx, session, subId)
+			return
+		}
+		// The daemon's interrupt stops only the running turn, so a message still waiting
+		// behind another would run later, where this window no longer shows it.
+		if queued && r.conn.withdrawQueued(r.ctx, session, turnId) == nil {
+			r.mu.Lock()
+			pump := r.pump
+			r.mu.Unlock()
+			pump.dropTurn(turnId)
 			return
 		}
 		_ = r.conn.interrupt(r.ctx, session, turnId, errors.Is(context.Cause(ctx), tui.ErrPromptUnread))

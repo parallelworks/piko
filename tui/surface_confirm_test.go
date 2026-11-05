@@ -203,7 +203,7 @@ func TestFSQueuedConfirmAnsweredElsewhereLeavesAtOnce(t *testing.T) {
 	}
 	requireConfirm(t, m, "a")
 	if !slices.ContainsFunc(collectCmdMsgs(cmd), func(msg tea.Msg) bool {
-		next, ok := msg.(ConfirmRequestMsg)
+		next, ok := streamed(msg).(ConfirmRequestMsg)
 		return ok && next.Command == "next"
 	}) {
 		t.Error("the turn stream the request rode in on stayed parked")
@@ -275,7 +275,7 @@ func TestFSRequestMovesItsTurnStreamOn(t *testing.T) {
 				t.Fatalf("shown = %v, want %v", got, tc.shown)
 			}
 			if !slices.ContainsFunc(collectCmdMsgs(cmd), func(msg tea.Msg) bool {
-				next, ok := msg.(ConfirmRequestMsg)
+				next, ok := streamed(msg).(ConfirmRequestMsg)
 				return ok && next.Command == "next"
 			}) {
 				t.Error("the turn stream the request rode in on stayed parked")

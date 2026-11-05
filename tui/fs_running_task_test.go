@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -241,6 +242,52 @@ func TestAStopTakesAPeersUnreadPromptOutOfTheTranscript(t *testing.T) {
 		if tookBack != tc.wantTakeBack {
 			t.Errorf("%s: took the prompt back through the daemon = %v, want %v", name, tookBack, tc.wantTakeBack)
 		}
+	}
+}
+
+// A read left waiting on a stopped turn can return that turn's end after the prompt is sent
+// again. The end is the stopped turn's, so the resent one keeps running and drawing.
+func TestAStoppedTurnsLateEndLeavesTheResentTurnRunning(t *testing.T) {
+	stopped, resent := make(chan any, 1), make(chan any, 1)
+	stub := &stubAgent{mode: "accept-edits", turnChans: []chan any{stopped, resent}}
+	m := beginTurn(t, sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24), "use a worktree")
+	waiting := readNextAgentEvent(stopped, rootSessionID)
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = beginTurn(t, m, m.composer.textarea.Value())
+
+	stopped <- testStreamEvent{typ: "error", content: "context canceled", interrupted: true}
+	next, _ := m.Update(waiting())
+	m = next.(FSModel)
+	resent <- testStreamEvent{typ: "chunk", content: "Creating the worktree."}
+	next, _ = m.Update(readNextAgentEvent(resent, rootSessionID)())
+	m = next.(FSModel)
+
+	requirePhase(t, m, phaseTurn)
+	if err := stub.turnCtxs[1].Err(); err != nil {
+		t.Errorf("the resent turn was stopped: %v", err)
+	}
+	if got := m.composer.textarea.Value(); got != "" {
+		t.Errorf("composer = %q, want the resent prompt left sent", got)
+	}
+	if !transcriptHas(m.cur().items, "use a worktree") {
+		t.Errorf("the resent prompt left the transcript:\n%s", itemTexts(m, m.cur()))
+	}
+	if s := m.cur().streaming; s == nil || !strings.Contains(s.raw, "Creating the worktree.") {
+		t.Error("the resent turn's reply is not drawn")
+	}
+}
+
+// The client's pump waits on a full turn channel and every later event of the session waits
+// behind it, so a turn start the window declines is still read to its end.
+func TestADeclinedTurnStartIsStillRead(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	events := make(chan any)
+	m.Update(agentStartedMsg{events: events, session: rootSessionID})
+
+	select {
+	case events <- testStreamEvent{typ: "chunk", content: "nobody reads this"}:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the declined turn's channel is not read")
 	}
 }
 

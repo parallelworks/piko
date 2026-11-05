@@ -70,6 +70,21 @@ func TestStopReturnsWhileTheRunLoopSendsToAnUnreadTurn(t *testing.T) {
 	p.stop()
 }
 
+// A window holds a stopped turn's channel until that turn's end arrives, and its resend's
+// beside it. A confirm goes on the turn that asked, the one the window still reads.
+func TestAConfirmGoesOnTheTurnThatAsked(t *testing.T) {
+	p, _ := newTestPump(t)
+	stopped, resent := make(chan any, 1), make(chan any, 1)
+	p.turns["tn-stopped"] = newBoundTurn(stopped, "")
+	p.turns["tn-resent"] = newBoundTurn(resent, "")
+
+	p.dispatch(serverapi.StreamEvent{Seq: 1, Type: serverapi.EventApprovalRequest, TurnId: "tn-resent", Approval: &serverapi.ApprovalRequest{Id: "ap-1", Kind: serverapi.ApprovalKindConfirm, Command: "git push"}})
+
+	if len(stopped) != 0 || len(resent) != 1 {
+		t.Fatalf("the confirm went on the stopped turn (%d) and the resent one (%d), want only the resent", len(stopped), len(resent))
+	}
+}
+
 func newTestPump(t *testing.T) (*eventPump, *ClientRunner) {
 	t.Helper()
 	r := &ClientRunner{ctx: t.Context(), ui: make(chan any, 16)}

@@ -164,6 +164,7 @@ type stubAgent struct {
 	turnPrompts     []string               // captures RunTurnStreaming prompts
 	turnPastes      [][]serverapi.PasteRef // captures RunTurnStreaming pastes
 	turnCtxs        []context.Context      // captures RunTurnStreaming contexts
+	turnChans       []chan any             // handed out by RunTurnStreaming in order, then closed channels
 	subModel        string
 	stopped         []string // captures StopSubagent calls
 	stopAllCount    int      // captures StopAllSubagents calls
@@ -247,6 +248,11 @@ func (s *stubAgent) RunTurnStreaming(ctx context.Context, prompt string, pastes 
 	s.turnImages = append(s.turnImages, images)
 	s.turnPastes = append(s.turnPastes, pastes)
 	s.turnCtxs = append(s.turnCtxs, ctx)
+	if len(s.turnChans) > 0 {
+		ch := s.turnChans[0]
+		s.turnChans = s.turnChans[1:]
+		return ch
+	}
 	ch := make(chan any)
 	close(ch)
 	return ch

@@ -4346,7 +4346,7 @@ func TestFSSubagentConfirmShowsOutOfBand(t *testing.T) {
 func TestReadNextAgentEventPreservesConfirmSession(t *testing.T) {
 	ch := make(chan any, 1)
 	ch <- ConfirmRequestMsg{Command: "c", Session: "task-5", Agent: "a", Result: make(chan ConfirmResult, 1)}
-	msg := readNextAgentEvent(ch, rootSessionID)()
+	msg := nextStreamMsg(ch, rootSessionID)
 	cm, ok := msg.(ConfirmRequestMsg)
 	if !ok {
 		t.Fatalf("got %T, want ConfirmRequestMsg", msg)
@@ -4356,7 +4356,7 @@ func TestReadNextAgentEventPreservesConfirmSession(t *testing.T) {
 	}
 
 	ch <- ConfirmRequestMsg{Command: "c", Result: make(chan ConfirmResult, 1)}
-	cm = readNextAgentEvent(ch, rootSessionID)().(ConfirmRequestMsg)
+	cm = nextStreamMsg(ch, rootSessionID).(ConfirmRequestMsg)
 	if cm.Session != rootSessionID {
 		t.Errorf("unstamped confirm session = %q, want the channel's root", cm.Session)
 	}
@@ -7703,7 +7703,7 @@ func TestFSSeedHistoryRendersThinkingFolded(t *testing.T) {
 func TestReadNextAgentEventMapsReasoning(t *testing.T) {
 	ch := make(chan any, 1)
 	ch <- testStreamEvent{typ: "reasoning", content: "hmm"}
-	msg, ok := readNextAgentEvent(ch, rootSessionID)().(agentReasoningMsg)
+	msg, ok := nextStreamMsg(ch, rootSessionID).(agentReasoningMsg)
 	if !ok || msg.Content != "hmm" || msg.Session != rootSessionID {
 		t.Fatalf("reasoning event mapped to %#v", msg)
 	}
@@ -7715,16 +7715,30 @@ func TestReadNextAgentEventSkipsEventsItDoesNotRender(t *testing.T) {
 	ch := make(chan any, 2)
 	ch <- testStreamEvent{typ: "not_rendered", content: "also the tests"}
 	ch <- testStreamEvent{typ: "chunk", content: "ok"}
-	msg, ok := readNextAgentEvent(ch, rootSessionID)().(agentStreamChunkMsg)
+	msg, ok := nextStreamMsg(ch, rootSessionID).(agentStreamChunkMsg)
 	if !ok || msg.Content != "ok" {
 		t.Fatalf("the event after the unrendered one mapped to %#v", msg)
 	}
 }
 
+// nextStreamMsg reads one event off ch as the window does and returns the message it carries.
+func nextStreamMsg(ch <-chan any, session string) tea.Msg {
+	return streamed(readNextAgentEvent(ch, session)())
+}
+
+// streamed is the message a read off a turn's channel carries, or msg itself when it is no such read.
+func streamed(msg tea.Msg) tea.Msg {
+	if ev, ok := msg.(streamEventMsg); ok {
+		return ev.msg
+	}
+	return msg
+}
+
 type testStreamEvent struct {
-	images  []serverapi.ImageContent
-	typ     string
-	content string
+	images      []serverapi.ImageContent
+	typ         string
+	content     string
+	interrupted bool
 }
 
 func (e testStreamEvent) GetImages() []serverapi.ImageContent  { return e.images }
@@ -7743,7 +7757,7 @@ func (e testStreamEvent) GetNoteID() string                    { return "" }
 func (e testStreamEvent) GetInterim() bool                     { return false }
 func (e testStreamEvent) GetStartLine() int                    { return 0 }
 func (e testStreamEvent) GetCallID() string                    { return "" }
-func (e testStreamEvent) GetInterrupted() bool                 { return false }
+func (e testStreamEvent) GetInterrupted() bool                 { return e.interrupted }
 func (e testStreamEvent) GetDecision() *serverapi.ToolDecision { return nil }
 func (e testStreamEvent) GetTurnEnd() *serverapi.TurnEnd       { return nil }
 
