@@ -3,6 +3,7 @@ package claudecode
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/signal"
@@ -64,6 +65,9 @@ func TestGetUsage(t *testing.T) {
 			if scenario != "usage-success" && scenario != "usage-legacy" {
 				if err == nil {
 					t.Fatal("accepted unavailable or unsupported usage")
+				}
+				if errors.Is(err, ErrNoUsageLimits) != (scenario == "usage-null") {
+					t.Fatalf("no-limits answer and failure mixed up: %v", err)
 				}
 				if scenario == "usage-old" && !strings.Contains(err.Error(), "update Claude Code") {
 					t.Fatalf("unsupported CLI error=%v", err)

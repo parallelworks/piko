@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // tab is one page of a tabbedPanel, which draws its title on the strip, pads its body and draws its hint.
@@ -19,8 +20,8 @@ type tab interface {
 	hint() string
 }
 
-// tabShownMsg tells a tab it is on screen, so it can fetch what it shows.
-type tabShownMsg struct{}
+// tabShownMsg tells a tab it is on screen, so it can fetch what it shows; refresh asks for a fresh read, as ctrl+r does.
+type tabShownMsg struct{ refresh bool }
 
 // tabInputElsewhereMsg tells a tab that another of its panel's tabs took a key or a click, which may have changed what it shows.
 type tabInputElsewhereMsg struct{}
@@ -41,8 +42,12 @@ func (p *tabbedPanel) id() string { return p.name }
 
 // show puts tab i on screen and returns the work it starts there.
 func (p *tabbedPanel) show(i int) tea.Cmd {
+	return p.showAs(i, tabShownMsg{})
+}
+
+func (p *tabbedPanel) showAs(i int, msg tabShownMsg) tea.Cmd {
 	p.active = i
-	_, cmd := p.tabs[i].update(tabShownMsg{})
+	_, cmd := p.tabs[i].update(msg)
 	return cmd
 }
 
@@ -229,13 +234,15 @@ type commandTab struct {
 type tabCommand struct {
 	svc  CommandService
 	name string
+	// refresh is the arguments ctrl+r sends, for a command that otherwise answers from a cache.
+	refresh string
 }
 
 // commandTabMsg is one command's answer to a commandTab's run.
 type commandTabMsg struct {
 	from   *commandTab
 	gen, i int
-	result string
+	answer serverapi.CommandResponse
 	err    error
 }
 
@@ -252,7 +259,7 @@ func (t *commandTab) hint() string {
 	return "ctrl+r refresh · esc close"
 }
 
-func (t *commandTab) run() tea.Cmd {
+func (t *commandTab) run(refresh bool) tea.Cmd {
 	t.closed()
 	ctx, cancel := context.WithCancel(t.ctx)
 	t.cancel = cancel
@@ -262,9 +269,20 @@ func (t *commandTab) run() tea.Cmd {
 	cmds := make([]tea.Cmd, len(t.commands))
 	for i, c := range t.commands {
 		gen := t.gen
-		cmds[i] = runCommandCmd(ctx, c.svc, c.name, "", func(result string, err error) tea.Msg {
-			return commandTabMsg{from: t, gen: gen, i: i, result: result, err: err}
-		})
+		args := ""
+		if refresh {
+			args = c.refresh
+		}
+		svc, name := c.svc, c.name
+		cmds[i] = func() tea.Msg {
+			msg := commandTabMsg{from: t, gen: gen, i: i}
+			if noted, ok := svc.(noteCommandService); ok {
+				msg.answer, msg.err = noted.SlashCommandAnswer(ctx, name, args)
+			} else {
+				msg.answer.Output, msg.err = svc.HandleSlashCommand(ctx, name, args)
+			}
+			return msg
+		}
 	}
 	return t.fetch.start(tea.Batch(cmds...))
 }
@@ -279,10 +297,13 @@ func (t *commandTab) closed() {
 func (t *commandTab) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tabShownMsg:
+		if msg.refresh {
+			return surfaceResult{}, t.run(true)
+		}
 		if t.gen > 0 && !t.stale {
 			return surfaceResult{}, nil
 		}
-		return surfaceResult{}, t.run()
+		return surfaceResult{}, t.run(false)
 	case tabInputElsewhereMsg:
 		t.stale = true
 	case commandTabMsg:
@@ -306,7 +327,7 @@ func (t *commandTab) key(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
 	case key.Matches(msg, commandTabKeys.close):
 		return surfaceResult{close: true}, nil
 	case key.Matches(msg, commandTabKeys.refresh):
-		return surfaceResult{}, t.run()
+		return surfaceResult{}, t.run(true)
 	case key.Matches(msg, commandTabKeys.pageUp, commandTabKeys.pageDown):
 		if t.scroll.limit == 0 {
 			return surfaceResult{page: msg.String()}, nil
@@ -345,18 +366,30 @@ func (t *commandTab) body(width, height int) string {
 	}
 	var lines []string
 	for i, a := range t.answers {
-		text, style := sanitizePanelText(strings.TrimSpace(a.result)), lipgloss.NewStyle()
+		text, style := sanitizePanelText(strings.TrimSpace(a.answer.Output)), lipgloss.NewStyle()
+		note := ""
 		if a.err != nil {
 			text, style = "Error: "+sanitizePanelText(a.err.Error()), errorStyle
+		} else if a.answer.Note != "" {
+			note = sanitizePanelText(a.answer.Note) + "; ctrl+r to try again"
 		}
 		if i > 0 {
 			lines = append(lines, "")
 		}
-		for line := range strings.SplitSeq(ansi.Wrap(text, max(width, 1), ""), "\n") {
-			if line != "" {
-				line = style.Render(line)
+		wrap := func(text string, style lipgloss.Style) {
+			for line := range strings.SplitSeq(ansi.Wrap(text, max(width, 1), ""), "\n") {
+				if line != "" {
+					line = style.Render(line)
+				}
+				lines = append(lines, line)
 			}
-			lines = append(lines, line)
+		}
+		wrap(text, style)
+		if note != "" {
+			if text != "" {
+				lines = append(lines, "")
+			}
+			wrap(note, dimStyle)
 		}
 	}
 	return t.scroll.window(strings.Join(lines, "\n"), height)

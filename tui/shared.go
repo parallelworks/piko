@@ -346,6 +346,11 @@ type CommandService interface {
 	HandleSlashCommand(ctx context.Context, name, args string) (string, error)
 }
 
+// noteCommandService answers a command with its note apart, so the terminal can say how to run it again.
+type noteCommandService interface {
+	SlashCommandAnswer(ctx context.Context, name, args string) (serverapi.CommandResponse, error)
+}
+
 // SkillsService is the part of AgentRunner the /skills browser drives; its changes run as /skills subcommands.
 type SkillsService interface {
 	CommandService

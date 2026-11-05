@@ -389,6 +389,23 @@ func TestSettingsUsageShowsTheWindowsCostAndTheRootsProviderUsage(t *testing.T) 
 	}
 }
 
+// A typed /usage refresh reads afresh as ctrl+r does, rather than answering from the cache.
+func TestSettingsUsageRefreshTypedOrOnCtrlR(t *testing.T) {
+	root := &stubAgent{mode: "accept-edits", slashResult: "usage"}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: root}), 80, 24)
+	m.composer.textarea.SetValue("/usage refresh")
+	u, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = landAll(u.(FSModel), cmd)
+	if p := requireSurface[*settingsSurface](t, m); p.active != settingsUsage {
+		t.Fatalf("/usage refresh opened tab %d, want Usage", p.active)
+	}
+	u, cmd = m.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	landAll(u.(FSModel), cmd)
+	if want := []string{"cost ", "usage refresh", "cost ", "usage refresh"}; !slices.Equal(root.slashCalls, want) {
+		t.Errorf("asked %v, want /usage refresh typed and again on ctrl+r", root.slashCalls)
+	}
+}
+
 var moreBelow = regexp.MustCompile(`↓ \d+ more`)
 
 // Every tab fits the terminal down to 20 columns, the strip and the whole hint on screen, and a long answer scrolls to its last line.

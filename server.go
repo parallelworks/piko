@@ -235,7 +235,9 @@ func newAppServer(ctx context.Context, client *parallelworks.Client, version str
 		unloaded:  map[string]unloadedSession{},
 	}
 	s.refreshRemotePolicy()
-	s.claudeUsage = newClaudeUsageCache(ctx, s.readClaudeAccount)
+	s.claudeUsage = newClaudeUsageCache(ctx, func(ctx context.Context, name string) claudeUsageRead {
+		return readClaudeAccountUsage(ctx, s.sdkClient(), name)
+	})
 	s.claudeLogins = newClaudeLoginService(ctx, s.authorizeClaudeAccounts, s.claudePolicy, s.claudeUsage.forget)
 	s.tunnel = newAgentdTunnel(s)
 	if path, err := os.Executable(); err == nil {
@@ -799,6 +801,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	agentCfg := AgentConfig{
 		ClaudeAccount:          req.ClaudeAccount,
 		ClaudeModels:           &s.claudeModels,
+		ClaudeUsage:            s.claudeUsage,
 		Client:                 s.sdkClient(),
 		Model:                  model,
 		Effort:                 effort,

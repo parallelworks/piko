@@ -1,17 +1,22 @@
 package code
 
 import (
+	"cmp"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/foundation/problem"
 )
 
-const claudeUsageFixture = `{"rate_limits_available":true,"rate_limits":{"limits":[{"kind":"session","percent":0,"resets_at":"2026-10-29T02:00:00Z"},{"kind":"weekly_all","percent":99,"resets_at":"2026-10-30T17:00:00Z"},{"kind":"weekly_scoped","percent":12,"scope":{"model":{"display_name":"Fable"}}}],"five_hour":{"utilization":50},"spend":{"enabled":true,"percent":25}}}`
+const claudeUsageFixture = `{"rate_limits_available":true,"rate_limits":{"limits":[{"kind":"session","percent":0,"resets_at":"2099-10-29T02:00:00Z"},{"kind":"weekly_all","percent":99,"resets_at":"2099-10-30T17:00:00Z"},{"kind":"weekly_scoped","percent":12,"scope":{"model":{"display_name":"Fable"}}}],"five_hour":{"utilization":50},"spend":{"enabled":true,"percent":25}}}`
 
 func TestClaudeUsageCommand(t *testing.T) {
 	rig := newClientTestRig(t)
@@ -24,10 +29,11 @@ func TestClaudeUsageCommand(t *testing.T) {
 	if !slices.ContainsFunc(ls.agent.PaletteCommands(), func(c serverapi.SlashCommand) bool { return c.Name == "usage" }) {
 		t.Fatal("Claude palette has no /usage command")
 	}
-	output, err := newDaemonConn(rig.dial).command(t.Context(), ls.id, "usage", "")
-	if err != nil {
-		t.Fatal(err)
+	answer, err := newDaemonConn(rig.dial).command(t.Context(), ls.id, "usage", "")
+	if err != nil || answer.Note != "" {
+		t.Fatalf("answer = %+v, %v", answer, err)
 	}
+	output := answer.Output
 	for _, want := range []string{"Provider usage", "5-hour limit", "0.0% used", "Weekly limit", "99.0% used", "Weekly scoped limit (Fable)", "12.0% used", "Extra usage", "25.0% used", "Resets"} {
 		if !strings.Contains(output, want) {
 			t.Errorf("usage output missing %q: %s", want, output)
@@ -39,9 +45,98 @@ func TestClaudeUsageCommand(t *testing.T) {
 	if headerCopy(ls.agent).ClaudeSessionID != "" {
 		t.Fatal("usage query started a conversation")
 	}
+	t.Setenv("PW_CLAUDE_USAGE_JSON", `{"rate_limits_available":true,"rate_limits":null}`)
+	if kept, err := newDaemonConn(rig.dial).command(t.Context(), ls.id, "usage", "refresh"); err != nil || !strings.Contains(kept.Output, "99.0% used") || kept.Note != "" {
+		t.Fatalf("an answer with no limits replaced the last ones: %+v %v", kept, err)
+	}
+	rig.server.claudeUsage.forget("default")
+	if none, err := newDaemonConn(rig.dial).command(t.Context(), ls.id, "usage", ""); err != nil || none.Note != serverapi.ClaudeUsageLimitsUnavailable || strings.Contains(none.Output, none.Note) {
+		t.Fatalf("with no limits known the route should carry the note apart from the output: %+v %v", none, err)
+	}
 	t.Setenv("PW_CLAUDE_USAGE_JSON", `{"rate_limits_available":false,"rate_limits":null}`)
-	if _, err := newDaemonConn(rig.dial).command(t.Context(), ls.id, "usage", ""); err == nil {
+	_, err = newDaemonConn(rig.dial).command(t.Context(), ls.id, "usage", "refresh")
+	if err == nil {
 		t.Fatal("missing usage was shown as zero")
+	}
+	if !strings.HasPrefix(err.Error(), "Claude Code could not retrieve subscription limits") {
+		t.Fatalf("a usage failure led with a generic header: %v", err)
+	}
+}
+
+func TestClaudeUsageAnswer(t *testing.T) {
+	now := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
+	var info claudecode.UsageInfo
+	if err := json.Unmarshal([]byte(claudeUsageFixture), &info); err != nil {
+		t.Fatal(err)
+	}
+	reset := now.Add(2*24*time.Hour + 3*time.Hour + 10*time.Minute)
+	info.RateLimits.Limits[1].ResetsAt = &reset
+	for _, tc := range []struct {
+		name    string
+		read    claudeUsageRead
+		want    []string
+		without []string
+		note    string
+		status  int
+		code    problem.Code
+		detail  string
+	}{
+		{
+			name: "fresh",
+			read: claudeUsageRead{account: serverapi.ClaudeAccount{Name: "work", FetchedAt: new(now.Add(-10 * time.Second))}, info: &info},
+			want: []string{"Claude Code account: work\n\nProvider usage", "99.0% used\n  Resets in 2d 3h", "Weekly scoped limit (Fable)"},
+		},
+		{
+			name: "cached",
+			read: claudeUsageRead{account: serverapi.ClaudeAccount{Name: "work", FetchedAt: new(now.Add(-5 * time.Minute)), Refreshing: true}, info: &info},
+			want: []string{"Claude Code account: work · 5m ago (refreshing)\n", "99.0% used"},
+		},
+		{
+			name:    "no limits known",
+			read:    claudeUsageRead{account: serverapi.ClaudeAccount{Name: "work", FetchedAt: new(now)}, noLimits: true},
+			want:    []string{"Claude Code account: work"},
+			without: []string{"Provider usage", serverapi.ClaudeUsageLimitsUnavailable},
+			note:    serverapi.ClaudeUsageLimitsUnavailable,
+		},
+		{
+			name:   "failure",
+			read:   claudeUsageRead{account: serverapi.ClaudeAccount{Name: "work", Error: "this Claude Code version cannot report subscription usage"}},
+			status: http.StatusBadGateway,
+		},
+		{
+			name:   "signed out",
+			read:   claudeUsageRead{account: serverapi.ClaudeAccount{Name: "work", Error: "Claude Code is not signed in", SignInRequired: true}},
+			status: http.StatusConflict,
+			code:   problems.ClaudeSignInRequired.Code,
+			detail: msgClaudeSignInRequired,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, note, err := formatClaudeUsageAnswer(tc.read, now)
+			if tc.status != 0 {
+				p, ok := errors.AsType[*problem.Problem](err)
+				if !ok || p.Status != tc.status || p.Code != tc.code || p.Detail != cmp.Or(tc.detail, tc.read.account.Error) {
+					t.Fatalf("err = %#v, want %d %q carrying the account's message", err, tc.status, tc.code)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if note != tc.note {
+				t.Errorf("note = %q, want %q", note, tc.note)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(out, want) {
+					t.Errorf("missing %q:\n%s", want, out)
+				}
+			}
+			for _, unwanted := range tc.without {
+				if strings.Contains(out, unwanted) {
+					t.Errorf("has %q:\n%s", unwanted, out)
+				}
+			}
+		})
 	}
 }
 
@@ -60,7 +155,7 @@ func TestClaudeUsageCompatibility(t *testing.T) {
 			if err := json.Unmarshal([]byte(tc.data), &info); err != nil {
 				t.Fatal(err)
 			}
-			out, err := formatClaudeUsage(&info, time.FixedZone("CDT", -5*60*60))
+			out, err := formatClaudeUsage(&info, absoluteReset(time.FixedZone("CDT", -5*60*60)))
 			if tc.want == nil {
 				if err == nil {
 					t.Fatalf("missing limits rendered as usage: %s", out)

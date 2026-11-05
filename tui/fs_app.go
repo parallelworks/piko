@@ -2679,7 +2679,7 @@ func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 		cmd := m.openSettings(settingsStatus)
 		return m, cmd, true
 	case name == "cost" || name == "usage":
-		cmd := m.openSettings(settingsUsage)
+		cmd := m.openSettingsAs(settingsUsage, tabShownMsg{refresh: args == "refresh"})
 		return m, cmd, true
 	case name == "effort" && args == "":
 		e := newEffortSurface(m.agent, m.reduceMotion)

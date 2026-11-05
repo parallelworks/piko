@@ -316,6 +316,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, problems.StandingGrant.Newf("/%s %s changes standing permissions and cannot run from a remote origin", name, input.Body.Args)
 		}
 		model, account := ls.agent.Model(), ls.agent.ClaudeAccount()
+		ctx, note := withCommandNote(ctx)
 		output, err := ls.runCommand(ctx, ls.agent, name, input.Body.Args, remote)
 		if err != nil {
 			return nil, mapSessionErr(err)
@@ -325,7 +326,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if ls.agent.Model() != model || ls.agent.ClaudeAccount() != account {
 			ls.loadModelMetadata()
 		}
-		return &commandOutput{Body: serverapi.CommandResponse{Output: output}}, nil
+		return &commandOutput{Body: serverapi.CommandResponse{Output: output, Note: *note}}, nil
 	})
 
 	// /goal has a route of its own rather than riding /commands because setting
@@ -737,13 +738,14 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if input.RemoteUser != "" && mutatesStandingGrants(name, input.Body.Args) {
 			return nil, problems.StandingGrant.Newf("/%s %s changes standing permissions and cannot run from a remote origin", name, input.Body.Args)
 		}
+		ctx, note := withCommandNote(ctx)
 		output, err := ls.runCommand(ctx, child, name, input.Body.Args, input.RemoteUser != "")
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
 		ls.announceSkillsChange(name, input.Body.Args)
 		ls.maybeEmitState()
-		return &commandOutput{Body: serverapi.CommandResponse{Output: output}}, nil
+		return &commandOutput{Body: serverapi.CommandResponse{Output: output, Note: *note}}, nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/stop", func(ctx context.Context, input *childStopInput) (*struct{}, error) {

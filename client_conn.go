@@ -400,15 +400,13 @@ func (c *daemonConn) planCommand(ctx context.Context, id, args, client string) (
 	return &out, nil
 }
 
-func (c *daemonConn) command(ctx context.Context, id, name, args string) (string, error) {
+func (c *daemonConn) command(ctx context.Context, id, name, args string) (serverapi.CommandResponse, error) {
 	if err := c.requireInferenceCommand(ctx, name, args); err != nil {
-		return "", err
+		return serverapi.CommandResponse{}, err
 	}
 	var out serverapi.CommandResponse
-	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/commands", serverapi.CommandRequest{Name: name, Args: args}, &out); err != nil {
-		return "", err
-	}
-	return out.Output, nil
+	err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/commands", serverapi.CommandRequest{Name: name, Args: args}, &out)
+	return out, err
 }
 
 func (c *daemonConn) recordCommandOutput(ctx context.Context, id, name, args, output, client string) error {
@@ -627,15 +625,13 @@ func (c *daemonConn) subagentSendNow(ctx context.Context, id, subId string) erro
 	return c.sendNowAt(ctx, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/direction/now")
 }
 
-func (c *daemonConn) subagentCommand(ctx context.Context, id, subId, name, args string) (string, error) {
+func (c *daemonConn) subagentCommand(ctx context.Context, id, subId, name, args string) (serverapi.CommandResponse, error) {
 	if err := c.requireInferenceCommand(ctx, name, args); err != nil {
-		return "", err
+		return serverapi.CommandResponse{}, err
 	}
 	var out serverapi.CommandResponse
-	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/commands", serverapi.CommandRequest{Name: name, Args: args}, &out); err != nil {
-		return "", err
-	}
-	return out.Output, nil
+	err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/commands", serverapi.CommandRequest{Name: name, Args: args}, &out)
+	return out, err
 }
 
 func (c *daemonConn) subagentStop(ctx context.Context, id, subId string) error {

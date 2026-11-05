@@ -63,6 +63,11 @@ func (c *childRunner) ConversationHistory() []serverapi.HistoryItem {
 }
 
 func (c *childRunner) HandleSlashCommand(ctx context.Context, name, args string) (string, error) {
+	out, err := c.SlashCommandAnswer(ctx, name, args)
+	return out.Text(), err
+}
+
+func (c *childRunner) SlashCommandAnswer(ctx context.Context, name, args string) (serverapi.CommandResponse, error) {
 	return c.root.conn.subagentCommand(ctx, c.root.currentSession(), c.subId, name, args)
 }
 

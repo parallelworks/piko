@@ -75,7 +75,7 @@ func newSettingsSurface(ctx context.Context, client *parallelworks.Client, svc s
 		settingsList:   newSettingsListTab(ctx, client, svc, catalog, mouseOn),
 		settingsStatus: newCommandTab(ctx, "Status", tabCommand{svc: svc, name: "status"}),
 		// Only the root has a provider usage target, which a child's window shows too; its /usage loads the model list it needs.
-		settingsUsage: newCommandTab(ctx, "Usage", tabCommand{svc: svc, name: "cost"}, tabCommand{svc: root, name: "usage"}),
+		settingsUsage: newCommandTab(ctx, "Usage", tabCommand{svc: svc, name: "cost"}, tabCommand{svc: root, name: "usage", refresh: "refresh"}),
 	}}}
 }
 

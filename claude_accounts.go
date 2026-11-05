@@ -19,6 +19,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/foundation/problem"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
 func (a *Agent) ClaudeAccount() string {
@@ -170,9 +171,10 @@ func (s *appServer) readClaudeAccounts(ctx context.Context, namesOnly, cached, r
 	return s.claudeUsage.accounts(ctx, names, !cached, refresh), nil
 }
 
-func (s *appServer) readClaudeAccount(ctx context.Context, name string) serverapi.ClaudeAccount {
-	entry := serverapi.ClaudeAccount{Name: name}
-	cfg, err := claudeAccountConfig(s.sdkClient(), name, false)
+func readClaudeAccountUsage(ctx context.Context, client *parallelworks.Client, name string) claudeUsageRead {
+	read := claudeUsageRead{account: serverapi.ClaudeAccount{Name: name}}
+	entry := &read.account
+	cfg, err := claudeAccountConfig(client, name, false)
 	if err == nil {
 		var status claudecode.AuthStatus
 		status, err = claudecode.SubscriptionStatus(ctx, cfg)
@@ -183,36 +185,41 @@ func (s *appServer) readClaudeAccount(ctx context.Context, name string) serverap
 		var usage *claudecode.UsageInfo
 		usage, err = claudecode.GetUsage(ctx, cfg)
 		if err == nil {
-			entry.Usage, err = formatClaudeUsage(usage, time.Local)
-			if usage.RateLimits != nil {
-				for _, limit := range usage.RateLimits.Limits {
-					switch limit.Kind {
-					case "session":
-						entry.FiveHourUsedPercent = limit.Percent
-						entry.FiveHourResetsAt = limit.ResetsAt
-					case "weekly_all":
-						entry.WeeklyUsedPercent = limit.Percent
-						entry.WeeklyResetsAt = limit.ResetsAt
-					}
+			entry.Usage, err = formatClaudeUsage(usage, absoluteReset(time.Local))
+		}
+		if err == nil {
+			read.info = usage
+			for _, limit := range usage.RateLimits.Limits {
+				switch limit.Kind {
+				case "session":
+					entry.FiveHourUsedPercent = limit.Percent
+					entry.FiveHourResetsAt = limit.ResetsAt
+				case "weekly_all":
+					entry.WeeklyUsedPercent = limit.Percent
+					entry.WeeklyResetsAt = limit.ResetsAt
 				}
-				if len(usage.RateLimits.Limits) == 0 {
-					if usage.RateLimits.FiveHour != nil {
-						entry.FiveHourUsedPercent = usage.RateLimits.FiveHour.Utilization
-						entry.FiveHourResetsAt = usage.RateLimits.FiveHour.ResetsAt
-					}
-					if usage.RateLimits.SevenDay != nil {
-						entry.WeeklyUsedPercent = usage.RateLimits.SevenDay.Utilization
-						entry.WeeklyResetsAt = usage.RateLimits.SevenDay.ResetsAt
-					}
+			}
+			if len(usage.RateLimits.Limits) == 0 {
+				if usage.RateLimits.FiveHour != nil {
+					entry.FiveHourUsedPercent = usage.RateLimits.FiveHour.Utilization
+					entry.FiveHourResetsAt = usage.RateLimits.FiveHour.ResetsAt
+				}
+				if usage.RateLimits.SevenDay != nil {
+					entry.WeeklyUsedPercent = usage.RateLimits.SevenDay.Utilization
+					entry.WeeklyResetsAt = usage.RateLimits.SevenDay.ResetsAt
 				}
 			}
 		}
 	}
-	if err != nil {
+	switch {
+	case errors.Is(err, claudecode.ErrNoUsageLimits):
+		read.noLimits = true
+		entry.Usage = serverapi.ClaudeUsageLimitsUnavailable
+	case err != nil:
 		entry.Error = err.Error()
 		entry.SignInRequired = errors.Is(err, claudecode.ErrSignInRequired)
 	}
-	return entry
+	return read
 }
 
 func (s *appServer) registerClaudeAccountRoutes(api huma.API) {

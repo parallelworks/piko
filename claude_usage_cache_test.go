@@ -2,6 +2,9 @@ package code
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -26,20 +29,36 @@ func settledClaudeAccounts(t *testing.T, rig *clientTestRig, runner *ClientRunne
 }
 
 type slowUsage struct {
-	mu    sync.Mutex
-	calls map[string]int
-	fail  map[string]bool
+	mu       sync.Mutex
+	calls    map[string]int
+	fail     map[string]bool
+	noLimits map[string]bool
+	resetsIn time.Duration
 }
 
-func (u *slowUsage) fetch(_ context.Context, name string) serverapi.ClaudeAccount {
+func (u *slowUsage) fetch(_ context.Context, name string) claudeUsageRead {
 	time.Sleep(4 * time.Second) //nolint:forbidigo // synctest's fake clock: the delay is Claude's slow usage read
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.calls[name]++
 	if u.fail[name] {
-		return serverapi.ClaudeAccount{Name: name, Error: "usage unavailable"}
+		return claudeUsageRead{account: serverapi.ClaudeAccount{Name: name, Error: "usage unavailable"}}
 	}
-	return serverapi.ClaudeAccount{Name: name, WeeklyUsedPercent: new(float64(u.calls[name]))}
+	if u.noLimits[name] {
+		return claudeUsageRead{account: serverapi.ClaudeAccount{Name: name, Email: "new@example.com"}, noLimits: true}
+	}
+	read := claudeUsageRead{account: serverapi.ClaudeAccount{Name: name, WeeklyUsedPercent: new(float64(u.calls[name]))}}
+	if u.resetsIn != 0 {
+		at := time.Now().Add(u.resetsIn)
+		read.account.WeeklyResetsAt = &at
+		read.info = &claudecode.UsageInfo{}
+		raw := fmt.Sprintf(`{"rate_limits":{"seven_day":{"utilization":%d,"resets_at":%q}}}`, u.calls[name], at.Format(time.RFC3339))
+		if err := json.Unmarshal([]byte(raw), read.info); err != nil {
+			panic(err)
+		}
+		read.account.Usage, _ = formatClaudeUsage(read.info, absoluteReset(time.UTC))
+	}
+	return read
 }
 
 func (u *slowUsage) count(name string) int {
@@ -139,6 +158,107 @@ func TestClaudeUsageCacheForgetsRemovedAndSignedInAccounts(t *testing.T) {
 		finishReads()
 		if usage.count("default") != before+1 {
 			t.Fatal("a forgotten account was not read again")
+		}
+	})
+}
+
+func TestClaudeUsageCacheKeepsLastLimitsOverAnAnswerWithNone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		usage := &slowUsage{calls: map[string]int{}, fail: map[string]bool{}, noLimits: map[string]bool{"empty": true}}
+		cache := newClaudeUsageCache(t.Context(), usage.fetch)
+
+		if first := cache.usage(t.Context(), "empty", false); !first.noLimits || first.account.Error != "" || first.account.Refreshing {
+			t.Fatalf("a first answer with no limits was not waited for or became an error: %+v", first)
+		}
+		first := cache.usage(t.Context(), "work", false)
+		fetched := time.Now()
+		if weekly(first.account) != 1 || first.account.Refreshing {
+			t.Fatalf("the first /usage did not wait for a read: %+v", first.account)
+		}
+		if cached := cache.usage(t.Context(), "work", false); usage.count("work") != 1 || weekly(cached.account) != 1 {
+			t.Fatal("a fresh answer was read again")
+		}
+		if names := cache.accounts(t.Context(), []string{"empty", "work"}, false, false); len(names) != 2 {
+			t.Fatal("the panel lost an account /usage read")
+		}
+
+		time.Sleep(claudeUsageFresh) //nolint:forbidigo // synctest's fake clock: outlasting the freshness window is the test
+		usage.mu.Lock()
+		usage.noLimits["work"] = true
+		usage.mu.Unlock()
+		start := time.Now()
+		stale := cache.usage(t.Context(), "work", false)
+		if time.Since(start) != 0 || !stale.account.Refreshing || weekly(stale.account) != 1 {
+			t.Fatalf("a stale /usage waited instead of answering with the last limits: %+v", stale.account)
+		}
+		finishReads()
+		kept := cache.usage(t.Context(), "work", false)
+		if weekly(kept.account) != 1 || kept.noLimits || kept.account.Refreshing || !kept.account.FetchedAt.Equal(fetched) || kept.account.Email != "new@example.com" || usage.count("work") != 2 {
+			t.Fatalf("an answer with no limits replaced the last ones or redated them: %+v", kept.account)
+		}
+
+		forced := cache.usage(t.Context(), "work", true)
+		if usage.count("work") != 3 || weekly(forced.account) != 1 {
+			t.Fatalf("ctrl+r did not read again, or dropped the last limits: %+v", forced.account)
+		}
+	})
+}
+
+func TestClaudeUsageCacheShowsAKeptLimitPastItsResetAsUnused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		usage := &slowUsage{calls: map[string]int{}, fail: map[string]bool{}, noLimits: map[string]bool{}, resetsIn: time.Hour}
+		cache := newClaudeUsageCache(t.Context(), usage.fetch)
+		if got := cache.accounts(t.Context(), []string{"default"}, true, false)[0]; weekly(got) != 1 || got.WeeklyResetsAt == nil || !strings.Contains(got.Usage, "Resets") {
+			t.Fatalf("first read: %+v", got)
+		}
+		usage.mu.Lock()
+		usage.noLimits["default"] = true
+		usage.mu.Unlock()
+
+		time.Sleep(2 * time.Hour) //nolint:forbidigo // synctest's fake clock: past the weekly reset
+		got := cache.accounts(t.Context(), []string{"default"}, false, false)[0]
+		if weekly(got) != 0 || got.WeeklyResetsAt != nil || !got.Refreshing {
+			t.Fatalf("a kept limit past its reset should read as unused and refresh: %+v", got)
+		}
+		if strings.Contains(got.Usage, "Resets") {
+			t.Fatalf("usage text still names a passed reset: %q", got.Usage)
+		}
+		finishReads()
+		if got := cache.accounts(t.Context(), []string{"default"}, false, false)[0]; weekly(got) != 0 || got.WeeklyResetsAt != nil || usage.count("default") != 2 {
+			t.Fatalf("after the refresh with no limits: %+v, %d reads", got, usage.count("default"))
+		}
+	})
+}
+
+// Claude Code may answer with a reset time already passed; one read after it stands rather than asking again on every poll.
+func TestClaudeUsageCacheTakesAPassedResetFromClaudeOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		usage := &slowUsage{calls: map[string]int{}, fail: map[string]bool{}, resetsIn: -time.Minute}
+		cache := newClaudeUsageCache(t.Context(), usage.fetch)
+		for range 3 {
+			if got := cache.accounts(t.Context(), []string{"default"}, true, false)[0]; weekly(got) != 0 || got.WeeklyResetsAt != nil {
+				t.Fatalf("a passed reset showed its percent: %+v", got)
+			}
+		}
+		synctest.Wait()
+		if n := usage.count("default"); n != 1 {
+			t.Errorf("read %d times, want the one answer to stand", n)
+		}
+	})
+}
+
+func TestClaudeUsageCacheReadsAgainAfterAnErrorForUsage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		usage := &slowUsage{calls: map[string]int{}, fail: map[string]bool{"work": true}}
+		cache := newClaudeUsageCache(t.Context(), usage.fetch)
+		if failed := cache.usage(t.Context(), "work", false); failed.account.Error == "" {
+			t.Fatalf("a failed read was not reported: %+v", failed.account)
+		}
+		usage.mu.Lock()
+		usage.fail["work"] = false
+		usage.mu.Unlock()
+		if retried := cache.usage(t.Context(), "work", false); retried.account.Error != "" || retried.account.Refreshing || weekly(retried.account) != 2 {
+			t.Fatalf("/usage answered a cached error instead of reading again: %+v", retried.account)
 		}
 	})
 }

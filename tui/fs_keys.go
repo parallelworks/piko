@@ -573,9 +573,13 @@ func (m FSModel) openAgentCenter() (tea.Model, tea.Cmd) {
 
 // openSettings opens the Settings panel on one of its tabs, whose work it returns.
 func (m *FSModel) openSettings(tab int) tea.Cmd {
+	return m.openSettingsAs(tab, tabShownMsg{})
+}
+
+func (m *FSModel) openSettingsAs(tab int, shown tabShownMsg) tea.Cmd {
 	s := newSettingsSurface(m.ctx, m.client, m.agent, m.sessions[0].agent, m.catalog, m.mouseOn)
 	m.openSurface(s)
-	return s.show(tab)
+	return s.showAs(tab, shown)
 }
 
 func (m *FSModel) openPermissions() tea.Cmd {

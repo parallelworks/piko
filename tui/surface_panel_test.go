@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 type fakeTab struct {
@@ -219,6 +220,50 @@ func TestCommandTabAsksWhenFirstShownAndAgainOnCtrlR(t *testing.T) {
 	}
 }
 
+type argsFunc func(name, args string) (string, error)
+
+func (f argsFunc) HandleSlashCommand(_ context.Context, name, args string) (string, error) {
+	return f(name, args)
+}
+
+// /usage answers from the daemon's cache when the tab shows, and ctrl+r has it read again.
+func TestCommandTabSendsRefreshArgsOnCtrlR(t *testing.T) {
+	var asked []string
+	root := argsFunc(func(name, args string) (string, error) {
+		asked = append(asked, strings.TrimSpace(name+" "+args))
+		return "usage", nil
+	})
+	tab := newCommandTab(t.Context(), "Usage", tabCommand{svc: root, name: "usage", refresh: "refresh"})
+	_, cmd := tab.update(tabShownMsg{})
+	land(tab, cmd)
+	_, cmd = tab.update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	land(tab, cmd)
+	if !slices.Equal(asked, []string{"usage", "usage refresh"}) {
+		t.Errorf("asked %v, want the cached answer first and a refresh on ctrl+r", asked)
+	}
+}
+
+type notedAnswer serverapi.CommandResponse
+
+func (n notedAnswer) HandleSlashCommand(context.Context, string, string) (string, error) {
+	return serverapi.CommandResponse(n).Text(), nil
+}
+
+func (n notedAnswer) SlashCommandAnswer(context.Context, string, string) (serverapi.CommandResponse, error) {
+	return serverapi.CommandResponse(n), nil
+}
+
+func TestCommandTabMutesTheAnswersNoteAndOffersCtrlR(t *testing.T) {
+	answer := notedAnswer{Output: "Claude Code account: work", Note: "Limits aren't in yet"}
+	tab := newCommandTab(t.Context(), "Usage", tabCommand{svc: answer, name: "usage"})
+	_, cmd := tab.update(tabShownMsg{})
+	land(tab, cmd)
+	want := "Claude Code account: work\n\n" + dimStyle.Render("Limits aren't in yet; ctrl+r to try again")
+	if body := tab.body(200, 10); body != want {
+		t.Errorf("body = %q, want the note muted with the terminal's retry key, not an error", body)
+	}
+}
+
 // A change made in another tab, such as a new model on Settings, may change the answers, so they are asked for again.
 func TestCommandTabAsksAgainAfterAnotherTabTookInput(t *testing.T) {
 	var asked int
@@ -256,7 +301,7 @@ func TestCommandTabDropsAnswersItIsNotWaitingFor(t *testing.T) {
 		tab.update(msg)
 	}
 	other := newCommandTab(t.Context(), "Usage")
-	tab.update(commandTabMsg{from: other, gen: tab.gen, result: "another tab's"})
+	tab.update(commandTabMsg{from: other, gen: tab.gen, answer: serverapi.CommandResponse{Output: "another tab's"}})
 	if body := ansi.Strip(tab.body(80, 10)); body != "new" {
 		t.Errorf("body = %q, want the refresh's answer over the stale run's and another tab's", body)
 	}

@@ -848,6 +848,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		Client:                 a.currentClient(),
 		Model:                  spec.model,
 		ClaudeAccount:          a.ClaudeAccount(),
+		ClaudeUsage:            a.claudeUsage,
 		Effort:                 cmp.Or(spec.effort, a.Effort()),
 		Allocation:             a.Allocation(),
 		Workspace:              spec.workspace,

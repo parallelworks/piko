@@ -51,6 +51,9 @@ type UsageInfo struct {
 	} `json:"rate_limits"`
 }
 
+// ErrNoUsageLimits is Claude Code answering that limits are available but sending none, which it does now and then for an account it reports limits for on the next read.
+var ErrNoUsageLimits = errors.New("Claude Code returned no subscription limits this time")
+
 func GetUsage(ctx context.Context, cfg Config) (*UsageInfo, error) {
 	data, err := metadataRequest(ctx, cfg, map[string]any{"subtype": "get_usage", "skip_behaviors": true})
 	if err != nil {
@@ -66,7 +69,10 @@ func GetUsage(ctx context.Context, cfg Config) (*UsageInfo, error) {
 	if usage.RateLimitsAvailable == nil {
 		return nil, errors.New("Claude Code returned an unsupported usage response; update Claude Code and try /usage again")
 	}
-	if !*usage.RateLimitsAvailable || usage.RateLimits == nil {
+	if *usage.RateLimitsAvailable && usage.RateLimits == nil {
+		return nil, ErrNoUsageLimits
+	}
+	if !*usage.RateLimitsAvailable {
 		return nil, errors.New("Claude Code could not retrieve subscription limits; check 'claude auth status' on the session host or try /usage again later")
 	}
 	return &usage, nil

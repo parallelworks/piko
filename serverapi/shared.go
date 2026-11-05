@@ -1,7 +1,9 @@
 package serverapi
 
 import (
+	"fmt"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -40,3 +42,28 @@ var AgentColorNames = []string{"blue", "green", "yellow", "purple", "cyan", "ora
 const ClaudeModelPrefix = "claude-code/"
 
 func IsClaudeModel(model string) bool { return strings.HasPrefix(model, ClaudeModelPrefix) }
+
+// ClaudeUsageLimitsUnavailable stands in for the usage of an account Claude Code has reported no subscription limits for yet.
+const ClaudeUsageLimitsUnavailable = "Subscription limits aren't available from Claude Code right now"
+
+// FormatUsageReset renders when a limit resets: "in 2d 3h", or "now" once it has.
+func FormatUsageReset(reset, now time.Time) string {
+	if wait := reset.Sub(now); wait > 0 {
+		return "in " + FormatUsageWait(wait)
+	}
+	return "now"
+}
+
+// FormatUsageWait renders 5m, 1h 5m or 2d 3h, rounding down to the unit shown.
+func FormatUsageWait(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "<1m"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh %dm", int(d.Hours()), int(d.Minutes())%60)
+	default:
+		return fmt.Sprintf("%dd %dh", int(d.Hours())/24, int(d.Hours())%24)
+	}
+}

@@ -45,6 +45,7 @@ import (
 // Agent orchestrates the agentic coding loop.
 type Agent struct {
 	claudeModels  *claudeModelCache
+	claudeUsage   *claudeUsageCache
 	client        *parallelworks.Client
 	username      string     // authenticated platform username, resolved lazily by FetchUsername
 	usernameMu    sync.Mutex // guards username: the fetch runs off the UI goroutine
@@ -329,6 +330,7 @@ type providerUsageTarget struct {
 type AgentConfig struct {
 	ClaudeAccount     string
 	ClaudeModels      *claudeModelCache // the daemon's, so a catalog loaded before the session names its model; nil gives the agent its own
+	ClaudeUsage       *claudeUsageCache // the daemon's, which /usage shares with the account panel; nil reads usage on each /usage
 	Client            *parallelworks.Client
 	Model             string
 	Effort            string // reasoning effort for requests; empty = provider default
@@ -409,6 +411,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		engine:                 permissions.NewEngine(cfg.Mode, nil),
 		claudeAccount:          cfg.ClaudeAccount,
 		claudeModels:           cmp.Or(cfg.ClaudeModels, &claudeModelCache{}),
+		claudeUsage:            cfg.ClaudeUsage,
 		usage:                  &UsageTracker{sessionID: cfg.SessionId},
 		sessionId:              cfg.SessionId,
 		checkpoints:            newCheckpointStore(cfg.SessionId, cfg.Workspace),

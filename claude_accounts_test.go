@@ -410,7 +410,7 @@ func TestClaudeAccountsReportResetTimes(t *testing.T) {
 		known bool
 	}{
 		{name: "structured", usage: claudeUsageFixture, known: true},
-		{name: "legacy", usage: `{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":0,"resets_at":"2026-10-29T02:00:00Z"},"seven_day":{"utilization":99,"resets_at":"2026-10-30T17:00:00Z"}}}`, known: true},
+		{name: "legacy", usage: `{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":0,"resets_at":"2099-10-29T02:00:00Z"},"seven_day":{"utilization":99,"resets_at":"2099-10-30T17:00:00Z"}}}`, known: true},
 		{name: "scoped only", usage: `{"rate_limits_available":true,"rate_limits":{"limits":[{"kind":"weekly_scoped","percent":12,"resets_at":"2026-10-30T17:00:00Z","scope":{"model":{"display_name":"Fable"}}}]}}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -430,7 +430,7 @@ func TestClaudeAccountsReportResetTimes(t *testing.T) {
 				}
 				return
 			}
-			if a.FiveHourUsedPercent == nil || *a.FiveHourUsedPercent != 0 || a.WeeklyUsedPercent == nil || *a.WeeklyUsedPercent != 99 || a.FiveHourResetsAt == nil || !a.FiveHourResetsAt.Equal(time.Date(2026, 10, 29, 2, 0, 0, 0, time.UTC)) || a.WeeklyResetsAt == nil || !a.WeeklyResetsAt.Equal(time.Date(2026, 10, 30, 17, 0, 0, 0, time.UTC)) {
+			if a.FiveHourUsedPercent == nil || *a.FiveHourUsedPercent != 0 || a.WeeklyUsedPercent == nil || *a.WeeklyUsedPercent != 99 || a.FiveHourResetsAt == nil || !a.FiveHourResetsAt.Equal(time.Date(2099, 10, 29, 2, 0, 0, 0, time.UTC)) || a.WeeklyResetsAt == nil || !a.WeeklyResetsAt.Equal(time.Date(2099, 10, 30, 17, 0, 0, 0, time.UTC)) {
 				t.Fatalf("usage/reset data was lost over the daemon protocol: %+v", a)
 			}
 		})

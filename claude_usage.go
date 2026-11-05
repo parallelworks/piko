@@ -2,29 +2,76 @@ package code
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/foundation/problem"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
-func handleClaudeUsage(ctx context.Context, client *parallelworks.Client, account string) (string, error) {
-	cfg, err := claudeAccountConfig(client, account, false)
-	if err != nil {
-		return "", err
+// handleClaudeUsage answers from the daemon's usage cache, which the /claude-code panel shares; refresh waits for a new read.
+func handleClaudeUsage(ctx context.Context, agent *Agent, refresh bool) (string, error) {
+	name := claudecode.AccountName(agent.ClaudeAccount())
+	var read claudeUsageRead
+	if agent.claudeUsage == nil {
+		read = readClaudeAccountUsage(ctx, agent.currentClient(), name)
+	} else {
+		read = agent.claudeUsage.usage(ctx, name, refresh)
 	}
-	info, err := claudecode.GetUsage(ctx, cfg)
-	if err != nil {
-		return "", err
+	text, note, err := formatClaudeUsageAnswer(read, time.Now())
+	if note != "" && !setCommandNote(ctx, note) {
+		text += "\n\n" + note
 	}
-	text, err := formatClaudeUsage(info, time.Local)
-	return "Claude Code account: " + claudecode.AccountName(account) + "\n\n" + text, err
+	return text, err
 }
 
-func formatClaudeUsage(info *claudecode.UsageInfo, location *time.Location) (string, error) {
+func formatClaudeUsageAnswer(read claudeUsageRead, now time.Time) (text, note string, err error) {
+	account := read.account
+	if account.SignInRequired {
+		return "", "", problems.ClaudeSignInRequired.New(msgClaudeSignInRequired)
+	}
+	// The message says what failed; a bare 500 would put "unexpected error occurred" above it.
+	if account.Error != "" {
+		return "", "", problem.Status(http.StatusBadGateway, account.Error)
+	}
+	header := "Claude Code account: " + account.Name
+	if account.FetchedAt != nil && now.Sub(*account.FetchedAt) >= claudeUsageFresh {
+		header += " · " + serverapi.FormatUsageWait(now.Sub(*account.FetchedAt)) + " ago"
+	}
+	if account.Refreshing {
+		header += " (refreshing)"
+	}
+	if read.info != nil {
+		if text, err := formatClaudeUsage(read.info, relativeReset(now)); err == nil {
+			return header + "\n\n" + text, "", nil
+		}
+	}
+	return header, serverapi.ClaudeUsageLimitsUnavailable, nil
+}
+
+type commandNoteKey struct{}
+
+// withCommandNote gives a command run a place to leave its note, for a route that answers it apart from the output.
+func withCommandNote(ctx context.Context) (context.Context, *string) {
+	note := new(string)
+	return context.WithValue(ctx, commandNoteKey{}, note), note
+}
+
+// setCommandNote reports false when the caller has no place for a note, so the command prints it instead.
+func setCommandNote(ctx context.Context, note string) bool {
+	holder, ok := ctx.Value(commandNoteKey{}).(*string)
+	if ok {
+		*holder = note
+	}
+	return ok
+}
+
+func formatClaudeUsage(info *claudecode.UsageInfo, resets func(time.Time) string) (string, error) {
 	usage := &parallelworks.AiProviderUsage{}
 	labels := map[string]string{}
 	appendLimit := func(id, label string, percent *float64, reset *time.Time, minutes int64) {
@@ -36,7 +83,7 @@ func formatClaudeUsage(info *claudecode.UsageInfo, location *time.Location) (str
 	}
 	limits := info.RateLimits
 	if limits == nil {
-		return "", errors.New("Claude Code did not report subscription usage limits")
+		return "", claudecode.ErrNoUsageLimits
 	}
 	if len(limits.Limits) > 0 {
 		for i, limit := range limits.Limits {
@@ -85,7 +132,7 @@ func formatClaudeUsage(info *claudecode.UsageInfo, location *time.Location) (str
 		appendLimit("extra_usage", "Extra usage", limits.ExtraUsage.Utilization, nil, 0)
 	}
 	if len(usage.Limits) == 0 {
-		return "", errors.New("Claude Code did not report subscription usage limits; try /usage again later")
+		return "", claudecode.ErrNoUsageLimits
 	}
-	return formatProviderUsageWithLabels(usage, location, labels), nil
+	return formatProviderUsageWithLabels(usage, labels, resets), nil
 }

@@ -89,7 +89,7 @@ func (c *claudeAccountUsageCache) summary(name string) string {
 	}
 	text := strings.Join(claudeAccountUsageLines(account, now), " · ")
 	if account.FetchedAt != nil && account.Error == "" && now.Sub(*account.FetchedAt) >= claudeUsageFresh {
-		text += " · " + formatUsageWait(now.Sub(*account.FetchedAt)) + " ago"
+		text += " · " + serverapi.FormatUsageWait(now.Sub(*account.FetchedAt)) + " ago"
 	}
 	if c.refreshing(name) && (account.FiveHourUsedPercent != nil || account.WeeklyUsedPercent != nil || account.Error != "") {
 		text += " (refreshing)"
@@ -197,10 +197,7 @@ func claudeAccountUsageLines(account serverapi.ClaudeAccount, now time.Time) []s
 		if percent != nil {
 			text += ","
 		}
-		if wait := reset.Sub(now); wait > 0 {
-			return text + " resets in " + formatUsageWait(wait)
-		}
-		return text + " resets now"
+		return text + " resets " + serverapi.FormatUsageReset(*reset, now)
 	}
 	var limits []string
 	for _, value := range []string{limit("5h", account.FiveHourUsedPercent, account.FiveHourResetsAt), limit("week", account.WeeklyUsedPercent, account.WeeklyResetsAt)} {
@@ -209,18 +206,4 @@ func claudeAccountUsageLines(account serverapi.ClaudeAccount, now time.Time) []s
 		}
 	}
 	return limits
-}
-
-// formatUsageWait renders 5m, 1h 5m or 2d 3h, rounding down to the unit shown.
-func formatUsageWait(d time.Duration) string {
-	switch {
-	case d < time.Minute:
-		return "<1m"
-	case d < time.Hour:
-		return fmt.Sprintf("%dm", int(d.Minutes()))
-	case d < 24*time.Hour:
-		return fmt.Sprintf("%dh %dm", int(d.Hours()), int(d.Minutes())%60)
-	default:
-		return fmt.Sprintf("%dd %dh", int(d.Hours())/24, int(d.Hours())%24)
-	}
 }

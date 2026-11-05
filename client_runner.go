@@ -783,18 +783,23 @@ func (r *ClientRunner) DetachShellCommand(ctx context.Context) (bool, error) {
 }
 
 func (r *ClientRunner) HandleSlashCommand(ctx context.Context, name, args string) (string, error) {
+	out, err := r.SlashCommandAnswer(ctx, name, args)
+	return out.Text(), err
+}
+
+func (r *ClientRunner) SlashCommandAnswer(ctx context.Context, name, args string) (serverapi.CommandResponse, error) {
 	switch name {
 	case "clear":
 		id := r.currentSession()
 		newId, err := r.conn.clear(ctx, id, r.clientId)
 		if err != nil {
-			return "", err
+			return serverapi.CommandResponse{}, err
 		}
 		r.adoptCleared(id, newId)
-		return clearedNotice, nil
+		return serverapi.CommandResponse{Output: clearedNotice}, nil
 	case "compact":
 		output, _, err := r.CompactConversation(ctx, args)
-		return output, err
+		return serverapi.CommandResponse{Output: output}, err
 	}
 	return r.conn.command(ctx, r.currentSession(), name, args)
 }

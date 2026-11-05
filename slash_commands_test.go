@@ -406,7 +406,7 @@ func TestGoldenProviderUsage(t *testing.T) {
 				Unit:  new("credits"),
 			},
 		},
-	}, time.FixedZone("CDT", -5*60*60))
+	}, reset.Add(-(2*24*time.Hour + 3*time.Hour + 20*time.Minute)))
 	golden.RequireEqual(t, out)
 }
 
