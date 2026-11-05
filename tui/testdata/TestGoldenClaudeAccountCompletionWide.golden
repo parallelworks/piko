@@ -12,11 +12,11 @@ pw code
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
-  ❯ default           5h 0% used · week 99% used (resets Fri Oct 30 5:00PM UTC)
-    giraffesyo@personal  5h 0% used · week 20% used (resets Fri Oct 30 5:00PM UTC)
-    giraffesyo@pw     5h 0% used · week 20% used (resets Fri Oct 30 5:00PM UTC)
-    bob@work        5h 0% used · week 20% used (resets Fri Oct 30 5:00PM UTC)
-    personal          5h 0% used · week 20% used (resets Fri Oct 30 5:00PM UTC)
+  ❯ default           5h 0% · week 99%, resets in 1d 21h
+    giraffesyo@personal  5h 0% · week 20%, resets in 1d 21h
+    giraffesyo@pw     5h 0% · week 20%, resets in 1d 21h
+    bob@work        5h 0% · week 20%, resets in 1d 21h
+    personal          5h 0% · week 20%, resets in 1d 21h
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 > /claude-code use                                                                                                                          
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────

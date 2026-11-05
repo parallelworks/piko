@@ -9,8 +9,8 @@ import (
 	"net/url"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -151,7 +151,7 @@ func claudeAccountCommand(ctx context.Context, a *Agent, args string, persist bo
 	return "Use /claude-code to manage accounts, /claude-code login <name> to sign in, /claude-code use <name> to select an account, or /claude-code remove <name> to remove one.", nil
 }
 
-func readClaudeAccounts(ctx context.Context, namesOnly bool) ([]serverapi.ClaudeAccount, error) {
+func (s *appServer) readClaudeAccounts(ctx context.Context, namesOnly, cached, refresh bool) ([]serverapi.ClaudeAccount, error) {
 	if !claudecode.Installed() {
 		return nil, claudecode.ErrNotInstalled
 	}
@@ -159,70 +159,59 @@ func readClaudeAccounts(ctx context.Context, namesOnly bool) ([]serverapi.Claude
 	if err != nil {
 		return nil, err
 	}
-	out := make([]serverapi.ClaudeAccount, len(names))
 	if namesOnly {
+		out := make([]serverapi.ClaudeAccount, len(names))
 		for i, name := range names {
 			out[i] = serverapi.ClaudeAccount{Name: name}
 		}
 		return out, nil
 	}
-	var wg sync.WaitGroup
-	slots := make(chan struct{}, 2)
-	for i, name := range names {
-		wg.Go(func() {
-			select {
-			case slots <- struct{}{}:
-				defer func() { <-slots }()
-			case <-ctx.Done():
-				out[i] = serverapi.ClaudeAccount{Name: name, Error: ctx.Err().Error()}
-				return
-			}
-			entry := serverapi.ClaudeAccount{Name: name}
-			cfg, err := claudecode.AccountConfig(name, false)
-			if err == nil {
-				var status claudecode.AuthStatus
-				status, err = claudecode.SubscriptionStatus(ctx, cfg)
-				entry.Email = status.Email
-				entry.Plan = strings.ReplaceAll(status.SubscriptionType, "team", "group")
-			}
-			if err == nil {
-				var usage *claudecode.UsageInfo
-				usage, err = claudecode.GetUsage(ctx, cfg)
-				if err == nil {
-					entry.Usage, err = formatClaudeUsage(usage, time.Local)
-					if usage.RateLimits != nil {
-						for _, limit := range usage.RateLimits.Limits {
-							switch limit.Kind {
-							case "session":
-								entry.FiveHourUsedPercent = limit.Percent
-								entry.FiveHourResetsAt = limit.ResetsAt
-							case "weekly_all":
-								entry.WeeklyUsedPercent = limit.Percent
-								entry.WeeklyResetsAt = limit.ResetsAt
-							}
-						}
-						if len(usage.RateLimits.Limits) == 0 {
-							if usage.RateLimits.FiveHour != nil {
-								entry.FiveHourUsedPercent = usage.RateLimits.FiveHour.Utilization
-								entry.FiveHourResetsAt = usage.RateLimits.FiveHour.ResetsAt
-							}
-							if usage.RateLimits.SevenDay != nil {
-								entry.WeeklyUsedPercent = usage.RateLimits.SevenDay.Utilization
-								entry.WeeklyResetsAt = usage.RateLimits.SevenDay.ResetsAt
-							}
-						}
+	return s.claudeUsage.accounts(ctx, names, !cached, refresh), nil
+}
+
+func readClaudeAccount(ctx context.Context, name string) serverapi.ClaudeAccount {
+	entry := serverapi.ClaudeAccount{Name: name}
+	cfg, err := claudecode.AccountConfig(name, false)
+	if err == nil {
+		var status claudecode.AuthStatus
+		status, err = claudecode.SubscriptionStatus(ctx, cfg)
+		entry.Email = status.Email
+		entry.Plan = strings.ReplaceAll(status.SubscriptionType, "team", "group")
+	}
+	if err == nil {
+		var usage *claudecode.UsageInfo
+		usage, err = claudecode.GetUsage(ctx, cfg)
+		if err == nil {
+			entry.Usage, err = formatClaudeUsage(usage, time.Local)
+			if usage.RateLimits != nil {
+				for _, limit := range usage.RateLimits.Limits {
+					switch limit.Kind {
+					case "session":
+						entry.FiveHourUsedPercent = limit.Percent
+						entry.FiveHourResetsAt = limit.ResetsAt
+					case "weekly_all":
+						entry.WeeklyUsedPercent = limit.Percent
+						entry.WeeklyResetsAt = limit.ResetsAt
+					}
+				}
+				if len(usage.RateLimits.Limits) == 0 {
+					if usage.RateLimits.FiveHour != nil {
+						entry.FiveHourUsedPercent = usage.RateLimits.FiveHour.Utilization
+						entry.FiveHourResetsAt = usage.RateLimits.FiveHour.ResetsAt
+					}
+					if usage.RateLimits.SevenDay != nil {
+						entry.WeeklyUsedPercent = usage.RateLimits.SevenDay.Utilization
+						entry.WeeklyResetsAt = usage.RateLimits.SevenDay.ResetsAt
 					}
 				}
 			}
-			if err != nil {
-				entry.Error = err.Error()
-				entry.SignInRequired = errors.Is(err, claudecode.ErrSignInRequired)
-			}
-			out[i] = entry
-		})
+		}
 	}
-	wg.Wait()
-	return out, nil
+	if err != nil {
+		entry.Error = err.Error()
+		entry.SignInRequired = errors.Is(err, claudecode.ErrSignInRequired)
+	}
+	return entry
 }
 
 func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
@@ -284,6 +273,8 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 	type input struct {
 		RemoteUser string `header:"X-PW-User"`
 		NamesOnly  bool   `query:"namesOnly"`
+		Cached     bool   `query:"cached"`
+		Refresh    bool   `query:"refresh"`
 	}
 	type output struct{ Body []serverapi.ClaudeAccount }
 	huma.Get(api, "/v1/claude-code/account-names", func(ctx context.Context, in *input) (*struct{ Body []string }, error) {
@@ -306,7 +297,7 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		if in.RemoteUser != "" && !loadRemotePolicy().remoteStart {
 			return nil, mapSessionErr(errRemoteStartOff)
 		}
-		accounts, err := readClaudeAccounts(ctx, in.NamesOnly)
+		accounts, err := s.readClaudeAccounts(ctx, in.NamesOnly, in.Cached, in.Refresh)
 		if err != nil {
 			return nil, err
 		}
@@ -316,6 +307,8 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		Id         string `path:"id"`
 		RemoteUser string `header:"X-PW-User"`
 		NamesOnly  bool   `query:"namesOnly"`
+		Cached     bool   `query:"cached"`
+		Refresh    bool   `query:"refresh"`
 	}
 	huma.Get(api, "/v1/sessions/{id}/claude-code/accounts", func(ctx context.Context, in *sessionInput) (*output, error) {
 		if err := requireClaudeCode(ctx, s.sdkClient()); err != nil {
@@ -324,7 +317,7 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		if _, err := s.steeredSession(in.Id, in.RemoteUser != ""); err != nil {
 			return nil, err
 		}
-		accounts, err := readClaudeAccounts(ctx, in.NamesOnly)
+		accounts, err := s.readClaudeAccounts(ctx, in.NamesOnly, in.Cached, in.Refresh)
 		if err != nil {
 			return nil, err
 		}
@@ -354,9 +347,10 @@ func (r *ClientRunner) ClaudeAccountNames(ctx context.Context) ([]string, error)
 	return names, err
 }
 
-func (r *ClientRunner) ClaudeAccounts(ctx context.Context) ([]serverapi.ClaudeAccount, error) {
+// ClaudeAccounts answers from the daemon's cache; rows it is still refreshing come back marked Refreshing.
+func (r *ClientRunner) ClaudeAccounts(ctx context.Context, refresh bool) ([]serverapi.ClaudeAccount, error) {
 	var out []serverapi.ClaudeAccount
-	err := r.conn.call(ctx, http.MethodGet, "/v1/claude-code/accounts", nil, &out)
+	err := r.conn.call(ctx, http.MethodGet, "/v1/claude-code/accounts?cached=true&refresh="+strconv.FormatBool(refresh), nil, &out)
 	if daemonRouteMissing(err) {
 		return nil, errors.New("restart the pw code daemon to manage Claude accounts")
 	}

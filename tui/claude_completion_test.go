@@ -4,7 +4,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -21,7 +20,7 @@ func accountCompletionModel(t *testing.T, width int) (FSModel, *accountTestAgent
 	agent.accounts[1].Name = "giraffesyo@pw"
 	agent.paletteCommands = []SlashCommandInfo{{Name: "claude-code", Usage: "/claude-code [login <name>|use <name>]"}}
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Commands: agent.PaletteCommands(), Banner: "pw code"}), width, 24)
-	m.claudeUsageCache().location = time.UTC
+	m.claudeUsageCache().now = claudeUsageTestNow
 	m.composer.textarea.SetValue("/claude-code us")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: 'e', Text: "e"})
 	return landAccountNameCommands(t, next.(FSModel), cmd), agent
@@ -46,32 +45,32 @@ func TestClaudeAccountCompletionUsesPaletteAndTab(t *testing.T) {
 		t.Fatalf("tab produced %q", m.composer.value())
 	}
 	text := ansi.Strip(m.View().Content)
-	if strings.Contains(text, "[login <name>|use <name>]") || !strings.Contains(text, "Fri Oct 30") || !strings.Contains(text, "week 20% used") {
+	if strings.Contains(text, "[login <name>|use <name>]") || !strings.Contains(text, "resets in 1d 21h") || !strings.Contains(text, "week 20%,") {
 		t.Fatalf("completed account hint lost usage/reset data or showed generic syntax:\n%s", text)
 	}
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = landAccountCommands(t, next.(FSModel), cmd)
-	if agent.account != "giraffesyo@pw" || len(agent.selections) != 1 {
-		t.Fatal("the completed command did not select the account")
+	if agent.account != "giraffesyo@pw" || len(agent.selections) != 1 || m.host.owner() != nil {
+		t.Fatal("the completed command did not select the account and return to the composer")
 	}
-	requireSurface[*claudeAccountsSurface](t, m)
 }
 
-func TestClaudeAccountCompletionEnterAndBareUse(t *testing.T) {
-	for _, navigate := range []bool{false, true} {
+func TestClaudeAccountCompletionEnterSelectsHighlightedAccount(t *testing.T) {
+	for _, test := range []struct {
+		navigate bool
+		want     string
+	}{{false, "default"}, {true, "giraffesyo@pw"}} {
 		m, agent := accountCompletionModel(t, 80)
-		if navigate {
+		if test.navigate {
 			m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 		}
 		next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 		m = landAccountCommands(t, next.(FSModel), cmd)
-		panel := requireSurface[*claudeAccountsSurface](t, m)
-		if navigate {
-			if agent.account != "giraffesyo@pw" || len(agent.selections) != 1 {
-				t.Fatal("enter did not select the highlighted account")
-			}
-		} else if len(agent.selections) != 0 || panel.tabs[0].(*claudeAccountsTab).note != "" {
-			t.Fatal("bare use selected an account or showed a usage error")
+		if len(agent.selections) != 1 || agent.selections[0] != test.want {
+			t.Fatalf("enter selected %v, want %s", agent.selections, test.want)
+		}
+		if m.host.owner() != nil || !strings.Contains(ansi.Strip(m.View().Content), "Claude Code account: "+test.want) {
+			t.Fatal("selecting from the suggestions left a panel open or did not announce the account")
 		}
 	}
 }
@@ -79,7 +78,7 @@ func TestClaudeAccountCompletionEnterAndBareUse(t *testing.T) {
 func TestClaudeAccountCompletionCancelsAndIgnoresStaleReplies(t *testing.T) {
 	agent := accountFixture()
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Commands: []SlashCommandInfo{{Name: "claude-code"}}}), 80, 24)
-	m.claudeUsageCache().location = time.UTC
+	m.claudeUsageCache().now = claudeUsageTestNow
 	m.composer.textarea.SetValue("/claude-code us")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: 'e', Text: "e"})
 	m = next.(FSModel)
@@ -96,7 +95,7 @@ func TestClaudeAccountCompletionErrorCanBeDismissed(t *testing.T) {
 		agent := accountFixture()
 		agent.nameError = errors.New("restart the pw code daemon to load account suggestions")
 		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Commands: []SlashCommandInfo{{Name: "claude-code"}}}), width, 24)
-		m.claudeUsageCache().location = time.UTC
+		m.claudeUsageCache().now = claudeUsageTestNow
 		m.composer.textarea.SetValue("/claude-code us")
 		next, cmd := m.Update(tea.KeyPressMsg{Code: 'e', Text: "e"})
 		m = landAccountNameCommands(t, next.(FSModel), cmd)

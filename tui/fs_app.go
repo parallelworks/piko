@@ -217,6 +217,7 @@ func fetchUsernameCmd(ctx context.Context, agent AgentRunner) tea.Cmd {
 
 // Update relayouts after every message so the viewport height tracks the footer.
 func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var usagePoll tea.Cmd
 	switch msg := msg.(type) {
 	case claudeAccountsMsg:
 		if panel, open := m.host.owner().(*claudeAccountsSurface); open && panel.tabs[0] == msg.from && msg.gen == msg.from.gen && msg.err == nil {
@@ -228,7 +229,9 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			completion.loaded, completion.loadedAt, completion.err = true, time.Now(), nil
 		}
 	case claudeAccountUsageMsg:
-		m.claudeUsageCache().land(msg)
+		usagePoll = m.claudeUsageCache().land(msg)
+	case claudeAccountUsagePollMsg:
+		m.claudeUsageCache().pollTick(msg)
 	case claudeLoginDoneMsg:
 		cache := m.claudeUsageCache()
 		delete(cache.accounts, msg.name)
@@ -239,7 +242,7 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	hostCmd := m.broadcastToSurfaces(msg)
 	next, cmd := m.update(msg)
-	cmd = tea.Batch(hostCmd, cmd)
+	cmd = tea.Batch(usagePoll, hostCmd, cmd)
 	fm, ok := next.(FSModel)
 	if !ok {
 		return next, cmd
@@ -2627,7 +2630,7 @@ func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 			return m, t.login(name), true
 		}
 		if len(words) == 2 && words[0] == "use" {
-			return m, tea.Batch(panel.show(0), t.selectAccount(words[1])), true
+			return m, tea.Batch(panel.show(0), t.selectAccount(words[1], true)), true
 		}
 		if len(words) == 2 && words[0] == "remove" {
 			t.confirmRemove(words[1])

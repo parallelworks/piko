@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
@@ -15,7 +16,7 @@ import (
 
 type claudeAccountService interface {
 	claudeAccountNameService
-	ClaudeAccounts(context.Context) ([]serverapi.ClaudeAccount, error)
+	ClaudeAccounts(context.Context, bool) ([]serverapi.ClaudeAccount, error)
 	ClaudeAccount() string
 	SelectClaudeAccount(context.Context, string) error
 	ClaudeLoginCommand(string) (*exec.Cmd, error)
@@ -29,9 +30,10 @@ type claudeAccountsMsg struct {
 	err      error
 }
 type claudeAccountSelectedMsg struct {
-	from *claudeAccountsTab
-	name string
-	err  error
+	from  *claudeAccountsTab
+	name  string
+	err   error
+	close bool
 }
 type claudeAccountRemovedMsg struct {
 	from *claudeAccountsTab
@@ -115,14 +117,16 @@ func (t *claudeAccountsTab) refresh() tea.Cmd {
 		return claudeAccountsMsg{from: t, gen: gen, accounts: accounts, err: err}
 	})
 }
-func (t *claudeAccountsTab) selectAccount(name string) tea.Cmd {
+
+// selectAccount closes the panel once the switch lands when close is set, as a pick from the list does.
+func (t *claudeAccountsTab) selectAccount(name string, close bool) tea.Cmd {
 	if t.selecting {
 		return nil
 	}
 	t.selecting = true
 	return func() tea.Msg {
 		err := t.svc.SelectClaudeAccount(t.ctx, name)
-		return claudeAccountSelectedMsg{from: t, name: name, err: err}
+		return claudeAccountSelectedMsg{from: t, name: name, err: err, close: close}
 	}
 }
 func (t *claudeAccountsTab) confirmRemove(name string) {
@@ -195,11 +199,16 @@ func (t *claudeAccountsTab) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 				t.note = msg.err.Error()
 				t.focusAccount = msg.name
 				return surfaceResult{}, t.refresh()
-			} else {
-				t.note = "Using " + msg.name
-				if t.svc.ClaudeAccount() != msg.name {
-					t.note = "Will use " + msg.name + " after the current turn"
-				}
+			}
+			t.note = "Using " + msg.name
+			notice := "Claude Code account: " + msg.name
+			if t.svc.ClaudeAccount() != msg.name {
+				t.note = "Will use " + msg.name + " after the current turn"
+				notice += " (applies after this turn)"
+			}
+			if msg.close {
+				// Broadcast results drop intents, so the notice comes back as a message.
+				return surfaceResult{close: true}, func() tea.Msg { return noticeMsg{text: notice, style: dimStyle} }
 			}
 		}
 	case claudeAccountRemovedMsg:
@@ -219,7 +228,7 @@ func (t *claudeAccountsTab) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 				return surfaceResult{}, t.refresh()
 			}
 			t.note = "Signed in to " + msg.name
-			return surfaceResult{}, tea.Batch(t.selectAccount(msg.name), t.refresh())
+			return surfaceResult{}, tea.Batch(t.selectAccount(msg.name, false), t.refresh())
 		}
 	case spinner.TickMsg:
 		return surfaceResult{}, t.fetch.tick(msg)
@@ -235,6 +244,9 @@ func (t *claudeAccountsTab) focusFromUsage() {
 	}
 	for i, account := range t.accounts {
 		if account.Name == t.focusAccount {
+			if t.usage.account(account.Name).Refreshing {
+				return
+			}
 			t.cursor = i
 			if t.usage.account(account.Name).SignInRequired {
 				t.note = claudeSignInNotice
@@ -334,7 +346,7 @@ func (t *claudeAccountsTab) activate() tea.Cmd {
 			t.note = claudeSignInNotice
 			return nil
 		}
-		return t.selectAccount(a.Name)
+		return t.selectAccount(a.Name, true)
 	}
 	return t.add()
 }
@@ -380,7 +392,7 @@ func (t *claudeAccountsTab) body(width, height int) string {
 	if note == "" && t.usage.err != nil {
 		note = t.usage.err.Error()
 	}
-	if note == "" && t.usage.loading && len(t.usage.accounts) > 0 {
+	if note == "" && slices.ContainsFunc(t.accounts, func(a serverapi.ClaudeAccount) bool { return t.usage.refreshing(a.Name) }) {
 		note = "Refreshing usage…"
 	}
 	if note != "" {

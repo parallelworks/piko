@@ -90,7 +90,7 @@ func TestClaudeAccountsRequireInstallationOnDaemonHost(t *testing.T) {
 		t.Fatalf("host without Claude: status=%+v error=%v", status, err)
 	}
 	for _, namesOnly := range []bool{true, false} {
-		if _, err := readClaudeAccounts(t.Context(), namesOnly); !errors.Is(err, claudecode.ErrNotInstalled) {
+		if _, err := rig.server.readClaudeAccounts(t.Context(), namesOnly, false, false); !errors.Is(err, claudecode.ErrNotInstalled) {
 			t.Fatalf("namesOnly=%v: %v", namesOnly, err)
 		}
 	}
@@ -113,7 +113,7 @@ func TestClaudeAccountsRequireInstallationOnDaemonHost(t *testing.T) {
 	if err != nil || !status.ClaudeInstalled {
 		t.Fatalf("host with Claude: status=%+v error=%v", status, err)
 	}
-	if _, err := readClaudeAccounts(t.Context(), true); err != nil {
+	if _, err := rig.server.readClaudeAccounts(t.Context(), true, false, false); err != nil {
 		t.Fatalf("installed Claude account names: %v", err)
 	}
 }

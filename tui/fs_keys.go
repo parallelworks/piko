@@ -91,9 +91,6 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "enter":
-			if query, ok := claudeAccountQuery(m.composer.value()); ok && query == "" && !m.composer.palettePicker.moved {
-				break
-			}
 			if m.composer.palettePicker.cursor < len(cmds) {
 				m.composer.insertPaletteSelection(cmds[m.composer.palettePicker.cursor].Name, "")
 				m.composer.palettePicker.cursor = 0

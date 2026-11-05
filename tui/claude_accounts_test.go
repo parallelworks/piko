@@ -29,7 +29,10 @@ type accountTestAgent struct {
 	nameRequests  int
 	nameError     error
 	usageRequests int
+	usageRefresh  []bool
 }
+
+func claudeUsageTestNow() time.Time { return time.Date(2026, 10, 28, 20, 0, 0, 0, time.UTC) }
 
 func (s *accountTestAgent) ClaudeAccount() string { return s.account }
 func (s *accountTestAgent) ClaudeAccountNames(ctx context.Context) ([]string, error) {
@@ -46,8 +49,9 @@ func (s *accountTestAgent) ClaudeAccountNames(ctx context.Context) ([]string, er
 	}
 	return names, nil
 }
-func (s *accountTestAgent) ClaudeAccounts(ctx context.Context) ([]serverapi.ClaudeAccount, error) {
+func (s *accountTestAgent) ClaudeAccounts(ctx context.Context, refresh bool) ([]serverapi.ClaudeAccount, error) {
 	s.usageRequests++
+	s.usageRefresh = append(s.usageRefresh, refresh)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -82,7 +86,7 @@ func landAccountCommands(t *testing.T, m FSModel, cmd tea.Cmd) FSModel {
 	messages := collectCmdMsgs(cmd)
 	for i := 0; i < len(messages); i++ {
 		switch messages[i].(type) {
-		case claudeAccountsMsg, claudeAccountSelectedMsg, claudeAccountRemovedMsg, claudeAccountNamesMsg, claudeAccountUsageMsg:
+		case claudeAccountsMsg, claudeAccountSelectedMsg, claudeAccountRemovedMsg, claudeAccountNamesMsg, claudeAccountUsageMsg, noticeMsg:
 			next, follow := m.Update(messages[i])
 			m = next.(FSModel)
 			messages = append(messages, collectCmdMsgs(follow)...)
@@ -94,7 +98,7 @@ func accountModel(t *testing.T, width int) (FSModel, *accountTestAgent) {
 	t.Helper()
 	agent := accountFixture()
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: "pw code"}), width, 24)
-	m.claudeUsageCache().location = time.UTC
+	m.claudeUsageCache().now = claudeUsageTestNow
 	m.composer.textarea.SetValue("/claude-code")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	return landAccountCommands(t, next.(FSModel), cmd), agent
@@ -103,23 +107,22 @@ func TestClaudeAccountPanelSelectsWithoutChatAndShowsUsage(t *testing.T) {
 	m, agent := accountModel(t, 80)
 	panel := requireSurface[*claudeAccountsSurface](t, m)
 	before := len(m.cur().items)
-	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "week 99% used") || !strings.Contains(text, "week 20% used") {
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "week 99%,") || !strings.Contains(text, "week 20%,") {
 		t.Fatalf("account usage missing:\n%s", text)
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
-	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = landAccountCommands(t, next.(FSModel), cmd)
-	if agent.account != "work" || len(m.cur().items) != before {
-		t.Fatalf("account=%s transcript=%d", agent.account, len(m.cur().items))
-	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyRight})
 	if !panel.tabs[0].(*claudeAccountsTab).detail || !strings.Contains(ansi.Strip(m.View().Content), "Resets Oct 30") {
 		t.Fatal("could not open account reset details")
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
-	if m.host.owner() != nil || !m.composer.textarea.Focused() {
-		t.Fatal("closing did not return to the composer")
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = landAccountCommands(t, next.(FSModel), cmd)
+	if agent.account != "work" || m.host.owner() != nil || !m.composer.textarea.Focused() {
+		t.Fatalf("enter did not switch to work and close the panel: account=%s", agent.account)
+	}
+	if len(m.cur().items) != before+1 || !strings.Contains(ansi.Strip(m.View().Content), "Claude Code account: work") {
+		t.Fatalf("the switch was not announced with one notice: transcript=%d", len(m.cur().items))
 	}
 }
 func TestClaudeAccountPanelCanRetryErrorsAndNameAnAccount(t *testing.T) {

@@ -68,7 +68,7 @@ func TestClaudeAccountSwitchWaitsForTurnAndSurvivesResume(t *testing.T) {
 	if _, err := runner.HandleSlashCommand(t.Context(), "usage", ""); err != nil {
 		t.Fatal(err)
 	}
-	accounts, err := runner.ClaudeAccounts(t.Context())
+	accounts, err := settledClaudeAccounts(t, rig, runner)
 	if err != nil || len(accounts) != 3 {
 		t.Fatalf("accounts=%v %v", accounts, err)
 	}
@@ -397,7 +397,7 @@ func TestClaudeAccountsReportSignInRequired(t *testing.T) {
 	t.Setenv("PW_CLAUDE_AUTH_SIGNED_OUT", "1")
 	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: "native"}, rig.ws, false)
 	defer runner.Close()
-	accounts, err := runner.ClaudeAccounts(t.Context())
+	accounts, err := settledClaudeAccounts(t, rig, runner)
 	if err != nil || len(accounts) != 1 || !accounts[0].SignInRequired {
 		t.Fatalf("sign-in state was lost over the daemon protocol: %+v %v", accounts, err)
 	}
@@ -419,7 +419,7 @@ func TestClaudeAccountsReportResetTimes(t *testing.T) {
 			t.Setenv("PW_CLAUDE_USAGE_JSON", test.usage)
 			runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: "native"}, rig.ws, false)
 			defer runner.Close()
-			accounts, err := runner.ClaudeAccounts(t.Context())
+			accounts, err := settledClaudeAccounts(t, rig, runner)
 			if err != nil || len(accounts) != 1 || accounts[0].Error != "" {
 				t.Fatalf("accounts=%+v %v", accounts, err)
 			}

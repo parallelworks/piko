@@ -92,6 +92,7 @@ const (
 type appServer struct {
 	claudeModels      claudeModelCache
 	claudeLogins      *claudeLoginService
+	claudeUsage       *claudeUsageCache
 	ctx               context.Context
 	client            *parallelworks.Client
 	version           string
@@ -235,7 +236,8 @@ func newAppServer(ctx context.Context, client *parallelworks.Client, version str
 		unloaded:  map[string]unloadedSession{},
 	}
 	s.refreshRemotePolicy()
-	s.claudeLogins = newClaudeLoginService(ctx, s.authorizeClaudeLogin)
+	s.claudeUsage = newClaudeUsageCache(ctx, readClaudeAccount)
+	s.claudeLogins = newClaudeLoginService(ctx, s.authorizeClaudeLogin, s.claudeUsage.forget)
 	s.tunnel = newAgentdTunnel(s)
 	if path, err := os.Executable(); err == nil {
 		s.execPath = path

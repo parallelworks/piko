@@ -28,6 +28,7 @@ type claudeLoginRecord struct {
 	session  string
 	terminal *claudecode.LoginTerminal
 	cancel   context.CancelFunc
+	exited   func()
 	done     chan struct{}
 	changed  chan struct{}
 }
@@ -51,6 +52,7 @@ func (r *claudeLoginRecord) complete(ctx context.Context, cfg claudecode.Config)
 	defer close(r.done)
 	defer r.cancel()
 	<-r.terminal.Done()
+	r.exited()
 	state, _ := r.terminal.Snapshot(0)
 	switch {
 	case errors.Is(state.Err, context.DeadlineExceeded):
@@ -96,12 +98,13 @@ type claudeLoginService struct {
 	mu        sync.Mutex
 	ctx       context.Context
 	authorize func(context.Context, string, string) (string, error)
+	exited    func(account string)
 	logins    map[string]*claudeLoginRecord
 	closed    bool
 }
 
-func newClaudeLoginService(ctx context.Context, authorize func(context.Context, string, string) (string, error)) *claudeLoginService {
-	return &claudeLoginService{ctx: ctx, authorize: authorize, logins: map[string]*claudeLoginRecord{}}
+func newClaudeLoginService(ctx context.Context, authorize func(context.Context, string, string) (string, error), exited func(account string)) *claudeLoginService {
+	return &claudeLoginService{ctx: ctx, authorize: authorize, exited: exited, logins: map[string]*claudeLoginRecord{}}
 }
 
 func (s *claudeLoginService) start(ctx context.Context, session, actor, account string, columns, rows uint16) (*claudeLoginRecord, error) {
@@ -170,7 +173,8 @@ func (s *claudeLoginService) start(ctx context.Context, session, actor, account 
 	login := &claudeLoginRecord{
 		info:  serverapi.ClaudeLogin{Id: randomHex(16), Account: account, Status: "running", ExpiresAt: expiresAt},
 		actor: actor, subject: subject, session: session, terminal: terminal, cancel: cancel,
-		done: make(chan struct{}), changed: make(chan struct{}),
+		exited: func() { s.exited(account) },
+		done:   make(chan struct{}), changed: make(chan struct{}),
 	}
 	s.logins[login.info.Id] = login
 	go login.complete(ctx, terminal.Config())
