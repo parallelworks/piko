@@ -127,6 +127,7 @@ type Agent struct {
 	subagentTimeoutMinutes int    // delegated no-progress budget; 0 = ecosystem default, negative = unlimited
 	parentRoot             *Agent // session root for depth > 0; owns the child registry and budget
 	spawnedBy              *Agent // the agent that spawned this child; only it may resume this child by task_id
+	forkedSkill            string // the context: fork skill this child was started to run; "" otherwise
 	taskId                 string // a child's task id (agent_id in subagent hook payloads); "" on the root
 	agentType              string // a child's agent-type name; the SubagentStart/SubagentStop matcher value
 
@@ -5964,9 +5965,6 @@ func (a *Agent) ValidateSlashPrompt(name, args string) error {
 				return problems.SkillUnavailable.Newf("skill /%s is not invocable because both user and model invocation are disabled", name)
 			}
 			return problems.SkillUnavailable.Newf("skill /%s is model-only; request it by name in natural language", name)
-		}
-		if skill.Fork && a.taskDisabled() {
-			return problems.SkillUnavailable.Newf("skill /%s runs as a subagent, and subagents are turned off", name)
 		}
 		if !skill.Fork && !a.skillRuntime.CanActivate(name) {
 			return problems.SkillUnavailable.Newf("skill activation limit (%d) reached; run /clear or disable an active skill before activating /%s", maxActiveSkillPrompts, name)

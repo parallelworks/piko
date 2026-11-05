@@ -83,7 +83,11 @@ uninvocable.
 
 These five follow Claude Code's fields of the same names. A project skill's `model`,
 `effort` and `allowed-tools` apply only once you trust it with `/skills trust`. A skill
-that runs as a subagent cannot start one where subagents are turned off.
+with `context: fork` always runs as a subagent, as in Claude Code: `disableSubagents`
+only removes the Task tool, and where a background subagent can't start (inside a
+subagent, in a one-shot run, or while the same skill already runs) the invoking turn
+waits for it instead. Its own subagent can't invoke it again, and forks stop nesting at
+depth 3 or your `subagentDepth`, whichever is higher.
 
 Unknown metadata that does not change behavior is retained or ignored safely. Known
 unsupported behavior-changing fields are rejected rather than silently changing model,

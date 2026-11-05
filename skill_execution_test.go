@@ -282,13 +282,13 @@ func TestSkillEffortLastsForTheInvokingTurn(t *testing.T) {
 	}
 }
 
-func TestForkedSkillRefusedWhereSubagentsAreOff(t *testing.T) {
+func TestForkedSkillRunsWhereSubagentsAreOff(t *testing.T) {
 	agent, requests := newRecordingAgent(t, map[string]Skill{
-		"review": {Name: "review", UserInvocable: true, Description: "d", Body: "b", Fork: true, Source: SkillSourceUser},
+		"review": {Name: "review", UserInvocable: true, Description: "d", Body: "Review the change.", Fork: true, Source: SkillSourceUser},
 	})
 	agent.disableTask = true
-	if err := agent.ValidateSlashPrompt("review", ""); err == nil {
-		t.Error("ValidateSlashPrompt accepted a forked skill with subagents off")
+	if err := agent.ValidateSlashPrompt("review", ""); err != nil {
+		t.Fatalf("ValidateSlashPrompt refused a forked skill with subagents off: %v", err)
 	}
 	prompt, ok := agent.ResolveSkill(t.Context(), "review", "")
 	if !ok {
@@ -298,8 +298,46 @@ func TestForkedSkillRefusedWhereSubagentsAreOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := requests()
-	if len(got) != 1 || !strings.Contains(got[0].text(), "could not start") {
-		t.Errorf("requests = %+v, want only the invoking turn, told of the refusal", got)
+	if len(got) != 2 || !strings.Contains(got[0].text(), "Review the change.") || strings.Contains(got[1].text(), "could not start") {
+		t.Errorf("requests = %+v, want the subagent's request and then the invoking turn with its report", got)
+	}
+}
+
+func TestForkedSkillRefusesOnlyItsOwnSubagentAndRunawayNesting(t *testing.T) {
+	skill := Skill{Name: "review", UserInvocable: true, Description: "d", Body: "b", Fork: true, Source: SkillSourceUser}
+	agent, requests := newRecordingAgent(t, map[string]Skill{"review": skill})
+
+	agent.forkedSkill = "review"
+	if _, err := agent.runForkedSkill(t.Context(), skill, "", false); err == nil || !strings.Contains(err.Error(), "already executing in this forked context") {
+		t.Errorf("own subagent re-invoking its skill: err = %v, want the already-executing refusal", err)
+	}
+
+	agent.forkedSkill = ""
+	agent.depth = forkedSkillMaxDepth
+	if _, err := agent.runForkedSkill(t.Context(), skill, "", false); err == nil || !strings.Contains(err.Error(), "nesting limit reached") {
+		t.Errorf("at the depth cap: err = %v, want the nesting refusal", err)
+	}
+	if n := len(requests()); n != 0 {
+		t.Errorf("%d model requests made, want none", n)
+	}
+}
+
+func TestForkedSkillRunningSeesALiveSubagentOnTheSameSkill(t *testing.T) {
+	agent, _ := newRecordingAgent(t, nil)
+	child := &Agent{forkedSkill: "review"}
+	child.turnDone = make(chan struct{})
+	agent.subagentsMu.Lock()
+	agent.subagents = map[string]*Agent{"task-1": child}
+	agent.subagentsMu.Unlock()
+	if !agent.forkedSkillRunning("review") {
+		t.Error("a mid-task subagent on the skill was not seen")
+	}
+	if agent.forkedSkillRunning("other") {
+		t.Error("a different skill was reported running")
+	}
+	close(child.turnDone)
+	if agent.forkedSkillRunning("review") {
+		t.Error("a finished subagent was still reported running")
 	}
 }
 

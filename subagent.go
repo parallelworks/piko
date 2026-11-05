@@ -787,6 +787,13 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 	return content, err
 }
 
+func forkedSkillName(req SubagentRequest) string {
+	if req.skillActivation == nil {
+		return ""
+	}
+	return req.skillActivation.Name
+}
+
 // childSpec is what differs between a freshly-spawned and a rehydrated child.
 type childSpec struct {
 	taskId       string
@@ -794,6 +801,7 @@ type childSpec struct {
 	agentType    string // subagent_type name ("" for the default); the subagent hooks' matcher value
 	model        string
 	effort       string
+	forkedSkill  string
 	workspace    string
 	mode         permissions.Mode
 	ceiling      permissions.Mode // most authority this child may reach; it tracks the parent below that
@@ -888,6 +896,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 	// restricted sibling cannot drive a more-privileged one through the flat root
 	// registry.
 	child.spawnedBy = a
+	child.forkedSkill = spec.forkedSkill
 	child.uiSend = root.uiSend
 	child.logCtx = root.logCtx
 	child.usage.SetRollup(a.usage)
@@ -1196,6 +1205,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		agentType:    req.Type,
 		model:        model,
 		effort:       effort,
+		forkedSkill:  forkedSkillName(req),
 		workspace:    workspace,
 		mode:         mode,
 		ceiling:      ceiling,
