@@ -110,8 +110,7 @@ func TestAStopAfterTheModelReadThePromptKeepsIt(t *testing.T) {
 	}
 }
 
-// A steer replaces lastSent, but the stop hands back the prompt the model never read, in the order
-// both were sent.
+// A stop after a steer hands back the unread prompt and the steer in the order they were sent.
 func TestAStopAfterASteerHandsBackThePromptBeforeTheSteer(t *testing.T) {
 	m := submitFS(t, workingFS(t, &stubAgent{mode: "accept-edits", steerDelivered: true}), "also check the tests")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
@@ -258,8 +257,7 @@ func TestAStopTakesAPeersUnreadPromptOutOfTheTranscript(t *testing.T) {
 	}
 }
 
-// A read left waiting on a stopped turn can return that turn's end after the prompt is sent
-// again. The end is the stopped turn's, so the resent one keeps running and drawing.
+// A stopped turn's late end, read after the prompt is resent, leaves the resent turn running.
 func TestAStoppedTurnsLateEndLeavesTheResentTurnRunning(t *testing.T) {
 	stopped, resent := make(chan any, 1), make(chan any, 1)
 	stub := &stubAgent{mode: "accept-edits", turnChans: []chan any{stopped, resent}}
@@ -290,17 +288,54 @@ func TestAStoppedTurnsLateEndLeavesTheResentTurnRunning(t *testing.T) {
 	}
 }
 
-// The client's pump waits on a full turn channel and every later event of the session waits
-// behind it, so a turn start the window declines is still read to its end.
-func TestADeclinedTurnStartIsStillRead(t *testing.T) {
-	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
-	events := make(chan any)
-	m.Update(agentStartedMsg{events: events, session: rootSessionID})
+// A stopped send whose start arrives after the resend was armed must not open, or its end stops the resend.
+func TestAStoppedSendsLateStartLeavesTheResentTurnRunning(t *testing.T) {
+	stopped, resent := make(chan any, 1), make(chan any, 1)
+	stub := &stubAgent{mode: "accept-edits", turnChans: []chan any{stopped, resent}}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
+	m.composer.textarea.SetValue("use a worktree")
+	next, send := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = fsKey(t, next.(FSModel), tea.KeyPressMsg{Code: tea.KeyEscape})
+	next, resend := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(FSModel)
 
-	select {
-	case events <- testStreamEvent{typ: "chunk", content: "nobody reads this"}:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the declined turn's channel is not read")
+	stopped <- testStreamEvent{typ: "error", content: "context canceled", interrupted: true}
+	for _, msg := range collectCmdMsgs(send) {
+		if started, ok := msg.(agentStartedMsg); ok {
+			next, cmd := m.Update(started)
+			m = next.(FSModel)
+			for _, read := range collectCmdMsgs(cmd) {
+				next, _ = m.Update(read)
+				m = next.(FSModel)
+			}
+		}
+	}
+	m = deliverStart(t, m, resend)
+
+	requirePhase(t, m, phaseTurn)
+	if err := stub.turnCtxs[1].Err(); err != nil {
+		t.Errorf("the resent turn was stopped: %v", err)
+	}
+	if got := m.composer.textarea.Value(); got != "" {
+		t.Errorf("composer = %q, want the resent prompt left sent", got)
+	}
+}
+
+// A turn start the window declines is still read to its end, or the session's whole feed stalls behind it.
+func TestADeclinedTurnStartIsStillRead(t *testing.T) {
+	for name, session := range map[string]string{
+		"after a stop":              rootSessionID,
+		"for a dismissed child row": "task-9",
+	} {
+		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+		events := make(chan any)
+		m.Update(agentStartedMsg{events: events, session: session})
+
+		select {
+		case events <- testStreamEvent{typ: "chunk", content: "nobody reads this"}:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: the declined turn's channel is not read", name)
+		}
 	}
 }
 

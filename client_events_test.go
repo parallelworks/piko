@@ -1,6 +1,7 @@
 package code
 
 import (
+	"context"
 	"slices"
 	"sync"
 	"testing"
@@ -70,8 +71,38 @@ func TestStopReturnsWhileTheRunLoopSendsToAnUnreadTurn(t *testing.T) {
 	p.stop()
 }
 
-// A window holds a stopped turn's channel until that turn's end arrives, and its resend's
-// beside it. A confirm goes on the turn that asked, the one the window still reads.
+// An exit can stop a queued message just before the runner closes, and the withdraw must not crash then.
+func TestWithdrawingAStoppedMessageAfterCloseDoesNotPanic(t *testing.T) {
+	srv, _ := stopOnRequest(t, "Once upon")
+	rig := newClientTestRigWithModel(t, srv.URL)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	ls := rig.server.get(id)
+
+	runner.RunTurnStreaming(t.Context(), "write a story", nil)
+	runner.RunTurnStreaming(t.Context(), "write a poem", nil)
+	ls.mu.Lock()
+	if len(ls.queued) != 1 {
+		ls.mu.Unlock()
+		t.Fatalf("%d messages queued behind the running turn, want 1", len(ls.queued))
+	}
+	turnId := ls.queued[0].turnId
+	ls.mu.Unlock()
+
+	runner.Close()
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	runner.relayInterrupt(stopped, id, "", turnId, true)
+
+	ls.mu.Lock()
+	waiting := len(ls.queued)
+	ls.mu.Unlock()
+	if waiting != 0 {
+		t.Fatalf("%d messages still queued after the stop", waiting)
+	}
+}
+
+// With a stopped turn and its resend both held, a confirm goes on the turn that asked.
 func TestAConfirmGoesOnTheTurnThatAsked(t *testing.T) {
 	p, _ := newTestPump(t)
 	stopped, resent := make(chan any, 1), make(chan any, 1)

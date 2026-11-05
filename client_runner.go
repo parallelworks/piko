@@ -432,7 +432,10 @@ func (r *ClientRunner) relayInterrupt(ctx context.Context, session, subId, turnI
 			r.mu.Lock()
 			pump := r.pump
 			r.mu.Unlock()
-			pump.dropTurn(turnId)
+			// An exit stops the turn just before Close clears the pump.
+			if pump != nil {
+				pump.dropTurn(turnId)
+			}
 			return
 		}
 		_ = r.conn.interrupt(r.ctx, session, turnId, errors.Is(context.Cause(ctx), tui.ErrPromptUnread))

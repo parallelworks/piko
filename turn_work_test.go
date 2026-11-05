@@ -428,8 +428,7 @@ func TestTurnLimitsSpanPromptlessContinuations(t *testing.T) {
 	}
 }
 
-// A Claude Code exchange records its usage only when it ends, which can be a whole turn later,
-// so the session's count carries the running one meanwhile.
+// The session's token count includes a Claude Code exchange that hasn't recorded its usage yet.
 func TestUsageTokensCountTheRunningClaudeExchange(t *testing.T) {
 	a, _ := claudeCompletionAgent(t)
 	a.usage.AddUsage(a.Model(), &parallelworks.Usage{PromptTokens: 14_626, CompletionTokens: 13, TotalTokens: 14_639})

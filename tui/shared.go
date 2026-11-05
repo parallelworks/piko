@@ -527,6 +527,7 @@ func isRecordedBlock(text string) bool {
 type agentStartedMsg struct {
 	events  <-chan any
 	session string
+	stopped <-chan struct{}
 }
 
 // promptSpec is a turn's prompt: literal text, or a deferred resolver run on
@@ -547,7 +548,7 @@ func (p promptSpec) value(ctx context.Context) string {
 func runAgentTurn(agent AgentRunner, ctx context.Context, prompt promptSpec, pastes []serverapi.PasteRef, images []ImageAttachment, session string) tea.Cmd {
 	return func() tea.Msg {
 		events := agent.RunTurnStreaming(ctx, prompt.value(ctx), pastes, images...)
-		return agentStartedMsg{events: events, session: session}
+		return agentStartedMsg{events: events, session: session, stopped: ctx.Done()}
 	}
 }
 
@@ -593,17 +594,14 @@ func readNextAgentEvent(ch <-chan any, session string) tea.Cmd {
 	}
 }
 
-// streamEventMsg is an event read off a turn's channel. A read left waiting on a turn the
-// window stopped can return after the next turn opens, so Update checks the channel is still
-// the session's before acting on it.
+// streamEventMsg carries the channel it was read from, so Update drops a stopped turn's late read.
 type streamEventMsg struct {
 	events  <-chan any
 	session string
 	msg     tea.Msg
 }
 
-// drainEvents empties a turn channel the window no longer reads: the client's event pump
-// blocks on a full one, and every later event of the session waits behind it.
+// drainEvents reads an abandoned turn channel to its end, since a full one stalls the session's feed.
 func drainEvents(ch <-chan any) {
 	go func() {
 		for range ch {

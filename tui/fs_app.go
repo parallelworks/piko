@@ -610,11 +610,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case agentStartedMsg:
 		s := m.session(msg.session)
-		if s == nil {
-			return m, nil
-		}
-		// A start after an interrupt finds cancelTurn cleared and must not reopen the turn.
-		if s.cancelTurn == nil {
+		// A start whose turn was stopped must not open, even with a resend armed in its place.
+		if s == nil || s.cancelTurn == nil || alreadyResolved(msg.stopped) {
 			drainEvents(msg.events)
 			return m, nil
 		}
@@ -628,6 +625,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Another client's turn on this session streams exactly like one of ours.
 		s := m.session(msg.Session)
 		if s == nil {
+			drainEvents(msg.Events)
 			return m, nil
 		}
 		if s.command != nil && s.events == nil {
@@ -2020,8 +2018,7 @@ func (m *FSModel) stopTurn(goalPausing bool) {
 	m.rebuild()
 }
 
-// handBack gives a stop's unread text back to edit in the order it was sent: the prompt the
-// model never read (out of the transcript too), the messages sent after it, then what was typed since.
+// handBack returns a stop's unread text to the input in send order, taking the prompt out of the transcript.
 func (m *FSModel) handBack(s *agentSession, prompt *unreadPrompt, pending []string) bool {
 	var texts []string
 	if prompt != nil {

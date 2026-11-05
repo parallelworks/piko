@@ -1574,9 +1574,7 @@ func TestStopHandsBackThePromptTheWindowShowedNoReplyTo(t *testing.T) {
 	}
 }
 
-// A message sent while another turn still runs waits in the daemon's queue. Stopping it there
-// withdraws it: the daemon's interrupt stops only the running turn, so the message would run
-// later where the window that stopped it no longer shows it.
+// Stopping a message still queued behind another turn withdraws it instead of letting it run later.
 func TestStoppingAQueuedMessageWithdrawsIt(t *testing.T) {
 	srv, _ := stopOnRequest(t, "Once upon")
 	rig := newClientTestRigWithModel(t, srv.URL)

@@ -3839,8 +3839,7 @@ func (a *Agent) UsageStatusLine() string {
 	return a.usage.StatusLine()
 }
 
-// UsageTokens returns cumulative input and output token counts. A Claude Code exchange records
-// its usage only when it ends, which can be a whole turn later, so its running count is added.
+// UsageTokens returns cumulative token counts, including a Claude Code exchange still running.
 func (a *Agent) UsageTokens() (input, output int64) {
 	work := a.currentWork.Load()
 	if work != nil {

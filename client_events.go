@@ -625,8 +625,7 @@ func (p *eventPump) handleApproval(req serverapi.ApprovalRequest, turnId string)
 	}
 }
 
-// sendToRootTurn pushes a confirm onto the root turn that asked, reporting whether this client
-// is consuming it. A daemon that names no turn gets whichever root turn this client holds.
+// sendToRootTurn puts a confirm on the root turn that asked, or any root turn when none is named.
 func (p *eventPump) sendToRootTurn(turnId string, msg tui.ConfirmRequestMsg) bool {
 	p.mu.Lock()
 	var turn *boundTurn
