@@ -134,6 +134,8 @@ type stubAgent struct {
 	slashCalls         []string          // captures HandleSlashCommand as "name args"
 	compactRefuses     bool              // CompactConversation returns its message with compacted=false
 	rewindCheckpoints  []RewindCheckpoint
+	workspaceDiff      serverapi.WorkspaceDiff
+	workspaceDiffErr   error
 	reviewDenials      []ReviewDenial
 	approvedDenial     string
 	permissionRules    serverapi.PermissionRules
@@ -352,6 +354,9 @@ func (s *stubAgent) ReduceMotionEnabled() bool             { return s.reduceMoti
 func (s *stubAgent) SetReduceMotion(v bool)                { s.reduceMotion = v }
 func (s *stubAgent) RewindCheckpoints() []RewindCheckpoint { return s.rewindCheckpoints }
 func (s *stubAgent) ReviewDenials() []ReviewDenial         { return s.reviewDenials }
+func (s *stubAgent) WorkspaceDiff(context.Context) (serverapi.WorkspaceDiff, error) {
+	return s.workspaceDiff, s.workspaceDiffErr
+}
 func (s *stubAgent) PermissionRules() (serverapi.PermissionRules, error) {
 	s.ruleReads++
 	return s.permissionRules, nil

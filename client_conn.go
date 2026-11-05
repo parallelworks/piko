@@ -349,6 +349,12 @@ func (c *daemonConn) rewindCheckpoints(ctx context.Context, id string) ([]server
 	return out, nil
 }
 
+func (c *daemonConn) workspaceDiff(ctx context.Context, id string) (serverapi.WorkspaceDiff, error) {
+	var out serverapi.WorkspaceDiff
+	err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/diff", nil, &out)
+	return out, err
+}
+
 func (c *daemonConn) reviewDenials(ctx context.Context, id string) ([]serverapi.ReviewDenial, error) {
 	var out []serverapi.ReviewDenial
 	if err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/review-denials", nil, &out); err != nil {

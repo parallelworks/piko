@@ -46,6 +46,11 @@ type sessionCheckpoint struct {
 	MessageID   string                    `json:"messageId,omitempty"`
 	Activations []SessionSkillActivation  `json:"activations,omitempty"`
 	Files       map[string]checkpointFile `json:"files,omitempty"`
+	// After is how the turn left each of its Files, so its diff stays its own once the file changes again.
+	After map[string]checkpointFile `json:"after,omitempty"`
+	// Earlier and Dropped sit on the oldest checkpoint once older ones are trimmed: how the files those turns wrote were before them, and how many turns they were.
+	Earlier map[string]checkpointFile `json:"earlier,omitempty"`
+	Dropped int                       `json:"dropped,omitempty"`
 	// RetainedOrder is the order the next retained record had when the turn began; a rewind rolls the records back to it.
 	RetainedOrder *int `json:"retainedOrder,omitempty"`
 }
@@ -175,9 +180,11 @@ func saveCheckpointsIn(dir string, checkpoints []sessionCheckpoint) error {
 func pruneCheckpointBlobs(dir string, checkpoints []sessionCheckpoint) error {
 	referenced := map[string]bool{}
 	for _, checkpoint := range checkpoints {
-		for _, file := range checkpoint.Files {
-			if file.Blob != "" {
-				referenced[file.Blob] = true
+		for _, files := range []map[string]checkpointFile{checkpoint.Files, checkpoint.After, checkpoint.Earlier} {
+			for _, file := range files {
+				if file.Blob != "" {
+					referenced[file.Blob] = true
+				}
 			}
 		}
 	}
@@ -231,8 +238,8 @@ func (s *checkpointStore) begin(prompt string, messageCount int, messageID strin
 		ID: id, Prompt: prompt, CreatedAt: time.Now(), MessageCount: messageCount, MessageID: messageID, RetainedOrder: &retainedOrder,
 		Activations: append([]SessionSkillActivation(nil), activations...), Files: map[string]checkpointFile{},
 	})
-	if len(checkpoints) > maxCheckpoints {
-		checkpoints = checkpoints[len(checkpoints)-maxCheckpoints:]
+	if over := len(checkpoints) - maxCheckpoints; over > 0 {
+		checkpoints = dropOldest(checkpoints, over)
 	}
 	if err := s.save(checkpoints); err != nil {
 		return err
@@ -241,13 +248,76 @@ func (s *checkpointStore) begin(prompt string, messageCount int, messageID strin
 	return nil
 }
 
+// dropOldest trims the n oldest checkpoints, keeping on the new oldest what /diff's Session tab and turn numbers still need of them.
+func dropOldest(checkpoints []sessionCheckpoint, n int) []sessionCheckpoint {
+	earlier := map[string]checkpointFile{}
+	for _, cp := range checkpoints[:n] {
+		for _, files := range []map[string]checkpointFile{cp.Earlier, cp.Files} {
+			for path, state := range files {
+				if _, ok := earlier[path]; !ok {
+					earlier[path] = state
+				}
+			}
+		}
+	}
+	kept := checkpoints[n:]
+	kept[0].Earlier, kept[0].Dropped = earlier, checkpoints[0].Dropped+n
+	return kept
+}
+
+// end records how the turn left the files it wrote. A turn whose record fails diffs against what came after it instead.
 func (s *checkpointStore) end() {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := s.activeID
 	s.activeID = ""
-	s.mu.Unlock()
+	if id != "" {
+		_ = s.recordAfter(id)
+	}
+}
+
+func (s *checkpointStore) recordAfter(id string) error {
+	checkpoints, idx, err := s.selected(id)
+	if err != nil || len(checkpoints[idx].Files) == 0 {
+		return err
+	}
+	dir, err := s.dir()
+	if err != nil {
+		return err
+	}
+	after := make(map[string]checkpointFile, len(checkpoints[idx].Files))
+	for path := range checkpoints[idx].Files {
+		state, ok, err := snapshotFile(dir, path)
+		if err != nil {
+			return err
+		}
+		if ok {
+			after[path] = state
+		}
+	}
+	checkpoints[idx].After = after
+	return saveCheckpointsIn(dir, checkpoints)
+}
+
+// history is the session's checkpoints, oldest first, and the folder holding their blobs.
+func (s *checkpointStore) history() ([]sessionCheckpoint, string, error) {
+	if s == nil {
+		return nil, "", nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sessionID == "" {
+		return nil, "", nil
+	}
+	dir, err := s.dirPath()
+	if err != nil {
+		return nil, "", err
+	}
+	checkpoints, err := s.load()
+	return checkpoints, filepath.Join(dir, "blobs"), err
 }
 
 func (s *checkpointStore) beforeWrite(path string) error {
@@ -283,52 +353,60 @@ func (s *checkpointStore) beforeWrite(path string) error {
 	if _, ok := checkpoints[idx].Files[path]; ok {
 		return nil
 	}
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		checkpoints[idx].Files[path] = checkpointFile{}
-		return s.save(checkpoints)
-	}
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-		return nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	hash := sha256.Sum256(data)
-	blob := hex.EncodeToString(hash[:])
 	dir, err := s.dir()
 	if err != nil {
 		return err
 	}
+	state, ok, err := snapshotFile(dir, path)
+	if err != nil || !ok {
+		return err
+	}
+	checkpoints[idx].Files[path] = state
+	return saveCheckpointsIn(dir, checkpoints)
+}
+
+// snapshotFile stores path's content as a blob in dir, a tree dir() ensured; ok is false for a link or anything else that isn't a regular file, which no checkpoint holds.
+func snapshotFile(dir, path string) (state checkpointFile, ok bool, err error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return checkpointFile{}, true, nil
+	}
+	if err != nil {
+		return checkpointFile{}, false, err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return checkpointFile{}, false, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return checkpointFile{}, false, err
+	}
+	hash := sha256.Sum256(data)
+	blob := hex.EncodeToString(hash[:])
 	blobPath := filepath.Join(dir, "blobs", blob)
 	switch blobInfo, err := os.Lstat(blobPath); {
 	case errors.Is(err, os.ErrNotExist):
 		if err := atomicWriteMode(blobPath, data, 0o600); err != nil {
-			return err
+			return checkpointFile{}, false, err
 		}
 	case err != nil:
-		return err
+		return checkpointFile{}, false, err
 	case !blobInfo.Mode().IsRegular():
 		if err := os.RemoveAll(blobPath); err != nil {
-			return err
+			return checkpointFile{}, false, err
 		}
 		if err := atomicWriteMode(blobPath, data, 0o600); err != nil {
-			return err
+			return checkpointFile{}, false, err
 		}
 	case blobInfo.Mode().Perm()&^0o600 != 0:
 		// One another user owns, or swapped for a symlink, cannot be narrowed in place.
 		if fsutil.TightenFile(blobPath, 0o600) != nil {
 			if err := atomicWriteMode(blobPath, data, 0o600); err != nil {
-				return err
+				return checkpointFile{}, false, err
 			}
 		}
 	}
-	checkpoints[idx].Files[path] = checkpointFile{Exists: true, Mode: info.Mode().Perm(), Blob: blob}
-	return saveCheckpointsIn(dir, checkpoints)
+	return checkpointFile{Exists: true, Mode: info.Mode().Perm(), Blob: blob}, true, nil
 }
 
 // turnStart is where the checkpoint's turn began in messages, or -1 once they no longer hold it.
@@ -474,6 +552,7 @@ func (s *checkpointStore) rewind(id string, mode serverapi.RewindMode, messages 
 	} else {
 		for i := idx; i < len(checkpoints); i++ {
 			checkpoints[i].Files = map[string]checkpointFile{}
+			checkpoints[i].After = nil
 		}
 	}
 	if err := saveCheckpointsIn(dir, checkpoints); err != nil {

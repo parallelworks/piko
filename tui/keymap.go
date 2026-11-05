@@ -77,6 +77,27 @@ var shellsKeys = shellsKeyMap{
 	page:    key.NewBinding(key.WithKeys("pgup", "pgdown")),
 }
 
+// diffKeyMap holds the /diff panel's keys; in a file's diff esc goes back to the list.
+type diffKeyMap struct {
+	up       key.Binding
+	down     key.Binding
+	view     key.Binding
+	back     key.Binding
+	close    key.Binding
+	pageUp   key.Binding
+	pageDown key.Binding
+}
+
+var diffKeys = diffKeyMap{
+	up:       key.NewBinding(key.WithKeys("up", "k")),
+	down:     key.NewBinding(key.WithKeys("down", "j")),
+	view:     key.NewBinding(key.WithKeys("enter", "right")),
+	back:     key.NewBinding(key.WithKeys("esc", "left")),
+	close:    key.NewBinding(key.WithKeys("esc")),
+	pageUp:   key.NewBinding(key.WithKeys("pgup")),
+	pageDown: key.NewBinding(key.WithKeys("pgdown")),
+}
+
 // switcherKeyMap holds the agent list's keys while its caret is on a row.
 type switcherKeyMap struct {
 	down    key.Binding

@@ -205,6 +205,14 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		return &struct{ Body []serverapi.RewindCheckpoint }{Body: ls.agent.RewindCheckpoints()}, nil
 	})
 
+	huma.Get(api, "/v1/sessions/{id}/diff", func(ctx context.Context, input *clearInput) (*struct{ Body serverapi.WorkspaceDiff }, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		return &struct{ Body serverapi.WorkspaceDiff }{Body: ls.agent.WorkspaceDiff(ctx)}, nil
+	})
+
 	huma.Get(api, "/v1/sessions/{id}/review-denials", func(ctx context.Context, input *clearInput) (*struct{ Body []serverapi.ReviewDenial }, error) {
 		ls, err := s.liveOnly(input.Id)
 		if err != nil {

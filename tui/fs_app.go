@@ -2296,7 +2296,6 @@ func (m FSModel) landShellResult(msg shellResultMsg) (tea.Model, tea.Cmd) {
 // readOnlySlashCommands never mutate session state, so they run mid-turn instead of queueing.
 var readOnlySlashCommands = map[string]bool{
 	"help":    true,
-	"diff":    true,
 	"version": true,
 	"recap":   true,
 }
@@ -2650,6 +2649,10 @@ func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 	case name == "skills" && args == "":
 		m.openSurface(newSkillsSurface(m.ctx, m.agent))
 		return m, nil, true
+	case name == "diff":
+		d := newDiffSurface(m.ctx, m.agent)
+		m.openSurface(d)
+		return m, d.open(), true
 	case name == "agents" && args == "":
 		model, cmd := m.openAgentCenter()
 		return model, cmd, true

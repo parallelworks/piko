@@ -554,6 +554,7 @@ func TestFSOverlayCommandsOpenMidTurn(t *testing.T) {
 		"/permissions": {"*tui.permissionsSurface", "Allow"},
 		"/mcp":         {surface: "*tui.mcpSurface"},
 		"/hooks":       {surface: "*tui.hooksSurface"},
+		"/diff":        {surface: "*tui.diffSurface"},
 	} {
 		agent := &stubAgent{mode: "accept-edits"}
 		m := workingFS(t, agent)

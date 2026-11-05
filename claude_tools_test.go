@@ -430,9 +430,6 @@ func TestClaudeUsesNativeCommandControls(t *testing.T) {
 	}
 	for _, name := range []string{"status", "recap", "diff", "version", "settings", "agents", "hooks", "mcp", "tasks", "skills"} {
 		require.Contains(t, commands, name)
-		if name == "diff" {
-			continue
-		}
 		output, err := a.HandleSlashCommand(t.Context(), name, "")
 		require.NoError(t, err, "/%s", name)
 		require.NotEmpty(t, output, "/%s", name)

@@ -49,6 +49,11 @@ func (c *childRunner) ApproveReviewDenial(context.Context, string) error {
 	return errors.New("/approve is only available from the main session")
 }
 
+// WorkspaceDiff is the root's, as only the main session keeps checkpoints.
+func (c *childRunner) WorkspaceDiff(ctx context.Context) (serverapi.WorkspaceDiff, error) {
+	return c.root.WorkspaceDiff(ctx)
+}
+
 // PermissionRules are the root's, which a child's /permissions edits.
 func (c *childRunner) PermissionRules() (serverapi.PermissionRules, error) {
 	return c.root.PermissionRules()

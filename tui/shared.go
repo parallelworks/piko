@@ -180,6 +180,7 @@ type AgentRunner interface {
 	ShellService
 	SkillsService
 	PermissionsService
+	DiffService
 	// MCPPromptCommands returns palette entries for connected servers' prompts.
 	MCPPromptCommands() []SlashCommandInfo
 	// ResolveMCPPrompt renders the MCP prompt behind /mcp__<server>__<prompt>
@@ -360,6 +361,11 @@ type SkillsService interface {
 // PermissionsService is the part of AgentRunner the Permissions panel reads its rules from.
 type PermissionsService interface {
 	PermissionRules() (serverapi.PermissionRules, error)
+}
+
+// DiffService is the part of AgentRunner the /diff panel reads.
+type DiffService interface {
+	WorkspaceDiff(ctx context.Context) (serverapi.WorkspaceDiff, error)
 }
 
 // /plan's answer leaves one of five things for the window to do, crossing from

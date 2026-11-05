@@ -486,6 +486,34 @@ func TestRenderWriteFileDiffTruncates(t *testing.T) {
 	}
 }
 
+func TestRenderWriteFileDiffWrapsLongLinesWithinTheCap(t *testing.T) {
+	long := strings.Repeat("x", 100)
+	lines := make([]string, maxWriteDiffLines)
+	for i := range lines {
+		lines[i] = long
+	}
+	got := strings.Split(ansi.Strip(renderEditDiff("WriteFile", writeArgs(t, "a.txt", strings.Join(lines, "\n")), 80, 0)), "\n")
+	// 80 columns less the indent and the " 1  " gutter leave 72 a row.
+	if want := []string{resultIndent + " 1  " + long[:72], resultIndent + "    " + long[72:]}; !slices.Equal(got[:2], want) {
+		t.Errorf("first rows = %q, want %q", got[:2], want)
+	}
+	if len(got) != maxWriteDiffLines+1 || !strings.Contains(got[len(got)-1], "+50 more lines") {
+		t.Errorf("got %d rows ending %q, want %d ending +50 more lines", len(got), got[len(got)-1], maxWriteDiffLines+1)
+	}
+}
+
+func TestWrappedDiffRowsKeepTheirColors(t *testing.T) {
+	fg := []string{"#111111", "#111111", "#111111", "#222222", "#222222", "#222222"}
+	mask := []bool{false, false, false, true, true, true}
+	style := func(hex string, changed bool) lipgloss.Style {
+		return lipgloss.NewStyle().Foreground(lipgloss.Color(hex)).Underline(changed)
+	}
+	want := []string{style("#111111", false).Render("abc"), style("#222222", true).Render("def")}
+	if got := wrapStyled("abcdef", 3, fg, mask, style); !slices.Equal(got, want) {
+		t.Errorf("rows = %q, want %q", got, want)
+	}
+}
+
 func TestCapDiffLines(t *testing.T) {
 	cases := []struct {
 		in      string

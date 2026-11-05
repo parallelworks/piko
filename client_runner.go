@@ -1216,6 +1216,10 @@ func (r *ClientRunner) RewindCheckpoints() []serverapi.RewindCheckpoint {
 	return checkpoints
 }
 
+func (r *ClientRunner) WorkspaceDiff(ctx context.Context) (serverapi.WorkspaceDiff, error) {
+	return r.conn.workspaceDiff(ctx, r.currentSession())
+}
+
 func (r *ClientRunner) ReviewDenials() []serverapi.ReviewDenial {
 	denials, err := r.conn.reviewDenials(r.ctx, r.currentSession())
 	if err != nil {

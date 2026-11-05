@@ -27,6 +27,7 @@ var (
 	slashCmdStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Bold(true)
 	shellPrefixStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("5")).Bold(true) // magenta ! shell prompt
 	successStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
+	removedStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
 	goalStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("6")) // teal — a goal still working
 	plainStyle       = lipgloss.NewStyle()                                 // identity: for pre-styled notice lines
 
