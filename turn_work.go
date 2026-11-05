@@ -137,20 +137,6 @@ func (w *turnWork) updateInflight(input, output int64) {
 	w.inflightIn, w.inflightOut = input, output
 }
 
-func (a *Agent) goalUsageSnapshot() (input, output int64) {
-	work := a.currentWork.Load()
-	if work != nil {
-		work.mu.Lock()
-		defer work.mu.Unlock()
-	}
-	input, output, _ = a.usage.snapshot()
-	if work != nil {
-		input += work.inflightIn
-		output += work.inflightOut
-	}
-	return
-}
-
 func (w *turnWork) budgetMessage() string {
 	for current := w; current != nil; current = current.parent {
 		if reason := current.tokenMessage(); reason != "" {

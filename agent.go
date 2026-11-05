@@ -3839,10 +3839,20 @@ func (a *Agent) UsageStatusLine() string {
 	return a.usage.StatusLine()
 }
 
-// UsageTokens returns cumulative input and output token counts.
-func (a *Agent) UsageTokens() (int64, int64) {
-	in, out, _ := a.usage.snapshot()
-	return in, out
+// UsageTokens returns cumulative input and output token counts. A Claude Code exchange records
+// its usage only when it ends, which can be a whole turn later, so its running count is added.
+func (a *Agent) UsageTokens() (input, output int64) {
+	work := a.currentWork.Load()
+	if work != nil {
+		work.mu.Lock()
+		defer work.mu.Unlock()
+	}
+	input, output, _ = a.usage.snapshot()
+	if work != nil {
+		input += work.inflightIn
+		output += work.inflightOut
+	}
+	return input, output
 }
 
 // ensureModelMetadata resolves per-model pricing and capabilities once per
