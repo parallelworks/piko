@@ -84,13 +84,21 @@ type Engine struct {
 // SetOffline keeps this engine's shell off the network.
 func (e *Engine) SetOffline(offline bool) { e.offline.Store(offline) }
 
-// AutoReview reports whether the automatic reviewer, not a person, answers this engine's confirmations now.
+// AutoReview reports whether the automatic reviewer, not a person, answers this engine's confirmations now, a narrowed child's included.
 func (e *Engine) AutoReview() bool {
-	mode := e.Mode()
-	if e.remoteTurn.Load() {
-		mode = Clamp(mode, e.RemoteCeiling())
+	return e.sessionModeFor(e.remoteTurn.Load(), e.RemoteCeiling()) == ModeAuto && !e.planGated()
+}
+
+// SessionBypass reports whether this engine's session asks no one now, so a narrowed child keeps its refusals but skips its confirmations.
+func (e *Engine) SessionBypass() bool {
+	return e.sessionModeFor(e.remoteTurn.Load(), e.RemoteCeiling()) == ModeBypass && !e.planGated()
+}
+
+func (e *Engine) sessionModeFor(remote bool, ceiling Mode) Mode {
+	if remote {
+		return Clamp(e.SessionMode(), ceiling)
 	}
-	return mode == ModeAuto
+	return e.SessionMode()
 }
 
 // SetRemoteCeiling caps what a remote turn on this engine may drive.
@@ -262,6 +270,14 @@ func (e *Engine) DecideForOrigin(tool string, args json.RawMessage, remote bool,
 }
 
 func (e *Engine) decide(tool string, args json.RawMessage, remote bool, ceiling Mode) Decision {
+	d := e.decideInMode(tool, args, remote, ceiling)
+	if d.Allow && d.NeedsConfirm && !e.planGated() && e.sessionModeFor(remote, ceiling) == ModeBypass {
+		return Decision{Allow: true}
+	}
+	return d
+}
+
+func (e *Engine) decideInMode(tool string, args json.RawMessage, remote bool, ceiling Mode) Decision {
 	rules := e.ruleSet()
 	// A deny rule outranks every mode, bypass included, and every allow rule or grant.
 	if reason, ok := rules.deny.Denies(tool, args); ok {

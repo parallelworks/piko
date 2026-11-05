@@ -212,8 +212,58 @@ func TestAutoReviewFollowsTheClampedMode(t *testing.T) {
 
 	child := NewEngine(ModeAcceptEdits, nil)
 	child.Follow(NewEngine(ModeAuto, nil), ModeAcceptEdits)
-	if child.AutoReview() {
-		t.Error("a child capped at accept-edits goes to a person")
+	if !child.AutoReview() {
+		t.Error("a child capped at accept-edits under an auto session is reviewed automatically")
+	}
+
+	session := NewEngine(ModeAuto, nil)
+	readOnly := NewEngine(ModeReadOnly, nil)
+	readOnly.Follow(session, ModeReadOnly)
+	if !readOnly.AutoReview() {
+		t.Error("a read-only child of an auto session is reviewed automatically")
+	}
+	readOnly.SetRemoteTurn(true)
+	if readOnly.AutoReview() {
+		t.Error("a read-only child of a remote turn under the default accept-edits ceiling goes to a person")
+	}
+	readOnly.SetRemoteTurn(false)
+	session.SetMode(ModeAcceptEdits)
+	if readOnly.AutoReview() {
+		t.Error("a read-only child of an accept-edits session goes to a person")
+	}
+
+	planned := NewEngine(ModeReadOnly, nil)
+	planner := NewEngine(ModeAuto, nil)
+	planner.Follow(NewEngine(ModeAuto, nil), ModePlan)
+	planned.Follow(planner, ModeReadOnly)
+	if planned.AutoReview() {
+		t.Error("a read-only child under a plan-gated parent goes to a person")
+	}
+}
+
+// As in Claude Code, a child of a bypass session asks no one, while its own mode still refuses what it refuses.
+func TestBypassSessionChildAsksNoOne(t *testing.T) {
+	session := NewEngine(ModeBypass, nil)
+	edits := NewEngine(ModeAcceptEdits, nil)
+	edits.Follow(session, ModeAcceptEdits)
+	readOnly := NewEngine(ModeReadOnly, nil)
+	readOnly.Follow(session, ModeReadOnly)
+	push := json.RawMessage(`{"command":"git push"}`)
+	for name, d := range map[string]Decision{
+		"accept-edits shell":           edits.Decide("Bash", push),
+		"accept-edits MCP tool":        edits.Decide("mcp__example__tool", json.RawMessage(`{}`)),
+		"read-only unrecognized shell": readOnly.Decide("Bash", json.RawMessage(`{"command":"pnpm run deploy"}`)),
+	} {
+		if !d.Allow || d.NeedsConfirm {
+			t.Errorf("%s under a bypass session = %+v, want allowed without asking", name, d)
+		}
+	}
+	if d := readOnly.Decide("EditFile", json.RawMessage(`{"file_path":"x"}`)); d.Allow {
+		t.Error("a read-only child of a bypass session may edit")
+	}
+	edits.SetRemoteTurn(true)
+	if d := edits.Decide("Bash", push); !d.NeedsConfirm || edits.SessionBypass() {
+		t.Errorf("a remote turn under the default accept-edits ceiling asks a person, got %+v", d)
 	}
 }
 

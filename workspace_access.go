@@ -99,8 +99,8 @@ func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs js
 			ceiling := w.engine.RemoteCeiling()
 			mode, session = permissions.Clamp(mode, ceiling), permissions.Clamp(session, ceiling)
 		}
-		// A read-only child of a bypass session reads anywhere its root can, but a write would widen a deliberately narrowed child.
-		if mode == permissions.ModeBypass || (kind == accessRead && session == permissions.ModeBypass) {
+		// A child of a bypass session asks no one, but a read-only child still never writes.
+		if mode == permissions.ModeBypass || (session == permissions.ModeBypass && (kind == accessRead || mode != permissions.ModeReadOnly)) {
 			return "", nil
 		}
 		// Auto mode reads anywhere unreviewed, its narrowed children too; where the data goes next is what the reviewer judges.

@@ -172,6 +172,8 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	}
 
 	skipValidation := args.DangerouslyDisableSandbox != nil && *args.DangerouslyDisableSandbox && mode == permissions.ModeBypass
+	// A child of a bypass session still validates in its own mode, so its refusals stand, but it asks no one.
+	bypass := mode == permissions.ModeBypass || t.engine.SessionBypass()
 
 	// At most one confirmation: destructive/out-of-workspace from the classifier, or from the engine (every non-allowlisted shell command in accept-edits, and a command read-only or plan mode can't recognize as read-only).
 	needConfirm := false
@@ -183,7 +185,7 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 				validation.Reason, mode), nil
 		}
 
-		destructive := validation.Risk == permissions.BashRiskDestructive && mode != permissions.ModeBypass
+		destructive := validation.Risk == permissions.BashRiskDestructive && !bypass
 		configReason := ""
 		if !destructive {
 			configReason = protectedConfigWrite(t.engine, validation, args.Command, t.workspace, workdir)
@@ -194,24 +196,16 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		// Ahead of the case an allow rule can lift.
 		case configReason != "":
 			needConfirm, reason = true, configReason
-		case outsideWorkspace != nil && mode != permissions.ModeBypass:
+		case outsideWorkspace != nil && !bypass:
 			needConfirm, reason = true, "command runs outside the workspace"
-		case len(args.Env) > 0 && mode != permissions.ModeBypass:
+		case len(args.Env) > 0 && !bypass:
 			// Overrides can change executables through PATH or load startup code through BASH_ENV.
 			needConfirm, reason = true, "shell command with environment overrides"
-		case validation.NeedsConfirm:
+		case validation.NeedsConfirm && !bypass:
 			needConfirm, reason = true, validation.ConfirmReason
 		default:
 			if d := t.engine.Decide("Bash", rawArgs); d.NeedsConfirm {
-				// A read-only child still validates against its own mode above, so
-				// recognized mutations remain blocked. The local session's bypass
-				// mode only suppresses read-only's fallback prompt for commands it
-				// cannot classify, matching outside-workspace reads by Explore;
-				// accept-edits confirms every shell command by rule, not by
-				// classification, so its prompt stands.
-				if mode != permissions.ModeReadOnly || t.engine.RemoteTurn() || t.engine.PlanGated() || t.engine.SessionMode() != permissions.ModeBypass {
-					needConfirm, reason = true, d.Reason
-				}
+				needConfirm, reason = true, d.Reason
 			}
 		}
 		if needConfirm && args.Workdir != "" {

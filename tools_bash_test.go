@@ -150,7 +150,7 @@ func TestBashBypassNeverPrompts(t *testing.T) {
 }
 
 // A read-only subagent keeps its mutation ceiling under a bypass session, but
-// commands the read-only classifier cannot prove safe no longer ask for approval.
+// asks for nothing: not a command its classifier can't prove safe, nor one in another directory.
 func TestBashReadOnlyChildInheritsBypassPrompts(t *testing.T) {
 	root := permissions.NewEngine(permissions.ModeBypass, nil)
 	child := permissions.NewEngine(permissions.ModeReadOnly, nil)
@@ -174,6 +174,19 @@ func TestBashReadOnlyChildInheritsBypassPrompts(t *testing.T) {
 		t.Fatalf("bypass session prompted its read-only child: prompted=%v result=%q", prompted, result)
 	}
 
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "notes.txt"), []byte("a\nb\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args, _ = json.Marshal(bashArgs{Command: "wc -l notes.txt", Workdir: outside})
+	result, err = tool.Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prompted || !strings.Contains(result, "2") {
+		t.Fatalf("bypass session's read-only child in another directory: prompted=%v result=%q", prompted, result)
+	}
+
 	args, _ = json.Marshal(bashArgs{Command: "git commit -am wip"})
 	result, err = tool.Execute(t.Context(), args)
 	if err != nil {
@@ -184,6 +197,52 @@ func TestBashReadOnlyChildInheritsBypassPrompts(t *testing.T) {
 	}
 	if !strings.Contains(result, "blocked") {
 		t.Fatalf("read-only child did not block a mutation under bypass: %q", result)
+	}
+}
+
+// An auto session's reviewer answers its read-only child's prompts, such as a read in another worktree, while mutations stay blocked.
+func TestBashReadOnlyChildOfAutoSessionIsReviewed(t *testing.T) {
+	root := permissions.NewEngine(permissions.ModeAuto, nil)
+	child := permissions.NewEngine(permissions.ModeReadOnly, nil)
+	child.Follow(root, permissions.ModeReadOnly)
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "notes.txt"), []byte("a\nb\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var reviewed []reviewRequest
+	prompted := false
+	tool := &BashTool{
+		workspace: t.TempDir(),
+		engine:    child,
+		review: &autoReviewer{engine: child, review: func(_ context.Context, req reviewRequest) reviewVerdict {
+			reviewed = append(reviewed, req)
+			return reviewVerdict{allowed: true}
+		}},
+		ConfirmDangerous: func(context.Context, string, string, string) ConfirmResult {
+			prompted = true
+			return ConfirmResult{}
+		},
+	}
+
+	args, _ := json.Marshal(bashArgs{Command: "wc -l notes.txt", Workdir: outside})
+	result, err := tool.Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prompted || len(reviewed) != 1 || !strings.HasPrefix(reviewed[0].Reason, "command runs outside the workspace") {
+		t.Fatalf("auto session's read-only child: prompted=%v reviewed=%+v", prompted, reviewed)
+	}
+	if !strings.Contains(result, "2") {
+		t.Fatalf("reviewed command did not run: %q", result)
+	}
+
+	args, _ = json.Marshal(bashArgs{Command: "git commit -am wip"})
+	result, err = tool.Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prompted || len(reviewed) != 1 || !strings.Contains(result, "blocked") {
+		t.Fatalf("read-only child's mutation reached a confirmation: prompted=%v reviewed=%d result=%q", prompted, len(reviewed), result)
 	}
 }
 
@@ -213,9 +272,8 @@ func TestBashRemoteTurnValidatesAtTheCeiling(t *testing.T) {
 	}
 }
 
-// Accept-edits confirms every shell command by rule, so a bypass session above
-// it does not turn that confirmation off.
-func TestBashAcceptEditsChildStillPromptsUnderBypass(t *testing.T) {
+// As in Claude Code, an accept-edits child of a bypass session asks no one, while what accept-edits blocks stays blocked.
+func TestBashAcceptEditsChildOfBypassSessionAsksNoOne(t *testing.T) {
 	root := permissions.NewEngine(permissions.ModeBypass, nil)
 	child := permissions.NewEngine(permissions.ModeAcceptEdits, nil)
 	child.Follow(root, permissions.ModeAcceptEdits)
@@ -229,12 +287,22 @@ func TestBashAcceptEditsChildStillPromptsUnderBypass(t *testing.T) {
 		},
 	}
 
-	args, _ := json.Marshal(bashArgs{Command: "git push origin HEAD"})
-	_, err := tool.Execute(t.Context(), args)
-	if !prompted {
-		t.Fatal("accept-edits child ran a shell command without confirmation")
+	args, _ := json.Marshal(bashArgs{Command: "printf made > made.txt", Env: map[string]string{"PW_TEST": "1"}})
+	result, err := tool.Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
 	}
-	declined(t, err)
+	if prompted {
+		t.Fatal("bypass session prompted its accept-edits child")
+	}
+	if _, statErr := os.Stat(filepath.Join(tool.workspace, "made.txt")); statErr != nil {
+		t.Fatalf("command did not run: %q, %v", result, statErr)
+	}
+
+	args, _ = json.Marshal(bashArgs{Command: "sudo true"})
+	if result, err = tool.Execute(t.Context(), args); err != nil || prompted || !strings.Contains(result, "blocked") {
+		t.Fatalf("sudo from an accept-edits child = %q, %v, prompted=%v; want it blocked", result, err, prompted)
+	}
 }
 
 // An allowlisted command is pre-approved and must not prompt in accept-edits.

@@ -131,6 +131,14 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 			t.Fatal("a bypass root widened its read-only child to outside writes")
 		}
 	})
+	t.Run("accept-edits child of a bypass session writes without asking", func(t *testing.T) {
+		child := permissions.NewEngine(permissions.ModeAcceptEdits, nil)
+		child.Follow(permissions.NewEngine(permissions.ModeBypass, nil), permissions.ModeAcceptEdits)
+		w := testAccess(child, nil)
+		if deny, ok := write(w); !ok {
+			t.Fatalf("write refused: %s", deny)
+		}
+	})
 	t.Run("read-only child of an auto session reads but does not write", func(t *testing.T) {
 		child := permissions.NewEngine(permissions.ModeReadOnly, nil)
 		child.Follow(permissions.NewEngine(permissions.ModeAuto, nil), permissions.ModeReadOnly)
