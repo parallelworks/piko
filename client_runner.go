@@ -1141,14 +1141,14 @@ func (r *ClientRunner) ForkSavedSession(id string) (string, error) {
 	return out.Id, err
 }
 
-func (r *ClientRunner) AgentsGrouping() string { return settings.LoadCode().AgentsGrouping }
+func (r *ClientRunner) AgentsGrouping() string { return userLevelSettings().AgentsGrouping }
 
 func (r *ClientRunner) SetAgentsGrouping(grouping string) {
 	r.warnUnsaved(settings.SaveCodeAgentsGrouping(grouping))
 }
 
 func (r *ClientRunner) AgentsKeymap() map[string][]string {
-	return settings.LoadCode().AgentsKeymap
+	return userLevelSettings().AgentsKeymap
 }
 
 func (r *ClientRunner) NewSession(workspace string, worktree bool) (tui.SessionInfo, error) {

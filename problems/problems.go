@@ -26,6 +26,7 @@ var (
 	ClaudeLoginFinished    = define("claude_login_finished", http.StatusConflict, "Claude Code sign-in finished", "This sign-in has finished. Refresh the accounts or start sign-in again.")
 	ClaudeSignInRequired   = define("claude_sign_in_required", http.StatusConflict, "Claude Code not signed in", "The Claude Code account is not signed in on this computer. Sign in to it from the Claude Code accounts, or with /claude-code in pw code there.")
 	ClaudeDisabled         = define("claude_disabled", http.StatusForbidden, "Claude Code disabled", "The organization disabled Claude Code through managed settings. Use an approved platform or inference endpoint model.")
+	OrgManaged             = define("org_managed", http.StatusForbidden, "Set by your organization", "Your organization sets this for its members, so it can't be changed here. An organization admin changes it on the organization's pw code page.")
 	AboveRemoteCeiling     = define("above_remote_ceiling", http.StatusForbidden, "Above the remote permission ceiling",
 		"The session runs, or would run, with permissions wider than a remote origin may drive. Continue it on the machine hosting it.")
 	RemoteControlOff = define("remote_control_off", http.StatusForbidden, "Remote control off",

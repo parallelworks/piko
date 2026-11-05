@@ -2,9 +2,6 @@ package code
 
 import (
 	"net/http"
-	"net/http/httptest"
-	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
@@ -13,25 +10,13 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func orgSettingsServer(t *testing.T, status int, body string) *parallelworks.Client {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/code/settings" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(body))
-	}))
-	t.Cleanup(srv.Close)
-	return parallelworks.NewClient(srv.URL)
-}
-
 func announcementAtLaunch(t *testing.T, sdk *parallelworks.Client, own ...string) tui.AnnouncementMsg {
 	t.Helper()
-	orgName, org := fetchOrgSettings(t.Context(), sdk)
-	return launchAnnouncement(settings.CodeSettings{Announcements: own}, orgName, org)
+	resetOrgSettings(t)
+	orgLayer.fetch(t.Context(), sdk)
+	s := settings.CodeSettings{Announcements: own}
+	orgLayer.apply(&s)
+	return launchAnnouncement(s, orgLayer.creditFor("announcements"))
 }
 
 func TestTheOrganizationsAnnouncementsReplaceTheUsersOwn(t *testing.T) {
@@ -62,21 +47,4 @@ func TestBlankAnnouncementsNeverShow(t *testing.T) {
 func TestOneOfSeveralAnnouncementsShows(t *testing.T) {
 	sdk := orgSettingsServer(t, http.StatusOK, `{"organizationDisplayName":"Acme Corp","settings":{"announcements":["one","two"]}}`)
 	assert.Contains(t, []string{"one", "two"}, announcementAtLaunch(t, sdk).Text)
-}
-
-func TestEveryOrgSettingIsAPwCodeSetting(t *testing.T) {
-	keys := map[string]reflect.Type{}
-	for f := range reflect.TypeFor[settings.CodeSettings]().Fields() {
-		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		keys[name] = f.Type
-	}
-	for f := range reflect.TypeFor[parallelworks.OrgCodeSettings]().Fields() {
-		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		own, ok := keys[name]
-		if !ok {
-			t.Errorf("organizations set %q, which pw code's settings don't have, so it never applies", name)
-			continue
-		}
-		assert.Equal(t, own, f.Type, "organizations set %q as a different type than pw code's settings hold it", name)
-	}
 }

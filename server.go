@@ -516,6 +516,8 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if err != nil {
 		return nil, err
 	}
+	client := s.sdkClient()
+	orgLayer.refresh(s.ctx, client)
 	// Workspace trust is a stdin prompt in the CLI; the daemon has no stdin, so
 	// it takes the non-TTY stance: not-yet-trusted workspace settings and
 	// definitions stay unloaded until an interactive run approves them.
@@ -547,7 +549,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	}
 
 	if resumeSession == nil && req.ClaudeAccount == "" {
-		req.ClaudeAccount = settings.LoadCode().ClaudeAccount
+		req.ClaudeAccount = userLevelSettings().ClaudeAccount
 	}
 	if req.Backend != "" && req.Backend != "native" && req.Backend != "claude-code" {
 		return nil, invalid(problems.ModelInvalid, "unknown backend %q", req.Backend)
@@ -805,7 +807,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		ClaudeAccount:          req.ClaudeAccount,
 		ClaudeModels:           &s.claudeModels,
 		ClaudeUsage:            s.claudeUsage,
-		Client:                 s.sdkClient(),
+		Client:                 client,
 		Model:                  model,
 		Effort:                 effort,
 		Allocation:             allocation,

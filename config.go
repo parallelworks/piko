@@ -97,7 +97,8 @@ func settingsLayers(workspace string) []settingsLayer {
 // layers. MCP servers are also read from the cross-tool standard <workspace>/.mcp.json.
 // Workspace layers apply only after the user approved their exact content: a
 // cloned repo must not silently set the permission mode, pre-approve tools, or
-// add MCP servers. The launch prompt records the answer.
+// add MCP servers. The launch prompt records the answer. The organization's
+// settings apply over all of them.
 func LoadSettings(workspace string) settings.CodeSettings {
 	// WorkspaceSettingsTrust is user-level and deliberately dropped by the
 	// workspace merge, so read trust from the full user settings, not from the
@@ -130,7 +131,15 @@ func LoadSettings(workspace string) settings.CodeSettings {
 	}
 	base.ClaudeAccount = user.ClaudeAccount
 	base.DisableClaudeCode = user.DisableClaudeCode
+	orgLayer.apply(&base)
 	return base
+}
+
+// userLevelSettings is the user's own settings with the organization's over them, for keys no workspace file sets.
+func userLevelSettings() settings.CodeSettings {
+	s := settings.LoadCode()
+	orgLayer.apply(&s)
+	return s
 }
 
 // ruleKinds is the order rules are read and listed in.

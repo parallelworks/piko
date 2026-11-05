@@ -15,7 +15,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -185,7 +184,7 @@ func (s *appServer) registerModelRoutes(api huma.API) {
 		}
 		account := in.Account
 		if account == "" {
-			account = settings.LoadCode().ClaudeAccount
+			account = userLevelSettings().ClaudeAccount
 		}
 		cfg, err := claudeAccountConfig(s.sdkClient(), account, false)
 		if err != nil {

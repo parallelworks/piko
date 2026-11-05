@@ -319,6 +319,9 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 	if remote && p.RemoteControl != nil {
 		return errRemoteControlLocal
 	}
+	if p.Attribution != nil && orgLayer.sets("includeCoAuthoredBy") {
+		return problems.OrgManaged.New("Your organization sets the Co-authored-by trailer.")
+	}
 	if p.PermissionMode != nil {
 		mode, ok := permissions.ParseMode(*p.PermissionMode)
 		if !ok {

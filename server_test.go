@@ -1863,6 +1863,19 @@ func TestCreateSessionUsesFreshSDKClient(t *testing.T) {
 	}
 }
 
+func TestCreateSessionTakesTheOrganizationsAttribution(t *testing.T) {
+	s, _ := newTestServer(t)
+	org := orgSettingsServer(t, http.StatusOK, `{"settings":{"includeCoAuthoredBy":false}}`)
+	s.newClient = func() (*parallelworks.Client, error) { return org, nil }
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ls.agent.AttributionEnabled() {
+		t.Error("the organization turned the co-authored-by trailer off, but the session kept it")
+	}
+}
+
 // A transcript whose header records no workspace is adoptable by naming one on
 // the message, and the header then records it so the next adoption needs
 // nothing; a header that already names one wins over the request.

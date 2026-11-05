@@ -1161,8 +1161,10 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 	}
 	defer runner.Close()
 	go func() {
-		orgName, org := fetchOrgSettings(ctx, sdkClient)
-		if msg := launchAnnouncement(cfgSettings, orgName, org); msg.Text != "" {
+		orgLayer.fetch(ctx, sdkClient)
+		s := cfgSettings
+		orgLayer.apply(&s)
+		if msg := launchAnnouncement(s, orgLayer.creditFor("announcements")); msg.Text != "" {
 			runner.sendUI(msg)
 		}
 	}()

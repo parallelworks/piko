@@ -384,7 +384,7 @@ func (r *ClientRunner) ClaudeAccount() string {
 	}
 	r.mu.Unlock()
 	if name == "" && !r.Remote() {
-		name = settings.LoadCode().ClaudeAccount
+		name = userLevelSettings().ClaudeAccount
 	}
 	return claudecode.AccountName(name)
 }
