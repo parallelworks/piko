@@ -219,7 +219,7 @@ func renderWith(r *glamour.TermRenderer, content string, width int) string {
 	if r == nil {
 		return content
 	}
-	rendered, err := r.Render(wrapFencedCode(escapeRawHTML(unicodeMath(content)), width))
+	rendered, err := r.Render(wrapFencedCode(labelBareFences(escapeRawHTML(unicodeMath(content))), width))
 	if err != nil {
 		return content
 	}
@@ -237,6 +237,33 @@ func renderWith(r *glamour.TermRenderer, content string, width int) string {
 
 var autolinkStart = regexp.MustCompile(`^<(?:[A-Za-z][A-Za-z0-9+.-]*:[^<>\s]*|[^<>\s]+@[^<>\s]+)>`)
 
+// fenceInfo reports whether line is a code fence marker, and the info string after it.
+func fenceInfo(line string) (string, bool) {
+	trimmed := strings.TrimLeft(line, " \t")
+	if !strings.HasPrefix(trimmed, "```") && !strings.HasPrefix(trimmed, "~~~") {
+		return "", false
+	}
+	return strings.TrimSpace(strings.TrimLeft(trimmed, trimmed[:1])), true
+}
+
+// labelBareFences marks unlabeled fenced code as plain text: given no language,
+// chroma guesses one from the content and colors prose or program output as code.
+func labelBareFences(content string) string {
+	lines := strings.Split(content, "\n")
+	inFence := false
+	for i, line := range lines {
+		info, ok := fenceInfo(line)
+		if !ok {
+			continue
+		}
+		if !inFence && info == "" {
+			lines[i] = strings.TrimRight(line, " \t") + "text"
+		}
+		inFence = !inFence
+	}
+	return strings.Join(lines, "\n")
+}
+
 // mapFencedLines rewrites each line with fn, which is told whether the line
 // sits inside a fenced code block. Fence markers themselves pass through.
 func mapFencedLines(content string, fn func(line string, inFence bool) string) string {
@@ -244,8 +271,7 @@ func mapFencedLines(content string, fn func(line string, inFence bool) string) s
 	inFence := false
 	lines := strings.Split(content, "\n")
 	for i, line := range lines {
-		trimmed := strings.TrimLeft(line, " \t")
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+		if _, ok := fenceInfo(line); ok {
 			inFence = !inFence
 			b.WriteString(line)
 		} else {

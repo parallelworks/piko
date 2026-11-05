@@ -160,6 +160,36 @@ func TestRenderAssistantWrapsOpenFence(t *testing.T) {
 	}
 }
 
+func TestLabelBareFences(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		{"bare", "```\nx\n```", "```text\nx\n```"},
+		{"labeled", "```go\nx\n```", "```go\nx\n```"},
+		{"tilde", "~~~\nx\n~~~", "~~~text\nx\n~~~"},
+		{"trailing-space", "```  \nx\n```", "```text\nx\n```"},
+		{"indented", "  ```\n  x\n  ```", "  ```text\n  x\n  ```"},
+		{"second-block", "```go\nx\n```\n\n```\ny\n```", "```go\nx\n```\n\n```text\ny\n```"},
+	}
+	for _, c := range cases {
+		if got := labelBareFences(c.in); got != c.want {
+			t.Errorf("%s: labelBareFences(%q) = %q, want %q", c.name, c.in, got, c.want)
+		}
+	}
+}
+
+// Chroma guesses a language for an unlabeled block; for prose it picked GDScript,
+// boxing the bullet in red as an error and coloring from the apostrophe as a string.
+func TestRenderMarkdownBareFenceIsPlain(t *testing.T) {
+	resetMarkdownCache(t)
+	const line = "● I'll guard the parse and return the error."
+	out := RenderMarkdown("```\n> add error handling to the config loader\n\n"+line+"\n```", 80)
+	if !strings.Contains(out, line) {
+		t.Errorf("the line was split into highlighted tokens: %q", out)
+	}
+	if strings.Contains(out, "\x1b[48;") {
+		t.Errorf("part of the block got a background color: %q", out)
+	}
+}
+
 func TestEscapeRawHTML(t *testing.T) {
 	cases := []struct{ name, in, want string }{
 		{"tag", "a <placeholder> b", `a \<placeholder> b`},
