@@ -119,6 +119,19 @@ type appServer struct {
 	// requestShutdown is set by serve; POST /v1/shutdown triggers it.
 	requestShutdown context.CancelFunc
 
+	// handoff is set while this daemon hands its sessions to a successor
+	// started from an updated binary.
+	handoff atomic.Pointer[daemonHandoff]
+	// handingOver is set from the moment a successor is started until a
+	// handoff fails, so this daemon stops reading as one to replace.
+	handingOver atomic.Bool
+	// handoffRefused is the binary a successor failed to start from; the
+	// handoff waits for the next update rather than retrying it.
+	handoffRefused atomic.Pointer[os.FileInfo]
+	// peerRows caches each handing-over daemon's listing, so a burst of list
+	// refreshes reads it once.
+	peerRows peerRowCache
+
 	// lists tells /v1/events subscribers which sessions' listing changed.
 	lists listHub
 
@@ -190,6 +203,8 @@ type unloadedSession struct {
 	// terminalEnv is the local terminal that last drove it, so an adoption that
 	// reports none (a remote origin, pw code attach) keeps targeting it.
 	terminalEnv map[string]string
+	// selfWake is the session's self-paced loop, which only lives in memory.
+	selfWake *selfPacedWake
 	// sessionEnded records that SessionEnd fired at unload (a panic drop, not an
 	// idle eviction), so re-adoption runs SessionStart again instead of
 	// suppressing it as an idle gap.
@@ -265,10 +280,21 @@ func (s *appServer) daemonHealth() string {
 	if err != nil {
 		return serverapi.HealthExecutableDeleted
 	}
-	if !os.SameFile(s.execInfo, now) {
+	// A daemon that hands itself over is not one for a client to replace: a
+	// replacing client's stop would also stop the daemons still handing over to it.
+	if !os.SameFile(s.execInfo, now) && !s.handingOver.Load() && (!handoffSupported || s.refusedBinary()) {
 		return serverapi.HealthExecutableReplaced
 	}
 	return ""
+}
+
+// executableReplaced reports another binary at the path this daemon runs from.
+func (s *appServer) executableReplaced() bool {
+	if s.execPath == "" || s.execInfo == nil {
+		return false
+	}
+	now, err := os.Stat(s.execPath)
+	return err == nil && !os.SameFile(s.execInfo, now)
 }
 
 // beginCreate claims the right to build session id, waiting out any build
@@ -1045,6 +1071,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		savedCrons = resumeSession.Crons
 	}
 	schedules.bind(ls, savedCrons)
+	if unloaded {
+		schedules.restoreSelf(prev.selfWake)
+	}
 
 	// Re-adopting a session this daemon unloaded is not a new session: firing
 	// SessionStart again would run the user's hooks once per idle gap, against a
@@ -2575,6 +2604,21 @@ func (s *appServer) closePending(id string) {
 	}
 }
 
+// takePendingLocked detaches every parked watcher; the caller holds the server lock.
+func (s *appServer) takePendingLocked() map[string]map[chan serverapi.StreamEvent]int64 {
+	pending := s.pending
+	s.pending = map[string]map[chan serverapi.StreamEvent]int64{}
+	return pending
+}
+
+func closeParked(pending map[string]map[chan serverapi.StreamEvent]int64) {
+	for _, watchers := range pending {
+		for ch := range watchers {
+			close(ch)
+		}
+	}
+}
+
 // adoptPendingLocked moves watchers waiting on a session id onto the session
 // now hosting it. The caller holds the server lock.
 func (s *appServer) adoptPendingLocked(ls *liveSession) {
@@ -3000,6 +3044,23 @@ func (ls *liveSession) claimClose() bool {
 	return true
 }
 
+// unloadRecord is what an adoption needs that the transcript does not record.
+// Read live, not from what the session was built with: shift+tab, /clear,
+// /effort, and /allocation can all move these after it starts.
+func (ls *liveSession) unloadRecord() unloadedSession {
+	record := unloadedSession{
+		mode:          ls.agent.engine.Mode(),
+		effort:        ls.agent.Effort(),
+		allocation:    ls.agent.Allocation(),
+		remoteControl: ls.agent.RemoteControl(),
+		terminalEnv:   ls.agent.terminalEnv.get(),
+	}
+	if ls.schedules != nil {
+		_, record.selfWake = ls.schedules.list()
+	}
+	return record
+}
+
 // teardown releases everything the session holds; the caller has already won
 // claimClose.
 func (ls *liveSession) teardown(reason string) {
@@ -3054,16 +3115,9 @@ func (ls *liveSession) teardown(reason string) {
 		// would sit in s.unloaded for the daemon's life.
 		switch reason {
 		case reasonIdle, reasonPanic:
-			// Read live, not from what the session was built with: shift+tab, /clear,
-			// /effort, and /allocation can all move these after it starts.
-			ls.server.rememberUnload(ls.currentId(), unloadedSession{
-				mode:          ls.agent.engine.Mode(),
-				effort:        ls.agent.Effort(),
-				allocation:    ls.agent.Allocation(),
-				remoteControl: ls.agent.RemoteControl(),
-				terminalEnv:   ls.agent.terminalEnv.get(),
-				sessionEnded:  !internalUnload(reason),
-			})
+			record := ls.unloadRecord()
+			record.sessionEnded = !internalUnload(reason)
+			ls.server.rememberUnload(ls.currentId(), record)
 			// The header carries the same state across a daemon restart, which the
 			// in-memory record does not survive. Idle only: the session is settled
 			// then, while a panic or lease loss can leave writers unwinding — and a
@@ -3161,15 +3215,10 @@ func (s *appServer) shutdownAll(reason string) {
 	// Watchers parked on a session this daemon never adopted belong to no
 	// session, so nothing else would ever close them; their connections would
 	// outlive an in-process server.
-	pending := s.pending
-	s.pending = map[string]map[chan serverapi.StreamEvent]int64{}
+	pending := s.takePendingLocked()
 	s.mu.Unlock()
 	s.claudeLogins.close()
-	for _, watchers := range pending {
-		for ch := range watchers {
-			close(ch)
-		}
-	}
+	closeParked(pending)
 	// Each teardown waits on the session's hooks (up to 5s) and MCP subprocesses,
 	// and the caller is the in-flight shutdown request; serialized, a handful of
 	// sessions outlasts the client's wait for the socket to go away.

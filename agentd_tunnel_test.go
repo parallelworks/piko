@@ -105,6 +105,11 @@ func TestAgentdTunnelWantedOnlyWhileSomethingIsShared(t *testing.T) {
 	if want, _, _ := s.tunnel.wanted(); !want {
 		t.Fatal("an evicted session with remote control on is still shared")
 	}
+	s.handoff.Store(&daemonHandoff{})
+	if want, _, _ := s.tunnel.wanted(); want {
+		t.Fatal("a daemon handing over leaves the tunnel to its successor")
+	}
+	s.handoff.Store(nil)
 
 	noSaveErr(t, settings.SaveCodeRemoteSelfConnect(false))
 	want, detail, _ := s.tunnel.wanted()

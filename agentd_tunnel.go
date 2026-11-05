@@ -286,6 +286,11 @@ func (t *agentdTunnel) serve(ctx context.Context, run *agentdRun, link agentdLin
 // wanted reports whether anything here is open to remote drive: the owner lets
 // the web app start sessions, or some session, live or recorded, has /rc on.
 func (t *agentdTunnel) wanted() (bool, string, error) {
+	// Both daemons dial as this machine, so one still up here would displace the
+	// successor's tunnel and leave none once this daemon exits.
+	if t.server.handoff.Load() != nil {
+		return false, "the updated daemon serves remote control", nil
+	}
 	policy := loadRemotePolicy()
 	if !policy.selfConnect {
 		return false, "self-connect is off in settings", nil
@@ -374,6 +379,7 @@ func forceRemote(next http.Handler) http.Handler {
 		if r.Header.Get(httpheaders.UserHeader) == "" {
 			r.Header.Set(httpheaders.UserHeader, remoteTunnelMarker)
 		}
+		r.Header.Del(daemonForwardedHeader)
 		next.ServeHTTP(w, r)
 	})
 }

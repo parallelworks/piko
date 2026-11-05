@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -73,11 +74,10 @@ func (s *appServer) remoteMiddleware(next http.Handler) http.Handler {
 // session needs the remoteStart setting, and touching one needs remote control
 // on in it. The listing is not gated; it hides closed sessions.
 func (s *appServer) remoteGate(r *http.Request) error {
-	rest, ok := strings.CutPrefix(r.URL.Path, "/v1/sessions")
+	id, ok := sessionPath(r.URL.Path)
 	if !ok {
 		return nil
 	}
-	id, _, _ := strings.Cut(strings.TrimPrefix(rest, "/"), "/")
 	if id == "" {
 		if r.Method == http.MethodPost && !loadRemotePolicy().remoteStart {
 			return errRemoteStartOff
@@ -120,7 +120,7 @@ func stateHostname() string {
 
 func (s *appServer) handler() http.Handler {
 	router := chi.NewRouter()
-	router.Use(s.remoteMiddleware)
+	router.Use(s.peerMiddleware, s.remoteMiddleware)
 	// The daemon answers only its owner, so a 5xx keeps its cause as the detail
 	// for the TUI to show.
 	humaproblem.Install(humaproblem.Options{Debug: true})
@@ -136,6 +136,8 @@ func (s *appServer) handler() http.Handler {
 	s.registerControlRoutes(api)
 	router.Get("/v1/sessions/{id}/events", s.handleEventsWS)
 	router.Get("/v1/events", s.handleListEventsWS)
+	router.Post("/v1/sessions/{id}/handoff", s.handleHandoffRecord)
+	router.Post("/v1/sessions/{id}/adopt", s.handleHandoffAdopt)
 	return router
 }
 
@@ -196,11 +198,15 @@ func (s *appServer) registerRoutes(api huma.API) {
 		live := maps.Clone(s.sessions)
 		s.mu.Unlock()
 
+		held := s.handedOverRows(ctx, leases)
 		out := make([]serverapi.Session, 0, len(summaries))
 		seen := make(map[string]bool, len(summaries))
 		for _, sum := range summaries {
 			seen[sum.Id] = true
-			row := s.wireSession(sum, live[sum.Id], leases[sum.Id])
+			row, ok := held[sum.Id]
+			if !ok {
+				row = s.wireSession(sum, live[sum.Id], leases[sum.Id])
+			}
 			if remote && !row.RemoteControl {
 				continue
 			}
@@ -1203,28 +1209,35 @@ func (s *appServer) serve(ctx context.Context) error {
 	if err := paths.EnsureParent(socketPath); err != nil {
 		return err
 	}
-	// The lock serializes the stale-socket probe and the bind that follows (two
-	// daemons starting at once can each judge the socket stale, and the loser's
-	// unlink then deletes the winner's freshly bound socket), and it is held for
-	// the daemon's whole life: closing the listener unlinks the socket before
-	// the sessions are torn down, so the lock — released by the deferred unlock
-	// only after shutdownAll returns — is the liveness signal `daemon stop` and
-	// a successor's stale-socket pass wait on while SessionEnd hooks run and
-	// leases release.
-	unlock, err := acquireSocketLock(ctx, socketPath)
+	inherited, err := inheritTakeover()
 	if err != nil {
 		return err
 	}
+	var ln net.Listener
+	var unlock func()
+	if inherited != nil {
+		// The daemon handing over holds the lock until its last session is down.
+		ln, unlock = inherited.listener, lockWhenFree(ctx, socketPath)
+	} else {
+		// The lock serializes the stale-socket probe and the bind that follows (two
+		// daemons starting at once can each judge the socket stale, and the loser's
+		// unlink then deletes the winner's freshly bound socket), and it is held for
+		// the daemon's whole life: closing the listener unlinks the socket before
+		// the sessions are torn down, so the lock — released by the deferred unlock
+		// only after shutdownAll returns — is the liveness signal `daemon stop` and
+		// a successor's stale-socket pass wait on while SessionEnd hooks run and
+		// leases release.
+		unlock, err = acquireSocketLock(ctx, socketPath)
+		if err != nil {
+			return err
+		}
+		if ln, err = listenDaemonSocket(ctx, socketPath); err != nil {
+			unlock()
+			return err
+		}
+	}
+	unlock = sync.OnceFunc(unlock)
 	defer unlock()
-	if err := removeStaleSocket(ctx, socketPath); err != nil {
-		return err
-	}
-	restore := restrictiveUmask()
-	ln, err := (&net.ListenConfig{}).Listen(ctx, "unix", socketPath)
-	restore()
-	if err != nil {
-		return fmt.Errorf("listen on %s: %w", socketPath, err)
-	}
 
 	shutdownCtx, requestShutdown := context.WithCancel(ctx)
 	defer requestShutdown()
@@ -1244,7 +1257,15 @@ func (s *appServer) serve(ctx context.Context) error {
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 	errCh := make(chan error, 1)
-	go func() { errCh <- server.Serve(ln) }()
+	main := &mainListener{socket: socketPath, serve: func(dl *daemonListener) {
+		go func() {
+			if err := server.Serve(dl); !dl.handedOver.Load() {
+				errCh <- err
+			}
+		}()
+	}}
+	main.ln = &daemonListener{Listener: ln}
+	main.serve(main.ln)
 	go func() { _ = tunnelServer.Serve(s.tunnel.streams) }()
 	tunnelDone := make(chan struct{})
 	go func() { defer close(tunnelDone); s.tunnel.run(shutdownCtx) }()
@@ -1261,6 +1282,14 @@ func (s *appServer) serve(ctx context.Context) error {
 	// before the daemon exits, or the lease is left fresh for the stale window.
 	sweepDone := make(chan struct{})
 	go func() { defer close(sweepDone); s.sweepIdleLoop(shutdownCtx) }()
+	if inherited != nil {
+		inherited.signalReady()
+		s.followPeerLists(shutdownCtx)
+	}
+	// Joined before teardown: a successor it is starting must be stopped too, or
+	// it keeps serving the socket after the daemon that was asked to stop exits.
+	watchDone := make(chan struct{})
+	go func() { defer close(watchDone); s.watchForUpdate(shutdownCtx, server, main) }()
 
 	// Closing the listener unlinks the socket it created, and it happens first in
 	// both paths below. An os.Remove after that would race a successor daemon
@@ -1276,24 +1305,68 @@ func (s *appServer) serve(ctx context.Context) error {
 		failCtx, cancelFail := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancelFail()
 		stopTunnel(failCtx)
+		<-watchDone
 		_ = server.Shutdown(failCtx)
 		requestShutdown()
 		<-sweepDone
 		s.shutdownAll(reasonOther)
 		return err
 	}
+	// A daemon that handed everything over leaves its successors running, and
+	// waits out the requests it still relays to them; any other shutdown stops
+	// the daemons still handing sessions over to this one.
+	<-watchDone
+	drain := 5 * time.Second
+	if h := s.handoff.Load(); h != nil && h.complete.Load() {
+		// Nothing is left here for `daemon stop` to wait out, so the successor
+		// takes the lock now rather than after the requests this one relays.
+		unlock()
+		drain = handoffDrainWait
+	} else {
+		stopPeers(context.WithoutCancel(ctx))
+	}
 	// Shutdown rather than Close so the in-flight POST /v1/shutdown gets its
 	// response; hijacked websockets are untracked and never hold it up. It runs
 	// before the sessions go, because releasing them waits on hooks and MCP
 	// subprocesses: a request accepted during that wait would build a session
 	// nothing is left to tear down, stranding its lease and subprocesses.
-	drainCtx, cancelDrain := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	drainCtx, cancelDrain := context.WithTimeout(context.WithoutCancel(ctx), drain)
 	defer cancelDrain()
 	stopTunnel(drainCtx)
 	_ = server.Shutdown(drainCtx)
 	<-sweepDone
 	s.shutdownAll(reasonOther)
 	return nil
+}
+
+// listenDaemonSocket binds the daemon socket, unlinking a dead daemon's first;
+// the caller holds the socket lock.
+func listenDaemonSocket(ctx context.Context, socketPath string) (net.Listener, error) {
+	if err := removeStaleSocket(ctx, socketPath); err != nil {
+		return nil, err
+	}
+	restore := restrictiveUmask()
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "unix", socketPath)
+	restore()
+	if err != nil {
+		return nil, fmt.Errorf("listen on %s: %w", socketPath, err)
+	}
+	return ln, nil
+}
+
+// listenOwnerOnly binds a unix socket once sessions run, which the process-wide
+// restrictiveUmask would also clamp the files and subprocesses of; the
+// owner-only state dir covers the moment before the chmod.
+func listenOwnerOnly(ctx context.Context, path string) (net.Listener, error) {
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "unix", path)
+	if err != nil {
+		return nil, fmt.Errorf("listen on %s: %w", path, err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
+	return ln, nil
 }
 
 // removeStaleSocket unlinks a leftover socket only when nothing answers on it,

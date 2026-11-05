@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,6 +50,9 @@ func TestMain(m *testing.M) {
 			os.Exit(2)
 		}
 		os.Exit(0)
+	}
+	if os.Getenv(handoffTestDaemonEnv) == "1" && slices.Equal(os.Args[1:], daemonRunArgs()) {
+		runHandoffTestDaemon()
 	}
 	testrace.NoExitSleep()
 	os.Exit(m.Run())

@@ -397,6 +397,28 @@ func (m *scheduleManager) complete(id string) {
 		m.dirty = true
 	}
 }
+
+// restoreSelf resumes a self-paced loop the session ran before it was unloaded.
+func (m *scheduleManager) restoreSelf(self *selfPacedWake) {
+	if self == nil || cronDisabled() {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.self == nil {
+		restored := *self
+		m.self = &restored
+	}
+}
+
+// unbind stops the manager acting for its session, waiting out a tick in
+// flight, so it never writes a transcript another daemon has taken over.
+func (m *scheduleManager) unbind() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.owner = nil
+}
+
 func (m *scheduleManager) active() bool {
 	if cronDisabled() {
 		return false

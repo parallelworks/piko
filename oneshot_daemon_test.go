@@ -205,6 +205,13 @@ func TestDaemonHealthTracksExecutable(t *testing.T) {
 	if err := os.WriteFile(path, []byte("two"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if handoffSupported {
+		// It hands itself over, so only a binary that failed to take over leaves it for a client to replace.
+		if got := s.daemonHealth(); got != "" {
+			t.Fatalf("a daemon that hands itself over reports %q", got)
+		}
+		s.refuseBinary()
+	}
 	if got := s.daemonHealth(); got != serverapi.HealthExecutableReplaced {
 		t.Fatalf("replaced executable reports %q", got)
 	}

@@ -1,6 +1,7 @@
 package code
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"sync"
@@ -26,10 +27,13 @@ type listSub struct {
 	mu   sync.Mutex
 	ids  map[string]bool
 	wake chan struct{}
+	// peer marks a daemon taking over from this one, which closeLocal keeps.
+	peer bool
+	gone chan struct{}
 }
 
-func (h *listHub) subscribe() (*listSub, func()) {
-	sub := &listSub{ids: map[string]bool{}, wake: make(chan struct{}, 1)}
+func (h *listHub) subscribe(peer bool) (*listSub, func()) {
+	sub := &listSub{ids: map[string]bool{}, wake: make(chan struct{}, 1), peer: peer, gone: make(chan struct{})}
 	h.mu.Lock()
 	if h.subs == nil {
 		h.subs = map[*listSub]struct{}{}
@@ -40,6 +44,18 @@ func (h *listHub) subscribe() (*listSub, func()) {
 		h.mu.Lock()
 		delete(h.subs, sub)
 		h.mu.Unlock()
+	}
+}
+
+// closeLocal ends every feed but a peer daemon's.
+func (h *listHub) closeLocal() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for sub := range h.subs {
+		if !sub.peer {
+			delete(h.subs, sub)
+			close(sub.gone)
+		}
 	}
 }
 
@@ -84,12 +100,16 @@ func listChangingEvent(eventType string) bool {
 
 // listRows renders the current listing rows of ids, each as GET /v1/sessions
 // would; an id it does not list (deleted, or with nothing said in it) has none.
-func (s *appServer) listRows(ids []string) []serverapi.Session {
-	var out []serverapi.Session
+func (s *appServer) listRows(ctx context.Context, ids []string) []serverapi.Session {
+	type pick struct {
+		sum SessionSummary
+		ls  *liveSession
+	}
+	picks := make(map[string]pick, len(ids))
+	leases := map[string]*SessionLease{}
 	for _, id := range ids {
 		ls := s.get(id)
 		sum, hidden, err := cachedListing(id)
-		var lease *SessionLease
 		switch {
 		case ls != nil && (err != nil || hidden):
 			if ls.status() == serverapi.SessionStatusIdle {
@@ -99,10 +119,25 @@ func (s *appServer) listRows(ids []string) []serverapi.Session {
 		case err != nil || hidden:
 			continue
 		case ls == nil:
-			lease, _ = ReadSessionLease(id)
+			if lease, ok := ReadSessionLease(id); ok {
+				leases[id] = lease
+			}
 		}
-		sum.View = readSessionView(id)
-		out = append(out, s.wireSession(sum, ls, lease))
+		picks[id] = pick{sum: sum, ls: ls}
+	}
+	held := s.handedOverRows(ctx, leases)
+	var out []serverapi.Session
+	for _, id := range ids {
+		p, ok := picks[id]
+		if !ok {
+			continue
+		}
+		if row, ok := held[id]; ok {
+			out = append(out, row)
+			continue
+		}
+		p.sum.View = readSessionView(id)
+		out = append(out, s.wireSession(p.sum, p.ls, leases[id]))
 	}
 	fillBranches(out)
 	return out
@@ -119,7 +154,9 @@ func (s *appServer) handleListEventsWS(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 	remote := r.Header.Get(httpheaders.UserHeader) != ""
-	sub, unsubscribe := s.lists.subscribe()
+	// A peer daemon reads only the ids; it renders its rows from its own listing.
+	peer := !remote && r.Header.Get(daemonForwardedHeader) != ""
+	sub, unsubscribe := s.lists.subscribe(peer)
 	defer unsubscribe()
 
 	conn.SetReadLimit(wsReadLimit)
@@ -154,10 +191,11 @@ func (s *appServer) handleListEventsWS(w http.ResponseWriter, r *http.Request) {
 			if len(ev.Ids) == 0 {
 				continue
 			}
-			if remote {
+			switch {
+			case remote:
 				ev.Ids = nil
-			} else {
-				ev.Sessions = s.listRows(ev.Ids)
+			case !peer:
+				ev.Sessions = s.listRows(r.Context(), ev.Ids)
 			}
 			if conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout)) != nil || conn.WriteJSON(ev) != nil {
 				return
@@ -167,6 +205,8 @@ func (s *appServer) handleListEventsWS(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-disconnected:
+			return
+		case <-sub.gone:
 			return
 		case <-r.Context().Done():
 			return

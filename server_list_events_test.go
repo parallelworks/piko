@@ -90,7 +90,7 @@ func TestListFeedNamesNoSessionsToARemoteOrigin(t *testing.T) {
 
 func TestListHubCoalescesAndNeverBlocks(t *testing.T) {
 	var h listHub
-	sub, unsubscribe := h.subscribe()
+	sub, unsubscribe := h.subscribe(false)
 	defer unsubscribe()
 	for range 1000 {
 		h.notify("a", "b")

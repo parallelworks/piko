@@ -193,6 +193,21 @@ func (s *claudeLoginService) signingIn(account string) bool {
 	return false
 }
 
+// running reports a sign-in still in progress here.
+func (s *claudeLoginService) running() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, login := range s.logins {
+		if !login.finished() {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *claudeLoginService) find(id, actor string) (*claudeLoginRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

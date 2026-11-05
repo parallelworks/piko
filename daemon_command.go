@@ -40,9 +40,10 @@ func newDaemonCmd() *cobra.Command {
 			the web app when remote control is on.
 
 			**pw code** starts the daemon automatically and it keeps running until
-			stopped. After an upgrade, an outdated daemon is replaced once it is
-			idle. Its socket and log (**code-daemon-<host>.log**) live under
-			**~/.local/state/pw**.
+			stopped. When pw is updated, the daemon starts one from the new version
+			and hands its sessions over, each as soon as it is between turns; on
+			Windows it is replaced once idle instead. Its socket and log
+			(**code-daemon-<host>.log**) live under **~/.local/state/pw**.
 		`),
 		Example: templates.Examples(`
 			# Check whether the daemon is running and how many sessions it hosts
@@ -257,6 +258,22 @@ func rotateDaemonLog(path string) {
 		return
 	}
 	_ = os.Rename(path, path+".1")
+}
+
+// openDaemonLog opens the log a daemon about to start writes to, rotated first.
+func openDaemonLog() (*os.File, string, error) {
+	logPath, err := daemonLogPath()
+	if err != nil {
+		return nil, "", err
+	}
+	// Append rather than truncate: a start that follows a crash must not wipe the
+	// log explaining why the last daemon died.
+	rotateDaemonLog(logPath)
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, "", err
+	}
+	return logFile, logPath, nil
 }
 
 func newDaemonStartCmd() *cobra.Command {
@@ -551,6 +568,21 @@ func daemonUnreachable(err error) bool {
 	return !errors.Is(err, fs.ErrPermission)
 }
 
+// daemonRunArgs runs the daemon. The root command's --context and
+// --platform-host land in process-global overrides, not the environment, so
+// the re-exec must carry them or the daemon silently resolves credentials
+// against the default context.
+func daemonRunArgs() []string {
+	args := []string{"code", "daemon", "run"}
+	if auth.ContextOverride != "" {
+		args = append(args, "--context", auth.ContextOverride)
+	}
+	if auth.PlatformHostOverride != "" {
+		args = append(args, "--platform-host", auth.PlatformHostOverride)
+	}
+	return args
+}
+
 // StartDaemon forks the daemon into its own session (gpg-agent style) and
 // waits until it answers on the socket, returning the status that answered.
 func StartDaemon(ctx context.Context) (*serverapi.Status, error) {
@@ -565,30 +597,13 @@ func StartDaemon(ctx context.Context) (*serverapi.Status, error) {
 	if strings.Contains(exe, string(filepath.Separator)+"go-build") {
 		fmt.Fprintf(os.Stderr, "Warning: starting the pw code daemon from a `go run` temp binary (%s); it is deleted when go run exits and the daemon's TLS will start failing. Use a built binary: go build -o pw ./cmd/cli\n", exe)
 	}
-	logPath, err := daemonLogPath()
-	if err != nil {
-		return nil, err
-	}
-	// Append rather than truncate: a start that follows a crash must not wipe the
-	// log explaining why the last daemon died.
-	rotateDaemonLog(logPath)
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	logFile, logPath, err := openDaemonLog()
 	if err != nil {
 		return nil, err
 	}
 	defer logFile.Close()
 
-	// The root command's --context and --platform-host land in process-global
-	// overrides, not the environment, so the re-exec must carry them or the
-	// daemon silently resolves credentials against the default context.
-	args := []string{"code", "daemon", "run"}
-	if auth.ContextOverride != "" {
-		args = append(args, "--context", auth.ContextOverride)
-	}
-	if auth.PlatformHostOverride != "" {
-		args = append(args, "--platform-host", auth.PlatformHostOverride)
-	}
-	cmd := exec.CommandContext(context.WithoutCancel(ctx), exe, args...)
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), exe, daemonRunArgs()...)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.Env = daemonEnv(ctx)

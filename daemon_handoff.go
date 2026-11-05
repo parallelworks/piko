@@ -1,0 +1,726 @@
+package code
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/gorilla/websocket"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/internal/httpheaders"
+	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/foundation/problem"
+)
+
+// When pw is updated under a running daemon, the daemon starts its successor
+// from the new binary on the same listening socket, so no client sees a gap,
+// and keeps only the sessions it cannot move mid-turn. It releases each one
+// once it settles, while the successor forwards their requests to it on a
+// socket of its own, and exits when it holds none.
+
+// daemonForwardedHeader marks a request another daemon forwarded, which the
+// receiver serves itself rather than forwarding again.
+const daemonForwardedHeader = "X-Pw-Daemon-Forwarded"
+
+var (
+	handoffCheckInterval   = 5 * time.Second
+	handoffReleaseInterval = time.Second
+	handoffReadyTimeout    = 30 * time.Second
+	// handoffDrainWait lets requests the old daemon relays to its successor
+	// finish before it exits; a `!` command runs for as long as its request.
+	handoffDrainWait = 10 * time.Minute
+	// lockPollInterval bounds how long the socket lock sits free between the
+	// daemon handing over letting go of it and its successor taking it.
+	lockPollInterval = 100 * time.Millisecond
+	peerRowsTTL      = time.Second
+)
+
+// daemonHandoff is the old daemon's side of a handoff in progress.
+type daemonHandoff struct {
+	// mainSocket is where the successor accepts, and where this daemon sends
+	// every request for a session it no longer runs.
+	mainSocket string
+	// complete is set once nothing is left here, so the exit that follows
+	// leaves the daemons this one handed over to running.
+	complete atomic.Bool
+}
+
+// peerSocketPath is where a daemon handing its sessions over takes the
+// requests its successor forwards for them.
+func peerSocketPath(pid int) (string, error) {
+	path, err := paths.StatePath(fmt.Sprintf("code-%s.peer-%d.sock", stateHostname(), pid))
+	if err != nil {
+		return "", err
+	}
+	if len(path) > maxUnixSocketPath {
+		return "", fmt.Errorf("socket path %q exceeds the unix socket path limit", path)
+	}
+	return path, nil
+}
+
+// peerSockets lists the sockets of daemons on this host that are handing
+// sessions over, other than this process's own.
+func peerSockets() []string {
+	// Listed rather than globbed: a state dir under a path holding [, * or ?
+	// would read as a pattern and match nothing.
+	sample, err := peerSocketPath(0)
+	if err != nil {
+		return nil
+	}
+	dir, prefix := filepath.Dir(sample), strings.TrimSuffix(filepath.Base(sample), "0.sock")
+	entries, _ := os.ReadDir(dir)
+	var out []string
+	for _, entry := range entries {
+		rest, hasPrefix := strings.CutPrefix(entry.Name(), prefix)
+		pid, hasSuffix := strings.CutSuffix(rest, ".sock")
+		if !hasPrefix || !hasSuffix {
+			continue
+		}
+		if n, err := strconv.Atoi(pid); err == nil && n != os.Getpid() {
+			out = append(out, filepath.Join(dir, entry.Name()))
+		}
+	}
+	return out
+}
+
+// sessionPath splits a /v1/sessions request path: ok reports the collection or
+// one of its sessions, and id names the session, empty for the collection.
+func sessionPath(path string) (id string, ok bool) {
+	rest, ok := strings.CutPrefix(path, "/v1/sessions")
+	if !ok || (rest != "" && !strings.HasPrefix(rest, "/")) {
+		return "", false
+	}
+	id, _, _ = strings.Cut(strings.TrimPrefix(rest, "/"), "/")
+	return id, true
+}
+
+// forwardToDaemon relays r to the daemon listening on socket, marked so that
+// daemon serves it itself.
+func forwardToDaemon(socket string, w http.ResponseWriter, r *http.Request) {
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL.Scheme, pr.Out.URL.Host, pr.Out.Host = "http", "daemon", "daemon"
+			pr.Out.Header.Set(daemonForwardedHeader, "1")
+		},
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+			},
+			DisableKeepAlives: true,
+		},
+		FlushInterval: -1,
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+			problem.Write(w, problems.LiveElsewhere.New("the pw code daemon running this session did not answer; try again").WithCause(err))
+		},
+	}
+	proxy.ServeHTTP(w, r)
+}
+
+// leasePeer is the socket of the daemon on this host that holds lease while
+// handing its sessions over.
+func (s *appServer) leasePeer(lease *SessionLease) (string, bool) {
+	if lease == nil || lease.Host == "" || lease.Host != s.hostname || lease.sameProcess() || lease.staleFor(s.hostname) {
+		return "", false
+	}
+	socket, err := peerSocketPath(lease.Pid)
+	if err != nil {
+		return "", false
+	}
+	if _, err := os.Stat(socket); err != nil {
+		return "", false
+	}
+	return socket, true
+}
+
+// peerMiddleware sends each request to the daemon running its session. On the
+// daemon handing over, everything but its own sessions goes to the successor;
+// on any other, a session a handing-over daemon still holds goes to it.
+func (s *appServer) peerMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, _ := sessionPath(r.URL.Path)
+		forwarded := r.Header.Get(daemonForwardedHeader) != ""
+		if h := s.handoff.Load(); h != nil {
+			if (forwarded && id == "") || (id != "" && s.get(id) != nil) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if id != "" {
+				// A release tearing the session down holds its create claim until the
+				// lease is gone, so the successor can adopt it once this returns; an
+				// adoption here that held it instead leaves the session hosted here.
+				s.beginCreate(id)()
+				if s.get(id) != nil {
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+			forwardToDaemon(h.mainSocket, w, r)
+			return
+		}
+		if !forwarded && checkSessionId(id) == nil && s.get(id) == nil {
+			if lease, ok := ReadSessionLease(id); ok {
+				if socket, ok := s.leasePeer(lease); ok {
+					forwardToDaemon(socket, w, r)
+					return
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// handoffSettledLocked reports what claimEvictableLocked does, minus the
+// watchers, the schedules and the quiet window: a session whose open windows
+// reconnect to the successor can move, and so can one the successor adopts to
+// run its schedules, but not one running a turn, a goal or a background
+// command. The caller holds ls.mu and has checked handoffMovable.
+func (ls *liveSession) handoffSettledLocked() bool {
+	if ls.closed || ls.turnActive || ls.forking || ls.goalPending || len(ls.queued) > 0 {
+		return false
+	}
+	for _, p := range ls.approvals {
+		if !p.answered {
+			return false
+		}
+	}
+	return true
+}
+
+// handoffMovable checks what lives outside the session lock, before it is taken.
+func (ls *liveSession) handoffMovable() bool {
+	return !ls.agent.busy() && ls.agent.shellTasks.Running() == 0 && !ls.agent.GoalStatus().Active
+}
+
+// claimHandoff closes a session that can move to the successor.
+func (ls *liveSession) claimHandoff() bool {
+	if !ls.handoffMovable() {
+		return false
+	}
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if !ls.handoffSettledLocked() {
+		return false
+	}
+	ls.closed = true
+	return true
+}
+
+// takeWatchers detaches the session's open feeds, so teardown leaves them open.
+func (ls *liveSession) takeWatchers() map[chan serverapi.StreamEvent]struct{} {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	watchers := ls.watchers
+	ls.watchers = map[chan serverapi.StreamEvent]struct{}{}
+	return watchers
+}
+
+// releaseForHandoff unloads ls if it can move, as idle eviction would, but
+// keeps a session nobody has used: its window is still open on it. The
+// successor gets its unload record while the lease still keeps it from
+// adopting the session, and adopts a scheduled one right after, so its
+// schedules keep firing. Its feeds close only after the lease is gone, so the
+// windows redial straight to the successor rather than back here.
+func (s *appServer) releaseForHandoff(ctx context.Context, h *daemonHandoff, ls *liveSession) {
+	id := ls.currentId()
+	scheduled, released := func() (bool, bool) {
+		release := s.beginCreate(id)
+		defer release()
+		if !s.claimForUnload(ls, ls.claimHandoff) {
+			return false, false
+		}
+		scheduled := ls.schedules != nil && ls.schedules.active()
+		if ls.schedules != nil {
+			ls.schedules.unbind()
+		}
+		h.toSuccessor(ctx, id, "handoff", handedOver(ls.unloadRecord()))
+		watchers := ls.takeWatchers()
+		ls.teardown(reasonIdle)
+		for ch := range watchers {
+			close(ch)
+		}
+		return scheduled, true
+	}()
+	if released && scheduled {
+		h.toSuccessor(ctx, id, "adopt", nil)
+	}
+}
+
+// releaseSettled releases every session that can move and reports whether
+// anything is left here.
+func (s *appServer) releaseSettled(ctx context.Context, h *daemonHandoff) (remaining bool) {
+	// Viewers parked on sessions this daemon does not host, and list feeds,
+	// would never hear what the successor runs, so they reconnect to it.
+	s.mu.Lock()
+	pending := s.takePendingLocked()
+	live := slices.Collect(maps.Values(s.sessions))
+	s.mu.Unlock()
+	closeParked(pending)
+	s.lists.closeLocal()
+	for _, ls := range live {
+		func() {
+			defer ls.guardSession("the handoff")
+			s.releaseForHandoff(ctx, h, ls)
+		}()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.sessions) > 0 || len(s.creating) > 0
+}
+
+// drainForHandoff releases sessions as they settle, then shuts this daemon down.
+func (s *appServer) drainForHandoff(ctx context.Context, h *daemonHandoff) {
+	ticker := time.NewTicker(handoffReleaseInterval)
+	defer ticker.Stop()
+	for s.releaseSettled(ctx, h) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if s.handoff.Load() != h {
+			return
+		}
+	}
+	h.complete.Store(true)
+	s.requestShutdown()
+}
+
+// handedOverSession is a session's unload record on its way to the successor.
+type handedOverSession struct {
+	Mode          string            `json:"mode"`
+	Effort        string            `json:"effort,omitempty"`
+	Allocation    string            `json:"allocation,omitempty"`
+	RemoteControl bool              `json:"remoteControl,omitempty"`
+	TerminalEnv   map[string]string `json:"terminalEnv,omitempty"`
+	SelfWake      *selfPacedWake    `json:"selfWake,omitempty"`
+}
+
+func handedOver(record unloadedSession) handedOverSession {
+	return handedOverSession{
+		Mode:          record.mode.String(),
+		Effort:        record.effort,
+		Allocation:    record.allocation,
+		RemoteControl: record.remoteControl,
+		TerminalEnv:   record.terminalEnv,
+		SelfWake:      record.selfWake,
+	}
+}
+
+// toSuccessor posts action for session id to the successor. It is best
+// effort: a successor that misses the record adopts the session from its
+// header, and one that misses the adoption adopts it on its next request.
+func (h *daemonHandoff) toSuccessor(ctx context.Context, id, action string, body any) {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://daemon/v1/sessions/"+url.PathEscape(id)+"/"+action, bytes.NewReader(payload))
+	if err != nil {
+		return
+	}
+	req.Header.Set(daemonForwardedHeader, "1")
+	req.Header.Set("Content-Type", "application/json")
+	if resp, err := peerClient(h.mainSocket).Do(req); err == nil {
+		resp.Body.Close()
+	}
+}
+
+// handoffRequest is the session a daemon handing over names, or false for a
+// request from anything else, which these routes do not exist for.
+func handoffRequest(w http.ResponseWriter, r *http.Request) (string, bool) {
+	id := chi.URLParam(r, "id")
+	if r.Header.Get(daemonForwardedHeader) == "" || r.Header.Get(httpheaders.UserHeader) != "" || checkSessionId(id) != nil {
+		http.NotFound(w, r)
+		return "", false
+	}
+	return id, true
+}
+
+// handleHandoffRecord keeps the unload record of a session the daemon handing
+// over is about to release, so adopting it here resumes it as it ran there.
+func (s *appServer) handleHandoffRecord(w http.ResponseWriter, r *http.Request) {
+	id, ok := handoffRequest(w, r)
+	if !ok {
+		return
+	}
+	var in handedOverSession
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+		problem.Write(w, problem.Status(http.StatusBadRequest, "invalid handoff record").WithCause(err))
+		return
+	}
+	mode, ok := permissions.ParseMode(in.Mode)
+	if !ok {
+		problem.Write(w, problem.Status(http.StatusBadRequest, fmt.Sprintf("invalid permission mode %q", in.Mode)))
+		return
+	}
+	s.rememberUnload(id, unloadedSession{
+		mode:          mode,
+		effort:        in.Effort,
+		allocation:    in.Allocation,
+		remoteControl: in.RemoteControl,
+		terminalEnv:   in.TerminalEnv,
+		selfWake:      in.SelfWake,
+	})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleHandoffAdopt hosts a released session the daemon handing over had
+// schedules running in, which nothing else would adopt until it is opened.
+func (s *appServer) handleHandoffAdopt(w http.ResponseWriter, r *http.Request) {
+	id, ok := handoffRequest(w, r)
+	if !ok {
+		return
+	}
+	if _, err := s.ensureLive(id, "", false); err != nil {
+		writeStatusError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// stopPeers asks every daemon still handing sessions over on this host to
+// stop, for a shutdown that stops this machine's daemon outright.
+func stopPeers(ctx context.Context) {
+	for _, socket := range peerSockets() {
+		stopDaemonAt(ctx, socket)
+	}
+}
+
+// stopDaemonAt asks the daemon accepting on socket to stop.
+func stopDaemonAt(ctx context.Context, socket string) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://daemon/v1/shutdown", nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set(daemonForwardedHeader, "1")
+	if resp, err := peerClient(socket).Do(req); err == nil {
+		resp.Body.Close()
+	}
+}
+
+func peerClient(socket string) *http.Client {
+	return &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+			},
+			DisableKeepAlives: true,
+		},
+	}
+}
+
+// handedOverRows reads the rows of the sessions leases show a handing-over
+// daemon running, from that daemon's own listing, which knows their live
+// state. Only the daemon serving the socket asks: one handing over answers
+// its successor from its own registry, so two never ask each other.
+func (s *appServer) handedOverRows(ctx context.Context, leases map[string]*SessionLease) map[string]serverapi.Session {
+	if s.handoff.Load() != nil {
+		return nil
+	}
+	held := map[string][]string{}
+	for id, lease := range leases {
+		if socket, ok := s.leasePeer(lease); ok {
+			held[socket] = append(held[socket], id)
+		}
+	}
+	if len(held) == 0 {
+		return nil
+	}
+	out := map[string]serverapi.Session{}
+	for socket, ids := range held {
+		for _, row := range s.peerRows.get(ctx, socket) {
+			if slices.Contains(ids, row.Id) {
+				out[row.Id] = row
+			}
+		}
+	}
+	return out
+}
+
+type peerRowCache struct {
+	mu   sync.Mutex
+	rows map[string]cachedPeerRows
+}
+
+type cachedPeerRows struct {
+	rows []serverapi.Session
+	at   time.Time
+}
+
+// get is the listing of the daemon on socket, read again once the copy here
+// is older than peerRowsTTL or that daemon reports a change.
+func (c *peerRowCache) get(ctx context.Context, socket string) []serverapi.Session {
+	c.mu.Lock()
+	cached, ok := c.rows[socket]
+	c.mu.Unlock()
+	if ok && time.Since(cached.at) < peerRowsTTL {
+		return cached.rows
+	}
+	rows, ok := readPeerRows(ctx, socket)
+	if !ok {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.rows == nil {
+		c.rows = map[string]cachedPeerRows{}
+	}
+	c.rows[socket] = cachedPeerRows{rows: rows, at: time.Now()}
+	return rows
+}
+
+func (c *peerRowCache) forget(socket string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.rows, socket)
+}
+
+func readPeerRows(ctx context.Context, socket string) ([]serverapi.Session, bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://daemon/v1/sessions", nil)
+	if err != nil {
+		return nil, false
+	}
+	req.Header.Set(daemonForwardedHeader, "1")
+	resp, err := peerClient(socket).Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer resp.Body.Close()
+	var rows []serverapi.Session
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&rows) != nil {
+		return nil, false
+	}
+	return rows, true
+}
+
+// followPeerLists relays each handing-over daemon's list changes to this
+// daemon's subscribers, whose rows for those sessions come from it.
+func (s *appServer) followPeerLists(ctx context.Context) {
+	for _, socket := range peerSockets() {
+		go s.followPeerList(ctx, socket)
+	}
+}
+
+func (s *appServer) followPeerList(ctx context.Context, socket string) {
+	defer recoverDaemonGoroutine("following a handing-over daemon's list")
+	dialer := &websocket.Dialer{
+		NetDialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		},
+		HandshakeTimeout: 10 * time.Second,
+	}
+	conn, resp, err := dialer.DialContext(ctx, "ws://daemon/v1/events", http.Header{daemonForwardedHeader: {"1"}})
+	if resp != nil && resp.Body != nil {
+		resp.Body.Close()
+	}
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	for {
+		var ev serverapi.SessionsChangedEvent
+		if err := conn.ReadJSON(&ev); err != nil {
+			return
+		}
+		if len(ev.Ids) > 0 {
+			s.peerRows.forget(socket)
+			s.lists.notify(ev.Ids...)
+		}
+	}
+}
+
+// daemonListener is the main socket's listener; handedOver marks the one this
+// daemon closed for its successor, whose Serve returning is no failure.
+type daemonListener struct {
+	net.Listener
+	handedOver atomic.Bool
+}
+
+// mainListener is the daemon socket's current listener, which a successor
+// that dies takes back to this daemon.
+type mainListener struct {
+	mu     sync.Mutex
+	ln     *daemonListener
+	serve  func(*daemonListener)
+	socket string
+}
+
+func (m *mainListener) current() *daemonListener {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ln
+}
+
+// relisten binds the socket again once nothing accepts on it.
+func (m *mainListener) relisten(ctx context.Context) error {
+	if err := removeStaleSocket(ctx, m.socket); err != nil {
+		return err
+	}
+	ln, err := listenOwnerOnly(ctx, m.socket)
+	if err != nil {
+		return err
+	}
+	dl := &daemonListener{Listener: ln}
+	m.mu.Lock()
+	m.ln = dl
+	m.mu.Unlock()
+	m.serve(dl)
+	return nil
+}
+
+// watchForUpdate hands the daemon over once pw is updated under it.
+func (s *appServer) watchForUpdate(ctx context.Context, server *http.Server, main *mainListener) {
+	if !handoffSupported {
+		return
+	}
+	ticker := time.NewTicker(handoffCheckInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		// A Claude Code sign-in polls this daemon by an id only it knows, so
+		// one in progress finishes here first.
+		if s.handoff.Load() != nil || !s.executableReplaced() || s.refusedBinary() || s.claudeLogins.running() {
+			continue
+		}
+		if err := s.handOver(ctx, server, main); err != nil {
+			s.refuseBinary()
+			fmt.Fprintf(os.Stderr, "pw code daemon: staying on this build until it is idle: %v\n", err)
+		}
+	}
+}
+
+// refusedBinary reports that the binary now at the daemon's path already
+// failed to take over.
+func (s *appServer) refusedBinary() bool {
+	info, err := os.Stat(s.execPath)
+	refused := s.handoffRefused.Load()
+	return err == nil && refused != nil && os.SameFile(info, *refused)
+}
+
+func (s *appServer) refuseBinary() {
+	if info, err := os.Stat(s.execPath); err == nil {
+		s.handoffRefused.Store(&info)
+	}
+}
+
+// handOver starts the successor on the daemon socket, stops accepting there,
+// and drains this daemon's sessions into it.
+func (s *appServer) handOver(ctx context.Context, server *http.Server, main *mainListener) error {
+	peerPath, err := peerSocketPath(os.Getpid())
+	if err != nil {
+		return err
+	}
+	// No live process shares this pid, so a file there is a dead daemon's.
+	_ = os.Remove(peerPath)
+	peer, err := listenOwnerOnly(ctx, peerPath)
+	if err != nil {
+		return err
+	}
+	ln := main.current()
+	// Once the successor holds a copy of the socket, closing this daemon's,
+	// whatever ends it, must not unlink the path the successor serves. A
+	// client reading this daemon as outdated meanwhile would try to replace it.
+	unix, _ := ln.Listener.(*net.UnixListener)
+	if unix != nil {
+		unix.SetUnlinkOnClose(false)
+	}
+	s.handingOver.Store(true)
+	exited, err := startSuccessor(ctx, s.execPath, ln.Listener)
+	if err != nil {
+		if unix != nil {
+			unix.SetUnlinkOnClose(true)
+		}
+		s.handingOver.Store(false)
+		_ = peer.Close()
+		return err
+	}
+	// Closed before the handoff starts forwarding, so nothing forwarded to the
+	// socket can be accepted back here.
+	ln.handedOver.Store(true)
+	_ = ln.Close()
+	select {
+	case <-ctx.Done():
+		// A stop that landed while the successor started was meant for this
+		// machine's daemon, which the successor now is.
+		_ = peer.Close()
+		stopDaemonAt(context.WithoutCancel(ctx), main.socket)
+		return nil
+	default:
+	}
+	h := &daemonHandoff{mainSocket: main.socket}
+	s.handoff.Store(h)
+	s.tunnel.nudge(false)
+	go func() { _ = server.Serve(peer) }()
+	go s.drainForHandoff(ctx, h)
+	go func() {
+		err := <-exited
+		if h.complete.Load() || ctx.Err() != nil || socketAccepting(ctx) {
+			return
+		}
+		fmt.Fprintf(os.Stderr, "pw code daemon: the updated daemon exited (%v); serving the socket again\n", err)
+		s.refuseBinary()
+		if main.relisten(ctx) == nil {
+			s.handoff.Store(nil)
+			s.handingOver.Store(false)
+			s.tunnel.nudge(false)
+			_ = peer.Close()
+		}
+	}()
+	return nil
+}
+
+// lockWhenFree takes the socket lock once the daemon that handed over to this
+// one lets go of it, so `daemon stop` keeps waiting out this daemon's teardown.
+// The returned func releases it, or stops waiting for it.
+func lockWhenFree(ctx context.Context, socketPath string) func() {
+	// Not ctx itself: the lock has to outlast the shutdown that cancels it.
+	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	var unlock func()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			if held, err := paths.ProbeFileLock(socketPath); err == nil && !held {
+				if acquired, err := paths.AcquireFileLockContext(ctx, socketPath); err == nil {
+					unlock = acquired
+					return
+				}
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(lockPollInterval):
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+		if unlock != nil {
+			unlock()
+		}
+	}
+}
