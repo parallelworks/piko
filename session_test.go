@@ -12,6 +12,8 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // setTestHome isolates the user home and the XDG dirs; the XDG_*_HOME vars must
@@ -498,8 +500,8 @@ func TestMultimodalMessageRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListSessionsAndLeases: %v", err)
 	}
-	if len(summaries) != 1 || summaries[0].Preview != "describe [Image #1]" {
-		t.Errorf("preview should use the text part, got %+v", summaries)
+	if len(summaries) != 1 || summaries[0].Preview != "describe" {
+		t.Errorf("preview should use the text part without its image placeholder, got %+v", summaries)
 	}
 }
 
@@ -560,6 +562,24 @@ func TestShellOnlySessionPreview(t *testing.T) {
 	}
 	if got := summaries[0].Preview; got != "! ls -la /tmp" {
 		t.Errorf("preview = %q, want the shell command", got)
+	}
+}
+
+func TestPreviewDropsImagePlaceholders(t *testing.T) {
+	for name, tc := range map[string]struct{ prompt, want string }{
+		"with text":  {"[Image #1]  what is this row for [Image #2]", "what is this row for"},
+		"image only": {"[Image #1] [Image #2]", "[Image #1] [Image #2]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setTestHome(t)
+			id := NewSessionId()
+			require.NoError(t, SaveSession(&Session{Id: id, Model: "test"}))
+			require.NoError(t, AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: tc.prompt}, ""))
+
+			summary, _, err := summarizeSession(id)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, summary.Preview)
+		})
 	}
 }
 

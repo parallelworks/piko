@@ -18,6 +18,9 @@ const MaxOriginalImageBytes = 25 << 20
 // position among its message's images, which keeps two copies of one image apart.
 var OriginalRefPattern = regexp.MustCompile(`^[0-9a-f]{64}-(0|[1-9][0-9]{0,2})$`)
 
+// ImagePlaceholderPattern matches the "[Image #1]" a pasted image leaves in its prompt's text.
+var ImagePlaceholderPattern = regexp.MustCompile(`\[Image #(\d+)\]`)
+
 // OriginalImageCacheControl lets a browser keep an original for good: its ref names its bytes.
 const OriginalImageCacheControl = "private, max-age=31536000, immutable"
 

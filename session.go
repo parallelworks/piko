@@ -1189,6 +1189,15 @@ func summarizeSession(sessionId string) (summary SessionSummary, hidden bool, er
 	return summary, hidden, nil
 }
 
+// withoutImagePlaceholders keeps an image-only prompt's placeholders, so it
+// still previews as something rather than as an untitled session.
+func withoutImagePlaceholders(s string) string {
+	if text := strings.TrimSpace(serverapi.ImagePlaceholderPattern.ReplaceAllString(s, "")); text != "" {
+		return text
+	}
+	return s
+}
+
 // summarizeEntries derives the listing summary from already-parsed entries, so
 // a caller that also needs the messages doesn't re-read the transcript.
 func summarizeEntries(session *Session, entries []SessionMessage, hasContent bool) (summary SessionSummary, hidden bool) {
@@ -1218,7 +1227,7 @@ func summarizeEntries(session *Session, entries []SessionMessage, hasContent boo
 		}
 		userMessages++
 		if preview == "" && s != "" {
-			preview = s
+			preview = withoutImagePlaceholders(s)
 		}
 	}
 	if preview == "" {

@@ -16,6 +16,7 @@ import (
 )
 
 func TestWorkflowAutomaticNamingCapturesSelectedClaudeAccount(t *testing.T) {
+	setAutoNameRetryDelays(t, 0, 0)
 	var names, turns atomic.Int32
 	release := make(chan struct{})
 	var once sync.Once
@@ -61,11 +62,10 @@ func TestWorkflowAutomaticNamingCapturesSelectedClaudeAccount(t *testing.T) {
 	require.NoError(t, runner.SelectClaudeAccount(t.Context(), "second"))
 	require.Equal(t, "second", ls.agent.ClaudeAccount())
 	releaseNaming()
-	testwait.For(t, "the original naming attempt to fail", func() bool { return !namingAttempted(ls.agent) })
-	drainTurn(t, runner.RunTurnStreaming(t.Context(), "Continue with the selected account", nil))
-	awaitTurnsSettled(t, ls)
 	header := awaitHeader(t, ls.id)
 	require.Equal(t, "Scheduler account ownership", header.AutoName)
+	drainTurn(t, runner.RunTurnStreaming(t.Context(), "Continue with the selected account", nil))
+	awaitTurnsSettled(t, ls)
 	require.EqualValues(t, 2, names.Load())
 	require.EqualValues(t, 2, turns.Load())
 	require.Len(t, dropLeadingSystem(ls.agent.snapshotMessages()), 4)

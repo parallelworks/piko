@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/internal/clipimage"
 
 	tea "charm.land/bubbletea/v2"
@@ -34,8 +35,6 @@ type ImageAttachment struct {
 	Data        []byte
 	preview     *imageItem
 }
-
-var imagePlaceholderRe = regexp.MustCompile(`\[Image #(\d+)\]`)
 
 var promptTokenRe = regexp.MustCompile(`'[^'\n]+'|"[^"\n]+"|[^\s'"]+`)
 
@@ -171,7 +170,7 @@ func (c *composer) noteBufferEdited() {
 func (c composer) referencedImages(text string) []ImageAttachment {
 	var atts []ImageAttachment
 	seen := map[string]bool{}
-	for _, ph := range imagePlaceholderRe.FindAllString(text, -1) {
+	for _, ph := range serverapi.ImagePlaceholderPattern.FindAllString(text, -1) {
 		if img, ok := c.images[ph]; ok && !seen[ph] {
 			atts = append(atts, img)
 			seen[ph] = true
@@ -196,7 +195,7 @@ func (c *composer) pruneImages(keep ...string) {
 	}
 	live := map[string]bool{}
 	for _, text := range keep {
-		for _, ph := range imagePlaceholderRe.FindAllString(text, -1) {
+		for _, ph := range serverapi.ImagePlaceholderPattern.FindAllString(text, -1) {
 			live[ph] = true
 		}
 	}
@@ -237,7 +236,7 @@ func linkifyImagePlaceholders(text string, atts []ImageAttachment) string {
 // seedImageCounter numbers past resumed history's placeholders, so a new paste never reuses one.
 func (c *composer) seedImageCounter(items []HistoryItem) {
 	for _, it := range items {
-		for _, match := range imagePlaceholderRe.FindAllStringSubmatch(it.Text, -1) {
+		for _, match := range serverapi.ImagePlaceholderPattern.FindAllStringSubmatch(it.Text, -1) {
 			if n, err := strconv.Atoi(match[1]); err == nil && n > c.imageSeq {
 				c.imageSeq = n
 			}

@@ -120,13 +120,15 @@ func TestWorkflowAutomaticNamingYieldsToManualName(t *testing.T) {
 func TestWorkflowAutomaticNamingRetriesWithConversationOpener(t *testing.T) {
 	for _, backend := range []string{"native", "claude"} {
 		t.Run(backend, func(t *testing.T) {
+			setAutoNameRetryDelays(t, 0, 0)
+			failed := int32(len(autoNameRetryDelays) + 1)
 			var names, turns atomic.Int32
 			rig, ls := workflowRig(t, backend, func(request workflowRequest) workflowReply {
 				assert.Equal(t, backend, request.Backend)
 				if strings.Contains(request.Body, namingMarker) {
 					assert.Contains(t, request.Body, "Scheduler ownership is lost after reconnect")
 					assert.NotContains(t, request.Body, "Continue this investigation")
-					if names.Add(1) == 1 {
+					if names.Add(1) <= failed {
 						return workflowReply{Status: http.StatusForbidden, Text: "Naming unavailable"}
 					}
 					return workflowReply{Text: "Scheduler ownership"}
@@ -142,15 +144,15 @@ func TestWorkflowAutomaticNamingRetriesWithConversationOpener(t *testing.T) {
 			awaitTurnsSettled(t, ls)
 			require.EqualValues(t, 1, turns.Load())
 			// Failed helpers clear their latch, so use the observed request to distinguish a missing launch.
-			testwait.For(t, "the failed naming request to finish", func() bool {
-				return names.Load() == 1 && !namingAttempted(ls.agent)
+			testwait.For(t, "the failed naming requests to finish", func() bool {
+				return names.Load() == failed && !namingAttempted(ls.agent)
 			})
 			require.Empty(t, autoNameOf(ls.agent))
 			drainTurn(t, runner.RunTurnStreaming(t.Context(), "Continue this investigation", nil))
 			awaitTurnsSettled(t, ls)
 			header := awaitHeader(t, ls.id)
 			require.Equal(t, "Scheduler ownership", header.AutoName)
-			require.EqualValues(t, 2, names.Load())
+			require.Equal(t, failed+1, names.Load())
 			require.EqualValues(t, 2, turns.Load())
 			require.Len(t, dropLeadingSystem(ls.agent.snapshotMessages()), 4)
 			input, output := ls.agent.UsageTokens()
