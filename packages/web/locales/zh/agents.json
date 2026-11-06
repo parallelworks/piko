@@ -31,6 +31,7 @@
     "workspacePlaceholder": "/home/you/your-repo",
     "startButton": "启动会话",
     "chooseMachine": "选择机器",
+    "notAnswering": "无响应（{count}）",
     "chooseDirectory": "选择目录",
     "otherPath": "使用其他路径…",
     "composerPlaceholder": "描述任务或提出问题",
@@ -73,8 +74,6 @@
     "unreachableHint": "无响应。在恢复之前无法读取其会话。",
     "unsupportedHint": "该机器上的代理版本过旧。无法从中读取会话。",
     "unsupportedHintVersion": "代理 {version} 版本过旧。无法从中读取会话。",
-    "computers": "你的电脑",
-    "resources": "资源",
     "computer": "电脑",
     "resource": "资源"
   },

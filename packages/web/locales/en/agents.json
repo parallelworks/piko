@@ -31,6 +31,7 @@
     "workspacePlaceholder": "/home/you/your-repo",
     "startButton": "Start session",
     "chooseMachine": "Choose a machine",
+    "notAnswering": "Not answering ({count})",
     "chooseDirectory": "Choose a directory",
     "otherPath": "Use another path…",
     "composerPlaceholder": "Describe a task or ask a question",
@@ -73,8 +74,6 @@
     "unreachableHint": "Not responding. Its sessions cannot be read until it is back.",
     "unsupportedHint": "The agent on this machine is too old. Sessions cannot be read from it.",
     "unsupportedHintVersion": "Agent {version} is too old. Sessions cannot be read from it.",
-    "computers": "Your computers",
-    "resources": "Resources",
     "computer": "Computer",
     "resource": "Resource"
   },

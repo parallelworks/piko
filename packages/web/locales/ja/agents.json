@@ -31,6 +31,7 @@
     "workspacePlaceholder": "/home/you/your-repo",
     "startButton": "セッションを開始",
     "chooseMachine": "マシンを選択",
+    "notAnswering": "応答なし（{count}）",
     "chooseDirectory": "ディレクトリを選択",
     "otherPath": "別のパスを使う…",
     "composerPlaceholder": "タスクを説明するか質問してください",
@@ -73,8 +74,6 @@
     "unreachableHint": "応答がありません。復旧するまでセッションを読み取れません。",
     "unsupportedHint": "このマシンのエージェントは古すぎます。セッションを読み取れません。",
     "unsupportedHintVersion": "エージェント {version} は古すぎます。セッションを読み取れません。",
-    "computers": "あなたのコンピューター",
-    "resources": "リソース",
     "computer": "コンピューター",
     "resource": "リソース"
   },

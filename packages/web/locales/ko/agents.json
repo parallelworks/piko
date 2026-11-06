@@ -31,6 +31,7 @@
     "workspacePlaceholder": "/home/you/your-repo",
     "startButton": "세션 시작",
     "chooseMachine": "머신 선택",
+    "notAnswering": "응답 없음 ({count})",
     "chooseDirectory": "디렉터리 선택",
     "otherPath": "다른 경로 사용…",
     "composerPlaceholder": "작업을 설명하거나 질문하세요",
@@ -73,8 +74,6 @@
     "unreachableHint": "응답이 없습니다. 복구될 때까지 세션을 읽을 수 없습니다.",
     "unsupportedHint": "이 머신의 에이전트가 너무 오래되었습니다. 세션을 읽을 수 없습니다.",
     "unsupportedHintVersion": "에이전트 {version}은(는) 너무 오래되었습니다. 세션을 읽을 수 없습니다.",
-    "computers": "내 컴퓨터",
-    "resources": "리소스",
     "computer": "컴퓨터",
     "resource": "리소스"
   },

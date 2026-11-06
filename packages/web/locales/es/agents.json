@@ -31,6 +31,7 @@
     "workspacePlaceholder": "/home/tu-usuario/tu-repo",
     "startButton": "Iniciar sesión",
     "chooseMachine": "Elegir máquina",
+    "notAnswering": "Sin respuesta ({count})",
     "chooseDirectory": "Elegir directorio",
     "otherPath": "Usar otra ruta…",
     "composerPlaceholder": "Describe una tarea o haz una pregunta",
@@ -73,8 +74,6 @@
     "unreachableHint": "Sin respuesta. Sus sesiones no se pueden leer hasta que vuelva.",
     "unsupportedHint": "El agente de esta máquina es demasiado antiguo. Sus sesiones no se pueden leer.",
     "unsupportedHintVersion": "El agente {version} es demasiado antiguo. Sus sesiones no se pueden leer.",
-    "computers": "Tus equipos",
-    "resources": "Recursos",
     "computer": "Equipo",
     "resource": "Recurso"
   },
