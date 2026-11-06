@@ -4538,10 +4538,15 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 
 // recordInterruption closes dangling tool calls (interrupt can land before the tool loop records results) then appends the interruption marker.
 func (a *Agent) recordInterruption() {
-	a.recordInterruptionReason("by the user")
+	a.recordStop(serverapi.UserInterruptedTool, serverapi.InterruptedMarker)
 }
 
+// recordInterruptionReason records a stop the user did not make, such as a task's expired deadline.
 func (a *Agent) recordInterruptionReason(reason string) {
+	a.recordStop(func(string) string { return "Tool execution was interrupted " + reason + "." }, "[Request interrupted "+reason+".]")
+}
+
+func (a *Agent) recordStop(toolResult func(name string) string, marker string) {
 	a.messagesMu.Lock()
 	a.wakeLocked()
 	// Only the stopped exchange's calls: providers reject a result appended far from an older call's tool_use.
@@ -4570,7 +4575,7 @@ func (a *Agent) recordInterruptionReason(reason string) {
 		delete(pending, id)
 		result := parallelworks.ChatMessage{
 			Role:       "tool",
-			Content:    "Tool execution was interrupted " + reason + ".",
+			Content:    toolResult(call.Function.Name),
 			ToolCallID: call.ID,
 		}
 		setMessageProperty(&result, "claude_tool_error", true)
@@ -4578,7 +4583,7 @@ func (a *Agent) recordInterruptionReason(reason string) {
 	}
 	a.appendMessage(parallelworks.ChatMessage{
 		Role:    "assistant",
-		Content: "[Request interrupted " + reason + ".]",
+		Content: marker,
 	})
 }
 

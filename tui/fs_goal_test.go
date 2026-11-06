@@ -2,6 +2,7 @@ package tui
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -179,10 +180,42 @@ func TestFSGoalInterruptNoticeNamesTheWayBack(t *testing.T) {
 	m.sessions[0].events = make(chan any, 1)
 	m.cur().events = m.sessions[0].events
 
-	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	m = next.(FSModel)
-	if !hasNotice(m.cur().items, "goal paused; /goal resume to pick it back up") {
-		t.Error("the interrupt notice does not name the way back")
+	m = endStoppedTurn(t, fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape}))
+	if !hasNotice(m.cur().items, interruptedNotice) || !hasNotice(m.cur().items, goalPausedNote) {
+		t.Errorf("the stopped turn does not name the way back:\n%s", itemTexts(m, m.cur()))
+	}
+}
+
+// A stop the session ends as a denial or a failure still paused the goal, so the turn's end names the way back.
+func TestFSGoalStopEndingWithoutAStopLineNamesTheWayBack(t *testing.T) {
+	for name, end := range map[string]tea.Msg{
+		"denied at its prompt": agentTurnDoneMsg{Session: rootSessionID, TurnEnd: &serverapi.TurnEnd{}},
+		"failed":               agentErrorMsg{Err: errors.New("stream reset"), Session: rootSessionID},
+	} {
+		stub := &stubAgent{mode: "accept-edits", goalState: "active", goalCondition: "c"}
+		m := runTools(t, goalModel(t, stub))
+		for _, msg := range []tea.Msg{
+			agentToolStartMsg{Name: "Bash", Args: `{"command":"rm -rf build"}`},
+			ConfirmRequestMsg{Command: "rm -rf build", Reason: "shell", Result: make(chan ConfirmResult, 1), Done: make(chan struct{})},
+			tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl},
+			agentToolEndMsg{Name: "Bash", Result: serverapi.RejectedToolUse(""), Session: rootSessionID},
+			end,
+		} {
+			next, _ := m.Update(msg)
+			m = next.(FSModel)
+		}
+		if !hasNotice(m.cur().items, goalPausedNote) || hasNotice(m.cur().items, interruptedNotice) {
+			t.Errorf("%s: want the goal's line and no stop line:\n%s", name, itemTexts(m, m.cur()))
+		}
+	}
+}
+
+// A stop that hands the prompt back records no marker, so only the goal's line shows.
+func TestFSGoalInterruptHandingThePromptBackNamesOnlyTheGoal(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", goalState: "active", goalCondition: "c"}
+	m := fsKey(t, workingFS(t, stub), tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.composer.value() != "refactor the parser" || !hasNotice(m.cur().items, goalPausedNote) || hasNotice(m.cur().items, unrecordedInterruptNotice) {
+		t.Errorf("composer %q; want the prompt back and only the goal's line:\n%s", m.composer.value(), itemTexts(m, m.cur()))
 	}
 }
 
@@ -199,7 +232,7 @@ func TestFSGoalInterruptOfAChildSaysNothingAboutTheGoal(t *testing.T) {
 
 	m = fsKey(t, m, tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if hasNotice(m.cur().items, "goal paused") {
+	if hasNotice(m.cur().items, goalPausedNote) {
 		t.Error("interrupting a child claimed to pause the root's goal")
 	}
 }

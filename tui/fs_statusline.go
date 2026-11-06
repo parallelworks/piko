@@ -28,7 +28,10 @@ func (m FSModel) activityView() string {
 	if m.cur().phase() == phaseIdle && !m.escStopsViewedChild() {
 		interruptKey = ""
 	}
-	if m.overlayOpen() {
+	switch {
+	case s.stopping():
+		word, interruptKey = "Stopping", ""
+	case m.overlayOpen():
 		interruptKey = ""
 		owner := m.host.owner()
 		if _, takesCtrlC := owner.(interrupter); owner != nil && !takesCtrlC && m.cur().phase() == phaseTurn {

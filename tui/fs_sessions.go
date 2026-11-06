@@ -43,6 +43,8 @@ type agentSession struct {
 	takeBack context.CancelFunc
 	// unread is the turn's prompt until the model reads it; a stop until then takes it back.
 	unread *unreadPrompt
+	// pausedGoal: this window's stop paused the goal, which the line ending the turn names.
+	pausedGoal bool
 
 	color       string        // agent-type display color for the switcher dot
 	agentType   string        // custom agent type the child runs as; empty for plain Task children
@@ -115,6 +117,9 @@ func (s *agentSession) phase() turnPhase {
 	return phaseIdle
 }
 
+// stopping: the run was stopped, and its stream still carries what the session records until its end event.
+func (s *agentSession) stopping() bool { return s.stopped && s.events != nil }
+
 // shellRun is a `!` command in flight; its result lands only while it is still the session's run.
 type shellRun struct {
 	command string
@@ -122,6 +127,13 @@ type shellRun struct {
 	start   time.Time
 	echo    *shellEchoItem
 	leaving bool // the window exits once the run lands, moved to the background
+}
+
+// interruptCalls closes the calls a stopped turn left open, as the session records them.
+func (s *agentSession) interruptCalls() {
+	for len(s.running) > 0 {
+		s.endCall(s.running[0], serverapi.UserInterruptedTool(s.running[0].name), false)
+	}
 }
 
 // runningCall is the call an event names; a daemon older than tool_end's call id names none, so the newest call of that name stands in.
@@ -236,15 +248,24 @@ type unreadPrompt struct {
 	typed string
 }
 
-// stopTurn ends a turn the user stopped and returns a prompt the model hasn't read, which takeBack has the daemon drop too.
-func (s *agentSession) stopTurn() *unreadPrompt {
+// stopTurn keeps a streaming turn for its end event, and ends one that streamed nothing, handing back its unread prompt.
+func (s *agentSession) stopTurn(pausingGoal bool) *unreadPrompt {
 	unread := s.unread
-	if unread != nil && s.takeBack != nil {
-		s.takeBack()
-	}
 	// A command holding the turn slot is the user's, not a run of the agent's.
 	if s.command == nil && (s.events != nil || s.cancelTurn != nil) {
 		s.stopped = true
+	}
+	if unread == nil && s.stopping() {
+		if s.cancelTurn != nil {
+			s.cancelTurn()
+			s.cancelTurn = nil
+		}
+		s.takeBack = nil
+		s.pausedGoal = s.pausedGoal || pausingGoal
+		return nil
+	}
+	if unread != nil && s.takeBack != nil {
+		s.takeBack()
 	}
 	s.endTurn()
 	return unread
@@ -262,6 +283,7 @@ func (s *agentSession) endTurn() {
 	s.events = nil
 	s.command = nil
 	s.turnStart = time.Time{}
+	s.pausedGoal = false
 	// A review the turn's end cut short sends no verdict.
 	s.reviewing = nil
 	// With the stream gone no end event can reach a call still running, which would otherwise run forever inside its rollup.

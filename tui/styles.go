@@ -19,8 +19,8 @@ var (
 	toolDotStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("4")) // blue status dot
 	stepDotStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("6")) // cyan, like auto mode
 	toolArgsStyle    = lipgloss.NewStyle()                                 // header args share the label's color: one line, one weight
-	errorStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("1")).Bold(true)
-	warnStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("3")).Bold(true) // yellow — non-fatal warnings
+	errorStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
+	warnStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("3")) // yellow — non-fatal warnings
 	jumpPillStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Background(lipgloss.Color("8"))
 	slashCmdStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Bold(true)
 	shellPrefixStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("5")).Bold(true) // magenta ! shell prompt

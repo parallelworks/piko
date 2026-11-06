@@ -1321,18 +1321,21 @@ func TestRecordInterruptionClosesDanglingToolCalls(t *testing.T) {
 	id1, id2 := "call_1", "call_2"
 	a := &Agent{messages: []parallelworks.ChatMessage{
 		{Role: "user", Content: "do it"},
-		{Role: "assistant", ToolCalls: []parallelworks.ToolCall{{ID: &id1}, {ID: &id2}}},
+		{Role: "assistant", ToolCalls: []parallelworks.ToolCall{
+			{ID: &id1, Function: parallelworks.FunctionCall{Name: "Bash"}},
+			{ID: &id2, Function: parallelworks.FunctionCall{Name: "GrepSearch"}},
+		}},
 	}}
 	a.recordInterruption()
 
-	closed := map[string]bool{}
+	closed := map[string]any{}
 	for _, m := range a.messages {
 		if m.Role == "tool" && m.ToolCallID != nil {
-			closed[*m.ToolCallID] = true
+			closed[*m.ToolCallID] = m.Content
 		}
 	}
-	if !closed["call_1"] || !closed["call_2"] {
-		t.Errorf("dangling tool calls not closed: %v", closed)
+	if closed["call_1"] != serverapi.UserInterruptedTool("Bash") || closed["call_2"] != serverapi.UserInterruptedTool("GrepSearch") {
+		t.Errorf("dangling tool calls not closed as the user's stop: %v", closed)
 	}
 	if last := a.messages[len(a.messages)-1]; last.Role != "assistant" {
 		t.Errorf("interruption marker should be last, got role %q", last.Role)

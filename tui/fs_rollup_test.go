@@ -447,6 +447,10 @@ func TestAgentErrorSettlesTheRunningCall(t *testing.T) {
 	if line := ansi.Strip(g.render(m.contentWidth())[0]); line != "  Read 1 file, ran 1 shell command" {
 		t.Errorf("a failed turn left its run reading as running: %q", line)
 	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
+	if body := ansi.Strip(strings.Join(g.render(m.contentWidth()), "\n")); strings.Contains(body, serverapi.UserInterruptedTool("Bash")) {
+		t.Errorf("a failed turn's call reads as stopped by the user:\n%s", body)
+	}
 }
 
 func TestCtrlOTogglesVerboseTranscriptWide(t *testing.T) {
@@ -563,8 +567,8 @@ func TestParallelCallsEndByCallID(t *testing.T) {
 	}
 }
 
-// An interrupted call never receives its end event; close it out so it does not
-// read as forever-running inside its rollup.
+// A call still open when its stopped turn ends never ran; it closes as the session records it,
+// so it does not read as forever-running inside its rollup.
 func TestInterruptFinalizesTheInFlightCall(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 100, 24)
@@ -573,13 +577,84 @@ func TestInterruptFinalizesTheInFlightCall(t *testing.T) {
 	m = s.(FSModel)
 	pending := callNamed(m.cur().items, "Bash")
 
-	m.interruptTurn()
+	next, _ := m.interruptTurn()
+	endStoppedTurn(t, next.(FSModel))
 
-	if !pending.done || !pending.isError {
-		t.Fatalf("interrupted call left unfinished: %+v", pending)
+	if !pending.done || pending.result != serverapi.UserInterruptedTool("Bash") {
+		t.Fatalf("interrupted call left as %+v", pending)
 	}
-	if pending.result != "(interrupted)" {
-		t.Errorf("result = %q, want (interrupted)", pending.result)
+}
+
+// The window that stops a turn keeps reading it, so a stopped call draws what the session recorded and a resume reads the same.
+func TestAStoppedCallReadsLiveAsItsRecordReplays(t *testing.T) {
+	interrupt := func(m FSModel) FSModel {
+		next, _ := m.interruptTurn()
+		return next.(FSModel)
+	}
+	atPrompt := func(m FSModel) FSModel {
+		next, _ := m.Update(ctrlC)
+		return next.(FSModel)
+	}
+	fromAgentsRow := func(m FSModel) FSModel {
+		m.stopSession(0)
+		return m
+	}
+	printed := "1\n2\n3\n" + serverapi.ExitCodePrefix + "-1"
+	for _, tc := range []struct {
+		name, tool, args string
+		prompt           bool
+		stop             func(FSModel) FSModel
+		record, shown    string
+	}{
+		{name: "a running command", tool: "Bash", args: `{"command":"seq 3; sleep 100"}`, stop: interrupt, record: printed, shown: "Exit code: -1"},
+		{name: "another running tool", tool: "GrepSearch", args: `{"pattern":"TODO"}`, stop: interrupt, record: serverapi.UserInterruptedTool("GrepSearch"), shown: "The user interrupted GrepSearch before it finished."},
+		{name: "a call stopped with ctrl+c at its permission prompt", tool: "Bash", args: `{"command":"rm -rf build"}`, prompt: true, stop: atPrompt, record: serverapi.RejectedToolUse(""), shown: "Tool use rejected"},
+		{name: "a running command stopped from the agents row", tool: "Bash", args: `{"command":"seq 3; sleep 100"}`, stop: fromAgentsRow, record: printed, shown: "Exit code: -1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := runTools(t, sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 100, 24))
+			s, _ := m.Update(agentToolStartMsg{Name: tc.tool, Args: tc.args})
+			m = s.(FSModel)
+			if tc.prompt {
+				s, _ = m.Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "shell", Result: make(chan ConfirmResult, 1), Done: make(chan struct{})})
+				m = s.(FSModel)
+			}
+			live := callNamed(m.cur().items, tc.tool)
+			m = tc.stop(m)
+			s, _ = m.Update(agentToolEndMsg{Name: tc.tool, Result: tc.record, Session: rootSessionID})
+			endStoppedTurn(t, s.(FSModel))
+
+			replayed := callNamed(buildTranscriptItems([]HistoryItem{
+				{Kind: "tool_call", ToolName: tc.tool, ToolArgs: tc.args},
+				{Kind: "tool_result", Text: tc.record},
+			}, 100, "", nil), tc.tool)
+			live.collapsed, replayed.collapsed = true, true
+			got, want := live.render(100), replayed.render(100)
+			if !slices.Equal(got, want) {
+				t.Fatalf("live block\n%s\nreplays as\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+			if text := ansi.Strip(strings.Join(got, "\n")); !strings.Contains(text, tc.shown) {
+				t.Errorf("block does not read %q:\n%s", tc.shown, text)
+			}
+		})
+	}
+}
+
+// An edit the stop cut off may not have been written, so it reads as its record, not as applied.
+func TestAnInterruptedEditReadsAsNotApplied(t *testing.T) {
+	const args = `{"path":"a.go","old_string":"a","new_string":"b"}`
+	rejected := (&toolItem{name: "EditFile", args: args, result: serverapi.RejectedToolUse(""), done: true}).render(100)
+	for name, result := range map[string]string{
+		"recorded now":              serverapi.UserInterruptedTool("EditFile"),
+		"recorded by older pw code": "Tool execution was interrupted by the user.",
+	} {
+		lines := (&toolItem{name: "EditFile", args: args, result: result, done: true}).render(100)
+		if !slices.Contains(lines, resultGutter()+toolResultStyle.Render(result)) {
+			t.Errorf("%s: an interrupted edit does not read as interrupted:\n%s", name, ansi.Strip(strings.Join(lines, "\n")))
+		}
+		if !slices.Equal(lines[2:], rejected[2:]) {
+			t.Errorf("%s: an interrupted edit's diff is not dimmed as a rejected one's is:\n%s", name, strings.Join(lines, "\n"))
+		}
 	}
 }
 

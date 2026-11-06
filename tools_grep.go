@@ -242,6 +242,9 @@ func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepA
 
 	out, err := cmd.Output()
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			if exitErr.ExitCode() == 1 {
 				return "No matches found.", nil

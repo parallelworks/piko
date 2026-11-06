@@ -1018,13 +1018,14 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 
 	err = stallError(childCtx, err, child.stallTimeout)
 	if err != nil && childCtx.Err() != nil && !child.promptDropped {
-		reason := "by the user"
-		if errors.Is(childCtx.Err(), context.DeadlineExceeded) {
-			reason = "because its deadline expired"
-		} else if !endedByUserStop(childCtx) {
-			reason = "because the task stopped making progress"
+		switch {
+		case errors.Is(childCtx.Err(), context.DeadlineExceeded):
+			child.recordInterruptionReason("because its deadline expired")
+		case !endedByUserStop(childCtx):
+			child.recordInterruptionReason("because the task stopped making progress")
+		default:
+			child.recordInterruption()
 		}
-		child.recordInterruptionReason(reason)
 	}
 	content, err = preservePartialOutput(childCtx, content, err, &partial, req.Background)
 	if errors.Is(err, context.Canceled) && strings.TrimSpace(partial.String()) != "" {

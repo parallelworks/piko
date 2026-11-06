@@ -111,6 +111,9 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 
 	resp, err := client.Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", err
+		}
 		return fmt.Sprintf("Error fetching URL: %s", err.Error()), nil
 	}
 	defer resp.Body.Close()
@@ -121,6 +124,9 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchReadBytes+1))
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", err
+		}
 		return fmt.Sprintf("Error reading response: %s", err.Error()), nil
 	}
 	responseTruncated := len(body) > maxFetchReadBytes

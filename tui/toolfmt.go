@@ -461,7 +461,7 @@ func toolSummary(name, args, result string, isError bool) string {
 		return unattendedText
 	}
 	body, spilled := trimToolOutputNotice(strings.TrimRight(result, "\n"))
-	if isError || strings.TrimSpace(body) == "" || isErrorResult(body) {
+	if isError || strings.TrimSpace(body) == "" || isErrorResult(body) || serverapi.IsUserInterruptedTool(body) {
 		return summarizeToolResult(result)
 	}
 	var s string
@@ -714,14 +714,14 @@ func bashSummary(body string) string {
 // successful run, which has no footer. The blank line the footer is separated by
 // is not output, so it is trimmed rather than counted.
 func bashExitCode(body string) (out string, code int, ok bool) {
-	i := strings.LastIndex(body, "\nExit code: ")
+	i := strings.LastIndex(body, "\n"+serverapi.ExitCodePrefix)
 	if i < 0 {
-		if !strings.HasPrefix(body, "Exit code: ") {
+		if !strings.HasPrefix(body, serverapi.ExitCodePrefix) {
 			return body, 0, false
 		}
 		i = 0
 	}
-	_, _ = fmt.Sscanf(strings.TrimPrefix(body[i:], "\n"), "Exit code: %d", &code)
+	_, _ = fmt.Sscanf(strings.TrimPrefix(body[i:], "\n"), serverapi.ExitCodePrefix+"%d", &code)
 	return strings.TrimRight(body[:i], "\n"), code, true
 }
 

@@ -756,7 +756,7 @@ func (t *toolItem) render(width int) []string {
 	if t.done && edited {
 		out = append(out, resultGutter()+t.editOutcome())
 	}
-	if _, rejected := parseRejection(t.result); rejected || serverapi.IsUnattendedToolUse(t.result) {
+	if _, rejected := parseRejection(t.result); rejected || serverapi.IsUnattendedToolUse(t.result) || serverapi.IsUserInterruptedTool(t.result) {
 		// Dimmed, so an edit that was never written doesn't read as applied.
 		for i, line := range diff {
 			diff[i] = dimStyle.Render(ansi.Strip(line))
@@ -856,7 +856,7 @@ func (t *toolItem) summary() string { return toolSummary(t.name, t.args, t.resul
 
 // editOutcome comes pre-rendered, since the dim result style would bleed between its bold runs.
 func (t *toolItem) editOutcome() string {
-	if _, rejected := parseRejection(t.result); !rejected && !t.isError && !resultFailed(t.name, t.result) {
+	if _, rejected := parseRejection(t.result); !rejected && !t.isError && !resultFailed(t.name, t.result) && !serverapi.IsUserInterruptedTool(t.result) {
 		if s := editSummary(t.name, t.args, boldText); s != "" {
 			return s
 		}

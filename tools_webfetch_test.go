@@ -1,7 +1,9 @@
 package code
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -67,6 +69,16 @@ func TestWebFetchBlocksHostnameResolvingToInternalAddress(t *testing.T) {
 	}
 	if !strings.Contains(got, "non-public address") {
 		t.Errorf("expected the hostname fetch to be refused, got: %s", got)
+	}
+}
+
+// A stop fails the call out of band, so the record reads as the user's interruption rather than a fetch error.
+func TestWebFetchStoppedReturnsTheCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	out, err := (&WebFetchTool{}).Execute(ctx, json.RawMessage(`{"url":"https://example.com/"}`))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Execute = %q, %v; want context.Canceled", out, err)
 	}
 }
 

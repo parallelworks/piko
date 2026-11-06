@@ -346,8 +346,8 @@ func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
 			}
 		}
 		// Plain text steers the turn in flight at its next boundary; other slash and `!` commands queue behind it.
-		// Everything queues behind a `!`, a command's round trip or a compaction, which no model reads.
-		if m.cur().phase() != phaseShell && m.cur().command == nil && m.cur().compaction == nil && !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "!") {
+		// Everything queues behind a `!`, a command's round trip, a compaction or a stopped turn, which no model reads.
+		if m.cur().phase() != phaseShell && m.cur().command == nil && m.cur().compaction == nil && !m.cur().stopping() && !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "!") {
 			return m.steerCurrent(text)
 		}
 		m.cur().queued = append(m.cur().queued, text)
@@ -449,7 +449,7 @@ func (m *FSModel) stopSession(idx int) {
 	m.dropPrompts(func(p prompt) bool { return p.session() == s.id })
 	// Ahead of the stop, whose batch boundary would otherwise hand the model what goes back to the composer.
 	pending := m.takeBackPending(s)
-	unread := s.stopTurn()
+	unread := s.stopTurn(false)
 	s.endShell()
 	if s.id == rootSessionID {
 		m.markSubagentsInterrupted(false)
@@ -461,8 +461,10 @@ func (m *FSModel) stopSession(idx int) {
 			m.markSubagentInterrupted(s)
 		}
 	}
-	// Viewed or not: an open streaming item would splice the next reply onto the interrupted one.
-	m.finalizeStreamingFor(s)
+	// Viewed or not: an open streaming item would splice the next reply onto the interrupted one. A stopped turn's end event closes it.
+	if !s.stopping() {
+		m.finalizeStreamingFor(s)
+	}
 	m.handBack(s, unread, pending)
 	m.rebuild()
 }

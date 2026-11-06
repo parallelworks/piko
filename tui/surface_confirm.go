@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -88,7 +89,7 @@ func newConfirmPrompt(req ConfirmRequestMsg, away string, modes modeSource) *con
 }
 
 func (c *confirmPrompt) resolved() <-chan struct{} { return c.req.Done }
-func (c *confirmPrompt) session() string           { return c.req.Session }
+func (c *confirmPrompt) session() string           { return cmp.Or(c.req.Session, rootSessionID) }
 func (c *confirmPrompt) keepsTranscriptLive()      {}
 
 // chain is the session whose turn stream carried the request; out-of-band and replayed ones ride none.
@@ -156,7 +157,7 @@ func (c *confirmPrompt) key(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
 // interrupt denies and stops the session that asked, not the one being viewed.
 func (c *confirmPrompt) interrupt() (surfaceResult, tea.Cmd) {
 	c.cancel()
-	return surfaceResult{close: true, intent: stopPromptOwnerMsg{session: c.req.Session}}, nil
+	return surfaceResult{close: true, intent: stopPromptOwnerMsg{session: c.session()}}, nil
 }
 
 func (c *confirmPrompt) paste(text string) (surfaceResult, tea.Cmd) {

@@ -899,6 +899,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.streaming.raw = msg.Content
 		}
 		m.finalizeStreamingFor(s)
+		pausedGoal := s.pausedGoal
 		s.endTurn()
 		// A note the turn ended without reading, past its step limit or behind a hook, runs next instead of waiting dimmed.
 		if len(s.steered) > 0 {
@@ -909,6 +910,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.reseedFromHistory(s)
 		} else if msg.TurnEnd != nil {
 			s.items = append(s.items, liveTurnEndItem(*msg.TurnEnd, s.agent.RunningShells()))
+		}
+		if pausedGoal {
+			m.addNoticeTo(s, goalPausedNote, dimStyle)
 		}
 		recap := m.recapAfter(msg.Session, msg.TurnEnd)
 		if !active {
@@ -950,25 +954,43 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if s == nil || s.events == nil {
 			return m, nil
 		}
-		unread := s.unread
+		unread, stopping, pausedGoal := s.unread, s.stopping(), s.pausedGoal
 		m.finalizeStreamingFor(s)
-		s.endTurn()
 		if msg.Interrupted {
-			// Stopped elsewhere: a window that stops a turn ends it itself.
+			// Every window ends a stopped turn here, the one that stopped it too, so each draws what the session recorded.
+			s.interruptCalls()
+			s.endTurn()
 			s.stopped = true
 			if unread == nil {
-				m.addNoticeTo(s, "  (interrupted)", dimStyle)
+				if s.historyStale {
+					m.reseedFromHistory(s)
+				} else {
+					// Not local: the daemon records the marker before it sends this, so a reseed draws that one in place.
+					s.items = append(s.items, &noticeItem{text: interruptedNotice, style: dimStyle})
+				}
 			}
 		} else {
 			// Read or not, a prompt that failed stays where it was sent.
 			unread = nil
+			s.endTurn()
 			s.failed = true
 			s.items = append(s.items, &noticeItem{text: "Agent error: " + msg.Err.Error(), style: errorStyle, local: true})
 			if msg.TurnEnd != nil {
 				s.items = append(s.items, liveTurnEndItem(*msg.TurnEnd, s.agent.RunningShells()))
 			}
 		}
+		if pausedGoal {
+			m.addNoticeTo(s, goalPausedNote, dimStyle)
+		}
 		recap := m.recapAfter(msg.Session, msg.TurnEnd)
+		if stopping {
+			// This window's stop handed back what was pending, so what queued since was sent after it and goes ahead.
+			if !m.isActive(msg.Session) {
+				return m, tea.Batch(m.startQueuedTurn(s), recap)
+			}
+			m.rebuild()
+			return m.drainQueue([]tea.Cmd{recap})
+		}
 		returned := m.handBack(s, unread, m.takeBackPending(s))
 		if !m.isActive(msg.Session) {
 			return m, recap
@@ -1513,12 +1535,8 @@ func (m *FSModel) showPrompt() tea.Cmd {
 	if fm, ok := next.(FSModel); ok {
 		*m = fm
 	}
-	// The asker's calls show their blocks at once, so the prompt's command is in view: a prompt names no call, and a root confirm no session.
-	asker := p.session()
-	if asker == "" {
-		asker = rootSessionID
-	}
-	if s := m.sessionByID[asker]; s != nil {
+	// The asker's calls show their blocks at once, so the prompt's command is in view; a prompt names no call.
+	if s := m.sessionByID[p.session()]; s != nil {
 		for _, t := range s.running {
 			t.arrived = time.Time{}
 		}
@@ -1649,15 +1667,11 @@ func (m *FSModel) dropPrompts(drop func(prompt) bool) {
 // stopPromptOwner stops the session a prompt dismissed with ctrl+c belonged to, not the viewed one.
 func (m FSModel) stopPromptOwner(owner string) (tea.Model, tea.Cmd) {
 	// interruptTurn fits only the root owning it on screen; stopSession also reaches a child's initial task.
-	if (owner == "" || owner == rootSessionID) && m.activeID() == rootSessionID {
+	if owner == rootSessionID && m.activeID() == rootSessionID {
 		return m.interruptTurn()
 	}
-	target := owner
-	if target == "" {
-		target = rootSessionID
-	}
 	for i, s := range m.sessions {
-		if s.id == target {
+		if s.id == owner {
 			m.stopSession(i)
 			break
 		}
@@ -1972,6 +1986,10 @@ func lineWidth(width int) int {
 }
 
 func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
+	// Already stopped and waiting on its end event; stopping again would pause the goal twice.
+	if m.cur().stopping() {
+		return m, nil
+	}
 	// A command's round trip holding the slot is no goal turn, so stopping it leaves the goal running.
 	goalPausing := m.cur().command == nil && m.pausesGoal()
 	m.stopTurn(goalPausing)
@@ -1987,24 +2005,26 @@ func (m FSModel) pausesGoal() bool {
 	return m.activeID() == rootSessionID && m.sessions[0].agent.GoalStatus().Active
 }
 
-// stopTurn stops the viewed window's turn; goalPausing only words the notice.
+// stopTurn stops the viewed window's turn; goalPausing only adds the goal's line.
 func (m *FSModel) stopTurn(goalPausing bool) {
 	m.dropPrompts(func(p prompt) bool { return m.stoppedByInterrupt(p.session()) })
 	s := m.cur()
 	// Ahead of the stop, whose batch boundary would otherwise hand the model what goes back to the composer.
 	pending := m.takeBackPending(s)
-	unread := s.stopTurn()
-	m.finalizeStreamingFor(s)
+	unread := s.stopTurn(goalPausing)
 	if s.id == rootSessionID {
 		m.markSubagentsInterrupted(false)
 	}
 	m.handBack(s, unread, pending)
-	if unread == nil || goalPausing {
-		notice := "  (interrupted)"
-		if goalPausing {
-			notice += " — goal paused; /goal resume to pick it back up"
+	if !s.stopping() {
+		// Nothing streamed, a command's round trip or a prompt the model never read, so nothing is recorded.
+		m.finalizeStreamingFor(s)
+		if unread == nil {
+			m.addNotice(unrecordedInterruptNotice, dimStyle)
 		}
-		m.addNotice(notice, dimStyle)
+		if goalPausing {
+			m.addNotice(goalPausedNote, dimStyle)
+		}
 	}
 	m.rebuild()
 }
@@ -2063,7 +2083,7 @@ func (m FSModel) interruptShell() (tea.Model, tea.Cmd) {
 	s := m.cur()
 	s.endShell()
 	m.returnPending(s)
-	m.addNotice("  (interrupted)", dimStyle)
+	m.addNotice(unrecordedInterruptNotice, dimStyle)
 	m.rebuild()
 	return m, nil
 }
@@ -2888,6 +2908,14 @@ func buildTranscriptItems(items []HistoryItem, width int, workspace string, isPl
 
 // backgroundStartedPrefix must match the detachment notice subagent.go writes.
 const backgroundStartedPrefix = "Started background subagent"
+
+// interruptedNotice is how the user's stop reads, live and replayed from its marker.
+var interruptedNotice = "  " + strings.Trim(serverapi.InterruptedMarker, "[]")
+
+// unrecordedInterruptNotice is a stop the session keeps no marker for.
+const unrecordedInterruptNotice = "  (interrupted)"
+
+const goalPausedNote = "  Goal paused; /goal resume to pick it back up."
 
 // isInterruptionMarker must match the message agent.go files when a turn is stopped, for any reason.
 func isInterruptionMarker(text string) bool {

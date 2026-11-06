@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 var ctrlC = tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
@@ -57,19 +58,164 @@ func readPrompt(t *testing.T, m FSModel) FSModel {
 	return next.(FSModel)
 }
 
+// endStoppedTurn delivers the end event the daemon sends for a stopped turn, which a turn that streamed waits for.
+func endStoppedTurn(t *testing.T, m FSModel) FSModel {
+	t.Helper()
+	next, _ := m.Update(agentErrorMsg{Err: context.Canceled, Session: m.activeID(), Interrupted: true})
+	return next.(FSModel)
+}
+
 // stops are the ways a turn is stopped; only the window's own stops can tell the daemon what it showed.
 var stops = map[string]struct {
 	stop  func(*testing.T, FSModel) FSModel
 	local bool
 }{
-	"esc": {func(t *testing.T, m FSModel) FSModel { return fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape}) }, true},
-	"Cancel task": {func(t *testing.T, m FSModel) FSModel {
-		return fsKey(t, fsKey(t, m, ctrlC), tea.KeyPressMsg{Code: tea.KeyEnter})
+	"esc": {func(t *testing.T, m FSModel) FSModel {
+		return endStoppedTurn(t, fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape}))
 	}, true},
-	"a stop from another view": {func(t *testing.T, m FSModel) FSModel {
-		next, _ := m.Update(agentErrorMsg{Err: context.Canceled, Session: rootSessionID, Interrupted: true})
-		return next.(FSModel)
-	}, false},
+	"Cancel task": {func(t *testing.T, m FSModel) FSModel {
+		return endStoppedTurn(t, fsKey(t, fsKey(t, m, ctrlC), tea.KeyPressMsg{Code: tea.KeyEnter}))
+	}, true},
+	"a stop from another view": {func(t *testing.T, m FSModel) FSModel { return endStoppedTurn(t, m) }, false},
+}
+
+// stopLines are the session's lines saying a turn was stopped.
+func stopLines(s *agentSession) []*noticeItem {
+	var lines []*noticeItem
+	for _, it := range s.items {
+		if n, ok := it.(*noticeItem); ok && n.text == interruptedNotice {
+			lines = append(lines, n)
+		}
+	}
+	return lines
+}
+
+// A stopped turn that streamed keeps streaming what the session records, so the window waits for its end event:
+// input queues behind it and goes once it ends, and stopping it again pauses nothing more.
+func TestAStoppedTurnWaitsForItsEndEvent(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", goalState: "active", goalCondition: "c"}
+	m := readPrompt(t, workingFS(t, stub))
+	for range 2 {
+		next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+		m = next.(FSModel)
+		collectCmdMsgs(cmd)
+	}
+	m.composer.textarea.SetValue("and then this")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	if m.cur().phase() != phaseTurn || len(stopLines(m.cur())) != 0 || !strings.Contains(ansi.Strip(m.activityView()), "Stopping") {
+		t.Fatalf("phase %v, activity %q; want the stopped turn waiting with no stop line yet:\n%s", m.cur().phase(), ansi.Strip(m.activityView()), itemTexts(m, m.cur()))
+	}
+	if len(stub.steered) != 0 || !slices.Equal(m.cur().queued, []string{"and then this"}) || len(stub.goalCommands) != 1 {
+		t.Errorf("steered %q, queued %q, goal commands %q; want the message queued and the goal paused once", stub.steered, m.cur().queued, stub.goalCommands)
+	}
+	m = endStoppedTurn(t, m)
+	if lines := stopLines(m.cur()); len(lines) != 1 || lines[0].local {
+		t.Errorf("want one stop line, the recorded one:\n%s", itemTexts(m, m.cur()))
+	}
+	if len(m.cur().queued) != 0 || !transcriptHas(m.cur().items, "and then this") || m.composer.value() != "" {
+		t.Errorf("queued %q, composer %q; want the message sent after the stop:\n%s", m.cur().queued, m.composer.value(), itemTexts(m, m.cur()))
+	}
+}
+
+// A stop at a permission prompt that the session took as the denial ends as a denial does, so the window
+// shows the turn's end line and no stop line, as a resume will.
+func TestAStopTakenAsADenialEndsWithoutAStopLine(t *testing.T) {
+	m := runTools(t, sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 100, 24))
+	for _, msg := range []tea.Msg{
+		agentToolStartMsg{Name: "Bash", Args: `{"command":"rm -rf build"}`},
+		ConfirmRequestMsg{Command: "rm -rf build", Reason: "shell", Result: make(chan ConfirmResult, 1), Done: make(chan struct{})},
+		ctrlC,
+		agentToolEndMsg{Name: "Bash", Result: serverapi.RejectedToolUse(""), Session: rootSessionID},
+		agentTurnDoneMsg{Session: rootSessionID, TurnEnd: &serverapi.TurnEnd{}},
+	} {
+		next, _ := m.Update(msg)
+		m = next.(FSModel)
+	}
+	requirePhase(t, m, phaseIdle)
+	turnEnded := slices.ContainsFunc(m.cur().items, func(it transcriptItem) bool {
+		_, ok := it.(*turnEndItem)
+		return ok
+	})
+	if len(stopLines(m.cur())) != 0 || !turnEnded {
+		t.Errorf("want the turn's end line and no stop line:\n%s", itemTexts(m, m.cur()))
+	}
+}
+
+// The stop line is the one the session recorded, so rebuilding the transcript from history draws it once.
+func TestAReseedKeepsOneStopLine(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := endStoppedTurn(t, fsKey(t, readPrompt(t, workingFS(t, stub)), tea.KeyPressMsg{Code: tea.KeyEscape}))
+	stub.convHistory = []HistoryItem{{Kind: "user", Text: "refactor the parser"}, {Kind: "assistant", Text: serverapi.InterruptedMarker}}
+
+	m.reseedFromHistory(m.cur())
+
+	if lines := stopLines(m.cur()); len(lines) != 1 {
+		t.Errorf("%d stop lines after a reseed, want 1:\n%s", len(lines), itemTexts(m, m.cur()))
+	}
+}
+
+// Text the model streamed before the stop landed is part of the recorded reply, so it joins the reply it was cut from.
+func TestAStoppedReplyKeepsItsLateText(t *testing.T) {
+	for name, stop := range map[string]func(FSModel) FSModel{
+		"esc": func(m FSModel) FSModel { return fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape}) },
+		"the agents row": func(m FSModel) FSModel {
+			m.stopSession(0)
+			return m
+		},
+	} {
+		m := readPrompt(t, workingFS(t, &stubAgent{mode: "accept-edits"}))
+		next, _ := m.Update(agentStreamChunkMsg{Content: "Once upon", Session: rootSessionID})
+		m = stop(next.(FSModel))
+		next, _ = m.Update(agentStreamChunkMsg{Content: " a time", Session: rootSessionID})
+		m = endStoppedTurn(t, next.(FSModel))
+
+		var replies []string
+		for _, it := range m.cur().items {
+			if a, ok := it.(*assistantItem); ok {
+				replies = append(replies, a.raw)
+			}
+		}
+		if !slices.Equal(replies, []string{"Once upon a time"}) {
+			t.Errorf("%s: replies %q, want the late text joined to the one it was cut from", name, replies)
+		}
+	}
+}
+
+// History that changed while a stopped turn streamed is redrawn at its end, as at any turn's end.
+func TestAStoppedTurnCatchesUpOnHistoryChangedMeanwhile(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := fsKey(t, readPrompt(t, workingFS(t, stub)), tea.KeyPressMsg{Code: tea.KeyEscape})
+	stub.convHistory = []HistoryItem{{Kind: "user", Text: "rewound elsewhere"}, {Kind: "assistant", Text: serverapi.InterruptedMarker}}
+	next, _ := m.Update(HistoryChangedMsg{Session: rootSessionID})
+
+	m = endStoppedTurn(t, next.(FSModel))
+
+	if !transcriptHas(m.cur().items, "rewound elsewhere") || len(stopLines(m.cur())) != 1 {
+		t.Errorf("want the changed history and its one stop line:\n%s", itemTexts(m, m.cur()))
+	}
+}
+
+// The daemon sends the main session's requests with no session, so stopping main from the agents row must still deny its prompt.
+func TestStoppingMainFromTheAgentsRowDropsItsPrompt(t *testing.T) {
+	m := runTools(t, sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 100, 24))
+	result := make(chan ConfirmResult, 1)
+	next, _ := m.Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "shell", Result: result, Done: make(chan struct{})})
+	m = next.(FSModel)
+
+	m.stopSession(0)
+
+	if p := m.host.shownPrompt(); p != nil {
+		t.Errorf("prompt %T still on screen", p)
+	}
+	select {
+	case r := <-result:
+		if r.Allowed {
+			t.Errorf("answered %+v, want a denial", r)
+		}
+	default:
+		t.Error("the prompt was left unanswered")
+	}
 }
 
 // A prompt the model never read goes back to the input to edit, as in Claude Code, and leaves the transcript.
@@ -82,7 +228,7 @@ func TestAStopBeforeTheModelReadsThePromptHandsItBack(t *testing.T) {
 		if got := m.composer.textarea.Value(); got != "refactor the parser" {
 			t.Errorf("%s: composer = %q, want the prompt back", name, got)
 		}
-		if transcriptHas(m.cur().items, "refactor the parser") || hasNotice(m.cur().items, "(interrupted)") {
+		if transcriptHas(m.cur().items, "refactor the parser") || hasNotice(m.cur().items, interruptedNotice) || hasNotice(m.cur().items, unrecordedInterruptNotice) {
 			t.Errorf("%s: the transcript still shows the stopped prompt:\n%s", name, itemTexts(m, m.cur()))
 		}
 		if handedBack := errors.Is(context.Cause(stub.turnCtxs[0]), ErrPromptUnread); handedBack != tc.local {
@@ -101,7 +247,7 @@ func TestAStopAfterTheModelReadThePromptKeepsIt(t *testing.T) {
 		if got := m.composer.textarea.Value(); got != "" {
 			t.Errorf("%s: composer = %q, want it left empty", name, got)
 		}
-		if !transcriptHas(m.cur().items, "refactor the parser") || !hasNotice(m.cur().items, "(interrupted)") {
+		if !transcriptHas(m.cur().items, "refactor the parser") || !hasNotice(m.cur().items, interruptedNotice) {
 			t.Errorf("%s: want the prompt kept and the turn marked interrupted:\n%s", name, itemTexts(m, m.cur()))
 		}
 		if errors.Is(context.Cause(stub.turnCtxs[0]), ErrPromptUnread) {
@@ -176,12 +322,12 @@ func TestADismissedAllocationPickLeavesNothingForALaterStop(t *testing.T) {
 	m := fsKey(t, u.(FSModel), tea.KeyPressMsg{Code: tea.KeyEscape})
 	m.composer.clearDraft()
 	next, _ := m.Update(TurnStartedMsg{Session: rootSessionID, Events: make(chan any), Cancel: func() {}, TakeBack: func() { tookBack = true }})
-	m = fsKey(t, next.(FSModel), tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = endStoppedTurn(t, fsKey(t, next.(FSModel), tea.KeyPressMsg{Code: tea.KeyEscape}))
 
 	if tookBack || m.composer.textarea.Value() != "" {
 		t.Errorf("the stop took a prompt back: through the daemon %v, composer %q", tookBack, m.composer.textarea.Value())
 	}
-	if !transcriptHas(m.cur().items, "audit the config loader") || !hasNotice(m.cur().items, "(interrupted)") {
+	if !transcriptHas(m.cur().items, "audit the config loader") || !hasNotice(m.cur().items, interruptedNotice) {
 		t.Errorf("want the earlier echo kept and the turn marked interrupted:\n%s", itemTexts(m, m.cur()))
 	}
 }
@@ -195,11 +341,11 @@ func TestStoppingATurnWithNoPromptHandsNothingBack(t *testing.T) {
 	next, _ = m.Update(shellResultMsg{from: m.cur(), run: run, output: "FAIL\n", recorded: true, reply: shellReply()})
 	m = next.(FSModel)
 
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = endStoppedTurn(t, fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape}))
 	if got := m.composer.textarea.Value(); got != "" {
 		t.Errorf("composer = %q, want it left empty", got)
 	}
-	if !transcriptHas(m.cur().items, "refactor the parser") || !hasNotice(m.cur().items, "(interrupted)") {
+	if !transcriptHas(m.cur().items, "refactor the parser") || !hasNotice(m.cur().items, interruptedNotice) {
 		t.Errorf("want the earlier prompt kept and the turn marked interrupted:\n%s", itemTexts(m, m.cur()))
 	}
 }
@@ -388,6 +534,7 @@ func TestCancelTaskStopsTheTurnAndStays(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits"}
 	m := fsKey(t, readPrompt(t, workingFS(t, stub)), ctrlC)
 	m, msgs := choose(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = endStoppedTurn(t, m)
 
 	if stub.turnCtxs[0].Err() == nil {
 		t.Fatal("Cancel task left the turn running")
@@ -399,7 +546,7 @@ func TestCancelTaskStopsTheTurnAndStays(t *testing.T) {
 	if m.host.owner() != nil || !m.composer.textarea.Focused() || m.composer.textarea.Value() != "" {
 		t.Errorf("input did not come back as it was: owner %T, composer focused %v, holding %q", m.host.owner(), m.composer.textarea.Focused(), m.composer.textarea.Value())
 	}
-	if !hasNotice(m.cur().items, "(interrupted)") {
+	if !hasNotice(m.cur().items, interruptedNotice) {
 		t.Error("the transcript does not say the turn was interrupted")
 	}
 }
@@ -646,7 +793,7 @@ func TestCancelTaskAfterTheTurnEndedStopsNothing(t *testing.T) {
 	next, _ := m.Update(agentTurnDoneMsg{Content: "done", Session: rootSessionID})
 
 	m, _ = choose(t, next.(FSModel), tea.KeyPressMsg{Code: tea.KeyEnter})
-	if hasNotice(m.cur().items, "(interrupted)") {
+	if hasNotice(m.cur().items, interruptedNotice) || hasNotice(m.cur().items, unrecordedInterruptNotice) {
 		t.Error("a finished turn was reported interrupted")
 	}
 	if m.host.owner() != nil || !m.composer.textarea.Focused() {

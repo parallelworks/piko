@@ -477,6 +477,9 @@ func (t *NotebookRunTool) Execute(ctx context.Context, rawArgs json.RawMessage) 
 	base := "/me/kernel/" + t.pairing.Kernel + "/"
 	jupyterKernel, err := t.jupyterKernel(ctx, base)
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", err
+		}
 		return fmt.Sprintf("Error: could not reach the notebook's kernel %s: %v. Check that it is running on the Notebooks page.", t.pairing.Kernel, err), nil
 	}
 

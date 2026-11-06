@@ -1945,7 +1945,7 @@ func TestFSInterruptedTurnErrorIsNotAFailure(t *testing.T) {
 	if strings.Contains(view, "Agent error") {
 		t.Errorf("a cancelled turn was reported as an agent error:\n%s", view)
 	}
-	if !strings.Contains(view, "(interrupted)") {
+	if !strings.Contains(view, strings.TrimSpace(interruptedNotice)) {
 		t.Errorf("the cancelled turn was not reported as interrupted:\n%s", view)
 	}
 	if len(m.cur().queued) != 0 {
@@ -2340,7 +2340,7 @@ func TestFSSearchTakesTheInputsCaret(t *testing.T) {
 // sending as the next turn; a steered message the model already has stays sent.
 func TestStoppedTurnHandsPendingMessagesBack(t *testing.T) {
 	stops := map[string]func(m FSModel) FSModel{
-		"esc": func(m FSModel) FSModel { return fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape}) },
+		"esc": func(m FSModel) FSModel { return endStoppedTurn(t, fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})) },
 		"stopped elsewhere": func(m FSModel) FSModel {
 			u, _ := m.Update(agentErrorMsg{Err: errors.New("interrupted"), Session: rootSessionID, Interrupted: true})
 			return u.(FSModel)
@@ -3443,7 +3443,7 @@ func TestFSStoppingARoundTripCommandLeavesTheGoalRunning(t *testing.T) {
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	m = next.(FSModel)
 	collectCmdMsgs(cmd)
-	if len(stub.goalCommands) != 0 || strings.Contains(rootTranscriptText(m), "goal paused") {
+	if len(stub.goalCommands) != 0 || hasNotice(m.sessions[0].items, goalPausedNote) {
 		t.Fatalf("esc on /recap sent goal commands %q:\n%s", stub.goalCommands, rootTranscriptText(m))
 	}
 }
@@ -4066,8 +4066,8 @@ func TestReauthClearsModelCache(t *testing.T) {
 	}
 }
 
-// Regression: interruptTurn must clear the active session's snapshot (the event
-// handlers guard on s.events) and reflect the interrupt onto running children,
+// Regression: a stopped turn's end event must clear the session's snapshot (the event
+// handlers guard on s.events), and the stop must reflect onto running children at once,
 // or late events leak back in and the spinner never stops.
 func TestFSInterruptClearsSessionState(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
@@ -4083,7 +4083,7 @@ func TestFSInterruptClearsSessionState(t *testing.T) {
 	m.sessionByID["task-1"] = child
 
 	next, _ := m.interruptTurn()
-	m = next.(FSModel)
+	m = endStoppedTurn(t, next.(FSModel))
 
 	if root.events != nil {
 		t.Error("root session events not cleared on interrupt")

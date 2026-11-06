@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -239,5 +240,19 @@ func TestMCPPromptNamesTheToolAndShowsEveryArgument(t *testing.T) {
 	}
 	if !strings.Contains(prompt, `"path":"/etc/passwd"`) {
 		t.Errorf("prompt hides arguments past the first few hundred bytes: %q", prompt)
+	}
+}
+
+// A stop fails the call out of band, so the record reads as the user's interruption rather than an unreachable kernel.
+func TestNotebookRunStoppedReturnsTheCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	tool := &NotebookRunTool{
+		client:  func() *parallelworks.Client { return parallelworks.NewClient("https://example.test") },
+		pairing: &serverapi.NotebookPairing{Kernel: "k1"},
+	}
+	out, err := tool.Execute(ctx, json.RawMessage(`{"code":"print(1)"}`))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Execute = %q, %v; want context.Canceled", out, err)
 	}
 }

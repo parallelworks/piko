@@ -350,7 +350,7 @@ func shellResult(stdout, stderr *boundedCommandOutput, err error) string {
 		if result.Len() > 0 {
 			result.WriteString("\n")
 		}
-		fmt.Fprintf(&result, "Exit code: %d", exitCode)
+		fmt.Fprintf(&result, "%s%d", serverapi.ExitCodePrefix, exitCode)
 	}
 
 	if result.Len() == 0 {
