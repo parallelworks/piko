@@ -309,6 +309,9 @@ func (m *FSModel) broadcastToSurfaces(msg tea.Msg) tea.Cmd {
 		return nil
 	case ConfirmRequestMsg, AskUserRequestMsg, PlanRequestMsg, approvalResolvedMsg, planEditedMsg:
 		return nil
+	case commandTabPollMsg:
+		msg.covered = !showsCommandTab(m.host.owner(), msg.tab)
+		return m.host.broadcast(msg)
 	case fsReflowMsg:
 		// Only the tick settling a resize reflows; a drag's stale ones would re-render every width.
 		if msg.gen != m.reflowGen {
@@ -1197,6 +1200,23 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			text += " (applies to the next turn)"
 		}
 		return m.update(noticeMsg{text: text, style: dimStyle})
+
+	case claudeUseFailedMsg:
+		// The panel opens on the account, one key from signing in to it or picking another.
+		model, cmd, _ := m.openOverlay("claude-code", "")
+		next := model.(FSModel)
+		if panel, ok := next.host.owner().(*claudeAccountsSurface); ok {
+			t := panel.tabs[0].(*claudeAccountsTab)
+			t.note, t.focusAccount = msg.err.Error(), msg.name
+		}
+		return next, cmd
+
+	case claudeAccountSelectedMsg:
+		// Announced here, not by the panel, which may have closed before the switch landed.
+		if msg.err != nil {
+			return m, nil
+		}
+		return m.update(claudeAccountNotice(msg.name, msg.current))
 
 	case noticeMsg:
 		m.addNotice(msg.text, msg.style)
@@ -2557,13 +2577,17 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 	return m.startTurn(linkifyImagePlaceholders(text, images), promptSpec{text: text}, images)
 }
 
-// openOverlay opens the surface a bare overlay command names, if that overlay may open mid-turn.
+// openOverlay opens the surface an overlay command names, or switches for /claude-code use without one, if it may run mid-turn.
 func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 	switch {
 	case name == "claude-code":
 		svc, ok := m.sessions[0].agent.(claudeAccountService)
 		if !ok {
 			return m, nil, false
+		}
+		words := strings.Fields(args)
+		if len(words) == 2 && words[0] == "use" {
+			return m, useClaudeAccount(m.ctx, svc, words[1]), true
 		}
 		panel := newClaudeAccountsSurface(m.ctx, svc, m.claudeUsageCache())
 		completion := m.composer.claudeCompletion
@@ -2578,16 +2602,12 @@ func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 		}
 		m.openSurface(panel)
 		t := panel.tabs[0].(*claudeAccountsTab)
-		words := strings.Fields(args)
 		if len(words) > 0 && len(words) <= 2 && words[0] == "login" {
 			name := "default"
 			if len(words) == 2 {
 				name = words[1]
 			}
 			return m, t.login(name), true
-		}
-		if len(words) == 2 && words[0] == "use" {
-			return m, tea.Batch(panel.show(0), t.selectAccount(words[1], true)), true
 		}
 		if len(words) == 2 && words[0] == "remove" {
 			t.confirmRemove(words[1])

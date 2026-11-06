@@ -2,6 +2,7 @@ package code
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -45,6 +46,23 @@ func TestClaudeUsageCommand(t *testing.T) {
 	if headerCopy(ls.agent).ClaudeSessionID != "" {
 		t.Fatal("usage query started a conversation")
 	}
+	cache, release := rig.server.claudeUsage, make(chan struct{})
+	cache.mu.Lock()
+	fetch := cache.fetch
+	cache.fetch = func(ctx context.Context, name string) claudeUsageRead { <-release; return fetch(ctx, name) }
+	cache.now = func() time.Time { return time.Now().Add(claudeUsageFresh) }
+	cache.mu.Unlock()
+	stale, err := newDaemonConn(rig.dial).command(t.Context(), ls.id, "usage", "")
+	close(release)
+	if err != nil || !stale.Refreshing || !stale.Cached {
+		t.Fatalf("a stale answer should say it comes from the cache the daemon is reading again: %+v %v", stale, err)
+	}
+	if read, err := newDaemonConn(rig.dial).command(t.Context(), ls.id, "usage", "refresh"); err != nil || read.Refreshing {
+		t.Fatalf("a forced read should answer once the read in flight lands: %+v %v", read, err)
+	}
+	cache.mu.Lock()
+	cache.fetch, cache.now = fetch, time.Now
+	cache.mu.Unlock()
 	t.Setenv("PW_CLAUDE_USAGE_JSON", `{"rate_limits_available":true,"rate_limits":null}`)
 	if kept, err := newDaemonConn(rig.dial).command(t.Context(), ls.id, "usage", "refresh"); err != nil || !strings.Contains(kept.Output, "99.0% used") || kept.Note != "" {
 		t.Fatalf("an answer with no limits replaced the last ones: %+v %v", kept, err)

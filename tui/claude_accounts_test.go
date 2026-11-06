@@ -86,7 +86,7 @@ func landAccountCommands(t *testing.T, m FSModel, cmd tea.Cmd) FSModel {
 	messages := collectCmdMsgs(cmd)
 	for i := 0; i < len(messages); i++ {
 		switch messages[i].(type) {
-		case claudeAccountsMsg, claudeAccountSelectedMsg, claudeAccountRemovedMsg, claudeAccountNamesMsg, claudeAccountUsageMsg, noticeMsg:
+		case claudeAccountsMsg, claudeAccountSelectedMsg, claudeAccountRemovedMsg, claudeAccountNamesMsg, claudeAccountUsageMsg, noticeMsg, claudeUseFailedMsg:
 			next, follow := m.Update(messages[i])
 			m = next.(FSModel)
 			messages = append(messages, collectCmdMsgs(follow)...)
@@ -336,5 +336,61 @@ func TestClaudeAccountPanelRemovesAnAccountAfterConfirmation(t *testing.T) {
 	m = landAccountCommands(t, next.(FSModel), cmd)
 	if len(agent.removals) != 1 {
 		t.Fatal("/claude-code remove default reached the daemon")
+	}
+}
+
+func TestClaudeAccountSwitchFromThePanelIsAnnouncedAfterItCloses(t *testing.T) {
+	m, agent := accountModel(t, 80)
+	tab := requireSurface[*claudeAccountsSurface](t, m).tabs[0].(*claudeAccountsTab)
+	next, cmd := m.Update(claudeLoginDoneMsg{from: tab, name: "work"})
+	m = landAccountCommands(t, next.(FSModel), cmd)
+	if agent.account != "work" || m.host.owner() == nil {
+		t.Fatalf("signing in should switch to work and leave the panel open: account=%s", agent.account)
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.host.owner() != nil || !strings.Contains(ansi.Strip(m.View().Content), "Claude Code account: work") {
+		t.Fatal("closing the panel lost the account switch")
+	}
+}
+
+func TestClaudeAccountSwitchLandingAfterThePanelClosedIsAnnounced(t *testing.T) {
+	m, agent := accountModel(t, 80)
+	tab := requireSurface[*claudeAccountsSurface](t, m).tabs[0].(*claudeAccountsTab)
+	next, cmd := m.Update(claudeLoginDoneMsg{from: tab, name: "work"})
+	m = fsKey(t, next.(FSModel), tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = landAccountCommands(t, m, cmd)
+	if agent.account != "work" || m.host.owner() != nil || !strings.Contains(ansi.Strip(m.View().Content), "Claude Code account: work") {
+		t.Fatalf("a switch that landed after Esc closed the panel was not announced: account=%s", agent.account)
+	}
+}
+
+func TestClaudeCodeUseSwitchesWithoutOpeningThePanel(t *testing.T) {
+	agent := accountFixture()
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: "pw code"}), 80, 24)
+	m.composer.textarea.SetValue("/claude-code use work")
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if next.(FSModel).host.owner() != nil {
+		t.Fatal("/claude-code use <name> opened the panel")
+	}
+	m = landAccountCommands(t, next.(FSModel), cmd)
+	if !slices.Equal(agent.selections, []string{"work"}) || m.host.owner() != nil {
+		t.Fatalf("selections = %v, panel open = %v", agent.selections, m.host.owner() != nil)
+	}
+	if !strings.Contains(ansi.Strip(m.View().Content), "Claude Code account: work") {
+		t.Fatal("the switch was not announced")
+	}
+
+	agent.err = errors.New("Claude Code is not signed in to work")
+	m.composer.textarea.SetValue("/claude-code use work")
+	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = landAccountCommands(t, next.(FSModel), cmd)
+	panel, ok := m.host.owner().(*claudeAccountsSurface)
+	if !ok {
+		t.Fatal("a refused switch should open the panel on that account, one key from signing in")
+	}
+	tab := panel.tabs[0].(*claudeAccountsTab)
+	onWork := tab.focusAccount == "work" || (tab.cursor < len(tab.accounts) && tab.accounts[tab.cursor].Name == "work")
+	if !onWork || !strings.Contains(ansi.Strip(m.View().Content), "Claude Code is not signed in to work") {
+		t.Fatalf("cursor = %d, focus = %q; the panel should say why on the account typed", tab.cursor, tab.focusAccount)
 	}
 }

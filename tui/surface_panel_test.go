@@ -4,13 +4,16 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/stretchr/testify/require"
 )
 
 type fakeTab struct {
@@ -66,10 +69,11 @@ func TestPanelTabAndShiftTabSwitchTabsAndWrap(t *testing.T) {
 			t.Fatalf("%s: shows tab %d, want %d", step.key, p.active, step.want)
 		}
 	}
-	// Each switch told the tab it showed, and no tab took a switch key.
-	for i, want := range []int{1, 1, 2} {
-		if got := shown(tabs[i]); got != want || len(tabs[i].got) != want {
-			t.Errorf("%s was shown %d times and got %d messages, want %d of each", tabs[i].name, got, len(tabs[i].got), want)
+	// Each switch told the tab it showed and the one it replaced it was hidden, and no tab took a switch key.
+	for i, want := range []struct{ shown, hidden int }{{1, 2}, {1, 1}, {2, 1}} {
+		hidden := len(slices.DeleteFunc(slices.Clone(tabs[i].got), func(msg tea.Msg) bool { return msg != tea.Msg(tabHiddenMsg{}) }))
+		if got := shown(tabs[i]); got != want.shown || hidden != want.hidden || len(tabs[i].got) != want.shown+want.hidden {
+			t.Errorf("%s was shown %d times, hidden %d and got %d messages, want %+v", tabs[i].name, got, hidden, len(tabs[i].got), want)
 		}
 	}
 }
@@ -415,4 +419,168 @@ func requireOnScreen(t *testing.T, m FSModel, want ...string) {
 			t.Errorf("%d columns: %q is off the screen:\n%s", m.width, w, screen)
 		}
 	}
+}
+
+type refreshingAnswers struct {
+	asked      []string
+	refreshing []bool
+	uncached   bool
+}
+
+func (r *refreshingAnswers) HandleSlashCommand(ctx context.Context, name, args string) (string, error) {
+	out, err := r.SlashCommandAnswer(ctx, name, args)
+	return out.Text(), err
+}
+
+func (r *refreshingAnswers) SlashCommandAnswer(_ context.Context, name, args string) (serverapi.CommandResponse, error) {
+	n := len(r.asked)
+	r.asked = append(r.asked, strings.TrimSpace(name+" "+args))
+	refreshing := n < len(r.refreshing) && r.refreshing[n]
+	return serverapi.CommandResponse{Output: fmt.Sprintf("usage %d", n), Refreshing: refreshing, Cached: !r.uncached}, nil
+}
+
+// The daemon answers /usage from its cache and reads again in the background, so the tab asks again while it shows.
+func TestCommandTabPollsWhileShownAndSoonerWhileRefreshing(t *testing.T) {
+	answers := &refreshingAnswers{refreshing: []bool{true, false}}
+	tab := newCommandTab(t.Context(), "Usage", tabCommand{svc: answers, name: "usage", refresh: "refresh"})
+	tab.poll = time.Hour
+	var waits []time.Duration
+	tab.tick = func(d time.Duration, fn func(time.Time) tea.Msg) tea.Cmd {
+		waits = append(waits, d)
+		return func() tea.Msg { return fn(time.Time{}) }
+	}
+	step := func(cmd tea.Cmd) tea.Cmd {
+		var next []tea.Cmd
+		for _, msg := range collectCmdMsgs(cmd) {
+			_, c := tab.update(msg)
+			next = append(next, c)
+		}
+		return tea.Batch(next...)
+	}
+	_, cmd := tab.update(tabShownMsg{})
+	poll := step(cmd)
+	if !slices.Equal(waits, []time.Duration{commandTabRefreshingPoll}) {
+		t.Fatalf("waits = %v, want an answer still refreshing asked for again soon", waits)
+	}
+	var polled tea.Msg
+	for _, msg := range collectCmdMsgs(poll) {
+		if _, ok := msg.(commandTabPollMsg); ok {
+			polled = msg
+		}
+	}
+	require.NotNil(t, polled)
+	_, cmd = tab.update(polled)
+	if body := ansi.Strip(tab.body(80, 10)); body != "usage 0" {
+		t.Errorf("a poll should keep the last answer in view, not a spinner: %q", body)
+	}
+	stale := step(cmd)
+	if body := ansi.Strip(tab.body(80, 10)); body != "usage 1" {
+		t.Errorf("body = %q, want the polled answer", body)
+	}
+	if !slices.Equal(answers.asked, []string{"usage", "usage"}) {
+		t.Errorf("asked %v, want the cached answer again, not a forced refresh", answers.asked)
+	}
+	if !slices.Equal(waits, []time.Duration{commandTabRefreshingPoll, time.Hour}) {
+		t.Errorf("waits = %v, want a settled answer to wait the full interval", waits)
+	}
+
+	tab.update(tabHiddenMsg{})
+	for _, msg := range collectCmdMsgs(stale) {
+		if _, cmd := tab.update(msg); cmd != nil {
+			t.Error("a hidden tab asked again")
+		}
+	}
+	require.Len(t, answers.asked, 2)
+	_, cmd = tab.update(tabShownMsg{})
+	if cmd == nil || len(waits) != 3 {
+		t.Errorf("showing the tab again should resume polling: waits=%v", waits)
+	}
+
+	tab.update(tabHiddenMsg{})
+	tab.answered = tab.answered.Add(-tab.poll)
+	_, cmd = tab.update(tabShownMsg{})
+	step(cmd)
+	if len(answers.asked) != 3 || len(waits) != 4 || ansi.Strip(tab.body(80, 10)) != "usage 2" {
+		t.Errorf("a tab hidden past its interval should ask quietly as it shows again: asked=%v waits=%v", answers.asked, waits)
+	}
+}
+
+func pollTicks(t *testing.T, tab *commandTab) (waits *[]time.Duration) {
+	t.Helper()
+	waits = new([]time.Duration)
+	tab.tick = func(d time.Duration, fn func(time.Time) tea.Msg) tea.Cmd {
+		*waits = append(*waits, d)
+		return func() tea.Msg { return fn(time.Time{}) }
+	}
+	return waits
+}
+
+// settlePoll runs cmd's messages through tab until nothing is left but the next poll tick, which it returns.
+func settlePoll(tab *commandTab, cmd tea.Cmd) (poll tea.Msg) {
+	for cmd != nil {
+		var next []tea.Cmd
+		for _, msg := range collectCmdMsgs(cmd) {
+			if p, ok := msg.(commandTabPollMsg); ok {
+				poll = p
+				continue
+			}
+			_, c := tab.update(msg)
+			next = append(next, c)
+		}
+		cmd = tea.Batch(next...)
+		if len(next) == 0 {
+			break
+		}
+	}
+	return poll
+}
+
+func TestCommandTabDoesNotPollAnAnswerNoCacheKeeps(t *testing.T) {
+	answers := &refreshingAnswers{uncached: true}
+	tab := newCommandTab(t.Context(), "Usage", tabCommand{svc: answers, name: "usage"})
+	tab.poll = time.Hour
+	waits := pollTicks(t, tab)
+	_, cmd := tab.update(tabShownMsg{})
+	require.Nil(t, settlePoll(tab, cmd))
+	require.Empty(t, *waits, "a provider's usage the daemon doesn't cache is asked once")
+	require.Len(t, answers.asked, 1)
+}
+
+func TestCommandTabSpacesOutPollsWhileTheAnswerKeepsRefreshing(t *testing.T) {
+	answers := &refreshingAnswers{refreshing: []bool{true, true, true, true, true, false}}
+	tab := newCommandTab(t.Context(), "Usage", tabCommand{svc: answers, name: "usage"})
+	tab.poll = time.Hour
+	waits := pollTicks(t, tab)
+	_, cmd := tab.update(tabShownMsg{})
+	for poll := settlePoll(tab, cmd); poll != nil && len(answers.asked) < 6; poll = settlePoll(tab, cmd) {
+		_, cmd = tab.update(poll)
+	}
+	require.Equal(t, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 8 * time.Second, time.Hour}, *waits)
+}
+
+func TestCommandTabWaitsWhileAnotherSurfaceCoversThePanel(t *testing.T) {
+	answers := &refreshingAnswers{refreshing: []bool{true}}
+	usage := newCommandTab(t.Context(), "Usage", tabCommand{svc: answers, name: "usage"})
+	usage.poll = time.Hour
+	waits := pollTicks(t, usage)
+	panel := &tabbedPanel{name: "settings", tabs: []tab{usage}}
+	other := &tabbedPanel{name: "model", tabs: []tab{newCommandTab(t.Context(), "Other")}}
+	tab := usage
+	_, cmd := tab.update(tabShownMsg{})
+	poll := settlePoll(tab, cmd).(commandTabPollMsg)
+
+	var host surfaceHost
+	host.open(panel)
+	require.True(t, showsCommandTab(host.owner(), poll.tab))
+	host.open(other)
+	require.False(t, showsCommandTab(host.owner(), poll.tab), "a surface over the panel covers the tab")
+
+	poll.covered = true
+	_, cmd = tab.update(poll)
+	require.Len(t, answers.asked, 1, "a covered tab does not ask")
+	next := settlePoll(tab, cmd).(commandTabPollMsg)
+	require.Equal(t, []time.Duration{time.Second, time.Second}, *waits, "it waits again as long as it last did")
+	_, cmd = tab.update(next)
+	settlePoll(tab, cmd)
+	require.Len(t, answers.asked, 2, "uncovered, the next tick asks")
 }

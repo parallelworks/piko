@@ -34,6 +34,8 @@ type claudeAccountSelectedMsg struct {
 	name  string
 	err   error
 	close bool
+	// current is the account the session uses once the switch lands, read off the update loop: it can read settings from disk.
+	current string
 }
 type claudeAccountRemovedMsg struct {
 	from *claudeAccountsTab
@@ -126,7 +128,34 @@ func (t *claudeAccountsTab) selectAccount(name string, close bool) tea.Cmd {
 	t.selecting = true
 	return func() tea.Msg {
 		err := t.svc.SelectClaudeAccount(t.ctx, name)
-		return claudeAccountSelectedMsg{from: t, name: name, err: err, close: close}
+		msg := claudeAccountSelectedMsg{from: t, name: name, err: err, close: close}
+		if err == nil {
+			msg.current = t.svc.ClaudeAccount()
+		}
+		return msg
+	}
+}
+func claudeAccountNotice(name, current string) noticeMsg {
+	text := "Claude Code account: " + name
+	if current != name {
+		text += " (applies after this turn)"
+	}
+	return noticeMsg{text: text, style: dimStyle}
+}
+
+// claudeUseFailedMsg is a /claude-code use the daemon refused, such as for an account that needs signing in, which the panel takes up on that account.
+type claudeUseFailedMsg struct {
+	name string
+	err  error
+}
+
+// useClaudeAccount switches without the panel, as typing the account's name says which one.
+func useClaudeAccount(ctx context.Context, svc claudeAccountService, name string) tea.Cmd {
+	return func() tea.Msg {
+		if err := svc.SelectClaudeAccount(ctx, name); err != nil {
+			return claudeUseFailedMsg{name: name, err: err}
+		}
+		return claudeAccountNotice(name, svc.ClaudeAccount())
 	}
 }
 func (t *claudeAccountsTab) confirmRemove(name string) {
@@ -201,15 +230,10 @@ func (t *claudeAccountsTab) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 				return surfaceResult{}, t.refresh()
 			}
 			t.note = "Using " + msg.name
-			notice := "Claude Code account: " + msg.name
-			if t.svc.ClaudeAccount() != msg.name {
+			if msg.current != msg.name {
 				t.note = "Will use " + msg.name + " after the current turn"
-				notice += " (applies after this turn)"
 			}
-			if msg.close {
-				// Broadcast results drop intents, so the notice comes back as a message.
-				return surfaceResult{close: true}, func() tea.Msg { return noticeMsg{text: notice, style: dimStyle} }
-			}
+			return surfaceResult{close: msg.close}, nil
 		}
 	case claudeAccountRemovedMsg:
 		if msg.from == t {

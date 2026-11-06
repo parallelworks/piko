@@ -2,7 +2,10 @@ package tui
 
 import (
 	"context"
+	"slices"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
@@ -23,6 +26,9 @@ type tab interface {
 // tabShownMsg tells a tab it is on screen, so it can fetch what it shows; refresh asks for a fresh read, as ctrl+r does.
 type tabShownMsg struct{ refresh bool }
 
+// tabHiddenMsg tells the shown tab another took its place.
+type tabHiddenMsg struct{}
+
 // tabInputElsewhereMsg tells a tab that another of its panel's tabs took a key or a click, which may have changed what it shows.
 type tabInputElsewhereMsg struct{}
 
@@ -40,12 +46,28 @@ type tabbedPanel struct {
 
 func (p *tabbedPanel) id() string { return p.name }
 
+// shownTab is the tab a panel on screen shows.
+func (p *tabbedPanel) shownTab() tab { return p.tabs[p.active] }
+
+// showsCommandTab reports whether the surface on screen is a panel showing the command tab id names.
+func showsCommandTab(owner surface, id uint64) bool {
+	panel, ok := owner.(interface{ shownTab() tab })
+	if !ok {
+		return false
+	}
+	t, ok := panel.shownTab().(*commandTab)
+	return ok && t.pollID == id
+}
+
 // show puts tab i on screen and returns the work it starts there.
 func (p *tabbedPanel) show(i int) tea.Cmd {
 	return p.showAs(i, tabShownMsg{})
 }
 
 func (p *tabbedPanel) showAs(i int, msg tabShownMsg) tea.Cmd {
+	if p.active != i {
+		p.tabs[p.active].update(tabHiddenMsg{})
+	}
 	p.active = i
 	_, cmd := p.tabs[i].update(msg)
 	return cmd
@@ -229,6 +251,33 @@ type commandTab struct {
 	waiting  int
 	scroll   lineScroll
 	rows     int // from the last render, which paging measures against
+	// poll asks again quietly this long after the answers land while the tab shows, and sooner while one says it is refreshing.
+	poll     time.Duration
+	shown    bool
+	polls    int // the poll whose tick may ask; showing the tab again starts a new one
+	pending  []commandTabMsg
+	answered time.Time
+	tick     func(time.Duration, func(time.Time) tea.Msg) tea.Cmd
+	pollID   uint64 // names the tab in its poll ticks, which would otherwise keep a closed tab alive until they fire
+	// backoff counts the polls in a row an answer said it was refreshing, which spaces them out.
+	backoff int
+	wait    time.Duration // the last tick's, which a tick that found the panel covered waits again
+}
+
+// commandTabRefreshingPoll is how soon a tab first asks again after an answer says the daemon is reading it again;
+// each further refreshing answer doubles it, up to commandTabRefreshingPollMax.
+const (
+	commandTabRefreshingPoll    = time.Second
+	commandTabRefreshingPollMax = 8 * time.Second
+)
+
+var commandTabIDs atomic.Uint64
+
+type commandTabPollMsg struct {
+	tab   uint64
+	polls int
+	// covered is set when another surface or prompt hides the panel, so the tick waits instead of asking.
+	covered bool
 }
 
 type tabCommand struct {
@@ -247,7 +296,7 @@ type commandTabMsg struct {
 }
 
 func newCommandTab(ctx context.Context, name string, commands ...tabCommand) *commandTab {
-	return &commandTab{name: name, ctx: ctx, commands: commands, fetch: newListFetch("Loading…")}
+	return &commandTab{name: name, ctx: ctx, commands: commands, fetch: newListFetch("Loading…"), tick: tea.Tick, pollID: commandTabIDs.Add(1)}
 }
 
 func (t *commandTab) title() string { return t.name }
@@ -260,12 +309,18 @@ func (t *commandTab) hint() string {
 }
 
 func (t *commandTab) run(refresh bool) tea.Cmd {
-	t.closed()
+	return t.fetch.start(t.ask(refresh))
+}
+
+// ask keeps the answers in view until the new ones have all landed.
+func (t *commandTab) ask(refresh bool) tea.Cmd {
+	t.stop()
 	ctx, cancel := context.WithCancel(t.ctx)
 	t.cancel = cancel
 	t.gen++
+	t.polls++
 	t.stale = false
-	t.answers, t.waiting = make([]commandTabMsg, len(t.commands)), len(t.commands)
+	t.pending, t.waiting = make([]commandTabMsg, len(t.commands)), len(t.commands)
 	cmds := make([]tea.Cmd, len(t.commands))
 	for i, c := range t.commands {
 		gen := t.gen
@@ -284,34 +339,77 @@ func (t *commandTab) run(refresh bool) tea.Cmd {
 			return msg
 		}
 	}
-	return t.fetch.start(tea.Batch(cmds...))
+	return tea.Batch(cmds...)
 }
 
-func (t *commandTab) closed() {
+func (t *commandTab) schedule() tea.Cmd {
+	// Only an answer from a cache the daemon keeps current changes without anything else asking.
+	if t.poll <= 0 || !t.shown || t.waiting > 0 || !slices.ContainsFunc(t.answers, func(a commandTabMsg) bool { return a.answer.Cached }) {
+		return nil
+	}
+	wait := t.poll
+	if slices.ContainsFunc(t.answers, func(a commandTabMsg) bool { return a.answer.Refreshing }) {
+		wait = min(commandTabRefreshingPoll<<min(t.backoff, 3), commandTabRefreshingPollMax)
+		t.backoff++
+	} else {
+		t.backoff = 0
+	}
+	return t.tickAfter(wait)
+}
+
+func (t *commandTab) tickAfter(wait time.Duration) tea.Cmd {
+	t.wait = wait
+	t.polls++
+	msg := commandTabPollMsg{tab: t.pollID, polls: t.polls}
+	return t.tick(wait, func(time.Time) tea.Msg { return msg })
+}
+
+func (t *commandTab) stop() {
 	if t.cancel != nil {
 		t.cancel()
 		t.cancel = nil
 	}
 }
 
+func (t *commandTab) closed() {
+	t.stop()
+	t.shown = false
+}
+
 func (t *commandTab) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tabShownMsg:
+		t.shown = true
 		if msg.refresh {
 			return surfaceResult{}, t.run(true)
 		}
 		if t.gen > 0 && !t.stale {
-			return surfaceResult{}, nil
+			// Hidden past its interval, the tab would otherwise show an old answer for another whole one.
+			if t.poll > 0 && t.waiting == 0 && time.Since(t.answered) >= t.poll {
+				return surfaceResult{}, t.ask(false)
+			}
+			return surfaceResult{}, t.schedule()
 		}
 		return surfaceResult{}, t.run(false)
+	case tabHiddenMsg:
+		t.shown = false
 	case tabInputElsewhereMsg:
 		t.stale = true
+	case commandTabPollMsg:
+		if msg.tab == t.pollID && msg.polls == t.polls && t.shown {
+			if msg.covered {
+				return surfaceResult{}, t.tickAfter(t.wait)
+			}
+			return surfaceResult{}, t.ask(false)
+		}
 	case commandTabMsg:
 		if msg.from == t && msg.gen == t.gen {
-			t.answers[msg.i] = msg
+			t.pending[msg.i] = msg
 			if t.waiting--; t.waiting == 0 {
+				t.answers, t.pending, t.answered = t.pending, nil, time.Now()
 				t.fetch.pending = false
-				t.closed()
+				t.stop()
+				return surfaceResult{}, t.schedule()
 			}
 		}
 	case spinner.TickMsg:

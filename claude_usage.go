@@ -24,7 +24,10 @@ func handleClaudeUsage(ctx context.Context, agent *Agent, refresh bool) (string,
 		read = agent.claudeUsage.usage(ctx, name, refresh)
 	}
 	text, note, err := formatClaudeUsageAnswer(read, time.Now())
-	if note != "" && !setCommandNote(ctx, note) {
+	// A caller with no place for a note gets it printed instead.
+	if answer, routed := ctx.Value(commandAnswerKey{}).(*serverapi.CommandResponse); routed {
+		answer.Note, answer.Refreshing, answer.Cached = note, read.account.Refreshing, agent.claudeUsage != nil
+	} else if note != "" {
 		text += "\n\n" + note
 	}
 	return text, err
@@ -54,21 +57,12 @@ func formatClaudeUsageAnswer(read claudeUsageRead, now time.Time) (text, note st
 	return header, serverapi.ClaudeUsageLimitsUnavailable, nil
 }
 
-type commandNoteKey struct{}
+type commandAnswerKey struct{}
 
-// withCommandNote gives a command run a place to leave its note, for a route that answers it apart from the output.
-func withCommandNote(ctx context.Context) (context.Context, *string) {
-	note := new(string)
-	return context.WithValue(ctx, commandNoteKey{}, note), note
-}
-
-// setCommandNote reports false when the caller has no place for a note, so the command prints it instead.
-func setCommandNote(ctx context.Context, note string) bool {
-	holder, ok := ctx.Value(commandNoteKey{}).(*string)
-	if ok {
-		*holder = note
-	}
-	return ok
+// withCommandAnswer gives a command run a place to leave what its route answers apart from the output.
+func withCommandAnswer(ctx context.Context) (context.Context, *serverapi.CommandResponse) {
+	answer := new(serverapi.CommandResponse)
+	return context.WithValue(ctx, commandAnswerKey{}, answer), answer
 }
 
 func formatClaudeUsage(info *claudecode.UsageInfo, resets func(time.Time) string) (string, error) {

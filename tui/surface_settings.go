@@ -71,11 +71,13 @@ type settingsRunner interface {
 
 // newSettingsSurface's tabs ask svc, the runner of the window the panel opens over, and root for the provider's usage.
 func newSettingsSurface(ctx context.Context, client *parallelworks.Client, svc settingsRunner, root CommandService, catalog *modelCatalog, mouseOn bool) *settingsSurface {
+	// Only the root has a provider usage target, which a child's window shows too; its /usage loads the model list it needs.
+	usage := newCommandTab(ctx, "Usage", tabCommand{svc: svc, name: "cost"}, tabCommand{svc: root, name: "usage", refresh: "refresh"})
+	usage.poll = claudeUsageFresh
 	return &settingsSurface{tabbedPanel{name: "settings", tabs: []tab{
 		settingsList:   newSettingsListTab(ctx, client, svc, catalog, mouseOn),
 		settingsStatus: newCommandTab(ctx, "Status", tabCommand{svc: svc, name: "status"}),
-		// Only the root has a provider usage target, which a child's window shows too; its /usage loads the model list it needs.
-		settingsUsage: newCommandTab(ctx, "Usage", tabCommand{svc: svc, name: "cost"}, tabCommand{svc: root, name: "usage", refresh: "refresh"}),
+		settingsUsage:  usage,
 	}}}
 }
 
