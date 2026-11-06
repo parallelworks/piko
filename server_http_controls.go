@@ -672,14 +672,16 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
+		// The turn steered may be one the terminal started; remote-authored
+		// direction must not ride its standing grants, even for the moment
+		// between delivery and the next decision. Restrict, never widen: a
+		// direction left undelivered leaves the next turn to set its own origin.
+		if remote {
+			ls.agent.engine.SetRemoteTurn(true)
+		}
 		id, delivered, err := ls.agent.steerWithPastes(input.Body.Text, input.Body.Pastes, images, remote)
 		if err != nil {
 			return nil, mapSessionErr(err)
-		}
-		// The turn steered may be one the terminal started; remote-authored
-		// direction must not ride its standing grants. Restrict, never widen.
-		if delivered && remote {
-			ls.agent.engine.SetRemoteTurn(true)
 		}
 		return &directionOutput{Body: serverapi.DirectionResponse{Delivered: delivered, Id: id}}, nil
 	}, func(op *huma.Operation) { op.MaxBodyBytes = serverapi.MaxMessageBodyBytes })
