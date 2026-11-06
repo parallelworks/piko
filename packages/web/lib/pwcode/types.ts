@@ -123,6 +123,8 @@ export interface PwCodeApprovalRequest {
 export interface PwCodeSessionState {
   claudeAccount?: string
   model: string
+  /** The names to show in place of model IDs; an ID it leaves out has none. */
+  modelNames?: Record<string, string>
   allocation?: string
   permissionMode?: string
   inputTokens?: number
