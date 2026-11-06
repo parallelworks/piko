@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
@@ -67,6 +68,36 @@ func TestClaudeHelperInferenceUsesSelectedAccountWithoutChangingHistory(t *testi
 	require.Equal(t, "haiku", request["model"])
 	require.Equal(t, "check the work", request["prompt"])
 	require.True(t, strings.HasSuffix(request["profile"], filepath.Join("accounts", "work")))
+}
+
+func TestClaudeSessionNamesWithHaikuWhenItsAccountOffersIt(t *testing.T) {
+	for name, tc := range map[string]struct {
+		catalog []string
+		want    string
+	}{
+		"offered":     {catalog: []string{"claude-code/sonnet", "claude-code/haiku"}, want: "haiku"},
+		"not offered": {catalog: []string{"claude-code/sonnet"}, want: "sonnet"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, logPath := claudeCompletionAgent(t)
+			cache := a.claudeModels.forAccount("work")
+			cache.mu.Lock()
+			for _, id := range tc.catalog {
+				cache.models = append(cache.models, parallelworks.ModelEntry{ID: id})
+			}
+			cache.expires = time.Now().Add(time.Minute)
+			cache.mu.Unlock()
+
+			_, err := a.generateName(t.Context(), "the session lease goes stale", a.usageRecorder(t.Context(), "naming"))
+			require.NoError(t, err)
+
+			data, err := os.ReadFile(logPath)
+			require.NoError(t, err)
+			var request map[string]string
+			require.NoError(t, json.Unmarshal(data, &request))
+			require.Equal(t, tc.want, request["model"])
+		})
+	}
 }
 
 func TestClaudeCompletionCapturesAccountAndModelTogether(t *testing.T) {
