@@ -226,6 +226,14 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		needConfirm, reason = true, strings.TrimPrefix(reason+"; "+unchecked, "; ")
 	}
 
+	// The reviewer answers first: PermissionRequest fires only for a dialog a person would see.
+	if needConfirm && t.review.applies(reason) {
+		if err := t.review.settle(ctx, "Bash", rawArgs, reason); err != nil {
+			return "", err
+		}
+		needConfirm = false
+	}
+
 	if needConfirm {
 		// A PermissionRequest hook can settle the dialog before it appears
 		// (including headless one-shot runs, which otherwise fail closed).
@@ -237,13 +245,6 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 			}
 			needConfirm = false
 		}
-	}
-
-	if needConfirm && t.review.applies(reason) {
-		if err := t.review.settle(ctx, "Bash", rawArgs, reason); err != nil {
-			return "", err
-		}
-		needConfirm = false
 	}
 
 	if needConfirm {

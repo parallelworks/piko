@@ -490,19 +490,18 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 	// Bash confirms inside its own Execute; every other tool the engine flags
 	// confirms here unless a PreToolUse hook already approved the call.
 	if d.NeedsConfirm && permissions.CapabilityFor(name) != permissions.CapBash && !hooks.PreApproved(ctx) {
-		// A PermissionRequest hook can settle the dialog first, same as Bash.
-		if allowed, feedback, resolved, notices := resolvePermissionRequest(ctx, r.hooks, name, args, d.Reason); resolved {
+		// The reviewer answers first: PermissionRequest fires only for a dialog a person would see.
+		if r.review.applies(d.Reason) {
+			if err := r.review.settle(ctx, name, args, d.Reason); err != nil {
+				rej, _ := errors.AsType[*rejection](err)
+				return attachNotices(r.reviewDenied(name, useID, args, rej.review)), nil
+			}
+		} else if allowed, feedback, resolved, notices := resolvePermissionRequest(ctx, r.hooks, name, args, d.Reason); resolved {
 			preNotices = append(preNotices, notices...)
 			if !allowed {
 				denied := TextResult("Error: PermissionRequest hook denied " + name + ": " + feedback)
 				denied.HookNotices = preNotices
 				return denied, nil
-			}
-		} else if r.review.applies(d.Reason) {
-			preNotices = append(preNotices, notices...)
-			if err := r.review.settle(ctx, name, args, d.Reason); err != nil {
-				rej, _ := errors.AsType[*rejection](err)
-				return attachNotices(r.reviewDenied(name, useID, args, rej.review)), nil
 			}
 		} else {
 			preNotices = append(preNotices, notices...)

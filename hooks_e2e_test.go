@@ -91,8 +91,14 @@ func newHookTestEnv(t *testing.T, mode permissions.Mode, hooksJSON string, respo
 		Mode:      mode,
 	})
 	agent.modelMetadataLoaded = true
+	attachTrustedHooks(t, ws, agent)
 
-	// Project-layer hooks are gated behind an explicit trust decision.
+	return &hookTestEnv{ws: ws, agent: agent, requests: requests}
+}
+
+// attachTrustedHooks trusts the workspace's project hooks, which stay inert until trusted, and attaches an engine built from them.
+func attachTrustedHooks(t *testing.T, ws string, agent *Agent) {
+	t.Helper()
 	if err := saveTrustedHooksFingerprint(ws, projectHooksFingerprint(LoadHookLayers(ws))); err != nil {
 		t.Fatal(err)
 	}
@@ -102,8 +108,6 @@ func newHookTestEnv(t *testing.T, mode permissions.Mode, hooksJSON string, respo
 	}
 	agent.AttachHooks(engine)
 	t.Cleanup(func() { engine.Shutdown(0) })
-
-	return &hookTestEnv{ws: ws, agent: agent, requests: requests}
 }
 
 // scriptedEnv writes the hook script before the engine snapshot by templating

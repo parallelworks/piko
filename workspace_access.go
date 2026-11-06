@@ -113,11 +113,11 @@ func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs js
 		}
 	}
 	outside := kind.verb() + " outside the workspace"
-	if deny, settled := w.hookDecision(ctx, tool, rawArgs, outsideFileConfirmReason, outside); settled {
-		return deny, nil
-	}
 	if w.review.applies(outsideFileConfirmReason) {
 		return "", w.review.settle(ctx, tool, rawArgs, outsideFileConfirmReason)
+	}
+	if deny, settled := w.hookDecision(ctx, tool, rawArgs, outsideFileConfirmReason, outside); settled {
+		return deny, nil
 	}
 	if w.confirm == nil {
 		return failClosed(target), nil
@@ -199,11 +199,11 @@ func (w *workspaceAccess) authorizeProtected(ctx context.Context, tool string, r
 		}
 		reason, denied = denyRulesFileReason, denyRulesFileDenied
 	}
-	if deny, settled := w.hookDecision(ctx, tool, rawArgs, reason, denied); settled {
-		return deny, nil
-	}
 	if w.review.applies(reason) {
 		return "", w.review.settle(ctx, tool, rawArgs, reason)
+	}
+	if deny, settled := w.hookDecision(ctx, tool, rawArgs, reason, denied); settled {
+		return deny, nil
 	}
 	if w.confirm == nil {
 		return failClosedProtected(target, reason), nil

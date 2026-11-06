@@ -108,6 +108,10 @@ is re-checked by the permission engine). For `PreToolUse` and `PermissionRequest
 `agent` guard that times out or returns garbage fails **closed** (deny) — a guard you can bypass
 by breaking it is not a guard; every other event fails **open**.
 
+In `auto` mode the reviewer answers a confirmation before `PermissionRequest` would fire, so the
+event doesn't fire for a call the reviewer settles. Put a guard that must hold in every mode in
+`PreToolUse`.
+
 ### Timeouts
 
 Default timeout is **600s**, with shorter defaults for `SessionEnd` (30s), `UserPromptSubmit`
