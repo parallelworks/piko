@@ -103,7 +103,10 @@ type FSModel struct {
 	// exitStoppedTurn records that the user left by stopping main's turn, which the exit message says.
 	exitStoppedTurn bool
 	// exitMovedShell is the `!` command the user left running in the background, which the exit message names.
-	exitMovedShell string
+	exitMovedShell  string
+	worktreeExit    func(context.Context, string, bool) (serverapi.SessionWorktree, bool, error)
+	exitWorktree    *WorktreeExitDecision
+	exitWorktreeErr error
 
 	// Every window shares the composer's text: onDraft sends local edits, lastDraft is the last
 	// sent, and peerDraft holds a peer's text until the composer can take it (peerDraftPending).
@@ -162,6 +165,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 		openAgents:       openAgentsBinding(cfg.Agent.AgentsKeymap()),
 		sessionWorkspace: cfg.SessionWorkspace,
 		resumeCommand:    cfg.ResumeCommand,
+		worktreeExit:     cfg.WorktreeExit,
 	}
 	root := &agentSession{id: rootSessionID, name: "main", agent: cfg.Agent}
 	m.sessions = []*agentSession{root}
@@ -193,6 +197,10 @@ func (m FSModel) ExitStoppedTurn() bool { return m.exitStoppedTurn }
 
 // ExitMovedShell is the `!` command the user left running in the background, if any.
 func (m FSModel) ExitMovedShell() string { return m.exitMovedShell }
+
+func (m FSModel) ExitWorktree() *WorktreeExitDecision { return m.exitWorktree }
+
+func (m FSModel) ExitWorktreeError() error { return m.exitWorktreeErr }
 
 func (m FSModel) Init() tea.Cmd {
 	cmds := []tea.Cmd{fetchUsernameCmd(m.ctx, m.agent), m.startup, tea.RequestBackgroundColor}
@@ -1104,6 +1112,37 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		model, cmd := m.drainQueue(nil)
 		return model, tea.Batch(clearStrayWrites(), cmd)
 
+	case worktreeExitLoadedMsg:
+		if m.host.owner() != msg.from {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.exitWorktreeErr = msg.err
+			m.host.close(msg.from)
+			m.quitting = true
+			return m, tea.Quit
+		}
+		if m.worktreeExitUnsafe() || msg.worktree.Name == "" {
+			m.host.close(msg.from)
+			m.quitting = true
+			return m, tea.Quit
+		}
+		msg.from.worktree = msg.worktree
+		msg.from.loading = false
+		return m, nil
+
+	case worktreeExitChosenMsg:
+		if msg.remove && !m.worktreeExitUnsafe() {
+			m.exitWorktree = &WorktreeExitDecision{Session: msg.from.session, Root: msg.from.worktree.Root, Instance: msg.from.worktree.Instance, Discard: true}
+		}
+		m.quitting = true
+		return m, tea.Quit
+
+	case worktreeExitCanceledMsg:
+		m.exitStoppedTurn, m.exitMovedShell = false, ""
+		m.exitWorktree = nil
+		return m.drainQueue(nil)
+
 	case runningTaskMsg:
 		return m.answerRunningTask(msg.choice)
 
@@ -1115,9 +1154,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			model, cmd := next.(FSModel).nextConfirm()
 			return model, tea.Batch(noticeCmd, cmd)
 		}
-		m.quitting = true
 		m.exitStoppedTurn = msg.main
-		return m, tea.Quit
+		return m.requestExit()
 
 	case forkedMsg:
 		if !m.host.close(msg.from) {

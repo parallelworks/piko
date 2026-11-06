@@ -279,9 +279,10 @@ func (h surfaceHost) loading() bool {
 	})
 }
 
-// budget leaves room above a surface, but one line above a prompt, as the agent waits on all a prompt shows.
+// budget leaves room above a surface, but only one line above prompts and the worktree exit dialog.
 func (h surfaceHost) budget(height int) int {
-	if _, ok := h.owner().(prompt); ok {
+	switch h.owner().(type) {
+	case prompt, *worktreeExitSurface:
 		return max(3, height-2)
 	}
 	return max(3, height-7)

@@ -1,0 +1,24 @@
+pw code                                                                         
+                                                                                
+> add error handling to the config loader                                       
+                                                                                
+● I'll guard the parse and return the error.                                    
+                                                                                
+● Update(config.go)                                                             
+  ⎿ Added 4 lines, removed 1 line                                               
+    - return cfg                                                                
+    + if err != nil {                                                           
+    +     return nil, err                                                       
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  Exiting worktree session
+  Worktree: /repo/.agents/worktrees/fix-login
+  Branch: worktree-fix-login
+  Removing may delete uncommitted work and commits on the worktree branch.
+  Uncommitted files:
+   M login.go
+  1 commit since abc123:
+  42cdef fix: handle expired login
+  ❯ Keep worktree
+    Remove worktree
+  ↑↓ select · PgUp/PgDn scroll · enter · esc
+  me:test/model

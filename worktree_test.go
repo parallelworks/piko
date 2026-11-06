@@ -295,6 +295,10 @@ func TestWorktreeHooksMakeAndRemoveTheWorktree(t *testing.T) {
 	if branches := runGit(t, repo, "branch", "--list", "worktree-hooked"); branches != "" {
 		t.Errorf("git made a branch for a hook's worktree: %q", branches)
 	}
+	writeTestFile(t, filepath.Join(wt.Root, "work.txt"), "work")
+	if state := a.WorktreeState(t.Context()); !strings.Contains(state.Changes, "cannot be fully verified") {
+		t.Errorf("hook worktree state = %+v", state)
+	}
 	if out := callTool(t, a, "ExitWorktree", map[string]any{"action": "remove"}); !strings.Contains(out, "discard_changes") {
 		t.Fatalf("remove without discard_changes = %q", out)
 	}
@@ -308,6 +312,55 @@ func TestWorktreeHooksMakeAndRemoveTheWorktree(t *testing.T) {
 	attachUserHooks(t, a, map[hooks.Event]string{hooks.WorktreeCreate: "echo nope >&2; exit 1"})
 	if out := callTool(t, a, "EnterWorktree", map[string]any{"name": "fails"}); !strings.Contains(out, "WorktreeCreate hook failed") || a.worktree.Load() != nil {
 		t.Errorf("a failing hook = %q", out)
+	}
+}
+
+func TestWorktreeStateHookUncertainty(t *testing.T) {
+	gitDir := canonicalizePath(t.TempDir())
+	gitInit(t, gitDir)
+	base := runGit(t, gitDir, "rev-parse", "HEAD")
+	outer := canonicalizePath(t.TempDir())
+	gitInit(t, outer)
+	nested := filepath.Join(outer, "nested")
+	writeTestFile(t, filepath.Join(nested, "nested.txt"), "work")
+	a := &Agent{}
+
+	for _, tc := range []struct {
+		name      string
+		worktree  SessionWorktree
+		want      []string
+		dontWant  []string
+		wantEmpty bool
+	}{
+		{name: "clean git hook", worktree: SessionWorktree{Root: gitDir, Name: "hook", Hook: true}, want: []string{"cannot be fully verified"}, dontWant: []string{"Uncommitted files"}},
+		{name: "nested non-git hook", worktree: SessionWorktree{Root: nested, Name: "hook", Hook: true}, want: []string{"cannot be fully verified"}, dontWant: []string{"nested.txt", "Uncommitted files"}},
+		{name: "ordinary clean git worktree", worktree: SessionWorktree{Root: gitDir, Name: "git", Base: base}, wantEmpty: true},
+		{name: "entered by path", worktree: SessionWorktree{Root: outer}, wantEmpty: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a.worktree.Store(&activeWorktree{SessionWorktree: tc.worktree})
+			state := a.WorktreeState(t.Context())
+			if tc.wantEmpty && state.Changes != "" {
+				t.Errorf("changes = %q, want empty", state.Changes)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(state.Changes, want) {
+					t.Errorf("changes = %q, want %q", state.Changes, want)
+				}
+			}
+			for _, unwanted := range tc.dontWant {
+				if strings.Contains(state.Changes, unwanted) {
+					t.Errorf("changes = %q, unexpectedly contains %q", state.Changes, unwanted)
+				}
+			}
+		})
+	}
+
+	writeTestFile(t, filepath.Join(gitDir, "work.txt"), "work")
+	wt := SessionWorktree{Root: gitDir, Name: "hook", Hook: true}
+	a.worktree.Store(&activeWorktree{SessionWorktree: wt})
+	if changes := a.WorktreeState(t.Context()).Changes; !strings.Contains(changes, "work.txt") || !strings.Contains(changes, "cannot be fully verified") {
+		t.Errorf("dirty git hook changes = %q", changes)
 	}
 }
 
@@ -505,8 +558,30 @@ func TestRestoreWorktreeReturnsToWhereTheSessionWorked(t *testing.T) {
 		}
 	})
 
+	before := a.WorktreeState(t.Context())
+	data, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), before.Instance) {
+		t.Fatal("the transient worktree instance was persisted")
+	}
+	var saved SessionWorktree
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
 	b := NewAgent(AgentConfig{Workspace: repo, SessionId: "wt-session", Mode: permissions.ModeAcceptEdits})
-	b.restoreWorktree(t.Context(), rec)
+	b.restoreWorktree(t.Context(), &saved)
+	after := b.WorktreeState(t.Context())
+	if before.Instance == "" || after.Instance == "" || before.Instance == after.Instance {
+		t.Fatalf("instance must change on resume: before %q, after %q", before.Instance, after.Instance)
+	}
+	b.worktreeMu.Lock()
+	msg, err := b.exitWorktreeLocked(t.Context(), "remove", true, before.Root, before.Instance)
+	b.worktreeMu.Unlock()
+	if err != nil || !strings.Contains(msg, "not removed") {
+		t.Fatalf("stale pre-resume decision: %q, %v", msg, err)
+	}
 	if b.cwd() != rec.Dir || b.currentTools().workspace != rec.Dir || b.isolation() == nil {
 		t.Errorf("restored session works in %s with tools in %s", b.cwd(), b.currentTools().workspace)
 	}

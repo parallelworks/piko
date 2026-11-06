@@ -73,9 +73,8 @@ func (m FSModel) stopTurnAndExit() (tea.Model, tea.Cmd) {
 		m.stopTurn(pausing)
 	}
 	if !pausing {
-		m.quitting = true
 		m.exitStoppedTurn = main
-		return m, tea.Quit
+		return m.requestExit()
 	}
 	// The spinner holds the footer until the pause lands, so nothing queued starts a turn meanwhile.
 	s := newSpinnerSurface("Pausing the goal...")

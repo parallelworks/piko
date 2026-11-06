@@ -1185,6 +1185,7 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 
 	tui.DetectColorScheme() // the banner below is styled once, in the detected colors
 	imageOutput := tui.NewImageOutput(os.Stdout)
+	conn := newDaemonConn(dial)
 	cfg := tui.Config{
 		ImageOutput:      imageOutput,
 		Ctx:              ctx,
@@ -1200,6 +1201,20 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 		SessionWorkspace: sessionWorkspace,
 		IsPlanFile:       permissions.IsPlanFile,
 		ResumeCommand:    spec.resumeCommand,
+		WorktreeExit: func(ctx context.Context, id string, stopped bool) (serverapi.SessionWorktree, bool, error) {
+			if stopped {
+				awaitTurnEnd(ctx, conn, id)
+			}
+			detail, err := conn.sessionDetail(ctx, id)
+			if err != nil {
+				return serverapi.SessionWorktree{}, false, err
+			}
+			if detail.Status != serverapi.SessionStatusIdle {
+				return serverapi.SessionWorktree{}, false, nil
+			}
+			wt, err := conn.sessionWorktree(ctx, id)
+			return wt, detail.Name != "", err
+		},
 	}
 	if mainAgentDef != nil {
 		cfg.InitialPrompt = mainAgentDef.InitialPrompt
@@ -1231,10 +1246,15 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 		return err
 	}
 
-	conn := newDaemonConn(dial)
 	stopped, moved := false, ""
 	if fm, ok := final.(tui.FSModel); ok {
 		stopped, moved = fm.ExitStoppedTurn(), fm.ExitMovedShell()
+		if err := fm.ExitWorktreeError(); err != nil {
+			fmt.Fprintf(os.Stderr, "Could not check the worktree: %v. No worktree was removed.\n", err)
+		}
+		if decision := fm.ExitWorktree(); decision != nil {
+			leaveWorktreeOnExit(context.WithoutCancel(ctx), conn, decision)
+		}
 	}
 	if stopped {
 		// The interrupt lands after the TUI quits, and until then the session reads as in use.
@@ -1251,57 +1271,23 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 		discardUnusedSession(cleanupCtx, conn, createdId)
 	}
 
-	leaveWorktreeOnExit(context.WithoutCancel(ctx), conn, runner.SessionId())
-
 	hintCtx, cancelHint := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancelHint()
 	fmt.Print(exitHint(hintCtx, conn, runner.SessionId(), spec, stopped, moved))
 	return nil
 }
 
-// leaveWorktreeOnExit settles a worktree EnterWorktree created when the TUI leaves a session with no work running. One
-// holding nothing git sees, in a session the user never named, is removed; otherwise the user keeps or removes it,
-// and a kept one is where resuming the session returns.
-func leaveWorktreeOnExit(ctx context.Context, conn *daemonConn, id string) {
-	if id == "" {
+func leaveWorktreeOnExit(ctx context.Context, conn *daemonConn, decision *tui.WorktreeExitDecision) {
+	if decision.Root == "" || decision.Instance == "" {
+		fmt.Fprintln(os.Stderr, "The worktree could not be verified and was not removed.")
 		return
 	}
-	detail, err := conn.sessionDetail(ctx, id)
-	if err != nil || detail.Status != serverapi.SessionStatusIdle {
-		return
-	}
-	wt, err := conn.sessionWorktree(ctx, id)
-	if err != nil || wt.Name == "" {
-		return
-	}
-	remove := wt.Changes == "" && detail.Name == ""
-	if !remove {
-		if !term.IsTerminal(int(os.Stdin.Fd())) {
-			return
-		}
-		fmt.Printf("\nThis session works in the worktree %s", wt.Root)
-		if wt.Branch != "" {
-			fmt.Printf(" on branch %s", wt.Branch)
-		}
-		fmt.Println(".")
-		if wt.Changes != "" {
-			fmt.Println(wt.Changes)
-		}
-		fmt.Print("Keep it, or remove it with its branch and everything in it? [K/r] ")
-		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		answer := strings.ToLower(strings.TrimSpace(line))
-		remove = answer == "r" || answer == "remove"
-	}
-	if !remove {
-		fmt.Printf("Kept the worktree %s.\n", wt.Root)
-		return
-	}
-	msg, err := conn.exitWorktree(ctx, id, serverapi.ExitWorktreeRequest{Action: "remove", Discard: true})
+	msg, err := conn.exitWorktree(ctx, decision.Session, serverapi.ExitWorktreeRequest{Action: "remove", Discard: decision.Discard, ExpectedRoot: decision.Root, ExpectedInstance: decision.Instance})
 	switch {
 	case err != nil:
-		fmt.Fprintf(os.Stderr, "Removing the worktree %s failed: %v\n", wt.Root, err)
+		fmt.Fprintf(os.Stderr, "Removing the worktree %s failed: %v\n", decision.Root, err)
 	case strings.HasPrefix(msg, "Removed"):
-		fmt.Printf("Removed the worktree %s.\n", wt.Root)
+		fmt.Printf("Removed the worktree %s.\n", decision.Root)
 	default:
 		fmt.Println(msg)
 	}

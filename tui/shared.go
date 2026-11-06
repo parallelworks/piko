@@ -461,7 +461,8 @@ type Config struct {
 	// OnDraft, when set, receives the composer's text as it changes so other
 	// windows attached to the same session can mirror it live; the receiver
 	// owns debouncing. Nil (in-process, tests) disables mirroring.
-	OnDraft func(InputEntry)
+	OnDraft      func(InputEntry)
+	WorktreeExit func(context.Context, string, bool) (serverapi.SessionWorktree, bool, error)
 }
 
 // ResumedSession is what the window needs to show a session it resumed.

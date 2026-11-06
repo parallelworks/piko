@@ -236,9 +236,17 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		msg, err := ls.agent.exitWorktree(ctx, input.Body.Action, input.Body.Discard)
+		var msg string
+		if input.Body.ExpectedRoot != "" || input.Body.ExpectedInstance != "" {
+			msg, err = ls.exitIdleWorktree(ctx, input.Id, input.Body)
+		} else {
+			msg, err = ls.agent.exitWorktree(ctx, input.Body.Action, input.Body.Discard)
+		}
+		if errors.Is(err, ErrTurnBusy) {
+			return nil, problems.SessionBusy.New("session is busy; the worktree was not removed")
+		}
 		if err != nil {
-			return nil, err
+			return nil, mapSessionErr(err)
 		}
 		return &exitWorktreeOutput{Body: serverapi.ExitWorktreeResponse{Message: msg}}, nil
 	})
@@ -470,6 +478,18 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		var resp serverapi.ShellResponse
 		var recorded, moved bool
 		if input.RemoteUser == "" {
+			ls.mu.Lock()
+			if ls.worktreeExit {
+				ls.mu.Unlock()
+				return nil, problems.SessionBusy.New(msgShellBusy)
+			}
+			ls.localShells++
+			ls.mu.Unlock()
+			defer func() {
+				ls.mu.Lock()
+				ls.localShells--
+				ls.mu.Unlock()
+			}()
 			run := terminalShortcut(input.Body.Client)
 			run.watch = ls.shellOutputWatcher(input.Body.Client, input.Body.ReplyTurnId)
 			var res shortcutResult

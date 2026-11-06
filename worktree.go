@@ -38,7 +38,8 @@ type SessionWorktree struct {
 // activeWorktree is the agent's worktree with the checkouts it must stay out of while it works there.
 type activeWorktree struct {
 	SessionWorktree
-	mains []string
+	mains    []string
+	instance string
 }
 
 func (w *activeWorktree) isolation() *worktreeIsolation {
@@ -562,9 +563,20 @@ func (a *Agent) exitWorktree(ctx context.Context, action string, discard bool) (
 	}
 	a.worktreeMu.Lock()
 	defer a.worktreeMu.Unlock()
+	return a.exitWorktreeLocked(ctx, action, discard, "", "")
+}
+
+func (a *Agent) exitWorktreeLocked(ctx context.Context, action string, discard bool, expectedRoot, expectedInstance string) (string, error) {
 	wt := a.worktree.Load()
+	if (expectedRoot != "" || expectedInstance != "") && (expectedRoot == "" || expectedInstance == "" || wt == nil || wt.Root != expectedRoot || wt.instance != expectedInstance || wt.Name == "") {
+		return "Worktree changed; it was not removed.", nil
+	}
 	if wt == nil {
 		return fmt.Sprintf("No worktree session is active, so nothing changed. Work continues in %s.", a.workspace), nil
+	}
+	// Automatic cleanup cannot establish that other sessions or handoff peers have left this root.
+	if expectedRoot != "" && action == "remove" && !discard {
+		return "Worktree not removed: other sessions may still be using it.", nil
 	}
 	if action == "keep" {
 		a.switchWorktree(ctx, nil)
@@ -641,6 +653,9 @@ func clipLines(s string, limit int) string {
 // system prompt and, for the session, hooks and project configuration follow, and the header records where it works
 // so a resume returns there.
 func (a *Agent) switchWorktree(ctx context.Context, next *activeWorktree) {
+	if next != nil {
+		next.instance = randomHex(16)
+	}
 	a.worktree.Store(next)
 	a.followWorktree(ctx)
 	a.rebuildSystemPrompt(ctx)
@@ -678,7 +693,7 @@ func (a *Agent) restoreWorktree(ctx context.Context, rec *SessionWorktree) {
 		case !rec.Hook && !slices.Contains(listWorktrees(ctx, a.workspace), canonicalizePath(rec.Root)):
 			a.worktreeNotice = fmt.Sprintf("%s is no longer a worktree of the repository at %s, so the session continues there instead.", rec.Root, a.workspace)
 		default:
-			next = &activeWorktree{SessionWorktree: *rec, mains: worktreeMains(ctx, a.workspace)}
+			next = &activeWorktree{SessionWorktree: *rec, mains: worktreeMains(ctx, a.workspace), instance: randomHex(16)}
 		}
 	}
 	if next == nil && a.worktree.Load() == nil {
@@ -688,16 +703,23 @@ func (a *Agent) restoreWorktree(ctx context.Context, rec *SessionWorktree) {
 	a.followWorktree(ctx)
 }
 
-// WorktreeState is the session's worktree with what removing it would delete. git sees no changes in a worktree a
-// hook made outside git.
+// WorktreeState is the session's worktree with what removing it would delete.
 func (a *Agent) WorktreeState(ctx context.Context) serverapi.SessionWorktree {
 	wt := a.worktree.Load()
 	if wt == nil {
 		return serverapi.SessionWorktree{}
 	}
-	out := serverapi.SessionWorktree{Root: wt.Root, Name: wt.Name, Branch: wt.Branch, Hook: wt.Hook}
-	if wt.Name != "" && (!wt.Hook || gitRoot(ctx, wt.Root) != "") {
-		out.Changes = worktreeChanges(ctx, wt.SessionWorktree)
+	out := serverapi.SessionWorktree{Root: wt.Root, Name: wt.Name, Branch: wt.Branch, Hook: wt.Hook, Instance: wt.instance}
+	if wt.Name != "" {
+		if !wt.Hook || canonicalizePath(gitRoot(ctx, wt.Root)) == canonicalizePath(wt.Root) {
+			out.Changes = worktreeChanges(ctx, wt.SessionWorktree)
+		}
+		if wt.Hook {
+			if out.Changes != "" {
+				out.Changes += "\n"
+			}
+			out.Changes += "The WorktreeCreate hook made this worktree, so its contents and removal effects cannot be fully verified."
+		}
 	}
 	return out
 }

@@ -71,8 +71,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.cur().endTurn()
-		m.quitting = true
-		return m, tea.Quit
+		return m.requestExit()
 	}
 
 	_, accountCompletion := claudeAccountQuery(m.composer.value())
@@ -207,8 +206,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.composer.value() == "" {
-			m.quitting = true
-			return m, tea.Quit
+			return m.requestExit()
 		}
 		cmd := m.typeIntoComposer(msg)
 		m.refreshCompletions()

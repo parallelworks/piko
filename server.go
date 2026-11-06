@@ -363,11 +363,13 @@ type liveSession struct {
 	// forking holds new turns off while the fork route copies the session's
 	// files: messages queue behind it exactly as behind a turn, and endFork
 	// drains them.
-	forking    bool
-	queued     []turnPrompt
-	events     []serverapi.StreamEvent
-	eventBytes int
-	seq        int64
+	forking      bool
+	worktreeExit bool
+	localShells  int
+	queued       []turnPrompt
+	events       []serverapi.StreamEvent
+	eventBytes   int
+	seq          int64
 	// seqBase is the sequence this generation started at. createSession seeds
 	// it from nextSeqSeed so each re-adoption numbers above the last: a stale
 	// cursor from an earlier generation then lands below the window and is
@@ -1492,6 +1494,9 @@ func (ls *liveSession) submit(p turnPrompt) (queued bool, err error) {
 	if ls.closed {
 		return false, errSessionClosed
 	}
+	if ls.worktreeExit {
+		return false, problems.SessionBusy.New("session is leaving its worktree; retry once it settles").WithCause(ErrTurnBusy)
+	}
 	ls.lastActive = time.Now()
 	if ls.turnActive || ls.forking {
 		// Bounded because the daemon holds the queue in memory and runs every
@@ -1785,11 +1790,65 @@ func (ls *liveSession) beginFork() error {
 	return ls.claimQuietWindow()
 }
 
+func (ls *liveSession) exitIdleWorktree(ctx context.Context, id string, req serverapi.ExitWorktreeRequest) (string, error) {
+	ls.mu.Lock()
+	if ls.closed || ls.id != id {
+		ls.mu.Unlock()
+		return "", errSessionClosed
+	}
+	busy := ls.turnActive || ls.forking || ls.goalPending || len(ls.queued) > 0 || len(ls.childTurns) > 0 || ls.localShells > 0
+	for _, approval := range ls.approvals {
+		busy = busy || !approval.answered
+	}
+	if busy {
+		ls.mu.Unlock()
+		return "", ErrTurnBusy
+	}
+	ls.forking = true
+	ls.worktreeExit = true
+	ls.stopRecapLocked()
+	ls.mu.Unlock()
+	defer ls.endFork()
+	if ls.agent.busy() {
+		return "", ErrTurnBusy
+	}
+	ls.agent.worktreeMu.Lock()
+	defer ls.agent.worktreeMu.Unlock()
+	wt := ls.agent.worktree.Load()
+	if req.Action == "remove" && wt != nil && wt.Root == req.ExpectedRoot && wt.instance == req.ExpectedInstance && ls.otherWorktreeUsers(wt.Root) {
+		return "Worktree not removed: another live session may be using it.", nil
+	}
+	return ls.agent.exitWorktreeLocked(ctx, req.Action, req.Discard, req.ExpectedRoot, req.ExpectedInstance)
+}
+
+// This is a conservative check, not a claim: another session or a handoff peer can enter after it.
+func (ls *liveSession) otherWorktreeUsers(root string) bool {
+	ls.server.mu.Lock()
+	sessions := slices.Collect(maps.Values(ls.server.sessions))
+	ls.server.mu.Unlock()
+	for _, other := range sessions {
+		a := other.agent
+		if other != ls && (underRoot(canonicalizeAncestor(a.workspace), root) || underRoot(canonicalizeAncestor(a.cwd()), root)) {
+			return true
+		}
+		a.subagentsMu.Lock()
+		children := slices.Collect(maps.Values(a.subagents))
+		a.subagentsMu.Unlock()
+		for _, child := range children {
+			if underRoot(canonicalizeAncestor(child.workspace), root) || underRoot(canonicalizeAncestor(child.cwd()), root) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // endFork lifts the fork window and starts a turn for anything queued behind it.
 func (ls *liveSession) endFork() {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 	ls.forking = false
+	ls.worktreeExit = false
 	if !ls.closed && !ls.turnActive && len(ls.queued) > 0 {
 		next := ls.queued[0]
 		ls.queued = ls.queued[1:]
@@ -2299,7 +2358,7 @@ func (ls *liveSession) submitChildTurn(subId, text string, refs []serverapi.Past
 		ls.mu.Unlock()
 		return "", errSessionClosed
 	}
-	if ls.childTurns[subId] {
+	if ls.worktreeExit || ls.childTurns[subId] {
 		ls.mu.Unlock()
 		return "", ErrTurnBusy
 	}
