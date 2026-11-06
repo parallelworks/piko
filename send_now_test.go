@@ -497,7 +497,7 @@ func TestMovedSubagentReportsLikeABackgroundTask(t *testing.T) {
 	close(release)
 	testwait.Within(t, 10*time.Second, "the moved task's result", agent.PendingSubagentWork)
 	agent.deliverPendingSubagentResults()
-	if got := contentText(agent.Messages()[0].Content); !strings.Contains(got, "[Background subagent task-1 (scan) completed]") || !strings.Contains(got, "found 3 callers") {
+	if got := contentText(agent.Messages()[0].Content); !backgroundNoticeHead("task-1", "scan", "completed").MatchString(got) || !strings.Contains(got, "found 3 callers") {
 		t.Errorf("delivered = %q", got)
 	}
 }

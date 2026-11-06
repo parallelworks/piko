@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -24,6 +25,11 @@ import (
 	"github.com/parallelworks/core/cmd/cli/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
+
+// backgroundNoticeHead matches a background subagent's notice head, which carries its run time only from a second on; id is a pattern.
+func backgroundNoticeHead(id, description, verb string) *regexp.Regexp {
+	return regexp.MustCompile(`\[Background subagent ` + id + ` \(` + regexp.QuoteMeta(description) + `\) ` + verb + `( after ((\d+h)?\d+m)?\d+s)?\]`)
+}
 
 // Model-authored prompts to a child carry an authorship marker that the display
 // layer splits back off; user-typed prompts (/subtask) pass through untouched.
@@ -211,11 +217,12 @@ func TestDeliveredNoticeRecordsRunTime(t *testing.T) {
 	tests := []struct {
 		name    string
 		outcome subagentOutcome
+		verb    string
 		head    string
 	}{
-		{name: "completed", outcome: subagentOutcome{content: "done", elapsed: 179*time.Second + 400*time.Millisecond}, head: "[Background subagent task-1 (probe) completed after 2m59s]"},
-		{name: "failed", outcome: subagentOutcome{err: errors.New("provider overloaded"), elapsed: 4 * time.Second}, head: "[Background subagent task-1 (probe) failed after 4s]"},
-		{name: "under a second", outcome: subagentOutcome{content: "done", elapsed: 300 * time.Millisecond}, head: "[Background subagent task-1 (probe) completed]"},
+		{name: "completed", outcome: subagentOutcome{content: "done", elapsed: 179*time.Second + 400*time.Millisecond}, verb: "completed", head: "[Background subagent task-1 (probe) completed after 2m59s]"},
+		{name: "failed", outcome: subagentOutcome{err: errors.New("provider overloaded"), elapsed: 4 * time.Second}, verb: "failed", head: "[Background subagent task-1 (probe) failed after 4s]"},
+		{name: "under a second", outcome: subagentOutcome{content: "done", elapsed: 300 * time.Millisecond}, verb: "completed", head: "[Background subagent task-1 (probe) completed]"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -223,8 +230,12 @@ func TestDeliveredNoticeRecordsRunTime(t *testing.T) {
 			tt.outcome.id, tt.outcome.description = "task-1", "probe"
 			a.queueSubagentOutcome(tt.outcome, a.currentSubagentEpoch())
 			a.deliverPendingSubagentResults()
-			if head, _, _ := strings.Cut(contentText(a.messages[0].Content), "\n"); head != tt.head {
+			head, _, _ := strings.Cut(contentText(a.messages[0].Content), "\n")
+			if head != tt.head {
 				t.Errorf("notice head = %q, want %q", head, tt.head)
+			}
+			if !backgroundNoticeHead("task-1", "probe", tt.verb).MatchString(head) {
+				t.Errorf("backgroundNoticeHead does not match the delivered head %q", head)
 			}
 		})
 	}

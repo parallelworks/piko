@@ -3221,7 +3221,7 @@ func TestContinuationTurnDeliversQueuedWork(t *testing.T) {
 		if msg.Role == "user" && strings.TrimSpace(text) == "" {
 			t.Error("continuation turn appended an empty user message")
 		}
-		sawNotice = sawNotice || strings.Contains(text, "[Background subagent task-1 (bg) completed]")
+		sawNotice = sawNotice || backgroundNoticeHead("task-1", "bg", "completed").MatchString(text)
 	}
 	if !sawNotice {
 		t.Error("queued completion was not delivered into the conversation")

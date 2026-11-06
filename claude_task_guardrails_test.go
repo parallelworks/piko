@@ -441,11 +441,11 @@ func TestWorkflowBackgroundTaskFailurePreservesPartialOutput(t *testing.T) {
 					case 2:
 						return workflowReply{Text: "the child is running"}
 					default:
-						assert.Contains(t, request.Body, " failed]")
+						assert.Regexp(t, backgroundNoticeHead(`task-\d+`, "Failing check", "failed"), request.Body)
 						assert.Contains(t, request.Body, "delegated-model-error-evidence")
 						assert.Contains(t, request.Body, "Partial output:")
 						assert.Contains(t, request.Body, "partial-child-evidence")
-						assert.NotContains(t, request.Body, "Failing check) completed]")
+						assert.NotRegexp(t, backgroundNoticeHead(`task-\d+`, "Failing check", "completed"), request.Body)
 						return workflowReply{Text: "failed work acknowledged"}
 					}
 				}, func(rig *clientTestRig, _ *serverapi.CreateSessionRequest) {
