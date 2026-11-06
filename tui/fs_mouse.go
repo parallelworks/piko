@@ -157,6 +157,21 @@ func (s *selection) drag(c cell) {
 	s.shown = s.anchor != s.cursor
 }
 
+func (s *selection) release(lines []string, keepWhitespace bool) (clicked bool, text string) {
+	s.dragging = false
+	if !s.expandClick(lines) && s.anchor == s.cursor {
+		s.shown = false
+		return true, ""
+	}
+	text = selectionTextLines(lines, s.anchor, s.cursor)
+	if !keepWhitespace && strings.TrimSpace(text) == "" {
+		text = ""
+	}
+	s.text = text
+	s.shown = keepWhitespace || text != ""
+	return false, text
+}
+
 func (s *selection) clear() {
 	s.dragging = false
 	s.shown = false
@@ -205,14 +220,21 @@ func (m FSModel) mouseMode() tea.MouseMode {
 // mouseOwner offers the surface the wheel, and hover and clicks when those are on.
 func (m FSModel) mouseOwner(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	wheel, isWheel := msg.(tea.MouseWheelMsg)
-	if !isWheel && !m.mouseClicks {
-		return m, nil
-	}
 	row := msg.Mouse().Y - m.transcript.vp.Height()
 	s := m.host.owner()
 	if _, full := s.(fullScreener); !full {
 		// framedView draws the rule on the footer's first row and insets the surface after it.
 		msg, row = insetMouse(msg, contentInset(s)), row-1
+	}
+	if selector, ok := s.(mouseSelector); ok && !m.host.inGrace() {
+		var text string
+		msg, text = selector.selectMouse(msg, row)
+		if msg == nil {
+			return m, m.copySelection(text)
+		}
+	}
+	if !isWheel && !m.mouseClicks {
+		return m, nil
 	}
 	res, cmd, took := m.host.mouse(msg, row)
 	if isWheel && !took {

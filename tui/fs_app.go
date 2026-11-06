@@ -266,6 +266,12 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return next, cmd
 	}
 	cmd = tea.Batch(cmd, fm.showPrompt())
+	_, resized := msg.(tea.WindowSizeMsg)
+	if owner := m.host.owner(); owner != fm.host.owner() || resized {
+		if selector, ok := owner.(mouseSelector); ok {
+			selector.clearMouseSelection()
+		}
+	}
 	fm.composer.setFocus(fm.composerFocused())
 	// A surface eats a drag's release; left set, the next hover grows a phantom selection.
 	if fm.host.owner() != nil {
@@ -1977,11 +1983,16 @@ func (m *FSModel) relayout() {
 	m.switcher.reanchor(m.sessions, m.active, func() bool { return m.shellsPillShown() })
 	// View reuses this render, so the footer builds once per frame, not for measure and draw.
 	footer := m.layoutFooter()
+	height := max(m.height-lipgloss.Height(footer.text), 1)
+	if selector, ok := m.host.owner().(mouseSelector); ok && height != m.transcript.vp.Height() {
+		selector.clearMouseSelection()
+		footer = m.layoutFooter()
+	}
 	m.footerCache = footer.text
 	m.draftImagePlacements = footer.images
 	m.nextDraftImage = footer.nextImage
 	inputTop := footer.inputTop
-	m.transcript.resize(m.width, max(m.height-lipgloss.Height(m.footerCache), 1))
+	m.transcript.resize(m.width, height)
 	// The footer's line 0 sits at screen row vp.Height(), directly below the viewport.
 	if inputTop < 0 {
 		m.inputBoxTop = -1

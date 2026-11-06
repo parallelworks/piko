@@ -243,20 +243,11 @@ func (t transcriptView) dragCell() cell {
 
 // release ends a drag: a bare click returns its cell, and a drag returns the text it copies.
 func (t *transcriptView) release() (click cell, clicked bool, text string) {
-	t.sel.dragging = false
-	if !t.sel.expandClick(t.plainFull) && t.sel.anchor == t.sel.cursor {
-		t.sel.shown = false
-		t.applyOverlays()
+	clicked, text = t.sel.release(t.plainFull, false)
+	t.applyOverlays()
+	if clicked {
 		return t.sel.cursor, true, ""
 	}
-	text = t.selectionText(t.sel.anchor, t.sel.cursor)
-	// A drag along blank rows grabs nothing, so drop the highlight.
-	if strings.TrimSpace(text) == "" {
-		text = ""
-	}
-	t.sel.shown = text != ""
-	t.sel.text = text
-	t.applyOverlays()
 	return cell{}, false, text
 }
 

@@ -45,6 +45,12 @@ type clickable interface {
 	mouse(msg tea.MouseMsg, row int) (res surfaceResult, cmd tea.Cmd, took bool)
 }
 
+// mouseSelector surfaces defer clicks until release so a drag can select text instead of acting.
+type mouseSelector interface {
+	selectMouse(msg tea.MouseMsg, row int) (next tea.MouseMsg, text string)
+	clearMouseSelection()
+}
+
 // statusPainter surfaces restyle the status line drawn under them.
 type statusPainter interface {
 	paintStatus(line string, width int) string

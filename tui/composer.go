@@ -626,15 +626,12 @@ func (c *composer) collapseSelection(right bool) bool {
 
 // releaseSelection ends a drag: a bare click places the caret, and a drag returns the text it copies.
 func (c *composer) releaseSelection() string {
-	c.sel.dragging = false
 	lines := c.contentLines()
-	if !c.sel.expandClick(lines) && c.sel.anchor == c.sel.cursor {
-		c.sel.shown = false
+	clicked, _ := c.sel.release(lines, true)
+	if clicked {
 		c.moveCaretTo(c.sel.cursor)
 		return ""
 	}
-	c.sel.shown = true
-	c.sel.text = selectionTextLines(lines, c.sel.anchor, c.sel.cursor)
 	c.textarea.BeginSelection(inputSelectionColumn(lines, c.sel.anchor), c.sel.anchor.row)
 	c.textarea.ExtendSelection(inputSelectionColumn(lines, c.sel.cursor), c.sel.cursor.row)
 	c.textarea.EndSelection()

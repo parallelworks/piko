@@ -27,6 +27,7 @@ type askPrompt struct {
 	strip     tabStrip
 	width     int
 	waiting   int
+	selection askSelection
 }
 
 type askQuestion struct {
@@ -87,6 +88,7 @@ func (a *askPrompt) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	case promptsWaitingMsg:
 		a.waiting = msg.n
 	case tea.KeyPressMsg:
+		a.clearMouseSelection()
 		return a.key(msg)
 	}
 	return surfaceResult{}, nil
@@ -211,6 +213,7 @@ func (a *askPrompt) interrupt() (surfaceResult, tea.Cmd) {
 }
 
 func (a *askPrompt) paste(text string) (surfaceResult, tea.Cmd) {
+	a.clearMouseSelection()
 	if a.onReview() {
 		return surfaceResult{}, nil
 	}
@@ -447,6 +450,10 @@ func (q *askQuestion) hint() string {
 }
 
 func (a *askPrompt) view(width, maxHeight int) string {
+	return a.selection.view(a.render(width, maxHeight), width, a.active)
+}
+
+func (a *askPrompt) render(width, maxHeight int) string {
 	a.width = width
 	if !a.tabbed() {
 		q := a.questions[0]

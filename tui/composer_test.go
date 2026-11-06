@@ -8,6 +8,19 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+func TestComposerReleaseSelectionKeepsWhitespace(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	m.composer.setValue("hello   world")
+	m.composer.pressSelection(cell{col: 5})
+	m.composer.dragSelection(cell{col: 8})
+	if text := m.composer.releaseSelection(); text != "   " {
+		t.Fatalf("copied %q, want three spaces", text)
+	}
+	if !m.composer.sel.shown || m.composer.sel.dragging {
+		t.Fatalf("selection after release: %+v", m.composer.sel)
+	}
+}
+
 func TestInputBoxViewAgentFrame(t *testing.T) {
 	child := &agentSession{id: "task-2", name: "Review auth changes", color: "green"}
 	got := inputBoxView(40, "> hi", child, "", false)
