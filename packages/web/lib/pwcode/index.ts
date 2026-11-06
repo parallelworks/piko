@@ -8,6 +8,7 @@ export type {
   PwCodeAskOption,
   PwCodeHistoryItem,
   PwCodeHistoryKind,
+  PwCodeImage,
   PwCodeImageRef,
   PwCodePasteView,
   PwCodeSessionDetail,

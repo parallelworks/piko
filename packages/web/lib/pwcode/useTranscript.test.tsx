@@ -257,6 +257,141 @@ describe('usePwCodeTranscript while a turn runs', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
+  describe('showing the images it sent', () => {
+    const images: PwCodeImageRef[] = [
+      { placeholder: '[Image #1]', path: '/c/image-1.png', mime: 'image/png' },
+    ]
+    const previews = [{ mime: 'image/png', data: 'iVBORw0KGgo=' }]
+    const local = 'data:image/png;base64,iVBORw0KGgo='
+
+    it('shows them on a steered message before the model is handed it', async () => {
+      const { hook } = running(async () => ({ delivered: true }))
+      await act(async () => {
+        await hook.result.current.sendMessage('this one [Image #1]', {
+          images,
+          previews,
+        })
+      })
+      expect(hook.result.current.transcript?.steered).toMatchObject([
+        { attachments: [{ previewUrl: local }] },
+      ])
+    })
+
+    it('shows them on a message queued behind the turn', async () => {
+      const { hook } = running(async () => ({ delivered: true }))
+      await act(async () => {
+        await hook.result.current.sendMessage('this one [Image #1]', {
+          steer: false,
+          images,
+          previews,
+        })
+      })
+      expect(hook.result.current.transcript?.queued).toMatchObject([
+        { attachments: [{ previewUrl: local }] },
+      ])
+    })
+
+    it('keeps them on a message that falls back to a turn of its own', async () => {
+      const { hook } = running(async () => ({ delivered: false }))
+      await act(async () => {
+        await hook.result.current.sendMessage('this one [Image #1]', {
+          images,
+          previews,
+        })
+      })
+      expect(hook.result.current.transcript?.queued).toMatchObject([
+        { attachments: [{ previewUrl: local }] },
+      ])
+    })
+
+    it('keeps them through a refetch that predates the echo', async () => {
+      const hook = renderHook(
+        ({ detail }) =>
+          usePwCodeTranscript({
+            detail,
+            send: async () => ({ turnId: 't2' }),
+            steer: async () => ({ delivered: true }),
+            onEffect: () => {},
+          }),
+        { initialProps: { detail: idle } }
+      )
+      act(() => {
+        hook.result.current.onEvent({ seq: 1, type: 'chunk', content: 'hm' })
+      })
+      await act(async () => {
+        await hook.result.current.sendMessage('this one [Image #1]', {
+          images,
+          previews,
+        })
+      })
+      hook.rerender({ detail: { status: 'running', history: [], lastSeq: 1 } })
+      expect(hook.result.current.transcript?.steered).toMatchObject([
+        { attachments: [{ previewUrl: local }] },
+      ])
+    })
+
+    it('gives way to the previews the echo brings', async () => {
+      const { hook } = running(async () => ({ delivered: true }))
+      await act(async () => {
+        await hook.result.current.sendMessage('this one [Image #1]', {
+          images,
+          previews,
+        })
+      })
+      act(() => {
+        hook.result.current.onEvent({
+          seq: 2,
+          type: 'user_note',
+          content: 'this one [Image #1]',
+          images: [{ mime: 'image/jpeg', data: '/9j/' }],
+        })
+      })
+      const { notes, steered } = hook.result.current.transcript!
+      expect(steered).toEqual([])
+      expect(notes).toHaveLength(1)
+      expect(notes[0]?.attachments).toHaveLength(1)
+      expect(notes[0]?.attachments).toMatchObject([
+        { previewUrl: 'data:image/jpeg;base64,/9j/' },
+      ])
+    })
+
+    it('keeps them when the echo brings none', async () => {
+      const { hook } = running(async () => ({ delivered: true }))
+      await act(async () => {
+        await hook.result.current.sendMessage('this one [Image #1]', {
+          images,
+          previews,
+        })
+      })
+      act(() => {
+        hook.result.current.onEvent({
+          seq: 2,
+          type: 'user_note',
+          content: 'this one [Image #1]',
+        })
+      })
+      expect(hook.result.current.transcript?.notes).toMatchObject([
+        { attachments: [{ previewUrl: local }] },
+      ])
+    })
+
+    it('sends the machine only the references, never the previews', async () => {
+      const steer = vi.fn(async () => ({ delivered: true }))
+      const { hook } = running(steer)
+      await act(async () => {
+        await hook.result.current.sendMessage('this one [Image #1]', {
+          images,
+          previews,
+        })
+      })
+      expect(steer).toHaveBeenCalledWith(
+        'this one [Image #1]',
+        undefined,
+        images
+      )
+    })
+  })
+
   it('keeps a prompt a command resolved to out of the running turn', async () => {
     const steer = vi.fn(async () => ({ delivered: true }))
     const { hook, send } = running(steer)

@@ -17,6 +17,7 @@ import {
   turnRunning,
 } from './transcript'
 import type {
+  PwCodeImage,
   PwCodeImageRef,
   PwCodeSessionDetail,
   PwCodeStreamEvent,
@@ -34,6 +35,7 @@ export type PwCodeWithdrawResult = { error?: string }
 interface Unechoed {
   text: string
   pastes?: MessagePaste[] | undefined
+  previews?: PwCodeImage[] | undefined
   turnId?: string
   /** Steered into the running turn; its echo is the user_note, not a turn. */
   steered?: boolean
@@ -90,6 +92,8 @@ interface SendOptions {
   steer?: boolean
   pastes?: MessagePaste[] | undefined
   images?: PwCodeImageRef[] | undefined
+  /** Drawn on the message until its echo brings the daemon's; a note can wait a whole tool call for that. */
+  previews?: PwCodeImage[] | undefined
 }
 
 /** Holds the live transcript for one session. The host still owns the socket
@@ -194,10 +198,11 @@ export function usePwCodeTranscript({
         imageUrl: imageUrlRef.current,
       }).state
     }
-    for (const [localId, { text, pastes, steered }] of unechoed.current) {
+    for (const [localId, sent] of unechoed.current) {
+      const { text, pastes, previews, steered } = sent
       next = steered
-        ? appendSteeredMessage(next, text, localId, pastes)
-        : appendOwnMessage(next, text, localId, pastes)
+        ? appendSteeredMessage(next, text, localId, pastes, previews)
+        : appendOwnMessage(next, text, localId, pastes, previews)
     }
     // A refetch can report a lastSeq behind frames already applied; resuming
     // from it would replay them.
@@ -258,11 +263,7 @@ export function usePwCodeTranscript({
   /** True once the running turn took the text. Commands and shell escapes
    *  change what the next turn runs, so like the TUI they wait for it. */
   const trySteer = useCallback(
-    async (
-      text: string,
-      pastes: MessagePaste[] | undefined,
-      images: PwCodeImageRef[] | undefined
-    ) => {
+    async (text: string, { pastes, images, previews }: SendOptions) => {
       const steerTo = steerRef.current
       if (
         !steerTo ||
@@ -273,8 +274,10 @@ export function usePwCodeTranscript({
       }
       ownSeq.current += 1
       const localId = `own-${ownSeq.current}`
-      unechoed.current.set(localId, { text, pastes, steered: true })
-      apply(state => appendSteeredMessage(state, text, localId, pastes))
+      unechoed.current.set(localId, { text, pastes, previews, steered: true })
+      apply(state =>
+        appendSteeredMessage(state, text, localId, pastes, previews)
+      )
       const result = await steerTo(text, pastes, images)
       if ('delivered' in result && result.delivered) {
         return true
@@ -290,17 +293,17 @@ export function usePwCodeTranscript({
 
   const sendMessage = useCallback(
     async (text: string, options: SendOptions = {}) => {
-      const { pastes, images } = options
+      const { pastes, images, previews } = options
       setSending(true)
-      if (options.steer !== false && (await trySteer(text, pastes, images))) {
+      if (options.steer !== false && (await trySteer(text, options))) {
         setSending(false)
         return null
       }
       ownTexts.current.add(text)
       ownSeq.current += 1
       const localId = `own-${ownSeq.current}`
-      unechoed.current.set(localId, { text, pastes })
-      apply(state => appendOwnMessage(state, text, localId, pastes))
+      unechoed.current.set(localId, { text, pastes, previews })
+      apply(state => appendOwnMessage(state, text, localId, pastes, previews))
       const result = await sendRef.current(text, pastes, images)
       setSending(false)
       if ('error' in result) {

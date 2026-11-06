@@ -717,9 +717,10 @@ export function appendOwnMessage(
   state: TranscriptState,
   text: string,
   id?: string,
-  pastes?: MessagePaste[]
+  pastes?: MessagePaste[],
+  previews?: PwCodeImage[]
 ): TranscriptState {
-  const message = userMessage(text, false, id, pastes)
+  const message = userMessage(text, false, id, pastes, previews)
   if (turnRunning(state)) {
     return { ...state, queued: [...state.queued, message] }
   }
@@ -759,11 +760,12 @@ export function appendSteeredMessage(
   state: TranscriptState,
   text: string,
   id?: string,
-  pastes?: MessagePaste[]
+  pastes?: MessagePaste[],
+  previews?: PwCodeImage[]
 ): TranscriptState {
   return {
     ...state,
-    steered: [...state.steered, userMessage(text, false, id, pastes)],
+    steered: [...state.steered, userMessage(text, false, id, pastes, previews)],
   }
 }
 
