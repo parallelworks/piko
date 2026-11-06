@@ -415,21 +415,59 @@ func TestRollupFoldsFailures(t *testing.T) {
 	}
 }
 
-// While the run works its failed call has no red block, so the line carries the color.
-func TestRunningRollupCarriesFailure(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 100, 24)
-	m = runTools(t, m, [3]string{"ReadFile", `{"path":"a.go"}`, "     1\tx\n"})
-	s, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"nope"}`})
-	m = s.(FSModel)
-	e, _ := m.Update(agentToolEndMsg{Name: "Bash", Result: "command not found", IsError: true})
-	m = e.(FSModel)
-	s, _ = m.Update(agentToolStartMsg{Name: "ReadFile", Args: `{"path":"b.go"}`})
-	m = stepOut(s.(FSModel))
+func TestRollupSummaryStaysNeutralAfterFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, result string
+		isError      bool
+	}{
+		{name: "tool error", result: "Error: shell could not start", isError: true},
+		{name: "nonzero exit", result: "Exit code: 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+			m = sizedFS(t, m, 100, 24)
+			m = runTools(t, m, [3]string{"ReadFile", `{"path":"a.go"}`, "     1\tx\n"})
+			s, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"false"}`})
+			m = s.(FSModel)
+			e, _ := m.Update(agentToolEndMsg{Name: "Bash", Result: tc.result, IsError: tc.isError})
+			m = e.(FSModel)
+			s, _ = m.Update(agentToolStartMsg{Name: "ReadFile", Args: `{"path":"b.go"}`})
+			m = s.(FSModel)
+			g := rollupIn(t, m)
 
-	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
-	if line := g.render(m.contentWidth())[0]; line != "  "+errorStyle.Render("Reading 2 files, running 1 shell command…") {
-		t.Errorf("a failed member left the working run uncolored:\n%q", line)
+			for _, visible := range []bool{false, true} {
+				if visible {
+					m = stepOut(m)
+				}
+				if line := g.render(m.contentWidth())[0]; line != "  "+toolResultStyle.Render("Reading 2 files, running 1 shell command…") {
+					t.Errorf("a failed member colored the working summary (visible call: %t):\n%q", visible, line)
+				}
+			}
+
+			e, _ = m.Update(agentToolEndMsg{Name: "ReadFile", Result: "     1\ty\n"})
+			m = e.(FSModel)
+			if line := g.render(m.contentWidth())[0]; line != "  "+toolResultStyle.Render("Read 2 files, ran 1 shell command") {
+				t.Errorf("a failed member colored the finished summary:\n%q", line)
+			}
+
+			m = fsKey(t, m, tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
+			if body := strings.Join(g.render(m.contentWidth()), "\n"); !strings.Contains(body, errorStyle.Render(tc.result)) {
+				t.Errorf("expanding the run did not show the failure in red:\n%q", body)
+			}
+
+			replayed := buildTranscriptItems([]HistoryItem{
+				{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"a.go"}`},
+				{Kind: "tool_result", Text: "     1\tx\n"},
+				{Kind: "tool_call", ToolName: "Bash", ToolArgs: `{"command":"false"}`},
+				{Kind: "tool_result", Text: tc.result},
+				{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"b.go"}`},
+				{Kind: "tool_result", Text: "     1\ty\n"},
+			}, m.contentWidth(), "", nil)
+			m.cur().collapse.applyTo(replayed, false)
+			if got, want := replayed[0].(*toolGroupItem).render(m.contentWidth()), g.render(m.contentWidth()); !slices.Equal(got, want) {
+				t.Errorf("live failure styling changed after replay:\n%q\nwant:\n%q", got, want)
+			}
+		})
 	}
 }
 

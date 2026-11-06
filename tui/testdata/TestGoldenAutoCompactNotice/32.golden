@@ -1,9 +1,9 @@
-  config loader                 
-                                
+> add error handling to the c…
 ● I'll guard the parse and ret… 
                                 
 ● Update(config.go)             
-  ⎿ Added 4 lines, removed 1 l… 
+  ⎿ Added 4 lines, removed 1    
+    line                        
     - return cfg                
     + if err != nil {           
     +     return nil, err       

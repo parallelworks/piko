@@ -1010,15 +1010,6 @@ func (g *toolGroupItem) active() bool {
 	return false
 }
 
-func (g *toolGroupItem) failed() bool {
-	for _, t := range g.tools {
-		if t.isError {
-			return true
-		}
-	}
-	return false
-}
-
 func (g *toolGroupItem) render(width int) []string {
 	settled, live := g.partition()
 	if g.collapsed {
@@ -1037,12 +1028,7 @@ func (g *toolGroupItem) render(width int) []string {
 	g.owners = nil
 	// The line shows in both states and from the first call on: it is the click target, and it never steps aside.
 	if s := rollupSentence(names, active); s != "" {
-		style := toolResultStyle
-		// While the run works a failure has no red block, so the line carries the color.
-		if active && g.failed() {
-			style = errorStyle
-		}
-		for _, line := range styledLines(style, "  ", ansi.Wrap(s, max(width-2, 1), "")) {
+		for _, line := range styledLines(toolResultStyle, "  ", ansi.Wrap(s, max(width-2, 1), "")) {
 			out = append(out, line)
 			g.owners = append(g.owners, -1)
 		}
