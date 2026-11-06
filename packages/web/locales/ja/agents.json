@@ -168,8 +168,10 @@
     "fiveHourColumn": "5時間の使用量",
     "weekColumn": "週間の使用量",
     "resetsIn": "リセット: {time}",
+    "resetsInShort": "{time}後",
     "addAccount": "アカウントを追加",
     "signIn": "ログイン",
+    "signInAgain": "再度サインイン",
     "signInTitle": "Claude Code にログイン",
     "profileOnHost": "{host} 上の {account}",
     "accountName": "アカウント名",
@@ -199,6 +201,8 @@
       "failed": "ログインを確認できませんでした。端末出力を確認して再試行してください。",
       "canceled": "ログインはキャンセルされました。",
       "expired": "ログインの有効期限が切れました。再試行してください。"
-    }
+    },
+    "useAccount": "使用する",
+    "accountActions": "{account} の操作"
   }
 }

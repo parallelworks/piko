@@ -168,8 +168,10 @@
     "fiveHourColumn": "Uso de 5 h",
     "weekColumn": "Uso semanal",
     "resetsIn": "Reinicio: {time}",
+    "resetsInShort": "en {time}",
     "addAccount": "Añadir cuenta",
     "signIn": "Iniciar sesión",
+    "signInAgain": "Volver a iniciar sesión",
     "signInTitle": "Iniciar sesión en Claude Code",
     "profileOnHost": "{account} en {host}",
     "accountName": "Nombre de la cuenta",
@@ -199,6 +201,8 @@
       "failed": "No se pudo verificar el inicio de sesión. Revisa la salida del terminal y vuelve a intentarlo.",
       "canceled": "Se canceló el inicio de sesión.",
       "expired": "El inicio de sesión ha caducado. Vuelve a intentarlo."
-    }
+    },
+    "useAccount": "Usar",
+    "accountActions": "Acciones de {account}"
   }
 }

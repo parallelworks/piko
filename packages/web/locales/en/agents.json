@@ -168,8 +168,10 @@
     "fiveHourColumn": "5h used",
     "weekColumn": "Week used",
     "resetsIn": "Resets in {time}",
+    "resetsInShort": "in {time}",
     "addAccount": "Add account",
     "signIn": "Sign in",
+    "signInAgain": "Sign in again",
     "signInTitle": "Sign in to Claude Code",
     "profileOnHost": "{account} on {host}",
     "accountName": "Account name",
@@ -199,6 +201,8 @@
       "failed": "Sign-in could not be verified. Check the terminal output and try again.",
       "canceled": "Sign-in was canceled.",
       "expired": "Sign-in expired. Try again."
-    }
+    },
+    "useAccount": "Use",
+    "accountActions": "Actions for {account}"
   }
 }

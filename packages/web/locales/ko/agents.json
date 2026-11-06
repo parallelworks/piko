@@ -168,8 +168,10 @@
     "fiveHourColumn": "5시간 사용량",
     "weekColumn": "주간 사용량",
     "resetsIn": "{time} 후 초기화",
+    "resetsInShort": "{time} 후",
     "addAccount": "계정 추가",
     "signIn": "로그인",
+    "signInAgain": "다시 로그인",
     "signInTitle": "Claude Code에 로그인",
     "profileOnHost": "{host}의 {account}",
     "accountName": "계정 이름",
@@ -199,6 +201,8 @@
       "failed": "로그인을 확인할 수 없습니다. 터미널 출력을 확인하고 다시 시도하세요.",
       "canceled": "로그인이 취소되었습니다.",
       "expired": "로그인이 만료되었습니다. 다시 시도하세요."
-    }
+    },
+    "useAccount": "사용",
+    "accountActions": "{account} 작업"
   }
 }

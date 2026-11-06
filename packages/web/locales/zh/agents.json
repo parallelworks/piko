@@ -168,8 +168,10 @@
     "fiveHourColumn": "5 小时用量",
     "weekColumn": "本周用量",
     "resetsIn": "{time}后重置",
+    "resetsInShort": "{time}后",
     "addAccount": "添加账号",
     "signIn": "登录",
+    "signInAgain": "重新登录",
     "signInTitle": "登录 Claude Code",
     "profileOnHost": "{host} 上的 {account}",
     "accountName": "账号名称",
@@ -199,6 +201,8 @@
       "failed": "无法验证登录。请检查终端输出并重试。",
       "canceled": "登录已取消。",
       "expired": "登录已过期。请重试。"
-    }
+    },
+    "useAccount": "使用",
+    "accountActions": "{account} 的操作"
   }
 }
