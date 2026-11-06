@@ -90,7 +90,7 @@ func (c *claudeAccountUsageCache) summary(name string) string {
 	}
 	text := strings.Join(claudeAccountUsageLines(account, now), " · ")
 	if account.FetchedAt != nil && account.Error == "" && now.Sub(*account.FetchedAt) >= claudeUsageFresh {
-		text += " · " + serverapi.FormatUsageWait(now.Sub(*account.FetchedAt)) + " ago"
+		text += " · updated " + serverapi.FormatUsageWait(now.Sub(*account.FetchedAt)) + " ago"
 	}
 	if c.refreshing(name) && (account.FiveHourUsedPercent != nil || account.WeeklyUsedPercent != nil || account.Error != "") {
 		text += " (refreshing)"

@@ -193,7 +193,7 @@ func TestClaudeUsageShowsCachedRowsAndPollsWhileTheDaemonRefreshes(t *testing.T)
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = landAccountCommands(t, next.(FSModel), cmd)
 	text := ansi.Strip(m.View().Content)
-	if !strings.Contains(text, "week 99%, resets in 1d 21h · 5m ago (refreshing)") || !strings.Contains(text, "Refreshing usage…") {
+	if !strings.Contains(text, "week 99%, resets in 1d 21h · updated 5m ago (refreshing)") || !strings.Contains(text, "Refreshing usage…") {
 		t.Fatalf("cached rows were not shown with their age while refreshing:\n%s", text)
 	}
 	requests := agent.usageRequests
