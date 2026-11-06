@@ -1995,7 +1995,7 @@ func (ls *liveSession) beginTurnStream(ctx context.Context, text string, pastes 
 		ls.turnStartedAt = time.Time{}
 		return nil
 	}
-	return ls.agent.runTurnStreaming(ctx, text, pastes, images)
+	return ls.agent.runTurnStreaming(withTerminalTurn(ctx, ls.turnId), text, pastes, images)
 }
 
 // finishTurn releases the turn slot and starts the next queued turn. The

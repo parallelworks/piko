@@ -62,6 +62,8 @@ export interface TranscriptState {
   // The feed position the fetch reported; frames at or before it happened
   // before this transcript was loaded.
   seededSeq?: number
+  // A recorded terminal part may precede its closing frame in the feed.
+  seededTerminal?: { part: MessagePart; turnId: string } | null
 }
 
 export type StreamEffect =
@@ -482,6 +484,9 @@ export function historyToMessages(
         )
         return
       }
+      case 'error':
+        append({ kind: 'error', text: item.text ?? '' }, index)
+        return
       case 'goal_view':
         append({ kind: 'notice', text: item.text ?? '' }, index)
         return
@@ -615,9 +620,18 @@ export function initialTranscript(
       ? { ...streaming, parts: [...(streaming.parts ?? []), ...approvals] }
       : assistantMessage(approvals)
   }
+  const terminal = (streaming ?? messages.at(-1))?.parts?.at(-1)
+  const seededTerminalTurnId = detail.history?.findLast(
+    item => item.kind !== 'turn_end'
+  )?.turnId
   return {
     messages,
     streaming,
+    seededTerminal:
+      seededTerminalTurnId &&
+      (terminal?.kind === 'error' || terminal?.kind === 'notice')
+        ? { part: terminal, turnId: seededTerminalTurnId }
+        : null,
     cursor: resumeCursor(detail),
     turnEnded: !running,
     queued: [],
@@ -727,6 +741,7 @@ export function appendOwnMessage(
   return {
     ...state,
     messages: [...state.messages, message],
+    seededTerminal: null,
     turnEnded: false,
   }
 }
@@ -1110,6 +1125,7 @@ export function applyStreamEvent(
         ...state,
         messages: [],
         streaming: null,
+        seededTerminal: null,
         turnEnded: true,
         turnStartedAt: null,
         cursor: ev.seq,
@@ -1157,6 +1173,42 @@ export function applyStreamEvent(
   }
   if (ev.type === 'notice' && DISCARDED_QUEUE.test(ev.content ?? '')) {
     next = { ...next, queued: [] }
+  }
+
+  // The snapshot can include the recorded failure before the feed stamps its closing error.
+  const lastMessage = next.streaming ?? next.messages.at(-1)
+  const lastPart = lastMessage?.parts?.at(-1)
+  if (
+    ev.type === 'error' &&
+    next.seededTerminal &&
+    ev.turnId === next.seededTerminal.turnId &&
+    lastPart === next.seededTerminal.part &&
+    next.notes.length === 0 &&
+    lastMessage?.role === 'assistant' &&
+    (stoppedTurn(ev)
+      ? lastPart?.kind === 'notice' && lastPart.text === INTERRUPTED_NOTICE
+      : lastPart?.kind === 'error' && lastPart.text === (ev.content ?? ''))
+  ) {
+    return {
+      state: {
+        ...finishTurn(next),
+        seededTerminal: null,
+        turnEnded: true,
+        turnStartedAt: null,
+      },
+      effects: [],
+    }
+  }
+  if (
+    ev.type === 'error' ||
+    ev.type === 'done' ||
+    ev.type === 'user_message' ||
+    ev.type === 'user_note' ||
+    ev.type === 'tool_start' ||
+    ev.type === 'subagent_start' ||
+    speaks(ev)
+  ) {
+    next = { ...next, seededTerminal: null }
   }
 
   const parts = applyPartEvent(next.streaming?.parts ?? [], ev)

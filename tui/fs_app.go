@@ -1001,7 +1001,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			unread = nil
 			s.endTurn()
 			s.failed = true
-			s.items = append(s.items, &noticeItem{text: "Agent error: " + msg.Err.Error(), style: errorStyle, local: true})
+			s.items = append(s.items, &noticeItem{text: "Agent error: " + msg.Err.Error(), style: errorStyle, local: msg.TurnEnd == nil})
 			if msg.TurnEnd != nil {
 				s.items = append(s.items, liveTurnEndItem(*msg.TurnEnd, s.agent.RunningShells()))
 			}
@@ -2882,6 +2882,8 @@ func buildTranscriptItems(items []HistoryItem, width int, workspace string, isPl
 				continue
 			}
 			out = append(out, &noticeItem{text: "  " + strings.ReplaceAll(it.Text, "\n", "\n  "), style: dimStyle})
+		case "error":
+			out = append(out, &noticeItem{text: "Agent error: " + it.Text, style: errorStyle})
 		case "thinking":
 			out = appendThinking(out, &thinkingItem{raw: it.Text}, width)
 		case "assistant":

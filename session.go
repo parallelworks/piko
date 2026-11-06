@@ -29,8 +29,9 @@ type Session struct {
 	UsageVersion int            `json:"usage_version,omitempty"`
 	usageRecords []SessionUsage `json:"-"`
 	// decisions and instructions are what the file's decision and instructions lines recorded.
-	decisions    map[string]serverapi.ToolDecision
-	instructions map[string]string
+	decisions      map[string]serverapi.ToolDecision
+	instructions   map[string]string
+	displayHistory []displayHistoryMessage
 
 	Id       string `json:"id"`
 	Name     string `json:"name,omitempty"`      // user-assigned label via /rename
@@ -128,7 +129,9 @@ type SessionMessage struct {
 	Author string `json:"author,omitempty"`
 	// Pastes locate the saved pastes expanded into a user message, so it can be
 	// shown as typed; Message still holds what the model got.
-	Pastes []pasteRecord `json:"pastes,omitempty"`
+	Pastes      []pasteRecord `json:"pastes,omitempty"`
+	DisplayKind string        `json:"displayKind,omitempty"`
+	TurnId      string        `json:"turnId,omitempty"`
 }
 
 // SessionRetained is one thing the user said or answered, kept for the automatic reviewer past compaction; Reset starts the set over, as after a rewind.
@@ -748,7 +751,9 @@ func AppendMessagesBulk(sessionId string, msgs []parallelworks.ChatMessage) erro
 	now := time.Now()
 	for i := range msgs {
 		entries[i] = SessionMessage{
-			Type:                  "message",
+			Type:                  messageEntryType(msgs[i]),
+			DisplayKind:           messageDisplayKind(msgs[i]),
+			TurnId:                messageTerminalTurnId(msgs[i]),
 			Message:               &msgs[i],
 			Timestamp:             now,
 			SkillActivationMarker: skillActivationMessageMarker(msgs[i]),
@@ -782,7 +787,9 @@ func appendMessageEntry(sessionId string, msg parallelworks.ChatMessage, isCompa
 	}
 
 	entry := SessionMessage{
-		Type:                  "message",
+		Type:                  messageEntryType(msg),
+		DisplayKind:           messageDisplayKind(msg),
+		TurnId:                messageTerminalTurnId(msg),
 		Message:               &msg,
 		Timestamp:             time.Now(),
 		IsCompactSummary:      isCompactSummary,
@@ -809,7 +816,7 @@ func PersistCompaction(sessionId string, compacted []parallelworks.ChatMessage, 
 	}
 	kept := 0
 	for _, msg := range compacted {
-		if msg.Role != "system" && !isCompactSummaryMessage(msg) {
+		if msg.Role != "system" && !isCompactSummaryMessage(msg) && messageDisplayKind(msg) == "" {
 			kept++
 		}
 	}
@@ -915,10 +922,22 @@ func readSessionEntries(sessionId string, compacted *compactionLog) (*Session, [
 		if len(segment) == 0 || !isCompactSummaryMessage(*segment[0].Message) {
 			return 0
 		}
+		n := kept
 		if keptFrom != nil {
-			return 1 + keptByContent(keptFrom, segment)
+			n = keptByContent(keptFrom, segment)
 		}
-		return min(1+kept, len(segment))
+		for i := 1; i < len(segment) && n > 0; i++ {
+			if segment[i].DisplayKind == "" {
+				n--
+			}
+			if n == 0 {
+				return i + 1
+			}
+		}
+		if n > 0 {
+			return len(segment)
+		}
+		return 1
 	}
 	// A turn line or recap that lands on a skipped kept copy moves to the original.
 	settle := func(segment []SessionMessage) int {
@@ -927,11 +946,14 @@ func readSessionEntries(sessionId string, compacted *compactionLog) (*Session, [
 			return n
 		}
 		shown := compacted.spans[len(compacted.spans)-1].messages
-		copies := segment[1:n]
-		originals := shown[max(len(shown)-len(copies), 0):]
-		for i, c := range copies[len(copies)-len(originals):] {
-			originals[i].TurnEnd = cmp.Or(originals[i].TurnEnd, c.TurnEnd)
-			originals[i].Recap = cmp.Or(originals[i].Recap, c.Recap)
+		copies := conversationEntries(segment[1:n])
+		for i, j := len(shown)-1, len(copies)-1; i >= 0 && j >= 0; i-- {
+			if shown[i].DisplayKind != "" {
+				continue
+			}
+			shown[i].TurnEnd = cmp.Or(shown[i].TurnEnd, copies[j].TurnEnd)
+			shown[i].Recap = cmp.Or(shown[i].Recap, copies[j].Recap)
+			j--
 		}
 		return n
 	}
@@ -954,7 +976,7 @@ func readSessionEntries(sessionId string, compacted *compactionLog) (*Session, [
 			}
 		case "session":
 			session = entry.Session
-		case "message":
+		case "message", "display":
 			if entry.Message != nil {
 				messages = append(messages, entry)
 				hasContent = true
@@ -977,7 +999,14 @@ func readSessionEntries(sessionId string, compacted *compactionLog) (*Session, [
 				}
 				if *c.Kept < kept {
 					last := &compacted.spans[len(compacted.spans)-1]
-					last.messages = last.messages[:len(last.messages)-min(kept-*c.Kept, len(last.messages))]
+					cut := len(last.messages)
+					for removed := 0; cut > 0 && removed < kept-*c.Kept; {
+						cut--
+						if last.messages[cut].DisplayKind == "" {
+							removed++
+						}
+					}
+					last.messages = last.messages[:cut]
 					kept = *c.Kept
 				}
 			default:
@@ -1042,12 +1071,14 @@ func readSessionEntries(sessionId string, compacted *compactionLog) (*Session, [
 
 	session.usageRecords = usageRecords
 	session.decisions, session.instructions = decisions, instructions
+	session.displayHistory = displayHistoryFromEntries(messages)
 	return session, messages, activations, hasContent, nil
 }
 
 // keptByContent infers how many of before's last messages a compaction wrote
 // again after its summary, for markers that predate SessionCompaction.Kept.
 func keptByContent(before, after []SessionMessage) int {
+	before, after = conversationEntries(before), conversationEntries(after)
 	if len(after) > 0 && isCompactSummaryMessage(*after[0].Message) {
 		after = after[1:]
 	}
@@ -1115,9 +1146,17 @@ func LoadSession(sessionId string) (*Session, []parallelworks.ChatMessage, []Ses
 // entriesToMessages restores the skill markers onto already-parsed entries and
 // repairs tool-call pairing left dangling by an interrupt.
 func entriesToMessages(entries []SessionMessage) []parallelworks.ChatMessage {
+	return entriesToTranscriptMessages(conversationEntries(entries))
+}
+
+func entriesToTranscriptMessages(entries []SessionMessage) []parallelworks.ChatMessage {
 	messages := make([]parallelworks.ChatMessage, 0, len(entries))
 	for _, entry := range entries {
 		message := *entry.Message
+		if entry.DisplayKind != "" {
+			setMessageProperty(&message, displayKindProperty, entry.DisplayKind)
+		}
+		markTerminalTurn(&message, entry.TurnId)
 		if entry.SkillActivationMarker != "" {
 			markSkillActivationMessage(&message, entry.SkillActivationMarker)
 		}

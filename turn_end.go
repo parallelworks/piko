@@ -77,18 +77,15 @@ func (a *Agent) withTurnEnd(end AgentStreamEvent) AgentStreamEvent {
 	return end
 }
 
-// recordTurnEnd keeps a turn's line with its last message for a resume or reseed; a turn that kept no message, such as a refused prompt, has nowhere to.
+// recordTurnEnd keeps a turn's line with its last message for a resume or reseed.
 func (a *Agent) recordTurnEnd(te serverapi.TurnEnd) bool {
-	if a.promptDropped {
-		return false
-	}
 	a.messagesMu.Lock()
-	last := len(a.messages) - 1
-	if last < 0 || a.messages[last].Role == "system" || messageTurnEnd(a.messages[last]) != nil {
+	last := a.transcriptTailLocked()
+	if last == nil || last.Role == "system" || a.promptDropped && messageDisplayKind(*last) == "" || messageTurnEnd(*last) != nil {
 		a.messagesMu.Unlock()
 		return false
 	}
-	markTurnEnd(&a.messages[last], te)
+	markTurnEnd(last, te)
 	a.messagesMu.Unlock()
 	if a.sessionId != "" {
 		_ = appendTurnEnd(a.sessionId, te)

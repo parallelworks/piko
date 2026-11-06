@@ -236,7 +236,8 @@ type Agent struct {
 
 	// messagesMu guards a.messages: the TUI goroutine reads it via
 	// ConversationHistory while a subagent's turn goroutine appends to it.
-	messagesMu sync.Mutex
+	messagesMu     sync.Mutex
+	displayHistory []displayHistoryMessage
 	// echoedImages holds the originals of images watchers were shown.
 	echoedImages echoedImages
 	// hibernated (guarded by messagesMu) marks a finished child whose
@@ -1016,6 +1017,7 @@ func (a *Agent) replaceMessages(messages []parallelworks.ChatMessage, activation
 	messages = sanitizeInactiveSkillMessages(messages, activations, skills)
 	a.messagesMu.Lock()
 	a.messages = messages
+	a.displayHistory = nil
 	a.messagesMu.Unlock()
 	a.historyReplaced()
 	a.unsentShellRecord.Store(false)
@@ -1194,10 +1196,11 @@ func (a *Agent) hibernatedMessagesLocked() []parallelworks.ChatMessage {
 	if a.hibMsgs != nil && (!ok || st == a.hibStamp) {
 		return a.hibMsgs
 	}
-	_, msgs, _, err := LoadSession(a.sessionId)
+	session, msgs, _, err := LoadSession(a.sessionId)
 	if err != nil {
 		return a.hibMsgs
 	}
+	a.displayHistory = slices.Clone(session.displayHistory)
 	a.hibMsgs = msgs
 	a.hibStamp, _ = statSessionFile(a.sessionId)
 	return msgs
@@ -2684,6 +2687,7 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 	}
 	a.messagesMu.Lock()
 	a.messages = compacted
+	a.displayHistory = nil
 	a.messagesMu.Unlock()
 	a.historyReplaced()
 	a.usage.SetLiveContextEstimate(estimateMessagesTokens(compacted))
@@ -4545,7 +4549,10 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 			// Record an interruption marker so the next prompt starts fresh; a prompt handed back left nothing to mark.
 			interrupted := ctx.Err() != nil
 			if interrupted && !a.promptDropped {
-				a.recordInterruption()
+				a.recordInterruptionForTurn(terminalTurnId(ctx))
+			}
+			if !interrupted {
+				a.recordTurnError(ctx, userPrompt, pastes, images, err)
 			}
 			send(a.withTurnEnd(AgentStreamEvent{Type: "error", Content: err.Error(), Interrupted: interrupted}))
 			return
@@ -4558,15 +4565,19 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 
 // recordInterruption closes dangling tool calls (interrupt can land before the tool loop records results) then appends the interruption marker.
 func (a *Agent) recordInterruption() {
-	a.recordStop(serverapi.UserInterruptedTool, serverapi.InterruptedMarker)
+	a.recordInterruptionForTurn("")
+}
+
+func (a *Agent) recordInterruptionForTurn(turnId string) {
+	a.recordStop(serverapi.UserInterruptedTool, serverapi.InterruptedMarker, turnId)
 }
 
 // recordInterruptionReason records a stop the user did not make, such as a task's expired deadline.
 func (a *Agent) recordInterruptionReason(reason string) {
-	a.recordStop(func(string) string { return "Tool execution was interrupted " + reason + "." }, "[Request interrupted "+reason+".]")
+	a.recordStop(func(string) string { return "Tool execution was interrupted " + reason + "." }, "[Request interrupted "+reason+".]", "")
 }
 
-func (a *Agent) recordStop(toolResult func(name string) string, marker string) {
+func (a *Agent) recordStop(toolResult func(name string) string, marker, turnId string) {
 	a.messagesMu.Lock()
 	a.wakeLocked()
 	// Only the stopped exchange's calls: providers reject a result appended far from an older call's tool_use.
@@ -4601,10 +4612,9 @@ func (a *Agent) recordStop(toolResult func(name string) string, marker string) {
 		setMessageProperty(&result, "claude_tool_error", true)
 		a.appendMessage(result)
 	}
-	a.appendMessage(parallelworks.ChatMessage{
-		Role:    "assistant",
-		Content: marker,
-	})
+	message := parallelworks.ChatMessage{Role: "assistant", Content: marker}
+	markTerminalTurn(&message, turnId)
+	a.appendMessage(message)
 }
 
 func (a *Agent) appendMessage(msg parallelworks.ChatMessage) {
@@ -4928,6 +4938,9 @@ func (a *Agent) SeedSessionHeader(session *Session) {
 	a.session = session
 	a.headerSaved = true
 	a.headerMu.Unlock()
+	a.messagesMu.Lock()
+	a.displayHistory = slices.Clone(session.displayHistory)
+	a.messagesMu.Unlock()
 	// The plan file is part of the conversation's identity: adopting a header
 	// without it leaves the session planning into whatever path this process
 	// assigned before it knew which conversation it had.
@@ -5084,14 +5097,22 @@ func (a *Agent) Rewind(_ context.Context, checkpointID string, mode serverapi.Re
 		prompt = expanded
 	}
 	if mode == serverapi.RewindConversation || mode == serverapi.RewindCodeAndConversation {
+		a.messagesMu.Lock()
+		display := slices.DeleteFunc(slices.Clone(a.displayHistory), func(message displayHistoryMessage) bool {
+			return message.After > len(dropLeadingSystem(newMessages))
+		})
+		a.messagesMu.Unlock()
 		a.replaceMessages(newMessages, activations)
+		a.messagesMu.Lock()
+		a.displayHistory = display
+		a.messagesMu.Unlock()
 		if serverapi.IsClaudeModel(a.Model()) {
 			// A header with no digest would otherwise resume the transcript that still holds the discarded turns.
 			a.updateSessionHeader((*Session).clearClaudeRuntime)
 		}
 		a.rollbackRetained(newMessages, messages[len(newMessages):], retainedOrder)
 		a.persistRetainedSet()
-		PersistCompaction(a.sessionId, dropLeadingSystem(newMessages), SessionCompaction{Summary: rewindCompaction, OriginalCount: len(messages)}, activations)
+		PersistCompaction(a.sessionId, a.snapshotTranscript(), SessionCompaction{Summary: rewindCompaction, OriginalCount: len(messages)}, activations)
 	}
 	return serverapi.RewindResponse{Prompt: prompt, FilesRestored: restored, Mode: mode}, nil
 }
@@ -5108,16 +5129,14 @@ func (a *Agent) ConversationHistory() []serverapi.HistoryItem {
 func (a *Agent) historyAfter(skip int) []serverapi.HistoryItem {
 	a.messagesMu.Lock()
 	defer a.messagesMu.Unlock()
-	msgs := dropLeadingSystem(a.conversationLocked())
-	return messagesToHistory(msgs[min(skip, len(msgs)):], a.decisions.snapshot())
+	msgs := mergeDisplayHistory(a.conversationLocked(), a.displayHistory, skip)
+	return messagesToHistory(msgs, a.decisions.snapshot())
 }
 
 // findImage decodes and hashes every image it passes, so it scans a copy
 // rather than holding up the turn's appends.
 func (a *Agent) findImage(digest string) ([]byte, bool) {
-	a.messagesMu.Lock()
-	msgs := slices.Clone(a.conversationLocked())
-	a.messagesMu.Unlock()
+	msgs := a.snapshotTranscript()
 	if data, ok := findImage(msgs, digest); ok {
 		return data, true
 	}
@@ -5159,6 +5178,9 @@ func messagesToHistory(messages []parallelworks.ChatMessage, decisions map[strin
 }
 
 func messageHistory(msg parallelworks.ChatMessage, decisions map[string]serverapi.ToolDecision) []serverapi.HistoryItem {
+	if messageDisplayKind(msg) == "error" {
+		return []serverapi.HistoryItem{{Kind: "error", Text: contentText(msg.Content), TurnId: messageTerminalTurnId(msg)}}
+	}
 	switch msg.Role {
 	case "user":
 		raw := contentText(displayMessage(msg).Content)
@@ -5192,7 +5214,7 @@ func messageHistory(msg parallelworks.ChatMessage, decisions map[string]serverap
 			items = append(items, serverapi.HistoryItem{Kind: "thinking", Text: *msg.ReasoningContent})
 		}
 		if text := contentText(msg.Content); strings.TrimSpace(text) != "" {
-			items = append(items, serverapi.HistoryItem{Kind: "assistant", Text: text})
+			items = append(items, serverapi.HistoryItem{Kind: "assistant", Text: text, TurnId: messageTerminalTurnId(msg)})
 		}
 		for _, tc := range msg.ToolCalls {
 			item := serverapi.HistoryItem{Kind: "tool_call", ToolName: tc.Function.Name, ToolArgs: tc.Function.Arguments, CallId: toolUseID(tc)}

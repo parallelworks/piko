@@ -563,6 +563,249 @@ describe('applyStreamEvent', () => {
     })
   })
 
+  it('does not repeat an interruption a snapshot recorded before its closing frame', () => {
+    for (const status of ['running', 'idle'] as const) {
+      const seeded = initialTranscript({
+        status,
+        lastSeq: 11,
+        turnId: 'second',
+        history: [
+          item('user', { text: 'help me choose' }),
+          item('tool_call', {
+            toolName: 'AskUserQuestion',
+            toolArgs: '{"questions":[{"question":"Which option?"}]}',
+          }),
+          item('tool_result', { text: 'The user answered: option one.' }),
+          item('assistant', {
+            text: '[Request interrupted by the user.]',
+            turnId: 'first',
+          }),
+          item('turn_end'),
+        ],
+      })
+      const { state } = applyStreamEvent(
+        seeded,
+        ev(12, 'error', {
+          content: 'context canceled',
+          interrupted: true,
+          turnId: 'first',
+        })
+      )
+      expect(state.streaming).toBeNull()
+      expect(state.turnEnded).toBe(true)
+      expect(state.messages).toHaveLength(2)
+      expect(state.messages[1]?.parts).toEqual([
+        expect.objectContaining({ kind: 'approval', resolved: true }),
+        { kind: 'notice', text: 'Request interrupted by the user.' },
+      ])
+
+      const nextTurn = applyStreamEvent(
+        state,
+        ev(13, 'user_message', { content: 'another request', turnId: 'second' })
+      ).state
+      const stoppedAgain = applyStreamEvent(
+        nextTurn,
+        ev(14, 'error', {
+          content: 'context canceled',
+          interrupted: true,
+          turnId: 'second',
+        })
+      ).state
+      expect(stoppedAgain.messages).toHaveLength(4)
+      expect(stoppedAgain.messages[3]?.parts).toEqual([
+        { kind: 'notice', text: 'Request interrupted by the user.' },
+      ])
+    }
+  })
+
+  it('does not repeat a saved failure when its closing frame follows the snapshot', () => {
+    const text = "You've hit your limit"
+    for (const status of ['running', 'idle'] as const) {
+      const seeded = initialTranscript({
+        status,
+        lastSeq: 11,
+        turnId: 'second',
+        history: [
+          item('user', { text: 'continue the task' }),
+          item('error', { text, turnId: 'first' }),
+          item('turn_end'),
+        ],
+      })
+      const { state } = applyStreamEvent(
+        seeded,
+        ev(12, 'error', { content: text, turnId: 'first' })
+      )
+      expect(state.streaming).toBeNull()
+      expect(state.turnEnded).toBe(true)
+      expect(state.messages).toHaveLength(2)
+      expect(state.messages[1]?.parts).toEqual([{ kind: 'error', text }])
+
+      const nextTurn = applyStreamEvent(
+        state,
+        ev(13, 'user_message', { content: 'try again', turnId: 'second' })
+      ).state
+      const failedAgain = applyStreamEvent(
+        nextTurn,
+        ev(14, 'error', { content: text, turnId: 'second' })
+      ).state
+      expect(failedAgain.messages).toHaveLength(4)
+      expect(failedAgain.messages[3]?.parts).toEqual([{ kind: 'error', text }])
+    }
+  })
+
+  it.each([false, true])(
+    'keeps identical live failures from distinct turns without a user-message echo (interrupted: %s)',
+    interrupted => {
+      for (const withTurnIds of [false, true]) {
+        const content = interrupted
+          ? 'context canceled'
+          : 'paste no longer exists'
+        const first = applyStreamEvent(
+          empty,
+          ev(11, 'error', {
+            content,
+            interrupted,
+            ...(withTurnIds ? { turnId: 'first' } : {}),
+          })
+        ).state
+        const second = applyStreamEvent(
+          first,
+          ev(12, 'error', {
+            content,
+            interrupted,
+            ...(withTurnIds ? { turnId: 'second' } : {}),
+          })
+        ).state
+        expect(second.messages).toHaveLength(2)
+        expect(second.messages[1]?.parts).toEqual(first.messages[0]?.parts)
+        expect(second.streaming).toBeNull()
+      }
+    }
+  )
+
+  it.each(
+    (['running', 'idle'] as const).flatMap(status =>
+      [undefined, 'old-turn'].flatMap(sourceTurnId =>
+        [undefined, 'new-turn'].flatMap(eventTurnId =>
+          [false, true].map(interrupted => ({
+            status,
+            sourceTurnId,
+            eventTurnId,
+            interrupted,
+          }))
+        )
+      )
+    )
+  )(
+    'keeps a distinct promptless failure after a $status snapshot (source: $sourceTurnId, event: $eventTurnId, interrupted: $interrupted)',
+    ({ status, sourceTurnId, eventTurnId, interrupted }) => {
+      const content = interrupted ? 'context canceled' : 'model unavailable'
+      const seeded = initialTranscript({
+        status,
+        lastSeq: 11,
+        turnId: 'new-turn',
+        history: [
+          item('user', { text: 'continue' }),
+          interrupted
+            ? item('assistant', {
+                text: '[Request interrupted by the user.]',
+                ...(sourceTurnId ? { turnId: sourceTurnId } : {}),
+              })
+            : item('error', {
+                text: content,
+                ...(sourceTurnId ? { turnId: sourceTurnId } : {}),
+              }),
+          item('turn_end'),
+        ],
+      })
+      const failed = applyStreamEvent(
+        seeded,
+        ev(12, 'error', {
+          content,
+          interrupted,
+          ...(eventTurnId ? { turnId: eventTurnId } : {}),
+        })
+      ).state
+      const terminal = interrupted
+        ? { kind: 'notice', text: 'Request interrupted by the user.' }
+        : { kind: 'error', text: content }
+      expect(failed.messages.flatMap(m => m.parts ?? [])).toEqual([
+        terminal,
+        terminal,
+      ])
+      expect(failed.streaming).toBeNull()
+    }
+  )
+
+  it('consumes a snapshot terminal match before another turn fails identically', () => {
+    for (const status of ['running', 'idle'] as const) {
+      for (const interrupted of [false, true]) {
+        const content = interrupted ? 'context canceled' : 'model unavailable'
+        const seeded = initialTranscript({
+          status,
+          lastSeq: 11,
+          turnId: 'first',
+          history: [
+            item('user', { text: 'continue' }),
+            interrupted
+              ? item('assistant', {
+                  text: '[Request interrupted by the user.]',
+                  turnId: 'first',
+                })
+              : item('error', { text: content, turnId: 'first' }),
+            item('turn_end'),
+          ],
+        })
+        const stateUpdate = applyStreamEvent(
+          seeded,
+          ev(12, 'state', { state: { model: 'model' } })
+        ).state
+        const closed = applyStreamEvent(
+          stateUpdate,
+          ev(13, 'error', { content, interrupted, turnId: 'first' })
+        ).state
+        expect(closed.messages).toHaveLength(2)
+        const failedAgain = applyStreamEvent(
+          closed,
+          ev(14, 'error', { content, interrupted, turnId: 'second' })
+        ).state
+        expect(failedAgain.messages).toHaveLength(3)
+        expect(failedAgain.messages[2]?.parts).toEqual(
+          closed.messages[1]?.parts
+        )
+        expect(failedAgain.streaming).toBeNull()
+      }
+    }
+  })
+
+  it('consumes snapshot terminal eligibility when a hidden tool starts a new turn', () => {
+    for (const status of ['running', 'idle'] as const) {
+      const content = 'model unavailable'
+      const seeded = initialTranscript({
+        status,
+        lastSeq: 11,
+        turnId: 'second',
+        history: [item('error', { text: content, turnId: 'first' })],
+      })
+      const started = applyStreamEvent(
+        seeded,
+        ev(12, 'tool_start', {
+          name: 'TodoWrite',
+          args: '{}',
+          turnId: 'second',
+        })
+      ).state
+      const failed = applyStreamEvent(
+        started,
+        ev(13, 'error', { content, turnId: 'second' })
+      ).state
+      expect(failed.messages.flatMap(m => m.parts ?? [])).toEqual([
+        { kind: 'error', text: content },
+        { kind: 'error', text: content },
+      ])
+    }
+  })
+
   it("echoes another window's message before its turn and re-targets on cleared", () => {
     const { state } = applyStreamEvent(
       empty,

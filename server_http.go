@@ -907,19 +907,21 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 		detail.WaitingForUsageLimit = ls.waitingForUsageLimit
 		ls.mu.Unlock()
 		var history []serverapi.HistoryItem
+		skip := 0
 		if ls.agent.Compacted() {
 			// Only now is the transcript worth parsing: it alone holds what
 			// compaction took out of the conversation.
-			if _, _, _, _, err := readSessionEntries(id, &compacted); err == nil {
+			if _, parsed, _, _, err := readSessionEntries(id, &compacted); err == nil {
 				history = compactedHistory(compacted.spans, ls.agent.decisions.snapshot())
+				skip = len(conversationEntries(parsed[:compacted.skip]))
 			}
 		}
-		detail.History = wireHistory(append(history, ls.agent.historyAfter(compacted.skip)...))
+		detail.History = wireHistory(append(history, ls.agent.historyAfter(skip)...))
 		detail.Approvals = ls.pendingApprovals()
 		detail.WorkspaceUntrusted = ls.untrustedDefs
 		return detail, nil
 	}
-	detail.History = wireHistory(append(compactedHistory(compacted.spans, decisions), messagesToHistory(entriesToMessages(entries[compacted.skip:]), decisions)...))
+	detail.History = wireHistory(append(compactedHistory(compacted.spans, decisions), messagesToHistory(entriesToTranscriptMessages(entries[compacted.skip:]), decisions)...))
 	return detail, nil
 }
 
@@ -965,7 +967,7 @@ func (s *appServer) sessionImage(id, ref string) ([]byte, string, error) {
 		for _, span := range compacted.spans {
 			entries = append(entries, span.messages...)
 		}
-		messages := entriesToMessages(entries)
+		messages := entriesToTranscriptMessages(entries)
 		s.imageIndex.record(id, info, messages)
 		data, found = findImage(messages, digest)
 	}
@@ -981,7 +983,7 @@ func (s *appServer) sessionImage(id, ref string) ([]byte, string, error) {
 func compactedHistory(spans []compactedSpan, decisions map[string]serverapi.ToolDecision) []serverapi.HistoryItem {
 	var items []serverapi.HistoryItem
 	for _, span := range spans {
-		items = append(items, messagesToHistory(entriesToMessages(span.messages), decisions)...)
+		items = append(items, messagesToHistory(entriesToTranscriptMessages(span.messages), decisions)...)
 		items = append(items, serverapi.HistoryItem{Kind: "compaction", Text: span.marker.Summary, ToolName: span.marker.Command})
 	}
 	return items

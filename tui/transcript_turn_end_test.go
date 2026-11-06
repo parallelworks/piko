@@ -114,13 +114,35 @@ func TestFSTurnLineLandsOnMainWhileAChildIsViewed(t *testing.T) {
 }
 
 func TestFSFailedTurnEndsWithItsLineAfterTheError(t *testing.T) {
-	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	stub := &stubAgent{mode: "accept-edits"}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
 	m.sessions[0].events = make(chan any, 1)
-	next, _ := m.Update(agentErrorMsg{Session: rootSessionID, Err: errors.New("model unavailable"), TurnEnd: &serverapi.TurnEnd{DurationMs: 1_000, EndedAt: time.Now()}})
+	ended := &serverapi.TurnEnd{DurationMs: 1_000, EndedAt: time.Now()}
+	next, _ := m.Update(agentErrorMsg{Session: rootSessionID, Err: errors.New("model unavailable"), TurnEnd: ended})
 	m = next.(FSModel)
 	items := m.sessions[0].items
 	if len(items) < 2 || !hasNotice(items[len(items)-2:len(items)-1], "Agent error: model unavailable") || !isTurnEnd(items[len(items)-1]) {
 		t.Fatalf("items end %#v, want the error then the turn's line", items[max(len(items)-2, 0):])
+	}
+	stub.convHistory = []HistoryItem{
+		{Kind: "error", Text: "model unavailable"},
+		{Kind: "turn_end", TurnEnd: ended},
+	}
+	m.reseedFromHistory(m.cur())
+	if text := rootTranscriptText(m); strings.Count(text, "Agent error: model unavailable") != 1 {
+		t.Fatalf("want one persisted error after reseeding:\n%s", text)
+	}
+}
+
+func TestFSTransportErrorSurvivesHistoryReseed(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
+	m.sessions[0].events = make(chan any, 1)
+	next, _ := m.Update(agentErrorMsg{Session: rootSessionID, Err: errors.New("stream reset")})
+	m = next.(FSModel)
+	m.reseedFromHistory(m.cur())
+	if text := rootTranscriptText(m); strings.Count(text, "Agent error: stream reset") != 1 {
+		t.Fatalf("want one local transport error after reseeding:\n%s", text)
 	}
 }
 

@@ -1,0 +1,416 @@
+package code
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/internal/paths"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/stretchr/testify/require"
+)
+
+func rejectedDisplayTurn(t *testing.T, a *Agent) (string, string) {
+	t.Helper()
+	a.maxRetries = 1
+	t.Setenv("PW_CLAUDE_CONTEXT_ERROR", "You've hit your limit")
+	pasteText := "failed-turn-only pasted text\nsecond pasted line\n"
+	saved, err := a.SaveTextAttachment(pasteText)
+	require.NoError(t, err)
+	typed := "inspect " + saved.Placeholder + " and [Image #1] before doing anything"
+	pastes, err := a.sessionPastes([]serverapi.PasteRef{{Placeholder: saved.Placeholder, Id: saved.Id}}, typed, false)
+	require.NoError(t, err)
+	resolved, err := a.resolvePastes(pastes)
+	require.NoError(t, err)
+	expanded, records := a.expandTurnPastes(typed, resolved)
+	image, err := base64.StdEncoding.DecodeString(claudeTestPNG)
+	require.NoError(t, err)
+	var closing []AgentStreamEvent
+	for event := range a.runTurnStreaming(t.Context(), expanded, records, []ImageAttachment{{Placeholder: "[Image #1]", Mime: "image/png", Data: image}}) {
+		if event, ok := event.(AgentStreamEvent); ok && (event.Type == "error" || event.Type == "done") {
+			closing = append(closing, event)
+		}
+	}
+	a.WaitForTurn()
+	require.Len(t, closing, 1)
+	require.Equal(t, "error", closing[0].Type)
+	require.Contains(t, closing[0].Content, "You've hit your limit")
+	require.False(t, closing[0].Interrupted)
+	require.True(t, a.promptDropped)
+	return typed, pasteText
+}
+
+func displayHistoryServers(a *Agent) map[string]*appServer {
+	return map[string]*appServer{
+		"saved":  {},
+		"hosted": {sessions: map[string]*liveSession{a.SessionId(): {id: a.SessionId(), agent: a, approvals: map[string]*pendingApproval{}}}},
+	}
+}
+
+func requireDisplayHistoryRefetch(t *testing.T, a *Agent, expected []serverapi.HistoryItem) {
+	t.Helper()
+	for name, server := range displayHistoryServers(a) {
+		detail, err := server.sessionDetail(a.SessionId())
+		require.NoError(t, err, name)
+		require.Equal(t, expected, detail.History, name)
+	}
+}
+
+func TestDisplayHistoryClaudeRejectedTurnSurvivesModelSwitchAndResume(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	typed, pasteText := rejectedDisplayTurn(t, a)
+	expected := a.ConversationHistory()
+	require.Len(t, expected, 2)
+	require.Equal(t, "user", expected[0].Kind)
+	require.Equal(t, typed, expected[0].Text)
+	require.Len(t, expected[0].Pastes, 1)
+	require.True(t, expected[0].Pastes[0].Inline)
+	require.Equal(t, pasteText, expected[0].Pastes[0].Text)
+	require.Len(t, expected[0].Images, 1)
+	require.Equal(t, "image/png", expected[0].Images[0].Mime)
+	require.NotEmpty(t, expected[0].Images[0].Data)
+	require.Equal(t, "error", expected[1].Kind)
+	require.Contains(t, expected[1].Text, "You've hit your limit")
+	require.Empty(t, a.snapshotMessages())
+	requireDisplayHistoryRefetch(t, a, expected)
+
+	a.SetModel("o:p/platform")
+	require.Equal(t, expected, a.ConversationHistory())
+	requireDisplayHistoryRefetch(t, a, expected)
+
+	header, messages, activations, err := LoadSession(a.SessionId())
+	require.NoError(t, err)
+	require.Empty(t, messages, "the failed prompt must never enter resumed provider context")
+	resumed := NewAgent(AgentConfig{Client: a.currentClient(), Model: header.Model, Workspace: a.workspace, SessionId: a.SessionId()})
+	suppressAutoName(resumed)
+	t.Cleanup(func() { resumed.Close(t.Context()) })
+	resumed.SetMessages(messages, activations)
+	resumed.SeedSessionHeader(header)
+	require.Empty(t, resumed.snapshotMessages())
+	require.Equal(t, expected, resumed.ConversationHistory())
+	requireDisplayHistoryRefetch(t, resumed, expected)
+
+	t.Setenv("PW_CLAUDE_CONTEXT_ERROR", "")
+	inputLog := filepath.Join(t.TempDir(), "corrected-input.json")
+	t.Setenv("PW_CLAUDE_INPUT_LOG", inputLog)
+	resumed.SetModel("claude-code/sonnet")
+	_, err = resumed.RunTurn(t.Context(), "a corrected request with no attachments")
+	require.NoError(t, err)
+	input, err := os.ReadFile(inputLog)
+	require.NoError(t, err)
+	require.Contains(t, string(input), "a corrected request with no attachments")
+	transcript, err := os.ReadFile(headerCopy(resumed).ClaudeTranscriptPath)
+	require.NoError(t, err)
+	for _, forbidden := range []string{typed, "failed-turn-only", claudeTestPNG, "You've hit your limit"} {
+		require.NotContains(t, string(input), forbidden)
+		require.NotContains(t, string(transcript), forbidden)
+	}
+	provider, err := json.Marshal(resumed.snapshotMessages())
+	require.NoError(t, err)
+	for _, forbidden := range []string{"failed-turn-only", claudeTestPNG, "You've hit your limit", displayKindProperty} {
+		require.NotContains(t, string(provider), forbidden)
+	}
+	requireDisplayHistoryRefetch(t, resumed, resumed.ConversationHistory())
+}
+
+func TestDisplayHistoryRejectedTurnStaysBeforeLaterMessages(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	typed, _ := rejectedDisplayTurn(t, a)
+	a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: "a later accepted prompt"})
+	a.appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: "the later answer"})
+	history := a.ConversationHistory()
+	require.Len(t, history, 4)
+	require.Equal(t, "user", history[0].Kind)
+	require.Equal(t, typed, history[0].Text)
+	require.Equal(t, "error", history[1].Kind)
+	require.Equal(t, "a later accepted prompt", history[2].Text)
+	require.Equal(t, "the later answer", history[3].Text)
+	require.Len(t, a.snapshotMessages(), 2)
+	requireDisplayHistoryRefetch(t, a, history)
+}
+
+func TestDisplayHistoryCompactionKeepsRejectedTurnOutOfProviderContext(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	typed, pasteText := rejectedDisplayTurn(t, a)
+	kept := []parallelworks.ChatMessage{
+		{Role: "user", Content: "a kept prompt"},
+		{Role: "assistant", Content: "a kept answer"},
+	}
+	for _, message := range kept {
+		a.appendMessage(message)
+	}
+	compacted := append([]parallelworks.ChatMessage{
+		{Role: "system", Content: "system"},
+		{Role: "user", Content: compactSummaryMarker + "\n\nsummary"},
+	}, kept...)
+	PersistCompaction(a.SessionId(), compacted, SessionCompaction{Summary: "summary", OriginalCount: 3}, nil)
+	header, messages, activations, err := LoadSession(a.SessionId())
+	require.NoError(t, err)
+	require.Len(t, messages, 3)
+	a.SetMessages(messages, activations)
+	a.SeedSessionHeader(header)
+	for name, server := range displayHistoryServers(a) {
+		detail, err := server.sessionDetail(a.SessionId())
+		require.NoError(t, err, name)
+		require.Len(t, detail.History, 5, name)
+		require.Equal(t, "user", detail.History[0].Kind, name)
+		require.Equal(t, typed, detail.History[0].Text, name)
+		require.Equal(t, pasteText, detail.History[0].Pastes[0].Text, name)
+		require.Equal(t, "error", detail.History[1].Kind, name)
+		require.Contains(t, detail.History[1].Text, "You've hit your limit", name)
+		require.Equal(t, "a kept prompt", detail.History[2].Text, name)
+		require.Equal(t, "a kept answer", detail.History[3].Text, name)
+		require.Equal(t, "compaction", detail.History[4].Kind, name)
+	}
+	provider, err := json.Marshal(a.snapshotMessages())
+	require.NoError(t, err)
+	require.NotContains(t, string(provider), "failed-turn-only")
+	require.NotContains(t, string(provider), claudeTestPNG)
+	require.NotContains(t, string(provider), "You've hit your limit")
+}
+
+func TestDisplayHistoryClaudeErrorAfterOutputDoesNotDuplicatePrompt(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	a.maxRetries = 1
+	t.Setenv("PW_CLAUDE_CONTEXT_ERROR", "terminal failure after an answer")
+	t.Setenv("PW_CLAUDE_STREAM_ONCE", filepath.Join(t.TempDir(), "output-once"))
+	t.Setenv("PW_CLAUDE_STREAM_EVENTS", `[{"type":"stream_event","event":{"type":"message_start","message":{"id":"partial-answer"}}},{"type":"assistant","message":{"id":"partial-answer","content":[{"type":"text","text":"some completed output"}]}}]`)
+	var errors int
+	for event := range a.RunTurnStreaming(t.Context(), "an accepted prompt") {
+		if event, ok := event.(AgentStreamEvent); ok && event.Type == "error" {
+			errors++
+			require.Contains(t, event.Content, "terminal failure after an answer")
+		}
+	}
+	a.WaitForTurn()
+	require.Equal(t, 1, errors)
+	require.False(t, a.promptDropped)
+	history := a.ConversationHistory()
+	require.Len(t, history, 3)
+	require.Equal(t, "user", history[0].Kind)
+	require.Equal(t, "an accepted prompt", history[0].Text)
+	require.Equal(t, "assistant", history[1].Kind)
+	require.Equal(t, "some completed output", history[1].Text)
+	require.Equal(t, "error", history[2].Kind)
+	require.Contains(t, history[2].Text, "terminal failure after an answer")
+	require.Len(t, a.snapshotMessages(), 2)
+	requireDisplayHistoryRefetch(t, a, history)
+}
+
+func TestDisplayHistoryRejectedOnlyForkKeepsAttachmentsOutOfProviderContext(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	_, pasteText := rejectedDisplayTurn(t, a)
+	expected := a.ConversationHistory()
+	forked, err := forkSavedSession(a.SessionId(), "")
+	require.NoError(t, err)
+	header, messages, activations, err := LoadSession(forked.Id)
+	require.NoError(t, err)
+	require.Empty(t, messages)
+	fork := NewAgent(AgentConfig{Client: a.currentClient(), Model: header.Model, Workspace: a.workspace, SessionId: forked.Id})
+	suppressAutoName(fork)
+	t.Cleanup(func() { fork.Close(t.Context()) })
+	fork.SetMessages(messages, activations)
+	fork.SeedSessionHeader(header)
+	require.NoError(t, deleteSession(a.SessionId()))
+	require.Empty(t, fork.snapshotMessages())
+	require.Equal(t, expected, fork.ConversationHistory())
+	requireDisplayHistoryRefetch(t, fork, expected)
+	pastePath, err := paths.CachePath("code-pastes", forked.Id, "paste-1.txt")
+	require.NoError(t, err)
+	paste, err := os.ReadFile(pastePath)
+	require.NoError(t, err)
+	require.Equal(t, pasteText, string(paste))
+	for name, server := range displayHistoryServers(fork) {
+		image, mime, err := server.sessionImage(forked.Id, expected[0].Images[0].Ref)
+		require.NoError(t, err, name)
+		require.Equal(t, "image/png", mime, name)
+		require.Equal(t, claudeTestPNG, base64.StdEncoding.EncodeToString(image), name)
+	}
+}
+
+func TestDisplayHistoryRewindRetainsEarlierErrorsAndDropsLaterErrors(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	_, err := a.RunTurn(t.Context(), "accepted before the error")
+	require.NoError(t, err)
+	rejectedDisplayTurn(t, a)
+	beforeLaterTurn := a.ConversationHistory()
+	require.Len(t, beforeLaterTurn, 4)
+	t.Setenv("PW_CLAUDE_CONTEXT_ERROR", "")
+	_, err = a.RunTurn(t.Context(), "accepted after the error")
+	require.NoError(t, err)
+	require.Len(t, a.ConversationHistory(), 6)
+
+	_, err = a.Rewind(t.Context(), checkpointFor(t, a, "accepted after the error"), serverapi.RewindConversation)
+	require.NoError(t, err)
+	require.Equal(t, beforeLaterTurn, a.ConversationHistory())
+	requireDisplayHistoryRefetch(t, a, beforeLaterTurn)
+	_, messages, _, err := LoadSession(a.SessionId())
+	require.NoError(t, err)
+	require.Len(t, messages, 2)
+
+	_, err = a.Rewind(t.Context(), checkpointFor(t, a, "accepted before the error"), serverapi.RewindConversation)
+	require.NoError(t, err)
+	require.Empty(t, a.ConversationHistory())
+	requireDisplayHistoryRefetch(t, a, []serverapi.HistoryItem{})
+	_, messages, _, err = LoadSession(a.SessionId())
+	require.NoError(t, err)
+	require.Empty(t, messages)
+}
+
+func TestDisplayHistoryCompactedRewindDropsProviderTurnsWithTrailingErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		rejectedBefore bool
+		rejectedAfter  bool
+	}{
+		{name: "accepted prompt error"},
+		{name: "rejected prompt error", rejectedAfter: true},
+		{name: "earlier rejected turn survives", rejectedBefore: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := claudeCompletionAgent(t)
+			_, err := a.RunTurn(t.Context(), "earlier accepted prompt")
+			require.NoError(t, err)
+			if tc.rejectedBefore {
+				rejectedDisplayTurn(t, a)
+				t.Setenv("PW_CLAUDE_CONTEXT_ERROR", "")
+			}
+			expected := a.ConversationHistory()
+			_, err = a.RunTurn(t.Context(), "kept accepted prompt")
+			require.NoError(t, err)
+			if tc.rejectedAfter {
+				rejectedDisplayTurn(t, a)
+			} else {
+				a.recordTurnError(t.Context(), "kept accepted prompt", nil, nil, errors.New("failure after output"))
+			}
+			provider := a.snapshotMessages()
+			compacted := append([]parallelworks.ChatMessage{{Role: "user", Content: compactSummaryMarker + "\n\nsummary"}}, provider[len(provider)-2:]...)
+			PersistCompaction(a.SessionId(), compacted, SessionCompaction{Summary: "summary", OriginalCount: len(provider)}, nil)
+			header, messages, activations, err := LoadSession(a.SessionId())
+			require.NoError(t, err)
+			a.SetMessages(messages, activations)
+			a.SeedSessionHeader(header)
+
+			_, err = a.Rewind(t.Context(), checkpointFor(t, a, "kept accepted prompt"), serverapi.RewindConversation)
+			require.NoError(t, err)
+			expected = append(expected, serverapi.HistoryItem{Kind: "compaction", Text: "summary"})
+			requireDisplayHistoryRefetch(t, a, expected)
+			_, messages, _, err = LoadSession(a.SessionId())
+			require.NoError(t, err)
+			require.Len(t, messages, 1)
+			require.True(t, isCompactSummaryMessage(messages[0]))
+		})
+	}
+}
+
+func TestDisplayHistoryCompactedRewindKeepsNewRejectedTurnOnce(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	_, err := a.RunTurn(t.Context(), "accepted before compaction")
+	require.NoError(t, err)
+	expected := a.ConversationHistory()
+	provider := a.snapshotMessages()
+	compacted := append([]parallelworks.ChatMessage{{Role: "user", Content: compactSummaryMarker + "\n\nsummary"}}, dropLeadingSystem(provider)...)
+	PersistCompaction(a.SessionId(), compacted, SessionCompaction{Summary: "summary", OriginalCount: len(provider)}, nil)
+	header, messages, activations, err := LoadSession(a.SessionId())
+	require.NoError(t, err)
+	a.SetMessages(messages, activations)
+	a.SeedSessionHeader(header)
+	rejectedDisplayTurn(t, a)
+	rejected := a.ConversationHistory()[len(expected):]
+	expected = append(expected, serverapi.HistoryItem{Kind: "compaction", Text: "summary"})
+	expected = append(expected, rejected...)
+	t.Setenv("PW_CLAUDE_CONTEXT_ERROR", "")
+	_, err = a.RunTurn(t.Context(), "accepted after rejected turn")
+	require.NoError(t, err)
+	_, err = a.Rewind(t.Context(), checkpointFor(t, a, "accepted after rejected turn"), serverapi.RewindConversation)
+	require.NoError(t, err)
+	requireDisplayHistoryRefetch(t, a, expected)
+	_, messages, _, err = LoadSession(a.SessionId())
+	require.NoError(t, err)
+	require.Len(t, messages, len(dropLeadingSystem(provider))+1)
+	for _, message := range messages {
+		require.Empty(t, messageDisplayKind(message))
+		require.NotContains(t, contentText(message.Content), "You've hit your limit")
+	}
+}
+
+func TestDisplayHistoryRejectedOnlyRewindKeepsProviderContextEmpty(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	rejectedDisplayTurn(t, a)
+	expected := a.ConversationHistory()
+	t.Setenv("PW_CLAUDE_CONTEXT_ERROR", "")
+	_, err := a.RunTurn(t.Context(), "accepted after rejection")
+	require.NoError(t, err)
+	_, err = a.Rewind(t.Context(), checkpointFor(t, a, "accepted after rejection"), serverapi.RewindConversation)
+	require.NoError(t, err)
+	require.Equal(t, expected, a.ConversationHistory())
+	requireDisplayHistoryRefetch(t, a, expected)
+	_, messages, _, err := LoadSession(a.SessionId())
+	require.NoError(t, err)
+	require.Empty(t, messages)
+	require.Empty(t, dropLeadingSystem(a.snapshotMessages()))
+}
+
+func TestDisplayHistoryRecapFollowsTranscriptTail(t *testing.T) {
+	for _, rejected := range []bool{false, true} {
+		t.Run(map[bool]string{false: "accepted prompt error", true: "rejected only"}[rejected], func(t *testing.T) {
+			a, _ := claudeCompletionAgent(t)
+			if rejected {
+				rejectedDisplayTurn(t, a)
+			} else {
+				_, err := a.RunTurn(t.Context(), "accepted prompt")
+				require.NoError(t, err)
+				a.recordTurnError(t.Context(), "accepted prompt", nil, nil, errors.New("failure after output"))
+			}
+			require.True(t, a.recordTurnEnd(serverapi.TurnEnd{DurationMs: 1_000, EndedAt: time.Unix(1_700_000_000, 0).UTC()}))
+			expected := a.ConversationHistory()
+			require.Equal(t, "error", expected[len(expected)-2].Kind)
+			require.Equal(t, "turn_end", expected[len(expected)-1].Kind)
+			require.True(t, a.recordRecap("a recap after the error", a.SessionId(), len(a.snapshotMessages())))
+			expected = append(expected, serverapi.HistoryItem{Kind: "recap", Text: "a recap after the error"})
+			require.Equal(t, expected, a.ConversationHistory())
+			requireDisplayHistoryRefetch(t, a, expected)
+			require.False(t, a.recordRecap("a duplicate recap", a.SessionId(), len(a.snapshotMessages())))
+			for _, message := range a.snapshotMessages() {
+				require.Empty(t, messageRecap(message))
+				require.Empty(t, messageDisplayKind(message))
+			}
+		})
+	}
+}
+
+func TestDisplayHistoryHibernatedReloadKeepsRejectedTurnsOutOfProviderContext(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	a.SetSystemPrompt("system")
+	rejectedDisplayTurn(t, a)
+	expected := a.ConversationHistory()
+	a.hibernate()
+	require.True(t, a.hibernated)
+	require.Len(t, a.messages, 1)
+	require.Equal(t, expected, a.ConversationHistory())
+	require.True(t, a.hibernated, "viewing history must not wake the provider buffer")
+
+	header, messages, activations, err := LoadSession(a.SessionId())
+	require.NoError(t, err)
+	writer := NewAgent(AgentConfig{Client: a.currentClient(), Model: header.Model, Workspace: a.workspace, SessionId: a.SessionId()})
+	suppressAutoName(writer)
+	t.Cleanup(func() { writer.Close(t.Context()) })
+	writer.SetMessages(messages, activations)
+	writer.SeedSessionHeader(header)
+	rejectedDisplayTurn(t, writer)
+	expected = writer.ConversationHistory()
+	require.Len(t, expected, 4)
+	require.Equal(t, expected, a.ConversationHistory(), "the hibernated peek must reload newly persisted errors")
+	require.True(t, a.hibernated)
+	require.Len(t, a.messages, 1)
+	a.wake()
+	require.False(t, a.hibernated)
+	require.Empty(t, dropLeadingSystem(a.snapshotMessages()))
+	require.Equal(t, expected, a.ConversationHistory())
+	requireDisplayHistoryRefetch(t, a, expected)
+}

@@ -116,6 +116,7 @@ func forkSavedSession(id, prompt string) (*Session, error) {
 		return nil, err
 	}
 
+	messages = mergeDisplayHistory(messages, session.displayHistory, 0)
 	now := time.Now()
 	// Suffix whichever label the fork will be listed under; a copy started on
 	// a prompt is named for it instead.

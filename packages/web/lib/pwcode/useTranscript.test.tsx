@@ -181,6 +181,60 @@ describe('usePwCodeTranscript', () => {
     })
   })
 
+  it('keeps a failed prompt and its error when a settings refetch replaces live history', async () => {
+    const error = "You've hit your limit"
+    const prompt = 'continue the task'
+    const hook = renderHook(
+      ({ detail }) =>
+        usePwCodeTranscript({
+          detail,
+          send: async () => ({ turnId: 't1' }),
+          onEffect: () => {},
+        }),
+      { initialProps: { detail: idle } }
+    )
+    await act(async () => {
+      await hook.result.current.sendMessage(prompt)
+    })
+    act(() => {
+      const { onEvent } = hook.result.current
+      onEvent({ seq: 1, type: 'user_message', content: prompt, turnId: 't1' })
+      onEvent({ seq: 2, type: 'error', content: error, turnId: 't1' })
+    })
+    const shown = () =>
+      hook.result.current.transcript?.messages.map(m =>
+        m.role === 'user' ? m.content : m.parts
+      )
+    expect(shown()).toEqual([prompt, [{ kind: 'error', text: error }]])
+
+    hook.rerender({
+      detail: {
+        status: 'idle',
+        lastSeq: 2,
+        history: [
+          { kind: 'user', text: prompt },
+          { kind: 'error', text: error, turnId: 't1' },
+        ],
+      },
+    })
+    expect(shown()).toEqual([prompt, [{ kind: 'error', text: error }]])
+    expect(hook.result.current.transcript?.streaming).toBeNull()
+
+    act(() => {
+      hook.result.current.onEvent({
+        seq: 3,
+        type: 'error',
+        content: error,
+        turnId: 't2',
+      })
+    })
+    expect(shown()).toEqual([
+      prompt,
+      [{ kind: 'error', text: error }],
+      [{ kind: 'error', text: error }],
+    ])
+  })
+
   it('hands stream effects to the host', () => {
     const { hook, effects } = setup(async () => ({}))
     act(() => {

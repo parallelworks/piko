@@ -14,6 +14,7 @@ export type PwCodeHistoryKind =
   | 'tool_call'
   | 'tool_result'
   | 'notice'
+  | 'error'
   | 'plan_view'
   | 'goal_view'
   | 'goal_progress'
@@ -59,6 +60,7 @@ export interface PwCodeAskAnswer {
 export interface PwCodeHistoryItem {
   kind: PwCodeHistoryKind
   text?: string
+  turnId?: string
   toolName?: string
   toolArgs?: string
   callId?: string
@@ -175,6 +177,7 @@ export interface PwCodeSessionDetail {
   history?: PwCodeHistoryItem[] | null
   approvals?: PwCodeApprovalRequest[] | null
   lastSeq?: number
+  turnId?: string
   /** When the running turn began; only the daemon knows for a turn that was
    *  already running when the session was opened. */
   turnStartedAt?: string
