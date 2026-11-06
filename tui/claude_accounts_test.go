@@ -64,9 +64,9 @@ func (s *accountTestAgent) SelectClaudeAccount(_ context.Context, name string) e
 	}
 	return s.err
 }
-func (s *accountTestAgent) ClaudeLoginCommand(name string) (*exec.Cmd, error) {
+func (s *accountTestAgent) ClaudeLoginCommand(name string) (*exec.Cmd, func(), error) {
 	s.logins = append(s.logins, name)
-	return nil, errors.New("fixture login unavailable")
+	return nil, nil, errors.New("fixture login unavailable")
 }
 func (s *accountTestAgent) RemoveClaudeAccount(_ context.Context, name string) error {
 	s.removals = append(s.removals, name)

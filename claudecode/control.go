@@ -3,6 +3,7 @@ package claudecode
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -90,8 +91,11 @@ func metadataRequest(ctx context.Context, cfg Config, query map[string]any) (jso
 		}
 		return frame.Response.Response, nil
 	}
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, classedError{err, ErrTimedOut}
+		}
+		return nil, err
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("read Claude metadata: %w", err)

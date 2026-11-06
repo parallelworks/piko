@@ -19,7 +19,7 @@ type claudeAccountService interface {
 	ClaudeAccounts(context.Context, bool) ([]serverapi.ClaudeAccount, error)
 	ClaudeAccount() string
 	SelectClaudeAccount(context.Context, string) error
-	ClaudeLoginCommand(string) (*exec.Cmd, error)
+	ClaudeLoginCommand(string) (*exec.Cmd, func(), error)
 	RemoveClaudeAccount(context.Context, string) error
 }
 
@@ -175,13 +175,16 @@ func (t *claudeAccountsTab) remove(name string) tea.Cmd {
 	}
 }
 func (t *claudeAccountsTab) login(name string) tea.Cmd {
-	cmd, err := t.svc.ClaudeLoginCommand(name)
+	cmd, release, err := t.svc.ClaudeLoginCommand(name)
 	if err != nil {
 		t.note = err.Error()
 		t.detail = false
 		return nil
 	}
-	return tea.ExecProcess(cmd, func(err error) tea.Msg { return claudeLoginDoneMsg{from: t, name: name, err: err} })
+	return tea.ExecProcess(cmd, func(err error) tea.Msg {
+		release()
+		return claudeLoginDoneMsg{from: t, name: name, err: err}
+	})
 }
 func (t *claudeAccountsTab) add() tea.Cmd {
 	t.edit = true

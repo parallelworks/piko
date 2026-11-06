@@ -2,8 +2,8 @@ package code
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
@@ -23,7 +23,8 @@ func handleClaudeUsage(ctx context.Context, agent *Agent, refresh bool) (string,
 	} else {
 		read = agent.claudeUsage.usage(ctx, name, refresh)
 	}
-	text, note, err := formatClaudeUsageAnswer(read, time.Now())
+	origin, local := ctx.Value(skillCommandOriginKey{}).(skillCommandOrigin)
+	text, note, err := formatClaudeUsageAnswer(read, time.Now(), !local || origin.remote)
 	// A caller with no place for a note gets it printed instead.
 	if answer, routed := ctx.Value(commandAnswerKey{}).(*serverapi.CommandResponse); routed {
 		answer.Note, answer.Refreshing, answer.Cached = note, read.account.Refreshing, agent.claudeUsage != nil
@@ -33,14 +34,14 @@ func handleClaudeUsage(ctx context.Context, agent *Agent, refresh bool) (string,
 	return text, err
 }
 
-func formatClaudeUsageAnswer(read claudeUsageRead, now time.Time) (text, note string, err error) {
+func formatClaudeUsageAnswer(read claudeUsageRead, now time.Time, remote bool) (text, note string, err error) {
 	account := read.account
-	if account.SignInRequired {
-		return "", "", problems.ClaudeSignInRequired.New(msgClaudeSignInRequired)
-	}
-	// The message says what failed; a bare 500 would put "unexpected error occurred" above it.
-	if account.Error != "" {
-		return "", "", problem.Status(http.StatusBadGateway, account.Error)
+	if read.err != nil {
+		failure := claudeUsageFailure(read.err)
+		if !remote {
+			failure.Detail = read.err.Error()
+		}
+		return "", "", failure.WithCause(read.err)
 	}
 	header := "Claude Code account: " + account.Name
 	if account.FetchedAt != nil && now.Sub(*account.FetchedAt) >= claudeUsageFresh {
@@ -55,6 +56,40 @@ func formatClaudeUsageAnswer(read claudeUsageRead, now time.Time) (text, note st
 		}
 	}
 	return header, serverapi.ClaudeUsageLimitsUnavailable, nil
+}
+
+var claudeUsageFailures = map[problem.Code]string{
+	problems.ClaudeSignInRequired.Code:   msgClaudeSignInRequired,
+	problems.ClaudeNotInstalled.Code:     "Claude Code is not installed on this computer",
+	problems.ClaudeTimedOut.Code:         "Claude Code did not answer in time; try again",
+	problems.ClaudeUpdateRequired.Code:   "this Claude Code version cannot report subscription usage; update Claude Code on this computer",
+	problems.ClaudeUsageUnavailable.Code: "Claude Code could not report this account's usage; try again later",
+}
+
+// claudeUsageFailure's detail is fixed per class, since Claude Code's output can quote files and credentials.
+func claudeUsageFailure(err error) *problem.Problem {
+	var failure *problem.Type
+	switch {
+	case errors.Is(err, claudecode.ErrSignInRequired):
+		failure = problems.ClaudeSignInRequired
+	case errors.Is(err, claudecode.ErrNotInstalled):
+		failure = problems.ClaudeNotInstalled
+	case errors.Is(err, claudecode.ErrTimedOut), errors.Is(err, context.DeadlineExceeded):
+		failure = problems.ClaudeTimedOut
+	case errors.Is(err, claudecode.ErrUsageUnsupported):
+		failure = problems.ClaudeUpdateRequired
+	default:
+		failure = problems.ClaudeUsageUnavailable
+	}
+	return failure.New(claudeUsageFailures[failure.Code])
+}
+
+// claudeUsageFailureDetail is a class's fixed message; an unknown code gets the generic one.
+func claudeUsageFailureDetail(code problem.Code) string {
+	if detail, ok := claudeUsageFailures[code]; ok {
+		return detail
+	}
+	return claudeUsageFailures[problems.ClaudeUsageUnavailable.Code]
 }
 
 type commandAnswerKey struct{}

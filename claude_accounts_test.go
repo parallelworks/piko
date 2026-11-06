@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -10,12 +11,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/internal/testwait"
+	"github.com/parallelworks/foundation/problem"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/require"
 )
@@ -602,4 +607,229 @@ func TestRemoteCallerRemovesAClaudeAccountUnderRemoteStartPolicy(t *testing.T) {
 	status, err := newDaemonConn(rig.dial).status(t.Context())
 	require.NoError(t, err)
 	require.True(t, status.ClaudeAccountRemove)
+}
+
+func TestRemovingAClaudeAccountIsAtomicWithStartingToUseIt(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	gate := t.TempDir()
+	t.Setenv("PW_CLAUDE_TEST_LOGOUT_GATE", gate)
+	_, err := claudecode.AccountConfig("spare", true)
+	require.NoError(t, err)
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/sonnet"}, false, false)
+	require.NoError(t, err)
+	remove := func() *httptest.ResponseRecorder {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/v1/claude-code/accounts/spare", nil)
+		response := httptest.NewRecorder()
+		rig.server.handler().ServeHTTP(response, request)
+		return response
+	}
+
+	// A claim taken before the removal checks keeps the account.
+	release, err := claudeAccountUse.claim("spare")
+	require.NoError(t, err)
+	held := remove()
+	require.Equal(t, http.StatusConflict, held.Code, held.Body.String())
+	require.Contains(t, held.Body.String(), string(problems.ClaudeAccountInUse.Code))
+	release()
+
+	removed := make(chan *httptest.ResponseRecorder, 1)
+	var removal sync.WaitGroup
+	removal.Go(func() { removed <- remove() })
+	t.Cleanup(func() {
+		_ = os.WriteFile(filepath.Join(gate, "release"), nil, 0o600)
+		removal.Wait()
+	})
+	testwait.For(t, "the removal to reach its sign-out", func() bool {
+		_, err := os.Stat(filepath.Join(gate, "started"))
+		return err == nil
+	})
+
+	// While it signs the account out, nothing can start using it.
+	removing := func(err error) {
+		t.Helper()
+		failure, ok := errors.AsType[*problem.Problem](err)
+		require.True(t, ok, "%v", err)
+		require.Equal(t, problems.ClaudeAccountRemoving.Code, failure.Code)
+	}
+	removing(ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{ClaudeAccount: new("spare")}, false))
+	_, err = ls.agent.HandleSlashCommand(t.Context(), "claude-code", "use spare")
+	removing(err)
+	_, err = rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/sonnet", ClaudeAccount: "spare"}, false, false)
+	removing(err)
+	_, err = rig.server.startClaudeLogin(t.Context(), "", "", "spare", 80, 24)
+	removing(err)
+	require.Equal(t, "default", claudecode.AccountName(ls.agent.ClaudeAccount()))
+
+	require.NoError(t, os.WriteFile(filepath.Join(gate, "release"), nil, 0o600))
+	response := <-removed
+	require.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
+	names, err := claudecode.Accounts()
+	require.NoError(t, err)
+	require.Equal(t, []string{"default"}, names)
+	reuse, err := claudeAccountUse.claim("spare")
+	require.NoError(t, err, "a finished removal still refuses the name")
+	reuse()
+}
+
+func TestClaudeAccountsSendOnlyAFixedMessageOffTheComputer(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	noSaveErr(t, settings.SaveCodeRemoteStart(true))
+	leak := "Claude Code exited: OAuth token sk-ant-secret in /Users/someone/.claude/.credentials.json"
+	rig.server.claudeUsage = newClaudeUsageCache(t.Context(), func(_ context.Context, name string) claudeUsageRead {
+		if name == "default" {
+			return claudeUsageRead{account: serverapi.ClaudeAccount{Name: name}, err: errors.New(leak)}
+		}
+		return claudeUsageRead{account: serverapi.ClaudeAccount{Name: name}, err: fmt.Errorf("%s: %w", leak, claudecode.ErrTimedOut)}
+	})
+	_, err := claudecode.AccountConfig("slow", true)
+	require.NoError(t, err)
+	accounts := func(user string) (string, []serverapi.ClaudeAccount) {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/claude-code/accounts", nil)
+		if user != "" {
+			request.Header.Set("X-PW-User", user)
+		}
+		response := httptest.NewRecorder()
+		rig.server.handler().ServeHTTP(response, request)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var out []serverapi.ClaudeAccount
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
+		return response.Body.String(), out
+	}
+
+	body, remote := accounts("owner")
+	require.NotContains(t, body, "sk-ant")
+	require.NotContains(t, body, ".credentials")
+	require.Equal(t, string(problems.ClaudeUsageUnavailable.Code), remote[0].ErrorCode)
+	require.Equal(t, "Claude Code could not report this account's usage; try again later", remote[0].Error)
+	require.Equal(t, string(problems.ClaudeTimedOut.Code), remote[1].ErrorCode)
+	require.Equal(t, "Claude Code did not answer in time; try again", remote[1].Error)
+
+	_, local := accounts("")
+	require.Equal(t, leak, local[0].Error, "the computer's own user sees what failed")
+	require.Equal(t, string(problems.ClaudeUsageUnavailable.Code), local[0].ErrorCode)
+}
+
+func TestATerminalSignInHoldsItsAccountAgainstRemoval(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	_, err := claudecode.AccountConfig("spare", true)
+	require.NoError(t, err)
+	remove := func() *httptest.ResponseRecorder {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/v1/claude-code/accounts/spare", nil)
+		response := httptest.NewRecorder()
+		rig.server.handler().ServeHTTP(response, request)
+		return response
+	}
+	held := func() bool {
+		claudeAccountUse.mu.Lock()
+		defer claudeAccountUse.mu.Unlock()
+		return claudeAccountUse.held[claudeAccountKey("spare")] > 0
+	}
+
+	release, err := newDaemonConn(rig.dial).holdClaudeAccount(t.Context(), "spare")
+	require.NoError(t, err)
+	refused := remove()
+	require.Equal(t, http.StatusConflict, refused.Code, refused.Body.String())
+	require.Contains(t, refused.Body.String(), string(problems.ClaudeAccountInUse.Code))
+	release()
+	testwait.For(t, "the finished sign-in to let go of its account", func() bool { return !held() })
+
+	// A terminal that dies mid sign-in drops its connection, which lets go too.
+	var conns []net.Conn
+	var connsMu sync.Mutex
+	crashing := newDaemonConn(func(ctx context.Context) (net.Conn, error) {
+		conn, err := rig.dial(ctx)
+		if err == nil {
+			connsMu.Lock()
+			conns = append(conns, conn)
+			connsMu.Unlock()
+		}
+		return conn, err
+	})
+	_, err = crashing.holdClaudeAccount(t.Context(), "spare")
+	require.NoError(t, err)
+	require.True(t, held())
+	connsMu.Lock()
+	for _, conn := range conns {
+		require.NoError(t, conn.Close())
+	}
+	connsMu.Unlock()
+	testwait.For(t, "a dropped terminal to let go of its account", func() bool { return !held() })
+	removed := remove()
+	require.Equal(t, http.StatusNoContent, removed.Code, removed.Body.String())
+
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, claudeAccountHoldPath("spare"), nil)
+	request.Header.Set("X-PW-User", "someone")
+	remote := httptest.NewRecorder()
+	rig.server.handler().ServeHTTP(remote, request)
+	require.NotEqual(t, http.StatusOK, remote.Code, "only the host's own terminal holds an account")
+	require.False(t, held())
+}
+
+func TestRemovalSeesAHeldSwitchUntilItLands(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	_, err := claudecode.AccountConfig("spare", true)
+	require.NoError(t, err)
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/sonnet"}, false, false)
+	require.NoError(t, err)
+	ls.mu.Lock()
+	ls.turnActive = true
+	ls.mu.Unlock()
+	require.True(t, ls.holdForTurn(serverapi.SessionSettingsPatch{ClaudeAccount: new("spare")}))
+
+	// Between leaving the hold and becoming current, the account is in neither place a removal looks at but its claim.
+	var switching int
+	apply := applyHeldSettings
+	applyHeldSettings = func(a *Agent, p serverapi.SessionSettingsPatch) {
+		switching++
+		require.Nil(t, a.heldTurnSettings().ClaudeAccount)
+		require.NotEqual(t, "spare", a.ClaudeAccount())
+		_, err := claudeAccountUse.reserve("spare", func() bool { return rig.server.claudeAccountInUse("spare") })
+		failure, ok := errors.AsType[*problem.Problem](err)
+		require.True(t, ok, "a removal reserved the account mid-switch: %v", err)
+		require.Equal(t, problems.ClaudeAccountInUse.Code, failure.Code)
+		apply(a, p)
+	}
+	t.Cleanup(func() { applyHeldSettings = apply })
+	ls.mu.Lock()
+	ls.turnActive = false
+	ls.mu.Unlock()
+	ls.lockSettled()
+	ls.mu.Unlock()
+	require.Equal(t, 1, switching)
+	require.Equal(t, "spare", ls.agent.ClaudeAccount())
+}
+
+func TestClaimsFoldAccountNameCase(t *testing.T) {
+	release, err := claudeAccountUse.claim("Spare")
+	require.NoError(t, err)
+	_, err = claudeAccountUse.reserve("spare", func() bool { return false })
+	failure, ok := errors.AsType[*problem.Problem](err)
+	require.True(t, ok, "%v", err)
+	require.Equal(t, problems.ClaudeAccountInUse.Code, failure.Code)
+	release()
+	done, err := claudeAccountUse.reserve("spare", func() bool { return false })
+	require.NoError(t, err)
+	_, err = claudeAccountUse.claim("SPARE")
+	failure, ok = errors.AsType[*problem.Problem](err)
+	require.True(t, ok, "%v", err)
+	require.Equal(t, problems.ClaudeAccountRemoving.Code, failure.Code)
+	done()
+	require.True(t, sameClaudeAccount("Work", "work"))
+	require.True(t, sameClaudeAccount("", "Default"))
+}
+
+func TestRemovingDefaultIsRefusedWithoutReservingIt(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/v1/claude-code/accounts/default", nil)
+	response := httptest.NewRecorder()
+	rig.server.handler().ServeHTTP(response, request)
+	require.Equal(t, http.StatusUnprocessableEntity, response.Code, response.Body.String())
+	claudeAccountUse.mu.Lock()
+	defer claudeAccountUse.mu.Unlock()
+	require.Empty(t, claudeAccountUse.removing)
 }

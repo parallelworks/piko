@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 )
@@ -90,7 +91,7 @@ func TestClaudeAccountsRequireInstallationOnDaemonHost(t *testing.T) {
 		t.Fatalf("host without Claude: status=%+v error=%v", status, err)
 	}
 	for _, namesOnly := range []bool{true, false} {
-		if _, err := rig.server.readClaudeAccounts(t.Context(), namesOnly, false, false); !errors.Is(err, claudecode.ErrNotInstalled) {
+		if _, err := rig.server.readClaudeAccounts(t.Context(), namesOnly, false, false, false); !errors.Is(err, claudecode.ErrNotInstalled) {
 			t.Fatalf("namesOnly=%v: %v", namesOnly, err)
 		}
 	}
@@ -104,8 +105,8 @@ func TestClaudeAccountsRequireInstallationOnDaemonHost(t *testing.T) {
 	for _, path := range []string{"/v1/claude-code/accounts?namesOnly=true", "/v1/sessions/" + id + "/claude-code/accounts?namesOnly=true"} {
 		recorder := httptest.NewRecorder()
 		rig.server.handler().ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
-		if recorder.Code == http.StatusOK {
-			t.Fatalf("%s returned accounts without Claude installed", path)
+		if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), string(problems.ClaudeNotInstalled.Code)) {
+			t.Fatalf("%s without Claude installed: %d %s", path, recorder.Code, recorder.Body)
 		}
 	}
 	installClaudeTestBinary(t)
@@ -113,7 +114,7 @@ func TestClaudeAccountsRequireInstallationOnDaemonHost(t *testing.T) {
 	if err != nil || !status.ClaudeInstalled {
 		t.Fatalf("host with Claude: status=%+v error=%v", status, err)
 	}
-	if _, err := rig.server.readClaudeAccounts(t.Context(), true, false, false); err != nil {
+	if _, err := rig.server.readClaudeAccounts(t.Context(), true, false, false, false); err != nil {
 		t.Fatalf("installed Claude account names: %v", err)
 	}
 }

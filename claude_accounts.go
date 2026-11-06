@@ -11,13 +11,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/go-chi/chi/v5"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/internal/httpheaders"
 	"github.com/parallelworks/foundation/problem"
 )
 
@@ -136,6 +139,11 @@ func claudeAccountCommand(ctx context.Context, a *Agent, args string, persist bo
 	}
 	words := strings.Fields(args)
 	if len(words) == 2 && words[0] == "use" {
+		release, err := claudeAccountUse.claim(words[1])
+		if err != nil {
+			return "", err
+		}
+		defer release()
 		if err := a.prepareClaudeAccount(ctx, words[1]); err != nil {
 			return "", err
 		}
@@ -152,9 +160,9 @@ func claudeAccountCommand(ctx context.Context, a *Agent, args string, persist bo
 	return "Use /claude-code to manage accounts, /claude-code login <name> to sign in, /claude-code use <name> to select an account, or /claude-code remove <name> to remove one.", nil
 }
 
-func (s *appServer) readClaudeAccounts(ctx context.Context, namesOnly, cached, refresh bool) ([]serverapi.ClaudeAccount, error) {
+func (s *appServer) readClaudeAccounts(ctx context.Context, namesOnly, cached, refresh, remote bool) ([]serverapi.ClaudeAccount, error) {
 	if !claudecode.Installed() {
-		return nil, claudecode.ErrNotInstalled
+		return nil, errClaudeNotInstalled()
 	}
 	names, err := claudecode.Accounts()
 	if err != nil {
@@ -167,7 +175,15 @@ func (s *appServer) readClaudeAccounts(ctx context.Context, namesOnly, cached, r
 		}
 		return out, nil
 	}
-	return s.claudeUsage.accounts(ctx, names, !cached, refresh), nil
+	accounts := s.claudeUsage.accounts(ctx, names, !cached, refresh)
+	if remote {
+		for i := range accounts {
+			if accounts[i].ErrorCode != "" {
+				accounts[i].Error = claudeUsageFailureDetail(problem.Code(accounts[i].ErrorCode))
+			}
+		}
+	}
+	return accounts, nil
 }
 
 func readClaudeAccountUsage(ctx context.Context, policy claudecode.Policy, name string) claudeUsageRead {
@@ -216,7 +232,7 @@ func readClaudeAccountUsage(ctx context.Context, policy claudecode.Policy, name 
 		read.noLimits = true
 		entry.Usage = serverapi.ClaudeUsageLimitsUnavailable
 	case err != nil:
-		entry.Error = err.Error()
+		read.err = err
 		entry.SignInRequired = errors.Is(err, claudecode.ErrSignInRequired)
 	}
 	return read
@@ -237,6 +253,11 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		if in.RemoteUser != "" {
 			return nil, problems.HostOnly.New("Claude accounts are managed on the session host")
 		}
+		release, err := claudeAccountUse.claim(in.Body.Name)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
 		cfg, err := claudeAccountConfig(client, in.Body.Name)
 		if err != nil {
 			return nil, err
@@ -258,14 +279,19 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		if _, err := s.authorizeClaudeAccounts(ctx, "", in.RemoteUser); err != nil {
 			return nil, err
 		}
+		if claudecode.AccountName(in.Name) == "default" {
+			return nil, claudeAccountRemoveErr(in.Name, claudecode.ErrDefaultAccount)
+		}
+		release, err := claudeAccountUse.reserve(in.Name, func() bool { return s.claudeAccountInUse(in.Name) })
+		if err != nil {
+			return nil, err
+		}
+		defer release()
 		free := func() error {
 			if s.claudeAccountInUse(in.Name) {
 				return problems.ClaudeAccountInUse.New("a session or sign-in on this computer uses Claude account " + in.Name)
 			}
 			return nil
-		}
-		if err := free(); err != nil {
-			return nil, err
 		}
 		if err := claudecode.RemoveAccount(ctx, in.Name, s.claudePolicy, free); err != nil {
 			return nil, claudeAccountRemoveErr(in.Name, err)
@@ -303,7 +329,7 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		if in.RemoteUser != "" && !loadRemotePolicy().remoteStart {
 			return nil, mapSessionErr(errRemoteStartOff)
 		}
-		accounts, err := s.readClaudeAccounts(ctx, in.NamesOnly, in.Cached, in.Refresh)
+		accounts, err := s.readClaudeAccounts(ctx, in.NamesOnly, in.Cached, in.Refresh, in.RemoteUser != "")
 		if err != nil {
 			return nil, err
 		}
@@ -323,7 +349,7 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		if _, err := s.steeredSession(in.Id, in.RemoteUser != ""); err != nil {
 			return nil, err
 		}
-		accounts, err := s.readClaudeAccounts(ctx, in.NamesOnly, in.Cached, in.Refresh)
+		accounts, err := s.readClaudeAccounts(ctx, in.NamesOnly, in.Cached, in.Refresh, in.RemoteUser != "")
 		if err != nil {
 			return nil, err
 		}
@@ -346,6 +372,83 @@ func claudeAccountRemoveErr(name string, err error) error {
 	return err
 }
 
+// claudeAccountClaims holds an account from its existence check until claudeAccountInUse sees its user, so a removal can't land between.
+type claudeAccountClaims struct {
+	mu       sync.Mutex
+	held     map[string]int
+	removing map[string]bool
+}
+
+// claudeAccountUse is process-wide, like the Claude profiles it guards.
+var claudeAccountUse claudeAccountClaims
+
+func errClaudeAccountRemoving(name string) error {
+	return problems.ClaudeAccountRemoving.New("Claude account " + name + " is being removed from this computer")
+}
+
+// claudeAccountKey folds case: on a case-insensitive disk two spellings name one profile.
+func claudeAccountKey(name string) string {
+	return strings.ToLower(claudecode.AccountName(name))
+}
+
+func sameClaudeAccount(a, b string) bool {
+	return claudeAccountKey(a) == claudeAccountKey(b)
+}
+
+func (c *claudeAccountClaims) claim(name string) (func(), error) {
+	key := claudeAccountKey(name)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.removing[key] {
+		return nil, errClaudeAccountRemoving(claudecode.AccountName(name))
+	}
+	if c.held == nil {
+		c.held = map[string]int{}
+	}
+	c.held[key]++
+	return sync.OnceFunc(func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.held[key]--; c.held[key] == 0 {
+			delete(c.held, key)
+		}
+	}), nil
+}
+
+// claimHeld claims the account a held patch switches to, so the account is never unclaimed between leaving the hold and becoming current.
+func claimHeld(p *serverapi.SessionSettingsPatch) func() {
+	if p == nil || p.ClaudeAccount == nil {
+		return func() {}
+	}
+	release, err := claudeAccountUse.claim(*p.ClaudeAccount)
+	if err != nil {
+		return func() {}
+	}
+	return release
+}
+
+func (c *claudeAccountClaims) reserve(name string, inUse func() bool) (func(), error) {
+	name = claudecode.AccountName(name)
+	key := claudeAccountKey(name)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.removing[key] {
+		return nil, errClaudeAccountRemoving(name)
+	}
+	if c.held[key] > 0 || inUse() {
+		return nil, problems.ClaudeAccountInUse.New("a session or sign-in on this computer uses Claude account " + name)
+	}
+	if c.removing == nil {
+		c.removing = map[string]bool{}
+	}
+	c.removing[key] = true
+	return sync.OnceFunc(func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		delete(c.removing, key)
+	}), nil
+}
+
 func (s *appServer) claudeAccountInUse(name string) bool {
 	if s.claudeLogins.signingIn(name) {
 		return true
@@ -355,7 +458,7 @@ func (s *appServer) claudeAccountInUse(name string) bool {
 	s.mu.Unlock()
 	return slices.ContainsFunc(live, func(ls *liveSession) bool {
 		held := ls.agent.heldTurnSettings().ClaudeAccount
-		return ls.agent.ClaudeAccount() == name || held != nil && claudecode.AccountName(*held) == name
+		return sameClaudeAccount(ls.agent.ClaudeAccount(), name) || held != nil && sameClaudeAccount(*held, name)
 	})
 }
 
@@ -431,12 +534,82 @@ func (r *ClientRunner) RemoveClaudeAccount(ctx context.Context, name string) err
 	return err
 }
 
-func (r *ClientRunner) ClaudeLoginCommand(name string) (*exec.Cmd, error) {
+// ClaudeLoginCommand returns the sign-in to run in this terminal and the release of the daemon's hold on its account, which keeps a removal off it until the sign-in ends.
+func (r *ClientRunner) ClaudeLoginCommand(name string) (*exec.Cmd, func(), error) {
 	if r.Remote() {
-		return nil, errors.New("sign in on the machine hosting the session")
+		return nil, nil, errors.New("sign in on the machine hosting the session")
 	}
 	if err := requireClaudeCode(r.ctx, r.CurrentClient()); err != nil {
+		return nil, nil, err
+	}
+	release, err := r.conn.holdClaudeAccount(r.ctx, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	cmd, err := claudecode.LoginCommand(r.ctx, name, claudePolicy(r.CurrentClient()))
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return cmd, release, nil
+}
+
+// holdClaudeAccount keeps a request open on the daemon for as long as the account is held; closing it, or this process dying, lets go.
+func (c *daemonConn) holdClaudeAccount(ctx context.Context, name string) (func(), error) {
+	ctx, cancel := context.WithCancel(ctx)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://daemon"+claudeAccountHoldPath(name), nil)
+	if err != nil {
+		cancel()
 		return nil, err
 	}
-	return claudecode.LoginCommand(r.ctx, name, claudePolicy(r.CurrentClient()))
+	resp, err := c.http.Do(req)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		err := &daemonAPIError{Status: resp.StatusCode, Message: decodeDaemonError(resp)}
+		resp.Body.Close()
+		cancel()
+		if daemonRouteMissing(err) {
+			return func() {}, nil
+		}
+		return nil, err
+	}
+	return sync.OnceFunc(func() {
+		cancel()
+		resp.Body.Close()
+	}), nil
+}
+
+func claudeAccountHoldPath(name string) string {
+	return "/v1/claude-code/accounts/" + url.PathEscape(name) + "/hold"
+}
+
+// maxClaudeAccountHold bounds a hold whose client stopped reading without closing the connection.
+const maxClaudeAccountHold = time.Hour
+
+// handleClaudeAccountHold claims an account until the request ends, for a sign-in a terminal runs itself.
+func (s *appServer) handleClaudeAccountHold(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get(httpheaders.UserHeader) != "" {
+		problem.Write(w, problems.HostOnly.New("Claude accounts are managed on the session host"))
+		return
+	}
+	release, err := claudeAccountUse.claim(chi.URLParam(r, "name"))
+	if err != nil {
+		writeStatusError(w, err)
+		return
+	}
+	defer release()
+	w.WriteHeader(http.StatusOK)
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	timer := time.NewTimer(maxClaudeAccountHold)
+	defer timer.Stop()
+	select {
+	case <-r.Context().Done():
+	case <-s.ctx.Done():
+	case <-timer.C:
+	}
 }

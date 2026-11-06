@@ -298,6 +298,11 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 				return err
 			}
 		}
+		release, err := claudeAccountUse.claim(*p.ClaudeAccount)
+		if err != nil {
+			return err
+		}
+		defer release()
 		if err := agent.prepareClaudeAccount(ctx, *p.ClaudeAccount); err != nil {
 			return err
 		}

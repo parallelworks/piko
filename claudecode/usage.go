@@ -54,20 +54,31 @@ type UsageInfo struct {
 // ErrNoUsageLimits is Claude Code answering that limits are available but sending none, which it does now and then for an account it reports limits for on the next read.
 var ErrNoUsageLimits = errors.New("Claude Code returned no subscription limits this time")
 
+var ErrUsageUnsupported = errors.New("this Claude Code version cannot report subscription usage")
+
+// classedError keeps a message that names what failed while errors.Is still finds its class.
+type classedError struct {
+	error
+	class error
+}
+
+func (e classedError) Is(target error) bool { return target == e.class }
+func (e classedError) Unwrap() error        { return e.error }
+
 func GetUsage(ctx context.Context, cfg Config) (*UsageInfo, error) {
 	data, err := metadataRequest(ctx, cfg, map[string]any{"subtype": "get_usage", "skip_behaviors": true})
 	if err != nil {
 		if failure, ok := errors.AsType[*controlError](err); ok && (strings.Contains(strings.ToLower(failure.message), "unsupported") || strings.Contains(strings.ToLower(failure.message), "unknown")) {
-			return nil, fmt.Errorf("this Claude Code version cannot report subscription usage; update Claude Code and try /usage again: %w", err)
+			return nil, classedError{fmt.Errorf("this Claude Code version cannot report subscription usage; update Claude Code and try /usage again: %w", err), ErrUsageUnsupported}
 		}
 		return nil, err
 	}
 	var usage UsageInfo
 	if err := json.Unmarshal(data, &usage); err != nil {
-		return nil, fmt.Errorf("Claude Code returned an unsupported usage response; update Claude Code and try /usage again: %w", err)
+		return nil, classedError{fmt.Errorf("Claude Code returned an unsupported usage response; update Claude Code and try /usage again: %w", err), ErrUsageUnsupported}
 	}
 	if usage.RateLimitsAvailable == nil {
-		return nil, errors.New("Claude Code returned an unsupported usage response; update Claude Code and try /usage again")
+		return nil, classedError{errors.New("Claude Code returned an unsupported usage response; update Claude Code and try /usage again"), ErrUsageUnsupported}
 	}
 	if *usage.RateLimitsAvailable && usage.RateLimits == nil {
 		return nil, ErrNoUsageLimits

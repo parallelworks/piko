@@ -621,6 +621,16 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if err := validateEndpointModel(model); err != nil {
 		return nil, err
 	}
+	account := req.ClaudeAccount
+	if resumeSession != nil {
+		account = resumeSession.ClaudeAccount
+	}
+	// Claimed for any model: a session can switch to Claude Code at any time, so its account counts as in use.
+	releaseAccount, err := claudeAccountUse.claim(account)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseAccount()
 	if serverapi.IsClaudeModel(model) {
 		if !claudeReady {
 			if err := requireClaudeCode(s.ctx, s.sdkClient()); err != nil {
@@ -1277,7 +1287,7 @@ func (ls *liveSession) refuseForeignOwner() error {
 	if current == "" || current == owner {
 		return nil
 	}
-	return problems.OwnerMismatch.Newf("this session belongs to %s and this machine is now signed in as %s; sign back in (/auth) to continue, or start a new session", displaySubject(owner), displaySubject(current)).WithCause(errOwnerMismatch)
+	return problems.OwnerMismatch.Newf("this session belongs to %s, but this computer's pw is now signed in as %s; sign in as %s with /auth to continue, or start a new session", displaySubject(owner), displaySubject(current), displaySubject(owner)).WithCause(errOwnerMismatch)
 }
 
 // remoteShellBudget leaves ingress's 30s forward room for the turn wait, the hooks and the kill.
@@ -1957,10 +1967,21 @@ func (ls *liveSession) failure() string {
 func (ls *liveSession) lockSettled() {
 	ls.mu.Lock()
 	for ls.held != nil {
-		p := *ls.held
+		held := ls.held
+		ls.mu.Unlock()
+		release := claimHeld(held)
+		ls.mu.Lock()
+		if ls.held != held {
+			ls.mu.Unlock()
+			release()
+			ls.mu.Lock()
+			continue
+		}
+		p := *held
 		ls.held = nil
 		ls.mu.Unlock()
-		ls.agent.applyTurnSettings(p)
+		applyHeldSettings(ls.agent, p)
+		release()
 		ls.maybeEmitState()
 		if p.Model != nil || p.ClaudeAccount != nil {
 			ls.loadModelMetadata()

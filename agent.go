@@ -3227,6 +3227,9 @@ func (a *Agent) heldSettings() serverapi.SessionSettingsPatch {
 	return *a.held
 }
 
+// applyHeldSettings applies a patch leaving a hold; tests replace it to look inside the switch.
+var applyHeldSettings = (*Agent).applyTurnSettings
+
 // releaseTurnSlot applies what was held for the turn before freeing its slot,
 // so a turn chained behind it starts on the new settings. The slot closes under
 // turnMu, so a hold either lands before the last drain or sees the turn over.
@@ -3234,14 +3237,23 @@ func (a *Agent) releaseTurnSlot(done chan struct{}) {
 	for {
 		a.turnMu.Lock()
 		p := a.held
-		a.held = nil
 		if p == nil {
 			close(done)
 			a.turnMu.Unlock()
 			return
 		}
 		a.turnMu.Unlock()
-		a.applyTurnSettings(*p)
+		release := claimHeld(p)
+		a.turnMu.Lock()
+		if a.held != p {
+			a.turnMu.Unlock()
+			release()
+			continue
+		}
+		a.held = nil
+		a.turnMu.Unlock()
+		applyHeldSettings(a, *p)
+		release()
 	}
 }
 

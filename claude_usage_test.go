@@ -1,10 +1,10 @@
 package code
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -15,6 +15,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/foundation/problem"
+	"github.com/stretchr/testify/require"
 )
 
 const claudeUsageFixture = `{"rate_limits_available":true,"rate_limits":{"limits":[{"kind":"session","percent":0,"resets_at":"2099-10-29T02:00:00Z"},{"kind":"weekly_all","percent":99,"resets_at":"2099-10-30T17:00:00Z"},{"kind":"weekly_scoped","percent":12,"scope":{"model":{"display_name":"Fable"}}}],"five_hour":{"utilization":50},"spend":{"enabled":true,"percent":25}}}`
@@ -89,6 +90,9 @@ func TestClaudeUsageAnswer(t *testing.T) {
 	}
 	reset := now.Add(2*24*time.Hour + 3*time.Hour + 10*time.Minute)
 	info.RateLimits.Limits[1].ResetsAt = &reset
+	// Claude Code's own output can quote a credential, which must stay on the computer.
+	outdated := fmt.Errorf("Claude Code get_usage: unknown subtype (token sk-ant-secret): %w", claudecode.ErrUsageUnsupported)
+	leaky := errors.New("Claude Code exited without a get_usage response: sk-ant-secret in /Users/someone/.claude/.credentials.json")
 	for _, tc := range []struct {
 		name    string
 		read    claudeUsageRead
@@ -98,6 +102,7 @@ func TestClaudeUsageAnswer(t *testing.T) {
 		status  int
 		code    problem.Code
 		detail  string
+		remote  bool
 	}{
 		{
 			name: "fresh",
@@ -117,24 +122,48 @@ func TestClaudeUsageAnswer(t *testing.T) {
 			note:    serverapi.ClaudeUsageLimitsUnavailable,
 		},
 		{
-			name:   "failure",
-			read:   claudeUsageRead{account: serverapi.ClaudeAccount{Name: "work", Error: "this Claude Code version cannot report subscription usage"}},
+			name:   "failure on the computer",
+			read:   claudeUsageRead{account: serverapi.ClaudeAccount{Name: "work"}, err: outdated},
+			status: http.StatusConflict,
+			code:   problems.ClaudeUpdateRequired.Code,
+			detail: outdated.Error(),
+		},
+		{
+			name:   "failure from the web",
+			read:   claudeUsageRead{account: serverapi.ClaudeAccount{Name: "work"}, err: outdated},
+			remote: true,
+			status: http.StatusConflict,
+			code:   problems.ClaudeUpdateRequired.Code,
+			detail: "this Claude Code version cannot report subscription usage; update Claude Code on this computer",
+		},
+		{
+			name:   "unknown failure from the web",
+			read:   claudeUsageRead{account: serverapi.ClaudeAccount{Name: "work"}, err: leaky},
+			remote: true,
 			status: http.StatusBadGateway,
+			code:   problems.ClaudeUsageUnavailable.Code,
+			detail: "Claude Code could not report this account's usage; try again later",
 		},
 		{
 			name:   "signed out",
-			read:   claudeUsageRead{account: serverapi.ClaudeAccount{Name: "work", Error: "Claude Code is not signed in", SignInRequired: true}},
+			read:   claudeUsageRead{account: serverapi.ClaudeAccount{Name: "work", SignInRequired: true}, err: claudecode.ErrSignInRequired},
+			remote: true,
 			status: http.StatusConflict,
 			code:   problems.ClaudeSignInRequired.Code,
 			detail: msgClaudeSignInRequired,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out, note, err := formatClaudeUsageAnswer(tc.read, now)
+			out, note, err := formatClaudeUsageAnswer(tc.read, now, tc.remote)
 			if tc.status != 0 {
 				p, ok := errors.AsType[*problem.Problem](err)
-				if !ok || p.Status != tc.status || p.Code != tc.code || p.Detail != cmp.Or(tc.detail, tc.read.account.Error) {
-					t.Fatalf("err = %#v, want %d %q carrying the account's message", err, tc.status, tc.code)
+				if !ok || p.Status != tc.status || p.Code != tc.code || p.Detail != tc.detail {
+					t.Fatalf("err = %#v, want %d %q saying %q", err, tc.status, tc.code, tc.detail)
+				}
+				if tc.remote {
+					body, marshalErr := json.Marshal(p)
+					require.NoError(t, marshalErr)
+					require.NotContains(t, string(body), "sk-ant")
 				}
 				return
 			}

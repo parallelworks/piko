@@ -350,6 +350,9 @@ var ErrSignInRequired = errors.New("Claude Code is not signed in; open /claude-c
 
 var subscriptionStatusTimeout = 15 * time.Second
 
+// ErrTimedOut is Claude Code not answering a check or query in time.
+var ErrTimedOut = errors.New("Claude Code did not answer in time")
+
 // `claude auth status` takes from under a second to over 15 when cold, and every
 // turn and helper call checks first, so a recent success stands in for it.
 const subscriptionCheckTTL = 5 * time.Minute
@@ -425,7 +428,7 @@ func subscriptionStatus(parent context.Context, cfg Config) (AuthStatus, error) 
 			return status, parent.Err()
 		}
 		if ctx.Err() != nil {
-			return status, fmt.Errorf("Claude Code did not report its sign-in status within %s; try again", subscriptionStatusTimeout)
+			return status, classedError{fmt.Errorf("Claude Code did not report its sign-in status within %s; try again", subscriptionStatusTimeout), ErrTimedOut}
 		}
 	}
 	if err := json.Unmarshal(out.Bytes(), &status); err != nil {

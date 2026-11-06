@@ -25,9 +25,13 @@ func requireClaudeCode(ctx context.Context, client *parallelworks.Client) error 
 		return err
 	}
 	if !claudecode.Installed() {
-		return claudecode.ErrNotInstalled
+		return errClaudeNotInstalled()
 	}
 	return nil
+}
+
+func errClaudeNotInstalled() error {
+	return problems.ClaudeNotInstalled.New("Claude Code is required; install it on the session host with the official installer or make 'claude' available on the daemon's PATH").WithCause(claudecode.ErrNotInstalled)
 }
 
 func requireClaudeCodePolicy(ctx context.Context, client *parallelworks.Client) error {
@@ -121,7 +125,7 @@ func (s *appServer) requireClaudeAccounts(ctx context.Context) error {
 		return err
 	}
 	if !claudecode.Installed() {
-		return claudecode.ErrNotInstalled
+		return errClaudeNotInstalled()
 	}
 	return nil
 }

@@ -186,7 +186,7 @@ func (s *claudeLoginService) signingIn(account string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, login := range s.logins {
-		if login.info.Account == account && !login.finished() {
+		if sameClaudeAccount(login.info.Account, account) && !login.finished() {
 			return true
 		}
 	}
@@ -242,7 +242,7 @@ func (s *claudeLoginService) access(ctx context.Context, id, actor string) (*cla
 	}
 	if subject != login.subject {
 		login.stop()
-		return nil, problems.OwnerMismatch.New("the host's platform account changed during Claude Code sign-in")
+		return nil, problems.OwnerMismatch.New("this computer's pw signed in as a different user during Claude Code sign-in; sign in there as yourself with /auth, then start the sign-in again")
 	}
 	return login, nil
 }
@@ -271,6 +271,11 @@ func (s *appServer) startClaudeLogin(ctx context.Context, session, actor, accoun
 		release := s.beginCreate(session)
 		defer release()
 	}
+	release, err := claudeAccountUse.claim(account)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	return s.claudeLogins.start(ctx, session, actor, account, columns, rows)
 }
 
@@ -296,7 +301,7 @@ func (s *claudeLoginService) close() {
 func (s *appServer) authorizeClaudeAccounts(ctx context.Context, session, actor string) (string, error) {
 	subject := currentPlatformSubject()
 	if actor != "" && subject == "" {
-		return "", problems.OwnerMismatch.New("sign in to the platform on this host before managing Claude Code accounts from the web")
+		return "", problems.OwnerMismatch.New("this computer's pw is not signed in; sign in there as yourself with /auth before managing its Claude Code accounts from the web")
 	}
 	client := s.client
 	if s.newClient != nil {
@@ -310,7 +315,7 @@ func (s *appServer) authorizeClaudeAccounts(ctx context.Context, session, actor 
 		return "", err
 	}
 	if subject != currentPlatformSubject() {
-		return "", problems.OwnerMismatch.New("the host's platform account changed while checking Claude Code account policy")
+		return "", problems.OwnerMismatch.New("this computer's pw signed in as a different user while its Claude Code policy was checked; sign in there as yourself with /auth, then try again")
 	}
 	if session == "" {
 		if actor != "" && !loadRemotePolicy().remoteStart {

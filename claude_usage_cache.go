@@ -17,11 +17,12 @@ const claudeUsageFresh = time.Minute
 // claudeUsageReads bounds the `claude` processes, about 200 MB each, that a cold read starts at once; most account lists still load in one round.
 const claudeUsageReads = 8
 
-// claudeUsageRead is one usage read: info is Claude Code's whole answer, which /usage renders, and noLimits an answer that carried none.
+// claudeUsageRead is one usage read: info is Claude Code's whole answer, which /usage renders, noLimits an answer that carried none, and err why it failed.
 type claudeUsageRead struct {
 	account  serverapi.ClaudeAccount
 	info     *claudecode.UsageInfo
 	noLimits bool
+	err      error
 }
 
 // claudeUsageEntry dates its limits with fetchedAt and its last answer with checkedAt, which differ once an answer with no limits keeps the last ones.
@@ -64,6 +65,9 @@ func (c *claudeUsageCache) accounts(ctx context.Context, names []string, wait, f
 	out := make([]serverapi.ClaudeAccount, len(reads))
 	for i, r := range reads {
 		out[i] = r.account
+		if r.err != nil {
+			out[i].Error, out[i].ErrorCode = r.err.Error(), string(claudeUsageFailure(r.err).Code)
+		}
 	}
 	return out
 }
@@ -71,7 +75,7 @@ func (c *claudeUsageCache) accounts(ctx context.Context, names []string, wait, f
 // usage answers /usage for one account from the cache, refreshing a stale answer in the background; a first read, an error or force waits.
 func (c *claudeUsageCache) usage(ctx context.Context, name string, force bool) claudeUsageRead {
 	return c.read(ctx, []string{name}, func(e *claudeUsageEntry) bool {
-		return force || e.checkedAt.IsZero() || e.account.Error != ""
+		return force || e.checkedAt.IsZero() || e.err != nil
 	}, force)[0]
 }
 
@@ -82,7 +86,7 @@ func (c *claudeUsageCache) read(ctx context.Context, names []string, waitFor fun
 	for i, name := range names {
 		e := c.entries[name]
 		// An error is no answer to keep showing once asked again, as after a sign-in.
-		if e == nil || force && e.account.Error != "" && e.fetching == nil {
+		if e == nil || force && e.err != nil && e.fetching == nil {
 			e = &claudeUsageEntry{}
 			e.account.Name = name
 			c.entries[name] = e
@@ -123,7 +127,7 @@ func (c *claudeUsageCache) read(ctx context.Context, names []string, waitFor fun
 
 // fresh keeps an error only for cached reads: the panel polls while a row refreshes, so retrying one on every read never settles.
 func (c *claudeUsageCache) fresh(e *claudeUsageEntry, wait bool) bool {
-	return !e.checkedAt.IsZero() && (e.account.Error == "" || !wait) && c.now().Sub(e.checkedAt) < claudeUsageFresh
+	return !e.checkedAt.IsZero() && (e.err == nil || !wait) && c.now().Sub(e.checkedAt) < claudeUsageFresh
 }
 
 // start reads with the daemon's context, so a closed panel still leaves the answer for the next one.
@@ -136,12 +140,12 @@ func (c *claudeUsageCache) start(name string, e *claudeUsageEntry) {
 			read = c.fetch(c.ctx, name)
 			<-c.slots
 		case <-c.ctx.Done():
-			read = claudeUsageRead{account: serverapi.ClaudeAccount{Name: name, Error: c.ctx.Err().Error()}}
+			read = claudeUsageRead{account: serverapi.ClaudeAccount{Name: name}, err: c.ctx.Err()}
 		}
 		c.mu.Lock()
 		now := c.now()
 		// Claude Code now and then answers with no limits for an account it reports limits for on the next read; the last ones stay, dated.
-		if read.noLimits && !e.checkedAt.IsZero() && !e.noLimits && e.account.Error == "" {
+		if read.noLimits && !e.checkedAt.IsZero() && !e.noLimits && e.err == nil {
 			e.account.Email, e.account.Plan = cmp.Or(read.account.Email, e.account.Email), cmp.Or(read.account.Plan, e.account.Plan)
 		} else {
 			e.claudeUsageRead, e.fetchedAt = read, now

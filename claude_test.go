@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
@@ -200,6 +201,15 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 	if args[0] == "auth" {
 		signedOut := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "signed-out")
 		if slices.Equal(args, []string{"auth", "logout"}) {
+			// A gated logout holds the removal open until the test releases it.
+			if gate := os.Getenv("PW_CLAUDE_TEST_LOGOUT_GATE"); gate != "" {
+				_ = os.WriteFile(filepath.Join(gate, "started"), nil, 0600)
+				for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) { //nolint:forbidigo // a separate process polling for the test's release
+					if _, err := os.Stat(filepath.Join(gate, "release")); err == nil {
+						break
+					}
+				}
+			}
 			_ = os.WriteFile(signedOut, nil, 0600)
 			os.Exit(0)
 		}

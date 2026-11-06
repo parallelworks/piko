@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -42,7 +43,7 @@ func (u *slowUsage) fetch(_ context.Context, name string) claudeUsageRead {
 	defer u.mu.Unlock()
 	u.calls[name]++
 	if u.fail[name] {
-		return claudeUsageRead{account: serverapi.ClaudeAccount{Name: name, Error: "usage unavailable"}}
+		return claudeUsageRead{account: serverapi.ClaudeAccount{Name: name}, err: errors.New("usage unavailable")}
 	}
 	if u.noLimits[name] {
 		return claudeUsageRead{account: serverapi.ClaudeAccount{Name: name, Email: "new@example.com"}, noLimits: true}
@@ -194,7 +195,7 @@ func TestClaudeUsageCacheKeepsLastLimitsOverAnAnswerWithNone(t *testing.T) {
 		usage := &slowUsage{calls: map[string]int{}, fail: map[string]bool{}, noLimits: map[string]bool{"empty": true}}
 		cache := newClaudeUsageCache(t.Context(), usage.fetch)
 
-		if first := cache.usage(t.Context(), "empty", false); !first.noLimits || first.account.Error != "" || first.account.Refreshing {
+		if first := cache.usage(t.Context(), "empty", false); !first.noLimits || first.err != nil || first.account.Refreshing {
 			t.Fatalf("a first answer with no limits was not waited for or became an error: %+v", first)
 		}
 		first := cache.usage(t.Context(), "work", false)
@@ -278,13 +279,13 @@ func TestClaudeUsageCacheReadsAgainAfterAnErrorForUsage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		usage := &slowUsage{calls: map[string]int{}, fail: map[string]bool{"work": true}}
 		cache := newClaudeUsageCache(t.Context(), usage.fetch)
-		if failed := cache.usage(t.Context(), "work", false); failed.account.Error == "" {
+		if failed := cache.usage(t.Context(), "work", false); failed.err == nil {
 			t.Fatalf("a failed read was not reported: %+v", failed.account)
 		}
 		usage.mu.Lock()
 		usage.fail["work"] = false
 		usage.mu.Unlock()
-		if retried := cache.usage(t.Context(), "work", false); retried.account.Error != "" || retried.account.Refreshing || weekly(retried.account) != 2 {
+		if retried := cache.usage(t.Context(), "work", false); retried.err != nil || retried.account.Refreshing || weekly(retried.account) != 2 {
 			t.Fatalf("/usage answered a cached error instead of reading again: %+v", retried.account)
 		}
 	})
