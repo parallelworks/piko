@@ -387,8 +387,13 @@ func TestCollectStreamWithRetryWaitsOutAUsageLimit(t *testing.T) {
 	attempts := 0
 	progressed := 0
 	var warnings []string
+	var usageLimitStates []time.Time
 	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
 		attempts++
+		if attempts == 2 {
+			require.Len(t, usageLimitStates, 2)
+			assert.True(t, usageLimitStates[1].IsZero(), "waiting clears before the next request")
+		}
 		ch := make(chan streamEvent, 2)
 		if attempts == 1 {
 			ch <- streamEvent{Err: rateLimited(3600)}
@@ -399,14 +404,16 @@ func TestCollectStreamWithRetryWaitsOutAUsageLimit(t *testing.T) {
 		close(ch)
 		return ch
 	}, turnEmitter{
-		onWarning:  func(s string) { warnings = append(warnings, s) },
-		onProgress: func() { progressed++ },
+		onWarning:    func(s string) { warnings = append(warnings, s) },
+		onProgress:   func() { progressed++ },
+		onUsageLimit: func(at time.Time) { usageLimitStates = append(usageLimitStates, at) },
 	}, &retryState)
 
 	require.NoError(t, result.Err)
 	assert.Equal(t, 2, attempts)
 	require.Len(t, waits.at, 1)
 	assert.WithinDuration(t, time.Now().Add(time.Hour), waits.at[0], time.Minute)
+	assert.Equal(t, []time.Time{waits.at[0], {}}, usageLimitStates)
 	require.Len(t, warnings, 1)
 	assert.Contains(t, warnings[0], "Usage limit reached")
 	assert.Contains(t, warnings[0], "(in about 1h)")
@@ -415,6 +422,18 @@ func TestCollectStreamWithRetryWaitsOutAUsageLimit(t *testing.T) {
 	before := progressed
 	assert.True(t, waits.keepWaiting[0]())
 	assert.Equal(t, before+1, progressed, "the wait feeds a delegated turn's stall watchdog")
+}
+
+func TestUsageLimitWaitClearsOnCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var states []time.Time
+	at := time.Now().Add(time.Hour)
+	err := waitOutUsageLimit(ctx, turnEmitter{
+		onUsageLimit: func(at time.Time) { states = append(states, at) },
+	}, rateLimited(3600), at, time.Hour)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, []time.Time{at, {}}, states)
 }
 
 func TestCollectStreamWithRetryStopsAtAUsageLimitItCannotWaitOut(t *testing.T) {

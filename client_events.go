@@ -148,6 +148,7 @@ func (p *eventPump) start(detail *serverapi.SessionDetail) {
 		p.turns[detail.TurnId] = turn
 		p.mu.Unlock()
 		msg := p.runner.watchedTurnStarted(detail.TurnId, turn.ch)
+		msg.WaitingForUsageLimit = detail.WaitingForUsageLimit
 		if detail.TurnStartedAt != nil {
 			msg.StartedAt = *detail.TurnStartedAt
 		}

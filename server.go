@@ -342,11 +342,12 @@ type liveSession struct {
 	// stance; clients print the notice from it.
 	untrustedDefs bool
 
-	mu            sync.Mutex
-	turnCancel    context.CancelCauseFunc
-	turnActive    bool
-	turnStartedAt time.Time
-	timing        turnTiming
+	mu                   sync.Mutex
+	turnCancel           context.CancelCauseFunc
+	turnActive           bool
+	turnStartedAt        time.Time
+	waitingForUsageLimit bool
+	timing               turnTiming
 	// recapCancel stops the recap being written, and recapGen tells whose it is; recapFailures counts the failed ones since the last turn.
 	recapCancel   context.CancelFunc
 	recapGen      int64
@@ -1890,6 +1891,7 @@ func (ls *liveSession) startTurnLocked(p turnPrompt) {
 	ls.turnCancel = cancel
 	ls.turnActive = true
 	ls.turnStartedAt = time.Now()
+	ls.waitingForUsageLimit = false
 	ls.timing.begin(ls.turnStartedAt, ls.agent.pendingBackgroundAgents(), p.wake)
 	ls.stopRecapLocked()
 	ls.recapFailures = 0
@@ -2013,6 +2015,7 @@ func (ls *liveSession) finishTurn() {
 	}
 	ls.turnActive = false
 	ls.turnStartedAt = time.Time{}
+	ls.waitingForUsageLimit = false
 	ls.notifyList()
 }
 
@@ -2024,6 +2027,8 @@ func (ls *liveSession) failure() string {
 
 // lockSettled takes ls.mu once no held settings are left, applying them unlocked like any settings write.
 func (ls *liveSession) lockSettled() {
+	ls.agent.claudeAccountSwitchMu.Lock()
+	defer ls.agent.claudeAccountSwitchMu.Unlock()
 	ls.mu.Lock()
 	for ls.held != nil {
 		held := ls.held
@@ -2610,7 +2615,11 @@ func (ls *liveSession) emitEventLocked(ev serverapi.StreamEvent, touch bool) {
 		ls.lastActive = time.Now()
 	}
 	ev.Seq = ls.seq
+	if ev.Type == serverapi.EventUsageLimitWait && ev.Id == "" && ev.TurnId == ls.turnId {
+		ls.waitingForUsageLimit = ev.Content != ""
+	}
 	if terminalTurnEvent(ev) && ev.Id == "" && ev.TurnId == ls.turnId {
+		ls.waitingForUsageLimit = false
 		// Cleared with the turn's last event, so no detail names a turn whose end its cursor skips.
 		ls.turnId = ""
 	}

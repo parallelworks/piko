@@ -184,6 +184,11 @@ type agentErrorMsg struct {
 // the activity line can show what the turn is actually waiting on.
 type HookStatusMsg struct{ Text string }
 
+type agentUsageLimitWaitMsg struct {
+	Session string
+	Waiting bool
+}
+
 // ErrPromptUnread stops a turn whose window saw no sign the model read the prompt, which goes back to it.
 var ErrPromptUnread = errors.New("the turn was stopped before the model read its prompt")
 
@@ -198,7 +203,8 @@ type TurnStartedMsg struct {
 	// TakeBack is Cancel for a stop made before this window saw the model read the prompt.
 	TakeBack func()
 	// StartedAt dates a turn that was already running when the window opened the session.
-	StartedAt time.Time
+	StartedAt            time.Time
+	WaitingForUsageLimit bool
 }
 
 // HistoryChangedMsg reports the session's recorded conversation was rewritten

@@ -311,7 +311,7 @@ func (m *FSModel) broadcastToSurfaces(msg tea.Msg) tea.Cmd {
 		return nil
 	case agentStartedMsg, TurnStartedMsg, HistoryChangedMsg, SessionClearedMsg, ForeignMessageMsg, PeerDraftMsg,
 		StateRefreshMsg, AmbientNoticeMsg, GoalProgressMsg, HookStatusMsg,
-		agentStreamChunkMsg, agentReasoningMsg, agentRetractMsg, agentNoticeMsg, agentUserNoteMsg,
+		agentStreamChunkMsg, agentReasoningMsg, agentRetractMsg, agentNoticeMsg, agentUsageLimitWaitMsg, agentUserNoteMsg,
 		agentImagesMsg, agentToolStartMsg, agentToolUpdateMsg, agentToolEndMsg, agentTurnDoneMsg, agentErrorMsg,
 		SubagentEventMsg, tea.FocusMsg, tea.BlurMsg, recapDueMsg, RecapMsg:
 		return nil
@@ -660,6 +660,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.takeBack = msg.TakeBack
 		}
 		s.openTurn(msg.Events)
+		s.waitingForUsageLimit = msg.WaitingForUsageLimit
 		if !msg.StartedAt.IsZero() {
 			s.turnStart = msg.StartedAt
 		}
@@ -779,6 +780,14 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		s.unread = nil
+		return m, readNextAgentEvent(s.events, msg.Session)
+
+	case agentUsageLimitWaitMsg:
+		s := m.session(msg.Session)
+		if s == nil || s.events == nil {
+			return m, nil
+		}
+		s.waitingForUsageLimit = msg.Waiting
 		return m, readNextAgentEvent(s.events, msg.Session)
 
 	case agentNoticeMsg:

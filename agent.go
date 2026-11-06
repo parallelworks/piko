@@ -220,8 +220,9 @@ type Agent struct {
 	endNamingLife context.CancelFunc
 	naming        sync.WaitGroup
 
-	turnMu   sync.Mutex
-	turnDone chan struct{} // closed when the active turn goroutine exits; gates the next turn
+	claudeAccountSwitchMu sync.Mutex
+	turnMu                sync.Mutex
+	turnDone              chan struct{} // closed when the active turn goroutine exits; gates the next turn
 	// pasteMu serializes paste numbering, so two windows pasting at once never
 	// claim the same number.
 	pasteMu sync.Mutex
@@ -1783,12 +1784,21 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 }
 
 // waitOutUsageLimit shows the usage-limit notice and sleeps until resumeAt.
-func waitOutUsageLimit(ctx context.Context, emit turnEmitter, cause error, resumeAt time.Time, wait time.Duration) error {
+func waitOutUsageLimit(ctx context.Context, emit turnEmitter, cause error, resumeAt time.Time, wait time.Duration, keepWaiting ...func() bool) error {
+	if emit.onUsageLimit != nil {
+		emit.onUsageLimit(resumeAt)
+		defer emit.onUsageLimit(time.Time{})
+	}
 	emit.warning(fmt.Sprintf("\nUsage limit reached (%v).\nResuming at %s (in about %s). Stop the turn to cancel.\n\n", cause, resumeAt.Format(usageLimitTimeLayout), formatLimitWait(wait)))
 	// A delegated turn's stall watchdog would otherwise read the wait as a stall.
 	return waitForUsageLimit(ctx, resumeAt, func() bool {
 		if emit.onProgress != nil {
 			emit.onProgress()
+		}
+		for _, check := range keepWaiting {
+			if !check() {
+				return false
+			}
 		}
 		return true
 	})
@@ -1855,7 +1865,8 @@ type turnEmitter struct {
 	onNotice func(string)
 	// onWarning carries notices the TUI renders in the warning style; unset
 	// falls back onto onNotice.
-	onWarning func(string)
+	onWarning    func(string)
+	onUsageLimit func(time.Time)
 	// onRetract takes back text already handed to the surface and reports
 	// whether it is gone. Unset means the text cannot be taken back — piped
 	// stdout — so an interrupted response is preserved rather than replayed.
@@ -3234,6 +3245,8 @@ var applyHeldSettings = (*Agent).applyTurnSettings
 // so a turn chained behind it starts on the new settings. The slot closes under
 // turnMu, so a hold either lands before the last drain or sees the turn over.
 func (a *Agent) releaseTurnSlot(done chan struct{}) {
+	a.claudeAccountSwitchMu.Lock()
+	defer a.claudeAccountSwitchMu.Unlock()
 	for {
 		a.turnMu.Lock()
 		p := a.held
@@ -4471,6 +4484,13 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 			},
 			onWarning: func(warning string) {
 				send(AgentStreamEvent{Type: "warning", Content: warning})
+			},
+			onUsageLimit: func(resumeAt time.Time) {
+				content := ""
+				if !resumeAt.IsZero() {
+					content = "Waiting for usage limit reset"
+				}
+				send(AgentStreamEvent{Type: serverapi.EventUsageLimitWait, Content: content})
 			},
 			onToolStart: func(name, args, callID string) {
 				// Resolved here, not in the TUI: the event only has to reach a buffered

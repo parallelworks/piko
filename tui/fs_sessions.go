@@ -26,18 +26,19 @@ type agentSession struct {
 	decided   map[string]bool
 	collapse  collapseChoices // the user's expand/collapse choices, by tool-call ordinal
 
-	events        <-chan any
-	cancelTurn    context.CancelFunc
-	command       *userItem // the echo of a command holding the turn slot while its round trip runs
-	compaction    *compactItem
-	compactCancel context.CancelFunc
-	shell         *shellRun
-	turnStart     time.Time
-	requestStart  time.Time
-	turnWord      string // status word for the current turn, picked once at turn start
-	queued        []string
-	draft         string // composer text typed while this session was viewed
-	lastSent      string // this session's most recent submission, restored when its turn fails before a reply
+	events               <-chan any
+	cancelTurn           context.CancelFunc
+	command              *userItem // the echo of a command holding the turn slot while its round trip runs
+	compaction           *compactItem
+	compactCancel        context.CancelFunc
+	shell                *shellRun
+	turnStart            time.Time
+	requestStart         time.Time
+	turnWord             string // status word for the current turn, picked once at turn start
+	waitingForUsageLimit bool
+	queued               []string
+	draft                string // composer text typed while this session was viewed
+	lastSent             string // this session's most recent submission, restored when its turn fails before a reply
 
 	// takeBack stops a turn this window started as cancelTurn does, and hands its prompt back.
 	takeBack context.CancelFunc
@@ -234,6 +235,7 @@ func (s *agentSession) beginOwnTurn(parent context.Context) context.Context {
 
 func (s *agentSession) openTurn(events <-chan any) {
 	s.events = events
+	s.waitingForUsageLimit = false
 	s.turnStart = time.Now()
 	s.taskRunning = false
 	s.failed = false
@@ -281,6 +283,7 @@ func (s *agentSession) endTurn() {
 	s.takeBack = nil
 	s.unread = nil
 	s.events = nil
+	s.waitingForUsageLimit = false
 	s.command = nil
 	s.turnStart = time.Time{}
 	s.pausedGoal = false

@@ -46,7 +46,7 @@ var staticActivityGlyph = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).R
 // word, elapsed seconds, ↑/↓ token counts, and an interrupt hint. When
 // reduceMotion is set the spinner frame is a static glyph instead of the
 // animated one.
-func renderActivity(spinner string, reduceMotion bool, start time.Time, word string, in, out int64, queued int, interruptKey string) string {
+func renderActivity(spinner string, reduceMotion bool, start time.Time, word string, in, out int64, queued int, interruptKey string, waitingForUsageLimit bool) string {
 	if word == "" {
 		word = activityWords[0]
 	}
@@ -54,6 +54,10 @@ func renderActivity(spinner string, reduceMotion bool, start time.Time, word str
 		spinner = staticActivityGlyph
 	}
 	line := spinner + activityStyle.Render(word) + activityStyle.Render("…")
+	if waitingForUsageLimit {
+		line = warnStyle.Render("⏸ Waiting for usage limit reset")
+		start, in, out = time.Time{}, 0, 0
+	}
 	var meta []string
 	if !start.IsZero() {
 		meta = append(meta, time.Since(start).Truncate(time.Second).String())

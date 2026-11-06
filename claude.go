@@ -363,6 +363,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 			a.turnHitLimit = true
 			emit.notice(stepLimitNotice(a.maxTurns))
 		}
+		requestAccount := a.ClaudeAccount()
 		text, again, err := a.runClaudeExchange(ctx, userMessage, emit, forceRebuild, compaction)
 		output.WriteString(text)
 		if reason := a.stopAtTokenBudget(work, emit); reason != "" {
@@ -393,15 +394,28 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		}
 		// As natively, a caller that caps its retries fails at a usage limit rather than waiting it out.
 		if limited, ok := errors.AsType[*claudeUsageLimitError](err); ok && ctx.Err() == nil && a.maxRetries == 0 {
+			switched := false
+			keepWaiting := func() bool {
+				a.applyHeldClaudeAccount()
+				switched = !sameClaudeAccount(requestAccount, a.syncClaudeAccount())
+				return !switched
+			}
+			keepWaiting()
 			wait := time.Until(limited.resetsAt)
 			// Claude does not retry a spent window itself, so even a short wait is waited out here.
-			if wait <= maxUsageLimitWait && limitWaits < maxUsageLimitWaits {
-				limitWaits++
-				if waitErr := waitOutUsageLimit(ctx, emit, limited.err, limited.resetsAt, wait); waitErr != nil {
-					return output.String(), waitErr
+			if switched || wait <= maxUsageLimitWait && limitWaits < maxUsageLimitWaits {
+				if !switched {
+					limitWaits++
+					if waitErr := waitOutUsageLimit(ctx, emit, limited.err, limited.resetsAt, wait, keepWaiting); waitErr != nil {
+						return output.String(), waitErr
+					}
 				}
 				if !a.promptDropped {
-					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder("PW waited for the Claude usage limit to reset. Continue the existing task.")})
+					reminder := "PW waited for the Claude usage limit to reset. Continue the existing task."
+					if switched {
+						reminder = "The user switched Claude accounts while the turn waited. Continue the existing task."
+					}
+					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(reminder)})
 					userMessage = nil
 				}
 				forceRebuild = true
