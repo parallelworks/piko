@@ -2,14 +2,14 @@ package tui
 
 import (
 	"strings"
-	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
 )
 
 const (
 	sgrReset    = "\x1b[0m"
-	reverseOn   = "\x1b[7m"  // current search match / active selection
+	reverseOn   = "\x1b[7m" // current search match / transcript selection
+	selectionOn = "\x1b[97;48;2;25;80;122m"
 	underlineOn = "\x1b[4m"  // other (non-current) search matches
 	slashCmdOn  = "\x1b[94m" // slash command name, the palette's color 12
 )
@@ -64,13 +64,8 @@ func highlightRanges(styled string, ranges [][2]int, on string, keepInner bool) 
 			i += n
 			continue
 		}
-		r, size := utf8.DecodeRuneInString(styled[i:])
-		if r == utf8.RuneError && size <= 1 {
-			emit(styled[i:i+1], 1)
-			i++
-			continue
-		}
-		emit(styled[i:i+size], max(ansi.StringWidth(string(r)), 0))
+		segment, width, size, _ := ansi.DecodeSequence(styled[i:], ansi.NormalState, nil)
+		emit(segment, width)
 		i += size
 	}
 	if inHi {
@@ -107,7 +102,7 @@ func paintBackground(styled, bg string, width int) string {
 }
 
 // paintSelection's colOff skips a prompt prefix: 0 for the transcript, inputPromptWidth for input.
-func paintSelection(lines []string, a, b cell, colOff int, widthAt func(row int) int) {
+func paintSelection(lines []string, a, b cell, colOff int, on string, widthAt func(row int) int) {
 	a, b = orderCells(a, b)
 	for row := max(a.row, 0); row <= b.row && row < len(lines); row++ {
 		start, end := colOff, widthAt(row)
@@ -118,7 +113,7 @@ func paintSelection(lines []string, a, b cell, colOff int, widthAt func(row int)
 			end = min(b.col+colOff, widthAt(row))
 		}
 		if end > start {
-			lines[row] = highlightRanges(lines[row], [][2]int{{start, end}}, reverseOn, false)
+			lines[row] = highlightRanges(lines[row], [][2]int{{start, end}}, on, false)
 		}
 	}
 }

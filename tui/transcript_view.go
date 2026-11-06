@@ -407,7 +407,7 @@ func (t *transcriptView) applyOverlays() {
 	}
 
 	if t.sel.shown {
-		paintSelection(out, t.sel.anchor, t.sel.cursor, 0, func(row int) int {
+		paintSelection(out, t.sel.anchor, t.sel.cursor, 0, reverseOn, func(row int) int {
 			return ansi.StringWidth(t.plainLines[row])
 		})
 	}

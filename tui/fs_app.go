@@ -502,7 +502,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if shouldCollapsePaste(msg.text) {
 				return m.pasteText(msg.text)
 			}
-			m.composer.textarea.InsertString(msg.text)
+			m.composer.insertText(msg.text)
 			m.composer.enterShellMode()
 			m.composer.noteBufferEdited()
 			m.refreshCompletions()

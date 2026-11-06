@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
@@ -51,7 +52,7 @@ func (c *composer) attachPastedText(r AgentRunner, content string) (tea.Cmd, err
 		c.uploads = map[string]bool{}
 	}
 	c.uploads[standIn] = true
-	c.textarea.InsertString(standIn + " ")
+	c.insertText(standIn + " ")
 	c.noteBufferEdited()
 	return func() tea.Msg {
 		saved, err := r.SaveTextAttachment(content)
@@ -91,6 +92,20 @@ func (c *composer) replaceInInput(old, new string) bool {
 		return false
 	}
 	cursor := c.cursorOffset()
+	start, end, selected := c.textarea.Selection()
+	selectionStart, selectionEnd := 0, 0
+	reverse := false
+	if selected {
+		selectionStart = inputPositionOffset(value, start)
+		selectionEnd = inputPositionOffset(value, end)
+		reverse = cursor == selectionStart
+		selected = (reverse || cursor == selectionEnd) && (selectionEnd <= at || selectionStart >= at+len(old))
+		if selected && selectionStart >= at+len(old) {
+			delta := len(new) - len(old)
+			selectionStart += delta
+			selectionEnd += delta
+		}
+	}
 	before, after := value[:cursor], value[cursor:]
 	switch {
 	case at+len(old) <= cursor:
@@ -104,7 +119,55 @@ func (c *composer) replaceInInput(old, new string) bool {
 	c.textarea.SetValue(after)
 	c.textarea.MoveToBegin()
 	c.textarea.InsertString(before)
+	c.sel.clear()
+	if selected {
+		value = c.textarea.Value()
+		start = inputOffsetPosition(value, selectionStart)
+		end = inputOffsetPosition(value, selectionEnd)
+		if reverse {
+			start, end = end, start
+		}
+		startX, startY := c.selectionCoordinates(value, start)
+		endX, endY := c.selectionCoordinates(value, end)
+		c.textarea.BeginSelection(startX, startY)
+		c.textarea.ExtendSelection(endX, endY)
+		c.textarea.EndSelection()
+		c.textarea, _ = c.textarea.Update(nil)
+	}
 	return true
+}
+
+func inputPositionOffset(value string, pos textarea.Position) int {
+	lines := strings.Split(value, "\n")
+	offset := 0
+	for _, line := range lines[:pos.Row] {
+		offset += len(line) + 1
+	}
+	return offset + len(string([]rune(lines[pos.Row])[:pos.Col]))
+}
+
+func inputOffsetPosition(value string, offset int) textarea.Position {
+	before := value[:offset]
+	row := strings.Count(before, "\n")
+	return textarea.Position{Row: row, Col: len([]rune(before[strings.LastIndexByte(before, '\n')+1:]))}
+}
+
+func (c *composer) selectionCoordinates(value string, pos textarea.Position) (int, int) {
+	offset := c.textarea.ScrollYOffset()
+	lo, hi := 0, len([]rune(value))+1
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		p := c.textarea.PositionAt(inputPromptWidth, mid-offset)
+		if p.Row < pos.Row || (p.Row == pos.Row && p.Col <= pos.Col) {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	y := lo - offset
+	p := c.textarea.PositionAt(inputPromptWidth, y)
+	line := []rune(strings.Split(value, "\n")[pos.Row])
+	return inputPromptWidth + runeCols(string(line[p.Col:pos.Col])), y
 }
 
 // cursorOffset is the cursor's byte offset into the input's value.

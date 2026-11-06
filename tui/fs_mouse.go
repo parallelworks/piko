@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/parallelworks/core/cmd/cli/internal/browser"
 
@@ -86,7 +87,7 @@ func (s *selection) expandClick(lines []string) bool {
 		return false
 	}
 	line := strings.TrimRight(lines[s.anchor.row], " ")
-	start, end := 0, runeCols(line)
+	start, end := 0, ansi.StringWidth(line)
 	if s.clicks == 2 {
 		start, end = clickWordSpan(line, s.anchor.col)
 	}
@@ -98,7 +99,7 @@ func (s *selection) expandClick(lines []string) bool {
 	return true
 }
 
-// runeCols counts width rune by rune as sliceCols does; ansi.StringWidth measures a flag or ZWJ emoji narrower.
+// The textarea maps columns rune-by-rune, wider than a flag or ZWJ emoji is displayed.
 func runeCols(s string) int {
 	n := 0
 	for _, r := range s {
@@ -132,15 +133,18 @@ func classify(r rune) runeClass {
 // clickWordSpan returns the display columns [start,end) of the run of like characters at col.
 func clickWordSpan(line string, col int) (int, int) {
 	start, at, class, hit := 0, 0, runeClass(-1), false
-	for _, r := range line {
+	for len(line) > 0 {
+		segment, width, size, _ := ansi.DecodeSequence(line, ansi.NormalState, nil)
+		r, _ := utf8.DecodeRuneInString(segment)
 		if c := classify(r); c != class || c == classOther {
 			if hit {
 				break
 			}
 			start, class = at, c
 		}
-		at += ansi.StringWidth(string(r))
+		at += width
 		hit = hit || col < at
+		line = line[size:]
 	}
 	if !hit || class == classSpace {
 		return 0, 0
@@ -421,12 +425,13 @@ func sliceCols(s string, start, end int) string {
 	}
 	var b strings.Builder
 	col := 0
-	for _, r := range s {
-		w := max(ansi.StringWidth(string(r)), 0)
+	for len(s) > 0 {
+		segment, width, size, _ := ansi.DecodeSequence(s, ansi.NormalState, nil)
 		if col >= start && (end < 0 || col < end) {
-			b.WriteRune(r)
+			b.WriteString(segment)
 		}
-		col += w
+		col += width
+		s = s[size:]
 		if end >= 0 && col >= end {
 			break
 		}

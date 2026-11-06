@@ -363,7 +363,7 @@ func (m FSModel) highlightInputCommands(body string) string {
 	rows := strings.Split(body, "\n")
 	for i, row := range rows {
 		if ranges := slashTokenRanges(ansi.Strip(row), known); len(ranges) > 0 {
-			rows[i] = highlightRanges(row, ranges, slashCmdOn, true)
+			rows[i] = strings.ReplaceAll(highlightRanges(row, ranges, slashCmdOn, true), selectionOn+slashCmdOn, selectionOn)
 		}
 	}
 	return strings.Join(rows, "\n")

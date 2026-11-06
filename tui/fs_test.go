@@ -1164,8 +1164,8 @@ func TestFSInputDragSelectCopy(t *testing.T) {
 	}
 	motion, _ := m.Update(tea.MouseMotionMsg{X: inputPromptWidth + 3, Y: y, Button: tea.MouseLeft})
 	m = motion.(FSModel)
-	if !strings.Contains(m.View().Content, reverseOn) {
-		t.Error("input drag selection not highlighted")
+	if !strings.Contains(m.inputView(), selectionOn+"fix") {
+		t.Error("input drag selection not highlighted in blue")
 	}
 	rel, cmd := m.Update(tea.MouseReleaseMsg{X: inputPromptWidth + 3, Y: y, Button: tea.MouseLeft})
 	m = rel.(FSModel)
@@ -1208,7 +1208,7 @@ func TestFSInputSelectionSurvivesAGrowingReply(t *testing.T) {
 		next, _ := m.Update(msg)
 		m = next.(FSModel)
 	}
-	if !strings.Contains(m.inputView(), reverseOn+"fix") {
+	if !strings.Contains(m.inputView(), selectionOn+"fix") {
 		t.Fatal("a reply growing a line dropped the selection in the input box")
 	}
 }
@@ -1232,7 +1232,7 @@ func TestFSRecalledInputShowsNoOldSelection(t *testing.T) {
 	if m.composer.value() != "fix the bug" {
 		t.Fatalf("↑ recalled %q, want the sent message", m.composer.value())
 	}
-	if strings.Contains(m.inputView(), reverseOn+"fix") {
+	if strings.Contains(m.inputView(), selectionOn+"fix") {
 		t.Fatal("the recalled message showed the selection made before it was sent")
 	}
 }
@@ -1555,6 +1555,14 @@ func TestSliceColsWideRunes(t *testing.T) {
 	}
 	if got := sliceCols("abc", 1, -1); got != "bc" {
 		t.Errorf("sliceCols end<0 = %q, want bc", got)
+	}
+	for _, cluster := range []string{"👩‍💻", "🇺🇸", "👍🏽"} {
+		if got := sliceCols(cluster+"abc", 0, 2); got != cluster {
+			t.Errorf("sliceCols kept %q, want whole cluster %q", got, cluster)
+		}
+		if got := sliceCols(cluster+"abc", 2, -1); got != "abc" {
+			t.Errorf("sliceCols after %q = %q, want abc", cluster, got)
+		}
 	}
 }
 

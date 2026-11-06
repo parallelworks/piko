@@ -67,7 +67,7 @@ func (c *composer) attachImage(r AgentRunner, data []byte, mime string) error {
 	if err != nil {
 		return err
 	}
-	c.textarea.InsertString(placeholder + " ")
+	c.insertText(placeholder + " ")
 	c.noteBufferEdited()
 	return nil
 }

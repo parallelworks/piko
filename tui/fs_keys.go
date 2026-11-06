@@ -74,6 +74,10 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.requestExit()
 	}
 
+	if m.composerFocused() && (msg.String() == "left" || msg.String() == "right") && m.composer.collapseSelection(msg.String() == "right") {
+		return m, nil
+	}
+
 	_, accountCompletion := claudeAccountQuery(m.composer.value())
 	accountCompletion = accountCompletion && !m.composer.shell && !m.composer.browsingHistory() && m.composer.value() != m.composer.paletteDismissedFor
 	if m.paletteActive() || (accountCompletion && msg.String() == "esc") {
@@ -261,15 +265,15 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m.openAgentCenter()
 		}
 	case "backspace":
-		if m.composer.leaveShellMode() {
+		if !m.composer.textarea.HasSelection() && m.composer.leaveShellMode() {
 			return m, nil
 		}
 	case "up":
-		if m.recallQueuedToInput() || m.composer.historyPrev() {
+		if !m.composer.textarea.HasSelection() && (m.recallQueuedToInput() || m.composer.historyPrev()) {
 			return m, nil
 		}
 	case "down":
-		if m.composer.historyNext() || m.enterAgentList() {
+		if !m.composer.textarea.HasSelection() && (m.composer.historyNext() || m.enterAgentList()) {
 			return m, nil
 		}
 	}
@@ -381,6 +385,7 @@ func (m FSModel) applySurfaceResult(res surfaceResult, cmd tea.Cmd) (tea.Model, 
 // typeIntoComposer focuses first, as a key that just left the agent list is typed in the same update.
 func (m *FSModel) typeIntoComposer(msg tea.Msg) tea.Cmd {
 	m.composer.setFocus(m.composerFocused())
+	m.composer.sel.clear()
 	var cmd tea.Cmd
 	m.composer.textarea, cmd = m.composer.textarea.Update(msg)
 	m.composer.enterShellMode()

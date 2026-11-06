@@ -57,6 +57,8 @@ func newTextarea(minHeight, maxHeight int) textarea.Model {
 	styles.Focused.CursorLine = styles.Focused.CursorLine.UnsetBackground()
 	styles.Blurred.CursorLine, styles.Blurred.Text = dimStyle, dimStyle
 	styles.Focused.Placeholder, styles.Blurred.Placeholder = dimStyle, dimStyle
+	styles.Focused.Selection = lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Background(lipgloss.Color("#19507a"))
+	styles.Blurred.Selection = styles.Focused.Selection
 	styles.Focused.Prompt, styles.Blurred.Prompt = plainStyle, plainStyle
 	styles.Cursor.Color = nil
 	ta.SetStyles(styles)
@@ -583,11 +585,44 @@ func (c *composer) insertEmojiSelection() {
 	c.emojiPicker.resetTop()
 }
 
-func (c *composer) pressSelection(at cell) { c.sel.press(at) }
+func (c *composer) pressSelection(at cell) {
+	c.textarea.ClearSelection()
+	c.sel.press(at)
+}
 
 func (c *composer) dragSelection(at cell) { c.sel.drag(at) }
 
-func (c *composer) clearSelection() { c.sel.clear() }
+func (c *composer) clearSelection() {
+	c.sel.clear()
+	c.textarea.ClearSelection()
+}
+
+func (c *composer) insertText(text string) {
+	c.sel.clear()
+	c.textarea.DeleteSelection()
+	c.textarea.InsertString(text)
+	c.textarea, _ = c.textarea.Update(nil)
+}
+
+func (c *composer) collapseSelection(right bool) bool {
+	start, end, ok := c.textarea.Selection()
+	if !ok {
+		return false
+	}
+	pos := start
+	if right {
+		pos = end
+	}
+	c.clearSelection()
+	c.textarea.MoveToBegin()
+	for c.textarea.Line() < pos.Row {
+		c.textarea.CursorEnd()
+		c.textarea.CursorDown()
+	}
+	c.textarea.SetCursorColumn(pos.Col)
+	c.textarea, _ = c.textarea.Update(nil)
+	return true
+}
 
 // releaseSelection ends a drag: a bare click places the caret, and a drag returns the text it copies.
 func (c *composer) releaseSelection() string {
@@ -600,35 +635,42 @@ func (c *composer) releaseSelection() string {
 	}
 	c.sel.shown = true
 	c.sel.text = selectionTextLines(lines, c.sel.anchor, c.sel.cursor)
-	return c.sel.text
+	c.textarea.BeginSelection(inputSelectionColumn(lines, c.sel.anchor), c.sel.anchor.row)
+	c.textarea.ExtendSelection(inputSelectionColumn(lines, c.sel.cursor), c.sel.cursor.row)
+	c.textarea.EndSelection()
+	return c.textarea.SelectedText()
 }
 
 func (c composer) highlightSelection(body string) string {
+	if c.textarea.HasSelection() {
+		return body
+	}
 	a, b := orderCells(c.sel.anchor, c.sel.cursor)
 	// An edit since selecting makes the highlight stale; mid-drag its text is not set yet.
 	if !c.sel.dragging && selectionTextLines(c.contentLines(), a, b) != c.sel.text {
 		return body
 	}
 	rows := strings.Split(body, "\n")
-	paintSelection(rows, a, b, inputPromptWidth, func(row int) int {
+	paintSelection(rows, a, b, inputPromptWidth, selectionOn, func(row int) int {
 		return ansi.StringWidth(ansi.Strip(rows[row]))
 	})
 	return strings.Join(rows, "\n")
 }
 
-// moveCaretTo walks rows from the top: the textarea has no absolute row seek.
+// The textarea maps columns rune-by-rune rather than by grapheme width.
+func inputSelectionColumn(lines []string, at cell) int {
+	col := at.col
+	if at.row >= 0 && at.row < len(lines) {
+		prefix := ansi.Truncate(lines[at.row], col, "")
+		col += runeCols(prefix) - ansi.StringWidth(prefix)
+	}
+	return inputPromptWidth + col
+}
+
 func (c *composer) moveCaretTo(at cell) {
-	lines := c.contentLines()
-	if at.row < 0 || at.row >= len(lines) {
-		return
-	}
-	target := c.textarea.ScrollYOffset() + at.row
-	c.textarea.MoveToBegin()
-	for range target {
-		c.textarea.CursorDown()
-	}
-	info := c.textarea.LineInfo()
-	c.textarea.SetCursorColumn(info.StartColumn + len([]rune(sliceCols(lines[at.row], 0, at.col))))
+	c.textarea.BeginSelection(inputSelectionColumn(c.contentLines(), at), at.row)
+	c.textarea.EndSelection()
+	c.textarea, _ = c.textarea.Update(nil)
 }
 
 // contentLines strips the prompt prefix and padding so selection columns hit typed text.
