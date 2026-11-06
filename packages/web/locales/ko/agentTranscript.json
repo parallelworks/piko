@@ -5,6 +5,8 @@
     "failed": "실패",
     "failedWith": "실패: {reason}",
     "callGroup": "{tool} {count}회 실행",
+    "editGroup": "{count, plural, other {#건 편집}}",
+    "writeGroup": "파일 {count, plural, other {#개}} 작성",
     "failedCount": "{count}개 실패",
     "interrupted": "중단됨",
     "noOutput": "(출력 없음)",

@@ -5,6 +5,8 @@
     "failed": "失敗",
     "failedWith": "失敗: {reason}",
     "callGroup": "{tool} を {count} 回実行",
+    "editGroup": "{count, plural, other {# 件の編集を実行}}",
+    "writeGroup": "{count, plural, other {# ファイルを書き込み}}",
     "failedCount": "{count} 件失敗",
     "interrupted": "中断",
     "noOutput": "（出力なし）",

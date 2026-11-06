@@ -5,6 +5,8 @@
     "failed": "Failed",
     "failedWith": "Failed: {reason}",
     "callGroup": "Ran {tool} {count, plural, one {# time} other {# times}}",
+    "editGroup": "Made {count, plural, one {# edit} other {# edits}}",
+    "writeGroup": "Wrote {count, plural, one {# file} other {# files}}",
     "failedCount": "{count} failed",
     "interrupted": "Interrupted",
     "noOutput": "(no output)",

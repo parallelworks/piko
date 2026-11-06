@@ -5,6 +5,8 @@
     "failed": "失败",
     "failedWith": "失败：{reason}",
     "callGroup": "运行了 {tool} {count} 次",
+    "editGroup": "进行了 {count, plural, other {# 次编辑}}",
+    "writeGroup": "写入了 {count, plural, other {# 个文件}}",
     "failedCount": "{count} 个失败",
     "interrupted": "已中断",
     "noOutput": "（无输出）",
