@@ -105,6 +105,94 @@ func TestFSEmojiPickerCompletesShortcode(t *testing.T) {
 	}
 }
 
+func TestFSEmojiClosingColonCompletesExactShortcode(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{":eyes:", "👀"},
+		{"look :eyes:", "look 👀"},
+		{"look\n:eyes:", "look\n👀"},
+		{":EYES:", "👀"},
+		{":x:", "❌"},
+		{":+1:", "👍"},
+		{":woman_technologist:", "👩‍💻"},
+		{":eyes:, please", "👀, please"},
+		{":eyes: :heart:", "👀 ❤️"},
+		{":ey:", ":ey:"},
+		{":notanemoji:", ":notanemoji:"},
+		{"note:", "note:"},
+		{"https://example.com/:eyes:", "https://example.com/:eyes:"},
+		{"!echo :eyes:", "!echo :eyes:"},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+			m = sizedFS(t, m, 80, 20)
+			m = fsTypeText(t, m, tc.input)
+			if got := m.composer.value(); got != tc.want {
+				t.Errorf("input = %q, want %q", got, tc.want)
+			}
+			if m.emojiPickerActive() {
+				t.Error("picker stayed open after the closing colon")
+			}
+			requirePhase(t, m, phaseIdle)
+		})
+	}
+}
+
+func TestFSEmojiClosingColonIgnoresPickerSelection(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 20)
+	m = fsTypeText(t, m, ":eyes")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	if m.composer.emojiMatches[m.composer.emojiPicker.cursor].name == "eyes" {
+		t.Fatal("test needs a different shortcode selected")
+	}
+	m = fsTypeText(t, m, ":")
+	if got := m.composer.textarea.Value(); got != "👀" {
+		t.Errorf("input = %q, want 👀", got)
+	}
+}
+
+func TestFSEmojiClosingColonPreservesTextAroundCaret(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 20)
+	m = paste(t, m, ":eyes:\n你好 :eyes later\nnext line")
+	m.composer.textarea.MoveToBegin()
+	m.composer.textarea.CursorDown()
+	m.composer.textarea.SetCursorColumn(len([]rune("你好 :eyes")))
+	m = fsTypeText(t, m, ":!")
+	if got, want := m.composer.textarea.Value(), ":eyes:\n你好 👀! later\nnext line"; got != want {
+		t.Errorf("input = %q, want %q", got, want)
+	}
+}
+
+func TestFSEmojiClosingColonEditsRecalledHistory(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 20)
+	m.composer.inputHistory = []InputEntry{{Text: ":eyes"}}
+	m.composer.historyIdx = len(m.composer.inputHistory)
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
+	m = fsTypeText(t, m, ":")
+	if got := m.composer.textarea.Value(); got != "👀" {
+		t.Errorf("input = %q, want 👀", got)
+	}
+	if got := m.composer.inputHistory[0].Text; got != ":eyes" {
+		t.Errorf("history = %q, want :eyes", got)
+	}
+}
+
+func TestFSEmojiPastedShortcodeStaysLiteral(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 20)
+	m = paste(t, m, ":eyes:")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyLeft})
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyRight})
+	if got := m.composer.textarea.Value(); got != ":eyes:" {
+		t.Errorf("input = %q, want :eyes:", got)
+	}
+}
+
 // The picker only opens once enough of a shortcode is typed, so an ordinary
 // colon in prose leaves the composer alone.
 func TestFSEmojiPickerStaysShutForProse(t *testing.T) {

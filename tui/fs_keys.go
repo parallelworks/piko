@@ -286,6 +286,9 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.composer.historyIdx = len(m.composer.inputHistory)
 		m.composer.historyDraft = ""
 	}
+	if msg.Text == ":" {
+		m.composer.completeEmojiShortcode()
+	}
 	m.composer.absorbDroppedImages(m.agent)
 	m.refreshCompletions()
 	if nm, c := m.maybeStartAuthPromptFromInput(); c != nil {

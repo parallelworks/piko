@@ -548,6 +548,26 @@ func (c composer) emojiPickerTyping() bool {
 	return !c.shell && !c.browsingHistory() && ok && len(c.emojiMatches) > 0
 }
 
+func (c *composer) completeEmojiShortcode() {
+	if c.shell {
+		return
+	}
+	value := c.textarea.Value()
+	cursor := c.cursorOffset()
+	before := value[:cursor]
+	start := strings.LastIndexAny(before, " \t\n") + 1
+	word := before[start:]
+	if len(word) < 3 || word[0] != ':' || word[len(word)-1] != ':' {
+		return
+	}
+	for _, e := range emojiTable() {
+		if strings.EqualFold(word[1:len(word)-1], e.name) {
+			c.replaceInInput(before, value[:start]+e.glyph)
+			return
+		}
+	}
+}
+
 func (c *composer) insertEmojiSelection() {
 	if c.emojiPicker.cursor >= len(c.emojiMatches) {
 		return
