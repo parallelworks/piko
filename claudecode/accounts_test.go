@@ -46,7 +46,7 @@ func TestAccountProfilesIsolateCredentialsWithoutChangingTheProcess(t *testing.T
 	if err != nil || !slices.Equal(names, []string{"default", "giraffesyo@pw", "giraffesyo@pw.example", "personal", "personal.backup", "work"}) {
 		t.Fatalf("accounts=%v %v", names, err)
 	}
-	for _, name := range []string{"../work", "/tmp/work", "a/b", `a\b`, "a/../work", "a b", ".", "..", "a\x00b", "a\nb", strings.Repeat("a", 65)} {
+	for _, name := range []string{"../work", "/tmp/work", "a/b", `a\b`, "a/../work", "a b", ".", "..", "work.lock", "a\x00b", "a\nb", strings.Repeat("a", 65)} {
 		if _, err := AccountConfig(name, true); err == nil {
 			t.Fatalf("accepted account name %q", name)
 		}
@@ -54,6 +54,27 @@ func TestAccountProfilesIsolateCredentialsWithoutChangingTheProcess(t *testing.T
 	if _, err := AccountConfig("missing", false); err == nil {
 		t.Fatal("missing profile silently fell back")
 	}
+}
+
+func TestAccountsExcludesLockDirectories(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	root := filepath.Join(home, ".config", "pw", "claude-code", "accounts")
+	for _, name := range []string{"work", "work.lock", "orphan.lock", "personal.backup"} {
+		require.NoError(t, os.MkdirAll(filepath.Join(root, name), 0700))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(root, "work.lock", ".claude.json"), nil, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "file"), nil, 0600))
+	_, err := AccountConfig("new.lock", true)
+	require.ErrorIs(t, err, ErrInvalidAccountName)
+	require.NoDirExists(t, filepath.Join(root, "new.lock"))
+	_, err = AccountConfig("work.lock", false)
+	require.ErrorIs(t, err, ErrInvalidAccountName)
+
+	names, err := Accounts()
+	require.NoError(t, err)
+	require.Equal(t, []string{"default", "personal.backup", "work"}, names)
 }
 
 func TestExplicitTranscriptResumeKeepsItsSourceAcrossProfiles(t *testing.T) {

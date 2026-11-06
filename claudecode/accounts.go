@@ -18,7 +18,7 @@ import (
 
 var (
 	ErrDefaultAccount     = errors.New("default is your existing Claude login; sign out with `claude auth logout`")
-	ErrInvalidAccountName = errors.New("account names must contain 1–64 letters, numbers, dots, @, hyphens or underscores, and cannot be . or ..")
+	ErrInvalidAccountName = errors.New("account names must contain 1–64 letters, numbers, dots, @, hyphens or underscores, cannot be . or .., and cannot end in .lock")
 	ErrSignOutFailed      = errors.New("Claude Code did not sign the account out")
 )
 
@@ -38,7 +38,7 @@ func accountDirectory(name string) (string, error) {
 	if name == "" || name == "default" {
 		return "", errors.New("default uses your existing Claude login")
 	}
-	if len(name) > 64 || name == "." || name == ".." || strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.@") != "" {
+	if len(name) > 64 || name == "." || name == ".." || strings.HasSuffix(name, ".lock") || strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.@") != "" {
 		return "", ErrInvalidAccountName
 	}
 	return paths.ConfigPath("claude-code", "accounts", name)
