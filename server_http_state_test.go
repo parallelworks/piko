@@ -81,6 +81,20 @@ func TestHeldTurnSettingsApplyBeforeTheNextTurnRuns(t *testing.T) {
 	}
 }
 
+// A slash turn cancelled while it expanded leaves nothing for the next prompt to be labelled or credited with.
+func TestCancelledTurnDropsItsSlashInvocation(t *testing.T) {
+	ls := newSettingsTestSession(t)
+	ls.agent.notePendingCommand("deploy", "prod")
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if ch := ls.beginTurnStream(cancelled, "Deploy prod with care.", nil, nil); ch != nil {
+		t.Fatal("a cancelled turn must not start")
+	}
+	if pc, pending := ls.agent.takePendingCommand(); pending {
+		t.Fatalf("the cancelled turn's /%s is still pending for the next prompt", pc.name)
+	}
+}
+
 func TestSettingsApplyAtOnceOutsideATurn(t *testing.T) {
 	ls := newSettingsTestSession(t)
 	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Model: new("o:p/idle"), Effort: new("low")}, false); err != nil {

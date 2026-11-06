@@ -1954,7 +1954,6 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 		return "", err
 	}
 	a.nameSession(ctx, prepared.typed)
-	userPrompt = prepared.prompt
 	continuation := prepared.continuation
 	if continuation && delivered == 0 {
 		return "", nil
@@ -1969,7 +1968,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 	turnStart := len(a.messages)
 	a.messagesMu.Unlock()
 	if !continuation && a.depth == 0 {
-		a.checkpoints.startTurn(emit, userPrompt, turnStart, messageId(userMsg), a.skillRuntime.ActiveRecords(), a.retained.nextOrder())
+		a.checkpoints.startTurn(emit, prepared.rewindLabel(), prepared.rewindExpanded(), turnStart, messageId(userMsg), a.skillRuntime.ActiveRecords(), a.retained.nextOrder())
 		defer a.checkpoints.end()
 	}
 	stageUserMessage := func() {
@@ -5038,9 +5037,14 @@ func (a *Agent) Rewind(_ context.Context, checkpointID string, mode serverapi.Re
 	a.messagesMu.Unlock()
 
 	retainedOrder := a.checkpoints.retainedOrder(checkpointID)
+	expanded := a.checkpoints.expanded(checkpointID)
 	newMessages, activations, prompt, restored, err := a.checkpoints.rewind(checkpointID, mode, messages)
 	if err != nil {
 		return serverapi.RewindResponse{}, err
+	}
+	// A command renamed or removed since its turn would no longer run; what it sent still does.
+	if expanded != "" && !a.slashInvocationResolves(prompt) {
+		prompt = expanded
 	}
 	if mode == serverapi.RewindConversation || mode == serverapi.RewindCodeAndConversation {
 		a.replaceMessages(newMessages, activations)
@@ -5964,6 +5968,25 @@ func (a *Agent) SlashPromptNames() []string {
 	}
 	names := slices.Sorted(maps.Keys(set))
 	return names
+}
+
+// slashInvocationResolves reports whether text is a slash command that would still expand if sent now.
+func (a *Agent) slashInvocationResolves(text string) bool {
+	name, _, ok := serverapi.SplitSlashInvocation(text)
+	if !ok {
+		return false
+	}
+	if strings.HasPrefix(name, "mcp__") {
+		_, found := a.findMCPPrompt(name)
+		return found
+	}
+	if !a.HasSlashPrompt(name) {
+		return false
+	}
+	if s, ok := a.skillsSnapshot()[name]; ok {
+		return !s.Disabled && s.UserInvocable
+	}
+	return true
 }
 
 // HasSlashPrompt reports whether /name expands into a directive for the model —

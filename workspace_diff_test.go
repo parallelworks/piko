@@ -40,7 +40,7 @@ func setFiles(t *testing.T, workspace string, files map[string]string) {
 // startDiffTurn begins a checkpointed turn and writes files as the edit tools do, leaving it open.
 func startDiffTurn(t *testing.T, store *checkpointStore, workspace, prompt string, files map[string]string) {
 	t.Helper()
-	if err := store.begin(prompt, 1, "", nil, 0); err != nil {
+	if err := store.begin(prompt, "", 1, "", nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	for name := range files {

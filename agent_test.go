@@ -4468,14 +4468,14 @@ func TestRewindFollowsCompaction(t *testing.T) {
 	a.checkpoints = newCheckpointStore(a.sessionId, a.workspace)
 	path := filepath.Join(a.workspace, "main.go")
 	require.NoError(t, os.WriteFile(path, []byte("before"), 0o600))
-	require.NoError(t, a.checkpoints.begin("first", 1, messageId(messages[1]), nil, 0))
+	require.NoError(t, a.checkpoints.begin("first", "", 1, messageId(messages[1]), nil, 0))
 	require.NoError(t, a.checkpoints.beforeWrite(path))
 	require.NoError(t, os.WriteFile(path, []byte("after"), 0o600))
 	a.checkpoints.end()
-	require.NoError(t, a.checkpoints.begin("second", 3, messageId(messages[3]), nil, 1))
+	require.NoError(t, a.checkpoints.begin("second", "", 3, messageId(messages[3]), nil, 1))
 	a.checkpoints.end()
 	last := len(messages) - 2
-	require.NoError(t, a.checkpoints.begin("latest", last, messageId(messages[last]), nil, 2))
+	require.NoError(t, a.checkpoints.begin("latest", "", last, messageId(messages[last]), nil, 2))
 	a.checkpoints.end()
 
 	_, compacted, err := a.compactConversation(t.Context(), "manual", "")

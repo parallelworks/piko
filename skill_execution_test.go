@@ -182,6 +182,19 @@ func TestForkedSkillRunsAsAFreshSubagent(t *testing.T) {
 	if !strings.Contains(main.text(), "/review runs as a subagent") || !strings.Contains(main.text(), "done") {
 		t.Errorf("turn prompt = %q, want the fork notice and the subagent's report", main.text())
 	}
+	// The subagent's report is not the user's words, to the transcript or to auto review.
+	if users := userItems(agent.ConversationHistory()); len(users) != 2 || users[1].Text != "/review auth.go" {
+		t.Errorf("history = %+v, want the forked turn as typed", users)
+	}
+	var words []string
+	for _, m := range agent.snapshotMessages() {
+		if m.Role == "user" {
+			words = append(words, userWords(m))
+		}
+	}
+	if len(words) != 2 || words[1] != "/review auth.go" {
+		t.Errorf("auto review reads %q as the user's words, want only the forked turn's invocation", words)
+	}
 	if active := agent.skillRuntime.ActiveRecords(); len(active) != 0 {
 		t.Errorf("forked skill activated in the main session: %+v", active)
 	}

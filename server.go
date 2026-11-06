@@ -1457,6 +1457,8 @@ type turnPrompt struct {
 	pastes     []sessionPaste
 	scheduleID string
 	wake       bool // the daemon started the turn to deliver background results
+	// label names a prompt expanded before its turn, carried with it so no other queued turn takes it.
+	label turnLabel
 }
 
 func newTurnId() string {
@@ -1534,6 +1536,8 @@ func (ls *liveSession) cancelScheduled(id string) {
 func (ls *liveSession) enqueueScheduled(id, text string, remote bool) bool {
 	p := turnPrompt{text: text, remote: remote, scheduleID: id}
 	if slashName, slashArgs, ok := serverapi.SplitSlashInvocation(text); ok && ls.agent != nil {
+		// Scheduled text may be the model's, so it labels the turn without counting as the user's words.
+		p.label = turnLabel{text: text}
 		p.resolve = func(ctx context.Context) string {
 			return ls.agent.ResolveScheduledPrompt(ctx, slashName, slashArgs, text)
 		}
@@ -1621,7 +1625,7 @@ func (ls *liveSession) resolveUserPrompt(ctx context.Context, text string, remot
 		if err != nil {
 			return turnPrompt{}, err
 		}
-		return turnPrompt{text: p, remote: remote}, nil
+		return turnPrompt{text: p, remote: remote, label: turnLabel{text: text, typed: true}}, nil
 	case plausibleSlashName(slashName):
 		if isReservedSlashName(slashName) {
 			return turnPrompt{}, invalid(problems.CommandUnavailable, "/%s is an interactive command and cannot be sent as a session message", slashName)
@@ -1864,10 +1868,14 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	// message as it was typed, at the moment the turn starts. Auto-wake
 	// continuations have no text and echo nothing.
 	if p.text != "" {
-		ls.emit(serverapi.StreamEvent{Type: serverapi.EventUserMessage, TurnId: p.turnId, Content: p.text, Pastes: resolvedPasteViews(pastes), Images: ls.agent.echoedImages.previews(p.images)})
+		shown := p.text
+		if p.label.typed {
+			shown = p.label.text
+		}
+		ls.emit(serverapi.StreamEvent{Type: serverapi.EventUserMessage, TurnId: p.turnId, Content: shown, Pastes: resolvedPasteViews(pastes), Images: ls.agent.echoedImages.previews(p.images)})
 	}
 	text, records := ls.agent.expandTurnPastes(p.value(ctx), pastes)
-	ch := ls.beginTurnStream(ctx, text, records, p.images)
+	ch := ls.beginTurnStream(withTurnLabel(ctx, p.label), text, records, p.images)
 	if ch == nil {
 		// Cancelled before the agent ran: watchers saw the turn start and need
 		// to see it end, or they show it running for good. A goal turn cancelled
@@ -1902,6 +1910,8 @@ func (ls *liveSession) beginTurnStream(ctx context.Context, text string, pastes 
 	ls.lockSettled()
 	defer ls.mu.Unlock()
 	if ls.closed || ctx.Err() != nil {
+		// Before the next turn starts, so its prompt does not inherit this one's slash invocation.
+		ls.agent.discardUnpreparedPrompt(text)
 		ls.turnCancel = nil
 		ls.turnId = ""
 		if !ls.closed && len(ls.queued) > 0 {

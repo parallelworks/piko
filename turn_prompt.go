@@ -1,8 +1,10 @@
 package code
 
 import (
+	"cmp"
 	"context"
 	"strings"
+	"sync/atomic"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -11,7 +13,11 @@ import (
 type preparedTurnPrompt struct {
 	prompt string
 	// typed is the request as the user typed it, after prompt hooks accepted or rewrote it.
-	typed        string
+	typed string
+	// invocation is the slash command the user typed for a skill or command turn.
+	invocation string
+	// label names a turn whose prompt was expanded before it ran but not typed by the user, such as a scheduled skill.
+	label        string
 	continuation bool
 	message      parallelworks.ChatMessage
 	activation   SessionSkillActivation
@@ -33,7 +39,8 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 			a.rollbackTurnSkill(pending)
 		}
 	}()
-	if pc, ok := a.takePendingCommand(); ok && a.hooks.HasHooks(hooks.UserPromptExpansion) {
+	pc, command := a.takePendingCommand()
+	if command && a.hooks.HasHooks(hooks.UserPromptExpansion) {
 		out := a.dispatchHook(ctx, hooks.UserPromptExpansion, hooks.UserPromptExpansionInput(pc.name, pc.args, userPrompt))
 		emitHookNotices(out, emit.notice)
 		if out.Block || !out.Continue {
@@ -92,11 +99,22 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 	if a.parentRoot == nil {
 		markMessageId(&prepared.message)
 	}
+	if command {
+		prepared.invocation = slashInvocationText(pc.name, pc.args)
+	}
 	if prepared.skill {
 		markSkillActivationMessage(&prepared.message, prepared.activation.Marker)
 		markSkillActivationName(&prepared.message, prepared.activation.Name)
-		markSkillInvocationMessage(&prepared.message, prepared.activation.Invocation)
+		prepared.invocation = cmp.Or(prepared.activation.Invocation, prepared.invocation)
 	}
+	if l := takeTurnLabel(ctx); l != nil && a.parentRoot == nil && prepared.invocation == "" {
+		if l.typed {
+			prepared.invocation = l.text
+		} else {
+			prepared.label = l.text
+		}
+	}
+	markSkillInvocationMessage(&prepared.message, prepared.invocation)
 	markPasteRecords(&prepared.message, pastes)
 	return prepared, nil
 }
@@ -154,4 +172,56 @@ func (a *Agent) messageDisplayed(content string) {
 	if a.parentRoot == nil && content != "" && a.hooks.HasHooks(hooks.MessageDisplay) {
 		a.hooks.DispatchAsync(hooks.MessageDisplay, hooks.MessageDisplayInput(content))
 	}
+}
+
+// rewindLabel is how the turn's checkpoint reads in /rewind and what rewinding hands back to the composer.
+func (p preparedTurnPrompt) rewindLabel() string {
+	if p.invocation == "" {
+		return cmp.Or(p.label, p.prompt)
+	}
+	// Pastes go back expanded, as a plain prompt's do: the composer the label returns to may not hold their placeholders.
+	text := promptText(p.message)
+	var pastes []string
+	for _, r := range messagePasteRecords(p.message) {
+		if r.Offset >= 0 && r.Offset+r.Length <= len(text) {
+			pastes = append(pastes, r.Placeholder, text[r.Offset:r.Offset+r.Length])
+		}
+	}
+	return strings.NewReplacer(pastes...).Replace(p.invocation)
+}
+
+// rewindExpanded is the prompt a rewind hands back in place of a label whose command no longer resolves.
+func (p preparedTurnPrompt) rewindExpanded() string {
+	if p.rewindLabel() == p.prompt {
+		return ""
+	}
+	return p.prompt
+}
+
+// turnLabel names a queued turn whose prompt was expanded before the turn ran;
+// typed marks the slash command the user typed, which the reviewer credits.
+type turnLabel struct {
+	text  string
+	typed bool
+}
+
+type turnLabelKey struct{}
+
+// withTurnLabel hands label to the turn's own prompt; it is taken once, so a
+// subagent started under the same context never inherits it.
+func withTurnLabel(ctx context.Context, label turnLabel) context.Context {
+	if label.text == "" {
+		return ctx
+	}
+	slot := &atomic.Pointer[turnLabel]{}
+	slot.Store(&label)
+	return context.WithValue(ctx, turnLabelKey{}, slot)
+}
+
+func takeTurnLabel(ctx context.Context) *turnLabel {
+	slot, _ := ctx.Value(turnLabelKey{}).(*atomic.Pointer[turnLabel])
+	if slot == nil {
+		return nil
+	}
+	return slot.Swap(nil)
 }

@@ -38,8 +38,10 @@ type checkpointFile struct {
 }
 
 type sessionCheckpoint struct {
-	ID           string    `json:"id"`
-	Prompt       string    `json:"prompt"`
+	ID     string `json:"id"`
+	Prompt string `json:"prompt"`
+	// Expanded is what the turn sent when Prompt is the slash command that produced it.
+	Expanded     string    `json:"expanded,omitempty"`
 	CreatedAt    time.Time `json:"createdAt"`
 	MessageCount int       `json:"messageCount"`
 	// MessageID is the turn's user message, which a rewind finds wherever compaction or repair left it.
@@ -206,8 +208,8 @@ func pruneCheckpointBlobs(dir string, checkpoints []sessionCheckpoint) error {
 }
 
 // startTurn begins a checkpoint, and the first time one cannot be made tells the user that /rewind will not restore files.
-func (s *checkpointStore) startTurn(emit turnEmitter, prompt string, messageCount int, messageID string, activations []SessionSkillActivation, retainedOrder int) {
-	err := s.begin(prompt, messageCount, messageID, activations, retainedOrder)
+func (s *checkpointStore) startTurn(emit turnEmitter, prompt, expanded string, messageCount int, messageID string, activations []SessionSkillActivation, retainedOrder int) {
+	err := s.begin(prompt, expanded, messageCount, messageID, activations, retainedOrder)
 	if err == nil {
 		return
 	}
@@ -220,7 +222,7 @@ func (s *checkpointStore) startTurn(emit turnEmitter, prompt string, messageCoun
 	}
 }
 
-func (s *checkpointStore) begin(prompt string, messageCount int, messageID string, activations []SessionSkillActivation, retainedOrder int) error {
+func (s *checkpointStore) begin(prompt, expanded string, messageCount int, messageID string, activations []SessionSkillActivation, retainedOrder int) error {
 	if s == nil {
 		return nil
 	}
@@ -235,7 +237,7 @@ func (s *checkpointStore) begin(prompt string, messageCount int, messageID strin
 	}
 	id := strconv.FormatInt(time.Now().UnixNano(), 10)
 	checkpoints = append(checkpoints, sessionCheckpoint{
-		ID: id, Prompt: prompt, CreatedAt: time.Now(), MessageCount: messageCount, MessageID: messageID, RetainedOrder: &retainedOrder,
+		ID: id, Prompt: prompt, Expanded: expanded, CreatedAt: time.Now(), MessageCount: messageCount, MessageID: messageID, RetainedOrder: &retainedOrder,
 		Activations: append([]SessionSkillActivation(nil), activations...), Files: map[string]checkpointFile{},
 	})
 	if over := len(checkpoints) - maxCheckpoints; over > 0 {
@@ -516,6 +518,19 @@ func (s *checkpointStore) retainedOrder(id string) *int {
 		return nil
 	}
 	return checkpoints[idx].RetainedOrder
+}
+
+func (s *checkpointStore) expanded(id string) string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	checkpoints, idx, err := s.selected(id)
+	if err != nil {
+		return ""
+	}
+	return checkpoints[idx].Expanded
 }
 
 func (s *checkpointStore) rewind(id string, mode serverapi.RewindMode, messages []parallelworks.ChatMessage) ([]parallelworks.ChatMessage, []SessionSkillActivation, string, int, error) {

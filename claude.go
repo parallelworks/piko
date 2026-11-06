@@ -345,7 +345,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	var userMessage *parallelworks.ChatMessage
 	if !prepared.continuation {
 		if a.depth == 0 {
-			a.checkpoints.startTurn(emit, prepared.prompt, a.MessageCount(), messageId(prepared.message), a.skillRuntime.ActiveRecords(), a.retained.nextOrder())
+			a.checkpoints.startTurn(emit, prepared.rewindLabel(), prepared.rewindExpanded(), a.MessageCount(), messageId(prepared.message), a.skillRuntime.ActiveRecords(), a.retained.nextOrder())
 			defer a.checkpoints.end()
 		}
 		userMessage = &prepared.message
