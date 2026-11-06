@@ -47,7 +47,7 @@ func (m FSModel) View() tea.View {
 	v := tea.NewView(strings.Join(lines, "\n"))
 	v.AltScreen = true
 	v.MouseMode = m.mouseMode()
-	v.ReportFocus = m.recap.enabled
+	v.ReportFocus = m.recap.enabled || len(m.imageFrame) > 0
 	v.WindowTitle = m.windowTitle()
 	v.ProgressBar = m.progressBar()
 	return v

@@ -19,7 +19,6 @@ const (
 
 // awayRecap has the session recapped while the terminal is out of focus, so the recap is waiting when the user comes back.
 type awayRecap struct {
-	// enabled is the setting; focus is reported only while it's on.
 	enabled   bool
 	blurred   bool
 	blurredAt time.Time
@@ -62,7 +61,7 @@ func recapWait(turnEndedAt, blurredAt, now time.Time) time.Duration {
 	return max(turnEndedAt.Add(recapAfterTurn).Sub(now), blurredAt.Add(recapAfterBlur).Sub(now))
 }
 
-// setEnabled off stops a recap being written and any timer armed for one, as the terminal stops reporting focus.
+// setEnabled off stops a recap being written and any timer armed for one.
 func (r *awayRecap) setEnabled(on bool) {
 	if !on {
 		r.back()

@@ -60,10 +60,11 @@ type ImageOutput struct {
 	// unsettled counts the writes a placement is still drawn on since the text under it changed.
 	unsettled map[imagePlacement]int
 	// sent is the size each kitty image was last sent at, for the images the terminal still holds.
-	sent    map[uint32]image.Point
-	cells   *cellScreen
-	active  bool
-	blocked bool
+	sent        map[uint32]image.Point
+	cells       *cellScreen
+	active      bool
+	blocked     bool
+	invalidated bool
 }
 
 func NewImageOutput(file *os.File) *ImageOutput {
@@ -99,6 +100,16 @@ func (out *ImageOutput) geometry() (graphicsProtocol, image.Point) {
 	out.mu.Lock()
 	defer out.mu.Unlock()
 	return out.protocol, out.cell
+}
+
+func (out *ImageOutput) invalidate() bool {
+	out.mu.Lock()
+	defer out.mu.Unlock()
+	if !out.active || out.protocol == graphicsNone || len(out.frame) == 0 {
+		return false
+	}
+	out.invalidated = true
+	return true
 }
 
 // setFrame runs from View, not Update: the renderer flushes on its own ticker, so a frame set in Update can pair with the previous view's text.
@@ -156,7 +167,7 @@ func (out *ImageOutput) Write(p []byte) (int, error) {
 		}
 		b.WriteString("\x1b8")
 	}
-	if leaving || out.sent == nil || screenClear.Match(p) {
+	if leaving || out.sent == nil || out.invalidated || screenClear.Match(p) {
 		out.sent = map[uint32]image.Point{}
 	}
 	if entering {
@@ -186,7 +197,7 @@ func (out *ImageOutput) Write(p []byte) (int, error) {
 	} else if out.active && out.protocol != graphicsNone && len(out.frame) > 0 {
 		// A cell image is sent again only once the frame may have written over it: each is a whole bitmap, and
 		// one per frame floods a slow link, such as the web terminal's, until it drops bytes mid-sequence.
-		wiped := entering || shifting || screenErase.Match(p)
+		wiped := entering || shifting || out.invalidated || screenErase.Match(p)
 		b.WriteString("\x1b7")
 		cache := make(map[imagePlacement]string, len(out.frame))
 		for _, place := range out.frame {
@@ -225,6 +236,7 @@ func (out *ImageOutput) Write(p []byte) (int, error) {
 	if n != b.Len() {
 		return 0, io.ErrShortWrite
 	}
+	out.invalidated = false
 	return len(p), nil
 }
 
@@ -276,7 +288,7 @@ func (out *ImageOutput) drawCells(b *bytes.Buffer) {
 					want[image.Pt(place.x+c, y)] = true
 				}
 				tile := cellTile{item: place.item, pixels: place.pixels, row: place.skip + i}
-				needed = !scr.shows(y, place.x, cols, tile) && !scr.inked(y, place.x, cols)
+				needed = (out.invalidated || !scr.shows(y, place.x, cols, tile)) && !scr.inked(y, place.x, cols)
 			}
 			if needed && from < 0 {
 				from = i

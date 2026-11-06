@@ -339,6 +339,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.FocusMsg:
 		m.recap.back()
+		if m.imageOutput != nil && m.imageOutput.invalidate() {
+			// An unchanged view never flushes, so force a write without repainting its text.
+			return m, tea.Raw("\x1b7\x1b8")
+		}
 		return m, nil
 
 	case tea.BlurMsg:

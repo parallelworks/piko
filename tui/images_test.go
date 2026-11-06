@@ -243,6 +243,53 @@ func TestImageRedrawsShareTheTextFramesSynchronizedUpdate(t *testing.T) {
 	}
 }
 
+func TestImagePreviewsRefreshOnFocusWithoutTextChanges(t *testing.T) {
+	for name, protocol := range map[string]graphicsProtocol{"kitty": graphicsKitty, "sixel": graphicsSixel, "iterm": graphicsITerm} {
+		for _, draft := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/draft=%v", name, draft), func(t *testing.T) {
+				m := previewModel(t, protocol)
+				if draft {
+					m = draftPreviewModel(t, 1)
+					m.imageOutput.protocol = protocol
+				}
+				m.recap.setEnabled(false)
+				render, write := iTermFrames(t, &m)
+				payload := map[graphicsProtocol]string{graphicsKitty: "f=100", graphicsSixel: "\x1bP0;1q", graphicsITerm: "\x1b]1337;File="}[protocol]
+				require.Contains(t, write(render()), payload)
+				write("\x1b7\x1b8")
+				require.NotContains(t, write("\x1b7\x1b8"), payload)
+
+				for range 2 {
+					m, _ = updated(m, tea.BlurMsg{})
+					var cmd tea.Cmd
+					m, cmd = updated(m, tea.FocusMsg{})
+					require.Empty(t, render(), "the text view should not need a repaint")
+					msgs := collectCmdMsgs(cmd)
+					require.Len(t, msgs, 1, "an unchanged view needs an explicit output write")
+					raw, ok := msgs[0].(tea.RawMsg)
+					require.True(t, ok, "focus refresh command returned %T", msgs[0])
+					written := write(fmt.Sprint(raw.Msg))
+					require.Contains(t, written, payload)
+					require.NotRegexp(t, `\x1b\[\d*[JKX]`, written, "refresh must not erase the preview first")
+					require.NotContains(t, write("\x1b7\x1b8"), payload, "ordinary writes should keep using the cache")
+				}
+			})
+		}
+	}
+}
+
+func TestImagePreviewsReportFocusWithoutRecaps(t *testing.T) {
+	m := draftPreviewModel(t, 1)
+	m.recap.setEnabled(false)
+	require.True(t, m.View().ReportFocus)
+	m.composer.setValue("")
+	m.relayout()
+	m.syncImages()
+	require.False(t, m.View().ReportFocus)
+	_, cmd := updated(m, tea.FocusMsg{})
+	require.Empty(t, collectCmdMsgs(cmd), "no visible previews need refreshing")
+}
+
 func TestImageFrameCommitsWithItsView(t *testing.T) {
 	m := previewModel(t, graphicsKitty)
 	next, cmd := m.Update(tea.WindowSizeMsg{Width: 80, Height: 28})
@@ -427,15 +474,20 @@ func TestITermImageNeverCoversText(t *testing.T) {
 		}
 	}
 	flush(render())
-	for _, offsets := range [][2]int{{2, 4}, {6, 3}, {1, 0}} {
-		m.transcript.scrollTo(offsets[0])
-		earlier := render()
-		m.transcript.scrollTo(offsets[1])
-		later := render()
-		flush(earlier)
-		flush(later)
-		for at, tile := range wantedCells(m.imageOutput.frame) {
-			require.Equal(t, tile.String(), m.imageOutput.cells.cells[at.Y][at.X].tile.String(), "offsets %v: %v", offsets, at)
+	for _, refresh := range []bool{false, true} {
+		for _, offsets := range [][2]int{{2, 4}, {6, 3}, {1, 0}} {
+			m.transcript.scrollTo(offsets[0])
+			earlier := render()
+			m.transcript.scrollTo(offsets[1])
+			later := render()
+			if refresh {
+				require.True(t, m.imageOutput.invalidate())
+			}
+			flush(earlier)
+			flush(later)
+			for at, tile := range wantedCells(m.imageOutput.frame) {
+				require.Equal(t, tile.String(), m.imageOutput.cells.cells[at.Y][at.X].tile.String(), "offsets %v: %v", offsets, at)
+			}
 		}
 	}
 }
