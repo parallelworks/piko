@@ -14,6 +14,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/internal/env"
+	"golang.org/x/sys/unix"
 )
 
 const handoffSupported = true
@@ -44,8 +45,8 @@ func inheritTakeover() (*takeover, error) {
 		_ = ready.Close()
 		return nil, err
 	}
-	if unix, ok := ln.(*net.UnixListener); ok {
-		unix.SetUnlinkOnClose(true)
+	if listener, ok := ln.(*net.UnixListener); ok {
+		listener.SetUnlinkOnClose(true)
 	}
 	return &takeover{listener: ln, ready: ready}, nil
 }
@@ -55,14 +56,35 @@ func (t *takeover) signalReady() {
 	_ = t.ready.Close()
 }
 
+// inheritableSocket dups ln for a child to inherit. ln.File would clear
+// O_NONBLOCK once the child starts, on the listener too, since a dup shares it,
+// and Accept would then wait in the kernel where Close cannot interrupt it.
+func inheritableSocket(ln *net.UnixListener) (*os.File, error) {
+	raw, err := ln.SyscallConn()
+	if err != nil {
+		return nil, err
+	}
+	var dup int
+	var dupErr error
+	if err := raw.Control(func(fd uintptr) {
+		dup, dupErr = unix.FcntlInt(fd, unix.F_DUPFD_CLOEXEC, 0)
+	}); err != nil {
+		return nil, err
+	}
+	if dupErr != nil {
+		return nil, dupErr
+	}
+	return os.NewFile(uintptr(dup), "daemon socket"), nil
+}
+
 // startSuccessor starts a daemon from exe on ln and waits until it serves;
 // exited reports when it ends.
 func startSuccessor(ctx context.Context, exe string, ln net.Listener) (exited <-chan error, err error) {
-	unix, ok := ln.(*net.UnixListener)
+	listener, ok := ln.(*net.UnixListener)
 	if !ok {
 		return nil, errors.New("the daemon socket is not a unix socket")
 	}
-	socket, err := unix.File()
+	socket, err := inheritableSocket(listener)
 	if err != nil {
 		return nil, err
 	}
