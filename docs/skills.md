@@ -364,8 +364,9 @@ Patterns follow the same glob form as `--allowedTools` and the settings allowlis
 `Bash(git status *)`, `Bash(kubectl get *)`. In practice only `Bash` patterns matter: file
 and search tools never prompt in accept-edits mode, and skill grants are not consulted for
 MCP tools. Bash patterns must be narrowly scoped — bare `Bash`, match-everything wildcards
-(`Bash(*)`, `Bash(**)`), and shell interpreters (`Bash(bash *)`, `Bash(sh *)`) are rejected
-so a skill cannot silently grant unrestricted shell access.
+(`Bash(*)`, `Bash(**)`), shell interpreters (`Bash(bash *)`, `Bash(sh *)`), and rules that run
+any script or package (`Bash(npm *)`, `Bash(npx *)`, `Bash(git *)`) are rejected so a skill
+cannot silently grant unrestricted shell access.
 
 `/permissions` distinguishes removable user/session rules from effective skill rules, which
 are labeled **current turn only**.

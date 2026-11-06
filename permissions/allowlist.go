@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -39,6 +40,7 @@ type allowEntry struct {
 	tool    string // "Bash", "ReadFile", ...
 	pattern string // inner glob, e.g. "git status *"; empty for whole-tool entries
 	whole   bool   // true for plain "ReadFile" entries (whitelist every call)
+	broad   bool   // hands out nearly any command: auto mode ignores it, and no skill or suggestion grants it
 	source  RuleSource
 	kind    RuleKind
 }
@@ -93,12 +95,13 @@ func ParseEntry(s string) (allowEntry, error) {
 		return allowEntry{}, problems.RuleInvalid.Newf("malformed permission rule %q: tool name %q contains whitespace", s, tool)
 	}
 	if open < 0 {
-		return allowEntry{raw: s, tool: s, whole: true}, nil
+		return allowEntry{raw: s, tool: s, whole: true, broad: broadRule(s, "", true)}, nil
 	}
 	if !strings.HasSuffix(s, ")") {
 		return allowEntry{}, problems.RuleInvalid.Newf("malformed permission rule %q: missing closing paren", s)
 	}
-	return allowEntry{raw: s, tool: tool, pattern: s[open+1 : len(s)-1]}, nil
+	pattern := s[open+1 : len(s)-1]
+	return allowEntry{raw: s, tool: tool, pattern: pattern, broad: broadRule(tool, pattern, false)}, nil
 }
 
 // Entries returns the raw rule strings, in order.
@@ -163,18 +166,12 @@ var shellInterpreters = map[string]bool{
 // isShellInterpreter matches name against shellInterpreters by basename with
 // any trailing version stripped (python3, /usr/bin/perl5.36).
 func isShellInterpreter(name string) bool {
-	base := path.Base(strings.ToLower(name))
-	return shellInterpreters[base] || shellInterpreters[unversioned(base)]
-}
-
-// unversioned is a command's basename without a trailing version: /usr/bin/python3.12 is python.
-func unversioned(name string) string {
-	return strings.TrimRight(path.Base(name), "0123456789.")
+	return shellInterpreters[shellName(name)]
 }
 
 // narrowScope reports whether the entry names a concrete command or path, the bar a skill grant or a saved suggestion must clear.
 func (e allowEntry) narrowScope() bool {
-	if e.whole || e.broad() {
+	if e.whole || e.broad {
 		return false
 	}
 	prefix := scopePrefix(e.pattern)
@@ -213,71 +210,122 @@ func (a *Allowlist) Reset() {
 }
 
 var (
-	// broadCommands reach nearly anything beyond what the shell interpreters do: they run any code or package, or change
-	// anything in a repository or on disk. Matched on the unversioned name.
+	// broadCommands run any code or package, or change anything in a repository or on disk.
 	broadCommands = map[string]bool{
-		"tsx": true, "npx": true, "bunx": true, "uvx": true, "py": true, "pypy": true, "pythonw": true, "pyw": true,
+		"tsx": true, "npx": true, "pnpx": true, "bunx": true, "uvx": true, "py": true, "pypy": true, "pythonw": true, "pyw": true,
 		"rscript": true, "julia": true, "osascript": true, "pwsh": true, "powershell": true, "git": true, "rm": true,
 	}
 	// subcommandRunners run any script or package through these subcommands.
 	subcommandRunners = map[string][]string{
-		"npm": {"run", "run-script", "exec", "x"}, "pnpm": {"run", "exec", "dlx"}, "yarn": {"run", "exec", "dlx"},
-		"go": {"run"}, "uv": {"run"},
+		"npm": {"run", "run-script", "exec", "x", "init", "create"}, "pnpm": {"run", "exec", "dlx", "create"},
+		"yarn": {"run", "exec", "dlx", "node", "create"}, "bun": {"run", "exec", "x", "create"}, "deno": {"run", "eval", "task"},
+		"go": {"run"}, "uv": {"run", "tool run"},
 	}
-	leadingSetting = regexp.MustCompile(`^ (-|[a-z_][a-z0-9_]*=)`)
-	dottedModule   = regexp.MustCompile(`^-m\s+\w+\.[\w.]+(\s*:|\s+)$`)
+	// scriptInterpreters run the script their first argument names; the other shellInterpreters wrap a command any later word may start.
+	scriptInterpreters = map[string]bool{
+		"bash": true, "sh": true, "zsh": true, "dash": true, "ksh": true, "fish": true, "csh": true, "tcsh": true,
+		"source": true, ".": true, "python": true, "perl": true, "ruby": true, "node": true, "nodejs": true, "deno": true,
+		"bun": true, "php": true, "lua": true, "awk": true, "gawk": true, "mawk": true, "nawk": true,
+	}
+	assignment   = regexp.MustCompile(`^[a-z_][a-z0-9_]*=`)
+	dottedModule = regexp.MustCompile(`^\w+\.[\w.]+$`)
 )
 
-// broad reports whether the rule hands out nearly any command: auto mode ignores it, and no skill or suggestion grants it.
-func (e allowEntry) broad() bool {
-	if e.tool == "NotebookRun" {
+const globChars = "*?["
+
+func hasGlob(word string) bool { return strings.ContainsAny(word, globChars) }
+
+// broadRule reports whether a rule hands out nearly any command.
+func broadRule(tool, pattern string, whole bool) bool {
+	switch {
+	case tool == "NotebookRun":
 		return true
-	}
-	if e.tool != "Bash" {
+	case tool != "Bash":
 		return false
-	}
-	if e.whole || scopePrefix(e.pattern) == "" {
+	case whole || scopePrefix(pattern) == "":
 		return true
 	}
-	p := strings.ToLower(strings.Join(strings.Fields(e.pattern), " "))
-	end := strings.IndexAny(p, " :*")
-	if end < 0 {
-		end = len(p)
+	p := strings.ToLower(pattern)
+	if s, ok := strings.CutSuffix(p, ":*"); ok {
+		p = s + " *"
 	}
-	name, rest := unversioned(p[:end]), p[end:]
-	if subs, ok := subcommandRunners[name]; ok {
-		if anyArgs(rest) {
+	return broadCommand(strings.Fields(p))
+}
+
+// broadCommand reports whether a Bash rule's words could run nearly any command.
+func broadCommand(words []string) bool {
+	for len(words) > 0 && assignment.MatchString(words[0]) {
+		if hasGlob(words[0]) {
 			return true
 		}
-		if rest, ok = cutSubcommand(rest, subs); !ok {
-			return false
-		}
-	} else if !isShellInterpreter(name) && !broadCommands[name] {
+		words = words[1:]
+	}
+	if len(words) == 0 {
 		return false
 	}
-	switch {
-	case anyArgs(rest):
+	if i := strings.IndexAny(words[0], globChars); i >= 0 {
+		return mayNameRunner(words[0][:i])
+	}
+	name, args := shellName(strings.TrimSuffix(words[0], ".exe")), words[1:]
+	if subs, ok := subcommandRunners[name]; ok && (len(args) == 0 || reachesSubcommand(args, subs)) {
 		return true
-	case leadingSetting.MatchString(rest) && strings.HasSuffix(rest, "*"):
-		return name != "python" || !dottedModule.MatchString(rest[1:len(rest)-1])
+	}
+	switch {
+	case shellInterpreters[name] && !scriptInterpreters[name]:
+		return len(args) == 0 || slices.ContainsFunc(args, hasGlob)
+	case shellInterpreters[name] || broadCommands[name]:
+		return openArgs(name, args)
 	}
 	return false
 }
 
-// anyArgs reports whether what follows a command in a rule leaves its arguments open.
-func anyArgs(rest string) bool {
-	return rest == "" || rest == ":*" || rest == " *" || rest == "*"
+// mayNameRunner reports whether a command word whose wildcard follows stem could name a runner.
+func mayNameRunner(stem string) bool {
+	base := stem[strings.LastIndexAny(stem, `/\`)+1:]
+	if unversioned := strings.TrimRight(base, "0123456789."); unversioned != "" {
+		base = unversioned
+	}
+	return keyHasPrefix(shellInterpreters, base) || keyHasPrefix(broadCommands, base) || keyHasPrefix(subcommandRunners, base)
 }
 
-// cutSubcommand returns what follows the first of subs that rest starts with as a whole word.
-func cutSubcommand(rest string, subs []string) (string, bool) {
-	for _, sub := range subs {
-		after, ok := strings.CutPrefix(rest, " "+sub)
-		if ok && (after == "" || strings.ContainsAny(after[:1], " :*")) {
-			return after, true
+func keyHasPrefix[V any](m map[string]V, prefix string) bool {
+	for k := range m {
+		if strings.HasPrefix(k, prefix) {
+			return true
 		}
 	}
-	return "", false
+	return false
+}
+
+// reachesSubcommand reports whether a runner's arguments could reach one of subs with its arguments open, past any leading options.
+func reachesSubcommand(args, subs []string) bool {
+	for k, w := range args {
+		if hasGlob(w) {
+			return true
+		}
+		for _, sub := range subs {
+			if n := strings.Count(sub, " ") + 1; n <= len(args)-k && strings.Join(args[k:k+n], " ") == sub {
+				return openArgs("", args[k+n:])
+			}
+		}
+		// Only an option, or a value the option before it may take, comes before the subcommand.
+		if !strings.HasPrefix(w, "-") && (k == 0 || !strings.HasPrefix(args[k-1], "-") || strings.Contains(args[k-1], "=")) {
+			return false
+		}
+	}
+	return false
+}
+
+// openArgs reports whether a runner's arguments in a rule leave what it runs open: any at all, or a wildcard after a leading option or setting.
+func openArgs(name string, args []string) bool {
+	switch {
+	case len(args) == 0 || hasGlob(args[0]):
+		return true
+	case !strings.HasPrefix(args[0], "-") && !assignment.MatchString(args[0]), !slices.ContainsFunc(args, hasGlob):
+		return false
+	}
+	// A dotted module such as python -m http.server names the code that runs.
+	return name != "python" || len(args) < 2 || args[0] != "-m" || !dottedModule.MatchString(args[1])
 }
 
 // matches reports whether any entry pre-approves this tool invocation, skipping broad rules when auto is set. For Bash every sub-command must be individually allowlisted to prevent smuggling via compound commands.
@@ -289,7 +337,7 @@ func (a *Allowlist) matches(tool string, args json.RawMessage, auto bool) bool {
 	}
 	value := commandString(tool, args)
 	for _, e := range a.entries {
-		if e.tool != tool || auto && e.broad() {
+		if e.tool != tool || auto && e.broad {
 			continue
 		}
 		if e.whole {
@@ -345,7 +393,7 @@ func (a *Allowlist) matchesBash(command string, auto bool) bool {
 
 func (a *Allowlist) matchesBashSegment(seg string, auto bool) bool {
 	for _, e := range a.entries {
-		if e.tool != "Bash" || auto && e.broad() {
+		if e.tool != "Bash" || auto && e.broad {
 			continue
 		}
 		if e.whole {
