@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -746,14 +747,16 @@ func contentLines(body string) ([]string, string) {
 	return strings.Split(rest, "\n"), note
 }
 
-// toolRollupCategories are the clauses of a rollup line, in the order they
-// read. The final entry matches anything, so lookup always succeeds.
-var toolRollupCategories = []struct {
+type rollupCategory struct {
 	matches func(name string) bool
 	verb    string
 	active  string
 	noun    string
-}{
+}
+
+// toolRollupCategories order a rollup line's clauses; MCP calls take one clause
+// per server. The final entry matches anything, so lookup always succeeds.
+var toolRollupCategories = []rollupCategory{
 	// Grep and Glob share a clause: both take a pattern, and there is no
 	// directory-listing tool to justify a second search-shaped category.
 	{func(n string) bool { return n == "GrepSearch" || n == "GlobSearch" }, "searched for", "searching for", "pattern"},
@@ -762,35 +765,45 @@ var toolRollupCategories = []struct {
 	{func(n string) bool { return n == "WebFetch" }, "fetched", "fetching", "URL"},
 	{func(n string) bool { return n == "Skill" }, "loaded", "loading", "skill"},
 	{func(n string) bool { return n == "SendMessage" }, "sent", "sending", "message"},
-	{func(n string) bool { return strings.HasPrefix(n, "mcp__") }, "called", "calling", "MCP tool"},
+	{func(n string) bool { return strings.HasPrefix(n, "mcp__") }, "called", "calling", "time"},
 	{func(string) bool { return true }, "ran", "running", "tool"},
 }
 
-// rollupSentence renders "Searched for 7 patterns, read 6 files", or "Searching for 7 patterns, reading 6 files…" while running.
+// rollupSentence renders "Searched for 7 patterns, called linear 2 times", or "Searching for 7 patterns, calling linear 2 times…" while running.
 func rollupSentence(names []string, running bool) string {
-	counts := make([]int, len(toolRollupCategories))
+	type clause struct {
+		category int
+		server   string
+	}
+	var clauses []clause
+	counts := map[clause]int{}
 	for _, name := range names {
-		for i, c := range toolRollupCategories {
-			if c.matches(name) {
-				counts[i]++
-				break
-			}
+		c := clause{category: slices.IndexFunc(toolRollupCategories, func(cat rollupCategory) bool { return cat.matches(name) })}
+		if rest, ok := strings.CutPrefix(name, "mcp__"); ok {
+			// Server names cannot contain "__", so the first one ends the server.
+			c.server, _, _ = strings.Cut(rest, "__")
 		}
+		if counts[c] == 0 {
+			clauses = append(clauses, c)
+		}
+		counts[c]++
 	}
-	var parts []string
-	for i, n := range counts {
-		if n == 0 {
-			continue
-		}
-		c := toolRollupCategories[i]
-		verb := c.verb
-		if running {
-			verb = c.active
-		}
-		parts = append(parts, verb+" "+plural(n, c.noun))
-	}
-	if len(parts) == 0 {
+	if len(clauses) == 0 {
 		return ""
+	}
+	slices.SortStableFunc(clauses, func(a, b clause) int { return a.category - b.category })
+	parts := make([]string, len(clauses))
+	for i, c := range clauses {
+		cat := toolRollupCategories[c.category]
+		verb := cat.verb
+		if running {
+			verb = cat.active
+		}
+		object := ""
+		if c.server != "" {
+			object = c.server + " "
+		}
+		parts[i] = verb + " " + object + plural(counts[c], cat.noun)
 	}
 	s := strings.Join(parts, ", ")
 	if running {

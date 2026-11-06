@@ -448,13 +448,7 @@ type shellOutputItem struct {
 
 func (b *shellOutputItem) attachesUp() bool { return true }
 
-func (b *shellOutputItem) render(width int) []string {
-	rows := strings.Split(ansi.Wrap(b.output, max(width-4, 1), ""), "\n")
-	for i := range rows {
-		rows[i] = resultLead(i) + rows[i]
-	}
-	return rows
-}
+func (b *shellOutputItem) render(width int) []string { return resultRows(b.output, width) }
 
 type assistantItem struct {
 	raw       string
@@ -725,10 +719,11 @@ type toolItem struct {
 	// startLine is the 1-based file line the diff begins at (0 = unknown → no gutter).
 	startLine int
 	dotOff    bool
-	// rows is argRows' last answer, valid for the width and the args it wrapped.
-	rows      []string
-	rowsWidth int
-	rowsArgs  string
+	// rows is wrappedHeader's last answer, valid for the width, header and args it wrapped.
+	rows       []string
+	rowsWidth  int
+	rowsHeader ToolHeader
+	rowsArgs   string
 }
 
 func (t *toolItem) setCollapsed(v bool)        { t.collapsed = v }
@@ -750,11 +745,8 @@ func (t *toolItem) render(width int) []string {
 	}
 
 	out := t.headerLines(width)
-	if t.hookModified {
-		out[len(out)-1] += dimStyle.Render(" (args rewritten by hook)")
-	}
 	if t.done && edited {
-		out = append(out, resultGutter()+t.editOutcome())
+		out = append(out, resultRows(t.editOutcome(), width)...)
 	}
 	if _, rejected := parseRejection(t.result); rejected || serverapi.IsUnattendedToolUse(t.result) || serverapi.IsUserInterruptedTool(t.result) {
 		// Dimmed, so an edit that was never written doesn't read as applied.
@@ -767,7 +759,7 @@ func (t *toolItem) render(width int) []string {
 		// Only a groupable success folds to its summary; otherwise the body is the point.
 		switch {
 		case t.collapsed && groupableTool(t.name) && !t.isError:
-			out = append(out, resultGutter()+t.resultStyle().Render(t.summary()))
+			out = append(out, resultRows(t.resultStyle().Render(t.summary()), width)...)
 		default:
 			out = append(out, t.resultBody()...)
 		}
@@ -778,10 +770,6 @@ func (t *toolItem) render(width int) []string {
 	return out
 }
 
-func (t *toolItem) title() string {
-	return stepDot(stepDotStyle, !t.done && t.dotOff) + " " + toolNameStyle.Render(toolHeaderFor(t.name).Label)
-}
-
 // stepDot leads a reply or a tool call; off is the blink's dark phase while it runs.
 func stepDot(style lipgloss.Style, off bool) string {
 	if off {
@@ -790,66 +778,46 @@ func stepDot(style lipgloss.Style, off bool) string {
 	return style.Render("●")
 }
 
-// headerLines wraps "● Name(args)" over rows, capped at fsToolArgLines while collapsed.
+// headerLines hangs "Name(args)" off the dot, capped at fsToolArgLines while collapsed.
 func (t *toolItem) headerLines(width int) []string {
-	title := t.title()
-	rows := t.argRows(width)
-	if len(rows) == 0 {
-		return []string{title}
-	}
-
-	more := 0
+	rows := slices.Clone(t.wrappedHeader(width))
 	if t.collapsed && len(rows) > fsToolArgLines {
-		more = len(rows) - fsToolArgLines
-		rows = rows[:fsToolArgLines]
+		rows = append(rows[:fsToolArgLines], moreLinesNote("", len(rows)-fsToolArgLines, " (ctrl+o)"))
 	}
+	if t.hookModified {
+		rows[len(rows)-1] += dimStyle.Render(" (args rewritten by hook)")
+	}
+	last := len(rows) - 1
+	rows = append(rows[:last], strings.Split(lipgloss.Wrap(rows[last], max(width-stepIndent, 1), ""), "\n")...)
 
 	pad := strings.Repeat(" ", stepIndent)
-	out := make([]string, 0, len(rows)+1)
 	for i, r := range rows {
+		lead := pad
 		if i == 0 {
-			r = "(" + r
+			lead = stepDot(stepDotStyle, !t.done && t.dotOff) + " "
 		}
-		if more == 0 && i == len(rows)-1 {
-			r += ")"
-		}
-		if i == 0 {
-			out = append(out, title+toolArgsStyle.Render(r))
-			continue
-		}
-		out = append(out, pad+toolArgsStyle.Render(r))
+		rows[i] = lead + r
 	}
-	if more > 0 {
-		out = append(out, moreLinesNote(pad, more, " (ctrl+o)"))
-	}
-	return out
+	return rows
 }
 
-// argRows is cached: every frame and click needs it, and wrapping a heredoc is not free.
-func (t *toolItem) argRows(width int) []string {
-	if t.rows != nil && t.rowsWidth == width && t.rowsArgs == t.args {
+// wrappedHeader is cached: every frame and click needs it, and wrapping a heredoc is not free.
+func (t *toolItem) wrappedHeader(width int) []string {
+	h := toolHeaderFor(t.name)
+	if t.rows != nil && t.rowsWidth == width && t.rowsHeader == h && t.rowsArgs == t.args {
 		return t.rows
 	}
-	out := []string{}
-	if args := fullToolArgs(toolHeaderFor(t.name).Arg, t.args); args != "" {
-		// The first row starts after "● Name(", so it gets a narrower budget.
-		first := max(width-lipgloss.Width(t.title())-1, 1)
-		rest := max(width-stepIndent, 1)
-		for hard := range strings.SplitSeq(args, "\n") {
-			budget := rest
-			if len(out) == 0 {
-				budget = first
-			}
-			out = append(out, strings.Split(ansi.Wrap(hard, budget, ""), "\n")...)
-		}
-		closeRowLinks(out)
+	text := toolNameStyle.Render(h.Label)
+	if args := fullToolArgs(h.Arg, t.args); args != "" {
+		text += strings.Join(styledLines(toolArgsStyle, "", "("+args+")"), "\n")
 	}
-	t.rows, t.rowsWidth, t.rowsArgs = out, width, t.args
-	return out
+	t.rows = strings.Split(lipgloss.Wrap(text, max(width-stepIndent, 1), ""), "\n")
+	t.rowsWidth, t.rowsHeader, t.rowsArgs = width, h, t.args
+	return t.rows
 }
 
 func (t *toolItem) headerCapped(width int) bool {
-	return len(t.argRows(width)) > fsToolArgLines
+	return len(t.wrappedHeader(width)) > fsToolArgLines
 }
 
 func (t *toolItem) summary() string { return toolSummary(t.name, t.args, t.result, t.isError) }
@@ -1074,8 +1042,10 @@ func (g *toolGroupItem) render(width int) []string {
 		if active && g.failed() {
 			style = errorStyle
 		}
-		out = append(out, "  "+style.Render(s))
-		g.owners = append(g.owners, -1)
+		for _, line := range styledLines(style, "  ", ansi.Wrap(s, max(width-2, 1), "")) {
+			out = append(out, line)
+			g.owners = append(g.owners, -1)
+		}
 	}
 
 	// Top-level separators, so an open run matches the ungrouped blocks it replaced.
@@ -1144,6 +1114,15 @@ func (t *toolItem) resultStyle() lipgloss.Style {
 // resultGutter is the ⎿ lead-in of a tool's result, under its name.
 func resultGutter() string {
 	return "  " + toolGutterStyle.Render("⎿") + " "
+}
+
+// resultRows hangs a result off the ⎿, wrapped to width.
+func resultRows(styled string, width int) []string {
+	rows := strings.Split(lipgloss.Wrap(styled, max(width-len(resultIndent), 1), ""), "\n")
+	for i := range rows {
+		rows[i] = resultLead(i) + rows[i]
+	}
+	return rows
 }
 
 // resultBody is the output summary() cannot speak for: a failure's, or an ungroupable tool's.

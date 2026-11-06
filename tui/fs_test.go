@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1700,12 +1701,17 @@ func TestFSHookRewrittenHeaderRewraps(t *testing.T) {
 	tl.args = bashArgs(t, 6)
 	tl.hookModified = true
 	lines := tl.render(80)
-	if len(lines) != 6 {
-		t.Errorf("rewritten args rendered %d header rows, want 6:\n%s",
-			len(lines), ansi.Strip(strings.Join(lines, "\n")))
+	text := strings.Join(strings.Fields(ansi.Strip(strings.Join(lines, "\n"))), " ")
+	if !strings.Contains(text, `echo "=== step 6 ==="`) {
+		t.Errorf("the header kept its old wrap instead of the rewritten args:\n%s", text)
 	}
-	if last := ansi.Strip(lines[len(lines)-1]); !strings.HasSuffix(last, "(args rewritten by hook)") {
-		t.Errorf("the hook marker did not follow the wrapped args: %q", last)
+	if !strings.HasSuffix(text, ") (args rewritten by hook)") {
+		t.Errorf("the hook marker did not follow the wrapped args: %q", text)
+	}
+	for i, ln := range lines {
+		if w := ansi.StringWidth(ln); w > 80 {
+			t.Errorf("header row %d is %d cells wide, past the 80 it was given", i, w)
+		}
 	}
 }
 
@@ -1718,6 +1724,45 @@ func TestFSShortHeaderStaysOneRow(t *testing.T) {
 	}
 	if tl.headerCapped(80) {
 		t.Error("a one-row header should not report itself capped")
+	}
+}
+
+// A tool name wider than the window wraps with its arguments instead of leaving
+// them a one-cell budget, one character per row.
+func TestFSNarrowToolBlockWraps(t *testing.T) {
+	tl := &toolItem{name: "mcp__linear-server__get_issue", args: `{"id":"ABC-123"}`, result: `{"title":"rollup names its server"}`, done: true, collapsed: true}
+
+	var got []string
+	for _, ln := range tl.render(24) {
+		got = append(got, ansi.Strip(ln))
+	}
+	want := []string{
+		"● mcp__linear-",
+		`  server__get_issue(id:`,
+		`  "ABC-123")`,
+		`  ⎿ {"title":"rollup`,
+		`    names its server"}`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("block at 24 columns:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// Headers arrive with the palette and change on mcp_status, so a block drawn
+// before its tool's header registered must pick it up.
+func TestFSHeaderFollowsToolHeaderChange(t *testing.T) {
+	tl := &toolItem{name: "Probe", args: `{"command":"ls"}`, done: true}
+	if got := ansi.Strip(tl.render(80)[0]); got != `● Probe(command: "ls")` {
+		t.Fatalf("test setup: header before registration = %q", got)
+	}
+
+	headers := maps.Clone(testToolHeaders)
+	headers["Probe"] = ToolHeader{Label: "Run", Arg: "command"}
+	SetToolHeaders(headers)
+	t.Cleanup(func() { SetToolHeaders(testToolHeaders) })
+
+	if got := ansi.Strip(tl.render(80)[0]); got != "● Run(ls)" {
+		t.Errorf("header after registration = %q, want the registered label and bare arg", got)
 	}
 }
 

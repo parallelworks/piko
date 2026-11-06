@@ -529,6 +529,30 @@ func TestRollupRowResolvesToOneMember(t *testing.T) {
 	}
 }
 
+// A narrow window wraps the rollup line instead of overflowing it, and every
+// wrapped row still opens and closes the run.
+func TestRollupLineWrapsAtNarrowWidth(t *testing.T) {
+	g := &toolGroupItem{tools: []*toolItem{
+		{name: "mcp__linear-server__get_issue", args: `{}`, result: "ok", done: true, collapsed: true},
+		{name: "mcp__github__get_file", args: `{}`, result: "ok", done: true, collapsed: true},
+	}}
+	const width = 24
+	lines := g.render(width)
+	var rollup []string
+	for i, l := range lines {
+		if g.memberAt(i) == 0 {
+			break
+		}
+		if ansi.StringWidth(l) > width {
+			t.Errorf("rollup row %d overflows %d columns: %q", i, width, ansi.Strip(l))
+		}
+		rollup = append(rollup, strings.TrimSpace(ansi.Strip(l)))
+	}
+	if got, want := strings.Join(rollup, " "), "Called linear-server 1 time, called github 1 time"; got != want {
+		t.Errorf("wrapped rollup reads %q, want %q", got, want)
+	}
+}
+
 // A batch's ends arrive out of order: Claude Code starts the whole batch before
 // any call ends, and the native agent ends a batch's Task calls after the rest.
 // Only the call id says which block an end closes.

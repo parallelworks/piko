@@ -263,7 +263,8 @@ func TestRollupSentence(t *testing.T) {
 			"ReadFile", "ReadFile", "ReadFile", "ReadFile", "ReadFile", "ReadFile",
 			"Bash", "Bash", "Bash", "Bash", "Bash",
 		}, "Searched for 7 patterns, read 6 files, ran 5 shell commands"},
-		{"mcp and unknown", []string{"mcp__linear__get_issue", "Frobnicate"}, "Called 1 MCP tool, ran 1 tool"},
+		{"mcp and unknown", []string{"mcp__linear__get_issue", "Frobnicate"}, "Called linear 1 time, ran 1 tool"},
+		{"mcp servers in first-call order", []string{"mcp__linear__get_issue", "ReadFile", "mcp__github__get_file", "mcp__linear__list_issues"}, "Read 1 file, called linear 2 times, called github 1 time"},
 		{"webfetch and skill", []string{"WebFetch", "Skill", "SendMessage"}, "Fetched 1 URL, loaded 1 skill, sent 1 message"},
 	}
 	for _, tt := range tests {
@@ -283,7 +284,7 @@ func TestRollupSentenceRunning(t *testing.T) {
 		{nil, ""},
 		{[]string{"Bash", "ReadFile", "GrepSearch"}, "Searching for 1 pattern, reading 1 file, running 1 shell command…"},
 		{[]string{"WebFetch", "Skill", "SendMessage"}, "Fetching 1 URL, loading 1 skill, sending 1 message…"},
-		{[]string{"mcp__linear__get_issue", "Frobnicate"}, "Calling 1 MCP tool, running 1 tool…"},
+		{[]string{"mcp__linear__get_issue", "Frobnicate"}, "Calling linear 1 time, running 1 tool…"},
 	}
 	for _, tt := range tests {
 		if got := rollupSentence(tt.names, true); got != tt.want {
