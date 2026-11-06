@@ -16,6 +16,8 @@ import (
 )
 
 const (
+	autoCompactNotice = "\n✻ Conversation compacted\n"
+
 	// DefaultCompactThreshold is the fallback trigger for models with an unknown context window; preserves the historical ~100K behavior.
 	DefaultCompactThreshold = defaultContextWindow - defaultContextWindow/5
 	// DefaultPreserveMessages is how many recent messages to keep after compaction.

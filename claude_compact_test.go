@@ -51,9 +51,12 @@ func TestClaudeAutomaticCompactionAtToolBoundary(t *testing.T) {
 	engine := hooks.NewEngine(t.Context(), config, hooks.Deps{Workspace: a.workspace, SessionID: a.SessionId()})
 	a.AttachHooks(engine)
 	t.Cleanup(func() { engine.Shutdown(0) })
+	var notices strings.Builder
+	a.onNotice = func(s string) { notices.WriteString(s) }
 	_, err = a.RunTurn(t.Context(), "continue the accepted task")
 	require.NoError(t, err)
 	require.True(t, a.Compacted())
+	require.Equal(t, "\n✻ Conversation compacted\n", notices.String())
 	require.NotEqual(t, old, headerCopy(a).ClaudeSessionID)
 	data, err := os.ReadFile(filepath.Join(a.workspace, "data.txt"))
 	require.NoError(t, err)

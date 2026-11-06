@@ -1,0 +1,24 @@
+  config loader                 
+                                
+● I'll guard the parse and ret… 
+                                
+● Update(config.go)             
+  ⎿ Added 4 lines, removed 1 l… 
+    - return cfg                
+    + if err != nil {           
+    +     return nil, err       
+    + }                         
+    + return cfg, nil           
+                                
+✻ Conversation compacted        
+                                
+● Continuing with the next      
+  change.                       
+                                
+⣾ Thinking…  (esc to interrupt) 
+
+────────────────────────────────
+> Type a message (or /help for  
+────────────────────────────────
+  ⏵⏵ accept edits on (shift+ta…
+  me:test/model

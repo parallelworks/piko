@@ -2812,7 +2812,7 @@ func buildTranscriptItems(items []HistoryItem, width int, workspace string, isPl
 		case "compaction":
 			// An automatic compaction has no /compact to hang off.
 			if it.ToolName == "" {
-				out = append(out, &noticeItem{text: "  Compacted the conversation", style: dimStyle, detail: it.Text})
+				out = append(out, &noticeItem{text: "✻ Conversation compacted", style: dimStyle, detail: it.Text})
 				continue
 			}
 			out = append(out, &userItem{text: it.ToolName}, &compactItem{done: true, summary: it.Text})

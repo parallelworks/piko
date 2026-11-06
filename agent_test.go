@@ -1446,6 +1446,29 @@ func TestCompactAndSaveMarksHeaderSaved(t *testing.T) {
 	}
 }
 
+func TestCompactAndSaveReportsNeutralSuccess(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(sseHandler(func(string) (int, string) {
+		return http.StatusOK, "data: {\"choices\":[{\"delta\":{\"content\":\"compact summary\"}}]}\n\n" +
+			"data: [DONE]\n\n"
+	}))
+	defer srv.Close()
+
+	a := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL),
+		Model:  "model",
+	})
+	a.SetModelCatalog([]parallelworks.ModelEntry{{ID: "model"}})
+	a.SetMessages(compactTestMessages(strings.Repeat("old context ", 100), 8), nil)
+	a.usage.AddUsage("model", &parallelworks.Usage{PromptTokens: 120_000})
+
+	var notices strings.Builder
+	a.compactAndSave(t.Context(), turnEmitter{onNotice: func(s string) { notices.WriteString(s) }})
+
+	require.True(t, a.Compacted())
+	assert.Equal(t, "\n✻ Conversation compacted\n", notices.String())
+}
+
 func TestCompactConversationUpdatesLiveContextEstimate(t *testing.T) {
 	srv := httptest.NewServer(sseHandler(func(string) (int, string) {
 		return http.StatusOK, "data: {\"choices\":[{\"delta\":{\"content\":\"compact summary\"}}]}\n\n" +
@@ -2072,7 +2095,7 @@ func TestRunTurnCompactsAndRetriesContextLengthErrorWithImage(t *testing.T) {
 	assert.NotContains(t, requests[1], "image_url")
 	assert.Contains(t, requests[2], compactSummaryMarker)
 	assert.Contains(t, requests[2], "image_url")
-	assert.Contains(t, notices.String(), "Compacted the conversation and retrying")
+	assert.Equal(t, "\n✻ Conversation compacted\n", notices.String())
 	_, saved, _, err := LoadSession(sessionID)
 	require.NoError(t, err)
 	var promptCopies int
@@ -2212,7 +2235,7 @@ func TestRunTurnCompactsBeforeToolFollowUpWouldExceedThreshold(t *testing.T) {
 	assert.Contains(t, requests[2], compactSummaryMarker)
 	assert.Contains(t, requests[2], "tool-output-start")
 	assert.Contains(t, requests[2], "tool-output-end")
-	assert.Contains(t, notices.String(), "Compacted the conversation before continuing")
+	assert.Equal(t, "\n✻ Conversation compacted\n", notices.String())
 }
 
 func TestAutoCompactWindowCapsTheCompactionThreshold(t *testing.T) {
@@ -2296,7 +2319,7 @@ func TestRunTurnPrunesToolOutputInsteadOfCompacting(t *testing.T) {
 	assert.NotContains(t, requests[1], "Summarize the following conversation")
 	assert.Contains(t, requests[1], "tool output pruned")
 	assert.Contains(t, requests[1], "tool-output-start")
-	assert.NotContains(t, notices.String(), "Compacted the conversation")
+	assert.NotContains(t, notices.String(), "Conversation compacted")
 	assert.NotContains(t, notices.String(), "Auto-compaction failed")
 }
 

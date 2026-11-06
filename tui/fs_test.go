@@ -3004,7 +3004,7 @@ func TestCompactionRebuildsFromHistory(t *testing.T) {
 		{Kind: "compaction", ToolName: "/compact keep the API", Text: "## Manual summary"},
 		{Kind: "compaction", Text: "## Automatic summary"},
 	}, 80, "", nil)
-	for _, want := range []string{"/compact keep the API", "Compacted (ctrl+o to see full summary)", "Compacted the conversation"} {
+	for _, want := range []string{"/compact keep the API", "Compacted (ctrl+o to see full summary)", "Conversation compacted"} {
 		if !transcriptHas(items, want) {
 			t.Errorf("rebuilt transcript lacks %q", want)
 		}

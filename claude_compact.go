@@ -43,7 +43,7 @@ func (s *claudeCompaction) maybe(ctx context.Context, a *Agent, pending int64, f
 			emit.notice(fmt.Sprintf("\n*Auto-compaction failed: %v. Context was not reduced; use /compact to retry.*\n", err))
 		}
 	case compacted:
-		emit.notice("\n*Context was nearly full, so PW compacted the conversation before continuing.*\n")
+		emit.notice(autoCompactNotice)
 	case reason != "":
 		s.failed = true
 		emit.notice("\n*Auto-compaction skipped: " + reason + "*\n")

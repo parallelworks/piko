@@ -2139,7 +2139,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 					}
 					stageUserMessage()
 					a.iterations = work.retryStep()
-					emit.notice("\n⚠️ Context limit reached. Compacted the conversation and retrying.\n")
+					emit.notice(autoCompactNotice)
 					continue
 				}
 			}
@@ -2267,7 +2267,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 			switch {
 			case compactErr == nil && compacted:
 				userMsgSaved = true
-				emit.notice("\n⚠️ Context is nearly full. Compacted the conversation before continuing.\n")
+				emit.notice(autoCompactNotice)
 			case compactErr != nil:
 				// One attempt per turn: the condition re-fires every iteration
 				// while the history stays oversized, and each retry pays a
@@ -2580,7 +2580,7 @@ func (a *Agent) compactAndSave(ctx context.Context, emit turnEmitter) {
 			// Otherwise the oversized history is silently kept and re-sent every turn.
 			emit.notice(fmt.Sprintf("\n*Auto-compaction failed: %v. Context was not reduced; use /clear if errors persist.*\n", err))
 		case compacted:
-			emit.notice("\n*Context was nearly full, so the conversation was compacted. Long sessions summarize less accurately; consider a fresh session for unrelated work.*\n")
+			emit.notice(autoCompactNotice)
 		}
 	}
 	if a.sessionId != "" {
