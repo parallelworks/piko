@@ -149,6 +149,134 @@ func TestBashConfigFileWritesConfirm(t *testing.T) {
 	}
 }
 
+// Running a program leaves it as it was, so only what the command does beyond
+// that counts: its arguments, redirects, and words that split into more than one.
+func TestRunningAProgramIsNotAConfigEdit(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	if err := os.Mkdir(filepath.Join(ws, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const script = "~/.agents/skills/a/scripts/run"
+	for command, want := range map[string]bool{
+		script + " context --target packages/web 2>&1 | sed -n '120,400p'": false,
+		"$HOME/.agents/skills/a/scripts/run":                               false,
+		`"$HOME/.agents/skills/a/scripts/run" --flag`:                      false,
+		".agents/skills/a/scripts/run":                                     false,
+		"./.agents/skills/a/scripts/run":                                   false,
+		"cd sub && ../.agents/skills/a/scripts/run":                        false,
+		"git status; " + script + "; git log":                              false,
+		// Named again, or told what to change, it is more than run.
+		script + " " + script:                            true,
+		script + " ~/.agents/settings.json":              true,
+		script + " --output=.mcp.json":                   true,
+		script + " -o.mcp.json":                          true,
+		script + " > ~/.agents/settings.json":            true,
+		script + " 2> .mcp.json":                         true,
+		script + "; echo x > .mcp.json":                  true,
+		"cat notes.txt | " + script + " | tee .mcp.json": true,
+		// A word that becomes several runs the first with the rest as arguments.
+		"echo x | {tee,.mcp.json}":                                     true,
+		"echo x | {tee,.agents/settings.json}":                         true,
+		"echo x | .mcp.json{,}":                                        true,
+		"x='tee .mcp.json'; echo y | $x":                               true,
+		"shopt -s expand_aliases\nalias c='tee .mcp.json'\necho x | c": true,
+		// A glob may match several the same way.
+		".agen?s/skills/a/scripts/run":  true,
+		"~/.agen*/skills/a/scripts/run": true,
+		// Handed to something else, the file is an argument like any other.
+		"bash " + script:                    true,
+		"sh .agents/skills/a/scripts/run":   true,
+		"python3 ~/.agents/skills/a/run.py": true,
+		"source " + script:                  true,
+		"env " + script:                     true,
+		"cd ~/.agents && ls":                true,
+	} {
+		if got := namesProtectedConfig(command, ws, ws) != ""; got != want {
+			t.Errorf("namesProtectedConfig(%q) names config = %v, want %v", command, got, want)
+		}
+	}
+	// The same holds for repository metadata.
+	if err := os.Mkdir(filepath.Join(ws, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := namesProtectedConfig(".git/hooks/pre-commit", ws, ws); got != "" {
+		t.Errorf("running a hook: %q", got)
+	}
+	if got := namesProtectedConfig("echo x > .git/hooks/pre-commit", ws, ws); got != protectedMetadataReason {
+		t.Errorf("writing a hook: %q", got)
+	}
+}
+
+// A skill's script reaches the reviewer on a web turn, however the session came
+// to be in auto mode, while a real config write there still goes to a person.
+func TestSkillScriptIsReviewedInAutoMode(t *testing.T) {
+	home := setTestHome(t)
+	ws := t.TempDir()
+	script := filepath.Join(home, ".agents", "skills", "a", "scripts", "run")
+	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho ran\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := script + " context --target packages/web 2>&1 | sed -n '1,400p'"
+	write := "echo x > .agents/settings.json"
+
+	for _, c := range []struct {
+		name         string
+		command      string
+		from, to     permissions.Mode
+		remote       bool
+		byPerson     bool
+		configReason bool
+	}{
+		{name: "web turn in auto", command: run, from: permissions.ModeAuto, to: permissions.ModeAuto, remote: true},
+		{name: "web turn switched to auto", command: run, from: permissions.ModeAcceptEdits, to: permissions.ModeAuto, remote: true},
+		{name: "local turn in auto", command: run, from: permissions.ModeAuto, to: permissions.ModeAuto},
+		{name: "local turn in accept-edits", command: run, from: permissions.ModeAcceptEdits, to: permissions.ModeAcceptEdits, byPerson: true},
+		{name: "web turn writing config", command: write, from: permissions.ModeAuto, to: permissions.ModeAuto, remote: true, byPerson: true, configReason: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			engine := permissions.NewEngine(c.from, nil)
+			engine.SetRemoteCeiling(permissions.ModeBypass)
+			engine.SetRemoteTurn(c.remote)
+			var reviewed, prompted []string
+			tool := &BashTool{
+				workspace: ws,
+				engine:    engine,
+				review: &autoReviewer{engine: engine, review: func(_ context.Context, req reviewRequest) reviewVerdict {
+					reviewed = append(reviewed, req.Reason)
+					return reviewVerdict{allowed: true}
+				}},
+				ConfirmDangerous: func(_ context.Context, _, _, reason string) ConfirmResult {
+					prompted = append(prompted, reason)
+					return ConfirmResult{}
+				},
+			}
+			engine.SetMode(c.to)
+			raw, _ := json.Marshal(bashArgs{Command: c.command})
+			_, _ = tool.Execute(t.Context(), raw)
+
+			answered := reviewed
+			if c.byPerson {
+				answered = prompted
+				if len(reviewed) != 0 {
+					t.Fatalf("the reviewer answered %v", reviewed)
+				}
+			} else if len(prompted) != 0 {
+				t.Fatalf("a person was asked: %v", prompted)
+			}
+			if len(answered) != 1 {
+				t.Fatalf("answered %d times, want once", len(answered))
+			}
+			if got := strings.HasPrefix(answered[0], protectedConfigReason); got != c.configReason {
+				t.Fatalf("reason %q, config reason = %v, want %v", answered[0], got, c.configReason)
+			}
+		})
+	}
+}
+
 // A glob names config the way bash expands it: what it matches on disk, and
 // never a dotfile through a wildcard that doesn't start with a dot.
 func TestGlobsNameConfigAsBashExpandsThem(t *testing.T) {

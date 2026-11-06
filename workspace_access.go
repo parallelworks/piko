@@ -358,7 +358,7 @@ var (
 
 // namesProtectedConfig reads command as bash does and answers why it may touch pw code's configuration; "" when it doesn't.
 func namesProtectedConfig(command, workspace, workdir string) string {
-	read := shellPaths(command, workdir, nil)
+	read := shellPaths(command, workdir, nil).withoutPrograms()
 	for _, protected := range []struct {
 		roots, exempt []string
 		reason        string
@@ -497,6 +497,8 @@ func (e *shellEnv) Set(name string, vr expand.Variable) error {
 // shellReading is what the guard reads from a command.
 type shellReading struct {
 	named, globs []string
+	// programs index the entries of named that a call only runs, in ascending order.
+	programs []int
 	// dirs are where a relative path may resolve: the workdir first, then each directory the command changes to.
 	dirs []string
 	// gitDirs are where a git call is pointed with -C, --git-dir, --work-tree, GIT_DIR or GIT_WORK_TREE.
@@ -510,6 +512,17 @@ type shellReading struct {
 	// unboundVars is set when the command reads a variable neither it nor its environment sets, as a for loop's, read's or printf -v's, which holds a value only known when it runs.
 	unboundVars bool
 	complete    bool
+}
+
+// withoutPrograms leaves out the files the command only runs, for a guard on what it changes; a deny rule covers running a file too, so it reads them all.
+func (r shellReading) withoutPrograms() shellReading {
+	r.named = slices.Clone(r.named)
+	for _, at := range slices.Backward(r.programs) {
+		if at < len(r.named) {
+			r.named = slices.Delete(r.named, at, at+1)
+		}
+	}
+	return r
 }
 
 // under is path as each directory the command may run from reads it.
@@ -742,6 +755,7 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 		}
 	}
 	expansions := 0
+	programs := map[*syntax.Word]bool{}
 	for i := 0; i < len(sources); i++ {
 		if i == maxShellSources {
 			read.complete = false
@@ -778,6 +792,8 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 					opaque("pw code can't expand all of its words")
 				}
 				if readAll && len(args) > 0 {
+					// {tee,.mcp.json} is two words, the second an argument, so only a word that stays one is the program alone.
+					programs[w.call[0]] = len(perWord[0]) == 1
 					// A substitution reads as empty here, which would turn cd "$(...)" into a cd that stays put.
 					name := filepath.Base(args[0])
 					if (name == "cd" || name == "pushd") && slices.ContainsFunc(w.call[1:], substitutes) {
@@ -841,6 +857,9 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 					read.named = append(read.named, splitShellOperators(printWord(alt))...)
 					read.complete = false
 					continue
+				}
+				if programs[w.word] && len(out) == 1 {
+					read.programs = append(read.programs, len(read.named))
 				}
 				if read.named = append(read.named, out...); len(read.named) > maxPathFields {
 					read.complete = false
