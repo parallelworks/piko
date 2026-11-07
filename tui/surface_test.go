@@ -616,16 +616,21 @@ func TestFSOpenSurfaceSurvivesAWholeTurn(t *testing.T) {
 // A model, effort or allocation picked mid-turn waits for the next turn, and the notice says so.
 func TestFSSettingPickedMidTurnSaysItWaits(t *testing.T) {
 	for name, tc := range map[string]struct {
-		working bool
-		want    string
+		working, limited bool
+		want             string
 	}{
-		"mid-turn": {true, "Model: me:zai/glm-5 (applies to the next turn)"},
-		"idle":     {false, "Model: me:zai/glm-5"},
+		"mid-turn":         {true, false, "Model: me:zai/glm-5 (applies to the next turn)"},
+		"at a usage limit": {true, true, "Model: me:zai/glm-5 (applies now)"},
+		"idle":             {false, false, "Model: me:zai/glm-5"},
 	} {
 		agent := &stubAgent{mode: "accept-edits"}
 		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
 		if tc.working {
 			m = beginTurn(t, m, "refactor the parser")
+		}
+		if tc.limited {
+			next, _ := m.Update(agentUsageLimitWaitMsg{Session: rootSessionID, Waiting: true})
+			m = next.(FSModel)
 		}
 		m.catalog.models = []parallelworks.ModelEntry{{ID: "me:zai/glm-5"}}
 		m = fsKey(t, submitFS(t, m, "/model"), tea.KeyPressMsg{Code: tea.KeyEnter})

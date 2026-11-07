@@ -44,7 +44,6 @@ func TestClaudeUsageLimitUsesTheQueuedAccount(t *testing.T) {
 					defer finish()
 					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: "original history marker"})
 					a.appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: "original answer marker"})
-					model, effort, allocation := a.Model(), a.Effort(), a.Allocation()
 					queued, continued := false, false
 					selectAccount := func() {
 						queued = true
@@ -60,9 +59,9 @@ func TestClaudeUsageLimitUsesTheQueuedAccount(t *testing.T) {
 						}
 						if a.ClaudeAccount() == "personal" {
 							continued = true
-							require.Equal(t, model, a.Model(), "the account handoff applied a pending model mid-turn")
-							require.Equal(t, effort, a.Effort())
-							require.Equal(t, allocation, a.Allocation())
+							require.Equal(t, "claude-code/opus", a.Model(), "the turn waiting at the limit did not take the queued model")
+							require.Equal(t, "low", a.Effort())
+							require.Equal(t, "next-allocation", a.Allocation())
 						}
 					}
 					waits := stubUsageLimitWait(t)
@@ -146,11 +145,7 @@ func TestClaudeUsageLimitUsesTheQueuedAccount(t *testing.T) {
 						}
 					}
 					require.Equal(t, []string{"work", "personal"}, used)
-					held := a.heldTurnSettings()
-					require.Nil(t, held.ClaudeAccount)
-					require.Equal(t, "claude-code/opus", *held.Model)
-					require.Equal(t, "low", *held.Effort)
-					require.Equal(t, "next-allocation", *held.Allocation)
+					require.Equal(t, serverapi.SessionSettingsPatch{}, a.heldTurnSettings(), "the limit left settings held for the turn's end")
 					finish()
 					require.Equal(t, "personal", a.ClaudeAccount())
 					require.Equal(t, "claude-code/opus", a.Model())

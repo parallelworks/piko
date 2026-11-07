@@ -62,3 +62,57 @@ func (ls *liveSession) applyHeldClaudeAccount() {
 	ls.maybeEmitState()
 	ls.loadModelMetadata()
 }
+
+// takeHeldSettings takes the whole held patch, claiming its Claude account before it leaves the hold.
+func takeHeldSettings(mu *sync.Mutex, held **serverapi.SessionSettingsPatch) (*serverapi.SessionSettingsPatch, func()) {
+	for {
+		mu.Lock()
+		p := *held
+		mu.Unlock()
+		if p == nil {
+			return nil, func() {}
+		}
+		release := claimHeld(p)
+		mu.Lock()
+		if *held != p {
+			mu.Unlock()
+			release()
+			continue
+		}
+		*held = nil
+		mu.Unlock()
+		return p, release
+	}
+}
+
+// applyHeldAtUsageLimit applies everything held for the turn's end, since a
+// turn waiting out a usage limit has no request in flight. A subagent's model
+// is its own, so it takes only the Claude account it shares with its root.
+func (a *Agent) applyHeldAtUsageLimit() {
+	if a.parentRoot != nil {
+		a.parentRoot.applyHeldClaudeAccount()
+		return
+	}
+	a.claudeAccountSwitchMu.Lock()
+	defer a.claudeAccountSwitchMu.Unlock()
+	if p, release := takeHeldSettings(&a.turnMu, &a.held); p != nil {
+		a.applyTurnSettings(*p)
+		release()
+	}
+	if hold, ok := a.turnHold.(interface{ applyHeldAtUsageLimit() }); ok {
+		hold.applyHeldAtUsageLimit()
+	}
+}
+
+func (ls *liveSession) applyHeldAtUsageLimit() {
+	p, release := takeHeldSettings(&ls.mu, &ls.held)
+	if p == nil {
+		return
+	}
+	ls.agent.applyTurnSettings(*p)
+	release()
+	ls.maybeEmitState()
+	if p.Model != nil || p.ClaudeAccount != nil {
+		ls.loadModelMetadata()
+	}
+}

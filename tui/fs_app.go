@@ -1275,7 +1275,11 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case settingMsg:
 		text := msg.text
-		if m.sessions[0].turnInFlight() {
+		switch root := m.sessions[0]; {
+		case root.turnInFlight() && root.waitingForUsageLimit:
+			// A turn waiting out a usage limit takes the setting over at once.
+			text += " (applies now)"
+		case root.turnInFlight():
 			text += " (applies to the next turn)"
 		}
 		return m.update(noticeMsg{text: text, style: dimStyle})

@@ -1567,7 +1567,8 @@ const (
 	maxProviderRetryAfter = 2 * time.Minute
 	maxUsageLimitWait     = 25 * time.Hour
 	maxUsageLimitWaits    = 3
-	usageLimitPollPeriod  = 30 * time.Second
+	// Short so a model or account switched during the wait takes over promptly.
+	usageLimitPollPeriod = 2 * time.Second
 	// Zoned because a remote daemon's clock zone is rarely the reader's.
 	usageLimitTimeLayout = "Jan 2 15:04 MST"
 )
@@ -1579,7 +1580,13 @@ type streamRetryState struct {
 	// fails at a usage limit rather than waiting it out.
 	limit    int
 	onResult func(StreamResult)
+	// moved, polled through a usage-limit wait, reports that the turn now runs
+	// on another model, which ends the wait with errMovedAtUsageLimit.
+	moved func() bool
 }
+
+// errMovedAtUsageLimit ends a request whose usage-limit wait the user cut short by switching models.
+var errMovedAtUsageLimit = errors.New("the model changed while waiting for a usage limit to reset")
 
 // providerRetryAfter reads the wait the gateway relays from a rate-limited
 // provider; the SDK's error carries the body but not the Retry-After header.
@@ -1772,9 +1779,19 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 			}
 		}
 		if waitOutLimit {
-			retryState.limitWaits++
-			if err := waitOutUsageLimit(ctx, emit, result.Err, time.Now().Add(retryAfter), retryAfter); err != nil {
-				return StreamResult{Err: err}
+			moved := retryState.moved != nil && retryState.moved()
+			if !moved {
+				retryState.limitWaits++
+				keepWaiting := func() bool {
+					moved = retryState.moved != nil && retryState.moved()
+					return !moved
+				}
+				if err := waitOutUsageLimit(ctx, emit, result.Err, time.Now().Add(retryAfter), retryAfter, keepWaiting); err != nil {
+					return StreamResult{Err: err}
+				}
+			}
+			if moved {
+				return StreamResult{Err: errMovedAtUsageLimit}
 			}
 			continue
 		}
@@ -1948,14 +1965,47 @@ func withLimitSummaryInstruction(messages []parallelworks.ChatMessage) []paralle
 // errPromptRetracted stops a turn whose client handed its unread prompt back, so the turn keeps none of it.
 var errPromptRetracted = errors.New("the turn was stopped before the model read its prompt")
 
+// errSwitchedRuntime hands a turn to the other runtime after the user switched
+// between a Claude Code model and a platform one at a usage limit. Its history
+// already holds the prompt and a reminder to continue.
+var errSwitchedRuntime = errors.New("the turn moved to another runtime")
+
+type resumedTurnKey struct{}
+
+// resumedTurn reports a continuation that carries on a turn handed over from
+// the other runtime, which runs with nothing newly delivered.
+func resumedTurn(ctx context.Context) bool {
+	resumed, _ := ctx.Value(resumedTurnKey{}).(bool)
+	return resumed
+}
+
+const switchedModelReminder = "PW switched models after a usage limit. Continue the existing task."
+
 // pastes locates the saved pastes expanded into userPrompt, so the transcript
 // can show the message as typed.
 func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
-	ctx, work := a.withTurnWork(ctx)
+	ctx, _ = a.withTurnWork(ctx)
 	defer a.clearSkillEffort()
-	if serverapi.IsClaudeModel(a.Model()) {
-		return a.runClaudeTurn(ctx, userPrompt, pastes, emit, images)
+	// Here rather than with the checkpoint's start, so a turn handed to the other runtime keeps recording into it.
+	if a.depth == 0 {
+		defer a.checkpoints.end()
 	}
+	for {
+		run := a.runPlatformTurn
+		if serverapi.IsClaudeModel(a.Model()) {
+			run = a.runClaudeTurn
+		}
+		text, err := run(ctx, userPrompt, pastes, emit, images)
+		if !errors.Is(err, errSwitchedRuntime) {
+			return text, err
+		}
+		userPrompt, pastes, images = "", nil, nil
+		ctx = context.WithValue(ctx, resumedTurnKey{}, true)
+	}
+}
+
+func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
+	ctx, work := a.withTurnWork(ctx)
 	defer a.engine.ResetSkillAllowedTools()
 	hasPrompt, promptKept := userPrompt != "" || len(images) > 0, false
 	defer func() { a.promptDropped = hasPrompt && !promptKept }()
@@ -1991,7 +2041,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 	}
 	a.nameSession(ctx, prepared.typed)
 	continuation := prepared.continuation
-	if continuation && delivered == 0 {
+	if continuation && delivered == 0 && !resumedTurn(ctx) {
 		return "", nil
 	}
 	userMsgSaved := true
@@ -2005,7 +2055,6 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 	a.messagesMu.Unlock()
 	if !continuation && a.depth == 0 {
 		a.checkpoints.startTurn(emit, prepared.rewindLabel(), prepared.rewindExpanded(), turnStart, messageId(userMsg), a.skillRuntime.ActiveRecords(), a.retained.nextOrder())
-		defer a.checkpoints.end()
 	}
 	stageUserMessage := func() {
 		a.messagesMu.Lock()
@@ -2115,6 +2164,12 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 		retryState := streamRetryState{limit: a.maxRetries, onResult: func(result StreamResult) {
 			recorder.record(requestModel, result, outgoing, toolDefs)
 		}}
+		if a.parentRoot == nil {
+			retryState.moved = func() bool {
+				a.applyHeldAtUsageLimit()
+				return a.Model() != requestModel
+			}
+		}
 		replyCtx, cutReply := context.WithCancelCause(ctx)
 		var result StreamResult
 		unpark, sentNow := a.parkSendNow(func() { cutReply(errSentNow) })
@@ -2191,6 +2246,16 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 			imageRejected := ctx.Err() == nil && sentImages && (!visionKnown || !visionSupported) && !isContextLengthError(result.Err) && imageTurnRejected(result.Err)
 			if ctx.Err() == nil && isBadRequestError(result.Err) && (!imageRejected || effort != "") {
 				result = a.retryDowngrades(ctx, result, outgoing, toolDefs, streamEmit, &retryState)
+			}
+			if errors.Is(result.Err, errMovedAtUsageLimit) {
+				a.iterations = work.retryStep()
+				if serverapi.IsClaudeModel(a.Model()) {
+					acceptUserMessage()
+					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(switchedModelReminder)})
+					return "", errSwitchedRuntime
+				}
+				a.ensureModelMetadata(ctx)
+				continue
 			}
 			if result.Err != nil && imageRejected && ctx.Err() == nil {
 				emit.notice(imageInputUnsupportedNotice)

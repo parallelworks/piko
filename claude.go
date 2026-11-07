@@ -327,7 +327,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 			a.skillRuntime.RollbackActivation(prepared.activation.Marker)
 		}
 	}()
-	if prepared.continuation && delivered == 0 {
+	if prepared.continuation && delivered == 0 && !resumedTurn(ctx) {
 		return "", nil
 	}
 	if reason := a.stopAtTokenBudget(work, emit); reason != "" {
@@ -346,7 +346,6 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	if !prepared.continuation {
 		if a.depth == 0 {
 			a.checkpoints.startTurn(emit, prepared.rewindLabel(), prepared.rewindExpanded(), a.MessageCount(), messageId(prepared.message), a.skillRuntime.ActiveRecords(), a.retained.nextOrder())
-			defer a.checkpoints.end()
 		}
 		userMessage = &prepared.message
 		a.namePlanFile(ctx, displayText(prompt, pastes))
@@ -363,7 +362,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 			a.turnHitLimit = true
 			emit.notice(stepLimitNotice(a.maxTurns))
 		}
-		requestAccount := a.ClaudeAccount()
+		requestAccount, requestModel := a.ClaudeAccount(), a.Model()
 		text, again, err := a.runClaudeExchange(ctx, userMessage, emit, forceRebuild, compaction)
 		output.WriteString(text)
 		if reason := a.stopAtTokenBudget(work, emit); reason != "" {
@@ -394,10 +393,11 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		}
 		// As natively, a caller that caps its retries fails at a usage limit rather than waiting it out.
 		if limited, ok := errors.AsType[*claudeUsageLimitError](err); ok && ctx.Err() == nil && a.maxRetries == 0 {
-			switched := false
+			switched, modelSwitched := false, false
 			keepWaiting := func() bool {
-				a.applyHeldClaudeAccount()
-				switched = !sameClaudeAccount(requestAccount, a.syncClaudeAccount())
+				a.applyHeldAtUsageLimit()
+				modelSwitched = a.Model() != requestModel
+				switched = modelSwitched || !sameClaudeAccount(requestAccount, a.syncClaudeAccount())
 				return !switched
 			}
 			keepWaiting()
@@ -410,9 +410,18 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 						return output.String(), waitErr
 					}
 				}
+				if modelSwitched && !serverapi.IsClaudeModel(a.Model()) {
+					if a.promptDropped && userMessage != nil {
+						a.keepClaudePrompt(*userMessage, emit)
+					}
+					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(switchedModelReminder)})
+					return output.String(), errSwitchedRuntime
+				}
 				if !a.promptDropped {
 					reminder := "PW waited for the Claude usage limit to reset. Continue the existing task."
-					if switched {
+					if modelSwitched {
+						reminder = switchedModelReminder
+					} else if switched {
 						reminder = "The user switched Claude accounts while the turn waited. Continue the existing task."
 					}
 					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(reminder)})
@@ -471,6 +480,19 @@ type claudeUsageLimitError struct {
 
 func (e *claudeUsageLimitError) Error() string { return e.err.Error() }
 func (e *claudeUsageLimitError) Unwrap() error { return e.err }
+
+// keepClaudePrompt adds a prompt Claude refused unread to the conversation, so a turn handed to a platform model answers it.
+func (a *Agent) keepClaudePrompt(message parallelworks.ChatMessage, emit turnEmitter) {
+	a.promptDropped = false
+	a.messagesMu.Lock()
+	a.messages = append(a.messages, message)
+	a.messagesMu.Unlock()
+	feedback := a.acceptTurnPrompt(message)
+	emit.promptRead()
+	if feedback != "" {
+		emit.notice(feedback)
+	}
+}
 
 func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelworks.ChatMessage, emit turnEmitter, forceRebuild bool, compaction *claudeCompaction) (string, bool, error) {
 	ctx, work := a.withTurnWork(ctx)
