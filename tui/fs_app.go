@@ -344,6 +344,12 @@ func (m FSModel) composerFocused() bool {
 	return m.composerActive() && !m.switcher.focused && !m.transcript.searching
 }
 
+// rootWaitingAtUsageLimit reports the root turn is waiting out a usage limit, during which it applies held settings at once.
+func (m FSModel) rootWaitingAtUsageLimit() bool {
+	root := m.sessions[0]
+	return root.turnInFlight() && root.waitingForUsageLimit
+}
+
 func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
@@ -1275,11 +1281,11 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case settingMsg:
 		text := msg.text
-		switch root := m.sessions[0]; {
-		case root.turnInFlight() && root.waitingForUsageLimit:
+		switch {
+		case m.rootWaitingAtUsageLimit():
 			// A turn waiting out a usage limit takes the setting over at once.
 			text += " (applies now)"
-		case root.turnInFlight():
+		case m.sessions[0].turnInFlight():
 			text += " (applies to the next turn)"
 		}
 		return m.update(noticeMsg{text: text, style: dimStyle})
@@ -1299,7 +1305,11 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			return m, nil
 		}
-		return m.update(claudeAccountNotice(msg.name, msg.current))
+		waiting := m.rootWaitingAtUsageLimit()
+		if panel, open := m.host.owner().(*claudeAccountsSurface); open && waiting && msg.from != nil && panel.tabs[0] == msg.from {
+			msg.from.note = "Using " + msg.name
+		}
+		return m.update(claudeAccountNotice(msg.name, msg.current, waiting))
 
 	case noticeMsg:
 		m.addNotice(msg.text, msg.style)

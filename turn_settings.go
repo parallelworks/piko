@@ -116,3 +116,18 @@ func (ls *liveSession) applyHeldAtUsageLimit() {
 		ls.loadModelMetadata()
 	}
 }
+
+func (ls *liveSession) waitingAtUsageLimit() bool {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	return ls.turnActive && ls.waitingForUsageLimit
+}
+
+// heldSettingTiming says when a setting held for the running turn takes effect:
+// at once while that turn waits at a usage limit, since the wait applies what is held.
+func (a *Agent) heldSettingTiming() string {
+	if hold, ok := a.turnHold.(interface{ waitingAtUsageLimit() bool }); ok && hold.waitingAtUsageLimit() {
+		return " (applies now)"
+	}
+	return " (applies after this turn)"
+}

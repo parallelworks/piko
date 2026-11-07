@@ -150,7 +150,7 @@ func claudeAccountCommand(ctx context.Context, a *Agent, args string, persist bo
 		held := a.changeTurnSettings(serverapi.SessionSettingsPatch{ClaudeAccount: new(words[1]), PersistClaudeAccount: persist})
 		message := "Claude Code account: " + words[1]
 		if held {
-			message += " (applies after this turn)"
+			message += a.heldSettingTiming()
 		}
 		return message, nil
 	}

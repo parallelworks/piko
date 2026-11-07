@@ -45,11 +45,15 @@ func TestClaudeUsageLimitUsesTheQueuedAccount(t *testing.T) {
 					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: "original history marker"})
 					a.appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: "original answer marker"})
 					queued, continued := false, false
+					timing := "applies after this turn"
+					if hosted && duringWait {
+						timing = "applies now"
+					}
 					selectAccount := func() {
 						queued = true
 						message, err := handleClaudeCode(t.Context(), a, "use personal")
 						require.NoError(t, err)
-						require.Contains(t, message, "applies after this turn")
+						require.Contains(t, message, timing)
 						require.Equal(t, "work", a.ClaudeAccount())
 						require.True(t, a.changeTurnSettings(serverapi.SessionSettingsPatch{Model: new("claude-code/opus"), Effort: new("low"), Allocation: new("next-allocation")}))
 					}
@@ -69,6 +73,11 @@ func TestClaudeUsageLimitUsesTheQueuedAccount(t *testing.T) {
 						stub := waitForUsageLimit
 						waitForUsageLimit = func(ctx context.Context, at time.Time, keepWaiting func() bool) error {
 							require.True(t, keepWaiting(), "a wait with no queued switch ended early")
+							if hosted {
+								// What the daemon records from the turn's usage-limit event, which RunTurn here does not send.
+								ls.emit(serverapi.StreamEvent{Type: serverapi.EventUsageLimitWait, Content: "waiting"})
+								defer ls.emit(serverapi.StreamEvent{Type: serverapi.EventUsageLimitWait})
+							}
 							selectAccount()
 							require.False(t, keepWaiting(), "selecting another account did not end the old account's wait")
 							return stub(ctx, at, keepWaiting)

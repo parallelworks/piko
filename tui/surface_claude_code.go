@@ -135,9 +135,15 @@ func (t *claudeAccountsTab) selectAccount(name string, close bool) tea.Cmd {
 		return msg
 	}
 }
-func claudeAccountNotice(name, current string) noticeMsg {
+
+// claudeAccountNotice announces a switch; waiting says the running turn waits at a usage limit, which takes the account over at once.
+func claudeAccountNotice(name, current string, waiting bool) noticeMsg {
 	text := "Claude Code account: " + name
-	if current != name {
+	switch {
+	case current == name:
+	case waiting:
+		text += " (applies now)"
+	default:
 		text += " (applies after this turn)"
 	}
 	return noticeMsg{text: text, style: dimStyle}
@@ -155,7 +161,7 @@ func useClaudeAccount(ctx context.Context, svc claudeAccountService, name string
 		if err := svc.SelectClaudeAccount(ctx, name); err != nil {
 			return claudeUseFailedMsg{name: name, err: err}
 		}
-		return claudeAccountNotice(name, svc.ClaudeAccount())
+		return claudeAccountSelectedMsg{name: name, current: svc.ClaudeAccount()}
 	}
 }
 func (t *claudeAccountsTab) confirmRemove(name string) {

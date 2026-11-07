@@ -20,7 +20,9 @@ import (
 
 type accountTestAgent struct {
 	stubAgent
-	account       string
+	account string
+	// held keeps a selection pending, as the daemon holds one for the running turn's end.
+	held          bool
 	accounts      []serverapi.ClaudeAccount
 	err           error
 	selections    []string
@@ -59,7 +61,7 @@ func (s *accountTestAgent) ClaudeAccounts(ctx context.Context, refresh bool) ([]
 }
 func (s *accountTestAgent) SelectClaudeAccount(_ context.Context, name string) error {
 	s.selections = append(s.selections, name)
-	if s.err == nil {
+	if s.err == nil && !s.held {
 		s.account = name
 	}
 	return s.err
