@@ -120,7 +120,8 @@
     "goalCheckFailed": "Goal check failed: {error}. The goal is still set and is checked again after the next turn.",
     "goalUsageLimit": "Usage limit reached. The goal is checked again at {time}.",
     "compacted": "Compacted",
-    "compactedAutomatically": "Compacted the conversation"
+    "compactedAutomatically": "Compacted the conversation",
+    "recap": "Recap: {recap}"
   },
   "permission": {
     "read-only": "Read only",

@@ -12,6 +12,7 @@ import {
   type CompactionNotice,
   type GoalNotice,
   type ImageUrl,
+  type RecapNotice,
   type StreamEffect,
   type TranscriptState,
   turnRunning,
@@ -107,6 +108,7 @@ export function usePwCodeTranscript({
   onEffect,
   goalNotice,
   compactionNotice,
+  recapNotice,
   imageUrl,
 }: {
   /** The session shown, so frames from the conversation it cleared are dropped. */
@@ -128,6 +130,7 @@ export function usePwCodeTranscript({
   onEffect: (effect: StreamEffect) => void
   goalNotice?: GoalNotice
   compactionNotice?: CompactionNotice
+  recapNotice?: RecapNotice
   imageUrl?: ImageUrl
 }): {
   transcript: TranscriptState | null
@@ -170,6 +173,8 @@ export function usePwCodeTranscript({
   goalNoticeRef.current = goalNotice
   const compactionNoticeRef = useRef(compactionNotice)
   compactionNoticeRef.current = compactionNotice
+  const recapNoticeRef = useRef(recapNotice)
+  recapNoticeRef.current = recapNotice
   const imageUrlRef = useRef(imageUrl)
   imageUrlRef.current = imageUrl
 
@@ -180,6 +185,7 @@ export function usePwCodeTranscript({
     let next = initialTranscript(detail, {
       goalNotice: goalNoticeRef.current,
       compactionNotice: compactionNoticeRef.current,
+      recapNotice: recapNoticeRef.current,
       imageUrl: imageUrlRef.current,
     })
     // A snapshot without a lastSeq is the transcript on disk, which the socket
@@ -195,6 +201,7 @@ export function usePwCodeTranscript({
       // for an echo to stand in for.
       next = applyStreamEvent(next, ev, {
         goalNotice: goalNoticeRef.current,
+        recapNotice: recapNoticeRef.current,
         imageUrl: imageUrlRef.current,
       }).state
     }
@@ -238,6 +245,7 @@ export function usePwCodeTranscript({
         sessionId,
         echoOf,
         goalNotice: goalNoticeRef.current,
+        recapNotice: recapNoticeRef.current,
         imageUrl: imageUrlRef.current,
       })
       if (ev.type === 'replay_truncated') {

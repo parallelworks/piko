@@ -33,6 +33,7 @@ export {
   liveSessionStatus,
   pendingApprovals,
   pendingMessages,
+  type RecapNotice,
   resolveApprovalEverywhere,
   resumeCursor,
   type StreamEffect,

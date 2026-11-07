@@ -120,7 +120,8 @@
     "goalCheckFailed": "目标检查失败：{error}。目标仍然有效，将在下一轮结束后再次检查。",
     "goalUsageLimit": "已达到用量上限。将在 {time} 再次检查目标。",
     "compacted": "已压缩",
-    "compactedAutomatically": "已压缩对话"
+    "compactedAutomatically": "已压缩对话",
+    "recap": "回顾：{recap}"
   },
   "permission": {
     "read-only": "只读",

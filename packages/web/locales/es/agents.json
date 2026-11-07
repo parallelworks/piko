@@ -120,7 +120,8 @@
     "goalCheckFailed": "Falló la comprobación del objetivo: {error}. El objetivo sigue definido y se vuelve a comprobar después del siguiente turno.",
     "goalUsageLimit": "Se alcanzó el límite de uso. El objetivo se vuelve a comprobar a las {time}.",
     "compacted": "Compactada",
-    "compactedAutomatically": "Se compactó la conversación"
+    "compactedAutomatically": "Se compactó la conversación",
+    "recap": "Resumen: {recap}"
   },
   "permission": {
     "read-only": "Solo lectura",

@@ -22,10 +22,13 @@ import {
   resumeCursor,
   type TranscriptState,
   type GoalNotice,
+  type RecapNotice,
 } from './transcript'
 
 const goalNotice: GoalNotice = p =>
   p.err ? `failed: ${p.err}` : `${p.outcome ?? 'continuing'} after ${p.turns}`
+
+const recapNotice: RecapNotice = recap => `Recap: ${recap}`
 
 const item = (
   kind: PwCodeHistoryItem['kind'],
@@ -380,6 +383,25 @@ describe('historyToMessages', () => {
     expect(messages[1]?.parts).toEqual([
       { kind: 'notice', text: 'Compacted', detail: '# Summary' },
       { kind: 'notice', text: 'Compacted the conversation', detail: '# Later' },
+    ])
+  })
+
+  it('shows each recap after the reply it follows', () => {
+    const history = [
+      item('user', { text: 'add a session recap' }),
+      item('assistant', { text: 'Done.' }),
+      item('turn_end'),
+      item('recap', { text: 'Adding a session recap; next, run the tests.' }),
+      item('user', { text: 'now the setting' }),
+    ]
+    const messages = historyToMessages(history, { recapNotice })
+    expect(messages.map(m => m.role)).toEqual(['user', 'assistant', 'user'])
+    expect(messages[1]?.parts).toEqual([
+      { kind: 'text', text: 'Done.' },
+      {
+        kind: 'notice',
+        text: 'Recap: Adding a session recap; next, run the tests.',
+      },
     ])
   })
 })
@@ -1880,6 +1902,33 @@ describe('goal events', () => {
       { goalNotice }
     ).state
     expect(quiet.streaming?.parts).toEqual(state.streaming?.parts)
+  })
+})
+
+describe('recap events', () => {
+  it('shows a recap written after the turn ended, without opening a turn', () => {
+    let state = applyStreamEvent(
+      initialTranscript({ status: 'idle', history: [], lastSeq: 0 }),
+      ev(1, 'chunk', { content: 'Done.' })
+    ).state
+    state = applyStreamEvent(state, ev(2, 'done')).state
+    state = applyStreamEvent(
+      state,
+      ev(3, 'recap', { content: 'Adding a session recap; next, run tests.' }),
+      { recapNotice }
+    ).state
+    expect(state.streaming).toBeNull()
+    expect(state.messages.map(m => m.parts)).toEqual([
+      [{ kind: 'text', text: 'Done.' }],
+      [
+        {
+          kind: 'notice',
+          text: 'Recap: Adding a session recap; next, run tests.',
+        },
+      ],
+    ])
+    expect(state.cursor).toBe(3)
+    expect(liveSessionStatus('idle', state)).toBe('idle')
   })
 })
 

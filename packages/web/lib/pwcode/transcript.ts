@@ -318,6 +318,7 @@ export function historyToMessages(
     finalizeOpen?: boolean
     goalNotice?: GoalNotice | undefined
     compactionNotice?: CompactionNotice | undefined
+    recapNotice?: RecapNotice | undefined
     imageUrl?: ImageUrl | undefined
   } = {}
 ): ChatMessage[] {
@@ -515,6 +516,13 @@ export function historyToMessages(
         }
         return
       }
+      case 'recap': {
+        const text = recapText(item.text, options.recapNotice)
+        if (text) {
+          append({ kind: 'notice', text }, index)
+        }
+        return
+      }
       default:
         return
     }
@@ -598,6 +606,7 @@ export function initialTranscript(
   options: {
     goalNotice?: GoalNotice | undefined
     compactionNotice?: CompactionNotice | undefined
+    recapNotice?: RecapNotice | undefined
     imageUrl?: ImageUrl | undefined
   } = {}
 ): TranscriptState {
@@ -975,6 +984,9 @@ export interface CompactionNotice {
   automatic: string
 }
 
+/** How the recap written while the reader was away reads, in their language. */
+export type RecapNotice = (recap: string) => string
+
 /** A loop stopped with nothing to report files nothing in the terminal, and
  *  nothing here. */
 function goalText(
@@ -985,6 +997,27 @@ function goalText(
     return null
   }
   return goalNotice(p)
+}
+
+function recapText(
+  recap: string | undefined,
+  recapNotice: RecapNotice | undefined
+): string | null {
+  return recap && recapNotice ? recapNotice(recap) : null
+}
+
+/** Between turns a notice stands alone rather than opening a turn. */
+function appendNotice(state: TranscriptState, text: string): TranscriptState {
+  const notice: MessagePart = { kind: 'notice', text }
+  return state.streaming
+    ? {
+        ...state,
+        streaming: {
+          ...state.streaming,
+          parts: [...(state.streaming.parts ?? []), notice],
+        },
+      }
+    : { ...state, messages: [...state.messages, assistantMessage([notice])] }
 }
 
 function finishTurn(state: TranscriptState): TranscriptState {
@@ -1108,6 +1141,7 @@ export function applyStreamEvent(
     /** The own message this user_message or user_note echoes, when known. */
     echoOf?: string | undefined
     goalNotice?: GoalNotice | undefined
+    recapNotice?: RecapNotice | undefined
     imageUrl?: ImageUrl | undefined
   } = {}
 ): { state: TranscriptState; effects: StreamEffect[] } {
@@ -1281,20 +1315,16 @@ export function applyStreamEvent(
       break
     case 'goal': {
       const text = goalText(ev.goalProgress, options.goalNotice)
-      if (!text) {
-        break
+      if (text) {
+        next = appendNotice(next, text)
       }
-      const notice: MessagePart = { kind: 'notice', text }
-      // Between turns the step stands alone rather than opening a turn.
-      next = next.streaming
-        ? {
-            ...next,
-            streaming: {
-              ...next.streaming,
-              parts: [...(next.streaming.parts ?? []), notice],
-            },
-          }
-        : { ...next, messages: [...next.messages, assistantMessage([notice])] }
+      break
+    }
+    case 'recap': {
+      const text = recapText(ev.content, options.recapNotice)
+      if (text) {
+        next = appendNotice(next, text)
+      }
       break
     }
     default:
