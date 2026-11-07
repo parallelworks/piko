@@ -1595,12 +1595,18 @@ func providerRetryAfter(err error) (time.Duration, bool) {
 	var parsed struct {
 		Error struct {
 			RetryAfterSeconds *float64 `json:"retry_after_seconds"`
+			// A Codex subscription's usage limit reaches the client verbatim through the Responses passthrough.
+			ResetsInSeconds *float64 `json:"resets_in_seconds"`
 		} `json:"error"`
 	}
-	if json.Unmarshal(body, &parsed) != nil || parsed.Error.RetryAfterSeconds == nil || *parsed.Error.RetryAfterSeconds < 0 {
+	if json.Unmarshal(body, &parsed) != nil {
 		return 0, false
 	}
-	return time.Duration(*parsed.Error.RetryAfterSeconds * float64(time.Second)), true
+	seconds := cmp.Or(parsed.Error.RetryAfterSeconds, parsed.Error.ResetsInSeconds)
+	if seconds == nil || *seconds < 0 {
+		return 0, false
+	}
+	return time.Duration(*seconds * float64(time.Second)), true
 }
 
 func streamRetryDelay(attempt int, sample float64) time.Duration {
@@ -1778,7 +1784,7 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 		}
 		retryState.retries++
 		countdown := max(time.Second, delay.Round(time.Second))
-		emit.notice(fmt.Sprintf("\n%s (%v).\n%s in about %s… (attempt %d/%d)\n\n", streamFailureHeadline(result.Err), result.Err, retryAction(partial), countdown, retryState.retries, cmp.Or(retryState.limit, maxStreamRetries)))
+		emit.notice(fmt.Sprintf("\n%s (%s).\n%s in about %s… (attempt %d/%d)\n\n", streamFailureHeadline(result.Err), streamFailureDetail(result.Err), retryAction(partial), countdown, retryState.retries, cmp.Or(retryState.limit, maxStreamRetries)))
 		if err := waitForStreamRetry(ctx, delay); err != nil {
 			// The partial was taken off the screen for the retry, so none of it stands.
 			return StreamResult{Err: err}
@@ -1792,7 +1798,11 @@ func waitOutUsageLimit(ctx context.Context, emit turnEmitter, cause error, resum
 		emit.onUsageLimit(resumeAt)
 		defer emit.onUsageLimit(time.Time{})
 	}
-	emit.warning(fmt.Sprintf("\nUsage limit reached (%v).\nResuming at %s (in about %s). Stop the turn to cancel.\n\n", cause, resumeAt.Format(usageLimitTimeLayout), formatLimitWait(wait)))
+	headline := fmt.Sprintf("Usage limit reached (%v)", cause)
+	if msg := ApiErrorMessage(cause); msg != "" {
+		headline = strings.TrimSuffix(msg, ".")
+	}
+	emit.warning(fmt.Sprintf("\n%s.\nResuming at %s (in about %s). Stop the turn to cancel.\n\n", headline, resumeAt.Format(usageLimitTimeLayout), formatLimitWait(wait)))
 	// A delegated turn's stall watchdog would otherwise read the wait as a stall.
 	return waitForUsageLimit(ctx, resumeAt, func() bool {
 		if emit.onProgress != nil {
@@ -1826,6 +1836,18 @@ func streamFailureHeadline(err error) string {
 		return "Connection interrupted"
 	}
 	return "The request failed"
+}
+
+// streamFailureDetail names a failed response by its status and the
+// provider's message rather than the raw body.
+func streamFailureDetail(err error) string {
+	apiErr, ok := errors.AsType[*parallelworks.APIError](err)
+	msg := ApiErrorMessage(err)
+	if !ok || msg == "" {
+		return err.Error()
+	}
+	status := cmp.Or(apiErr.Status, fmt.Sprintf("%d %s", apiErr.StatusCode, http.StatusText(apiErr.StatusCode)))
+	return status + ": " + msg
 }
 
 func retryAction(partial bool) string {

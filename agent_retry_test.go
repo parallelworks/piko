@@ -349,6 +349,7 @@ func TestProviderRetryAfter(t *testing.T) {
 			want:   time.Hour,
 			wantOk: true,
 		},
+		{name: "codex usage limit", err: codexUsageLimit, want: 10013 * time.Second, wantOk: true},
 		{name: "no hint", err: &parallelworks.APIError{StatusCode: http.StatusTooManyRequests, Body: []byte(`{"error":{"message":"slow down"}}`)}},
 		{name: "not an api error", err: errors.New("boom")},
 	}
@@ -359,6 +360,66 @@ func TestProviderRetryAfter(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+var codexUsageLimit = &parallelworks.APIError{
+	StatusCode: http.StatusTooManyRequests,
+	Status:     "429 Too Many Requests",
+	Body:       []byte(`{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"pro","resets_at":1794015893,"eligible_promo":null,"limit_window_minutes":10080,"resets_in_seconds":10013}}`),
+}
+
+func TestStreamFailureDetail(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "provider message", err: codexUsageLimit, want: "429 Too Many Requests: The usage limit has been reached"},
+		{
+			name: "status from the code",
+			err:  fmt.Errorf("stream: %w", &parallelworks.APIError{StatusCode: http.StatusBadGateway, Body: []byte(`{"error":{"message":"The AI provider could not be reached"}}`)}),
+			want: "502 Bad Gateway: The AI provider could not be reached",
+		},
+		{name: "unstructured body", err: &parallelworks.APIError{StatusCode: http.StatusBadGateway, Status: "502 Bad Gateway", Body: []byte("Bad Gateway")}, want: "API error 502 Bad Gateway: Bad Gateway"},
+		{name: "not an api error", err: io.ErrUnexpectedEOF, want: "unexpected EOF"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, streamFailureDetail(tt.err))
+		})
+	}
+}
+
+func TestCollectStreamWithRetryWaitsOutACodexUsageLimit(t *testing.T) {
+	withoutRetryDelay(t)
+	waits := stubUsageLimitWait(t)
+
+	attempts := 0
+	var warnings, notices []string
+	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+		attempts++
+		ch := make(chan streamEvent, 2)
+		if attempts == 1 {
+			ch <- streamEvent{Err: codexUsageLimit}
+		} else {
+			ch <- streamEvent{Content: "done"}
+			ch <- streamEvent{Done: true}
+		}
+		close(ch)
+		return ch
+	}, turnEmitter{
+		onWarning: func(s string) { warnings = append(warnings, s) },
+		onNotice:  func(s string) { notices = append(notices, s) },
+	}, &streamRetryState{})
+
+	require.NoError(t, result.Err)
+	assert.Equal(t, 2, attempts)
+	assert.Empty(t, notices, "a usage limit is waited out, not retried")
+	require.Len(t, waits.at, 1)
+	assert.WithinDuration(t, time.Now().Add(10013*time.Second), waits.at[0], time.Minute)
+	require.Len(t, warnings, 1)
+	assert.True(t, strings.HasPrefix(warnings[0], "\nThe usage limit has been reached.\nResuming at "), warnings[0])
+	assert.Contains(t, warnings[0], "(in about 2h47m)")
 }
 
 type usageLimitWaits struct {
@@ -415,7 +476,7 @@ func TestCollectStreamWithRetryWaitsOutAUsageLimit(t *testing.T) {
 	assert.WithinDuration(t, time.Now().Add(time.Hour), waits.at[0], time.Minute)
 	assert.Equal(t, []time.Time{waits.at[0], {}}, usageLimitStates)
 	require.Len(t, warnings, 1)
-	assert.Contains(t, warnings[0], "Usage limit reached")
+	assert.True(t, strings.HasPrefix(warnings[0], "\nrate limited.\nResuming at "), warnings[0])
 	assert.Contains(t, warnings[0], "(in about 1h)")
 	assert.Zero(t, retryState.retries, "waiting out a limit spends none of the retry budget")
 
