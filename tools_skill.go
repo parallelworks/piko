@@ -104,14 +104,14 @@ func (t *SkillTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessage) 
 		return TextResult(fmt.Sprintf("Error: active skill limit (%d) reached; ask the user to clear the session or disable an active skill before activating %q", maxActiveSkillPrompts, s.Name)), nil
 	}
 	prompt, activated := prepareSkillInvocation(ctx, t.engine, t.workspace, t.disableShell, t.runtime, s, skillArgs, "")
-	if !activated {
-		if !t.runtime.IsActive(s.Name) {
-			return TextResult(fmt.Sprintf("Error: active skill limit (%d) reached; ask the user to clear the session or disable an active skill before activating %q", maxActiveSkillPrompts, s.Name)), nil
-		}
-		return TextResult(fmt.Sprintf("Skill %q is already active with the same instructions; continue using the existing skill context.", s.Name)), nil
+	if !activated && !t.runtime.IsActive(s.Name) {
+		return TextResult(fmt.Sprintf("Error: active skill limit (%d) reached; ask the user to clear the session or disable an active skill before activating %q", maxActiveSkillPrompts, s.Name)), nil
 	}
 	if t.applyEffort != nil {
 		t.applyEffort(s, t.runtime.IsTrusted(s))
+	}
+	if !activated {
+		return TextResult(fmt.Sprintf("Skill %q is already active with the same instructions; continue using the existing skill context.", s.Name)), nil
 	}
 	result := TextResult(prompt)
 	if rec, ok := activationRecordForEnvelope(t.runtime.ActiveRecords(), prompt); ok {

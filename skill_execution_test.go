@@ -111,7 +111,15 @@ func (r recordedChatRequest) text() string {
 	return b.String()
 }
 
+const recordedDoneChunk = `{"choices":[{"delta":{"content":"done"}}]}`
+
 func newRecordingAgent(t *testing.T, skills map[string]Skill) (*Agent, func() []recordedChatRequest) {
+	t.Helper()
+	return newScriptedAgent(t, skills, func(int) string { return recordedDoneChunk })
+}
+
+// newScriptedAgent answers the nth request, counted from 1, with reply(n) as its one stream chunk.
+func newScriptedAgent(t *testing.T, skills map[string]Skill, reply func(int) string) (*Agent, func() []recordedChatRequest) {
 	t.Helper()
 	setTestHome(t)
 	var mu sync.Mutex
@@ -122,9 +130,10 @@ func newRecordingAgent(t *testing.T, skills map[string]Skill) (*Agent, func() []
 		_ = json.Unmarshal(body, &req)
 		mu.Lock()
 		requests = append(requests, req)
+		n := len(requests)
 		mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n")
+		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", reply(n))
 	}))
 	t.Cleanup(srv.Close)
 	agent := NewAgent(AgentConfig{
@@ -294,6 +303,35 @@ func TestSkillEffortLastsForTheInvokingTurn(t *testing.T) {
 	}
 	if agent.Effort() != "" {
 		t.Errorf("session effort = %q; a skill's effort must not change the session's", agent.Effort())
+	}
+}
+
+func TestSkillEffortAppliesEachTimeTheModelInvokesTheSkill(t *testing.T) {
+	const invoke = `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-%d","type":"function","function":{"name":"Skill","arguments":"{\"name\":\"deep\"}"}}]},"finish_reason":"tool_calls"}]}`
+	agent, requests := newScriptedAgent(t, map[string]Skill{
+		"deep": {Name: "deep", UserInvocable: true, Description: "d", Body: "Think it through.", Effort: "xhigh", Source: SkillSourceUser},
+	}, func(n int) string {
+		if n == 1 || n == 3 {
+			return fmt.Sprintf(invoke, n)
+		}
+		return recordedDoneChunk
+	})
+	agent.SetEffort("low")
+	for _, prompt := range []string{"use the skill", "use it again", "next message"} {
+		if _, err := agent.RunTurn(t.Context(), prompt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := requests()
+	efforts := make([]string, 0, len(got))
+	for _, request := range got {
+		efforts = append(efforts, request.Effort)
+	}
+	if want := []string{"low", "xhigh", "low", "xhigh", "low"}; !slices.Equal(efforts, want) {
+		t.Fatalf("request efforts = %v, want %v", efforts, want)
+	}
+	if !strings.Contains(got[3].text(), "already active with the same instructions") {
+		t.Error("the second invocation did not take the already-active path")
 	}
 }
 
