@@ -123,8 +123,7 @@ type AgentRunner interface {
 	// HasSlashPrompt reports whether /name dispatches to a skill or custom
 	// command rather than a built-in, so the expansion can be deferred.
 	HasSlashPrompt(name string) bool
-	// ValidateSlashPrompt checks argument quoting before a deferred resolver can
-	// perform activation or dynamic shell side effects.
+	// ValidateSlashPrompt checks availability and structured arguments before a deferred resolver runs.
 	ValidateSlashPrompt(name, args string) error
 	// PaletteCommands returns the current built-in/skill/custom command palette
 	// entries, so the palette can refresh after /skills reload.

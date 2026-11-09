@@ -219,10 +219,44 @@ func firstBodyLine(body string) string {
 // the raw arguments so extra text is never silently dropped. An odd-length
 // backslash run escapes the placeholder ("\$1" stays literal, "$100" is prose).
 func ResolveCommandTemplate(body, args string, argNames []string) (out string, fullArgsConsumed bool) {
-	fields, _ := parseCommandArgs(args)
+	out, fullArgsConsumed, _ = resolveCommandTemplate(body, args, argNames)
+	return out, fullArgsConsumed
+}
+
+func validateCommandTemplateArgs(body, args string, argNames []string) error {
+	if _, _, err := resolveCommandTemplate(body, args, argNames); err != nil {
+		return err
+	}
+	return validateShellInjectionArgs(body, args, argNames)
+}
+
+// validateShellInjectionArgs rejects arguments that would break a shell block partway through.
+func validateShellInjectionArgs(body, args string, argNames []string) error {
+	var err error
+	mapShellInjections(body, func(command string) string {
+		if _, full, _ := resolveCommandTemplate(command, args, argNames); full && err == nil {
+			_, err = parseCommandArgs(args)
+		}
+		return ""
+	})
+	return err
+}
+
+func resolveCommandTemplate(body, args string, argNames []string) (out string, fullArgsConsumed bool, err error) {
 	nameIndex := make(map[string]int, len(argNames))
 	for i, n := range argNames {
 		nameIndex[n] = i
+	}
+	var fields []string
+	parsed := false
+	match := func(rest string, escaped bool) (string, int, bool, bool) {
+		repl, n, full, ok := matchPlaceholder(rest, args, fields, nameIndex)
+		if ok && !full && !escaped && !parsed {
+			fields, err = parseCommandArgs(args)
+			parsed = true
+			return matchPlaceholder(rest, args, fields, nameIndex)
+		}
+		return repl, n, full, ok
 	}
 	var b strings.Builder
 	for i := 0; i < len(body); {
@@ -233,7 +267,7 @@ func ResolveCommandTemplate(body, args string, argNames []string) (out string, f
 			}
 			j := i + k
 			if j < len(body) && body[j] == '$' {
-				if repl, n, full, ok := matchPlaceholder(body[j:], args, fields, nameIndex); ok {
+				if repl, n, full, ok := match(body[j:], k%2 == 1); ok {
 					if k%2 == 1 {
 						// Odd run: drop the escaping backslash, keep the placeholder
 						// literal; the args were not injected, so this never counts
@@ -256,7 +290,7 @@ func ResolveCommandTemplate(body, args string, argNames []string) (out string, f
 			continue
 		}
 		if body[i] == '$' {
-			if repl, n, full, ok := matchPlaceholder(body[i:], args, fields, nameIndex); ok {
+			if repl, n, full, ok := match(body[i:], false); ok {
 				b.WriteString(repl)
 				fullArgsConsumed = fullArgsConsumed || full
 				i += n
@@ -266,7 +300,7 @@ func ResolveCommandTemplate(body, args string, argNames []string) (out string, f
 		b.WriteByte(body[i])
 		i++
 	}
-	return b.String(), fullArgsConsumed
+	return b.String(), fullArgsConsumed, err
 }
 
 // matchPlaceholder matches one placeholder at the start of rest (which begins

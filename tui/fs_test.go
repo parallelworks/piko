@@ -3108,6 +3108,9 @@ func TestFSStackedSkillInvocationRejected(t *testing.T) {
 	if len(agent.turnPrompts) != 0 {
 		t.Errorf("a turn ran despite the rejection: %v", agent.turnPrompts)
 	}
+	if got := m.composer.value(); got != "/lint /test src" {
+		t.Errorf("rejected input = %q, want the original invocation", got)
+	}
 
 	// A slash-leading path argument is not a stacked invocation.
 	m.composer.textarea.SetValue("/lint /src/main.go")
@@ -3132,6 +3135,9 @@ func TestFSSkillInvocationRejectsMalformedArguments(t *testing.T) {
 	}
 	if !transcriptHas(m.cur().items, "unterminated double quote") {
 		t.Error("malformed argument diagnostic missing")
+	}
+	if got := m.composer.value(); got != `/review "unterminated` {
+		t.Errorf("rejected input = %q, want the original invocation", got)
 	}
 }
 

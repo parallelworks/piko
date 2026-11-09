@@ -286,6 +286,18 @@ describe('usePwCodeTranscript while a turn runs', () => {
     }
   })
 
+  it('refuses instead of sending again when a steer got no answer', async () => {
+    const { hook, send } = running(async () => ({ lost: 'connection lost' }))
+    let refusal: string | null = null
+    await act(async () => {
+      refusal = await hook.result.current.sendMessage('also the docs')
+    })
+    expect(refusal).toBe('connection lost')
+    expect(send).not.toHaveBeenCalled()
+    expect(hook.result.current.sending).toBe(false)
+    expect(hook.result.current.transcript?.steered).toEqual([])
+  })
+
   it('sends commands and shell escapes as turns of their own, as the terminal does', async () => {
     const steer = vi.fn(async () => ({ delivered: true }))
     const { hook, send } = running(steer)

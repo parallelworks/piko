@@ -1809,6 +1809,13 @@ func declaresShellInjections(body string) bool {
 // and ```! fenced blocks — with their command output in one left-to-right
 // pass; output is never re-scanned, and gated-off commands become the notice.
 func renderShellInjections(ctx context.Context, workspace, body string, gate shellInjectionGate) string {
+	return mapShellInjections(body, func(command string) string {
+		return runShellInjection(ctx, workspace, command, gate)
+	})
+}
+
+// mapShellInjections replaces each placeholder with what replace returns for its command.
+func mapShellInjections(body string, replace func(command string) string) string {
 	if !declaresShellInjections(body) {
 		return body
 	}
@@ -1829,24 +1836,24 @@ func renderShellInjections(ctx context.Context, workspace, body string, gate she
 				out = append(out, lines[i:]...)
 				break
 			}
-			out = append(out, runShellInjection(ctx, workspace, strings.Join(cmds, "\n"), gate))
+			out = append(out, replace(strings.Join(cmds, "\n")))
 			i = j
 			continue
 		}
-		out = append(out, renderInlineInjections(ctx, workspace, lines[i], gate))
+		out = append(out, mapInlineInjections(lines[i], replace))
 	}
 	return strings.Join(out, "\n")
 }
 
-// renderInlineInjections replaces every !`command` placeholder on a line; the
+// mapInlineInjections replaces every !`command` placeholder on a line; the
 // ! counts only at line start or after whitespace, so KEY=!`cmd` stays literal.
-func renderInlineInjections(ctx context.Context, workspace, line string, gate shellInjectionGate) string {
+func mapInlineInjections(line string, replace func(command string) string) string {
 	var b strings.Builder
 	for i := 0; i < len(line); {
 		if line[i] == '!' && i+1 < len(line) && line[i+1] == '`' &&
 			(i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
 			if end := strings.IndexByte(line[i+2:], '`'); end >= 0 {
-				b.WriteString(runShellInjection(ctx, workspace, line[i+2:i+2+end], gate))
+				b.WriteString(replace(line[i+2 : i+2+end]))
 				i += 2 + end + 1
 				continue
 			}

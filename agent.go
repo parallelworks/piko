@@ -6178,7 +6178,11 @@ func (a *Agent) slashPromptDeclaresShell(name string) bool {
 }
 
 func (a *Agent) ValidateSlashPrompt(name, args string) error {
-	if skill, ok := a.skillsSnapshot()[name]; ok {
+	if _, ok := promptSlashCommand(name); ok {
+		return nil
+	}
+	skills, commands, _ := a.skillStateSnapshot()
+	if skill, ok := skills[name]; ok {
 		if skill.Disabled {
 			return problems.SkillUnavailable.Newf("skill /%s is disabled; run /skills enable %s to make it available again", name, name)
 		}
@@ -6191,9 +6195,10 @@ func (a *Agent) ValidateSlashPrompt(name, args string) error {
 		if !skill.Fork && !a.skillRuntime.CanActivate(name) {
 			return problems.SkillUnavailable.Newf("skill activation limit (%d) reached; run /clear or disable an active skill before activating /%s", maxActiveSkillPrompts, name)
 		}
+		return validateCommandTemplateArgs(skill.Body, args, skill.Arguments)
 	}
-	if _, err := parseCommandArgs(args); err != nil {
-		return err
+	if command, ok := commands[name]; ok {
+		return validateCommandTemplateArgs(command.Body, args, nil)
 	}
 	return nil
 }

@@ -2593,6 +2593,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		// Checked before MCP prompts so an mcp__-named user command stays reachable.
 		if prompt, problem, ok := slashPromptSpec(m.agent, text); ok {
 			if problem != "" {
+				m.composer.restoreLastSent(text)
 				m.addNotice(problem, errorStyle)
 				m.rebuild()
 				return m, nil

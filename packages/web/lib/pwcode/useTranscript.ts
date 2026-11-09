@@ -29,7 +29,11 @@ export type PwCodeSendResult =
   | { turnId?: string | undefined; queued?: boolean | undefined }
   | { error: string }
 
-export type PwCodeSteerResult = { delivered: boolean } | { error: string }
+/** lost: no answer came, so the direction may have reached the turn. */
+export type PwCodeSteerResult =
+  | { delivered: boolean }
+  | { error: string }
+  | { lost: string }
 
 export type PwCodeWithdrawResult = { error?: string }
 
@@ -268,8 +272,8 @@ export function usePwCodeTranscript({
     [apply, sessionId]
   )
 
-  /** True once the running turn took the text. Commands and shell escapes
-   *  change what the next turn runs, so like the TUI they wait for it. */
+  /** True once the running turn took the text, or the refusal if it may have.
+   *  Commands and shell escapes change the next turn, so like the TUI they wait. */
   const trySteer = useCallback(
     async (text: string, { pastes, images, previews }: SendOptions) => {
       const steerTo = steerRef.current
@@ -294,7 +298,8 @@ export function usePwCodeTranscript({
       // as a turn of its own instead.
       unechoed.current.delete(localId)
       apply(state => dropMessage(state, localId))
-      return false
+      // A turn of its own could run a direction that did land a second time.
+      return 'lost' in result ? result.lost : false
     },
     [apply]
   )
@@ -303,9 +308,10 @@ export function usePwCodeTranscript({
     async (text: string, options: SendOptions = {}) => {
       const { pastes, images, previews } = options
       setSending(true)
-      if (options.steer !== false && (await trySteer(text, options))) {
+      const steered = options.steer !== false && (await trySteer(text, options))
+      if (steered) {
         setSending(false)
-        return null
+        return steered === true ? null : steered
       }
       ownTexts.current.add(text)
       ownSeq.current += 1

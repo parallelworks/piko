@@ -50,6 +50,11 @@ func TestSkillToolExecute(t *testing.T) {
 		}
 	})
 	t.Run("rejects-malformed-model-arguments", func(t *testing.T) {
+		skills := testSkillSet()
+		skill := skills["deploy"]
+		skill.Body = "Deploy $0"
+		skills["deploy"] = skill
+		tool := &SkillTool{skills: skills, engine: engine}
 		got, err := tool.Execute(t.Context(), json.RawMessage(
 			`{"name":"deploy","args":"\"unterminated"}`,
 		))
@@ -58,6 +63,21 @@ func TestSkillToolExecute(t *testing.T) {
 		}
 		if !strings.Contains(got, "invalid arguments") || !strings.Contains(got, "unterminated double quote") {
 			t.Errorf("malformed model arguments were not rejected clearly: %q", got)
+		}
+	})
+	t.Run("preserves-freeform-model-arguments", func(t *testing.T) {
+		for _, args := range []string{"I'm on the agents pages", `an unmatched "`, "first line\nsecond isn't quoted", `ends with\`} {
+			raw, err := json.Marshal(skillToolArgs{Name: "deploy", Args: args})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := tool.Execute(t.Context(), raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(got, "Run the deploy for "+args) {
+				t.Errorf("model-invoked skill lost freeform arguments: %q", got)
+			}
 		}
 	})
 	t.Run("allowlist-merged", func(t *testing.T) {
