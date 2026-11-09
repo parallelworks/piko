@@ -52,6 +52,8 @@ type ToolResult struct {
 	skillActivation *SessionSkillActivation
 	// stopsTurn marks a rejection with nothing to go on, which stops the turn at this call.
 	stopsTurn bool
+	// pullRequest is the URL a successful `gh pr create` printed, read before hooks and the size cap change Text.
+	pullRequest string
 }
 
 // TextResult wraps a plain-text tool result.
@@ -548,6 +550,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		return attachNotices(TextResult(toolErrorText(ctx, name, execErr))), nil
 	}
 
+	pullRequest := openedPullRequest(name, args, result.Text)
 	// Cap oversized output first, then let PostToolUse see the capped text; the
 	// PreToolUse context is prepended afterwards for the model only.
 	result = r.limitToolResult(call.Function.Name, result)
@@ -558,6 +561,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 	}
 	result.Text = prependContext(result.Text, preContext)
 	result.HookNotices = append(preNotices, result.HookNotices...)
+	result.pullRequest = pullRequest
 	return result, nil
 }
 

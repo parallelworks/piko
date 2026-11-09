@@ -47,6 +47,10 @@ type settingsInput struct {
 	RemoteUser string `header:"X-PW-User"`
 	Body       serverapi.SessionSettingsPatch
 }
+type pullRequestsOutput struct {
+	Body serverapi.SessionPullRequests
+}
+
 type paletteOutput struct {
 	Body serverapi.Palette
 }
@@ -195,6 +199,14 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 			Prompts:     agent.SlashPromptNames(),
 			ToolHeaders: agent.tools.ToolHeaders(),
 		}}, nil
+	})
+
+	huma.Get(api, "/v1/sessions/{id}/pull-requests", func(ctx context.Context, input *sessionIdPath) (*pullRequestsOutput, error) {
+		if err := checkSessionId(input.Id); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		urls := readSessionView(input.Id).PullRequests
+		return &pullRequestsOutput{Body: serverapi.SessionPullRequests{PullRequests: s.pullRequestStatus.statuses(ctx, urls)}}, nil
 	})
 
 	huma.Get(api, "/v1/sessions/{id}/plan", func(ctx context.Context, input *sessionIdPath) (*planOutput, error) {

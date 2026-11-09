@@ -94,6 +94,17 @@
     "shellWhileRunning": "턴이 끝날 때까지 기다린 다음 ! 명령을 실행하세요.",
     "shellStopped": "훅이 에이전트의 응답을 중지했습니다: {reason}",
     "liveOn": "{host}에서 실행 중",
+    "pullRequest": "이 세션이 연 풀 리퀘스트 {pr}",
+    "pullRequestOpen": "이 세션의 풀 리퀘스트 {pr}: 열림",
+    "pullRequestDraft": "이 세션의 풀 리퀘스트 {pr}: 초안",
+    "pullRequestMerged": "이 세션의 풀 리퀘스트 {pr}: 병합됨",
+    "pullRequestClosed": "이 세션의 풀 리퀘스트 {pr}: 닫힘",
+    "pullRequestState": {
+      "open": "열림",
+      "draft": "초안",
+      "merged": "병합됨",
+      "closed": "닫힘"
+    },
     "liveElsewhereBody": "이 세션은 {host}의 터미널에 보유되어 있습니다. 읽을 수는 있지만 이 기록은 스냅샷이며 갱신되지 않습니다.",
     "refresh": "새로 고침",
     "unreachableTitle": "{machine}에서 {when} 동안 응답이 없습니다",

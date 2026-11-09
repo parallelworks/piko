@@ -94,6 +94,17 @@
     "shellWhileRunning": "请等待本轮结束后再运行 ! 命令。",
     "shellStopped": "钩子阻止了智能体作出回应：{reason}",
     "liveOn": "在 {host} 上运行",
+    "pullRequest": "此会话创建的拉取请求 {pr}",
+    "pullRequestOpen": "此会话的拉取请求 {pr} 处于开启状态",
+    "pullRequestDraft": "此会话的拉取请求 {pr} 是草稿",
+    "pullRequestMerged": "此会话的拉取请求 {pr} 已合并",
+    "pullRequestClosed": "此会话的拉取请求 {pr} 已关闭",
+    "pullRequestState": {
+      "open": "开启",
+      "draft": "草稿",
+      "merged": "已合并",
+      "closed": "已关闭"
+    },
     "liveElsewhereBody": "该会话由 {host} 上的终端持有。你可以阅读，但此处的记录是快照，不会被更新。",
     "refresh": "刷新",
     "unreachableTitle": "{machine} 已有 {when} 无响应",

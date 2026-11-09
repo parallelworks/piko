@@ -94,6 +94,17 @@
     "shellWhileRunning": "ターンが終わるのを待ってから ! コマンドを実行してください。",
     "shellStopped": "フックによりエージェントの応答が止められました: {reason}",
     "liveOn": "{host} で稼働中",
+    "pullRequest": "このセッションが作成したプルリクエスト {pr}",
+    "pullRequestOpen": "このセッションのプルリクエスト {pr} はオープン中です",
+    "pullRequestDraft": "このセッションのプルリクエスト {pr} はドラフトです",
+    "pullRequestMerged": "このセッションのプルリクエスト {pr} はマージ済みです",
+    "pullRequestClosed": "このセッションのプルリクエスト {pr} はクローズ済みです",
+    "pullRequestState": {
+      "open": "オープン",
+      "draft": "ドラフト",
+      "merged": "マージ済み",
+      "closed": "クローズ済み"
+    },
     "liveElsewhereBody": "このセッションは {host} のターミナルに保持されています。閲覧はできますが、このトランスクリプトはスナップショットで更新されません。",
     "refresh": "更新",
     "unreachableTitle": "{machine} から {when} 応答がありません",

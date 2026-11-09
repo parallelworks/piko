@@ -1240,6 +1240,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		mcpSource:    def.Source,
 		isolated:     isolated != nil,
 	})
+	child.rootSessionId = req.rootSessionId
 	if childSessionId != "" {
 		child.session = &Session{UsageVersion: 1, Id: childSessionId, Description: req.Description, AgentType: req.Type, Depth: a.depth + 1, HookIsolation: isolated != nil && isolated.hook}
 	}
@@ -1476,6 +1477,7 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 			isolated:     isolated,
 		})
 		child.isFork = hdr.AgentType == "fork"
+		child.rootSessionId = a.sessionId
 		req := SubagentRequest{ID: taskId, Description: hdr.Description, Type: hdr.AgentType}
 		child.SetInteractiveCallbacks(a.subagentConfirmFunc(ctx, req, child), nil, nil)
 		child.restoreWorktree(ctx, hdr.Worktree)

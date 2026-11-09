@@ -140,6 +140,7 @@ func (s *appServer) listRows(ctx context.Context, ids []string) []serverapi.Sess
 		out = append(out, s.wireSession(p.sum, p.ls, leases[id]))
 	}
 	fillBranches(out)
+	s.pullRequests.watch(out)
 	return out
 }
 

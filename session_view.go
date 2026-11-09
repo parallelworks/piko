@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,11 +20,16 @@ import (
 // file beside the transcript because a hosted agent rewrites its header every
 // turn, which would clobber a flag stored there.
 type SessionView struct {
-	ArchivedAt *time.Time `json:"archived_at,omitempty"`
-	PinnedAt   *time.Time `json:"pinned_at,omitempty"`
+	ArchivedAt   *time.Time `json:"archived_at,omitempty"`
+	PinnedAt     *time.Time `json:"pinned_at,omitempty"`
+	PullRequests []string   `json:"pull_requests,omitempty"`
+	// PullRequestStates is each pull request's state the last time gh was asked, keyed by URL.
+	PullRequestStates map[string]string `json:"pull_request_states,omitempty"`
 }
 
-func (v SessionView) empty() bool { return v.ArchivedAt == nil && v.PinnedAt == nil }
+func (v SessionView) empty() bool {
+	return v.ArchivedAt == nil && v.PinnedAt == nil && len(v.PullRequests) == 0 && len(v.PullRequestStates) == 0
+}
 
 const sessionViewSuffix = ".view"
 
@@ -35,11 +42,15 @@ func sessionViewPath(id string) (string, error) {
 }
 
 func readSessionViewFile(path string) (SessionView, error) {
-	var v SessionView
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return v, err
+		return SessionView{}, err
 	}
+	return decodeSessionView(data)
+}
+
+func decodeSessionView(data []byte) (SessionView, error) {
+	var v SessionView
 	if err := json.Unmarshal(data, &v); err != nil {
 		return SessionView{}, fmt.Errorf("parse session view: %w", err)
 	}
@@ -77,14 +88,13 @@ func updateSessionView(id string, change func(*SessionView)) (bool, error) {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	}
-	var v SessionView
-	corrupt := len(data) > 0 && json.Unmarshal(data, &v) != nil
-	if corrupt {
-		v = SessionView{}
-	}
+	v, err := decodeSessionView(data)
+	corrupt := len(data) > 0 && err != nil
 	before := v
+	before.PullRequests = slices.Clone(v.PullRequests)
+	before.PullRequestStates = maps.Clone(v.PullRequestStates)
 	change(&v)
-	if v == before && !corrupt {
+	if v.ArchivedAt == before.ArchivedAt && v.PinnedAt == before.PinnedAt && slices.Equal(v.PullRequests, before.PullRequests) && maps.Equal(v.PullRequestStates, before.PullRequestStates) && !corrupt {
 		return false, nil
 	}
 	if v.empty() {

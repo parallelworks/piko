@@ -121,6 +121,8 @@ type Agent struct {
 	promptDropped bool
 	// onTurnEnd, which the daemon installs on the main conversation, records the line a turn ends with.
 	onTurnEnd func(end AgentStreamEvent) *serverapi.TurnEnd
+	// onPullRequest, which the daemon installs on the main conversation, hears which session linked a pull request.
+	onPullRequest func(sessionId string)
 
 	disableTools      bool // set to true if model doesn't support tool calling
 	disableToolsCfg   bool // chat-only mode requested at startup; survives model switches
@@ -136,6 +138,7 @@ type Agent struct {
 	subagentMaxTurns       int    // delegated default; 0 = ecosystem default, negative = unlimited
 	subagentTimeoutMinutes int    // delegated no-progress budget; 0 = ecosystem default, negative = unlimited
 	parentRoot             *Agent // session root for depth > 0; owns the child registry and budget
+	rootSessionId          string // a child's root session id at spawn; the root's own changes on /clear
 	spawnedBy              *Agent // the agent that spawned this child; only it may resume this child by task_id
 	forkedSkill            string // the context: fork skill this child was started to run; "" otherwise
 	taskId                 string // a child's task id (agent_id in subagent hook payloads); "" on the root
@@ -2406,6 +2409,9 @@ func (a *Agent) executeToolCall(ctx context.Context, tc parallelworks.ToolCall) 
 	toolResult, err := a.currentTools().Execute(ctx, tc)
 	if err != nil {
 		return toolCallOutcome{text: fmt.Sprintf("Error: %s", err.Error()), isError: true}
+	}
+	if toolResult.pullRequest != "" {
+		a.recordPullRequest(toolResult.pullRequest)
 	}
 	return toolCallOutcome{
 		text:            toolResult.Text,

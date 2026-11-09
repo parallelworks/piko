@@ -3,11 +3,13 @@ package tui
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/internal/format"
 
 	"charm.land/bubbles/v2/key"
@@ -225,9 +227,64 @@ func (p *sessionPickerSurface) recompute() {
 }
 
 func sessionMatches(s SessionInfo, lowerQuery string) bool {
-	return strings.Contains(strings.ToLower(s.Title()), lowerQuery) ||
+	if strings.Contains(strings.ToLower(s.Title()), lowerQuery) ||
 		strings.Contains(strings.ToLower(s.Preview), lowerQuery) ||
-		strings.Contains(strings.ToLower(s.Workspace), lowerQuery)
+		strings.Contains(strings.ToLower(s.Workspace), lowerQuery) {
+		return true
+	}
+	for _, url := range s.PullRequests {
+		pr := pullRequestLabel(url)
+		if pr == "" {
+			continue
+		}
+		if strings.Contains(strings.ToLower(pr), lowerQuery) ||
+			strings.Contains(strings.ToLower(pullRequestStateName(s.PullRequestStates[url])), lowerQuery) {
+			return true
+		}
+	}
+	return false
+}
+
+// pullRequestRe admits only a plain PR URL: the value comes from a file or a peer daemon and reaches the terminal.
+var pullRequestRe = regexp.MustCompile(`^https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)$`)
+
+// pullRequestLabel shortens a pull request URL to owner/repo#number, "" for anything else.
+func pullRequestLabel(url string) string {
+	m := pullRequestRe.FindStringSubmatch(url)
+	if m == nil {
+		return ""
+	}
+	return m[1] + "#" + m[2]
+}
+
+// pullRequestIcon is a pull request's state in GitHub's colors, shaped so states read apart without color; "" until it is known.
+func pullRequestIcon(state string) string {
+	switch state {
+	case serverapi.PullRequestOpen:
+		return successStyle.Render("○")
+	case serverapi.PullRequestDraft:
+		return dimStyle.Render("◌")
+	case serverapi.PullRequestMerged:
+		return mergedStyle.Render("✓")
+	case serverapi.PullRequestClosed:
+		return errorStyle.Render("×")
+	}
+	return ""
+}
+
+// pullRequestStateName is the state as GitHub names it.
+func pullRequestStateName(state string) string {
+	switch state {
+	case serverapi.PullRequestOpen:
+		return "Open"
+	case serverapi.PullRequestDraft:
+		return "Draft"
+	case serverapi.PullRequestMerged:
+		return "Merged"
+	case serverapi.PullRequestClosed:
+		return "Closed"
+	}
+	return ""
 }
 
 func (p *sessionPickerSurface) selected() (SessionInfo, bool) {
@@ -446,6 +503,22 @@ func (p *sessionPickerSurface) rowLines(s SessionInfo, selected bool, width int)
 	default:
 		head = rowMarker(selected) + age + dot + rowText(s.Title(), selected)
 	}
+	sep := dimStyle.Render(" · ")
+	var pullRequests []string
+	for _, url := range s.PullRequests {
+		pr := pullRequestLabel(url)
+		if pr == "" {
+			continue
+		}
+		part := dimStyle.Render(pr)
+		if icon := pullRequestIcon(s.PullRequestStates[url]); icon != "" {
+			part = icon + " " + part
+		}
+		pullRequests = append(pullRequests, part)
+	}
+	if len(pullRequests) > 0 {
+		head += sep + strings.Join(pullRequests, sep)
+	}
 	if s.Archived {
 		head += dimStyle.Render(" · archived")
 	}
@@ -534,6 +607,17 @@ func (p *sessionPickerSurface) expandedLines(s SessionInfo) []string {
 	add("status", statusLabel(s))
 	add("workspace", s.Workspace)
 	add("model", s.Model)
+	for _, url := range s.PullRequests {
+		if pullRequestLabel(url) == "" {
+			continue
+		}
+		state := s.PullRequestStates[url]
+		if icon := pullRequestIcon(state); icon != "" {
+			lines = append(lines, sessionDetailIndent+dimStyle.Render("pull request: ")+icon+" "+dimStyle.Render(pullRequestStateName(state)+" · "+url))
+			continue
+		}
+		add("pull request", url)
+	}
 	add("created", s.CreatedAt.Format("2006-01-02 15:04"))
 	add("updated", s.UpdatedAt.Format("2006-01-02 15:04"))
 	add("messages", strconv.Itoa(s.Messages))

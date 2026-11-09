@@ -94,6 +94,17 @@
     "shellWhileRunning": "Wait for the turn to finish, then run the ! command.",
     "shellStopped": "A hook stopped the agent from reacting: {reason}",
     "liveOn": "Live on {host}",
+    "pullRequest": "Pull request {pr}, opened by this session",
+    "pullRequestOpen": "Pull request {pr} from this session is open",
+    "pullRequestDraft": "Pull request {pr} from this session is a draft",
+    "pullRequestMerged": "Pull request {pr} from this session is merged",
+    "pullRequestClosed": "Pull request {pr} from this session is closed",
+    "pullRequestState": {
+      "open": "Open",
+      "draft": "Draft",
+      "merged": "Merged",
+      "closed": "Closed"
+    },
     "liveElsewhereBody": "This session is held by a terminal on {host}. You can read along, but the transcript here is a snapshot and is not updated.",
     "refresh": "Refresh",
     "unreachableTitle": "No response from {machine} for {when}",

@@ -1,0 +1,137 @@
+package code
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	openPR   = "https://github.com/parallelworks/core/pull/23444"
+	mergedPR = "https://github.com/parallelworks/core/pull/23459"
+	closedPR = "https://github.com/parallelworks/foundation/pull/312"
+)
+
+// stubGh puts a gh on PATH that runs script and records its arguments.
+func stubGh(t *testing.T, script string) (argsPath string) {
+	t.Helper()
+	dir := t.TempDir()
+	argsPath = filepath.Join(dir, "args")
+	body := "#!/bin/sh\necho \"$@\" >> " + argsPath + "\n" + script + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "gh"), []byte(body), 0o755))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return argsPath
+}
+
+func TestGhPullRequestState(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		script string
+		want   string
+	}{
+		{"open", `echo '{"state":"OPEN","isDraft":false}'`, serverapi.PullRequestOpen},
+		{"draft", `echo '{"state":"OPEN","isDraft":true}'`, serverapi.PullRequestDraft},
+		{"merged draft", `echo '{"state":"MERGED","isDraft":true}'`, serverapi.PullRequestMerged},
+		{"closed draft", `echo '{"state":"CLOSED","isDraft":true}'`, serverapi.PullRequestClosed},
+		{"gh fails", "echo 'not logged in' >&2; exit 1", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			args := stubGh(t, tt.script)
+			assert.Equal(t, tt.want, ghPullRequestState(t.Context(), openPR))
+			got, err := os.ReadFile(args)
+			require.NoError(t, err)
+			assert.Equal(t, "pr view "+openPR+" --json state,isDraft\n", string(got))
+		})
+	}
+}
+
+func TestGhPullRequestStateRunsOnlyForAPlainPullRequestURL(t *testing.T) {
+	args := stubGh(t, `echo '{"state":"OPEN"}'`)
+	for _, url := range []string{
+		"",
+		"--repo=attacker/repo",
+		"https://github.com/parallelworks/core",
+		"https://example.com/parallelworks/core/pull/1",
+		openPR + "/files",
+		"x " + openPR,
+	} {
+		assert.Empty(t, ghPullRequestState(t.Context(), url), url)
+	}
+	assert.NoFileExists(t, args)
+}
+
+func TestGhPullRequestStateWithoutGhIsUnknown(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	assert.Empty(t, ghPullRequestState(t.Context(), openPR))
+}
+
+func TestPullRequestStatusCache(t *testing.T) {
+	var calls atomic.Int32
+	state := serverapi.PullRequestOpen
+	cache := newPullRequestStatusCache(func(context.Context, string) string {
+		calls.Add(1)
+		return state
+	})
+	expire := func() {
+		cache.mu.Lock()
+		defer cache.mu.Unlock()
+		entry := cache.known[openPR]
+		entry.checked = time.Now().Add(-2 * pullRequestStatusTTL)
+		cache.known[openPR] = entry
+	}
+
+	assert.Equal(t, serverapi.PullRequestOpen, cache.state(t.Context(), openPR))
+	assert.Equal(t, serverapi.PullRequestOpen, cache.state(t.Context(), openPR))
+	assert.EqualValues(t, 1, calls.Load(), "a fresh answer should not run gh again")
+
+	state = serverapi.PullRequestClosed
+	expire()
+	assert.Equal(t, serverapi.PullRequestClosed, cache.state(t.Context(), openPR))
+	assert.EqualValues(t, 2, calls.Load())
+
+	state = ""
+	expire()
+	assert.Equal(t, serverapi.PullRequestClosed, cache.state(t.Context(), openPR), "a failed read should keep the last answer")
+	assert.EqualValues(t, 3, calls.Load())
+	assert.Equal(t, serverapi.PullRequestClosed, cache.state(t.Context(), openPR))
+	assert.EqualValues(t, 3, calls.Load(), "a failed read should wait out the TTL too")
+
+	state = serverapi.PullRequestMerged
+	expire()
+	assert.Equal(t, serverapi.PullRequestMerged, cache.state(t.Context(), openPR))
+	assert.EqualValues(t, 4, calls.Load())
+
+	state = serverapi.PullRequestOpen
+	expire()
+	assert.Equal(t, serverapi.PullRequestMerged, cache.state(t.Context(), openPR), "merged is final")
+	assert.EqualValues(t, 4, calls.Load())
+}
+
+func TestServerPullRequestStatuses(t *testing.T) {
+	app, srv := newTestServer(t)
+	const id = "20240101-000000-beef"
+	seedSession(t, id, "origin")
+	agent := &Agent{sessionId: id}
+	for _, url := range []string{openPR, mergedPR, closedPR} {
+		agent.recordPullRequest(url)
+	}
+	states := map[string]string{openPR: serverapi.PullRequestOpen, mergedPR: serverapi.PullRequestMerged}
+	app.pullRequestStatus = newPullRequestStatusCache(func(_ context.Context, url string) string { return states[url] })
+
+	got := getJSON[serverapi.SessionPullRequests](t, srv.URL+"/v1/sessions/"+id+"/pull-requests")
+	assert.Equal(t, []serverapi.PullRequestStatus{
+		{URL: openPR, State: serverapi.PullRequestOpen},
+		{URL: mergedPR, State: serverapi.PullRequestMerged},
+		{URL: closedPR},
+	}, got.PullRequests)
+
+	empty := getJSON[serverapi.SessionPullRequests](t, srv.URL+"/v1/sessions/20240101-000000-aaaa/pull-requests")
+	assert.Empty(t, empty.PullRequests)
+}

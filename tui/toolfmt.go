@@ -564,7 +564,7 @@ func resultFailed(name, result string) bool {
 		// Raw stdout may legitimately open with "Error:", so the exit-code footer
 		// is the record. The harness's own "Error: …" for a malformed call never
 		// reaches a shell, hence no footer and nothing after the one line.
-		if _, _, ok := bashExitCode(body); ok {
+		if _, _, ok := serverapi.BashExitCode(body); ok {
 			return true
 		}
 		return isErrorResult(body) && !strings.Contains(body, "\n")
@@ -700,7 +700,7 @@ func bashSummary(body string) string {
 	if body == "(no output)" {
 		return "(no output)"
 	}
-	out, code, ok := bashExitCode(body)
+	out, code, ok := serverapi.BashExitCode(body)
 	switch {
 	case !ok:
 		return summarizeToolResult(body)
@@ -708,22 +708,6 @@ func bashSummary(body string) string {
 		return fmt.Sprintf("Exit %d", code)
 	}
 	return fmt.Sprintf("Exit %d · %s", code, plural(len(strings.Split(out, "\n")), "line"))
-}
-
-// bashExitCode splits a Bash result into the command's output and the exit code
-// from the "Exit code: N" footer tools_bash.go appends. ok is false for a
-// successful run, which has no footer. The blank line the footer is separated by
-// is not output, so it is trimmed rather than counted.
-func bashExitCode(body string) (out string, code int, ok bool) {
-	i := strings.LastIndex(body, "\n"+serverapi.ExitCodePrefix)
-	if i < 0 {
-		if !strings.HasPrefix(body, serverapi.ExitCodePrefix) {
-			return body, 0, false
-		}
-		i = 0
-	}
-	_, _ = fmt.Sscanf(strings.TrimPrefix(body[i:], "\n"), serverapi.ExitCodePrefix+"%d", &code)
-	return strings.TrimRight(body[:i], "\n"), code, true
 }
 
 func webFetchSummary(body string) string {

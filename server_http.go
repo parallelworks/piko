@@ -232,6 +232,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 			slices.SortFunc(out, func(a, b serverapi.Session) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
 		}
 		fillBranches(out)
+		s.pullRequests.watch(out)
 		return &sessionsOutput{Body: out}, nil
 	})
 
@@ -799,11 +800,13 @@ func summaryRow(sum SessionSummary) serverapi.Session {
 		CreatedAt: sum.CreatedAt, UpdatedAt: sum.UpdatedAt,
 		Messages: sum.Messages, Preview: sum.Preview,
 		PermissionMode: sum.PermissionMode, Effort: sum.Effort, Allocation: sum.Allocation,
-		Status:       serverapi.SessionStatusIdle,
-		ArchivedAt:   sum.View.ArchivedAt,
-		PinnedAt:     sum.View.PinnedAt,
-		InputTokens:  sum.InputTokens,
-		OutputTokens: sum.OutputTokens,
+		Status:            serverapi.SessionStatusIdle,
+		ArchivedAt:        sum.View.ArchivedAt,
+		PinnedAt:          sum.View.PinnedAt,
+		PullRequests:      sum.View.PullRequests,
+		PullRequestStates: sum.View.PullRequestStates,
+		InputTokens:       sum.InputTokens,
+		OutputTokens:      sum.OutputTokens,
 	}
 }
 
@@ -897,6 +900,7 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 	summary.View = readSessionView(id)
 	detail := &serverapi.SessionDetail{Session: s.wireSession(summary, ls, lease), ClaudeAccount: claudeAccount}
 	detail.Branch = workspaceBranch(detail.Workspace)
+	s.pullRequests.watch([]serverapi.Session{detail.Session})
 	if ls != nil {
 		detail.ClaudeAccount = ls.agent.ClaudeAccount()
 		// Seq sampled before the history read: a turn finishing in between then

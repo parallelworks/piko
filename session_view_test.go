@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,32 +29,42 @@ func TestServerArchivePinAndRestore(t *testing.T) {
 	_, srv := newTestServer(t)
 	const id = "20240101-000000-dddd"
 	seedSession(t, id, "origin")
+	urls := []string{"https://github.com/parallelworks/core/pull/23375", "https://github.com/parallelworks/core/pull/23376"}
+	agent := &Agent{sessionId: id}
+	for _, url := range urls {
+		agent.recordPullRequest(url)
+	}
 
 	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/archive", nil); status >= 300 {
 		t.Fatalf("archive: %d %s", status, body)
 	}
-	if row, ok := listedSession(t, srv.URL, id); !ok || row.ArchivedAt == nil {
+	if row, ok := listedSession(t, srv.URL, id); !ok || row.ArchivedAt == nil || !slices.Equal(row.PullRequests, urls) {
 		t.Fatalf("archived row = %+v (listed %v)", row, ok)
 	}
 	if status, body := do(t, http.MethodDelete, srv.URL+"/v1/sessions/"+id+"/archive", nil); status >= 300 {
 		t.Fatalf("unarchive: %d %s", status, body)
 	}
-	if row, _ := listedSession(t, srv.URL, id); row.ArchivedAt != nil {
+	if row, _ := listedSession(t, srv.URL, id); row.ArchivedAt != nil || !slices.Equal(row.PullRequests, urls) {
 		t.Fatalf("restored row = %+v", row)
 	}
 
 	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/pin", nil); status >= 300 {
 		t.Fatalf("pin: %d %s", status, body)
 	}
-	if row, _ := listedSession(t, srv.URL, id); row.PinnedAt == nil {
+	if row, _ := listedSession(t, srv.URL, id); row.PinnedAt == nil || !slices.Equal(row.PullRequests, urls) {
 		t.Fatalf("pinned row = %+v", row)
 	}
-	if detail := getJSON[serverapi.SessionDetail](t, srv.URL+"/v1/sessions/"+id); detail.PinnedAt == nil {
+	if detail := getJSON[serverapi.SessionDetail](t, srv.URL+"/v1/sessions/"+id); detail.PinnedAt == nil || !slices.Equal(detail.PullRequests, urls) {
 		t.Fatalf("pinned detail = %+v", detail.Session)
 	}
 
 	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/archive", nil); status >= 300 {
 		t.Fatalf("archive: %d %s", status, body)
+	}
+	urls = append(urls, "https://github.com/parallelworks/core/pull/23377")
+	agent.recordPullRequest(urls[2])
+	if row, _ := listedSession(t, srv.URL, id); row.ArchivedAt == nil || row.PinnedAt == nil || !slices.Equal(row.PullRequests, urls) {
+		t.Fatalf("linking another pull request should keep archive and pin: %+v", row)
 	}
 	if err := SaveSession(&Session{Id: id, Model: "o:p/m", Workspace: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
@@ -62,15 +73,51 @@ func TestServerArchivePinAndRestore(t *testing.T) {
 		t.Fatalf("attach: %d %s", status, body)
 	}
 	row, _ := listedSession(t, srv.URL, id)
-	if row.ArchivedAt != nil || row.PinnedAt == nil {
-		t.Fatalf("opening an archived session should restore it and keep its pin: %+v", row)
+	if row.ArchivedAt != nil || row.PinnedAt == nil || !slices.Equal(row.PullRequests, urls) {
+		t.Fatalf("opening an archived session should restore it and keep its pin and links: %+v", row)
 	}
 
 	if status, body := do(t, http.MethodDelete, srv.URL+"/v1/sessions/"+id+"/pin", nil); status >= 300 {
 		t.Fatalf("unpin: %d %s", status, body)
 	}
-	if row, _ := listedSession(t, srv.URL, id); row.PinnedAt != nil {
+	if row, _ := listedSession(t, srv.URL, id); row.PinnedAt != nil || !slices.Equal(row.PullRequests, urls) {
 		t.Fatalf("unpinned row = %+v", row)
+	}
+	if view := readSessionView(id); view.ArchivedAt != nil || view.PinnedAt != nil || !slices.Equal(view.PullRequests, urls) {
+		t.Fatalf("unpin should preserve links on disk: %+v", view)
+	}
+}
+
+// The watcher writes a state into the map it read, so the change check must not compare the map with itself.
+func TestUpdateSessionViewDetectsInPlaceStateChanges(t *testing.T) {
+	setTestHome(t)
+	const id = "20240101-000000-abcd"
+	const url = "https://github.com/parallelworks/core/pull/23375"
+	(&Agent{sessionId: id}).recordPullRequest(url)
+	setState := func(state string) bool {
+		t.Helper()
+		changed, err := updateSessionView(id, func(v *SessionView) {
+			if v.PullRequestStates == nil {
+				v.PullRequestStates = map[string]string{}
+			}
+			v.PullRequestStates[url] = state
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return changed
+	}
+	if !setState(serverapi.PullRequestOpen) {
+		t.Fatal("first state was not saved")
+	}
+	if !setState(serverapi.PullRequestMerged) {
+		t.Fatal("an in-place state change was not saved")
+	}
+	if got := readSessionView(id).PullRequestStates[url]; got != serverapi.PullRequestMerged {
+		t.Fatalf("reloaded state = %q, want merged", got)
+	}
+	if setState(serverapi.PullRequestMerged) {
+		t.Fatal("writing the same state reported a change")
 	}
 }
 

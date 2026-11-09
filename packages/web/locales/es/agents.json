@@ -94,6 +94,17 @@
     "shellWhileRunning": "Espera a que termine el turno y luego ejecuta el comando !.",
     "shellStopped": "Un hook impidió que el agente reaccionara: {reason}",
     "liveOn": "Activa en {host}",
+    "pullRequest": "Pull request {pr}, abierto por esta sesión",
+    "pullRequestOpen": "El pull request {pr} de esta sesión está abierto",
+    "pullRequestDraft": "El pull request {pr} de esta sesión es un borrador",
+    "pullRequestMerged": "El pull request {pr} de esta sesión está fusionado",
+    "pullRequestClosed": "El pull request {pr} de esta sesión está cerrado",
+    "pullRequestState": {
+      "open": "Abierto",
+      "draft": "Borrador",
+      "merged": "Fusionado",
+      "closed": "Cerrado"
+    },
     "liveElsewhereBody": "Esta sesión está retenida por una terminal en {host}. Puedes leerla, pero esta transcripción es una instantánea y no se actualiza.",
     "refresh": "Actualizar",
     "unreachableTitle": "Sin respuesta de {machine} desde hace {when}",

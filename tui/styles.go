@@ -24,6 +24,7 @@ var (
 	jumpPillStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Background(lipgloss.Color("8"))
 	slashCmdStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Bold(true)
 	shellPrefixStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("5")).Bold(true) // magenta ! shell prompt
+	mergedStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("5"))            // magenta, GitHub's merged purple
 	successStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 	removedStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
 	goalStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("6")) // teal — a goal still working

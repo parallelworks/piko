@@ -177,6 +177,95 @@ func TestSessionPickerSearch(t *testing.T) {
 	}
 }
 
+func TestSessionPickerSearchPullRequests(t *testing.T) {
+	for _, tt := range []struct {
+		query string
+		want  []string
+	}{
+		{"", []string{"a", "b"}},
+		{"CORE#23375", []string{"a"}},
+		{"#412", []string{"a"}},
+	} {
+		t.Run(tt.query, func(t *testing.T) {
+			p := openSessions(&stubSessions{sessions: []SessionInfo{
+				{Id: "a", Name: "Build", PullRequests: []string{
+					"https://github.com/parallelworks/core/pull/23375",
+					"https://github.com/parallelworks/foundation/pull/412",
+				}},
+				{Id: "b", Name: "Other"},
+			}})
+			typeSessions(p, tt.query)
+			if got := sessionIds(p.filtered); !slices.Equal(got, tt.want) {
+				t.Fatalf("search %q = %v, want %v", tt.query, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSessionPickerPullRequests(t *testing.T) {
+	const first = "https://github.com/parallelworks/core/pull/23375"
+	const second = "https://github.com/parallelworks/foundation/pull/412"
+	for _, tt := range []struct {
+		name   string
+		urls   []string
+		labels string
+		valid  []string
+	}{
+		{name: "none"},
+		{name: "one", urls: []string{first}, labels: " · parallelworks/core#23375", valid: []string{first}},
+		{name: "multiple", urls: []string{first, second}, labels: " · parallelworks/core#23375 · parallelworks/foundation#412", valid: []string{first, second}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := SessionInfo{Id: "a", Name: "Build"}
+			p := openSessions(&stubSessions{sessions: []SessionInfo{s}})
+			base := p.view(120, 60)
+			baseRow := ansi.Strip(p.rowLines(s, true, 100)[0])
+			s.PullRequests = tt.urls
+			p.all, p.filtered = []SessionInfo{s}, []SessionInfo{s}
+			if got := ansi.Strip(p.rowLines(s, true, 100)[0]); got != baseRow+tt.labels {
+				t.Fatalf("row = %q, want %q", got, baseRow+tt.labels)
+			}
+			view := p.view(120, 60)
+			if len(tt.valid) == 0 && view != base {
+				t.Fatalf("a session without PRs changed the view:\n%s", ansi.Strip(view))
+			}
+			if tt.labels != "" && !strings.Contains(ansi.Strip(view), tt.labels) {
+				t.Fatalf("row missing labels %q:\n%s", tt.labels, ansi.Strip(view))
+			}
+			p.expanded = true
+			var urls []string
+			for _, line := range p.expandedLines(s) {
+				if url, ok := strings.CutPrefix(ansi.Strip(line), sessionDetailIndent+"pull request: "); ok {
+					urls = append(urls, url)
+				}
+			}
+			if !slices.Equal(urls, tt.valid) {
+				t.Fatalf("expanded URLs = %q, want %q", urls, tt.valid)
+			}
+			if got, want := p.itemHeight(0), len(p.rowLines(s, true, 100)); got != want {
+				t.Fatalf("expanded row height = %d, want %d", got, want)
+			}
+			view = p.view(120, 60)
+			for _, url := range tt.valid {
+				if !strings.Contains(view, url) {
+					t.Fatalf("expanded view missing %q:\n%s", url, ansi.Strip(view))
+				}
+			}
+			if len(tt.valid) > 1 {
+				p.expanded = false
+				for _, width := range []int{40, 60} {
+					view = ansi.Strip(p.view(width, 60))
+					for line := range strings.SplitSeq(view, "\n") {
+						if strings.Contains(line, "Build") && (ansi.StringWidth(line) > width || !strings.HasSuffix(line, "…")) {
+							t.Fatalf("row should truncate to %d columns: %q", width, line)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
 // Expand lives on ctrl+g because many terminals send ctrl+e for cmd+→.
 func TestSessionPickerCtrlGTogglesExpand(t *testing.T) {
 	p := openSessions(&stubSessions{sessions: []SessionInfo{{Id: "a", Preview: "hello"}}})

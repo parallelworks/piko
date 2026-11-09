@@ -95,6 +95,7 @@ type appServer struct {
 	claudeUsage       *claudeUsageCache
 	claudeUsagePolicy *claudeUsagePolicy
 	imageIndex        sessionImageIndex
+	pullRequestStatus *pullRequestStatusCache
 	ctx               context.Context
 	client            *parallelworks.Client
 	version           string
@@ -134,6 +135,8 @@ type appServer struct {
 
 	// lists tells /v1/events subscribers which sessions' listing changed.
 	lists listHub
+	// pullRequests looks up the state of the pull requests listed sessions link.
+	pullRequests *pullRequestWatcher
 
 	mu       sync.Mutex
 	sessions map[string]*liveSession
@@ -253,6 +256,8 @@ func newAppServer(ctx context.Context, client *parallelworks.Client, version str
 		unloaded:  map[string]unloadedSession{},
 	}
 	s.refreshRemotePolicy()
+	s.pullRequestStatus = newPullRequestStatusCache(lookupPullRequestState)
+	s.pullRequests = newPullRequestWatcher(ctx, s.pullRequestStatus.state, s.lists.notify)
 	s.claudeUsagePolicy = newClaudeUsagePolicy(s.sdkClient)
 	s.claudeUsage = newClaudeUsageCache(ctx, func(ctx context.Context, name string) claudeUsageRead {
 		return readClaudeAccountUsage(ctx, s.claudeUsagePolicy.allow, name)
@@ -962,6 +967,11 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		}()
 	}
 	agent.onTurnEnd = ls.turnEnd
+	agent.onPullRequest = func(id string) {
+		if ls.server != nil {
+			ls.server.lists.notify(id)
+		}
+	}
 
 	agent.SetInteractiveCallbacks(
 		func(ctx context.Context, tool, command, reason string) ConfirmResult {

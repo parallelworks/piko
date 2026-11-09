@@ -413,11 +413,14 @@ type SessionInfo struct {
 	Status   string
 	LiveHost string
 	// Hosted marks an idle session this machine's daemon still holds loaded.
-	Hosted   bool
-	Branch   string
-	Archived bool
-	Pinned   bool
-	Effort   string
+	Hosted       bool
+	Branch       string
+	PullRequests []string
+	// PullRequestStates is each pull request's state as gh last reported it, keyed by URL.
+	PullRequestStates map[string]string
+	Archived          bool
+	Pinned            bool
+	Effort            string
 	// Tokens are the session's input and output token totals.
 	Tokens [2]int64
 	// Error is why the last turn failed, while the daemon still hosts it.
