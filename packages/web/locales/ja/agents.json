@@ -200,7 +200,7 @@
     "profileOnHost": "{host} 上の {account}",
     "accountName": "アカウント名",
     "accountNameHelp": "英数字、ピリオド、@、ハイフン、アンダースコアの 1–64 文字を使用します。これはアカウントのローカル名です。",
-    "invalidAccountName": "英数字、ピリオド、@、ハイフン、アンダースコアの 1–64 文字で名前を指定してください。ピリオド 1 つまたは 2 つだけの名前は使用できません。",
+    "invalidAccountName": "英数字、ピリオド、@、ハイフン、アンダースコアの 1–64 文字で名前を指定してください。ピリオド 1 つまたは 2 つだけの名前、および .lock で終わる名前は使用できません。",
     "continueSignIn": "ログインに進む",
     "backToAccounts": "アカウントに戻る",
     "loginStaysOnHost": "Claude Code のログイン情報は {host} に保存されます。",

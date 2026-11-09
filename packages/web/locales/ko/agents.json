@@ -200,7 +200,7 @@
     "profileOnHost": "{host}의 {account}",
     "accountName": "계정 이름",
     "accountNameHelp": "영문자, 숫자, 점, @, 하이픈 또는 밑줄 1–64자를 사용하세요. 이 이름은 계정의 로컬 표시 이름입니다.",
-    "invalidAccountName": "영문자, 숫자, 점, @, 하이픈 또는 밑줄 1–64자로 이름을 지정하세요. 점 하나 또는 두 개만으로 된 이름은 사용할 수 없습니다.",
+    "invalidAccountName": "영문자, 숫자, 점, @, 하이픈 또는 밑줄 1–64자로 이름을 지정하세요. 점 하나 또는 두 개만으로 된 이름이나 .lock으로 끝나는 이름은 사용할 수 없습니다.",
     "continueSignIn": "로그인 계속",
     "backToAccounts": "계정으로 돌아가기",
     "loginStaysOnHost": "Claude Code 로그인 정보는 {host}에 저장됩니다.",

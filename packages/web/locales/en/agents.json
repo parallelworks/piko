@@ -200,7 +200,7 @@
     "profileOnHost": "{account} on {host}",
     "accountName": "Account name",
     "accountNameHelp": "Use 1–64 letters, numbers, dots, @, hyphens or underscores. This is a local label for the account.",
-    "invalidAccountName": "Choose a name with 1–64 letters, numbers, dots, @, hyphens or underscores. A single dot or two dots cannot be used as a name.",
+    "invalidAccountName": "Choose a name with 1–64 letters, numbers, dots, @, hyphens or underscores. A single dot or two dots cannot be used as a name, and names cannot end in .lock.",
     "continueSignIn": "Continue to sign in",
     "backToAccounts": "Back to accounts",
     "loginStaysOnHost": "Your Claude Code login stays on {host}.",

@@ -200,7 +200,7 @@
     "profileOnHost": "{account} en {host}",
     "accountName": "Nombre de la cuenta",
     "accountNameHelp": "Usa de 1 a 64 letras, números, puntos, @, guiones o guiones bajos. Es una etiqueta local para la cuenta.",
-    "invalidAccountName": "Elige un nombre de 1 a 64 letras, números, puntos, @, guiones o guiones bajos. No se puede usar un punto o dos puntos como nombre.",
+    "invalidAccountName": "Elige un nombre de 1 a 64 letras, números, puntos, @, guiones o guiones bajos. No se puede usar un punto o dos puntos como nombre, ni terminar el nombre en .lock.",
     "continueSignIn": "Continuar al inicio de sesión",
     "backToAccounts": "Volver a las cuentas",
     "loginStaysOnHost": "Tu inicio de sesión de Claude Code se guarda en {host}.",
