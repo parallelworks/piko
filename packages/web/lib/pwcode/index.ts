@@ -6,6 +6,7 @@ export type {
   PwCodeApprovalAnswer,
   PwCodeApprovalRequest,
   PwCodeAskOption,
+  PwCodeGoalStatus,
   PwCodeHistoryItem,
   PwCodeHistoryKind,
   PwCodeImage,

@@ -444,6 +444,10 @@ func (r *ClientRunner) watchedTurnStarted(turnId string, events <-chan any) tui.
 }
 
 func (p *eventPump) deliver(turnId string, turn *boundTurn, ev serverapi.StreamEvent) {
+	// It only opens the turn, which adopting it already did.
+	if ev.Type == serverapi.EventTurnStart {
+		return
+	}
 	terminal := terminalTurnEvent(ev) && ev.Id == turn.subId
 	turn.send(wireEvent{ev})
 	if terminal {

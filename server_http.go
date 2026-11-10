@@ -910,6 +910,7 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 		detail.TurnId = ls.turnId
 		detail.WaitingForUsageLimit = ls.waitingForUsageLimit
 		ls.mu.Unlock()
+		detail.Goal = ls.agent.GoalStatus()
 		var history []serverapi.HistoryItem
 		skip := 0
 		if ls.agent.Compacted() {

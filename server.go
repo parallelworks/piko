@@ -1908,6 +1908,11 @@ func (ls *liveSession) startTurnLocked(p turnPrompt) {
 	ls.turnId = p.turnId
 	ls.lastError = ""
 	ls.notifyList()
+	// Sent before the pump starts, so it leads every frame of the turn. A message's
+	// turn opens with the user_message the pump sends.
+	if p.text == "" {
+		ls.emitEventLocked(serverapi.StreamEvent{Type: serverapi.EventTurnStart, TurnId: p.turnId}, true)
+	}
 	// Counted under the session lock, which claimClose also takes, so a teardown
 	// either wins and no pump starts or loses and waits for this one. A pump that
 	// chains the next queued turn registers it before returning, so the count
@@ -1958,10 +1963,8 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	text, records := ls.agent.expandTurnPastes(p.value(ctx), pastes)
 	ch := ls.beginTurnStream(withTurnLabel(ctx, p.label), text, records, p.images)
 	if ch == nil {
-		// Cancelled before the agent ran: watchers saw the turn start and need
-		// to see it end, or they show it running for good. A goal turn cancelled
-		// this early still owes its loop the check every other turn end arms.
-		ls.emit(serverapi.StreamEvent{Type: "done", TurnId: p.turnId})
+		// A goal turn cancelled before the agent ran still owes its loop the
+		// check every other turn end arms.
 		ls.armGoalCheck()
 		return
 	}
@@ -1994,7 +1997,9 @@ func (ls *liveSession) beginTurnStream(ctx context.Context, text string, pastes 
 		// Before the next turn starts, so its prompt does not inherit this one's slash invocation.
 		ls.agent.discardUnpreparedPrompt(text)
 		ls.turnCancel = nil
-		ls.turnId = ""
+		// Watchers saw the turn start and must see it end before the next one opens,
+		// as one reading the feed without turn ids ends whichever turn is open.
+		ls.emitEventLocked(serverapi.StreamEvent{Type: "done", TurnId: ls.turnId}, true)
 		if !ls.closed && len(ls.queued) > 0 {
 			next := ls.queued[0]
 			ls.queued = ls.queued[1:]

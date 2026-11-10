@@ -31,6 +31,7 @@ import type {
   PwCodeApprovalAnswer,
   PwCodeApprovalRequest,
   PwCodeAskQuestion,
+  PwCodeGoalStatus,
   PwCodeHistoryItem,
   PwCodeImage,
   PwCodeSessionDetail,
@@ -344,6 +345,14 @@ export function historyToMessages(
     const message = open(index)
     current = { ...message, parts: [...(message.parts ?? []), part] }
   }
+  // What the user ran heads its answer as their message; an automatic
+  // compaction has none.
+  const ranCommand = (command: string | undefined, index: number) => {
+    if (command) {
+      flush(true)
+      messages.push(userMessage(command, false, `h-u-${index}`))
+    }
+  }
 
   // Results pair to calls in order, and a call the transcript does not draw
   // still takes a slot, or the next result would land on the wrong block.
@@ -462,6 +471,7 @@ export function historyToMessages(
         return
       }
       case 'plan_view':
+        ranCommand(item.toolName, index)
         append(
           { kind: 'text', text: item.planBody || (item.text ?? '') },
           index
@@ -489,13 +499,11 @@ export function historyToMessages(
         append({ kind: 'error', text: item.text ?? '' }, index)
         return
       case 'goal_view':
+        ranCommand(item.toolName, index)
         append({ kind: 'notice', text: item.text ?? '' }, index)
         return
       case 'compaction': {
-        if (item.toolName) {
-          flush(true)
-          messages.push(userMessage(item.toolName, false, `h-u-${index}`))
-        }
+        ranCommand(item.toolName, index)
         const notice = options.compactionNotice
         if (notice) {
           append(
@@ -610,8 +618,9 @@ export function initialTranscript(
     imageUrl?: ImageUrl | undefined
   } = {}
 ): TranscriptState {
-  const running =
-    detail.status === 'running' || detail.status === 'awaiting_approval'
+  // Only a turn the detail names is in flight: the status also reads running
+  // between goal turns, and just after a done this snapshot already covers.
+  const running = detail.status === 'awaiting_approval' || !!detail.turnId
   const messages = historyToMessages(detail.history ?? [], {
     ...options,
     finalizeOpen: !running,
@@ -661,7 +670,8 @@ export function pendingApprovals(transcript: TranscriptState): ApprovalPart[] {
 /** Status as the live feed shows it; `detail.status` is only the fetch moment. */
 export function liveSessionStatus(
   status: PwCodeSessionStatus,
-  transcript: TranscriptState | null
+  transcript: TranscriptState | null,
+  goal?: PwCodeGoalStatus
 ): PwCodeSessionStatus {
   if (status === 'live_elsewhere' || !transcript) {
     return status
@@ -669,7 +679,7 @@ export function liveSessionStatus(
   if (pendingApprovals(transcript).length > 0) {
     return 'awaiting_approval'
   }
-  if (turnRunning(transcript)) {
+  if (turnRunning(transcript) || goal?.checking) {
     return 'running'
   }
   return transcript.turnEnded ? 'idle' : status
@@ -829,12 +839,13 @@ export function pendingMessages(state: TranscriptState): ChatMessage[] {
   return [...state.notes, ...state.steered, ...state.queued]
 }
 
-/** A running turn with nothing streamed since a note was handed over has no
- *  streaming message, and is still running. */
+/** A turn runs before it streams anything, and after it is handed a note. */
 export function turnRunning(state: TranscriptState | null): boolean {
   return (
     !!state &&
-    (!!state.streaming || (!state.turnEnded && state.notes.length > 0))
+    (!!state.streaming ||
+      (!state.turnEnded &&
+        (state.turnStartedAt !== null || state.notes.length > 0)))
   )
 }
 
@@ -1021,9 +1032,6 @@ function appendNotice(state: TranscriptState, text: string): TranscriptState {
 }
 
 function finishTurn(state: TranscriptState): TranscriptState {
-  if (!state.streaming && state.notes.length === 0) {
-    return state
-  }
   const done = state.streaming
     ? {
         ...state,
@@ -1201,6 +1209,10 @@ export function applyStreamEvent(
   if (ev.seq <= state.cursor) {
     return { state, effects: [] }
   }
+  // Another window is driving a subagent; the page shows only the main conversation.
+  if (ev.id && !ev.type.startsWith('subagent_')) {
+    return { state: { ...state, cursor: ev.seq }, effects: [] }
+  }
   let next: TranscriptState = { ...state, cursor: ev.seq }
   if (next.notes.length > 0 && speaks(ev)) {
     next = placeNotes(next)
@@ -1293,6 +1305,9 @@ export function applyStreamEvent(
       next = { ...next, turnEnded: false, turnStartedAt: now() }
       break
     }
+    case 'turn_start':
+      next = { ...finishTurn(next), turnEnded: false, turnStartedAt: now() }
+      break
     case 'user_note':
       next = noteHandedOver(next, options.echoOf, ev, options.imageUrl)
       break

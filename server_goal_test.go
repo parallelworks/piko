@@ -2,6 +2,7 @@ package code
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -472,6 +473,115 @@ func TestDaemonGoalContinuationIsNotEchoedAsAUserMessage(t *testing.T) {
 			}
 		}
 	})
+}
+
+// No message opens a goal step, so a watcher shows it running only if the feed says it started.
+func TestDaemonGoalTurnsOpenOnTheFeed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig, _ := newGoalRig(t,
+			`{"ok": false, "reason": "not yet"}`,
+			`{"ok": true, "reason": "done"}`,
+		)
+		ls := rig.server.get(rig.newSession(t))
+		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		awaitGoalReported(t, ls)
+		openers := turnOpeners(ls)
+		if len(openers) != 2 {
+			t.Fatalf("the loop ran %d turns, want 2: %v", len(openers), openers)
+		}
+		for turnId, opener := range openers {
+			if opener != serverapi.EventTurnStart {
+				t.Errorf("goal turn %s opened with %q, want %q", turnId, opener, serverapi.EventTurnStart)
+			}
+		}
+	})
+}
+
+// A message's turn already opens with its echo; a second opener would start it twice in a watcher.
+func TestDaemonMessageTurnOpensWithItsMessageAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig, _ := newGoalRig(t)
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
+		sent, err := newDaemonConn(rig.dial).sendMessage(t.Context(), id, serverapi.MessageRequest{Text: "hello"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitTurnsSettled(t, ls)
+		if opener := turnOpeners(ls)[sent.TurnId]; opener != serverapi.EventUserMessage {
+			t.Errorf("the message's turn opened with %q, want %q", opener, serverapi.EventUserMessage)
+		}
+		if _, ok := emittedEvent(ls, serverapi.EventTurnStart); ok {
+			t.Error("a message's turn also sent turn_start")
+		}
+	})
+}
+
+// A watcher that ends whichever turn is open on a done must hear a cancelled turn end before the next one opens.
+func TestDaemonCancelledTurnEndsBeforeTheQueuedTurnOpens(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig, _ := newGoalRig(t)
+		ls := rig.server.get(rig.newSession(t))
+		ctx, cancel := context.WithCancelCause(t.Context())
+		cancel(nil)
+		ls.mu.Lock()
+		ls.turnActive = true
+		ls.turnId = "tn-cancelled"
+		ls.queued = []turnPrompt{{resolve: func(context.Context) string { return "keep going" }, turnId: "tn-next"}}
+		ls.mu.Unlock()
+		ls.pumpTurn(ctx, cancel, turnPrompt{turnId: "tn-cancelled"})
+		awaitTurnsSettled(t, ls)
+		ls.mu.Lock()
+		events := slices.Clone(ls.events)
+		ls.mu.Unlock()
+		ended := slices.IndexFunc(events, func(ev serverapi.StreamEvent) bool {
+			return ev.Type == "done" && ev.TurnId == "tn-cancelled"
+		})
+		opened := slices.IndexFunc(events, func(ev serverapi.StreamEvent) bool {
+			return ev.Type == serverapi.EventTurnStart && ev.TurnId == "tn-next"
+		})
+		if ended < 0 || opened < 0 || ended > opened {
+			t.Fatalf("cancelled turn's done at %d, next turn's turn_start at %d; want the done first", ended, opened)
+		}
+	})
+}
+
+// The page opened mid-loop reads the goal from the detail; state events only carry later changes.
+func TestDaemonSessionDetailCarriesTheGoal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig, _ := newGoalRig(t)
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
+		// Set on the agent rather than through the route, so no turn races the read.
+		if _, _, err := ls.agent.setGoal("the tests pass"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ls.goalCommand("pause", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		detail, err := newDaemonConn(rig.dial).sessionDetail(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !detail.Goal.Paused || detail.Goal.Active {
+			t.Errorf("detail goal = %+v, want paused", detail.Goal)
+		}
+	})
+}
+
+// turnOpeners names the first event each turn sent, keyed by turn id.
+func turnOpeners(ls *liveSession) map[string]string {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	openers := map[string]string{}
+	for _, ev := range ls.events {
+		if _, seen := openers[ev.TurnId]; ev.TurnId != "" && !seen {
+			openers[ev.TurnId] = ev.Type
+		}
+	}
+	return openers
 }
 
 // awaitGoalReported waits for the loop's closing event, which lands after the

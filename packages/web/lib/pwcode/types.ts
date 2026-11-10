@@ -132,6 +132,15 @@ export interface PwCodeSessionState {
   /** Pastes up to this size reach the model inline; unset from a daemon that
    *  cannot store pastes. */
   pasteInlineMaxBytes?: number
+  goal?: PwCodeGoalStatus
+}
+
+/** Where a session's /goal loop stands; unset when it has no goal. */
+export interface PwCodeGoalStatus {
+  active?: boolean
+  paused?: boolean
+  /** An evaluation is in flight, which spends tokens with no turn to show. */
+  checking?: boolean
 }
 
 /** One step of a /goal loop, as the daemon files and announces it. */
@@ -179,10 +188,12 @@ export interface PwCodeSessionDetail {
   history?: PwCodeHistoryItem[] | null
   approvals?: PwCodeApprovalRequest[] | null
   lastSeq?: number
+  /** The turn in flight as of lastSeq, cleared with that turn's last frame. */
   turnId?: string
   /** When the running turn began; only the daemon knows for a turn that was
    *  already running when the session was opened. */
   turnStartedAt?: string
+  goal?: PwCodeGoalStatus
 }
 
 /** The body the daemon accepts as the answer to an approval. */

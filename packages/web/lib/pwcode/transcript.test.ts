@@ -362,6 +362,31 @@ describe('historyToMessages', () => {
     ])
   })
 
+  it("shows a /goal or /plan as the user's message with its answer under it", () => {
+    const messages = historyToMessages([
+      item('assistant', { text: 'step one' }),
+      item('goal_view', { toolName: '/goal pause', text: 'Goal paused: DONE' }),
+      item('plan_view', {
+        toolName: '/plan',
+        text: 'plans/a.md',
+        planBody: '# Plan',
+      }),
+    ])
+    expect(messages.map(m => m.role)).toEqual([
+      'assistant',
+      'user',
+      'assistant',
+      'user',
+      'assistant',
+    ])
+    expect(messages[1]?.content).toBe('/goal pause')
+    expect(messages[2]?.parts).toEqual([
+      { kind: 'notice', text: 'Goal paused: DONE' },
+    ])
+    expect(messages[3]?.content).toBe('/plan')
+    expect(messages[4]?.parts).toEqual([{ kind: 'text', text: '# Plan' }])
+  })
+
   it('shows a /compact with its summary folded under it, as the terminal does', () => {
     const messages = historyToMessages(
       [
@@ -1216,6 +1241,7 @@ describe('live turn seeding', () => {
     status,
     history,
     lastSeq: 10,
+    ...(status === 'running' ? { turnId: 't0' } : {}),
   })
 
   it('continues an in-flight turn so its tool_end completes the open call', () => {
@@ -1303,6 +1329,89 @@ describe('live turn seeding', () => {
     )
   })
 
+  it.each([
+    ev(11, 'turn_start', { turnId: 't1' }),
+    ev(11, 'user_message', { turnId: 't1', content: 'go' }),
+  ])('reads a turn $type opened as running before it says anything', opener => {
+    const opened = applyStreamEvent(
+      initialTranscript(runningDetail([], 'idle')),
+      opener
+    ).state
+    expect(opened.streaming).toBeNull()
+    expect(turnRunning(opened)).toBe(true)
+    expect(liveSessionStatus('idle', opened)).toBe('running')
+  })
+
+  it('ends a turn on its done even when it streamed nothing', () => {
+    const midTurn = initialTranscript({
+      ...runningDetail([item('user', { text: 'go' })]),
+      turnStartedAt: '2026-09-22T10:00:00.000Z',
+    })
+    const done = applyStreamEvent(midTurn, ev(11, 'done')).state
+    expect(liveSessionStatus('running', done)).toBe('idle')
+  })
+
+  it('leaves the turn alone while another window drives a subagent', () => {
+    let state = applyStreamEvent(
+      initialTranscript(runningDetail([], 'idle')),
+      ev(11, 'turn_start', { turnId: 't1' })
+    ).state
+    for (const childEvent of [
+      ev(12, 'chunk', { id: 'sub-1', turnId: 'c1', content: 'child reply' }),
+      ev(13, 'done', { id: 'sub-1', turnId: 'c1' }),
+    ]) {
+      state = applyStreamEvent(state, childEvent).state
+    }
+    expect(turnRunning(state)).toBe(true)
+    expect(state.streaming).toBeNull()
+    expect(state.cursor).toBe(13)
+  })
+
+  it('seeds no turn when a snapshot taken just after its done names none', () => {
+    const seeded = initialTranscript({
+      status: 'running',
+      history: [
+        item('user', { text: 'go' }),
+        item('assistant', { text: 'hi' }),
+      ],
+      lastSeq: 10,
+      turnStartedAt: '2026-09-22T10:00:00.000Z',
+    })
+    expect(seeded.streaming).toBeNull()
+    expect(seeded.turnStartedAt).toBeNull()
+    expect(liveSessionStatus('running', seeded)).toBe('idle')
+  })
+
+  it('seeds a goal between its turns with its last reply finished', () => {
+    const between = initialTranscript({
+      status: 'running',
+      history: [
+        item('user', { text: 'go' }),
+        item('assistant', { text: 'step one' }),
+      ],
+      lastSeq: 10,
+      goal: { active: true, checking: true },
+    })
+    expect(between.streaming).toBeNull()
+    // No turn ends to say the check is over; the goal's own state does.
+    expect(liveSessionStatus('running', between, { active: true })).toBe('idle')
+
+    let next = applyStreamEvent(
+      between,
+      ev(11, 'turn_start', { turnId: 't2' })
+    ).state
+    next = applyStreamEvent(
+      next,
+      ev(12, 'chunk', { content: 'step two' })
+    ).state
+    expect(next.messages.at(-1)?.parts).toEqual([
+      expect.objectContaining({ kind: 'text', text: 'step one' }),
+    ])
+    expect(next.streaming?.parts).toEqual([
+      expect.objectContaining({ kind: 'text', text: 'step two' }),
+    ])
+  })
+
   it('lists the approvals still waiting, without the answered ones', () => {
     const asked = applyStreamEvent(
       initialTranscript(runningDetail([item('user', { text: 'pick' })])),
@@ -1333,6 +1442,7 @@ describe('turn timing', () => {
     const running = initialTranscript({
       status: 'running',
       history: [item('user', { text: 'go' })],
+      turnId: 't0',
       turnStartedAt: at(5),
     })
     expect(running.turnStartedAt).toBe(at(5))
@@ -1380,6 +1490,7 @@ describe('turn timing', () => {
     const state = initialTranscript({
       status: 'running',
       history: [item('user', { text: 'go' })],
+      turnId: 't0',
     })
     expect(state.turnStartedAt).toBeNull()
     // A frame mid-turn is not when the turn began.
@@ -1861,6 +1972,16 @@ describe('goal events', () => {
     notes: [],
     turnStartedAt: null,
   }
+
+  it('reads a goal check as running until the model answers, even once the goal is paused', () => {
+    expect(
+      liveSessionStatus('idle', idle, { active: true, checking: true })
+    ).toBe('running')
+    expect(
+      liveSessionStatus('idle', idle, { paused: true, checking: true })
+    ).toBe('running')
+    expect(liveSessionStatus('idle', idle, { active: true })).toBe('idle')
+  })
 
   it('files a step between turns on its own, without opening a turn', () => {
     const { state } = applyStreamEvent(
