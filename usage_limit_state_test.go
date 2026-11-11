@@ -2,11 +2,18 @@ package code
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"runtime"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/internal/testwait"
 )
 
 func newUsageLimitTestSession(t *testing.T) *liveSession {
@@ -67,6 +74,98 @@ func TestUsageLimitWaitSessionDetail(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The detail names when the root turn's wait ends, so a client that opens mid-wait can say so too.
+func TestUsageLimitWaitSessionDetailNamesTheReset(t *testing.T) {
+	ls := newUsageLimitTestSession(t)
+	first := time.Date(2026, 11, 11, 21, 43, 0, 0, time.UTC)
+	second := first.Add(time.Hour)
+	childs := first.Add(5 * time.Hour)
+	steps := []struct {
+		name  string
+		event serverapi.StreamEvent
+		want  *time.Time
+	}{
+		{name: "root starts waiting", event: serverapi.StreamEvent{Type: serverapi.EventUsageLimitWait, TurnId: "root-turn", Content: "waiting", ResumeAt: &first}, want: &first},
+		{name: "child starts waiting", event: serverapi.StreamEvent{Type: serverapi.EventUsageLimitWait, TurnId: "root-turn", Id: "task-1", Content: "waiting", ResumeAt: &childs}, want: &first},
+		{name: "root stops waiting", event: serverapi.StreamEvent{Type: serverapi.EventUsageLimitWait, TurnId: "root-turn"}},
+		{name: "root waits again", event: serverapi.StreamEvent{Type: serverapi.EventUsageLimitWait, TurnId: "root-turn", Content: "waiting", ResumeAt: &second}, want: &second},
+		{name: "root finishes", event: serverapi.StreamEvent{Type: "done", TurnId: "root-turn"}},
+	}
+	for _, step := range steps {
+		ls.emit(step.event)
+		detail, err := ls.server.sessionDetail(ls.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := detail.UsageLimitResumeAt; (got == nil) != (step.want == nil) || got != nil && !got.Equal(*step.want) {
+			t.Fatalf("%s: detail resumes at %v, want %v", step.name, got, step.want)
+		}
+	}
+}
+
+// A hosted turn at a usage limit tells its watchers when the limit resets, in the frame and in the detail.
+func TestHostedUsageLimitWaitSendsItsReset(t *testing.T) {
+	var limited atomic.Bool
+	limited.Store(true)
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/chat/completions") && limited.Load() {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write(codexUsageLimit.Body)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(model.Close)
+	rig := newClientTestRigWithModel(t, model.URL)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	suppressAutoName(ls.agent)
+
+	var resumeAt time.Time
+	var during *serverapi.SessionDetail
+	stubUsageLimitWait(t)
+	stub := waitForUsageLimit
+	waitForUsageLimit = func(ctx context.Context, at time.Time, keepWaiting func() bool) error {
+		resumeAt = at
+		testwait.For(t, "the detail to report the wait", func() bool {
+			detail, err := rig.server.sessionDetail(id)
+			if err == nil && detail.WaitingForUsageLimit {
+				during = detail
+			}
+			return during != nil
+		})
+		limited.Store(false)
+		return stub(ctx, at, keepWaiting)
+	}
+
+	for range rig.runner(t, id).RunTurnStreaming(t.Context(), "summarize the build log", nil) {
+	}
+
+	if during.UsageLimitResumeAt == nil || !during.UsageLimitResumeAt.Equal(resumeAt) {
+		t.Fatalf("the detail during the wait resumes at %v, want %v", during.UsageLimitResumeAt, resumeAt)
+	}
+	ls.mu.Lock()
+	var frame *serverapi.StreamEvent
+	for i := range ls.events {
+		if ls.events[i].Type == serverapi.EventUsageLimitWait && ls.events[i].Content != "" {
+			frame = &ls.events[i]
+		}
+	}
+	ls.mu.Unlock()
+	if frame == nil || frame.ResumeAt == nil || !frame.ResumeAt.Equal(resumeAt) {
+		t.Fatalf("the wait frame = %+v, want one that resumes at %v", frame, resumeAt)
+	}
+	after, err := rig.server.sessionDetail(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.WaitingForUsageLimit || after.UsageLimitResumeAt != nil {
+		t.Fatalf("after the turn the detail still waits until %v", after.UsageLimitResumeAt)
 	}
 }
 

@@ -183,6 +183,8 @@ export interface PwCodeStreamEvent {
   turnId?: string
   pastes?: PwCodePasteView[] | null
   images?: PwCodeImage[] | null
+  /** On a usage_limit_wait that starts a wait: when the limit resets. */
+  resumeAt?: string
 }
 
 export interface PwCodeSessionDetail {
@@ -197,6 +199,8 @@ export interface PwCodeSessionDetail {
   turnStartedAt?: string
   /** The running turn is waiting for a usage limit to reset. */
   waitingForUsageLimit?: boolean
+  /** When that usage limit resets. */
+  usageLimitResumeAt?: string
   goal?: PwCodeGoalStatus
 }
 

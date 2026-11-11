@@ -352,6 +352,7 @@ type liveSession struct {
 	turnActive           bool
 	turnStartedAt        time.Time
 	waitingForUsageLimit bool
+	usageLimitResumeAt   *time.Time
 	timing               turnTiming
 	// recapCancel stops the recap being written, and recapGen tells whose it is; recapFailures counts the failed ones since the last turn.
 	recapCancel   context.CancelFunc
@@ -1901,7 +1902,7 @@ func (ls *liveSession) startTurnLocked(p turnPrompt) {
 	ls.turnCancel = cancel
 	ls.turnActive = true
 	ls.turnStartedAt = time.Now()
-	ls.waitingForUsageLimit = false
+	ls.waitingForUsageLimit, ls.usageLimitResumeAt = false, nil
 	ls.timing.begin(ls.turnStartedAt, ls.agent.pendingBackgroundAgents(), p.wake)
 	ls.stopRecapLocked()
 	ls.recapFailures = 0
@@ -2037,7 +2038,7 @@ func (ls *liveSession) finishTurn() {
 	}
 	ls.turnActive = false
 	ls.turnStartedAt = time.Time{}
-	ls.waitingForUsageLimit = false
+	ls.waitingForUsageLimit, ls.usageLimitResumeAt = false, nil
 	ls.notifyList()
 }
 
@@ -2102,7 +2103,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 			Background: m.Background, Color: m.Color, AgentType: m.AgentType,
 			Notice: m.Notice, StartLine: m.StartLine, TurnId: turnId,
 			Interrupted: m.Interrupted, Pastes: m.Pastes, NoteId: m.NoteID, Decision: m.Decision, CallId: m.CallID,
-			TurnEnd: m.TurnEnd,
+			TurnEnd: m.TurnEnd, ResumeAt: m.ResumeAt,
 		}
 		// The done event carries the turn's outcome summary so one-shot clients
 		// and status lines need no follow-up request to price the turn.
@@ -2638,10 +2639,10 @@ func (ls *liveSession) emitEventLocked(ev serverapi.StreamEvent, touch bool) {
 	}
 	ev.Seq = ls.seq
 	if ev.Type == serverapi.EventUsageLimitWait && ev.Id == "" && ev.TurnId == ls.turnId {
-		ls.waitingForUsageLimit = ev.Content != ""
+		ls.waitingForUsageLimit, ls.usageLimitResumeAt = ev.Content != "", ev.ResumeAt
 	}
 	if terminalTurnEvent(ev) && ev.Id == "" && ev.TurnId == ls.turnId {
-		ls.waitingForUsageLimit = false
+		ls.waitingForUsageLimit, ls.usageLimitResumeAt = false, nil
 		// Cleared with the turn's last event, so no detail names a turn whose end its cursor skips.
 		ls.turnId = ""
 	}

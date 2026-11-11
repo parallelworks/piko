@@ -914,6 +914,7 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 		detail.LastSeq = ls.seq
 		detail.TurnId = ls.turnId
 		detail.WaitingForUsageLimit = ls.waitingForUsageLimit
+		detail.UsageLimitResumeAt = ls.usageLimitResumeAt
 		ls.mu.Unlock()
 		detail.Goal = ls.agent.GoalStatus()
 		var history []serverapi.HistoryItem

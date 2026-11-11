@@ -1538,6 +1538,25 @@ describe('a turn waiting for a usage limit to reset', () => {
     expect(turnRunning(state)).toBe(true)
   })
 
+  it('knows when the wait ends from the frame, until the wait or the turn is over', () => {
+    const resumeAt = '2026-11-11T21:43:00Z'
+    let state = applyStreamEvent(running(), wait(11, true, { resumeAt })).state
+    expect(state.usageLimitResumeAt).toBe(resumeAt)
+
+    state = applyStreamEvent(state, wait(12, false)).state
+    expect(state.usageLimitResumeAt).toBeNull()
+
+    state = applyStreamEvent(state, wait(13, true, { resumeAt })).state
+    state = applyStreamEvent(state, ev(14, 'done')).state
+    expect(state.usageLimitResumeAt).toBeNull()
+  })
+
+  it('waits without a time when the daemon gives none', () => {
+    const state = applyStreamEvent(running(), wait(11, true)).state
+    expect(state.waitingForUsageLimit).toBe(true)
+    expect(state.usageLimitResumeAt).toBeNull()
+  })
+
   it('stops waiting when the turn ends, stopped or not', () => {
     for (const end of [
       ev(12, 'done'),
@@ -1559,21 +1578,24 @@ describe('a turn waiting for a usage limit to reset', () => {
   })
 
   it("takes the fetch's word for a turn already waiting, but not an idle one's", () => {
-    expect(
-      initialTranscript({
-        status: 'running',
-        history: [item('user', { text: 'go' })],
-        turnId: 't0',
-        waitingForUsageLimit: true,
-      }).waitingForUsageLimit
-    ).toBe(true)
-    expect(
-      initialTranscript({
-        status: 'idle',
-        history: [item('user', { text: 'go' })],
-        waitingForUsageLimit: true,
-      }).waitingForUsageLimit
-    ).toBe(false)
+    const resumeAt = '2026-11-11T21:43:00Z'
+    const waiting = initialTranscript({
+      status: 'running',
+      history: [item('user', { text: 'go' })],
+      turnId: 't0',
+      waitingForUsageLimit: true,
+      usageLimitResumeAt: resumeAt,
+    })
+    expect(waiting.waitingForUsageLimit).toBe(true)
+    expect(waiting.usageLimitResumeAt).toBe(resumeAt)
+    const idle = initialTranscript({
+      status: 'idle',
+      history: [item('user', { text: 'go' })],
+      waitingForUsageLimit: true,
+      usageLimitResumeAt: resumeAt,
+    })
+    expect(idle.waitingForUsageLimit).toBe(false)
+    expect(idle.usageLimitResumeAt).toBeNull()
   })
 })
 

@@ -4231,6 +4231,7 @@ type AgentStreamEvent struct {
 	Pastes   []serverapi.PasteView
 	Decision *serverapi.ToolDecision // on "decision" and "subagent_decision": who answered an approval, or a review starting
 	TurnEnd  *serverapi.TurnEnd      // on the "done" or "error" ending a main-conversation turn: the line it ends with
+	ResumeAt *time.Time              // on a "usage_limit_wait" that starts a wait: when the limit resets
 }
 
 // beginTurn chains this turn onto the per-agent turn queue so turns on the same
@@ -4619,11 +4620,11 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 				send(AgentStreamEvent{Type: "warning", Content: warning})
 			},
 			onUsageLimit: func(resumeAt time.Time) {
-				content := ""
+				ev := AgentStreamEvent{Type: serverapi.EventUsageLimitWait}
 				if !resumeAt.IsZero() {
-					content = "Waiting for usage limit reset"
+					ev.Content, ev.ResumeAt = "Waiting for usage limit reset", &resumeAt
 				}
-				send(AgentStreamEvent{Type: serverapi.EventUsageLimitWait, Content: content})
+				send(ev)
 			},
 			onToolStart: func(name, args, callID string) {
 				// Resolved here, not in the TUI: the event only has to reach a buffered

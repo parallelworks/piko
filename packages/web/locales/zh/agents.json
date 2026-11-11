@@ -122,6 +122,8 @@
     "untrusted": "此工作区尚未受信任，因此未加载设置、技能和钩子。请在机器上通过 pw code 信任它，然后继续。",
     "reconnecting": "实时更新已断开，正在重新连接…",
     "waitingForUsageLimit": "正在等待用量上限重置",
+    "waitingForUsageLimitUntil": "正在等待用量上限于 {time} 重置",
+    "switchClaudeAccount": "切换账户",
     "loading": "正在加载记录…",
     "cleared": "会话已清空，正在显示新会话。",
     "dismiss": "关闭",

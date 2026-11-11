@@ -122,6 +122,8 @@
     "untrusted": "이 작업 공간은 신뢰되지 않아 설정, 스킬, 훅이 로드되지 않았습니다. 머신에서 pw code로 신뢰한 후 다시 시작하세요.",
     "reconnecting": "실시간 업데이트 연결이 끊겼습니다. 재연결 중…",
     "waitingForUsageLimit": "사용량 한도가 초기화되기를 기다리는 중",
+    "waitingForUsageLimitUntil": "사용량 한도가 {time}에 초기화되기를 기다리는 중",
+    "switchClaudeAccount": "계정 전환",
     "loading": "기록 불러오는 중…",
     "cleared": "세션이 지워졌습니다. 새 세션을 표시합니다.",
     "dismiss": "닫기",

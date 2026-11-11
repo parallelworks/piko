@@ -62,6 +62,8 @@ export interface TranscriptState {
   turnStartedAt: string | null
   // The running turn is sending nothing until a usage limit resets.
   waitingForUsageLimit?: boolean
+  // When it resets, if the daemon said.
+  usageLimitResumeAt?: string | null
   // The feed position the fetch reported; frames at or before it happened
   // before this transcript was loaded.
   seededSeq?: number
@@ -659,6 +661,10 @@ export function initialTranscript(
     notes: [],
     turnStartedAt: running ? (detail.turnStartedAt ?? null) : null,
     waitingForUsageLimit: running && !!detail.waitingForUsageLimit,
+    usageLimitResumeAt:
+      running && detail.waitingForUsageLimit
+        ? (detail.usageLimitResumeAt ?? null)
+        : null,
     seededSeq: detail.lastSeq ?? 0,
   }
 }
@@ -1049,6 +1055,7 @@ function finishTurn(state: TranscriptState): TranscriptState {
     turnEnded: true,
     turnStartedAt: null,
     waitingForUsageLimit: false,
+    usageLimitResumeAt: null,
   }
 }
 
@@ -1179,6 +1186,7 @@ export function applyStreamEvent(
         turnEnded: true,
         turnStartedAt: null,
         waitingForUsageLimit: false,
+        usageLimitResumeAt: null,
         cursor: ev.seq,
       },
       effects: [],
@@ -1326,7 +1334,11 @@ export function applyStreamEvent(
       }
       break
     case 'usage_limit_wait':
-      next = { ...next, waitingForUsageLimit: !!ev.content }
+      next = {
+        ...next,
+        waitingForUsageLimit: !!ev.content,
+        usageLimitResumeAt: (ev.content && ev.resumeAt) || null,
+      }
       break
     case 'done':
       next = finishTurn(next)

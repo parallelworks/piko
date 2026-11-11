@@ -122,6 +122,8 @@
     "untrusted": "このワークスペースは信頼されていないため、設定・スキル・フックは読み込まれませんでした。マシン上の pw code で信頼してから再開してください。",
     "reconnecting": "ライブ更新が切断されました。再接続中…",
     "waitingForUsageLimit": "使用量の上限のリセットを待っています",
+    "waitingForUsageLimitUntil": "使用量の上限が {time} にリセットされるのを待っています",
+    "switchClaudeAccount": "アカウントを切り替え",
     "loading": "トランスクリプトを読み込み中…",
     "cleared": "セッションがクリアされました。新しいセッションを表示しています。",
     "dismiss": "閉じる",
