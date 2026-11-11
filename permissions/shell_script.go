@@ -29,6 +29,26 @@ func shellName(arg string) string {
 	return name
 }
 
+// Commands is each simple command a command line runs, as words with their quotes removed, including those in a script it hands a shell; heredoc and quoted text are not commands.
+func Commands(command string) [][]string {
+	var out [][]string
+	sources := []string{command}
+	for i := 0; i < len(sources) && i < maxCommandSources; i++ {
+		calls, _, _ := simpleCommands(sources[i])
+		for _, c := range calls {
+			out = append(out, c.words)
+			// Options and values can come between a wrapper and what it runs, so any later word may start the command.
+			if isShellInterpreter(c.words[0]) {
+				for j := 1; j < len(c.words); j++ {
+					out = append(out, c.words[j:])
+				}
+			}
+			sources = append(sources, ShellScripts(c.words)...)
+		}
+	}
+	return out
+}
+
 // ShellScripts are what a call hands a shell to run, read from its expanded arguments: eval's, a trap's action, and each shell's command string.
 func ShellScripts(args []string) []string {
 	var out []string

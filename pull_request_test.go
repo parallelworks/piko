@@ -26,6 +26,11 @@ func TestOpenedPullRequest(t *testing.T) {
 		{"URL only on stderr", "Bash", "gh pr create --fill || true", "STDERR:\na pull request for branch \"x\" into branch \"canary\" already exists:\n" + url, ""},
 		{"other gh command", "Bash", "gh pr view 23375", url, ""},
 		{"no url printed", "Bash", "gh pr create", "STDERR:\nno commits between canary and x\nExit code: 1", ""},
+		{"grep pattern naming it", "Bash", "grep -l 'gh pr create' *.jsonl | wc -l; cat *.view", "92\n" + `{"pull_requests":["` + url + `"]}`, ""},
+		{"script text naming it", "Bash", "python3 - <<'EOF'\nif 'gh pr create' in command:\n    print(url)\nEOF", url, ""},
+		{"URL inside other output", "Bash", "gh pr create --fill && cat notes.json", url + "\n" + `{"url": "https://github.com/parallelworks/core/pull/1"}`, url},
+		{"script handed a shell", "Bash", "bash -c 'gh pr create --fill'", url, url},
+		{"wrapper", "Bash", "timeout 120 gh pr create --fill && rm -rf /tmp/pr", url + "\n", url},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
