@@ -174,6 +174,14 @@ func (a *Agent) messageDisplayed(content string) {
 	}
 }
 
+// namingRequest is what the turn asks, for naming the session: a slash command's arguments, not its expanded prompt.
+func (p preparedTurnPrompt) namingRequest() string {
+	if p.invocation == "" {
+		return p.typed
+	}
+	return commandArgs(p.invocation)
+}
+
 // rewindLabel is how the turn's checkpoint reads in /rewind and what rewinding hands back to the composer.
 func (p preparedTurnPrompt) rewindLabel() string {
 	if p.invocation == "" {

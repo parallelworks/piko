@@ -2049,7 +2049,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 	if err != nil {
 		return "", err
 	}
-	a.nameSession(ctx, prepared.typed)
+	a.nameSession(ctx, prepared.namingRequest())
 	continuation := prepared.continuation
 	if continuation && delivered == 0 && !resumedTurn(ctx) {
 		return "", nil
