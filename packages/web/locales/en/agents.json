@@ -5,6 +5,7 @@
     "listNoun": "sessions",
     "newSession": "New session",
     "search": "Search sessions",
+    "find": "Find in this session",
     "noSessions": "No sessions open yet",
     "open": "Open sidebar",
     "close": "Close sidebar",
