@@ -106,9 +106,10 @@
     "pullRequestMerged": "Pull request {pr} from this session is merged",
     "pullRequestClosed": "Pull request {pr} from this session is closed",
     "pullRequestsMore": "+{count}",
-    "pullRequestsFolded": "{count, plural, one {# more pull request} other {# more pull requests}}: {prs}",
-    "pullRequestsShowMore": "{count, plural, one {Show # more pull request} other {Show # more pull requests}}",
-    "pullRequestsShowFewer": "Show fewer",
+    "pullRequestsShowMoreOpen": "{count, plural, one {Show # more open pull request} other {Show # more open pull requests}}",
+    "pullRequestsShowMoreDone": "{count, plural, one {Show # more merged or closed pull request} other {Show # more merged or closed pull requests}}",
+    "pullRequestsMoreOpenTitle": "{count, plural, one {# more open pull request} other {# more open pull requests}}",
+    "pullRequestsMoreDoneTitle": "{count, plural, one {# more merged or closed pull request} other {# more merged or closed pull requests}}",
     "pullRequestState": {
       "open": "Open",
       "draft": "Draft",

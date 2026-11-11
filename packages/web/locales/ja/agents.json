@@ -106,9 +106,10 @@
     "pullRequestMerged": "このセッションのプルリクエスト {pr} はマージ済みです",
     "pullRequestClosed": "このセッションのプルリクエスト {pr} はクローズ済みです",
     "pullRequestsMore": "+{count}",
-    "pullRequestsFolded": "{count, plural, other {ほかのプルリクエスト # 件}}: {prs}",
-    "pullRequestsShowMore": "{count, plural, other {ほかのプルリクエストを # 件表示}}",
-    "pullRequestsShowFewer": "表示を減らす",
+    "pullRequestsShowMoreOpen": "{count, plural, other {ほかのオープンなプルリクエストを # 件表示}}",
+    "pullRequestsShowMoreDone": "{count, plural, other {ほかのマージ済みまたはクローズ済みのプルリクエストを # 件表示}}",
+    "pullRequestsMoreOpenTitle": "{count, plural, other {ほかのオープンなプルリクエスト # 件}}",
+    "pullRequestsMoreDoneTitle": "{count, plural, other {ほかのマージ済みまたはクローズ済みのプルリクエスト # 件}}",
     "pullRequestState": {
       "open": "オープン",
       "draft": "ドラフト",

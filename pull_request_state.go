@@ -102,20 +102,27 @@ func (w *pullRequestWatcher) refresh(url string, ids []string) {
 	}
 	var changed []string
 	for _, id := range ids {
-		ok, err := updateSessionView(id, func(v *SessionView) {
-			if !slices.Contains(v.PullRequests, url) {
-				return
-			}
-			if v.PullRequestStates == nil {
-				v.PullRequestStates = map[string]string{}
-			}
-			v.PullRequestStates[url] = state
-		})
-		if err == nil && ok {
+		if storePullRequestStates(id, []serverapi.PullRequestStatus{{URL: url, State: state}}) {
 			changed = append(changed, id)
 		}
 	}
 	if len(changed) > 0 {
 		w.notify(changed...)
 	}
+}
+
+// storePullRequestStates keeps each known state of a pull request the session still links, reporting whether any changed.
+func storePullRequestStates(id string, statuses []serverapi.PullRequestStatus) bool {
+	changed, err := updateSessionView(id, func(v *SessionView) {
+		for _, status := range statuses {
+			if status.State == "" || !slices.Contains(v.PullRequests, status.URL) {
+				continue
+			}
+			if v.PullRequestStates == nil {
+				v.PullRequestStates = map[string]string{}
+			}
+			v.PullRequestStates[status.URL] = status.State
+		}
+	})
+	return err == nil && changed
 }

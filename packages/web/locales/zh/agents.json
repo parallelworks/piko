@@ -106,9 +106,10 @@
     "pullRequestMerged": "此会话的拉取请求 {pr} 已合并",
     "pullRequestClosed": "此会话的拉取请求 {pr} 已关闭",
     "pullRequestsMore": "+{count}",
-    "pullRequestsFolded": "{count, plural, other {另外 # 个拉取请求}}: {prs}",
-    "pullRequestsShowMore": "{count, plural, other {再显示 # 个拉取请求}}",
-    "pullRequestsShowFewer": "收起",
+    "pullRequestsShowMoreOpen": "{count, plural, other {再显示 # 个开启的拉取请求}}",
+    "pullRequestsShowMoreDone": "{count, plural, other {再显示 # 个已合并或已关闭的拉取请求}}",
+    "pullRequestsMoreOpenTitle": "{count, plural, other {另外 # 个开启的拉取请求}}",
+    "pullRequestsMoreDoneTitle": "{count, plural, other {另外 # 个已合并或已关闭的拉取请求}}",
     "pullRequestState": {
       "open": "开启",
       "draft": "草稿",

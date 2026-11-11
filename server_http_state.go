@@ -206,8 +206,14 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		if err := checkSessionId(input.Id); err != nil {
 			return nil, mapSessionErr(err)
 		}
-		urls := readSessionView(input.Id).PullRequests
-		return &pullRequestsOutput{Body: serverapi.SessionPullRequests{PullRequests: s.pullRequestStatus.statuses(ctx, urls)}}, nil
+		view := readSessionView(input.Id)
+		s.pullRequestStatus.remember(view.PullRequestStates)
+		statuses := s.pullRequestStatus.statuses(ctx, view.PullRequests)
+		// The session's listing shows what this page now shows, rather than waiting for the list's own recheck.
+		if storePullRequestStates(input.Id, statuses) {
+			s.lists.notify(input.Id)
+		}
+		return &pullRequestsOutput{Body: serverapi.SessionPullRequests{PullRequests: statuses}}, nil
 	})
 
 	huma.Get(api, "/v1/sessions/{id}/plan", func(ctx context.Context, input *sessionIdPath) (*planOutput, error) {

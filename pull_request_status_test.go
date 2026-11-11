@@ -79,11 +79,12 @@ func TestPullRequestStatusCache(t *testing.T) {
 		calls.Add(1)
 		return state
 	})
-	expire := func() {
+	closedTTL, _ := pullRequestRecheck(serverapi.PullRequestClosed)
+	age := func(by time.Duration) {
 		cache.mu.Lock()
 		defer cache.mu.Unlock()
 		entry := cache.known[openPR]
-		entry.checked = time.Now().Add(-2 * pullRequestStatusTTL)
+		entry.checked = time.Now().Add(-by)
 		cache.known[openPR] = entry
 	}
 
@@ -92,26 +93,44 @@ func TestPullRequestStatusCache(t *testing.T) {
 	assert.EqualValues(t, 1, calls.Load(), "a fresh answer should not run gh again")
 
 	state = serverapi.PullRequestClosed
-	expire()
+	age(2 * pullRequestStatusTTL)
 	assert.Equal(t, serverapi.PullRequestClosed, cache.state(t.Context(), openPR))
 	assert.EqualValues(t, 2, calls.Load())
 
+	age(2 * pullRequestStatusTTL)
+	assert.Equal(t, serverapi.PullRequestClosed, cache.state(t.Context(), openPR))
+	assert.EqualValues(t, 2, calls.Load(), "a closed state stands longer than an open one")
+
 	state = ""
-	expire()
+	age(2 * closedTTL)
 	assert.Equal(t, serverapi.PullRequestClosed, cache.state(t.Context(), openPR), "a failed read should keep the last answer")
 	assert.EqualValues(t, 3, calls.Load())
 	assert.Equal(t, serverapi.PullRequestClosed, cache.state(t.Context(), openPR))
 	assert.EqualValues(t, 3, calls.Load(), "a failed read should wait out the TTL too")
 
 	state = serverapi.PullRequestMerged
-	expire()
+	age(2 * closedTTL)
 	assert.Equal(t, serverapi.PullRequestMerged, cache.state(t.Context(), openPR))
 	assert.EqualValues(t, 4, calls.Load())
 
 	state = serverapi.PullRequestOpen
-	expire()
+	age(24 * time.Hour)
 	assert.Equal(t, serverapi.PullRequestMerged, cache.state(t.Context(), openPR), "merged is final")
 	assert.EqualValues(t, 4, calls.Load())
+}
+
+func TestPullRequestStatusCacheRemembersStoredMergedStates(t *testing.T) {
+	var calls atomic.Int32
+	cache := newPullRequestStatusCache(func(context.Context, string) string {
+		calls.Add(1)
+		return serverapi.PullRequestOpen
+	})
+	cache.remember(map[string]string{mergedPR: serverapi.PullRequestMerged, closedPR: serverapi.PullRequestClosed})
+
+	assert.Equal(t, serverapi.PullRequestMerged, cache.state(t.Context(), mergedPR))
+	assert.EqualValues(t, 0, calls.Load(), "a stored merged state needs no gh")
+	cache.state(t.Context(), closedPR)
+	assert.EqualValues(t, 1, calls.Load(), "a stored closed state may have reopened, so it is asked once")
 }
 
 func TestServerPullRequestStatuses(t *testing.T) {
@@ -134,4 +153,67 @@ func TestServerPullRequestStatuses(t *testing.T) {
 
 	empty := getJSON[serverapi.SessionPullRequests](t, srv.URL+"/v1/sessions/20240101-000000-aaaa/pull-requests")
 	assert.Empty(t, empty.PullRequests)
+}
+
+// The session page polls this route; a finished pull request must not cost a gh call per poll, even right after a daemon restart.
+func TestServerPullRequestStatusesDoNotKeepAskingAboutFinishedOnes(t *testing.T) {
+	app, srv := newTestServer(t)
+	const id = "20240101-000000-f00d"
+	seedSession(t, id, "origin")
+	agent := &Agent{sessionId: id}
+	for _, url := range []string{mergedPR, closedPR} {
+		agent.recordPullRequest(url)
+	}
+	require.True(t, storePullRequestStates(id, []serverapi.PullRequestStatus{
+		{URL: mergedPR, State: serverapi.PullRequestMerged},
+		{URL: closedPR, State: serverapi.PullRequestClosed},
+	}))
+	gh := &fakeGh{states: map[string]string{mergedPR: serverapi.PullRequestMerged, closedPR: serverapi.PullRequestClosed}, asked: map[string]int{}}
+	app.pullRequestStatus = newPullRequestStatusCache(gh.ask)
+
+	for range 5 {
+		got := getJSON[serverapi.SessionPullRequests](t, srv.URL+"/v1/sessions/"+id+"/pull-requests")
+		assert.Equal(t, []serverapi.PullRequestStatus{
+			{URL: mergedPR, State: serverapi.PullRequestMerged},
+			{URL: closedPR, State: serverapi.PullRequestClosed},
+		}, got.PullRequests)
+	}
+	assert.Zero(t, gh.count(mergedPR), "a stored merged state needs no gh")
+	assert.Equal(t, 1, gh.count(closedPR), "a closed one is asked once, then not again within the hour")
+}
+
+// The session page reads states through this route and the sidebar through the listing; one must not lag the other.
+func TestServerPullRequestStatusesKeepTheListingInStep(t *testing.T) {
+	app, srv := newTestServer(t)
+	const id = "20240101-000000-cafe"
+	seedSession(t, id, "origin")
+	agent := &Agent{sessionId: id}
+	for _, url := range []string{openPR, mergedPR} {
+		agent.recordPullRequest(url)
+	}
+	require.True(t, storePullRequestStates(id, []serverapi.PullRequestStatus{
+		{URL: openPR, State: serverapi.PullRequestOpen},
+		{URL: mergedPR, State: serverapi.PullRequestOpen},
+	}))
+	// gh now says the second one merged; it answers nothing for the first, which keeps its state.
+	app.pullRequestStatus = newPullRequestStatusCache(func(_ context.Context, url string) string {
+		if url == mergedPR {
+			return serverapi.PullRequestMerged
+		}
+		return ""
+	})
+	sub, unsubscribe := app.lists.subscribe(false)
+	t.Cleanup(unsubscribe)
+
+	getJSON[serverapi.SessionPullRequests](t, srv.URL+"/v1/sessions/"+id+"/pull-requests")
+	row, ok := listedSession(t, srv.URL, id)
+	require.True(t, ok)
+	assert.Equal(t, map[string]string{
+		openPR:   serverapi.PullRequestOpen,
+		mergedPR: serverapi.PullRequestMerged,
+	}, row.PullRequestStates)
+	assert.Contains(t, sub.take(), id, "open lists hear the change")
+
+	getJSON[serverapi.SessionPullRequests](t, srv.URL+"/v1/sessions/"+id+"/pull-requests")
+	assert.Empty(t, sub.take(), "an unchanged state notifies nobody")
 }

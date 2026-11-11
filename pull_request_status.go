@@ -25,6 +25,15 @@ type pullRequestStatusEntry struct {
 	checked time.Time
 }
 
+// fresh reports whether the state still stands without asking gh; a merged or closed one stands as long as a listing trusts it.
+func (e pullRequestStatusEntry) fresh() bool {
+	if e.state == serverapi.PullRequestMerged || e.state == serverapi.PullRequestClosed {
+		after, ok := pullRequestRecheck(e.state)
+		return !ok || time.Since(e.checked) < after
+	}
+	return time.Since(e.checked) < pullRequestStatusTTL
+}
+
 type pullRequestStatusCache struct {
 	lookup func(ctx context.Context, url string) string
 	group  singleflight.Group
@@ -40,8 +49,7 @@ func (c *pullRequestStatusCache) state(ctx context.Context, url string) string {
 	c.mu.Lock()
 	entry, ok := c.known[url]
 	c.mu.Unlock()
-	// A merged pull request stays merged; a closed one can reopen.
-	if ok && (entry.state == serverapi.PullRequestMerged || time.Since(entry.checked) < pullRequestStatusTTL) {
+	if ok && entry.fresh() {
 		return entry.state
 	}
 	state, _, _ := c.group.Do(url, func() (any, error) {
@@ -55,6 +63,17 @@ func (c *pullRequestStatusCache) state(ctx context.Context, url string) string {
 		return state, nil
 	})
 	return state.(string)
+}
+
+// remember takes the merged states a session already stored, so a restarted daemon does not ask gh about them again.
+func (c *pullRequestStatusCache) remember(states map[string]string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for url, state := range states {
+		if _, ok := c.known[url]; !ok && state == serverapi.PullRequestMerged {
+			c.known[url] = pullRequestStatusEntry{state: state, checked: time.Now()}
+		}
+	}
 }
 
 func (c *pullRequestStatusCache) statuses(ctx context.Context, urls []string) []serverapi.PullRequestStatus {
