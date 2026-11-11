@@ -2,9 +2,13 @@ package code
 
 import (
 	"context"
+	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
@@ -179,4 +183,33 @@ func TestChildTurnFromAnotherClientIsNotAdopted(t *testing.T) {
 		t.Fatalf("a child's own stream reached the UI as %#v", msg)
 	default:
 	}
+}
+
+// A turn waiting on a daemon that is tearing down ends within half a second of it exiting, however long the teardown ran.
+func TestStoppedDaemonTurnEndsSoonAfterTheDaemonExits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var probes atomic.Int32
+		r := &ClientRunner{
+			ctx:  t.Context(),
+			conn: newDaemonConn(func(context.Context) (net.Conn, error) { return nil, noDaemonSocket }),
+			ui:   make(chan any, 16),
+			// Four probes find it tearing down; a backoff doubling from 0.5s would wait until 7.5s for the fifth.
+			daemonStopped: func(context.Context) bool { return probes.Add(1) > 4 },
+		}
+		p := newEventPump(r, "session", 1)
+		defer p.stop()
+		p.start(&serverapi.SessionDetail{TurnId: "turn"})
+		started := (<-r.ui).(tui.TurnStartedMsg)
+
+		time.Sleep(2500 * time.Millisecond) //nolint:forbidigo // synctest's fake clock: the delay is the teardown and the retry pace under test
+		synctest.Wait()
+		select {
+		case ev := <-started.Events:
+			if e, ok := ev.(tui.AgentEvent); !ok || e.GetType() != "error" || e.GetContent() != msgDaemonStopped {
+				t.Fatalf("turn ended with %#v, want the stopped daemon's error", ev)
+			}
+		default:
+			t.Fatalf("turn still open at 2.5s, after %d probe(s)", probes.Load())
+		}
+	})
 }

@@ -952,6 +952,27 @@ func TestClientRunnerResumeStartsAStoppedDaemon(t *testing.T) {
 	}
 }
 
+// A switch's queued messages with no daemon to go to say so, not the socket, and never start one: the handoff runs on the update loop.
+func TestQueueMessageNamesAStoppedDaemon(t *testing.T) {
+	rig := newClientTestRig(t)
+	d := newStoppableDaemon(t, rig)
+	runner := d.runner(t, rig.newSession(t))
+	attached := d.runner(t, runner.SessionId())
+	attached.startDaemon, attached.daemonStopped = nil, nil
+
+	d.stop()
+
+	if err := runner.QueueMessage("next", nil); !errors.Is(err, errHandOffDaemonStopped) {
+		t.Fatalf("QueueMessage = %v, want %v", err, errHandOffDaemonStopped)
+	}
+	if err := attached.QueueMessage("next", nil); !daemonGone(err) {
+		t.Fatalf("attached QueueMessage = %v, want the dial error", err)
+	}
+	if n := d.starts.Load(); n != 0 {
+		t.Fatalf("the handoff started the daemon %d time(s)", n)
+	}
+}
+
 // Only a connect that found nothing restarts the daemon: one that failed mid-request may have delivered the message.
 func TestDaemonGoneOnlyForAConnectThatFoundNoDaemon(t *testing.T) {
 	for _, tc := range []struct {

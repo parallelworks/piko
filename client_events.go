@@ -213,8 +213,9 @@ func (p *eventPump) run(ctx context.Context) {
 			if daemonErrStatus(err, 404) || ctx.Err() != nil {
 				return
 			}
-			if daemonGone(err) {
-				p.endStoppedDaemon(ctx)
+			if daemonGone(err) && p.endStoppedDaemon(ctx) {
+				// Its open turns end once it exits, which a backoff grown to seconds would hold back.
+				backoff = 500 * time.Millisecond
 			}
 			select {
 			case <-ctx.Done():
@@ -250,15 +251,19 @@ func (p *eventPump) redial() {
 const msgDaemonStopped = "the pw code daemon stopped, so this turn ended; your next message starts it again"
 
 // endStoppedDaemon ends the turns and approvals a stopped daemon left open: its teardown closes the feed before their end events go out.
-func (p *eventPump) endStoppedDaemon(ctx context.Context) {
+// It reports a daemon still tearing down with some open, which ends them only once it exits.
+func (p *eventPump) endStoppedDaemon(ctx context.Context) (tearingDown bool) {
 	p.runner.mu.Lock()
 	stopped := p.runner.daemonStopped
 	p.runner.mu.Unlock()
 	p.mu.Lock()
 	turns, approvals := maps.Clone(p.turns), slices.Collect(maps.Keys(p.approvals))
 	p.mu.Unlock()
-	if stopped == nil || len(turns) == 0 && len(approvals) == 0 || !stopped(ctx) {
-		return
+	if stopped == nil || len(turns) == 0 && len(approvals) == 0 {
+		return false
+	}
+	if !stopped(ctx) {
+		return true
 	}
 	for id, turn := range turns {
 		p.deliver(id, turn, serverapi.StreamEvent{Type: "error", Content: msgDaemonStopped, Id: turn.subId, TurnId: id})
@@ -266,6 +271,7 @@ func (p *eventPump) endStoppedDaemon(ctx context.Context) {
 	for _, id := range approvals {
 		p.resolveApproval(id)
 	}
+	return false
 }
 
 func (p *eventPump) dispatch(ev serverapi.StreamEvent) {

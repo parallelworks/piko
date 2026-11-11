@@ -1226,8 +1226,14 @@ func (r *ClientRunner) resumeSession(ctx context.Context, id string, moveHere bo
 	}, nil
 }
 
+// errHandOffDaemonStopped is a switch whose queued messages had no daemon to go to; the window ends the turn they wait on as soon as it exits.
+var errHandOffDaemonStopped = errors.New("the pw code daemon stopped; switch again once this turn ends")
+
 func (r *ClientRunner) QueueMessage(text string, pastes []serverapi.PasteRef) error {
 	_, err := r.conn.sendMessage(r.ctx, r.currentSession(), serverapi.MessageRequest{Text: text, Pastes: r.wirePastes(pastes)})
+	if r.startDaemon != nil && daemonGone(err) {
+		return errHandOffDaemonStopped
+	}
 	return err
 }
 
