@@ -6,11 +6,10 @@ export function sessionStatusVariant(
 ): BadgeVariant {
   switch (status) {
     case 'running':
-      return 'success'
-    case 'awaiting_approval':
-      return 'warning'
     case 'live_elsewhere':
       return 'info'
+    case 'awaiting_approval':
+      return 'warning'
     default:
       return 'muted'
   }
