@@ -120,6 +120,7 @@
     "transcriptEnds": "Fin de la transcripción: es el último estado leído de {machine}.",
     "untrusted": "La configuración, las habilidades y los hooks de este espacio de trabajo no se cargaron porque no es de confianza. Confía en él desde una ejecución local de pw code en la máquina y luego reanuda.",
     "reconnecting": "Actualizaciones en vivo desconectadas. Reconectando…",
+    "waitingForUsageLimit": "Esperando a que se restablezca el límite de uso",
     "loading": "Cargando transcripción…",
     "cleared": "La sesión se borró; mostrando la nueva sesión.",
     "dismiss": "Descartar",

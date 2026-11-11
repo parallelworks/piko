@@ -1512,6 +1512,71 @@ describe('turn timing', () => {
   })
 })
 
+describe('a turn waiting for a usage limit to reset', () => {
+  const running = () =>
+    initialTranscript({
+      status: 'running',
+      history: [item('user', { text: 'go' })],
+      turnId: 't0',
+      turnStartedAt: '2026-11-06T18:00:00.000Z',
+      lastSeq: 10,
+    })
+  const wait = (seq: number, waiting: boolean, rest = {}) =>
+    ev(seq, 'usage_limit_wait', {
+      turnId: 't0',
+      content: waiting ? 'Waiting for usage limit reset' : '',
+      ...rest,
+    })
+
+  it('waits from the frame that says so until the frame that ends the wait', () => {
+    let state = applyStreamEvent(running(), wait(11, true)).state
+    expect(state.waitingForUsageLimit).toBe(true)
+    expect(turnRunning(state)).toBe(true)
+
+    state = applyStreamEvent(state, wait(12, false)).state
+    expect(state.waitingForUsageLimit).toBe(false)
+    expect(turnRunning(state)).toBe(true)
+  })
+
+  it('stops waiting when the turn ends, stopped or not', () => {
+    for (const end of [
+      ev(12, 'done'),
+      ev(12, 'error', { content: 'context canceled', interrupted: true }),
+    ]) {
+      const waiting = applyStreamEvent(running(), wait(11, true)).state
+      expect(applyStreamEvent(waiting, end).state.waitingForUsageLimit).toBe(
+        false
+      )
+    }
+  })
+
+  it("leaves a subagent's wait to the subagent", () => {
+    const state = applyStreamEvent(
+      running(),
+      wait(11, true, { id: 'task-1' })
+    ).state
+    expect(state.waitingForUsageLimit).toBeFalsy()
+  })
+
+  it("takes the fetch's word for a turn already waiting, but not an idle one's", () => {
+    expect(
+      initialTranscript({
+        status: 'running',
+        history: [item('user', { text: 'go' })],
+        turnId: 't0',
+        waitingForUsageLimit: true,
+      }).waitingForUsageLimit
+    ).toBe(true)
+    expect(
+      initialTranscript({
+        status: 'idle',
+        history: [item('user', { text: 'go' })],
+        waitingForUsageLimit: true,
+      }).waitingForUsageLimit
+    ).toBe(false)
+  })
+})
+
 describe('approval mapping', () => {
   const confirm = (extra: Partial<PwCodeApprovalRequest>) =>
     approvalToPart({

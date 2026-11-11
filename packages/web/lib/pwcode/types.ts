@@ -193,6 +193,8 @@ export interface PwCodeSessionDetail {
   /** When the running turn began; only the daemon knows for a turn that was
    *  already running when the session was opened. */
   turnStartedAt?: string
+  /** The running turn is waiting for a usage limit to reset. */
+  waitingForUsageLimit?: boolean
   goal?: PwCodeGoalStatus
 }
 

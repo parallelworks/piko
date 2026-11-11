@@ -60,6 +60,8 @@ export interface TranscriptState {
   // When the running turn began: the fetch's word for a turn already in flight,
   // otherwise the frame that opened it. Null while nothing runs or nobody knows.
   turnStartedAt: string | null
+  // The running turn is sending nothing until a usage limit resets.
+  waitingForUsageLimit?: boolean
   // The feed position the fetch reported; frames at or before it happened
   // before this transcript was loaded.
   seededSeq?: number
@@ -656,6 +658,7 @@ export function initialTranscript(
     steered: [],
     notes: [],
     turnStartedAt: running ? (detail.turnStartedAt ?? null) : null,
+    waitingForUsageLimit: running && !!detail.waitingForUsageLimit,
     seededSeq: detail.lastSeq ?? 0,
   }
 }
@@ -1041,7 +1044,12 @@ function finishTurn(state: TranscriptState): TranscriptState {
         },
       }
     : state
-  return { ...placeNotes(done), turnEnded: true, turnStartedAt: null }
+  return {
+    ...placeNotes(done),
+    turnEnded: true,
+    turnStartedAt: null,
+    waitingForUsageLimit: false,
+  }
 }
 
 /** Where the model speaks after being handed a note, the note joins the
@@ -1170,6 +1178,7 @@ export function applyStreamEvent(
         seededTerminal: null,
         turnEnded: true,
         turnStartedAt: null,
+        waitingForUsageLimit: false,
         cursor: ev.seq,
       },
       effects: [],
@@ -1315,6 +1324,9 @@ export function applyStreamEvent(
       if (ev.approvalId) {
         next = resolveApprovalEverywhere(next, ev.approvalId)
       }
+      break
+    case 'usage_limit_wait':
+      next = { ...next, waitingForUsageLimit: !!ev.content }
       break
     case 'done':
       next = finishTurn(next)

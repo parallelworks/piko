@@ -120,6 +120,7 @@
     "transcriptEnds": "End of transcript. This is the last state read from {machine}.",
     "untrusted": "Settings, skills, and hooks in this workspace were not loaded because it has not been trusted. Trust it from a local pw code run on the machine, then resume.",
     "reconnecting": "Live updates disconnected. Reconnecting…",
+    "waitingForUsageLimit": "Waiting for the usage limit to reset",
     "loading": "Loading transcript…",
     "cleared": "The session was cleared; showing the new session.",
     "dismiss": "Dismiss",
