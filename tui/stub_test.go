@@ -58,6 +58,7 @@ type stubAgent struct {
 	mode             string
 	remoteControl    bool
 	remoteURL        string
+	remoteTunnel     *serverapi.RemoteTunnel
 	resumeErr        error      // returned by ResumeSession, e.g. a refused claim
 	resumeWorkspace  string     // where ResumeSession reports the session runs
 	canResumeErr     error      // returned by CanResumeSession, the cheap pre-check
@@ -335,7 +336,7 @@ func (s *stubAgent) PermissionModeString() string    { return s.mode }
 func (s *stubAgent) RemoteControl() bool             { return s.remoteControl }
 func (s *stubAgent) SetRemoteControl(v bool)         { s.remoteControl = v }
 func (s *stubAgent) RemoteControlStatus() RemoteControlStatus {
-	return RemoteControlStatus{Enabled: s.remoteControl, URL: s.remoteURL, Ceiling: "accept-edits"}
+	return RemoteControlStatus{Enabled: s.remoteControl, URL: s.remoteURL, Ceiling: "accept-edits", Tunnel: s.remoteTunnel}
 }
 func (s *stubAgent) SetRemoteControlNewSessions(bool) {}
 func (s *stubAgent) SetRemoteStart(bool)              {}

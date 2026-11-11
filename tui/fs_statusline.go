@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // activityView names a running hook, so a slow hook is distinguishable from a slow model.
@@ -183,14 +184,34 @@ func (m FSModel) statusLine() string {
 		left = statusBarStyle.Render(hint)
 	}
 	right := statusBarStyle.Render(strings.Join(rightParts, "  "))
-	if m.agent.RemoteControl() {
+	if badge := m.remoteBadge(); badge != "" {
 		if len(rightParts) > 0 {
 			right += "  "
 		}
-		right += remoteControlStyle.Render("/rc")
+		right += badge
 	}
 	// One row: the effort slider's curtain repaints this rune by rune, so a wrap would skew it.
 	return footerRow(left, right, m.lineW())
+}
+
+// remoteBadge is a bare /rc only while the web app can drive the session; a word after it, not just its color, says why it can't.
+func (m FSModel) remoteBadge() string {
+	rc := m.agent.RemoteControlStatus()
+	if !rc.Enabled {
+		return ""
+	}
+	tunnel := rc.Tunnel
+	switch {
+	case tunnel != nil && tunnel.State == serverapi.RemoteTunnelConnecting:
+		return warnStyle.Render("/rc connecting")
+	case tunnel != nil && tunnel.State != serverapi.RemoteTunnelConnected:
+		return errorStyle.Render("/rc offline")
+	case rc.ViewOnly(m.agent.PermissionModeString()):
+		return warnStyle.Render("/rc view-only")
+	case tunnel == nil:
+		return dimStyle.Render("/rc ?")
+	}
+	return remoteControlStyle.Render("/rc")
 }
 
 // footerPlace is the model with its effort and the working directory.

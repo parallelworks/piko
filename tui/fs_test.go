@@ -148,13 +148,48 @@ func TestFSStatusLineFitsEveryWidth(t *testing.T) {
 }
 
 func TestStatusLineEndsWithRemoteControl(t *testing.T) {
-	agent := &stubAgent{mode: "accept-edits", remoteControl: true}
+	agent := &stubAgent{mode: "accept-edits", remoteControl: true, remoteTunnel: &serverapi.RemoteTunnel{State: serverapi.RemoteTunnelConnected}}
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
-	if line := ansi.Strip(m.statusLine()); !strings.HasSuffix(line, "/rc") {
-		t.Errorf("status line = %q, want /rc at its right end", line)
+	if line := ansi.Strip(m.statusLine()); !strings.HasSuffix(line, "  /rc") {
+		t.Errorf("status line = %q, want a bare /rc at its right end", line)
 	}
 	if row := ansi.Strip(m.permissionLine()); strings.Contains(row, "/rc") {
 		t.Errorf("permission row = %q, want /rc only on the status line", row)
+	}
+}
+
+// A session the web app can't reach says so after /rc; a bare /rc means it can.
+func TestStatusLineRemoteControlBadgeFollowsTheTunnel(t *testing.T) {
+	tunnel := func(state, detail string) *serverapi.RemoteTunnel {
+		return &serverapi.RemoteTunnel{State: state, Detail: detail}
+	}
+	for _, tc := range []struct {
+		name   string
+		mode   string
+		tunnel *serverapi.RemoteTunnel
+		want   string
+	}{
+		{"connected", "accept-edits", tunnel(serverapi.RemoteTunnelConnected, ""), "/rc"},
+		{"connecting", "accept-edits", tunnel(serverapi.RemoteTunnelConnecting, ""), "/rc connecting"},
+		{"reconnecting", "accept-edits", tunnel(serverapi.RemoteTunnelConnecting, "reconnecting"), "/rc connecting"},
+		{"refused", "accept-edits", tunnel(serverapi.RemoteTunnelOff, "rejected; retrying in 4m0s"), "/rc offline"},
+		{"offline outranks view-only", "bypass-permissions", tunnel(serverapi.RemoteTunnelOff, ""), "/rc offline"},
+		{"above the ceiling", "bypass-permissions", tunnel(serverapi.RemoteTunnelConnected, ""), "/rc view-only"},
+		{"no tunnel to report", "accept-edits", nil, "/rc ?"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := &stubAgent{mode: tc.mode, remoteControl: true, remoteTunnel: tc.tunnel}
+			m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 100, 24)
+			if line := ansi.Strip(m.statusLine()); !strings.HasSuffix(line, "  "+tc.want) {
+				t.Errorf("status line = %q, want it to end in %q", line, tc.want)
+			}
+		})
+	}
+
+	off := &stubAgent{mode: "accept-edits", remoteTunnel: tunnel(serverapi.RemoteTunnelOff, "")}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: off}), 100, 24)
+	if line := ansi.Strip(m.statusLine()); strings.Contains(line, "/rc") {
+		t.Errorf("status line = %q, want no badge while remote control is off", line)
 	}
 }
 

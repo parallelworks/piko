@@ -24,7 +24,10 @@ OS isolation requires a separate execution boundary, such as a dedicated user or
 Remote control starts off for locally created sessions. `/rc` or `/rc on` enables it for the
 current session; `pw code --remote` does the same when starting or resuming a session. An
 explicit `--remote=false` disables it. `/rc status` reports the current choice. The session
-header preserves the choice across eviction, resume, and daemon restart.
+header preserves the choice across eviction, resume, and daemon restart. The status line shows
+a bare `/rc` while the web app can drive the session, and `/rc connecting`, `/rc offline` or
+`/rc view-only` when it can't. `/rc ?` means the link's state isn't known: a new session before
+its first message, or an older daemon.
 
 `/rc off` blocks subsequent remote access to the session and disconnects its remote event
 feeds. It leaves local clients attached. Work already accepted by the daemon, including queued
