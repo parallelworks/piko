@@ -214,11 +214,16 @@ func (s *appServer) registerRoutes(api huma.API) {
 			out = append(out, row)
 		}
 		// summaries leaves out sessions nothing was said in. Locally an idle one
-		// stays hidden, or launches walked away from would top the list; a remote
-		// origin sees every one opened to it, since the /rc link resolves here.
+		// stays hidden, or launches walked away from would top the list. A remote
+		// origin also sees one a window still has open, since the /rc link
+		// resolves here; one nobody has open would read as "Untitled" until the
+		// idle sweep deletes it.
 		appended := false
 		for id, ls := range live {
-			if seen[id] || (remote && !ls.agent.RemoteControl()) || (!remote && ls.status() == serverapi.SessionStatusIdle) {
+			if seen[id] || (remote && !ls.agent.RemoteControl()) {
+				continue
+			}
+			if ls.status() == serverapi.SessionStatusIdle && (!remote || !ls.watched()) {
 				continue
 			}
 			sum := ls.summary()

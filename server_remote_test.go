@@ -200,16 +200,22 @@ func TestRemoteBridgeHidesAndRefusesClosedSessions(t *testing.T) {
 	}
 }
 
-// The /rc link resolves through the remote listing, so it can't wait for a first message.
-func TestRemoteListingShowsAnOpenedSessionBeforeItsFirstMessage(t *testing.T) {
+// The /rc link resolves through the remote listing, so it can't wait for a
+// first message; once no window has the session open, it would only read as
+// "Untitled" until the idle sweep deletes it.
+func TestRemoteListingShowsAnOpenedSessionBeforeItsFirstMessageWhileOpen(t *testing.T) {
 	s, local := newTestServer(t)
 	remote := newTestRemoteBridge(t, local)
 	ws := t.TempDir()
 	closedId, openId := NewSessionId(), NewSessionId()
+	unwatch := map[string]func(){}
 	for id, open := range map[string]bool{closedId: false, openId: true} {
-		if _, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m", RemoteControl: new(open)}, false, false); err != nil {
+		ls, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m", RemoteControl: new(open)}, false, false)
+		if err != nil {
 			t.Fatal(err)
 		}
+		_, _, unwatch[id] = ls.watch(0, false)
+		t.Cleanup(unwatch[id])
 	}
 
 	if got := listIds(t, remote.URL); len(got) != 1 || got[0] != openId {
@@ -217,6 +223,11 @@ func TestRemoteListingShowsAnOpenedSessionBeforeItsFirstMessage(t *testing.T) {
 	}
 	if got := listIds(t, local.URL); len(got) != 0 {
 		t.Fatalf("local listing = %v, want no untouched sessions", got)
+	}
+
+	unwatch[openId]()
+	if got := listIds(t, remote.URL); len(got) != 0 {
+		t.Fatalf("remote listing after the window left = %v, want no untouched sessions", got)
 	}
 }
 

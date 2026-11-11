@@ -2858,6 +2858,12 @@ func (ls *liveSession) watch(after int64, followed bool) (<-chan serverapi.Strea
 	}
 }
 
+func (ls *liveSession) watched() bool {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	return len(ls.watchers) > 0
+}
+
 // summary is the listing row for a session whose transcript does not exist yet:
 // the daemon writes it lazily, so until the first message the hosted agent is
 // the only source of its metadata.
