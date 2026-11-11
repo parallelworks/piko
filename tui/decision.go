@@ -33,14 +33,14 @@ func decisionLabel(d serverapi.ToolDecision, withRationale bool) string {
 	default:
 		verdict = "Auto-review failed"
 	}
-	label := "  " + markStyle.Render(mark) + " " + verdict
+	label := markStyle.Render(mark) + " " + verdict
 	if d.Note != "" {
 		label += " (" + d.Note + ")"
 	}
 	// A multi-line command would render its later lines flush-left, outside the gutter.
-	label += "\n    " + toolGutterStyle.Render("⎿") + " " + dimStyle.Render(textutil.Clip(sanitizeLabel(d.Action), 70))
+	label += "\n" + resultGutter() + dimStyle.Render(textutil.Clip(sanitizeLabel(d.Action), 70))
 	if withRationale && d.By == serverapi.DecisionByAutoReviewer && d.Status != serverapi.DecisionApproved && d.Rationale != "" {
-		label += "\n      " + dimStyle.Render(sanitizeLabel(d.Rationale))
+		label += "\n" + resultIndent + dimStyle.Render(sanitizeLabel(d.Rationale))
 	}
 	return label
 }

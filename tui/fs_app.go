@@ -827,7 +827,11 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Warn {
 			style = warnStyle
 		}
-		s.items = append(s.items, &noticeItem{text: strings.TrimSpace(msg.Content), style: style, local: true})
+		n := &noticeItem{text: strings.TrimSpace(msg.Content), style: style, local: true}
+		if text, ok := strings.CutPrefix(n.text, compactedMark+" "); ok {
+			n.mark, n.text = compactedMark, text
+		}
+		s.items = append(s.items, n)
 		if m.isActive(msg.Session) {
 			m.rebuild()
 		}
@@ -1203,7 +1207,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		notice := msg.res.Output + "\nOpen it: " + m.resumeCommand(msg.res.Id)
 		m.agent.RecordCommandOutput("fork", msg.prompt, notice)
-		return m.update(noticeMsg{text: notice, style: lipgloss.NewStyle()})
+		return m.update(noticeMsg{text: notice, style: dimStyle})
 
 	case skillsCommandResultMsg:
 		if !m.host.close(msg.from) {
@@ -1214,7 +1218,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.composer.reloadCommands(m.agent)
 			m.agent.RecordCommandOutput("skills", msg.args, msg.result)
-			m.addNotice(msg.result, lipgloss.NewStyle())
+			m.addNotice(msg.result, dimStyle)
 		}
 		m.rebuild()
 		model, cmd := m.drainQueue(nil)
@@ -1361,7 +1365,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.clearSelection()
 		m.cur().items = nil
 		m.appendBanner(m.cur())
-		m.addNotice("⏷ Resumed session — "+msg.sel.Title(), dimStyle)
+		m.cur().items = append(m.cur().items, &noticeItem{mark: "⏷", text: "Resumed session — " + msg.sel.Title(), style: dimStyle, local: true})
 		if msg.moved {
 			m.addNotice("Now runs in "+homePath(m.workspace)+" instead of "+homePath(msg.sel.Workspace), dimStyle)
 		}
@@ -1567,7 +1571,7 @@ func (m FSModel) approvalResolvedElsewhere(done <-chan struct{}) (tea.Model, tea
 		return m, nil
 	}
 	// A peer's answer and a cancelled turn look the same here, so the notice claims neither.
-	m.addNoticeTo(owner, "  Resolved somewhere else.", dimStyle)
+	m.addNoticeTo(owner, "Resolved somewhere else.", dimStyle)
 	m.rebuild()
 	return m.nextConfirm()
 }
@@ -2554,7 +2558,7 @@ func (m FSModel) runInlineCommand(cmdName, cmdArgs string) (tea.Model, tea.Cmd) 
 		m.rebuild()
 		return m, nil
 	}
-	m.addNotice(result, lipgloss.NewStyle())
+	m.addNotice(result, dimStyle)
 	m.rebuild()
 	return m, nil
 }
@@ -2669,7 +2673,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.agent.RecordCommandOutput(cmdName, cmdArgs, result)
-		m.addNotice(result, lipgloss.NewStyle())
+		m.addNotice(result, dimStyle)
 		m.rebuild()
 		return m, clearStrayWrites()
 	}
@@ -2896,7 +2900,7 @@ func buildTranscriptItems(items []HistoryItem, width int, workspace string, isPl
 		case "compaction":
 			// An automatic compaction has no /compact to hang off.
 			if it.ToolName == "" {
-				out = append(out, &noticeItem{text: "✻ Conversation compacted", style: dimStyle, detail: it.Text})
+				out = append(out, &noticeItem{mark: compactedMark, text: "Conversation compacted", style: dimStyle, detail: it.Text})
 				continue
 			}
 			out = append(out, &userItem{text: it.ToolName}, &compactItem{done: true, summary: it.Text})
@@ -2907,7 +2911,7 @@ func buildTranscriptItems(items []HistoryItem, width int, workspace string, isPl
 				}
 				continue
 			}
-			out = append(out, &noticeItem{text: "  " + strings.ReplaceAll(it.Text, "\n", "\n  "), style: dimStyle})
+			out = append(out, &noticeItem{text: it.Text, style: dimStyle})
 		case "error":
 			out = append(out, &noticeItem{text: "Agent error: " + it.Text, style: errorStyle})
 		case "thinking":
@@ -2915,7 +2919,7 @@ func buildTranscriptItems(items []HistoryItem, width int, workspace string, isPl
 		case "assistant":
 			if isInterruptionMarker(it.Text) {
 				// Filed as the assistant's, but a status written on interrupt, not an answer.
-				out = append(out, &noticeItem{text: "  " + strings.Trim(it.Text, "[]"), style: dimStyle})
+				out = append(out, &noticeItem{text: strings.Trim(it.Text, "[]"), style: dimStyle})
 				continue
 			}
 			a := &assistantItem{raw: it.Text}
@@ -3000,12 +3004,15 @@ func buildTranscriptItems(items []HistoryItem, width int, workspace string, isPl
 const backgroundStartedPrefix = "Started background subagent"
 
 // interruptedNotice is how the user's stop reads, live and replayed from its marker.
-var interruptedNotice = "  " + strings.Trim(serverapi.InterruptedMarker, "[]")
+var interruptedNotice = strings.Trim(serverapi.InterruptedMarker, "[]")
+
+// compactedMark leads automatic compaction's row, live in the agent's notice text and replayed.
+const compactedMark = "✻"
 
 // unrecordedInterruptNotice is a stop the session keeps no marker for.
-const unrecordedInterruptNotice = "  (interrupted)"
+const unrecordedInterruptNotice = "(interrupted)"
 
-const goalPausedNote = "  Goal paused; /goal resume to pick it back up."
+const goalPausedNote = "Goal paused; /goal resume to pick it back up."
 
 // isInterruptionMarker must match the message agent.go files when a turn is stopped, for any reason.
 func isInterruptionMarker(text string) bool {

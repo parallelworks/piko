@@ -23,7 +23,7 @@ func (m FSModel) handleRemoteCommand(args string) (tea.Model, tea.Cmd) {
 		m.rebuild()
 		return m, nil
 	}
-	m.addNotice(m.agent.RemoteControlStatus().Message(m.agent.PermissionModeString()), plainStyle)
+	m.addNotice(m.agent.RemoteControlStatus().Message(m.agent.PermissionModeString()), dimStyle)
 	m.rebuild()
 	return m, nil
 }

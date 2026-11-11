@@ -42,7 +42,7 @@ func (m FSModel) applyGoalCondition(msg goalConditionMsg) (tea.Model, tea.Cmd) {
 	case msg.err != nil:
 		m.addNotice("Error: "+msg.err.Error(), errorStyle)
 	case msg.condition == "":
-		m.addNotice("No goal set", lipgloss.NewStyle())
+		m.addNotice("No goal set", dimStyle)
 	default:
 		m.composer.setValue("/goal edit " + msg.condition)
 	}

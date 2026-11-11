@@ -1175,15 +1175,15 @@ func TestFSDragSelectCopy(t *testing.T) {
 	m.transcript.follow = true
 	m.rebuild()
 
-	click, _ := m.Update(tea.MouseClickMsg{X: 0, Y: 0, Button: tea.MouseLeft})
+	click, _ := m.Update(tea.MouseClickMsg{X: stepIndent, Y: 0, Button: tea.MouseLeft})
 	m = click.(FSModel)
-	motion, _ := m.Update(tea.MouseMotionMsg{X: 5, Y: 0, Button: tea.MouseLeft})
+	motion, _ := m.Update(tea.MouseMotionMsg{X: stepIndent + 5, Y: 0, Button: tea.MouseLeft})
 	m = motion.(FSModel)
 	// The selection is visibly highlighted during the drag.
 	if !strings.Contains(m.View().Content, reverseOn) {
 		t.Error("drag selection not highlighted")
 	}
-	rel, cmd := m.Update(tea.MouseReleaseMsg{X: 5, Y: 0, Button: tea.MouseLeft})
+	rel, cmd := m.Update(tea.MouseReleaseMsg{X: stepIndent + 5, Y: 0, Button: tea.MouseLeft})
 	m = rel.(FSModel)
 	if cmd == nil {
 		t.Fatal("release produced no copy command")
@@ -3133,6 +3133,37 @@ func TestCompactionRebuildsFromHistory(t *testing.T) {
 	}
 	if transcriptHas(items, "## ") {
 		t.Error("an opened summary shows its markdown unrendered")
+	}
+}
+
+// A notice reads at the steps' text column; a mark such as compaction's ✻ takes the dots' column ahead of it.
+func TestNoticeLinesUpWithTheStepText(t *testing.T) {
+	const width = 20
+	compaction := buildTranscriptItems([]HistoryItem{{Kind: "compaction", Text: "summary"}}, width, "", nil)
+	for _, tc := range []struct {
+		name string
+		item transcriptItem
+		want []string
+	}{
+		{"a wrapped notice", &noticeItem{text: `Session renamed to "disk-clean-up"`, style: dimStyle}, []string{"  Session renamed to", `  "disk-clean-up"`}},
+		{"a replayed compaction", compaction[0], []string{"✻ Conversation", "  compacted"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, ok := tc.item.(*noticeItem)
+			if !ok {
+				t.Fatalf("item = %T, want a notice", tc.item)
+			}
+			rows := n.render(width)
+			for i, row := range rows {
+				rows[i] = ansi.Strip(row)
+			}
+			if !slices.Equal(rows, tc.want) {
+				t.Errorf("rows = %q, want %q", rows, tc.want)
+			}
+			if got := n.headerRows(width); got != len(tc.want) {
+				t.Errorf("headerRows = %d, want %d, or a click on the notice misses its rows", got, len(tc.want))
+			}
+		})
 	}
 }
 
@@ -7580,7 +7611,7 @@ func TestHistoryChangedReseedsMainWhileAChildIsViewed(t *testing.T) {
 
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: rootAgent}), 80, 24)
 	m.seedHistory(rootAgent.ConversationHistory())
-	m.addNotice("  You approved rm -rf build", plainStyle)
+	m.addNotice("You approved rm -rf build", plainStyle)
 
 	child := &agentSession{id: "task-1", name: "child", agent: childAgent, fromHistory: true}
 	m.sessions = append(m.sessions, child)

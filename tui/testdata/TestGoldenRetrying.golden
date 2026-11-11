@@ -12,8 +12,8 @@ pw code
     + }                                                                         
     + return cfg, nil                                                           
                                                                                 
-Connection interrupted (unexpected EOF).                                        
-Reconnecting in about 1s… (attempt 1/3)                                         
+  Connection interrupted (unexpected EOF).                                      
+  Reconnecting in about 1s… (attempt 1/3)                                       
                                                                                 
 ⣾ Thinking…  (esc to interrupt)                                                 
 

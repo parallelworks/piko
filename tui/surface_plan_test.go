@@ -99,9 +99,9 @@ func TestPlanPromptApprovesIntoTheRowsMode(t *testing.T) {
 		mode    string
 		outcome string
 	}{
-		{'1', PlanDecision{Approved: true, Mode: planModeAuto, Clear: true, Plan: "# Plan"}, "plan", "  ✓ Plan approved; clearing the conversation to build it"},
-		{'2', PlanDecision{Approved: true, Mode: planModeAuto, Plan: "# Plan"}, planModeAuto, "  ✓ Plan approved; auto mode"},
-		{'3', PlanDecision{Approved: true, Mode: planModeAccept, Plan: "# Plan"}, planModeAccept, "  ✓ Plan approved; accept-edits mode"},
+		{'1', PlanDecision{Approved: true, Mode: planModeAuto, Clear: true, Plan: "# Plan"}, "plan", "✓ Plan approved; clearing the conversation to build it"},
+		{'2', PlanDecision{Approved: true, Mode: planModeAuto, Plan: "# Plan"}, planModeAuto, "✓ Plan approved; auto mode"},
+		{'3', PlanDecision{Approved: true, Mode: planModeAccept, Plan: "# Plan"}, planModeAccept, "✓ Plan approved; accept-edits mode"},
 	} {
 		t.Run(string(tc.row), func(t *testing.T) {
 			p, resp, agent := testPlan(t, PlanRequestMsg{Plan: "# Plan"})
@@ -132,7 +132,7 @@ func TestPlanPromptFeedback(t *testing.T) {
 	if d := planDecision(t, resp); d != (PlanDecision{Feedback: "c3", Plan: "# Plan"}) {
 		t.Errorf("decision = %+v, want the plan sent back with the note", d)
 	}
-	want := planDecidedMsg{note: "c3", outcome: "  ✗ Plan not approved; still planning"}
+	want := planDecidedMsg{note: "c3", outcome: "✗ Plan not approved; still planning"}
 	if got, ok := res.intent.(planDecidedMsg); !ok || got.note != want.note || got.outcome != want.outcome {
 		t.Errorf("intent = %+v, want the note and outcome for the main transcript", res.intent)
 	}

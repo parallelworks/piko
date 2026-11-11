@@ -137,7 +137,7 @@ func (m FSModel) sendToSubagent(s *agentSession, text string) (tea.Model, tea.Cm
 }
 
 func mentionSentLine(s *agentSession, verb, text string) string {
-	return dimStyle.Render("  ↳ "+verb+" ") + styledAgentName(s.name, s.id, s.color) + dimStyle.Render(": "+textutil.Clip(sanitizeLabel(text), 60))
+	return dimStyle.Render("↳ "+verb+" ") + styledAgentName(s.name, s.id, s.color) + dimStyle.Render(": "+textutil.Clip(sanitizeLabel(text), 60))
 }
 
 func (m *FSModel) refreshCompletions() {

@@ -325,7 +325,7 @@ func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
 	text := strings.TrimSpace(m.composer.value())
 	if ph, uploading := m.composer.uploadingPaste(text); uploading {
 		m.composer.pasteSendWaiting = true
-		m.addNotice("  (waiting for "+ph+" to finish)", dimStyle)
+		m.addNotice("(waiting for "+ph+" to finish)", dimStyle)
 		m.rebuild()
 		return m, nil
 	}

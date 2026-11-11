@@ -267,7 +267,7 @@ func (p *planPrompt) choose() (surfaceResult, tea.Cmd) {
 	if p.picker.cursor == 0 {
 		// The mode rides the restart: it belongs to the conversation the plan builds.
 		return p.decide(PlanDecision{Approved: true, Mode: planModeAuto, Clear: true, Plan: p.body},
-			planDecidedMsg{outcome: "  ✓ Plan approved; clearing the conversation to build it", style: plainStyle})
+			planDecidedMsg{outcome: "✓ Plan approved; clearing the conversation to build it", style: plainStyle})
 	}
 	mode := planModeAuto
 	if p.picker.cursor == 2 {
@@ -275,7 +275,7 @@ func (p *planPrompt) choose() (surfaceResult, tea.Cmd) {
 	}
 	p.modes.SetPermissionModeByName(p.ctx, mode)
 	return p.decide(PlanDecision{Approved: true, Mode: mode, Plan: p.body},
-		planDecidedMsg{outcome: "  ✓ Plan approved; " + mode + " mode", style: plainStyle})
+		planDecidedMsg{outcome: "✓ Plan approved; " + mode + " mode", style: plainStyle})
 }
 
 func (p *planPrompt) approveWithNote() (surfaceResult, tea.Cmd) {
@@ -286,13 +286,13 @@ func (p *planPrompt) approveWithNote() (surfaceResult, tea.Cmd) {
 	// Never clears, even from row 1: a one-line amendment isn't worth the conversation.
 	p.modes.SetPermissionModeByName(p.ctx, planModeAuto)
 	return p.decide(PlanDecision{Approved: true, Mode: planModeAuto, Plan: p.body, Feedback: note},
-		planDecidedMsg{note: note, outcome: "  ✓ Plan approved with a note; " + planModeAuto + " mode", style: plainStyle})
+		planDecidedMsg{note: note, outcome: "✓ Plan approved with a note; " + planModeAuto + " mode", style: plainStyle})
 }
 
 func (p *planPrompt) keepPlanning(feedback string) (surfaceResult, tea.Cmd) {
 	// ctrl+g may have rewritten the plan; the agent would otherwise save its own copy over the edit.
 	return p.decide(PlanDecision{Feedback: feedback, Plan: p.body},
-		planDecidedMsg{note: feedback, outcome: "  ✗ Plan not approved; still planning", style: dimStyle})
+		planDecidedMsg{note: feedback, outcome: "✗ Plan not approved; still planning", style: dimStyle})
 }
 
 func (p *planPrompt) decide(d PlanDecision, outcome planDecidedMsg) (surfaceResult, tea.Cmd) {
@@ -309,13 +309,13 @@ func (p *planPrompt) edited(msg planEditedMsg) surfaceResult {
 	case msg.err != nil:
 		return surfaceResult{intent: planRevisedMsg{notice: "Error: " + msg.err.Error(), style: errorStyle}}
 	case body == "":
-		return surfaceResult{intent: planRevisedMsg{notice: "  The plan file is empty; keeping the plan as it was", style: dimStyle}}
+		return surfaceResult{intent: planRevisedMsg{notice: "The plan file is empty; keeping the plan as it was", style: dimStyle}}
 	case body == strings.TrimSpace(p.body):
 		return surfaceResult{}
 	}
 	p.body = body
 	p.width, p.scroll = 0, 0
-	return surfaceResult{intent: planRevisedMsg{plan: body, notice: "  Plan updated from " + p.req.Path, style: dimStyle}}
+	return surfaceResult{intent: planRevisedMsg{plan: body, notice: "Plan updated from " + p.req.Path, style: dimStyle}}
 }
 
 func (p *planPrompt) optionRows(width int, withHint bool) int {

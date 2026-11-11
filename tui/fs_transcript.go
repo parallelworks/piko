@@ -48,6 +48,7 @@ func (b *bannerItem) render(width int) []string {
 }
 
 type noticeItem struct {
+	mark  string // such as compaction's ✻, which sits in the step dots' column ahead of the text
 	text  string
 	style lipgloss.Style
 	local bool // written by the UI, not derived from the conversation history
@@ -63,11 +64,19 @@ func (n *noticeItem) isCollapsed() bool    { return !n.opened }
 func (n *noticeItem) canCollapse(int) bool { return n.detail != "" }
 
 func (n *noticeItem) headerRows(width int) int {
-	return strings.Count(ansi.Wrap(n.text, max(width, 1), ""), "\n") + 1
+	return strings.Count(n.wrapped(width), "\n") + 1
+}
+
+func (n *noticeItem) wrapped(width int) string {
+	return ansi.Wrap(n.text, max(width-stepIndent, 1), "")
 }
 
 func (n *noticeItem) render(width int) []string {
-	out := styledLines(n.style, "", ansi.Wrap(n.text, max(width, 1), ""))
+	lead := strings.Repeat(" ", stepIndent)
+	if n.mark != "" {
+		lead = n.style.Render(n.mark) + " "
+	}
+	out := hangLines(lead, styledLines(n.style, "", n.wrapped(width)))
 	closeRowLinks(out)
 	if n.detail == "" || !n.opened {
 		return out
@@ -99,10 +108,13 @@ func (t *taskNoticeItem) render(width int) []string {
 
 func (t *taskNoticeItem) headerLines(width int) []string {
 	mark, text := t.line()
-	lines := strings.Split(ansi.Wrap(text, max(width-stepIndent, 1), ""), "\n")
-	lead := mark + " "
-	for i, line := range lines {
-		lines[i] = lead + line
+	return hangLines(mark+" ", strings.Split(ansi.Wrap(text, max(width-stepIndent, 1), ""), "\n"))
+}
+
+// hangLines leads the first line with a step's dot or mark and lines the rest up under its text.
+func hangLines(lead string, lines []string) []string {
+	for i := range lines {
+		lines[i] = lead + lines[i]
 		lead = strings.Repeat(" ", stepIndent)
 	}
 	return lines
@@ -462,13 +474,7 @@ func (a *assistantItem) render(int) []string {
 	if body == "" {
 		body = a.raw
 	}
-	var out []string
-	lead := stepDot(plainStyle, a.streaming && a.dotOff) + " "
-	for line := range strings.SplitSeq(body, "\n") {
-		out = append(out, lead+line)
-		lead = strings.Repeat(" ", stepIndent)
-	}
-	return out
+	return hangLines(stepDot(plainStyle, a.streaming && a.dotOff)+" ", strings.Split(body, "\n"))
 }
 
 type thinkingItem struct {
@@ -789,16 +795,7 @@ func (t *toolItem) headerLines(width int) []string {
 	}
 	last := len(rows) - 1
 	rows = append(rows[:last], strings.Split(lipgloss.Wrap(rows[last], max(width-stepIndent, 1), ""), "\n")...)
-
-	pad := strings.Repeat(" ", stepIndent)
-	for i, r := range rows {
-		lead := pad
-		if i == 0 {
-			lead = stepDot(stepDotStyle, !t.done && t.dotOff) + " "
-		}
-		rows[i] = lead + r
-	}
-	return rows
+	return hangLines(stepDot(stepDotStyle, !t.done && t.dotOff)+" ", rows)
 }
 
 // wrappedHeader is cached: every frame and click needs it, and wrapping a heredoc is not free.

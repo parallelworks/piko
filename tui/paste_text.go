@@ -302,7 +302,7 @@ func (m FSModel) pasteSaved(msg pasteSavedMsg) (tea.Model, tea.Cmd) {
 	m.composer.replaceInInput(msg.standIn, placeholder)
 	if _, waiting := m.composer.uploadingPaste(m.composer.textarea.Value()); m.composer.pasteSendWaiting && !waiting {
 		m.composer.pasteSendWaiting = false
-		m.addNotice("  ("+placeholder+" uploaded; press Enter to send)", dimStyle)
+		m.addNotice("("+placeholder+" uploaded; press Enter to send)", dimStyle)
 		m.rebuild()
 	}
 	return m, nil

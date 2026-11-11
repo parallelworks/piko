@@ -39,7 +39,7 @@ func mcpSetEnabledCmd(ctx context.Context, svc MCPService, name string, enabled 
 
 // mcpStatusNotice announces only failures; healthy servers show in /mcp.
 func mcpStatusNotice(msg MCPStatusMsg) string {
-	return "  " + warnStyle.Render("✗ MCP "+msg.Server+" failed") + dimStyle.Render(" — run /mcp for details")
+	return warnStyle.Render("✗ MCP "+msg.Server+" failed") + dimStyle.Render(" — run /mcp for details")
 }
 
 // mcpPromptResultMsg carries a rendered MCP prompt; from drops a cancelled fetch's late result.

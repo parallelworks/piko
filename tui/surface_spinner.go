@@ -41,7 +41,7 @@ func (s *mcpPromptSpinner) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 }
 
 func (*mcpPromptSpinner) interrupt() (surfaceResult, tea.Cmd) {
-	return surfaceResult{close: true, intent: noticeMsg{text: "  (mcp prompt cancelled)", style: dimStyle}}, nil
+	return surfaceResult{close: true, intent: noticeMsg{text: "(mcp prompt cancelled)", style: dimStyle}}, nil
 }
 
 // switchSpinner waits out /clear or a resume, which move the session's lease off the loop.
