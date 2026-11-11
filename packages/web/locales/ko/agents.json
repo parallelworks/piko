@@ -92,6 +92,8 @@
     "commandsLabel": "명령",
     "planOnMachine": "계획은 머신의 {path}에 저장되어 있습니다. 해당 머신의 터미널에서 pw code로 여세요.",
     "shellWhileRunning": "턴이 끝날 때까지 기다린 다음 ! 명령을 실행하세요.",
+    "archiveWhileRunning": "턴이 끝날 때까지 기다린 다음 /archive를 실행하세요.",
+    "archived": "“{name}” 세션을 보관했습니다. 다시 사용하려면 보관됨 그룹에서 복원하세요.",
     "shellStopped": "훅이 에이전트의 응답을 중지했습니다: {reason}",
     "liveOn": "{host}에서 실행 중",
     "pullRequest": "이 세션이 연 풀 리퀘스트 {pr}",

@@ -92,6 +92,8 @@
     "commandsLabel": "命令",
     "planOnMachine": "计划保存在该机器的 {path}。请在该机器的终端中通过 pw code 打开。",
     "shellWhileRunning": "请等待本轮结束后再运行 ! 命令。",
+    "archiveWhileRunning": "请等待本轮结束后再运行 /archive。",
+    "archived": "已归档“{name}”。要再次使用，请从“已归档”分组中恢复。",
     "shellStopped": "钩子阻止了智能体作出回应：{reason}",
     "liveOn": "在 {host} 上运行",
     "pullRequest": "此会话创建的拉取请求 {pr}",

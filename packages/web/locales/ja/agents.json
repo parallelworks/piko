@@ -92,6 +92,8 @@
     "commandsLabel": "コマンド",
     "planOnMachine": "プランはマシン上の {path} に保存されています。そのマシンのターミナルで pw code から開いてください。",
     "shellWhileRunning": "ターンが終わるのを待ってから ! コマンドを実行してください。",
+    "archiveWhileRunning": "ターンが終わるのを待ってから /archive を実行してください。",
+    "archived": "「{name}」をアーカイブしました。再び使うには「アーカイブ済み」グループから復元してください。",
     "shellStopped": "フックによりエージェントの応答が止められました: {reason}",
     "liveOn": "{host} で稼働中",
     "pullRequest": "このセッションが作成したプルリクエスト {pr}",

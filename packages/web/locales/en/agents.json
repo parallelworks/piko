@@ -92,6 +92,8 @@
     "commandsLabel": "Commands",
     "planOnMachine": "The plan is saved at {path} on the machine. Open it from pw code in a terminal there.",
     "shellWhileRunning": "Wait for the turn to finish, then run the ! command.",
+    "archiveWhileRunning": "Wait for the turn to finish, then run /archive.",
+    "archived": "Archived “{name}”. Restore it from the Archived group to use it again.",
     "shellStopped": "A hook stopped the agent from reacting: {reason}",
     "liveOn": "Live on {host}",
     "pullRequest": "Pull request {pr}, opened by this session",

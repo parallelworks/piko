@@ -92,6 +92,8 @@
     "commandsLabel": "Comandos",
     "planOnMachine": "El plan está guardado en {path} en la máquina. Ábrelo desde pw code en una terminal de esa máquina.",
     "shellWhileRunning": "Espera a que termine el turno y luego ejecuta el comando !.",
+    "archiveWhileRunning": "Espera a que termine el turno y luego ejecuta /archive.",
+    "archived": "Se archivó “{name}”. Restáurala desde el grupo Archivadas para volver a usarla.",
     "shellStopped": "Un hook impidió que el agente reaccionara: {reason}",
     "liveOn": "Activa en {host}",
     "pullRequest": "Pull request {pr}, abierto por esta sesión",

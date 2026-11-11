@@ -560,8 +560,31 @@ func (m FSModel) finishDetach(d agentCenterDetachMsg) (tea.Model, tea.Cmd) {
 	if err != nil {
 		m.addNotice("Could not "+d.action+" task: "+err.Error(), errorStyle)
 	}
+	if !d.stay {
+		m.rebuild()
+		return m.openAgentCenter()
+	}
+	if err == nil {
+		archived := "the session"
+		if d.sel.Name != "" {
+			archived = "“" + d.sel.Name + "”"
+		}
+		m.addNotice("Archived "+archived+". Open it from /resume to restore it.", dimStyle)
+	}
 	m.rebuild()
-	return m.openAgentCenter()
+	return m.drainQueue(nil)
+}
+
+// archiveCurrent archives the root's session from the chat, leaving the window on a blank one in its project.
+func (m FSModel) archiveCurrent() (tea.Model, tea.Cmd) {
+	root := m.sessions[0].agent
+	if len(root.ConversationHistory()) == 0 {
+		m.addNotice("Nothing to archive yet.", dimStyle)
+		m.rebuild()
+		return m, nil
+	}
+	sel := SessionInfo{Id: root.SessionId(), Name: root.SessionLabel(), Workspace: m.sessionWorkspace}
+	return m.update(agentCenterDetachMsg{action: "archive", sel: sel, stay: true})
 }
 
 func openAgentsBinding(keymap map[string][]string) key.Binding {

@@ -63,6 +63,7 @@ type stubAgent struct {
 	canResumeErr     error      // returned by CanResumeSession, the cheap pre-check
 	handedOff        []string   // texts QueueMessage sent to the session's own queue
 	sessionLabel     string     // drives the window title
+	sessionID        string     // returned by SessionId
 	planResult       PlanResult // returned by PlanCommand
 	planErr          error      // returned by PlanCommand
 	planArgs         []string   // captures PlanCommand args
@@ -501,7 +502,7 @@ func (s *stubAgent) LoadInputHistory() []InputEntry {
 	return out
 }
 func (s *stubAgent) AppendInputHistory(e InputEntry) { s.appended = append(s.appended, e.Text) }
-func (s *stubAgent) SessionId() string               { return "" }
+func (s *stubAgent) SessionId() string               { return s.sessionID }
 func (s *stubAgent) SearchFiles(query string) []string {
 	var out []string
 	for _, f := range s.files {

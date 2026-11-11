@@ -2613,8 +2613,8 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		}
 
 		target := m.cur()
-		if cmdName == "clear" {
-			// /clear resets to the root window, so it acts on the root agent even from a child's.
+		if cmdName == "clear" || cmdName == "archive" {
+			// Both leave the root's session for the root window, so they act on the root agent even from a child's.
 			target = m.session(rootSessionID)
 		}
 		if target.turnInFlight() {
@@ -2623,6 +2623,9 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			m.addNotice(stillWorking(target), dimStyle)
 			m.rebuild()
 			return m, nil
+		}
+		if cmdName == "archive" {
+			return m.archiveCurrent()
 		}
 		if offLoopSlashCommands[cmdName] {
 			return m.runOffLoopCommand(cmdName, cmdArgs)
