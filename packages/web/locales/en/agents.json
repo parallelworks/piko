@@ -101,6 +101,10 @@
     "pullRequestDraft": "Pull request {pr} from this session is a draft",
     "pullRequestMerged": "Pull request {pr} from this session is merged",
     "pullRequestClosed": "Pull request {pr} from this session is closed",
+    "pullRequestsMore": "+{count}",
+    "pullRequestsFolded": "{count, plural, one {# more pull request} other {# more pull requests}}: {prs}",
+    "pullRequestsShowMore": "{count, plural, one {Show # more pull request} other {Show # more pull requests}}",
+    "pullRequestsShowFewer": "Show fewer",
     "pullRequestState": {
       "open": "Open",
       "draft": "Draft",

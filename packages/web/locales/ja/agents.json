@@ -101,6 +101,10 @@
     "pullRequestDraft": "このセッションのプルリクエスト {pr} はドラフトです",
     "pullRequestMerged": "このセッションのプルリクエスト {pr} はマージ済みです",
     "pullRequestClosed": "このセッションのプルリクエスト {pr} はクローズ済みです",
+    "pullRequestsMore": "+{count}",
+    "pullRequestsFolded": "{count, plural, other {ほかのプルリクエスト # 件}}: {prs}",
+    "pullRequestsShowMore": "{count, plural, other {ほかのプルリクエストを # 件表示}}",
+    "pullRequestsShowFewer": "表示を減らす",
     "pullRequestState": {
       "open": "オープン",
       "draft": "ドラフト",

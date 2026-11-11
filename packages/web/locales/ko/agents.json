@@ -101,6 +101,10 @@
     "pullRequestDraft": "이 세션의 풀 리퀘스트 {pr}: 초안",
     "pullRequestMerged": "이 세션의 풀 리퀘스트 {pr}: 병합됨",
     "pullRequestClosed": "이 세션의 풀 리퀘스트 {pr}: 닫힘",
+    "pullRequestsMore": "+{count}",
+    "pullRequestsFolded": "{count, plural, other {추가 풀 리퀘스트 #개}}: {prs}",
+    "pullRequestsShowMore": "{count, plural, other {풀 리퀘스트 #개 더 보기}}",
+    "pullRequestsShowFewer": "접기",
     "pullRequestState": {
       "open": "열림",
       "draft": "초안",

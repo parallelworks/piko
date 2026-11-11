@@ -101,6 +101,10 @@
     "pullRequestDraft": "El pull request {pr} de esta sesión es un borrador",
     "pullRequestMerged": "El pull request {pr} de esta sesión está fusionado",
     "pullRequestClosed": "El pull request {pr} de esta sesión está cerrado",
+    "pullRequestsMore": "+{count}",
+    "pullRequestsFolded": "{count, plural, one {# pull request más} other {# pull requests más}}: {prs}",
+    "pullRequestsShowMore": "{count, plural, one {Mostrar # pull request más} other {Mostrar # pull requests más}}",
+    "pullRequestsShowFewer": "Mostrar menos",
     "pullRequestState": {
       "open": "Abierto",
       "draft": "Borrador",
