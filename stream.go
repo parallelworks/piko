@@ -29,12 +29,14 @@ type StreamResult struct {
 	ToolCalls       []parallelworks.ToolCall
 	Usage           *parallelworks.Usage
 	ReasoningTokens int64
-	// Raw Responses API output items for cross-turn reasoning replay
-	// (Responses transport only).
+	// Raw provider output items for cross-turn reasoning replay: Responses
+	// items, or Anthropic thinking blocks the gateway relays on chat completions.
 	ResponsesOutput []any
 	// The gateway's applied-effort report for this turn ("" = none reported).
 	AppliedEffort string
-	Err           error
+	// "length" when the reply stopped at the model's output limit.
+	FinishReason string
+	Err          error
 }
 
 // transportError marks a failure from below the provider: the request never
@@ -71,6 +73,7 @@ type streamEvent struct {
 	CompletedToolCalls []parallelworks.ToolCall
 	// Applied-effort report from the response headers (first event only)
 	AppliedEffort string
+	FinishReason  string
 	// Stream completed
 	Done bool
 	// Error
@@ -99,6 +102,7 @@ type agentChatMessage struct {
 	ReasoningContent *string                  `json:"reasoning_content,omitempty"`
 	ToolCalls        []parallelworks.ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID       *string                  `json:"tool_call_id,omitempty"`
+	ResponsesOutput  []any                    `json:"responses_output,omitempty"`
 }
 
 // contentPart is one element of a multimodal message content array, in
@@ -141,6 +145,7 @@ func toAgentChatMessages(messages []parallelworks.ChatMessage) []agentChatMessag
 			ReasoningContent: msg.ReasoningContent,
 			ToolCalls:        msg.ToolCalls,
 			ToolCallID:       msg.ToolCallID,
+			ResponsesOutput:  msg.ResponsesOutput,
 		}
 	}
 	return simpleMessages
@@ -266,10 +271,12 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 						log.Debug().Int("toolCalls", len(choice.Delta.ToolCalls)).Msg("pw code: tool call delta received")
 						evt.ToolCallDeltas = choice.Delta.ToolCalls
 					}
+					evt.ResponsesOutput = choice.Delta.ResponsesOutput
 				}
 
 				if choice.FinishReason != nil {
 					complete = true
+					evt.FinishReason = *choice.FinishReason
 					log.Debug().Str("finishReason", *choice.FinishReason).Msg("pw code: finish reason")
 				}
 
@@ -410,6 +417,9 @@ func collectStream(ch <-chan streamEvent, onContent, onReasoning func(string), o
 		}
 		if evt.AppliedEffort != "" {
 			result.AppliedEffort = evt.AppliedEffort
+		}
+		if evt.FinishReason != "" {
+			result.FinishReason = evt.FinishReason
 		}
 	}
 

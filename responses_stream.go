@@ -151,6 +151,18 @@ func (e *responsesStreamError) Error() string {
 	return "response stream failed"
 }
 
+// onlyThinking reports output that holds Anthropic thinking blocks, which unlike
+// Responses items leave a turn's text and tool calls to the message itself.
+func onlyThinking(items []any) bool {
+	for _, item := range items {
+		block, ok := item.(map[string]any)
+		if !ok || (block["type"] != "thinking" && block["type"] != "redacted_thinking") {
+			return false
+		}
+	}
+	return true
+}
+
 // withoutResponsesOutput returns a copy of messages with cached Responses
 // output items removed, so history falls back to plain chat shape.
 func withoutResponsesOutput(messages []parallelworks.ChatMessage) []parallelworks.ChatMessage {
@@ -430,6 +442,9 @@ func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
 			evt := streamEvent{
 				ResponsesOutput:    rawOutputItems(event.Response.Output),
 				CompletedToolCalls: completedResponseToolCalls(event.Response.Output),
+			}
+			if event.Response.IncompleteDetails.Reason == "max_output_tokens" {
+				evt.FinishReason = "length"
 			}
 			if u := event.Response.Usage; u.TotalTokens > 0 {
 				evt.Usage = &parallelworks.Usage{

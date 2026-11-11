@@ -353,7 +353,9 @@ func estimateMessagesTokens(messages []parallelworks.ChatMessage) int64 {
 		if len(msg.ResponsesOutput) > 0 {
 			if encoded, err := json.Marshal(msg.ResponsesOutput); err == nil {
 				total += estimateTextTokens(string(encoded))
-				continue
+				if !onlyThinking(msg.ResponsesOutput) {
+					continue
+				}
 			}
 		}
 		total += estimateTextTokens(contentText(msg.Content))

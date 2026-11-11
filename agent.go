@@ -1475,11 +1475,11 @@ func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoi
 		latch   func()
 	}
 	var attempts []attempt
-	// On the Responses transport, replayed reasoning items are the most likely
-	// 400 cause (e.g. items produced by a different model); retry without them
-	// first, and keep them stripped in the later fallbacks so a combined
-	// failure (reasoning + tools) is still salvageable.
-	if transport.responses && hasResponsesOutput(outgoing) {
+	// Replayed reasoning (Responses items, or Anthropic thinking blocks on chat
+	// completions) is the most likely 400 cause (e.g. items produced by a
+	// different model); retry without it first, and keep it stripped in the
+	// later fallbacks so a combined failure (reasoning + tools) is still salvageable.
+	if hasResponsesOutput(outgoing) {
 		attempts = append(attempts, attempt{withoutResponsesOutput(outgoing), toolDefs, effort, transport.summary,
 			"*Retrying without cached reasoning...*\n\n",
 			func() { a.clearResponsesOutput() }})
@@ -1953,6 +1953,12 @@ func (e turnEmitter) warning(s string) {
 
 const limitSummaryInstruction = `The agentic step limit has been reached. Do not call tools. Return a concise final response that summarizes completed work and evidence, then names any remaining work or uncertainty. Do not claim unfinished work was completed.`
 
+const (
+	cutOffReplyNotice      = "\nThe reply reached the model's output limit and was cut off.\n"
+	cutOffToolCallNotice   = "\nThe reply reached the model's output limit before its tool call was complete, so the call was not run. Asking the model to retry in smaller steps.\n"
+	cutOffToolCallReminder = "Your previous reply reached the output token limit before its tool call was complete, so the call was not run. Make it again in smaller steps, for example by writing a large file as a short first version followed by edits."
+)
+
 const emptyTurnNudge = `[Your previous message was empty and made no tool calls, so the user saw nothing and the turn was about to end. Nothing runs between turns and every tool result above is complete and final — no further results will arrive on their own. If the task is finished, state the outcome now; otherwise continue it with tool calls.]`
 
 func withLimitSummaryInstruction(messages []parallelworks.ChatMessage) []parallelworks.ChatMessage {
@@ -2320,6 +2326,13 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 
 		acceptUserMessage()
 
+		cutOff := result.FinishReason == "length" && !finalizing
+		cutOffCalls := cutOff && len(result.ToolCalls) > 0
+		if cutOffCalls {
+			// Their arguments stop mid-way, and replayed provider output would bring the calls back.
+			result.ToolCalls, result.ResponsesOutput = nil, nil
+		}
+
 		assistantMsg := parallelworks.ChatMessage{
 			Role:    "assistant",
 			Content: result.Content,
@@ -2336,6 +2349,15 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 		}
 		a.appendMessage(assistantMsg)
 		a.messageDisplayed(result.Content)
+
+		if cutOffCalls {
+			emit.warning(cutOffToolCallNotice)
+			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(cutOffToolCallReminder)})
+			continue
+		}
+		if cutOff {
+			emit.warning(cutOffReplyNotice)
+		}
 
 		if len(result.ToolCalls) == 0 || finalizing {
 			if a.stopAtTokenBudget(work, emit) != "" {

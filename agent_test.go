@@ -4536,3 +4536,81 @@ func TestRewindFollowsCompaction(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "before", string(data))
 }
+
+func TestRunTurnSkipsAToolCallCutOffAtTheOutputLimit(t *testing.T) {
+	setTestHome(t)
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, string(body))
+		w.Header().Set("Content-Type", "text/event-stream")
+		if len(requests) == 1 {
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"Echo","arguments":"{\"text\":\"a long"}}]},"finish_reason":"length"}]}`+"\n\ndata: [DONE]\n\n")
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done in parts\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "test"})
+	agent.modelMetadataLoaded = true
+	agent.tools.AddTools([]ToolImpl{echoTool{}})
+
+	content, err := agent.RunTurn(t.Context(), "write the file")
+	require.NoError(t, err)
+	assert.Equal(t, "done in parts", content)
+	require.Len(t, requests, 2)
+	assert.Contains(t, requests[1], "before its tool call was complete")
+	assert.NotContains(t, requests[1], `"tool_calls"`, "the cut-off call is not replayed")
+	assert.False(t, slices.ContainsFunc(agent.Messages(), func(m parallelworks.ChatMessage) bool { return m.Role == "tool" }), "the cut-off call never ran")
+}
+
+func TestRunTurnEchoesThinkingBackOnChatCompletions(t *testing.T) {
+	setTestHome(t)
+	const thinking = `[{"type":"thinking","thinking":"plan","signature":"sig","model":"claude-x"}]`
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, string(body))
+		switch len(requests) {
+		case 1:
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"Echo","arguments":"{}"}}]}}]}`+"\n\n")
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"responses_output":`+thinking+`},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
+		case 2:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":{"message":"Invalid signature in thinking block","type":"error"}}`)
+		default:
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"listed\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		}
+	}))
+	defer srv.Close()
+
+	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "test"})
+	agent.modelMetadataLoaded = true
+	agent.tools.AddTools([]ToolImpl{echoTool{}})
+
+	content, err := agent.RunTurn(t.Context(), "list files")
+	require.NoError(t, err)
+	assert.Equal(t, "listed", content)
+	require.Len(t, requests, 3)
+
+	var sent struct {
+		Messages []struct {
+			Role            string `json:"role"`
+			ResponsesOutput []any  `json:"responses_output"`
+		} `json:"messages"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(requests[1]), &sent))
+	echoed := slices.IndexFunc(sent.Messages, func(m struct {
+		Role            string `json:"role"`
+		ResponsesOutput []any  `json:"responses_output"`
+	}) bool {
+		return m.Role == "assistant" && len(m.ResponsesOutput) > 0
+	})
+	require.GreaterOrEqual(t, echoed, 0, "the thinking goes back with the turn that called the tool")
+	assert.Equal(t, "sig", sent.Messages[echoed].ResponsesOutput[0].(map[string]any)["signature"])
+	assert.NotContains(t, requests[2], "responses_output", "a request rejected over its replayed thinking is sent again without it")
+}
