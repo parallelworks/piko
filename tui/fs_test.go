@@ -1577,6 +1577,19 @@ func TestFSReflowOnResize(t *testing.T) {
 	}
 }
 
+// A terminal can apply a resize after the redraw for it arrives, leaving rows shifted that the renderer's diff never repaints.
+func TestFSSettledResizeRepaintsTheScreen(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	m = sizedFS(t, m, 100, 30)
+
+	if _, cmd := m.Update(fsReflowMsg{gen: m.reflowGen - 1}); repaints(cmd) {
+		t.Error("a tick from earlier in the drag repainted the screen")
+	}
+	if _, cmd := m.Update(fsReflowMsg{gen: m.reflowGen}); !repaints(cmd) {
+		t.Error("the resize settled without repainting the screen")
+	}
+}
+
 func TestFSExitDisarm(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)

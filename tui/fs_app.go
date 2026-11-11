@@ -579,6 +579,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.gen == m.reflowGen {
 			m.reflowMarkdown()
 			m.rebuild()
+			// A terminal can apply a resize after the redraw for it arrives, shifting rows the renderer's diff never repaints.
+			return m, tea.ClearScreen
 		}
 		return m, nil
 
