@@ -94,6 +94,7 @@
     "shellWhileRunning": "Wait for the turn to finish, then run the ! command.",
     "archiveWhileRunning": "Wait for the turn to finish, then run /archive.",
     "archived": "Archived “{name}”. Restore it from the Archived group to use it again.",
+    "steerUncertain": "No answer came back, so this may have reached the agent. Check the transcript before you send it again.",
     "shellStopped": "A hook stopped the agent from reacting: {reason}",
     "liveOn": "Live on {host}",
     "pullRequest": "Pull request {pr}, opened by this session",

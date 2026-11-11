@@ -94,6 +94,7 @@
     "shellWhileRunning": "Espera a que termine el turno y luego ejecuta el comando !.",
     "archiveWhileRunning": "Espera a que termine el turno y luego ejecuta /archive.",
     "archived": "Se archivó “{name}”. Restáurala desde el grupo Archivadas para volver a usarla.",
+    "steerUncertain": "No llegó ninguna respuesta, así que es posible que esto haya llegado al agente. Revisa la transcripción antes de volver a enviarlo.",
     "shellStopped": "Un hook impidió que el agente reaccionara: {reason}",
     "liveOn": "Activa en {host}",
     "pullRequest": "Pull request {pr}, abierto por esta sesión",
