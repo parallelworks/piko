@@ -1,7 +1,6 @@
 package code
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"time"
@@ -140,10 +139,14 @@ func (u *UsageTracker) restoreUsage(session *Session, own bool) {
 func usageCost(usage *parallelworks.Usage, pricing ModelPricing) float64 {
 	cached := cachedTokens(usage)
 	written := min(cacheWriteTokens(usage), usage.PromptTokens-cached)
-	cachedRate := cmp.Or(pricing.CachedInputPerToken, pricing.InputPerToken)
-	writeRate := pricing.InputPerToken
-	if pricing.CacheWritePerToken != nil {
-		writeRate = *pricing.CacheWritePerToken
-	}
+	cachedRate := rateOr(pricing.CachedInputPerToken, pricing.InputPerToken)
+	writeRate := rateOr(pricing.CacheWritePerToken, pricing.InputPerToken)
 	return float64(usage.PromptTokens-cached-written)*pricing.InputPerToken + float64(cached)*cachedRate + float64(written)*writeRate + float64(usage.CompletionTokens)*pricing.OutputPerToken
+}
+
+func rateOr(rate *float64, fallback float64) float64 {
+	if rate == nil {
+		return fallback
+	}
+	return *rate
 }

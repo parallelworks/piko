@@ -1,6 +1,7 @@
 package code
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -72,7 +73,7 @@ func TestUsageTrackerPricesCachedTokens(t *testing.T) {
 	if got := tracker.EstimateCost(); got != 2000 {
 		t.Errorf("cost without a cached rate = %v, want 2000 (all input at the input rate)", got)
 	}
-	tracker.SetPricing(map[string]ModelPricing{"sonnet": {InputPerToken: 1, OutputPerToken: 10, CachedInputPerToken: 0.1}})
+	tracker.SetPricing(map[string]ModelPricing{"sonnet": {InputPerToken: 1, OutputPerToken: 10, CachedInputPerToken: new(0.1)}})
 	if got := tracker.EstimateCost(); got != 2000 {
 		t.Errorf("historical cost after a rate change = %v, want 2000", got)
 	}
@@ -330,33 +331,69 @@ func TestUsageRollup(t *testing.T) {
 	}
 }
 
-func TestUsageTrackerPricesCacheWrites(t *testing.T) {
+func TestUsageTrackerPricesThePromptCache(t *testing.T) {
 	writes := int64(300)
 	usage := &parallelworks.Usage{
 		PromptTokens:        1000,
 		CompletionTokens:    100,
 		PromptTokensDetails: &parallelworks.PromptTokensDetails{CachedTokens: 600, CacheWriteTokens: &writes},
 	}
+	tests := []struct {
+		name  string
+		entry parallelworks.ModelEntry
+		want  float64
+	}{
+		{"each part of the prompt at its own rate", parallelworks.ModelEntry{CachedInputRate: new(0.1), CacheWriteRate: new(1.25)}, 100*1 + 600*0.1 + 300*1.25 + 100*10},
+		{"rates of 0 make cache reads and writes free", parallelworks.ModelEntry{CachedInputRate: new(0.0), CacheWriteRate: new(0.0)}, 100*1 + 100*10},
+		{"a gateway that sends no cache rates prices both at the input rate", parallelworks.ModelEntry{}, 1000*1 + 100*10},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			entry := tt.entry
+			entry.ID, entry.InputRate, entry.OutputRate = "org:acme/sonnet", new(1.0), new(10.0)
+			a := NewAgent(AgentConfig{Model: entry.ID})
+			a.SetModelCatalog([]parallelworks.ModelEntry{entry})
+			a.usage.AddUsage(entry.ID, usage)
+			if got := a.usage.EstimateCost(); got != tt.want {
+				t.Errorf("cost = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
 
-	a := NewAgent(AgentConfig{Model: "org:acme/sonnet"})
-	writeRate := 1.25
-	a.SetModelCatalog([]parallelworks.ModelEntry{{ID: "org:acme/sonnet", InputRate: new(1.0), OutputRate: new(10.0), CachedInputRate: new(0.1), CacheWriteRate: &writeRate}})
-	a.usage.AddUsage("org:acme/sonnet", usage)
-	if got := a.usage.EstimateCost(); got != 100*1+600*0.1+300*1.25+100*10 {
-		t.Errorf("cost = %v, want each part of the prompt at its own rate", got)
+// Before a cached rate of 0 meant free reads, session records wrote 0 for the input rate.
+func TestModelPricingReadsOlderSessionRecords(t *testing.T) {
+	tests := []struct {
+		record string
+		want   *float64
+	}{
+		{`{"input_per_token":1,"output_per_token":2,"cached_input_per_token":0}`, nil},
+		{`{"input_per_token":1,"output_per_token":2,"cached_input_per_token":0.1}`, new(0.1)},
+		{`{"input_per_token":1,"output_per_token":2,"cached_read_per_token":0}`, new(0.0)},
+	}
+	for _, tt := range tests {
+		var pricing ModelPricing
+		if err := json.Unmarshal([]byte(tt.record), &pricing); err != nil {
+			t.Fatal(err)
+		}
+		if pricing.InputPerToken != 1 || pricing.OutputPerToken != 2 {
+			t.Errorf("%s lost its other rates: %+v", tt.record, pricing)
+		}
+		got, want := pricing.CachedInputPerToken, tt.want
+		if (got == nil) != (want == nil) || (got != nil && *got != *want) {
+			t.Errorf("%s: cached rate %v, want %v", tt.record, got, want)
+		}
 	}
 
-	free := NewAgent(AgentConfig{Model: "org:acme/sonnet"})
-	free.SetModelCatalog([]parallelworks.ModelEntry{{ID: "org:acme/sonnet", InputRate: new(1.0), OutputRate: new(10.0), CachedInputRate: new(0.1), CacheWriteRate: new(0.0)}})
-	free.usage.AddUsage("org:acme/sonnet", usage)
-	if got := free.usage.EstimateCost(); got != 100*1+600*0.1+100*10 {
-		t.Errorf("cost with a cache write rate of 0 = %v, want the writes free", got)
+	saved, err := json.Marshal(ModelPricing{InputPerToken: 1, CachedInputPerToken: new(0.0)})
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	tracker := &UsageTracker{}
-	tracker.SetPricing(map[string]ModelPricing{"sonnet": {InputPerToken: 1, OutputPerToken: 10, CachedInputPerToken: 0.1}})
-	tracker.AddUsage("sonnet", usage)
-	if got := tracker.EstimateCost(); got != 400*1+600*0.1+100*10 {
-		t.Errorf("cost from a gateway that sends no cache write rate = %v, want the writes at the input rate", got)
+	var reread ModelPricing
+	if err := json.Unmarshal(saved, &reread); err != nil {
+		t.Fatal(err)
+	}
+	if reread.CachedInputPerToken == nil || *reread.CachedInputPerToken != 0 {
+		t.Errorf("a free cached rate saved as %s reads back as %v", saved, reread.CachedInputPerToken)
 	}
 }

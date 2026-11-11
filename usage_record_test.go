@@ -27,7 +27,7 @@ func usageTestAgent(t *testing.T, id string, handler http.Handler) *Agent {
 	})
 	a.modelMetadataLoaded = true
 	suppressAutoName(a)
-	a.usage.SetPricing(map[string]ModelPricing{a.Model(): {InputPerToken: 1, OutputPerToken: 2, CachedInputPerToken: 0.1}})
+	a.usage.SetPricing(map[string]ModelPricing{a.Model(): {InputPerToken: 1, OutputPerToken: 2, CachedInputPerToken: new(0.1)}})
 	return a
 }
 
@@ -63,7 +63,8 @@ func TestUsagePersistenceAcrossResumeAndCompaction(t *testing.T) {
 	assert.Equal(t, "conversation", record.Purpose)
 	assert.False(t, record.Estimated)
 	require.NotNil(t, record.Pricing)
-	assert.InDelta(t, 0.1, record.Pricing.CachedInputPerToken, 1e-9)
+	require.NotNil(t, record.Pricing.CachedInputPerToken)
+	assert.InDelta(t, 0.1, *record.Pricing.CachedInputPerToken, 1e-9)
 
 	PersistCompaction(id, []parallelworks.ChatMessage{{Role: "user", Content: "summary"}}, SessionCompaction{Summary: "summary", OriginalCount: 2}, nil)
 	path, err := sessionFilePath(id)

@@ -1,6 +1,7 @@
 package code
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"strconv"
@@ -49,10 +50,28 @@ type UsageTracker struct {
 type ModelPricing struct {
 	InputPerToken  float64 `json:"input_per_token"`
 	OutputPerToken float64 `json:"output_per_token"`
-	// CachedInputPerToken prices cached prompt tokens; 0 means the input rate.
-	CachedInputPerToken float64 `json:"cached_input_per_token"`
+	// CachedInputPerToken prices cached prompt tokens; unset means the input rate.
+	CachedInputPerToken *float64 `json:"cached_read_per_token,omitempty"`
 	// CacheWritePerToken prices prompt tokens written to the cache; unset means the input rate.
 	CacheWritePerToken *float64 `json:"cache_write_per_token,omitempty"`
+}
+
+// UnmarshalJSON also reads cached_input_per_token, which records kept before a cached
+// rate of 0 meant free reads, writing 0 for the input rate.
+func (p *ModelPricing) UnmarshalJSON(data []byte) error {
+	type fields ModelPricing
+	var record struct {
+		fields
+		LegacyCachedInputPerToken float64 `json:"cached_input_per_token"`
+	}
+	if err := json.Unmarshal(data, &record); err != nil {
+		return err
+	}
+	*p = ModelPricing(record.fields)
+	if p.CachedInputPerToken == nil && record.LegacyCachedInputPerToken > 0 {
+		p.CachedInputPerToken = &record.LegacyCachedInputPerToken
+	}
+	return nil
 }
 
 func cachedTokens(usage *parallelworks.Usage) int64 {
