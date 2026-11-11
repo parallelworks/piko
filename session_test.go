@@ -912,7 +912,7 @@ func TestReadingSessionsCreatesNoDirectory(t *testing.T) {
 	if err := SaveSession(&Session{Id: id, Workspace: t.TempDir()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := archiveSessionView(id); err != nil {
+	if err := archiveSessionView(id, false); err != nil {
 		t.Fatal(err)
 	}
 	if readSessionView(id).ArchivedAt == nil {

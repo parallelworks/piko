@@ -65,6 +65,9 @@ type FSModel struct {
 	openAgents key.Binding
 	// sessionWorkspace is where the root session runs, which a resume can move away from the launch workspace.
 	sessionWorkspace string
+	// archived: the session was archived from elsewhere, so nothing runs in it until a sent message restores it (restoring).
+	archived  bool
+	restoring bool
 
 	imageOutput *ImageOutput
 	transcript  transcriptView
@@ -321,7 +324,7 @@ func (m *FSModel) broadcastToSurfaces(msg tea.Msg) tea.Cmd {
 		tea.MouseWheelMsg, tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
 		return nil
 	case agentStartedMsg, TurnStartedMsg, HistoryChangedMsg, SessionClearedMsg, ForeignMessageMsg, PeerDraftMsg,
-		StateRefreshMsg, AmbientNoticeMsg, GoalProgressMsg, HookStatusMsg,
+		StateRefreshMsg, AmbientNoticeMsg, SessionArchivedMsg, SessionRestoredMsg, GoalProgressMsg, HookStatusMsg,
 		agentStreamChunkMsg, agentReasoningMsg, agentRetractMsg, agentNoticeMsg, agentUsageLimitWaitMsg, agentUserNoteMsg,
 		agentImagesMsg, agentToolStartMsg, agentToolUpdateMsg, agentToolEndMsg, agentTurnDoneMsg, agentErrorMsg,
 		SubagentEventMsg, tea.FocusMsg, tea.BlurMsg, recapDueMsg, RecapMsg:
@@ -762,6 +765,15 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.addNotice(strings.TrimSpace(msg.Text), style)
 		m.rebuild()
 		return m, nil
+
+	case SessionArchivedMsg:
+		return m.applyArchived(msg)
+
+	case SessionRestoredMsg:
+		return m.applyRestored(msg)
+
+	case sessionRestoreResultMsg:
+		return m.applyRestoreResult(msg)
 
 	case AnnouncementMsg:
 		m.showAnnouncement(announcementText(msg))
@@ -1351,6 +1363,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return model, tea.Batch(clearStrayWrites(), cmd)
 		}
 		m.worktree = ""
+		// Opening a session restores it; an archive the window showed was the session it left.
+		m.archived, m.restoring = false, false
 		m.sessionWorkspace = msg.resumed.Workspace
 		m.banner = msg.resumed.Banner
 		// A session from another workspace brings that workspace's skills and custom commands.

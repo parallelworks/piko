@@ -1164,6 +1164,24 @@ func (r *ClientRunner) WatchSessions() (<-chan tui.SessionsChange, func(), error
 
 func (r *ClientRunner) ArchiveSession(id string) error { return r.conn.archiveSession(r.ctx, id) }
 
+// RestoreSession reopens the session in place: attaching unarchives and hosts it, and adopts the feed already open on it.
+func (r *ClientRunner) RestoreSession() error {
+	id := r.currentSession()
+	if _, err := r.conn.attach(r.ctx, id, r.workspace, false); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	pump := r.pump
+	r.mu.Unlock()
+	if pump != nil {
+		pump.setArchived(false)
+	}
+	if state, err := r.conn.sessionState(r.ctx, id); err == nil {
+		r.setState(*state)
+	}
+	return nil
+}
+
 func (r *ClientRunner) PinSession(id string, pinned bool) error {
 	return r.conn.pinSession(r.ctx, id, pinned)
 }

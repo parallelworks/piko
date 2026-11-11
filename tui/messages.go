@@ -246,6 +246,19 @@ type AmbientNoticeMsg struct {
 	Warn bool
 }
 
+// SessionArchivedMsg reports the window's session archived at At; Remote means through the platform, such as the web app.
+type SessionArchivedMsg struct {
+	Session string
+	At      time.Time
+	Remote  bool
+}
+
+// SessionRestoredMsg reports the archived session this window drives was restored.
+type SessionRestoredMsg struct {
+	Session string
+	Remote  bool
+}
+
 // AnnouncementMsg is the message pw code shows when it starts; From names the organization when it is the organization's.
 type AnnouncementMsg struct {
 	From string

@@ -72,6 +72,12 @@ func (m FSModel) permissionLine() string {
 	}
 	mode := "  " + style.Render(indicator)
 	cycle := dimStyle.Render(" (shift+tab to cycle)")
+	switch {
+	case m.restoring:
+		mode, cycle = "  "+warnStyle.Render("⏹ restoring…"), ""
+	case m.archived:
+		mode, cycle = "  "+warnStyle.Render("⏹ archived"), dimStyle.Render(" (sending a message restores it)")
+	}
 	var extras string
 	if pill := m.shellsPill(); pill != "" {
 		extras = dimStyle.Render(" · ") + pill

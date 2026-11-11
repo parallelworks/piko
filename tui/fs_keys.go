@@ -231,7 +231,10 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case key.Matches(msg, globalKeys.cycleMode):
 		// New mode applies to the next tool decision, not the in-flight tool.
-		m.agent.CyclePermissionMode(m.ctx)
+		// An archived session has no mode to change until it is restored, and the row shows none.
+		if !m.archived {
+			m.agent.CyclePermissionMode(m.ctx)
+		}
 		return m, nil
 
 	case key.Matches(msg, globalKeys.shortcuts):
@@ -328,6 +331,9 @@ func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
 		m.addNotice("(waiting for "+ph+" to finish)", dimStyle)
 		m.rebuild()
 		return m, nil
+	}
+	if m.archived && !m.leavesArchived(text) {
+		return m.restoreThenSend()
 	}
 	if target, body, ok := m.mentionedSession(text); ok {
 		if body == "" {

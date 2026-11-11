@@ -160,6 +160,8 @@ type AgentRunner interface {
 	// QueueMessage hands text to the current session's own queue, behind its
 	// running turn, so it still runs there after this window switches away.
 	QueueMessage(text string, pastes []serverapi.PasteRef) error
+	// RestoreSession brings back the archived session this runner drives, so a message can run in it.
+	RestoreSession() error
 	// SessionLabel is the current session's display label, empty when it has
 	// neither a rename nor a generated name.
 	SessionLabel() string

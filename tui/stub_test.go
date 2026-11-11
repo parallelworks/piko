@@ -74,6 +74,7 @@ type stubAgent struct {
 	resumedSession   string        // captures the last ResumeSession call
 	resumedMoved     bool
 	centerActions    []string
+	restoreErr       error // returned by RestoreSession
 	agentsKeymap     map[string][]string
 	files            []string
 	history          []string // returned by LoadInputHistory
@@ -480,6 +481,10 @@ func (s *stubAgent) StopSession(string) error                     { return nil }
 func (s *stubAgent) ArchiveSession(id string) error {
 	s.centerActions = append(s.centerActions, "archive "+id)
 	return nil
+}
+func (s *stubAgent) RestoreSession() error {
+	s.centerActions = append(s.centerActions, "restore")
+	return s.restoreErr
 }
 func (s *stubAgent) PinSession(string, bool) error     { return nil }
 func (s *stubAgent) AgentsKeymap() map[string][]string { return s.agentsKeymap }

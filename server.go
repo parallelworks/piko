@@ -2736,6 +2736,20 @@ func (s *appServer) closePending(id string) {
 	}
 }
 
+// announceRestored tells the watchers parked on an archived session that it is back.
+func (s *appServer) announceRestored(id string, remote bool) {
+	ev := serverapi.StreamEvent{Type: serverapi.EventRestored, Archive: &serverapi.ArchiveChange{At: time.Now(), Remote: remote}}
+	// Under the lock: closing or adopting a parked watcher takes it out of the set first.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for ch := range s.pending[id] {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+}
+
 // takePendingLocked detaches every parked watcher; the caller holds the server lock.
 func (s *appServer) takePendingLocked() map[string]map[chan serverapi.StreamEvent]int64 {
 	pending := s.pending

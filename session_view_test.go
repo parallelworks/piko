@@ -2,6 +2,8 @@ package code
 
 import (
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -11,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -330,5 +333,92 @@ func TestArchiveShutsTheSessionDownUntilItIsOpened(t *testing.T) {
 	jobs, _ := s.get(id).schedules.list()
 	if len(jobs) != 1 || jobs[0].ID != job.ID {
 		t.Fatalf("restored schedules = %+v, want %s back", jobs, job.ID)
+	}
+}
+
+func dialSessionFeed(t *testing.T, base, id string) *websocket.Conn {
+	t.Helper()
+	conn, resp, err := websocket.DefaultDialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(base, "http")+"/v1/sessions/"+id+"/events", nil)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	return conn
+}
+
+// A terminal still open on a session archived elsewhere must learn it: the
+// archive closes its feed, hosted or parked, the redial opens with the archive,
+// and a restore reaches the feed parked there.
+func TestArchiveTellsTheFeedsOpenOnIt(t *testing.T) {
+	for _, hosted := range []bool{true, false} {
+		t.Run(map[bool]string{true: "hosted", false: "parked"}[hosted], func(t *testing.T) {
+			_, srv := newTestServer(t)
+			const id = "20240101-000000-cecf"
+			seedSession(t, id, "origin")
+			if err := SaveSession(&Session{Id: id, Model: "o:p/m", Workspace: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			if hosted {
+				if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/attach", map[string]string{}); status >= 300 {
+					t.Fatalf("attach: %d %s", status, body)
+				}
+			}
+			feed := dialSessionFeed(t, srv.URL, id)
+			if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/archive", nil); status >= 300 {
+				t.Fatalf("archive: %d %s", status, body)
+			}
+			for {
+				var ev serverapi.StreamEvent
+				if err := feed.ReadJSON(&ev); err != nil {
+					if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
+						t.Fatal("the archive left the feed open")
+					}
+					break
+				}
+				if ev.Type == serverapi.EventArchived {
+					t.Fatalf("the open feed was told before its session shut down: %+v", ev)
+				}
+			}
+
+			feed = dialSessionFeed(t, srv.URL, id)
+			var ev serverapi.StreamEvent
+			if err := feed.ReadJSON(&ev); err != nil {
+				t.Fatal(err)
+			}
+			if ev.Type != serverapi.EventArchived || ev.Seq != 0 || ev.Archive == nil || ev.Archive.At.IsZero() || ev.Archive.Remote {
+				t.Fatalf("the redial opened with %+v, want a local archive", ev)
+			}
+			if status, body := do(t, http.MethodDelete, srv.URL+"/v1/sessions/"+id+"/archive", nil); status >= 300 {
+				t.Fatalf("restore: %d %s", status, body)
+			}
+			if err := feed.ReadJSON(&ev); err != nil {
+				t.Fatal(err)
+			}
+			if ev.Type != serverapi.EventRestored || ev.Seq != 0 || ev.Archive == nil || ev.Archive.Remote {
+				t.Fatalf("after the restore the feed read %+v, want a local restore", ev)
+			}
+		})
+	}
+}
+
+func TestArchivedFeedNamesAnArchiveFromTheWeb(t *testing.T) {
+	_, srv := newTestServer(t)
+	const id = "20240101-000000-ced0"
+	seedSession(t, id, "origin")
+	if err := archiveSessionView(id, true); err != nil {
+		t.Fatal(err)
+	}
+	var ev serverapi.StreamEvent
+	if err := dialSessionFeed(t, srv.URL, id).ReadJSON(&ev); err != nil {
+		t.Fatal(err)
+	}
+	if ev.Type != serverapi.EventArchived || ev.Archive == nil || !ev.Archive.Remote {
+		t.Fatalf("feed opened with %+v, want an archive from the platform", ev)
 	}
 }

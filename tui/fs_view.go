@@ -335,6 +335,9 @@ func (m FSModel) inputView() string {
 	if m.cur().pendingCount() > 0 {
 		m.composer.textarea.Placeholder = queuedPlaceholder
 	}
+	if m.archived {
+		m.composer.textarea.Placeholder = archivedPlaceholder
+	}
 	if m.composer.shell {
 		m.composer.textarea.SetPromptFunc(2, shellPromptFunc)
 		m.composer.textarea.Placeholder = ""

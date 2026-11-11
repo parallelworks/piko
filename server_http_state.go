@@ -118,6 +118,7 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 			return nil, mapSessionErr(err)
 		}
 		if restored {
+			s.announceRestored(input.Id, remote)
 			s.lists.notify(input.Id)
 		}
 		ls, err := s.adopt(input.Id, serverapi.CreateSessionRequest{Workspace: input.Body.Workspace, MoveWorkspace: move, TerminalEnv: input.Body.TerminalEnv}, remote)

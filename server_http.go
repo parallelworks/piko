@@ -146,6 +146,11 @@ type sessionIdPath struct {
 	Id string `path:"id"`
 }
 
+type archiveInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+}
+
 type queuedTurnPath struct {
 	Id     string `path:"id"`
 	TurnId string `path:"turnId"`
@@ -508,7 +513,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 
 	// Archive and pin stay outside the remote ceiling like interrupt: archiving
 	// only stops work, and both only relabel the owner's own store.
-	huma.Post(api, "/v1/sessions/{id}/archive", func(ctx context.Context, input *sessionIdPath) (*struct{}, error) {
+	huma.Post(api, "/v1/sessions/{id}/archive", func(ctx context.Context, input *archiveInput) (*struct{}, error) {
 		if err := s.requireListedSession(input.Id); err != nil {
 			return nil, err
 		}
@@ -516,9 +521,11 @@ func (s *appServer) registerRoutes(api huma.API) {
 		if err := requireNotLiveElsewhere(input.Id); err != nil {
 			return nil, mapSessionErr(err)
 		}
-		if err := archiveSessionView(input.Id); err != nil {
+		if err := archiveSessionView(input.Id, input.RemoteUser != ""); err != nil {
 			return nil, mapSessionErr(err)
 		}
+		// A window open on the session redials its closed feed, which then opens with the archive.
+		s.closePending(input.Id)
 		// As in Codex, an archived session is shut down, not just hidden: nothing
 		// runs in it, its saved schedules included, until opening it restores it.
 		s.dropHoldingClaim(input.Id, reasonArchive)
@@ -526,12 +533,16 @@ func (s *appServer) registerRoutes(api huma.API) {
 		return &struct{}{}, nil
 	})
 
-	huma.Delete(api, "/v1/sessions/{id}/archive", func(ctx context.Context, input *sessionIdPath) (*struct{}, error) {
+	huma.Delete(api, "/v1/sessions/{id}/archive", func(ctx context.Context, input *archiveInput) (*struct{}, error) {
 		if err := s.requireListedSession(input.Id); err != nil {
 			return nil, err
 		}
-		if _, err := unarchiveSessionView(input.Id); err != nil {
+		restored, err := unarchiveSessionView(input.Id)
+		if err != nil {
 			return nil, mapSessionErr(err)
+		}
+		if restored {
+			s.announceRestored(input.Id, input.RemoteUser != "")
 		}
 		s.lists.notify(input.Id)
 		return &struct{}{}, nil
@@ -1129,6 +1140,15 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 			if !writeEvent(serverapi.StreamEvent{
 				Type:    "notice",
 				Content: fmt.Sprintf("session is live on %s (pid %d); this feed stays quiet unless this daemon adopts it", lease.Host, lease.Pid),
+			}) {
+				return
+			}
+		}
+		// Read after the watcher registered, so a restore from here on reaches it as EventRestored.
+		if view := readSessionView(id); view.ArchivedAt != nil {
+			if !writeEvent(serverapi.StreamEvent{
+				Type:    serverapi.EventArchived,
+				Archive: &serverapi.ArchiveChange{At: *view.ArchivedAt, Remote: view.ArchivedRemotely},
 			}) {
 				return
 			}

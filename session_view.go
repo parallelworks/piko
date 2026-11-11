@@ -20,9 +20,11 @@ import (
 // file beside the transcript because a hosted agent rewrites its header every
 // turn, which would clobber a flag stored there.
 type SessionView struct {
-	ArchivedAt   *time.Time `json:"archived_at,omitempty"`
-	PinnedAt     *time.Time `json:"pinned_at,omitempty"`
-	PullRequests []string   `json:"pull_requests,omitempty"`
+	ArchivedAt *time.Time `json:"archived_at,omitempty"`
+	// ArchivedRemotely is set when the archive came through the platform, so a terminal still open on the session can say so.
+	ArchivedRemotely bool       `json:"archived_remotely,omitempty"`
+	PinnedAt         *time.Time `json:"pinned_at,omitempty"`
+	PullRequests     []string   `json:"pull_requests,omitempty"`
 	// PullRequestStates is each pull request's state the last time gh was asked, keyed by URL.
 	PullRequestStates map[string]string `json:"pull_request_states,omitempty"`
 }
@@ -94,7 +96,7 @@ func updateSessionView(id string, change func(*SessionView)) (bool, error) {
 	before.PullRequests = slices.Clone(v.PullRequests)
 	before.PullRequestStates = maps.Clone(v.PullRequestStates)
 	change(&v)
-	if v.ArchivedAt == before.ArchivedAt && v.PinnedAt == before.PinnedAt && slices.Equal(v.PullRequests, before.PullRequests) && maps.Equal(v.PullRequestStates, before.PullRequestStates) && !corrupt {
+	if v.ArchivedAt == before.ArchivedAt && v.ArchivedRemotely == before.ArchivedRemotely && v.PinnedAt == before.PinnedAt && slices.Equal(v.PullRequests, before.PullRequests) && maps.Equal(v.PullRequestStates, before.PullRequestStates) && !corrupt {
 		return false, nil
 	}
 	if v.empty() {
@@ -113,16 +115,16 @@ func updateSessionView(id string, change func(*SessionView)) (bool, error) {
 	return true, writeFileAtomic(path, data, 0o600)
 }
 
-func archiveSessionView(id string) error {
+func archiveSessionView(id string, remote bool) error {
 	now := time.Now()
-	_, err := updateSessionView(id, func(v *SessionView) { v.ArchivedAt = &now })
+	_, err := updateSessionView(id, func(v *SessionView) { v.ArchivedAt, v.ArchivedRemotely = &now, remote })
 	return err
 }
 
 // unarchiveSessionView brings a session back to the list, reporting whether it
 // was archived; opening one does too.
 func unarchiveSessionView(id string) (bool, error) {
-	return updateSessionView(id, func(v *SessionView) { v.ArchivedAt = nil })
+	return updateSessionView(id, func(v *SessionView) { v.ArchivedAt, v.ArchivedRemotely = nil, false })
 }
 
 func pinSessionView(id string, pinned bool) error {

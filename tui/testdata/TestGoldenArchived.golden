@@ -1,0 +1,24 @@
+pw code                                                                         
+                                                                                
+> add error handling to the config loader                                       
+                                                                                
+● I'll guard the parse and return the error.                                    
+                                                                                
+● Update(config.go)                                                             
+  ⎿ Added 4 lines, removed 1 line                                               
+    - return cfg                                                                
+    + if err != nil {                                                           
+    +     return nil, err                                                       
+    + }                                                                         
+    + return cfg, nil                                                           
+                                                                                
+  ⏹ Archived from the web at 2:41 PM. Nothing runs in this session until it's   
+  restored.                                                                     
+                                                                                
+                                                                                
+
+────────────────────────────────────────────────────────────────────────────────
+> Send a message to restore this session                                        
+────────────────────────────────────────────────────────────────────────────────
+  ⏹ archived (sending a message restores it)                    ? for shortcuts
+  me:test/model

@@ -181,6 +181,116 @@ func TestClientRunnerStreamsOwnTurn(t *testing.T) {
 	}
 }
 
+// A window open on a session archived from elsewhere is told, and a message it
+// sends after restoring runs in the session again.
+func TestClientRunnerHearsItsSessionArchivedAndRestoresIt(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+
+	if err := newDaemonConn(rig.dial).archiveSession(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	if got := awaitUI[tui.SessionArchivedMsg](t, runner); got.Session != id || got.Remote || got.At.IsZero() {
+		t.Fatalf("archived = %+v, want a local archive of %s", got, id)
+	}
+	if err := runner.RestoreSession(); err != nil {
+		t.Fatal(err)
+	}
+	// Hosted again, so the routes a `!` or shift+tab calls answer, not just a message.
+	if rig.server.get(id) == nil {
+		t.Fatal("the restored session is not hosted")
+	}
+	if got := awaitUI[tui.SessionRestoredMsg](t, runner); got.Session != id {
+		t.Fatalf("restored = %+v, want %s", got, id)
+	}
+	if chunks, _ := drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello", nil)); strings.Join(chunks, "") != "answer" {
+		t.Fatalf("the restored session streamed %q, want %q", strings.Join(chunks, ""), "answer")
+	}
+
+	if err := newDaemonConn(rig.dial).archiveSession(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	awaitUI[tui.SessionArchivedMsg](t, runner)
+	if err := newDaemonConn(rig.dial).call(t.Context(), http.MethodDelete, "/v1/sessions/"+id+"/archive", nil, nil); err != nil {
+		t.Fatalf("restore elsewhere: %v", err)
+	}
+	if got := awaitUI[tui.SessionRestoredMsg](t, runner); got.Session != id {
+		t.Fatalf("restored elsewhere = %+v, want %s", got, id)
+	}
+}
+
+// A message POST the archive raced binds after the turn was released, so its channel must close rather than wait forever.
+func TestPumpClosesATurnBoundWhileArchived(t *testing.T) {
+	p := &eventPump{runner: &ClientRunner{ui: make(chan any, 8)}, turns: map[string]*boundTurn{}, approvals: map[string]*clientApproval{}}
+	p.beginSubmit()
+	p.dispatch(serverapi.StreamEvent{Type: serverapi.EventArchived, Archive: &serverapi.ArchiveChange{At: time.Now()}})
+	ch := make(chan any, 1)
+	p.bindTurn("turn-1", "", ch)
+	if _, open := <-ch; open {
+		t.Fatal("a turn bound while archived stayed open")
+	}
+
+	p.dispatch(serverapi.StreamEvent{Type: serverapi.EventRestored, Archive: &serverapi.ArchiveChange{At: time.Now()}})
+	p.beginSubmit()
+	p.bindTurn("turn-2", "", make(chan any, 1))
+	if p.turns["turn-2"] == nil {
+		t.Fatal("a turn bound after the restore was not routed")
+	}
+}
+
+// The archive closes the feed before the turn it stops can send its end, so
+// the window's turn must still end rather than stream forever.
+func TestArchiveMidTurnEndsTheWindowsTurn(t *testing.T) {
+	release := make(chan struct{})
+	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		// Only the turn's reply hangs; the model list read before it would wait out its timeout.
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(modelSrv.Close)
+	rig := newClientTestRigWithModel(t, modelSrv.URL)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	// Ahead of the daemon's shutdown, which would wait out a model call still parked here.
+	t.Cleanup(func() { close(release) })
+
+	turn := runner.RunTurnStreaming(t.Context(), "hello", nil)
+	deadline := time.After(15 * time.Second)
+	for streaming := false; !streaming; {
+		select {
+		case evt, ok := <-turn:
+			if !ok {
+				t.Fatal("the turn ended before the archive")
+			}
+			ev, _ := evt.(wireEvent)
+			streaming = ev.ev.Type == "chunk"
+		case <-deadline:
+			t.Fatal("the turn never streamed")
+		}
+	}
+	if err := newDaemonConn(rig.dial).archiveSession(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	for open := true; open; {
+		select {
+		case _, open = <-turn:
+		case <-deadline:
+			t.Fatal("the archived turn never ended in the window")
+		}
+	}
+	awaitUI[tui.SessionArchivedMsg](t, runner)
+}
+
 // The daemon owns tool naming, so attaching installs the headers it serves;
 // without them the transcript falls back to wire names and key: "value" args.
 func TestAttachInstallsDaemonToolHeaders(t *testing.T) {

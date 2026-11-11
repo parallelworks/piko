@@ -125,6 +125,8 @@ type eventPump struct {
 	// shellWatchers hear this window's running `!` commands, by the reply each named.
 	shellWatchers map[string]func(serverapi.ShellProgress)
 	closed        bool
+	// archived: the session was shut down, so a turn whose POST it raced never streams its end here.
+	archived bool
 }
 
 // newEventPump sets up a session's feed, which start opens.
@@ -178,6 +180,29 @@ func (p *eventPump) stop() {
 	<-p.donech
 	p.mu.Lock()
 	p.closed = true
+	p.mu.Unlock()
+	p.releaseTurns()
+}
+
+// setArchived also drops what parked behind a submit, whose turns the archive ended.
+func (p *eventPump) setArchived(archived bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.archived = archived
+	if archived {
+		p.parked = nil
+	}
+}
+
+func (p *eventPump) feedId() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.id
+}
+
+// releaseTurns closes every turn and approval the pump feeds, whose end events will never come.
+func (p *eventPump) releaseTurns() {
+	p.mu.Lock()
 	turns := p.turns
 	p.turns = map[string]*boundTurn{}
 	approvals := p.approvals
@@ -297,6 +322,18 @@ func (p *eventPump) dispatch(ev serverapi.StreamEvent) {
 		case serverapi.EventShellProgress:
 			if ev.ShellProgress != nil {
 				p.shellProgress(ev.TurnId, *ev.ShellProgress)
+			}
+		case serverapi.EventArchived:
+			// The archive closed the feed ahead of the turn's own end, so that end never arrives.
+			p.setArchived(true)
+			p.releaseTurns()
+			if ev.Archive != nil {
+				r.sendUI(tui.SessionArchivedMsg{Session: p.feedId(), At: ev.Archive.At, Remote: ev.Archive.Remote})
+			}
+		case serverapi.EventRestored:
+			p.setArchived(false)
+			if ev.Archive != nil {
+				r.sendUI(tui.SessionRestoredMsg{Session: p.feedId(), Remote: ev.Archive.Remote})
 			}
 		}
 		return
@@ -524,6 +561,11 @@ func (p *eventPump) bindTurn(turnId, subId string, ch chan any) {
 		return
 	}
 	p.pendingSubmits--
+	if p.archived {
+		p.mu.Unlock()
+		close(ch)
+		return
+	}
 	turn := newBoundTurn(ch, subId)
 	p.turns[turnId] = turn
 	parked := p.parked
@@ -555,7 +597,7 @@ func (p *eventPump) abortSubmit() {
 func (p *eventPump) expectTurn(turnId string, ch chan any) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed {
+	if p.closed || p.archived {
 		close(ch)
 		return
 	}
