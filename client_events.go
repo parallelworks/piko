@@ -3,6 +3,8 @@ package code
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -211,6 +213,9 @@ func (p *eventPump) run(ctx context.Context) {
 			if daemonErrStatus(err, 404) || ctx.Err() != nil {
 				return
 			}
+			if daemonGone(err) {
+				p.endStoppedDaemon(ctx)
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -239,6 +244,27 @@ func (p *eventPump) redial() {
 	select {
 	case p.wake <- struct{}{}:
 	default:
+	}
+}
+
+const msgDaemonStopped = "the pw code daemon stopped, so this turn ended; your next message starts it again"
+
+// endStoppedDaemon ends the turns and approvals a stopped daemon left open: its teardown closes the feed before their end events go out.
+func (p *eventPump) endStoppedDaemon(ctx context.Context) {
+	p.runner.mu.Lock()
+	stopped := p.runner.daemonStopped
+	p.runner.mu.Unlock()
+	p.mu.Lock()
+	turns, approvals := maps.Clone(p.turns), slices.Collect(maps.Keys(p.approvals))
+	p.mu.Unlock()
+	if stopped == nil || len(turns) == 0 && len(approvals) == 0 || !stopped(ctx) {
+		return
+	}
+	for id, turn := range turns {
+		p.deliver(id, turn, serverapi.StreamEvent{Type: "error", Content: msgDaemonStopped, Id: turn.subId, TurnId: id})
+	}
+	for _, id := range approvals {
+		p.resolveApproval(id)
 	}
 }
 

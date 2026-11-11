@@ -786,47 +786,169 @@ func TestClientRunnerResumeSwitchesSessions(t *testing.T) {
 
 var noDaemonSocket = &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", syscall.ENOENT)}
 
-// A window whose daemon stopped under it starts one for its next message, which runs and streams there.
-func TestClientRunnerStartsAStoppedDaemonForAMessage(t *testing.T) {
-	rig := newClientTestRig(t)
-	id := rig.newSession(t)
-	var daemon atomic.Pointer[DaemonDialer]
-	daemon.Store(&rig.dial)
-	dial := func(ctx context.Context) (net.Conn, error) {
-		if d := daemon.Load(); d != nil {
-			return (*d)(ctx)
+// stoppableDaemon is a window's daemon that a test stops, and that the window starts again on the same store, as pw code's own does.
+type stoppableDaemon struct {
+	rig    *clientTestRig
+	dialer atomic.Pointer[DaemonDialer]
+	starts atomic.Int32
+
+	mu        sync.Mutex
+	restarted []func()
+}
+
+func newStoppableDaemon(t *testing.T, rig *clientTestRig) *stoppableDaemon {
+	d := &stoppableDaemon{rig: rig}
+	d.dialer.Store(&rig.dial)
+	// Ahead of every window's cleanup, so the windows close first: a redial at a closed daemon waits out its whole handshake.
+	t.Cleanup(func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		for _, stop := range d.restarted {
+			stop()
 		}
-		return nil, noDaemonSocket
+	})
+	return d
+}
+
+func (d *stoppableDaemon) dial(ctx context.Context) (net.Conn, error) {
+	if dial := d.dialer.Load(); dial != nil {
+		return (*dial)(ctx)
 	}
-	runner, _, err := NewClientRunner(t.Context(), dial, rig.sdk, id, rig.ws, false)
+	return nil, noDaemonSocket
+}
+
+func (d *stoppableDaemon) runner(t *testing.T, id string) *ClientRunner {
+	t.Helper()
+	runner, _, err := NewClientRunner(t.Context(), d.dial, d.rig.sdk, id, d.rig.ws, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(runner.Close)
-	var starts atomic.Int32
 	runner.startDaemon = func(context.Context) error {
-		starts.Add(1)
-		restarted := newAppServer(t.Context(), rig.sdk, "test")
-		t.Cleanup(func() { restarted.shutdownAll("other") })
-		transport := httptest.NewTestServer(t, restarted.handler()).Client().Transport.(*http.Transport)
-		next := DaemonDialer(func(ctx context.Context) (net.Conn, error) { return transport.DialContext(ctx, "tcp", "daemon") })
-		daemon.Store(&next)
+		d.starts.Add(1)
+		restarted := newAppServer(t.Context(), d.rig.sdk, "test")
+		srv := httptest.NewServer(restarted.handler())
+		d.mu.Lock()
+		d.restarted = append(d.restarted, func() {
+			restarted.shutdownAll("other")
+			srv.Close()
+		})
+		d.mu.Unlock()
+		next := DaemonDialer(func(ctx context.Context) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+		})
+		d.dialer.Store(&next)
 		return nil
 	}
+	runner.daemonStopped = func(context.Context) bool { return d.dialer.Load() == nil }
+	return runner
+}
 
-	daemon.Store(nil)
-	rig.server.shutdownAll("other")
-	rig.httpServer.Close()
+// stop shuts the daemon down as `pw code daemon stop` does, closing every connection a window holds to it.
+func (d *stoppableDaemon) stop() {
+	d.dialer.Store(nil)
+	d.rig.server.shutdownAll("other")
+	d.rig.httpServer.Close()
+}
+
+// A window whose daemon stopped under it starts one for its next message, which runs and streams there.
+func TestClientRunnerStartsAStoppedDaemonForAMessage(t *testing.T) {
+	rig := newClientTestRig(t)
+	d := newStoppableDaemon(t, rig)
+	runner := d.runner(t, rig.newSession(t))
+
+	d.stop()
 
 	chunks, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "continue", nil))
 	if strings.Join(chunks, "") != "answer" || done == nil {
 		t.Fatalf("turn after the restart = %q, done %+v; want it streamed to the end", strings.Join(chunks, ""), done)
 	}
-	if n := starts.Load(); n != 1 {
+	if n := d.starts.Load(); n != 1 {
 		t.Fatalf("daemon starts = %d, want 1", n)
 	}
 	if notice := awaitUI[tui.AmbientNoticeMsg](t, runner); !strings.Contains(notice.Text, "started again") {
 		t.Fatalf("notice = %q, want one saying the daemon was started again", notice.Text)
+	}
+}
+
+// A daemon's teardown closes the feed before its turns' end events go out, so the window ends a running turn itself, once the daemon is gone for good.
+func TestClientRunnerEndsATurnItsDaemonStoppedUnder(t *testing.T) {
+	var completions atomic.Int32
+	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if strings.Contains(r.URL.Path, "chat/completions") && completions.Add(1) == 1 {
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"thinking\"}}]}\n\n")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(modelSrv.Close)
+	rig := newClientTestRigWithModel(t, modelSrv.URL)
+	d := newStoppableDaemon(t, rig)
+	runner := d.runner(t, rig.newSession(t))
+	// The first probe finds the daemon still tearing down, holding its lock.
+	var probes atomic.Int32
+	runner.daemonStopped = func(context.Context) bool { return d.dialer.Load() == nil && probes.Add(1) > 1 }
+
+	turn := runner.RunTurnStreaming(t.Context(), "hello", nil)
+	var ended string
+	deadline := time.After(15 * time.Second)
+	for ended == "" {
+		select {
+		case ev, ok := <-turn:
+			if !ok {
+				t.Fatal("the turn closed without an end event")
+			}
+			wire, _ := ev.(wireEvent)
+			switch {
+			case wire.ev.Type == "chunk" && wire.ev.Content == "thinking":
+				d.stop()
+			case wire.ev.Type == "error":
+				ended = wire.ev.Content
+			}
+		case <-deadline:
+			t.Fatal("the turn never ended")
+		}
+	}
+	if ended != msgDaemonStopped {
+		t.Fatalf("turn ended with %q, want %q", ended, msgDaemonStopped)
+	}
+	if n := probes.Load(); n < 2 {
+		t.Fatalf("the turn ended after %d probe(s), while the daemon still held its lock", n)
+	}
+
+	chunks, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "continue", nil))
+	if strings.Join(chunks, "") != "answer" || done == nil {
+		t.Fatalf("turn after the restart = %q, done %+v; want it streamed to the end", strings.Join(chunks, ""), done)
+	}
+}
+
+// Switching sessions with the daemon gone leaves it to the resume, which starts it off the update loop; an attached window has none to start.
+func TestClientRunnerResumeStartsAStoppedDaemon(t *testing.T) {
+	rig := newClientTestRig(t)
+	d := newStoppableDaemon(t, rig)
+	runner := d.runner(t, rig.newSession(t))
+	attached := d.runner(t, runner.SessionId())
+	attached.startDaemon, attached.daemonStopped = nil, nil
+	second := rig.newSession(t)
+
+	d.stop()
+
+	if err := attached.CanResumeSession(second); !daemonGone(err) {
+		t.Fatalf("attached CanResumeSession = %v, want the dial error", err)
+	}
+	if err := runner.CanResumeSession(second); err != nil {
+		t.Fatalf("CanResumeSession = %v, want the resume left to start the daemon", err)
+	}
+	resumed, err := runner.ResumeSession(t.Context(), second, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed.StartFeed()
+	if runner.SessionId() != second || d.starts.Load() != 1 {
+		t.Fatalf("session %q after %d start(s), want %q after 1", runner.SessionId(), d.starts.Load(), second)
 	}
 }
 

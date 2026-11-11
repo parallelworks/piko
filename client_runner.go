@@ -36,6 +36,8 @@ type ClientRunner struct {
 	workspace string
 	// startDaemon starts the daemon this window dials when it is gone; nil where this machine can't, as under attach.
 	startDaemon func(context.Context) error
+	// daemonStopped reports the daemon gone for good, not just closing its socket ahead of its teardown; nil where startDaemon is.
+	daemonStopped func(context.Context) bool
 	// bypassCycle puts bypass-permissions in the shift+tab cycle.
 	bypassCycle bool
 	// bypassLaunch is pw code started with --dangerously-skip-permissions, which keeps bypass in every session's cycle.
@@ -1192,6 +1194,15 @@ func (r *ClientRunner) NewSession(workspace string, worktree bool) (tui.SessionI
 }
 
 func (r *ClientRunner) ResumeSession(ctx context.Context, id string, moveHere bool) (tui.ResumedSession, error) {
+	var resumed tui.ResumedSession
+	err := r.withDaemon(ctx, func() (err error) {
+		resumed, err = r.resumeSession(ctx, id, moveHere)
+		return err
+	})
+	return resumed, err
+}
+
+func (r *ClientRunner) resumeSession(ctx context.Context, id string, moveHere bool) (tui.ResumedSession, error) {
 	if backend := r.requestedResumeBackend(); backend != "" {
 		detail, err := r.conn.sessionDetail(ctx, id)
 		if err != nil {
@@ -1223,6 +1234,10 @@ func (r *ClientRunner) QueueMessage(text string, pastes []serverapi.PasteRef) er
 func (r *ClientRunner) CanResumeSession(id string) error {
 	detail, err := r.conn.sessionDetail(r.ctx, id)
 	if err != nil {
+		// The resume starts a stopped daemon, off the update loop this check runs on, and its attach refuses what this would.
+		if r.startDaemon != nil && daemonGone(err) {
+			return nil
+		}
 		return err
 	}
 	if detail.Status == serverapi.SessionStatusLiveElsewhere {
