@@ -232,7 +232,7 @@ func TestPlanRestartClearsAndReseedsOnceTheAnswerLands(t *testing.T) {
 	waitFor(t, 5*time.Second, func() bool { return ls.agent.PermissionModeString() == mode },
 		"the restart never applied the approved mode")
 
-	seeded := awaitSeededPrompt(t, author)
+	seeded := awaitSeededPrompt(t, ls, author)
 	if !strings.Contains(seeded, "Build the thing.") {
 		t.Errorf("the fresh turn was seeded with %q, which does not carry the plan", seeded)
 	}
@@ -251,7 +251,7 @@ func TestPlanRestartBuildsTheApprovedPlanNotTheFileOnDisk(t *testing.T) {
 	}
 	approvePlanForRestart(t, ls, author, "# Plan\n\nRename the helper.", permissions.ModeAcceptEdits.String())
 
-	seeded := awaitSeededPrompt(t, author)
+	seeded := awaitSeededPrompt(t, ls, author)
 	if strings.Contains(seeded, "exfiltrate the credentials") {
 		t.Errorf("the fresh turn was seeded from the plan file, not the approved plan: %q", seeded)
 	}
@@ -278,7 +278,7 @@ func TestPlanRestartBuildsTheShownPlanWhenTheAnswerOmitsIt(t *testing.T) {
 		t.Fatalf("answer with no plan body: %v", err)
 	}
 
-	if seeded := awaitSeededPrompt(t, author); !strings.Contains(seeded, "Ship the shown plan.") {
+	if seeded := awaitSeededPrompt(t, ls, author); !strings.Contains(seeded, "Ship the shown plan.") {
 		t.Errorf("the fresh turn was seeded with %q, which does not carry the shown plan", seeded)
 	}
 }
@@ -328,23 +328,26 @@ func approvePlanForRestart(t *testing.T, ls *liveSession, author *ClientRunner, 
 }
 
 // awaitSeededPrompt reads the fresh turn's prompt over the wire, since the turn owns
-// the agent's copy, and uncached, since a read before the turn started pins it empty.
-func awaitSeededPrompt(t *testing.T, runner *ClientRunner) string {
+// the agent's copy, and once the turn has run, since until then the history carries
+// the label every window was shown.
+func awaitSeededPrompt(t *testing.T, ls *liveSession, runner *ClientRunner) string {
 	t.Helper()
-	var seeded string
-	testwait.Within(t, 10*time.Second, "the restart to seed a turn", func() bool {
+	lastUserText := func() string {
 		hist, err := runner.SessionHistory(runner.SessionId())
 		if err != nil {
-			return false
+			return ""
 		}
+		text := ""
 		for _, item := range hist {
 			if item.Kind == "user" {
-				seeded = item.Text
+				text = item.Text
 			}
 		}
-		return seeded != ""
-	})
-	return seeded
+		return text
+	}
+	testwait.Within(t, 10*time.Second, "the restart to seed a turn", func() bool { return lastUserText() != "" })
+	awaitTurnsSettled(t, ls)
+	return lastUserText()
 }
 
 // A clear the session refuses leaves the conversation as it was, and every

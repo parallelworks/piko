@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -95,10 +96,43 @@ func (a *Agent) transcriptTailLocked() *parallelworks.ChatMessage {
 	return nil
 }
 
+// announcedPrompt is a turn's prompt as its user_message showed it, which a reader resuming the feed past that event finds only in the history.
+type announcedPrompt struct {
+	item serverapi.HistoryItem
+	held bool
+}
+
+// announcePrompt serves item in the history until settle, which leaves a later
+// turn's prompt alone.
+func (a *Agent) announcePrompt(item serverapi.HistoryItem) (settle func()) {
+	p := &announcedPrompt{item: item}
+	a.messagesMu.Lock()
+	a.announced = p
+	a.messagesMu.Unlock()
+	return func() {
+		a.messagesMu.Lock()
+		if a.announced == p {
+			a.announced = nil
+		}
+		a.messagesMu.Unlock()
+	}
+}
+
+// holdAnnouncedLocked is called under messagesMu as the prompt enters or leaves the history, so a read sees it once.
+func (a *Agent) holdAnnouncedLocked(held bool) {
+	if a.announced != nil {
+		a.announced.held = held
+	}
+}
+
 func (a *Agent) appendDisplayMessage(message parallelworks.ChatMessage, kind string) {
 	setMessageProperty(&message, displayKindProperty, kind)
 	a.messagesMu.Lock()
 	a.displayHistory = append(a.displayHistory, displayHistoryMessage{After: len(dropLeadingSystem(a.messages)), Message: message})
+	if kind == "user" {
+		// Only a turn's dropped prompt is recorded this way.
+		a.holdAnnouncedLocked(true)
+	}
 	a.messagesMu.Unlock()
 	if a.sessionId != "" {
 		a.ensureSessionHeader()

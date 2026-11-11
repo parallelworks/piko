@@ -6,11 +6,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/core/internal/testwait"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/require"
 )
@@ -116,6 +119,105 @@ func TestDisplayHistoryClaudeRejectedTurnSurvivesModelSwitchAndResume(t *testing
 		require.NotContains(t, string(provider), forbidden)
 	}
 	requireDisplayHistoryRefetch(t, resumed, resumed.ConversationHistory())
+}
+
+// submitWatched submits text as a turn and returns its user_message's seq, with
+// a wait for a later event of the turn.
+func submitWatched(t *testing.T, ls *liveSession, text string) (int64, func(kind string)) {
+	t.Helper()
+	events, _, unwatch := ls.watch(0, false)
+	t.Cleanup(unwatch)
+	await := func(kind string) int64 {
+		t.Helper()
+		var seq int64
+		testwait.For(t, "the turn's "+kind+" event", func() bool {
+			for {
+				select {
+				case ev := <-events:
+					if ev.Type == kind {
+						seq = ev.Seq
+						return true
+					}
+				default:
+					return false
+				}
+			}
+		})
+		return seq
+	}
+	_, err := ls.submit(turnPrompt{text: text})
+	require.NoError(t, err)
+	return await(serverapi.EventUserMessage), func(kind string) { await(kind) }
+}
+
+// A page opened after the feed announced a turn's prompt resumes the feed past
+// that event, so its history must carry the prompt Claude has yet to read, and
+// carry it once after.
+func TestDisplayHistoryServesTheAnnouncedPromptUntilClaudeReadsIt(t *testing.T) {
+	for _, read := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unread", true: "read"}[read], func(t *testing.T) {
+			installClaudeTestBinary(t)
+			rig := newClientTestRig(t)
+			ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default", PermissionMode: "accept-edits"}, false, false)
+			require.NoError(t, err)
+			suppressAutoName(ls.agent)
+			t.Setenv("PW_CLAUDE_INPUT_PARTIAL", "1")
+			started := filepath.Join(t.TempDir(), "started")
+			if !read {
+				t.Setenv("PW_CLAUDE_PARTIAL_STARTED", started)
+			}
+			announced, await := submitWatched(t, ls, "thats merged.")
+			if read {
+				await(serverapi.EventPromptRead)
+			} else {
+				testwait.For(t, "Claude to start its reply", func() bool { _, err := os.Stat(started); return err == nil })
+			}
+			detail, err := ls.server.sessionDetail(ls.id)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, detail.LastSeq, announced)
+			require.Equal(t, []string{"thats merged."}, userTexts(detail.History))
+
+			ls.interrupt()
+			awaitTurnsSettled(t, ls)
+			detail, err = ls.server.sessionDetail(ls.id)
+			require.NoError(t, err)
+			if read {
+				require.Equal(t, []string{"thats merged."}, userTexts(detail.History))
+			} else {
+				require.Empty(t, userTexts(detail.History), "a prompt stopped before Claude read it is not kept")
+			}
+		})
+	}
+}
+
+// The native loop stages the prompt in the conversation before the model call,
+// so the history carries it from there and never twice.
+func TestDisplayHistoryServesAStagedPromptOnce(t *testing.T) {
+	release := make(chan struct{})
+	open := sync.OnceFunc(func() { close(release) })
+	var requests atomic.Int32
+	_, ls := workflowRig(t, "native", func(request workflowRequest) workflowReply {
+		if requests.Add(1) == 1 {
+			select {
+			case <-release:
+			case <-request.Context.Done():
+			}
+		}
+		return workflowReply{Text: "the answer"}
+	})
+	t.Cleanup(open)
+	announced, _ := submitWatched(t, ls, "thats merged.")
+	testwait.For(t, "the model request", func() bool { return requests.Load() > 0 })
+	detail, err := ls.server.sessionDetail(ls.id)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, detail.LastSeq, announced)
+	require.Equal(t, []string{"thats merged."}, userTexts(detail.History))
+
+	open()
+	awaitTurnsSettled(t, ls)
+	detail, err = ls.server.sessionDetail(ls.id)
+	require.NoError(t, err)
+	require.Equal(t, []string{"thats merged."}, userTexts(detail.History))
 }
 
 func TestDisplayHistoryRejectedTurnStaysBeforeLaterMessages(t *testing.T) {

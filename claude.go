@@ -669,6 +669,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			mirrored = append(mirrored, *userMessage)
 			a.messagesMu.Lock()
 			a.messages = append(a.messages, *userMessage)
+			a.holdAnnouncedLocked(true)
 			a.messagesMu.Unlock()
 			mu.Unlock()
 			feedback := a.acceptTurnPrompt(*userMessage)

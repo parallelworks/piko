@@ -241,6 +241,7 @@ type Agent struct {
 	// ConversationHistory while a subagent's turn goroutine appends to it.
 	messagesMu     sync.Mutex
 	displayHistory []displayHistoryMessage
+	announced      *announcedPrompt
 	// echoedImages holds the originals of images watchers were shown.
 	echoedImages echoedImages
 	// hibernated (guarded by messagesMu) marks a finished child whose
@@ -2069,6 +2070,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 		a.messagesMu.Lock()
 		userMsgIndex = len(a.messages)
 		a.messages = append(a.messages, userMsg)
+		a.holdAnnouncedLocked(true)
 		a.messagesMu.Unlock()
 		turnStart = userMsgIndex
 		userMsgSaved = false
@@ -2084,6 +2086,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 		if userMsgIndex >= 0 && userMsgIndex < len(a.messages) &&
 			skillActivationMessageMarker(a.messages[userMsgIndex]) == skillActivationMessageMarker(userMsg) {
 			a.messages = append(a.messages[:userMsgIndex], a.messages[userMsgIndex+1:]...)
+			a.holdAnnouncedLocked(false)
 		}
 		a.messagesMu.Unlock()
 		if isSkillInvocation {
@@ -5245,7 +5248,11 @@ func (a *Agent) historyAfter(skip int) []serverapi.HistoryItem {
 	a.messagesMu.Lock()
 	defer a.messagesMu.Unlock()
 	msgs := mergeDisplayHistory(a.conversationLocked(), a.displayHistory, skip)
-	return messagesToHistory(msgs, a.decisions.snapshot())
+	items := messagesToHistory(msgs, a.decisions.snapshot())
+	if p := a.announced; p != nil && !p.held {
+		items = append(items, p.item)
+	}
+	return items
 }
 
 // findImage decodes and hashes every image it passes, so it scans a copy

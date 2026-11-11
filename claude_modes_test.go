@@ -189,7 +189,7 @@ func TestClaudePlanRestart(t *testing.T) {
 	approvePlanForRestart(t, ls, author, "# Plan\n\nBuild the thing.", "auto")
 	awaitUI[tui.SessionClearedMsg](t, watcher)
 	awaitUI[tui.SessionClearedMsg](t, author)
-	if author.SessionId() == oldID || !strings.Contains(awaitSeededPrompt(t, author), "approved plan") {
+	if author.SessionId() == oldID || !strings.Contains(awaitSeededPrompt(t, ls, author), "approved plan") {
 		t.Fatal("plan did not restart in a fresh conversation")
 	}
 	testwait.Within(t, 10*time.Second, "a fresh Claude session", func() bool {

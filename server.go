@@ -1953,16 +1953,22 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	// Emitted before expansion (which can run skill shell) so watchers show the
 	// message as it was typed, at the moment the turn starts. Auto-wake
 	// continuations have no text and echo nothing.
+	settle := func() {}
 	if p.text != "" {
 		shown := p.text
 		if p.label.typed {
 			shown = p.label.text
 		}
-		ls.emit(serverapi.StreamEvent{Type: serverapi.EventUserMessage, TurnId: p.turnId, Content: shown, Pastes: resolvedPasteViews(pastes), Images: ls.agent.echoedImages.previews(p.images)})
+		ev := serverapi.StreamEvent{Type: serverapi.EventUserMessage, TurnId: p.turnId, Content: shown, Pastes: resolvedPasteViews(pastes), Images: ls.agent.echoedImages.previews(p.images)}
+		// Announced before the event is numbered: a detail read in between
+		// replays the event as a duplicate rather than missing the prompt.
+		settle = ls.agent.announcePrompt(serverapi.HistoryItem{Kind: "user", Text: shown, Pastes: ev.Pastes, Images: ev.Images})
+		ls.emit(ev)
 	}
 	text, records := ls.agent.expandTurnPastes(p.value(ctx), pastes)
 	ch := ls.beginTurnStream(withTurnLabel(ctx, p.label), text, records, p.images)
 	if ch == nil {
+		settle()
 		// A goal turn cancelled before the agent ran still owes its loop the
 		// check every other turn end arms.
 		ls.armGoalCheck()
@@ -1971,6 +1977,7 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	for msg := range ch {
 		ls.handleTurnMessage(msg, p.turnId)
 	}
+	settle()
 	ls.finishTurn()
 	// The turn moved usage, iterations, and possibly the model or mode; one
 	// state event at the boundary keeps every watcher's status line current.
