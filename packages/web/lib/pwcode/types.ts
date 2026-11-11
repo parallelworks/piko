@@ -121,6 +121,8 @@ export interface PwCodeApprovalRequest {
 /** The settings a session reports on its state frames, as far as a
  *  transcript's host reads them back. */
 export interface PwCodeSessionState {
+  name?: string
+  autoName?: string
   claudeAccount?: string
   model: string
   /** The names to show in place of model IDs; an ID it leaves out has none. */
