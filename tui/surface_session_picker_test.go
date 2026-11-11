@@ -202,6 +202,17 @@ func TestSessionPickerSearchPullRequests(t *testing.T) {
 	}
 }
 
+func TestSessionPickerSaysAQuestionNeedsAnAnswer(t *testing.T) {
+	s := SessionInfo{Id: "a", Name: "Build", Status: "awaiting_approval"}
+	if got := ansi.Strip(statusLabel(s)); got != "needs approval" {
+		t.Errorf("label = %q, want %q", got, "needs approval")
+	}
+	s.WantsAnswer = true
+	if got := ansi.Strip(statusLabel(s)); got != "needs an answer" {
+		t.Errorf("label = %q, want %q", got, "needs an answer")
+	}
+}
+
 func TestSessionPickerPullRequests(t *testing.T) {
 	const first = "https://github.com/parallelworks/core/pull/23375"
 	const second = "https://github.com/parallelworks/foundation/pull/412"

@@ -1326,7 +1326,11 @@ func exitHint(ctx context.Context, conn *daemonConn, id string, spec sessionSpec
 		}
 		return "\n" + stopped + hint
 	case detail.Status == serverapi.SessionStatusAwaitingApproval:
-		return "\n" + stopped + "Disconnected from this session. It's waiting for your approval.\n" + resume
+		waiting := "approval"
+		if serverapi.WaitsOnAnswer(detail.Approvals) {
+			waiting = "answer"
+		}
+		return "\n" + stopped + "Disconnected from this session. It's waiting for your " + waiting + ".\n" + resume
 	case len(detail.History) > 0:
 		return "\n" + stopped + resume
 	}

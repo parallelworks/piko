@@ -1097,6 +1097,7 @@ func sessionInfoFromWire(s serverapi.Session, current string) tui.SessionInfo {
 		CreatedAt:         s.CreatedAt,
 		UpdatedAt:         s.UpdatedAt,
 		Status:            status,
+		WantsAnswer:       s.Status == serverapi.SessionStatusAwaitingApproval && serverapi.WaitsOnAnswer(s.Approvals),
 		LiveHost:          s.LiveHost,
 		Hosted:            s.Status == serverapi.SessionStatusIdle && s.LiveHost != "",
 		Branch:            s.Branch,

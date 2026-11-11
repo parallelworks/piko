@@ -409,8 +409,10 @@ type SessionInfo struct {
 	CreatedAt time.Time
 	UpdatedAt time.Time
 	// Status is the row's dot: "running", "awaiting_approval" or "live_elsewhere", whose holder LiveHost names.
-	Status   string
-	LiveHost string
+	Status string
+	// WantsAnswer marks an awaiting_approval session held only by questions.
+	WantsAnswer bool
+	LiveHost    string
 	// Hosted marks an idle session this machine's daemon still holds loaded.
 	Hosted       bool
 	Branch       string

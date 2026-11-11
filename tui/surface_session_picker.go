@@ -571,6 +571,9 @@ func statusLabel(s SessionInfo) string {
 	case "running":
 		return successStyle.Render("running")
 	case "awaiting_approval":
+		if s.WantsAnswer {
+			return warnStyle.Render("needs an answer")
+		}
 		return warnStyle.Render("needs approval")
 	case "live_elsewhere":
 		host := s.LiveHost

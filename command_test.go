@@ -706,6 +706,35 @@ func TestExitHintSaysAnApprovalWaits(t *testing.T) {
 	}
 }
 
+func TestExitHintAndListingSayAQuestionWaitsForAnAnswer(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ask := serverapi.ApprovalRequest{Kind: serverapi.ApprovalKindAsk, Questions: []serverapi.AskQuestion{{Question: "Which database?"}}}
+	go ls.requestApproval(ctx, ask, nil)
+	conn := newDaemonConn(rig.dial)
+	testwait.Within(t, 5*time.Second, "the question is pending", func() bool {
+		d, err := conn.sessionDetail(t.Context(), id)
+		return err == nil && d.Status == serverapi.SessionStatusAwaitingApproval
+	})
+
+	want := "\nDisconnected from this session. It's waiting for your answer.\n" +
+		"Resume this conversation:  " + auth.ProgramName() + " code -r " + id + "\n"
+	if got := exitHint(t.Context(), conn, id, sessionSpec{}, false, ""); got != want {
+		t.Errorf("hint = %q, want %q", got, want)
+	}
+	sessions, err := rig.runner(t, rig.newSession(t)).AgentSessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(sessions, func(s tui.SessionInfo) bool { return s.Id == id })
+	if i < 0 || !sessions[i].WantsAnswer {
+		t.Fatalf("the listing should mark the session as wanting an answer: %+v", sessions)
+	}
+}
+
 // A plan turned down with feedback would send -p back to replan until the context is spent.
 func TestOneShotAnswerDismissesAsksAndPlans(t *testing.T) {
 	for _, kind := range []string{serverapi.ApprovalKindAsk, serverapi.ApprovalKindPlan} {
