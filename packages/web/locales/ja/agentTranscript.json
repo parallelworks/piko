@@ -92,6 +92,15 @@
     "rollupSentMessages": "{count, plural, other {# 件のメッセージを送信}}",
     "rollupCalledMcpTools": "{count, plural, other {# 個の MCP ツールを呼び出し}}",
     "rollupRanTools": "{count, plural, other {# 個のツールを実行}}",
+    "rollupSearching": "{count, plural, other {# 個のパターンを検索中}}",
+    "rollupReading": "{count, plural, other {# ファイルを読み込み中}}",
+    "rollupRunningCommands": "{count, plural, other {# 個のシェルコマンドを実行中}}",
+    "rollupFetching": "{count, plural, other {# 個の URL を取得中}}",
+    "rollupLoadingSkills": "{count, plural, other {# 個のスキルを読み込み中}}",
+    "rollupSendingMessages": "{count, plural, other {# 件のメッセージを送信中}}",
+    "rollupRunningTools": "{count, plural, other {# 個のツールを実行中}}",
+    "rollupCalledServer": "{server} を{count, plural, other {# 回}}呼び出し",
+    "rollupCallingServer": "{server} を{count, plural, other {# 回}}呼び出し中",
     "rollupSeparator": "、"
   },
   "queue": {

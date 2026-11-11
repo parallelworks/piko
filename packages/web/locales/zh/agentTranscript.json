@@ -92,6 +92,15 @@
     "rollupSentMessages": "发送了 {count, plural, other {# 条消息}}",
     "rollupCalledMcpTools": "调用了 {count, plural, other {# 个 MCP 工具}}",
     "rollupRanTools": "运行了 {count, plural, other {# 个工具}}",
+    "rollupSearching": "正在搜索 {count, plural, other {# 个模式}}",
+    "rollupReading": "正在读取 {count, plural, other {# 个文件}}",
+    "rollupRunningCommands": "正在运行 {count, plural, other {# 条 shell 命令}}",
+    "rollupFetching": "正在获取 {count, plural, other {# 个 URL}}",
+    "rollupLoadingSkills": "正在加载 {count, plural, other {# 个技能}}",
+    "rollupSendingMessages": "正在发送 {count, plural, other {# 条消息}}",
+    "rollupRunningTools": "正在运行 {count, plural, other {# 个工具}}",
+    "rollupCalledServer": "调用了 {server} {count, plural, other {# 次}}",
+    "rollupCallingServer": "正在调用 {server} {count, plural, other {# 次}}",
     "rollupSeparator": "，"
   },
   "queue": {

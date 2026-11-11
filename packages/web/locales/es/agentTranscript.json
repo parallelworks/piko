@@ -92,6 +92,15 @@
     "rollupSentMessages": "envió {count, plural, one {# mensaje} other {# mensajes}}",
     "rollupCalledMcpTools": "llamó a {count, plural, one {# herramienta MCP} other {# herramientas MCP}}",
     "rollupRanTools": "ejecutó {count, plural, one {# herramienta} other {# herramientas}}",
+    "rollupSearching": "buscando {count, plural, one {# patrón} other {# patrones}}",
+    "rollupReading": "leyendo {count, plural, one {# archivo} other {# archivos}}",
+    "rollupRunningCommands": "ejecutando {count, plural, one {# comando de shell} other {# comandos de shell}}",
+    "rollupFetching": "obteniendo {count, plural, one {# URL} other {# URL}}",
+    "rollupLoadingSkills": "cargando {count, plural, one {# habilidad} other {# habilidades}}",
+    "rollupSendingMessages": "enviando {count, plural, one {# mensaje} other {# mensajes}}",
+    "rollupRunningTools": "ejecutando {count, plural, one {# herramienta} other {# herramientas}}",
+    "rollupCalledServer": "llamó a {server} {count, plural, one {# vez} other {# veces}}",
+    "rollupCallingServer": "llamando a {server} {count, plural, one {# vez} other {# veces}}",
     "rollupSeparator": ", "
   },
   "queue": {

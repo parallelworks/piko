@@ -92,6 +92,15 @@
     "rollupSentMessages": "메시지 {count, plural, other {#개}} 보냄",
     "rollupCalledMcpTools": "MCP 도구 {count, plural, other {#개}} 호출",
     "rollupRanTools": "도구 {count, plural, other {#개}} 실행",
+    "rollupSearching": "패턴 {count, plural, other {#개}} 검색 중",
+    "rollupReading": "파일 {count, plural, other {#개}} 읽는 중",
+    "rollupRunningCommands": "셸 명령 {count, plural, other {#개}} 실행 중",
+    "rollupFetching": "URL {count, plural, other {#개}} 가져오는 중",
+    "rollupLoadingSkills": "스킬 {count, plural, other {#개}} 불러오는 중",
+    "rollupSendingMessages": "메시지 {count, plural, other {#개}} 보내는 중",
+    "rollupRunningTools": "도구 {count, plural, other {#개}} 실행 중",
+    "rollupCalledServer": "{server} {count, plural, other {#회}} 호출",
+    "rollupCallingServer": "{server} {count, plural, other {#회}} 호출 중",
     "rollupSeparator": ", "
   },
   "queue": {
