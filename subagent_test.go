@@ -740,14 +740,20 @@ func TestPreservePartialOutputKeepsBackgroundFailureState(t *testing.T) {
 }
 
 func TestDelegatedTurnDefaultsAndOptOuts(t *testing.T) {
-	if got := effectiveSubagentMaxTurns(0, 0); got != 30 {
-		t.Fatalf("default max turns = %d, want 30", got)
+	if got := effectiveSubagentMaxTurns(0, 0); got != 0 {
+		t.Fatalf("default max turns = %d, want 0 (unlimited)", got)
 	}
 	if got := effectiveSubagentMaxTurns(-1, 0); got != 0 {
 		t.Fatalf("unlimited max turns = %d, want 0", got)
 	}
+	if got := effectiveSubagentMaxTurns(12, 0); got != 12 {
+		t.Fatalf("session max turns = %d, want 12", got)
+	}
 	if got := effectiveSubagentMaxTurns(12, 4); got != 4 {
 		t.Fatalf("per-agent max turns = %d, want 4", got)
+	}
+	if got := effectiveSubagentMaxTurns(12, -1); got != 0 {
+		t.Fatalf("per-agent opt-out of the session cap = %d, want 0", got)
 	}
 	if got := effectiveSubagentTimeout(0, 0); got != 15*time.Minute {
 		t.Fatalf("default stall budget = %v, want 15m", got)

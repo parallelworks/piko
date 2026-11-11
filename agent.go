@@ -135,7 +135,7 @@ type Agent struct {
 
 	depth                  int    // 0 = root; children get parent depth + 1
 	maxSubagentDepth       int    // configured Task nesting limit (subagentDepth setting; default 1)
-	subagentMaxTurns       int    // delegated default; 0 = ecosystem default, negative = unlimited
+	subagentMaxTurns       int    // delegated step limit; 0 or negative = unlimited
 	subagentTimeoutMinutes int    // delegated no-progress budget; 0 = ecosystem default, negative = unlimited
 	parentRoot             *Agent // session root for depth > 0; owns the child registry and budget
 	rootSessionId          string // a child's root session id at spawn; the root's own changes on /clear

@@ -21,27 +21,19 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
-const (
-	defaultSubagentMaxTurns = 30
-	// A stall budget, not a wall clock: it bounds how long a child may go
-	// without making progress, so a long task that keeps working is never cut
-	// off at a fixed age. It sits above the 10-minute ceiling on a single Bash
-	// call, so the slowest tool a child can run cannot trip it.
-	defaultSubagentStallTimeout = 15 * time.Minute
-)
+// A stall budget, not a wall clock: it bounds how long a child may go
+// without making progress, so a long task that keeps working is never cut
+// off at a fixed age. It sits above the 10-minute ceiling on a single Bash
+// call, so the slowest tool a child can run cannot trip it.
+const defaultSubagentStallTimeout = 15 * time.Minute
 
+// effectiveSubagentMaxTurns returns a child's step limit, or 0 for none, the default.
 func effectiveSubagentMaxTurns(global, perAgent int) int {
 	maxTurns := global
 	if perAgent != 0 {
 		maxTurns = perAgent
 	}
-	if maxTurns < 0 {
-		return 0
-	}
-	if maxTurns == 0 {
-		return defaultSubagentMaxTurns
-	}
-	return maxTurns
+	return max(0, maxTurns)
 }
 
 func effectiveSubagentTimeout(global, perAgent int) time.Duration {
