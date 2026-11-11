@@ -258,6 +258,7 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.updateImageCapabilities(msg) {
 		m.rebuild()
 	}
+	wasScrolledUp := m.transcript.scrolledUp()
 	hostCmd := m.broadcastToSurfaces(msg)
 	next, cmd := m.update(msg)
 	cmd = tea.Batch(usagePoll, hostCmd, cmd)
@@ -306,6 +307,10 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmd = tea.Batch(cmd, fm.refreshClaudeUsage())
 	fm.relayout()
 	fm.syncImages()
+	// A stray terminal write strands rows, the jump pill among them, that the diff renderer never repaints.
+	if wasScrolledUp && !fm.transcript.scrolledUp() {
+		cmd = tea.Batch(cmd, clearStrayWrites())
+	}
 	return fm, cmd
 }
 

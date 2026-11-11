@@ -1080,6 +1080,65 @@ func TestFSJumpToBottom(t *testing.T) {
 	}
 }
 
+func repaints(cmd tea.Cmd) bool {
+	return slices.Contains(drainBatch(cmd), tea.ClearScreen())
+}
+
+// A stray terminal write can strand the jump pill on screen, which the renderer's diff never repaints.
+func TestFSReturningToTheTailRepaintsTheScreen(t *testing.T) {
+	scrolledUp := func(t *testing.T) FSModel {
+		t.Helper()
+		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+		for range 40 {
+			m.cur().items = append(m.cur().items, &noticeItem{text: "filler line", style: lipgloss.NewStyle()})
+		}
+		m.rebuild()
+		next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+		m = next.(FSModel)
+		if !m.transcript.scrolledUp() {
+			t.Fatal("pgup did not leave the tail")
+		}
+		if repaints(cmd) {
+			t.Error("leaving the tail repainted the screen")
+		}
+		return m
+	}
+	for name, back := range map[string]func(m FSModel) (tea.Model, tea.Cmd){
+		"ctrl+end": func(m FSModel) (tea.Model, tea.Cmd) {
+			return m.Update(tea.KeyPressMsg{Code: tea.KeyEnd, Mod: tea.ModCtrl})
+		},
+		"pill click": func(m FSModel) (tea.Model, tea.Cmd) {
+			return m.Update(tea.MouseClickMsg{X: m.jumpPillPad() + 1, Y: m.transcript.vp.Height(), Button: tea.MouseLeft})
+		},
+		"wheel": func(m FSModel) (tea.Model, tea.Cmd) {
+			var next tea.Model = m
+			var cmd tea.Cmd
+			for i := 0; next.(FSModel).transcript.scrolledUp() && i < 20; i++ {
+				next, cmd = next.(FSModel).Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown, X: 5, Y: 3})
+			}
+			return next, cmd
+		},
+		"send": func(m FSModel) (tea.Model, tea.Cmd) {
+			m.composer.textarea.SetValue("what if the session isn't connected?")
+			return m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			next, cmd := back(scrolledUp(t))
+			m := next.(FSModel)
+			if m.transcript.scrolledUp() {
+				t.Fatal("did not return to the tail")
+			}
+			if !repaints(cmd) {
+				t.Error("returning to the tail did not repaint the screen")
+			}
+			if _, cmd := m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"}); repaints(cmd) {
+				t.Error("a key at the tail repainted the screen")
+			}
+		})
+	}
+}
+
 func TestFSJumpToTop(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
