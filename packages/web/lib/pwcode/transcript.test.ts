@@ -8,6 +8,7 @@ import {
   appendOwnMessage,
   appendShellRun,
   appendSteeredMessage,
+  bashRunning,
   dropMessage,
   pendingMessages,
   turnRunning,
@@ -2045,6 +2046,23 @@ describe('messages sent while a turn runs', () => {
       'user:left over from last turn',
     ])
     expect(turnRunning(done)).toBe(false)
+  })
+
+  it('offers the background only while a Bash call runs', () => {
+    const reading = run(idle, [ev(1, 'tool_start', { name: 'Read' })])
+    expect(bashRunning(reading)).toBe(false)
+    const both = run(reading, [
+      ev(2, 'tool_start', { name: 'Bash', args: '{"command":"make"}' }),
+    ])
+    expect(bashRunning(both)).toBe(true)
+    const moved = run(both, [
+      ev(3, 'tool_end', {
+        name: 'Bash',
+        result: 'Command was moved to the background by the user',
+      }),
+    ])
+    expect(bashRunning(moved)).toBe(false)
+    expect(bashRunning(null)).toBe(false)
   })
 })
 

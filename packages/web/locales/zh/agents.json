@@ -97,6 +97,8 @@
     "archived": "已归档“{name}”。要再次使用，请从“已归档”分组中恢复。",
     "steerUncertain": "没有收到回应，这条消息可能已送达智能体。再次发送前请先查看记录。",
     "shellStopped": "钩子阻止了智能体作出回应：{reason}",
+    "background": "在后台运行",
+    "backgroundTitle": "命令继续运行，智能体无需等待它即可继续工作",
     "liveOn": "在 {host} 上运行",
     "pullRequest": "此会话创建的拉取请求 {pr}",
     "pullRequestOpen": "此会话的拉取请求 {pr} 处于开启状态",

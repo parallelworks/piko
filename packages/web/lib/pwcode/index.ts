@@ -25,6 +25,7 @@ export {
   applyStreamEvent,
   approvalAnswerBody,
   approvalToPart,
+  bashRunning,
   type CompactionNotice,
   dropMessage,
   type GoalNotice,

@@ -858,6 +858,13 @@ export function turnRunning(state: TranscriptState | null): boolean {
   )
 }
 
+/** Whether the turn waits on a Bash call, which the machine can move to the background. */
+export function bashRunning(state: TranscriptState | null): boolean {
+  return (state?.streaming?.parts ?? []).some(
+    p => p.kind === 'tool_call' && p.name === 'Bash' && p.status === 'running'
+  )
+}
+
 /** Daemons before the interrupted flag close a stopped turn with the
  *  cancelled context's error. */
 function stoppedTurn(ev: PwCodeStreamEvent): boolean {
