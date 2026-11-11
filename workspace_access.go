@@ -17,6 +17,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/configdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
@@ -38,6 +39,11 @@ const (
 	// Inline code is read as text, so these say only what it names; unlike the reasons above, the reviewer may answer them on a remote turn.
 	protectedConfigCodeReason   = "runs inline code naming a pw code configuration file"
 	protectedMetadataCodeReason = "runs inline code naming repository metadata"
+	// The user's settings hold the remote ceiling, their rules and hooks, and which workspaces they trust, and no launch prompt re-approves them, so a remote turn may not change them.
+	userSettingsReason     = "edits the user's pw code settings"
+	userSettingsDenied     = "editing the user's pw code settings"
+	userSettingsCodeReason = "runs inline code naming the user's pw code settings"
+	remoteSettingsRefusal  = "a remote turn can't change the user's pw code settings; make this change on the machine hosting the session"
 )
 
 type accessKind uint8
@@ -194,7 +200,10 @@ func (w *workspaceAccess) authorizeProtected(ctx context.Context, tool string, r
 	if w == nil {
 		return failClosedProtected(target, reason), nil
 	}
-	// Unlike authorize, no remote ceiling lifts this: a config write from a remote origin is approved in person.
+	if reason == userSettingsReason && w.engine != nil && w.engine.RemoteTurn() {
+		return remoteSettingsRefused(w.hooks, tool, rawArgs), nil
+	}
+	// Unlike authorize, no remote ceiling lifts this: a person or, in auto mode, the reviewer answers a remote origin's config write.
 	if w.engine != nil && !w.engine.RemoteTurn() && w.engine.Mode() == permissions.ModeBypass {
 		// Except in a file deny rules load from while one is set, since the write could drop it.
 		if len(w.engine.Denylist().Rules()) == 0 || !underAnyRoot(target, ruleFiles(workspace)) {
@@ -214,6 +223,12 @@ func (w *workspaceAccess) authorizeProtected(ctx context.Context, tool string, r
 	return "", w.prompt(ctx, tool, target, reason)
 }
 
+// remoteSettingsRefused answers a remote turn changing the user's settings, as PATCH /v1/remote-policy and a remote ! command are; no person, reviewer, hook or mode lifts it.
+func remoteSettingsRefused(engine *hooks.Engine, tool string, args json.RawMessage) string {
+	engine.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(tool, "", args, remoteSettingsRefusal, "mode"))
+	return "Error: " + remoteSettingsRefusal + "."
+}
+
 func failClosedProtected(target, reason string) string {
 	hint := " Re-run with --permission-mode bypass-permissions to allow."
 	if reason == denyRulesFileReason {
@@ -225,6 +240,8 @@ func failClosedProtected(target, reason string) string {
 // protectedPathReason says why a write to resolved needs confirmation ahead of any grant, with the denial wording; "" when it doesn't.
 func protectedPathReason(workspace, resolved string) (reason, denied string) {
 	switch {
+	case underAnyRoot(resolved, userSettingsRoots(workspace)) && !underAnyRoot(resolved, userSettingsExempt()):
+		return userSettingsReason, userSettingsDenied
 	case underAnyRoot(resolved, protectedConfigRoots(workspace)) && !underAnyRoot(resolved, protectedConfigExempt(workspace)):
 		return protectedConfigReason, protectedConfigDenied
 	case underAnyRoot(resolved, protectedMetadataRoots(workspace)):
@@ -293,6 +310,36 @@ func protectedConfigRoots(workspace string) []string {
 	if home, err := os.UserHomeDir(); err == nil {
 		user = append(user, filepath.Join(home, ".agents"))
 	}
+	return append(roots, rootsAroundWorkspace(workspace, user)...)
+}
+
+// userSettingsRoots are pw's directory, with code.json and the credentials beside it, and the file the user's hooks load from.
+func userSettingsRoots(workspace string) []string {
+	var user []string
+	if p, err := settings.ReadPath(); err == nil {
+		user = append(user, filepath.Dir(p))
+	}
+	if p, err := configdirs.UserSettings(); err == nil {
+		user = append(user, p)
+	}
+	return rootsAroundWorkspace(canonicalizePath(workspace), user)
+}
+
+// userSettingsExempt is the session data Claude accounts keep in pw's directory, such as the tool output a session parses back; a refusal there would have no way past it.
+func userSettingsExempt() []string {
+	p, err := settings.ReadPath()
+	if err != nil {
+		return nil
+	}
+	exempt, _ := filepath.Glob(filepath.Join(filepath.Dir(p), "claude-code", "accounts", "*", "projects"))
+	for i, dir := range exempt {
+		exempt[i] = canonicalizeAncestor(dir)
+	}
+	return exempt
+}
+
+func rootsAroundWorkspace(workspace string, user []string) []string {
+	var roots []string
 	for _, root := range user {
 		if root = canonicalizeAncestor(root); filepath.IsAbs(root) && !underRoot(workspace, root) {
 			roots = append(roots, root)
@@ -322,10 +369,24 @@ func protectedConfigWrite(engine *permissions.Engine, v permissions.BashValidati
 }
 
 func changesProtectedConfig(v permissions.BashValidationResult, command, workspace, workdir string) string {
-	if _, inspects := permissions.InspectsOnly(command); inspects && v.Risk == permissions.BashRiskReadOnly {
+	if onlyInspects(v, command) {
 		return ""
 	}
 	return namesProtectedConfig(command, workspace, workdir)
+}
+
+// changesUserSettings reports a command, read with its environment overrides, that names the user's settings for more than inspecting them.
+func changesUserSettings(v permissions.BashValidationResult, command, workspace, workdir string, env map[string]string) bool {
+	if onlyInspects(v, command) {
+		return false
+	}
+	read := shellPaths(command, workdir, env)
+	return namesRoot(read.without(read.programs), workdir, userSettingsRoots(workspace), userSettingsExempt()...)
+}
+
+func onlyInspects(v permissions.BashValidationResult, command string) bool {
+	_, inspects := permissions.InspectsOnly(command)
+	return inspects && v.Risk == permissions.BashRiskReadOnly
 }
 
 // uncheckedPathsReason confirms a command whose paths the guard can't all read.
@@ -366,6 +427,7 @@ func namesProtectedConfig(command, workspace, workdir string) string {
 		roots, exempt      []string
 		reason, codeReason string
 	}{
+		{userSettingsRoots(workspace), userSettingsExempt(), userSettingsReason, userSettingsCodeReason},
 		{protectedConfigRoots(workspace), protectedConfigExempt(workspace), protectedConfigReason, protectedConfigCodeReason},
 		{protectedMetadataRoots(workspace), nil, protectedMetadataReason, protectedMetadataCodeReason},
 	}

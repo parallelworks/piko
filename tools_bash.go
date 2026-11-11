@@ -170,8 +170,13 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	if refused := t.isolation.refuseShell(args.Command, args.Env, workdir); refused != "" {
 		return "Error: " + refused, nil
 	}
+	// Ahead of everything below, each of which can skip the configuration guard.
+	if t.engine.RemoteTurn() && changesUserSettings(permissions.ValidateBashCommandInDir(args.Command, mode, workspace, workdir), args.Command, t.workspace, workdir, args.Env) {
+		return remoteSettingsRefused(t.hooks, "Bash", rawArgs), nil
+	}
 
-	skipValidation := args.DangerouslyDisableSandbox != nil && *args.DangerouslyDisableSandbox && mode == permissions.ModeBypass
+	// A remote turn keeps its checks under a bypass ceiling: the configuration guard runs in there.
+	skipValidation := args.DangerouslyDisableSandbox != nil && *args.DangerouslyDisableSandbox && mode == permissions.ModeBypass && !t.engine.RemoteTurn()
 	// A child of a bypass session still validates in its own mode, so its refusals stand, but it asks no one.
 	bypass := mode == permissions.ModeBypass || t.engine.SessionBypass()
 

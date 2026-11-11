@@ -447,7 +447,7 @@ func TestProtectedConfigPath(t *testing.T) {
 }
 
 func TestProtectedConfigReasonOffersNoGrantOrRule(t *testing.T) {
-	for _, reason := range []string{protectedConfigReason, protectedMetadataReason} {
+	for _, reason := range []string{protectedConfigReason, protectedMetadataReason, userSettingsReason, userSettingsCodeReason} {
 		if serverapi.ConfirmGrantsDir(reason) || permissions.RuleConfirmReason(reason) {
 			t.Fatalf("%q must show three plain rows", reason)
 		}
@@ -512,7 +512,7 @@ func TestAuthorizeProtectedLadder(t *testing.T) {
 
 func isProtectedConfig(workspace, resolved string) bool {
 	reason, _ := protectedPathReason(workspace, resolved)
-	return reason == protectedConfigReason
+	return reason == protectedConfigReason || reason == userSettingsReason
 }
 
 func TestRepositoryMetadataIsProtected(t *testing.T) {

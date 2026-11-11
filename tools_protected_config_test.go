@@ -11,7 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/configdirs"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/settings"
 )
 
 func TestConfigFileWritesConfirm(t *testing.T) {
@@ -71,7 +74,7 @@ func TestConfigFileWritesConfirm(t *testing.T) {
 	if out, err := wt.Execute(t.Context(), outsideWriteArgs(t, filepath.Join(home, ".config", "pw", "code.json"), "{}")); err != nil || !strings.Contains(out, "Wrote") {
 		t.Fatalf("user config write = %q, %v", out, err)
 	}
-	if len(prompts) != before+1 || !strings.HasSuffix(prompts[before], " | "+protectedConfigReason) {
+	if len(prompts) != before+1 || !strings.HasSuffix(prompts[before], " | "+userSettingsReason) {
 		t.Fatalf("a home write grant lifted the user config confirm: %v", prompts[before:])
 	}
 }
@@ -104,7 +107,7 @@ func TestBashConfigFileWritesConfirm(t *testing.T) {
 		{"echo x | tee --output-error=warn .mcp.json", "", protectedConfigReason},
 		{"echo x > ../.mcp.json", "sub", protectedConfigReason},
 		{"echo x > " + filepath.Join(ws, ".agents", "skills", "a", "SKILL.md"), "", protectedConfigReason},
-		{"echo x > ~/.config/pw/code.json", "", protectedConfigReason},
+		{"echo x > ~/.config/pw/code.json", "", userSettingsReason},
 		{"echo x > ${HOME}/.agents/skills/a/SKILL.md", "", protectedConfigReason},
 		{"yq -i .a=1 .agents/settings.json", "", protectedConfigReason},
 		{"perl -pi -e s/a/b/ .mcp.json", "", protectedConfigReason},
@@ -146,6 +149,14 @@ func TestBashConfigFileWritesConfirm(t *testing.T) {
 	declined(t, err)
 	if len(reasons) != 1 || reasons[0] != protectedConfigReason {
 		t.Fatalf("a remote bypass turn did not confirm: %v", reasons)
+	}
+	reasons = nil
+	tool.engine.SetRemoteCeiling(permissions.ModeBypass)
+	raw, _ := json.Marshal(bashArgs{Command: "echo x > .agents/settings.json", DangerouslyDisableSandbox: new(true)})
+	_, err = tool.Execute(t.Context(), raw)
+	declined(t, err)
+	if len(reasons) != 1 || reasons[0] != protectedConfigReason {
+		t.Fatalf("the sandbox flag skipped a remote bypass turn's confirm: %v", reasons)
 	}
 }
 
@@ -209,7 +220,7 @@ func TestRunningAProgramIsNotAConfigEdit(t *testing.T) {
 }
 
 // A skill's script reaches the reviewer on a web turn, however the session came
-// to be in auto mode, while a real config write there still goes to a person.
+// to be in auto mode, and a real config write there says it is one.
 func TestSkillScriptIsReviewedInAutoMode(t *testing.T) {
 	home := setTestHome(t)
 	ws := t.TempDir()
@@ -235,7 +246,7 @@ func TestSkillScriptIsReviewedInAutoMode(t *testing.T) {
 		{name: "web turn switched to auto", command: run, from: permissions.ModeAcceptEdits, to: permissions.ModeAuto, remote: true},
 		{name: "local turn in auto", command: run, from: permissions.ModeAuto, to: permissions.ModeAuto},
 		{name: "local turn in accept-edits", command: run, from: permissions.ModeAcceptEdits, to: permissions.ModeAcceptEdits, byPerson: true},
-		{name: "web turn writing config", command: write, from: permissions.ModeAuto, to: permissions.ModeAuto, remote: true, byPerson: true, configReason: true},
+		{name: "web turn writing config", command: write, from: permissions.ModeAuto, to: permissions.ModeAuto, remote: true, configReason: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			engine := permissions.NewEngine(c.from, nil)
@@ -315,8 +326,8 @@ func TestInlineCodeOnlyNamesConfig(t *testing.T) {
 }
 
 // The reviewer reads the code, so it answers on a web turn in auto mode. A
-// person still answers a word of the command naming the path, and any mode
-// without a reviewer, and no allow rule lifts the confirmation.
+// person answers any mode without a reviewer, and no allow rule lifts the
+// confirmation.
 func TestInlineCodeIsReviewedOnAWebTurn(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
@@ -335,7 +346,7 @@ func TestInlineCodeIsReviewedOnAWebTurn(t *testing.T) {
 		{name: "web turn in auto", command: compare, mode: permissions.ModeAuto, remote: true, reason: protectedMetadataCodeReason},
 		{name: "web turn, code that writes", command: `python3 -c 'open(".git/hooks/pre-commit","w")'`, mode: permissions.ModeAuto, remote: true, reason: protectedMetadataCodeReason},
 		{name: "local turn in auto", command: compare, mode: permissions.ModeAuto, reason: protectedMetadataCodeReason},
-		{name: "web turn, path outside the code", command: `python3 -c 'print(1)' > .git/config`, mode: permissions.ModeAuto, remote: true, byPerson: true, reason: protectedMetadataReason},
+		{name: "web turn, path outside the code", command: `python3 -c 'print(1)' > .git/config`, mode: permissions.ModeAuto, remote: true, reason: protectedMetadataReason},
 		{name: "web turn in accept-edits", command: compare, mode: permissions.ModeAcceptEdits, remote: true, byPerson: true, reason: protectedMetadataCodeReason},
 		{name: "allow rule", command: compare, mode: permissions.ModeAcceptEdits, rules: []string{"Bash(python3:*)"}, byPerson: true, reason: protectedMetadataCodeReason},
 	} {
@@ -358,6 +369,175 @@ func TestInlineCodeIsReviewedOnAWebTurn(t *testing.T) {
 		if permissions.RuleConfirmReason(reason) {
 			t.Errorf("%q offers a standing rule", reason)
 		}
+	}
+}
+
+// A web turn can't raise its own ceiling or trust its own workspace: like PATCH
+// /v1/remote-policy and a remote ! command, a change to the user's settings is
+// refused. The reviewer and the person both answer yes here, so a gap writes the file.
+func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	codeFile, err := settings.ReadPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooksFile, err := configdirs.UserSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const original = `{"remoteControl":{"maxPermissionMode":"auto"}}`
+	files := []string{codeFile, hooksFile}
+	for _, f := range files {
+		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte(original), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unchanged := func(t *testing.T) {
+		t.Helper()
+		for _, f := range files {
+			if got, _ := os.ReadFile(f); string(got) != original {
+				t.Fatalf("%s changed to %q", f, got)
+			}
+		}
+	}
+	remoteEngine := func(mode permissions.Mode) *permissions.Engine {
+		engine := permissions.NewEngine(mode, nil)
+		engine.SetRemoteCeiling(permissions.ModeBypass)
+		engine.SetRemoteTurn(true)
+		return engine
+	}
+	var asked []string
+	yesReviewer := func(engine *permissions.Engine) *autoReviewer {
+		return &autoReviewer{engine: engine, review: func(_ context.Context, req reviewRequest) reviewVerdict {
+			asked = append(asked, "reviewer: "+req.Reason)
+			return reviewVerdict{allowed: true}
+		}}
+	}
+	yesPerson := func(_ context.Context, _, _, reason string) ConfirmResult {
+		asked = append(asked, "person: "+reason)
+		return ConfirmResult{Allowed: true}
+	}
+	bash := func(ctx context.Context, mode permissions.Mode, args bashArgs) string {
+		engine := remoteEngine(mode)
+		tool := &BashTool{workspace: ws, engine: engine, review: yesReviewer(engine), ConfirmDangerous: yesPerson}
+		raw, _ := json.Marshal(args)
+		out, err := tool.Execute(ctx, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	refused := func(t *testing.T, out string) {
+		t.Helper()
+		if !strings.Contains(out, remoteSettingsRefusal) || len(asked) != 0 {
+			t.Fatalf("out %.80q, asked %q; want a refusal nobody was asked about", out, asked)
+		}
+		unchanged(t)
+	}
+
+	dir := filepath.Dir(codeFile)
+	for name, args := range map[string]bashArgs{
+		"redirect":          {Command: "echo x > " + codeFile},
+		"in place":          {Command: "sed -i.bak s/auto/bypass-permissions/ " + codeFile},
+		"beside it":         {Command: "echo x > " + codeFile + ".tmp"},
+		"moved into it":     {Command: "cd " + dir + " && sed -i.bak s/auto/x/ code.json"},
+		"glob":              {Command: "echo x | tee " + dir + "/*.json"},
+		"user hooks":        {Command: "echo x > " + hooksFile},
+		"claude settings":   {Command: "echo x > " + filepath.Join(dir, "claude-code", "accounts", "a", ".claude.json")},
+		"inline code":       {Command: `python3 -c 'open("` + codeFile + `","w").write("x")'`},
+		"a read's redirect": {Command: "cat /dev/null > " + codeFile},
+		"after rm":          {Command: "rm -f " + ws + "/nothing; echo x > " + codeFile},
+		"after git clean":   {Command: "git clean -fd; echo x > " + codeFile},
+		"masked by a word":  {Command: `python3 -c 'open("` + codeFile + `","w").write("x")' > .mcp.json`},
+		"through env":       {Command: `echo x > "$P"`, Env: map[string]string{"P": codeFile}},
+	} {
+		for _, mode := range []permissions.Mode{permissions.ModeAuto, permissions.ModeAcceptEdits, permissions.ModeBypass} {
+			t.Run(name+" in "+mode.String(), func(t *testing.T) {
+				asked = nil
+				refused(t, bash(t.Context(), mode, args))
+			})
+		}
+	}
+	t.Run("sandbox flag", func(t *testing.T) {
+		asked = nil
+		yes := true
+		refused(t, bash(t.Context(), permissions.ModeBypass, bashArgs{Command: "echo x > " + codeFile, DangerouslyDisableSandbox: &yes}))
+	})
+	t.Run("hook's allow", func(t *testing.T) {
+		asked = nil
+		refused(t, bash(hooks.WithPreApproved(t.Context()), permissions.ModeAuto, bashArgs{Command: "echo x > " + codeFile}))
+	})
+	t.Run("file tools", func(t *testing.T) {
+		for _, mode := range []permissions.Mode{permissions.ModeAuto, permissions.ModeAcceptEdits, permissions.ModeBypass} {
+			asked = nil
+			engine := remoteEngine(mode)
+			access := testAccess(engine, yesPerson)
+			access.review = yesReviewer(engine)
+			out, err := (&WriteFileTool{workspace: ws, access: access}).Execute(t.Context(), outsideWriteArgs(t, codeFile, "x"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			refused(t, out)
+			raw, _ := json.Marshal(editFileArgs{Path: codeFile, OldString: "auto", NewString: "bypass-permissions"})
+			if out, err = (&EditFileTool{workspace: ws, access: access}).Execute(t.Context(), raw); err != nil {
+				t.Fatal(err)
+			}
+			refused(t, out)
+		}
+	})
+	t.Run("reading stays open", func(t *testing.T) {
+		asked = nil
+		if out := bash(t.Context(), permissions.ModeAuto, bashArgs{Command: "cat " + codeFile}); !strings.Contains(out, "maxPermissionMode") || len(asked) != 0 {
+			t.Fatalf("out %.80q, asked %q", out, asked)
+		}
+	})
+}
+
+// Everything but the user's settings stays with the reviewer on a web turn,
+// and a command the guard can't read goes to a person, since it may name them.
+func TestRemoteConfigWritesAreReviewed(t *testing.T) {
+	home := setTestHome(t)
+	ws := t.TempDir()
+	codeFile, err := settings.ReadPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	skill := filepath.Join(home, ".agents", "skills", "a", "SKILL.md")
+	projects := filepath.Join(filepath.Dir(codeFile), "claude-code", "accounts", "a", "projects")
+	if err := os.MkdirAll(projects, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, command string
+		remote        bool
+		byPerson      bool
+		reason        string
+	}{
+		{name: "unreadable word", command: "echo x > notes${x@Q}.txt", remote: true, byPerson: true, reason: uncheckedPathsReason},
+		{name: "claude tool output", command: `python3 -c 'print(open("` + filepath.Join(projects, "p", "tool-results", "x.json") + `").read())'`, remote: true, reason: protectedConfigCodeReason},
+		{name: "workspace settings", command: "echo x > .agents/settings.json", remote: true, reason: protectedConfigReason},
+		{name: "workspace mcp", command: "echo x > .mcp.json", remote: true, reason: protectedConfigReason},
+		{name: "user skill", command: "echo x > " + skill, remote: true, reason: protectedConfigReason},
+		{name: "local turn", command: "echo x > " + codeFile, reason: userSettingsReason},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			engine := permissions.NewEngine(permissions.ModeAuto, nil)
+			engine.SetRemoteCeiling(permissions.ModeAuto)
+			engine.SetRemoteTurn(c.remote)
+			reviewed, prompted := bashAnswers(t, ws, engine, c.command)
+
+			answered, other := reviewed, prompted
+			if c.byPerson {
+				answered, other = prompted, reviewed
+			}
+			if len(other) != 0 || len(answered) != 1 || answered[0] != c.reason {
+				t.Fatalf("reviewer %q, person %q; want only one, for %q", reviewed, prompted, c.reason)
+			}
+		})
 	}
 }
 
