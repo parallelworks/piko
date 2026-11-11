@@ -329,3 +329,34 @@ func TestUsageRollup(t *testing.T) {
 		t.Errorf("parent cost = %f, want 6.52 with rolled-up child tokens priced", cost)
 	}
 }
+
+func TestUsageTrackerPricesCacheWrites(t *testing.T) {
+	writes := int64(300)
+	usage := &parallelworks.Usage{
+		PromptTokens:        1000,
+		CompletionTokens:    100,
+		PromptTokensDetails: &parallelworks.PromptTokensDetails{CachedTokens: 600, CacheWriteTokens: &writes},
+	}
+
+	a := NewAgent(AgentConfig{Model: "org:acme/sonnet"})
+	writeRate := 1.25
+	a.SetModelCatalog([]parallelworks.ModelEntry{{ID: "org:acme/sonnet", InputRate: new(1.0), OutputRate: new(10.0), CachedInputRate: new(0.1), CacheWriteRate: &writeRate}})
+	a.usage.AddUsage("org:acme/sonnet", usage)
+	if got := a.usage.EstimateCost(); got != 100*1+600*0.1+300*1.25+100*10 {
+		t.Errorf("cost = %v, want each part of the prompt at its own rate", got)
+	}
+
+	free := NewAgent(AgentConfig{Model: "org:acme/sonnet"})
+	free.SetModelCatalog([]parallelworks.ModelEntry{{ID: "org:acme/sonnet", InputRate: new(1.0), OutputRate: new(10.0), CachedInputRate: new(0.1), CacheWriteRate: new(0.0)}})
+	free.usage.AddUsage("org:acme/sonnet", usage)
+	if got := free.usage.EstimateCost(); got != 100*1+600*0.1+100*10 {
+		t.Errorf("cost with a cache write rate of 0 = %v, want the writes free", got)
+	}
+
+	tracker := &UsageTracker{}
+	tracker.SetPricing(map[string]ModelPricing{"sonnet": {InputPerToken: 1, OutputPerToken: 10, CachedInputPerToken: 0.1}})
+	tracker.AddUsage("sonnet", usage)
+	if got := tracker.EstimateCost(); got != 400*1+600*0.1+100*10 {
+		t.Errorf("cost from a gateway that sends no cache write rate = %v, want the writes at the input rate", got)
+	}
+}

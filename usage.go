@@ -51,6 +51,8 @@ type ModelPricing struct {
 	OutputPerToken float64 `json:"output_per_token"`
 	// CachedInputPerToken prices cached prompt tokens; 0 means the input rate.
 	CachedInputPerToken float64 `json:"cached_input_per_token"`
+	// CacheWritePerToken prices prompt tokens written to the cache; unset means the input rate.
+	CacheWritePerToken *float64 `json:"cache_write_per_token,omitempty"`
 }
 
 func cachedTokens(usage *parallelworks.Usage) int64 {
@@ -58,6 +60,13 @@ func cachedTokens(usage *parallelworks.Usage) int64 {
 		return 0
 	}
 	return min(max(usage.PromptTokensDetails.CachedTokens, 0), usage.PromptTokens)
+}
+
+func cacheWriteTokens(usage *parallelworks.Usage) int64 {
+	if usage == nil || usage.PromptTokensDetails == nil || usage.PromptTokensDetails.CacheWriteTokens == nil {
+		return 0
+	}
+	return min(max(*usage.PromptTokensDetails.CacheWriteTokens, 0), usage.PromptTokens)
 }
 
 // SetPricing installs the per-model rates resolved from the platform.

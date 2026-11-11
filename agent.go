@@ -4112,7 +4112,7 @@ func (a *Agent) SetModelCatalog(models []parallelworks.ModelEntry) {
 			cached = *m.CachedInputRate
 		}
 		if in > 0 || out > 0 {
-			pricing[m.ID] = ModelPricing{InputPerToken: in, OutputPerToken: out, CachedInputPerToken: cached}
+			pricing[m.ID] = ModelPricing{InputPerToken: in, OutputPerToken: out, CachedInputPerToken: cached, CacheWritePerToken: m.CacheWriteRate}
 		}
 	}
 	a.usage.SetPricing(pricing)

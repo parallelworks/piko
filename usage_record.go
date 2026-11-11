@@ -1,6 +1,7 @@
 package code
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"time"
@@ -112,7 +113,7 @@ func (r usageRecorder) record(model string, result StreamResult, messages []para
 func (u *UsageTracker) addRecord(record SessionUsage, own, updateLive bool) {
 	u.addTokens(&record.Usage)
 	if record.Pricing != nil {
-		u.recordedCost += usageCost(record.Usage.PromptTokens, record.Usage.CompletionTokens, cachedTokens(&record.Usage), *record.Pricing)
+		u.recordedCost += usageCost(&record.Usage, *record.Pricing)
 	}
 	u.totalsEstimated = u.totalsEstimated || record.Estimated
 	if own {
@@ -136,10 +137,13 @@ func (u *UsageTracker) restoreUsage(session *Session, own bool) {
 	}
 }
 
-func usageCost(input, output, cached int64, pricing ModelPricing) float64 {
-	cachedRate := pricing.InputPerToken
-	if pricing.CachedInputPerToken > 0 {
-		cachedRate = pricing.CachedInputPerToken
+func usageCost(usage *parallelworks.Usage, pricing ModelPricing) float64 {
+	cached := cachedTokens(usage)
+	written := min(cacheWriteTokens(usage), usage.PromptTokens-cached)
+	cachedRate := cmp.Or(pricing.CachedInputPerToken, pricing.InputPerToken)
+	writeRate := pricing.InputPerToken
+	if pricing.CacheWritePerToken != nil {
+		writeRate = *pricing.CacheWritePerToken
 	}
-	return float64(input-cached)*pricing.InputPerToken + float64(cached)*cachedRate + float64(output)*pricing.OutputPerToken
+	return float64(usage.PromptTokens-cached-written)*pricing.InputPerToken + float64(cached)*cachedRate + float64(written)*writeRate + float64(usage.CompletionTokens)*pricing.OutputPerToken
 }
