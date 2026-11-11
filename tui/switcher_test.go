@@ -80,16 +80,15 @@ func TestSwitcherNarrowRowsKeepTheDescriptionOverTheStats(t *testing.T) {
 }
 
 func TestSwitcherDotColorFollowsTheAgentsState(t *testing.T) {
-	cyan, _ := agentColorStyle("cyan")
 	for _, tc := range []struct {
 		name   string
 		s      agentSession
 		viewed bool
 		want   string
 	}{
-		{"working, in its agent's color", agentSession{taskRunning: true, color: "cyan"}, false, cyan.Render("○")},
-		{"working, with no color of its own", agentSession{taskRunning: true}, false, dimStyle.Render("○")},
-		{"viewed", agentSession{doneAt: time.Unix(1, 0)}, true, successStyle.Render("●")},
+		{"working, not in its agent's color", agentSession{taskRunning: true, color: "cyan"}, false, dimStyle.Render("○")},
+		{"viewed", agentSession{doneAt: time.Unix(1, 0)}, true, dimStyle.Render("●")},
+		{"stopped", agentSession{doneAt: time.Unix(1, 0), stopped: true}, false, errorStyle.Render("○")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := agentDot(&tc.s, tc.viewed, dimStyle); got != tc.want {
@@ -102,14 +101,15 @@ func TestSwitcherDotColorFollowsTheAgentsState(t *testing.T) {
 // Only the viewed row and the one under the caret are drawn at full strength; a dimmed row keeps its dot's color.
 func TestSwitcherDimsRowsNeitherViewedNorSelected(t *testing.T) {
 	ss := finishedChildren(2)
+	ss[1].failed = true
 	w := switcher{focused: true, cursor: 2, anchor: "task-2"}
 	rows := strings.Split(w.view(ss, 0, 80, 40, time.Unix(100, 0), nil), "\n")
 	faint, _, _ := strings.Cut(dimStyle.Render("x"), "x")
 	if !strings.Contains(rows[0], boldStyle.Render("● main")) {
 		t.Errorf("the viewed row isn't bold: %q", rows[0])
 	}
-	if !strings.Contains(rows[1], faint) || !strings.Contains(rows[1], successStyle.Render("○")) {
-		t.Errorf("a row neither viewed nor selected isn't dimmed around its green dot: %q", rows[1])
+	if !strings.Contains(rows[1], faint) || !strings.Contains(rows[1], errorStyle.Render("○")) {
+		t.Errorf("a row neither viewed nor selected isn't dimmed around its red dot: %q", rows[1])
 	}
 	if strings.Contains(rows[2], faint) {
 		t.Errorf("the row under the caret is dimmed: %q", rows[2])
@@ -153,7 +153,7 @@ func TestSwitcherHintNamesWhatXDoes(t *testing.T) {
 		{name: "on a working agent", children: 2, working: true, cursor: 1, want: "enter view · x stop · esc input · ctrl+x stop & clear all"},
 		{name: "on a finished agent", children: 2, cursor: 1, want: "enter view · x dismiss · esc input · ctrl+x stop & clear all"},
 		{name: "on the viewed row", children: 2, cursor: 0, want: "↑/↓ select · esc input · ctrl+x stop & clear all"},
-		{name: "on the summary", children: 5, cursor: 4, want: "enter expand · esc input · ctrl+x stop & clear all"},
+		{name: "on the summary", children: 5, cursor: 4, want: "↓ expand · esc input · ctrl+x stop & clear all"},
 		{name: "in an open fold", children: 5, expanded: true, cursor: 5, want: "enter view · x dismiss · esc collapse · ctrl+x stop & clear all"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -203,33 +203,43 @@ func TestSwitcherFoldsTheOldestFinishers(t *testing.T) {
 	}
 }
 
-// Expanding swaps the folded rows in where the summary stood, moving no other row.
+// ↓ or enter on the summary swaps the folded rows in where it stood, moving no other row.
 func TestSwitcherSummaryRowFoldsAndUnfolds(t *testing.T) {
-	ss := finishedChildren(5)
-	var w switcher
-	w.enter(ss, 0, false)
-	folded := w.rows(ss, 0)
-	moveCaret(t, &w, ss, false, downKey, downKey, downKey, downKey)
-	if w.anchor != summaryAnchor {
-		t.Fatalf("caret on %q, want the summary row", w.anchor)
-	}
+	for _, tc := range []struct {
+		name string
+		key  tea.KeyPressMsg
+	}{
+		{"↓", downKey},
+		{"enter", enterKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ss := finishedChildren(5)
+			var w switcher
+			w.enter(ss, 0, false)
+			folded := w.rows(ss, 0)
+			moveCaret(t, &w, ss, false, downKey, downKey, downKey, downKey)
+			if w.anchor != summaryAnchor {
+				t.Fatalf("caret on %q, want the summary row", w.anchor)
+			}
 
-	moveCaret(t, &w, ss, false, enterKey)
-	want := append(slices.Clone(folded[:4]), switcherRow{session: 1}, switcherRow{session: 2})
-	if rows := w.rows(ss, 0); !slices.Equal(rows, want) {
-		t.Fatalf("expanded rows = %+v, want %+v", rows, want)
-	}
-	if w.anchor != "task-1" {
-		t.Fatalf("anchor %q, want the agent that took the summary's row", w.anchor)
-	}
+			moveCaret(t, &w, ss, false, tc.key)
+			want := append(slices.Clone(folded[:4]), switcherRow{session: 1}, switcherRow{session: 2})
+			if rows := w.rows(ss, 0); !slices.Equal(rows, want) {
+				t.Fatalf("expanded rows = %+v, want %+v", rows, want)
+			}
+			if w.anchor != "task-1" {
+				t.Fatalf("anchor %q, want the agent that took the summary's row", w.anchor)
+			}
 
-	moveCaret(t, &w, ss, false, escKey)
-	if w.expanded || !w.focused {
-		t.Fatalf("first esc: expanded=%v focused=%v, want refolded and still in the list", w.expanded, w.focused)
-	}
-	moveCaret(t, &w, ss, false, escKey)
-	if w.focused {
-		t.Fatal("second esc did not leave the list")
+			moveCaret(t, &w, ss, false, escKey)
+			if w.expanded || !w.focused {
+				t.Fatalf("first esc: expanded=%v focused=%v, want refolded and still in the list", w.expanded, w.focused)
+			}
+			moveCaret(t, &w, ss, false, escKey)
+			if w.focused {
+				t.Fatal("second esc did not leave the list")
+			}
+		})
 	}
 }
 

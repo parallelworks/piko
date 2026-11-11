@@ -239,6 +239,10 @@ func (w *switcher) handleKey(msg tea.KeyPressMsg, sessions []*agentSession, acti
 	// relayout's clamp hasn't seen this keystroke's fold yet, and a stale caret panics on rows.
 	w.cursor = min(max(w.cursor, 0), len(rows)-1)
 	switch {
+	case rows[w.cursor].session < 0 && (key.Matches(msg, switcherKeys.down) || key.Matches(msg, switcherKeys.open)):
+		w.expanded = true
+		// The summary row the anchor named is gone; re-anchor on the agent now in its place.
+		w.setAnchor(w.rows(sessions, active), sessions)
 	case key.Matches(msg, switcherKeys.down):
 		if w.cursor < len(rows)-1 {
 			w.cursor++
@@ -255,12 +259,7 @@ func (w *switcher) handleKey(msg tea.KeyPressMsg, sessions []*agentSession, acti
 			w.leave()
 		}
 	case key.Matches(msg, switcherKeys.open):
-		if rows[w.cursor].session >= 0 {
-			return viewAgentMsg{session: rows[w.cursor].session}, true
-		}
-		w.expanded = true
-		// The summary row the anchor named is gone; re-anchor on the agent now in its place.
-		w.setAnchor(w.rows(sessions, active), sessions)
+		return viewAgentMsg{session: rows[w.cursor].session}, true
 	case key.Matches(msg, switcherKeys.back):
 		// With nothing to refold, the first esc would silently do nothing.
 		if w.expanded && foldable(sessions, active) {
@@ -456,15 +455,8 @@ func agentGlyph(viewed bool) string {
 
 func agentDot(s *agentSession, viewed bool, row lipgloss.Style) string {
 	glyph := agentGlyph(viewed)
-	switch {
-	case s.failed || s.stopped:
+	if s.failed || s.stopped {
 		return errorStyle.Render(glyph)
-	case s.working():
-		if st, ok := agentColorStyle(s.color); ok {
-			return st.Render(glyph)
-		}
-	case !s.doneAt.IsZero():
-		return successStyle.Render(glyph)
 	}
 	return row.Render(glyph)
 }
@@ -488,7 +480,7 @@ func (w switcher) browseHint(sessions []*agentSession, active int) string {
 	var parts []string
 	switch {
 	case r.session < 0:
-		parts = append(parts, "enter expand")
+		parts = append(parts, "↓ expand")
 	case r.session == active:
 		parts = append(parts, "↑/↓ select")
 	default:

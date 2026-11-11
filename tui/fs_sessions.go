@@ -47,7 +47,7 @@ type agentSession struct {
 	// pausedGoal: this window's stop paused the goal, which the line ending the turn names.
 	pausedGoal bool
 
-	color       string        // agent-type display color for the switcher dot
+	color       string        // agent-type display color
 	agentType   string        // custom agent type the child runs as; empty for plain Task children
 	started     time.Time     // when the child's current delegated task began
 	doneAt      time.Time     // when its last run ended, so the fold keeps the newest finishers listed

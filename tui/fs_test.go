@@ -4614,7 +4614,7 @@ func TestFSBackgroundSubagentLifecycle(t *testing.T) {
 
 	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-8", Summary: "5 tool uses"})
 	m = next.(FSModel)
-	if s.taskRunning || !strings.Contains(agentRowOf(t, m, "long scan"), successStyle.Render("○")) {
+	if s.taskRunning || !strings.Contains(agentRowOf(t, m, "long scan"), dimStyle.Render("○")) {
 		t.Error("background end not applied to the session")
 	}
 	next, _ = m.Update(deliveredMsg("task-8", "long scan", "completed", "Scanned 40 files."))
@@ -5610,8 +5610,8 @@ func TestATaskThatFinishesDespiteAStopReadsDone(t *testing.T) {
 	m.stopSession(1)
 	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "2 tool uses"})
 	m = next.(FSModel)
-	if row := agentRowOf(t, m, "scan"); !strings.Contains(row, successStyle.Render("○")) {
-		t.Errorf("row = %q, want a green dot once the daemon says the task finished", row)
+	if row := agentRowOf(t, m, "scan"); !strings.Contains(row, dimStyle.Render("○")) {
+		t.Errorf("row = %q, want a plain dot, not a stop's red, once the daemon says the task finished", row)
 	}
 }
 
@@ -5658,8 +5658,8 @@ func TestFSSubagentFailureUsesFailedLabels(t *testing.T) {
 	}
 	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "2 tool uses"})
 	m = next.(FSModel)
-	if row := agentRowOf(t, m, "audit"); !strings.Contains(row, successStyle.Render("○")) {
-		t.Fatalf("a successful rerun's dot isn't green: %q", row)
+	if row := agentRowOf(t, m, "audit"); !strings.Contains(row, dimStyle.Render("○")) {
+		t.Fatalf("a successful rerun's dot isn't plain again: %q", row)
 	}
 	if n := failureNotices(m.sessionByID["task-1"]); n != 1 {
 		t.Fatalf("failure notices after a successful rerun = %d, want the original 1", n)
