@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +18,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/settings"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
 func worktreeTestAgent(t *testing.T, mode permissions.Mode, confirm ConfirmFunc) (*Agent, string) {
@@ -599,6 +603,46 @@ func TestRestoreWorktreeReturnsToWhereTheSessionWorked(t *testing.T) {
 	}
 	if notice := b.TakeWorktreeNotice(); notice != "" {
 		t.Errorf("the notice came back: %q", notice)
+	}
+}
+
+func TestATurnLeavesAWorktreeDeletedSinceTheLastTurn(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Done\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	repo := canonicalizePath(t.TempDir())
+	gitInit(t, repo)
+	a := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "test", Workspace: repo, SessionId: NewSessionId(), Mode: permissions.ModeAcceptEdits, DisableTools: true})
+	a.modelMetadataLoaded = true
+	suppressAutoName(a)
+	if _, err := a.enterWorktree(t.Context(), "deleted", ""); err != nil {
+		t.Fatal(err)
+	}
+	root := a.worktreeRecord().Root
+	runGit(t, repo, "worktree", "remove", "--force", root)
+
+	var notices []string
+	for event := range a.RunTurnStreaming(t.Context(), "continue") {
+		if e, ok := event.(AgentStreamEvent); ok && e.Type == "notice" {
+			notices = append(notices, e.Content)
+		}
+	}
+	if a.cwd() != repo || a.worktreeRecord() != nil || a.isolation() != nil {
+		t.Errorf("the turn ran in %s, want %s", a.cwd(), repo)
+	}
+	if want := missingWorktreeNotice(root, repo); !slices.Contains(notices, want) {
+		t.Errorf("notices = %q, want %q", notices, want)
+	}
+	a.updateSessionHeader(func(s *Session) {
+		if s.Worktree != nil {
+			t.Errorf("the header still records the deleted worktree %+v", s.Worktree)
+		}
+	})
+	if notice := a.leaveMissingWorktree(t.Context()); notice != "" {
+		t.Errorf("a session already out of the worktree left it again: %q", notice)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -272,6 +273,12 @@ func command(ctx context.Context, cfg Config, args ...string) (*exec.Cmd, error)
 	if err := cfg.allowed(ctx); err != nil {
 		return nil, err
 	}
+	// procgroup's SysProcAttr skips os/exec's own check, which leaves a missing directory reported as a missing binary.
+	if cfg.Workspace != "" {
+		if _, err := os.Stat(cfg.Workspace); errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("Claude Code can't start in %s, which no longer exists", cfg.Workspace)
+		}
+	}
 	cmd := exec.CommandContext(ctx, executable(cfg.Binary), args...)
 	cmd.Dir, cmd.Env = cfg.Workspace, environment(cfg)
 	procgroup.Set(cmd)
@@ -429,6 +436,9 @@ func subscriptionStatus(parent context.Context, cfg Config) (AuthStatus, error) 
 		}
 		if ctx.Err() != nil {
 			return status, classedError{fmt.Errorf("Claude Code did not report its sign-in status within %s; try again", subscriptionStatusTimeout), ErrTimedOut}
+		}
+		if cmd.Process == nil {
+			return status, fmt.Errorf("read Claude Code authentication status: %w", runErr)
 		}
 	}
 	if err := json.Unmarshal(out.Bytes(), &status); err != nil {

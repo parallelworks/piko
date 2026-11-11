@@ -689,7 +689,7 @@ func (a *Agent) restoreWorktree(ctx context.Context, rec *SessionWorktree) {
 	if rec != nil {
 		switch {
 		case !isDirectory(rec.Dir):
-			a.worktreeNotice = fmt.Sprintf("Your worktree %s no longer exists, so the session continues in %s.", rec.Root, a.workspace)
+			a.worktreeNotice = missingWorktreeNotice(rec.Root, a.workspace)
 		case !rec.Hook && !slices.Contains(listWorktrees(ctx, a.workspace), canonicalizePath(rec.Root)):
 			a.worktreeNotice = fmt.Sprintf("%s is no longer a worktree of the repository at %s, so the session continues there instead.", rec.Root, a.workspace)
 		default:
@@ -701,6 +701,23 @@ func (a *Agent) restoreWorktree(ctx context.Context, rec *SessionWorktree) {
 	}
 	a.worktree.Store(next)
 	a.followWorktree(ctx)
+}
+
+func missingWorktreeNotice(root, workspace string) string {
+	return fmt.Sprintf("Your worktree %s no longer exists, so the session continues in %s.", root, workspace)
+}
+
+// leaveMissingWorktree returns the agent to where it started when the worktree it works in was deleted since its last
+// turn, with what to tell the user, or "" when it still works where it did.
+func (a *Agent) leaveMissingWorktree(ctx context.Context) string {
+	a.worktreeMu.Lock()
+	defer a.worktreeMu.Unlock()
+	wt := a.worktree.Load()
+	if wt == nil || isDirectory(wt.Dir) {
+		return ""
+	}
+	a.switchWorktree(ctx, nil)
+	return missingWorktreeNotice(wt.Root, a.workspace)
 }
 
 // WorktreeState is the session's worktree with what removing it would delete.

@@ -2000,6 +2000,9 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 	if a.depth == 0 {
 		defer a.checkpoints.end()
 	}
+	if notice := a.leaveMissingWorktree(ctx); notice != "" {
+		emit.notice(notice)
+	}
 	for {
 		run := a.runPlatformTurn
 		if serverapi.IsClaudeModel(a.Model()) {

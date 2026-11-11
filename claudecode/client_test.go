@@ -396,6 +396,29 @@ func TestSubscriptionStatusTimeoutSaysWhatTimedOut(t *testing.T) {
 	}
 }
 
+func TestClaudeCodeInADeletedDirectorySaysTheDirectoryIsGone(t *testing.T) {
+	cfg := fakeConfig(t, "success")
+	cfg.Workspace = filepath.Join(t.TempDir(), "deleted")
+	_, statusErr := SubscriptionStatus(t.Context(), cfg)
+	runErr := runCLI(t.Context(), cfg, "hello", func(Event) error { return nil })
+	for _, err := range []error{statusErr, runErr} {
+		if err == nil || !strings.Contains(err.Error(), cfg.Workspace+", which no longer exists") {
+			t.Errorf("error=%v, want one saying %s no longer exists", err, cfg.Workspace)
+		}
+	}
+}
+
+func TestSubscriptionStatusOfAClaudeThatCannotStartSaysOnlyWhy(t *testing.T) {
+	cfg := fakeConfig(t, "success")
+	if err := os.Chmod(cfg.Binary, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := SubscriptionStatus(t.Context(), cfg)
+	if err == nil || !errors.Is(err, os.ErrPermission) || strings.Contains(err.Error(), "JSON") {
+		t.Fatalf("error=%v, want only the failed start", err)
+	}
+}
+
 func TestRunCLI(t *testing.T) {
 	for _, scenario := range []string{"success", "resume", "api-key", "no-hook", "malformed", "oversized", "exit", "missing-result", "error"} {
 		t.Run(scenario, func(t *testing.T) {
