@@ -106,6 +106,8 @@ type eventPump struct {
 	donech chan struct{}
 	// opened holds the feed until start, so a window can show the session before its traffic arrives.
 	opened chan struct{}
+	// wake cuts a failed dial's backoff short.
+	wake chan struct{}
 
 	mu sync.Mutex
 	// id is the session the feed redials, which a /clear moves.
@@ -132,6 +134,7 @@ func newEventPump(r *ClientRunner, id string, after int64) *eventPump {
 		cancel:    cancel,
 		donech:    make(chan struct{}),
 		opened:    make(chan struct{}),
+		wake:      make(chan struct{}, 1),
 		cursor:    after,
 		turns:     map[string]*boundTurn{},
 		approvals: map[string]*clientApproval{},
@@ -211,6 +214,7 @@ func (p *eventPump) run(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
+			case <-p.wake:
 			case <-time.After(backoff):
 			}
 			backoff = min(backoff*2, 5*time.Second)
@@ -227,6 +231,14 @@ func (p *eventPump) run(ctx context.Context) {
 		}
 		closeOnCancel()
 		_ = conn.Close()
+	}
+}
+
+// redial retries a feed waiting out its backoff now, as a daemon that just started can serve it.
+func (p *eventPump) redial() {
+	select {
+	case p.wake <- struct{}{}:
+	default:
 	}
 }
 

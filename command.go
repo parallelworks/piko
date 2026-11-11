@@ -1176,6 +1176,9 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 	}
 	runner.bypassLaunch = spec.bypassCycle
 	runner.bypassCycle = runner.bypassCycle || spec.bypassCycle || inBypass
+	if spec.resource == "" {
+		runner.startDaemon = ensureDaemon
+	}
 	runner.mu.Unlock()
 
 	sessionWorkspace, untrusted := spec.workspace, false

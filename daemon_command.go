@@ -568,6 +568,12 @@ func daemonUnreachable(err error) bool {
 	return !errors.Is(err, fs.ErrPermission)
 }
 
+// daemonGone reports a connect that found no daemon, never a request it may have taken before failing.
+func daemonGone(err error) bool {
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "dial" && daemonUnreachable(err)
+}
+
 // daemonRunArgs runs the daemon. The root command's --context and
 // --platform-host land in process-global overrides, not the environment, so
 // the re-exec must carry them or the daemon silently resolves credentials

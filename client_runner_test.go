@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -36,6 +38,7 @@ import (
 // backend, and dials it the way a runner would dial the daemon socket.
 type clientTestRig struct {
 	server         *appServer
+	httpServer     *httptest.Server
 	claudeDisabled *atomic.Bool
 	dial           DaemonDialer
 	sdk            *parallelworks.Client
@@ -72,6 +75,7 @@ func newClientTestRigWithModel(t *testing.T, modelURL string, opts ...parallelwo
 	dial := srv.Client().Transport.(*http.Transport).DialContext
 	return &clientTestRig{
 		server:         s,
+		httpServer:     srv,
 		claudeDisabled: disabled,
 		dial: func(ctx context.Context) (net.Conn, error) {
 			return dial(ctx, "tcp", "daemon")
@@ -777,6 +781,71 @@ func TestClientRunnerResumeSwitchesSessions(t *testing.T) {
 	}
 	if hist := runner.ConversationHistory(); len(hist) != 0 {
 		t.Fatalf("fresh session history = %+v", hist)
+	}
+}
+
+var noDaemonSocket = &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", syscall.ENOENT)}
+
+// A window whose daemon stopped under it starts one for its next message, which runs and streams there.
+func TestClientRunnerStartsAStoppedDaemonForAMessage(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	var daemon atomic.Pointer[DaemonDialer]
+	daemon.Store(&rig.dial)
+	dial := func(ctx context.Context) (net.Conn, error) {
+		if d := daemon.Load(); d != nil {
+			return (*d)(ctx)
+		}
+		return nil, noDaemonSocket
+	}
+	runner, _, err := NewClientRunner(t.Context(), dial, rig.sdk, id, rig.ws, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(runner.Close)
+	var starts atomic.Int32
+	runner.startDaemon = func(context.Context) error {
+		starts.Add(1)
+		restarted := newAppServer(t.Context(), rig.sdk, "test")
+		t.Cleanup(func() { restarted.shutdownAll("other") })
+		transport := httptest.NewTestServer(t, restarted.handler()).Client().Transport.(*http.Transport)
+		next := DaemonDialer(func(ctx context.Context) (net.Conn, error) { return transport.DialContext(ctx, "tcp", "daemon") })
+		daemon.Store(&next)
+		return nil
+	}
+
+	daemon.Store(nil)
+	rig.server.shutdownAll("other")
+	rig.httpServer.Close()
+
+	chunks, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "continue", nil))
+	if strings.Join(chunks, "") != "answer" || done == nil {
+		t.Fatalf("turn after the restart = %q, done %+v; want it streamed to the end", strings.Join(chunks, ""), done)
+	}
+	if n := starts.Load(); n != 1 {
+		t.Fatalf("daemon starts = %d, want 1", n)
+	}
+	if notice := awaitUI[tui.AmbientNoticeMsg](t, runner); !strings.Contains(notice.Text, "started again") {
+		t.Fatalf("notice = %q, want one saying the daemon was started again", notice.Text)
+	}
+}
+
+// Only a connect that found nothing restarts the daemon: one that failed mid-request may have delivered the message.
+func TestDaemonGoneOnlyForAConnectThatFoundNoDaemon(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"no socket", &url.Error{Op: "Post", URL: "http://daemon/v1/sessions/x/messages", Err: noDaemonSocket}, true},
+		{"refused", &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}, true},
+		{"reset mid-request", &net.OpError{Op: "read", Net: "unix", Err: os.NewSyscallError("read", syscall.ECONNRESET)}, false},
+		{"answered", &daemonAPIError{Status: http.StatusNotFound}, false},
+		{"none", nil, false},
+	} {
+		if got := daemonGone(tc.err); got != tc.want {
+			t.Errorf("%s: daemonGone(%v) = %t, want %t", tc.name, tc.err, got, tc.want)
+		}
 	}
 }
 

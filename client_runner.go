@@ -34,6 +34,8 @@ type ClientRunner struct {
 	// files live on the daemon's host, not this machine.
 	remote    bool
 	workspace string
+	// startDaemon starts the daemon this window dials when it is gone; nil where this machine can't, as under attach.
+	startDaemon func(context.Context) error
 	// bypassCycle puts bypass-permissions in the shift+tab cycle.
 	bypassCycle bool
 	// bypassLaunch is pw code started with --dangerously-skip-permissions, which keeps bypass in every session's cycle.
@@ -388,7 +390,7 @@ func (r *ClientRunner) cachedPalette() *serverapi.Palette {
 
 func (r *ClientRunner) RunTurnStreaming(ctx context.Context, prompt string, pastes []serverapi.PasteRef, images ...tui.ImageAttachment) <-chan any {
 	ch := make(chan any, 256)
-	if err := r.ensureSession(); err != nil {
+	if err := r.withDaemon(ctx, r.ensureSession); err != nil {
 		ch <- wireEvent{serverapi.StreamEvent{Type: "error", Content: err.Error()}}
 		close(ch)
 		return ch
@@ -398,7 +400,12 @@ func (r *ClientRunner) RunTurnStreaming(ctx context.Context, prompt string, past
 	r.mu.Unlock()
 	pump.beginSubmit()
 	session := r.currentSession()
-	resp, err := r.conn.sendMessage(ctx, session, serverapi.MessageRequest{Text: prompt, Images: imageRefs(images), Pastes: r.wirePastes(pastes)})
+	message := serverapi.MessageRequest{Text: prompt, Images: imageRefs(images), Pastes: r.wirePastes(pastes)}
+	var resp *serverapi.MessageResponse
+	err := r.withDaemon(ctx, func() (err error) {
+		resp, err = r.conn.sendMessage(ctx, session, message)
+		return err
+	})
 	if err != nil {
 		pump.abortSubmit()
 		ch <- wireEvent{serverapi.StreamEvent{Type: "error", Content: err.Error()}}
@@ -410,6 +417,25 @@ func (r *ClientRunner) RunTurnStreaming(ctx context.Context, prompt string, past
 	// watches it, so relay the cancellation to the daemon.
 	go r.relayInterrupt(ctx, session, "", resp.TurnId, resp.Queued)
 	return ch
+}
+
+// withDaemon runs call, and again after starting the daemon if call found it gone, so a window outlives the daemon it opened on.
+func (r *ClientRunner) withDaemon(ctx context.Context, call func() error) error {
+	err := call()
+	if r.startDaemon == nil || !daemonGone(err) {
+		return err
+	}
+	if err := r.startDaemon(ctx); err != nil {
+		return fmt.Errorf("the pw code daemon stopped and could not be started again: %w", err)
+	}
+	r.sendUI(tui.AmbientNoticeMsg{Text: "The pw code daemon had stopped, so it was started again."})
+	r.mu.Lock()
+	pump := r.pump
+	r.mu.Unlock()
+	if pump != nil {
+		pump.redial()
+	}
+	return call()
 }
 
 // relayInterrupt turns a cancelled turn context into the daemon interrupt (or
