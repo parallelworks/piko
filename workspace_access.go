@@ -35,6 +35,9 @@ const (
 	protectedConfigDenied   = "editing a pw code configuration file"
 	protectedMetadataReason = "edits repository metadata"
 	protectedMetadataDenied = "editing repository metadata"
+	// Inline code is read as text, so these say only what it names; unlike the reasons above, the reviewer may answer them on a remote turn.
+	protectedConfigCodeReason   = "runs inline code naming a pw code configuration file"
+	protectedMetadataCodeReason = "runs inline code naming repository metadata"
 )
 
 type accessKind uint8
@@ -358,17 +361,29 @@ var (
 
 // namesProtectedConfig reads command as bash does and answers why it may touch pw code's configuration; "" when it doesn't.
 func namesProtectedConfig(command, workspace, workdir string) string {
-	read := shellPaths(command, workdir, nil).withoutPrograms()
-	for _, protected := range []struct {
-		roots, exempt []string
-		reason        string
-	}{{protectedConfigRoots(workspace), protectedConfigExempt(workspace), protectedConfigReason}, {protectedMetadataRoots(workspace), nil, protectedMetadataReason}} {
-		if namesRoot(read, workdir, protected.roots, protected.exempt...) {
+	read := shellPaths(command, workdir, nil)
+	protections := []struct {
+		roots, exempt      []string
+		reason, codeReason string
+	}{
+		{protectedConfigRoots(workspace), protectedConfigExempt(workspace), protectedConfigReason, protectedConfigCodeReason},
+		{protectedMetadataRoots(workspace), nil, protectedMetadataReason, protectedMetadataCodeReason},
+	}
+	words := read.without(read.programs, read.inlineCode)
+	for _, protected := range protections {
+		if namesRoot(words, workdir, protected.roots, protected.exempt...) {
 			return protected.reason
 		}
 	}
+	// Ahead of inline code, whose reason a reviewer may answer: a word the guard couldn't read may name more than the code does.
 	if !read.complete {
 		return uncheckedPathsReason
+	}
+	code := read.without(read.programs)
+	for _, protected := range protections {
+		if namesRoot(code, workdir, protected.roots, protected.exempt...) {
+			return protected.codeReason
+		}
 	}
 	return ""
 }
@@ -497,8 +512,10 @@ func (e *shellEnv) Set(name string, vr expand.Variable) error {
 // shellReading is what the guard reads from a command.
 type shellReading struct {
 	named, globs []string
-	// programs index the entries of named that a call only runs, in ascending order.
+	// programs index the entries of named that a call only runs.
 	programs []int
+	// inlineCode index the entries of named read as text from an interpreter's code.
+	inlineCode []int
 	// dirs are where a relative path may resolve: the workdir first, then each directory the command changes to.
 	dirs []string
 	// gitDirs are where a git call is pointed with -C, --git-dir, --work-tree, GIT_DIR or GIT_WORK_TREE.
@@ -514,14 +531,19 @@ type shellReading struct {
 	complete    bool
 }
 
-// withoutPrograms leaves out the files the command only runs, for a guard on what it changes; a deny rule covers running a file too, so it reads them all.
-func (r shellReading) withoutPrograms() shellReading {
-	r.named = slices.Clone(r.named)
-	for _, at := range slices.Backward(r.programs) {
-		if at < len(r.named) {
-			r.named = slices.Delete(r.named, at, at+1)
+// without leaves out the entries of named at these indexes, for a guard on what the command changes; a deny rule covers running a file too, so it reads them all.
+func (r shellReading) without(indexes ...[]int) shellReading {
+	drop := map[int]bool{}
+	for _, at := range slices.Concat(indexes...) {
+		drop[at] = true
+	}
+	var kept []string
+	for i, path := range r.named {
+		if !drop[i] {
+			kept = append(kept, path)
 		}
 	}
+	r.named = kept
 	return r
 }
 
@@ -748,7 +770,10 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 			}
 		}
 		for _, code := range interpreterCode(args) {
-			read.named = append(read.named, splitShellOperators(code)...)
+			for _, token := range splitShellOperators(code) {
+				read.inlineCode = append(read.inlineCode, len(read.named))
+				read.named = append(read.named, token)
+			}
 		}
 		if len(read.named) > maxPathFields {
 			read.named, read.complete = read.named[:maxPathFields], false

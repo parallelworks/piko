@@ -241,22 +241,8 @@ func TestSkillScriptIsReviewedInAutoMode(t *testing.T) {
 			engine := permissions.NewEngine(c.from, nil)
 			engine.SetRemoteCeiling(permissions.ModeBypass)
 			engine.SetRemoteTurn(c.remote)
-			var reviewed, prompted []string
-			tool := &BashTool{
-				workspace: ws,
-				engine:    engine,
-				review: &autoReviewer{engine: engine, review: func(_ context.Context, req reviewRequest) reviewVerdict {
-					reviewed = append(reviewed, req.Reason)
-					return reviewVerdict{allowed: true}
-				}},
-				ConfirmDangerous: func(_ context.Context, _, _, reason string) ConfirmResult {
-					prompted = append(prompted, reason)
-					return ConfirmResult{}
-				},
-			}
 			engine.SetMode(c.to)
-			raw, _ := json.Marshal(bashArgs{Command: c.command})
-			_, _ = tool.Execute(t.Context(), raw)
+			reviewed, prompted := bashAnswers(t, ws, engine, c.command)
 
 			answered := reviewed
 			if c.byPerson {
@@ -274,6 +260,104 @@ func TestSkillScriptIsReviewedInAutoMode(t *testing.T) {
 				t.Fatalf("reason %q, config reason = %v, want %v", answered[0], got, c.configReason)
 			}
 		})
+	}
+}
+
+// bashAnswers says why the reviewer and a person were each asked about command; both decline, so it never runs.
+func bashAnswers(t *testing.T, ws string, engine *permissions.Engine, command string) (reviewed, prompted []string) {
+	t.Helper()
+	tool := &BashTool{
+		workspace: ws,
+		engine:    engine,
+		review: &autoReviewer{engine: engine, review: func(_ context.Context, req reviewRequest) reviewVerdict {
+			reviewed = append(reviewed, req.Reason)
+			return reviewVerdict{}
+		}},
+		ConfirmDangerous: func(_ context.Context, _, _, reason string) ConfirmResult {
+			prompted = append(prompted, reason)
+			return ConfirmResult{}
+		},
+	}
+	raw, _ := json.Marshal(bashArgs{Command: command})
+	_, _ = tool.Execute(t.Context(), raw)
+	return reviewed, prompted
+}
+
+// Inline code is read as text, so a path in it may be a string the code only
+// compares; the same path named as a word of the command is read as any other.
+func TestInlineCodeOnlyNamesConfig(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	if err := os.Mkdir(filepath.Join(ws, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for command, want := range map[string]string{
+		`python3 -c 'print(p.endswith(".git"))'`:         protectedMetadataCodeReason,
+		`python3 -c "open('.mcp.json','w').write('{}')"`: protectedConfigCodeReason,
+		`perl -e 'open(F, ">.mcp.json")'`:                protectedConfigCodeReason,
+		`bash -c "python3 -c 'print(\".git\")'"`:         protectedMetadataCodeReason,
+		`python3 -c 'print(1)'`:                          "",
+		`python3 -c 'print(1)' .mcp.json`:                protectedConfigReason,
+		"python3 ~/.agents/skills/a/run.py":              protectedConfigReason,
+		`python3 -c 'print(1)' > .git/config`:            protectedMetadataReason,
+		"perl -pi -e s/a/b/ .mcp.json":                   protectedConfigReason,
+		"sed -i s/a/b/ .git/config":                      protectedMetadataReason,
+		// A word of the command decides, whichever path the code names.
+		`python3 -c 'print(".mcp.json")'; echo x > .git/config`: protectedMetadataReason,
+		`python3 -c 'print(".git")'; echo x > .mcp.json`:        protectedConfigReason,
+		// A word the guard can't read could name anything, so the code can't answer for it.
+		`python3 -c 'print(".git")'; echo x > notes${x@Q}.txt`: uncheckedPathsReason,
+	} {
+		if got := namesProtectedConfig(command, ws, ws); got != want {
+			t.Errorf("namesProtectedConfig(%q) = %q, want %q", command, got, want)
+		}
+	}
+}
+
+// The reviewer reads the code, so it answers on a web turn in auto mode. A
+// person still answers a word of the command naming the path, and any mode
+// without a reviewer, and no allow rule lifts the confirmation.
+func TestInlineCodeIsReviewedOnAWebTurn(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	if err := os.Mkdir(filepath.Join(ws, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	compare := `python3 -c 'print(p.endswith(".git"))'`
+	for _, c := range []struct {
+		name, command string
+		mode          permissions.Mode
+		remote        bool
+		rules         []string
+		byPerson      bool
+		reason        string
+	}{
+		{name: "web turn in auto", command: compare, mode: permissions.ModeAuto, remote: true, reason: protectedMetadataCodeReason},
+		{name: "web turn, code that writes", command: `python3 -c 'open(".git/hooks/pre-commit","w")'`, mode: permissions.ModeAuto, remote: true, reason: protectedMetadataCodeReason},
+		{name: "local turn in auto", command: compare, mode: permissions.ModeAuto, reason: protectedMetadataCodeReason},
+		{name: "web turn, path outside the code", command: `python3 -c 'print(1)' > .git/config`, mode: permissions.ModeAuto, remote: true, byPerson: true, reason: protectedMetadataReason},
+		{name: "web turn in accept-edits", command: compare, mode: permissions.ModeAcceptEdits, remote: true, byPerson: true, reason: protectedMetadataCodeReason},
+		{name: "allow rule", command: compare, mode: permissions.ModeAcceptEdits, rules: []string{"Bash(python3:*)"}, byPerson: true, reason: protectedMetadataCodeReason},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			engine := permissions.NewEngine(c.mode, permissions.NewAllowlist(c.rules))
+			engine.SetRemoteCeiling(permissions.ModeBypass)
+			engine.SetRemoteTurn(c.remote)
+			reviewed, prompted := bashAnswers(t, ws, engine, c.command)
+
+			answered, other := reviewed, prompted
+			if c.byPerson {
+				answered, other = prompted, reviewed
+			}
+			if len(other) != 0 || len(answered) != 1 || answered[0] != c.reason {
+				t.Fatalf("reviewer %q, person %q; want only one, for %q", reviewed, prompted, c.reason)
+			}
+		})
+	}
+	for _, reason := range []string{protectedConfigCodeReason, protectedMetadataCodeReason} {
+		if permissions.RuleConfirmReason(reason) {
+			t.Errorf("%q offers a standing rule", reason)
+		}
 	}
 }
 
