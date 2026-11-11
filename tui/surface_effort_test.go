@@ -75,6 +75,48 @@ func TestEffortIndex(t *testing.T) {
 	}
 }
 
+func TestStepEffort(t *testing.T) {
+	svc := &stubModels{effort: "low", supported: []string{"low", "medium", "high"}}
+	for _, tc := range []struct {
+		delta   int
+		want    string
+		changed bool
+	}{
+		{1, "medium", true},
+		{1, "high", true},
+		{1, "high", false},
+		{-1, "medium", true},
+		{-1, "low", true},
+		{-1, "", true},
+		{-1, "", false},
+	} {
+		level, changed := stepEffort(svc, tc.delta)
+		if level.Value != tc.want || changed != tc.changed || svc.effort != tc.want {
+			t.Fatalf("step %+d: got (%q, %v) with effort %q, want (%q, %v)", tc.delta, level.Value, changed, svc.effort, tc.want, tc.changed)
+		}
+		if changed && svc.savedEffort != tc.want {
+			t.Errorf("step %+d: saved %q, want %q", tc.delta, svc.savedEffort, tc.want)
+		}
+	}
+
+	// A level the model doesn't offer is a stop until stepped off, as on the slider.
+	svc = &stubModels{effort: "max", supported: []string{"low", "medium"}}
+	if level, _ := stepEffort(svc, -1); level.Value != "medium" {
+		t.Errorf("down from an unoffered max = %q, want medium", level.Value)
+	}
+	if level, changed := stepEffort(svc, 1); level.Value != "medium" || changed {
+		t.Errorf("up from medium once max is left = (%q, %v), want medium unchanged", level.Value, changed)
+	}
+
+	// A level outside the vocabulary sits on the default stop without being it, so either key moves off it.
+	for delta, want := range map[int]string{-1: "", 1: "low"} {
+		svc = &stubModels{effort: "turbo", supported: []string{"low", "medium"}}
+		if level, moved := stepEffort(svc, delta); level.Value != want || !moved || svc.effort != want {
+			t.Errorf("step %+d from an unknown level = (%q, %v) with effort %q, want %q", delta, level.Value, moved, svc.effort, want)
+		}
+	}
+}
+
 func TestEffortSliderRowsMarkerTracksSelection(t *testing.T) {
 	levels := EffortSliderLevels(nil)
 	for cursor := range levels {

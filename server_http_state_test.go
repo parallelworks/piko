@@ -57,6 +57,27 @@ func TestTurnSettingsWaitForTheRunningTurnToEnd(t *testing.T) {
 	}
 }
 
+// A client steps effort on from the state, so a mid-turn change shows there before the turn ends.
+func TestStateReportsTheHeldEffort(t *testing.T) {
+	ls := newSettingsTestSession(t)
+	ls.agent.SetEffort("low")
+	startTestTurn(ls)
+	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Effort: new("high")}, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := ls.agent.Effort(); got != "low" {
+		t.Fatalf("running turn's effort = %q, want low until the turn ends", got)
+	}
+	if got := ls.maybeEmitState().Effort; got != "high" {
+		t.Fatalf("state effort mid-turn = %q, want the held high", got)
+	}
+
+	ls.finishTurn()
+	if got := ls.maybeEmitState().Effort; got != "high" {
+		t.Fatalf("state effort after the turn = %q, want high", got)
+	}
+}
+
 func TestHeldTurnSettingsApplyBeforeTheNextTurnRuns(t *testing.T) {
 	ls := newSettingsTestSession(t)
 	startTestTurn(ls)

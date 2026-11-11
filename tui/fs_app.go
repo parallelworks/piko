@@ -79,8 +79,8 @@ type FSModel struct {
 	pendingEcho *unreadPrompt
 
 	mouseOn     bool
-	mouseClicks bool // clicks/hover/drag act on the UI; off = wheel-only
-	copyNote    string
+	mouseClicks bool   // clicks/hover/drag act on the UI; off = wheel-only
+	keyNote     string // a copy's or a key's result on the mode line, cleared by the next key
 	// Set by relayout for footer drags: inputBoxTop is the input's top-rule screen row, or -1.
 	inputBoxTop          int
 	inputBoxLines        int
@@ -355,6 +355,17 @@ func (m FSModel) rootWaitingAtUsageLimit() bool {
 	return root.turnInFlight() && root.waitingForUsageLimit
 }
 
+// settingTakesEffect says when a model, effort or allocation just set reaches the root's turn.
+func (m FSModel) settingTakesEffect() string {
+	switch {
+	case m.rootWaitingAtUsageLimit():
+		return " (applies now)"
+	case m.sessions[0].turnInFlight():
+		return " (applies to the next turn)"
+	}
+	return ""
+}
+
 func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
@@ -387,10 +398,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case clipboardCopyMsg:
 		if msg.err == nil {
-			m.copyNote = fmt.Sprintf("copied %d chars", len([]rune(msg.text)))
+			m.keyNote = fmt.Sprintf("copied %d chars", len([]rune(msg.text)))
 			return m, nil
 		}
-		m.copyNote = fmt.Sprintf("copy requested for %d chars (terminal fallback)", len([]rune(msg.text)))
+		m.keyNote = fmt.Sprintf("copy requested for %d chars (terminal fallback)", len([]rune(msg.text)))
 		return m, setClipboard(msg.text)
 
 	case rewindIntentMsg:
@@ -1285,15 +1296,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case settingMsg:
-		text := msg.text
-		switch {
-		case m.rootWaitingAtUsageLimit():
-			// A turn waiting out a usage limit takes the setting over at once.
-			text += " (applies now)"
-		case m.sessions[0].turnInFlight():
-			text += " (applies to the next turn)"
-		}
-		return m.update(noticeMsg{text: text, style: dimStyle})
+		return m.update(noticeMsg{text: msg.text + m.settingTakesEffect(), style: dimStyle})
 
 	case claudeUseFailedMsg:
 		// The panel opens on the account, one key from signing in to it or picking another.

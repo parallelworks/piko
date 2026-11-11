@@ -105,11 +105,23 @@ func (e *effortSurface) handleKey(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) 
 		return surfaceResult{}, e.armWave()
 	case key.Matches(msg, effortKeys.confirm):
 		level := e.levels[e.cursor]
-		e.svc.SetEffort(level.Value)
 		e.svc.SaveEffortPreference(level.Value)
 		return surfaceResult{close: true, intent: settingMsg{text: "Effort set to " + level.Label}}, nil
 	}
 	return surfaceResult{}, nil
+}
+
+// stepEffort moves effort one stop along the /effort slider and saves it; moved is false when it was already there.
+func stepEffort(svc ModelService, delta int) (level EffortLevel, moved bool) {
+	current := svc.Effort()
+	levels := effortLevelsFor(current, svc.SupportedEfforts())
+	level = levels[min(max(effortIndex(current, levels)+delta, 0), len(levels)-1)]
+	// Compared by value, as a level outside the vocabulary sits on the default stop without being it.
+	if level.Value == current {
+		return level, false
+	}
+	svc.SaveEffortPreference(level.Value)
+	return level, true
 }
 
 var (

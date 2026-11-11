@@ -2202,7 +2202,7 @@ func (ls *liveSession) turnResult(done AgentStreamEvent) *serverapi.TurnResult {
 }
 
 // stateSnapshot assembles the control-surface snapshot from the hosted agent.
-// It takes agent locks only, never ls.mu.
+// It takes ls.mu only briefly, to read a held effort, never across an agent call.
 func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 	agent := ls.agent
 	input, output := agent.UsageTokens()
@@ -2213,7 +2213,7 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		Name:                 name,
 		AutoName:             autoName,
 		Model:                agent.Model(),
-		Effort:               agent.Effort(),
+		Effort:               agent.nextEffort(),
 		Allocation:           agent.Allocation(),
 		EffectiveAllocation:  agent.EffectiveAllocation(),
 		PermissionMode:       agent.PermissionModeString(),

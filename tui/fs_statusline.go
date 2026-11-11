@@ -79,8 +79,8 @@ func (m FSModel) permissionLine() string {
 		cycle = ""
 		extras += dimStyle.Render(" · " + hint)
 	}
-	if m.copyNote != "" {
-		extras += dimStyle.Render(" · " + m.copyNote)
+	if m.keyNote != "" {
+		extras += dimStyle.Render(" · " + m.keyNote)
 	}
 	// The key hint rides on the right; narrowing drops the cycle hint before it, then it.
 	hint := m.statusHint()

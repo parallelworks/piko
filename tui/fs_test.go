@@ -1194,8 +1194,8 @@ func TestFSDragSelectCopy(t *testing.T) {
 	if captured != "hello" {
 		t.Errorf("copied %q, want %q", captured, "hello")
 	}
-	if m.copyNote != "copied 5 chars" {
-		t.Errorf("copyNote = %q, want %q", m.copyNote, "copied 5 chars")
+	if m.keyNote != "copied 5 chars" {
+		t.Errorf("keyNote = %q, want %q", m.keyNote, "copied 5 chars")
 	}
 }
 
@@ -1236,8 +1236,8 @@ func TestFSInputDragSelectCopy(t *testing.T) {
 	if captured != "fix" {
 		t.Errorf("copied %q, want %q", captured, "fix")
 	}
-	if m.copyNote != "copied 3 chars" {
-		t.Errorf("copyNote = %q, want %q", m.copyNote, "copied 3 chars")
+	if m.keyNote != "copied 3 chars" {
+		t.Errorf("keyNote = %q, want %q", m.keyNote, "copied 3 chars")
 	}
 }
 
@@ -2602,6 +2602,49 @@ func TestFSShiftTabCyclesPermissionMidTurn(t *testing.T) {
 	m.Update(shiftTab)
 	if stub.mode != "read-only" {
 		t.Errorf("shift+tab in model-select should not cycle, mode = %q", stub.mode)
+	}
+}
+
+func TestFSShiftArrowsStepEffort(t *testing.T) {
+	shiftUp := tea.KeyPressMsg{Code: tea.KeyUp, Mod: tea.ModShift}
+	shiftDown := tea.KeyPressMsg{Code: tea.KeyDown, Mod: tea.ModShift}
+	stub := &stubAgent{mode: "accept-edits", effort: "medium", supportedEfforts: []string{"low", "medium", "high"}}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 100, 24)
+	m = typeFS(t, m, "first")
+	m, _ = pressFS(t, m, tea.KeyPressMsg{Code: 'j', Mod: tea.ModCtrl})
+	m = typeFS(t, m, "second")
+
+	m, _ = pressFS(t, m, shiftUp)
+	if stub.effort != "high" {
+		t.Fatalf("shift+↑ from medium: effort = %q, want high", stub.effort)
+	}
+	if got := m.composer.value(); got != "first\nsecond" || m.composer.textarea.HasSelection() {
+		t.Errorf("shift+↑ reached the input: value %q, selection %v", got, m.composer.textarea.HasSelection())
+	}
+	if footer := footerText(m); !strings.Contains(footer, "Effort set to high") {
+		t.Errorf("no effort note on the mode line:\n%s", footer)
+	}
+
+	m, _ = pressFS(t, m, shiftUp)
+	if stub.effort != "high" || m.keyNote != "Effort already at high" {
+		t.Errorf("shift+↑ at the top: effort %q, note %q", stub.effort, m.keyNote)
+	}
+
+	m = beginTurn(t, m, "refactor the parser")
+	m, _ = pressFS(t, m, shiftDown, shiftDown, shiftDown)
+	if stub.effort != "" || m.keyNote != "Effort set to default (applies to the next turn)" {
+		t.Errorf("shift+↓ three times mid-turn: effort %q, note %q", stub.effort, m.keyNote)
+	}
+
+	m = typeFS(t, m, "x")
+	if m.keyNote != "" {
+		t.Errorf("the note outlived the next key: %q", m.keyNote)
+	}
+
+	stub.effortSaveFails = true
+	m, _ = pressFS(t, m, shiftUp)
+	if stub.effort != "" || m.keyNote != "" {
+		t.Errorf("a failed save: effort %q, note %q, want no change and no note", stub.effort, m.keyNote)
 	}
 }
 

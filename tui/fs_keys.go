@@ -20,7 +20,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.clearArmed = false
 		m.rewindArmed = false
 	}
-	m.copyNote = "" // a transient copy confirmation clears on the next keystroke
+	m.keyNote = ""
 
 	if m.host.owner() != nil {
 		if !key.Matches(msg, globalKeys.interrupt) {
@@ -143,6 +143,12 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case key.Matches(msg, globalKeys.search):
 		m.transcript.openSearch()
+		return m, nil
+	case key.Matches(msg, globalKeys.raiseEffort):
+		m.shiftEffort(1)
+		return m, nil
+	case key.Matches(msg, globalKeys.lowerEffort):
+		m.shiftEffort(-1)
 		return m, nil
 	case key.Matches(msg, globalKeys.jumpBottom):
 		// At the tail the textarea keeps its input-end binding.
@@ -297,6 +303,18 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return nm, c
 	}
 	return m, cmd
+}
+
+func (m *FSModel) shiftEffort(delta int) {
+	level, moved := stepEffort(m.agent, delta)
+	switch {
+	case !moved:
+		m.keyNote = "Effort already at " + level.Label
+	case m.agent.Effort() != level.Value:
+		// The save failed, and the runner has already said why.
+	default:
+		m.keyNote = "Effort set to " + level.Label + m.settingTakesEffect()
+	}
 }
 
 // submitComposer sends what is typed: a turn when idle, else steered into the running turn or queued behind it.

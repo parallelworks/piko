@@ -36,7 +36,7 @@ func TestCopySelectionFallsBackToOSC52(t *testing.T) {
 	if fallback != "hello" {
 		t.Fatalf("fallback text = %q", fallback)
 	}
-	if !strings.Contains(m.copyNote, "terminal fallback") || strings.HasPrefix(m.copyNote, "copied") {
-		t.Fatalf("copy note = %q", m.copyNote)
+	if !strings.Contains(m.keyNote, "terminal fallback") || strings.HasPrefix(m.keyNote, "copied") {
+		t.Fatalf("copy note = %q", m.keyNote)
 	}
 }

@@ -96,6 +96,7 @@ type stubAgent struct {
 	setModel         string   // captures the last SetModel call
 	effort           string   // current effort; also captures SetEffort calls
 	supportedEfforts []string // returned by SupportedEfforts
+	effortSaveFails  bool     // SaveEffortPreference leaves effort as it was, as a failed PATCH does
 	appliedEffort    string   // EffectiveEffort returns this when set
 	effortInactive   bool     // EffectiveEffort reports the configured level as dropped
 	toolCallingMode  string
@@ -318,13 +319,17 @@ func (s *stubAgent) EffectiveEffort() (string, bool) {
 	}
 	return s.effort, true
 }
-func (s *stubAgent) Allocation() string              { return "" }
-func (s *stubAgent) EffectiveAllocation() string     { return "" }
-func (s *stubAgent) SetAllocation(string)            {}
-func (s *stubAgent) UsageStatusLine() string         { return "0 tokens" }
-func (s *stubAgent) UsageTokens() (int64, int64)     { return s.inTok, s.outTok }
-func (s *stubAgent) SaveModelPreference(string)      {}
-func (s *stubAgent) SaveEffortPreference(string)     {}
+func (s *stubAgent) Allocation() string          { return "" }
+func (s *stubAgent) EffectiveAllocation() string { return "" }
+func (s *stubAgent) SetAllocation(string)        {}
+func (s *stubAgent) UsageStatusLine() string     { return "0 tokens" }
+func (s *stubAgent) UsageTokens() (int64, int64) { return s.inTok, s.outTok }
+func (s *stubAgent) SaveModelPreference(string)  {}
+func (s *stubAgent) SaveEffortPreference(e string) {
+	if !s.effortSaveFails {
+		s.effort = e
+	}
+}
 func (s *stubAgent) SaveAllocationPreference(string) {}
 func (s *stubAgent) PermissionModeString() string    { return s.mode }
 func (s *stubAgent) RemoteControl() bool             { return s.remoteControl }
@@ -621,7 +626,7 @@ func (s *stubModels) SaveAllocationPreference(allocation string) { s.savedAlloca
 func (s *stubModels) Effort() string                             { return s.effort }
 func (s *stubModels) SetEffort(effort string)                    { s.effort = effort }
 func (s *stubModels) SupportedEfforts() []string                 { return s.supported }
-func (s *stubModels) SaveEffortPreference(effort string)         { s.savedEffort = effort }
+func (s *stubModels) SaveEffortPreference(effort string)         { s.effort, s.savedEffort = effort, effort }
 
 // stubSettings records what the settings menu asks of SettingsService.
 type stubSettings struct {

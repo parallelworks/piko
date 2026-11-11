@@ -20,6 +20,8 @@ type globalKeyMap struct {
 	shortcuts   key.Binding
 	submit      key.Binding
 	background  key.Binding
+	raiseEffort key.Binding
+	lowerEffort key.Binding
 }
 
 var globalKeys = globalKeyMap{
@@ -39,6 +41,9 @@ var globalKeys = globalKeyMap{
 	shortcuts:   key.NewBinding(key.WithKeys("?")),
 	submit:      key.NewBinding(key.WithKeys("enter")),
 	background:  key.NewBinding(key.WithKeys("ctrl+b")),
+	// Taken from the input's line selection, as in Claude Code; shift+←/→ and the mouse still select.
+	raiseEffort: key.NewBinding(key.WithKeys("shift+up")),
+	lowerEffort: key.NewBinding(key.WithKeys("shift+down")),
 }
 
 // sendNowKeyMap hands steered messages to the model mid-turn; lead then chord stands in where ctrl+enter reads as enter.

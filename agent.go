@@ -3424,6 +3424,14 @@ func (a *Agent) nextModel() string {
 	return a.Model()
 }
 
+// nextEffort is the effort the next turn runs at, counting one held for it.
+func (a *Agent) nextEffort() string {
+	if held := a.heldTurnSettings(); held.Effort != nil {
+		return *held.Effort
+	}
+	return a.Effort()
+}
+
 // nextAllocation is the allocation the next turn runs on, counting one held for it.
 func (a *Agent) nextAllocation() string {
 	if held := a.heldTurnSettings(); held.Allocation != nil {

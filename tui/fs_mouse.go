@@ -383,10 +383,10 @@ func (m *FSModel) copySelection(text string) tea.Cmd {
 		return nil
 	}
 	if osc52Only() {
-		m.copyNote = fmt.Sprintf("copy requested for %d chars", len([]rune(text)))
+		m.keyNote = fmt.Sprintf("copy requested for %d chars", len([]rune(text)))
 		return setClipboard(text)
 	}
-	m.copyNote = "copying…"
+	m.keyNote = "copying…"
 	return func() tea.Msg {
 		return clipboardCopyMsg{text: text, err: clipboardWrite(text)}
 	}

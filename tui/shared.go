@@ -242,6 +242,7 @@ type ModelService interface {
 	SetEffort(effort string)
 	// SupportedEfforts is empty when the platform doesn't know the model: offer the full vocabulary.
 	SupportedEfforts() []string
+	// SaveEffortPreference sets effort as SetEffort does, and keeps it for new sessions.
 	SaveEffortPreference(effort string)
 }
 
