@@ -5,7 +5,7 @@ import type { ReactNode } from 'react'
 import { IntlProvider } from 'use-intl'
 import en from '../../../../locales/en'
 import ja from '../../../../locales/ja/agents.json'
-import { useTranscriptWords } from './-agentsShared'
+import { useTranscriptWords } from './-transcriptNotices'
 
 function wordsIn(locale: 'en' | 'ja') {
   const messages = { agents: locale === 'en' ? en.agents : ja }
