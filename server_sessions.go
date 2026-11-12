@@ -353,6 +353,37 @@ func deleteSession(id string) error {
 	return removeSessionFiles(dir, id)
 }
 
+// worktreeToRemove is how the worktree a delete was asked to remove goes, checked before the session is torn down: the
+// worktree at root, which git made for EnterWorktree, still where the session works, and no other agent here in it.
+func (s *appServer) worktreeToRemove(ctx context.Context, id string, ls *liveSession, root string) (sessionWorktree, error) {
+	var rec *SessionWorktree
+	var workspace string
+	if ls != nil {
+		ls.mu.Lock()
+		working := ls.workingLocked()
+		ls.mu.Unlock()
+		if working || ls.agent.busy() {
+			return sessionWorktree{}, problems.SessionBusy.New("session is working; stop it before deleting it with its worktree").WithCause(ErrTurnBusy)
+		}
+		workspace = ls.agent.workspace
+		if rec = ls.agent.worktreeRecord(); rec != nil && lostWorktree(ctx, *rec, workspace) != "" {
+			rec = nil
+		}
+	} else {
+		var err error
+		if rec, workspace, err = savedWorktree(ctx, id); err != nil {
+			return sessionWorktree{}, mapSessionErr(err)
+		}
+	}
+	if rec == nil || rec.Name == "" || rec.Hook || root == "" || rec.Root != root {
+		return sessionWorktree{}, problems.WorktreeChanged.New("the session doesn't work in a worktree it can remove at " + root + ", so nothing was deleted")
+	}
+	if s.worktreeInUse(rec.Root, ls, true) {
+		return sessionWorktree{}, problems.WorktreeInUse.New("another session on this computer works in " + rec.Root + ", so nothing was deleted")
+	}
+	return rec.removal(workspace), nil
+}
+
 // requireNotLiveElsewhere refuses a destructive write to a session another live
 // process owns, so the lease guards the store and not just adoption. A lease
 // that cannot be read fails closed: "cannot determine the holder" must not

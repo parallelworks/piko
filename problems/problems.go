@@ -54,6 +54,14 @@ var (
 		"The daemon is not hosting the session right now. Open it again to load it.")
 	SessionArchived = define("session_archived", http.StatusConflict, "Session archived",
 		"The session is archived, so nothing runs in it. Open it from the resume picker to restore it.")
+	WorktreeChanged = define("worktree_changed", http.StatusConflict, "Worktree changed",
+		"The session works in another worktree than the one the request named, or in none, so nothing was deleted. Look at the session's worktree again and choose.")
+	WorktreeInUse = define("worktree_in_use", http.StatusConflict, "Worktree in use",
+		"Another session on this computer works in the worktree, so nothing was deleted. Close that session first, or delete this one and keep the worktree.")
+	WorktreeReadOnly = define("worktree_read_only", http.StatusForbidden, "Worktree removal refused",
+		"The session can't change files when driven remotely, so deleting it from here can't remove its worktree. Keep the worktree, or remove it on the computer.")
+	WorktreeRemoveFailed = define("worktree_remove_failed", http.StatusConflict, "Worktree not removed",
+		"The worktree could not be removed, so the session was kept. Try again, or remove the worktree on the computer.")
 	MessageStarted = define("message_started", http.StatusConflict, "Message already started",
 		"The queued message can no longer be taken back: its turn has started.")
 	ApprovalResolved = define("approval_resolved", http.StatusConflict, "Approval already answered",

@@ -195,6 +195,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 			StoreId:                 s.storeId(),
 			TerminalEnv:             true,
 			SessionImages:           true,
+			SessionWorktreeRemove:   true,
 			ArchiveAfterTurn:        true,
 		}}, nil
 	})
@@ -469,23 +470,28 @@ func (s *appServer) registerRoutes(api huma.API) {
 		defer release()
 		// Destroying a session is strictly wider than sending it a turn, so it is
 		// subject to the same ceiling.
+		remote := input.RemoteUser != ""
 		ls := s.get(input.Id)
+		var mode permissions.Mode
+		modeKnown := false
 		if ls != nil {
-			if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
+			if err := ls.refuseRemoteDrive(remote); err != nil {
 				return nil, mapSessionErr(err)
 			}
-		} else if input.RemoteUser != "" {
+			mode, modeKnown = ls.agent.engine.Mode(), true
+		} else if remote {
 			// An evicted session keeps its owner's mode in the unload record, and
 			// across a daemon restart only in the header; without both checks a
 			// session that refuses remote drive while live becomes remotely
 			// deletable the moment the idle sweep unloads it or the daemon restarts.
 			// A header written after the unload outranks the record, exactly as in
 			// createSession: it is another process's fresher word on the mode.
-			mode, updatedAt, recorded := recordedSessionMode(input.Id)
-			if prev, ok := s.peekUnload(input.Id); ok && (!recorded || !updatedAt.After(prev.at)) {
-				mode, recorded = prev.mode, true
+			var updatedAt time.Time
+			mode, updatedAt, modeKnown = recordedSessionMode(input.Id)
+			if prev, ok := s.peekUnload(input.Id); ok && (!modeKnown || !updatedAt.After(prev.at)) {
+				mode, modeKnown = prev.mode, true
 			}
-			if recorded && aboveRemoteCeiling(mode) {
+			if modeKnown && aboveRemoteCeiling(mode) {
 				return nil, aboveCeiling(mode)
 			}
 		}
@@ -506,11 +512,39 @@ func (s *appServer) registerRoutes(api huma.API) {
 		if !exists && ls == nil {
 			return nil, problem.Status(http.StatusNotFound, "session not found")
 		}
+		var worktree sessionWorktree
+		if input.Worktree == "remove" {
+			if remote {
+				// A mode nothing recorded can't show the session may change files.
+				if !modeKnown {
+					mode = permissions.ModeReadOnly
+				}
+				if err := errWorktreeReadOnly(mode); err != nil {
+					return nil, err
+				}
+			}
+			if worktree, err = s.worktreeToRemove(ctx, input.Id, ls, input.WorktreeRoot); err != nil {
+				return nil, err
+			}
+			// Should removing the worktree fail, the kept session comes back from its header, which must not lag a
+			// /permissions or /rc since the last turn.
+			if ls != nil {
+				if err := ls.agent.syncHeader(); err != nil {
+					return nil, mapSessionErr(err)
+				}
+			}
+		}
 		// The drop waits out the cancelled writers before returning; without that
 		// their trailing appends (an interruption marker, a child's last tool
 		// result) would recreate (O_CREATE + MkdirAll) the very files this
 		// handler is about to remove, leaving a headerless ghost no route can adopt.
 		s.dropHoldingClaim(input.Id, reasonDelete)
+		// After the drop, so nothing of the session still works in it. Only a worktree still on disk keeps the session:
+		// a branch git kept is not worth losing the delete over.
+		if err := worktree.removeChecked(ctx); err != nil && isDirectory(worktree.dir) {
+			s.lists.notify(input.Id)
+			return nil, problems.WorktreeRemoveFailed.New("the worktree could not be removed, so the session was kept").WithCause(err)
+		}
 		// Nothing re-adopts a deleted session, so the state its eviction parked
 		// for the next adoption would otherwise sit there for the daemon's life,
 		// and a viewer parked on the id would hold its feed open just as long.
@@ -699,6 +733,10 @@ type renameInput struct {
 type deleteInput struct {
 	Id         string `path:"id"`
 	RemoteUser string `header:"X-PW-User"`
+	// Worktree remove also removes the worktree EnterWorktree made for the session, which WorktreeRoot names as the
+	// caller last saw it; the worktree stays otherwise.
+	Worktree     string `query:"worktree" enum:"keep,remove"`
+	WorktreeRoot string `query:"worktreeRoot"`
 }
 type shutdownInput struct {
 	RemoteUser string `header:"X-PW-User"`

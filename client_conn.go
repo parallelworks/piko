@@ -690,8 +690,12 @@ func (c *daemonConn) subagentClear(ctx context.Context, id string) error {
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/clear", nil, nil)
 }
 
-func (c *daemonConn) deleteSession(ctx context.Context, id string) error {
-	return c.call(ctx, http.MethodDelete, "/v1/sessions/"+url.PathEscape(id), nil, nil)
+func (c *daemonConn) deleteSession(ctx context.Context, id, worktreeRoot string) error {
+	path := "/v1/sessions/" + url.PathEscape(id)
+	if worktreeRoot != "" {
+		path += "?" + url.Values{"worktree": {"remove"}, "worktreeRoot": {worktreeRoot}}.Encode()
+	}
+	return c.call(ctx, http.MethodDelete, path, nil, nil)
 }
 
 func (c *daemonConn) forkSession(ctx context.Context, id string, req serverapi.ForkRequest) (serverapi.ForkResponse, error) {

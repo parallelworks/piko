@@ -229,17 +229,32 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 	})
 
 	huma.Get(api, "/v1/sessions/{id}/worktree", func(ctx context.Context, input *clearInput) (*struct{ Body serverapi.SessionWorktree }, error) {
-		ls, err := s.liveOnly(input.Id)
-		if err != nil {
+		if err := s.requireListedSession(input.Id); err != nil {
 			return nil, err
 		}
-		return &struct{ Body serverapi.SessionWorktree }{Body: ls.agent.WorktreeState(ctx)}, nil
+		if ls := s.get(input.Id); ls != nil {
+			return &struct{ Body serverapi.SessionWorktree }{Body: ls.agent.WorktreeState(ctx)}, nil
+		}
+		rec, _, err := savedWorktree(ctx, input.Id)
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		var out serverapi.SessionWorktree
+		if rec != nil {
+			out = worktreeState(ctx, *rec)
+		}
+		return &struct{ Body serverapi.SessionWorktree }{Body: out}, nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/worktree/exit", func(ctx context.Context, input *exitWorktreeInput) (*exitWorktreeOutput, error) {
 		ls, err := s.steeredSession(input.Id, input.RemoteUser != "")
 		if err != nil {
 			return nil, err
+		}
+		if input.RemoteUser != "" && input.Body.Action == "remove" {
+			if err := errWorktreeReadOnly(ls.agent.engine.Mode()); err != nil {
+				return nil, err
+			}
 		}
 		var msg string
 		if input.Body.ExpectedRoot != "" || input.Body.ExpectedInstance != "" {

@@ -1197,7 +1197,13 @@ func (r *ClientRunner) PinSession(id string, pinned bool) error {
 	return r.conn.pinSession(r.ctx, id, pinned)
 }
 
-func (r *ClientRunner) DeleteSavedSession(id string) error { return r.conn.deleteSession(r.ctx, id) }
+func (r *ClientRunner) DeleteSavedSession(id, worktreeRoot string) error {
+	return r.conn.deleteSession(r.ctx, id, worktreeRoot)
+}
+
+func (r *ClientRunner) SessionWorktree(id string) (serverapi.SessionWorktree, error) {
+	return r.conn.sessionWorktree(r.ctx, id)
+}
 
 func (r *ClientRunner) ForkSavedSession(id string) (string, error) {
 	out, err := r.conn.forkSession(r.ctx, id, serverapi.ForkRequest{})

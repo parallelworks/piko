@@ -1833,11 +1833,7 @@ func (ls *liveSession) exitIdleWorktree(ctx context.Context, id string, req serv
 		ls.mu.Unlock()
 		return "", errSessionClosed
 	}
-	busy := ls.turnActive || ls.forking || ls.goalPending || len(ls.queued) > 0 || len(ls.childTurns) > 0 || ls.localShells > 0
-	for _, approval := range ls.approvals {
-		busy = busy || !approval.answered
-	}
-	if busy {
+	if ls.workingLocked() {
 		ls.mu.Unlock()
 		return "", ErrTurnBusy
 	}
@@ -1852,29 +1848,45 @@ func (ls *liveSession) exitIdleWorktree(ctx context.Context, id string, req serv
 	ls.agent.worktreeMu.Lock()
 	defer ls.agent.worktreeMu.Unlock()
 	wt := ls.agent.worktree.Load()
-	if req.Action == "remove" && wt != nil && wt.Root == req.ExpectedRoot && wt.instance == req.ExpectedInstance && ls.otherWorktreeUsers(wt.Root) {
+	if req.Action == "remove" && wt != nil && wt.Root == req.ExpectedRoot && wt.instance == req.ExpectedInstance && ls.server.worktreeInUse(wt.Root, ls, false) {
 		return "Worktree not removed: another live session may be using it.", nil
 	}
 	return ls.agent.exitWorktreeLocked(ctx, req.Action, req.Discard, req.ExpectedRoot, req.ExpectedInstance)
 }
 
-// This is a conservative check, not a claim: another session or a handoff peer can enter after it.
-func (ls *liveSession) otherWorktreeUsers(root string) bool {
-	ls.server.mu.Lock()
-	sessions := slices.Collect(maps.Values(ls.server.sessions))
-	ls.server.mu.Unlock()
+// workingLocked reports whether anything runs or waits in the session: a turn, a queued message, a fork, a goal, a
+// subagent's turn, a `!` command or an unanswered approval.
+func (ls *liveSession) workingLocked() bool {
+	busy := ls.turnActive || ls.forking || ls.goalPending || len(ls.queued) > 0 || len(ls.childTurns) > 0 || ls.localShells > 0
+	for _, approval := range ls.approvals {
+		busy = busy || !approval.answered
+	}
+	return busy
+}
+
+// worktreeInUse reports whether an agent this daemon hosts works under root, other than skip and, when skipChildren
+// is set, skip's subagents. This is a conservative check, not a claim: another session or a handoff peer can enter
+// after it.
+func (s *appServer) worktreeInUse(root string, skip *liveSession, skipChildren bool) bool {
+	s.mu.Lock()
+	sessions := slices.Collect(maps.Values(s.sessions))
+	s.mu.Unlock()
+	worksUnder := func(a *Agent) bool {
+		return underRoot(canonicalizeAncestor(a.workspace), root) || underRoot(canonicalizeAncestor(a.cwd()), root)
+	}
 	for _, other := range sessions {
 		a := other.agent
-		if other != ls && (underRoot(canonicalizeAncestor(a.workspace), root) || underRoot(canonicalizeAncestor(a.cwd()), root)) {
+		if other == skip && skipChildren {
+			continue
+		}
+		if other != skip && worksUnder(a) {
 			return true
 		}
 		a.subagentsMu.Lock()
 		children := slices.Collect(maps.Values(a.subagents))
 		a.subagentsMu.Unlock()
-		for _, child := range children {
-			if underRoot(canonicalizeAncestor(child.workspace), root) || underRoot(canonicalizeAncestor(child.cwd()), root) {
-				return true
-			}
+		if slices.ContainsFunc(children, worksUnder) {
+			return true
 		}
 	}
 	return false

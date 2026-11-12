@@ -583,7 +583,7 @@ func (m FSModel) finishDetach(d agentCenterDetachMsg) (tea.Model, tea.Cmd) {
 	case "archive":
 		err = root.ArchiveSession(d.sel.Id)
 	case "delete":
-		err = root.DeleteSavedSession(d.sel.Id)
+		err = root.DeleteSavedSession(d.sel.Id, d.worktreeRoot)
 	}
 	if err != nil {
 		m.addNotice("Could not "+d.action+" task: "+err.Error(), errorStyle)

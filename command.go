@@ -1364,7 +1364,7 @@ func discardUnusedSession(ctx context.Context, conn *daemonConn, id string) {
 	if d, err := conn.sessionDetail(ctx, id); err != nil || len(d.History) > 0 || d.Status != serverapi.SessionStatusIdle {
 		return
 	}
-	_ = conn.deleteSession(ctx, id)
+	_ = conn.deleteSession(ctx, id, "")
 }
 
 type JSONOutput struct {

@@ -322,7 +322,11 @@ type SessionService interface {
 	// list; opening it again restores it.
 	ArchiveSession(id string) error
 	PinSession(id string, pinned bool) error
-	DeleteSavedSession(id string) error
+	// DeleteSavedSession deletes a session, and with worktreeRoot set the worktree there that SessionWorktree reported
+	// it could remove.
+	DeleteSavedSession(id, worktreeRoot string) error
+	// SessionWorktree is the worktree a session works in, with what removing it would delete.
+	SessionWorktree(id string) (serverapi.SessionWorktree, error)
 	// ForkSavedSession copies a session and returns the copy's id.
 	ForkSavedSession(id string) (string, error)
 	// NewSession starts a session in workspace, or with worktree in a new git

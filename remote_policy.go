@@ -77,6 +77,15 @@ func aboveRemoteCeiling(mode permissions.Mode) bool {
 	return exceedsCeiling(mode, remoteCeiling())
 }
 
+// errWorktreeReadOnly refuses a remote origin removing a worktree, which is an edit, for a session it drives where
+// edits are refused.
+func errWorktreeReadOnly(mode permissions.Mode) error {
+	if permissions.ReadOnlyMode(permissions.Clamp(mode, remoteCeiling())) {
+		return problems.WorktreeReadOnly.New("the session can't change files when driven remotely, so its worktree was kept")
+	}
+	return nil
+}
+
 // exceedsCeiling is the one spelling of the ceiling predicate; every route that
 // refuses or clamps remote drive answers to it.
 func exceedsCeiling(mode, ceiling permissions.Mode) bool {

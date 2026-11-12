@@ -524,9 +524,15 @@ func (s *stubAgent) AgentsKeymap() map[string][]string { return s.agentsKeymap }
 func (s *stubAgent) WatchSessions() (<-chan SessionsChange, func(), error) {
 	return make(chan SessionsChange), func() {}, nil
 }
-func (s *stubAgent) AgentsGrouping() string                  { return "" }
-func (s *stubAgent) SetAgentsGrouping(string)                {}
-func (s *stubAgent) DeleteSavedSession(string) error         { return nil }
+func (s *stubAgent) AgentsGrouping() string   { return "" }
+func (s *stubAgent) SetAgentsGrouping(string) {}
+func (s *stubAgent) DeleteSavedSession(id, worktreeRoot string) error {
+	s.centerActions = append(s.centerActions, strings.TrimSpace("delete "+id+" "+worktreeRoot))
+	return nil
+}
+func (s *stubAgent) SessionWorktree(string) (serverapi.SessionWorktree, error) {
+	return serverapi.SessionWorktree{}, nil
+}
 func (s *stubAgent) ForkSavedSession(string) (string, error) { return "", nil }
 func (s *stubAgent) NewSession(workspace string, _ bool) (SessionInfo, error) {
 	s.centerActions = append(s.centerActions, "new "+workspace)

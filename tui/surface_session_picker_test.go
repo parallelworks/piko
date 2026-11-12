@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 var (
@@ -34,6 +35,8 @@ type stubSessions struct {
 	watching int
 	watchErr error
 	keymap   map[string][]string
+	// worktrees are what SessionWorktree reports, by session id.
+	worktrees map[string]serverapi.SessionWorktree
 }
 
 func (s *stubSessions) ResumableSessions() []SessionInfo { return slices.Clone(s.sessions) }
@@ -85,10 +88,18 @@ func (s *stubSessions) WatchSessions() (<-chan SessionsChange, func(), error) {
 
 func (s *stubSessions) SetAgentsGrouping(grouping string) { s.grouping = grouping }
 
-func (s *stubSessions) DeleteSavedSession(id string) error {
-	s.actions = append(s.actions, "delete "+id)
+func (s *stubSessions) DeleteSavedSession(id, worktreeRoot string) error {
+	action := "delete " + id
+	if worktreeRoot != "" {
+		action += " with " + worktreeRoot
+	}
+	s.actions = append(s.actions, action)
 	s.sessions = slices.DeleteFunc(s.sessions, func(x SessionInfo) bool { return x.Id == id })
 	return nil
+}
+
+func (s *stubSessions) SessionWorktree(id string) (serverapi.SessionWorktree, error) {
+	return s.worktrees[id], nil
 }
 
 func (s *stubSessions) NewSession(workspace string, worktree bool) (SessionInfo, error) {

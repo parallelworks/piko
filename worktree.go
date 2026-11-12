@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -622,31 +621,70 @@ func (a *Agent) removeWorktree(ctx context.Context, wt SessionWorktree) error {
 	return nil
 }
 
-// worktreeChanges lists what removing a created worktree would lose: uncommitted files and commits since its base.
-func worktreeChanges(ctx context.Context, wt SessionWorktree) string {
-	var b strings.Builder
+// worktreeWork is what removing a created worktree would delete: its uncommitted files and the commits on its branch
+// since its base, the first worktreeWorkShown of each as git lists them, and what git could not read.
+type worktreeWork struct {
+	base                   string
+	fileCount, commitCount int
+	files, commits         []string
+	failures               []string
+}
+
+const worktreeWorkShown = 20
+
+func readWorktreeWork(ctx context.Context, wt SessionWorktree) worktreeWork {
+	w := worktreeWork{base: wt.Base}
 	if status, err := runGitCmd(ctx, wt.Root, "status", "--porcelain", "--untracked-files=normal"); err != nil {
-		fmt.Fprintf(&b, "- its status could not be read: %v\n", err)
-	} else if status = strings.TrimSpace(status); status != "" {
-		fmt.Fprintf(&b, "Uncommitted files:\n%s\n", clipLines(status, 20))
+		w.failures = append(w.failures, fmt.Sprintf("its status could not be read: %v", err))
+	} else {
+		w.fileCount, w.files = shownLines(status)
 	}
 	if wt.Base != "" {
-		if count, err := runGitCmd(ctx, wt.Root, "rev-list", "--count", wt.Base+"..HEAD"); err != nil {
-			fmt.Fprintf(&b, "- its commits could not be read: %v\n", err)
-		} else if n, _ := strconv.Atoi(strings.TrimSpace(count)); n > 0 {
-			log, _ := runGitCmd(ctx, wt.Root, "log", "--oneline", wt.Base+"..HEAD")
-			fmt.Fprintf(&b, "%d commit(s) since %s:\n%s\n", n, wt.Base, clipLines(strings.TrimSpace(log), 20))
+		if log, err := runGitCmd(ctx, wt.Root, "log", "--oneline", wt.Base+"..HEAD"); err != nil {
+			w.failures = append(w.failures, fmt.Sprintf("its commits could not be read: %v", err))
+		} else {
+			w.commitCount, w.commits = shownLines(log)
 		}
+	}
+	return w
+}
+
+// shownLines counts git's output lines and keeps the first worktreeWorkShown.
+func shownLines(out string) (int, []string) {
+	out = strings.TrimRight(out, "\n")
+	if strings.TrimSpace(out) == "" {
+		return 0, nil
+	}
+	lines := strings.Split(out, "\n")
+	return len(lines), lines[:min(len(lines), worktreeWorkShown)]
+}
+
+// String is the summary the model and the terminal read.
+func (w worktreeWork) String() string {
+	var b strings.Builder
+	for _, failure := range w.failures {
+		fmt.Fprintf(&b, "- %s\n", failure)
+	}
+	if w.fileCount > 0 {
+		fmt.Fprintf(&b, "Uncommitted files:\n%s\n", moreLines(w.files, w.fileCount))
+	}
+	if w.commitCount > 0 {
+		fmt.Fprintf(&b, "%d commit(s) since %s:\n%s\n", w.commitCount, w.base, moreLines(w.commits, w.commitCount))
 	}
 	return strings.TrimSpace(b.String())
 }
 
-func clipLines(s string, limit int) string {
-	lines := strings.Split(s, "\n")
-	if len(lines) <= limit {
-		return s
+func moreLines(shown []string, total int) string {
+	s := strings.Join(shown, "\n")
+	if total > len(shown) {
+		s += fmt.Sprintf("\n… and %d more", total-len(shown))
 	}
-	return strings.Join(lines[:limit], "\n") + fmt.Sprintf("\n… and %d more", len(lines)-limit)
+	return s
+}
+
+// worktreeChanges lists what removing a created worktree would lose: uncommitted files and commits since its base.
+func worktreeChanges(ctx context.Context, wt SessionWorktree) string {
+	return readWorktreeWork(ctx, wt).String()
 }
 
 // switchWorktree points the agent at next, or back where it started when next is nil: its tools, file picker,
@@ -687,12 +725,7 @@ func (a *Agent) restoreWorktree(ctx context.Context, rec *SessionWorktree) {
 	var next *activeWorktree
 	a.worktreeNotice = ""
 	if rec != nil {
-		switch {
-		case !isDirectory(rec.Dir):
-			a.worktreeNotice = missingWorktreeNotice(rec.Root, a.workspace)
-		case !rec.Hook && !slices.Contains(listWorktrees(ctx, a.workspace), canonicalizePath(rec.Root)):
-			a.worktreeNotice = fmt.Sprintf("%s is no longer a worktree of the repository at %s, so the session continues there instead.", rec.Root, a.workspace)
-		default:
+		if a.worktreeNotice = lostWorktree(ctx, *rec, a.workspace); a.worktreeNotice == "" {
 			next = &activeWorktree{SessionWorktree: *rec, mains: worktreeMains(ctx, a.workspace), instance: randomHex(16)}
 		}
 	}
@@ -701,6 +734,17 @@ func (a *Agent) restoreWorktree(ctx context.Context, rec *SessionWorktree) {
 	}
 	a.worktree.Store(next)
 	a.followWorktree(ctx)
+}
+
+// lostWorktree says why a session that launched in workspace can't return to rec, or "" when it can.
+func lostWorktree(ctx context.Context, rec SessionWorktree, workspace string) string {
+	switch {
+	case !isDirectory(rec.Dir):
+		return missingWorktreeNotice(rec.Root, workspace)
+	case !rec.Hook && !slices.Contains(listWorktrees(ctx, workspace), canonicalizePath(rec.Root)):
+		return fmt.Sprintf("%s is no longer a worktree of the repository at %s, so the session continues there instead.", rec.Root, workspace)
+	}
+	return ""
 }
 
 func missingWorktreeNotice(root, workspace string) string {
@@ -726,10 +770,19 @@ func (a *Agent) WorktreeState(ctx context.Context) serverapi.SessionWorktree {
 	if wt == nil {
 		return serverapi.SessionWorktree{}
 	}
-	out := serverapi.SessionWorktree{Root: wt.Root, Name: wt.Name, Branch: wt.Branch, Hook: wt.Hook, Instance: wt.instance}
+	out := worktreeState(ctx, wt.SessionWorktree)
+	out.Instance = wt.instance
+	return out
+}
+
+func worktreeState(ctx context.Context, wt SessionWorktree) serverapi.SessionWorktree {
+	out := serverapi.SessionWorktree{Root: wt.Root, Name: wt.Name, Branch: wt.Branch, Hook: wt.Hook, Removable: wt.Name != "" && !wt.Hook}
 	if wt.Name != "" {
 		if !wt.Hook || canonicalizePath(gitRoot(ctx, wt.Root)) == canonicalizePath(wt.Root) {
-			out.Changes = worktreeChanges(ctx, wt.SessionWorktree)
+			work := readWorktreeWork(ctx, wt)
+			out.Changes = work.String()
+			out.FileCount, out.Files, out.CommitCount, out.Commits = work.fileCount, work.files, work.commitCount, work.commits
+			out.Unchecked = len(work.failures) > 0
 		}
 		if wt.Hook {
 			if out.Changes != "" {
@@ -739,6 +792,19 @@ func (a *Agent) WorktreeState(ctx context.Context) serverapi.SessionWorktree {
 		}
 	}
 	return out
+}
+
+// savedWorktree is the worktree a session's header says it works in, with the directory it launched in, or nil when
+// that worktree is gone, as resuming the session would find.
+func savedWorktree(ctx context.Context, id string) (*SessionWorktree, string, error) {
+	header, _, _, _, err := loadSessionEntries(id)
+	if err != nil {
+		return nil, "", err
+	}
+	if rec := header.Worktree; rec != nil && lostWorktree(ctx, *rec, header.Workspace) == "" {
+		return rec, header.Workspace, nil
+	}
+	return nil, header.Workspace, nil
 }
 
 // TakeWorktreeNotice returns, once, what resuming said about a worktree the session could not return to.

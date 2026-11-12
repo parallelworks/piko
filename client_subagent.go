@@ -225,7 +225,12 @@ func (c *childRunner) RestoreSession() error                     { return c.root
 func (c *childRunner) PinSession(id string, pinned bool) error {
 	return c.root.PinSession(id, pinned)
 }
-func (c *childRunner) DeleteSavedSession(id string) error { return c.root.DeleteSavedSession(id) }
+func (c *childRunner) DeleteSavedSession(id, worktreeRoot string) error {
+	return c.root.DeleteSavedSession(id, worktreeRoot)
+}
+func (c *childRunner) SessionWorktree(id string) (serverapi.SessionWorktree, error) {
+	return c.root.SessionWorktree(id)
+}
 func (c *childRunner) ForkSavedSession(id string) (string, error) {
 	return c.root.ForkSavedSession(id)
 }
