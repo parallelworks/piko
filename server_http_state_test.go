@@ -2,12 +2,78 @@ package code
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+// Before a session exists, its composer lists what the first prompt can run,
+// loaded as the session will load it.
+func TestWorkspacePaletteListsWhatAFirstPromptCanRun(t *testing.T) {
+	_, srv := newTestServer(t)
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	ws := t.TempDir()
+	writeSkill(t, filepath.Join(home, ".agents", "skills"), "impeccable", "---\ndescription: Polish an interface\n---\nPolish it.")
+	writeSkill(t, filepath.Join(ws, ".agents", "skills"), "release", "---\ndescription: Cut a release\n---\nRelease it.")
+	writeUserCommand(t, "deploy", "Deploy the app.")
+	palette := func(ws string, header http.Header) (int, serverapi.Palette) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/palette?"+url.Values{"workspace": {ws}, "model": {"o:p/m"}}.Encode(), nil)
+		require.NoError(t, err)
+		req.Header = header
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		var out serverapi.Palette
+		if resp.StatusCode == http.StatusOK {
+			require.NoError(t, json.NewDecoder(resp.Body).Decode(&out))
+		}
+		return resp.StatusCode, out
+	}
+	names := func(p serverapi.Palette) []string {
+		var out []string
+		for _, c := range p.Commands {
+			out = append(out, c.Name)
+		}
+		return out
+	}
+
+	status, untrusted := palette(ws, http.Header{})
+	require.Equal(t, http.StatusOK, status)
+	assert.Subset(t, names(untrusted), []string{"impeccable", "deploy", "loop"})
+	assert.NotContains(t, names(untrusted), "release", "an unapproved workspace's skills load in no session")
+	for _, interactive := range []string{"status", "clear", "claude-code"} {
+		assert.NotContains(t, names(untrusted), interactive, "a first prompt refuses /%s", interactive)
+	}
+	assert.Subset(t, untrusted.Prompts, names(untrusted))
+
+	require.NoError(t, settings.SaveWorkspaceSettingsTrust(ws, true))
+	_, trusted := palette(ws, http.Header{})
+	assert.Contains(t, names(trusted), "release")
+
+	remote := http.Header{"X-Pw-User": {"alice"}}
+	status, _ = palette(ws, remote)
+	assert.Equal(t, http.StatusForbidden, status, "a machine that refuses remote starts lists nothing to start with")
+	require.NoError(t, settings.SaveCodeRemoteStart(true))
+	status, _ = palette(ws, remote)
+	assert.Equal(t, http.StatusOK, status)
+
+	status, _ = palette("relative/dir", http.Header{})
+	assert.Equal(t, http.StatusUnprocessableEntity, status)
+	status, _ = palette(filepath.Join(ws, "missing"), http.Header{})
+	assert.Equal(t, http.StatusUnprocessableEntity, status)
+}
 
 func newSettingsTestSession(t *testing.T) *liveSession {
 	t.Helper()

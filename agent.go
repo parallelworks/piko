@@ -6190,6 +6190,10 @@ func (a *Agent) ResolveCustomCommand(ctx context.Context, name, args string) (st
 // client can answer the same question from a palette snapshot.
 func (a *Agent) SlashPromptNames() []string {
 	skills, commands, _ := a.skillStateSnapshot()
+	return slashPromptNames(skills, commands, a.Model())
+}
+
+func slashPromptNames(skills map[string]Skill, commands map[string]CustomCommand, model string) []string {
 	set := make(map[string]struct{}, len(skills)+len(commands))
 	for name := range skills {
 		if !isReservedSlashName(name) {
@@ -6202,12 +6206,11 @@ func (a *Agent) SlashPromptNames() []string {
 		}
 	}
 	for name, c := range SlashCommands() {
-		if c.Prompt && c.available() && (!serverapi.IsClaudeModel(a.Model()) || claudeCommandSupported(name)) {
+		if c.Prompt && c.available() && (!serverapi.IsClaudeModel(model) || claudeCommandSupported(name)) {
 			set[name] = struct{}{}
 		}
 	}
-	names := slices.Sorted(maps.Keys(set))
-	return names
+	return slices.Sorted(maps.Keys(set))
 }
 
 // slashInvocationResolves reports whether text is a slash command that would still expand if sent now.
@@ -6328,13 +6331,17 @@ func (a *Agent) ReloadSkills(ctx context.Context) string {
 // palette entries, so the TUI can refresh after /skills reload.
 func (a *Agent) PaletteCommands() []serverapi.SlashCommand {
 	skills, commands, _ := a.skillStateSnapshot()
-	commandsInfo := slashCommandInfos(commands, skills)
-	if serverapi.IsClaudeModel(a.Model()) {
-		commandsInfo = slices.DeleteFunc(commandsInfo, func(c serverapi.SlashCommand) bool {
+	return paletteCommands(skills, commands, a.Model())
+}
+
+func paletteCommands(skills map[string]Skill, commands map[string]CustomCommand, model string) []serverapi.SlashCommand {
+	infos := slashCommandInfos(commands, skills)
+	if serverapi.IsClaudeModel(model) {
+		infos = slices.DeleteFunc(infos, func(c serverapi.SlashCommand) bool {
 			return isReservedSlashName(c.Name) && !claudeCommandSupported(c.Name)
 		})
 	}
-	return commandsInfo
+	return infos
 }
 
 // HandleSlashCommand executes a slash command and returns the output.

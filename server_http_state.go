@@ -3,6 +3,8 @@ package code
 import (
 	"context"
 	"net/http"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -24,6 +26,21 @@ func (s *appServer) liveOnly(id string) (*liveSession, error) {
 		return nil, problem.Status(http.StatusNotFound, "session is not live; attach it first")
 	}
 	return ls, nil
+}
+
+// workspacePalette lists what a session started in ws could take as its first prompt, which refuses interactive built-ins.
+func workspacePalette(ctx context.Context, ws, model string) serverapi.Palette {
+	defs := definitionWorkspace(ws)
+	commands := LoadCustomCommands(ctx, defs)
+	skills, _ := LoadSkillsWithDiagnostics(defs)
+	applySavedDisabledSkills(skills)
+	prompts := slashPromptNames(skills, commands, model)
+	return serverapi.Palette{
+		Commands: slices.DeleteFunc(paletteCommands(skills, commands, model), func(c serverapi.SlashCommand) bool {
+			return !slices.Contains(prompts, c.Name)
+		}),
+		Prompts: prompts,
+	}
 }
 
 type attachInput struct {
@@ -56,6 +73,11 @@ type pullRequestsOutput struct {
 
 type paletteOutput struct {
 	Body serverapi.Palette
+}
+type workspacePaletteInput struct {
+	Workspace  string `query:"workspace"`
+	Model      string `query:"model"`
+	RemoteUser string `header:"X-PW-User"`
 }
 type paletteInput struct {
 	Id         string `path:"id"`
@@ -213,6 +235,20 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 			Prompts:     agent.SlashPromptNames(),
 			ToolHeaders: agent.tools.ToolHeaders(),
 		}}, nil
+	})
+
+	huma.Get(api, "/v1/palette", func(ctx context.Context, input *workspacePaletteInput) (*paletteOutput, error) {
+		if input.RemoteUser != "" && !loadRemotePolicy().remoteStart {
+			return nil, mapSessionErr(errRemoteStartOff)
+		}
+		if !filepath.IsAbs(input.Workspace) {
+			return nil, invalid(problems.WorkspaceInvalid, "workspace must be an absolute path")
+		}
+		ws, err := resolveWorkspace(input.Workspace)
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		return &paletteOutput{Body: workspacePalette(ctx, ws, input.Model)}, nil
 	})
 
 	huma.Get(api, "/v1/sessions/{id}/pull-requests", func(ctx context.Context, input *sessionIdPath) (*pullRequestsOutput, error) {
