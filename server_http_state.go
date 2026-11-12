@@ -29,7 +29,10 @@ func (s *appServer) liveOnly(id string) (*liveSession, error) {
 type attachInput struct {
 	Id         string `path:"id"`
 	RemoteUser string `header:"X-PW-User"`
-	Body       struct {
+	// NoHistory leaves the conversation out of the answer, for a caller that
+	// attaches only to drive the session: a long one runs to megabytes.
+	NoHistory bool `query:"noHistory"`
+	Body      struct {
 		// Workspace adopts a session whose transcript records none; a recorded
 		// header wins unless MoveWorkspace is set.
 		Workspace string `json:"workspace,omitempty"`
@@ -53,6 +56,10 @@ type pullRequestsOutput struct {
 
 type paletteOutput struct {
 	Body serverapi.Palette
+}
+type paletteInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
 }
 type planOutput struct {
 	Body serverapi.PlanInfo
@@ -137,7 +144,7 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		if !remote {
 			ls.agent.ReloadPermissionRules()
 		}
-		detail, err := s.sessionDetail(ls.currentId())
+		detail, err := s.sessionDetailWith(ls.currentId(), !input.NoHistory)
 		if err != nil {
 			return nil, err
 		}
@@ -188,14 +195,20 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		return &stateOutput{Body: state}, nil
 	})
 
-	huma.Get(api, "/v1/sessions/{id}/palette", func(ctx context.Context, input *sessionIdPath) (*paletteOutput, error) {
+	huma.Get(api, "/v1/sessions/{id}/palette", func(ctx context.Context, input *paletteInput) (*paletteOutput, error) {
 		ls, err := s.liveOnly(input.Id)
 		if err != nil {
 			return nil, err
 		}
 		agent := ls.agent
+		policy := claudePolicy(agent.currentClient())
+		// Ingress drops /claude-code from a remote palette by the organization's
+		// policy itself, which spares this read a round trip to the platform.
+		if input.RemoteUser != "" {
+			policy = managedClaudePolicy
+		}
 		return &paletteOutput{Body: serverapi.Palette{
-			Commands:    claudeCodeCommands(ctx, agent.currentClient(), agent.PaletteCommands()),
+			Commands:    claudeCodeCommands(ctx, policy, agent.PaletteCommands()),
 			MCPPrompts:  agent.MCPPromptCommands(),
 			Prompts:     agent.SlashPromptNames(),
 			ToolHeaders: agent.tools.ToolHeaders(),

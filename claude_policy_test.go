@@ -171,7 +171,7 @@ func TestClaudeCommandsFollowManagedPolicyWithoutMutatingCachedPalette(t *testin
 	commands := []serverapi.SlashCommand{{Name: "claude-code"}, {Name: "model"}}
 	for _, disabled := range []bool{false, true, false} {
 		rig.claudeDisabled.Store(disabled)
-		choices := claudeCodeCommands(t.Context(), rig.sdk, commands)
+		choices := claudeCodeCommands(t.Context(), claudePolicy(rig.sdk), commands)
 		require.Equal(t, !disabled, slices.ContainsFunc(choices, func(c serverapi.SlashCommand) bool { return c.Name == "claude-code" }))
 		require.Contains(t, choices, serverapi.SlashCommand{Name: "model"})
 		require.Len(t, commands, 2)
@@ -181,11 +181,29 @@ func TestClaudeCommandsFollowManagedPolicyWithoutMutatingCachedPalette(t *testin
 	t.Cleanup(runner.Close)
 	require.False(t, paletteLists(runner, "claude-code"))
 	require.True(t, paletteLists(runner, "model"))
-	id := rig.newSession(t)
-	recorder := httptest.NewRecorder()
-	rig.server.handler().ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/sessions/"+id+"/palette", nil))
-	require.Equal(t, http.StatusOK, recorder.Code)
-	var palette serverapi.Palette
-	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &palette))
-	require.False(t, slices.ContainsFunc(palette.Commands, func(c serverapi.SlashCommand) bool { return c.Name == "claude-code" }))
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "o:p/m", RemoteControl: new(true)}, false, false)
+	require.NoError(t, err)
+	id := ls.id
+	isClaude := func(c serverapi.SlashCommand) bool { return c.Name == "claude-code" }
+	require.True(t, slices.ContainsFunc(ls.agent.PaletteCommands(), isClaude), "the session's own palette lists /claude-code")
+	palette := func(remoteUser string) serverapi.Palette {
+		t.Helper()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/sessions/"+id+"/palette", nil)
+		if remoteUser != "" {
+			req.Header.Set("X-PW-User", remoteUser)
+		}
+		recorder := httptest.NewRecorder()
+		rig.server.handler().ServeHTTP(recorder, req)
+		require.Equal(t, http.StatusOK, recorder.Code)
+		var palette serverapi.Palette
+		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &palette))
+		return palette
+	}
+	require.False(t, slices.ContainsFunc(palette("").Commands, isClaude))
+	require.True(t, slices.ContainsFunc(palette("someone").Commands, isClaude), "a remote palette leaves the organization's policy to ingress")
+
+	path, err := settings.FilePath()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte(`{"disableClaudeCode":true}`), 0600))
+	require.False(t, slices.ContainsFunc(palette("someone").Commands, isClaude), "a remote palette still follows the machine's managed settings")
 }

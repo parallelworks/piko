@@ -2415,6 +2415,34 @@ func TestSessionDetailNamesTheRunningTurnUntilItsLastEvent(t *testing.T) {
 	}
 }
 
+func TestAttachCanLeaveTheHistoryOnTheMachine(t *testing.T) {
+	s, srv := newTestServer(t)
+	id := "20240101-000000-5555"
+	seedSessionIn(t, id, t.TempDir())
+	attach := func(query string) serverapi.SessionDetail {
+		t.Helper()
+		status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/attach"+query, map[string]string{})
+		if status != http.StatusOK {
+			t.Fatalf("attach%s: %d %s", query, status, body)
+		}
+		var detail serverapi.SessionDetail
+		if err := json.Unmarshal(body, &detail); err != nil {
+			t.Fatal(err)
+		}
+		return detail
+	}
+
+	if detail := attach("?noHistory=true"); detail.Id != id || len(detail.History) != 0 {
+		t.Fatalf("attach without history = %s with %d history items, want %s and none", detail.Id, len(detail.History), id)
+	}
+	if s.get(id) == nil {
+		t.Fatal("an attach without history must still make the session live")
+	}
+	if detail := attach(""); len(detail.History) == 0 {
+		t.Fatal("a plain attach must still answer with the conversation")
+	}
+}
+
 // A resume inside the idle window reattaches to the hosted agent, whose rules
 // would otherwise predate any settings edit made since the session was built.
 func TestAttachReloadsAllowRulesFromSettings(t *testing.T) {

@@ -37,8 +37,8 @@ func errClaudeNotInstalled() error {
 }
 
 func requireClaudeCodePolicy(ctx context.Context, client *parallelworks.Client) error {
-	if claudeCodeLocallyDisabled() {
-		return problems.ClaudeDisabled.New("Claude Code is disabled in managed settings.")
+	if err := managedClaudePolicy(ctx); err != nil {
+		return err
 	}
 	if client == nil {
 		return errors.New("connect to the platform to check the organization's Claude Code policy")
@@ -49,6 +49,14 @@ func requireClaudeCodePolicy(ctx context.Context, client *parallelworks.Client) 
 	}
 	if disabled {
 		return problems.ClaudeDisabled.New("Claude Code is disabled by your organization.")
+	}
+	return nil
+}
+
+// managedClaudePolicy is the machine's own Claude Code setting alone, which costs no call to the platform.
+func managedClaudePolicy(context.Context) error {
+	if claudeCodeLocallyDisabled() {
+		return problems.ClaudeDisabled.New("Claude Code is disabled in managed settings.")
 	}
 	return nil
 }
@@ -160,9 +168,9 @@ func (s *appServer) requireClaudeAccounts(ctx context.Context) error {
 	return nil
 }
 
-func claudeCodeCommands(ctx context.Context, client *parallelworks.Client, commands []serverapi.SlashCommand) []serverapi.SlashCommand {
+func claudeCodeCommands(ctx context.Context, policy claudecode.Policy, commands []serverapi.SlashCommand) []serverapi.SlashCommand {
 	isClaude := func(c serverapi.SlashCommand) bool { return c.Name == "claude-code" }
-	if !slices.ContainsFunc(commands, isClaude) || requireClaudeCodePolicy(ctx, client) == nil {
+	if !slices.ContainsFunc(commands, isClaude) || policy(ctx) == nil {
 		return commands
 	}
 	return slices.DeleteFunc(slices.Clone(commands), isClaude)

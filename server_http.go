@@ -884,6 +884,10 @@ func (s *appServer) wireSession(sum SessionSummary, ls *liveSession, lease *Sess
 }
 
 func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
+	return s.sessionDetailWith(id, true)
+}
+
+func (s *appServer) sessionDetailWith(id string, withHistory bool) (*serverapi.SessionDetail, error) {
 	if err := checkSessionId(id); err != nil {
 		return nil, mapSessionErr(err)
 	}
@@ -942,22 +946,26 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 		detail.UsageLimitResumeAt = ls.usageLimitResumeAt
 		ls.mu.Unlock()
 		detail.Goal = ls.agent.GoalStatus()
-		var history []serverapi.HistoryItem
-		skip := 0
-		if ls.agent.Compacted() {
-			// Only now is the transcript worth parsing: it alone holds what
-			// compaction took out of the conversation.
-			if _, parsed, _, _, err := readSessionEntries(id, &compacted); err == nil {
-				history = compactedHistory(compacted.spans, ls.agent.decisions.snapshot())
-				skip = len(conversationEntries(parsed[:compacted.skip]))
+		if withHistory {
+			var history []serverapi.HistoryItem
+			skip := 0
+			if ls.agent.Compacted() {
+				// Only now is the transcript worth parsing: it alone holds what
+				// compaction took out of the conversation.
+				if _, parsed, _, _, err := readSessionEntries(id, &compacted); err == nil {
+					history = compactedHistory(compacted.spans, ls.agent.decisions.snapshot())
+					skip = len(conversationEntries(parsed[:compacted.skip]))
+				}
 			}
+			detail.History = withStartLines(wireHistory(append(history, ls.agent.historyAfter(skip)...)), detail.Workspace)
 		}
-		detail.History = withStartLines(wireHistory(append(history, ls.agent.historyAfter(skip)...)), detail.Workspace)
 		detail.Approvals = ls.pendingApprovals()
 		detail.WorkspaceUntrusted = ls.untrustedDefs
 		return detail, nil
 	}
-	detail.History = withStartLines(wireHistory(append(compactedHistory(compacted.spans, decisions), messagesToHistory(entriesToTranscriptMessages(entries[compacted.skip:]), decisions)...)), detail.Workspace)
+	if withHistory {
+		detail.History = withStartLines(wireHistory(append(compactedHistory(compacted.spans, decisions), messagesToHistory(entriesToTranscriptMessages(entries[compacted.skip:]), decisions)...)), detail.Workspace)
+	}
 	return detail, nil
 }
 
