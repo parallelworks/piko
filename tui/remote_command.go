@@ -23,7 +23,13 @@ func (m FSModel) handleRemoteCommand(args string) (tea.Model, tea.Cmd) {
 		m.rebuild()
 		return m, nil
 	}
-	m.addNotice(m.agent.RemoteControlStatus().Message(m.agent.PermissionModeString()), dimStyle)
+	rc := m.agent.RemoteControlStatus()
+	msg := rc.Message(m.agent.PermissionModeString())
+	if rc.URL != "" {
+		// The link carries the notice's color itself: its per-character resets keep the row's from reaching it.
+		msg = strings.Replace(msg, rc.URL, hyperlink(rc.URL, dimStyle.Underline(true).Render(rc.URL)), 1)
+	}
+	m.addNotice(msg, dimStyle)
 	m.rebuild()
 	return m, nil
 }

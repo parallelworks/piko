@@ -10,7 +10,8 @@ import (
 // /rc opens the session and says where the web app shows it, without leaving
 // the composer; /rc off closes it again.
 func TestFSRemoteCommand(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits", remoteURL: "https://example.parallel.works/code?session=abc"}
+	const url = "https://example.parallel.works/code?session=abc"
+	stub := &stubAgent{mode: "accept-edits", remoteURL: url}
 	m := NewFullscreenModel(Config{Agent: stub, Commands: aliasedCommands})
 	m = sizedFS(t, m, 100, 40)
 
@@ -20,9 +21,8 @@ func TestFSRemoteCommand(t *testing.T) {
 	if !stub.remoteControl {
 		t.Fatal("/rc should connect the session")
 	}
-	m.relayout()
-	if v := m.View().Content; !strings.Contains(v, "https://example.parallel.works/code?session=abc") {
-		t.Errorf("view missing the web app link:\n%s", v)
+	if got := m.transcript.linkAt(cell{row: rowOf(t, m, url), col: stepIndent}); got != url {
+		t.Errorf("the web app link is not clickable, got %q", got)
 	}
 
 	mm, _ = m.submitMessage("/remote-control off")

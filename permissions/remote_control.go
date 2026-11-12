@@ -46,10 +46,13 @@ func (s RemoteControlStatus) Message(modeName string) string {
 			}
 		}
 	}
+	// The URL ends its line: pw code's link styling would drop the notice's style from text after it.
 	if s.URL != "" {
-		out += ": " + s.URL
+		out += ":\n" + s.URL + "\n"
+	} else {
+		out += ". "
 	}
-	out += fmt.Sprintf(". Permission ceiling: %s (under /settings). /rc off disconnects remote access.", s.Ceiling)
+	out += fmt.Sprintf("Permission ceiling: %s (under /settings). /rc off disconnects remote access.", s.Ceiling)
 	if offline {
 		out += "\nUntil it connects, the web app reaches this session only through a pw agent."
 	}

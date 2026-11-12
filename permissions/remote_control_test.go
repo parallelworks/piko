@@ -16,8 +16,8 @@ func TestRemoteControlMessageReportsTheTunnel(t *testing.T) {
 
 	connected := base
 	connected.Tunnel = &serverapi.RemoteTunnel{State: serverapi.RemoteTunnelConnected}
-	if msg := connected.Message("accept-edits"); !strings.HasPrefix(msg, "Remote control is on for this session and connected to the platform: https://x/") {
-		t.Errorf("a connected tunnel must say so before the link, got %q", msg)
+	if msg := connected.Message("accept-edits"); !strings.HasPrefix(msg, "Remote control is on for this session and connected to the platform:\nhttps://x/code?session=a\nPermission ceiling") {
+		t.Errorf("a connected tunnel must say so before the link, which sits on its own line, got %q", msg)
 	}
 
 	connecting := base
