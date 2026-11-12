@@ -37,6 +37,7 @@ export {
   pendingMessages,
   type RecapNotice,
   resolveApprovalEverywhere,
+  reviewingCount,
   resumeCursor,
   type StreamEffect,
   type TranscriptState,

@@ -168,7 +168,15 @@
     "turnEndWaiting": "✻ Waiting for {count, plural, one {# background agent} other {# background agents}} to finish",
     "turnSeconds": "{seconds}s",
     "turnMinutes": "{minutes}m {seconds}s",
-    "turnHours": "{hours}h {minutes}m"
+    "turnHours": "{hours}h {minutes}m",
+    "planOpened": "Opened plan in editor: {path}",
+    "subagentMessage": "Message from {name}",
+    "commandCompleted": "Background command \"{name}\" completed (exit code 0)",
+    "commandFailed": "Background command \"{name}\" failed with exit code {code}",
+    "agentEnded": "Agent \"{name}\" {outcome, select, failed {failed} other {finished}}",
+    "agentEndedAfter": "Agent \"{name}\" {outcome, select, failed {failed} other {finished}} · {elapsed}",
+    "expandAll": "Expand all",
+    "collapseAll": "Collapse all"
   },
   "permission": {
     "read-only": "Read only",

@@ -21,6 +21,7 @@ import {
   pendingApprovals,
   resolveApprovalEverywhere,
   resumeCursor,
+  reviewingCount,
   type TranscriptState,
   type TranscriptWords,
   turnVerb,
@@ -95,6 +96,8 @@ describe('historyToMessages', () => {
         kind: 'notice',
         text: '! cat x',
         detail: '````\nhas ``` and </shell-stdout> inside\n````',
+        // The terminal prints a command's output under it, not behind a toggle.
+        open: true,
       },
       { kind: 'text', text: 'x looks fine' },
     ])
@@ -375,19 +378,16 @@ describe('historyToMessages', () => {
         planBody: '# Plan',
       }),
     ])
-    expect(messages.map(m => m.role)).toEqual([
-      'assistant',
-      'user',
-      'assistant',
-      'user',
-      'assistant',
-    ])
-    expect(messages[1]?.content).toBe('/goal pause')
-    expect(messages[2]?.parts).toEqual([
-      { kind: 'notice', text: 'Goal paused: DONE' },
-    ])
-    expect(messages[3]?.content).toBe('/plan')
-    expect(messages[4]?.parts).toEqual([{ kind: 'text', text: '# Plan' }])
+    // The answer hangs under the command, as the terminal draws it, not as a reply.
+    expect(messages.map(m => m.role)).toEqual(['assistant', 'user', 'user'])
+    expect(messages[1]).toMatchObject({
+      content: '/goal pause',
+      commandAnswer: { text: 'Goal paused: DONE' },
+    })
+    expect(messages[2]).toMatchObject({
+      content: '/plan',
+      commandAnswer: { text: 'plans/a.md', document: '# Plan' },
+    })
   })
 
   it('shows a /compact with its summary folded under it, as the terminal does', () => {
@@ -407,9 +407,12 @@ describe('historyToMessages', () => {
       }
     )
     expect(messages.map(m => m.role)).toEqual(['user', 'assistant'])
-    expect(messages[0]?.content).toBe('/compact keep the API')
+    expect(messages[0]).toMatchObject({
+      content: '/compact keep the API',
+      commandAnswer: { text: 'Compacted', detail: '# Summary' },
+    })
+    // An automatic compaction has no command to hang off.
     expect(messages[1]?.parts).toEqual([
-      { kind: 'notice', text: 'Compacted', detail: '# Summary' },
       { kind: 'notice', text: 'Compacted the conversation', detail: '# Later' },
     ])
   })
@@ -2188,6 +2191,9 @@ describe('terminal parity', () => {
       waiting
         ? `Waiting for ${te.pendingAgents} background agents`
         : `${verb} for ${te.durationMs}ms`,
+    planAnswer: (path, opened) => (opened ? `Opened ${path}` : path),
+    deliveryLine: n =>
+      `${n.interim ? 'message' : n.failed ? 'failed' : 'done'}: ${n.description}`,
   }
   const notice = (state: TranscriptState) =>
     [...state.messages, ...(state.streaming ? [state.streaming] : [])]
@@ -2500,6 +2506,225 @@ describe('turn ends', () => {
     expect(
       applyStreamEvent(state, ev(6, 'done', { turnEnd })).state.turnEndSeq
     ).toBe(6)
+  })
+})
+
+describe('what the transcript UI draws', () => {
+  const empty: TranscriptState = {
+    messages: [],
+    streaming: null,
+    cursor: 10,
+    turnEnded: true,
+    queued: [],
+    steered: [],
+    notes: [],
+    turnStartedAt: null,
+  }
+  const run = (
+    events: PwCodeStreamEvent[],
+    options: Parameters<typeof applyStreamEvent>[2] = {}
+  ) => events.reduce((s, e) => applyStreamEvent(s, e, options).state, empty)
+  const words: TranscriptWords = {
+    goalDetail: () => null,
+    turnEnd: () => '',
+    planAnswer: (path, opened) => (opened ? `Opened ${path}` : path),
+    deliveryLine: n => `${n.failed ? 'failed' : 'done'}: ${n.description}`,
+  }
+  const png = { mime: 'image/png', data: 'AAAA' }
+
+  it('shows the pictures a call returned, live and replayed', () => {
+    const live = run([
+      ev(11, 'tool_start', { name: 'ReadFile', args: '{"path":"a.png"}' }),
+      ev(12, 'images', { images: [png] }),
+    ])
+    expect(live.streaming?.parts?.at(-1)).toMatchObject({
+      kind: 'image',
+      images: [{ previewUrl: 'data:image/png;base64,AAAA' }],
+    })
+    const [replayed] = historyToMessages([
+      item('tool_call', { toolName: 'ReadFile', toolArgs: '{"path":"a.png"}' }),
+      item('tool_result', { text: 'Read image', images: [png] }),
+    ])
+    expect(replayed?.parts?.map(p => p.kind)).toEqual(['tool_call', 'image'])
+  })
+
+  it('keeps an edit to the plan file behind its row, as the terminal folds it', () => {
+    const plan = '{"path":"plans/rollout.md","old_string":"a","new_string":"b"}'
+    const live = run([
+      ev(11, 'tool_start', { name: 'EditFile', args: plan, callId: 'c1' }),
+    ])
+    expect(live.streaming?.parts?.[0]).toMatchObject({ foldDiff: true })
+    const [replayed] = historyToMessages([
+      item('tool_call', {
+        toolName: 'WriteFile',
+        toolArgs: '{"path":"PLAN.md"}',
+      }),
+      item('tool_call', {
+        toolName: 'EditFile',
+        toolArgs: '{"path":"src/a.md"}',
+      }),
+    ])
+    expect(replayed?.parts?.[0]).toMatchObject({ foldDiff: true })
+    expect(replayed?.parts?.[1]).not.toHaveProperty('foldDiff')
+  })
+
+  it('marks arguments a hook rewrote', () => {
+    const state = run([
+      ev(11, 'tool_start', {
+        name: 'Bash',
+        args: '{"command":"rm"}',
+        callId: 'c1',
+      }),
+      ev(12, 'tool_update', {
+        name: 'Bash',
+        args: '{"command":"ls"}',
+        callId: 'c1',
+      }),
+    ])
+    expect(state.streaming?.parts?.[0]).toMatchObject({
+      args: '{"command":"ls"}',
+      argsRewritten: true,
+    })
+  })
+
+  it('names what a decision was on', () => {
+    const decision = {
+      callId: 'c1',
+      by: 'auto-reviewer' as const,
+      status: 'approved' as const,
+      at: '2026-11-11T12:00:00Z',
+      action: 'ls /scratch',
+    }
+    const state = run([
+      ev(11, 'tool_start', { name: 'Bash', args: '{}', callId: 'c1' }),
+      ev(12, 'decision', { decision }),
+    ])
+    expect(state.streaming?.parts?.[0]).toMatchObject({
+      decision: { action: 'ls /scratch' },
+    })
+  })
+
+  it('counts the reviews under way in the main conversation until each is decided or the turn ends', () => {
+    const review = (
+      seq: number,
+      callId: string,
+      status: 'reviewing' | 'approved'
+    ) =>
+      ev(seq, 'decision', {
+        decision: {
+          callId,
+          by: 'auto-reviewer',
+          status,
+          at: '2026-11-11T12:00:00Z',
+        },
+      })
+    let state = run([
+      ev(11, 'chunk', { content: 'working' }),
+      review(12, 'c1', 'reviewing'),
+      review(13, 'c2', 'reviewing'),
+    ])
+    expect(reviewingCount(state)).toBe(2)
+    state = applyStreamEvent(state, review(14, 'c1', 'approved')).state
+    expect(reviewingCount(state)).toBe(1)
+    state = applyStreamEvent(state, ev(15, 'done')).state
+    expect(reviewingCount(state)).toBe(0)
+  })
+
+  it('shows a subagent’s reviews on its card, and ignores a review start that comes after its verdict', () => {
+    const review = (
+      seq: number,
+      callId: string,
+      status: 'reviewing' | 'denied'
+    ) =>
+      ev(seq, 'subagent_decision', {
+        id: 'task-1',
+        decision: {
+          callId,
+          by: 'auto-reviewer',
+          status,
+          at: '2026-11-11T12:00:00Z',
+        },
+      })
+    let state = run([
+      ev(11, 'subagent_start', { id: 'task-1', name: 'Audit' }),
+      review(12, 'c1', 'reviewing'),
+    ])
+    expect(state.streaming?.parts?.[0]).toMatchObject({ reviewing: 1 })
+    state = applyStreamEvent(state, review(13, 'c2', 'denied')).state
+    state = applyStreamEvent(state, review(14, 'c2', 'reviewing')).state
+    expect(state.streaming?.parts?.[0]).toMatchObject({ reviewing: 1 })
+    state = applyStreamEvent(state, review(15, 'c1', 'denied')).state
+    expect(state.streaming?.parts?.[0]).toMatchObject({ reviewing: 0 })
+  })
+
+  it('says a stop cut a subagent off', () => {
+    const state = run([
+      ev(11, 'subagent_start', { id: 'task-1', name: 'Audit' }),
+      ev(12, 'subagent_end', {
+        id: 'task-1',
+        isError: true,
+        interrupted: true,
+        result: '3 tool uses',
+      }),
+    ])
+    expect(state.streaming?.parts?.[0]).toMatchObject({
+      status: 'failed',
+      interrupted: true,
+    })
+  })
+
+  it('replays a background launch as a launch, not as a finished child', () => {
+    const [replayed] = historyToMessages([
+      item('tool_call', {
+        toolName: 'Task',
+        toolArgs: '{"description":"Audit"}',
+      }),
+      item('tool_result', {
+        text: 'Started background subagent task-1 (Audit).',
+      }),
+    ])
+    const part = replayed?.parts?.[0]
+    expect(part).toMatchObject({
+      kind: 'subagent',
+      status: 'running',
+      background: true,
+    })
+    expect(part).not.toHaveProperty('summary')
+  })
+
+  it('words a background report in the reader’s language, live and replayed', () => {
+    const notice =
+      '[Background subagent task-1 (Audit) failed after 41s]\nNo access.'
+    const live = run(
+      [
+        ev(11, 'subagent_start', {
+          id: 'task-1',
+          name: 'Audit',
+          background: true,
+        }),
+        ev(12, 'subagent_delivered', { id: 'task-1', notice }),
+      ],
+      { words }
+    )
+    expect(live.streaming?.parts?.at(-1)).toEqual({
+      kind: 'notice',
+      text: 'failed: Audit',
+      detail: 'No access.',
+    })
+    const [replayed] = historyToMessages([item('notice', { text: notice })], {
+      words,
+    })
+    expect(replayed?.parts).toEqual([
+      { kind: 'notice', text: 'failed: Audit', detail: 'No access.' },
+    ])
+  })
+
+  it('says a /plan open put the plan in an editor', () => {
+    const [opened] = historyToMessages(
+      [item('plan_view', { toolName: '/plan open', text: 'plans/a.md' })],
+      { words }
+    )
+    expect(opened?.commandAnswer).toEqual({ text: 'Opened plans/a.md' })
   })
 })
 

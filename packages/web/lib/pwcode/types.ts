@@ -45,6 +45,8 @@ export interface PwCodeToolDecision {
     | 'aborted'
   note?: string
   rationale?: string
+  /** What was decided on, such as the command, in the decider's words. */
+  action?: string
   at: string
   answers?: PwCodeAskAnswer[] | null
 }

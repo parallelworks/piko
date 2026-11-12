@@ -11,6 +11,7 @@ import {
   type AttachmentRef,
   askQuestionsFromArgs,
   type ChatMessage,
+  type CommandAnswer,
   classifyPseudoUserMessage,
   finalizeParts,
   firstNonEmptyLine,
@@ -22,6 +23,7 @@ import {
   parseSubagentNotice,
   planFromArgs,
   resultFailed,
+  type SubagentNotice,
   subagentDeliveryLine,
   taskCallFromArgs,
   type TodoItem,
@@ -76,6 +78,11 @@ export interface TranscriptState {
   stepStartedAt?: string | null
   // When the thought streaming now began, until something else arrives.
   thoughtStartedAt?: string | null
+  // Calls the auto-reviewer is deciding on, by who asked: '' for the main
+  // conversation, otherwise the subagent's id.
+  reviews?: Record<string, string[]>
+  // Calls it has decided on lately: a review's start can reach the page after its verdict.
+  decided?: string[]
   // The feed position of the last frame this transcript saw end a main turn
   // with its line; a turn that ended before it was loaded leaves it unset.
   turnEndSeq?: number
@@ -179,7 +186,7 @@ function shellRunPart(command: string, output: string): MessagePart {
   return {
     kind: 'notice',
     text: `! ${command}`,
-    ...(shown ? { detail: fenced(shown) } : {}),
+    ...(shown ? { detail: fenced(shown), open: true } : {}),
   }
 }
 
@@ -322,6 +329,7 @@ export function toolDecision(d: PwCodeToolDecision): ToolDecision | null {
     ...(d.username ? { name: d.username } : {}),
     ...(d.note ? { note: d.note } : {}),
     ...(d.rationale ? { reason: d.rationale } : {}),
+    ...(d.action ? { action: d.action } : {}),
   }
 }
 
@@ -365,13 +373,32 @@ export function historyToMessages(
     const message = open(index)
     current = { ...message, parts: [...(message.parts ?? []), part] }
   }
-  // What the user ran heads its answer as their message; an automatic
-  // compaction has none.
-  const ranCommand = (command: string | undefined, index: number) => {
-    if (command) {
-      flush(true)
-      messages.push(userMessage(command, false, `h-u-${index}`))
+  // What the user ran is their message, with its answer hung under it as the
+  // terminal draws it; an automatic compaction has no command, and its line
+  // joins the reply.
+  const ranCommand = (
+    command: string | undefined,
+    index: number,
+    answer: CommandAnswer
+  ) => {
+    if (!command) {
+      append(
+        answer.document
+          ? { kind: 'text', text: answer.document }
+          : {
+              kind: 'notice',
+              text: answer.text,
+              ...(answer.detail ? { detail: answer.detail } : {}),
+            },
+        index
+      )
+      return
     }
+    flush(true)
+    messages.push({
+      ...userMessage(command, false, `h-u-${index}`),
+      commandAnswer: answer,
+    })
   }
 
   // Results pair to calls in order, and a call the transcript does not draw
@@ -490,6 +517,7 @@ export function historyToMessages(
             args,
             status: 'running',
             ...(item.startLine ? { startLine: item.startLine } : {}),
+            ...(planFileEdit(name, args) ? { foldDiff: true } : {}),
             ...(decision ? { decision } : {}),
           },
           index
@@ -502,15 +530,23 @@ export function historyToMessages(
         if (call) {
           settle(call, item.text ?? '')
         }
+        const images = imageAttachments(item.images, options.imageUrl)
+        if (images.length) {
+          append({ kind: 'image', images }, index)
+        }
         return
       }
-      case 'plan_view':
-        ranCommand(item.toolName, index)
-        append(
-          { kind: 'text', text: item.planBody || (item.text ?? '') },
-          index
-        )
+      case 'plan_view': {
+        // The record names the file; its body is the plan as the file reads now, if it is still there.
+        const path = item.text ?? ''
+        ranCommand(item.toolName, index, {
+          text: words
+            ? words.planAnswer(path, item.toolName === '/plan open')
+            : path,
+          ...(item.planBody ? { document: item.planBody } : {}),
+        })
         return
+      }
       case 'notice': {
         const text = item.text ?? ''
         const delivery = parseSubagentNotice(text)
@@ -521,7 +557,7 @@ export function historyToMessages(
           delivery
             ? {
                 kind: 'notice',
-                text: subagentDeliveryLine(delivery),
+                text: deliveryLine(delivery, words),
                 ...(delivery.body ? { detail: delivery.body } : {}),
               }
             : { kind: 'notice', text: text.trim() },
@@ -533,21 +569,15 @@ export function historyToMessages(
         append({ kind: 'error', text: item.text ?? '' }, index)
         return
       case 'goal_view':
-        ranCommand(item.toolName, index)
-        append({ kind: 'notice', text: item.text ?? '' }, index)
+        ranCommand(item.toolName, index, { text: item.text ?? '' })
         return
       case 'compaction': {
-        ranCommand(item.toolName, index)
         const notice = options.compactionNotice
         if (notice) {
-          append(
-            {
-              kind: 'notice',
-              text: item.toolName ? notice.command : notice.automatic,
-              ...(item.text ? { detail: item.text } : {}),
-            },
-            index
-          )
+          ranCommand(item.toolName, index, {
+            text: item.toolName ? notice.command : notice.automatic,
+            ...(item.text ? { detail: item.text } : {}),
+          })
         }
         return
       }
@@ -628,20 +658,22 @@ function settleCall(
     case 'tool':
       return completeOldestRunning(parts, result)
     case 'subagent':
-      return parts.map(p =>
-        p.kind === 'subagent' && p.id === call.id
-          ? {
-              ...p,
-              status: resultFailed('Task', result)
-                ? ('failed' as const)
-                : ('done' as const),
-              ...(result.startsWith(BACKGROUND_STARTED_PREFIX)
-                ? { background: true }
-                : {}),
-              summary: firstNonEmptyLine(result, 60),
-            }
-          : p
-      )
+      return parts.map(p => {
+        if (p.kind !== 'subagent' || p.id !== call.id) {
+          return p
+        }
+        // A launch says nothing of how the child will end; its report arrives on a line of its own.
+        if (result.startsWith(BACKGROUND_STARTED_PREFIX)) {
+          return { ...p, background: true }
+        }
+        return {
+          ...p,
+          status: resultFailed('Task', result)
+            ? ('failed' as const)
+            : ('done' as const),
+          summary: firstNonEmptyLine(result, 60),
+        }
+      })
     case 'ask':
       return parts.map(p =>
         p.kind === 'approval' && p.id === call.id
@@ -983,7 +1015,8 @@ export function todosFromArgs(argsJSON: string): TodoItem[] | null {
 
 function applyPartEvent(
   parts: MessagePart[],
-  ev: PwCodeStreamEvent
+  ev: PwCodeStreamEvent,
+  imageUrl?: ImageUrl
 ): MessagePart[] | null {
   switch (ev.type) {
     case 'chunk':
@@ -1005,13 +1038,19 @@ function applyPartEvent(
       if (hiddenTranscriptTool(ev.name ?? '')) {
         return parts
       }
-      return applyPartDelta(parts, {
+      const id = ev.callId || String(ev.seq)
+      const started = applyPartDelta(parts, {
         type: 'tool_start',
-        id: ev.callId || String(ev.seq),
+        id,
         name: ev.name ?? '',
         args: ev.args ?? '',
         ...(ev.startLine !== undefined ? { startLine: ev.startLine } : {}),
       })
+      return planFileEdit(ev.name ?? '', ev.args ?? '')
+        ? started.map(p =>
+            p.kind === 'tool_call' && p.id === id ? { ...p, foldDiff: true } : p
+          )
+        : started
     }
     case 'tool_update': {
       const id = runningToolId(parts, ev.callId, ev.name)
@@ -1020,7 +1059,7 @@ function applyPartEvent(
         ? parts
         : parts.map(p =>
             p.kind === 'tool_call' && p.id === id
-              ? { ...p, args: ev.args ?? p.args }
+              ? { ...p, args: ev.args ?? p.args, argsRewritten: true }
               : p
           )
     }
@@ -1038,6 +1077,11 @@ function applyPartEvent(
         result,
         isError: !!ev.isError || resultFailed(call.name, result),
       })
+    }
+    // What a call returned besides its text, such as a screenshot it read.
+    case 'images': {
+      const images = imageAttachments(ev.images, imageUrl)
+      return images.length ? [...parts, { kind: 'image', images }] : parts
     }
     case 'subagent_start':
       return applyPartDelta(parts, {
@@ -1062,6 +1106,7 @@ function applyPartEvent(
         id: ev.id ?? '',
         ok: !ev.isError,
         ...(ev.result !== undefined ? { summary: ev.result } : {}),
+        ...(ev.interrupted ? { interrupted: true } : {}),
       })
     case 'notice':
     case 'warning':
@@ -1155,6 +1200,47 @@ export interface TranscriptWords {
   goalDetail: (progress: PwCodeGoalProgress) => string | null
   /** The line a turn nobody stopped ends with; `waiting` while it waits on background agents. */
   turnEnd: (turnEnd: PwCodeTurnEnd, verb: TurnVerb, waiting: boolean) => string
+  /** The plan file a /plan showed, under the command; `opened` when /plan open put it in an editor. */
+  planAnswer: (path: string, opened: boolean) => string
+  /** The line a background subagent's or command's report enters the conversation with. */
+  deliveryLine: (notice: SubagentNotice) => string
+}
+
+function deliveryLine(
+  n: SubagentNotice,
+  words: TranscriptWords | undefined
+): string {
+  return words ? words.deliveryLine(n) : subagentDeliveryLine(n)
+}
+
+// The harness's plan file, as permissions.IsPlanFile reads a path.
+function isPlanFile(path: string): boolean {
+  const slashed = path.replaceAll('\\', '/')
+  const base = slashed.slice(slashed.lastIndexOf('/') + 1).toLowerCase()
+  if (base === 'plan.md') {
+    return true
+  }
+  return (
+    base.endsWith('.md') &&
+    (slashed.startsWith('plans/') || slashed.includes('/plans/'))
+  )
+}
+
+/** An edit to the plan file, whose diff the plan shows anyway, so it stays behind its row as in the terminal. */
+function planFileEdit(name: string, argsJSON: string): boolean {
+  if (name !== 'EditFile' && name !== 'WriteFile') {
+    return false
+  }
+  try {
+    const args: unknown = JSON.parse(argsJSON)
+    const path =
+      args && typeof args === 'object'
+        ? (args as Record<string, unknown>)['path']
+        : undefined
+    return typeof path === 'string' && isPlanFile(path)
+  } catch {
+    return false
+  }
 }
 
 /** The verb the terminal picks for a turn, so the same turn reads the same in both. */
@@ -1247,6 +1333,66 @@ const SUBAGENT_EVENTS = new Set([
   'subagent_action',
   'subagent_end',
 ])
+
+const DECIDED_KEPT = 200
+
+/** Keeps the auto-reviewer's reviews under way for whoever asked: a review
+ *  start adds its call, and a verdict, or a review the turn cut short, takes
+ *  it away. */
+function trackReview(
+  state: TranscriptState,
+  ev: PwCodeStreamEvent
+): TranscriptState {
+  const d = ev.decision
+  if (
+    !d?.callId ||
+    (ev.type !== 'decision' && ev.type !== 'subagent_decision')
+  ) {
+    return state
+  }
+  const scope = ev.type === 'subagent_decision' ? (ev.id ?? '') : ''
+  const reviews = state.reviews ?? {}
+  const under = reviews[scope] ?? []
+  const decided = state.decided ?? []
+  if (d.status === 'reviewing') {
+    // A subagent's verdict goes out at once, while its start can wait in the turn's buffer.
+    if (decided.includes(d.callId) || under.includes(d.callId)) {
+      return state
+    }
+    return { ...state, reviews: { ...reviews, [scope]: [...under, d.callId] } }
+  }
+  return {
+    ...state,
+    reviews: { ...reviews, [scope]: under.filter(id => id !== d.callId) },
+    decided: [...decided, d.callId].slice(-DECIDED_KEPT),
+  }
+}
+
+/** How many of the main conversation's calls the auto-reviewer is deciding on. */
+export function reviewingCount(state: TranscriptState | null): number {
+  return state?.reviews?.['']?.length ?? 0
+}
+
+/** Shows a subagent's reviews on its card, wherever its turn left it. */
+function showReviews(state: TranscriptState, id: string): TranscriptState {
+  const count = state.reviews?.[id]?.length ?? 0
+  const update = (m: ChatMessage): ChatMessage =>
+    m.parts?.some(p => p.kind === 'subagent' && p.id === id)
+      ? {
+          ...m,
+          parts: applyPartDelta(m.parts ?? [], {
+            type: 'subagent_reviewing',
+            id,
+            count,
+          }),
+        }
+      : m
+  return {
+    ...state,
+    messages: state.messages.map(update),
+    streaming: state.streaming ? update(state.streaming) : null,
+  }
+}
 
 /** A subagent can outlive the turn that started it, and its later frames
  *  update its card where that turn left it rather than open a new turn. */
@@ -1356,12 +1502,15 @@ function finishTurn(state: TranscriptState): TranscriptState {
         },
       }
     : state
+  const { '': _ended, ...children } = state.reviews ?? {}
   return {
     ...placeNotes(done),
     turnEnded: true,
     turnStartedAt: null,
     waitingForUsageLimit: false,
     usageLimitResumeAt: null,
+    // The turn's reviews end with it; a background subagent's go on.
+    reviews: children,
   }
 }
 
@@ -1585,13 +1734,28 @@ export function applyStreamEvent(
     next = { ...next, seededTerminal: null }
   }
 
+  next = trackReview(next, ev)
+  if (ev.type === 'subagent_end' && ev.id && next.reviews?.[ev.id]) {
+    const { [ev.id]: _ended, ...rest } = next.reviews
+    next = { ...next, reviews: rest }
+  }
+  if (ev.type === 'subagent_decision') {
+    return {
+      state: showReviews(next, ev.id ?? ''),
+      effects: [],
+    }
+  }
   const settled = applyToSettledSubagent(next, ev)
   if (settled) {
     return { state: settled, effects: [] }
   }
   next = timeThought(next, ev, now)
 
-  const parts = applyPartEvent(next.streaming?.parts ?? [], ev)
+  const parts = applyPartEvent(
+    next.streaming?.parts ?? [],
+    ev,
+    options.imageUrl
+  )
   // A frame with nothing to pair to (a tool_end whose call is already closed, a
   // retract with nothing in flight) leaves the parts untouched; opening a turn
   // for it would draw an empty bubble and report an idle session as running.
@@ -1662,7 +1826,7 @@ export function applyStreamEvent(
       if (delivery && !delivery.silent) {
         next = appendNotice(
           next,
-          subagentDeliveryLine(delivery),
+          deliveryLine(delivery, options.words),
           delivery.body || undefined
         )
       }

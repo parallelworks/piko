@@ -61,7 +61,11 @@
     "notesOnly": "(solo notas)",
     "todoPending": "Pendiente",
     "todoInProgress": "En curso",
-    "todoCompleted": "Hecho"
+    "todoCompleted": "Hecho",
+    "argsRewritten": "(argumentos reescritos por un hook)",
+    "interruptedReason": "interrumpido",
+    "reviewing": "{count, plural, =1 {Revisando la solicitud de aprobación} other {Revisando # solicitudes de aprobación}}",
+    "backgroundLaunched": "{count, plural, one {Se inició # agente en segundo plano} other {Se iniciaron # agentes en segundo plano}}"
   },
   "tools": {
     "noOutput": "(sin salida)",
@@ -101,7 +105,15 @@
     "rollupRunningTools": "ejecutando {count, plural, one {# herramienta} other {# herramientas}}",
     "rollupCalledServer": "llamó a {server} {count, plural, one {# vez} other {# veces}}",
     "rollupCallingServer": "llamando a {server} {count, plural, one {# vez} other {# veces}}",
-    "rollupSeparator": ", "
+    "rollupSeparator": ", ",
+    "rejected": "Uso de herramienta rechazado",
+    "rejectedWith": "Uso de herramienta rechazado: {feedback}",
+    "rejectedUpdate": "El usuario rechazó actualizar {path}",
+    "rejectedUpdateWith": "El usuario rechazó actualizar {path}: {feedback}",
+    "rejectedWrite": "El usuario rechazó escribir {path}",
+    "rejectedWriteWith": "El usuario rechazó escribir {path}: {feedback}",
+    "unattended": "Denegado: nadie podía aprobarlo aquí",
+    "userInterrupted": "El usuario interrumpió {tool} antes de que terminara."
   },
   "queue": {
     "remove": "Quitar mensaje en cola",

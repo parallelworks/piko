@@ -168,7 +168,15 @@
     "turnEndWaiting": "✻ 백그라운드 에이전트 {count, plural, other {#개}}가 끝나기를 기다리는 중",
     "turnSeconds": "{seconds}초",
     "turnMinutes": "{minutes}분 {seconds}초",
-    "turnHours": "{hours}시간 {minutes}분"
+    "turnHours": "{hours}시간 {minutes}분",
+    "planOpened": "편집기에서 계획을 열었습니다: {path}",
+    "subagentMessage": "{name}의 메시지",
+    "commandCompleted": "백그라운드 명령 \"{name}\" 완료됨 (종료 코드 0)",
+    "commandFailed": "백그라운드 명령 \"{name}\" 실패 (종료 코드 {code})",
+    "agentEnded": "에이전트 \"{name}\" {outcome, select, failed {실패함} other {완료됨}}",
+    "agentEndedAfter": "에이전트 \"{name}\" {outcome, select, failed {실패함} other {완료됨}} · {elapsed}",
+    "expandAll": "모두 펼치기",
+    "collapseAll": "모두 접기"
   },
   "permission": {
     "read-only": "읽기 전용",

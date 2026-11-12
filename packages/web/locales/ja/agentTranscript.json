@@ -61,7 +61,11 @@
     "notesOnly": "（メモのみ）",
     "todoPending": "未着手",
     "todoInProgress": "進行中",
-    "todoCompleted": "完了"
+    "todoCompleted": "完了",
+    "argsRewritten": "（フックが引数を書き換え）",
+    "interruptedReason": "中断",
+    "reviewing": "{count, plural, =1 {承認リクエストを確認中} other {承認リクエスト # 件を確認中}}",
+    "backgroundLaunched": "バックグラウンドエージェントを{count, plural, other {# 個}}起動"
   },
   "tools": {
     "noOutput": "（出力なし）",
@@ -101,7 +105,15 @@
     "rollupRunningTools": "{count, plural, other {# 個のツールを実行中}}",
     "rollupCalledServer": "{server} を{count, plural, other {# 回}}呼び出し",
     "rollupCallingServer": "{server} を{count, plural, other {# 回}}呼び出し中",
-    "rollupSeparator": "、"
+    "rollupSeparator": "、",
+    "rejected": "ツールの使用を拒否しました",
+    "rejectedWith": "ツールの使用を拒否しました: {feedback}",
+    "rejectedUpdate": "ユーザーが {path} の更新を拒否しました",
+    "rejectedUpdateWith": "ユーザーが {path} の更新を拒否しました: {feedback}",
+    "rejectedWrite": "ユーザーが {path} への書き込みを拒否しました",
+    "rejectedWriteWith": "ユーザーが {path} への書き込みを拒否しました: {feedback}",
+    "unattended": "拒否: ここでは承認できる人がいません",
+    "userInterrupted": "ユーザーが {tool} を完了前に中断しました。"
   },
   "queue": {
     "remove": "キュー内のメッセージを削除",

@@ -61,7 +61,11 @@
     "notesOnly": "(메모만)",
     "todoPending": "할 일",
     "todoInProgress": "진행 중",
-    "todoCompleted": "완료"
+    "todoCompleted": "완료",
+    "argsRewritten": "(훅이 인수를 다시 씀)",
+    "interruptedReason": "중단됨",
+    "reviewing": "{count, plural, =1 {승인 요청 검토 중} other {승인 요청 #개 검토 중}}",
+    "backgroundLaunched": "백그라운드 에이전트 {count, plural, other {#개}} 시작됨"
   },
   "tools": {
     "noOutput": "(출력 없음)",
@@ -101,7 +105,15 @@
     "rollupRunningTools": "도구 {count, plural, other {#개}} 실행 중",
     "rollupCalledServer": "{server} {count, plural, other {#회}} 호출",
     "rollupCallingServer": "{server} {count, plural, other {#회}} 호출 중",
-    "rollupSeparator": ", "
+    "rollupSeparator": ", ",
+    "rejected": "도구 사용이 거부됨",
+    "rejectedWith": "도구 사용이 거부됨: {feedback}",
+    "rejectedUpdate": "사용자가 {path} 업데이트를 거부함",
+    "rejectedUpdateWith": "사용자가 {path} 업데이트를 거부함: {feedback}",
+    "rejectedWrite": "사용자가 {path} 쓰기를 거부함",
+    "rejectedWriteWith": "사용자가 {path} 쓰기를 거부함: {feedback}",
+    "unattended": "거부됨: 여기서 승인할 수 있는 사람이 없음",
+    "userInterrupted": "사용자가 {tool}을(를) 완료 전에 중단했습니다."
   },
   "queue": {
     "remove": "대기 중인 메시지 삭제",

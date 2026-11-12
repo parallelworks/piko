@@ -168,7 +168,15 @@
     "turnEndWaiting": "✻ {count, plural, other {# 個のバックグラウンドエージェント}}の完了を待っています",
     "turnSeconds": "{seconds}秒",
     "turnMinutes": "{minutes}分{seconds}秒",
-    "turnHours": "{hours}時間{minutes}分"
+    "turnHours": "{hours}時間{minutes}分",
+    "planOpened": "エディターでプランを開きました: {path}",
+    "subagentMessage": "{name} からのメッセージ",
+    "commandCompleted": "バックグラウンドコマンド「{name}」が完了しました（終了コード 0）",
+    "commandFailed": "バックグラウンドコマンド「{name}」が終了コード {code} で失敗しました",
+    "agentEnded": "エージェント「{name}」が{outcome, select, failed {失敗しました} other {完了しました}}",
+    "agentEndedAfter": "エージェント「{name}」が{outcome, select, failed {失敗しました} other {完了しました}} · {elapsed}",
+    "expandAll": "すべて展開",
+    "collapseAll": "すべて折りたたむ"
   },
   "permission": {
     "read-only": "読み取り専用",

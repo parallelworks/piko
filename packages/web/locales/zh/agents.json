@@ -168,7 +168,15 @@
     "turnEndWaiting": "✻ 正在等待 {count, plural, other {# 个后台代理}}完成",
     "turnSeconds": "{seconds} 秒",
     "turnMinutes": "{minutes} 分 {seconds} 秒",
-    "turnHours": "{hours} 小时 {minutes} 分"
+    "turnHours": "{hours} 小时 {minutes} 分",
+    "planOpened": "已在编辑器中打开计划：{path}",
+    "subagentMessage": "来自 {name} 的消息",
+    "commandCompleted": "后台命令“{name}”已完成（退出码 0）",
+    "commandFailed": "后台命令“{name}”失败，退出码 {code}",
+    "agentEnded": "代理“{name}”{outcome, select, failed {失败} other {已完成}}",
+    "agentEndedAfter": "代理“{name}”{outcome, select, failed {失败} other {已完成}} · {elapsed}",
+    "expandAll": "全部展开",
+    "collapseAll": "全部折叠"
   },
   "permission": {
     "read-only": "只读",

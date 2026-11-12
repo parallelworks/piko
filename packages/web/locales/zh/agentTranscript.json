@@ -61,7 +61,11 @@
     "notesOnly": "（仅备注）",
     "todoPending": "待办",
     "todoInProgress": "进行中",
-    "todoCompleted": "完成"
+    "todoCompleted": "完成",
+    "argsRewritten": "（钩子改写了参数）",
+    "interruptedReason": "已中断",
+    "reviewing": "{count, plural, =1 {正在审核批准请求} other {正在审核 # 个批准请求}}",
+    "backgroundLaunched": "已启动 {count, plural, other {# 个后台代理}}"
   },
   "tools": {
     "noOutput": "（无输出）",
@@ -101,7 +105,15 @@
     "rollupRunningTools": "正在运行 {count, plural, other {# 个工具}}",
     "rollupCalledServer": "调用了 {server} {count, plural, other {# 次}}",
     "rollupCallingServer": "正在调用 {server} {count, plural, other {# 次}}",
-    "rollupSeparator": "，"
+    "rollupSeparator": "，",
+    "rejected": "工具使用被拒绝",
+    "rejectedWith": "工具使用被拒绝：{feedback}",
+    "rejectedUpdate": "用户拒绝更新 {path}",
+    "rejectedUpdateWith": "用户拒绝更新 {path}：{feedback}",
+    "rejectedWrite": "用户拒绝写入 {path}",
+    "rejectedWriteWith": "用户拒绝写入 {path}：{feedback}",
+    "unattended": "已拒绝：这里没有人能批准",
+    "userInterrupted": "用户在 {tool} 完成前中断了它。"
   },
   "queue": {
     "remove": "移除排队的消息",
