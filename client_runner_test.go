@@ -1907,6 +1907,43 @@ func TestStopHandsBackThePromptTheWindowShowedNoReplyTo(t *testing.T) {
 	}
 }
 
+// A daemon exiting under a turn that waits on a person says it stopped the turn; the user didn't.
+func TestDaemonShutdownRecordsThatItStoppedTheTurn(t *testing.T) {
+	for name, call := range map[string]string{
+		"question":          `{"name":"AskUserQuestion","arguments":"{\"questions\":[{\"question\":\"Which database?\"}]}"}`,
+		"permission prompt": `{"name":"Bash","arguments":"{\"command\":\"touch made-by-the-test\"}"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var asked atomic.Bool
+			srv := httptest.NewServer(sseHandler(func(body string) (int, string) {
+				if strings.Contains(body, "AskUserQuestion") && !asked.Swap(true) {
+					return http.StatusOK, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":` + call + `}]}}]}` + "\n\ndata: [DONE]\n\n"
+				}
+				return http.StatusOK, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n"
+			}))
+			t.Cleanup(srv.Close)
+			rig := newClientTestRigWithModel(t, srv.URL)
+			id := rig.newSession(t)
+			ls := rig.server.get(id)
+
+			if _, err := newDaemonConn(rig.dial).sendMessage(t.Context(), id, serverapi.MessageRequest{Text: "set up the database"}); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Within(t, 10*time.Second, "the call waits for an answer", func() bool { return len(ls.pendingApprovals()) == 1 })
+			rig.server.shutdownAll(reasonOther)
+
+			lines := sessionLines(t, id)
+			want := []string{
+				"tool: Tool execution was interrupted because the pw code daemon stopped.",
+				"assistant: [Request interrupted because the pw code daemon stopped.]",
+			}
+			if len(lines) < len(want) || !slices.Equal(lines[len(lines)-len(want):], want) {
+				t.Errorf("the transcript ends %q, want %q", lines, want)
+			}
+		})
+	}
+}
+
 // Stopping a message still queued behind another turn withdraws it instead of letting it run later.
 func TestStoppingAQueuedMessageWithdrawsIt(t *testing.T) {
 	srv, _ := stopOnRequest(t, "Once upon")

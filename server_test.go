@@ -1802,39 +1802,53 @@ func TestModeSurvivesDaemonRestart(t *testing.T) {
 	}
 }
 
-// An approval nobody is left to answer must not pin the session forever: the
-// sweep denies it, lets the turn unwind, and evicts as usual, so the agent,
-// its MCP subprocesses, and the lease are released while the transcript stays.
-func TestSweepEvictsSessionAbandonedOnApproval(t *testing.T) {
-	s, _ := newTestServer(t)
-	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+// Nobody watching is not nobody to answer: the web or a resumed pw code can
+// answer hours later, so the sweep leaves a session waiting on a question or a
+// permission prompt loaded, and evicts it only once it is answered and quiet.
+func TestSweepKeepsUnwatchedSessionWaitingOnAnAnswer(t *testing.T) {
+	for _, req := range []serverapi.ApprovalRequest{
+		{Kind: serverapi.ApprovalKindAsk, Questions: []serverapi.AskQuestion{{Question: "Which database?"}}},
+		{Kind: serverapi.ApprovalKindConfirm, Command: "make"},
+	} {
+		t.Run(req.Kind, func(t *testing.T) {
+			s, _ := newTestServer(t)
+			ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	done := make(chan bool, 1)
-	go func() {
-		_, ok := ls.requestApproval(t.Context(), serverapi.ApprovalRequest{
-			Kind: serverapi.ApprovalKindConfirm, Command: "rm -rf /",
-		}, nil)
-		done <- ok
-	}()
-	testwait.Within(t, 5*time.Second, "len(ls.pendingApprovals()) != 0", func() bool { return len(ls.pendingApprovals()) != 0 })
+			done := make(chan bool, 1)
+			go func() {
+				_, ok := ls.requestApproval(t.Context(), req, nil)
+				done <- ok
+			}()
+			testwait.Within(t, 5*time.Second, "len(ls.pendingApprovals()) != 0", func() bool { return len(ls.pendingApprovals()) != 0 })
 
-	s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
-	select {
-	case ok := <-done:
-		if ok {
-			t.Fatal("an abandoned approval must resolve denied, not answered")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the sweep left the abandoned approval pending")
-	}
-	if s.get(ls.id) != nil {
-		t.Error("the abandoned session should have been evicted")
-	}
-	if _, ok := ReadSessionLease(ls.id); ok {
-		t.Error("eviction must release the abandoned session's lease")
+			s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
+			if s.get(ls.id) != ls {
+				t.Fatal("the sweep evicted a session waiting on an answer")
+			}
+			pending := ls.pendingApprovals()
+			if len(pending) != 1 {
+				t.Fatalf("pending approvals after the sweep = %d, want 1", len(pending))
+			}
+			if _, err := ls.answerApproval(pending[0].Id, serverapi.ApprovalAnswer{Allowed: true}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case ok := <-done:
+				if !ok {
+					t.Fatal("the answer given after the sweep did not reach the asker")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the answer given after the sweep never reached the asker")
+			}
+
+			s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
+			if s.get(ls.id) != nil {
+				t.Error("an answered session should be evicted once it is quiet")
+			}
+		})
 	}
 }
 

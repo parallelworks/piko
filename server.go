@@ -2508,9 +2508,7 @@ func (ls *liveSession) requestApproval(ctx context.Context, req serverapi.Approv
 			ls.emit(resolved)
 			return
 		}
-		// Resolution by cancellation is housekeeping, and the eviction path
-		// cancels exactly to make the session evictable: refreshing the idle
-		// clock here would re-pin it for another full idle window.
+		// Resolution by cancellation is housekeeping, not activity.
 		ls.emitQuiet(resolved)
 	}()
 
@@ -2920,7 +2918,7 @@ func (ls *liveSession) interrupt() {
 	if ls.schedules != nil {
 		ls.schedules.cancelSelf()
 	}
-	ls.stopWork(false, false)
+	ls.stopWork()
 }
 
 // stop leaves detached children running, as interrupt does.
@@ -2953,18 +2951,17 @@ func (ls *liveSession) interruptTurn(turnId string, retract bool) {
 	ls.interrupt()
 }
 
-// stopWork cancels the turn, drops the queue, and resolves approvals. all
-// spares or includes self-cancelling requests (a detached child's confirm);
-// quiet keeps the discard notice from refreshing the idle clock. Every watcher
-// was told the dropped messages were queued, so the notice is what clears
-// their queue display.
-func (ls *liveSession) stopWork(all, quiet bool) {
+// stopWork cancels the turn, drops the queue, and resolves approvals, sparing
+// self-cancelling requests (a detached child's confirm). Every watcher was told
+// the dropped messages were queued, so the notice is what clears their queue
+// display.
+func (ls *liveSession) stopWork() {
 	ls.mu.Lock()
 	cancel := ls.turnCancel
 	droppedQueue := ls.queued
 	dropped := len(droppedQueue)
 	ls.queued = nil
-	ls.cancelApprovalsLocked(all)
+	ls.cancelApprovalsLocked(false)
 	ls.mu.Unlock()
 	for _, p := range droppedQueue {
 		if p.scheduleID != "" && ls.schedules != nil {
@@ -2975,40 +2972,11 @@ func (ls *liveSession) stopWork(all, quiet bool) {
 		cancel(nil)
 	}
 	if dropped > 0 {
-		ev := serverapi.StreamEvent{
+		ls.emit(serverapi.StreamEvent{
 			Type:    "notice",
 			Content: fmt.Sprintf("interrupted: discarded %d queued message(s)", dropped),
-		}
-		if quiet {
-			ls.emitQuiet(ev)
-		} else {
-			ls.emit(ev)
-		}
+		})
 	}
-}
-
-// abandonedApprovals reports a session pinned only by approvals nobody is left
-// to answer: unwatched, quiet past the idle window, and still awaiting one.
-func (ls *liveSession) abandonedApprovals(now time.Time) bool {
-	ls.mu.Lock()
-	defer ls.mu.Unlock()
-	if ls.closed || len(ls.watchers) > 0 || now.Sub(ls.lastActive) < sessionIdleTimeout {
-		return false
-	}
-	for _, p := range ls.approvals {
-		if !p.answered {
-			return true
-		}
-	}
-	return false
-}
-
-// denyForEviction resolves every pending approval as cancelled and stops the
-// turn parked on it — a detached child's included: with nobody watching, no
-// answer is ever coming. Quiet so the discard does not refresh the idle clock
-// it is clearing the way for.
-func (ls *liveSession) denyForEviction() {
-	ls.stopWork(true, true)
 }
 
 func (ls *liveSession) heartbeatLoop(ctx context.Context) {
@@ -3382,10 +3350,23 @@ func (s *appServer) shutdownAll(reason string) {
 			// Teardown runs the user's SessionEnd hooks; unguarded, a panic there
 			// would kill the daemon mid-shutdown with sessions still to release.
 			defer ls.guardSession("shutdown")
+			ls.cancelTurn(errDaemonStopped)
 			ls.teardown(reason)
 		})
 	}
 	wg.Wait()
+}
+
+const errDaemonStopped stopReason = "because the pw code daemon stopped"
+
+// cancelTurn stops the running turn with cause, which a later plain cancel, such as teardown's, keeps.
+func (ls *liveSession) cancelTurn(cause error) {
+	ls.mu.Lock()
+	cancel := ls.turnCancel
+	ls.mu.Unlock()
+	if cancel != nil {
+		cancel(cause)
+	}
 }
 
 func newApprovalId() string {

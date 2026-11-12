@@ -31,21 +31,6 @@ func (ls *liveSession) claimIdle(now time.Time) bool {
 	return ls.claimEvictableLocked()
 }
 
-// claimEvictable is claimIdle without the quiet window, for the abandoned-
-// approval path: the denial that made the session evictable just refreshed
-// lastActive itself.
-func (ls *liveSession) claimEvictable() bool {
-	if ls.schedules != nil && ls.schedules.active() {
-		return false
-	}
-	if ls.agent.busy() {
-		return false
-	}
-	ls.mu.Lock()
-	defer ls.mu.Unlock()
-	return ls.claimEvictableLocked()
-}
-
 func (ls *liveSession) claimEvictableLocked() bool {
 	if ls.closed || ls.turnActive || ls.goalPending || len(ls.watchers) > 0 || len(ls.queued) > 0 {
 		return false
@@ -110,6 +95,10 @@ func (s *appServer) sweepIdle(now time.Time) {
 // runs the user's SessionEnd hooks and reaps MCP subprocesses, and any early
 // return that skipped a manual release would block that id's adoptions, deletes,
 // and sweeps forever.
+//
+// A session waiting on a question or permission prompt is never evicted, however
+// long nobody watches it: the web or a resumed pw code can still answer it, and
+// denying it would stop the turn in the user's name.
 func (s *appServer) evictIfIdle(ls *liveSession, now time.Time) {
 	// Taken before the registry lock so the order matches createSession's: an
 	// adoption starting while this session is still closing would otherwise build
@@ -119,37 +108,6 @@ func (s *appServer) evictIfIdle(ls *liveSession, now time.Time) {
 
 	if s.claimForUnload(ls, func() bool { return ls.claimIdle(now) }) {
 		s.unloadIdle(ls)
-		return
-	}
-	// An approval nobody is left to answer would otherwise pin the agent, its
-	// MCP subprocesses, and the heartbeating lease for the daemon's life: deny
-	// it, let the turn unwind, then evict as usual — the transcript survives
-	// and the next message or watcher re-adopts.
-	if !ls.abandonedApprovals(now) {
-		return
-	}
-	ls.denyForEviction()
-	// The claim cannot succeed while the writers are unwinding, so a wait that
-	// times out gives the eviction up to the next sweep instead of retrying a
-	// claim that provably fails.
-	if !ls.agent.WaitTurnsSettled(abandonedSettleWait) {
-		return
-	}
-	// The agent frees its turn slot before the pump clears the session's own
-	// turn flag, so the claim is retried across that gap rather than sampled
-	// once and lost until lastActive quiets down again. The deadline starts
-	// after the settle wait: measured before it, the wait could consume the
-	// whole budget and leave the retry exactly one doomed sample.
-	deadline := time.Now().Add(abandonedSettleWait)
-	for {
-		if s.claimForUnload(ls, ls.claimEvictable) {
-			s.unloadIdle(ls)
-			return
-		}
-		if !time.Now().Before(deadline) {
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
 	}
 }
 
@@ -205,10 +163,6 @@ func (s *appServer) claimForUnload(ls *liveSession, claim func() bool) bool {
 	s.lists.notify(ls.id)
 	return true
 }
-
-// abandonedSettleWait bounds how long the sweep waits for a denied turn to
-// unwind before giving the eviction up until the next sweep.
-const abandonedSettleWait = 5 * time.Second
 
 // unloadedRecordTTL bounds how long an eviction's unload record waits for a
 // re-adoption before the sweep drops it.

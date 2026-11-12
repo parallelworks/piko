@@ -4676,7 +4676,7 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 			// Record an interruption marker so the next prompt starts fresh; a prompt handed back left nothing to mark.
 			interrupted := ctx.Err() != nil
 			if interrupted && !a.promptDropped {
-				a.recordInterruptionForTurn(terminalTurnId(ctx))
+				a.recordInterruptionForTurn(ctx, terminalTurnId(ctx))
 			}
 			if !interrupted {
 				a.recordTurnError(ctx, userPrompt, pastes, images, err)
@@ -4692,16 +4692,35 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 
 // recordInterruption closes dangling tool calls (interrupt can land before the tool loop records results) then appends the interruption marker.
 func (a *Agent) recordInterruption() {
-	a.recordInterruptionForTurn("")
+	a.recordStop(serverapi.UserInterruptedTool, serverapi.InterruptedMarker, "")
 }
 
-func (a *Agent) recordInterruptionForTurn(turnId string) {
+// recordInterruptionForTurn records the stop that ended ctx's turn, naming the user only when no stopReason says otherwise.
+func (a *Agent) recordInterruptionForTurn(ctx context.Context, turnId string) {
+	if reason, ok := stoppedBecause(ctx); ok {
+		a.recordInterruptionReason(reason, turnId)
+		return
+	}
 	a.recordStop(serverapi.UserInterruptedTool, serverapi.InterruptedMarker, turnId)
 }
 
 // recordInterruptionReason records a stop the user did not make, such as a task's expired deadline.
-func (a *Agent) recordInterruptionReason(reason string) {
-	a.recordStop(func(string) string { return "Tool execution was interrupted " + reason + "." }, "[Request interrupted "+reason+".]", "")
+func (a *Agent) recordInterruptionReason(reason, turnId string) {
+	a.recordStop(func(string) string { return interruptedBecause(reason) }, "[Request interrupted "+reason+".]", turnId)
+}
+
+// stopReason is the cancel cause of a turn no person stopped; it completes "interrupted …".
+type stopReason string
+
+func (r stopReason) Error() string { return "interrupted " + string(r) }
+
+func stoppedBecause(ctx context.Context) (string, bool) {
+	r, ok := errors.AsType[stopReason](context.Cause(ctx))
+	return string(r), ok
+}
+
+func interruptedBecause(reason string) string {
+	return "Tool execution was interrupted " + reason + "."
 }
 
 func (a *Agent) recordStop(toolResult func(name string) string, marker, turnId string) {

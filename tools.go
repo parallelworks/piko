@@ -476,7 +476,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		ctx = hooks.WithPreApproved(ctx)
 	case hooks.PermissionAsk:
 		if rej := r.askConfirm(ctx, t, name, args, hookReason); rej != nil {
-			return attachNotices(r.rejected(name, useID, args, rej)), nil
+			return attachNotices(r.rejected(ctx, name, useID, args, rej)), nil
 		}
 		ctx = hooks.WithPreApproved(ctx)
 	}
@@ -513,7 +513,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 			notifyPermissionPrompt(r.hooks, name, d.Reason)
 			command := confirmPreview(t, name, args)
 			if rej := refusal(r.confirm(ctx, name, command, d.Reason), command, d.Reason); rej != nil {
-				return attachNotices(r.rejected(name, useID, args, rej)), nil
+				return attachNotices(r.rejected(ctx, name, useID, args, rej)), nil
 			}
 		}
 	}
@@ -543,7 +543,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		if rej.review != nil {
 			return attachNotices(r.reviewDenied(name, useID, args, rej.review)), nil
 		}
-		return attachNotices(r.rejected(name, useID, args, rej)), nil
+		return attachNotices(r.rejected(ctx, name, useID, args, rej)), nil
 	}
 	if execErr != nil {
 		r.hooks.DispatchAsync(hooks.PostToolUseFailure, hooks.PostToolUseFailureInput(name, useID, args, execErr.Error()))
@@ -603,7 +603,11 @@ func (r *ToolRegistry) askConfirm(ctx context.Context, t ToolImpl, name string, 
 const unattendedDenialReason = "no approval surface in this session; permission request denied automatically"
 
 // rejected is a declined call's result; the call never ran, so no PostToolUse hook sees it.
-func (r *ToolRegistry) rejected(name, useID string, args json.RawMessage, rej *rejection) ToolResult {
+func (r *ToolRegistry) rejected(ctx context.Context, name, useID string, args json.RawMessage, rej *rejection) ToolResult {
+	// Nobody declined a prompt the daemon closed on its way out.
+	if reason, ok := stoppedBecause(ctx); ok {
+		return TextResult(interruptedBecause(reason))
+	}
 	if rej.unattended {
 		r.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(name, useID, args, unattendedDenialReason, "unattended"))
 		return TextResult(serverapi.UnattendedToolUse(rej.what))
@@ -654,6 +658,9 @@ func systemReminder(s string) string { return "<system-reminder>" + s + "</syste
 // raw "context canceled" reads to the model as a transient error worth retrying.
 func toolErrorText(ctx context.Context, name string, err error) string {
 	if ctx.Err() != nil {
+		if reason, ok := stoppedBecause(ctx); ok {
+			return interruptedBecause(reason)
+		}
 		if !endedByUserStop(ctx) {
 			return fmt.Sprintf("%s was cut off before it finished: the turn ran out of time.", name)
 		}

@@ -231,7 +231,7 @@ func TestScheduledSessionsArePinnedAgainstIdleEviction(t *testing.T) {
 	m := newScheduleManager(func() time.Time { return now })
 	m.jobs["active01"] = SessionCron{ID: "active01", Next: now.Add(time.Minute)}
 	ls := &liveSession{agent: NewAgent(AgentConfig{Workspace: t.TempDir()}), schedules: m, lastActive: now.Add(-sessionIdleTimeout - time.Minute)}
-	if ls.claimIdle(now) || ls.claimEvictable() {
+	if ls.claimIdle(now) {
 		t.Fatal("session with scheduled work was evictable")
 	}
 	if err := m.clearPersisted(); err != nil {
@@ -320,7 +320,7 @@ func TestInterruptReleasesQueuedFixedOccurrenceWithoutConsumingIt(t *testing.T) 
 	job := SessionCron{ID: "job00001", Expression: "* * * * *", Prompt: "scheduled", Recurring: true, ExpiresAt: now.Add(time.Hour), Next: now}
 	m.jobs[job.ID] = job
 	m.tick()
-	ls.stopWork(false, true)
+	ls.stopWork()
 	if got := m.jobs[job.ID]; got.Next != job.Next || m.pending[job.ID] {
 		t.Fatalf("interrupt consumed queued occurrence: job=%+v pending=%v", got, m.pending)
 	}

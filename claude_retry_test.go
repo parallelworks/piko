@@ -231,7 +231,7 @@ func TestRecordInterruptionClosesPartiallyCompletedBatch(t *testing.T) {
 			for _, id := range ids[:completed] {
 				a.appendMessage(parallelworks.ChatMessage{Role: "tool", ToolCallID: new(id), Content: "completed"})
 			}
-			a.recordInterruptionReason("because its deadline expired")
+			a.recordInterruptionReason("because its deadline expired", "")
 			_, messages, _, err := LoadSession(a.SessionId())
 			require.NoError(t, err)
 			require.Len(t, messages, 5)
