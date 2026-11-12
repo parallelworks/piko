@@ -40,7 +40,9 @@ export {
   resumeCursor,
   type StreamEffect,
   type TranscriptState,
+  type TranscriptWords,
   turnRunning,
+  type TurnVerb,
 } from './transcript'
 export {
   type PwCodeSendResult,

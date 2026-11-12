@@ -13,6 +13,7 @@ import {
   type GoalNotice,
   type ImageUrl,
   type RecapNotice,
+  type TranscriptWords,
   type StreamEffect,
   type TranscriptState,
   turnRunning,
@@ -113,6 +114,7 @@ export function usePwCodeTranscript({
   goalNotice,
   compactionNotice,
   recapNotice,
+  words,
   imageUrl,
 }: {
   /** The session shown, so frames from the conversation it cleared are dropped. */
@@ -135,6 +137,7 @@ export function usePwCodeTranscript({
   goalNotice?: GoalNotice
   compactionNotice?: CompactionNotice
   recapNotice?: RecapNotice
+  words?: TranscriptWords
   imageUrl?: ImageUrl
 }): {
   transcript: TranscriptState | null
@@ -179,6 +182,8 @@ export function usePwCodeTranscript({
   compactionNoticeRef.current = compactionNotice
   const recapNoticeRef = useRef(recapNotice)
   recapNoticeRef.current = recapNotice
+  const wordsRef = useRef(words)
+  wordsRef.current = words
   const imageUrlRef = useRef(imageUrl)
   imageUrlRef.current = imageUrl
 
@@ -198,6 +203,7 @@ export function usePwCodeTranscript({
       goalNotice: goalNoticeRef.current,
       compactionNotice: compactionNoticeRef.current,
       recapNotice: recapNoticeRef.current,
+      words: wordsRef.current,
       imageUrl: imageUrlRef.current,
     })
     const replay = appliedSinceSeed.current.filter(
@@ -210,6 +216,7 @@ export function usePwCodeTranscript({
       next = applyStreamEvent(next, ev, {
         goalNotice: goalNoticeRef.current,
         recapNotice: recapNoticeRef.current,
+        words: wordsRef.current,
         imageUrl: imageUrlRef.current,
       }).state
     }
@@ -254,6 +261,7 @@ export function usePwCodeTranscript({
         echoOf,
         goalNotice: goalNoticeRef.current,
         recapNotice: recapNoticeRef.current,
+        words: wordsRef.current,
         imageUrl: imageUrlRef.current,
       })
       if (ev.type === 'replay_truncated') {

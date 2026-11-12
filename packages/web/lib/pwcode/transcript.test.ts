@@ -22,6 +22,8 @@ import {
   resolveApprovalEverywhere,
   resumeCursor,
   type TranscriptState,
+  type TranscriptWords,
+  turnVerb,
   type GoalNotice,
   type RecapNotice,
 } from './transcript'
@@ -499,12 +501,13 @@ describe('applyStreamEvent', () => {
     expect(state.cursor).toBe(10)
   })
 
+  // A hook that rewrote a call's input sends its whole new arguments.
   it('pairs tool_update and tool_end with the newest running call of that name', () => {
     let state = empty
     for (const e of [
-      ev(11, 'tool_start', { name: 'Bash', args: '{"c":' }),
+      ev(11, 'tool_start', { name: 'Bash', args: '{"c":"rm -rf /"}' }),
       ev(12, 'tool_start', { name: 'Read', args: '{}' }),
-      ev(13, 'tool_update', { name: 'Bash', args: '"ls"}' }),
+      ev(13, 'tool_update', { name: 'Bash', args: '{"c":"ls"}' }),
       ev(14, 'tool_end', { name: 'Read', result: 'text' }),
       ev(15, 'tool_end', { name: 'Bash', result: 'boom', isError: true }),
     ]) {
@@ -518,6 +521,22 @@ describe('applyStreamEvent', () => {
       result: 'boom',
     })
     expect(read).toMatchObject({ id: '12', status: 'ok', result: 'text' })
+  })
+
+  it('reads a failure the result reports in its text, as replay does', () => {
+    let state = empty
+    for (const e of [
+      ev(11, 'tool_start', { name: 'Bash', args: '{"command":"false"}' }),
+      ev(12, 'tool_end', { name: 'Bash', result: 'boom\nExit code: 1' }),
+    ]) {
+      state = applyStreamEvent(state, e).state
+    }
+    const [replayed] = historyToMessages([
+      item('tool_call', { toolName: 'Bash', toolArgs: '{"command":"false"}' }),
+      item('tool_result', { text: 'boom\nExit code: 1' }),
+    ])
+    expect(toolCalls(state)).toMatchObject([{ status: 'error' }])
+    expect(replayed?.parts).toMatchObject([{ status: 'error' }])
   })
 
   it('ends the call a tool_end names when a batch of the same tool ends out of order', () => {
@@ -938,10 +957,29 @@ describe('applyStreamEvent', () => {
     ]) {
       state = applyStreamEvent(state, e).state
     }
-    expect(state.streaming?.parts).toEqual([
+    expect(state.streaming?.parts).toMatchObject([
       { kind: 'reasoning', text: 'think' },
       { kind: 'text', text: 'hello' },
     ])
+  })
+
+  it('times a thought from when its step began until the reply starts, as the terminal does', () => {
+    let time = ''
+    const now = () => `2026-11-11T${time}.000Z`
+    let state = empty
+    const at = (t: string, e: PwCodeStreamEvent) => {
+      time = t
+      state = applyStreamEvent(state, e, { now }).state
+    }
+    at('12:00:00', ev(11, 'user_message', { content: 'go' }))
+    at('12:00:02', ev(12, 'reasoning', { content: 'plan' }))
+    at('12:00:05', ev(13, 'reasoning', { content: ' more' }))
+    at('12:00:07', ev(14, 'chunk', { content: 'done' }))
+    // The step opened at the message, before the first thinking token arrived.
+    expect(state.streaming?.parts?.[0]).toMatchObject({
+      kind: 'reasoning',
+      durationMs: 7000,
+    })
   })
 
   // The response restreams from the start, so its text and thinking go; the
@@ -2128,6 +2166,313 @@ describe('goal events', () => {
       { goalNotice }
     ).state
     expect(quiet.streaming?.parts).toEqual(state.streaming?.parts)
+  })
+})
+
+describe('terminal parity', () => {
+  const empty: TranscriptState = {
+    messages: [],
+    streaming: null,
+    cursor: 10,
+    turnEnded: true,
+    queued: [],
+    steered: [],
+    notes: [],
+    turnStartedAt: null,
+  }
+  const run = (events: PwCodeStreamEvent[], from = empty, options = {}) =>
+    events.reduce((s, e) => applyStreamEvent(s, e, options).state, from)
+  const words: TranscriptWords = {
+    goalDetail: p => `Goal: ${p.condition}\n\nReason: ${p.reason}`,
+    turnEnd: (te, verb, waiting) =>
+      waiting
+        ? `Waiting for ${te.pendingAgents} background agents`
+        : `${verb} for ${te.durationMs}ms`,
+  }
+  const notice = (state: TranscriptState) =>
+    [...state.messages, ...(state.streaming ? [state.streaming] : [])]
+      .flatMap(m => m.parts ?? [])
+      .filter(p => p.kind === 'notice')
+
+  it('keeps a subagent running through a message it sends, and shows the message', () => {
+    const state = run([
+      ev(11, 'subagent_start', {
+        id: 'task-1',
+        name: 'Map routes',
+        background: true,
+      }),
+      ev(12, 'subagent_delivered', {
+        id: 'task-1',
+        notice:
+          '[Message from subagent task-1 (Map routes) — it is still working]\nHalf way.',
+      }),
+    ])
+    const parts = state.streaming?.parts ?? []
+    expect(parts.find(p => p.kind === 'subagent')).toMatchObject({
+      status: 'running',
+    })
+    expect(parts.find(p => p.kind === 'notice')).toMatchObject({
+      detail: 'Half way.',
+    })
+  })
+
+  it('keeps a failed subagent failed when its report arrives', () => {
+    const state = run([
+      ev(11, 'subagent_start', {
+        id: 'task-2',
+        name: 'Audit',
+        background: true,
+      }),
+      ev(12, 'subagent_end', {
+        id: 'task-2',
+        isError: true,
+        result: 'no access',
+      }),
+      ev(13, 'subagent_delivered', {
+        id: 'task-2',
+        notice:
+          '[Background subagent task-2 (Audit) failed after 41s]\nError: no access',
+      }),
+    ])
+    expect(
+      state.streaming?.parts?.find(p => p.kind === 'subagent')
+    ).toMatchObject({
+      status: 'failed',
+    })
+  })
+
+  it('ends a subagent on its card when its end comes after the turn closed, without opening a turn', () => {
+    const state = run([
+      ev(11, 'subagent_start', {
+        id: 'task-3',
+        name: 'Sweep',
+        background: true,
+      }),
+      ev(12, 'done'),
+      ev(13, 'subagent_action', { id: 'task-3', content: 'Read a.go' }),
+      ev(14, 'subagent_end', { id: 'task-3', result: '2 tool uses' }),
+    ])
+    expect(state.streaming).toBeNull()
+    expect(state.messages.at(-1)?.parts).toMatchObject([
+      {
+        kind: 'subagent',
+        status: 'done',
+        actions: ['Read a.go'],
+        summary: '2 tool uses',
+      },
+    ])
+  })
+
+  it('keeps one card for a subagent moved to the background', () => {
+    const state = run([
+      ev(11, 'subagent_start', { id: 'task-4', name: 'Profile' }),
+      ev(12, 'subagent_start', {
+        id: 'task-4',
+        name: 'Profile',
+        background: true,
+      }),
+    ])
+    expect(
+      state.streaming?.parts?.filter(p => p.kind === 'subagent')
+    ).toHaveLength(1)
+  })
+
+  it('reads a call a stop cut off the way its record replays', () => {
+    const live = run([
+      ev(11, 'tool_start', {
+        name: 'Bash',
+        args: '{"command":"sleep 9"}',
+        callId: 'c1',
+      }),
+      ev(12, 'error', { interrupted: true }),
+    ])
+    const [replayed] = historyToMessages([
+      item('tool_call', {
+        toolName: 'Bash',
+        toolArgs: '{"command":"sleep 9"}',
+        callId: 'c1',
+      }),
+      item('tool_result', {
+        text: 'The user interrupted Bash before it finished.',
+      }),
+    ])
+    const liveCall = live.messages
+      .at(-1)
+      ?.parts?.find(p => p.kind === 'tool_call')
+    expect(liveCall).toMatchObject({
+      status: 'ok',
+      result: 'The user interrupted Bash before it finished.',
+    })
+    expect(replayed?.parts?.[0]).toMatchObject({
+      status: liveCall?.status,
+      result: liveCall?.result,
+    })
+  })
+
+  it('replaces a call’s arguments a hook rewrote, so an edit keeps its diff', () => {
+    const state = run([
+      ev(11, 'tool_start', {
+        name: 'EditFile',
+        args: '{"path":"a.go","old_string":"a","new_string":"b"}',
+      }),
+      ev(12, 'tool_update', {
+        name: 'EditFile',
+        args: '{"path":"a.go","old_string":"a","new_string":"c"}',
+      }),
+    ])
+    const call = state.streaming?.parts?.[0]
+    expect(call?.kind === 'tool_call' && JSON.parse(call.args)).toEqual({
+      path: 'a.go',
+      old_string: 'a',
+      new_string: 'c',
+    })
+  })
+
+  it('draws the todo list TodoWrite carries, live and replayed, and nothing for an empty one', () => {
+    const args = JSON.stringify({
+      todos: [
+        { content: 'Write the test', status: 'completed' },
+        {
+          content: 'Fix the bug',
+          status: 'in_progress',
+          activeForm: 'Fixing the bug',
+        },
+        { content: 'bogus', status: 'later' },
+      ],
+    })
+    const expected = [
+      { content: 'Write the test', status: 'completed' },
+      {
+        content: 'Fix the bug',
+        status: 'in_progress',
+        activeForm: 'Fixing the bug',
+      },
+    ]
+    const live = run([ev(11, 'tool_start', { name: 'TodoWrite', args })])
+    expect(live.streaming?.parts).toEqual([
+      { kind: 'todo_snapshot', todos: expected },
+    ])
+    const [replayed] = historyToMessages([
+      item('tool_call', { toolName: 'TodoWrite', toolArgs: args }),
+      item('tool_result', { text: 'ok' }),
+    ])
+    expect(replayed?.parts).toEqual([
+      { kind: 'todo_snapshot', todos: expected },
+    ])
+    expect(
+      run([ev(11, 'tool_start', { name: 'TodoWrite', args: '{"todos":[]}' })])
+        .streaming
+    ).toBeNull()
+  })
+
+  it('trims the blank lines a notice comes wrapped in, live and replayed', () => {
+    expect(
+      notice(run([ev(11, 'notice', { content: '\nhook said hi\n\n' })]))
+    ).toEqual([{ kind: 'notice', text: 'hook said hi' }])
+    expect(
+      historyToMessages([item('notice', { text: '\nhook said hi\n' })])[0]
+        ?.parts
+    ).toEqual([{ kind: 'notice', text: 'hook said hi' }])
+  })
+
+  it('opens a continuing goal step to its goal and why, live and replayed', () => {
+    const progress = {
+      outcome: 'continuing',
+      turns: 2,
+      condition: 'tests pass',
+      reason: 'one fails',
+    }
+    const goalNotice: GoalNotice = () => 'Goal not yet met… continuing'
+    const live = run([ev(11, 'goal', { goalProgress: progress })], empty, {
+      goalNotice,
+      words,
+    })
+    const [replayed] = historyToMessages(
+      [item('goal_progress', { text: JSON.stringify(progress) })],
+      { goalNotice, words }
+    )
+    const detail = 'Goal: tests pass\n\nReason: one fails'
+    expect(notice(live)).toEqual([
+      { kind: 'notice', text: 'Goal not yet met… continuing', detail },
+    ])
+    expect(replayed?.parts).toEqual([
+      { kind: 'notice', text: 'Goal not yet met… continuing', detail },
+    ])
+    const achieved = run(
+      [ev(11, 'goal', { goalProgress: { ...progress, outcome: 'achieved' } })],
+      empty,
+      {
+        goalNotice,
+        words,
+      }
+    )
+    expect(notice(achieved)[0]).not.toHaveProperty('detail')
+  })
+
+  it('picks the verb the terminal does for a finished turn', () => {
+    // From Go's own formatting and hash of the same times.
+    expect(turnVerb('2026-11-11T15:04:05.123456789-06:00')).toBe('churned')
+    expect(turnVerb('2026-11-11T21:04:05Z')).toBe('brewed')
+    expect(turnVerb('2026-01-02T03:04:05.5+05:30')).toBe('worked')
+    expect(turnVerb('2026-11-11T15:04:05.12-06:00')).toBe('baked')
+  })
+
+  it('ends a turn nobody stopped with its line, live and replayed', () => {
+    const turnEnd = { durationMs: 125_000, endedAt: '2026-11-11T21:04:05Z' }
+    const live = run(
+      [ev(11, 'chunk', { content: 'done' }), ev(12, 'done', { turnEnd })],
+      empty,
+      { words }
+    )
+    expect(live.messages.at(-1)?.parts?.at(-1)).toEqual({
+      kind: 'notice',
+      text: 'brewed for 125000ms',
+    })
+    const [replayed] = historyToMessages(
+      [item('assistant', { text: 'done' }), item('turn_end', { turnEnd })],
+      { words }
+    )
+    expect(replayed?.parts?.at(-1)).toEqual({
+      kind: 'notice',
+      text: 'brewed for 125000ms',
+    })
+  })
+
+  it('reads a turn left waiting on background agents as waiting until a later turn ends with none', () => {
+    const waiting = {
+      durationMs: 1000,
+      endedAt: '2026-11-11T21:04:05Z',
+      pendingAgents: 2,
+    }
+    const done = { durationMs: 1000, endedAt: '2026-11-11T21:09:05Z' }
+    const lines = (history: PwCodeHistoryItem[]) =>
+      historyToMessages(history, { words }).flatMap(m =>
+        (m.parts ?? []).map(p => p.kind === 'notice' && p.text)
+      )
+    expect(lines([item('turn_end', { turnEnd: waiting })])).toEqual([
+      'Waiting for 2 background agents',
+    ])
+    expect(
+      lines([
+        item('turn_end', { turnEnd: waiting }),
+        item('turn_end', { turnEnd: done }),
+      ])
+    ).toEqual(['brewed for 1000ms', expect.stringMatching(/ for 1000ms$/)])
+  })
+
+  it('numbers a replayed edit’s diff from the line its record names, as live does', () => {
+    const [replayed] = historyToMessages([
+      item('tool_call', {
+        toolName: 'EditFile',
+        toolArgs: '{"path":"a.go"}',
+        startLine: 31,
+      }),
+      item('tool_result', { text: 'ok' }),
+    ])
+    expect(replayed?.parts?.[0]).toMatchObject({
+      kind: 'tool_call',
+      startLine: 31,
+    })
   })
 })
 

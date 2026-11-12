@@ -24,6 +24,7 @@ import {
   resultFailed,
   subagentDeliveryLine,
   taskCallFromArgs,
+  type TodoItem,
   type ToolDecision,
 } from '@parallelworks/ui/ai'
 import { DateTime } from 'luxon'
@@ -40,6 +41,7 @@ import type {
   PwCodeGoalProgress,
   PwCodeStreamEvent,
   PwCodeToolDecision,
+  PwCodeTurnEnd,
 } from './types'
 
 export interface TranscriptState {
@@ -69,6 +71,11 @@ export interface TranscriptState {
   seededSeq?: number
   // A recorded terminal part may precede its closing frame in the feed.
   seededTerminal?: { part: MessagePart; turnId: string } | null
+  // When the model step under way began: the turn opening, a call ending, or
+  // the last thought ending. A thought is timed from there, as the terminal does.
+  stepStartedAt?: string | null
+  // When the thought streaming now began, until something else arrives.
+  thoughtStartedAt?: string | null
   // The feed position of the last frame this transcript saw end a main turn
   // with its line; a turn that ended before it was loaded leaves it unset.
   turnEndSeq?: number
@@ -327,10 +334,16 @@ export function historyToMessages(
     goalNotice?: GoalNotice | undefined
     compactionNotice?: CompactionNotice | undefined
     recapNotice?: RecapNotice | undefined
+    words?: TranscriptWords | undefined
     imageUrl?: ImageUrl | undefined
   } = {}
 ): ChatMessage[] {
   const finalizeOpen = options.finalizeOpen ?? true
+  const { words } = options
+  // A turn left background agents running reads as waiting on them until a later turn ends with none.
+  const lastSettledTurnEnd = history.findLastIndex(
+    item => item.kind === 'turn_end' && !item.turnEnd?.pendingAgents
+  )
   const messages: ChatMessage[] = []
   let current: ChatMessage | null = null
   const flush = (finalize: boolean) => {
@@ -450,6 +463,19 @@ export function historyToMessages(
           pending.push({ kind: 'hidden' })
           return
         }
+        const todos = name === 'TodoWrite' ? todosFromArgs(args) : null
+        if (todos?.length) {
+          const message = open(index)
+          current = {
+            ...message,
+            parts: applyPartDelta(message.parts ?? [], {
+              type: 'todo_snapshot',
+              todos,
+            }),
+          }
+          pending.push({ kind: 'hidden' })
+          return
+        }
         if (hiddenTranscriptTool(name)) {
           pending.push({ kind: 'hidden' })
           return
@@ -463,6 +489,7 @@ export function historyToMessages(
             name,
             args,
             status: 'running',
+            ...(item.startLine ? { startLine: item.startLine } : {}),
             ...(decision ? { decision } : {}),
           },
           index
@@ -497,7 +524,7 @@ export function historyToMessages(
                 text: subagentDeliveryLine(delivery),
                 ...(delivery.body ? { detail: delivery.body } : {}),
               }
-            : { kind: 'notice', text },
+            : { kind: 'notice', text: text.trim() },
           index
         )
         return
@@ -525,9 +552,26 @@ export function historyToMessages(
         return
       }
       case 'goal_progress': {
-        const text = goalText(parseGoalProgress(item.text), options.goalNotice)
+        const progress = parseGoalProgress(item.text)
+        const text = goalText(progress, options.goalNotice)
+        const detail = goalDetail(progress, words)
         if (text) {
-          append({ kind: 'notice', text }, index)
+          append({ kind: 'notice', text, ...(detail ? { detail } : {}) }, index)
+        }
+        return
+      }
+      case 'turn_end': {
+        const te = item.turnEnd
+        if (te && words) {
+          const waiting =
+            index > lastSettledTurnEnd && (te.pendingAgents ?? 0) > 0
+          append(
+            {
+              kind: 'notice',
+              text: words.turnEnd(te, turnVerb(te.endedAt), waiting),
+            },
+            index
+          )
         }
         return
       }
@@ -622,6 +666,7 @@ export function initialTranscript(
     goalNotice?: GoalNotice | undefined
     compactionNotice?: CompactionNotice | undefined
     recapNotice?: RecapNotice | undefined
+    words?: TranscriptWords | undefined
     imageUrl?: ImageUrl | undefined
   } = {}
 ): TranscriptState {
@@ -874,6 +919,68 @@ function stoppedTurn(ev: PwCodeStreamEvent): boolean {
   return !!ev.interrupted || /context canceled$/.test(ev.content ?? '')
 }
 
+/** What the agent records for a call a stop cut off (serverapi.UserInterruptedTool), so a stopped call reads live as it replays. */
+export function userInterruptedTool(name: string): string {
+  return `The user interrupted ${name} before it finished.`
+}
+
+function interruptRunningCalls(parts: MessagePart[]): MessagePart[] {
+  return parts.reduce<MessagePart[]>(
+    (settled, p) =>
+      p.kind === 'tool_call' && p.status === 'running'
+        ? applyPartDelta(settled, {
+            type: 'tool_end',
+            id: p.id,
+            result: userInterruptedTool(p.name),
+            isError: false,
+          })
+        : settled,
+    parts
+  )
+}
+
+const TODO_STATUSES: ReadonlySet<string> = new Set([
+  'pending',
+  'in_progress',
+  'completed',
+])
+
+/** TodoWrite's whole list, which its arguments carry; null when they hold none. */
+export function todosFromArgs(argsJSON: string): TodoItem[] | null {
+  let args: unknown
+  try {
+    args = JSON.parse(argsJSON)
+  } catch {
+    return null
+  }
+  const raw =
+    args && typeof args === 'object'
+      ? (args as Record<string, unknown>)['todos']
+      : undefined
+  if (!Array.isArray(raw)) {
+    return null
+  }
+  return raw.flatMap((t: unknown): TodoItem[] => {
+    const todo =
+      t && typeof t === 'object' ? (t as Record<string, unknown>) : {}
+    const { content, status, activeForm } = todo
+    if (
+      typeof content !== 'string' ||
+      typeof status !== 'string' ||
+      !TODO_STATUSES.has(status)
+    ) {
+      return []
+    }
+    return [
+      {
+        content,
+        status: status as TodoItem['status'],
+        ...(typeof activeForm === 'string' ? { activeForm } : {}),
+      },
+    ]
+  })
+}
+
 function applyPartEvent(
   parts: MessagePart[],
   ev: PwCodeStreamEvent
@@ -889,7 +996,12 @@ function applyPartEvent(
     case 'retract':
       // Mirrors the TUI: the in-flight text and thinking go.
       return applyPartDelta(parts, { type: 'retract' })
-    case 'tool_start':
+    case 'tool_start': {
+      const todos =
+        ev.name === 'TodoWrite' ? todosFromArgs(ev.args ?? '') : null
+      if (todos?.length) {
+        return applyPartDelta(parts, { type: 'todo_snapshot', todos })
+      }
       if (hiddenTranscriptTool(ev.name ?? '')) {
         return parts
       }
@@ -900,26 +1012,32 @@ function applyPartEvent(
         args: ev.args ?? '',
         ...(ev.startLine !== undefined ? { startLine: ev.startLine } : {}),
       })
+    }
     case 'tool_update': {
       const id = runningToolId(parts, ev.callId, ev.name)
+      // A hook rewrote the call: the daemon sends its whole new arguments, not a fragment to append.
       return id === null
         ? parts
-        : applyPartDelta(parts, {
-            type: 'tool_update',
-            id,
-            args: ev.args ?? '',
-          })
+        : parts.map(p =>
+            p.kind === 'tool_call' && p.id === id
+              ? { ...p, args: ev.args ?? p.args }
+              : p
+          )
     }
     case 'tool_end': {
       const id = runningToolId(parts, ev.callId, ev.name)
-      return id === null
-        ? parts
-        : applyPartDelta(parts, {
-            type: 'tool_end',
-            id,
-            result: ev.result ?? '',
-            ...(ev.isError !== undefined ? { isError: ev.isError } : {}),
-          })
+      const call = parts.find(p => p.kind === 'tool_call' && p.id === id)
+      if (id === null || call?.kind !== 'tool_call') {
+        return parts
+      }
+      const result = ev.result ?? ''
+      // Bash, WebFetch and GrepSearch fail in-band, which replay already reads from the text.
+      return applyPartDelta(parts, {
+        type: 'tool_end',
+        id,
+        result,
+        isError: !!ev.isError || resultFailed(call.name, result),
+      })
     }
     case 'subagent_start':
       return applyPartDelta(parts, {
@@ -936,27 +1054,28 @@ function applyPartEvent(
         id: ev.id ?? '',
         action: ev.content ?? '',
       })
+    // A delivery is the child's report entering the main conversation, an
+    // interim message included; it never says how the child ended.
     case 'subagent_end':
-    case 'subagent_delivered':
       return applyPartDelta(parts, {
         type: 'subagent_end',
         id: ev.id ?? '',
         ok: !ev.isError,
         ...(ev.result !== undefined ? { summary: ev.result } : {}),
-        ...(ev.type === 'subagent_delivered' && ev.content
-          ? { report: ev.content }
-          : {}),
       })
     case 'notice':
     case 'warning':
-      return applyPartDelta(parts, { type: ev.type, text: ev.content ?? '' })
+      return applyPartDelta(parts, {
+        type: ev.type,
+        text: (ev.content ?? '').trim(),
+      })
     case 'error':
-      return [
-        ...parts,
-        stoppedTurn(ev)
-          ? { kind: 'notice', text: INTERRUPTED_NOTICE }
-          : { kind: 'error', text: ev.content ?? '' },
-      ]
+      return stoppedTurn(ev)
+        ? [
+            ...interruptRunningCalls(parts),
+            { kind: 'notice', text: INTERRUPTED_NOTICE },
+          ]
+        : [...parts, { kind: 'error', text: ev.content ?? '' }]
     case 'decision': {
       if (ev.decision?.answers?.length) {
         return answeredAsk(parts, ev.decision)
@@ -1017,6 +1136,53 @@ export interface CompactionNotice {
 /** How the recap written while the reader was away reads, in their language. */
 export type RecapNotice = (recap: string) => string
 
+// The terminal names a finished turn with one of these, picked by when it ended.
+export const TURN_VERBS = [
+  'baked',
+  'brewed',
+  'churned',
+  'cogitated',
+  'cooked',
+  'crunched',
+  'sauteed',
+  'worked',
+] as const
+export type TurnVerb = (typeof TURN_VERBS)[number]
+
+/** The rest of a session's lines in the reader's language. */
+export interface TranscriptWords {
+  /** What a continuing /goal step opens to: its goal and why it isn't met; null when it has no reason. */
+  goalDetail: (progress: PwCodeGoalProgress) => string | null
+  /** The line a turn nobody stopped ends with; `waiting` while it waits on background agents. */
+  turnEnd: (turnEnd: PwCodeTurnEnd, verb: TurnVerb, waiting: boolean) => string
+}
+
+/** The verb the terminal picks for a turn, so the same turn reads the same in both. */
+export function turnVerb(endedAt: string): TurnVerb {
+  return TURN_VERBS[fnv32a(goUtcTime(endedAt)) % TURN_VERBS.length] ?? 'worked'
+}
+
+// The time as Go's RFC3339Nano writes it in UTC, which is what the terminal hashes;
+// the wire has the same fraction, in the daemon's own zone.
+function goUtcTime(wire: string): string {
+  const m = /^(.*?:\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.exec(wire)
+  if (!m) {
+    return wire
+  }
+  const utc = DateTime.fromISO(`${m[1]}${m[3]}`, { setZone: true }).toUTC()
+  const fraction = (m[2] ?? '').replace(/0+$/, '').replace(/\.$/, '')
+  return `${utc.toFormat("yyyy-MM-dd'T'HH:mm:ss")}${fraction}Z`
+}
+
+function fnv32a(text: string): number {
+  let hash = 0x811c9dc5
+  for (const byte of new TextEncoder().encode(text)) {
+    hash ^= byte
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return hash
+}
+
 /** A loop stopped with nothing to report files nothing in the terminal, and
  *  nothing here. */
 function goalText(
@@ -1037,8 +1203,16 @@ function recapText(
 }
 
 /** Between turns a notice stands alone rather than opening a turn. */
-function appendNotice(state: TranscriptState, text: string): TranscriptState {
-  const notice: MessagePart = { kind: 'notice', text }
+function appendNotice(
+  state: TranscriptState,
+  text: string,
+  detail?: string
+): TranscriptState {
+  const notice: MessagePart = {
+    kind: 'notice',
+    text,
+    ...(detail ? { detail } : {}),
+  }
   return state.streaming
     ? {
         ...state,
@@ -1048,6 +1222,128 @@ function appendNotice(state: TranscriptState, text: string): TranscriptState {
         },
       }
     : { ...state, messages: [...state.messages, assistantMessage([notice])] }
+}
+
+/** A continuing step opens to its goal and why it isn't met, as the terminal's does; other steps say all there is. */
+function goalDetail(
+  p: PwCodeGoalProgress | null | undefined,
+  words: TranscriptWords | undefined
+): string | null {
+  if (
+    !p ||
+    !words ||
+    p.outcome === 'achieved' ||
+    p.err ||
+    p.resumeAt ||
+    !p.reason?.trim()
+  ) {
+    return null
+  }
+  return words.goalDetail(p)
+}
+
+const SUBAGENT_EVENTS = new Set([
+  'subagent_start',
+  'subagent_action',
+  'subagent_end',
+])
+
+/** A subagent can outlive the turn that started it, and its later frames
+ *  update its card where that turn left it rather than open a new turn. */
+function applyToSettledSubagent(
+  state: TranscriptState,
+  ev: PwCodeStreamEvent
+): TranscriptState | null {
+  if (!SUBAGENT_EVENTS.has(ev.type) || !ev.id) {
+    return null
+  }
+  const holds = (m: ChatMessage) =>
+    !!m.parts?.some(p => p.kind === 'subagent' && p.id === ev.id)
+  if (state.streaming && holds(state.streaming)) {
+    // Moved to the background, it starts again under the same id; its card stays.
+    return ev.type === 'subagent_start' ? state : null
+  }
+  const idx = state.messages.findLastIndex(holds)
+  const message = state.messages[idx]
+  if (!message) {
+    return null
+  }
+  if (ev.type === 'subagent_start') {
+    return state
+  }
+  const parts = applyPartEvent(message.parts ?? [], ev)
+  return parts
+    ? {
+        ...state,
+        messages: state.messages.map((m, i) =>
+          i === idx ? { ...m, parts } : m
+        ),
+      }
+    : null
+}
+
+// Frames that end a thought by putting something else in the transcript.
+const ENDS_THOUGHT = new Set([
+  'chunk',
+  'tool_start',
+  'subagent_start',
+  'approval_request',
+  'notice',
+  'warning',
+  'error',
+  'done',
+  'user_message',
+  'turn_start',
+])
+
+/** Times a thought from when its model step began until something else arrives, as the terminal does. */
+function timeThought(
+  state: TranscriptState,
+  ev: PwCodeStreamEvent,
+  now: () => string
+): TranscriptState {
+  const last = state.streaming?.parts?.at(-1)
+  if (ev.type === 'reasoning') {
+    return last?.kind === 'reasoning'
+      ? state
+      : { ...state, thoughtStartedAt: state.stepStartedAt ?? now() }
+  }
+  if (ev.type === 'tool_end') {
+    return { ...state, stepStartedAt: now() }
+  }
+  if (!ENDS_THOUGHT.has(ev.type)) {
+    return state
+  }
+  const at = now()
+  const opensStep = ev.type === 'user_message' || ev.type === 'turn_start'
+  if (
+    !state.streaming ||
+    last?.kind !== 'reasoning' ||
+    last.durationMs !== undefined ||
+    !state.thoughtStartedAt
+  ) {
+    return opensStep
+      ? { ...state, stepStartedAt: at, thoughtStartedAt: null }
+      : state
+  }
+  const durationMs = Math.max(
+    0,
+    DateTime.fromISO(at)
+      .diff(DateTime.fromISO(state.thoughtStartedAt))
+      .as('milliseconds')
+  )
+  return {
+    ...state,
+    streaming: {
+      ...state.streaming,
+      parts: [
+        ...(state.streaming.parts ?? []).slice(0, -1),
+        { ...last, durationMs },
+      ],
+    },
+    thoughtStartedAt: null,
+    stepStartedAt: at,
+  }
 }
 
 function finishTurn(state: TranscriptState): TranscriptState {
@@ -1175,6 +1471,7 @@ export function applyStreamEvent(
     echoOf?: string | undefined
     goalNotice?: GoalNotice | undefined
     recapNotice?: RecapNotice | undefined
+    words?: TranscriptWords | undefined
     imageUrl?: ImageUrl | undefined
   } = {}
 ): { state: TranscriptState; effects: StreamEffect[] } {
@@ -1288,6 +1585,12 @@ export function applyStreamEvent(
     next = { ...next, seededTerminal: null }
   }
 
+  const settled = applyToSettledSubagent(next, ev)
+  if (settled) {
+    return { state: settled, effects: [] }
+  }
+  next = timeThought(next, ev, now)
+
   const parts = applyPartEvent(next.streaming?.parts ?? [], ev)
   // A frame with nothing to pair to (a tool_end whose call is already closed, a
   // retract with nothing in flight) leaves the parts untouched; opening a turn
@@ -1354,7 +1657,30 @@ export function applyStreamEvent(
         usageLimitResumeAt: (ev.content && ev.resumeAt) || null,
       }
       break
-    case 'done':
+    case 'subagent_delivered': {
+      const delivery = parseSubagentNotice(ev.notice ?? '')
+      if (delivery && !delivery.silent) {
+        next = appendNotice(
+          next,
+          subagentDeliveryLine(delivery),
+          delivery.body || undefined
+        )
+      }
+      break
+    }
+    case 'done': {
+      const turnEnd =
+        ev.turnEnd && options.words
+          ? options.words.turnEnd(
+              ev.turnEnd,
+              turnVerb(ev.turnEnd.endedAt),
+              (ev.turnEnd.pendingAgents ?? 0) > 0
+            )
+          : null
+      // The line ends the turn it closes, as the terminal draws it.
+      if (turnEnd) {
+        next = appendNotice(next, turnEnd)
+      }
       next = finishTurn(next)
       // Daemons before user_note took the text without saying where it
       // landed; by the turn's clean end it has been read.
@@ -1366,10 +1692,15 @@ export function applyStreamEvent(
         }
       }
       break
+    }
     case 'goal': {
       const text = goalText(ev.goalProgress, options.goalNotice)
       if (text) {
-        next = appendNotice(next, text)
+        next = appendNotice(
+          next,
+          text,
+          goalDetail(ev.goalProgress, options.words) ?? undefined
+        )
       }
       break
     }

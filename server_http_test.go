@@ -2,6 +2,8 @@ package code
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -218,5 +220,24 @@ func TestSessionDetailShowsMessagesBeforeCompaction(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A viewer on another host can't read the edited file, so the history numbers each edit's hunk the way a live tool_start does.
+func TestSessionHistoryNumbersEditHunks(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "a.go"), []byte("package a\n\nconst x = 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	items := withStartLines([]serverapi.HistoryItem{
+		{Kind: "tool_call", ToolName: "EditFile", ToolArgs: `{"path":"a.go","old_string":"const x = 1","new_string":"const x = 2"}`},
+		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"a.go"}`},
+		{Kind: "tool_result", Text: "ok"},
+	}, workspace)
+	if got := items[0].StartLine; got != 3 {
+		t.Errorf("edit hunk starts on line %d, want 3", got)
+	}
+	if items[1].StartLine != 0 || items[2].StartLine != 0 {
+		t.Errorf("only an edit is numbered: %+v", items[1:])
 	}
 }

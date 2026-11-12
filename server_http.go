@@ -952,12 +952,12 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 				skip = len(conversationEntries(parsed[:compacted.skip]))
 			}
 		}
-		detail.History = wireHistory(append(history, ls.agent.historyAfter(skip)...))
+		detail.History = withStartLines(wireHistory(append(history, ls.agent.historyAfter(skip)...)), detail.Workspace)
 		detail.Approvals = ls.pendingApprovals()
 		detail.WorkspaceUntrusted = ls.untrustedDefs
 		return detail, nil
 	}
-	detail.History = wireHistory(append(compactedHistory(compacted.spans, decisions), messagesToHistory(entriesToTranscriptMessages(entries[compacted.skip:]), decisions)...))
+	detail.History = withStartLines(wireHistory(append(compactedHistory(compacted.spans, decisions), messagesToHistory(entriesToTranscriptMessages(entries[compacted.skip:]), decisions)...)), detail.Workspace)
 	return detail, nil
 }
 
@@ -1029,6 +1029,16 @@ func compactedHistory(spans []compactedSpan, decisions map[string]serverapi.Tool
 func wireHistory(items []serverapi.HistoryItem) []serverapi.HistoryItem {
 	if items == nil {
 		return []serverapi.HistoryItem{}
+	}
+	return items
+}
+
+// withStartLines numbers each edit's hunk from the file on this host, which a viewer elsewhere can't read.
+func withStartLines(items []serverapi.HistoryItem, workspace string) []serverapi.HistoryItem {
+	for i := range items {
+		if items[i].Kind == "tool_call" {
+			items[i].StartLine = serverapi.DiffStartLine(workspace, items[i].ToolName, items[i].ToolArgs)
+		}
 	}
 	return items
 }

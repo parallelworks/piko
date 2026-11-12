@@ -69,6 +69,9 @@ export interface PwCodeHistoryItem {
   fromMain?: boolean
   pastes?: PwCodePasteView[] | null
   images?: PwCodeImage[] | null
+  turnEnd?: PwCodeTurnEnd
+  /** On an EditFile call: the line its hunk begins on, as a live tool_start carries it. */
+  startLine?: number
 }
 
 /** A preview of an image a message carried, base64-encoded; ref names the
@@ -194,6 +197,8 @@ export interface PwCodeStreamEvent {
   images?: PwCodeImage[] | null
   /** On a usage_limit_wait that starts a wait: when the limit resets. */
   resumeAt?: string
+  /** On subagent_delivered: the line the main conversation was handed. */
+  notice?: string
 }
 
 export interface PwCodeSessionDetail {
