@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/internal/logger"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -146,7 +147,11 @@ func (a *Agent) recordTurnError(ctx context.Context, prompt string, pastes []pas
 		markPasteRecords(&message, pastes)
 		a.appendDisplayMessage(message, "user")
 	}
-	message := parallelworks.ChatMessage{Role: "assistant", Content: err.Error()}
+	if a.logCtx != nil {
+		log := logger.Ctx(a.logCtx)
+		log.Warn().Err(err).Msg("A pw code turn failed")
+	}
+	message := parallelworks.ChatMessage{Role: "assistant", Content: turnErrorText(err)}
 	markTerminalTurn(&message, terminalTurnId(ctx))
 	a.appendDisplayMessage(message, "error")
 	if a.sessionId != "" {

@@ -4681,7 +4681,7 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 			if !interrupted {
 				a.recordTurnError(ctx, userPrompt, pastes, images, err)
 			}
-			send(a.withTurnEnd(AgentStreamEvent{Type: "error", Content: err.Error(), Interrupted: interrupted}))
+			send(a.withTurnEnd(AgentStreamEvent{Type: "error", Content: turnErrorText(err), Interrupted: interrupted}))
 			return
 		}
 		send(a.withTurnEnd(AgentStreamEvent{Type: "done", Content: content, Iters: a.iterations, Blocked: blockedReason}))
