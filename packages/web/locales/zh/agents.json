@@ -91,6 +91,7 @@
   },
   "detail": {
     "commandsLabel": "命令",
+    "archiveCommand": "归档此会话；之后可以恢复",
     "planOnMachine": "计划保存在该机器的 {path}。请在该机器的终端中通过 pw code 打开。",
     "shellWhileRunning": "请等待本轮结束后再运行 ! 命令。",
     "archiveWhileRunning": "请等待本轮结束后再运行 /archive。",

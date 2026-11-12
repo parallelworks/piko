@@ -296,8 +296,9 @@ func TestClaudeSteeringWithSavedPastes(t *testing.T) {
 		t.Fatal("the PW tool did not start")
 	}
 	typed := "also " + saved.Placeholder
-	id, delivered, err := a.steerWithPastes(typed, []serverapi.PasteRef{{Placeholder: saved.Placeholder, Id: saved.Id, Session: saved.Session}}, nil, false)
+	note, err := a.pasteNote(a, typed, []serverapi.PasteRef{{Placeholder: saved.Placeholder, Id: saved.Id, Session: saved.Session}}, nil, false)
 	require.NoError(t, err)
+	id, delivered := a.steer(note)
 	require.True(t, delivered)
 	release()
 	var notes []AgentStreamEvent

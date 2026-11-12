@@ -91,6 +91,7 @@
   },
   "detail": {
     "commandsLabel": "명령",
+    "archiveCommand": "이 세션을 보관합니다. 나중에 복원할 수 있습니다",
     "planOnMachine": "계획은 머신의 {path}에 저장되어 있습니다. 해당 머신의 터미널에서 pw code로 여세요.",
     "shellWhileRunning": "턴이 끝날 때까지 기다린 다음 ! 명령을 실행하세요.",
     "archiveWhileRunning": "턴이 끝날 때까지 기다린 다음 /archive를 실행하세요.",

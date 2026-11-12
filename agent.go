@@ -100,6 +100,8 @@ type Agent struct {
 	// turn boundary. Only the daemon installs it: a change landing mid-turn
 	// would switch models under the request in flight.
 	turnHold turnSettingsHold
+	// archiver is the daemon's hosted session, which ArchiveSession archives when the turn ends.
+	archiver sessionArchiver
 	// rulesMu serializes rule edits: each reads the rules and swaps in a new
 	// set, so two at once, such as an "always allow" answer and a
 	// /permissions edit mid-turn, would drop one.
@@ -566,6 +568,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		Checkpoints:       a.checkpoints,
 		Schedules:         a.schedules,
 		Goals:             a.goalTools(),
+		Archive:           a.archiveTools(),
 		Worktrees:         a.worktreeTools(),
 		Isolation:         a.isolation(),
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
@@ -3975,6 +3978,7 @@ func (a *Agent) rebuildTools() {
 		Checkpoints:       a.checkpoints,
 		Schedules:         a.schedules,
 		Goals:             a.goalTools(),
+		Archive:           a.archiveTools(),
 		Worktrees:         a.worktreeTools(),
 		Isolation:         a.isolation(),
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {

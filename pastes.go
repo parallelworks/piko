@@ -283,26 +283,6 @@ func (a *Agent) resolvePastes(pastes []sessionPaste) ([]resolvedPaste, error) {
 	return out, nil
 }
 
-// steerWithPastes is Steer for direction naming saved pastes, held to a message's size checks.
-func (a *Agent) steerWithPastes(text string, refs []serverapi.PasteRef, images []ImageAttachment, remote bool) (id string, delivered bool, err error) {
-	note, err := a.pasteNote(a, text, refs, images, remote)
-	if err != nil {
-		return "", false, err
-	}
-	id, delivered = a.steer(note)
-	return id, delivered, nil
-}
-
-// directSubagentWithPastes is DirectSubagent for direction naming saved pastes, sized for the child's model.
-func (a *Agent) directSubagentWithPastes(child *Agent, id, text string, refs []serverapi.PasteRef, images []ImageAttachment, remote bool) (noteID string, delivered bool, err error) {
-	note, err := a.pasteNote(child, text, refs, images, remote)
-	if err != nil {
-		return "", false, err
-	}
-	noteID, delivered = a.directSubagent(child, id, note)
-	return noteID, delivered, nil
-}
-
 // pasteNote expands the session's saved pastes refs name into direction for target, sized for target's model.
 func (a *Agent) pasteNote(target *Agent, text string, refs []serverapi.PasteRef, images []ImageAttachment, remote bool) (userNote, error) {
 	pastes, err := a.sessionPastes(refs, text, remote)

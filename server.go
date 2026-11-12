@@ -377,11 +377,15 @@ type liveSession struct {
 	// drains them.
 	forking      bool
 	worktreeExit bool
-	localShells  int
-	queued       []turnPrompt
-	events       []serverapi.StreamEvent
-	eventBytes   int
-	seq          int64
+	// archiveAfterTurn is an archive the running turn's end carries out, by whoever asked for it.
+	archiveAfterTurn archiveOrigin
+	// archiving is the archive holding the turn slot after that turn's end, so a message is refused rather than queued behind it.
+	archiving   bool
+	localShells int
+	queued      []turnPrompt
+	events      []serverapi.StreamEvent
+	eventBytes  int
+	seq         int64
 	// seqBase is the sequence this generation started at. createSession seeds
 	// it from nextSeqSeed so each re-adoption numbers above the last: a stale
 	// cursor from an earlier generation then lands below the window and is
@@ -958,6 +962,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 
 	agent.remoteLink = s.tunnel
 	agent.turnHold = ls
+	agent.archiver = ls
 	// A panic in the turn goroutine ends a `pw code` run's own process; here it
 	// would end every hosted session on the machine. Contained like
 	// guardSession: report, log the stack, drop this session only. The drop
@@ -1512,6 +1517,9 @@ func (ls *liveSession) submit(p turnPrompt) (queued bool, err error) {
 	if ls.closed {
 		return false, errSessionClosed
 	}
+	if ls.archiving {
+		return false, errSessionArchived
+	}
 	if ls.worktreeExit {
 		return false, problems.SessionBusy.New("session is leaving its worktree; retry once it settles").WithCause(ErrTurnBusy)
 	}
@@ -1524,6 +1532,7 @@ func (ls *liveSession) submit(p turnPrompt) (queued bool, err error) {
 			return false, problems.QueueFull.New(msgQueueFull).WithCause(errQueueFull)
 		}
 		if p.scheduleID == "" {
+			ls.cancelArchiveLocked(archiveCanceledByMessage)
 			i := len(ls.queued)
 			for i > 0 && ls.queued[i-1].scheduleID != "" {
 				i--
@@ -2036,6 +2045,28 @@ func (ls *liveSession) finishTurn() {
 	defer ls.mu.Unlock()
 	ls.turnCancel = nil
 	ls.turnId = ""
+	archive := ls.archiveAfterTurn
+	ls.archiveAfterTurn = 0
+	if archive != 0 {
+		if why := ls.archiveBlockedLocked(); why != "" {
+			archive = 0
+			ls.emitEventLocked(serverapi.StreamEvent{Type: "notice", Content: why}, true)
+		}
+	}
+	if archive != 0 && !ls.closed {
+		// The slot stays taken until the archive shuts the session down, so nothing
+		// starts, clears or forks in between; what still queues is scheduled, which
+		// an archived session doesn't run.
+		ls.archiving = true
+		// Off this goroutine, with the id now: the archive's drop waits out this turn's pump.
+		go ls.archiveAtTurnEnd(ls.id, archive)
+		return
+	}
+	ls.nextTurnLocked()
+}
+
+// nextTurnLocked starts the next queued turn, or frees the turn slot when nothing waits.
+func (ls *liveSession) nextTurnLocked() {
 	if len(ls.queued) > 0 && !ls.closed {
 		next := ls.queued[0]
 		ls.queued = ls.queued[1:]
@@ -2402,10 +2433,16 @@ func (ls *liveSession) submitChildTurn(subId, text string, refs []serverapi.Past
 		ls.mu.Unlock()
 		return "", errSessionClosed
 	}
+	if ls.archiving {
+		ls.mu.Unlock()
+		return "", errSessionArchived
+	}
 	if ls.worktreeExit || ls.childTurns[subId] {
 		ls.mu.Unlock()
 		return "", ErrTurnBusy
 	}
+	// The archive would stop the subagent this prompts.
+	ls.cancelArchiveLocked(archiveCanceledByMessage)
 	ls.childTurns[subId] = true
 	ls.lastActive = time.Now()
 	ls.mu.Unlock()
@@ -2932,6 +2969,7 @@ func (ls *liveSession) status() string {
 }
 
 func (ls *liveSession) interrupt() {
+	ls.cancelArchive(archiveCanceledByStop)
 	if ls.schedules != nil {
 		ls.schedules.cancelSelf()
 	}

@@ -264,11 +264,13 @@ type SessionNoticeMsg struct {
 	Warn bool
 }
 
-// SessionArchivedMsg reports the window's session archived at At; Remote means through the platform, such as the web app.
+// SessionArchivedMsg reports the window's session archived at At; Remote means through the platform, such as the web app,
+// and Agent by the session's own agent.
 type SessionArchivedMsg struct {
 	Session string
 	At      time.Time
 	Remote  bool
+	Agent   bool
 }
 
 // SessionRestoredMsg reports the archived session this window drives was restored.

@@ -411,7 +411,7 @@ func TestArchivedFeedNamesAnArchiveFromTheWeb(t *testing.T) {
 	_, srv := newTestServer(t)
 	const id = "20240101-000000-ced0"
 	seedSession(t, id, "origin")
-	if err := archiveSessionView(id, true); err != nil {
+	if err := archiveSessionView(id, archiveRemote); err != nil {
 		t.Fatal(err)
 	}
 	var ev serverapi.StreamEvent

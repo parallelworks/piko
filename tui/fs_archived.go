@@ -47,7 +47,11 @@ func (m FSModel) applyArchived(msg SessionArchivedMsg) (tea.Model, tea.Cmd) {
 	}
 	m.archived = true
 	m.switchSession(0)
-	text := "⏹ Archived " + archiveOrigin(msg.Remote) + " at " + doneAt(msg.At, time.Now())
+	origin := archiveOrigin(msg.Remote)
+	if msg.Agent {
+		origin = "by the agent"
+	}
+	text := "⏹ Archived " + origin + " at " + doneAt(msg.At, time.Now())
 	if m.endArchivedWork() {
 		text += ", which stopped what was running"
 	}

@@ -329,7 +329,7 @@ func (p *eventPump) dispatch(ev serverapi.StreamEvent) {
 			p.setArchived(true)
 			p.releaseTurns()
 			if ev.Archive != nil {
-				r.sendUI(tui.SessionArchivedMsg{Session: p.feedId(), At: ev.Archive.At, Remote: ev.Archive.Remote})
+				r.sendUI(tui.SessionArchivedMsg{Session: p.feedId(), At: ev.Archive.At, Remote: ev.Archive.Remote, Agent: ev.Archive.Agent})
 			}
 		case serverapi.EventRestored:
 			p.setArchived(false)

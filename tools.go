@@ -160,6 +160,7 @@ type ToolRegistryConfig struct {
 	Checkpoints      *checkpointStore
 	Schedules        *scheduleManager
 	Goals            goalHost     // root-only: the session goal /goal also drives
+	Archive          archiveHost  // root-only: ArchiveSession archives the session when the turn ends
 	Worktrees        worktreeHost // EnterWorktree and ExitWorktree move the agent's directory
 	// Isolation keeps the tools out of the checkouts a session that entered a worktree left.
 	Isolation *worktreeIsolation
@@ -233,6 +234,9 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		r.register(&GetGoalTool{host: cfg.Goals})
 		r.register(&CreateGoalTool{host: cfg.Goals})
 		r.register(&UpdateGoalTool{host: cfg.Goals})
+	}
+	if cfg.Archive != nil {
+		r.register(&ArchiveSessionTool{host: cfg.Archive})
 	}
 	if cfg.Worktrees != nil {
 		r.register(&EnterWorktreeTool{host: cfg.Worktrees})

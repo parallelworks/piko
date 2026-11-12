@@ -149,6 +149,12 @@ type sessionIdPath struct {
 type archiveInput struct {
 	Id         string `path:"id"`
 	RemoteUser string `header:"X-PW-User"`
+	// A pointer: huma requires a value-typed body whatever its required tag says.
+	Body *serverapi.ArchiveRequest
+}
+
+type archiveOutput struct {
+	Body serverapi.ArchiveResponse
 }
 
 type queuedTurnPath struct {
@@ -189,6 +195,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 			StoreId:                 s.storeId(),
 			TerminalEnv:             true,
 			SessionImages:           true,
+			ArchiveAfterTurn:        true,
 		}}, nil
 	})
 
@@ -522,24 +529,20 @@ func (s *appServer) registerRoutes(api huma.API) {
 
 	// Archive and pin stay outside the remote ceiling like interrupt: archiving
 	// only stops work, and both only relabel the owner's own store.
-	huma.Post(api, "/v1/sessions/{id}/archive", func(ctx context.Context, input *archiveInput) (*struct{}, error) {
+	huma.Post(api, "/v1/sessions/{id}/archive", func(ctx context.Context, input *archiveInput) (*archiveOutput, error) {
 		if err := s.requireListedSession(input.Id); err != nil {
 			return nil, err
 		}
-		// Archiving promises the work stopped, which only the holder can do.
-		if err := requireNotLiveElsewhere(input.Id); err != nil {
+		origin := archiveOriginOf(input.RemoteUser != "")
+		if input.Body != nil && input.Body.AfterTurn {
+			if ls := s.get(input.Id); ls != nil && ls.deferArchive(origin) {
+				return &archiveOutput{Body: serverapi.ArchiveResponse{Deferred: true}}, nil
+			}
+		}
+		if err := s.archive(input.Id, origin); err != nil {
 			return nil, mapSessionErr(err)
 		}
-		if err := archiveSessionView(input.Id, input.RemoteUser != ""); err != nil {
-			return nil, mapSessionErr(err)
-		}
-		// A window open on the session redials its closed feed, which then opens with the archive.
-		s.closePending(input.Id)
-		// As in Codex, an archived session is shut down, not just hidden: nothing
-		// runs in it, its saved schedules included, until opening it restores it.
-		s.dropHoldingClaim(input.Id, reasonArchive)
-		s.lists.notify(input.Id)
-		return &struct{}{}, nil
+		return &archiveOutput{}, nil
 	})
 
 	huma.Delete(api, "/v1/sessions/{id}/archive", func(ctx context.Context, input *archiveInput) (*struct{}, error) {
@@ -1183,7 +1186,7 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 		if view := readSessionView(id); view.ArchivedAt != nil {
 			if !writeEvent(serverapi.StreamEvent{
 				Type:    serverapi.EventArchived,
-				Archive: &serverapi.ArchiveChange{At: *view.ArchivedAt, Remote: view.ArchivedRemotely},
+				Archive: &serverapi.ArchiveChange{At: *view.ArchivedAt, Remote: view.ArchivedRemotely, Agent: view.ArchivedByAgent},
 			}) {
 				return
 			}

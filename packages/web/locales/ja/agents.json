@@ -91,6 +91,7 @@
   },
   "detail": {
     "commandsLabel": "コマンド",
+    "archiveCommand": "このセッションをアーカイブします。あとで復元できます",
     "planOnMachine": "プランはマシン上の {path} に保存されています。そのマシンのターミナルで pw code から開いてください。",
     "shellWhileRunning": "ターンが終わるのを待ってから ! コマンドを実行してください。",
     "archiveWhileRunning": "ターンが終わるのを待ってから /archive を実行してください。",

@@ -285,6 +285,8 @@ func (ls *liveSession) goalCommand(args string, remote bool, client string) (str
 	if prompt == "" {
 		return output, nil
 	}
+	// The archive would shut the session down before the goal's turn runs.
+	ls.cancelArchive(archiveCanceledByGoal)
 	ls.mu.Lock()
 	gen := ls.goalGen
 	ls.mu.Unlock()

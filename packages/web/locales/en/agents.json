@@ -91,6 +91,7 @@
   },
   "detail": {
     "commandsLabel": "Commands",
+    "archiveCommand": "Archive this session; it can be restored later",
     "planOnMachine": "The plan is saved at {path} on the machine. Open it from pw code in a terminal there.",
     "shellWhileRunning": "Wait for the turn to finish, then run the ! command.",
     "archiveWhileRunning": "Wait for the turn to finish, then run /archive.",

@@ -44,6 +44,15 @@ func TestFSArchiveEndsTheRunningTurn(t *testing.T) {
 	}
 }
 
+func TestFSArchiveByTheAgentSaysSo(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	m, _ = updated(m, SessionArchivedMsg{At: archivedAt(), Agent: true})
+	want := "⏹ Archived by the agent at 2:41 PM. Nothing runs in this session until it's restored."
+	if !hasNotice(m.sessions[0].items, want) {
+		t.Errorf("transcript lacks %q:\n%s", want, rootTranscriptText(m))
+	}
+}
+
 func TestFSSendingRestoresAnArchivedSession(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits"}
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)

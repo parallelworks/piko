@@ -10,7 +10,9 @@ import (
 // Task is here because a child follows this engine (Engine.Follow), so plan's
 // gate reaches everything it does; delegated exploration is how a large plan
 // gets researched. SendMessage stays out: the session it reaches is not gated.
+// ArchiveSession changes nothing in the workspace, and opening the session undoes it.
 var planAllowedTools = map[string]bool{
+	"ArchiveSession":  true,
 	"ReadFile":        true,
 	"NotebookRead":    true,
 	"GlobSearch":      true,

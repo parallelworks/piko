@@ -699,10 +699,13 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if remote {
 			ls.agent.engine.SetRemoteTurn(true)
 		}
-		id, delivered, err := ls.agent.steerWithPastes(input.Body.Text, input.Body.Pastes, images, remote)
+		note, err := ls.agent.pasteNote(ls.agent, input.Body.Text, input.Body.Pastes, images, remote)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
+		// Once the note can be sent and before it is queued: a note the turn ends without reading waits for a next turn, which an archive would never start.
+		ls.cancelArchive(archiveCanceledByMessage)
+		id, delivered := ls.agent.steer(note)
 		return &directionOutput{Body: serverapi.DirectionResponse{Delivered: delivered, Id: id}}, nil
 	}, func(op *huma.Operation) { op.MaxBodyBytes = serverapi.MaxMessageBodyBytes })
 
@@ -747,10 +750,13 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
-		id, delivered, err := ls.agent.directSubagentWithPastes(child, input.SubId, input.Body.Text, input.Body.Pastes, images, remote)
+		note, err := ls.agent.pasteNote(child, input.Body.Text, input.Body.Pastes, images, remote)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
+		// Once the note can be sent: the archive would stop the subagent this directs.
+		ls.cancelArchive(archiveCanceledByMessage)
+		id, delivered := ls.agent.directSubagent(child, input.SubId, note)
 		return &directionOutput{Body: serverapi.DirectionResponse{Delivered: delivered, Id: id}}, nil
 	})
 

@@ -91,6 +91,7 @@
   },
   "detail": {
     "commandsLabel": "Comandos",
+    "archiveCommand": "Archiva esta sesión; puedes restaurarla más tarde",
     "planOnMachine": "El plan está guardado en {path} en la máquina. Ábrelo desde pw code en una terminal de esa máquina.",
     "shellWhileRunning": "Espera a que termine el turno y luego ejecuta el comando !.",
     "archiveWhileRunning": "Espera a que termine el turno y luego ejecuta /archive.",
