@@ -64,6 +64,9 @@ export interface TranscriptState {
   // When the running turn began: the fetch's word for a turn already in flight,
   // otherwise the frame that opened it. Null while nothing runs or nobody knows.
   turnStartedAt: string | null
+  // The own message sent while nothing ran, whose turn runs from the send until
+  // a frame says otherwise; refused, it leaves nothing running.
+  opening?: string | null
   // The running turn is sending nothing until a usage limit resets.
   waitingForUsageLimit?: boolean
   // When it resets, if the daemon said.
@@ -850,11 +853,14 @@ export function appendOwnMessage(
   if (turnRunning(state)) {
     return { ...state, queued: [...state.queued, message] }
   }
+  // Running before the machine echoes it, so the turn can be stopped from the send on, as in the terminal.
   return {
     ...state,
     messages: [...state.messages, message],
     seededTerminal: null,
     turnEnded: false,
+    turnStartedAt: nowIso(),
+    opening: message.id,
   }
 }
 
@@ -910,6 +916,7 @@ export function markQueued(
     ...state,
     messages: state.messages.filter(m => m.id !== id),
     queued: [...state.queued, message],
+    ...(state.opening === id ? { opening: null } : {}),
   }
 }
 
@@ -918,12 +925,15 @@ export function dropMessage(
   state: TranscriptState,
   id: string
 ): TranscriptState {
-  return {
+  const dropped = {
     ...state,
     messages: state.messages.filter(m => m.id !== id),
     queued: state.queued.filter(m => m.id !== id),
     steered: state.steered.filter(m => m.id !== id),
   }
+  return state.opening === id
+    ? { ...dropped, opening: null, turnEnded: true, turnStartedAt: null }
+    : dropped
 }
 
 /** Everything sent that the transcript has not placed yet, in the order it
@@ -1537,6 +1547,7 @@ function finishTurn(state: TranscriptState): TranscriptState {
     ...placeNotes(done),
     turnEnded: true,
     turnStartedAt: null,
+    opening: null,
     waitingForUsageLimit: false,
     usageLimitResumeAt: null,
     // The turn's reviews end with it; a background subagent's go on.

@@ -18,6 +18,7 @@ import {
   historyToMessages,
   initialTranscript,
   liveSessionStatus,
+  markQueued,
   pendingApprovals,
   resolveApprovalEverywhere,
   resumeCursor,
@@ -1939,6 +1940,49 @@ describe('sending while a turn runs', () => {
       ended.messages[0]?.id,
       'own-1',
     ])
+  })
+})
+
+describe('a message sent while nothing runs', () => {
+  const idle: TranscriptState = {
+    messages: [],
+    streaming: null,
+    cursor: 0,
+    turnEnded: true,
+    queued: [],
+    steered: [],
+    notes: [],
+    turnStartedAt: null,
+  }
+
+  it('runs its turn from the send, through the echo, to the turn end', () => {
+    let state = appendOwnMessage(idle, 'go', 'own-1')
+    expect(turnRunning(state)).toBe(true)
+    expect(liveSessionStatus('idle', state)).toBe('running')
+
+    state = applyStreamEvent(
+      state,
+      ev(1, 'user_message', { content: 'go', turnId: 't1' }),
+      { echoOf: 'own-1' }
+    ).state
+    expect(turnRunning(state)).toBe(true)
+
+    state = applyStreamEvent(state, ev(2, 'done', { turnId: 't1' })).state
+    expect(turnRunning(state)).toBe(false)
+  })
+
+  it('leaves nothing running when the machine refuses it', () => {
+    const refused = dropMessage(appendOwnMessage(idle, 'go', 'own-1'), 'own-1')
+    expect(refused.messages).toHaveLength(0)
+    expect(turnRunning(refused)).toBe(false)
+    expect(liveSessionStatus('running', refused)).toBe('idle')
+  })
+
+  it('leaves the turn it queued behind running when it is taken back', () => {
+    const queued = markQueued(appendOwnMessage(idle, 'go', 'own-1'), 'own-1')
+    const withdrawn = dropMessage(queued, 'own-1')
+    expect(withdrawn.queued).toHaveLength(0)
+    expect(turnRunning(withdrawn)).toBe(true)
   })
 })
 
