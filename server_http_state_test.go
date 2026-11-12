@@ -3,7 +3,6 @@ package code
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
@@ -126,6 +125,75 @@ func TestSettingsApplyAtOnceOutsideATurn(t *testing.T) {
 	}
 }
 
+// Each pick is said once in the picker's words, with when a mid-turn one applies; its save says nothing more.
+func TestSettingsPicksAreAnnouncedInThePickersWords(t *testing.T) {
+	ls := newSettingsTestSession(t)
+	apply := func(patches ...serverapi.SessionSettingsPatch) {
+		t.Helper()
+		for _, p := range patches {
+			if err := ls.applySettings(t.Context(), p, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	model, saveModel := serverapi.SessionSettingsPatch{Model: new("o:p/next")}, serverapi.SessionSettingsPatch{Model: new("o:p/next"), PersistModel: true}
+
+	apply(model, saveModel, model, saveModel)
+	startTestTurn(ls)
+	apply(serverapi.SessionSettingsPatch{Model: new("o:p/third")}, serverapi.SessionSettingsPatch{Model: new("o:p/third"), PersistModel: true})
+	ls.emit(serverapi.StreamEvent{Type: serverapi.EventUsageLimitWait, Content: "waiting"})
+	apply(serverapi.SessionSettingsPatch{Allocation: new("research")}, serverapi.SessionSettingsPatch{Allocation: new("research"), PersistAllocation: true})
+	apply(serverapi.SessionSettingsPatch{SubagentModel: new("o:p/child")})
+	want := []string{
+		"Model: o:p/next",
+		"Model: o:p/next",
+		"Model: o:p/third (applies to the next turn)",
+		"Allocation: research (applies now)",
+		"Subagent model: o:p/child",
+	}
+	if got := announced(ls.agent); !slices.Equal(got, want) {
+		t.Errorf("announced %q, want %q", got, want)
+	}
+}
+
+// A setting the web sends unchanged beside the one picked, a save after another window's patch, and effort, which the picking window says on its mode line, say nothing.
+func TestSettingsSayOnlyWhatChanges(t *testing.T) {
+	ls := newSettingsTestSession(t)
+	for _, p := range []serverapi.SessionSettingsPatch{
+		{Model: new("o:p/m"), Allocation: new("research")},
+		{Model: new("o:p/next"), Allocation: new("research")},
+		{Effort: new("high")},
+		{PermissionMode: new("plan")},
+		{Effort: new("high"), PersistEffort: true},
+		{SubagentModel: new("o:p/child")},
+		{SubagentModel: new("o:p/child"), Effort: new("high")},
+	} {
+		if err := ls.applySettings(t.Context(), p, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"Allocation: research", "Model: o:p/next", "Subagent model: o:p/child"}
+	if got := announced(ls.agent); !slices.Equal(got, want) {
+		t.Errorf("announced %q, want %q", got, want)
+	}
+}
+
+// An announce patch says what the session runs on and applies nothing, so a launch's picks are said without being made again.
+func TestAnnouncePatchSaysOnlyWhatTheSessionRunsOn(t *testing.T) {
+	ls := newSettingsTestSession(t)
+	before := turnSettingsOf(ls)
+	running := ls.agent.Model()
+	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Model: &running, Allocation: new("research"), Announce: true}, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := announced(ls.agent), []string{"Model: " + running}; !slices.Equal(got, want) {
+		t.Errorf("announced %q, want %q", got, want)
+	}
+	if got := turnSettingsOf(ls); got != before {
+		t.Errorf("the announce changed the session: %+v, want %+v", got, before)
+	}
+}
+
 func TestRejectedSettingsPatchLeavesTheSessionUnchanged(t *testing.T) {
 	ls := newSettingsTestSession(t)
 	mode, remote := ls.agent.engine.Mode(), ls.agent.RemoteControl()
@@ -178,6 +246,12 @@ func TestHeldOrgModelCountsTheHeldAllocation(t *testing.T) {
 	}
 }
 
+var heldSettingNotices = []string{
+	"Model changed to: org:p/next (applies to the next turn)",
+	"Effort set to high (applies to the next turn)",
+	"Allocation changed to: research (applies to the next turn)",
+}
+
 // /model, /effort and /allocation run mid-turn, so they ride the same hold as
 // the pickers instead of switching models under the request in flight.
 func TestSlashCommandSettingsWaitForTheRunningTurnToEnd(t *testing.T) {
@@ -190,13 +264,12 @@ func TestSlashCommandSettingsWaitForTheRunningTurnToEnd(t *testing.T) {
 		{"effort", "high"},
 		{"allocation", "research"},
 	} {
-		out, err := ls.agent.HandleSlashCommand(t.Context(), c.name, c.args)
-		if err != nil {
+		if _, err := ls.agent.HandleSlashCommand(t.Context(), c.name, c.args); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.HasSuffix(out, "(applies to the next turn)") {
-			t.Errorf("/%s %s = %q, want it to say the change waits for the turn", c.name, c.args, out)
-		}
+	}
+	if got := announced(ls.agent); !slices.Equal(got, heldSettingNotices) {
+		t.Errorf("announced %q, want each change to say it waits for the turn", got)
 	}
 	if got := turnSettingsOf(ls); got != before {
 		t.Fatalf("mid-turn commands reached the running turn: %+v, want %+v", got, before)
@@ -241,12 +314,11 @@ func TestSlashEffortChecksTheHeldModel(t *testing.T) {
 	if _, err := ls.agent.HandleSlashCommand(t.Context(), "model", "o:p/next"); err != nil {
 		t.Fatal(err)
 	}
-	out, err := ls.agent.HandleSlashCommand(t.Context(), "effort", "max")
-	if err != nil {
+	if _, err := ls.agent.HandleSlashCommand(t.Context(), "effort", "max"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(out, "Effort set to") {
-		t.Fatalf("/effort max = %q, want it accepted for the held model", out)
+	if got := announced(ls.agent); !slices.Contains(got, "Effort set to max (applies to the next turn)") {
+		t.Fatalf("announced %q, want /effort max accepted for the held model", got)
 	}
 
 	ls.finishTurn()
@@ -270,13 +342,12 @@ func TestSlashCommandSettingsWaitForTheAgentsOwnTurn(t *testing.T) {
 		{"effort", "high"},
 		{"allocation", "research"},
 	} {
-		out, err := ls.agent.HandleSlashCommand(t.Context(), c.name, c.args)
-		if err != nil {
+		if _, err := ls.agent.HandleSlashCommand(t.Context(), c.name, c.args); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.HasSuffix(out, "(applies to the next turn)") {
-			t.Errorf("/%s %s = %q, want it to say the change waits for the turn", c.name, c.args, out)
-		}
+	}
+	if got := announced(ls.agent); !slices.Equal(got, heldSettingNotices) {
+		t.Errorf("announced %q, want each change to say it waits for the turn", got)
 	}
 	if got := turnSettingsOf(ls); got != before {
 		t.Fatalf("changes reached the running turn: %+v, want %+v", got, before)

@@ -133,8 +133,8 @@ func handleClaudeCode(ctx context.Context, a *Agent, args string) (string, error
 }
 
 func claudeAccountCommand(ctx context.Context, a *Agent, args string, persist bool) (string, error) {
-	a = a.subagentRoot()
-	if err := requireClaudeCode(ctx, a.currentClient()); err != nil {
+	root := a.subagentRoot()
+	if err := requireClaudeCode(ctx, root.currentClient()); err != nil {
 		return "", err
 	}
 	words := strings.Fields(args)
@@ -144,15 +144,20 @@ func claudeAccountCommand(ctx context.Context, a *Agent, args string, persist bo
 			return "", err
 		}
 		defer release()
-		if err := a.prepareClaudeAccount(ctx, words[1]); err != nil {
+		if err := root.prepareClaudeAccount(ctx, words[1]); err != nil {
 			return "", err
 		}
-		held := a.changeTurnSettings(serverapi.SessionSettingsPatch{ClaudeAccount: new(words[1]), PersistClaudeAccount: persist})
+		held := root.changeTurnSettings(serverapi.SessionSettingsPatch{ClaudeAccount: new(words[1]), PersistClaudeAccount: persist})
 		message := "Claude Code account: " + words[1]
 		if held {
-			message += a.heldSettingTiming()
+			message += root.heldSettingTiming()
 		}
-		return message, nil
+		answer := root.announce(message)
+		if a != root {
+			// The main session files the change, but the subagent's view that asked still shows it.
+			answer = message
+		}
+		return answer, nil
 	}
 	if !persist {
 		return "", problems.HostOnly.New("sign in to Claude Code on the machine hosting the session")
@@ -499,6 +504,7 @@ func (r *ClientRunner) SelectClaudeAccount(ctx context.Context, name string) err
 			r.mu.Lock()
 			if r.pendingCreate != nil {
 				r.pendingCreate.ClaudeAccount = name
+				r.picked.ClaudeAccount = &name
 			}
 			r.state.ClaudeAccount = name
 			r.mu.Unlock()

@@ -2755,6 +2755,90 @@ describe('recap events', () => {
   })
 })
 
+describe('session notices', () => {
+  const idleState = () =>
+    initialTranscript({ status: 'idle', history: [], lastSeq: 0 })
+
+  it('shows a change made between turns without opening a turn', () => {
+    const state = applyStreamEvent(
+      idleState(),
+      ev(1, 'notice', { content: 'Model: o:p/next', recorded: true })
+    ).state
+    expect(state.streaming).toBeNull()
+    expect(state.messages.map(m => m.parts)).toEqual([
+      [{ kind: 'notice', text: 'Model: o:p/next' }],
+    ])
+    expect(liveSessionStatus('idle', state)).toBe('idle')
+  })
+
+  it('puts a change made mid-reply above the reply, where the session files it', () => {
+    let state = applyStreamEvent(
+      idleState(),
+      ev(1, 'tool_start', { name: 'Bash', args: '{}' })
+    ).state
+    state = applyStreamEvent(
+      state,
+      ev(2, 'tool_end', { name: 'Bash', result: 'ok' })
+    ).state
+    state = applyStreamEvent(
+      state,
+      ev(3, 'chunk', { content: 'Reading the parser.' })
+    ).state
+    state = applyStreamEvent(
+      state,
+      ev(4, 'notice', {
+        content: 'Model: o:p/next (applies after this turn)',
+        recorded: true,
+      })
+    ).state
+    expect(state.streaming?.parts?.map(p => p.kind)).toEqual([
+      'tool_call',
+      'notice',
+      'text',
+    ])
+  })
+
+  it('places a warning the session filed above the reply, as a warning', () => {
+    let state = applyStreamEvent(
+      idleState(),
+      ev(1, 'chunk', { content: 'Reading the parser.' })
+    ).state
+    state = applyStreamEvent(
+      state,
+      ev(2, 'warning', { content: 'mcp github: refused', recorded: true })
+    ).state
+    expect(state.streaming?.parts).toEqual([
+      { kind: 'warning', text: 'mcp github: refused' },
+      expect.objectContaining({ kind: 'text' }),
+    ])
+  })
+
+  it("keeps a turn's own notice where the turn showed it", () => {
+    let state = applyStreamEvent(
+      idleState(),
+      ev(1, 'chunk', { content: 'Partial answer', turnId: 't1' })
+    ).state
+    state = applyStreamEvent(
+      state,
+      ev(2, 'notice', {
+        content: '\n*Response interrupted.*\n',
+        recorded: true,
+        turnId: 't1',
+      })
+    ).state
+    expect(state.streaming?.parts?.map(p => p.kind)).toEqual(['text', 'notice'])
+  })
+
+  it('reads a filed warning back from the history as a warning', () => {
+    expect(
+      historyToMessages([
+        item('user', { text: 'hi' }),
+        item('warning', { text: 'hooks: bad matcher' }),
+      ]).at(-1)?.parts
+    ).toEqual([{ kind: 'warning', text: 'hooks: bad matcher' }])
+  })
+})
+
 describe('a cleared session', () => {
   const fresh: TranscriptState = {
     messages: [],

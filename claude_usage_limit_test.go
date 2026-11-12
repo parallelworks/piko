@@ -51,9 +51,9 @@ func TestClaudeUsageLimitUsesTheQueuedAccount(t *testing.T) {
 					}
 					selectAccount := func() {
 						queued = true
-						message, err := handleClaudeCode(t.Context(), a, "use personal")
+						_, err := handleClaudeCode(t.Context(), a, "use personal")
 						require.NoError(t, err)
-						require.Contains(t, message, timing)
+						require.Contains(t, announced(a), "Claude Code account: personal ("+timing+")")
 						require.Equal(t, "work", a.ClaudeAccount())
 						require.True(t, a.changeTurnSettings(serverapi.SessionSettingsPatch{Model: new("claude-code/opus"), Effort: new("low"), Allocation: new("next-allocation")}))
 					}

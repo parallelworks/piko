@@ -60,6 +60,8 @@ type AgentRunner interface {
 	// numbers it.
 	SaveTextAttachment(text string) (TextAttachment, error)
 	SetModelCatalog(models []parallelworks.ModelEntry)
+	// ModelName is the name shown in place of model's ID, or the ID when it has none.
+	ModelName(model string) string
 	ToolCallingMode() string
 	// EffectiveEffort returns the effort actually in force: the gateway-applied
 	// level when reported, and active=false when the configured level was
@@ -226,8 +228,6 @@ type AgentRunner interface {
 
 // ModelService is the part of AgentRunner the /model, /allocation and /effort pickers drive.
 type ModelService interface {
-	// ModelName is the name shown in place of model's ID, or the ID when it has none.
-	ModelName(model string) string
 	Model() string
 	SetModel(model string)
 	SaveModelPreference(model string)
@@ -583,6 +583,7 @@ type AgentEvent interface {
 	GetInterrupted() bool
 	GetDecision() *serverapi.ToolDecision
 	GetTurnEnd() *serverapi.TurnEnd
+	GetRecorded() bool
 }
 
 // readNextAgentEvent pumps one event off a session's channel and tags the
@@ -637,11 +638,11 @@ func agentEventMsg(evt any, session string) tea.Msg {
 		case "reasoning":
 			return agentReasoningMsg{Content: e.GetContent(), Session: session}
 		case "notice":
-			return agentNoticeMsg{Content: e.GetContent(), Session: session}
+			return agentNoticeMsg{Content: e.GetContent(), Session: session, Recorded: e.GetRecorded()}
 		case "user_note":
 			return agentUserNoteMsg{Content: e.GetContent(), NoteID: e.GetNoteID(), Session: session, Images: e.GetImages()}
 		case "warning":
-			return agentNoticeMsg{Content: e.GetContent(), Session: session, Warn: true}
+			return agentNoticeMsg{Content: e.GetContent(), Session: session, Warn: true, Recorded: e.GetRecorded()}
 		case "retract":
 			return agentRetractMsg{Session: session}
 		case serverapi.EventPromptRead:

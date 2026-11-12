@@ -249,9 +249,9 @@ func TestDelegatedClaudeUsageLimitUsesTheRootsQueuedAccount(t *testing.T) {
 					<-done
 				}()
 				testwait.Within(t, 10*time.Second, "the foreground children to wait for their usage limit", func() bool { return waiting.Load() == int32(children) })
-				message, err := handleClaudeCode(t.Context(), a, "use personal")
+				_, err = handleClaudeCode(t.Context(), a, "use personal")
 				require.NoError(t, err)
-				require.Contains(t, message, "applies after this turn")
+				require.Contains(t, announced(a), "Claude Code account: personal (applies after this turn)")
 				require.Equal(t, "work", a.ClaudeAccount(), "selecting an account changed a live request")
 				require.True(t, a.changeTurnSettings(serverapi.SessionSettingsPatch{Model: new("claude-code/opus"), Effort: new("low"), Allocation: new("next-allocation")}))
 				releaseWait()

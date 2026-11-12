@@ -59,6 +59,22 @@ type noticeItem struct {
 
 const noticeDetailIndent = 4
 
+func noticeStyle(warn bool) lipgloss.Style {
+	if warn {
+		return warnStyle
+	}
+	return dimStyle
+}
+
+// newNotice draws a notice alike live and from history, so a reseed leaves it as it was.
+func newNotice(text string, warn bool) *noticeItem {
+	n := &noticeItem{text: strings.TrimSpace(text), style: noticeStyle(warn)}
+	if rest, ok := strings.CutPrefix(n.text, compactedMark+" "); ok {
+		n.mark, n.text = compactedMark, rest
+	}
+	return n
+}
+
 func (n *noticeItem) setCollapsed(v bool)  { n.opened = !v }
 func (n *noticeItem) isCollapsed() bool    { return !n.opened }
 func (n *noticeItem) canCollapse(int) bool { return n.detail != "" }

@@ -565,6 +565,9 @@ export function historyToMessages(
         )
         return
       }
+      case 'warning':
+        append({ kind: 'warning', text: item.text ?? '' }, index)
+        return
       case 'error':
         append({ kind: 'error', text: item.text ?? '' }, index)
         return
@@ -1110,10 +1113,12 @@ function applyPartEvent(
       })
     case 'notice':
     case 'warning':
-      return applyPartDelta(parts, {
-        type: ev.type,
-        text: (ev.content ?? '').trim(),
-      })
+      return ev.recorded && !ev.turnId
+        ? null
+        : applyPartDelta(parts, {
+            type: ev.type,
+            text: (ev.content ?? '').trim(),
+          })
     case 'error':
       return stoppedTurn(ev)
         ? [
@@ -1292,10 +1297,11 @@ function recapText(
 function appendNotice(
   state: TranscriptState,
   text: string,
-  detail?: string
+  detail?: string,
+  kind: 'notice' | 'warning' = 'notice'
 ): TranscriptState {
   const notice: MessagePart = {
-    kind: 'notice',
+    kind,
     text,
     ...(detail ? { detail } : {}),
   }
@@ -1308,6 +1314,29 @@ function appendNotice(
         },
       }
     : { ...state, messages: [...state.messages, assistantMessage([notice])] }
+}
+
+/** The session files its notice above the reply still streaming, which reaches the history when it ends. */
+function placeSessionNotice(
+  state: TranscriptState,
+  text: string,
+  kind: 'notice' | 'warning'
+): TranscriptState {
+  if (!state.streaming) {
+    return appendNotice(state, text, undefined, kind)
+  }
+  const parts = state.streaming.parts ?? []
+  let at = parts.length
+  while (at > 0 && ['text', 'reasoning'].includes(parts[at - 1]?.kind ?? '')) {
+    at--
+  }
+  return {
+    ...state,
+    streaming: {
+      ...state.streaming,
+      parts: [...parts.slice(0, at), { kind, text }, ...parts.slice(at)],
+    },
+  }
 }
 
 /** A continuing step opens to its goal and why it isn't met, as the terminal's does; other steps say all there is. */
@@ -1875,6 +1904,12 @@ export function applyStreamEvent(
       }
       break
     }
+    case 'notice':
+    case 'warning':
+      if (ev.recorded) {
+        next = placeSessionNotice(next, ev.content ?? '', ev.type)
+      }
+      break
     default:
       break
   }

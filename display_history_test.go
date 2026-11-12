@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/core/internal/testwait"
@@ -515,4 +516,67 @@ func TestDisplayHistoryHibernatedReloadKeepsRejectedTurnsOutOfProviderContext(t 
 	require.Empty(t, dropLeadingSystem(a.snapshotMessages()))
 	require.Equal(t, expected, a.ConversationHistory())
 	requireDisplayHistoryRefetch(t, a, expected)
+}
+
+// announced is what the session told every window about itself, in its history's order.
+func announced(a *Agent) []string {
+	var lines []string
+	for _, it := range a.ConversationHistory() {
+		if it.Kind == "notice" {
+			lines = append(lines, it.Text)
+		}
+	}
+	return lines
+}
+
+// A pick and its save are said once, where they happened, and never to the model.
+func TestDisplayHistoryAnnouncedChangeStaysWhereItHappened(t *testing.T) {
+	ls := newSettingsTestSession(t)
+	a := ls.agent
+	a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: "an earlier prompt"})
+	a.appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: "the earlier answer"})
+	for _, p := range []serverapi.SessionSettingsPatch{{Model: new("o:p/next")}, {Model: new("o:p/next"), PersistModel: true}} {
+		require.NoError(t, ls.applySettings(t.Context(), p, false))
+	}
+	a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: "a later prompt"})
+
+	history := a.ConversationHistory()
+	var kinds, texts []string
+	for _, it := range history {
+		kinds, texts = append(kinds, it.Kind), append(texts, it.Text)
+	}
+	require.Equal(t, []string{"user", "assistant", "notice", "user"}, kinds)
+	require.Equal(t, []string{"an earlier prompt", "the earlier answer", "Model: o:p/next", "a later prompt"}, texts)
+	requireDisplayHistoryRefetch(t, a, history)
+	provider, err := json.Marshal(a.snapshotMessages())
+	require.NoError(t, err)
+	require.NotContains(t, string(provider), "Model: o:p/next")
+
+	ev, ok := emittedEvent(ls, "notice")
+	require.True(t, ok, "the windows were not told")
+	require.Equal(t, "Model: o:p/next", ev.Content)
+	require.True(t, ev.Recorded)
+}
+
+// A command whose change the session announced has nothing left to answer.
+func TestDisplayHistoryRenameIsAnnounced(t *testing.T) {
+	ls := newSettingsTestSession(t)
+	out, err := ls.agent.HandleSlashCommand(t.Context(), "rename", "fix the build")
+	require.NoError(t, err)
+	require.Empty(t, out)
+	require.Equal(t, []string{`Session renamed to "fix the build"`}, announced(ls.agent))
+}
+
+// A subagent's change comes back to show in its own window, and the main session never files it.
+func TestDisplayHistorySubagentChangeIsNotAnnounced(t *testing.T) {
+	ls := newSettingsTestSession(t)
+	root := ls.agent
+	child := root.newChildAgent(root, childSpec{taskId: "task-1", model: root.Model(), workspace: root.workspace, mode: permissions.ModeReadOnly})
+	out, err := child.HandleSlashCommand(t.Context(), "model", "o:p/child")
+	require.NoError(t, err)
+	require.Equal(t, "Model changed to: o:p/child", out)
+	require.Empty(t, announced(root))
+	require.Empty(t, announced(child))
+	_, ok := emittedEvent(ls, "notice")
+	require.False(t, ok)
 }

@@ -10,12 +10,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
@@ -96,6 +98,9 @@ func TestClaudeAccountSwitchWaitsForTurnAndSurvivesResume(t *testing.T) {
 	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{ClaudeAccount: new("second")}, false); err != nil {
 		t.Fatal(err)
 	}
+	if got := announced(ls.agent); !slices.Equal(got[max(len(got)-2, 0):], []string{"Claude Code account: first", "Claude Code account: second"}) {
+		t.Fatalf("account switches announced %q, want each in the panel's words", got)
+	}
 	if err := runner.SelectClaudeAccount(t.Context(), "missing"); err == nil || ls.agent.ClaudeAccount() != "second" {
 		t.Fatal("missing profile changed the account")
 	}
@@ -138,6 +143,36 @@ func TestClaudeAccountSwitchWaitsForTurnAndSurvivesResume(t *testing.T) {
 	if !usedSecond || !explicitResume {
 		t.Fatal("the selected profile and explicit transcript were not passed to Claude")
 	}
+}
+
+// The account is the whole session's, so the main session files a switch made in a subagent's view, which still shows it too.
+func TestClaudeAccountSwitchedFromASubagentIsTheSessions(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	for _, name := range []string{"first", "second"} {
+		_, err := claudecode.AccountConfig(name, true)
+		require.NoError(t, err)
+	}
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default", ClaudeAccount: "first"}, false, false)
+	require.NoError(t, err)
+	root := ls.agent
+	child := root.newChildAgent(root, childSpec{taskId: "task-1", model: root.Model(), workspace: root.workspace, mode: permissions.ModeReadOnly})
+
+	out, err := child.HandleSlashCommand(t.Context(), "claude-code", "use second")
+	require.NoError(t, err)
+	require.Equal(t, "Claude Code account: second", out)
+	require.Equal(t, "second", root.ClaudeAccount())
+	require.Contains(t, announced(root), "Claude Code account: second")
+	require.Empty(t, announced(child))
+	var told []string
+	ls.mu.Lock()
+	for _, ev := range ls.events {
+		if ev.Type == "notice" && ev.Recorded {
+			told = append(told, ev.Content)
+		}
+	}
+	ls.mu.Unlock()
+	require.Contains(t, told, "Claude Code account: second", "the windows were not told")
 }
 
 func TestLaunchFollowsTheLastBackendAndKeepsEachModel(t *testing.T) {
@@ -321,6 +356,9 @@ func TestClaudeCatalogWorksBeforeTheFirstSessionAndUsesProfileCaches(t *testing.
 	deferred.SetModel("claude-code/default")
 	if deferred.Model() != "claude-code/default" || deferred.ClaudeAccount() != account {
 		t.Fatal("initial picker lost the selected Claude profile")
+	}
+	if got := announced(rig.server.get(deferred.SessionId()).agent); !slices.Equal(got, []string{"Claude Code account: " + account, "Model: Default (recommended)"}) {
+		t.Fatalf("the session announced %q, want the account and the model picked before it existed", got)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

@@ -215,11 +215,11 @@ func (p *modelPickerSurface) pick() (surfaceResult, tea.Cmd) {
 	if p.target == subagentModel {
 		// Leaves the session's model alone and skips the allocation prompt: children inherit it.
 		p.svc.SetSubagentModel(selected.ID)
-		return surfaceResult{close: true, intent: noticeMsg{text: "Subagent model: " + p.svc.ModelName(selected.ID), style: dimStyle}}, nil
+		return surfaceResult{close: true}, nil
 	}
 	p.svc.SetModel(selected.ID)
 	p.svc.SaveModelPreference(selected.ID)
-	res := surfaceResult{close: true, intent: settingMsg{text: "Model: " + p.svc.ModelName(selected.ID)}}
+	res := surfaceResult{close: true}
 	if chats.IsOrgModel(selected.ID) && p.svc.Allocation() == "" {
 		a := newAllocationPickerSurface(p.ctx, p.client, p.svc)
 		res.push = a

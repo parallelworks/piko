@@ -368,9 +368,12 @@ func TestPlanRestartRefusedByTheClearWarnsEveryWindow(t *testing.T) {
 
 	approvePlanForRestart(t, ls, author, "# Plan\n\nBuild the thing.", permissions.ModeAcceptEdits.String())
 
-	notice := awaitUI[tui.AmbientNoticeMsg](t, author)
+	notice := awaitUI[tui.SessionNoticeMsg](t, author)
 	if !notice.Warn || !strings.Contains(notice.Text, "Could not restart from the plan") {
 		t.Errorf("notice = %+v, want the restart's failure", notice)
+	}
+	if hist := author.ConversationHistory(); len(hist) == 0 || hist[len(hist)-1].Kind != "warning" || hist[len(hist)-1].Text != notice.Text {
+		t.Errorf("the history does not end with the restart's failure, so a reload would lose it: %+v", hist)
 	}
 	if rig.server.get(id) == nil {
 		t.Error("the refused restart closed the session")

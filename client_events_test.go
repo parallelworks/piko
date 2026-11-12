@@ -185,6 +185,59 @@ func TestChildTurnFromAnotherClientIsNotAdopted(t *testing.T) {
 	}
 }
 
+// A turn's recorded notice streams with the turn and a session's warning apart from it; both drop the cached history.
+func TestRecordedNoticesReachTheWindowWhereTheSessionFiledThem(t *testing.T) {
+	p, r := newTestPump(t)
+	r.mu.Lock()
+	r.history = []serverapi.HistoryItem{{Kind: "user", Text: "stale"}}
+	r.mu.Unlock()
+	p.dispatch(serverapi.StreamEvent{Seq: 1, TurnId: "t1", Type: "chunk", Content: "Partial"})
+	p.dispatch(serverapi.StreamEvent{Seq: 2, TurnId: "t1", Type: "notice", Content: "Retrying", Recorded: true})
+	p.dispatch(serverapi.StreamEvent{Seq: 3, TurnId: "t1", Type: "done"})
+	p.dispatch(serverapi.StreamEvent{Seq: 4, Type: "warning", Content: "hooks: bad matcher", Recorded: true})
+
+	started, ok := (<-r.UIEvents()).(tui.TurnStartedMsg)
+	if !ok {
+		t.Fatal("the turn never reached the UI")
+	}
+	var streamed []string
+	for evt := range started.Events {
+		ev := evt.(tui.AgentEvent)
+		streamed = append(streamed, ev.GetType())
+		if ev.GetType() == "notice" && !ev.GetRecorded() {
+			t.Error("the turn's notice lost its recorded mark, so the window would keep a copy of its own")
+		}
+	}
+	if want := []string{"chunk", "notice", "done"}; !slices.Equal(streamed, want) {
+		t.Errorf("the turn streamed %v, want %v", streamed, want)
+	}
+	if n := awaitUI[tui.SessionNoticeMsg](t, r); n.Text != "hooks: bad matcher" || !n.Warn {
+		t.Errorf("the session's warning reached the window as %+v", n)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.history != nil {
+		t.Error("the cached history still lacks the recorded lines")
+	}
+}
+
+// A setting one window picks reaches every window as the session's line, and the history holds it.
+func TestSettingChangeReachesEveryWindowAsTheSessionsNotice(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	author, peer := rig.runner(t, id), rig.runner(t, id)
+
+	author.SetModel("o:p/next")
+	for _, w := range []*ClientRunner{author, peer} {
+		if n := awaitUI[tui.SessionNoticeMsg](t, w); n.Text != "Model: o:p/next" {
+			t.Fatalf("notice = %q, want the session's line for the new model", n.Text)
+		}
+	}
+	if hist := peer.ConversationHistory(); len(hist) == 0 || hist[len(hist)-1].Kind != "notice" || hist[len(hist)-1].Text != "Model: o:p/next" {
+		t.Fatalf("the peer's history is %+v, want it to end with the session's notice", hist)
+	}
+}
+
 // A turn waiting on a daemon that is tearing down ends within half a second of it exiting, however long the teardown ran.
 func TestStoppedDaemonTurnEndsSoonAfterTheDaemonExits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

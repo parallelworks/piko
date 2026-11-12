@@ -67,6 +67,8 @@ type ClientRunner struct {
 	// picker chooses one): control-surface reads answer from it, and choosing
 	// a model or sending the first prompt creates and attaches the session.
 	pendingCreate *serverapi.CreateSessionRequest
+	// picked is what was picked before the session existed, which the session announces once it does.
+	picked serverapi.SessionSettingsPatch
 	// createMu serializes the deferred create so two triggers cannot mint two
 	// sessions.
 	createMu sync.Mutex
@@ -197,6 +199,7 @@ func (r *ClientRunner) ensureSession() error {
 	}
 	r.mu.Lock()
 	r.pendingCreate = nil
+	picked := r.picked
 	r.mu.Unlock()
 	_, start, err := r.attach(detail.Id, false)
 	if err != nil {
@@ -205,6 +208,11 @@ func (r *ClientRunner) ensureSession() error {
 	start()
 	// The palette held only the built-ins until the session loaded skills and custom commands.
 	r.sendUI(tui.CommandsChangedMsg{})
+	// Said once this window's pump runs, so it draws them live.
+	if picked != (serverapi.SessionSettingsPatch{}) {
+		picked.Announce = true
+		r.patch(picked)
+	}
 	return nil
 }
 
@@ -223,6 +231,7 @@ func (r *ClientRunner) deferredPatch(p serverapi.SessionSettingsPatch) bool {
 			r.pendingCreate.Backend = "claude-code"
 		}
 		r.state.Model = *p.Model
+		r.picked.Model = p.Model
 	}
 	if p.Effort != nil {
 		r.pendingCreate.Effort = *p.Effort
@@ -231,6 +240,7 @@ func (r *ClientRunner) deferredPatch(p serverapi.SessionSettingsPatch) bool {
 	if p.Allocation != nil {
 		r.pendingCreate.Allocation = *p.Allocation
 		r.state.Allocation = *p.Allocation
+		r.picked.Allocation = p.Allocation
 	}
 	if p.PermissionMode != nil {
 		r.pendingCreate.PermissionMode = *p.PermissionMode
@@ -265,6 +275,7 @@ func (r *ClientRunner) attach(id string, move bool) (*serverapi.SessionDetail, f
 	r.sessionWorkspace = detail.Workspace
 	// A session resumed before a model was chosen replaces the one still waiting to be created.
 	r.pendingCreate = nil
+	r.picked = serverapi.SessionSettingsPatch{}
 	r.state = *state
 	r.history = detail.History
 	r.palette = nil

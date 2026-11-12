@@ -14,6 +14,7 @@ export type PwCodeHistoryKind =
   | 'tool_call'
   | 'tool_result'
   | 'notice'
+  | 'warning'
   | 'error'
   | 'plan_view'
   | 'goal_view'
@@ -188,6 +189,8 @@ export interface PwCodeStreamEvent {
   id?: string
   /** On the error that ends a turn someone stopped. */
   interrupted?: boolean
+  /** On a notice or warning the session's history also holds. */
+  recorded?: boolean
   isError?: boolean
   name?: string
   newId?: string

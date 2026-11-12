@@ -1053,23 +1053,14 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	}
 	hookEngine, hookWarns := newHookEngine(s.ctx, ws, agent)
 	agent.AttachHooks(hookEngine)
-	for _, w := range hookWarns {
-		ls.emit(serverapi.StreamEvent{Type: "warning", Content: fmt.Sprintf("hooks: %s", w)})
-	}
-	if note := skippedSkillsNote(skippedPreloads); note != "" {
-		ls.emit(serverapi.StreamEvent{Type: "warning", Content: note})
-	}
-	if mainMCPNote != "" {
-		ls.emit(serverapi.StreamEvent{Type: "warning", Content: mainMCPNote})
-	}
 
 	if resumeSession != nil {
 		agent.ResumeLoadedSession(s.ctx, resumeSession, resumeMessages, resumeActivations)
 		if notice := agent.TakeWorktreeNotice(); notice != "" {
-			ls.emit(serverapi.StreamEvent{Type: "notice", Content: notice})
+			agent.announceOnLoad("notice", notice)
 		}
 		if resumeSession.Goal != nil && resumeSession.Goal.Remote == nil && agent.goalUnfinished() {
-			ls.emit(serverapi.StreamEvent{Type: "notice", Content: "This saved goal does not record its permission origin, so it uses remote permission limits. Pause and resume the goal on this host to use local permissions."})
+			agent.announceOnLoad("notice", "This saved goal does not record its permission origin, so it uses remote permission limits. Pause and resume the goal on this host to use local permissions.")
 		}
 		// Resuming restores the model recorded in the header, which would silently
 		// undo a model the caller asked for on this request. rebuildSystemPrompt
@@ -1083,7 +1074,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		// moved the session to, is persisted, so the next adoption needs nothing.
 		if resumeSession.Workspace == "" || req.MoveWorkspace {
 			if err := agent.saveHeader(); err != nil {
-				ls.emit(serverapi.StreamEvent{Type: "warning", Content: "save session header: " + err.Error()})
+				agent.announceAs("warning", "save session header: "+err.Error())
 			}
 		}
 	} else {
@@ -1092,8 +1083,18 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		// no header on disk the session stops existing the moment idle eviction
 		// releases it, and the id the caller is holding starts answering 404.
 		if err := agent.saveHeader(); err != nil {
-			ls.emit(serverapi.StreamEvent{Type: "warning", Content: "save session header: " + err.Error()})
+			agent.announceAs("warning", "save session header: "+err.Error())
 		}
+	}
+	// After the resume, which replaces the history in memory with the file's.
+	for _, w := range hookWarns {
+		agent.announceOnLoad("warning", fmt.Sprintf("hooks: %s", w))
+	}
+	if note := skippedSkillsNote(skippedPreloads); note != "" {
+		agent.announceOnLoad("warning", note)
+	}
+	if mainMCPNote != "" {
+		agent.announceOnLoad("warning", mainMCPNote)
 	}
 	var savedCrons []SessionCron
 	if resumeSession != nil {
@@ -1111,7 +1112,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if !unloaded || prev.sessionEnded {
 		startFired = true
 		for _, n := range startHooks(s.ctx, agent, resumeSession, false) {
-			ls.emit(serverapi.StreamEvent{Type: "notice", Content: "hook: " + n})
+			agent.announceOnLoad("notice", "hook: "+n)
 		}
 	}
 	agent.ConnectMCPBackground(sessionCtx, func(server string, toolCount, promptCount int, err error) {
@@ -1121,7 +1122,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		status := serverapi.MCPStatus{Server: server, Tools: toolCount, Prompts: promptCount}
 		if err != nil {
 			status.Err = err.Error()
-			ls.emit(serverapi.StreamEvent{Type: "warning", Content: fmt.Sprintf("mcp %s: %v", server, err)})
+			agent.announceOnLoad("warning", fmt.Sprintf("mcp %s: %v", server, err))
 		}
 		ls.emit(serverapi.StreamEvent{Type: serverapi.EventMCPStatus, Mcp: &status})
 	})
@@ -2108,7 +2109,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 			Background: m.Background, Color: m.Color, AgentType: m.AgentType,
 			Notice: m.Notice, StartLine: m.StartLine, TurnId: turnId,
 			Interrupted: m.Interrupted, Pastes: m.Pastes, NoteId: m.NoteID, Decision: m.Decision, CallId: m.CallID,
-			TurnEnd: m.TurnEnd, ResumeAt: m.ResumeAt,
+			TurnEnd: m.TurnEnd, ResumeAt: m.ResumeAt, Recorded: m.Recorded,
 		}
 		// The done event carries the turn's outcome summary so one-shot clients
 		// and status lines need no follow-up request to price the turn.
@@ -2151,7 +2152,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 	case settingsUnsavedMsg:
 		log := logger.Ctx(ls.server.ctx)
 		log.Warn().Err(m.err).Msg("Could not save a pw code setting")
-		ls.emit(serverapi.StreamEvent{Type: "warning", Content: "settings could not be saved; the pw code daemon log has the details"})
+		ls.agent.announceAs("warning", "settings could not be saved; the pw code daemon log has the details")
 	case hookStatusMsg:
 		// The TUI renders this as a status line; without it a web client watches
 		// the turn stall through a slow hook with no indication why. Empty text
@@ -2159,6 +2160,12 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 		ls.emit(serverapi.StreamEvent{Type: serverapi.EventHookStatus, Content: m.Text, TurnId: turnId})
 	case commandRecordsDeliveredMsg:
 		ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged, Content: "command"})
+	case sessionNoticeMsg:
+		kind := "notice"
+		if m.warn {
+			kind = "warning"
+		}
+		ls.emit(serverapi.StreamEvent{Type: kind, Content: m.text, Recorded: true})
 	}
 	return true
 }
@@ -3322,12 +3329,12 @@ func (s *appServer) rotateCredential(ctx context.Context, except *liveSession) {
 		// refuse turns while mismatched (refuseForeignOwner), and resume the
 		// moment their owner signs back in.
 		if owner := ls.agent.Owner(); owner != "" && subject != "" && owner != subject {
-			ls.emit(serverapi.StreamEvent{Type: "warning", Content: fmt.Sprintf(
-				"this machine signed in as %s; this session belongs to %s and is paused until they sign back in", displaySubject(subject), displaySubject(owner))})
+			ls.agent.announceAs("warning", fmt.Sprintf(
+				"this machine signed in as %s; this session belongs to %s and is paused until they sign back in", displaySubject(subject), displaySubject(owner)))
 			continue
 		}
 		if _, err := ls.agent.ReauthenticateFromStore(ctx); err != nil {
-			ls.emit(serverapi.StreamEvent{Type: "warning", Content: "re-authentication did not reach this session: " + err.Error()})
+			ls.agent.announceAs("warning", "re-authentication did not reach this session: "+err.Error())
 		}
 	}
 }

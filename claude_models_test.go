@@ -125,8 +125,8 @@ func TestClaudeSessionNamesItsModelFromTheDaemonCatalog(t *testing.T) {
 		t.Fatalf("default is named %q, want the model it runs", got)
 	}
 	reply, err := ls.agent.HandleSlashCommand(t.Context(), "model", "sonnet")
-	if err != nil || reply != "Model changed to: Sonnet test" {
-		t.Fatalf("reply=%q err=%v", reply, err)
+	if got := announced(ls.agent); err != nil || reply != "" || !slices.Equal(got, []string{"Model changed to: Sonnet test"}) {
+		t.Fatalf("reply=%q announced=%q err=%v", reply, got, err)
 	}
 	if count, err := os.ReadFile(countFile); err != nil || strings.Count(string(count), "fetch") != 1 {
 		t.Fatalf("discoveries=%q %v; the session must reuse the daemon's catalog", count, err)

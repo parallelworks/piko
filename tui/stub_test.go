@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -28,6 +27,33 @@ func execCmds(c tea.Cmd) {
 			execCmds(cc)
 		}
 	}
+}
+
+// msgFrom runs cmd and the commands batched in it, in order, until one produces a T, so a batched timer never runs.
+func msgFrom[T tea.Msg](t *testing.T, cmd tea.Cmd) T {
+	t.Helper()
+	var find func(tea.Cmd) (T, bool)
+	find = func(c tea.Cmd) (found T, ok bool) {
+		if c == nil {
+			return found, false
+		}
+		switch msg := c().(type) {
+		case T:
+			return msg, true
+		case tea.BatchMsg:
+			for _, cc := range msg {
+				if found, ok = find(cc); ok {
+					return found, true
+				}
+			}
+		}
+		return found, false
+	}
+	found, ok := find(cmd)
+	if !ok {
+		t.Fatalf("the command produced no %T", found)
+	}
+	return found
 }
 
 // Dialogs gate answer keys behind a real-time grace window; tests press keys
@@ -607,7 +633,6 @@ func (s *stubAgent) SendNow(context.Context) error {
 // stubModels records what the model, allocation and effort pickers ask of ModelService.
 type stubModels struct {
 	model           string
-	names           map[string]string // ModelName's names, by ID
 	savedModel      string
 	subagentModel   string
 	noTools         bool
@@ -618,7 +643,6 @@ type stubModels struct {
 	savedEffort     string
 }
 
-func (s *stubModels) ModelName(model string) string              { return cmp.Or(s.names[model], model) }
 func (s *stubModels) Model() string                              { return s.model }
 func (s *stubModels) SetModel(model string)                      { s.model = model }
 func (s *stubModels) SaveModelPreference(model string)           { s.savedModel = model }

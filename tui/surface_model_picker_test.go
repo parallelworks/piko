@@ -157,24 +157,8 @@ func TestModelPickerSetsTheSessionModel(t *testing.T) {
 	if svc.model != "me:openai/gpt-5" || svc.savedModel != "me:openai/gpt-5" {
 		t.Errorf("model %q, saved %q; want both the picked model", svc.model, svc.savedModel)
 	}
-	if !res.close || res.push != nil {
-		t.Errorf("result %+v, want the picker closed with nothing after it", res)
-	}
-	if n, ok := res.intent.(settingMsg); !ok || n.text != "Model: me:openai/gpt-5" {
-		t.Errorf("intent = %#v, want the model notice", res.intent)
-	}
-}
-
-func TestModelPickerNoticeNamesAClaudeModel(t *testing.T) {
-	model := parallelworks.ModelEntry{ID: "claude-code/default", Name: new("Default (recommended)")}
-	names := map[string]string{model.ID: "Opus 5.5"}
-	res, _ := loadedModelPicker(t, &stubModels{names: names}, sessionModel, model).update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if n, ok := res.intent.(settingMsg); !ok || n.text != "Model: Opus 5.5" {
-		t.Errorf("intent = %#v, want the model's name in the notice", res.intent)
-	}
-	res, _ = loadedModelPicker(t, &stubModels{names: names}, subagentModel, model).update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if n, ok := res.intent.(noticeMsg); !ok || n.text != "Subagent model: Opus 5.5" {
-		t.Errorf("intent = %#v, want the model's name in the subagent notice", res.intent)
+	if !res.close || res.push != nil || res.intent != nil {
+		t.Errorf("result %+v, want the picker closed with the session left to announce the model", res)
 	}
 }
 
@@ -189,11 +173,8 @@ func TestModelPickerSubagentTargetSetsTheDefaultOnly(t *testing.T) {
 		t.Errorf("session model changed to %q (saved %q); the subagent target must not touch it", svc.model, svc.savedModel)
 	}
 	// Children inherit the session's allocation, so an org model asks for none.
-	if !res.close || res.push != nil {
-		t.Errorf("result %+v, want the picker closed with nothing after it", res)
-	}
-	if n, ok := res.intent.(noticeMsg); !ok || n.text != "Subagent model: org:OpenAI/cheap" {
-		t.Errorf("intent = %#v, want the subagent model notice", res.intent)
+	if !res.close || res.push != nil || res.intent != nil {
+		t.Errorf("result %+v, want the picker closed with the session left to announce the model", res)
 	}
 }
 
@@ -227,9 +208,6 @@ func TestModelPickerHandsAnOrgModelToTheAllocationPicker(t *testing.T) {
 	}
 	if cmd == nil || !a.loading() {
 		t.Errorf("the allocation picker should be fetching: loading %v", a.loading())
-	}
-	if n, ok := res.intent.(settingMsg); !ok || n.text != "Model: org:OpenAI/gpt-5" {
-		t.Errorf("intent = %#v, want the model notice", res.intent)
 	}
 
 	p = loadedModelPicker(t, &stubModels{allocation: "prod"}, sessionModel, org)

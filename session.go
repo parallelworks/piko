@@ -979,7 +979,8 @@ func readSessionEntries(sessionId string, compacted *compactionLog) (*Session, [
 		case "message", "display":
 			if entry.Message != nil {
 				messages = append(messages, entry)
-				hasContent = true
+				// A session that holds only lines about itself, such as a hook's warning on load, holds nothing anyone put there.
+				hasContent = hasContent || !noticeKind(entry.DisplayKind)
 			}
 		case "compaction":
 			// On compaction, the entries after it are the preserved ones. Reset

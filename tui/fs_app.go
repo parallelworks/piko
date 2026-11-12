@@ -83,7 +83,8 @@ type FSModel struct {
 
 	mouseOn     bool
 	mouseClicks bool   // clicks/hover/drag act on the UI; off = wheel-only
-	keyNote     string // a copy's or a key's result on the mode line, cleared by the next key
+	keyNote     string // a copy's or a key's result on the mode line, cleared by the next key or keyNoteFor
+	keyNoteGen  int
 	// Set by relayout for footer drags: inputBoxTop is the input's top-rule screen row, or -1.
 	inputBoxTop          int
 	inputBoxLines        int
@@ -270,6 +271,11 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return next, cmd
 	}
 	cmd = tea.Batch(cmd, fm.showPrompt())
+	// A note on the mode line clears itself whatever set it; a key always sets its own afresh.
+	if _, pressed := msg.(tea.KeyPressMsg); fm.keyNote != "" && (pressed || fm.keyNote != m.keyNote) {
+		fm.keyNoteGen++
+		cmd = tea.Batch(cmd, expireKeyNoteCmd(fm.keyNoteGen))
+	}
 	_, resized := msg.(tea.WindowSizeMsg)
 	if owner := m.host.owner(); owner != fm.host.owner() || resized {
 		if selector, ok := owner.(mouseSelector); ok {
@@ -324,7 +330,7 @@ func (m *FSModel) broadcastToSurfaces(msg tea.Msg) tea.Cmd {
 		tea.MouseWheelMsg, tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
 		return nil
 	case agentStartedMsg, TurnStartedMsg, HistoryChangedMsg, SessionClearedMsg, ForeignMessageMsg, PeerDraftMsg,
-		StateRefreshMsg, AmbientNoticeMsg, SessionArchivedMsg, SessionRestoredMsg, GoalProgressMsg, HookStatusMsg,
+		StateRefreshMsg, AmbientNoticeMsg, SessionNoticeMsg, SessionArchivedMsg, SessionRestoredMsg, GoalProgressMsg, HookStatusMsg,
 		agentStreamChunkMsg, agentReasoningMsg, agentRetractMsg, agentNoticeMsg, agentUsageLimitWaitMsg, agentUserNoteMsg,
 		agentImagesMsg, agentToolStartMsg, agentToolUpdateMsg, agentToolEndMsg, agentTurnDoneMsg, agentErrorMsg,
 		SubagentEventMsg, tea.FocusMsg, tea.BlurMsg, recapDueMsg, RecapMsg:
@@ -652,6 +658,19 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case keyNoteExpiredMsg:
+		if msg.gen == m.keyNoteGen {
+			m.keyNote = ""
+		}
+		return m, nil
+
+	case effortPickedMsg:
+		m.noteEffort(msg.level)
+		if m.host.owner() != nil {
+			return m, nil
+		}
+		return m.drainQueue(nil)
+
 	case clearDisarmMsg:
 		if msg.gen == m.clearArmGen {
 			m.clearArmed = false
@@ -759,11 +778,14 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case AmbientNoticeMsg:
-		style := dimStyle
-		if msg.Warn {
-			style = warnStyle
-		}
-		m.addNotice(strings.TrimSpace(msg.Text), style)
+		m.addNotice(strings.TrimSpace(msg.Text), noticeStyle(msg.Warn))
+		m.rebuild()
+		return m, nil
+
+	case SessionNoticeMsg:
+		// Not local: a reseed draws the session's own copy where it was filed.
+		root := m.sessions[0]
+		root.items = slices.Insert(root.items, m.sessionNoticeAt(), transcriptItem(newNotice(msg.Text, msg.Warn)))
 		m.rebuild()
 		return m, nil
 
@@ -838,14 +860,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if s == nil || s.events == nil {
 			return m, nil
 		}
-		style := dimStyle
-		if msg.Warn {
-			style = warnStyle
-		}
-		n := &noticeItem{text: strings.TrimSpace(msg.Content), style: style, local: true}
-		if text, ok := strings.CutPrefix(n.text, compactedMark+" "); ok {
-			n.mark, n.text = compactedMark, text
-		}
+		n := newNotice(msg.Content, msg.Warn)
+		n.local = !msg.Recorded
 		s.items = append(s.items, n)
 		if m.isActive(msg.Session) {
 			m.rebuild()
@@ -1314,9 +1330,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.reduceMotion = msg.on
 		return m, nil
 
-	case settingMsg:
-		return m.update(noticeMsg{text: msg.text + m.settingTakesEffect(), style: dimStyle})
-
 	case claudeUseFailedMsg:
 		// The panel opens on the account, one key from signing in to it or picking another.
 		model, cmd, _ := m.openOverlay("claude-code", "")
@@ -1328,15 +1341,16 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return next, cmd
 
 	case claudeAccountSelectedMsg:
-		// Announced here, not by the panel, which may have closed before the switch landed.
 		if msg.err != nil {
 			return m, nil
 		}
-		waiting := m.rootWaitingAtUsageLimit()
-		if panel, open := m.host.owner().(*claudeAccountsSurface); open && waiting && msg.from != nil && panel.tabs[0] == msg.from {
+		if panel, open := m.host.owner().(*claudeAccountsSurface); open && m.rootWaitingAtUsageLimit() && msg.from != nil && panel.tabs[0] == msg.from {
 			msg.from.note = "Using " + msg.name
 		}
-		return m.update(claudeAccountNotice(msg.name, msg.current, waiting))
+		if m.host.owner() != nil {
+			return m, nil
+		}
+		return m.drainQueue(nil)
 
 	case noticeMsg:
 		m.addNotice(msg.text, msg.style)
@@ -2588,9 +2602,16 @@ func (m FSModel) runInlineCommand(cmdName, cmdArgs string) (tea.Model, tea.Cmd) 
 		m.rebuild()
 		return m, nil
 	}
-	m.addNotice(result, dimStyle)
+	m.addCommandAnswer(result)
 	m.rebuild()
 	return m, nil
+}
+
+// addCommandAnswer shows a command's answer; one whose change the session announced answers with nothing.
+func (m *FSModel) addCommandAnswer(result string) {
+	if result != "" {
+		m.addNotice(result, dimStyle)
+	}
 }
 
 func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
@@ -2703,7 +2724,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.agent.RecordCommandOutput(cmdName, cmdArgs, result)
-		m.addNotice(result, dimStyle)
+		m.addCommandAnswer(result)
 		m.rebuild()
 		return m, clearStrayWrites()
 	}
@@ -2928,7 +2949,7 @@ func buildTranscriptItems(items []HistoryItem, width int, workspace string, isPl
 			out = append(out, &userItem{text: it.ToolName},
 				&commandAnswerItem{text: it.Text, style: lipgloss.NewStyle()})
 		case "compaction":
-			// An automatic compaction has no /compact to hang off.
+			// An automatic compaction has no /compact to hang off; its notice is the live one's record.
 			if it.ToolName == "" {
 				out = append(out, &noticeItem{mark: compactedMark, text: "Conversation compacted", style: dimStyle, detail: it.Text})
 				continue
@@ -2941,7 +2962,9 @@ func buildTranscriptItems(items []HistoryItem, width int, workspace string, isPl
 				}
 				continue
 			}
-			out = append(out, &noticeItem{text: it.Text, style: dimStyle})
+			out = append(out, newNotice(it.Text, false))
+		case "warning":
+			out = append(out, newNotice(it.Text, true))
 		case "error":
 			out = append(out, &noticeItem{text: "Agent error: " + it.Text, style: errorStyle})
 		case "thinking":

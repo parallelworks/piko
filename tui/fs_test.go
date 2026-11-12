@@ -1223,7 +1223,7 @@ func TestFSDragSelectCopy(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("release produced no copy command")
 	}
-	copied, _ := m.Update(cmd())
+	copied, _ := m.Update(msgFrom[clipboardCopyMsg](t, cmd))
 	m = copied.(FSModel)
 
 	if captured != "hello" {
@@ -1266,7 +1266,7 @@ func TestFSInputDragSelectCopy(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("release produced no copy command")
 	}
-	copied, _ := m.Update(cmd())
+	copied, _ := m.Update(msgFrom[clipboardCopyMsg](t, cmd))
 	m = copied.(FSModel)
 	if captured != "fix" {
 		t.Errorf("copied %q, want %q", captured, "fix")
@@ -2693,6 +2693,44 @@ func TestFSShiftArrowsStepEffort(t *testing.T) {
 	m, _ = pressFS(t, m, shiftUp)
 	if stub.effort != "" || m.keyNote != "" {
 		t.Errorf("a failed save: effort %q, note %q, want no change and no note", stub.effort, m.keyNote)
+	}
+}
+
+// A note on the mode line clears itself, and a key that says the same again outlives the earlier timer.
+func TestFSKeyNoteClearsItself(t *testing.T) {
+	shiftUp := tea.KeyPressMsg{Code: tea.KeyUp, Mod: tea.ModShift}
+	stub := &stubAgent{mode: "accept-edits", effort: "high", supportedEfforts: []string{"low", "medium", "high"}}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 100, 24)
+
+	m, _ = pressFS(t, m, shiftUp)
+	first := m.keyNoteGen
+	m, _ = pressFS(t, m, shiftUp)
+	next, _ := m.Update(keyNoteExpiredMsg{gen: first})
+	m = next.(FSModel)
+	if m.keyNote != "Effort already at high" {
+		t.Fatalf("the first press's timer cleared the second's note: %q", m.keyNote)
+	}
+	next, _ = m.Update(keyNoteExpiredMsg{gen: m.keyNoteGen})
+	m = next.(FSModel)
+	if m.keyNote != "" || strings.Contains(footerText(m), "Effort already") {
+		t.Errorf("the note outlived its timer: %q", m.keyNote)
+	}
+}
+
+// The slider says the level it saved on the mode line, as shift+↑/↓ does, and adds nothing to the transcript.
+func TestFSEffortSliderPickIsAModeLineNote(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", effort: "medium", supportedEfforts: []string{"low", "medium", "high"}}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 100, 24)
+	m = submitFS(t, m, "/effort")
+	requireSurface[*effortSurface](t, m)
+	items := len(m.cur().items)
+
+	m, _ = pressFS(t, m, tea.KeyPressMsg{Code: tea.KeyRight}, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if stub.effort != "high" || m.keyNote != "Effort set to high" {
+		t.Errorf("effort %q, note %q; want high on the mode line", stub.effort, m.keyNote)
+	}
+	if len(m.cur().items) != items {
+		t.Errorf("the pick added %d transcript items, want none", len(m.cur().items)-items)
 	}
 }
 
@@ -4152,8 +4190,18 @@ func TestFSAllocationPickRunsTheDeferredPrompt(t *testing.T) {
 		t.Fatalf("turn prompts = %v, want the deferred prompt", stub.turnPrompts)
 	}
 	requirePhase(t, m, phaseTurn)
-	if !strings.Contains(ansi.Strip(m.View().Content), "Allocation: prod") {
-		t.Error("the pick left no allocation notice")
+}
+
+// The allocation picked for a prompt that waited on the picker lands above that prompt, where the session files it.
+func TestFSAllocationNoticeLandsAboveThePromptThatWaitedOnIt(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	u, _ := deferredTurnFS(t, stub, "audit the config loader").Update(prodAllocation)
+	u, _ = u.(FSModel).Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	u, _ = u.(FSModel).Update(SessionNoticeMsg{Text: "Allocation: prod"})
+	m := u.(FSModel)
+	text := itemTexts(m, m.sessions[0])
+	if notice, prompt := strings.Index(text, "Allocation: prod"), strings.Index(text, "audit the config loader"); notice < 0 || notice > prompt {
+		t.Errorf("want the allocation above the prompt it was picked for:\n%s", text)
 	}
 }
 
@@ -7708,6 +7756,77 @@ func TestHistoryChangedReseedsMainWhileAChildIsViewed(t *testing.T) {
 	}
 }
 
+// A session's line stays once where it was filed through a later reseed.
+func TestSessionNoticeStaysWhereTheSessionFiledIt(t *testing.T) {
+	rootAgent := &stubAgent{mode: "accept-edits"}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: rootAgent}), 80, 24)
+	model, _ := m.Update(SessionNoticeMsg{Text: "Model: o:p/next"})
+
+	rootAgent.convHistory = []HistoryItem{
+		{Kind: "notice", Text: "Model: o:p/next"},
+		{Kind: "user", Text: "a later prompt"},
+		{Kind: "assistant", Text: "the later answer"},
+	}
+	model, _ = model.(FSModel).Update(HistoryChangedMsg{Session: RootSessionID})
+	got := model.(FSModel)
+	text := itemTexts(got, got.sessions[0])
+	if strings.Count(text, "Model: o:p/next") != 1 || strings.Index(text, "Model: o:p/next") > strings.Index(text, "a later prompt") {
+		t.Errorf("the notice did not stay once, above what followed it:\n%s", text)
+	}
+}
+
+// A reseed draws a turn's notices, a compaction and a daemon warning once in place; only the window's own line moves down.
+func TestRecordedTurnNoticesStayInPlaceThroughAReseed(t *testing.T) {
+	rootAgent := &stubAgent{mode: "accept-edits"}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: rootAgent}), 80, 24)
+	m = beginTurn(t, m, "refactor the parser")
+	model, _ := m.Update(agentNoticeMsg{Session: rootSessionID, Content: "\nThe request failed. Retrying in about 1s…\n", Recorded: true})
+	model, _ = model.(FSModel).Update(agentNoticeMsg{Session: rootSessionID, Content: "\n✻ Conversation compacted\n", Recorded: true})
+	model, _ = model.(FSModel).Update(SessionNoticeMsg{Text: "hooks: bad matcher", Warn: true})
+	model, _ = model.(FSModel).Update(agentTurnDoneMsg{Session: rootSessionID, Content: "done", Iterations: 1})
+	m = model.(FSModel)
+	m.addNotice("Copied to clipboard", plainStyle)
+	live := itemTexts(m, m.sessions[0])
+
+	rootAgent.convHistory = []HistoryItem{
+		{Kind: "user", Text: "refactor the parser"},
+		{Kind: "notice", Text: "The request failed. Retrying in about 1s…"},
+		{Kind: "compaction", Text: "summary"},
+		{Kind: "warning", Text: "hooks: bad matcher"},
+		{Kind: "assistant", Text: "done"},
+		{Kind: "user", Text: "a later prompt"},
+		{Kind: "assistant", Text: "a later answer"},
+	}
+	model, _ = m.Update(HistoryChangedMsg{Session: RootSessionID})
+	got := model.(FSModel)
+	text := itemTexts(got, got.sessions[0])
+	for _, line := range []string{"Retrying in about 1s", "Conversation compacted", "hooks: bad matcher"} {
+		if strings.Count(text, line) != 1 || strings.Index(text, line) > strings.Index(text, "a later prompt") {
+			t.Errorf("%q is not drawn once, above what followed it:\n%s", line, text)
+		}
+		if strings.Count(live, line) != 1 {
+			t.Errorf("%q is not drawn once live:\n%s", line, live)
+		}
+	}
+	if strings.Index(text, "Copied to clipboard") < strings.Index(text, "a later answer") {
+		t.Errorf("the window's own line should stay its own, after the history:\n%s", text)
+	}
+}
+
+// A line announced while a reply streams lands above the reply, where the session files it.
+func TestSessionNoticeMidReplyLandsAboveTheReply(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	m = beginTurn(t, m, "refactor the parser")
+	model, _ := m.Update(agentStreamChunkMsg{Session: rootSessionID, Content: "Reading the parser now."})
+	model, _ = model.(FSModel).Update(SessionNoticeMsg{Text: "Model: o:p/next (applies to the next turn)"})
+	got := model.(FSModel)
+	text := itemTexts(got, got.sessions[0])
+	prompt, notice, reply := strings.Index(text, "refactor the parser"), strings.Index(text, "Model: o:p/next"), strings.Index(text, "Reading the parser now.")
+	if prompt < 0 || notice < prompt || reply < notice {
+		t.Errorf("want the prompt, the notice, then the streaming reply:\n%s", text)
+	}
+}
+
 // A record held to a turn's boundary announces itself from inside that turn, and
 // nothing may reseed over a live stream. Nothing announces it twice, so the
 // turn's end has to apply it.
@@ -7968,6 +8087,7 @@ type testStreamEvent struct {
 	typ         string
 	content     string
 	interrupted bool
+	recorded    bool
 }
 
 var _ AgentEvent = testStreamEvent{}
@@ -7991,6 +8111,7 @@ func (e testStreamEvent) GetCallID() string                    { return "" }
 func (e testStreamEvent) GetInterrupted() bool                 { return e.interrupted }
 func (e testStreamEvent) GetDecision() *serverapi.ToolDecision { return nil }
 func (e testStreamEvent) GetTurnEnd() *serverapi.TurnEnd       { return nil }
+func (e testStreamEvent) GetRecorded() bool                    { return e.recorded }
 
 func TestFSThinkingDurationCountsFromRequestStart(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})

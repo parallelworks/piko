@@ -310,12 +310,16 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 func (m *FSModel) shiftEffort(delta int) {
 	level, moved := stepEffort(m.agent, delta)
-	switch {
-	case !moved:
+	if !moved {
 		m.keyNote = "Effort already at " + level.Label
-	case m.agent.Effort() != level.Value:
-		// The save failed, and the runner has already said why.
-	default:
+		return
+	}
+	m.noteEffort(level)
+}
+
+// noteEffort says on the mode line that effort is now level, unless the save failed and the runner already said why.
+func (m *FSModel) noteEffort(level EffortLevel) {
+	if m.agent.Effort() == level.Value {
 		m.keyNote = "Effort set to " + level.Label + m.settingTakesEffect()
 	}
 }
@@ -680,27 +684,24 @@ func isAuthSlashCommand(text string) bool {
 
 // allocationPicked runs the prompt that waited on an allocation, or returns it to the input if none was picked.
 func (m FSModel) allocationPicked(name string) (tea.Model, tea.Cmd) {
-	if name == "" {
+	// A turn that started under the picker keeps running, and the prompt goes back to the input.
+	if name != "" && m.pendingPrompt.text != "" && m.cur().turnInFlight() {
 		m.returnPendingPrompt()
+		m.addNotice(stillWorking(m.cur()), dimStyle)
+	}
+	if name == "" || m.pendingPrompt.text == "" {
+		m.returnPendingPrompt()
+		m.rebuild()
 		// Pushed from settings, the picker closes back onto it.
 		if m.host.owner() != nil {
 			return m, nil
 		}
 		return m.drainQueue(nil)
 	}
-	// A turn that started under the picker keeps running, and the prompt goes back to the input.
-	if m.pendingPrompt.text != "" && m.cur().turnInFlight() {
-		m.returnPendingPrompt()
-		m.addNotice(stillWorking(m.cur()), dimStyle)
-	}
 	prompt, images, echo := m.pendingPrompt, m.pendingImages, m.pendingEcho
 	m.pendingPrompt = promptSpec{}
 	m.pendingImages = nil
 	m.pendingEcho = nil
-	if prompt.text == "" {
-		return m.update(settingMsg{text: "Allocation: " + name})
-	}
-	m.addNotice("Allocation: "+name, dimStyle)
 	s := m.cur()
 	s.unread = echo
 	turnCtx := s.beginOwnTurn(m.ctx)

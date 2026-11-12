@@ -245,6 +245,10 @@ type Agent struct {
 	// replies counts the assistant messages appended to the conversation, raised under messagesMu, so a read of the
 	// history can tell whether the reply a chunk streamed is in it yet.
 	replies atomic.Int64
+	// noticesMu guards the notices held while a turn's prompt is on its way to the file.
+	noticesMu   sync.Mutex
+	noticesHeld bool
+	heldNotices []heldNotice
 	// echoedImages holds the originals of images watchers were shown.
 	echoedImages echoedImages
 	// hibernated (guarded by messagesMu) marks a finished child whose
@@ -4234,6 +4238,8 @@ type AgentStreamEvent struct {
 	ResumeAt *time.Time              // on a "usage_limit_wait" that starts a wait: when the limit resets
 	// Replies is, on a "chunk", the assistant messages the conversation held when it streamed: the reply it belongs to is the next.
 	Replies int64
+	// Recorded marks a "notice" or "warning" the session's history also holds.
+	Recorded bool
 }
 
 // beginTurn chains this turn onto the per-agent turn queue so turns on the same
@@ -4537,6 +4543,11 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 		if prevDone != nil {
 			<-prevDone
 		}
+		if a.parentRoot == nil && (userPrompt != "" || len(images) > 0) {
+			a.holdNotices()
+			// A panic skips the settling below; nothing may stay held past the turn.
+			defer a.releaseNotices(true)
+		}
 		ctx, _ = a.withTurnWork(ctx)
 		// Confirm prompts ride the same channel as tool events so the TUI sees them strictly in order;
 		// out-of-band delivery can race ahead of a buffered tool_start and leave the goroutine blocked.
@@ -4611,7 +4622,7 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 				send(AgentStreamEvent{Type: "reasoning", Content: chunk})
 			},
 			onNotice: func(notice string) {
-				send(AgentStreamEvent{Type: "notice", Content: notice})
+				send(a.turnNotice("notice", notice))
 			},
 			onRetract: func(string) bool {
 				// The session drops its own in-flight message, so the text it
@@ -4619,7 +4630,7 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 				return send(AgentStreamEvent{Type: "retract"})
 			},
 			onWarning: func(warning string) {
-				send(AgentStreamEvent{Type: "warning", Content: warning})
+				send(a.turnNotice("warning", warning))
 			},
 			onUsageLimit: func(resumeAt time.Time) {
 				ev := AgentStreamEvent{Type: serverapi.EventUsageLimitWait}
@@ -4652,6 +4663,9 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 			err = nil
 			content = ""
 			blockedReason = blocked.reason
+		}
+		if err == nil {
+			a.releaseNotices(true)
 		}
 		// Direction queued mid-turn (the user steering this session, or a task_id
 		// follow-up to a child) is drained only at a model-call boundary; a turn
@@ -4686,6 +4700,7 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 			if !interrupted {
 				a.recordTurnError(ctx, userPrompt, pastes, images, err)
 			}
+			a.releaseNotices(!a.promptDropped)
 			send(a.withTurnEnd(AgentStreamEvent{Type: "error", Content: turnErrorText(err), Interrupted: interrupted}))
 			return
 		}
@@ -5337,8 +5352,11 @@ func messagesToHistory(messages []parallelworks.ChatMessage, decisions map[strin
 }
 
 func messageHistory(msg parallelworks.ChatMessage, decisions map[string]serverapi.ToolDecision) []serverapi.HistoryItem {
-	if messageDisplayKind(msg) == "error" {
+	switch kind := messageDisplayKind(msg); kind {
+	case "error":
 		return []serverapi.HistoryItem{{Kind: "error", Text: contentText(msg.Content), TurnId: messageTerminalTurnId(msg)}}
+	case "notice", "warning":
+		return []serverapi.HistoryItem{{Kind: kind, Text: contentText(msg.Content)}}
 	}
 	switch msg.Role {
 	case "user":

@@ -123,8 +123,8 @@ func TestClaudeAccountPanelSelectsWithoutChatAndShowsUsage(t *testing.T) {
 	if agent.account != "work" || m.host.owner() != nil || !m.composer.textarea.Focused() {
 		t.Fatalf("enter did not switch to work and close the panel: account=%s", agent.account)
 	}
-	if len(m.cur().items) != before+1 || !strings.Contains(ansi.Strip(m.View().Content), "Claude Code account: work") {
-		t.Fatalf("the switch was not announced with one notice: transcript=%d", len(m.cur().items))
+	if len(m.cur().items) != before {
+		t.Fatalf("selecting an account wrote to the transcript itself: %d items, want %d", len(m.cur().items), before)
 	}
 }
 func TestClaudeAccountPanelCanRetryErrorsAndNameAnAccount(t *testing.T) {
@@ -253,8 +253,8 @@ func TestCombinedPickerKeepsPlatformUsableWhileClaudeLoadsOrFails(t *testing.T) 
 				p.cursor = i
 			}
 		}
-		res, _ := p.pick()
-		if _, ok := res.intent.(settingMsg); !ok || svc.model != "o:p/platform" || svc.savedModel != "o:p/platform" {
+		p.pick()
+		if svc.model != "o:p/platform" || svc.savedModel != "o:p/platform" {
 			t.Fatal("cross-backend pick did not change the current model")
 		}
 	}
@@ -341,28 +341,14 @@ func TestClaudeAccountPanelRemovesAnAccountAfterConfirmation(t *testing.T) {
 	}
 }
 
-func TestClaudeAccountSwitchFromThePanelIsAnnouncedAfterItCloses(t *testing.T) {
-	m, agent := accountModel(t, 80)
-	tab := requireSurface[*claudeAccountsSurface](t, m).tabs[0].(*claudeAccountsTab)
-	next, cmd := m.Update(claudeLoginDoneMsg{from: tab, name: "work"})
-	m = landAccountCommands(t, next.(FSModel), cmd)
-	if agent.account != "work" || m.host.owner() == nil {
-		t.Fatalf("signing in should switch to work and leave the panel open: account=%s", agent.account)
-	}
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
-	if m.host.owner() != nil || !strings.Contains(ansi.Strip(m.View().Content), "Claude Code account: work") {
-		t.Fatal("closing the panel lost the account switch")
-	}
-}
-
-func TestClaudeAccountSwitchLandingAfterThePanelClosedIsAnnounced(t *testing.T) {
+func TestClaudeAccountSwitchLandsAfterThePanelClosed(t *testing.T) {
 	m, agent := accountModel(t, 80)
 	tab := requireSurface[*claudeAccountsSurface](t, m).tabs[0].(*claudeAccountsTab)
 	next, cmd := m.Update(claudeLoginDoneMsg{from: tab, name: "work"})
 	m = fsKey(t, next.(FSModel), tea.KeyPressMsg{Code: tea.KeyEscape})
 	m = landAccountCommands(t, m, cmd)
-	if agent.account != "work" || m.host.owner() != nil || !strings.Contains(ansi.Strip(m.View().Content), "Claude Code account: work") {
-		t.Fatalf("a switch that landed after Esc closed the panel was not announced: account=%s", agent.account)
+	if agent.account != "work" || m.host.owner() != nil {
+		t.Fatalf("a switch that landed after Esc closed the panel: account=%s, panel open=%v", agent.account, m.host.owner() != nil)
 	}
 }
 
@@ -377,9 +363,6 @@ func TestClaudeCodeUseSwitchesWithoutOpeningThePanel(t *testing.T) {
 	m = landAccountCommands(t, next.(FSModel), cmd)
 	if !slices.Equal(agent.selections, []string{"work"}) || m.host.owner() != nil {
 		t.Fatalf("selections = %v, panel open = %v", agent.selections, m.host.owner() != nil)
-	}
-	if !strings.Contains(ansi.Strip(m.View().Content), "Claude Code account: work") {
-		t.Fatal("the switch was not announced")
 	}
 
 	agent.err = errors.New("Claude Code is not signed in to work")

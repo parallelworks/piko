@@ -136,19 +136,6 @@ func (t *claudeAccountsTab) selectAccount(name string, close bool) tea.Cmd {
 	}
 }
 
-// claudeAccountNotice announces a switch; waiting says the running turn waits at a usage limit, which takes the account over at once.
-func claudeAccountNotice(name, current string, waiting bool) noticeMsg {
-	text := "Claude Code account: " + name
-	switch {
-	case current == name:
-	case waiting:
-		text += " (applies now)"
-	default:
-		text += " (applies after this turn)"
-	}
-	return noticeMsg{text: text, style: dimStyle}
-}
-
 // claudeUseFailedMsg is a /claude-code use the daemon refused, such as for an account that needs signing in, which the panel takes up on that account.
 type claudeUseFailedMsg struct {
 	name string

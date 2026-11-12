@@ -74,7 +74,7 @@ func (s *appServer) restartFromPlan(ls *liveSession, r approvedRestart, remote b
 		return nil
 	})
 	if err != nil {
-		ls.emit(serverapi.StreamEvent{Type: "warning", Content: "Could not restart from the plan: " + err.Error()})
+		ls.agent.announceAs("warning", "Could not restart from the plan: "+err.Error())
 	}
 }
 

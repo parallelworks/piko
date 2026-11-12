@@ -288,8 +288,8 @@ func TestEffortSliderOpenAdjustConfirm(t *testing.T) {
 	}
 
 	res := pressEffort(e, tea.KeyEnter)
-	if n, _ := res.intent.(settingMsg); !res.close || n.text != "Effort set to high" {
-		t.Fatalf("enter left %+v, want the slider closed on a notice of the new level", res)
+	if picked, ok := res.intent.(effortPickedMsg); !res.close || !ok || picked.level.Value != "high" {
+		t.Fatalf("enter left %+v, want the slider closed with high for the mode line", res)
 	}
 	if svc.effort != "high" || svc.savedEffort != "high" {
 		t.Errorf("effort %q, saved %q; want both high", svc.effort, svc.savedEffort)
@@ -333,7 +333,7 @@ func TestEffortSliderEscCancels(t *testing.T) {
 	}
 }
 
-// Confirming notes the level, brings the transcript down to it, and runs what queued behind.
+// Confirming runs what queued behind the slider, and the transcript follows it.
 func TestFSEffortConfirmHandsInputBack(t *testing.T) {
 	m := submitFS(t, goldenFS(t), "/effort")
 	requireSurface[*effortSurface](t, m)
@@ -345,13 +345,6 @@ func TestFSEffortConfirmHandsInputBack(t *testing.T) {
 		t.Fatalf("owner %T, follow %v; want the slider gone and the transcript following", m.host.owner(), m.transcript.follow)
 	}
 	requirePhase(t, m, phaseShell)
-	noted := slices.ContainsFunc(m.cur().items, func(it transcriptItem) bool {
-		n, ok := it.(*noticeItem)
-		return ok && n.text == "Effort set to default"
-	})
-	if !noted {
-		t.Error("confirming must note the new level in the transcript")
-	}
 }
 
 func TestStatusLineShowsEffort(t *testing.T) {

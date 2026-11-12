@@ -318,6 +318,10 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 // applySettings maps each present patch field onto exactly one agent setter.
 func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSettingsPatch, remote bool) error {
 	agent := ls.agent
+	if p.Announce {
+		agent.announce(agent.launchPicks(p)...)
+		return nil
+	}
 	if p.SubagentModel != nil {
 		if err := validateEndpointModel(*p.SubagentModel); err != nil {
 			return err
@@ -396,7 +400,8 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 	if p.RemoteControl != nil {
 		agent.SetRemoteControl(*p.RemoteControl)
 	}
-	agent.changeTurnSettings(p)
+	picked := agent.pickedSettings(p)
+	held := agent.changeTurnSettings(p)
 	if p.SubagentModel != nil {
 		agent.SetSubagentModel(*p.SubagentModel)
 	}
@@ -418,6 +423,7 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 	if p.Attribution != nil {
 		agent.SetAttribution(ctx, *p.Attribution)
 	}
+	agent.announce(agent.settingNotices(p, picked, held)...)
 	return nil
 }
 

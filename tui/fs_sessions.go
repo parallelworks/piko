@@ -437,6 +437,31 @@ func localOnlyItem(it transcriptItem) bool {
 	return false
 }
 
+// replyStart is where the reply still streaming begins, which reaches the history after anything filed meanwhile.
+func (s *agentSession) replyStart() int {
+	if i := slices.IndexFunc(s.items, func(it transcriptItem) bool {
+		return s.thinking != nil && it == transcriptItem(s.thinking) || s.streaming != nil && it == transcriptItem(s.streaming)
+	}); i >= 0 {
+		return i
+	}
+	return len(s.items)
+}
+
+// sessionNoticeAt is where a session's line goes: above a prompt the session has yet to take, else above the reply still streaming.
+func (m FSModel) sessionNoticeAt() int {
+	root := m.sessions[0]
+	untaken := m.pendingEcho
+	if untaken == nil && root.events == nil && root.takeBack != nil {
+		untaken = root.unread
+	}
+	if untaken != nil {
+		if i := slices.Index(root.items, transcriptItem(untaken.item)); i >= 0 {
+			return i
+		}
+	}
+	return root.replyStart()
+}
+
 // reseedActiveFromHistory keeps a viewed child live mid-task, when only labels arrive.
 func (m *FSModel) reseedActiveFromHistory() {
 	m.reseedPending = false

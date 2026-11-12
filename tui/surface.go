@@ -29,9 +29,6 @@ type noticeMsg struct {
 	style lipgloss.Style
 }
 
-// settingMsg announces a model, effort or allocation pick, which waits out a running turn.
-type settingMsg struct{ text string }
-
 // identified surfaces come to the front when opened again instead of stacking twice.
 type identified interface{ id() string }
 

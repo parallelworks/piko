@@ -23,6 +23,16 @@ func disarmExitCmd(gen int) tea.Cmd {
 	return tea.Tick(exitConfirmTimeout, func(time.Time) tea.Msg { return exitDisarmMsg{gen: gen} })
 }
 
+// keyNoteFor is how long a key's result stays on the mode line when no key clears it sooner.
+const keyNoteFor = 3 * time.Second
+
+// keyNoteExpiredMsg clears the key note shown as gen.
+type keyNoteExpiredMsg struct{ gen int }
+
+func expireKeyNoteCmd(gen int) tea.Cmd {
+	return tea.Tick(keyNoteFor, func(time.Time) tea.Msg { return keyNoteExpiredMsg{gen: gen} })
+}
+
 // clearDisarmMsg clears a pending "esc again to clear" confirmation. gen guards
 // against a stale timer disarming a newer arming.
 type clearDisarmMsg struct{ gen int }
@@ -62,6 +72,8 @@ type agentNoticeMsg struct {
 	Content string
 	Session string
 	Warn    bool
+	// Recorded is a line the session's history holds too, which a reseed draws in its place.
+	Recorded bool
 }
 
 // agentRetractMsg withdraws the in-flight assistant message: the connection
@@ -242,6 +254,12 @@ type PeerDraftMsg struct {
 // AmbientNoticeMsg is an out-of-band transcript notice from the session's
 // daemon (hook startup notes, connection warnings) that belongs to no turn.
 type AmbientNoticeMsg struct {
+	Text string
+	Warn bool
+}
+
+// SessionNoticeMsg is a line about the main session, such as its model or a hook's warning, that its history also holds.
+type SessionNoticeMsg struct {
 	Text string
 	Warn bool
 }

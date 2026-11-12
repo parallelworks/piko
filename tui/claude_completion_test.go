@@ -69,8 +69,8 @@ func TestClaudeAccountCompletionEnterSelectsHighlightedAccount(t *testing.T) {
 		if len(agent.selections) != 1 || agent.selections[0] != test.want {
 			t.Fatalf("enter selected %v, want %s", agent.selections, test.want)
 		}
-		if m.host.owner() != nil || !strings.Contains(ansi.Strip(m.View().Content), "Claude Code account: "+test.want) {
-			t.Fatal("selecting from the suggestions left a panel open or did not announce the account")
+		if m.host.owner() != nil {
+			t.Fatal("selecting from the suggestions left a panel open")
 		}
 	}
 }

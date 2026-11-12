@@ -613,36 +613,6 @@ func TestFSOpenSurfaceSurvivesAWholeTurn(t *testing.T) {
 	}
 }
 
-// A model, effort or allocation picked mid-turn waits for the next turn, and the notice says so.
-func TestFSSettingPickedMidTurnSaysItWaits(t *testing.T) {
-	for name, tc := range map[string]struct {
-		working, limited bool
-		want             string
-	}{
-		"mid-turn":         {true, false, "Model: me:zai/glm-5 (applies to the next turn)"},
-		"at a usage limit": {true, true, "Model: me:zai/glm-5 (applies now)"},
-		"idle":             {false, false, "Model: me:zai/glm-5"},
-	} {
-		agent := &stubAgent{mode: "accept-edits"}
-		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
-		if tc.working {
-			m = beginTurn(t, m, "refactor the parser")
-		}
-		if tc.limited {
-			next, _ := m.Update(agentUsageLimitWaitMsg{Session: rootSessionID, Waiting: true})
-			m = next.(FSModel)
-		}
-		m.catalog.models = []parallelworks.ModelEntry{{ID: "me:zai/glm-5"}}
-		m = fsKey(t, submitFS(t, m, "/model"), tea.KeyPressMsg{Code: tea.KeyEnter})
-		if agent.setModel != "me:zai/glm-5" {
-			t.Errorf("%s: model set = %q, want the pick sent to the session", name, agent.setModel)
-		}
-		if !strings.Contains(ansi.Strip(m.View().Content), tc.want) {
-			t.Errorf("%s: no %q notice", name, tc.want)
-		}
-	}
-}
-
 func typeFS(t *testing.T, m FSModel, text string) FSModel {
 	t.Helper()
 	for _, r := range text {

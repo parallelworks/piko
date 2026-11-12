@@ -2205,6 +2205,25 @@ func TestDeferredLaunchPaletteFillsInWithItsSession(t *testing.T) {
 	}
 }
 
+// The model pick that creates the session is announced once it exists; an effort picked before it is applied without a line.
+func TestDeferredLaunchPicksAreAnnouncedOnceTheSessionExists(t *testing.T) {
+	rig := newClientTestRig(t)
+	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws}, rig.ws, false)
+	t.Cleanup(runner.Close)
+	runner.SetEffort("high")
+	runner.SaveEffortPreference("high")
+	runner.SetModel("o:p/m")
+	runner.SaveModelPreference("o:p/m")
+
+	agent := rig.server.get(runner.SessionId()).agent
+	if got, want := announced(agent), []string{"Model: o:p/m"}; !slices.Equal(got, want) {
+		t.Fatalf("announced %q, want %q", got, want)
+	}
+	if agent.Effort() != "high" {
+		t.Errorf("effort = %q, want the high picked before the session existed", agent.Effort())
+	}
+}
+
 func forkRig(t *testing.T) (*clientTestRig, string, *ClientRunner) {
 	t.Helper()
 	rig := newClientTestRig(t)

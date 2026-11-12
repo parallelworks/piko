@@ -137,6 +137,7 @@ func (a *Agent) acceptTurnPrompt(message parallelworks.ChatMessage) string {
 		feedback = a.skillRuntime.CommitActivation(marker)
 	}
 	a.persistUserMessage(message)
+	a.releaseNotices(true)
 	a.noteUserWords(message)
 	return feedback
 }

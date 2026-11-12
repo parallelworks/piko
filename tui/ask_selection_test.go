@@ -67,7 +67,7 @@ func TestAskSelectionCopiesPromptText(t *testing.T) {
 				if cmd == nil {
 					t.Fatal("release produced no copy command")
 				}
-				next, _ := m.Update(cmd())
+				next, _ := m.Update(msgFrom[clipboardCopyMsg](t, cmd))
 				m = next.(FSModel)
 				if !slices.Equal(*copied, []string{test.text}) {
 					t.Fatalf("copied %q, want %q (mouse clicks %v)", *copied, test.text, clicks)
@@ -94,7 +94,7 @@ func TestAskSelectionCopiesBackwardsAcrossLines(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("release produced no copy command")
 	}
-	cmd()
+	msgFrom[clipboardCopyMsg](t, cmd)
 	requireUnanswered(t, resp)
 	if !slices.Equal(*copied, []string{"Second\n     Use another checkout"}) {
 		t.Fatalf("copied %q", *copied)
@@ -118,7 +118,7 @@ func TestAskSelectionDoubleAndTripleClick(t *testing.T) {
 			if cmd == nil {
 				t.Fatal("repeated click produced no copy command")
 			}
-			cmd()
+			msgFrom[clipboardCopyMsg](t, cmd)
 		}
 	}
 	requireUnanswered(t, resp)

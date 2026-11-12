@@ -39,6 +39,7 @@ func (e wireEvent) GetCallID() string                    { return e.ev.CallId }
 func (e wireEvent) GetInterrupted() bool                 { return e.ev.Interrupted }
 func (e wireEvent) GetDecision() *serverapi.ToolDecision { return e.ev.Decision }
 func (e wireEvent) GetTurnEnd() *serverapi.TurnEnd       { return e.ev.TurnEnd }
+func (e wireEvent) GetRecorded() bool                    { return e.ev.Recorded }
 
 // boundTurn is one turn whose events this client routes to a consumer: a turn
 // it submitted (root or subagent) or a foreign turn it adopted for live view.
@@ -405,6 +406,15 @@ func (p *eventPump) dispatch(ev serverapi.StreamEvent) {
 		r.invalidateHistory()
 		r.sendUI(tui.RecapMsg{Text: ev.Content})
 		return
+	case "notice", "warning":
+		if ev.Recorded {
+			r.invalidateHistory()
+			// A turn's own goes where the turn is; this window draws one from the session above the reply it streams.
+			if ev.TurnId == "" {
+				r.sendUI(tui.SessionNoticeMsg{Text: ev.Content, Warn: ev.Type == "warning"})
+				return
+			}
+		}
 	case serverapi.EventGoal:
 		// A step of the loop the session drives; the TUI renders it from the facts.
 		if g := ev.Goal; g != nil {

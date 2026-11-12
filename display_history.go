@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/logger"
@@ -54,6 +55,11 @@ func conversationEntries(entries []SessionMessage) []SessionMessage {
 func messageDisplayKind(message parallelworks.ChatMessage) string {
 	kind, _ := message.AdditionalProperties[displayKindProperty].(string)
 	return kind
+}
+
+// noticeKind reports a display kind for a line about the session rather than in its conversation.
+func noticeKind(kind string) bool {
+	return kind == "notice" || kind == "warning"
 }
 
 func splitDisplayHistory(messages []parallelworks.ChatMessage) ([]parallelworks.ChatMessage, []displayHistoryMessage) {
@@ -141,6 +147,110 @@ func (a *Agent) appendDisplayMessage(message parallelworks.ChatMessage, kind str
 	}
 }
 
+// sessionNoticeMsg carries a line the session filed, for the daemon to send every window.
+type sessionNoticeMsg struct {
+	text string
+	warn bool
+}
+
+// heldNotice waits for a turn's prompt to reach the file; a turn's own leaves with a prompt handed back.
+type heldNotice struct {
+	kind, text string
+	turn       bool
+}
+
+// announce files and sends every window each line about a change to the main session; a subagent's come back to show in its own.
+func (a *Agent) announce(lines ...string) string {
+	if a.parentRoot != nil || a.uiSend == nil {
+		return strings.Join(lines, "\n")
+	}
+	for _, line := range lines {
+		a.announceAs("notice", line)
+	}
+	return ""
+}
+
+// announceAs files a notice or warning in the session's history and sends it to every window.
+func (a *Agent) announceAs(kind, text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	a.fileNotice(kind, text, false)
+	if a.uiSend != nil {
+		a.uiSend(sessionNoticeMsg{text: text, warn: kind == "warning"})
+	}
+}
+
+// announceOnLoad is announceAs for a line raised on every load, which a history already ending with it keeps once.
+func (a *Agent) announceOnLoad(kind, text string) {
+	if text = strings.TrimSpace(text); !a.endsWithNotice(kind, text) {
+		a.announceAs(kind, text)
+	}
+}
+
+// endsWithNotice reports the notices and warnings the history ends with include this one.
+func (a *Agent) endsWithNotice(kind, text string) bool {
+	a.messagesMu.Lock()
+	defer a.messagesMu.Unlock()
+	end := len(dropLeadingSystem(a.messages))
+	for i := len(a.displayHistory) - 1; i >= 0 && a.displayHistory[i].After == end; i-- {
+		m := a.displayHistory[i].Message
+		filed := messageDisplayKind(m)
+		if !noticeKind(filed) {
+			return false
+		}
+		if filed == kind && contentText(m.Content) == text {
+			return true
+		}
+	}
+	return false
+}
+
+// turnNotice files a main session turn's notice where it showed; a compaction's is its compaction record.
+func (a *Agent) turnNotice(kind, text string) AgentStreamEvent {
+	ev := AgentStreamEvent{Type: kind, Content: text}
+	trimmed := strings.TrimSpace(text)
+	if a.parentRoot != nil || trimmed == "" {
+		return ev
+	}
+	if text != autoCompactNotice {
+		a.fileNotice(kind, trimmed, true)
+	}
+	ev.Recorded = true
+	return ev
+}
+
+// fileNotice files a notice in the history, or holds it to file under a turn's prompt still on its way there.
+func (a *Agent) fileNotice(kind, text string, turn bool) {
+	a.noticesMu.Lock()
+	defer a.noticesMu.Unlock()
+	if a.noticesHeld {
+		a.heldNotices = append(a.heldNotices, heldNotice{kind: kind, text: text, turn: turn})
+		return
+	}
+	a.appendDisplayMessage(parallelworks.ChatMessage{Role: "assistant", Content: text}, kind)
+}
+
+func (a *Agent) holdNotices() {
+	a.noticesMu.Lock()
+	a.noticesHeld = true
+	a.noticesMu.Unlock()
+}
+
+// releaseNotices files the held notices, all but the turn's own when its prompt was handed back.
+func (a *Agent) releaseNotices(promptFiled bool) {
+	a.noticesMu.Lock()
+	defer a.noticesMu.Unlock()
+	held := a.heldNotices
+	a.noticesHeld, a.heldNotices = false, nil
+	for _, n := range held {
+		if promptFiled || !n.turn {
+			a.appendDisplayMessage(parallelworks.ChatMessage{Role: "assistant", Content: n.text}, n.kind)
+		}
+	}
+}
+
 func (a *Agent) recordTurnError(ctx context.Context, prompt string, pastes []pasteRecord, images []ImageAttachment, err error) {
 	if a.promptDropped && (prompt != "" || len(images) > 0) {
 		message := parallelworks.ChatMessage{Role: "user", Content: multimodalContent(prompt, images)}
@@ -151,6 +261,7 @@ func (a *Agent) recordTurnError(ctx context.Context, prompt string, pastes []pas
 		log := logger.Ctx(a.logCtx)
 		log.Warn().Err(err).Msg("A pw code turn failed")
 	}
+	a.releaseNotices(true)
 	message := parallelworks.ChatMessage{Role: "assistant", Content: turnErrorText(err)}
 	markTerminalTurn(&message, terminalTurnId(ctx))
 	a.appendDisplayMessage(message, "error")
