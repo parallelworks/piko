@@ -111,13 +111,13 @@ describe('usePwCodeTranscript', () => {
           : (m.parts ?? []).map(p => ('text' in p ? p.text : '')).join('')
       )
 
-    function resumeInactive() {
+    function resumeInactive(onEffect: (e: StreamEffect) => void = () => {}) {
       return renderHook(
         ({ detail }) =>
           usePwCodeTranscript({
             detail,
             send: async () => ({ turnId: 't1' }),
-            onEffect: () => {},
+            onEffect,
           }),
         {
           initialProps: {
@@ -178,6 +178,82 @@ describe('usePwCodeTranscript', () => {
         'No.',
       ])
       expect(hook.result.current.cursor()).toBe(103)
+    })
+
+    it('keeps a sent message when a read from disk lands after the session it woke', async () => {
+      const effects: StreamEffect[] = []
+      const hook = resumeInactive(e => effects.push(e))
+      await act(async () => {
+        await hook.result.current.sendMessage('merged it')
+      })
+      act(() => {
+        const { onEvent } = hook.result.current
+        onEvent({
+          seq: 101,
+          type: 'user_message',
+          turnId: 't1',
+          content: 'merged it',
+        })
+        onEvent({ seq: 102, type: 'chunk', content: 'Checking.' })
+      })
+      hook.rerender({ detail: { status: 'idle', history: earlier } })
+      expect(shown(hook.result.current.transcript)).toEqual([
+        'earlier reply',
+        'merged it',
+        'Checking.',
+      ])
+      expect(effects).toEqual([{ type: 'refetch' }])
+
+      hook.rerender({
+        detail: {
+          status: 'running',
+          turnId: 't1',
+          lastSeq: 102,
+          history: [
+            ...earlier,
+            { kind: 'user', text: 'merged it' },
+            { kind: 'assistant', text: 'Checking.' },
+          ],
+        },
+      })
+      expect(shown(hook.result.current.transcript)).toEqual([
+        'earlier reply',
+        'merged it',
+        'Checking.',
+      ])
+    })
+
+    it('seeds from a second read from disk when nothing streamed since the first', () => {
+      const effects: StreamEffect[] = []
+      const hook = resumeInactive(e => effects.push(e))
+      act(() => {
+        const { onEvent } = hook.result.current
+        onEvent({ seq: 101, type: 'user_message', content: 'did you?' })
+        onEvent({ seq: 102, type: 'chunk', content: 'No.' })
+        onEvent({ seq: 103, type: 'done' })
+      })
+      const read: PwCodeHistoryItem[] = [
+        ...earlier,
+        { kind: 'user', text: 'did you?' },
+        { kind: 'assistant', text: 'No.' },
+        { kind: 'user', text: 'then do' },
+        { kind: 'assistant', text: 'Done.' },
+      ]
+      hook.rerender({ detail: { status: 'idle', history: read } })
+      expect(shown(hook.result.current.transcript)).toEqual([
+        'earlier reply',
+        'did you?',
+        'No.',
+      ])
+      hook.rerender({ detail: { status: 'idle', history: read } })
+      expect(effects).toEqual([{ type: 'refetch' }])
+      expect(shown(hook.result.current.transcript)).toEqual([
+        'earlier reply',
+        'did you?',
+        'No.',
+        'then do',
+        'Done.',
+      ])
     })
   })
 

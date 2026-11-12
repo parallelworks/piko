@@ -186,19 +186,23 @@ export function usePwCodeTranscript({
     if (!detail) {
       return
     }
+    // A read from disk (no lastSeq) can predate the session a message adopted
+    // since; seeding from it would erase the frames applied after, its echo too.
+    const { lastSeq } = detail
+    if (lastSeq === undefined && appliedSinceSeed.current.length > 0) {
+      appliedSinceSeed.current = []
+      onEffectRef.current({ type: 'refetch' })
+      return
+    }
     let next = initialTranscript(detail, {
       goalNotice: goalNoticeRef.current,
       compactionNotice: compactionNoticeRef.current,
       recapNotice: recapNoticeRef.current,
       imageUrl: imageUrlRef.current,
     })
-    // A snapshot without a lastSeq is the transcript on disk, which the socket
-    // cannot be ahead of.
-    const { lastSeq } = detail
-    const replay =
-      lastSeq === undefined
-        ? []
-        : appliedSinceSeed.current.filter(ev => ev.seq > lastSeq)
+    const replay = appliedSinceSeed.current.filter(
+      ev => ev.seq > (lastSeq ?? 0)
+    )
     appliedSinceSeed.current = replay
     for (const ev of replay) {
       // Replayed without the own-message sets: the seed has no optimistic copy
