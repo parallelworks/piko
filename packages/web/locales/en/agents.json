@@ -245,5 +245,17 @@
     },
     "useAccount": "Use",
     "accountActions": "Actions for {account}"
+  },
+  "terminal": {
+    "title": "Continue in a terminal",
+    "resourceBody": "Picks up this conversation in pw code. It keeps running on {machine}, and this page follows along.",
+    "computerBody": "This session runs on {host}. Run this in a terminal there to pick it up in pw code. This page follows along.",
+    "anyTerminal": "Works in any terminal signed in to pw.",
+    "archived": "Picking it up brings it back from Archived.",
+    "open": "Open in terminal",
+    "offline": "The workspace terminal is not connected. Copy the command to run it in another terminal.",
+    "commandLabel": "terminal command",
+    "machineLoading": "Looking up this session’s machine…",
+    "machineMissing": "This session’s machine is not listed right now, so there is no command for it yet."
   }
 }

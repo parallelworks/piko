@@ -245,5 +245,17 @@
     },
     "useAccount": "Usar",
     "accountActions": "Acciones de {account}"
+  },
+  "terminal": {
+    "title": "Continuar en una terminal",
+    "resourceBody": "Retoma esta conversación en pw code. Sigue en ejecución en {machine} y esta página se mantiene al día.",
+    "computerBody": "Esta sesión se ejecuta en {host}. Ejecuta esto en una terminal de ese equipo para retomarla en pw code. Esta página se mantiene al día.",
+    "anyTerminal": "Funciona en cualquier terminal con sesión iniciada en pw.",
+    "archived": "Al retomarla, sale de Archivadas.",
+    "open": "Abrir en la terminal",
+    "offline": "La terminal del espacio de trabajo no está conectada. Copia el comando para ejecutarlo en otra terminal.",
+    "commandLabel": "comando de terminal",
+    "machineLoading": "Buscando la máquina de esta sesión…",
+    "machineMissing": "La máquina de esta sesión no aparece ahora mismo, así que todavía no hay un comando para ella."
   }
 }

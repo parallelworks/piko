@@ -245,5 +245,17 @@
     },
     "useAccount": "使用",
     "accountActions": "{account} 的操作"
+  },
+  "terminal": {
+    "title": "在终端中继续",
+    "resourceBody": "在 pw code 中接续此对话。会话继续在 {machine} 上运行，此页面会同步更新。",
+    "computerBody": "此会话在 {host} 上运行。在那台机器的终端中运行此命令，即可在 pw code 中接续。此页面会同步更新。",
+    "anyTerminal": "可在任何已登录 pw 的终端中运行。",
+    "archived": "接续后，它会从已归档中恢复。",
+    "open": "在终端中打开",
+    "offline": "工作区终端未连接。请复制命令，在其他终端中运行。",
+    "commandLabel": "终端命令",
+    "machineLoading": "正在查找此会话所在的机器…",
+    "machineMissing": "此会话所在的机器目前未列出，因此暂时无法提供命令。"
   }
 }
