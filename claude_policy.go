@@ -3,6 +3,8 @@ package code
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"slices"
 	"sync"
 	"time"
@@ -41,16 +43,44 @@ func requireClaudeCodePolicy(ctx context.Context, client *parallelworks.Client) 
 	if client == nil {
 		return errors.New("connect to the platform to check the organization's Claude Code policy")
 	}
-	ctx, cancel := context.WithTimeout(ctx, orgSettingsTimeout)
-	defer cancel()
-	config, err := client.GetCodeSettings(ctx)
+	disabled, err := claudeCodeDisabled(ctx, client)
 	if err != nil {
 		return err
 	}
-	if disabled := config.Settings.DisableClaudeCode; disabled != nil && *disabled {
+	if disabled {
 		return problems.ClaudeDisabled.New("Claude Code is disabled by your organization.")
 	}
 	return nil
+}
+
+// claudePolicyAnswers holds each platform host's last answer, so a lookup it doesn't answer, such as one stalled on a
+// dropped connection, keeps that answer rather than failing every Claude turn.
+var claudePolicyAnswers sync.Map
+
+func claudeCodeDisabled(ctx context.Context, client *parallelworks.Client) (bool, error) {
+	host := client.PlatformHost()
+	lookupCtx, cancel := context.WithTimeout(ctx, orgSettingsTimeout)
+	defer cancel()
+	config, err := client.GetCodeSettings(lookupCtx)
+	if err == nil {
+		disabled := config.Settings.DisableClaudeCode != nil && *config.Settings.DisableClaudeCode
+		claudePolicyAnswers.Store(host, disabled)
+		return disabled, nil
+	}
+	if ctx.Err() != nil || platformAnswered(err) {
+		return false, err
+	}
+	if disabled, ok := claudePolicyAnswers.Load(host); ok {
+		return disabled.(bool), nil
+	}
+	return false, fmt.Errorf("could not reach the platform to check the organization's Claude Code policy: %w", err)
+}
+
+// platformAnswered reports whether err is the platform's own answer rather than none: a stall, a dropped connection,
+// or a failure on its side.
+func platformAnswered(err error) bool {
+	apiErr, ok := errors.AsType[*parallelworks.APIError](err)
+	return ok && apiErr.StatusCode < http.StatusInternalServerError && apiErr.StatusCode != http.StatusTooManyRequests
 }
 
 // claudeAccountConfig gives an account config that launches Claude Code only while the org and local policy allow it.

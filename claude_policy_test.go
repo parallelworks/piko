@@ -1,6 +1,7 @@
 package code
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -92,6 +93,38 @@ func TestClaudePolicyLookupFailsClosed(t *testing.T) {
 	var status serverapi.Status
 	require.NoError(t, json.Unmarshal([]byte(`{}`), &status))
 	require.False(t, status.ClaudeCodeAllowed)
+}
+
+func TestClaudePolicyKeepsThePlatformsLastAnswerWhileItGivesNone(t *testing.T) {
+	setTestHome(t)
+	var status atomic.Int32
+	var disabled atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(int(status.Load()))
+		_, _ = fmt.Fprintf(w, `{"settings":{"disableClaudeCode":%t}}`, disabled.Load())
+	}))
+	t.Cleanup(srv.Close)
+	sdk := newPolicyTestClient(t, srv.URL)
+
+	status.Store(http.StatusServiceUnavailable)
+	require.ErrorContains(t, requireClaudeCodePolicy(t.Context(), sdk), "could not reach the platform", "Claude Code ran before the platform ever answered")
+
+	status.Store(http.StatusOK)
+	require.NoError(t, requireClaudeCodePolicy(t.Context(), sdk))
+	status.Store(http.StatusServiceUnavailable)
+	require.NoError(t, requireClaudeCodePolicy(t.Context(), sdk), "a platform that couldn't answer failed a turn it allowed")
+	status.Store(http.StatusUnauthorized)
+	require.Error(t, requireClaudeCodePolicy(t.Context(), sdk), "the platform's own refusal gave way to its last answer")
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, requireClaudeCodePolicy(cancelled, sdk), context.Canceled, "an interrupted turn ran on the last answer")
+
+	status.Store(http.StatusOK)
+	disabled.Store(true)
+	requireClaudeDisabled(t, requireClaudeCodePolicy(t.Context(), sdk))
+	srv.Close()
+	requireClaudeDisabled(t, requireClaudeCodePolicy(t.Context(), sdk))
 }
 
 func TestClaudeAccountPickerSharesTheOrganizationsAnswer(t *testing.T) {
