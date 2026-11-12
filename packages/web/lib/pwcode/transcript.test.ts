@@ -276,7 +276,7 @@ describe('historyToMessages', () => {
     expect(msg?.parts).toEqual([
       {
         kind: 'notice',
-        text: '↳ message from task-4 (Routes): Half way there.',
+        text: 'Message from Routes',
         detail: 'Half way there.',
       },
       { kind: 'notice', text: 'plain notice' },
