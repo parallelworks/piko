@@ -196,6 +196,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 			TerminalEnv:             true,
 			SessionImages:           true,
 			SessionWorktreeRemove:   true,
+			SessionWorktreeLeave:    true,
 			ArchiveAfterTurn:        true,
 		}}, nil
 	})

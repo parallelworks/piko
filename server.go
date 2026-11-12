@@ -1827,15 +1827,15 @@ func (ls *liveSession) beginFork() error {
 	return ls.claimQuietWindow()
 }
 
-func (ls *liveSession) exitIdleWorktree(ctx context.Context, id string, req serverapi.ExitWorktreeRequest) (string, error) {
+func (ls *liveSession) exitIdleWorktree(ctx context.Context, id string, req serverapi.ExitWorktreeRequest) (worktreeExit, error) {
 	ls.mu.Lock()
 	if ls.closed || ls.id != id {
 		ls.mu.Unlock()
-		return "", errSessionClosed
+		return worktreeExit{}, errSessionClosed
 	}
 	if ls.workingLocked() {
 		ls.mu.Unlock()
-		return "", ErrTurnBusy
+		return worktreeExit{}, ErrTurnBusy
 	}
 	ls.forking = true
 	ls.worktreeExit = true
@@ -1843,13 +1843,13 @@ func (ls *liveSession) exitIdleWorktree(ctx context.Context, id string, req serv
 	ls.mu.Unlock()
 	defer ls.endFork()
 	if ls.agent.busy() {
-		return "", ErrTurnBusy
+		return worktreeExit{}, ErrTurnBusy
 	}
 	ls.agent.worktreeMu.Lock()
 	defer ls.agent.worktreeMu.Unlock()
 	wt := ls.agent.worktree.Load()
 	if req.Action == "remove" && wt != nil && wt.Root == req.ExpectedRoot && wt.instance == req.ExpectedInstance && ls.server.worktreeInUse(wt.Root, ls, false) {
-		return "Worktree not removed: another live session may be using it.", nil
+		return worktreeExit{"Worktree not removed: another live session may be using it.", serverapi.WorktreeInUse}, nil
 	}
 	return ls.agent.exitWorktreeLocked(ctx, req.Action, req.Discard, req.ExpectedRoot, req.ExpectedInstance)
 }

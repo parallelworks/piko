@@ -557,52 +557,65 @@ func (a *Agent) approveWorktreePath(ctx context.Context, root string) error {
 }
 
 func (a *Agent) exitWorktree(ctx context.Context, action string, discard bool) (string, error) {
+	out, err := a.leaveWorktree(ctx, action, discard)
+	return out.message, err
+}
+
+// leaveWorktree is exitWorktree with its outcome.
+func (a *Agent) leaveWorktree(ctx context.Context, action string, discard bool) (worktreeExit, error) {
 	if action != "keep" && action != "remove" {
-		return "", fmt.Errorf("action must be \"keep\" or \"remove\", not %q", action)
+		return worktreeExit{}, fmt.Errorf("action must be \"keep\" or \"remove\", not %q", action)
 	}
 	a.worktreeMu.Lock()
 	defer a.worktreeMu.Unlock()
 	return a.exitWorktreeLocked(ctx, action, discard, "", "")
 }
 
-func (a *Agent) exitWorktreeLocked(ctx context.Context, action string, discard bool, expectedRoot, expectedInstance string) (string, error) {
+// worktreeExit is what leaving a worktree did: the sentence the model and the terminal read, and the outcome for a
+// caller that says it in its own words.
+type worktreeExit struct {
+	message string
+	outcome serverapi.WorktreeExitOutcome
+}
+
+func (a *Agent) exitWorktreeLocked(ctx context.Context, action string, discard bool, expectedRoot, expectedInstance string) (worktreeExit, error) {
 	wt := a.worktree.Load()
-	if (expectedRoot != "" || expectedInstance != "") && (expectedRoot == "" || expectedInstance == "" || wt == nil || wt.Root != expectedRoot || wt.instance != expectedInstance || wt.Name == "") {
-		return "Worktree changed; it was not removed.", nil
+	if (expectedRoot != "" || expectedInstance != "") && (expectedRoot == "" || expectedInstance == "" || wt == nil || wt.Root != expectedRoot || wt.instance != expectedInstance || (action == "remove" && wt.Name == "")) {
+		return worktreeExit{"Worktree changed; it was not removed.", serverapi.WorktreeChanged}, nil
 	}
 	if wt == nil {
-		return fmt.Sprintf("No worktree session is active, so nothing changed. Work continues in %s.", a.workspace), nil
+		return worktreeExit{fmt.Sprintf("No worktree session is active, so nothing changed. Work continues in %s.", a.workspace), serverapi.WorktreeChanged}, nil
 	}
 	// Automatic cleanup cannot establish that other sessions or handoff peers have left this root.
 	if expectedRoot != "" && action == "remove" && !discard {
-		return "Worktree not removed: other sessions may still be using it.", nil
+		return worktreeExit{"Worktree not removed: other sessions may still be using it.", serverapi.WorktreeRefused}, nil
 	}
 	if action == "keep" {
 		a.switchWorktree(ctx, nil)
-		return fmt.Sprintf("Left the worktree at %s, which stays on disk. Work continues in %s again.", wt.Root, a.workspace), nil
+		return worktreeExit{fmt.Sprintf("Left the worktree at %s, which stays on disk. Work continues in %s again.", wt.Root, a.workspace), serverapi.WorktreeLeft}, nil
 	}
 	if wt.Name == "" {
-		return fmt.Sprintf("Error: ExitWorktree removes only a worktree EnterWorktree created by name, and %s was entered by path. Use action \"keep\".", wt.Root), nil
+		return worktreeExit{fmt.Sprintf("Error: ExitWorktree removes only a worktree EnterWorktree created by name, and %s was entered by path. Use action \"keep\".", wt.Root), serverapi.WorktreeRefused}, nil
 	}
 	if n := a.shellTasks.Running(); n > 0 {
-		return fmt.Sprintf("Error: %d background command(s) are still running. Stop them with KillShell before removing the worktree they may be using.", n), nil
+		return worktreeExit{fmt.Sprintf("Error: %d background command(s) are still running. Stop them with KillShell before removing the worktree they may be using.", n), serverapi.WorktreeBusy}, nil
 	}
 	if !discard {
 		if wt.Hook {
-			return "Error: the WorktreeCreate hook made this worktree, so pw code can't check it for work that removing it would delete. Confirm with the user, then call again with discard_changes: true, or use action \"keep\".", nil
+			return worktreeExit{"Error: the WorktreeCreate hook made this worktree, so pw code can't check it for work that removing it would delete. Confirm with the user, then call again with discard_changes: true, or use action \"keep\".", serverapi.WorktreeRefused}, nil
 		}
 		if changes := worktreeChanges(ctx, wt.SessionWorktree); changes != "" {
-			return "Error: the worktree holds work that removing it would delete:\n" + changes + "\nConfirm with the user, then call again with discard_changes: true, or use action \"keep\".", nil
+			return worktreeExit{"Error: the worktree holds work that removing it would delete:\n" + changes + "\nConfirm with the user, then call again with discard_changes: true, or use action \"keep\".", serverapi.WorktreeRefused}, nil
 		}
 	}
 	a.switchWorktree(ctx, nil)
 	if err := a.removeWorktree(ctx, wt.SessionWorktree); err != nil {
-		return fmt.Sprintf("Left the worktree; work continues in %s again. Removing %s failed, so it stays on disk: %v", a.workspace, wt.Root, err), nil
+		return worktreeExit{fmt.Sprintf("Left the worktree; work continues in %s again. Removing %s failed, so it stays on disk: %v", a.workspace, wt.Root, err), serverapi.WorktreeRemoveFailed}, nil
 	}
 	if wt.Hook {
-		return fmt.Sprintf("Removed the worktree at %s. Work continues in %s again.", wt.Root, a.workspace), nil
+		return worktreeExit{fmt.Sprintf("Removed the worktree at %s. Work continues in %s again.", wt.Root, a.workspace), serverapi.WorktreeRemoved}, nil
 	}
-	return fmt.Sprintf("Removed the worktree at %s and its branch %s. Work continues in %s again.", wt.Root, wt.Branch, a.workspace), nil
+	return worktreeExit{fmt.Sprintf("Removed the worktree at %s and its branch %s. Work continues in %s again.", wt.Root, wt.Branch, a.workspace), serverapi.WorktreeRemoved}, nil
 }
 
 // removeWorktree deletes a worktree EnterWorktree created. One a hook made goes through the WorktreeRemove hooks, or

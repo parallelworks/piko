@@ -17,6 +17,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/configdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -581,10 +582,10 @@ func TestRestoreWorktreeReturnsToWhereTheSessionWorked(t *testing.T) {
 		t.Fatalf("instance must change on resume: before %q, after %q", before.Instance, after.Instance)
 	}
 	b.worktreeMu.Lock()
-	msg, err := b.exitWorktreeLocked(t.Context(), "remove", true, before.Root, before.Instance)
+	out, err := b.exitWorktreeLocked(t.Context(), "remove", true, before.Root, before.Instance)
 	b.worktreeMu.Unlock()
-	if err != nil || !strings.Contains(msg, "not removed") {
-		t.Fatalf("stale pre-resume decision: %q, %v", msg, err)
+	if err != nil || !strings.Contains(out.message, "not removed") || out.outcome != serverapi.WorktreeChanged {
+		t.Fatalf("stale pre-resume decision: %+v, %v", out, err)
 	}
 	if b.cwd() != rec.Dir || b.currentTools().workspace != rec.Dir || b.isolation() == nil {
 		t.Errorf("restored session works in %s with tools in %s", b.cwd(), b.currentTools().workspace)

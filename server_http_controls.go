@@ -256,11 +256,11 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 				return nil, err
 			}
 		}
-		var msg string
+		var out worktreeExit
 		if input.Body.ExpectedRoot != "" || input.Body.ExpectedInstance != "" {
-			msg, err = ls.exitIdleWorktree(ctx, input.Id, input.Body)
+			out, err = ls.exitIdleWorktree(ctx, input.Id, input.Body)
 		} else {
-			msg, err = ls.agent.exitWorktree(ctx, input.Body.Action, input.Body.Discard)
+			out, err = ls.agent.leaveWorktree(ctx, input.Body.Action, input.Body.Discard)
 		}
 		if errors.Is(err, ErrTurnBusy) {
 			return nil, problems.SessionBusy.New("session is busy; the worktree was not removed")
@@ -268,7 +268,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
-		return &exitWorktreeOutput{Body: serverapi.ExitWorktreeResponse{Message: msg}}, nil
+		return &exitWorktreeOutput{Body: serverapi.ExitWorktreeResponse{Message: out.message, Outcome: out.outcome}}, nil
 	})
 
 	huma.Get(api, "/v1/sessions/{id}/review-denials", func(ctx context.Context, input *clearInput) (*struct{ Body []serverapi.ReviewDenial }, error) {

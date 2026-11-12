@@ -145,6 +145,8 @@ export interface PwCodeSessionState {
   goal?: PwCodeGoalStatus
   /** The directories open to the file tools besides the working directory. */
   addDirs?: string[] | null
+  /** The session's directory in the git worktree it moved into; unset while it works where it launched. */
+  worktree?: string
 }
 
 /** Where a session's /goal loop stands; unset when it has no goal. */
