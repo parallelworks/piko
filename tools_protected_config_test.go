@@ -195,7 +195,7 @@ func TestRunningAProgramIsNotAConfigEdit(t *testing.T) {
 		// A glob may match several the same way.
 		".agen?s/skills/a/scripts/run":  true,
 		"~/.agen*/skills/a/scripts/run": true,
-		// Handed to something else, the file is an argument like any other.
+		// Handed to something else, it still confirms.
 		"bash " + script:                    true,
 		"sh .agents/skills/a/scripts/run":   true,
 		"python3 ~/.agents/skills/a/run.py": true,
@@ -294,6 +294,84 @@ func bashAnswers(t *testing.T, ws string, engine *permissions.Engine, command st
 	return reviewed, prompted
 }
 
+// A file an interpreter runs as its script still confirms, but says it runs
+// rather than edits; anything else the command names keeps its own reason.
+func TestScriptAnInterpreterRunsSaysSo(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	if err := os.Mkdir(filepath.Join(ws, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const script = "~/.agents/skills/impeccable/scripts/live-browser-dom.js"
+	for command, want := range map[string]string{
+		"node " + script + " --target packages/web 2>&1 | head": protectedConfigScriptReason,
+		"bash ~/.agents/skills/a/scripts/run":                   protectedConfigScriptReason,
+		"sh .agents/skills/a/scripts/run":                       protectedConfigScriptReason,
+		"node " + script:                                        protectedConfigScriptReason,
+		"/usr/bin/python3.12 ~/.agents/skills/a/run.py":         protectedConfigScriptReason,
+		"source ~/.agents/skills/a/env.sh":                      protectedConfigScriptReason,
+		". ~/.agents/skills/a/env.sh":                           protectedConfigScriptReason,
+		"sh .git/hooks/pre-commit":                              protectedMetadataScriptReason,
+		"bash ~/.config/pw/run.sh":                              userSettingsScriptReason,
+		`bash -c "node ` + script + `"`:                         protectedConfigScriptReason,
+		// Anything else the command names keeps its own reason, and a word of the command comes first.
+		"node " + script + " .mcp.json":                      protectedConfigReason,
+		"node " + script + " --out=.mcp.json":                protectedConfigReason,
+		"node " + script + " > .agents/settings.json":        protectedConfigReason,
+		"bash ~/.agents/skills/a/run ~/.agents/skills/a/run": protectedConfigReason,
+		"node " + script + "; echo x > .git/config":          protectedMetadataReason,
+		// A script comes ahead of inline code.
+		"node " + script + "; sh .git/hooks/pre-commit":             protectedConfigScriptReason,
+		"node " + script + `; python3 -c 'print(".git")'`:           protectedConfigScriptReason,
+		`python3 -c 'print(".mcp.json")'; sh .git/hooks/pre-commit`: protectedMetadataScriptReason,
+		// An option ahead of the file may take it as its value.
+		"node -r " + script + " app.js":  protectedConfigReason,
+		"bash -x ~/.agents/skills/a/run": protectedConfigReason,
+		// Neither a wrapper, a glob nor a stream editor's program is read as the script it runs.
+		"env bash ~/.agents/skills/a/run":    protectedConfigReason,
+		"bash ~/.agen?s/skills/a/run":        protectedConfigReason,
+		"sed ~/.agents/skills/a/x.sed":       protectedConfigReason,
+		"awk -f ~/.agents/skills/a/x.awk in": protectedConfigReason,
+		// A word the guard can't read could name anything, so the script can't answer for it.
+		"node " + script + "; echo x > notes${x@Q}.txt": uncheckedPathsReason,
+	} {
+		if got := namesProtectedConfig(command, ws, ws); got != want {
+			t.Errorf("namesProtectedConfig(%q) = %q, want %q", command, got, want)
+		}
+	}
+	if permissions.RuleConfirmReason(protectedConfigScriptReason) {
+		t.Errorf("%q offers a standing rule", protectedConfigScriptReason)
+	}
+
+	command := "node " + script
+	for _, c := range []struct {
+		name     string
+		mode     permissions.Mode
+		remote   bool
+		rules    []string
+		byPerson bool
+	}{
+		{name: "web turn in auto", mode: permissions.ModeAuto, remote: true},
+		{name: "web turn in accept-edits", mode: permissions.ModeAcceptEdits, remote: true, byPerson: true},
+		{name: "allow rule", mode: permissions.ModeAcceptEdits, rules: []string{"Bash(node:*)"}, byPerson: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			engine := permissions.NewEngine(c.mode, permissions.NewAllowlist(c.rules))
+			engine.SetRemoteCeiling(permissions.ModeBypass)
+			engine.SetRemoteTurn(c.remote)
+			reviewed, prompted := bashAnswers(t, ws, engine, command)
+
+			answered, other := reviewed, prompted
+			if c.byPerson {
+				answered, other = prompted, reviewed
+			}
+			if len(other) != 0 || len(answered) != 1 || answered[0] != protectedConfigScriptReason {
+				t.Fatalf("reviewer %q, person %q; want only one, for %q", reviewed, prompted, protectedConfigScriptReason)
+			}
+		})
+	}
+}
+
 // Inline code is read as text, so a path in it may be a string the code only
 // compares; the same path named as a word of the command is read as any other.
 func TestInlineCodeOnlyNamesConfig(t *testing.T) {
@@ -309,7 +387,7 @@ func TestInlineCodeOnlyNamesConfig(t *testing.T) {
 		`bash -c "python3 -c 'print(\".git\")'"`:         protectedMetadataCodeReason,
 		`python3 -c 'print(1)'`:                          "",
 		`python3 -c 'print(1)' .mcp.json`:                protectedConfigReason,
-		"python3 ~/.agents/skills/a/run.py":              protectedConfigReason,
+		"python3 ~/.agents/skills/a/run.py":              protectedConfigScriptReason,
 		`python3 -c 'print(1)' > .git/config`:            protectedMetadataReason,
 		"perl -pi -e s/a/b/ .mcp.json":                   protectedConfigReason,
 		"sed -i s/a/b/ .git/config":                      protectedMetadataReason,

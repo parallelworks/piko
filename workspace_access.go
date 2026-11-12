@@ -32,18 +32,21 @@ import (
 const outsideFileConfirmReason = serverapi.OutsideFileConfirmReason
 
 const (
-	protectedConfigReason   = "edits a pw code configuration file"
-	protectedConfigDenied   = "editing a pw code configuration file"
-	protectedMetadataReason = "edits repository metadata"
-	protectedMetadataDenied = "editing repository metadata"
+	protectedConfigReason         = "edits a pw code configuration file"
+	protectedConfigDenied         = "editing a pw code configuration file"
+	protectedMetadataReason       = "edits repository metadata"
+	protectedMetadataDenied       = "editing repository metadata"
+	protectedConfigScriptReason   = "runs a script from pw code's configuration"
+	protectedMetadataScriptReason = "runs a script from repository metadata"
 	// Inline code is read as text, so these say only what it names; unlike the reasons above, the reviewer may answer them on a remote turn.
 	protectedConfigCodeReason   = "runs inline code naming a pw code configuration file"
 	protectedMetadataCodeReason = "runs inline code naming repository metadata"
 	// The user's settings hold the remote ceiling, their rules and hooks, and which workspaces they trust, and no launch prompt re-approves them, so a remote turn may not change them.
-	userSettingsReason     = "edits the user's pw code settings"
-	userSettingsDenied     = "editing the user's pw code settings"
-	userSettingsCodeReason = "runs inline code naming the user's pw code settings"
-	remoteSettingsRefusal  = "a remote turn can't change the user's pw code settings; make this change on the machine hosting the session"
+	userSettingsReason       = "edits the user's pw code settings"
+	userSettingsDenied       = "editing the user's pw code settings"
+	userSettingsCodeReason   = "runs inline code naming the user's pw code settings"
+	userSettingsScriptReason = "runs a script from the user's pw code settings"
+	remoteSettingsRefusal    = "a remote turn can't change the user's pw code settings; make this change on the machine hosting the session"
 )
 
 type accessKind uint8
@@ -424,27 +427,27 @@ var (
 func namesProtectedConfig(command, workspace, workdir string) string {
 	read := shellPaths(command, workdir, nil)
 	protections := []struct {
-		roots, exempt      []string
-		reason, codeReason string
+		roots, exempt []string
+		// reasons say how the command names a path: as a word of its own, as the script an interpreter runs, or in inline code.
+		reasons [3]string
 	}{
-		{userSettingsRoots(workspace), userSettingsExempt(), userSettingsReason, userSettingsCodeReason},
-		{protectedConfigRoots(workspace), protectedConfigExempt(workspace), protectedConfigReason, protectedConfigCodeReason},
-		{protectedMetadataRoots(workspace), nil, protectedMetadataReason, protectedMetadataCodeReason},
+		{userSettingsRoots(workspace), userSettingsExempt(), [3]string{userSettingsReason, userSettingsScriptReason, userSettingsCodeReason}},
+		{protectedConfigRoots(workspace), protectedConfigExempt(workspace), [3]string{protectedConfigReason, protectedConfigScriptReason, protectedConfigCodeReason}},
+		{protectedMetadataRoots(workspace), nil, [3]string{protectedMetadataReason, protectedMetadataScriptReason, protectedMetadataCodeReason}},
 	}
-	words := read.without(read.programs, read.inlineCode)
-	for _, protected := range protections {
-		if namesRoot(words, workdir, protected.roots, protected.exempt...) {
-			return protected.reason
+	for i, words := range []shellReading{
+		read.without(read.programs, read.scripts, read.inlineCode),
+		read.without(read.programs, read.inlineCode),
+		read.without(read.programs),
+	} {
+		// A word the guard couldn't read may name more than a script or inline code does.
+		if i > 0 && !read.complete {
+			return uncheckedPathsReason
 		}
-	}
-	// Ahead of inline code, whose reason a reviewer may answer: a word the guard couldn't read may name more than the code does.
-	if !read.complete {
-		return uncheckedPathsReason
-	}
-	code := read.without(read.programs)
-	for _, protected := range protections {
-		if namesRoot(code, workdir, protected.roots, protected.exempt...) {
-			return protected.codeReason
+		for _, protected := range protections {
+			if namesRoot(words, workdir, protected.roots, protected.exempt...) {
+				return protected.reasons[i]
+			}
 		}
 	}
 	return ""
@@ -576,6 +579,8 @@ type shellReading struct {
 	named, globs []string
 	// programs index the entries of named that a call only runs.
 	programs []int
+	// scripts index the entries of named that an interpreter runs as its script.
+	scripts []int
 	// inlineCode index the entries of named read as text from an interpreter's code.
 	inlineCode []int
 	// dirs are where a relative path may resolve: the workdir first, then each directory the command changes to.
@@ -842,7 +847,7 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 		}
 	}
 	expansions := 0
-	programs := map[*syntax.Word]bool{}
+	programs, scripts := map[*syntax.Word]bool{}, map[*syntax.Word]bool{}
 	for i := 0; i < len(sources); i++ {
 		if i == maxShellSources {
 			read.complete = false
@@ -881,6 +886,9 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 				if readAll && len(args) > 0 {
 					// {tee,.mcp.json} is two words, the second an argument, so only a word that stays one is the program alone.
 					programs[w.call[0]] = len(perWord[0]) == 1
+					if len(perWord) > 1 && runsScript(perWord[0], perWord[1]) {
+						scripts[w.call[1]] = true
+					}
 					// A substitution reads as empty here, which would turn cd "$(...)" into a cd that stays put.
 					name := filepath.Base(args[0])
 					if (name == "cd" || name == "pushd") && slices.ContainsFunc(w.call[1:], substitutes) {
@@ -947,6 +955,9 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 				}
 				if programs[w.word] && len(out) == 1 {
 					read.programs = append(read.programs, len(read.named))
+				}
+				if scripts[w.word] && len(out) == 1 {
+					read.scripts = append(read.scripts, len(read.named))
 				}
 				if read.named = append(read.named, out...); len(read.named) > maxPathFields {
 					read.complete = false
@@ -1250,6 +1261,18 @@ func interpreterCode(args []string) []string {
 		}
 	}
 	return nil
+}
+
+// scriptRunners run the file their first argument names. sed and awk are left out: theirs is the program text, and the files after it are what they edit.
+var scriptRunners = []string{"sh", "bash", "zsh", "dash", "ksh", "source", "python", "node", "nodejs", "bun", "perl", "ruby", "php", "lua", "Rscript", "osascript"}
+
+// runsScript reports a call handing an interpreter one file to run, as `bash run.sh` does; after an option, the next word may be the option's value.
+func runsScript(program, next []string) bool {
+	if len(program) != 1 || len(next) != 1 || strings.HasPrefix(next[0], "-") {
+		return false
+	}
+	name := filepath.Base(program[0])
+	return name == "." || slices.Contains(scriptRunners, strings.TrimRight(name, "0123456789."))
 }
 
 func splitShellOperators(s string) []string {
