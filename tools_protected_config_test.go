@@ -123,6 +123,7 @@ func TestBashConfigFileWritesConfirm(t *testing.T) {
 		{"echo x > .mcp.j\\\nson", "", protectedConfigReason},
 		{"echo x > .m''cp.json\necho \"", "", protectedConfigReason},
 		{"cp -t.agents notes.txt", "", protectedConfigReason},
+		{"git diff --output=.mcp.json", "", protectedConfigReason},
 		{"echo x > out.txt", "", ""},
 		{"cat .agents/settings.json", "", ""},
 	} {
