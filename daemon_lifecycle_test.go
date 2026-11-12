@@ -47,8 +47,8 @@ func TestServeHoldsSocketLockUntilShutdownComplete(t *testing.T) {
 	served := make(chan error, 1)
 	go func() { served <- s.serve(ctx) }()
 
-	testwait.Within(t, 5*time.Second, "socketAccepting(t.Context())", func() bool { return socketAccepting(t.Context()) })
-	if !socketAccepting(t.Context()) {
+	testwait.Within(t, 5*time.Second, "the daemon serves", func() bool { return socketAccepting(t.Context(), socketPath) })
+	if !socketAccepting(t.Context(), socketPath) {
 		t.Fatal("daemon never started serving")
 	}
 	if held, err := paths.ProbeFileLock(socketPath); err != nil || !held {
@@ -87,7 +87,7 @@ func TestServeHoldsSocketLockUntilShutdownComplete(t *testing.T) {
 	}
 	if !daemonFullyStopped(t.Context()) {
 		held, err := paths.ProbeFileLock(socketPath)
-		t.Fatalf("a fully stopped daemon must read as stopped (accepting=%v held=%v err=%v)", socketAccepting(t.Context()), held, err)
+		t.Fatalf("a fully stopped daemon must read as stopped (accepting=%v held=%v err=%v)", socketAccepting(t.Context(), socketPath), held, err)
 	}
 }
 

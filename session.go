@@ -402,13 +402,12 @@ func CleanupOldSessions(retentionDays int, keepId string) {
 	// process would pull the store out from under a running agent. The leases
 	// come from the listing already in hand: a second scan would both re-walk
 	// the store and, if it failed, read as "no leases" and reclaim live ones.
-	host, _ := os.Hostname()
 	leases := leasesIn(dir, entries)
 	// Every run leases its session before writing anything, so one killed
 	// outright strands a lease with no transcript. That is not a session under
 	// any retention policy, just a file every listing has to read, so it goes
 	// even when retention is off.
-	reclaimOrphanLeases(dir, entries, leases, host)
+	reclaimOrphanLeases(dir, entries, leases)
 	reclaimWriteTemps(dir, entries)
 	reclaimUnsavedAttachments()
 	if retentionDays <= 0 {
@@ -427,7 +426,7 @@ func CleanupOldSessions(retentionDays int, keepId string) {
 		if id == keepId || slices.Contains([]string{"", ".", ".."}, id) {
 			continue
 		}
-		if lease, held := leases[id]; held && !lease.staleFor(host) {
+		if lease, held := leases[id]; held && !lease.stale() {
 			continue
 		}
 		info, err := e.Info()
@@ -437,7 +436,7 @@ func CleanupOldSessions(retentionDays int, keepId string) {
 		// Re-read, not just the snapshot above: a session adopted after the scan
 		// has a lease but an mtime the adoption has not touched yet, and trusting
 		// the stale snapshot would delete the transcript under its running agent.
-		if leaseHeldNow(dir, id, host) {
+		if leaseHeldNow(dir, id) {
 			continue
 		}
 		_ = removeSessionFiles(dir, id)
@@ -451,7 +450,7 @@ func CleanupOldSessions(retentionDays int, keepId string) {
 		if !e.IsDir() || e.Name() == keepId {
 			continue
 		}
-		if lease, held := leases[e.Name()]; held && !lease.staleFor(host) {
+		if lease, held := leases[e.Name()]; held && !lease.stale() {
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(dir, e.Name()+".jsonl")); err == nil {
@@ -464,7 +463,7 @@ func CleanupOldSessions(retentionDays int, keepId string) {
 		// Re-read like the transcript pass: a session adopted after the scan can
 		// hold a fresh lease while its lazy transcript write has not landed, and
 		// its detached children are writing under this very dir.
-		if leaseHeldNow(dir, e.Name(), host) {
+		if leaseHeldNow(dir, e.Name()) {
 			continue
 		}
 		_ = os.RemoveAll(filepath.Join(dir, e.Name()))
@@ -533,13 +532,13 @@ func isWriteTempName(name string) bool {
 
 // reclaimOrphanLeases removes lease files whose transcript is gone and whose
 // holder is no longer live.
-func reclaimOrphanLeases(dir string, entries []os.DirEntry, leases map[string]*SessionLease, host string) {
+func reclaimOrphanLeases(dir string, entries []os.DirEntry, leases map[string]*SessionLease) {
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".lease") {
 			continue
 		}
 		id := strings.TrimSuffix(e.Name(), ".lease")
-		if lease, held := leases[id]; held && !lease.staleFor(host) {
+		if lease, held := leases[id]; held && !lease.stale() {
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(dir, id+".jsonl")); err == nil {
@@ -548,7 +547,7 @@ func reclaimOrphanLeases(dir string, entries []os.DirEntry, leases map[string]*S
 		// Re-read like the retention passes: an adoption landing after the scan
 		// holds a fresh lease while its transcript write is still lazy, and
 		// trusting the snapshot would delete the live lease out from under it.
-		if leaseHeldNow(dir, id, host) {
+		if leaseHeldNow(dir, id) {
 			continue
 		}
 		_ = os.Remove(filepath.Join(dir, e.Name()))
@@ -576,12 +575,12 @@ func sweepStateDirTemps() {
 // on a flapping store a lease the daemon itself holds can age past the stale
 // window while its session is still running; freshness alone would let the
 // daemon's own sweep delete that transcript out from under its agent.
-func leaseHeldNow(dir, id, host string) bool {
+func leaseHeldNow(dir, id string) bool {
 	lease, err := readLeaseFile(filepath.Join(dir, id+".lease"))
 	if err != nil {
 		return !errors.Is(err, fs.ErrNotExist)
 	}
-	return !lease.staleFor(host) || lease.sameProcess()
+	return !lease.stale() || lease.sameProcess()
 }
 
 // sessionAttachmentCaches holds per-session cache directories reclaimed with the transcript.
@@ -1316,10 +1315,9 @@ func ListSessionsAndLeases() ([]SessionSummary, map[string]*SessionLease, error)
 	// A leased session's transcript moves every turn, so caching its freshly
 	// parsed summary rewrites and fsyncs the whole index on every poll only to
 	// miss again on the next one.
-	host, _ := os.Hostname()
 	busy := make(map[string]bool, len(leases))
 	for id, lease := range leases {
-		if !lease.staleFor(host) {
+		if !lease.stale() {
 			busy[id] = true
 		}
 	}

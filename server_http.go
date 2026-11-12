@@ -42,12 +42,16 @@ var quietWindowWait = 2 * time.Second
 // kernel's sun_path limit fails as a bare "invalid argument", so refuse early
 // with a real explanation.
 //
-// The name carries the hostname because the state dir can be a cluster home
+// The name carries the machine because the state dir can be a cluster home
 // shared across login nodes: a unix socket file only connects on the host that
 // bound it, so with one shared name a second node reads the first's live socket
 // as stale, unlinks it, and both daemons end up writing one session store.
 func DaemonSocketPath() (string, error) {
-	path, err := paths.StatePath("code-" + stateHostname() + ".sock")
+	return daemonSocketPathFor(hostKey())
+}
+
+func daemonSocketPathFor(key string) (string, error) {
+	path, err := paths.StatePath("code-" + key + ".sock")
 	if err != nil {
 		return "", err
 	}
@@ -55,6 +59,44 @@ func DaemonSocketPath() (string, error) {
 		return "", fmt.Errorf("socket path %q exceeds the unix socket path limit; set XDG_STATE_HOME to a shorter path", path)
 	}
 	return path, nil
+}
+
+// daemonSockets lists where this machine's daemon may be listening: its own
+// socket, then the one older builds named after the hostname, which a daemon
+// they started keeps serving through updates until it stops.
+func daemonSockets() ([]string, error) {
+	path, err := DaemonSocketPath()
+	if err != nil {
+		return nil, err
+	}
+	if legacy, err := daemonSocketPathFor(currentHostname()); err == nil && legacy != path {
+		return []string{path, legacy}, nil
+	}
+	return []string{path}, nil
+}
+
+// dialDaemon connects to the first of daemonSockets that answers. Only a
+// socket nothing listens on moves it to the next: a daemon too slow to accept
+// is still the one serving this machine.
+func dialDaemon(ctx context.Context) (net.Conn, error) {
+	sockets, err := daemonSockets()
+	if err != nil {
+		return nil, err
+	}
+	var first error
+	for _, path := range sockets {
+		conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+		if err == nil {
+			return conn, nil
+		}
+		if !daemonGone(err) {
+			return nil, err
+		}
+		if first == nil {
+			first = err
+		}
+	}
+	return nil, first
 }
 
 // Trusted bridges must overwrite X-PW-User on every request to this owner-only socket.
@@ -106,16 +148,6 @@ func (s *appServer) remoteControlEnabled(id string) (enabled, known bool) {
 		return prev.remoteControl, true
 	}
 	return summary.RemoteControl, recorded
-}
-
-// stateHostname names per-host state files (socket, daemon log); a hostless
-// machine gets one stable fallback so the two always agree.
-func stateHostname() string {
-	host, err := os.Hostname()
-	if err != nil || host == "" {
-		return "local"
-	}
-	return host
 }
 
 func (s *appServer) handler() http.Handler {
@@ -185,7 +217,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 			ProtocolVersion:         serverapi.ProtocolVersion,
 			Version:                 s.version,
 			Pid:                     os.Getpid(),
-			Hostname:                s.hostname,
+			Hostname:                currentHostname(),
 			Sessions:                count,
 			Health:                  s.daemonHealth(),
 			RemoteStart:             policy.remoteStart,
@@ -890,7 +922,7 @@ func (s *appServer) wireSession(sum SessionSummary, ls *liveSession, lease *Sess
 	out.RemoteControl = sum.RemoteControl
 	if ls != nil {
 		out.Status = ls.status()
-		out.LiveHost = s.hostname
+		out.LiveHost = currentHostname()
 		if startedAt, ok := ls.turnStarted(); ok {
 			out.TurnStartedAt = &startedAt
 		}
@@ -918,7 +950,7 @@ func (s *appServer) wireSession(sum SessionSummary, ls *liveSession, lease *Sess
 	// a lease file that could not be read: that fail-closed default belongs to
 	// the deletion sweeps, and rendering it here would mark an idle session
 	// live_elsewhere with no host to go to over one transient read blip.
-	if lease != nil && lease.Host != "" && !lease.staleFor(s.hostname) && !lease.sameProcess() {
+	if lease != nil && lease.Host != "" && !lease.stale() && !lease.sameProcess() {
 		out.Status = serverapi.SessionStatusLiveElsewhere
 		out.LiveHost = lease.Host
 	}
@@ -1214,7 +1246,7 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 	// watcher is told once instead of left to read silence as idleness. Written
 	// straight to the conn, not the buffer, so it never perturbs the Seq cursor.
 	if s.hosting(id, after) == nil {
-		if lease, ok := ReadSessionLease(id); ok && !lease.staleFor(s.hostname) && !lease.sameProcess() {
+		if lease, ok := ReadSessionLease(id); ok && !lease.stale() && !lease.sameProcess() {
 			if !writeEvent(serverapi.StreamEvent{
 				Type:    "notice",
 				Content: fmt.Sprintf("session is live on %s (pid %d); this feed stays quiet unless this daemon adopts it", lease.Host, lease.Pid),
@@ -1315,6 +1347,9 @@ func acquireSocketLock(ctx context.Context, socketPath string) (func(), error) {
 // shutdown is requested; the socket is born 0600 via umask so there is no
 // permission race between listen and chmod.
 func (s *appServer) serve(ctx context.Context) error {
+	// Takes the key a daemon handing over passed in before a session's
+	// subprocesses could inherit it.
+	hostKey()
 	socketPath, err := DaemonSocketPath()
 	if err != nil {
 		return err
@@ -1329,6 +1364,9 @@ func (s *appServer) serve(ctx context.Context) error {
 	var ln net.Listener
 	var unlock func()
 	if inherited != nil {
+		if inherited.socket != "" {
+			socketPath = inherited.socket
+		}
 		// The daemon handing over holds the lock until its last session is down.
 		ln, unlock = inherited.listener, lockWhenFree(ctx, socketPath)
 	} else {
@@ -1492,7 +1530,7 @@ func removeStaleSocket(ctx context.Context, path string) error {
 		}
 		return fmt.Errorf("stat socket %s: %w", path, err)
 	}
-	if socketAccepting(ctx) {
+	if socketAccepting(ctx, path) {
 		return fmt.Errorf("another daemon is already serving %s", path)
 	}
 	return os.Remove(path)
@@ -1501,14 +1539,13 @@ func removeStaleSocket(ctx context.Context, path string) error {
 // DaemonClient returns an HTTP client that dials the daemon's Unix socket; the
 // host in request URLs is cosmetic.
 func DaemonClient() (*http.Client, error) {
-	socketPath, err := DaemonSocketPath()
-	if err != nil {
+	if _, err := daemonSockets(); err != nil {
 		return nil, err
 	}
 	return &http.Client{
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
+				return dialDaemon(ctx)
 			},
 		},
 	}, nil

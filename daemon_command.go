@@ -43,7 +43,7 @@ func newDaemonCmd() *cobra.Command {
 			stopped. When pw is updated, the daemon starts one from the new version
 			and hands its sessions over, each as soon as it is between turns; on
 			Windows it is replaced once idle instead. Its socket and log
-			(**code-daemon-<host>.log**) live under **~/.local/state/pw**.
+			(**code-daemon-<machine>.log**) live under **~/.local/state/pw**.
 		`),
 		Example: templates.Examples(`
 			# Check whether the daemon is running and how many sessions it hosts
@@ -81,12 +81,7 @@ func newDaemonProxyCmd() *cobra.Command {
 			if trustedBridge {
 				return runTrustedBridge(ctx, cmd.InOrStdin(), cmd.OutOrStdout())
 			}
-			socketPath, err := DaemonSocketPath()
-			if err != nil {
-				return err
-			}
-			var dialer net.Dialer
-			conn, err := dialer.DialContext(ctx, "unix", socketPath)
+			conn, err := dialDaemon(ctx)
 			if err != nil {
 				return fmt.Errorf("dial daemon socket: %w (is the daemon running? try --ensure)", err)
 			}
@@ -108,12 +103,9 @@ const (
 
 // One status line before bridging, so the far end learns why a bridge failed.
 func runTrustedBridge(ctx context.Context, in io.Reader, out io.Writer) error {
-	socketPath, err := DaemonSocketPath()
-	if err != nil {
-		return writeRemoteProxyErr(out, remoteProxyErrNoDaemon, err.Error())
-	}
-	dialer := net.Dialer{Timeout: 2 * time.Second}
-	conn, err := dialer.DialContext(ctx, "unix", socketPath)
+	dialCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	conn, err := dialDaemon(dialCtx)
+	cancel()
 	if err != nil {
 		return writeRemoteProxyErr(out, remoteProxyErrNoDaemon, fmt.Sprintf("no pw code daemon is reachable on this machine (%v); run `%s code` on it to start one", err, auth.ProgramName()))
 	}
@@ -191,6 +183,9 @@ func newDaemonRunCmd() *cobra.Command {
 		Short:  "Run the daemon in the foreground",
 		Hidden: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// Taken before anything here can start a subprocess, which would
+			// inherit the key a daemon handing over passed this one.
+			hostKey()
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			client, err := codePlatformClient(ctx)
@@ -234,12 +229,12 @@ func newDaemonRunCmd() *cobra.Command {
 	}
 }
 
-// daemonLogPath carries the hostname for the same reason the socket does: the
+// daemonLogPath carries the machine for the same reason the socket does: the
 // state dir can be a shared cluster home, and one shared name would let a
 // second node's start rotate the file out from under the first daemon's
 // inherited fd.
 func daemonLogPath() (string, error) {
-	return paths.StateFile("code-daemon-" + stateHostname() + ".log")
+	return paths.StateFile("code-daemon-" + hostKey() + ".log")
 }
 
 // maxDaemonLogBytes caps the daemon log, which carries every session's hook and
@@ -490,11 +485,7 @@ func readDaemonStatus(resp *http.Response) (*serverapi.Status, error) {
 // network home), and unlinking its socket over one puts two daemons on one
 // store. The dial is bounded because a wedged daemon with a full accept
 // backlog blocks an unbounded connect forever.
-func socketAccepting(ctx context.Context) bool {
-	path, err := DaemonSocketPath()
-	if err != nil {
-		return false
-	}
+func socketAccepting(ctx context.Context, path string) bool {
 	dialCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	conn, err := (&net.Dialer{}).DialContext(dialCtx, "unix", path)
@@ -533,22 +524,33 @@ func awaitDaemonExit(ctx context.Context) error {
 	}
 }
 
-// daemonFullyStopped reports that nothing answers on the socket and no live
-// process holds the daemon's socket lock.
+// daemonFullyStopped reports that nothing answers on the sockets this
+// machine's daemon may serve and no live process holds their locks.
 func daemonFullyStopped(ctx context.Context) bool {
-	if socketAccepting(ctx) {
-		return false
-	}
-	path, err := DaemonSocketPath()
+	sockets, err := daemonSockets()
 	if err != nil {
 		return false
 	}
-	held, err := paths.ProbeFileLock(path)
-	// With the state dir gone there is no lock left for a successor to contend for.
-	if errors.Is(err, fs.ErrNotExist) {
-		return true
+	for i, path := range sockets {
+		if socketAccepting(ctx, path) {
+			return false
+		}
+		// Probing creates the lock file, which an older build's socket may never have had.
+		if i > 0 {
+			if _, err := os.Stat(path + ".lock"); errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+		}
+		held, err := paths.ProbeFileLock(path)
+		// With the state dir gone there is no lock left for a successor to contend for.
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil || held {
+			return false
+		}
 	}
-	return err == nil && !held
+	return true
 }
 
 // daemonUnreachable distinguishes "nothing is listening" from a daemon that

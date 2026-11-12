@@ -27,13 +27,10 @@ type DaemonDialer func(ctx context.Context) (net.Conn, error)
 
 // LocalDaemonDialer dials this machine's daemon socket.
 func LocalDaemonDialer() (DaemonDialer, error) {
-	socketPath, err := DaemonSocketPath()
-	if err != nil {
+	if _, err := daemonSockets(); err != nil {
 		return nil, err
 	}
-	return func(ctx context.Context) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
-	}, nil
+	return dialDaemon, nil
 }
 
 // daemonConn is a typed HTTP+WS client for the app-server protocol. The host
@@ -732,11 +729,10 @@ func ListAgentSessions(ctx context.Context) ([]serverapi.Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	hostname := stateHostname()
 	out := make([]serverapi.Session, 0, len(summaries))
 	for _, sum := range summaries {
 		row := summaryRow(sum)
-		if lease := leases[sum.Id]; lease != nil && lease.Host != "" && !lease.staleFor(hostname) && !lease.sameProcess() {
+		if lease := leases[sum.Id]; lease != nil && lease.Host != "" && !lease.stale() && !lease.sameProcess() {
 			row.Status = serverapi.SessionStatusLiveElsewhere
 			row.LiveHost = lease.Host
 		}

@@ -168,6 +168,19 @@ func TestWindDownForSwitchRefusesWhenChildNeverSettles(t *testing.T) {
 	}
 }
 
+// deadPid is a pid that existed but certainly no longer does: spawn and reap.
+// The probe resolves through PATH so it runs on macOS too.
+func deadPid(t *testing.T) int {
+	t.Helper()
+	probe := exec.CommandContext(t.Context(), "true")
+	if err := probe.Start(); err != nil {
+		t.Skipf("cannot spawn probe process: %v", err)
+	}
+	pid := probe.Process.Pid
+	_ = probe.Wait()
+	return pid
+}
+
 func writeLeaseFile(t *testing.T, sessionId string, lease SessionLease) {
 	t.Helper()
 	dir, err := SessionDir()
@@ -281,20 +294,8 @@ func TestAcquireSessionLeaseDeadLocalPid(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Spawn-and-reap gives a PID that existed but is now certainly dead; the
-	// probe resolves through PATH so it runs on macOS too.
-	deadPid := func() int {
-		probe := exec.CommandContext(t.Context(), "true")
-		if err := probe.Start(); err != nil {
-			t.Skipf("cannot spawn probe process: %v", err)
-		}
-		pid := probe.Process.Pid
-		_ = probe.Wait()
-		return pid
-	}()
-
 	writeLeaseFile(t, "20240101-000000-dead", SessionLease{
-		Host: host, Pid: deadPid,
+		Host: host, Pid: deadPid(t),
 		AcquiredAt: time.Now(), HeartbeatAt: time.Now(),
 	})
 	held, err := AcquireSessionLease("20240101-000000-dead")

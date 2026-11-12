@@ -11,7 +11,10 @@ import (
 
 const handoffSupported = false
 
-type takeover struct{ listener net.Listener }
+type takeover struct {
+	listener net.Listener
+	socket   string
+}
 
 func inheritTakeover() (*takeover, error) { return nil, nil }
 

@@ -93,7 +93,7 @@ func TestSharedSocketAnswersToTheOwnersSettings(t *testing.T) {
 			t.Error("serve never returned after shutdown")
 		}
 	})
-	testwait.Within(t, 5*time.Second, "socketAccepting(t.Context())", func() bool { return socketAccepting(t.Context()) })
+	testwait.Within(t, 5*time.Second, "the daemon serves", func() bool { return socketAccepting(t.Context(), mainPath) })
 
 	if info, err := os.Stat(mainPath); err != nil {
 		t.Fatalf("daemon socket not bound: %v", err)

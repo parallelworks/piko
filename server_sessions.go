@@ -400,11 +400,7 @@ func requireNotLiveElsewhere(id string) error {
 	if err != nil {
 		return fmt.Errorf("read session lease: %w", err)
 	}
-	host, err := os.Hostname()
-	if err != nil {
-		host = ""
-	}
-	if lease.staleFor(host) || lease.sameProcess() {
+	if lease.stale() || lease.sameProcess() {
 		return nil
 	}
 	return leaseHeld("held by %s (pid %d)", lease.Host, lease.Pid)

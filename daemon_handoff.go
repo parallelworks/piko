@@ -2,6 +2,7 @@ package code
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -65,7 +66,11 @@ type daemonHandoff struct {
 // peerSocketPath is where a daemon handing its sessions over takes the
 // requests its successor forwards for them.
 func peerSocketPath(pid int) (string, error) {
-	path, err := paths.StatePath(fmt.Sprintf("code-%s.peer-%d.sock", stateHostname(), pid))
+	return peerSocketPathFor(hostKey(), pid)
+}
+
+func peerSocketPathFor(key string, pid int) (string, error) {
+	path, err := paths.StatePath(fmt.Sprintf("code-%s.peer-%d.sock", key, pid))
 	if err != nil {
 		return "", err
 	}
@@ -75,12 +80,21 @@ func peerSocketPath(pid int) (string, error) {
 	return path, nil
 }
 
-// peerSockets lists the sockets of daemons on this host that are handing
-// sessions over, other than this process's own.
+// peerSockets lists the sockets of daemons on this machine that are handing
+// sessions over, other than this process's own: under its key, and under the
+// hostname an older build handing over named its socket by.
 func peerSockets() []string {
+	var out []string
+	for _, key := range slices.Compact([]string{hostKey(), currentHostname()}) {
+		out = append(out, peerSocketsFor(key)...)
+	}
+	return out
+}
+
+func peerSocketsFor(key string) []string {
 	// Listed rather than globbed: a state dir under a path holding [, * or ?
 	// would read as a pattern and match nothing.
-	sample, err := peerSocketPath(0)
+	sample, err := peerSocketPathFor(key, 0)
 	if err != nil {
 		return nil
 	}
@@ -133,13 +147,14 @@ func forwardToDaemon(socket string, w http.ResponseWriter, r *http.Request) {
 	proxy.ServeHTTP(w, r)
 }
 
-// leasePeer is the socket of the daemon on this host that holds lease while
-// handing its sessions over.
+// leasePeer is the socket of the daemon on this machine that holds lease while
+// handing its sessions over. The holder names that socket by the same key it
+// writes into its leases; an older build's leases carry only the hostname.
 func (s *appServer) leasePeer(lease *SessionLease) (string, bool) {
-	if lease == nil || lease.Host == "" || lease.Host != s.hostname || lease.sameProcess() || lease.staleFor(s.hostname) {
+	if lease == nil || lease.Host == "" || !lease.local() || lease.sameProcess() || lease.stale() {
 		return "", false
 	}
-	socket, err := peerSocketPath(lease.Pid)
+	socket, err := peerSocketPathFor(cmp.Or(lease.Machine, lease.Host), lease.Pid)
 	if err != nil {
 		return "", false
 	}
@@ -684,7 +699,7 @@ func (s *appServer) handOver(ctx context.Context, server *http.Server, main *mai
 	go s.drainForHandoff(ctx, h)
 	go func() {
 		err := <-exited
-		if h.complete.Load() || ctx.Err() != nil || socketAccepting(ctx) {
+		if h.complete.Load() || ctx.Err() != nil || socketAccepting(ctx, main.socket) {
 			return
 		}
 		fmt.Fprintf(os.Stderr, "pw code daemon: the updated daemon exited (%v); serving the socket again\n", err)

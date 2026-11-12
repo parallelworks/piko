@@ -100,7 +100,6 @@ type appServer struct {
 	ctx               context.Context
 	client            *parallelworks.Client
 	version           string
-	hostname          string
 	remotePolicyState atomic.Pointer[serverapi.RemotePolicy]
 	// tunnel is the daemon's own link to the platform.
 	tunnel         *agentdTunnel
@@ -246,12 +245,10 @@ func (s *appServer) forgetUnload(id string) {
 }
 
 func newAppServer(ctx context.Context, client *parallelworks.Client, version string) *appServer {
-	hostname, _ := os.Hostname()
 	s := &appServer{
 		ctx:       ctx,
 		client:    client,
 		version:   version,
-		hostname:  hostname,
 		sessions:  map[string]*liveSession{},
 		pending:   map[string]map[chan serverapi.StreamEvent]int64{},
 		clearedTo: map[string]*liveSession{},

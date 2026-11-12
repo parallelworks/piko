@@ -22,7 +22,10 @@ const handoffSupported = true
 // takeover is what a successor inherits from the daemon handing over to it.
 type takeover struct {
 	listener net.Listener
-	ready    *os.File
+	// socket is the path the listener is bound to, which this daemon serves
+	// whatever its own machine key would name it.
+	socket string
+	ready  *os.File
 }
 
 // inheritTakeover returns the socket a daemon handing over passed this one,
@@ -48,7 +51,7 @@ func inheritTakeover() (*takeover, error) {
 	if listener, ok := ln.(*net.UnixListener); ok {
 		listener.SetUnlinkOnClose(true)
 	}
-	return &takeover{listener: ln, ready: ready}, nil
+	return &takeover{listener: ln, socket: ln.Addr().String(), ready: ready}, nil
 }
 
 func (t *takeover) signalReady() {
@@ -105,7 +108,7 @@ func startSuccessor(ctx context.Context, exe string, ln net.Listener) (exited <-
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), exe, daemonRunArgs()...)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
-	cmd.Env = append(os.Environ(), env.DaemonTakeover+"="+strconv.Itoa(serverapi.ProtocolVersion))
+	cmd.Env = append(os.Environ(), env.DaemonTakeover+"="+strconv.Itoa(serverapi.ProtocolVersion), env.DaemonHostKey+"="+hostKey())
 	cmd.ExtraFiles = []*os.File{socket, readyW}
 	cmd.SysProcAttr = daemonSysProcAttr()
 	err = cmd.Start()

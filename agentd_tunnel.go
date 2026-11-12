@@ -259,7 +259,7 @@ func (t *agentdTunnel) serve(ctx context.Context, run *agentdRun, link agentdLin
 	}
 	cfg := sshwslib.AgentdServeConfig{
 		MachineID:      machineId,
-		Hostname:       stateHostname(),
+		Hostname:       currentHostname(),
 		ClientVersion:  t.server.version,
 		NetDialContext: client.PlatformProxyNetDial(),
 		HandleStream:   t.streams.push,

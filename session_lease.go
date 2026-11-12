@@ -36,8 +36,11 @@ const (
 
 // SessionLease is the on-disk claim of live ownership of a session.
 type SessionLease struct {
-	Host string `json:"host"`
-	Pid  int    `json:"pid"`
+	// Host is the holder's hostname, for people to read; Machine is what says
+	// whether the holder runs here. Leases from older builds have no Machine.
+	Host    string `json:"host"`
+	Machine string `json:"machine,omitempty"`
+	Pid     int    `json:"pid"`
 	// Proc identifies the writing process beyond host+pid, which collide across
 	// PID namespaces sharing one store: a container's low pid can match another
 	// host's, and misreading a foreign holder as "this process" bypasses the
@@ -69,15 +72,23 @@ var (
 	errLeaseReleased = errors.New("session lease already released")
 )
 
-// staleFor reports whether the lease can be taken over: its heartbeat expired,
-// or it was held by a process on this host that no longer exists. host is
-// resolved by the caller so one checking many leases doesn't re-syscall for
-// each.
-func (l *SessionLease) staleFor(host string) bool {
+// stale reports whether the lease can be taken over: its heartbeat expired,
+// or it was held by a process on this machine that no longer exists.
+func (l *SessionLease) stale() bool {
 	if time.Since(l.HeartbeatAt) > leaseStaleAfter {
 		return true
 	}
-	return host != "" && host == l.Host && !pidAlive(l.Pid)
+	return l.local() && !pidAlive(l.Pid)
+}
+
+// local reports whether the holder runs on this machine, where its pid means
+// something.
+func (l *SessionLease) local() bool {
+	if l.Machine != "" {
+		return l.Machine == hostKey()
+	}
+	host, err := hostname()
+	return err == nil && host != "" && l.Host == host
 }
 
 func (l *SessionLease) ownedBy(host string, pid int) bool {
@@ -91,7 +102,7 @@ func (l *SessionLease) sameProcess() bool {
 	if l.Proc != "" {
 		return l.Proc == processId
 	}
-	host, err := os.Hostname()
+	host, err := hostname()
 	if err != nil {
 		return false
 	}
@@ -170,7 +181,6 @@ func leasesIn(dir string, entries []os.DirEntry) map[string]*SessionLease {
 type HeldSessionLease struct {
 	sessionId string
 	path      string
-	host      string
 	pid       int
 	token     string
 	acquired  time.Time
@@ -187,13 +197,9 @@ func AcquireSessionLease(sessionId string) (*HeldSessionLease, error) {
 	if err != nil {
 		return nil, err
 	}
-	host, err := os.Hostname()
-	if err != nil {
-		return nil, fmt.Errorf("get hostname: %w", err)
-	}
 	pid := os.Getpid()
 
-	if err := refuseIfLiveHolder(path, host); err != nil {
+	if err := refuseIfLiveHolder(path); err != nil {
 		return nil, err
 	}
 	if err := paths.EnsureParent(path); err != nil {
@@ -217,11 +223,11 @@ func AcquireSessionLease(sessionId string) (*HeldSessionLease, error) {
 
 	// Re-read under the claim: the holder may have come back, or the loser of an
 	// earlier race already refreshed the lease, since the first read was unguarded.
-	if err := refuseIfLiveHolder(path, host); err != nil {
+	if err := refuseIfLiveHolder(path); err != nil {
 		return nil, err
 	}
 
-	h := &HeldSessionLease{sessionId: sessionId, path: path, host: host, pid: pid, token: randomHex(8), acquired: time.Now()}
+	h := &HeldSessionLease{sessionId: sessionId, path: path, pid: pid, token: randomHex(8), acquired: time.Now()}
 	if err := h.write(); err != nil {
 		return nil, err
 	}
@@ -235,7 +241,7 @@ func AcquireSessionLease(sessionId string) (*HeldSessionLease, error) {
 		return nil, fmt.Errorf("read session lease back: %w", err)
 	}
 	if current == nil || !current.heldBy(h) {
-		if current != nil && !current.staleFor(host) {
+		if current != nil && !current.stale() {
 			return nil, leaseHeld("held by %s (pid %d)", current.Host, current.Pid)
 		}
 		if err := h.write(); err != nil {
@@ -248,12 +254,12 @@ func AcquireSessionLease(sessionId string) (*HeldSessionLease, error) {
 // refuseIfLiveHolder reads the lease and returns ErrSessionLeaseHeld when
 // another live process owns it; a stale lease or one this process wrote is
 // takeover-eligible and returns nil.
-func refuseIfLiveHolder(path, host string) error {
+func refuseIfLiveHolder(path string) error {
 	existing, err := readLeaseFile(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("read session lease: %w", err)
 	}
-	if existing != nil && !existing.sameProcess() && !existing.staleFor(host) {
+	if existing != nil && !existing.sameProcess() && !existing.stale() {
 		return leaseHeld("held by %s (pid %d, heartbeat %s)", existing.Host, existing.Pid, existing.HeartbeatAt.Format(time.RFC3339))
 	}
 	return nil
@@ -313,7 +319,7 @@ func (h *HeldSessionLease) Renew() error {
 			h.released = true
 			return errLeaseReleased
 		}
-		if !current.staleFor(h.host) {
+		if !current.stale() {
 			return leaseHeld("taken over by %s (pid %d)", current.Host, current.Pid)
 		}
 	}
@@ -333,7 +339,9 @@ func (h *HeldSessionLease) Release() {
 // write replaces the lease file atomically so cross-host readers never see a
 // torn record on a shared filesystem.
 func (h *HeldSessionLease) write() error {
-	lease := SessionLease{Host: h.host, Pid: h.pid, Proc: processId, Token: h.token, AcquiredAt: h.acquired, HeartbeatAt: time.Now()}
+	// The hostname is read on every write, so a renamed machine shows its new
+	// name within a heartbeat.
+	lease := SessionLease{Host: currentHostname(), Machine: hostKey(), Pid: h.pid, Proc: processId, Token: h.token, AcquiredAt: h.acquired, HeartbeatAt: time.Now()}
 	data, err := json.Marshal(lease)
 	if err != nil {
 		return fmt.Errorf("marshal lease: %w", err)
