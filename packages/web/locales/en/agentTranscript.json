@@ -7,6 +7,7 @@
     "callGroup": "Ran {tool} {count, plural, one {# time} other {# times}}",
     "editGroup": "Made {count, plural, one {# edit} other {# edits}}",
     "writeGroup": "Wrote {count, plural, one {# file} other {# files}}",
+    "failedGroup": "{tool} failed {count, plural, one {# time} other {# times}}",
     "failedCount": "{count} failed",
     "interrupted": "Interrupted",
     "noOutput": "(no output)",

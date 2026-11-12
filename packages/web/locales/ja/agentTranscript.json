@@ -7,6 +7,7 @@
     "callGroup": "{tool} を {count} 回実行",
     "editGroup": "{count, plural, other {# 件の編集を実行}}",
     "writeGroup": "{count, plural, other {# ファイルを書き込み}}",
+    "failedGroup": "{tool} が {count} 回失敗",
     "failedCount": "{count} 件失敗",
     "interrupted": "中断",
     "noOutput": "（出力なし）",

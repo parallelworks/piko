@@ -7,6 +7,7 @@
     "callGroup": "Se ejecutó {tool} {count, plural, one {# vez} other {# veces}}",
     "editGroup": "{count, plural, one {Se hizo # edición} other {Se hicieron # ediciones}}",
     "writeGroup": "{count, plural, one {Se escribió # archivo} other {Se escribieron # archivos}}",
+    "failedGroup": "{tool} falló {count, plural, one {# vez} other {# veces}}",
     "failedCount": "{count, plural, one {# falló} other {# fallaron}}",
     "interrupted": "Interrumpido",
     "noOutput": "(sin salida)",
