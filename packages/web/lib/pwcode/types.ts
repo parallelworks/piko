@@ -158,11 +158,20 @@ export interface PwCodeGoalProgress {
   tokens?: number
 }
 
+/** The line a main-conversation turn ends with. */
+export interface PwCodeTurnEnd {
+  durationMs: number
+  endedAt: string
+  pendingAgents?: number
+}
+
 export interface PwCodeStreamEvent {
   seq: number
   type: string
   agentType?: string
   goalProgress?: PwCodeGoalProgress
+  /** On the frame that ends a main-conversation turn nobody stopped. */
+  turnEnd?: PwCodeTurnEnd
   approval?: PwCodeApprovalRequest
   approvalId?: string
   args?: string

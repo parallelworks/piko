@@ -2131,6 +2131,33 @@ describe('goal events', () => {
   })
 })
 
+describe('turn ends', () => {
+  const turnEnd = { durationMs: 94_000, endedAt: '2026-11-06T23:18:00Z' }
+
+  it('records where the feed last ended a main turn with its line', () => {
+    let state = initialTranscript({
+      status: 'idle',
+      history: [item('assistant', { text: 'Done.' }), item('turn_end')],
+      lastSeq: 2,
+    })
+    expect(state.turnEndSeq).toBeUndefined()
+    state = applyStreamEvent(
+      state,
+      ev(3, 'chunk', { content: 'Stopping.' })
+    ).state
+    state = applyStreamEvent(state, ev(4, 'done')).state
+    expect(state.turnEndSeq).toBeUndefined()
+    state = applyStreamEvent(state, ev(5, 'chunk', { content: 'Done.' })).state
+    state = applyStreamEvent(state, ev(6, 'done', { turnEnd })).state
+    expect(state.turnEndSeq).toBe(6)
+    state = applyStreamEvent(state, ev(7, 'notice', { content: 'saved' })).state
+    expect(state.turnEndSeq).toBe(6)
+    expect(
+      applyStreamEvent(state, ev(6, 'done', { turnEnd })).state.turnEndSeq
+    ).toBe(6)
+  })
+})
+
 describe('recap events', () => {
   it('shows a recap written after the turn ended, without opening a turn', () => {
     let state = applyStreamEvent(

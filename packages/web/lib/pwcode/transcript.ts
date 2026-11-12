@@ -69,6 +69,9 @@ export interface TranscriptState {
   seededSeq?: number
   // A recorded terminal part may precede its closing frame in the feed.
   seededTerminal?: { part: MessagePart; turnId: string } | null
+  // The feed position of the last frame this transcript saw end a main turn
+  // with its line; a turn that ended before it was loaded leaves it unset.
+  turnEndSeq?: number
 }
 
 export type StreamEffect =
@@ -1237,7 +1240,11 @@ export function applyStreamEvent(
   if (ev.id && !ev.type.startsWith('subagent_')) {
     return { state: { ...state, cursor: ev.seq }, effects: [] }
   }
-  let next: TranscriptState = { ...state, cursor: ev.seq }
+  let next: TranscriptState = {
+    ...state,
+    cursor: ev.seq,
+    ...(ev.turnEnd ? { turnEndSeq: ev.seq } : {}),
+  }
   if (next.notes.length > 0 && speaks(ev)) {
     next = placeNotes(next)
   }
