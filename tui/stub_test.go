@@ -171,6 +171,9 @@ type stubAgent struct {
 	approvedDenial     string
 	permissionRules    serverapi.PermissionRules
 	ruleReads          int
+	dirChecks          map[string]serverapi.DirectoryCheck // returned by CheckDirectory, by path
+	dirCheckErr        error
+	dirCheckCalls      []string // captures CheckDirectory paths
 	rewindResult       RewindResult
 	rewindID           string
 	rewindMode         RewindMode
@@ -403,6 +406,10 @@ func (s *stubAgent) WorkspaceDiff(context.Context) (serverapi.WorkspaceDiff, err
 func (s *stubAgent) PermissionRules() (serverapi.PermissionRules, error) {
 	s.ruleReads++
 	return s.permissionRules, nil
+}
+func (s *stubAgent) CheckDirectory(_ context.Context, path string) (serverapi.DirectoryCheck, error) {
+	s.dirCheckCalls = append(s.dirCheckCalls, path)
+	return s.dirChecks[path], s.dirCheckErr
 }
 func (s *stubAgent) ApproveReviewDenial(_ context.Context, id string) error {
 	s.approvedDenial = id

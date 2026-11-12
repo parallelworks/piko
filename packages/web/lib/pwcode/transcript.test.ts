@@ -1682,21 +1682,37 @@ describe('approval mapping', () => {
     expect(part.toolName).toBeUndefined()
   })
 
-  it('never offers the directory grant, because the daemon strips it remotely', () => {
-    const part = approvalToPart({
-      id: 'ap1',
-      kind: 'confirm',
-      createdAt: '2026-09-10T00:00:00Z',
-      command: 'rm -rf build',
-    })
-    expect(part.canAllowDirectory).toBe(false)
-    expect(part.approvalKind).toBe('confirm')
+  it('offers the directory grant only on a file outside the workspace', () => {
+    expect(
+      confirm({
+        tool: 'ReadFile',
+        command: 'ReadFile /etc/hosts',
+        reason: 'file is outside the workspace',
+      }).canAllowDirectory
+    ).toBe(true)
+    expect(confirm({ command: 'rm -rf build' }).canAllowDirectory).toBe(false)
+    expect(
+      confirm({ tool: 'NotebookRun', command: 'df.head()' }).canAllowDirectory
+    ).toBe(false)
+    expect(
+      approvalToPart({
+        id: 'ap1',
+        kind: 'ask',
+        createdAt: '2026-09-10T00:00:00Z',
+      }).canAllowDirectory
+    ).toBe(false)
   })
 
-  it('sends a confirm as allowed plus the deny message, without the directory grant', () => {
+  it('sends a confirm as allowed plus the directory grant or the deny message', () => {
     expect(
       approvalAnswerBody({ kind: 'confirm', allowed: true, allowDir: true })
-    ).toEqual({ allowed: true })
+    ).toEqual({ allowed: true, allowDir: true })
+    expect(approvalAnswerBody({ kind: 'confirm', allowed: true })).toEqual({
+      allowed: true,
+    })
+    expect(
+      approvalAnswerBody({ kind: 'confirm', allowed: false, allowDir: true })
+    ).toEqual({ allowed: false })
     expect(
       approvalAnswerBody({
         kind: 'confirm',

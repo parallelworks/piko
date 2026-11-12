@@ -141,6 +141,8 @@ export interface PwCodeSessionState {
    *  cannot store pastes. */
   pasteInlineMaxBytes?: number
   goal?: PwCodeGoalStatus
+  /** The directories open to the file tools besides the working directory. */
+  addDirs?: string[] | null
 }
 
 /** Where a session's /goal loop stands; unset when it has no goal. */
@@ -221,11 +223,13 @@ export interface PwCodeSessionDetail {
   /** When that usage limit resets. */
   usageLimitResumeAt?: string
   goal?: PwCodeGoalStatus
+  addDirs?: string[] | null
 }
 
 /** The body the daemon accepts as the answer to an approval. */
 export interface PwCodeApprovalAnswer {
   allowed?: boolean
+  allowDir?: boolean
   denyMessage?: string
   /** One per question, its picks, text and notes only: the platform takes free text in just those fields. */
   answers?: Pick<PwCodeAskAnswer, 'picked' | 'text' | 'notes'>[]

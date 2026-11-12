@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A remote turn runs without the owner's saved allow rules and its approvals grant nothing standing, on both backends.
+// A remote turn runs without the owner's saved allow rules, and its approvals save no rule but may open a directory for the session, on both backends.
 func TestWorkflowRemoteTurnWithholdsSavedRulesAndStandingGrants(t *testing.T) {
 	for _, backend := range []string{"native", "claude"} {
 		t.Run(backend, func(t *testing.T) {
@@ -67,7 +67,7 @@ func TestWorkflowRemoteTurnWithholdsSavedRulesAndStandingGrants(t *testing.T) {
 			require.Equal(t, http.StatusNoContent, status, "%s", body)
 			testwait.Within(t, 15*time.Second, "the remote turn to finish", func() bool { return turns.Load() == 6 && !ls.goalBusy() })
 			require.NotContains(t, rawAllowRules(ls.agent), "Bash(touch:*)", "a remote approval must not save allow rules")
-			require.False(t, ls.agent.approvedReadDirs.contains(evidence), "a remote approval must not allow a directory")
+			require.True(t, ls.agent.approvedReadDirs.contains(evidence), "a remote approval opens its directory for the session")
 		})
 	}
 }

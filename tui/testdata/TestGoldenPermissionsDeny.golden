@@ -8,7 +8,7 @@ pw code
   ⎿ Added 4 lines, removed 1 line                                               
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  Permissions  Recently denied   Allow   Deny                  tab/⇧tab switch
+  Permissions  Recently denied   Allow   Deny   Workspace      tab/⇧tab switch
 
   pw code will always reject requests to use denied tools.
   ╭──────────────────────────────────────────────────────────────────────────╮

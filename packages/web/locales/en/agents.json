@@ -160,6 +160,7 @@
     "goalUsageLimit": "Usage limit reached. The goal is checked again at {time}.",
     "goalActive": "goal active",
     "goalPaused": "goal paused",
+    "addedDirectory": "Added working directory: {path}",
     "checkingGoal": "Checking the goal",
     "compacted": "Compacted",
     "compactedAutomatically": "✻ Conversation compacted",

@@ -852,7 +852,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		Workspace:              spec.workspace,
 		Mode:                   spec.mode,
 		DisableTools:           disableTools,
-		AddDirs:                a.addDirs,
+		AddDirs:                a.AddedDirs(),
 		Notebook:               a.notebook,
 		approvedReadDirs:       root.approvedReadDirs,
 		spawnIsolation:         a.isolation(),

@@ -1325,6 +1325,10 @@ func (r *ClientRunner) PermissionRules() (serverapi.PermissionRules, error) {
 	return r.conn.permissionRules(r.ctx, r.currentSession())
 }
 
+func (r *ClientRunner) CheckDirectory(ctx context.Context, path string) (serverapi.DirectoryCheck, error) {
+	return r.conn.checkDirectory(ctx, r.currentSession(), path)
+}
+
 func (r *ClientRunner) ApproveReviewDenial(ctx context.Context, id string) error {
 	return r.conn.approveReviewDenial(ctx, r.currentSession(), id)
 }

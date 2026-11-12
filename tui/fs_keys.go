@@ -643,7 +643,7 @@ func (m *FSModel) openSettingsAs(tab int, shown tabShownMsg) tea.Cmd {
 
 func (m *FSModel) openPermissions() tea.Cmd {
 	denials := m.agent.ReviewDenials()
-	p := newPermissionsSurface(m.agent, denials, m.activeID() == rootSessionID)
+	p := newPermissionsSurface(m.ctx, m.agent, denials, m.activeID() == rootSessionID)
 	m.openSurface(p)
 	if len(denials) > 0 {
 		return p.show(permissionsDenied)

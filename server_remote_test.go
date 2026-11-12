@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -441,5 +442,57 @@ func TestRemoteWatchStopsAfterRevocation(t *testing.T) {
 			}
 			readUntil(localConn, "private")
 		})
+	}
+}
+
+// A remote origin may open a directory for the session, at create or with /add-dir, but not save one.
+func TestRemoteOriginAddsSessionDirectoriesOnly(t *testing.T) {
+	s, local := newTestServer(t)
+	remote := newTestRemoteBridge(t, local)
+	noSaveErr(t, settings.SaveCodeRemoteStart(true))
+	ws, created, added := t.TempDir(), t.TempDir(), t.TempDir()
+
+	if _, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m", AllowedTools: []string{"Bash"}}, false, true); err == nil {
+		t.Fatal("a remote create pre-approved commands")
+	}
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m", AddDirs: []string{created}, RemoteControl: new(true)}, false, true)
+	if err != nil {
+		t.Fatalf("a remote create with addDirs: %v", err)
+	}
+
+	command := func(args string) (int, []byte) {
+		payload, _ := json.Marshal(serverapi.CommandRequest{Name: "add-dir", Args: args})
+		return do(t, http.MethodPost, remote.URL+"/v1/sessions/"+ls.id+"/commands", bytes.NewReader(payload))
+	}
+	if status, body := command("--remember " + added); status != http.StatusForbidden || !strings.Contains(string(body), `"code":"`+string(problems.StandingGrant.Code)+`"`) {
+		t.Fatalf("/add-dir --remember from a remote origin: status %d, body %s; want 403", status, body)
+	}
+	if status, body := command(added); status != http.StatusOK || !strings.Contains(string(body), "for this session") {
+		t.Fatalf("/add-dir from a remote origin: status %d, body %s", status, body)
+	}
+	want := []string{canonicalizePath(created), canonicalizePath(added)}
+	if got := ls.stateSnapshot().AddDirs; !slices.Equal(got, want) {
+		t.Errorf("state addDirs = %q, want %q", got, want)
+	}
+	if status, body := do(t, http.MethodGet, remote.URL+"/v1/sessions/"+ls.id, nil); status != http.StatusOK || !strings.Contains(string(body), `"addDirs":["`+want[0]) {
+		t.Errorf("session detail: status %d, body %s; want addDirs", status, body)
+	}
+	if _, err := os.Stat(settings.ProjectSettingsPath(ws, "settings.local.json")); !os.IsNotExist(err) {
+		t.Errorf("a remote origin saved settings: %v", err)
+	}
+
+	if err := AppendMessageAs(ls.id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
+	if s.get(ls.id) != nil {
+		t.Fatal("the session should have been evicted")
+	}
+	readopted, err := s.createSession(ls.id, serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m"}, true, true)
+	if err != nil {
+		t.Fatalf("re-adopting the evicted session: %v", err)
+	}
+	if got := readopted.agent.AddedDirs(); !slices.Equal(got, want) {
+		t.Errorf("after eviction the session opens %q, want %q", got, want)
 	}
 }

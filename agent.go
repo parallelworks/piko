@@ -59,7 +59,10 @@ type Agent struct {
 	summaryDenied bool
 	allocation    string
 	workspace     string // where the session launched; cwd() is where it works
-	addDirs       []string
+	addDirsMu     sync.RWMutex
+	addDirs       []string // --add-dir, the settings, then /add-dir; read through AddedDirs
+	dirNoticeMu   sync.Mutex
+	dirNotice     []string // directories /add-dir opened since the last user message, which it announces
 	notebook      *serverapi.NotebookPairing
 	mainAgent     string
 	agentsJSON    string
@@ -3744,7 +3747,7 @@ func (a *Agent) AddPermissionRule(ctx context.Context, kind permissions.RuleKind
 	root.rulesMu.Lock()
 	defer root.rulesMu.Unlock()
 	if a.depth == 0 {
-		if err := updateSavedRules(ctx, a.cwd(), source, kind, func(saved []string) []string {
+		if err := updateSavedRules(ctx, a.cwd(), source, string(kind), func(saved []string) []string {
 			if slices.ContainsFunc(saved, sameRule(rule)) {
 				return saved
 			}
@@ -3779,7 +3782,7 @@ func (a *Agent) RemovePermissionRule(ctx context.Context, kind permissions.RuleK
 	var errs []error
 	for _, source := range sources {
 		if a.depth == 0 {
-			if err := updateSavedRules(ctx, a.cwd(), source, kind, removeRule(rule)); err != nil {
+			if err := updateSavedRules(ctx, a.cwd(), source, string(kind), removeRule(rule)); err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -3959,7 +3962,7 @@ func (a *Agent) rebuildTools() {
 		DisableSkillShell: a.disableSkillShell,
 		Effort:            a.Effort,
 		ExtraTools:        extra,
-		AddDirs:           a.addDirs,
+		AddDirs:           a.AddedDirs(),
 		Notebook:          a.notebook,
 		Client:            a.currentClient,
 		ApprovedReadDirs:  a.approvedReadDirs,

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ type (
 	PermissionRules = serverapi.PermissionRules
 	PermissionRule  = serverapi.PermissionRule
 	PermissionScope = serverapi.PermissionScope
+	AddedDirectory  = serverapi.AddedDirectory
 )
 
 // ruleChangeMsg is an intent to run a /permissions subcommand that changes the rules.
@@ -28,7 +30,7 @@ type rulesChangedMsg struct {
 	err    error
 }
 
-// permissionsSurface is the Permissions panel, which /permissions opens. It reads the rules once for both rule tabs, as it opens and after each change.
+// permissionsSurface is the Permissions panel, which /permissions opens. It reads the rules and directories once for the rule tabs and Workspace, as it opens and after each change.
 type permissionsSurface struct {
 	tabbedPanel
 	svc PermissionsService
@@ -39,32 +41,38 @@ const (
 	permissionsDenied = iota
 	permissionsAllow
 	permissionsDeny
+	permissionsWorkspace
 )
 
 // newPermissionsSurface's denials are the main session's, which a child's window can't approve.
-func newPermissionsSurface(svc PermissionsService, denials []ReviewDenial, main bool) *permissionsSurface {
+func newPermissionsSurface(ctx context.Context, svc PermissionsService, denials []ReviewDenial, main bool) *permissionsSurface {
 	p := &permissionsSurface{svc: svc, name: "permissions", title: "Permissions", tabs: []tab{
-		permissionsDenied: &deniedTab{denials: denials, away: !main},
-		permissionsAllow:  newRuleTab(permissions.KindAllow),
-		permissionsDeny:   newRuleTab(permissions.KindDeny),
+		permissionsDenied:    &deniedTab{denials: denials, away: !main},
+		permissionsAllow:     newRuleTab(permissions.KindAllow),
+		permissionsDeny:      newRuleTab(permissions.KindDeny),
+		permissionsWorkspace: &workspaceTab{ctx: ctx, svc: svc},
 	}}
 	p.load()
 	return p
 }
 
 func (p *permissionsSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
-	if _, ok := msg.(rulesChangedMsg); ok {
+	switch msg.(type) {
+	case rulesChangedMsg, dirAddedMsg:
 		p.load()
 	}
 	return p.tabbedPanel.update(msg)
 }
 
-// load reads the rules for both rule tabs; a failed read keeps the rules they had.
+// load reads the rules and directories for the tabs listing them; a failed read keeps what they had.
 func (p *permissionsSurface) load() {
 	got, err := p.svc.PermissionRules()
 	for _, t := range p.tabs {
-		if rt, ok := t.(*ruleTab); ok {
-			rt.setRules(got, err)
+		switch t := t.(type) {
+		case *ruleTab:
+			t.setRules(got, err)
+		case *workspaceTab:
+			t.setDirs(got, err)
 		}
 	}
 }
@@ -345,10 +353,18 @@ func newRuleScopeChoice(kind permissions.RuleKind, rule string, scopes []Permiss
 	return &choiceSurface{title: "Add " + string(kind) + " permission rule", subject: sanitizeLabel(rule), prompt: "Where should this rule be saved?", options: options}
 }
 
-// deleteRuleSurface asks, in a red box, before a rule goes from every file it is in, No by default.
+// deleteRuleSurface asks, in a red box, before a rule or an added directory goes from every file it is in, No by default.
 type deleteRuleSurface struct {
 	choiceSurface
 	from []string // a line for each file the rule goes from, and its --allowedTools copy
+}
+
+// fromFile names the settings file scope stands for, empty when the read named none.
+func fromFile(scope string, scopes []PermissionScope) string {
+	if i := slices.IndexFunc(scopes, func(s PermissionScope) bool { return s.Scope == scope }); i >= 0 {
+		return "From " + sanitizeLabel(homePath(scopes[i].Path))
+	}
+	return ""
 }
 
 func newDeleteRuleSurface(r PermissionRule, scopes []PermissionScope) *deleteRuleSurface {
@@ -359,8 +375,8 @@ func newDeleteRuleSurface(r PermissionRule, scopes []PermissionScope) *deleteRul
 			cli = true
 			continue
 		}
-		if i := slices.IndexFunc(scopes, func(s PermissionScope) bool { return s.Scope == scope }); i >= 0 {
-			from = append(from, "From "+sanitizeLabel(homePath(scopes[i].Path)))
+		if line := fromFile(scope, scopes); line != "" {
+			from = append(from, line)
 		}
 	}
 	if cli {
@@ -387,4 +403,136 @@ func (s *deleteRuleSurface) view(width, _ int) string {
 		wrapText(s.prompt, inner) + "\n\n" +
 		strings.TrimSuffix(s.optionsView(inner), "\n")
 	return "\n" + dangerBoxStyle.Width(width).Render(box) + "\n\n" + dimStyle.Render(choiceHint)
+}
+
+const workspaceHead = "pw code can read, search and edit files in these directories without asking."
+
+// workspaceTab lists the working directory, then each directory added to it and a row that adds one; enter on an added one asks to remove it.
+type workspaceTab struct {
+	picker
+	ctx     context.Context
+	svc     DirectoryService
+	cwd     string
+	dirs    []AddedDirectory
+	scopes  []PermissionScope
+	loadErr error
+	height  int // from the last render, which keys and clicks measure against
+}
+
+func (*workspaceTab) title() string { return "Workspace" }
+
+func (t *workspaceTab) hint() string {
+	if _, adding := t.current(); !adding {
+		return "↑/↓ move · enter remove · esc close"
+	}
+	return "↑/↓ move · enter add · esc close"
+}
+
+func (t *workspaceTab) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
+	if msg, ok := msg.(tea.KeyPressMsg); ok {
+		switch t.navigate(msg, pickerNav{budget: t.rowBudget()}) {
+		case pickerActivate:
+			return t.activate(), nil
+		case pickerDismiss:
+			return surfaceResult{close: true}, nil
+		}
+	}
+	return surfaceResult{}, nil
+}
+
+func (t *workspaceTab) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, bool) {
+	clicked, took := t.listMouse(msg, row, t.listTop(), t.rowBudget())
+	if clicked {
+		return t.activate(), nil, true
+	}
+	return surfaceResult{}, nil, took
+}
+
+// setDirs takes the directories from a read; a failed read keeps the ones it had.
+func (t *workspaceTab) setDirs(got PermissionRules, err error) {
+	t.loadErr = err
+	if err == nil {
+		t.cwd, t.dirs, t.scopes = got.WorkingDirectory, got.Directories, got.Scopes
+	}
+	t.setRows(len(t.dirs)+1, func(int) string { return "" })
+}
+
+// current is the added directory under the cursor, or adding for the row after them.
+func (t *workspaceTab) current() (d AddedDirectory, adding bool) {
+	if t.cursor >= 0 && t.cursor < len(t.dirs) {
+		return t.dirs[t.cursor], false
+	}
+	return AddedDirectory{}, true
+}
+
+func (t *workspaceTab) activate() surfaceResult {
+	if d, adding := t.current(); !adding {
+		return surfaceResult{push: newRemoveDirSurface(d, t.scopes)}
+	}
+	return surfaceResult{push: newAddDirSurface(t.ctx, t.svc)}
+}
+
+// listTop is the rows above the list: the description, a blank row and the working directory.
+func (t *workspaceTab) listTop() int {
+	if t.cwd == "" {
+		return 2
+	}
+	return 3
+}
+
+func (t *workspaceTab) rowBudget() int {
+	budget := t.height - t.listTop()
+	if len(t.rows) > budget {
+		budget -= 2
+	}
+	return max(budget, 3)
+}
+
+func (t *workspaceTab) body(width, height int) string {
+	t.height = height
+	head := dimStyle.Render(workspaceHead)
+	if t.loadErr != nil {
+		head = warnStyle.Render("Couldn't load the directories: " + t.loadErr.Error())
+	}
+	var b strings.Builder
+	b.WriteString(truncateLine(head, width) + "\n\n")
+	if t.cwd != "" {
+		b.WriteString(oneLine(listRow(sanitizeLabel(t.cwd), false)+"  "+dimStyle.Render("(Original working directory)"), width) + "\n")
+	}
+	b.WriteString(listView(&t.picker, t.rowBudget(), width, "", t.row, nil))
+	return b.String()
+}
+
+func (t *workspaceTab) row(i int, selected bool) string {
+	if i == len(t.dirs) {
+		return listRow("Add directory…", selected)
+	}
+	d := t.dirs[i]
+	return listRow(sanitizeLabel(d.Path), selected) + "  " + dimStyle.Render(dirScopeNames(d.Scopes))
+}
+
+// dirScopeNames are the settings files listing an added directory; none means it lasts this session only.
+func dirScopeNames(scopes []string) string {
+	if len(scopes) == 0 {
+		return "this session"
+	}
+	return scopeNames(scopes)
+}
+
+// newRemoveDirSurface asks before an added directory closes for the session and leaves every settings file listing it.
+func newRemoveDirSurface(d AddedDirectory, scopes []PermissionScope) *deleteRuleSurface {
+	var from []string
+	for _, scope := range d.Scopes {
+		if line := fromFile(scope, scopes); line != "" {
+			from = append(from, line)
+		}
+	}
+	return &deleteRuleSurface{
+		title:   "Remove directory from workspace?",
+		subject: sanitizeLabel(d.Path),
+		prompt:  "pw code will no longer have access to files in this directory.",
+		options: []choiceOption{{label: "Yes", intent: ruleChangeMsg{args: "remove dir " + quotedPath(d.Path)}}, {label: "No"}},
+		cursor:  1,
+		from:    from,
+	}
 }

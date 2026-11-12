@@ -160,6 +160,7 @@
     "goalUsageLimit": "사용량 한도에 도달했습니다. 목표는 {time}에 다시 확인합니다.",
     "goalActive": "목표 진행 중",
     "goalPaused": "목표 일시 중지됨",
+    "addedDirectory": "추가된 작업 디렉터리: {path}",
     "checkingGoal": "목표 확인 중",
     "compacted": "압축됨",
     "compactedAutomatically": "✻ 대화를 압축했습니다",

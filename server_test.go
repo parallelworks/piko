@@ -343,8 +343,8 @@ func TestRemoteApprovalAnswerKeepsNoStandingGrant(t *testing.T) {
 	if resp.StatusCode >= 300 {
 		t.Fatalf("answer approval: %d", resp.StatusCode)
 	}
-	if answer := <-got; !answer.Allowed || answer.AllowDir || answer.AllowRules != nil {
-		t.Fatalf("a remote answer must keep the allow and drop both remember flags, got %+v", answer)
+	if answer := <-got; !answer.Allowed || !answer.AllowDir || answer.AllowRules != nil {
+		t.Fatalf("a remote answer must keep the allow and the session's directory grant but drop the saved rules, got %+v", answer)
 	}
 }
 

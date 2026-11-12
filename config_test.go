@@ -771,7 +771,7 @@ func TestUnenforcedPermissionKeysAreReported(t *testing.T) {
 			messages = append(messages, w.Message)
 		}
 	}
-	want := []string{"permissions.ask is not enforced yet; only permissions.allow and permissions.deny are read"}
+	want := []string{"permissions.ask is not enforced yet; only permissions.allow, permissions.deny and permissions.additionalDirectories are read"}
 	if !slices.Equal(messages, want) {
 		t.Errorf("warnings = %q, want %q", messages, want)
 	}
@@ -814,7 +814,7 @@ func TestRemoveAllowRuleMatchesSanitizedText(t *testing.T) {
 	isolatedHome(t)
 	noSaveErr(t, settings.UpdateCodeRules("allow", func([]string) []string { return []string{"Bash(ls:*)\u200b", "Bash(cat:*)"} }))
 
-	if err := updateSavedRules(t.Context(), t.TempDir(), permissions.SourceUser, permissions.KindAllow, removeRule("Bash(ls:*)")); err != nil {
+	if err := updateSavedRules(t.Context(), t.TempDir(), permissions.SourceUser, string(permissions.KindAllow), removeRule("Bash(ls:*)")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1071,7 +1071,7 @@ func TestAnUnwrittenLocalRuleIgnoresNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			home, ws := gitWorkspace(t)
 			setup(t, ws)
-			if err := updateSavedRules(t.Context(), ws, permissions.SourceLocal, permissions.KindAllow, func(rules []string) []string {
+			if err := updateSavedRules(t.Context(), ws, permissions.SourceLocal, string(permissions.KindAllow), func(rules []string) []string {
 				return append(rules, "Bash(ls:*)")
 			}); err == nil {
 				t.Fatal("the save went through")
@@ -1094,7 +1094,7 @@ func TestALocalSettingsFileIsIgnoredWhenTheSaveFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := updateSavedRules(t.Context(), ws, permissions.SourceLocal, permissions.KindAllow, func(rules []string) []string {
+	if err := updateSavedRules(t.Context(), ws, permissions.SourceLocal, string(permissions.KindAllow), func(rules []string) []string {
 		return append(rules, "Bash(ls:*)")
 	}); err == nil {
 		t.Fatal("a rule saved into a local settings file that does not parse went through")
@@ -1115,7 +1115,7 @@ func TestALocalRuleWrittenBeforeAFailedTrustSaveIsIgnored(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := updateSavedRules(t.Context(), ws, permissions.SourceLocal, permissions.KindAllow, func(rules []string) []string {
+	if err := updateSavedRules(t.Context(), ws, permissions.SourceLocal, string(permissions.KindAllow), func(rules []string) []string {
 		return append(rules, "Bash(ls:*)")
 	}); err == nil {
 		t.Fatal("the trust save over a code.json that does not parse went through")
@@ -1133,7 +1133,7 @@ func TestALocalRuleAlreadySavedIsStillIgnored(t *testing.T) {
 	home, ws := gitWorkspace(t)
 	writeJSON(t, filepath.Join(ws, ".agents", "settings.local.json"), map[string]any{"permissions": map[string]any{"allow": []string{"Bash(ls:*)"}}})
 
-	if err := updateSavedRules(t.Context(), ws, permissions.SourceLocal, permissions.KindAllow, func(rules []string) []string {
+	if err := updateSavedRules(t.Context(), ws, permissions.SourceLocal, string(permissions.KindAllow), func(rules []string) []string {
 		if !slices.Contains(rules, "Bash(ls:*)") {
 			rules = append(rules, "Bash(ls:*)")
 		}

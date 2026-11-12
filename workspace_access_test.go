@@ -61,7 +61,7 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 		return authorized(w.authorize(t.Context(), "WriteFile", nil, path, accessWrite))
 	}
 
-	t.Run("remote turn prompts despite grants and bypass", func(t *testing.T) {
+	t.Run("remote turn uses added directories but prompts despite bypass", func(t *testing.T) {
 		e := permissions.NewEngine(permissions.ModeBypass, nil)
 		e.SetRemoteTurn(true)
 		prompts := 0
@@ -70,15 +70,27 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 			return ConfirmResult{Allowed: true}
 		}, outside)
 		w.write.add(outside, true)
-		if deny, ok := read(w); !ok || prompts != 1 {
-			t.Fatalf("remote read = %v %q after %d prompts, want a prompt", ok, deny, prompts)
+		if deny, ok := read(w); !ok || prompts != 0 {
+			t.Fatalf("remote read in an added directory = %v %q after %d prompts, want no prompt", ok, deny, prompts)
 		}
-		if deny, ok := write(w); !ok || prompts != 2 {
-			t.Fatalf("remote write = %v %q after %d prompts, want a prompt", ok, deny, prompts)
+		if deny, ok := write(w); !ok || prompts != 0 {
+			t.Fatalf("remote write in an added directory = %v %q after %d prompts, want no prompt", ok, deny, prompts)
+		}
+		elsewhere := filepath.Join(canonicalizePath(t.TempDir()), "x.txt")
+		if deny, ok := authorized(w.authorize(t.Context(), "ReadFile", nil, elsewhere, accessRead)); !ok || prompts != 1 {
+			t.Fatalf("remote read elsewhere = %v %q after %d prompts, want a prompt despite bypass", ok, deny, prompts)
 		}
 		w.confirm = nil
+		if deny, ok := authorized(w.authorize(t.Context(), "ReadFile", nil, elsewhere, accessRead)); ok || !strings.Contains(deny, "cannot prompt") {
+			t.Fatalf("remote read elsewhere without confirm = %v %q", ok, deny)
+		}
+	})
+	t.Run("remote turn ignores a path-scoped allow rule", func(t *testing.T) {
+		e := permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"ReadFile(" + outside + "/**)"}))
+		e.SetRemoteTurn(true)
+		w := testAccess(e, nil)
 		if deny, ok := read(w); ok || !strings.Contains(deny, "cannot prompt") {
-			t.Fatalf("remote read without confirm = %v %q", ok, deny)
+			t.Fatalf("remote read on a saved rule = %v %q, want it withheld", ok, deny)
 		}
 	})
 	t.Run("remote turn under a bypass ceiling skips the prompt", func(t *testing.T) {

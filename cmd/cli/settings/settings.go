@@ -1011,6 +1011,8 @@ func SaveCodeAutoCompactWindow(n int64) error {
 type PermissionSettings struct {
 	Allow []string `json:"allow,omitempty"`
 	Deny  []string `json:"deny,omitempty"`
+	// AdditionalDirectories open to the file tools as --add-dir does; /add-dir's remember saves here.
+	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
 	// Ask is not enforced yet; raw so a copied block round-trips a save untouched.
 	Ask json.RawMessage `json:"ask,omitempty"`
 }
@@ -1053,11 +1055,17 @@ func (c *CodeSettings) rules(key string) *[]string {
 }
 
 func (p *PermissionSettings) list(key string) *[]string {
-	if key == "deny" {
+	switch key {
+	case "deny":
 		return &p.Deny
+	case AdditionalDirectoriesKey:
+		return &p.AdditionalDirectories
 	}
 	return &p.Allow
 }
+
+// AdditionalDirectoriesKey names permissions.additionalDirectories for Rules and the rule savers.
+const AdditionalDirectoriesKey = "additionalDirectories"
 
 // UpdateCodeRules applies mutate to the saved rules under permissions.<key> with the settings lock held, saving only a change.
 func UpdateCodeRules(key string, mutate func([]string) []string) error {

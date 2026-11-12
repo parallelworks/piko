@@ -94,7 +94,7 @@ func (a *Agent) promptSuffix() string {
 			b.WriteString(entry.prompt)
 		}
 	}
-	suffix := a.worktreePrompt() + a.systemPromptSuffix
+	suffix := a.worktreePrompt() + a.addedDirsPrompt() + a.systemPromptSuffix
 	if b.Len() == 0 {
 		return suffix
 	}

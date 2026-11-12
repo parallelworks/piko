@@ -1,0 +1,24 @@
+pw code                                                                         
+                                                                                
+> add error handling to the config loader                                       
+                                                                                
+● I'll guard the parse and return the error.                                    
+                                                                                
+● Update(config.go)                                                             
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ Remove directory from workspace?                                         │
+  │                                                                          │
+  │   /home/me/notes                                                         │
+  │   From /ws/core/.agents/settings.json                                    │
+  │   From /ws/core/.agents/settings.local.json                              │
+  │                                                                          │
+  │ pw code will no longer have access to files in this directory.           │
+  │                                                                          │
+  │   1. Yes                                                                 │
+  │ ❯ 2. No                                                                  │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+  ↑/↓ choose · enter select · esc back
+  me:test/model

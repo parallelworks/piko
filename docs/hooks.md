@@ -148,7 +148,7 @@ events parse and list but never fire yet — the feature they depend on does not
 | `TaskCompleted` | A task is completed | | | **dormant** — needs a task system |
 | `ConfigChange` | Settings change mid-session | `source` | | active |
 | `CwdChanged` | The working directory changes | | | **dormant** — the workspace is fixed for a run |
-| `DirectoryAdded` | A directory is added to the workspace mid-session | | | **dormant** — extra directories are fixed at launch (`--add-dir`) |
+| `DirectoryAdded` | `/add-dir` adds a working directory mid-session (payload: `directory`, `source`) | `source` | | active |
 | `FileChanged` | pw code edits a workspace file | `file_path` | | active |
 | `InstructionsLoaded` | Instruction files are loaded | `file_path` | | active |
 | `WorktreeCreate` | A git worktree is created | | | **dormant** — needs worktree isolation |
@@ -158,8 +158,8 @@ events parse and list but never fire yet — the feature they depend on does not
 | `Elicitation` | An MCP server requests user input | `server` | | **dormant** — needs MCP elicitation |
 | `ElicitationResult` | An MCP elicitation request resolves | `server` | | **dormant** — needs MCP elicitation |
 
-Ten events are dormant: `Setup`, `TeammateIdle`, `TaskCreated`, `TaskCompleted`, `CwdChanged`,
-`DirectoryAdded`, `WorktreeCreate`, `WorktreeRemove`, `Elicitation`, and `ElicitationResult`.
+Nine events are dormant: `Setup`, `TeammateIdle`, `TaskCreated`, `TaskCompleted`, `CwdChanged`,
+`WorktreeCreate`, `WorktreeRemove`, `Elicitation`, and `ElicitationResult`.
 This list matches Claude Code's event registry exactly. Configuring a dormant event warns at
 startup so a guard that can never fire is never silently mistaken for an armed one.
 

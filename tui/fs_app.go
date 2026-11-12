@@ -441,6 +441,28 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.rebuild()
 		return m, nil
 
+	case dirCheckedMsg:
+		if msg.from == nil {
+			return m.askToAddDir(msg)
+		}
+		if !m.host.isOpen(msg.from) {
+			return m, nil
+		}
+		res := msg.from.land(msg)
+		m.host.apply(msg.from, res)
+		return m.applySurfaceResult(res, nil)
+
+	case addDirMsg:
+		return m, runCommandCmd(m.ctx, m.agent, "add-dir", msg.args, func(result string, err error) tea.Msg {
+			return dirAddedMsg{result: result, err: err}
+		})
+
+	case dirAddedMsg:
+		if msg.err != nil {
+			return m.update(noticeMsg{text: "Could not add the directory: " + msg.err.Error(), style: errorStyle})
+		}
+		return m.update(noticeMsg{text: msg.result, style: dimStyle})
+
 	case approveResultMsg:
 		if msg.err != nil {
 			m.addNotice("Could not approve: "+msg.err.Error(), errorStyle)
@@ -2443,6 +2465,7 @@ var midTurnSlashCommands = map[string]bool{
 	"rename":      true,
 	"hooks":       true,
 	"permissions": true,
+	"add-dir":     true,
 	"model":       true,
 	"effort":      true,
 	"allocation":  true,
@@ -2829,8 +2852,26 @@ func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 		e := newEffortSurface(m.agent, m.reduceMotion)
 		m.openSurface(e)
 		return m, e.armWave(), true
+	case name == "add-dir" && strings.TrimSpace(args) == "":
+		m.openSurface(newAddDirSurface(m.ctx, m.agent))
+		return m, nil, true
+	// --remember already says what to do with the directory, so only a bare path asks.
+	case name == "add-dir" && !rememberArgs(args):
+		return m, checkDirectoryCmd(m.ctx, m.agent, args, dirCheckedMsg{}), true
 	}
 	return m, nil, false
+}
+
+// askToAddDir confirms the directory /add-dir <path> resolved to, or says why it can't be added.
+func (m FSModel) askToAddDir(msg dirCheckedMsg) (tea.Model, tea.Cmd) {
+	switch {
+	case msg.err != nil:
+		return m.update(noticeMsg{text: "Could not check the directory: " + msg.err.Error(), style: errorStyle})
+	case msg.check.Problem != "":
+		return m.update(noticeMsg{text: msg.check.Problem, style: errorStyle})
+	}
+	m.openSurface(newAddDirChoice(msg.check.Path))
+	return m, nil
 }
 
 func stillWorking(s *agentSession) string {

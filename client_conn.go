@@ -385,6 +385,12 @@ func (c *daemonConn) permissionRules(ctx context.Context, id string) (serverapi.
 	return out, err
 }
 
+func (c *daemonConn) checkDirectory(ctx context.Context, id, path string) (serverapi.DirectoryCheck, error) {
+	var out serverapi.DirectoryCheck
+	err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/directories/check", serverapi.DirectoryCheckRequest{Path: path}, &out)
+	return out, err
+}
+
 func (c *daemonConn) approveReviewDenial(ctx context.Context, id, denialID string) error {
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/review-denials/"+url.PathEscape(denialID)+"/approve", nil, nil)
 }

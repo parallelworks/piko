@@ -50,6 +50,11 @@ type approveDenialInput struct {
 	DenialId   string `path:"denialId"`
 	RemoteUser string `header:"X-PW-User"`
 }
+type directoryCheckInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.DirectoryCheckRequest
+}
 type rewindInput struct {
 	Id         string `path:"id"`
 	RemoteUser string `header:"X-PW-User"`
@@ -267,6 +272,18 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		return &struct{ Body serverapi.PermissionRules }{Body: permissionRules(ls.agent)}, nil
 	})
 
+	huma.Post(api, "/v1/sessions/{id}/directories/check", func(ctx context.Context, input *directoryCheckInput) (*struct{ Body serverapi.DirectoryCheck }, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		dir, problem := ls.agent.CheckDirectory(input.Body.Path)
+		return &struct{ Body serverapi.DirectoryCheck }{Body: serverapi.DirectoryCheck{Path: dir, Problem: problem, Completions: ls.agent.DirectoryCompletions(input.Body.Path)}}, nil
+	})
+
 	huma.Post(api, "/v1/sessions/{id}/review-denials/{denialId}/approve", func(ctx context.Context, input *approveDenialInput) (*struct{}, error) {
 		ls, err := s.steeredSession(input.Id, input.RemoteUser != "")
 		if err != nil {
@@ -355,9 +372,10 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			}
 			return &commandOutput{Body: serverapi.CommandResponse{Output: out.Output}}, nil
 		}
-		// Standing grants persist past this session (always-allow rules, hook and
-		// skill trust); a remote origin keeps one-shot approvals only, matching
-		// how remote approval answers are stripped of allowDir.
+		// Standing grants persist past this session (always-allow rules, saved
+		// directories, hook and skill trust); a remote origin may grant for the
+		// session only, matching how remote approval answers are stripped of
+		// allowRules.
 		if remote && mutatesStandingGrants(name, input.Body.Args) {
 			return nil, problems.StandingGrant.Newf("/%s %s changes standing permissions and cannot run from a remote origin", name, input.Body.Args)
 		}
@@ -886,6 +904,9 @@ func mutatesStandingGrants(name, args string) bool {
 	case "permissions":
 		// Only the bare listing reads; whatever verb a later rule kind adds must not slip past.
 		return verb != ""
+	case "add-dir":
+		// A directory added for the session is open to remote turns too; saving it outlasts the session.
+		return verb == "--remember"
 	case "hooks":
 		return verb == "trust"
 	case "skills":

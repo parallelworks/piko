@@ -310,6 +310,7 @@ type handedOverSession struct {
 	RemoteControl bool              `json:"remoteControl,omitempty"`
 	TerminalEnv   map[string]string `json:"terminalEnv,omitempty"`
 	SelfWake      *selfPacedWake    `json:"selfWake,omitempty"`
+	AddDirs       []string          `json:"addDirs,omitempty"`
 }
 
 func handedOver(record unloadedSession) handedOverSession {
@@ -320,6 +321,7 @@ func handedOver(record unloadedSession) handedOverSession {
 		RemoteControl: record.remoteControl,
 		TerminalEnv:   record.terminalEnv,
 		SelfWake:      record.selfWake,
+		AddDirs:       record.addDirs,
 	}
 }
 
@@ -377,6 +379,7 @@ func (s *appServer) handleHandoffRecord(w http.ResponseWriter, r *http.Request) 
 		remoteControl: in.RemoteControl,
 		terminalEnv:   in.TerminalEnv,
 		selfWake:      in.SelfWake,
+		addDirs:       in.AddDirs,
 	})
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -247,11 +247,12 @@ function approvalSubject(req: PwCodeApprovalRequest): ApprovalSubject {
 }
 
 export function approvalToPart(req: PwCodeApprovalRequest): ApprovalPart {
+  const subject = req.kind === 'confirm' ? approvalSubject(req) : undefined
   return {
     kind: 'approval',
     id: req.id,
     approvalKind: req.kind,
-    ...(req.kind === 'confirm' ? { subject: approvalSubject(req) } : {}),
+    ...(subject !== undefined ? { subject } : {}),
     ...(req.tool !== undefined ? { toolName: req.tool } : {}),
     ...(req.command !== undefined ? { command: req.command } : {}),
     ...(req.reason !== undefined ? { reason: req.reason } : {}),
@@ -261,8 +262,7 @@ export function approvalToPart(req: PwCodeApprovalRequest): ApprovalPart {
     ...(req.kind === 'ask' ? { questions: askQuestions(req.questions) } : {}),
     ...(req.callId !== undefined ? { toolCallId: req.callId } : {}),
     ...(req.plan !== undefined ? { plan: req.plan } : {}),
-    // The daemon clears AllowDir for answers arriving over the tunnel.
-    canAllowDirectory: false,
+    canAllowDirectory: subject === 'path',
   }
 }
 
@@ -293,6 +293,7 @@ export function approvalAnswerBody(
   if (answer.kind === 'confirm') {
     return {
       allowed: answer.allowed,
+      ...(answer.allowed && answer.allowDir ? { allowDir: true } : {}),
       ...(answer.denyMessage !== undefined
         ? { denyMessage: answer.denyMessage }
         : {}),

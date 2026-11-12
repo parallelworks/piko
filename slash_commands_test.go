@@ -1339,7 +1339,8 @@ func TestHandlePermissionsDenyRules(t *testing.T) {
 	out, _ := handlePermissions(t.Context(), agent, "")
 	want := "Allow rules from " + userLabel + ":\n\n   1. Bash(ls *)\n\n" +
 		"Allow rules from this session (--allowedTools):\n\n   2. Bash(git status:*)\n\n" +
-		"Deny rules from " + userLabel + ":\n\n   1. Bash(rm *)\n   2. WebFetch\n\n" + permissionsUsage
+		"Deny rules from " + userLabel + ":\n\n   1. Bash(rm *)\n   2. WebFetch\n\n" +
+		"Working directory: " + agent.cwd() + "\nNo additional working directories.\n\n" + permissionsUsage
 	if out != want {
 		t.Errorf("listing =\n%s\nwant\n%s", out, want)
 	}
@@ -1412,6 +1413,10 @@ func TestMutatesStandingGrants(t *testing.T) {
 		{"permissions", "bypass", true},
 		{"skills", "", false},
 		{"hooks", "trust", true},
+		{"add-dir", "", false},
+		{"add-dir", "/data/shared", false},
+		{"add-dir", "--remember /data/shared", true},
+		{"permissions", "remove dir 1", true},
 	} {
 		if got := mutatesStandingGrants(c.name, c.args); got != c.want {
 			t.Errorf("mutatesStandingGrants(%q, %q) = %v, want %v", c.name, c.args, got, c.want)

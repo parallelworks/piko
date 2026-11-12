@@ -592,13 +592,13 @@ func (s *appServer) registerRoutes(api huma.API) {
 		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
 			return nil, mapSessionErr(err)
 		}
-		// AllowDir and AllowRules outlive this approval; a remote answer keeps the one-shot
-		// allow but neither, as the engine withholds the saved allowlist from remote turns.
+		// AllowRules outlive the session; a remote answer keeps the allow and a
+		// directory grant for the session, as the engine withholds the saved
+		// allowlist from remote turns.
 		input.Body.AnsweredBy = input.RemoteUser
 		// An unattended answer records no decision, so only a local client may give one.
 		input.Body.Unattended = input.Unattended && input.RemoteUser == ""
 		if input.RemoteUser != "" {
-			input.Body.AllowDir = false
 			input.Body.AllowRules = nil
 			// A plan approval names the mode the session leaves plan mode into;
 			// a remote answer cannot pick one past the ceiling.
@@ -951,6 +951,7 @@ func (s *appServer) sessionDetailWith(id string, withHistory bool) (*serverapi.S
 		reply := ls.reply
 		ls.mu.Unlock()
 		detail.Goal = ls.agent.GoalStatus()
+		detail.AddDirs = ls.agent.AddedDirs()
 		if withHistory {
 			var history []serverapi.HistoryItem
 			skip := 0

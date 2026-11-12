@@ -364,9 +364,15 @@ type SkillsService interface {
 	SkillsStatus() (SkillsStatus, error)
 }
 
-// PermissionsService is the part of AgentRunner the Permissions panel reads its rules from.
+// PermissionsService is the part of AgentRunner the Permissions panel reads its rules from, and adds directories through.
 type PermissionsService interface {
 	PermissionRules() (serverapi.PermissionRules, error)
+	DirectoryService
+}
+
+// DirectoryService is the part of AgentRunner /add-dir's dialogs check a typed directory with, on the daemon's filesystem.
+type DirectoryService interface {
+	CheckDirectory(ctx context.Context, path string) (serverapi.DirectoryCheck, error)
 }
 
 // DiffService is the part of AgentRunner the /diff panel reads.

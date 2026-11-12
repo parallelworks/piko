@@ -87,7 +87,7 @@ var Specs = []EventSpec{
 	{Name: TaskCompleted, Description: "When a task is completed", Dormant: true, DormantNote: "fires when pw code gains a task system"},
 	{Name: ConfigChange, Description: "When settings change mid-session", MatcherField: "source"},
 	{Name: CwdChanged, Description: "When the working directory changes", Dormant: true, DormantNote: "a cd in pw code's Bash doesn't carry over to the next call"},
-	{Name: DirectoryAdded, Description: "When a directory is added to the workspace mid-session", Dormant: true, DormantNote: "extra directories are fixed at launch via --add-dir"},
+	{Name: DirectoryAdded, Description: "When /add-dir adds a working directory mid-session", MatcherField: "source"},
 	{Name: FileChanged, Description: "When pw code edits a workspace file", MatcherField: "file_path"},
 	{Name: InstructionsLoaded, Description: "When instruction files are loaded", MatcherField: "file_path"},
 	{Name: WorktreeCreate, Description: "When a worktree is created, in place of git"},

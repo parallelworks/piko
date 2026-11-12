@@ -95,6 +95,9 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 	if notice := a.drainModeNotice(); notice != "" {
 		injected = append(injected, systemReminder(notice))
 	}
+	if notice := a.drainDirNotice(); notice != "" {
+		injected = append(injected, systemReminder(notice))
+	}
 	prepared.message = parallelworks.ChatMessage{Role: "user", Content: multimodalContent(expanded, images, injected...)}
 	if a.parentRoot == nil {
 		markMessageId(&prepared.message)

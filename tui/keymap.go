@@ -238,6 +238,15 @@ var choiceKeys = choiceKeyMap{
 	pick: key.NewBinding(key.WithKeys("1", "2", "3")),
 }
 
+// addDirKeyMap holds the add-directory dialog's keys on top of the shared picker's.
+type addDirKeyMap struct {
+	complete key.Binding
+}
+
+var addDirKeys = addDirKeyMap{
+	complete: key.NewBinding(key.WithKeys("tab")),
+}
+
 // sessionPickerKeyMap holds the resume picker's keys on top of the shared picker's.
 type sessionPickerKeyMap struct {
 	density  key.Binding

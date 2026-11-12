@@ -59,6 +59,11 @@ func (c *childRunner) PermissionRules() (serverapi.PermissionRules, error) {
 	return c.root.PermissionRules()
 }
 
+// CheckDirectory is the root's, whose session /add-dir opens a directory to.
+func (c *childRunner) CheckDirectory(ctx context.Context, path string) (serverapi.DirectoryCheck, error) {
+	return c.root.CheckDirectory(ctx, path)
+}
+
 func (c *childRunner) ConversationHistory() []serverapi.HistoryItem {
 	items, err := c.root.conn.subagentHistory(c.root.ctx, c.root.currentSession(), c.subId)
 	if err != nil {

@@ -182,6 +182,10 @@ func FileChangedInput(filePath, changeType, toolName string) Input {
 	}}
 }
 
+func DirectoryAddedInput(directory, source string) Input {
+	return Input{MatchValue: source, Fields: map[string]any{"directory": directory, "source": source}}
+}
+
 func WorktreeCreateInput(name string) Input {
 	return Input{Fields: map[string]any{"name": name}}
 }

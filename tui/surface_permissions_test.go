@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -26,6 +27,11 @@ func testPermissionRules() serverapi.PermissionRules {
 			{Scope: "user", Path: "/home/me/.config/pw/code.json"},
 			{Scope: "project", Path: "/ws/core/.agents/settings.json"},
 			{Scope: "local", Path: "/ws/core/.agents/settings.local.json"},
+		},
+		WorkingDirectory: "/ws/core",
+		Directories: []AddedDirectory{
+			{Path: "/data/shared"},
+			{Path: "/home/me/notes", Scopes: []string{"project", "local"}},
 		},
 	}
 }
@@ -155,7 +161,7 @@ func TestPermissionsDeleteAsksWithNoAsTheDefault(t *testing.T) {
 }
 
 func TestPermissionsAllowClickOpensTheRowsAction(t *testing.T) {
-	tab := newPermissionsSurface(&stubAgent{permissionRules: testPermissionRules()}, nil, true).tabs[permissionsAllow].(*ruleTab)
+	tab := newPermissionsSurface(t.Context(), &stubAgent{permissionRules: testPermissionRules()}, nil, true).tabs[permissionsAllow].(*ruleTab)
 	tab.body(80, 12)
 	firstRow := 1 + searchListTop()
 	res, _, took := tab.mouse(tea.MouseClickMsg{Button: tea.MouseLeft}, firstRow+1)
@@ -196,9 +202,13 @@ func (unreadableRules) PermissionRules() (serverapi.PermissionRules, error) {
 	return serverapi.PermissionRules{}, errors.New("daemon gone")
 }
 
+func (unreadableRules) CheckDirectory(context.Context, string) (serverapi.DirectoryCheck, error) {
+	return serverapi.DirectoryCheck{}, errors.New("daemon gone")
+}
+
 // With no settings files to offer, the scope choice would have no options to pick from.
 func TestPermissionsAddRowWaitsForTheRulesToLoad(t *testing.T) {
-	tab := newPermissionsSurface(unreadableRules{}, nil, true).tabs[permissionsAllow].(*ruleTab)
+	tab := newPermissionsSurface(t.Context(), unreadableRules{}, nil, true).tabs[permissionsAllow].(*ruleTab)
 	if res := tab.activate(); res.push != nil {
 		t.Errorf("enter on the add row with no rules loaded pushed %T", res.push)
 	}
@@ -268,10 +278,112 @@ func TestPermissionsPanelFitsNarrowTerminals(t *testing.T) {
 			{Id: "1", Action: "git push --force origin main", Rationale: "Overwrites the remote branch's history."},
 		}}
 		m := submitFS(t, sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), width, 24), "/permissions")
-		for range 3 {
+		for range 4 {
 			p := requireSurface[*permissionsSurface](t, m)
-			requireOnScreen(t, m, append([]string{"Recently denied", "Allow", "Deny"}, strings.Fields(p.tabs[p.active].hint())...)...)
+			requireOnScreen(t, m, append([]string{"Recently denied", "Allow", "Deny", "Workspace"}, strings.Fields(p.tabs[p.active].hint())...)...)
 			m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
 		}
+	}
+}
+
+// workspaceFS is the Permissions panel on its Workspace tab.
+func workspaceFS(t *testing.T, stub *stubAgent) FSModel {
+	t.Helper()
+	m := fsKey(t, permissionsFS(t, stub), tea.KeyPressMsg{Code: tea.KeyTab})
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
+	if p := requireSurface[*permissionsSurface](t, m); p.active != permissionsWorkspace {
+		t.Fatalf("tab moved to %d, want Workspace", p.active)
+	}
+	return m
+}
+
+func TestPermissionsWorkspaceListsTheDirectories(t *testing.T) {
+	m := workspaceFS(t, &stubAgent{mode: "accept-edits", permissionRules: testPermissionRules()})
+	body := ansi.Strip(requireSurface[*permissionsSurface](t, m).tabs[permissionsWorkspace].body(80, 12))
+	want := []string{
+		"pw code can read, search and edit files in these directories without asking.",
+		"",
+		"  /ws/core  (Original working directory)",
+		pickerPointer + "/data/shared  this session",
+		"  /home/me/notes  project · local",
+		"  Add directory…",
+	}
+	if got := strings.Split(strings.TrimSuffix(body, "\n"), "\n"); !slices.Equal(got, want) {
+		t.Errorf("Workspace reads\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestPermissionsWorkspaceRemoveAsksWithNoAsTheDefault(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", permissionRules: testPermissionRules(), slashResult: "Removed directory /home/me/notes from workspace"}
+	m := fsKey(t, workspaceFS(t, stub), tea.KeyPressMsg{Code: tea.KeyDown})
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	c := requireSurface[*deleteRuleSurface](t, m)
+	if c.title != "Remove directory from workspace?" || c.subject != "/home/me/notes" || c.cursor != 1 {
+		t.Errorf("the confirm asks %q about %q with option %d focused", c.title, c.subject, c.cursor+1)
+	}
+	if want := []string{"From /ws/core/.agents/settings.json", "From /ws/core/.agents/settings.local.json"}; !slices.Equal(c.from, want) {
+		t.Errorf("the confirm names %q, want %q", c.from, want)
+	}
+
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	requireSurface[*permissionsSurface](t, m)
+	if len(stub.slashCalls) != 0 {
+		t.Fatalf("enter on the default ran %q, want nothing removed", stub.slashCalls)
+	}
+
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	stub.permissionRules.Directories = stub.permissionRules.Directories[:1]
+	m = pressAddDir(t, m, tea.KeyPressMsg{Code: '1', Text: "1"})
+	if want := []string{"permissions remove dir /home/me/notes"}; !slices.Equal(stub.slashCalls, want) {
+		t.Errorf("ran %q, want %q", stub.slashCalls, want)
+	}
+	p := requireSurface[*permissionsSurface](t, m)
+	if body := ansi.Strip(p.tabs[permissionsWorkspace].body(80, 12)); strings.Contains(body, "/home/me/notes") {
+		t.Errorf("Workspace didn't read the directories again:\n%s", body)
+	}
+	if !transcriptHas(m.cur().items, "Removed directory /home/me/notes from workspace") {
+		t.Error("the answer isn't left as a notice")
+	}
+}
+
+func TestPermissionsWorkspaceAddsADirectory(t *testing.T) {
+	stub := &stubAgent{
+		mode: "accept-edits", permissionRules: testPermissionRules(),
+		dirChecks:   map[string]serverapi.DirectoryCheck{"/data/new": {Path: "/data/new"}},
+		slashResult: "Added /data/new as a working directory for this session · /permissions to manage",
+	}
+	m := fsKey(t, workspaceFS(t, stub), tea.KeyPressMsg{Code: tea.KeyDown})
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	if hint := requireSurface[*permissionsSurface](t, m).tabs[permissionsWorkspace].hint(); !strings.Contains(hint, "enter add") {
+		t.Fatalf("hint on the last row = %q, want the add row's", hint)
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	requireSurface[*addDirSurface](t, m)
+
+	reads := stub.ruleReads
+	stub.permissionRules.Directories = append(stub.permissionRules.Directories, AddedDirectory{Path: "/data/new"})
+	m = pressAddDir(t, pasteAddDir(t, m, "/data/new"), tea.KeyPressMsg{Code: tea.KeyEnter})
+	if want := []string{"add-dir /data/new"}; !slices.Equal(stub.slashCalls, want) {
+		t.Errorf("ran %q, want %q", stub.slashCalls, want)
+	}
+	p := requireSurface[*permissionsSurface](t, m)
+	if body := ansi.Strip(p.tabs[permissionsWorkspace].body(80, 12)); stub.ruleReads != reads+1 || !strings.Contains(body, "/data/new  this session") {
+		t.Errorf("Workspace read the directories %d more times and reads:\n%s\nwant one read listing /data/new", stub.ruleReads-reads, body)
+	}
+}
+
+func TestPermissionsWorkspaceClickOpensTheRowsAction(t *testing.T) {
+	tab := newPermissionsSurface(t.Context(), &stubAgent{permissionRules: testPermissionRules()}, nil, true).tabs[permissionsWorkspace].(*workspaceTab)
+	tab.body(80, 12)
+	res, _, took := tab.mouse(tea.MouseClickMsg{Button: tea.MouseLeft}, 3)
+	if c, ok := res.push.(*deleteRuleSurface); !took || !ok || c.subject != "/data/shared" {
+		t.Errorf("a click on the first directory = %+v, want its remove confirm", res)
+	}
+	if res, _, _ = tab.mouse(tea.MouseClickMsg{Button: tea.MouseLeft}, 2); res.push != nil {
+		t.Errorf("a click on the working directory pushed %T", res.push)
+	}
+	res, _, _ = tab.mouse(tea.MouseClickMsg{Button: tea.MouseLeft}, 5)
+	if _, ok := res.push.(*addDirSurface); !ok {
+		t.Errorf("a click on the add row = %+v, want the add dialog", res)
 	}
 }

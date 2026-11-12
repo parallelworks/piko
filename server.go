@@ -209,6 +209,8 @@ type unloadedSession struct {
 	terminalEnv map[string]string
 	// selfWake is the session's self-paced loop, which only lives in memory.
 	selfWake *selfPacedWake
+	// addDirs holds what /add-dir opened, which no transcript records.
+	addDirs []string
 	// sessionEnded records that SessionEnd fired at unload (a panic drop, not an
 	// idle eviction), so re-adoption runs SessionStart again instead of
 	// suppressing it as an idle gap.
@@ -796,12 +798,20 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			return nil, aboveCeiling(mode)
 		}
 		mode = permissions.Clamp(mode, remoteCeiling())
-		// Both are standing grants — pre-approved commands and readable
-		// directories — the same class an approval's allowDir mints, which
-		// remote answers are already stripped of.
-		if len(req.AllowedTools) > 0 || len(req.AddDirs) > 0 {
-			return nil, problems.AboveRemoteCeiling.New("allowedTools and addDirs pre-approve access and cannot be set from a remote origin").WithCause(errRemoteAboveCeiling)
+		// Pre-approved commands are a standing grant, the class an approval's
+		// allowRules saves, which remote answers are stripped of. Added
+		// directories last the session only, as /add-dir's do.
+		if len(req.AllowedTools) > 0 {
+			return nil, problems.AboveRemoteCeiling.New("allowedTools pre-approves commands and cannot be set from a remote origin").WithCause(errRemoteAboveCeiling)
 		}
+	}
+	var prevDirs []string
+	if unloaded {
+		prevDirs = prev.addDirs
+	}
+	addDirs, err := sessionAddDirs(ws, req.AddDirs, prevDirs)
+	if err != nil {
+		return nil, err
 	}
 	for _, raw := range req.AllowedTools {
 		rules = append(rules, permissions.Rule{Raw: raw, Source: permissions.SourceCLI, Kind: permissions.KindAllow})
@@ -869,7 +879,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		Workspace:              ws,
 		Mode:                   mode,
 		Rules:                  rules,
-		AddDirs:                req.AddDirs,
+		AddDirs:                addDirs,
 		Notebook:               req.Notebook,
 		MainAgent:              req.Agent,
 		AgentsJSON:             req.AgentsJSON,
@@ -2292,6 +2302,7 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		PasteInlineMaxBytes:  agent.pasteInlineMaxBytes(),
 		PasteSessions:        true,
 		Worktree:             agent.WorktreeDir(),
+		AddDirs:              agent.AddedDirs(),
 	}
 }
 
@@ -3231,6 +3242,7 @@ func (ls *liveSession) unloadRecord() unloadedSession {
 		allocation:    ls.agent.Allocation(),
 		remoteControl: ls.agent.RemoteControl(),
 		terminalEnv:   ls.agent.terminalEnv.get(),
+		addDirs:       ls.agent.AddedDirs(),
 	}
 	if ls.schedules != nil {
 		_, record.selfWake = ls.schedules.list()

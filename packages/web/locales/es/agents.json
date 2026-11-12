@@ -160,6 +160,7 @@
     "goalUsageLimit": "Se alcanzó el límite de uso. El objetivo se vuelve a comprobar a las {time}.",
     "goalActive": "objetivo activo",
     "goalPaused": "objetivo en pausa",
+    "addedDirectory": "Directorio de trabajo añadido: {path}",
     "checkingGoal": "Comprobando el objetivo",
     "compacted": "Compactada",
     "compactedAutomatically": "✻ Conversación compactada",

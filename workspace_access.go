@@ -100,9 +100,9 @@ func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs js
 	if kind == accessRead && w.sessionFiles != nil && w.sessionFiles(path) {
 		return "", nil
 	}
-	// Standing grants and the allowlist are the local owner's authority and never pre-approve a remote origin; bypass does only up to the remote ceiling, as in Engine.Decide.
+	// Directories added to the session open to every turn; the saved allowlist is the local owner's authority and never pre-approves a remote origin, and bypass does only up to the remote ceiling, as in Engine.Decide.
 	remote := w.engine != nil && w.engine.RemoteTurn()
-	if !remote && w.allows(kind, path) {
+	if w.allows(kind, path) {
 		return "", nil
 	}
 	if w.engine != nil && !w.engine.PlanGated() {
@@ -133,10 +133,6 @@ func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs js
 	}
 	if w.confirm == nil {
 		return failClosed(target), nil
-	}
-	// A remote turn never touches the grant set: coalescing on it would re-admit the local grants withheld above.
-	if remote {
-		return "", w.prompt(ctx, tool, target, outsideFileConfirmReason)
 	}
 	set := w.set(kind)
 	root, _ := grantRoot(target)

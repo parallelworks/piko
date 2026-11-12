@@ -77,7 +77,7 @@ func claudeUnsupported(feature string) error {
 
 func claudeCommandSupported(name string) bool {
 	switch name {
-	case "claude-code", "help", "status", "recap", "diff", "version", "settings", "agents", "hooks", "mcp", "tasks", "skills", "cost", "usage", "context", "model", "effort", "permissions", "plan", "approve", "clear", "compact", "autocompact", "goal", "loop", "resume", "archive", "rename", "rewind", "fork", "subtask", "rc", "remote-control", "auth", "quit", "exit":
+	case "claude-code", "help", "status", "recap", "diff", "version", "settings", "agents", "hooks", "mcp", "tasks", "skills", "cost", "usage", "context", "model", "effort", "permissions", "add-dir", "plan", "approve", "clear", "compact", "autocompact", "goal", "loop", "resume", "archive", "rename", "rewind", "fork", "subtask", "rc", "remote-control", "auth", "quit", "exit":
 		return true
 	}
 	return false
@@ -198,7 +198,7 @@ func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudec
 			systemPrompt = a.systemPrompt(ctx)
 		}
 	}
-	cfg := claudecode.Config{Binary: "claude", Workspace: a.cwd(), Model: strings.TrimPrefix(a.Model(), serverapi.ClaudeModelPrefix), Effort: a.turnEffort(), AddDirs: a.addDirs,
+	cfg := claudecode.Config{Binary: "claude", Workspace: a.cwd(), Model: strings.TrimPrefix(a.Model(), serverapi.ClaudeModelPrefix), Effort: a.turnEffort(), AddDirs: a.AddedDirs(),
 		SystemPrompt: systemPrompt, MaxTurns: a.maxTurns, Tools: []string{}}
 	cfg.MaxRetries = new(max(0, cmp.Or(a.maxRetries, maxStreamRetries)))
 	if a.fixedSystemPrompt == "" {

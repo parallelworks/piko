@@ -1,0 +1,24 @@
+pw code                                                                         
+                                                                                
+> add error handling to the config loader                                       
+                                                                                
+● I'll guard the parse and return the error.                                    
+                                                                                
+● Update(config.go)                                                             
+  ⎿ Added 4 lines, removed 1 line                                               
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  Permissions  Recently denied   Allow   Deny   Workspace      tab/⇧tab switch
+
+  pw code can read, search and edit files in these directories without asking.
+
+    /ws/core  (Original working directory)
+  ❯ /data/shared  this session
+    /home/me/notes  project · local
+    Add directory…
+
+
+
+
+  ↑/↓ move · enter remove · esc close
+  me:test/model

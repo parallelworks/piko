@@ -170,6 +170,71 @@ func LoadPermissionRules(workspace string) []permissions.Rule {
 	return rules
 }
 
+// settingsDirectory is one permissions.additionalDirectories entry that names an existing directory.
+type settingsDirectory struct {
+	dir    string // canonical
+	source permissions.RuleSource
+}
+
+// loadSettingsDirectories reads each settings file's additional directories, relative ones against the workspace. A workspace file's wait for the user's approval, as its allow rules do.
+func loadSettingsDirectories(workspace string) []settingsDirectory {
+	trusted := settings.LoadCode().WorkspaceTrusted(workspace)
+	var out []settingsDirectory
+	for _, layer := range settingsLayers(workspace) {
+		if layer.hooksOnly || layer.rules == "" || (!layer.userLevel && !trusted) {
+			continue
+		}
+		s := layer.load().settings
+		if s == nil {
+			continue
+		}
+		for _, entry := range s.Rules(settings.AdditionalDirectoriesKey) {
+			if dir, err := resolveDir("permissions.additionalDirectories entry", resolveWorkspacePath(workspace, entry)); err == nil {
+				out = append(out, settingsDirectory{dir: dir, source: layer.rules})
+			}
+		}
+	}
+	return out
+}
+
+// directorySources names the settings files listing dir; none means it is open for this session only.
+func directorySources(workspace, dir string) []permissions.RuleSource {
+	dir = canonicalizePath(dir)
+	var sources []permissions.RuleSource
+	for _, d := range loadSettingsDirectories(workspace) {
+		if d.dir == dir && !slices.Contains(sources, d.source) {
+			sources = append(sources, d.source)
+		}
+	}
+	return sources
+}
+
+// sessionAddDirs resolves a session's directories, relative ones against the workspace: the requested ones, which must exist, then kept ones (what an unloaded session had open), which drop out once gone, then the settings' own, each once.
+func sessionAddDirs(workspace string, requested, kept []string) ([]string, error) {
+	var dirs []string
+	add := func(dir string) {
+		if !slices.ContainsFunc(dirs, func(d string) bool { return canonicalizePath(d) == canonicalizePath(dir) }) {
+			dirs = append(dirs, dir)
+		}
+	}
+	for _, entry := range requested {
+		dir, err := resolveDir("--add-dir", resolveWorkspacePath(workspace, entry))
+		if err != nil {
+			return nil, err
+		}
+		add(dir)
+	}
+	for _, entry := range kept {
+		if dir, err := resolveDir("directory", entry); err == nil {
+			add(dir)
+		}
+	}
+	for _, d := range loadSettingsDirectories(workspace) {
+		add(d.dir)
+	}
+	return dirs, nil
+}
+
 func ruleSourceLabel(workspace string, source permissions.RuleSource) string {
 	if source == permissions.SourceUser {
 		return string(source) + " (" + userRulesLabel() + ")"
@@ -225,7 +290,7 @@ func settingsParseWarnings(workspace string) []hooks.Warning {
 		}
 		if keys := s.UnenforcedPermissionKeys(); len(keys) > 0 {
 			warns = append(warns, hooks.Warning{Source: layer.source,
-				Message: strings.Join(keys, " and ") + " is not enforced yet; only permissions.allow and permissions.deny are read"})
+				Message: strings.Join(keys, " and ") + " is not enforced yet; only permissions.allow, permissions.deny and permissions.additionalDirectories are read"})
 		}
 		warns = append(warns, privateNetworkWarnings(layer, s.WebFetchAllowedPrivateNetworks)...)
 	}
@@ -366,14 +431,15 @@ func SaveLastReduceMotion(enabled bool) error {
 }
 
 // A --allowedTools rule has no file, so a cli source is a no-op here.
-func updateSavedRules(ctx context.Context, workspace string, source permissions.RuleSource, kind permissions.RuleKind, mutate func(rules []string) []string) error {
+// updateSavedRules edits permissions.<key> (allow, deny or additionalDirectories) in source's settings file.
+func updateSavedRules(ctx context.Context, workspace string, source permissions.RuleSource, key string, mutate func(rules []string) []string) error {
 	switch source {
 	case permissions.SourceUser:
-		return settings.UpdateCodeRules(string(kind), mutate)
+		return settings.UpdateCodeRules(key, mutate)
 	case permissions.SourceProject:
-		return settings.SaveWorkspaceRules(ctx, workspace, "settings.json", string(kind), mutate)
+		return settings.SaveWorkspaceRules(ctx, workspace, "settings.json", key, mutate)
 	case permissions.SourceLocal:
-		return settings.SaveWorkspaceRules(ctx, workspace, "settings.local.json", string(kind), mutate)
+		return settings.SaveWorkspaceRules(ctx, workspace, "settings.local.json", key, mutate)
 	}
 	return nil
 }
