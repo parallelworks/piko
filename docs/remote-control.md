@@ -116,7 +116,7 @@ the machine under a stable id kept in the state directory as `code-<hostname>.ma
 which `GET /v1/status` reports as `machineId`. Dropped connections, and a credential check the
 platform could not finish (`auth_unavailable`, 503), reconnect with backoff. A computer that slept
 redials as soon as it wakes, rather than waiting up to a minute for the old link to time out. A refusal (a
-rejected credential, or a platform that predates the route or lacks the Agents preview) is
+rejected credential, or a platform that predates the route or lacks the pw code preview) is
 retried after 30 seconds, doubling for each refusal of the same credential up to 10 minutes, so a
 re-enabled account or a raised limit still recovers. A changed credential (a new
 `pw auth`) or the owner acting (`/rc`, a settings change) dials at the next check. Only

@@ -1,4 +1,4 @@
-const SESSION_IMAGES = '/api/agents/machines/'
+const SESSION_IMAGES = '/api/code/machines/'
 
 const GITHUB_ASSET_PATH =
   /^\/user-attachments\/assets\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/

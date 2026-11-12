@@ -1212,7 +1212,7 @@ describe('images', () => {
     const first = { ...image, ...original, ref: `${digest}-0` }
     const second = { ...image, ...original, ref: `${digest}-1` }
     const imageUrl = (ref: string) =>
-      `/api/agents/machines/m/sessions/s/images/${ref}`
+      `/api/code/machines/m/sessions/s/images/${ref}`
     const full = (ref: string) => ({
       ...shown,
       id: imageUrl(ref),

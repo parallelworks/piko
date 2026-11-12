@@ -1,5 +1,5 @@
 {
-  "title": "에이전트 세션",
+  "title": "pw code",
   "sidebar": {
     "label": "세션",
     "listNoun": "세션",
@@ -37,7 +37,7 @@
     "moreActions": "추가 작업"
   },
   "start": {
-    "heading": "에이전트 세션 시작",
+    "heading": "pw code 세션 시작",
     "subheading": "머신과 디렉터리를 선택한 다음 작업을 설명하세요.",
     "workspaceLabel": "작업 디렉터리",
     "workspacePlaceholder": "/home/you/your-repo",

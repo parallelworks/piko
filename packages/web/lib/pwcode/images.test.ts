@@ -23,6 +23,6 @@ it.each([
 
 it('names the session route for an attachment', () => {
   expect(sessionGitHubImageUrl('m/1', '20261106-165830-28853f85', asset)).toBe(
-    `/api/agents/machines/m%2F1/sessions/20261106-165830-28853f85/github-images/${asset}`
+    `/api/code/machines/m%2F1/sessions/20261106-165830-28853f85/github-images/${asset}`
   )
 })

@@ -1,5 +1,5 @@
 {
-  "title": "Agent sessions",
+  "title": "pw code",
   "sidebar": {
     "label": "Sessions",
     "listNoun": "sessions",
@@ -37,7 +37,7 @@
     "moreActions": "More actions"
   },
   "start": {
-    "heading": "Start an agent session",
+    "heading": "Start a pw code session",
     "subheading": "Choose a machine and directory, then describe the task.",
     "workspaceLabel": "Working directory",
     "workspacePlaceholder": "/home/you/your-repo",

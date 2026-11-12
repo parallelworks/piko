@@ -8,7 +8,7 @@ import (
 )
 
 func TestRemoteControlMessageReportsTheTunnel(t *testing.T) {
-	base := RemoteControlStatus{Enabled: true, URL: "https://x/agents?session=a", Ceiling: "accept-edits"}
+	base := RemoteControlStatus{Enabled: true, URL: "https://x/code?session=a", Ceiling: "accept-edits"}
 
 	if msg := base.Message("accept-edits"); strings.Contains(msg, "the platform") {
 		t.Errorf("no tunnel to report, got %q", msg)

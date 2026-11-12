@@ -1,5 +1,5 @@
 {
-  "title": "エージェントセッション",
+  "title": "pw code",
   "sidebar": {
     "label": "セッション",
     "listNoun": "セッション",
@@ -37,7 +37,7 @@
     "moreActions": "その他の操作"
   },
   "start": {
-    "heading": "エージェントセッションを開始",
+    "heading": "pw code セッションを開始",
     "subheading": "マシンとディレクトリを選択して、タスクを説明してください。",
     "workspaceLabel": "作業ディレクトリ",
     "workspacePlaceholder": "/home/you/your-repo",

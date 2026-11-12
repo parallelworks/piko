@@ -1,5 +1,5 @@
 {
-  "title": "代理会话",
+  "title": "pw code",
   "sidebar": {
     "label": "会话",
     "listNoun": "会话",
@@ -37,7 +37,7 @@
     "moreActions": "更多操作"
   },
   "start": {
-    "heading": "启动代理会话",
+    "heading": "启动 pw code 会话",
     "subheading": "选择机器和目录，然后描述任务。",
     "workspaceLabel": "工作目录",
     "workspacePlaceholder": "/home/you/your-repo",
