@@ -365,6 +365,9 @@ type liveSession struct {
 	turnId string
 	// held is a model, effort or allocation set mid-turn, for lockSettled to apply; replaced, never edited.
 	held *serverapi.SessionSettingsPatch
+	// reply is the main conversation's reply as far as its numbered chunks carry it, which no history holds until
+	// the reply is whole: a reader resuming the feed past those chunks finds the text only here.
+	reply streamedReply
 	// pumps counts live turn pumps. The agent releases its turn slot when the
 	// event channel closes, but the pump keeps running past that to release the
 	// slot and emit the boundary state event, which reads settings off disk.
@@ -2117,7 +2120,11 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 			ls.lastError = m.Content
 			ls.mu.Unlock()
 		}
-		ls.emit(ev)
+		if m.Type == "chunk" && m.ID == "" {
+			ls.emitReplyChunk(ev, m.Replies)
+		} else {
+			ls.emit(ev)
+		}
 		// Usage, iterations, mode, and tool state only move at request
 		// boundaries, and every boundary produces a non-chunk event; chunks and
 		// reasoning deltas are the high-frequency types, so they alone skip the
@@ -2645,6 +2652,9 @@ func (ls *liveSession) emitEventLocked(ev serverapi.StreamEvent, touch bool) {
 		ls.waitingForUsageLimit, ls.usageLimitResumeAt = false, nil
 		// Cleared with the turn's last event, so no detail names a turn whose end its cursor skips.
 		ls.turnId = ""
+	}
+	if ev.Id == "" && endsStreamedReply(ev.Type) {
+		ls.reply = streamedReply{}
 	}
 	if listChangingEvent(ev.Type) {
 		ls.notifyList()

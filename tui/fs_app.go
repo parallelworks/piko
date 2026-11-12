@@ -696,6 +696,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.waitingForUsageLimit = msg.WaitingForUsageLimit
 		if !msg.StartedAt.IsZero() {
 			s.turnStart = msg.StartedAt
+			s.continueSeededReply()
 		}
 		// This window typed nothing that started the turn, so an error must not hand
 		// back its own earlier, already-answered message.
@@ -1795,6 +1796,19 @@ func (m *FSModel) appendStreamTo(s *agentSession, chunk string) {
 	s.streaming.raw += chunk
 	if s == m.cur() {
 		m.transcript.markDirty()
+	}
+}
+
+// continueSeededReply makes the reply the history ended with the one in flight: a turn already running when the
+// window opened streamed it before then, and its next chunks continue it rather than starting another.
+func (s *agentSession) continueSeededReply() {
+	if s.streaming != nil || len(s.items) == 0 {
+		return
+	}
+	if reply, ok := s.items[len(s.items)-1].(*assistantItem); ok {
+		// Its rendered markdown stops at the seed; the raw text shows until the reply ends and renders again.
+		reply.streaming, reply.rendered = true, ""
+		s.streaming = reply
 	}
 }
 

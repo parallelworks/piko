@@ -377,8 +377,8 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		if finalizing {
 			if err == nil && strings.TrimSpace(text) == "" {
 				fallback := stepLimitFallback(a.maxTurns)
-				a.appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: fallback})
 				emit.chunk(fallback)
+				a.appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: fallback})
 				output.WriteString(fallback)
 			}
 			if err != nil && ctx.Err() == nil {

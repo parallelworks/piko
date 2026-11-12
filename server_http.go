@@ -944,6 +944,8 @@ func (s *appServer) sessionDetailWith(id string, withHistory bool) (*serverapi.S
 		detail.TurnId = ls.turnId
 		detail.WaitingForUsageLimit = ls.waitingForUsageLimit
 		detail.UsageLimitResumeAt = ls.usageLimitResumeAt
+		// Read with the seq: the feed past it carries the rest of the reply.
+		reply := ls.reply
 		ls.mu.Unlock()
 		detail.Goal = ls.agent.GoalStatus()
 		if withHistory {
@@ -957,7 +959,8 @@ func (s *appServer) sessionDetailWith(id string, withHistory bool) (*serverapi.S
 					skip = len(conversationEntries(parsed[:compacted.skip]))
 				}
 			}
-			detail.History = withStartLines(wireHistory(append(history, ls.agent.historyAfter(skip)...)), detail.Workspace)
+			live, replies := ls.agent.historyAfter(skip)
+			detail.History = withStartLines(wireHistory(append(history, reply.withStreamedReply(live, replies)...)), detail.Workspace)
 		}
 		detail.Approvals = ls.pendingApprovals()
 		detail.WorkspaceUntrusted = ls.untrustedDefs

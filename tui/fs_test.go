@@ -5214,6 +5214,37 @@ func TestFSRefusedResumeKeepsOutgoingTurns(t *testing.T) {
 	}
 }
 
+// The session's history ends a running turn with the reply streamed before the window opened; the turn's next
+// chunks continue that reply, while a turn another window starts begins its own.
+func TestAdoptedTurnContinuesTheReplyItStreamed(t *testing.T) {
+	replies := func(m FSModel) []string {
+		var out []string
+		for _, item := range m.sessions[0].items {
+			if reply, ok := item.(*assistantItem); ok {
+				out = append(out, reply.raw)
+			}
+		}
+		return out
+	}
+	for _, adopted := range []bool{true, false} {
+		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+		m.seedHistory([]HistoryItem{{Kind: "user", Text: "run the release checklist"}, {Kind: "assistant", Text: "Running the release "}})
+		started := TurnStartedMsg{Session: RootSessionID, Events: make(chan any), Cancel: func() {}}
+		if adopted {
+			started.StartedAt = time.Now()
+		}
+		m, _ = updated(m, started)
+		m, _ = updated(m, agentStreamChunkMsg{Content: "checklist.", Session: rootSessionID})
+		want := []string{"Running the release ", "checklist."}
+		if adopted {
+			want = []string{"Running the release checklist."}
+		}
+		if got := replies(m); !slices.Equal(got, want) {
+			t.Errorf("adopted=%v: replies %q, want %q", adopted, got, want)
+		}
+	}
+}
+
 // A turn already running when the window opened the session counts from when it began.
 func TestAdoptedTurnCountsFromWhenItBegan(t *testing.T) {
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)

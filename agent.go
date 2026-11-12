@@ -242,6 +242,9 @@ type Agent struct {
 	messagesMu     sync.Mutex
 	displayHistory []displayHistoryMessage
 	announced      *announcedPrompt
+	// replies counts the assistant messages appended to the conversation, raised under messagesMu, so a read of the
+	// history can tell whether the reply a chunk streamed is in it yet.
+	replies atomic.Int64
 	// echoedImages holds the originals of images watchers were shown.
 	echoedImages echoedImages
 	// hibernated (guarded by messagesMu) marks a finished child whose
@@ -4229,6 +4232,8 @@ type AgentStreamEvent struct {
 	Decision *serverapi.ToolDecision // on "decision" and "subagent_decision": who answered an approval, or a review starting
 	TurnEnd  *serverapi.TurnEnd      // on the "done" or "error" ending a main-conversation turn: the line it ends with
 	ResumeAt *time.Time              // on a "usage_limit_wait" that starts a wait: when the limit resets
+	// Replies is, on a "chunk", the assistant messages the conversation held when it streamed: the reply it belongs to is the next.
+	Replies int64
 }
 
 // beginTurn chains this turn onto the per-agent turn queue so turns on the same
@@ -4594,7 +4599,7 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 		defer cancelSend()
 		emit := turnEmitter{
 			onChunk: func(chunk string) {
-				send(AgentStreamEvent{Type: "chunk", Content: chunk})
+				send(AgentStreamEvent{Type: "chunk", Content: chunk, Replies: a.replies.Load()})
 			},
 			onUserNote: func(note userNote) {
 				send(a.userNoteEvent(note))
@@ -4766,6 +4771,9 @@ func (a *Agent) recordStop(toolResult func(name string) string, marker, turnId s
 func (a *Agent) appendMessage(msg parallelworks.ChatMessage) {
 	a.messagesMu.Lock()
 	a.messages = append(a.messages, msg)
+	if msg.Role == "assistant" {
+		a.replies.Add(1)
+	}
 	a.messagesMu.Unlock()
 	if a.sessionId != "" {
 		a.ensureSessionHeader()
@@ -5268,11 +5276,12 @@ func (a *Agent) Rewind(_ context.Context, checkpointID string, mode serverapi.Re
 // file — a view never materializes the buffer; only a turn (wake in runTurn)
 // does.
 func (a *Agent) ConversationHistory() []serverapi.HistoryItem {
-	return a.historyAfter(0)
+	items, _ := a.historyAfter(0)
+	return items
 }
 
-// historyAfter is ConversationHistory without its first skip messages.
-func (a *Agent) historyAfter(skip int) []serverapi.HistoryItem {
+// historyAfter is ConversationHistory without its first skip messages, with the replies it holds.
+func (a *Agent) historyAfter(skip int) ([]serverapi.HistoryItem, int64) {
 	a.messagesMu.Lock()
 	defer a.messagesMu.Unlock()
 	msgs := mergeDisplayHistory(a.conversationLocked(), a.displayHistory, skip)
@@ -5280,7 +5289,7 @@ func (a *Agent) historyAfter(skip int) []serverapi.HistoryItem {
 	if p := a.announced; p != nil && !p.held {
 		items = append(items, p.item)
 	}
-	return items
+	return items, a.replies.Load()
 }
 
 // findImage decodes and hashes every image it passes, so it scans a copy
