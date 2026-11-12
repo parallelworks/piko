@@ -217,3 +217,33 @@ func TestServerPullRequestStatusesKeepTheListingInStep(t *testing.T) {
 	getJSON[serverapi.SessionPullRequests](t, srv.URL+"/v1/sessions/"+id+"/pull-requests")
 	assert.Empty(t, sub.take(), "an unchanged state notifies nobody")
 }
+
+// Two sessions can link one pull request; reading it through either must not leave the other listing an older state.
+func TestServerPullRequestStatusesReachEverySessionLinkingThem(t *testing.T) {
+	app, srv := newTestServer(t)
+	const viewed, other, unrelated = "20240101-000000-ab01", "20240101-000000-ab02", "20240101-000000-ab03"
+	for _, id := range []string{viewed, other, unrelated} {
+		seedSession(t, id, "origin")
+	}
+	(&Agent{sessionId: viewed}).recordPullRequest(mergedPR)
+	(&Agent{sessionId: other}).recordPullRequest(mergedPR)
+	(&Agent{sessionId: other}).recordPullRequest(openPR)
+	(&Agent{sessionId: unrelated}).recordPullRequest(closedPR)
+	require.True(t, storePullRequestStates(other, []serverapi.PullRequestStatus{
+		{URL: mergedPR, State: serverapi.PullRequestOpen},
+		{URL: openPR, State: serverapi.PullRequestOpen},
+	}))
+	app.pullRequestStatus = newPullRequestStatusCache(func(context.Context, string) string { return serverapi.PullRequestMerged })
+	sub, unsubscribe := app.lists.subscribe(false)
+	t.Cleanup(unsubscribe)
+
+	getJSON[serverapi.SessionPullRequests](t, srv.URL+"/v1/sessions/"+viewed+"/pull-requests")
+	row, ok := listedSession(t, srv.URL, other)
+	require.True(t, ok)
+	assert.Equal(t, map[string]string{
+		mergedPR: serverapi.PullRequestMerged,
+		openPR:   serverapi.PullRequestOpen,
+	}, row.PullRequestStates, "only the pull request that was read changes")
+	assert.Equal(t, []string{viewed, other}, sub.take())
+	assert.Empty(t, readSessionView(unrelated).PullRequestStates)
+}

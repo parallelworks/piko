@@ -31,13 +31,13 @@ type pullRequestWatcher struct {
 
 	mu      sync.Mutex
 	asked   map[string]time.Time
-	waiting map[string][]string
+	queued  map[string]bool
 	queue   []string
 	running bool
 }
 
 func newPullRequestWatcher(ctx context.Context, ask func(ctx context.Context, url string) string, notify func(ids ...string)) *pullRequestWatcher {
-	return &pullRequestWatcher{ctx: ctx, ask: ask, notify: notify, asked: map[string]time.Time{}, waiting: map[string][]string{}}
+	return &pullRequestWatcher{ctx: ctx, ask: ask, notify: notify, asked: map[string]time.Time{}, queued: map[string]bool{}}
 }
 
 // watch queues a lookup for each pull request of each row whose state is due one; it never blocks the listing.
@@ -53,11 +53,9 @@ func (w *pullRequestWatcher) watch(rows []serverapi.Session) {
 			if !plainPullRequestURL.MatchString(url) || !w.due(url, row.PullRequestStates[url], now) {
 				continue
 			}
-			if _, queued := w.waiting[url]; !queued {
+			if !w.queued[url] {
+				w.queued[url] = true
 				w.queue = append(w.queue, url)
-			}
-			if !slices.Contains(w.waiting[url], row.Id) {
-				w.waiting[url] = append(w.waiting[url], row.Id)
 			}
 		}
 	}
@@ -86,29 +84,41 @@ func (w *pullRequestWatcher) run() {
 		}
 		url := w.queue[0]
 		w.queue = w.queue[1:]
-		ids := w.waiting[url]
-		delete(w.waiting, url)
+		delete(w.queued, url)
 		// Stamped before the call, so listings while it runs do not queue it again.
 		w.asked[url] = time.Now()
 		w.mu.Unlock()
-		w.refresh(url, ids)
+		w.refresh(url)
 	}
 }
 
-func (w *pullRequestWatcher) refresh(url string, ids []string) {
-	state := w.ask(w.ctx, url)
-	if state == "" {
-		return
+func (w *pullRequestWatcher) refresh(url string) {
+	if changed := sharePullRequestStates([]serverapi.PullRequestStatus{{URL: url, State: w.ask(w.ctx, url)}}); len(changed) > 0 {
+		w.notify(changed...)
+	}
+}
+
+// sharePullRequestStates stores each known state on every session that links the pull request, not just the one it was asked for, so every place it shows agrees; it reports the sessions it changed.
+func sharePullRequestStates(statuses []serverapi.PullRequestStatus) []string {
+	known := slices.DeleteFunc(slices.Clone(statuses), func(s serverapi.PullRequestStatus) bool { return s.State == "" })
+	if len(known) == 0 {
+		return nil
+	}
+	dir, entries, err := readSessionDir()
+	if err != nil {
+		return nil
 	}
 	var changed []string
-	for _, id := range ids {
-		if storePullRequestStates(id, []serverapi.PullRequestStatus{{URL: url, State: state}}) {
+	for id, v := range viewsIn(dir, entries) {
+		links := slices.ContainsFunc(known, func(s serverapi.PullRequestStatus) bool {
+			return slices.Contains(v.PullRequests, s.URL)
+		})
+		if links && storePullRequestStates(id, known) {
 			changed = append(changed, id)
 		}
 	}
-	if len(changed) > 0 {
-		w.notify(changed...)
-	}
+	slices.Sort(changed)
+	return changed
 }
 
 // storePullRequestStates keeps each known state of a pull request the session still links, reporting whether any changed.

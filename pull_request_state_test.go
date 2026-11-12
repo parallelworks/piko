@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -80,6 +81,32 @@ func TestPullRequestWatcherKeepsTheStateGhReports(t *testing.T) {
 	testwait.For(t, "the watcher to settle", func() bool { return idle(w) })
 	if got := gh.count(url); got != 1 {
 		t.Fatalf("gh asked about a merged pull request: %d calls", got)
+	}
+}
+
+func TestPullRequestWatcherSharesTheStateWithUnlistedSessions(t *testing.T) {
+	setTestHome(t)
+	const listed, unlisted = "20240101-000000-cd01", "20240101-000000-cd02"
+	const url = "https://github.com/parallelworks/core/pull/23679"
+	for _, id := range []string{listed, unlisted} {
+		seedSession(t, id, "origin")
+		(&Agent{sessionId: id}).recordPullRequest(url)
+	}
+	gh := &fakeGh{states: map[string]string{url: serverapi.PullRequestMerged}, asked: map[string]int{}}
+	notified := make(chan []string, 1)
+	w := newPullRequestWatcher(t.Context(), gh.ask, func(ids ...string) { notified <- ids })
+
+	w.watch([]serverapi.Session{{Id: listed, PullRequests: []string{url}}})
+	select {
+	case got := <-notified:
+		if !slices.Equal(got, []string{listed, unlisted}) {
+			t.Fatalf("notified %v, want both sessions", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the list was never notified")
+	}
+	if got := readSessionView(unlisted).PullRequestStates[url]; got != serverapi.PullRequestMerged {
+		t.Fatalf("unlisted session's state = %q, want merged", got)
 	}
 }
 
