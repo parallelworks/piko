@@ -192,6 +192,19 @@
     "expandAll": "Expandir todo",
     "collapseAll": "Contraer todo"
   },
+  "effort": {
+    "label": "Esfuerzo",
+    "default": "Esfuerzo predeterminado",
+    "none": "Sin razonamiento",
+    "minimal": "Esfuerzo mínimo",
+    "low": "Esfuerzo bajo",
+    "medium": "Esfuerzo medio",
+    "high": "Esfuerzo alto",
+    "xhigh": "Esfuerzo muy alto",
+    "max": "Esfuerzo máximo",
+    "faster": "Más rápido",
+    "smarter": "Más inteligente"
+  },
   "permission": {
     "read-only": "Solo lectura",
     "accept-edits": "Aceptar ediciones",

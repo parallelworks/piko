@@ -192,6 +192,19 @@
     "expandAll": "Expand all",
     "collapseAll": "Collapse all"
   },
+  "effort": {
+    "label": "Effort",
+    "default": "Default effort",
+    "none": "No reasoning",
+    "minimal": "Minimal effort",
+    "low": "Low effort",
+    "medium": "Medium effort",
+    "high": "High effort",
+    "xhigh": "Extra high effort",
+    "max": "Max effort",
+    "faster": "Faster",
+    "smarter": "Smarter"
+  },
   "permission": {
     "read-only": "Read only",
     "accept-edits": "Accept edits",

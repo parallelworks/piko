@@ -192,6 +192,19 @@
     "expandAll": "すべて展開",
     "collapseAll": "すべて折りたたむ"
   },
+  "effort": {
+    "label": "推論の強度",
+    "default": "推論: デフォルト",
+    "none": "推論: なし",
+    "minimal": "推論: 最小",
+    "low": "推論: 低",
+    "medium": "推論: 中",
+    "high": "推論: 高",
+    "xhigh": "推論: 超高",
+    "max": "推論: 最大",
+    "faster": "高速",
+    "smarter": "高精度"
+  },
   "permission": {
     "read-only": "読み取り専用",
     "accept-edits": "編集を許可",
