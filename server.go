@@ -96,6 +96,7 @@ type appServer struct {
 	claudeUsagePolicy *claudeUsagePolicy
 	imageIndex        sessionImageIndex
 	pullRequestStatus *pullRequestStatusCache
+	githubImages      *githubImages
 	ctx               context.Context
 	client            *parallelworks.Client
 	version           string
@@ -257,6 +258,7 @@ func newAppServer(ctx context.Context, client *parallelworks.Client, version str
 	}
 	s.refreshRemotePolicy()
 	s.pullRequestStatus = newPullRequestStatusCache(lookupPullRequestState)
+	s.githubImages = newGitHubImages(ghPullRequestBody, fetchSignedAttachment)
 	s.pullRequests = newPullRequestWatcher(ctx, s.pullRequestStatus.state, s.lists.notify)
 	s.claudeUsagePolicy = newClaudeUsagePolicy(s.sdkClient)
 	s.claudeUsage = newClaudeUsageCache(ctx, func(ctx context.Context, name string) claudeUsageRead {

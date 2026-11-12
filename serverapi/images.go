@@ -18,6 +18,9 @@ const MaxOriginalImageBytes = 25 << 20
 // position among its message's images, which keeps two copies of one image apart.
 var OriginalRefPattern = regexp.MustCompile(`^[0-9a-f]{64}-(0|[1-9][0-9]{0,2})$`)
 
+// GitHubAssetPattern matches the id in an attachment's github.com/user-attachments/assets/{id} URL.
+var GitHubAssetPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
 // ImagePlaceholderPattern matches the "[Image #1]" a pasted image leaves in its prompt's text.
 var ImagePlaceholderPattern = regexp.MustCompile(`\[Image #(\d+)\]`)
 

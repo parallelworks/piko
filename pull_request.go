@@ -11,7 +11,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
-var pullRequestURL = regexp.MustCompile(`https://github\.com/[\w.-]+/[\w.-]+/pull/\d+`)
+var pullRequestURL = regexp.MustCompile(`https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)`)
 
 // openedPullRequest is the URL a successful Bash `gh pr create` printed, "" for any other call.
 func openedPullRequest(tool string, rawArgs json.RawMessage, output string) string {

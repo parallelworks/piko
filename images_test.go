@@ -161,7 +161,12 @@ type imageReply struct {
 
 func getImage(t *testing.T, base, id, ref string) imageReply {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/v1/sessions/"+id+"/images/"+ref, nil)
+	return getImageAt(t, base+"/v1/sessions/"+id+"/images/"+ref)
+}
+
+func getImageAt(t *testing.T, url string) imageReply {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
 	require.NoError(t, err)
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)

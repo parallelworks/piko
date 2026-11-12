@@ -326,6 +326,15 @@ func (s *appServer) registerRoutes(api huma.API) {
 		return &sessionImageOutput{ContentType: mime, CacheControl: serverapi.OriginalImageCacheControl, ContentTypeOptions: "nosniff", Body: data}, nil
 	})
 
+	// An asset id names one upload, so its bytes never change.
+	huma.Get(api, "/v1/sessions/{id}/github-images/{asset}", func(ctx context.Context, input *githubImageInput) (*sessionImageOutput, error) {
+		data, mime, err := s.githubImage(ctx, input.Id, input.Asset)
+		if err != nil {
+			return nil, err
+		}
+		return &sessionImageOutput{ContentType: mime, CacheControl: serverapi.OriginalImageCacheControl, ContentTypeOptions: "nosniff", Body: data}, nil
+	})
+
 	huma.Post(api, "/v1/sessions/{id}/messages", func(ctx context.Context, input *messageInput) (*messageOutput, error) {
 		out, err := s.sendMessage(ctx, input.Id, input.Body, input.RemoteUser != "")
 		if err != nil {
@@ -658,6 +667,11 @@ type sessionDetailOutput struct {
 type sessionImageInput struct {
 	Id  string `path:"id"`
 	Ref string `path:"ref"`
+}
+
+type githubImageInput struct {
+	Id    string `path:"id"`
+	Asset string `path:"asset"`
 }
 
 type sessionImageOutput struct {
