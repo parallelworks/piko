@@ -234,12 +234,14 @@ func (ls *liveSession) takeWatchers() map[chan serverapi.StreamEvent]struct{} {
 // releaseForHandoff unloads ls if it can move, as idle eviction would, but
 // keeps a session nobody has used: its window is still open on it. The
 // successor gets its unload record while the lease still keeps it from
-// adopting the session, and adopts a scheduled one right after, so its
-// schedules keep firing. Its feeds close only after the lease is gone, so the
-// windows redial straight to the successor rather than back here.
+// adopting the session, and adopts it right after if schedules run in it or a
+// window is open on it: a redialed feed doesn't adopt, so the window's
+// commands would find the session not live. Its feeds close only after the
+// lease is gone, so the windows redial straight to the successor rather than
+// back here.
 func (s *appServer) releaseForHandoff(ctx context.Context, h *daemonHandoff, ls *liveSession) {
 	id := ls.currentId()
-	scheduled, released := func() (bool, bool) {
+	adopt, released := func() (bool, bool) {
 		release := s.beginCreate(id)
 		defer release()
 		if !s.claimForUnload(ls, ls.claimHandoff) {
@@ -255,9 +257,9 @@ func (s *appServer) releaseForHandoff(ctx context.Context, h *daemonHandoff, ls 
 		for ch := range watchers {
 			close(ch)
 		}
-		return scheduled, true
+		return scheduled || len(watchers) > 0, true
 	}()
-	if released && scheduled {
+	if released && adopt {
 		h.toSuccessor(ctx, id, "adopt", nil)
 	}
 }
@@ -385,7 +387,8 @@ func (s *appServer) handleHandoffRecord(w http.ResponseWriter, r *http.Request) 
 }
 
 // handleHandoffAdopt hosts a released session the daemon handing over had
-// schedules running in, which nothing else would adopt until it is opened.
+// schedules running in or a window open on, which nothing else would adopt
+// until it is opened.
 func (s *appServer) handleHandoffAdopt(w http.ResponseWriter, r *http.Request) {
 	id, ok := handoffRequest(w, r)
 	if !ok {
