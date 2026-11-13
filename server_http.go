@@ -230,6 +230,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 			SessionWorktreeRemove:   true,
 			SessionWorktreeLeave:    true,
 			ArchiveAfterTurn:        true,
+			SessionGroups:           true,
 		}}, nil
 	})
 
@@ -652,6 +653,28 @@ func (s *appServer) registerRoutes(api huma.API) {
 		return &struct{}{}, nil
 	})
 
+	huma.Put(api, "/v1/sessions/{id}/group", func(ctx context.Context, input *groupInput) (*struct{}, error) {
+		if err := s.requireListedSession(input.Id); err != nil {
+			return nil, err
+		}
+		if err := groupSessionView(input.Id, input.Body.Group); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		s.lists.notify(input.Id)
+		return &struct{}{}, nil
+	})
+
+	huma.Delete(api, "/v1/sessions/{id}/group", func(ctx context.Context, input *sessionIdPath) (*struct{}, error) {
+		if err := s.requireListedSession(input.Id); err != nil {
+			return nil, err
+		}
+		if err := groupSessionView(input.Id, ""); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		s.lists.notify(input.Id)
+		return &struct{}{}, nil
+	})
+
 	huma.Post(api, "/v1/sessions/{id}/approvals/{approvalId}", func(ctx context.Context, input *approvalInput) (*struct{}, error) {
 		ls := s.get(input.Id)
 		if ls == nil {
@@ -764,6 +787,10 @@ type messageInput struct {
 }
 type messageOutput struct {
 	Body serverapi.MessageResponse
+}
+type groupInput struct {
+	Id   string `path:"id"`
+	Body serverapi.GroupRequest
 }
 type renameInput struct {
 	Id   string `path:"id"`
@@ -913,6 +940,7 @@ func summaryRow(sum SessionSummary) serverapi.Session {
 		Status:            serverapi.SessionStatusIdle,
 		ArchivedAt:        sum.View.ArchivedAt,
 		PinnedAt:          sum.View.PinnedAt,
+		Group:             sum.View.Group,
 		PullRequests:      sum.View.PullRequests,
 		PullRequestStates: sum.View.PullRequestStates,
 		InputTokens:       sum.InputTokens,

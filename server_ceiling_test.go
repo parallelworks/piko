@@ -13,8 +13,8 @@ import (
 // ceilingExemptRoutes are the mutating routes that deliberately do not answer to
 // the remote permission ceiling, each for a reason recorded at its handler:
 // interrupting and withdrawing a queued message only ever stop work, rename
-// neither runs the agent nor destroys anything, and archive and pin only stop
-// work and relabel.
+// neither runs the agent nor destroys anything, and archive, pin and group only
+// stop work and relabel.
 var ceilingExemptRoutes = []string{
 	"POST /v1/sessions/{id}/interrupt",
 	"DELETE /v1/sessions/{id}/queued/{turnId}",
@@ -23,6 +23,8 @@ var ceilingExemptRoutes = []string{
 	"DELETE /v1/sessions/{id}/archive",
 	"POST /v1/sessions/{id}/pin",
 	"DELETE /v1/sessions/{id}/pin",
+	"PUT /v1/sessions/{id}/group",
+	"DELETE /v1/sessions/{id}/group",
 }
 
 // The ceiling is applied per route by binding X-PW-User on that route's input,

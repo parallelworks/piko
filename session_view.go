@@ -26,13 +26,15 @@ type SessionView struct {
 	// ArchivedByAgent is set when the session's own agent archived it, which it does only when asked to.
 	ArchivedByAgent bool       `json:"archived_by_agent,omitempty"`
 	PinnedAt        *time.Time `json:"pinned_at,omitempty"`
-	PullRequests    []string   `json:"pull_requests,omitempty"`
+	// Group is the id of the reader's group the session is in; the groups themselves are an account preference.
+	Group        string   `json:"group,omitempty"`
+	PullRequests []string `json:"pull_requests,omitempty"`
 	// PullRequestStates is each pull request's state the last time gh was asked, keyed by URL.
 	PullRequestStates map[string]string `json:"pull_request_states,omitempty"`
 }
 
 func (v SessionView) empty() bool {
-	return v.ArchivedAt == nil && v.PinnedAt == nil && len(v.PullRequests) == 0 && len(v.PullRequestStates) == 0
+	return v.ArchivedAt == nil && v.PinnedAt == nil && v.Group == "" && len(v.PullRequests) == 0 && len(v.PullRequestStates) == 0
 }
 
 const sessionViewSuffix = ".view"
@@ -98,7 +100,7 @@ func updateSessionView(id string, change func(*SessionView)) (bool, error) {
 	before.PullRequests = slices.Clone(v.PullRequests)
 	before.PullRequestStates = maps.Clone(v.PullRequestStates)
 	change(&v)
-	if v.ArchivedAt == before.ArchivedAt && v.ArchivedRemotely == before.ArchivedRemotely && v.ArchivedByAgent == before.ArchivedByAgent && v.PinnedAt == before.PinnedAt && slices.Equal(v.PullRequests, before.PullRequests) && maps.Equal(v.PullRequestStates, before.PullRequestStates) && !corrupt {
+	if v.ArchivedAt == before.ArchivedAt && v.ArchivedRemotely == before.ArchivedRemotely && v.ArchivedByAgent == before.ArchivedByAgent && v.PinnedAt == before.PinnedAt && v.Group == before.Group && slices.Equal(v.PullRequests, before.PullRequests) && maps.Equal(v.PullRequestStates, before.PullRequestStates) && !corrupt {
 		return false, nil
 	}
 	if v.empty() {
@@ -155,6 +157,12 @@ func pinSessionView(id string, pinned bool) error {
 			v.PinnedAt = &now
 		}
 	})
+	return err
+}
+
+// groupSessionView puts a session in a group; an empty group takes it out.
+func groupSessionView(id, group string) error {
+	_, err := updateSessionView(id, func(v *SessionView) { v.Group = group })
 	return err
 }
 

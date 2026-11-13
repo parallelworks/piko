@@ -91,6 +91,56 @@ func TestServerArchivePinAndRestore(t *testing.T) {
 	}
 }
 
+func TestServerGroupsASession(t *testing.T) {
+	_, srv := newTestServer(t)
+	const id = "20240101-000000-eeee"
+	seedSession(t, id, "origin")
+	put := func(group string) (int, []byte) {
+		return do(t, http.MethodPut, srv.URL+"/v1/sessions/"+id+"/group", strings.NewReader(`{"group":"`+group+`"}`))
+	}
+
+	if status, body := put("g-1"); status >= 300 {
+		t.Fatalf("group: %d %s", status, body)
+	}
+	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/pin", nil); status >= 300 {
+		t.Fatalf("pin: %d %s", status, body)
+	}
+	if row, _ := listedSession(t, srv.URL, id); row.Group != "g-1" || row.PinnedAt == nil {
+		t.Fatalf("a pinned session keeps its group: %+v", row)
+	}
+	if detail := getJSON[serverapi.SessionDetail](t, srv.URL+"/v1/sessions/"+id); detail.Group != "g-1" {
+		t.Fatalf("grouped detail = %+v", detail.Session)
+	}
+	if status, body := put("g-2"); status >= 300 {
+		t.Fatalf("regroup: %d %s", status, body)
+	}
+	if row, _ := listedSession(t, srv.URL, id); row.Group != "g-2" {
+		t.Fatalf("a session is in one group at most: %+v", row)
+	}
+	if status, _ := put("not an id"); status != http.StatusUnprocessableEntity {
+		t.Fatalf("a group that is not an id: %d", status)
+	}
+
+	if status, body := do(t, http.MethodDelete, srv.URL+"/v1/sessions/"+id+"/group", nil); status >= 300 {
+		t.Fatalf("ungroup: %d %s", status, body)
+	}
+	if row, _ := listedSession(t, srv.URL, id); row.Group != "" || row.PinnedAt == nil {
+		t.Fatalf("ungrouping keeps the pin: %+v", row)
+	}
+	if status, _ := put("g-1"); status >= 300 {
+		t.Fatal("group again")
+	}
+	if status, _ := do(t, http.MethodDelete, srv.URL+"/v1/sessions/"+id+"/pin", nil); status >= 300 {
+		t.Fatal("unpin")
+	}
+	if status, _ := do(t, http.MethodDelete, srv.URL+"/v1/sessions/20240101-000000-ffff/group", nil); status != http.StatusNotFound {
+		t.Fatalf("a session that is not listed: %d", status)
+	}
+	if view := readSessionView(id); view.Group != "g-1" || view.PinnedAt != nil {
+		t.Fatalf("the group is what is left on disk: %+v", view)
+	}
+}
+
 // The watcher writes a state into the map it read, so the change check must not compare the map with itself.
 func TestUpdateSessionViewDetectsInPlaceStateChanges(t *testing.T) {
 	setTestHome(t)
