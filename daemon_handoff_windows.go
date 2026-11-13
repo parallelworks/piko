@@ -14,12 +14,13 @@ const handoffSupported = false
 type takeover struct {
 	listener net.Listener
 	socket   string
+	aliases  []net.Listener
 }
 
 func inheritTakeover() (*takeover, error) { return nil, nil }
 
 func (*takeover) signalReady() {}
 
-func startSuccessor(context.Context, string, net.Listener) (<-chan error, error) {
+func startSuccessor(context.Context, string, net.Listener, []net.Listener) (<-chan error, error) {
 	return nil, errors.New("handing the daemon over is not supported on Windows")
 }

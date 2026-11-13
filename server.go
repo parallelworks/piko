@@ -129,9 +129,11 @@ type appServer struct {
 	// handoffRefused is the binary a successor failed to start from; the
 	// handoff waits for the next update rather than retrying it.
 	handoffRefused atomic.Pointer[os.FileInfo]
-	// peerRows caches each handing-over daemon's listing, so a burst of list
+	// peerRows caches each other daemon's listing, so a burst of list
 	// refreshes reads it once.
 	peerRows peerRowCache
+	// daemons finds the daemons on this machine that are not handing over.
+	daemons localDaemons
 
 	// lists tells /v1/events subscribers which sessions' listing changed.
 	lists listHub

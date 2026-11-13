@@ -27,7 +27,7 @@ type listSub struct {
 	mu   sync.Mutex
 	ids  map[string]bool
 	wake chan struct{}
-	// peer marks a daemon taking over from this one, which closeLocal keeps.
+	// peer marks another daemon following this one, which closeLocal keeps.
 	peer bool
 	gone chan struct{}
 }
@@ -59,10 +59,20 @@ func (h *listHub) closeLocal() {
 	}
 }
 
-func (h *listHub) notify(ids ...string) {
+func (h *listHub) notify(ids ...string) { h.tell(true, ids) }
+
+// relay passes on a change another daemon reported to every feed but a
+// daemon's: those hear that daemon themselves, and two daemons following each
+// other would hand one change back and forth without end.
+func (h *listHub) relay(ids ...string) { h.tell(false, ids) }
+
+func (h *listHub) tell(peers bool, ids []string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for sub := range h.subs {
+		if sub.peer && !peers {
+			continue
+		}
 		sub.mu.Lock()
 		for _, id := range ids {
 			sub.ids[id] = true

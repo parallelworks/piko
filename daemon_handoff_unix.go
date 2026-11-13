@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
@@ -25,33 +26,83 @@ type takeover struct {
 	// socket is the path the listener is bound to, which this daemon serves
 	// whatever its own machine key would name it.
 	socket string
-	ready  *os.File
+	// aliases are the other sockets the daemon handing over answered on.
+	aliases []net.Listener
+	ready   *os.File
 }
 
-// inheritTakeover returns the socket a daemon handing over passed this one,
-// or nil for a daemon started fresh. The socket is fd 3, and the pipe the
-// successor reports ready on fd 4.
+// inheritTakeover returns the sockets a daemon handing over passed this one,
+// or nil for a daemon started fresh. The socket is fd 3, the pipe the
+// successor reports ready on fd 4, and the aliases follow from fd 5.
 func inheritTakeover() (*takeover, error) {
 	want, ok := env.TakeDaemonTakeover()
 	if !ok {
 		return nil, nil
 	}
-	file := os.NewFile(3, "daemon socket")
 	ready := os.NewFile(4, "takeover ready")
-	defer file.Close()
-	if want != strconv.Itoa(serverapi.ProtocolVersion) {
-		_ = ready.Close()
-		return nil, fmt.Errorf("the daemon handing over speaks protocol v%s, this build v%d", want, serverapi.ProtocolVersion)
-	}
-	ln, err := net.FileListener(file)
+	aliases, err := parseTakeover(want)
 	if err != nil {
 		_ = ready.Close()
+		return nil, err
+	}
+	ln, err := inheritedListener(3)
+	if err != nil {
+		_ = ready.Close()
+		return nil, err
+	}
+	t := &takeover{listener: ln, socket: ln.Addr().String(), ready: ready}
+	for i := range aliases {
+		alias, err := inheritedListener(uintptr(5 + i))
+		if err != nil {
+			_ = ready.Close()
+			return nil, err
+		}
+		t.aliases = append(t.aliases, alias)
+	}
+	return t, nil
+}
+
+// takeoverValue is what DaemonTakeover carries to a successor passed that many
+// alias sockets: the protocol, then their number when there are any. A build
+// that knows nothing of aliases reads that as another protocol and refuses
+// the handoff, so it never holds a socket it would not answer on.
+func takeoverValue(aliases int) string {
+	value := strconv.Itoa(serverapi.ProtocolVersion)
+	if aliases > 0 {
+		value += "+" + strconv.Itoa(aliases)
+	}
+	return value
+}
+
+// parseTakeover reads takeoverValue: the number of aliases passed, or why
+// this build cannot take over.
+func parseTakeover(value string) (aliases int, err error) {
+	protocol, passed, found := strings.Cut(value, "+")
+	if protocol != strconv.Itoa(serverapi.ProtocolVersion) {
+		return 0, fmt.Errorf("the daemon handing over speaks protocol v%s, this build v%d", protocol, serverapi.ProtocolVersion)
+	}
+	if !found {
+		return 0, nil
+	}
+	if aliases, err = strconv.Atoi(passed); err != nil || aliases < 1 {
+		return 0, fmt.Errorf("the daemon handing over passed %q sockets", passed)
+	}
+	return aliases, nil
+}
+
+// inheritedListener is the listening socket passed as fd, which this daemon
+// unlinks when it stops serving it.
+func inheritedListener(fd uintptr) (net.Listener, error) {
+	file := os.NewFile(fd, "daemon socket")
+	defer file.Close()
+	ln, err := net.FileListener(file)
+	if err != nil {
 		return nil, err
 	}
 	if listener, ok := ln.(*net.UnixListener); ok {
 		listener.SetUnlinkOnClose(true)
 	}
-	return &takeover{listener: ln, socket: ln.Addr().String(), ready: ready}, nil
+	return ln, nil
 }
 
 func (t *takeover) signalReady() {
@@ -62,8 +113,12 @@ func (t *takeover) signalReady() {
 // inheritableSocket dups ln for a child to inherit. ln.File would clear
 // O_NONBLOCK once the child starts, on the listener too, since a dup shares it,
 // and Accept would then wait in the kernel where Close cannot interrupt it.
-func inheritableSocket(ln *net.UnixListener) (*os.File, error) {
-	raw, err := ln.SyscallConn()
+func inheritableSocket(ln net.Listener) (*os.File, error) {
+	listener, ok := ln.(*net.UnixListener)
+	if !ok {
+		return nil, errors.New("the daemon socket is not a unix socket")
+	}
+	raw, err := listener.SyscallConn()
 	if err != nil {
 		return nil, err
 	}
@@ -80,18 +135,22 @@ func inheritableSocket(ln *net.UnixListener) (*os.File, error) {
 	return os.NewFile(uintptr(dup), "daemon socket"), nil
 }
 
-// startSuccessor starts a daemon from exe on ln and waits until it serves;
-// exited reports when it ends.
-func startSuccessor(ctx context.Context, exe string, ln net.Listener) (exited <-chan error, err error) {
-	listener, ok := ln.(*net.UnixListener)
-	if !ok {
-		return nil, errors.New("the daemon socket is not a unix socket")
+// startSuccessor starts a daemon from exe on ln and aliases and waits until it
+// serves; exited reports when it ends.
+func startSuccessor(ctx context.Context, exe string, ln net.Listener, aliases []net.Listener) (exited <-chan error, err error) {
+	var sockets []*os.File
+	defer func() {
+		for _, socket := range sockets {
+			socket.Close()
+		}
+	}()
+	for _, listener := range append([]net.Listener{ln}, aliases...) {
+		socket, err := inheritableSocket(listener)
+		if err != nil {
+			return nil, err
+		}
+		sockets = append(sockets, socket)
 	}
-	socket, err := inheritableSocket(listener)
-	if err != nil {
-		return nil, err
-	}
-	defer socket.Close()
 	readyR, readyW, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -108,8 +167,8 @@ func startSuccessor(ctx context.Context, exe string, ln net.Listener) (exited <-
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), exe, daemonRunArgs()...)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
-	cmd.Env = append(os.Environ(), env.DaemonTakeover+"="+strconv.Itoa(serverapi.ProtocolVersion), env.DaemonHostKey+"="+hostKey())
-	cmd.ExtraFiles = []*os.File{socket, readyW}
+	cmd.Env = append(os.Environ(), env.DaemonTakeover+"="+takeoverValue(len(aliases)), env.DaemonHostKey+"="+hostKey())
+	cmd.ExtraFiles = append([]*os.File{sockets[0], readyW}, sockets[1:]...)
 	cmd.SysProcAttr = daemonSysProcAttr()
 	err = cmd.Start()
 	readyW.Close()

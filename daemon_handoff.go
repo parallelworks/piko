@@ -147,26 +147,136 @@ func forwardToDaemon(socket string, w http.ResponseWriter, r *http.Request) {
 	proxy.ServeHTTP(w, r)
 }
 
-// leasePeer is the socket of the daemon on this machine that holds lease while
-// handing its sessions over. The holder names that socket by the same key it
-// writes into its leases; an older build's leases carry only the hostname.
+// leasePeer is the socket of the daemon on this machine that holds lease: its
+// peer socket while it hands its sessions over, otherwise the daemon socket it
+// answers on. The holder names its peer socket by the same key it writes into
+// its leases; an older build's leases carry only the hostname.
 func (s *appServer) leasePeer(lease *SessionLease) (string, bool) {
 	if lease == nil || lease.Host == "" || !lease.local() || lease.sameProcess() || lease.stale() {
 		return "", false
 	}
-	socket, err := peerSocketPathFor(cmp.Or(lease.Machine, lease.Host), lease.Pid)
+	if socket, err := peerSocketPathFor(cmp.Or(lease.Machine, lease.Host), lease.Pid); err == nil {
+		if _, err := os.Stat(socket); err == nil {
+			return socket, true
+		}
+	}
+	return s.localDaemon(lease.Pid)
+}
+
+// localDaemonsTTL is how long the daemons found on this machine's sockets are
+// kept before the sockets are asked again.
+const localDaemonsTTL = 2 * time.Second
+
+// localDaemons are the other daemons answering on a socket in the state dir,
+// by pid. Only daemons take leases, so one is looked for when a live process
+// here holds a lease and is not handing over: a client that missed the
+// running daemon's socket started a second, or an older build's daemon took
+// its socket back from a successor that had already handed on.
+type localDaemons struct {
+	mu        sync.Mutex
+	at        time.Time
+	sockets   map[int]string
+	following map[string]bool
+}
+
+// localDaemon is the daemon socket the daemon running as pid answers on. It
+// follows the list changes of each daemon it finds, whose rows this daemon's
+// listing takes from it.
+func (s *appServer) localDaemon(pid int) (string, bool) {
+	d := &s.daemons
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if time.Since(d.at) >= localDaemonsTTL {
+		// Not the request's context: one that is cancelled mid-read would
+		// leave every session of the daemon it missed live elsewhere until
+		// the next read.
+		d.sockets, d.at = otherDaemons(s.ctx), time.Now()
+		for _, socket := range d.sockets {
+			if d.following[socket] {
+				continue
+			}
+			if d.following == nil {
+				d.following = map[string]bool{}
+			}
+			d.following[socket] = true
+			go func() {
+				s.followPeerList(s.ctx, socket)
+				d.mu.Lock()
+				delete(d.following, socket)
+				d.mu.Unlock()
+			}()
+		}
+	}
+	socket, ok := d.sockets[pid]
+	return socket, ok
+}
+
+// otherDaemons asks every pw code socket in the state dir which process
+// answers on it. They are listed, not named: a daemon an older build started
+// answers on a socket named after a hostname the machine no longer has. A
+// socket another machine sharing the state dir bound refuses the connection.
+// A daemon speaking another protocol is left out: a handoff never crosses
+// protocols either, so requests are only ever sent on to a daemon that reads
+// them as this one does.
+func otherDaemons(ctx context.Context) map[int]string {
+	dir, err := paths.StatePath()
 	if err != nil {
-		return "", false
+		return nil
 	}
-	if _, err := os.Stat(socket); err != nil {
-		return "", false
+	entries, _ := os.ReadDir(dir)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var mu sync.Mutex
+	var asking sync.WaitGroup
+	out := map[int]string{}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, "code-") || !strings.HasSuffix(name, ".sock") {
+			continue
+		}
+		socket := filepath.Join(dir, name)
+		asking.Go(func() {
+			status, ok := askDaemon[serverapi.Status](ctx, socket, "/v1/status")
+			if !ok || status.Pid == os.Getpid() || status.ProtocolVersion != serverapi.ProtocolVersion {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			// One daemon can answer on several; the same one is kept each time,
+			// so its list is followed once.
+			if kept, found := out[status.Pid]; !found || socket < kept {
+				out[status.Pid] = socket
+			}
+		})
 	}
-	return socket, true
+	asking.Wait()
+	return out
+}
+
+// askDaemon reads path from the daemon on socket, marked so that daemon
+// answers it itself.
+func askDaemon[T any](ctx context.Context, socket, path string) (T, bool) {
+	var out T
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://daemon"+path, nil)
+	if err != nil {
+		return out, false
+	}
+	req.Header.Set(daemonForwardedHeader, "1")
+	resp, err := peerClient(socket).Do(req)
+	if err != nil {
+		return out, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&out) != nil {
+		var none T
+		return none, false
+	}
+	return out, true
 }
 
 // peerMiddleware sends each request to the daemon running its session. On the
 // daemon handing over, everything but its own sessions goes to the successor;
-// on any other, a session a handing-over daemon still holds goes to it.
+// on any other, a session another daemon on this machine holds goes to it.
 func (s *appServer) peerMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, _ := sessionPath(r.URL.Path)
@@ -448,10 +558,11 @@ func peerClient(socket string) *http.Client {
 	}
 }
 
-// handedOverRows reads the rows of the sessions leases show a handing-over
-// daemon running, from that daemon's own listing, which knows their live
-// state. Only the daemon serving the socket asks: one handing over answers
-// its successor from its own registry, so two never ask each other.
+// handedOverRows reads the rows of the sessions leases show another daemon on
+// this machine running, from that daemon's own listing, which knows their
+// live state. One handing over answers its successor from its own registry,
+// and a daemon asked for its rows is asked for its own only, so two never ask
+// each other.
 func (s *appServer) handedOverRows(ctx context.Context, leases map[string]*SessionLease) map[string]serverapi.Session {
 	if s.handoff.Load() != nil {
 		return nil
@@ -495,7 +606,7 @@ func (c *peerRowCache) get(ctx context.Context, socket string) []serverapi.Sessi
 	if ok && time.Since(cached.at) < peerRowsTTL {
 		return cached.rows
 	}
-	rows, ok := readPeerRows(ctx, socket)
+	rows, ok := askDaemon[[]serverapi.Session](ctx, socket, "/v1/sessions?own=true")
 	if !ok {
 		return nil
 	}
@@ -514,24 +625,6 @@ func (c *peerRowCache) forget(socket string) {
 	delete(c.rows, socket)
 }
 
-func readPeerRows(ctx context.Context, socket string) ([]serverapi.Session, bool) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://daemon/v1/sessions", nil)
-	if err != nil {
-		return nil, false
-	}
-	req.Header.Set(daemonForwardedHeader, "1")
-	resp, err := peerClient(socket).Do(req)
-	if err != nil {
-		return nil, false
-	}
-	defer resp.Body.Close()
-	var rows []serverapi.Session
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&rows) != nil {
-		return nil, false
-	}
-	return rows, true
-}
-
 // followPeerLists relays each handing-over daemon's list changes to this
 // daemon's subscribers, whose rows for those sessions come from it.
 func (s *appServer) followPeerLists(ctx context.Context) {
@@ -541,7 +634,7 @@ func (s *appServer) followPeerLists(ctx context.Context) {
 }
 
 func (s *appServer) followPeerList(ctx context.Context, socket string) {
-	defer recoverDaemonGoroutine("following a handing-over daemon's list")
+	defer recoverDaemonGoroutine("following another daemon's list")
 	dialer := &websocket.Dialer{
 		NetDialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
@@ -565,7 +658,7 @@ func (s *appServer) followPeerList(ctx context.Context, socket string) {
 		}
 		if len(ev.Ids) > 0 {
 			s.peerRows.forget(socket)
-			s.lists.notify(ev.Ids...)
+			s.lists.relay(ev.Ids...)
 		}
 	}
 }
@@ -580,19 +673,23 @@ type daemonListener struct {
 // mainListener is the daemon socket's current listener, which a successor
 // that dies takes back to this daemon.
 type mainListener struct {
-	mu     sync.Mutex
-	ln     *daemonListener
-	serve  func(*daemonListener)
-	socket string
+	mu sync.Mutex
+	ln *daemonListener
+	// aliases are the other sockets this daemon answers on: the ones older
+	// builds named, which their clients and daemons still look for it at.
+	aliases []net.Listener
+	serve   func(*daemonListener)
+	socket  string
 }
 
-func (m *mainListener) current() *daemonListener {
+func (m *mainListener) current() (*daemonListener, []net.Listener) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.ln
+	return m.ln, m.aliases
 }
 
-// relisten binds the socket again once nothing accepts on it.
+// relisten binds the socket again once nothing accepts on it. The aliases
+// went with the successor.
 func (m *mainListener) relisten(ctx context.Context) error {
 	if err := removeStaleSocket(ctx, m.socket); err != nil {
 		return err
@@ -603,10 +700,19 @@ func (m *mainListener) relisten(ctx context.Context) error {
 	}
 	dl := &daemonListener{Listener: ln}
 	m.mu.Lock()
-	m.ln = dl
+	m.ln, m.aliases = dl, nil
 	m.mu.Unlock()
 	m.serve(dl)
 	return nil
+}
+
+// unlinkOnClose sets whether closing each of listeners removes its socket file.
+func unlinkOnClose(listeners []net.Listener, unlink bool) {
+	for _, ln := range listeners {
+		if unix, ok := ln.(*net.UnixListener); ok {
+			unix.SetUnlinkOnClose(unlink)
+		}
+	}
 }
 
 // watchForUpdate hands the daemon over once pw is updated under it.
@@ -661,20 +767,16 @@ func (s *appServer) handOver(ctx context.Context, server *http.Server, main *mai
 	if err != nil {
 		return err
 	}
-	ln := main.current()
-	// Once the successor holds a copy of the socket, closing this daemon's,
+	ln, aliases := main.current()
+	sockets := append([]net.Listener{ln.Listener}, aliases...)
+	// Once the successor holds a copy of a socket, closing this daemon's,
 	// whatever ends it, must not unlink the path the successor serves. A
 	// client reading this daemon as outdated meanwhile would try to replace it.
-	unix, _ := ln.Listener.(*net.UnixListener)
-	if unix != nil {
-		unix.SetUnlinkOnClose(false)
-	}
+	unlinkOnClose(sockets, false)
 	s.handingOver.Store(true)
-	exited, err := startSuccessor(ctx, s.execPath, ln.Listener)
+	exited, err := startSuccessor(ctx, s.execPath, ln.Listener, aliases)
 	if err != nil {
-		if unix != nil {
-			unix.SetUnlinkOnClose(true)
-		}
+		unlinkOnClose(sockets, true)
 		s.handingOver.Store(false)
 		_ = peer.Close()
 		return err
@@ -682,7 +784,9 @@ func (s *appServer) handOver(ctx context.Context, server *http.Server, main *mai
 	// Closed before the handoff starts forwarding, so nothing forwarded to the
 	// socket can be accepted back here.
 	ln.handedOver.Store(true)
-	_ = ln.Close()
+	for _, socket := range sockets {
+		_ = socket.Close()
+	}
 	select {
 	case <-ctx.Done():
 		// A stop that landed while the successor started was meant for this

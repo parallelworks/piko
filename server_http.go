@@ -245,7 +245,10 @@ func (s *appServer) registerRoutes(api huma.API) {
 		live := maps.Clone(s.sessions)
 		s.mu.Unlock()
 
-		held := s.handedOverRows(ctx, leases)
+		var held map[string]serverapi.Session
+		if !input.Own {
+			held = s.handedOverRows(ctx, leases)
+		}
 		out := make([]serverapi.Session, 0, len(summaries))
 		seen := make(map[string]bool, len(summaries))
 		for _, sum := range summaries {
@@ -719,6 +722,9 @@ type statusOutput struct {
 }
 type listSessionsInput struct {
 	RemoteUser string `header:"X-PW-User"`
+	// Own is set by another daemon reading this one's rows, which must not
+	// send this one back to that daemon for its rows.
+	Own bool `query:"own"`
 }
 type sessionsOutput struct {
 	Body []serverapi.Session
@@ -1363,13 +1369,34 @@ func (s *appServer) serve(ctx context.Context) error {
 		return err
 	}
 	var ln net.Listener
-	var unlock func()
+	var aliases []net.Listener
+	var unlocks []func()
 	if inherited != nil {
+		own := socketPath
 		if inherited.socket != "" {
 			socketPath = inherited.socket
 		}
-		// The daemon handing over holds the lock until its last session is down.
-		ln, unlock = inherited.listener, lockWhenFree(ctx, socketPath)
+		ln, aliases = inherited.listener, inherited.aliases
+		// The daemon handing over holds each lock until its last session is down.
+		unlocks = append(unlocks, lockWhenFree(ctx, socketPath))
+		for _, alias := range aliases {
+			unlocks = append(unlocks, lockWhenFree(ctx, alias.Addr().String()))
+		}
+		// An older build named the socket it handed down after the hostname.
+		// Clients look for the daemon under the machine's key first and under
+		// the hostname it has now, so once the machine is renamed they find
+		// neither and start a second daemon. This one answers on its own socket
+		// too, and its successors take that one over with the old one beside it.
+		if socketPath != own {
+			claimed, unlock, err := claimDaemonSocket(ctx, own)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "pw code daemon: not serving %s as well: %v\n", own, err)
+			} else {
+				aliases = append(aliases, ln)
+				ln, socketPath = claimed, own
+				unlocks = append(unlocks, unlock)
+			}
+		}
 	} else {
 		// The lock serializes the stale-socket probe and the bind that follows (two
 		// daemons starting at once can each judge the socket stale, and the loser's
@@ -1379,7 +1406,7 @@ func (s *appServer) serve(ctx context.Context) error {
 		// only after shutdownAll returns — is the liveness signal `daemon stop` and
 		// a successor's stale-socket pass wait on while SessionEnd hooks run and
 		// leases release.
-		unlock, err = acquireSocketLock(ctx, socketPath)
+		unlock, err := acquireSocketLock(ctx, socketPath)
 		if err != nil {
 			return err
 		}
@@ -1387,8 +1414,13 @@ func (s *appServer) serve(ctx context.Context) error {
 			unlock()
 			return err
 		}
+		unlocks = append(unlocks, unlock)
 	}
-	unlock = sync.OnceFunc(unlock)
+	unlock := sync.OnceFunc(func() {
+		for _, release := range unlocks {
+			release()
+		}
+	})
 	defer unlock()
 
 	shutdownCtx, requestShutdown := context.WithCancel(ctx)
@@ -1409,7 +1441,7 @@ func (s *appServer) serve(ctx context.Context) error {
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 	errCh := make(chan error, 1)
-	main := &mainListener{socket: socketPath, serve: func(dl *daemonListener) {
+	main := &mainListener{socket: socketPath, aliases: aliases, serve: func(dl *daemonListener) {
 		go func() {
 			if err := server.Serve(dl); !dl.handedOver.Load() {
 				errCh <- err
@@ -1418,6 +1450,9 @@ func (s *appServer) serve(ctx context.Context) error {
 	}}
 	main.ln = &daemonListener{Listener: ln}
 	main.serve(main.ln)
+	for _, alias := range aliases {
+		go func() { _ = server.Serve(alias) }()
+	}
 	go func() { _ = tunnelServer.Serve(s.tunnel.streams) }()
 	tunnelDone := make(chan struct{})
 	go func() { defer close(tunnelDone); s.tunnel.run(shutdownCtx) }()
@@ -1504,6 +1539,22 @@ func listenDaemonSocket(ctx context.Context, socketPath string) (net.Listener, e
 		return nil, fmt.Errorf("listen on %s: %w", socketPath, err)
 	}
 	return ln, nil
+}
+
+// claimDaemonSocket binds this machine's daemon socket for a daemon that took
+// over one named another way, and holds its lock like a daemon started on it.
+// It fails while another daemon has either.
+func claimDaemonSocket(ctx context.Context, socketPath string) (net.Listener, func(), error) {
+	unlock, err := paths.AcquireFileLock(socketPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	ln, err := listenDaemonSocket(ctx, socketPath)
+	if err != nil {
+		unlock()
+		return nil, nil, err
+	}
+	return ln, unlock, nil
 }
 
 // listenOwnerOnly binds a unix socket once sessions run, which the process-wide
