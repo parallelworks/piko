@@ -115,7 +115,7 @@
     "rejectedUpdateWith": "User rejected update to {path}: {feedback}",
     "rejectedWrite": "User rejected write to {path}",
     "rejectedWriteWith": "User rejected write to {path}: {feedback}",
-    "unattended": "Denied: nobody could approve it here",
+    "unattended": "Denied: this session cannot ask for approval",
     "userInterrupted": "The user interrupted {tool} before it finished."
   },
   "queue": {

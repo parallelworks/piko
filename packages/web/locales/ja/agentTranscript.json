@@ -115,7 +115,7 @@
     "rejectedUpdateWith": "ユーザーが {path} の更新を拒否しました: {feedback}",
     "rejectedWrite": "ユーザーが {path} への書き込みを拒否しました",
     "rejectedWriteWith": "ユーザーが {path} への書き込みを拒否しました: {feedback}",
-    "unattended": "拒否: ここでは承認できる人がいません",
+    "unattended": "拒否: このセッションは承認を求められません",
     "userInterrupted": "ユーザーが {tool} を完了前に中断しました。"
   },
   "queue": {

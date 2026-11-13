@@ -115,7 +115,7 @@
     "rejectedUpdateWith": "사용자가 {path} 업데이트를 거부함: {feedback}",
     "rejectedWrite": "사용자가 {path} 쓰기를 거부함",
     "rejectedWriteWith": "사용자가 {path} 쓰기를 거부함: {feedback}",
-    "unattended": "거부됨: 여기서 승인할 수 있는 사람이 없음",
+    "unattended": "거부됨: 이 세션은 승인을 요청할 수 없음",
     "userInterrupted": "사용자가 {tool}을(를) 완료 전에 중단했습니다."
   },
   "queue": {

@@ -107,11 +107,11 @@
   },
   "machine": {
     "connected": "연결됨",
-    "no_daemon": "데몬 없음",
+    "no_daemon": "pw code 실행 안 됨",
     "no_agent": "에이전트 없음",
     "unreachable": "연결 불가",
     "unsupported_agent": "에이전트가 너무 오래됨",
-    "noDaemonHint": "실행 중인 데몬이 없습니다. pw code로 시작하세요",
+    "noDaemonHint": "이 머신에서 pw code가 실행되고 있지 않습니다. 시작하려면 해당 머신의 터미널에서 pw code를 실행하세요.",
     "noAgentHint": "이 머신에서 연결된 pw 에이전트가 없습니다.",
     "unreachableHint": "응답이 없습니다. 복구될 때까지 세션을 읽을 수 없습니다.",
     "unsupportedHint": "이 머신의 에이전트가 너무 오래되었습니다. 세션을 읽을 수 없습니다.",
@@ -293,7 +293,7 @@
   },
   "claude": {
     "disabled": "조직에서 Claude Code를 비활성화했습니다. 승인된 플랫폼 모델 또는 추론 엔드포인트 모델을 사용하세요.",
-    "notInstalled": "이 에이전트 호스트에 Claude Code가 설치되어 있지 않습니다. /claude-code를 사용하려면 공식 설치 프로그램으로 Claude Code를 설치하거나 데몬의 PATH에서 claude를 사용할 수 있도록 하세요.",
+    "notInstalled": "이 에이전트 호스트에 Claude Code가 설치되어 있지 않습니다. /claude-code를 사용하려면 공식 설치 프로그램으로 Claude Code를 설치하거나, pw code가 실행될 때 사용하는 PATH에 claude를 추가하세요.",
     "models": "Claude 구독",
     "loadingModels": "Claude 모델을 불러오는 중…",
     "refreshModels": "모델 새로 고침",

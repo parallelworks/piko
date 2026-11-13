@@ -107,11 +107,11 @@
   },
   "machine": {
     "connected": "connected",
-    "no_daemon": "no daemon",
+    "no_daemon": "pw code not running",
     "no_agent": "no agent",
     "unreachable": "unreachable",
     "unsupported_agent": "agent too old",
-    "noDaemonHint": "No daemon running. Start one with pw code.",
+    "noDaemonHint": "pw code is not running on this machine. Run pw code in a terminal there to start it.",
     "noAgentHint": "No pw agent is connected from this machine.",
     "unreachableHint": "Not responding. Its sessions cannot be read until it is back.",
     "unsupportedHint": "The agent on this machine is too old. Sessions cannot be read from it.",
@@ -293,7 +293,7 @@
   },
   "claude": {
     "disabled": "Claude Code is disabled by your organization. Use an approved platform or inference endpoint model.",
-    "notInstalled": "Claude Code is not installed on this agent host. Install it with the official installer, or make claude available on the daemon’s PATH, to use /claude-code.",
+    "notInstalled": "Claude Code is not installed on this agent host. To use /claude-code, install it with the official installer, or add claude to the PATH pw code runs with.",
     "models": "Claude subscription",
     "loadingModels": "Loading Claude models…",
     "refreshModels": "Refresh models",

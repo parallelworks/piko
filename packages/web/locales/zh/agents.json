@@ -107,11 +107,11 @@
   },
   "machine": {
     "connected": "已连接",
-    "no_daemon": "无守护进程",
+    "no_daemon": "pw code 未运行",
     "no_agent": "无代理",
     "unreachable": "无法连接",
     "unsupported_agent": "代理版本过旧",
-    "noDaemonHint": "没有运行的守护进程，请用 pw code 启动",
+    "noDaemonHint": "这台机器上没有运行 pw code。请在该机器的终端中运行 pw code 来启动它。",
     "noAgentHint": "这台机器没有连接 pw 代理。",
     "unreachableHint": "无响应。在恢复之前无法读取其会话。",
     "unsupportedHint": "该机器上的代理版本过旧。无法从中读取会话。",
@@ -293,7 +293,7 @@
   },
   "claude": {
     "disabled": "您的组织已禁用 Claude Code。请使用获批的平台模型或推理端点模型。",
-    "notInstalled": "此代理主机未安装 Claude Code。要使用 /claude-code，请使用官方安装程序安装，或确保守护进程的 PATH 中可以找到 claude。",
+    "notInstalled": "此代理主机未安装 Claude Code。要使用 /claude-code，请用官方安装程序安装它，或将 claude 添加到 pw code 运行时使用的 PATH 中。",
     "models": "Claude 订阅",
     "loadingModels": "正在加载 Claude 模型…",
     "refreshModels": "刷新模型",

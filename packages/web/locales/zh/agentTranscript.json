@@ -115,7 +115,7 @@
     "rejectedUpdateWith": "用户拒绝更新 {path}：{feedback}",
     "rejectedWrite": "用户拒绝写入 {path}",
     "rejectedWriteWith": "用户拒绝写入 {path}：{feedback}",
-    "unattended": "已拒绝：这里没有人能批准",
+    "unattended": "已拒绝：此会话无法请求批准",
     "userInterrupted": "用户在 {tool} 完成前中断了它。"
   },
   "queue": {

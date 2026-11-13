@@ -115,7 +115,7 @@
     "rejectedUpdateWith": "El usuario rechazó actualizar {path}: {feedback}",
     "rejectedWrite": "El usuario rechazó escribir {path}",
     "rejectedWriteWith": "El usuario rechazó escribir {path}: {feedback}",
-    "unattended": "Denegado: nadie podía aprobarlo aquí",
+    "unattended": "Denegado: esta sesión no puede pedir aprobación",
     "userInterrupted": "El usuario interrumpió {tool} antes de que terminara."
   },
   "queue": {
