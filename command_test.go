@@ -557,7 +557,7 @@ func TestExitHintNamesTheCommandLeftRunning(t *testing.T) {
 		return err == nil && d.Status == serverapi.SessionStatusIdle
 	})
 
-	want := "\nLeft \"sleep 30 && make\" running in the background. The agent will hear when it finishes.\n" +
+	want := "\nLeft \"sleep 30 && make\" running in the background. The agent is notified when it finishes.\n" +
 		"Resume this conversation:  " + auth.ProgramName() + " code -r " + id + "\n"
 	if got := exitHint(t.Context(), conn, id, sessionSpec{}, false, "sleep 30 &&\n  make"); got != want {
 		t.Errorf("hint = %q, want %q", got, want)

@@ -10,7 +10,7 @@ pw code
 
   Hooks
   Hooks run your commands on lifecycle events. Configured in settings files;…
-  ⚠ Untrusted project hooks are NOT running — review them below, then run /h…
+  ⚠ Untrusted project hooks are NOT running. Review them, then /hooks trust.
 
   ❯  1. PreToolUse - Before tool execution  3 hooks (1 untrusted)
      2. Stop - Right before the agent concludes its response  1 hook

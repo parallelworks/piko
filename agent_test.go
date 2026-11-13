@@ -3698,7 +3698,7 @@ func TestHandleSubtaskExplainsItself(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"⑂ forked into background subagent task-", "nothing here changes", "same working tree", "task_id"} {
+	for _, want := range []string{"⑂ forked into background subagent task-", "a copy of this conversation", "same working tree", "task_id"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("fork notice missing %q:\n%s", want, out)
 		}

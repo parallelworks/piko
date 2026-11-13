@@ -224,7 +224,7 @@ func (b *hooksSurface) eventListView(w, maxLines int) string {
 		out.WriteString(oneLine(warnStyle.Render("⚠ All hooks are DISABLED (disableAllHooks is set in your user settings)."), w) + "\n")
 	}
 	if b.status.HasUntrusted {
-		out.WriteString(oneLine(warnStyle.Render("⚠ Untrusted project hooks are NOT running — review them below, then run /hooks trust."), w) + "\n")
+		out.WriteString(oneLine(warnStyle.Render("⚠ Untrusted project hooks are NOT running. Review them, then /hooks trust."), w) + "\n")
 	}
 	out.WriteString("\n")
 

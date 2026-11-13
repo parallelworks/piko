@@ -1250,7 +1250,7 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 		if lease, ok := ReadSessionLease(id); ok && !lease.stale() && !lease.sameProcess() {
 			if !writeEvent(serverapi.StreamEvent{
 				Type:    "notice",
-				Content: fmt.Sprintf("session is live on %s (pid %d); this feed stays quiet unless this daemon adopts it", lease.Host, lease.Pid),
+				Content: fmt.Sprintf("This session is open in another pw code on %s (pid %d). Nothing new can be shown here until it is closed there.", lease.Host, lease.Pid),
 			}) {
 				return
 			}

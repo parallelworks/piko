@@ -40,7 +40,7 @@ func ParseConfig(layers []Layer) (Config, []Warning) {
 			// A configured-but-dormant guard looks armed while never firing, so
 			// say so at parse time, not just in the /hooks browser.
 			if spec.Dormant {
-				warns = append(warns, Warning{layer.Source, fmt.Sprintf("hook event %q is dormant and will not fire yet — %s", evName, spec.DormantNote)})
+				warns = append(warns, Warning{layer.Source, fmt.Sprintf("hook event %q is dormant and will not fire yet: %s", evName, spec.DormantNote)})
 			}
 			for i, raw := range rawGroups {
 				var group MatcherGroup

@@ -2239,7 +2239,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 				assistantMsg := parallelworks.ChatMessage{Role: "assistant", Content: partial}
 				setReasoningContent(&assistantMsg, result.Reasoning)
 				a.appendMessage(assistantMsg)
-				emit.notice(fmt.Sprintf("\n*Response interrupted (%v). Partial output was preserved and marked incomplete; ask me to continue when the connection is stable.*\n", result.Err))
+				emit.notice(fmt.Sprintf("\n*Response interrupted (%v). The partial output was kept and marked incomplete. Send a message to continue once the connection is stable.*\n", result.Err))
 				a.compactAndSave(ctx, emit)
 				return contentText(assistantMsg.Content), fmt.Errorf("stream error after partial output: %w", result.Err)
 			}
@@ -2309,7 +2309,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 				// The gateway reports an emulation failure only after its corrective
 				// retry also failed, so warn about the model instead of erroring.
 				if ctx.Err() == nil && isToolEmulationFailure(result.Err) {
-					const guidance = "couldn't produce a valid tool call — a limitation of the model's tool-calling ability. Try again, give a more detailed prompt, or switch to a more capable model with `/model`"
+					const guidance = "couldn't produce a valid tool call. Try again, give a more detailed prompt, or switch to a more capable model with `/model`"
 					// A caller with no warning channel is piped output or a subagent
 					// report, where an empty successful turn reads as an empty answer.
 					if emit.onWarning == nil {
@@ -2632,7 +2632,7 @@ func (a *Agent) fireStopHook(ctx context.Context, emit turnEmitter, lastMessage 
 		return "", false
 	}
 	if a.consecStopBlocks >= maxConsecutiveStopBlocks {
-		emit.notice("\n*" + string(ev) + " hook blocked " + strconv.Itoa(maxConsecutiveStopBlocks) + " consecutive times — ignoring it and ending the turn.*\n")
+		emit.notice("\n*" + string(ev) + " hook blocked " + strconv.Itoa(maxConsecutiveStopBlocks) + " times in a row. Ignoring it and ending the turn.*\n")
 		return "", false
 	}
 	out := a.dispatchHook(ctx, ev, in)

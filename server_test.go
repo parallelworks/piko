@@ -761,6 +761,27 @@ func TestWatchDoesNotAdoptAndIsHandedOver(t *testing.T) {
 	}
 }
 
+// A viewer of a session another pw code holds reads where it is open, where an
+// empty feed would look like an idle session.
+func TestFeedSaysWhereAnotherPwCodeHoldsTheSession(t *testing.T) {
+	_, srv := newTestServer(t)
+	id := NewSessionId()
+	seedSession(t, id, "saved")
+	writeLeaseFile(t, id, SessionLease{
+		Host: "other-node", Pid: 4242,
+		AcquiredAt: time.Now(), HeartbeatAt: time.Now(),
+	})
+
+	var ev serverapi.StreamEvent
+	if err := dialSessionFeed(t, srv.URL, id).ReadJSON(&ev); err != nil {
+		t.Fatal(err)
+	}
+	want := "This session is open in another pw code on other-node (pid 4242). Nothing new can be shown here until it is closed there."
+	if ev.Type != "notice" || ev.Content != want {
+		t.Fatalf("first frame = %+v, want the notice %q", ev, want)
+	}
+}
+
 // A delete refused because another host holds the lease must leave the session
 // running here: the refusal has to come before anything is torn down.
 func TestDeleteRefusedByForeignLeaseKeepsSession(t *testing.T) {

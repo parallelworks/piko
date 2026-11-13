@@ -109,7 +109,7 @@ func gateProjectHooks(workspace, launch string, layers []hooks.Layer) ([]hooks.L
 			continue
 		}
 		warns = append(warns, hooks.Warning{Source: l.Source,
-			Message: "project hooks are disabled until you trust them — run /hooks to review, then /hooks trust"})
+			Message: "project hooks are disabled until you trust them; run /hooks to review, then /hooks trust"})
 	}
 	return kept, warns
 }

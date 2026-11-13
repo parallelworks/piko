@@ -1307,7 +1307,7 @@ func exitHint(ctx context.Context, conn *daemonConn, id string, spec sessionSpec
 		stopped = "Stopped the current turn.\n"
 	}
 	if movedShell != "" {
-		stopped += "Left \"" + textutil.Clip(strings.Join(strings.Fields(movedShell), " "), 60) + "\" running in the background. The agent will hear when it finishes.\n"
+		stopped += "Left \"" + textutil.Clip(strings.Join(strings.Fields(movedShell), " "), 60) + "\" running in the background. The agent is notified when it finishes.\n"
 	}
 	resume := "Resume this conversation:  " + spec.resumeCommand(id) + "\n"
 	detail, err := conn.sessionDetail(ctx, id)
