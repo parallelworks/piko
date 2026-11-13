@@ -219,34 +219,36 @@ func (s *appServer) localDaemon(pid int) (string, bool) {
 // protocols either, so requests are only ever sent on to a daemon that reads
 // them as this one does.
 func otherDaemons(ctx context.Context) map[int]string {
-	dir, err := paths.StatePath()
-	if err != nil {
-		return nil
-	}
-	entries, _ := os.ReadDir(dir)
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	var mu sync.Mutex
-	var asking sync.WaitGroup
 	out := map[int]string{}
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasPrefix(name, "code-") || !strings.HasSuffix(name, ".sock") {
+	for socket, status := range daemonsOn(ctx, stateDirSockets()) {
+		if status.Pid == os.Getpid() || status.ProtocolVersion != serverapi.ProtocolVersion {
 			continue
 		}
-		socket := filepath.Join(dir, name)
+		// One daemon can answer on several; the same one is kept each time,
+		// so its list is followed once.
+		if kept, found := out[status.Pid]; !found || socket < kept {
+			out[status.Pid] = socket
+		}
+	}
+	return out
+}
+
+// daemonsOn asks each of sockets at once for the status of the daemon answering on it.
+func daemonsOn(ctx context.Context, sockets []string) map[string]serverapi.Status {
+	var mu sync.Mutex
+	var asking sync.WaitGroup
+	out := map[string]serverapi.Status{}
+	for _, socket := range sockets {
 		asking.Go(func() {
 			status, ok := askDaemon[serverapi.Status](ctx, socket, "/v1/status")
-			if !ok || status.Pid == os.Getpid() || status.ProtocolVersion != serverapi.ProtocolVersion {
+			if !ok {
 				return
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			// One daemon can answer on several; the same one is kept each time,
-			// so its list is followed once.
-			if kept, found := out[status.Pid]; !found || socket < kept {
-				out[status.Pid] = socket
-			}
+			out[socket] = status
 		})
 	}
 	asking.Wait()

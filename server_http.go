@@ -63,21 +63,40 @@ func daemonSocketPathFor(key string) (string, error) {
 
 // daemonSockets lists where this machine's daemon may be listening: its own
 // socket, then the one older builds named after the hostname, which a daemon
-// they started keeps serving through updates until it stops.
+// they started keeps serving through updates until it stops, then any this
+// process found it on under another name.
 func daemonSockets() ([]string, error) {
 	path, err := DaemonSocketPath()
 	if err != nil {
 		return nil, err
 	}
+	sockets := []string{path}
 	if legacy, err := daemonSocketPathFor(currentHostname()); err == nil && legacy != path {
-		return []string{path, legacy}, nil
+		sockets = append(sockets, legacy)
 	}
-	return []string{path}, nil
+	foundDaemonSockets.Lock()
+	defer foundDaemonSockets.Unlock()
+	for _, found := range foundDaemonSockets.paths {
+		if filepath.Dir(found) == filepath.Dir(path) && !slices.Contains(sockets, found) {
+			sockets = append(sockets, found)
+		}
+	}
+	return sockets, nil
 }
 
-// dialDaemon connects to the first of daemonSockets that answers. Only a
-// socket nothing listens on moves it to the next: a daemon too slow to accept
-// is still the one serving this machine.
+// foundDaemonSockets are the sockets strayDaemonSocket found this machine's
+// daemon on. They are kept so the daemon is dialed there from then on, and so
+// `daemon stop` waits out its teardown: a daemon unlinks its socket as it
+// starts to stop, and could not be found there again.
+var foundDaemonSockets struct {
+	sync.Mutex
+	paths []string
+}
+
+// dialDaemon connects to this machine's daemon: the first of daemonSockets
+// that answers, else one found under another name. Only a socket nothing
+// listens on moves it on: a daemon too slow to accept is still the one
+// serving this machine.
 func dialDaemon(ctx context.Context) (net.Conn, error) {
 	sockets, err := daemonSockets()
 	if err != nil {
@@ -96,7 +115,67 @@ func dialDaemon(ctx context.Context) (net.Conn, error) {
 			first = err
 		}
 	}
+	if path, ok := strayDaemonSocket(ctx, sockets); ok {
+		conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+		if err == nil {
+			foundDaemonSockets.Lock()
+			if !slices.Contains(foundDaemonSockets.paths, path) {
+				foundDaemonSockets.paths = append(foundDaemonSockets.paths, path)
+			}
+			foundDaemonSockets.Unlock()
+			return conn, nil
+		}
+		if !daemonGone(err) {
+			return nil, err
+		}
+	}
 	return nil, first
+}
+
+// strayDaemonWait bounds how long the sockets in the state dir are asked who
+// answers on them. It stays under the two seconds callers give a status
+// probe, so a socket that accepts and never answers cannot turn "no daemon,
+// start one" into a timeout.
+const strayDaemonWait = time.Second
+
+// stateDirSockets lists the pw code sockets in the state dir, whoever bound them.
+func stateDirSockets() []string {
+	dir, err := paths.StatePath()
+	if err != nil {
+		return nil
+	}
+	entries, _ := os.ReadDir(dir)
+	var out []string
+	for _, entry := range entries {
+		if name := entry.Name(); strings.HasPrefix(name, "code-") && strings.HasSuffix(name, ".sock") {
+			out = append(out, filepath.Join(dir, name))
+		}
+	}
+	return out
+}
+
+// strayDaemonSocket finds this machine's daemon on a socket not among named.
+// Linux names the socket after the hostname, so a machine renamed under its
+// daemon looks for it in the wrong place, as does a process on a Mac that
+// could not read the hardware id, and either would start a second daemon on
+// the same store. A socket another machine sharing the state dir bound
+// refuses the connection, and a daemon in a container sharing it reports
+// another hostname, so neither is taken for this machine's.
+func strayDaemonSocket(ctx context.Context, named []string) (string, bool) {
+	ctx, cancel := context.WithTimeout(ctx, strayDaemonWait)
+	defer cancel()
+	// A daemon handing over answers on a peer socket; its successor is the
+	// one serving the machine.
+	sockets := slices.DeleteFunc(stateDirSockets(), func(socket string) bool {
+		return slices.Contains(named, socket) || strings.Contains(filepath.Base(socket), ".peer-")
+	})
+	host, found := currentHostname(), ""
+	for socket, status := range daemonsOn(ctx, sockets) {
+		if status.Hostname == host && (found == "" || socket < found) {
+			found = socket
+		}
+	}
+	return found, found != ""
 }
 
 // Trusted bridges must overwrite X-PW-User on every request to this owner-only socket.
