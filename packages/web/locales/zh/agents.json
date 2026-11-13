@@ -141,6 +141,7 @@
     "pullRequestsShowMoreDone": "{count, plural, other {再显示 # 个已合并或已关闭的拉取请求}}",
     "pullRequestsMoreOpenTitle": "{count, plural, other {另外 # 个开启的拉取请求}}",
     "pullRequestsMoreDoneTitle": "{count, plural, other {另外 # 个已合并或已关闭的拉取请求}}",
+    "pullRequestsMoreAllTitle": "{count, plural, other {另外 # 个拉取请求}}",
     "pullRequestState": {
       "open": "开启",
       "draft": "草稿",

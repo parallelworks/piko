@@ -141,6 +141,7 @@
     "pullRequestsShowMoreDone": "{count, plural, one {Mostrar # pull request fusionado o cerrado más} other {Mostrar # pull requests fusionados o cerrados más}}",
     "pullRequestsMoreOpenTitle": "{count, plural, one {# pull request abierto más} other {# pull requests abiertos más}}",
     "pullRequestsMoreDoneTitle": "{count, plural, one {# pull request fusionado o cerrado más} other {# pull requests fusionados o cerrados más}}",
+    "pullRequestsMoreAllTitle": "{count, plural, one {# pull request más} other {# pull requests más}}",
     "pullRequestState": {
       "open": "Abierto",
       "draft": "Borrador",

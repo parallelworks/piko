@@ -141,6 +141,7 @@
     "pullRequestsShowMoreDone": "{count, plural, other {ほかのマージ済みまたはクローズ済みのプルリクエストを # 件表示}}",
     "pullRequestsMoreOpenTitle": "{count, plural, other {ほかのオープンなプルリクエスト # 件}}",
     "pullRequestsMoreDoneTitle": "{count, plural, other {ほかのマージ済みまたはクローズ済みのプルリクエスト # 件}}",
+    "pullRequestsMoreAllTitle": "{count, plural, other {ほかのプルリクエスト # 件}}",
     "pullRequestState": {
       "open": "オープン",
       "draft": "ドラフト",

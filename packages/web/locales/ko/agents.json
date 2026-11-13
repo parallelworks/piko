@@ -141,6 +141,7 @@
     "pullRequestsShowMoreDone": "{count, plural, other {병합되거나 닫힌 풀 리퀘스트 #개 더 보기}}",
     "pullRequestsMoreOpenTitle": "{count, plural, other {추가 열린 풀 리퀘스트 #개}}",
     "pullRequestsMoreDoneTitle": "{count, plural, other {추가 병합되거나 닫힌 풀 리퀘스트 #개}}",
+    "pullRequestsMoreAllTitle": "{count, plural, other {추가 풀 리퀘스트 #개}}",
     "pullRequestState": {
       "open": "열림",
       "draft": "초안",
