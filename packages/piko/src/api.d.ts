@@ -1492,7 +1492,7 @@ export interface components {
             /** @description An existing Claude Code account on the machine; used for subscription models. */
             claudeAccount?: string;
             /**
-             * @description Reasoning effort; the machine's default is used when empty, and default leaves it to the model.
+             * @description Reasoning effort: low, medium, high, xhigh or max, which a model runs at the nearest level it takes. The machine's saved level is used when empty. default, none and minimal are earlier names for high, low and low.
              * @enum {string}
              */
             effort?: "" | "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
