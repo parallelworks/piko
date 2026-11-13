@@ -1,0 +1,349 @@
+// biome-ignore-all lint/correctness/noComponentHookFactories: a host builds these hooks once per API client, at module level
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { type PwCodeClient, type PwCodeResult, type Schemas } from './apiClient'
+import { createQuery } from './query'
+import { type SlashAction, shellCommand, slashAction } from './command'
+
+type Palette = Schemas['AgentPalette']
+
+export type CommandOutcome =
+  | { kind: 'output'; text: string }
+  | { kind: 'compacted' }
+  | { kind: 'cleared'; newId: string }
+  | { kind: 'send'; text: string }
+  | { kind: 'refused'; error: unknown }
+  | { kind: 'none' }
+
+export interface SlashDeps {
+  machine: string
+  sessionId: string
+  palette: Palette | null
+  loadPalette: () => Promise<Palette | null>
+  planOnMachine: (path: string) => string
+  onOutput: (command: string, text: string) => void
+  /** stop is why the owner's hook asked that the model not react to the run. */
+  onShellRun: (
+    command: string,
+    output: string,
+    stop: string | undefined
+  ) => Promise<void> | void
+  onCompacted: () => void
+  onCleared: (newId: string) => void
+  /** Archives the open session the way the host's own archive action does, keeping its lists in step. */
+  onArchive: () => Promise<void> | void
+  onRefused: (error: unknown) => void
+}
+
+// The terminal holds its ctrl+b hint back as long, off commands that end before anyone could press it.
+export const backgroundOfferDelayMs = 2000
+
+function planOutcome(
+  plan: Schemas['AgentPlanResult'],
+  args: string,
+  planOnMachine: (path: string) => string
+): CommandOutcome {
+  switch (plan.action) {
+    case 'answer':
+      return { kind: 'output', text: plan.output ?? '' }
+    case 'show':
+      return { kind: 'output', text: plan.planBody ?? '' }
+    case 'turn':
+      return { kind: 'send', text: args }
+    case 'open':
+      return { kind: 'output', text: planOnMachine(plan.planPath ?? '') }
+    default:
+      return { kind: 'none' }
+  }
+}
+
+function settle(
+  outcome: CommandOutcome,
+  command: string,
+  kind: SlashAction['kind'],
+  deps: SlashDeps
+): string | null {
+  switch (outcome.kind) {
+    case 'send':
+      return outcome.text
+    case 'output':
+      // The daemon files /goal's answer into the transcript itself.
+      if (outcome.text && kind !== 'goal') {
+        deps.onOutput(command, outcome.text)
+      }
+      return null
+    case 'compacted':
+      // The refetched transcript shows the /compact with its summary.
+      deps.onCompacted()
+      return null
+    case 'cleared':
+      deps.onCleared(outcome.newId)
+      return null
+    case 'refused':
+      deps.onRefused(outcome.error)
+      return null
+    default:
+      return null
+  }
+}
+
+export function commandsApi(client: PwCodeClient) {
+  const useQuery = createQuery(client)
+  // Kept for the visit, so a session opened again lists its commands at once while they refresh.
+  const palettes = new Map<string, Palette>()
+
+  /** Runs a command against the session's daemon, answering with what the
+   *  host owes next. /plan's actions follow the terminal's, except that opening
+   *  the plan file needs the machine's own editor. */
+  async function runSlashAction(
+    machine: string,
+    id: string,
+    action: Exclude<SlashAction, { kind: 'message' | 'archive' }>,
+    planOnMachine: (path: string) => string
+  ): Promise<CommandOutcome> {
+    const path = { params: { path: { machine, id } } }
+    switch (action.kind) {
+      case 'clear': {
+        const { data, error } = await client.POST(
+          '/api/code/machines/{machine}/sessions/{id}/clear',
+          path
+        )
+        return error
+          ? { kind: 'refused', error }
+          : { kind: 'cleared', newId: data.id }
+      }
+      case 'compact': {
+        const { data, error } = await client.POST(
+          '/api/code/machines/{machine}/sessions/{id}/compact',
+          { ...path, body: { focus: action.focus } }
+        )
+        if (error) {
+          return { kind: 'refused', error }
+        }
+        return data.compacted
+          ? { kind: 'compacted' }
+          : { kind: 'output', text: data.output }
+      }
+      case 'goal': {
+        const { data, error } = await client.POST(
+          '/api/code/machines/{machine}/sessions/{id}/goal',
+          { ...path, body: { args: action.args } }
+        )
+        return error
+          ? { kind: 'refused', error }
+          : { kind: 'output', text: data.output }
+      }
+      case 'plan': {
+        const { data, error } = await client.POST(
+          '/api/code/machines/{machine}/sessions/{id}/plan',
+          { ...path, body: { args: action.args } }
+        )
+        return error
+          ? { kind: 'refused', error }
+          : planOutcome(data, action.args, planOnMachine)
+      }
+      case 'command': {
+        const { data, error } = await client.POST(
+          '/api/code/machines/{machine}/sessions/{id}/commands',
+          { ...path, body: { name: action.name, args: action.args } }
+        )
+        return error
+          ? { kind: 'refused', error }
+          : {
+              kind: 'output',
+              text: [data.output, data.note].filter(Boolean).join('\n\n'),
+            }
+      }
+    }
+  }
+
+  async function runShell(command: string, deps: SlashDeps): Promise<void> {
+    const { data, error } = await client.POST(
+      '/api/code/machines/{machine}/sessions/{id}/shell',
+      {
+        params: { path: { machine: deps.machine, id: deps.sessionId } },
+        body: { command },
+      }
+    )
+    if (error) {
+      deps.onRefused(error)
+      return
+    }
+    await deps.onShellRun(command, data.output, data.stop)
+  }
+
+  /** Runs typed text that is a command or a `!` shell escape, answering with
+   *  what still goes to the session as a message, or null once it was taken. */
+  async function resolveTyped(
+    text: string,
+    deps: SlashDeps
+  ): Promise<string | null> {
+    const command = shellCommand(text)
+    if (command !== null) {
+      if (command) {
+        await runShell(command, deps)
+      }
+      return null
+    }
+    if (!text.trimStart().startsWith('/')) {
+      return text
+    }
+    const action = slashAction(text, deps.palette ?? (await deps.loadPalette()))
+    if (action.kind === 'message') {
+      return text
+    }
+    if (action.kind === 'archive') {
+      await deps.onArchive()
+      return null
+    }
+    const outcome = await runSlashAction(
+      deps.machine,
+      deps.sessionId,
+      action,
+      deps.planOnMachine
+    )
+    return settle(outcome, text.trim(), action.kind, deps)
+  }
+
+  /** The session's palette, loaded the first time the composer reads as a
+   *  command: loading attaches a saved session, which viewing must not do. */
+  function usePalette(
+    machine: string,
+    sessionId: string
+  ): {
+    palette: Palette | null
+    loading: boolean
+    load: () => Promise<Palette | null>
+  } {
+    const key = `${machine}/${sessionId}`
+    const [palette, setPalette] = useState(() => palettes.get(key) ?? null)
+    const [fetching, setFetching] = useState(false)
+    const loading = useRef<Promise<Palette | null> | null>(null)
+
+    useEffect(() => {
+      setPalette(palettes.get(key) ?? null)
+      setFetching(false)
+      loading.current = null
+    }, [key])
+
+    const load = useCallback(() => {
+      if (!loading.current) {
+        setFetching(true)
+        const request: Promise<Palette | null> = client
+          .GET('/api/code/machines/{machine}/sessions/{id}/palette', {
+            params: { path: { machine, id: sessionId } },
+          })
+          .then(
+            ({ data }) => {
+              if (data) {
+                palettes.set(key, data)
+              }
+              if (loading.current === request) {
+                setFetching(false)
+                if (data) {
+                  setPalette(data)
+                } else {
+                  // A failed load is retried on the next command.
+                  loading.current = null
+                }
+              }
+              return data ?? null
+            },
+            (error: unknown) => {
+              if (loading.current === request) {
+                setFetching(false)
+                loading.current = null
+              }
+              throw error
+            }
+          )
+        loading.current = request
+      }
+      return loading.current
+    }, [key, machine, sessionId])
+
+    // A palette kept from before stands while it refreshes.
+    return { palette, loading: fetching && !palette, load }
+  }
+
+  /** What a session started in workspace could run first, loaded once the composer reads as a command. */
+  function useWorkspacePalette(
+    machine: string | undefined,
+    workspace: string,
+    model: string | null | undefined
+  ): { palette: Palette | null; loading: boolean; load: () => void } {
+    const [wanted, setWanted] = useState(false)
+    const load = useCallback(() => setWanted(true), [])
+    const { data, isLoading } = useQuery(
+      '/api/code/machines/{machine}/palette',
+      wanted && machine && workspace.startsWith('/')
+        ? {
+            params: {
+              path: { machine },
+              query: { workspace, ...(model ? { model } : {}) },
+            },
+          }
+        : null,
+      { shouldRetryOnError: false }
+    )
+    return { palette: data ?? null, loading: isLoading, load }
+  }
+
+  /** Offers to move the Bash commands a turn waits on to the background, as
+   *  ctrl+b does in the terminal. */
+  function useBackgroundCommands({
+    machine,
+    sessionId,
+    running,
+    onError,
+  }: {
+    machine: string
+    sessionId: string
+    running: boolean
+    onError: (error: unknown) => void
+  }): { offered: boolean; moving: boolean; move: () => Promise<void> } {
+    const [offered, setOffered] = useState(false)
+    const [moving, setMoving] = useState(false)
+    useEffect(() => {
+      setOffered(false)
+      if (!running) {
+        return
+      }
+      const timer = setTimeout(() => setOffered(true), backgroundOfferDelayMs)
+      return () => clearTimeout(timer)
+    }, [running])
+    const move = useCallback(async () => {
+      setMoving(true)
+      const { error } = await client.POST(
+        '/api/code/machines/{machine}/sessions/{id}/background',
+        { params: { path: { machine, id: sessionId } } }
+      )
+      setMoving(false)
+      if (error) {
+        onError(error)
+      }
+    }, [machine, onError, sessionId])
+    return { offered: running && offered, moving, move }
+  }
+
+  /** Asks the session for a recap of where it stands, which arrives on its
+   *  event feed. The machine declines while its recaps are off. */
+  function requestRecap(
+    machine: string,
+    id: string,
+    signal?: AbortSignal
+  ): Promise<PwCodeResult<undefined>> {
+    return client.POST('/api/code/machines/{machine}/sessions/{id}/recap', {
+      params: { path: { machine, id } },
+      ...(signal ? { signal } : {}),
+    })
+  }
+
+  return {
+    runSlashAction,
+    resolveTyped,
+    usePalette,
+    useWorkspacePalette,
+    useBackgroundCommands,
+    requestRecap,
+  }
+}

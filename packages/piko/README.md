@@ -1,24 +1,32 @@
 # @parallelworks/code
 
-Shared client logic for pw code sessions on Parallel Works ACTIVATE: what a
-session's daemon sends, and the transcript its
-history and live event stream reduce to. Every app that shows a session uses
-the same code, so a session reads the same in each.
+Shared client logic for pw code sessions on Parallel Works ACTIVATE: the calls
+and data hooks a session's pages read through, what a session's daemon sends,
+and the transcript its history and live event stream reduce to. Every app that
+shows a session uses the same code, so a session reads the same in each.
 
-It draws nothing and makes no requests. The host fetches the session, holds
-the socket and renders the messages; this package turns the one into the
-other, and words them in the reader's language.
+It draws nothing. The host hands it an API client, which carries the
+platform's address and signs each request, and a way to open its sockets; it
+renders the messages this package turns the session into, worded in the
+reader's language.
 
 ```bash
-pnpm add @parallelworks/code @parallelworks/ui react use-intl
+pnpm add @parallelworks/code @parallelworks/ui react openapi-fetch swr use-intl
 ```
 
-`@parallelworks/ui`, `react` and `use-intl` are peer dependencies. Only
-`@parallelworks/ui/ai/headless` is imported from the ui package, for the
-message and part types and the reducers that build them.
+`@parallelworks/ui`, `react`, `openapi-fetch`, `swr` and `use-intl` are peer
+dependencies. Only `@parallelworks/ui/ai/headless` is imported from the ui
+package, for the message and part types and the reducers that build them.
 
 ## What is in it
 
+- `createPwCodeApi(client, options)`, the calls and SWR data hooks of pw code
+  sessions over the host's `openapi-fetch` client: the sessions and machines
+  listed (`useSessions`, `useMachines`), a session's transcript
+  (`useSessionDetail`), its live event feed (`useSessionEvents`), what can be
+  done to it (`useSessionMutations`, `sendMessage`, `steer`, `answerApproval`,
+  `resolveTyped`, ...), its subagents, pull requests and worktree, and the
+  Claude Code models, accounts and sign-in of its machine.
 - The wire types (`PwCodeSessionDetail`, `PwCodeStreamEvent`,
   `PwCodeApprovalRequest`, ...): a session's replayed history, its event
   frames and the answers it accepts. A host that generates its API types can
@@ -96,33 +104,72 @@ sessionStatusText({ status: 'awaiting_approval' }, t) // "aprobación necesaria"
 A host that types its own messages for use-intl adds `PwCodeMessages` to them,
 so its `useTranslations('agents')` checks keys too.
 
+## The API
+
+```ts
+import { createPwCodeApi } from '@parallelworks/code'
+import createClient from 'openapi-fetch'
+import type { paths } from './api' // the host's own types of the platform's API
+
+const client = createClient<paths>({ baseUrl: 'https://activate.example.com' })
+export const pwCode = createPwCodeApi(client, {
+  // The event feed's socket, opened on the platform's host and signed in as
+  // the client is. It may resolve asynchronously, after fetching a token.
+  openSocket: path => new WebSocket(`wss://activate.example.com${path}`),
+})
+```
+
+Create it once per client, at module level. Its hooks key SWR's cache as
+`@parallelworks/client/swr`'s hooks do (`['api', path, init]`, or `null` for a
+read they skip), and throw the client's error as those do, so a host that reads
+the same routes through those shares their cache entries, and revalidating one
+revalidates the other. `hidden`, when given, says the app is out of sight,
+where animation frames do not run and feed frames are applied as they arrive.
+
+The package carries the types of the routes it calls (`PwCodePaths`), generated
+from the platform's OpenAPI spec. A client whose own API types lack one of
+those routes, or type one differently, is refused at compile time, naming the
+routes it lacks; regenerate the host's types from a newer spec.
+
 ## Using the hook
 
 ```tsx
 import {
+  pasteRefs,
   pendingMessages,
   turnRunning,
   usePwCodeTranscript,
 } from '@parallelworks/code'
+import { pwCode } from './pwCode'
 
-function useSession(sessionId: string) {
-  // The host's own fetch of the session: its status, history and last seq.
-  const { detail, refetch } = useSessionDetail(sessionId)
+function useSession(machine: string, sessionId: string) {
+  // The session's status, history and last seq.
+  const { data: detail, mutate } = pwCode.useSessionDetail(
+    machine,
+    sessionId,
+    undefined
+  )
   const { transcript, onEvent, cursor, sendMessage } = usePwCodeTranscript({
     sessionId,
     detail,
     // Resolves to { turnId, queued } once accepted, or { error } to show.
-    send: (text, pastes, images) =>
-      postMessage(sessionId, text, pastes, images),
+    send: async (text, pastes, images) => {
+      const { data, error } = await pwCode.sendMessage(machine, sessionId, {
+        text,
+        ...pasteRefs(pastes),
+        ...(images ? { images } : {}),
+      })
+      return error ? { error: error.message } : data
+    },
     onEffect: effect => {
       // What a frame asks of the host: 'refetch', 'cleared', 'state' or 'notice'.
       if (effect.type === 'refetch') {
-        refetch()
+        void mutate()
       }
     },
   })
-  // The host's own socket: it reconnects from cursor(), the last seq applied.
-  useSessionEvents(sessionId, cursor, onEvent)
+  // The feed reconnects from cursor(), the last seq applied.
+  pwCode.useSessionEvents(machine, sessionId, cursor, onEvent)
 
   return {
     messages: transcript?.messages ?? [],
@@ -147,10 +194,11 @@ host with its own components renders `ChatMessage` and its parts itself.
 
 ## No DOM
 
-The build imports `react`, `luxon`, `use-intl`, `gemoji` (for the emoji
-shortcodes in a session's name) and `@parallelworks/ui/ai/headless`, and
-nothing else, so it loads where there is no DOM: a React Native bundle, a
-server, a test. The reducers need no React at all.
+The build imports `react`, `luxon`, `swr`, `use-intl`, `gemoji` (for the
+emoji shortcodes in a session's name) and `@parallelworks/ui/ai/headless`, and
+its declarations `openapi-fetch` too, and nothing else, so it loads where there
+is no DOM: a React Native bundle, a server, a test. It opens sockets only
+through the host's `openSocket`. The reducers need no React at all.
 
 ## Versions
 

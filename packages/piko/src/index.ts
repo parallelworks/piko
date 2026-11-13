@@ -18,6 +18,43 @@ export type {
   PwCodeSubagentUsage,
 } from './types'
 export {
+  type PwCodeClient,
+  type PwCodeComponents,
+  type PwCodePaths,
+  QUERY_KEY_PREFIX,
+} from './apiClient'
+export {
+  createPwCodeApi,
+  type PwCodeApi,
+  type PwCodeApiOptions,
+} from './createPwCodeApi'
+export {
+  cachedCopyCurrent,
+  pasteRefs,
+  patchPullRequestStates,
+  patchSessionNames,
+  pullRequestsRefreshMs,
+  type PwCodePasteUpload,
+  SESSIONS_REFRESH_MS,
+  useLastReadAt,
+} from './sessionsApi'
+export {
+  backgroundOfferDelayMs,
+  type CommandOutcome,
+  type SlashDeps,
+} from './commandsApi'
+export {
+  type ClaudeLogin,
+  type ClaudeLoginEvent,
+  type ClaudeLoginInput,
+  claudeLoginFinished,
+} from './claudeApi'
+export {
+  changesSubagents,
+  reachedByFeed,
+  sessionEventsPath,
+} from './sessionEvents'
+export {
   githubAttachmentAsset,
   isSessionImageUrl,
   sessionGitHubImageUrl,

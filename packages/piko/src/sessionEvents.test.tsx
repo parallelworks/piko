@@ -1,0 +1,383 @@
+// @vitest-environment jsdom
+import { act, renderHook, waitFor } from '@testing-library/react'
+import { type ReactNode, useState } from 'react'
+import { SWRConfig } from 'swr'
+import { fakeApi } from '../test/fakeApi'
+import {
+  FakeSocket,
+  lastSocket as last,
+  openFakeSocket,
+} from '../test/fakeSocket'
+import type { Schemas } from './apiClient'
+import { createPwCodeApi, type PwCodeApiOptions } from './createPwCodeApi'
+import {
+  changesSubagents,
+  reachedByFeed,
+  sessionEventsPath,
+} from './sessionEvents'
+
+type Machine = Schemas['AgentMachine']
+
+const frame = (seq: number) =>
+  JSON.stringify({ seq, type: 'chunk', content: 'x' })
+
+function feed(options: PwCodeApiOptions = { openSocket: openFakeSocket }) {
+  const api = createPwCodeApi(fakeApi().client, options)
+  const seen: number[] = []
+  const connectedTo = new Set<string>()
+  let renders = 0
+  const hook = renderHook(
+    ({ id }: { id: string }) => {
+      renders += 1
+      const [, setApplied] = useState(0)
+      const events = api.useSessionEvents(
+        'm1',
+        id,
+        () => seen.at(-1) ?? 0,
+        ev => {
+          seen.push(ev.seq)
+          setApplied(n => n + 1)
+        }
+      )
+      if (events.connected) {
+        connectedTo.add(id)
+      }
+      return events
+    },
+    { initialProps: { id: 's1' } }
+  )
+  return { hook, seen, connectedTo, renders: () => renders }
+}
+
+describe('sessionEventsPath', () => {
+  it('resumes after the frame given, with each name escaped', () => {
+    expect(sessionEventsPath('m 1', 's/1', 7)).toBe(
+      '/ws/code/machines/m%201/sessions/s%2F1/events?after=7'
+    )
+  })
+})
+
+describe('useSessionEvents', () => {
+  beforeEach(() => {
+    FakeSocket.all = []
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('opens the feed where the host opens sockets, from the start', () => {
+    feed()
+    expect(last().url).toBe('/ws/code/machines/m1/sessions/s1/events?after=0')
+  })
+
+  it('reports the feed as connected only while it is open', () => {
+    const { hook } = feed()
+    expect(hook.result.current.connected).toBe(false)
+
+    act(() => last().open())
+    expect(hook.result.current.connected).toBe(true)
+
+    act(() => last().close())
+    expect(hook.result.current.connected).toBe(false)
+
+    act(() => vi.advanceTimersByTime(1000))
+    expect(hook.result.current.connected).toBe(false)
+    act(() => last().open())
+    expect(hook.result.current.connected).toBe(true)
+  })
+
+  it('backs off between attempts that fail, and starts over once one opens', () => {
+    feed()
+    act(() => last().close())
+    act(() => vi.advanceTimersByTime(1000))
+    expect(FakeSocket.all).toHaveLength(2)
+    act(() => last().close())
+    act(() => vi.advanceTimersByTime(1999))
+    expect(FakeSocket.all).toHaveLength(2)
+    act(() => vi.advanceTimersByTime(1))
+    expect(FakeSocket.all).toHaveLength(3)
+
+    act(() => last().open())
+    act(() => last().close())
+    act(() => vi.advanceTimersByTime(1000))
+    expect(FakeSocket.all).toHaveLength(4)
+  })
+
+  it('does not carry an open feed over to the next session, even for a render', () => {
+    const { hook, connectedTo } = feed()
+    act(() => last().open())
+    hook.rerender({ id: 's2' })
+    expect([...connectedTo]).toEqual(['s1'])
+
+    act(() => last().open())
+    expect([...connectedTo]).toEqual(['s1', 's2'])
+  })
+
+  it('reports a disconnect only once an open feed has closed', () => {
+    const { hook } = feed()
+    expect(hook.result.current.disconnected).toBe(false)
+
+    act(() => last().open())
+    act(() => last().close())
+    expect(hook.result.current.disconnected).toBe(true)
+
+    act(() => vi.advanceTimersByTime(1000))
+    expect(hook.result.current.disconnected).toBe(true)
+    act(() => last().open())
+    expect(hook.result.current.disconnected).toBe(false)
+  })
+
+  it('does not carry a disconnect over to the next session', () => {
+    const { hook } = feed()
+    act(() => last().close())
+    expect(hook.result.current.disconnected).toBe(true)
+    hook.rerender({ id: 's2' })
+    expect(hook.result.current.disconnected).toBe(false)
+  })
+
+  it('applies a burst of frames in order, in one render on the next animation frame', () => {
+    const { seen, renders } = feed()
+    act(() => last().open())
+    act(() => {
+      for (const seq of [1, 2, 3]) {
+        last().message(frame(seq))
+      }
+    })
+    expect(seen).toEqual([])
+
+    const before = renders()
+    act(() => vi.advanceTimersToNextFrame())
+    expect(seen).toEqual([1, 2, 3])
+    expect(renders() - before).toBe(1)
+  })
+
+  it('applies the frames it held before a dropped feed resumes', () => {
+    const { seen } = feed()
+    act(() => {
+      last().open()
+      last().message(frame(4))
+      last().message(frame(5))
+    })
+    act(() => last().close())
+    expect(seen).toEqual([4, 5])
+
+    act(() => vi.advanceTimersByTime(1000))
+    expect(last().url).toContain('after=5')
+  })
+
+  it('applies frames at once while the host is hidden, where no animation frames run', () => {
+    const { seen } = feed({ openSocket: openFakeSocket, hidden: () => true })
+    act(() => {
+      last().open()
+      last().message(frame(1))
+    })
+    expect(seen).toEqual([1])
+  })
+
+  it('drops frames held for a session the reader has left', () => {
+    const { hook, seen } = feed()
+    act(() => {
+      last().open()
+      last().message(frame(1))
+    })
+    hook.rerender({ id: 's2' })
+    act(() => vi.advanceTimersToNextFrame())
+    expect(seen).toEqual([])
+  })
+
+  it('skips a frame that is not JSON', () => {
+    const { seen } = feed({ openSocket: openFakeSocket, hidden: () => true })
+    act(() => {
+      last().open()
+      last().message('not json')
+      last().message(frame(2))
+    })
+    expect(seen).toEqual([2])
+  })
+
+  it('waits for a socket the host opens asynchronously, and closes one that arrives after the reader left', async () => {
+    const opened: (() => void)[] = []
+    const { hook } = feed({
+      openSocket: path =>
+        new Promise(resolve =>
+          opened.push(() => resolve(openFakeSocket(path)))
+        ),
+    })
+    expect(FakeSocket.all).toHaveLength(0)
+    await act(async () => opened[0]?.())
+    act(() => last().open())
+    expect(hook.result.current.connected).toBe(true)
+
+    hook.rerender({ id: 's2' })
+    expect(last().closed).toBe(true)
+    hook.unmount()
+    await act(async () => opened[1]?.())
+    expect(last().url).toContain('/sessions/s2/')
+    expect(last().closed).toBe(true)
+  })
+
+  it('tries again when the host fails to open a socket, reporting the disconnect', async () => {
+    let attempts = 0
+    const { hook } = feed({
+      openSocket: async path => {
+        attempts += 1
+        if (attempts === 1) {
+          throw new Error('no token')
+        }
+        return openFakeSocket(path)
+      },
+    })
+    await act(async () => {})
+    expect(FakeSocket.all).toHaveLength(0)
+    expect(hook.result.current.disconnected).toBe(true)
+    await act(async () => vi.advanceTimersByTime(1000))
+    expect(FakeSocket.all).toHaveLength(1)
+  })
+
+  it('reports a disconnect when the host cannot open a socket at all', () => {
+    const { hook } = feed({
+      openSocket: () => {
+        throw new Error('bad address')
+      },
+    })
+    expect(hook.result.current.disconnected).toBe(true)
+  })
+
+  it('takes a socket the host hands over already open', async () => {
+    const { hook, seen } = feed({
+      openSocket: async path => {
+        const socket = new FakeSocket(path)
+        socket.open()
+        return socket as unknown as WebSocket
+      },
+      hidden: () => true,
+    })
+    await act(async () => {})
+    expect(hook.result.current.connected).toBe(true)
+    act(() => last().message(frame(1)))
+    expect(seen).toEqual([1])
+  })
+
+  it('tries again when the host hands over a socket already closed', async () => {
+    const { hook } = feed({
+      openSocket: async path => {
+        const socket = new FakeSocket(path)
+        socket.close()
+        return socket as unknown as WebSocket
+      },
+    })
+    await act(async () => {})
+    expect(hook.result.current.disconnected).toBe(true)
+    await act(async () => vi.advanceTimersByTime(1000))
+    expect(FakeSocket.all).toHaveLength(2)
+  })
+
+  it('stays closed without a way to open sockets', () => {
+    const { hook } = feed({})
+    expect(FakeSocket.all).toHaveLength(0)
+    expect(hook.result.current).toEqual({
+      connected: false,
+      disconnected: false,
+    })
+  })
+})
+
+describe('useMachines', () => {
+  const lostMachine = {
+    kind: 'local',
+    owner: 'carol',
+    status: 'unreachable',
+    error: 'Machine is not connected',
+    claudeCodeAllowed: false,
+  } satisfies Partial<Machine>
+
+  beforeEach(() => {
+    FakeSocket.all = []
+  })
+
+  function listing() {
+    const { client } = fakeApi(() => ({
+      body: {
+        machines: [
+          { ...lostMachine, id: 'm1', name: 'mbp' },
+          { ...lostMachine, id: 'm2', name: 'gpu' },
+        ],
+        sessions: [],
+      },
+    }))
+    const api = createPwCodeApi(client, { openSocket: openFakeSocket })
+    const cache = new Map()
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <SWRConfig value={{ provider: () => cache }}>{children}</SWRConfig>
+    )
+    const feed = renderHook(() =>
+      api.useSessionEvents(
+        'm1',
+        's1',
+        () => 0,
+        () => {}
+      )
+    )
+    const machines = renderHook(() => api.useMachines(), { wrapper })
+    const statuses = () => machines.result.current.map(m => m.status)
+    return { feed, machines, statuses }
+  }
+
+  it('counts a machine the listing lost as connected while a session feed to it is open', async () => {
+    const { machines, statuses } = listing()
+    await waitFor(() =>
+      expect(statuses()).toEqual(['unreachable', 'unreachable'])
+    )
+
+    act(() => last().open())
+    expect(statuses()).toEqual(['connected', 'unreachable'])
+    expect(machines.result.current[0]).not.toHaveProperty('error')
+
+    act(() => last().close())
+    expect(statuses()).toEqual(['unreachable', 'unreachable'])
+  })
+
+  it('goes by the listing again once the reader leaves the session', async () => {
+    const { feed, statuses } = listing()
+    await waitFor(() => expect(statuses()).toHaveLength(2))
+    act(() => last().open())
+    expect(statuses()).toEqual(['connected', 'unreachable'])
+
+    feed.unmount()
+    expect(statuses()).toEqual(['unreachable', 'unreachable'])
+  })
+})
+
+describe('reachedByFeed', () => {
+  const machines = [
+    { id: 'm1', status: 'connected' },
+    { id: 'm2', status: 'no_daemon', error: 'nothing is listening' },
+  ] as Machine[]
+
+  it('keeps the list as it is when the listing lost no machine a feed is open to', () => {
+    expect(reachedByFeed(machines, new Set(['m1']))).toBe(machines)
+    expect(reachedByFeed(machines, new Set())).toBe(machines)
+  })
+
+  it('counts only the machines a feed is open to as connected', () => {
+    expect(reachedByFeed(machines, new Set(['m2']))).toEqual([
+      { id: 'm1', status: 'connected' },
+      { id: 'm2', status: 'connected' },
+    ])
+  })
+})
+
+describe('changesSubagents', () => {
+  it.each([
+    ['subagent_start', true],
+    ['approval_resolved', true],
+    ['done', true],
+    ['chunk', false],
+    ['tool_call', false],
+  ])('%s: %s', (type, changes) => {
+    expect(
+      changesSubagents({ seq: 1, type } as Schemas['AgentStreamEvent'])
+    ).toBe(changes)
+  })
+})

@@ -1,0 +1,442 @@
+// biome-ignore-all lint/correctness/noComponentHookFactories: a host builds these hooks once per API client, at module level
+import { useState } from 'react'
+import { useSWRConfig } from 'swr'
+import {
+  type PwCodeApiError,
+  type PwCodeClient,
+  type PwCodeQuery,
+  QUERY_KEY_PREFIX,
+  type Schemas,
+} from './apiClient'
+import { createQuery } from './query'
+
+type ClaudeAccount = Schemas['AgentClaudeAccount']
+type ClaudeModels = Schemas['AgentClaudeModel'][] | null
+type ClaudeAccounts = ClaudeAccount[] | null
+export type ClaudeLoginEvent = Schemas['AgentClaudeLoginEvent']
+export type ClaudeLogin = ClaudeLoginEvent['login']
+export type ClaudeLoginInput = Schemas['AgentClaudeLoginInput']
+
+const cache = { dedupingInterval: 60_000, revalidateOnFocus: false }
+
+const hostModelsPath = '/api/code/machines/{machine}/claude-code/models'
+const sessionModelsPath = '/api/code/machines/{machine}/sessions/{id}/models'
+const hostAccountsPath = '/api/code/machines/{machine}/claude-code/accounts'
+const sessionAccountsPath =
+  '/api/code/machines/{machine}/sessions/{id}/claude-code/accounts'
+const loginsPath = '/api/code/machines/{machine}/claude-code/logins'
+const loginPath = '/api/code/machines/{machine}/claude-code/logins/{loginId}'
+
+function modelQuery(account: string | undefined, refresh: boolean) {
+  return { ...(account ? { account } : {}), refresh }
+}
+
+function hostModelOptions(
+  machine: string,
+  account: string | undefined,
+  refresh: boolean
+) {
+  return { params: { path: { machine }, query: modelQuery(account, refresh) } }
+}
+
+function sessionModelOptions(
+  machine: string,
+  id: string,
+  account: string | undefined,
+  refresh: boolean
+) {
+  return {
+    params: { path: { machine, id }, query: modelQuery(account, refresh) },
+  }
+}
+
+function hostAccountOptions(
+  machine: string,
+  namesOnly: boolean,
+  refresh = false
+) {
+  return {
+    params: {
+      path: { machine },
+      query: { namesOnly, ...(refresh && { refresh }) },
+    },
+  }
+}
+
+function sessionAccountOptions(
+  machine: string,
+  id: string,
+  namesOnly: boolean,
+  refresh = false
+) {
+  return {
+    params: {
+      path: { machine, id },
+      query: { namesOnly, ...(refresh && { refresh }) },
+    },
+  }
+}
+
+export function claudeLoginFinished(status: ClaudeLogin['status']): boolean {
+  return status !== 'running' && status !== 'checking'
+}
+
+/** Aborts after `ms`, or with `signal`. Built by hand where AbortSignal has no
+ *  `timeout` or `any`, as React Native's polyfill has neither. */
+function deadline(ms: number, signal?: AbortSignal): AbortSignal {
+  if (
+    typeof AbortSignal.timeout === 'function' &&
+    (!signal || typeof AbortSignal.any === 'function')
+  ) {
+    const timeout = AbortSignal.timeout(ms)
+    return signal ? AbortSignal.any([signal, timeout]) : timeout
+  }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), ms)
+  const abort = () => {
+    clearTimeout(timer)
+    controller.abort(signal?.reason)
+  }
+  if (signal?.aborted) {
+    abort()
+  } else {
+    signal?.addEventListener('abort', abort, { once: true })
+  }
+  return controller.signal
+}
+
+export function claudeApi(client: PwCodeClient) {
+  const useQuery = createQuery(client)
+
+  function useRefreshClaudeModels(
+    machine: string,
+    sessionId: string | undefined
+  ): (account: string | undefined) => Promise<void> {
+    const { mutate } = useSWRConfig()
+    return async (account: string | undefined) => {
+      if (sessionId) {
+        const { data, error } = await client.GET(
+          sessionModelsPath,
+          sessionModelOptions(machine, sessionId, account, true)
+        )
+        if (error) {
+          throw error
+        }
+        // The picker reads the refresh: true key once its Refresh was chosen.
+        for (const refresh of [false, true]) {
+          await mutate(
+            [
+              QUERY_KEY_PREFIX,
+              sessionModelsPath,
+              sessionModelOptions(machine, sessionId, account, refresh),
+            ],
+            data,
+            { revalidate: false }
+          )
+        }
+      } else {
+        const { data, error } = await client.GET(
+          hostModelsPath,
+          hostModelOptions(machine, account, true)
+        )
+        if (error) {
+          throw error
+        }
+        for (const refresh of [false, true]) {
+          await mutate(
+            [
+              QUERY_KEY_PREFIX,
+              hostModelsPath,
+              hostModelOptions(machine, account, refresh),
+            ],
+            data,
+            { revalidate: false }
+          )
+        }
+      }
+    }
+  }
+
+  function useClaudeModels(
+    machine: string,
+    sessionId: string | undefined,
+    account: string | undefined,
+    enabled: boolean,
+    refresh = false
+  ): PwCodeQuery<ClaudeModels> {
+    const host = useQuery(
+      hostModelsPath,
+      enabled && machine && !sessionId
+        ? hostModelOptions(machine, account, refresh)
+        : null,
+      cache
+    )
+    const session = useQuery(
+      sessionModelsPath,
+      enabled && machine && sessionId
+        ? sessionModelOptions(machine, sessionId, account, refresh)
+        : null,
+      cache
+    )
+    return sessionId ? session : host
+  }
+
+  function useClaudeAccountNames(
+    machine: string,
+    enabled: boolean
+  ): PwCodeQuery<ClaudeAccounts> {
+    return useQuery(
+      hostAccountsPath,
+      enabled && machine ? hostAccountOptions(machine, true) : null,
+      cache
+    )
+  }
+
+  function useClaudeAccounts(
+    machine: string,
+    sessionId: string | undefined,
+    enabled: boolean
+  ): {
+    accounts: ClaudeAccount[]
+    loadedUsage: boolean
+    loading: boolean
+    error: PwCodeApiError | undefined
+    refreshing: boolean
+    refresh: () => Promise<void>
+  } {
+    const { mutate } = useSWRConfig()
+    const [refreshing, setRefreshing] = useState(false)
+    const hostNames = useClaudeAccountNames(machine, enabled && !sessionId)
+    const sessionNames = useQuery(
+      sessionAccountsPath,
+      enabled && machine && sessionId
+        ? sessionAccountOptions(machine, sessionId, true)
+        : null,
+      cache
+    )
+    const names = sessionId ? sessionNames : hostNames
+    const hostUsage = useQuery(
+      hostAccountsPath,
+      enabled && machine && !sessionId && names.data
+        ? hostAccountOptions(machine, false)
+        : null,
+      cache
+    )
+    const sessionUsage = useQuery(
+      sessionAccountsPath,
+      enabled && machine && sessionId && names.data
+        ? sessionAccountOptions(machine, sessionId, false)
+        : null,
+      cache
+    )
+    const usage = sessionId ? sessionUsage : hostUsage
+    const metadata = new Map(usage.data?.map(a => [a.name, a]))
+    const refreshUsage = async () => {
+      const { data, error } = sessionId
+        ? await client.GET(
+            sessionAccountsPath,
+            sessionAccountOptions(machine, sessionId, false, true)
+          )
+        : await client.GET(
+            hostAccountsPath,
+            hostAccountOptions(machine, false, true)
+          )
+      if (error) {
+        throw error
+      }
+      return data
+    }
+    const refresh = async () => {
+      setRefreshing(true)
+      try {
+        await Promise.all([
+          names.mutate(),
+          mutate(
+            [
+              QUERY_KEY_PREFIX,
+              sessionId ? sessionAccountsPath : hostAccountsPath,
+              sessionId
+                ? sessionAccountOptions(machine, sessionId, false)
+                : hostAccountOptions(machine, false),
+            ],
+            refreshUsage,
+            { revalidate: false }
+          ),
+        ])
+      } finally {
+        setRefreshing(false)
+      }
+    }
+    return {
+      accounts: (names.data ?? []).map(a => metadata.get(a.name) ?? a),
+      loadedUsage: !!usage.data,
+      loading: names.isLoading,
+      error: names.error ?? usage.error,
+      refreshing: refreshing || names.isValidating || usage.isValidating,
+      refresh,
+    }
+  }
+
+  /** Drops the account from cached lists; only the cheap name lists reload. */
+  function useRemoveClaudeAccount(
+    machine: string,
+    sessionId: string | undefined
+  ): (name: string) => Promise<void> {
+    const { mutate } = useSWRConfig()
+    return async (name: string) => {
+      const { error } = await client.DELETE(
+        '/api/code/machines/{machine}/claude-code/accounts/{name}',
+        {
+          params: { path: { machine, name } },
+          signal: deadline(60_000),
+        }
+      )
+      if (error) {
+        throw error
+      }
+      const drop = (accounts: ClaudeAccount[] | undefined) =>
+        accounts?.filter(a => a.name !== name)
+      await Promise.all(
+        [true, false].flatMap(namesOnly => [
+          mutate(
+            [
+              QUERY_KEY_PREFIX,
+              hostAccountsPath,
+              hostAccountOptions(machine, namesOnly),
+            ],
+            drop,
+            { revalidate: namesOnly }
+          ),
+          ...(sessionId
+            ? [
+                mutate(
+                  [
+                    QUERY_KEY_PREFIX,
+                    sessionAccountsPath,
+                    sessionAccountOptions(machine, sessionId, namesOnly),
+                  ],
+                  drop,
+                  { revalidate: namesOnly }
+                ),
+              ]
+            : []),
+        ])
+      )
+    }
+  }
+
+  async function startClaudeLogin(
+    machine: string,
+    account: string,
+    sessionId: string | undefined,
+    columns: number,
+    rows: number
+  ): Promise<ClaudeLoginEvent> {
+    const { data, error } = await client.POST(loginsPath, {
+      params: { path: { machine } },
+      body: { account, columns, rows, ...(sessionId ? { sessionId } : {}) },
+      signal: deadline(30_000),
+    })
+    if (error) {
+      throw error
+    }
+    if (!data) {
+      throw new Error('Missing Claude Code sign-in response')
+    }
+    return data
+  }
+
+  // Sign-in output stays with its caller rather than the shared query cache.
+  async function readClaudeLogin(
+    machine: string,
+    loginId: string,
+    after: number,
+    status: ClaudeLogin['status'],
+    signal: AbortSignal,
+    wait = true
+  ): Promise<ClaudeLoginEvent> {
+    const { data, error } = await client.GET(loginPath, {
+      params: { path: { machine, loginId }, query: { after, status, wait } },
+      signal: deadline(30_000, signal),
+    })
+    if (error) {
+      throw error
+    }
+    if (!data) {
+      throw new Error('Missing Claude Code sign-in output')
+    }
+    return data
+  }
+
+  async function writeClaudeLogin(
+    machine: string,
+    loginId: string,
+    input: ClaudeLoginInput
+  ): Promise<void> {
+    const { error } = await client.POST(
+      '/api/code/machines/{machine}/claude-code/logins/{loginId}/input',
+      {
+        params: { path: { machine, loginId } },
+        body: input,
+        signal: deadline(30_000),
+      }
+    )
+    if (error) {
+      throw error
+    }
+  }
+
+  async function cancelClaudeLogin(
+    machine: string,
+    loginId: string
+  ): Promise<void> {
+    const { error } = await client.DELETE(loginPath, {
+      params: { path: { machine, loginId } },
+      signal: deadline(30_000),
+    })
+    if (error) {
+      throw error
+    }
+  }
+
+  async function followClaudeLogin(
+    machine: string,
+    login: ClaudeLogin,
+    after: number,
+    signal: AbortSignal,
+    receive: (event: ClaudeLoginEvent) => void
+  ): Promise<void> {
+    let status = login.status
+    let cursor = after
+    let wait = false
+    while (!signal.aborted && !claudeLoginFinished(status)) {
+      const event = await readClaudeLogin(
+        machine,
+        login.id,
+        cursor,
+        status,
+        signal,
+        wait
+      )
+      if (signal.aborted) {
+        return
+      }
+      receive(event)
+      cursor = event.next
+      status = event.login.status
+      wait = true
+    }
+  }
+
+  return {
+    useClaudeModels,
+    useRefreshClaudeModels,
+    useClaudeAccountNames,
+    useClaudeAccounts,
+    useRemoveClaudeAccount,
+    startClaudeLogin,
+    writeClaudeLogin,
+    cancelClaudeLogin,
+    followClaudeLogin,
+  }
+}

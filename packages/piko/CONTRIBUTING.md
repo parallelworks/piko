@@ -14,8 +14,10 @@ The web app's `/code` pages use this package, and it lives outside
 `packages/web` so the mobile app and ACTIVATE Studio take the same code. Code
 moves here only when it runs the same in every host:
 
-- The host owns the fetch and the socket. Nothing here imports an API client,
-  opens a WebSocket, or knows how a host signs its requests; it takes callbacks.
+- The host owns its API client and its sockets. Requests go through the
+  `openapi-fetch` client it passes to `createPwCodeApi`, and the event feed
+  through its `openSocket`; nothing here knows the platform's address or how a
+  host signs its requests.
 - No router or user preferences. Text a person reads comes from the
   package's own catalogs in `locales/`, through use-intl, so every host words
   a session alike; a host that formats it with something this package cannot
@@ -51,6 +53,12 @@ package never declares use-intl's `AppConfig`, which belongs to each host.
 ## Development
 
 The monorepo consumes the package directly from `src/`.
+
+`src/api.d.ts`, the types of the routes the package calls, is generated from
+`sdk/openapi.json`, pruned to the routes in `scripts/generate-api.ts`. After
+the spec changes run `pnpm -F @parallelworks/code generate-api`
+(`./sdk/generate.sh` runs it too); `src/api.test.ts` fails until then. A route
+the package starts calling goes in that list first.
 
 ```bash
 pnpm -F @parallelworks/code test

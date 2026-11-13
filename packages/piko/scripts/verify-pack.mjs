@@ -44,13 +44,16 @@ const SHIPPED_PATHS = new Set([
 // A native app bundles this package, and its bundler keeps everything an
 // import reaches: any other entry of @parallelworks/ui brings React components
 // and their browser-only dependencies with it, and in a declaration it brings
-// their types. use-intl renders no DOM, and gemoji is data.
+// their types. use-intl renders no DOM, gemoji is data, and the API client and
+// SWR are the host's own, which none of these tie to a DOM.
 const ALLOWED_IMPORTS = new Set([
   'react',
   'luxon',
   'use-intl',
   'gemoji',
   '@parallelworks/ui/ai/headless',
+  'openapi-fetch',
+  'swr',
 ])
 
 function sources(dir) {
@@ -127,6 +130,8 @@ try {
           '@parallelworks/code': `file:./${tarball}`,
           // Peers, at the versions the package is developed against.
           '@parallelworks/ui': pkg.devDependencies['@parallelworks/ui'],
+          'openapi-fetch': pkg.devDependencies['openapi-fetch'],
+          swr: pkg.devDependencies.swr,
           react: pkg.devDependencies.react,
           'react-dom': pkg.devDependencies['react-dom'],
           'use-intl': pkg.devDependencies['use-intl'],
@@ -187,6 +192,7 @@ try {
       "need('approvalAnswerBody')",
       "need('sessionImageUrl')",
       "need('sessionStatusVariant')",
+      "need('createPwCodeApi')",
       "const idle = code.initialTranscript({ status: 'idle', history: [], lastSeq: 0 })",
       "const { state } = code.applyStreamEvent(idle, { seq: 1, type: 'chunk', content: 'hello' })",
       "if (state.cursor !== 1 || state.streaming?.parts?.[0]?.text !== 'hello') {",
@@ -194,6 +200,17 @@ try {
       '}',
       "if (code.sessionStatusVariant('awaiting_approval') !== 'warning') {",
       "  throw new Error('sessionStatusVariant misbehaves')",
+      '}',
+      "const { default: createClient } = await import('openapi-fetch')",
+      'const asked = []',
+      'const fetch = async request => {',
+      '  asked.push(`${request.method} ${new URL(request.url).pathname}`)',
+      "  return new Response(JSON.stringify({ turnId: 't1' }), { headers: { 'Content-Type': 'application/json' } })",
+      '}',
+      "const api = code.createPwCodeApi(createClient({ baseUrl: 'https://pw.test', fetch }))",
+      "const { data } = await api.sendMessage('m1', 's1', { text: 'hi' })",
+      "if (data?.turnId !== 't1' || asked[0] !== 'POST /api/code/machines/m1/sessions/s1/messages') {",
+      '  throw new Error(`createPwCodeApi misbehaves: ${asked}`)',
       '}',
       'for (const locale of code.pwCodeLocales) {',
       '  const messages = await code.loadPwCodeMessages(locale)',
@@ -208,7 +225,7 @@ try {
       "if (status !== agents.status.live_elsewhere.replace('{host}', 'hpc-01')) {",
       '  throw new Error(`sessionStatusText reads ${status}`)',
       '}',
-      "console.log('entrypoint imports, a stream event reduces and a session is worded in Spanish')",
+      "console.log('entrypoint imports, a stream event reduces, a call reaches its route and a session is worded in Spanish')",
     ].join('\n')
   )
   console.log(`  ${run('node', ['smoke.mjs'], fixture).trim()}`)
@@ -217,8 +234,9 @@ try {
   writeFileSync(
     path.join(fixture, 'consumer.ts'),
     [
-      "import { applyStreamEvent, initialTranscript, loadPwCodeMessages, pendingMessages, sessionLabel, usePwCodeTranscript, usePwCodeTranslations } from '@parallelworks/code'",
-      "import type { PwCodeMessages, PwCodeSessionDetail, PwCodeStreamEvent, PwCodeTranslator, StreamEffect, TranscriptState } from '@parallelworks/code'",
+      "import { applyStreamEvent, createPwCodeApi, initialTranscript, loadPwCodeMessages, pendingMessages, sessionLabel, usePwCodeTranscript, usePwCodeTranslations } from '@parallelworks/code'",
+      "import type { PwCodeApi, PwCodeComponents, PwCodeMessages, PwCodePaths, PwCodeSessionDetail, PwCodeStreamEvent, PwCodeTranslator, StreamEffect, TranscriptState } from '@parallelworks/code'",
+      "import createClient from 'openapi-fetch'",
       "import { createTranslator } from 'use-intl'",
       'export const messages: Promise<PwCodeMessages> = loadPwCodeMessages("en")',
       "export const label = (m: PwCodeMessages) => sessionLabel({ machineId: 'm', id: 's' }, createTranslator({ locale: 'en', messages: m, namespace: 'agents' }))",
@@ -232,6 +250,10 @@ try {
       'export const effects: StreamEffect[] = applyStreamEvent(seeded, frame).effects',
       'export const waiting: string[] = pendingMessages(seeded).map(m => m.id)',
       'export const hook = usePwCodeTranscript',
+      "export const api: PwCodeApi = createPwCodeApi(createClient<PwCodePaths>({ baseUrl: 'https://pw.test' }))",
+      "export const sessions: PwCodeComponents['schemas']['AgentSession'][] | null | undefined = api.useSessions().data?.sessions",
+      '// @ts-expect-error a client typed without the routes is refused',
+      "createPwCodeApi(createClient<Omit<PwCodePaths, '/api/code/sessions'>>())",
     ].join('\n')
   )
   writeFileSync(

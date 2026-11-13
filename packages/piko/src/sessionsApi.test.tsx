@@ -1,0 +1,610 @@
+// @vitest-environment jsdom
+import { act, renderHook, waitFor } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { SWRConfig } from 'swr'
+import { type Call, fakeApi, heldAnswers } from '../test/fakeApi'
+import type { Schemas } from './apiClient'
+import { createPwCodeApi } from './createPwCodeApi'
+import {
+  patchPullRequestStates,
+  patchSessionNames,
+  pullRequestsRefreshMs,
+  useLastReadAt,
+} from './sessionsApi'
+
+type Session = Schemas['AgentSession']
+type SessionsResponse = Schemas['AgentSessionsResponse']
+
+const session = (over: Partial<Session> = {}): Session => ({
+  machineId: 'm1',
+  id: 'a',
+  name: 'n',
+  preview: 'p',
+  createdAt: '2026-11-12T10:00:00Z',
+  updatedAt: '2026-11-12T10:05:00Z',
+  workspace: '/home/carol/core',
+  model: 'sonnet',
+  status: 'idle',
+  messages: 1,
+  ...over,
+})
+
+function wrapper() {
+  const cache = new Map()
+  return ({ children }: { children: ReactNode }) => (
+    <SWRConfig
+      value={{
+        provider: () => cache,
+        shouldRetryOnError: false,
+        dedupingInterval: 0,
+      }}
+    >
+      {children}
+    </SWRConfig>
+  )
+}
+
+describe('patchSessionNames', () => {
+  const current = {
+    machines: [],
+    sessions: [
+      session({ id: 's1', name: 'Old title', autoName: 'Generated title' }),
+      session({ id: 's2' }),
+      session({ id: 's1', machineId: 'm2' }),
+    ],
+  }
+
+  it('patches only the matching machine and session without changing activity', () => {
+    const updated = patchSessionNames(current, 'm1', 's1', {
+      name: 'New title',
+    })
+    expect(updated?.sessions?.[0]).toEqual({
+      ...current.sessions[0],
+      name: 'New title',
+    })
+    expect(updated?.sessions?.[1]).toBe(current.sessions[1])
+    expect(updated?.sessions?.[2]).toBe(current.sessions[2])
+    expect(current.sessions[0]?.name).toBe('Old title')
+  })
+
+  it('replaces both labels from a full state snapshot', () => {
+    const updated = patchSessionNames(current, 'm1', 's1', {
+      name: '',
+      autoName: 'New generated title',
+    })
+    expect(updated?.sessions?.[0]).toEqual({
+      ...current.sessions[0],
+      name: '',
+      autoName: 'New generated title',
+    })
+  })
+
+  it('keeps the cache unchanged when names match or the session is absent', () => {
+    expect(patchSessionNames(current, 'm1', 's1', { name: 'Old title' })).toBe(
+      current
+    )
+    expect(patchSessionNames(current, 'm1', 's2', { autoName: '' })).toBe(
+      current
+    )
+    expect(patchSessionNames(current, 'm1', 'missing', { name: 'New' })).toBe(
+      current
+    )
+    expect(
+      patchSessionNames(undefined, 'm1', 's1', { name: 'New' })
+    ).toBeUndefined()
+  })
+})
+
+describe('pullRequestsRefreshMs', () => {
+  const pr = (n: number, state?: 'open' | 'draft' | 'merged' | 'closed') => ({
+    url: `https://github.com/parallelworks/core/pull/${n}`,
+    ...(state ? { state } : {}),
+  })
+  const urls = (...prs: { url: string }[]) => prs.map(({ url }) => url)
+
+  it('asks every minute while any pull request may still change', () => {
+    expect(pullRequestsRefreshMs(undefined, urls(pr(1)))).toBe(60_000)
+    for (const prs of [
+      [pr(1, 'merged'), pr(2, 'open')],
+      [pr(1, 'merged'), pr(2, 'draft')],
+      [pr(1, 'merged'), pr(2)],
+    ]) {
+      expect(pullRequestsRefreshMs({ pullRequests: prs }, urls(...prs))).toBe(
+        60_000
+      )
+    }
+  })
+
+  it('asks every minute for a pull request it has no state for yet, even when the rest merged', () => {
+    expect(
+      pullRequestsRefreshMs(
+        { pullRequests: [pr(1, 'merged')] },
+        urls(pr(1), pr(2))
+      )
+    ).toBe(60_000)
+  })
+
+  it('asks hourly once every one is merged or closed', () => {
+    const prs = [pr(1, 'merged'), pr(2, 'closed')]
+    expect(pullRequestsRefreshMs({ pullRequests: prs }, urls(...prs))).toBe(
+      60 * 60_000
+    )
+  })
+
+  it('stops asking once every one is merged', () => {
+    const prs = [pr(1, 'merged'), pr(2, 'merged')]
+    expect(pullRequestsRefreshMs({ pullRequests: prs }, urls(...prs))).toBe(0)
+  })
+})
+
+describe('patchPullRequestStates', () => {
+  const pr = 'https://github.com/parallelworks/core/pull/1'
+  const list: SessionsResponse = {
+    machines: [],
+    sessions: [
+      session({
+        id: 's1',
+        pullRequests: [pr],
+        pullRequestStates: { [pr]: 'merged' },
+      }),
+    ],
+  }
+
+  it('keeps the list as it is when nothing in it changes', () => {
+    expect(
+      patchPullRequestStates(list, 'm1', [{ url: pr, state: 'merged' }])
+    ).toBe(list)
+  })
+
+  it('keeps a state when the read has none', () => {
+    expect(patchPullRequestStates(list, 'm1', [{ url: pr }])).toBe(list)
+  })
+})
+
+describe('calls', () => {
+  it.each([
+    [
+      'answerApproval',
+      (api: ReturnType<typeof createPwCodeApi>) =>
+        api.answerApproval('m1', 's1', 'a1', {
+          kind: 'confirm',
+          allowed: true,
+        }),
+      'POST',
+      '/api/code/machines/m1/sessions/s1/approvals/a1',
+      { allowed: true },
+    ],
+    [
+      'createSession',
+      (api: ReturnType<typeof createPwCodeApi>) =>
+        api.createSession('m1', { workspace: '/w', prompt: 'hi' }),
+      'POST',
+      '/api/code/machines/m1/sessions',
+      { workspace: '/w', prompt: 'hi' },
+    ],
+    [
+      'sendMessage',
+      (api: ReturnType<typeof createPwCodeApi>) =>
+        api.sendMessage('m1', 's1', { text: 'hi' }),
+      'POST',
+      '/api/code/machines/m1/sessions/s1/messages',
+      { text: 'hi' },
+    ],
+    [
+      'steer',
+      (api: ReturnType<typeof createPwCodeApi>) =>
+        api.steer('m1', 's1', { text: 'also this' }),
+      'POST',
+      '/api/code/machines/m1/sessions/s1/direction',
+      { text: 'also this' },
+    ],
+    [
+      'withdrawQueued',
+      (api: ReturnType<typeof createPwCodeApi>) =>
+        api.withdrawQueued('m1', 's1', 't1'),
+      'DELETE',
+      '/api/code/machines/m1/sessions/s1/queued/t1',
+      undefined,
+    ],
+    [
+      'messageSubagent',
+      (api: ReturnType<typeof createPwCodeApi>) =>
+        api.messageSubagent('m1', 's1', 'sub1', { text: 'hi' }),
+      'POST',
+      '/api/code/machines/m1/sessions/s1/subagents/sub1/messages',
+      { text: 'hi' },
+    ],
+    [
+      'steerSubagent',
+      (api: ReturnType<typeof createPwCodeApi>) =>
+        api.steerSubagent('m1', 's1', 'sub1', { text: 'hi' }),
+      'POST',
+      '/api/code/machines/m1/sessions/s1/subagents/sub1/direction',
+      { text: 'hi' },
+    ],
+    [
+      'saveImage',
+      (api: ReturnType<typeof createPwCodeApi>) =>
+        api.saveImage('m1', 's1', { seq: 2, mime: 'image/png', data: 'AA==' }),
+      'POST',
+      '/api/code/machines/m1/sessions/s1/images',
+      { seq: 2, mime: 'image/png', data: 'AA==' },
+    ],
+    [
+      'removeSessionDirectory',
+      (api: ReturnType<typeof createPwCodeApi>) =>
+        api.removeSessionDirectory('m1', 's1', '/srv/data'),
+      'POST',
+      '/api/code/machines/m1/sessions/s1/commands',
+      { name: 'permissions', args: 'remove dir "/srv/data"' },
+    ],
+  ])('%s asks the session route', async (_, call, method, path, body) => {
+    const { client, calls } = fakeApi(() => ({ body: {} }))
+    await call(createPwCodeApi(client))
+    expect(calls).toMatchObject([{ method, path, body }])
+  })
+
+  it('answerApproval resolves to the refusal itself so the host can show it localized', async () => {
+    const refusal = { message: 'approval expired', code: 'conflict' }
+    const { client } = fakeApi(() => ({ status: 409, body: refusal }))
+    const api = createPwCodeApi(client)
+    await expect(
+      api.answerApproval('m1', 's1', 'a1', { kind: 'confirm', allowed: true })
+    ).resolves.toEqual(refusal)
+  })
+
+  it('answerApproval resolves to null once the answer is accepted', async () => {
+    const { client } = fakeApi(() => ({ status: 204 }))
+    const api = createPwCodeApi(client)
+    await expect(
+      api.answerApproval('m1', 's1', 'a1', { kind: 'confirm', allowed: true })
+    ).resolves.toBeNull()
+  })
+
+  it('uploads a paste as base64 of its UTF-8, and keeps it text where the machine predates uploads', async () => {
+    const saved = { placeholder: '[Pasted #1]', id: 1, lines: 1, bytes: 4 }
+    const { client, calls, answer } = fakeApi(() => ({ body: saved }))
+    const api = createPwCodeApi(client)
+    const describe = (error: unknown) => `refused: ${JSON.stringify(error)}`
+    await expect(api.uploadPaste('m1', 's1', 'héé', describe)).resolves.toEqual(
+      { paste: saved }
+    )
+    expect(calls[0]?.body).toEqual({ data: 'aMOpw6k=' })
+
+    answer(() => ({ status: 404, body: { code: 'not_found' } }))
+    await expect(api.uploadPaste('m1', 's1', 'x', describe)).resolves.toEqual({
+      unsupported: true,
+    })
+
+    answer(() => ({ status: 409, body: { code: 'conflict' } }))
+    await expect(api.uploadPaste('m1', 's1', 'x', describe)).resolves.toEqual({
+      error: 'refused: {"code":"conflict"}',
+    })
+  })
+})
+
+describe('useSessionMutations', () => {
+  it('patches the listed row at once and reads the list again', async () => {
+    const listing = { machines: [], sessions: [session({ id: 's1' })] }
+    const { client, calls } = fakeApi(call =>
+      call.path === '/api/code/sessions' ? { body: listing } : { status: 204 }
+    )
+    const api = createPwCodeApi(client)
+    const hook = renderHook(
+      () => ({ list: api.useSessions(), act: api.useSessionMutations() }),
+      { wrapper: wrapper() }
+    )
+    await waitFor(() => expect(hook.result.current.list.data).toBeDefined())
+
+    let refusal: unknown
+    await act(async () => {
+      refusal = await hook.result.current.act.renameSession(
+        session({ id: 's1' }),
+        'Renamed'
+      )
+    })
+    expect(refusal).toBeNull()
+    expect(calls.map(c => `${c.method} ${c.path}`)).toEqual([
+      'GET /api/code/sessions',
+      'POST /api/code/machines/m1/sessions/s1/rename',
+      'GET /api/code/sessions',
+    ])
+    expect(calls[1]?.body).toEqual({ name: 'Renamed' })
+  })
+
+  it('resolves to the refusal and leaves the list alone', async () => {
+    const listing = { machines: [], sessions: [session({ id: 's1' })] }
+    const refused = { code: 'conflict', message: 'busy' }
+    const { client, calls } = fakeApi(call =>
+      call.path === '/api/code/sessions'
+        ? { body: listing }
+        : { status: 409, body: refused }
+    )
+    const api = createPwCodeApi(client)
+    const hook = renderHook(() => api.useSessionMutations(), {
+      wrapper: wrapper(),
+    })
+    let refusal: unknown
+    await act(async () => {
+      refusal = await hook.result.current.archiveSession(session({ id: 's1' }))
+    })
+    expect(refusal).toEqual(refused)
+    expect(calls.filter(c => c.method !== 'GET')).toHaveLength(1)
+  })
+})
+
+describe('useLastReadAt', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: Date.parse('2026-11-12T18:00:00Z') })
+  })
+  afterEach(() => vi.useRealTimers())
+
+  const fetched = { id: 's1' } as Schemas['AgentSessionDetail']
+
+  it('has read nothing before the session is fetched', () => {
+    const hook = renderHook(() => useLastReadAt(undefined, false))
+    expect(hook.result.current).toBeNull()
+  })
+
+  it('dates the last read from when an open feed closed, not from the fetch', () => {
+    const hook = renderHook(({ open }) => useLastReadAt(fetched, open), {
+      initialProps: { open: false },
+    })
+    const fetchedAt = Date.now()
+    expect(hook.result.current?.toMillis()).toBe(fetchedAt)
+
+    hook.rerender({ open: true })
+    act(() => vi.advanceTimersByTime(180_000))
+    expect(hook.result.current?.toMillis()).toBe(fetchedAt)
+
+    hook.rerender({ open: false })
+    expect(hook.result.current?.toMillis()).toBe(fetchedAt + 180_000)
+  })
+})
+
+describe('useSessionDetail', () => {
+  const detail = (lastSeq: number, messages = 4) => ({
+    id: 's1',
+    machineId: 'm1',
+    status: 'idle',
+    messages,
+    updatedAt: `2026-11-12T10:0${messages}:00Z`,
+    lastSeq,
+    history: [],
+  })
+  const row = (messages: number, status = 'idle') =>
+    ({ ...detail(0, messages), status }) as unknown as Session
+
+  // An earlier visit leaves detail(5) in the cache; the next fetch answers when released.
+  async function revisit(listed: Session | undefined) {
+    const { client, calls, answer } = fakeApi(() => ({ body: detail(5) }))
+    const api = createPwCodeApi(client)
+    const wrap = wrapper()
+    const first = renderHook(
+      () => api.useSessionDetail('m1', 's1', undefined),
+      {
+        wrapper: wrap,
+      }
+    )
+    expect(first.result.current.fresh).toBe(false)
+    await waitFor(() => expect(first.result.current.fresh).toBe(true))
+    first.unmount()
+
+    const later = heldAnswers()
+    answer(later.answer)
+    const rendered: unknown[] = []
+    const second = renderHook(
+      () => {
+        const result = api.useSessionDetail('m1', 's1', listed)
+        rendered.push(result.data)
+        return result
+      },
+      { wrapper: wrap }
+    )
+    return { second, rendered, calls, later }
+  }
+
+  it('shows a cached copy the listed row still matches at once, and waits for its own fetch to call it fresh', async () => {
+    const { second, calls, later } = await revisit(row(4))
+    expect(second.result.current).toMatchObject({
+      data: detail(5),
+      isLoading: false,
+      fresh: false,
+    })
+
+    await waitFor(() => expect(later.held).toHaveLength(1))
+    await act(async () => later.release({ body: detail(9) }))
+    await waitFor(() => expect(second.result.current.fresh).toBe(true))
+    expect(second.result.current.data).toEqual(detail(9))
+    expect(calls).toHaveLength(2)
+  })
+
+  // Shown, the copy would take the newer turns under the reader once the fetch answers.
+  it.each([
+    ['moved on since the copy was cached', row(6)],
+    ['running a turn', row(4, 'running')],
+    ['not listed', undefined],
+  ])(
+    'loads instead of showing a cached copy of a session %s',
+    async (_, listed) => {
+      const { second, rendered, later } = await revisit(listed)
+      expect(second.result.current).toMatchObject({
+        data: undefined,
+        isLoading: true,
+        fresh: false,
+      })
+
+      await waitFor(() => expect(later.held).toHaveLength(1))
+      await act(async () => later.release({ body: detail(9, 6) }))
+      await waitFor(() => expect(second.result.current.fresh).toBe(true))
+      expect(second.result.current).toMatchObject({
+        data: detail(9, 6),
+        isLoading: false,
+      })
+      // SWR renders the copy it cached for a moment after its fetch answers.
+      expect(rendered).not.toContainEqual(detail(5))
+    }
+  )
+
+  // SWR answers a refetch another one overtakes with the copy it still holds.
+  it('keeps a moved-on copy hidden while another refetch overtakes its own', async () => {
+    const { second, rendered, later } = await revisit(row(6))
+    await waitFor(() => expect(later.held).toHaveLength(1))
+    act(() => {
+      void second.result.current.mutate()
+    })
+    await waitFor(() => expect(later.held).toHaveLength(2))
+
+    await act(async () => later.held[0]?.({ body: detail(9, 6) }))
+    expect(second.result.current).toMatchObject({
+      data: undefined,
+      isLoading: true,
+    })
+
+    await act(async () => later.held[1]?.({ body: detail(9, 6) }))
+    await waitFor(() => expect(second.result.current.fresh).toBe(true))
+    expect(second.result.current.data).toEqual(detail(9, 6))
+    expect(rendered).not.toContainEqual(detail(5))
+  })
+
+  it('falls back to the cached copy when its own fetch fails', async () => {
+    const { second, later } = await revisit(row(6))
+    await waitFor(() => expect(later.held).toHaveLength(1))
+    await act(async () =>
+      later.release({ status: 502, body: { message: 'unreachable' } })
+    )
+    await waitFor(() => expect(second.result.current.isLoading).toBe(false))
+    expect(second.result.current.data).toEqual(detail(5))
+  })
+})
+
+describe('usePullRequests', () => {
+  const merged = 'https://github.com/parallelworks/core/pull/1'
+  const later = 'https://github.com/parallelworks/core/pull/2'
+
+  it('asks again for a pull request the session opens after every other one merged', async () => {
+    const { client, calls, answer } = fakeApi(() => ({
+      body: { pullRequests: [{ url: merged, state: 'merged' }] },
+    }))
+    const api = createPwCodeApi(client)
+    const hook = renderHook(
+      ({ urls }) => api.usePullRequests('m1', 's1', urls),
+      { initialProps: { urls: [] as string[] }, wrapper: wrapper() }
+    )
+    expect(calls).toHaveLength(0)
+    hook.rerender({ urls: [merged] })
+    await waitFor(() =>
+      expect(hook.result.current.data?.pullRequests).toHaveLength(1)
+    )
+    hook.rerender({ urls: [merged] })
+    expect(calls).toHaveLength(1)
+
+    answer(() => ({
+      body: {
+        pullRequests: [
+          { url: merged, state: 'merged' },
+          { url: later, state: 'open' },
+        ],
+      },
+    }))
+    hook.rerender({ urls: [merged, later] })
+    await waitFor(() =>
+      expect(hook.result.current.data?.pullRequests).toContainEqual({
+        url: later,
+        state: 'open',
+      })
+    )
+    expect(calls).toHaveLength(2)
+  })
+})
+
+describe('useSessionPullRequestStates', () => {
+  const pr = 'https://github.com/parallelworks/core/pull/23679'
+  const other = 'https://github.com/parallelworks/core/pull/23681'
+  const listedSession = (
+    machineId: string,
+    id: string,
+    states: Record<string, string>
+  ) =>
+    session({
+      machineId,
+      id,
+      pullRequests: Object.keys(states),
+      pullRequestStates: states,
+    })
+
+  function mount(sessions: Session[]) {
+    let listing = sessions
+    const reads = heldAnswers()
+    const { client } = fakeApi((call: Call) =>
+      call.path === '/api/code/sessions'
+        ? { body: { machines: [], sessions: listing } }
+        : reads.answer()
+    )
+    const api = createPwCodeApi(client)
+    const hook = renderHook(
+      () => {
+        const { data: list, mutate: refetch } = api.useSessions()
+        return {
+          states: api.useSessionPullRequestStates('m1', 's1', [pr]),
+          list,
+          refetch,
+        }
+      },
+      { wrapper: wrapper() }
+    )
+    const listed = () =>
+      hook.result.current.list?.sessions?.map(s => s.pullRequestStates)
+    const relist = async (next: Session[]) => {
+      listing = next
+      await act(async () => {
+        await hook.result.current.refetch()
+      })
+    }
+    const answer = async (pullRequests: { url: string; state: string }[]) => {
+      await waitFor(() => expect(reads.held.length).toBeGreaterThan(0))
+      await act(async () => reads.release({ body: { pullRequests } }))
+    }
+    return { hook, listed, relist, answer }
+  }
+
+  it('shows the listed state until its own read arrives', async () => {
+    const { hook, listed } = mount([
+      listedSession('m1', 's1', { [pr]: 'open' }),
+    ])
+    await waitFor(() => expect(listed()).toHaveLength(1))
+    expect(hook.result.current.states).toEqual([{ url: pr, state: 'open' }])
+  })
+
+  it('follows the list once it moves past its own read', async () => {
+    const { hook, listed, answer, relist } = mount([
+      listedSession('m1', 's1', { [pr]: 'open' }),
+    ])
+    await waitFor(() => expect(listed()).toHaveLength(1))
+    await answer([{ url: pr, state: 'open' }])
+
+    await relist([listedSession('m1', 's1', { [pr]: 'merged' })])
+    expect(hook.result.current.states).toEqual([{ url: pr, state: 'merged' }])
+  })
+
+  it('puts what it reads into every listed session on the machine that links the pull request', async () => {
+    const { hook, listed, answer } = mount([
+      listedSession('m1', 's1', { [pr]: 'open' }),
+      listedSession('m1', 's2', { [pr]: 'open', [other]: 'open' }),
+      listedSession('m1', 's3', { [other]: 'open' }),
+      listedSession('m2', 's4', { [pr]: 'open' }),
+    ])
+    await waitFor(() => expect(listed()).toHaveLength(4))
+
+    await answer([{ url: pr, state: 'merged' }])
+    await waitFor(() =>
+      expect(hook.result.current.states).toEqual([{ url: pr, state: 'merged' }])
+    )
+    expect(listed()).toEqual([
+      { [pr]: 'merged' },
+      { [pr]: 'merged', [other]: 'open' },
+      { [other]: 'open' },
+      { [pr]: 'open' },
+    ])
+  })
+})
