@@ -151,6 +151,11 @@ type AgentRunner interface {
 	CurrentClient() *parallelworks.Client
 
 	SessionService
+	// HoldsSession reports that a launch into the agents list or the resume picker still holds its session back.
+	HoldsSession() bool
+	// StartSession creates the session such a launch held back until the
+	// window left its picker, reporting whether it did.
+	StartSession() (bool, error)
 	// ResumeSession loads the given session into the agent (messages, model,
 	// conversation id) so the conversation continues where it left off;
 	// moveHere runs it in this window's workspace instead of its own.

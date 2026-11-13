@@ -343,6 +343,11 @@ func definitionWorkspace(ws string) string {
 	return ""
 }
 
+// workspaceUntrusted reports that ws, whose definitionWorkspace is defs, carries settings or definitions the user has not approved.
+func workspaceUntrusted(ws, defs string) bool {
+	return defs == "" && len(settings.WorkspaceSettingsPaths(ws)) > 0
+}
+
 func run(cmd *cobra.Command, args []string) error {
 	// `--resume` with NoOptDefVal causes a space-separated id to land as a positional; reclaim it before treating remaining args as the model.
 	if flagResume == resumePickSentinel && len(args) > 0 && isSessionRef(args[0]) {
@@ -1134,28 +1139,38 @@ func sessionBanner(workspace, host string, untrusted, remote bool) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelworks.Client, spec sessionSpec) error {
-	var runner *ClientRunner
-	var detail *serverapi.SessionDetail
-	var err error
-	createdId := ""
-	cfgSettings := LoadSettings(spec.workspace)
-	switch {
-	case spec.needsModelAtLaunch(cfgSettings):
-		// No model anywhere yet: the TUI opens its model picker first, and the
-		// session is created the moment one is chosen (or the first prompt
-		// lands). Creating now would just be refused for the missing model.
-		runner = NewDeferredClientRunner(ctx, dial, sdkClient, spec.create, spec.workspace, spec.resource != "")
-	default:
-		created, createErr := spec.open(ctx, newDaemonConn(dial).reportTerminal(spec.resource != ""))
-		if createErr != nil {
-			return createErr
-		}
-		if spec.resumeId == "" {
-			createdId = created.Id
-		}
-		runner, detail, err = NewClientRunner(ctx, dial, sdkClient, created.Id, spec.workspace, spec.resource != "")
+// connect gives the launch its runner: on the session it opens, or on none yet.
+func (spec sessionSpec) connect(ctx context.Context, dial DaemonDialer, sdkClient *parallelworks.Client, cfgSettings settings.CodeSettings) (*ClientRunner, *serverapi.SessionDetail, error) {
+	remote := spec.resource != ""
+	// With no model anywhere the TUI opens its model picker first, and creating
+	// now would just be refused for the missing one. A launch into the agents
+	// list or the resume picker is in no session: one created now would show on
+	// the web as an untitled session for as long as the picker stayed up.
+	needsModel := spec.needsModelAtLaunch(cfgSettings)
+	if needsModel || spec.resumePicker {
+		runner := NewDeferredClientRunner(ctx, dial, sdkClient, spec.create, spec.workspace, remote)
+		runner.startOnEntry = !needsModel
+		return runner, nil, nil
 	}
+	created, err := spec.open(ctx, newDaemonConn(dial).reportTerminal(remote))
+	if err != nil {
+		return nil, nil, err
+	}
+	runner, detail, err := NewClientRunner(ctx, dial, sdkClient, created.Id, spec.workspace, remote)
+	if err != nil {
+		return nil, nil, err
+	}
+	if spec.resumeId == "" {
+		runner.mu.Lock()
+		runner.started = created.Id
+		runner.mu.Unlock()
+	}
+	return runner, detail, nil
+}
+
+func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelworks.Client, spec sessionSpec) error {
+	cfgSettings := LoadSettings(spec.workspace)
+	runner, detail, err := spec.connect(ctx, dial, sdkClient, cfgSettings)
 	if err != nil {
 		return err
 	}
@@ -1182,8 +1197,12 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 	runner.mu.Unlock()
 
 	sessionWorkspace, untrusted := spec.workspace, false
-	if detail != nil {
+	switch {
+	case detail != nil:
 		sessionWorkspace, untrusted = detail.Workspace, detail.WorkspaceUntrusted
+	case spec.resource == "":
+		// No session reports it yet, and this machine's daemon reads the same decision.
+		untrusted = workspaceUntrusted(spec.workspace, definitionWorkspace(spec.workspace))
 	}
 
 	tui.DetectColorScheme() // the banner below is styled once, in the detected colors
@@ -1268,7 +1287,7 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 	// alive in the daemon. A session this launch created and never used is
 	// deleted so quitting an untouched TUI leaves nothing behind, matching the
 	// in-process lazy transcript.
-	if createdId != "" {
+	if createdId := runner.startedSession(); createdId != "" {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		discardUnusedSession(cleanupCtx, conn, createdId)

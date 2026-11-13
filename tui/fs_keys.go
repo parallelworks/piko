@@ -794,12 +794,47 @@ func (m *FSModel) handOffQueued(root *agentSession) error {
 	return nil
 }
 
-// leaveSessionPicker opens the model picker if none is set: startup opened the resume picker instead.
+type heldSessionMsg struct {
+	from    *spinnerSurface
+	started bool
+	err     error
+}
+
+// leaveSessionPicker starts the session a launch into the agents list or the resume picker held
+// back, and opens the model picker if none is set: startup opened the resume picker instead.
 func (m FSModel) leaveSessionPicker() (tea.Model, tea.Cmd) {
+	// Off the update loop: creating a session takes round trips to the daemon, and the daemon's to the platform.
+	if root := m.sessions[0].agent; root.HoldsSession() {
+		s := newSpinnerSurface("Starting session...")
+		m.openSurface(s)
+		return m, s.start(func() tea.Msg {
+			started, err := root.StartSession()
+			return heldSessionMsg{from: s, started: started, err: err}
+		})
+	}
 	if m.agent.Model() == "" {
 		return m.openModelPicker(sessionModel)
 	}
 	return m.drainQueue(nil)
+}
+
+// heldSessionLanded returns to the composer once the held session started, or was refused.
+func (m FSModel) heldSessionLanded(msg heldSessionMsg) (tea.Model, tea.Cmd) {
+	if !m.host.close(msg.from) {
+		return m, nil
+	}
+	if msg.err != nil {
+		// The launch has its model, so the model picker has nothing to ask; the next prompt tries again.
+		m.addNotice("Failed to start a session: "+msg.err.Error(), errorStyle)
+		m.rebuild()
+		return m.drainQueue(nil)
+	}
+	model, cmd := m.drainQueue(nil)
+	if msg.started {
+		// Init ran before the session had a model to look up.
+		cmd = tea.Batch(m.sessionModelCmd(), cmd)
+	}
+	return model, cmd
 }
 
 func (m FSModel) paletteActive() bool {

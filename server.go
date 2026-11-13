@@ -569,7 +569,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	// definitions stay unloaded until an interactive run approves them.
 	cfgSettings := LoadSettings(ws)
 	defsWorkspace := definitionWorkspace(ws)
-	untrustedDefs := defsWorkspace == "" && len(settings.WorkspaceSettingsPaths(ws)) > 0
+	untrustedDefs := workspaceUntrusted(ws, defsWorkspace)
 
 	// The agent definition is resolved per session — the CLI's launch-time
 	// global cannot serve a daemon hosting many sessions at once.

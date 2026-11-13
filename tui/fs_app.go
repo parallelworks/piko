@@ -211,16 +211,22 @@ func (m FSModel) Init() tea.Cmd {
 	if m.imageOutput != nil {
 		cmds = append(cmds, tea.Raw("\x1b[c\x1b[16t"))
 	}
-	switch {
-	case hasSessionLocalModels(m.agent):
-		cmds = append(cmds, loadLocalModelNamesCmd(m.ctx, m.agent.(localModelProvider)))
-	case m.agent.Model() != "":
-		cmds = append(cmds, fetchModelMetadataCmd(m.ctx, m.client))
-	}
+	cmds = append(cmds, m.sessionModelCmd())
 	if m.initialPrompt != "" {
 		cmds = append(cmds, func() tea.Msg { return initialPromptMsg{} })
 	}
 	return tea.Batch(cmds...)
+}
+
+// sessionModelCmd loads the catalog that names the session's model and reports a connection that cannot serve it.
+func (m FSModel) sessionModelCmd() tea.Cmd {
+	switch {
+	case hasSessionLocalModels(m.agent):
+		return loadLocalModelNamesCmd(m.ctx, m.agent.(localModelProvider))
+	case m.agent.Model() != "":
+		return fetchModelMetadataCmd(m.ctx, m.client)
+	}
+	return nil
 }
 
 func fetchUsernameCmd(ctx context.Context, agent AgentRunner) tea.Cmd {
@@ -1312,6 +1318,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m.leaveSessionPicker()
 
+	case heldSessionMsg:
+		return m.heldSessionLanded(msg)
+
 	case workspaceChosenMsg:
 		return m.resumeSelected(msg.sel, msg.moveHere)
 
@@ -1396,7 +1405,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.addNotice("Failed to resume session: "+msg.err.Error(), errorStyle)
 			m.noteKeptWorktree()
 			m.rebuild()
-			model, cmd := m.drainQueue(nil)
+			model, cmd := m.leaveSessionPicker()
 			return model, tea.Batch(clearStrayWrites(), cmd)
 		}
 		m.worktree = ""

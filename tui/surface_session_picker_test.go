@@ -790,6 +790,27 @@ func TestFSInitialPromptWaitsBehindTheResumePicker(t *testing.T) {
 	}
 }
 
+// `pw code -r` holds its session back as `pw agents` does: esc starts it, and an initialPrompt waits for it.
+func TestFSResumePickerEscStartsTheSessionTheLaunchHeldBack(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits", heldSession: true, convHistory: []HistoryItem{}}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, ResumePicker: true, InitialPrompt: "start"})
+	m = sizedFS(t, m, 80, 24)
+	requireSurface[*sessionPickerSurface](t, m)
+	queued, _ := m.Update(initialPromptMsg{})
+	next, cmd := queued.(FSModel).Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if got := next.(FSModel).cur().queued; len(agent.centerActions) != 0 || len(got) != 1 {
+		t.Fatalf("actions %v, queued %q; want nothing started and the prompt waiting while the session starts", agent.centerActions, got)
+	}
+	m = landHeldStart(t, next, cmd)
+	if m.host.owner() != nil || !slices.Equal(agent.centerActions, []string{"start"}) {
+		t.Fatalf("owner %T, actions %v; want the composer on a started session", m.host.owner(), agent.centerActions)
+	}
+	requirePhase(t, m, phaseTurn)
+	if len(m.cur().queued) != 0 {
+		t.Fatalf("queued %q; want the prompt running in the started session", m.cur().queued)
+	}
+}
+
 // A multi-line title must render as one row, or hover and click land on the wrong session.
 func TestFSSessionPickerMultilineTitleRowMapping(t *testing.T) {
 	m := sessionPickerFS(t, &stubAgent{mode: "accept-edits", mouseClicks: true},

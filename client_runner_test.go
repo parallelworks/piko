@@ -2224,6 +2224,188 @@ func TestDeferredLaunchPicksAreAnnouncedOnceTheSessionExists(t *testing.T) {
 	}
 }
 
+// webSessionIds lists the sessions the web app shows for the rig's daemon.
+func webSessionIds(t *testing.T, rig *clientTestRig) []string {
+	t.Helper()
+	status, body := remoteRequest(t, rig, http.MethodGet, "/v1/sessions", nil)
+	if status != http.StatusOK {
+		t.Fatalf("remote listing: %d %s", status, body)
+	}
+	var rows []serverapi.Session
+	if err := json.Unmarshal(body, &rows); err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, len(rows))
+	for i, row := range rows {
+		ids[i] = row.Id
+	}
+	return ids
+}
+
+// `pw agents` and `pw code -r` open on a picker, in no session: one created at
+// launch showed on the web as untitled for as long as the picker stayed up.
+func TestPickerLaunchStartsItsSessionOnceTheWindowLeavesThePicker(t *testing.T) {
+	for name, spec := range map[string]sessionSpec{
+		"pw agents":  {resumePicker: true, agentCenter: true},
+		"pw code -r": {resumePicker: true, create: serverapi.CreateSessionRequest{Effort: "high"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newClientTestRig(t)
+			noSaveErr(t, settings.SaveCodeModel("o:p/m"))
+			noSaveErr(t, settings.SaveCodeRemoteNewSessions(true))
+			spec.workspace, spec.create.Workspace = rig.ws, rig.ws
+			runner, detail, err := spec.connect(t.Context(), rig.dial, rig.sdk, LoadSettings(rig.ws))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(runner.Close)
+			if detail != nil || runner.SessionId() != "" || !runner.HoldsSession() {
+				t.Fatalf("the launch is in session %q, holding one back %v, before the window left the picker", runner.SessionId(), runner.HoldsSession())
+			}
+			if ids := webSessionIds(t, rig); len(ids) != 0 {
+				t.Fatalf("the web lists %v while the window is still on the picker", ids)
+			}
+
+			started, err := runner.StartSession()
+			if err != nil || !started {
+				t.Fatalf("leaving the picker started no session: %v, %v", started, err)
+			}
+			id := runner.SessionId()
+			if rig.server.get(id) == nil || runner.Model() != "o:p/m" || runner.startedSession() != id {
+				t.Fatalf("session %q on model %q, remembered as %q; want one live session on the saved model", id, runner.Model(), runner.startedSession())
+			}
+			if got := rig.server.get(id).agent.Effort(); got != spec.create.Effort {
+				t.Errorf("effort = %q, want the %q the launch was given", got, spec.create.Effort)
+			}
+			testwait.Within(t, 5*time.Second, "the web to list the session the window is now in", func() bool {
+				return slices.Equal(webSessionIds(t, rig), []string{id})
+			})
+			if again, err := runner.StartSession(); runner.HoldsSession() || again || err != nil || runner.SessionId() != id {
+				t.Fatalf("a second start: %v, %v, session %q; want the first session kept", again, err, runner.SessionId())
+			}
+		})
+	}
+}
+
+// `pw code attach <resource>` names no workspace to create a session in, so creating one at launch refused the launch.
+func TestAttachPickerLaunchOpensInNoSession(t *testing.T) {
+	rig := newClientTestRig(t)
+	noSaveErr(t, settings.SaveCodeModel("o:p/m"))
+	saved := rig.newSession(t)
+	runner, detail, err := sessionSpec{resumePicker: true, resource: "my-cluster"}.connect(t.Context(), rig.dial, rig.sdk, LoadSettings(""))
+	if err != nil {
+		t.Fatalf("the launch was refused before its picker opened: %v", err)
+	}
+	t.Cleanup(runner.Close)
+	if detail != nil || runner.SessionId() != "" {
+		t.Fatalf("the launch is in session %q before one was picked", runner.SessionId())
+	}
+	resumed, err := runner.ResumeSession(t.Context(), saved, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed.StartFeed()
+	if runner.SessionId() != saved || runner.HoldsSession() {
+		t.Fatalf("picked %q, in %q, still holding one back %v", saved, runner.SessionId(), runner.HoldsSession())
+	}
+}
+
+// With no model saved the session waits for the model picker, whatever the window opened on.
+func TestPickerLaunchWithNoModelWaitsForOne(t *testing.T) {
+	rig := newClientTestRig(t)
+	spec := sessionSpec{workspace: rig.ws, resumePicker: true, agentCenter: true, create: serverapi.CreateSessionRequest{Workspace: rig.ws}}
+	runner, _, err := spec.connect(t.Context(), rig.dial, rig.sdk, LoadSettings(rig.ws))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(runner.Close)
+	if started, err := runner.StartSession(); runner.HoldsSession() || started || err != nil || runner.SessionId() != "" {
+		t.Fatalf("start with no model: %v, %v, session %q; want it left for the model picker", started, err, runner.SessionId())
+	}
+	runner.SetModel("o:p/m")
+	if id := runner.SessionId(); id == "" || runner.startedSession() != id {
+		t.Fatalf("picking a model created %q, remembered as %q", id, runner.startedSession())
+	}
+}
+
+// Exit deletes an unused session only when this launch created it.
+func TestLaunchRemembersTheSessionItCreatedNotOneItResumed(t *testing.T) {
+	rig := newClientTestRig(t)
+	fresh := sessionSpec{workspace: rig.ws, create: serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "o:p/m"}}
+	runner, detail, err := fresh.connect(t.Context(), rig.dial, rig.sdk, LoadSettings(rig.ws))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(runner.Close)
+	if runner.startedSession() != detail.Id {
+		t.Fatalf("remembered %q, want the created session %q", runner.startedSession(), detail.Id)
+	}
+	resumed, _, err := sessionSpec{workspace: rig.ws, resumeId: detail.Id}.connect(t.Context(), rig.dial, rig.sdk, LoadSettings(rig.ws))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(resumed.Close)
+	if resumed.startedSession() != "" {
+		t.Fatalf("a resume remembered %q as its own to delete", resumed.startedSession())
+	}
+}
+
+// A create whose attach fails leaves the window in no session, so the next trigger has to be able to create one.
+func TestAHeldSessionWhoseAttachFailsCanStillStart(t *testing.T) {
+	rig := newClientTestRig(t)
+	noSaveErr(t, settings.SaveCodeModel("o:p/m"))
+	daemon := rig.server.handler()
+	var refused atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/attach") && refused.CompareAndSwap(false, true) {
+			http.Error(w, "the daemon is busy", http.StatusServiceUnavailable)
+			return
+		}
+		daemon.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	dial := func(ctx context.Context) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+	}
+	spec := sessionSpec{workspace: rig.ws, resumePicker: true, agentCenter: true, create: serverapi.CreateSessionRequest{Workspace: rig.ws}}
+	runner, _, err := spec.connect(t.Context(), dial, rig.sdk, LoadSettings(rig.ws))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(runner.Close)
+
+	if started, err := runner.StartSession(); started || err == nil || runner.SessionId() != "" {
+		t.Fatalf("a start whose attach was refused: %v, %v, session %q; want the refusal and no session", started, err, runner.SessionId())
+	}
+	if !runner.HoldsSession() {
+		t.Fatal("the refused start left the launch with no session to start")
+	}
+	started, err := runner.StartSession()
+	if err != nil || !started || rig.server.get(runner.SessionId()) == nil {
+		t.Fatalf("the next start: %v, %v, session %q; want a live session", started, err, runner.SessionId())
+	}
+	if _, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello", nil)); done == nil {
+		t.Fatal("the first prompt never finished")
+	}
+}
+
+// Bypass joins the cycle only of the session that started in it, and a launch still holding its session back has started none.
+func TestASessionOpenedInPlaceOfTheLaunchsOwnDoesNotInheritItsBypass(t *testing.T) {
+	rig := newClientTestRig(t)
+	saved := rig.newSession(t)
+	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws, PermissionMode: permissions.ModeBypass.String()}, rig.ws, false)
+	t.Cleanup(runner.Close)
+	runner.bypassCycle = true
+	resumed, err := runner.ResumeSession(t.Context(), saved, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed.StartFeed()
+	if runner.bypassCycle {
+		t.Error("a session opened before the launch's own existed has bypass in its cycle, which only the launch's own session started in")
+	}
+}
+
 func forkRig(t *testing.T) (*clientTestRig, string, *ClientRunner) {
 	t.Helper()
 	rig := newClientTestRig(t)

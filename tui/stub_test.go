@@ -100,6 +100,8 @@ type stubAgent struct {
 	resumedSession   string        // captures the last ResumeSession call
 	resumedMoved     bool
 	centerActions    []string
+	heldSession      bool  // the launch held its session back, for StartSession to create
+	startErr         error // returned by StartSession
 	restoreErr       error // returned by RestoreSession
 	agentsKeymap     map[string][]string
 	files            []string
@@ -310,7 +312,8 @@ func (s *stubAgent) SaveTextAttachment(text string) (TextAttachment, error) {
 	}, nil
 }
 func (s *stubAgent) Model() string {
-	if s.emptyModel {
+	// A held session's model is the daemon's to report once it exists.
+	if s.emptyModel || s.heldSession {
 		return ""
 	}
 	if s.model != "" {
@@ -494,9 +497,21 @@ func (s *stubAgent) ResumableSessions() []SessionInfo     { return s.sessions }
 func (s *stubAgent) ResumeSession(_ context.Context, id string, moveHere bool) (ResumedSession, error) {
 	s.resumedMoved = moveHere
 	s.resumedSession = id
+	if s.resumeErr == nil {
+		s.heldSession = false
+	}
 	return ResumedSession{Workspace: s.resumeWorkspace, StartFeed: func() {}}, s.resumeErr
 }
 func (s *stubAgent) CanResumeSession(string) error { return s.canResumeErr }
+func (s *stubAgent) HoldsSession() bool            { return s.heldSession }
+func (s *stubAgent) StartSession() (bool, error) {
+	if !s.heldSession || s.startErr != nil {
+		return false, s.startErr
+	}
+	s.heldSession = false
+	s.centerActions = append(s.centerActions, "start")
+	return true, nil
+}
 func (s *stubAgent) QueueMessage(text string, _ []serverapi.PasteRef) error {
 	s.handedOff = append(s.handedOff, text)
 	return nil

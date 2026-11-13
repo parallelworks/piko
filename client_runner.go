@@ -64,9 +64,14 @@ type ClientRunner struct {
 	pump      *eventPump
 	username  string
 	// pendingCreate defers the session until a model exists (the TUI's launch
-	// picker chooses one): control-surface reads answer from it, and choosing
-	// a model or sending the first prompt creates and attaches the session.
+	// picker chooses one) or the window leaves the agents list or resume picker
+	// it opened on: control-surface reads answer from it, and choosing a model,
+	// StartSession or sending the first prompt creates and attaches the session.
 	pendingCreate *serverapi.CreateSessionRequest
+	// startOnEntry marks a pending create that has its model and waits only for the window to leave the picker it opened on.
+	startOnEntry bool
+	// started is the session this launch created, which an exit that never used it deletes.
+	started string
 	// picked is what was picked before the session existed, which the session announces once it does.
 	picked serverapi.SessionSettingsPatch
 	// createMu serializes the deferred create so two triggers cannot mint two
@@ -147,8 +152,10 @@ func NewClientRunner(ctx context.Context, dial DaemonDialer, sdk *parallelworks.
 }
 
 // NewDeferredClientRunner is NewClientRunner for a launch that has no model
-// yet: no session exists until the TUI's picker chooses one or the first
-// prompt is sent, so quitting an untouched TUI creates nothing at all.
+// yet, or that opens on the agents list or the resume picker: no session exists
+// until the TUI's picker chooses a model, the window leaves that list or picker
+// for a new conversation, or the first prompt is sent, so quitting an untouched
+// TUI creates nothing at all.
 func NewDeferredClientRunner(ctx context.Context, dial DaemonDialer, sdk *parallelworks.Client, create serverapi.CreateSessionRequest, workspace string, remote bool) *ClientRunner {
 	r := &ClientRunner{
 		ctx:              ctx,
@@ -199,10 +206,17 @@ func (r *ClientRunner) ensureSession() error {
 	}
 	r.mu.Lock()
 	r.pendingCreate = nil
+	r.started = detail.Id
 	picked := r.picked
 	r.mu.Unlock()
 	_, start, err := r.attach(detail.Id, false)
 	if err != nil {
+		// Still in no session, so the next trigger has to be able to create one.
+		r.mu.Lock()
+		if r.sessionId == "" {
+			r.pendingCreate = pending
+		}
+		r.mu.Unlock()
 		return err
 	}
 	start()
@@ -214,6 +228,31 @@ func (r *ClientRunner) ensureSession() error {
 		r.patch(picked)
 	}
 	return nil
+}
+
+// HoldsSession reports that a launch into the agents list or the resume picker still holds its session back.
+func (r *ClientRunner) HoldsSession() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.pendingCreate != nil && r.startOnEntry
+}
+
+// StartSession creates the session a launch held back, reporting whether it
+// did: the window is in no session until it leaves the picker it opened on.
+func (r *ClientRunner) StartSession() (bool, error) {
+	if !r.HoldsSession() {
+		return false, nil
+	}
+	if err := r.withDaemon(r.ctx, r.ensureSession); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (r *ClientRunner) startedSession() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.started
 }
 
 // deferredPatch applies a settings change to the pending create request,
@@ -266,8 +305,8 @@ func (r *ClientRunner) attach(id string, move bool) (*serverapi.SessionDetail, f
 	r.mu.Lock()
 	old := r.pump
 	// A session that was in bypass keeps it within reach, however it was reopened; the next one doesn't inherit it.
-	// The launch's own session, created at its first prompt, is not the next one.
-	if r.sessionId != "" && r.sessionId != detail.Id {
+	// The launch's own session, created at its first prompt, is not the next one; one opened while it still waits is.
+	if (r.sessionId != "" && r.sessionId != detail.Id) || r.pendingCreate != nil {
 		r.bypassCycle = r.bypassLaunch
 	}
 	r.bypassCycle = r.bypassCycle || state.PermissionMode == permissions.ModeBypass.String()
@@ -368,7 +407,7 @@ func installToolHeaders(hs map[string]serverapi.ToolHeader) {
 	tui.SetToolHeaders(hs)
 }
 
-// deferred reports the session still waits for a model, so nothing the session loads exists yet.
+// deferred reports the session is still to be created, so nothing it loads exists yet.
 func (r *ClientRunner) deferred() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
