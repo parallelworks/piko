@@ -423,6 +423,10 @@ type liveSession struct {
 	// childTurns marks subagents with a wire-driven turn in flight, so two
 	// clients prompting one child get a conflict instead of interleaved turns.
 	childTurns map[string]bool
+	// childReplies is reply for each subagent answering a turn the user prompted on it.
+	childReplies map[string]streamedReply
+	// lastUserMessageAt is when the newest user_message was numbered; the subagents started since belong to its turn.
+	lastUserMessageAt time.Time
 }
 
 type pendingApproval struct {
@@ -958,6 +962,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		watchers:      map[chan serverapi.StreamEvent]struct{}{},
 		approvals:     map[string]*pendingApproval{},
 		childTurns:    map[string]bool{},
+		childReplies:  map[string]streamedReply{},
 		lastActive:    time.Now(),
 		untrustedDefs: untrustedDefs,
 		schedules:     schedules,
@@ -2175,7 +2180,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 			ls.lastError = m.Content
 			ls.mu.Unlock()
 		}
-		if m.Type == "chunk" && m.ID == "" {
+		if m.Type == "chunk" {
 			ls.emitReplyChunk(ev, m.Replies)
 		} else {
 			ls.emit(ev)
@@ -2475,27 +2480,44 @@ func (ls *liveSession) submitChildTurn(subId, text string, refs []serverapi.Past
 	// The child pins its spawn origin, but a wire prompt is a new instruction
 	// whose own origin governs, exactly as the root's per-turn flag does.
 	child.engine.SetRemoteTurn(remote)
-	go ls.pumpChildTurn(child, subId, turnId, text, pastes, images)
+	ctx, cancel := context.WithCancel(ls.ctx)
+	// Before the pump starts, so a stop sent as soon as the caller has its answer reaches the turn.
+	ls.agent.beginPromptedTurn(subId, cancel)
+	go ls.pumpChildTurn(ctx, cancel, child, subId, turnId, text, pastes, images)
 	return turnId, nil
 }
 
-func (ls *liveSession) pumpChildTurn(child *Agent, subId, turnId, text string, pastes []sessionPaste, images []ImageAttachment) {
+func (ls *liveSession) pumpChildTurn(ctx context.Context, cancel context.CancelFunc, child *Agent, subId, turnId, text string, pastes []sessionPaste, images []ImageAttachment) {
 	defer ls.guardSession("a subagent turn pump")
+	ended := false
+	// Called before the turn's last event is numbered, so a list read on that event finds the turn over.
+	end := func(status serverapi.SubagentStatus) {
+		if !ended {
+			ended = true
+			ls.agent.endSubagentRun(subId, status)
+		}
+	}
 	defer func() {
+		// A stream that closed without a last event was stopped, or lost to a panic.
+		end(endedAs(true, ctx.Err() != nil))
+		// The cancel goes before the slot, which the next turn's own cancel takes.
+		ls.agent.endPromptedTurn(subId)
+		cancel()
 		ls.mu.Lock()
 		delete(ls.childTurns, subId)
 		ls.mu.Unlock()
 	}()
 	if len(pastes) > 0 {
-		child.ensureModelMetadata(ls.ctx)
+		child.ensureModelMetadata(ctx)
 	}
 	resolved, err := child.resolvePastes(pastes)
 	if err != nil {
+		end(serverapi.SubagentFailed)
 		ls.handleTurnMessage(AgentStreamEvent{Type: "error", Content: err.Error(), ID: subId}, turnId)
 		return
 	}
 	text, records := expandPastes(text, resolved)
-	for msg := range child.runTurnStreaming(ls.ctx, text, records, images) {
+	for msg := range child.runTurnStreaming(ctx, text, records, images) {
 		// The child's own events carry no subagent id (it is the root of its own
 		// stream); stamping it here is what lets watchers route them to the
 		// right transcript.
@@ -2503,6 +2525,9 @@ func (ls *liveSession) pumpChildTurn(child *Agent, subId, turnId, text string, p
 		case AgentStreamEvent:
 			if m.ID == "" {
 				m.ID = subId
+				if m.Type == "done" || m.Type == "error" {
+					end(endedAs(m.Type == "error", m.Interrupted))
+				}
 			}
 			ls.handleTurnMessage(m, turnId)
 		case confirmRequestMsg:
@@ -2571,8 +2596,9 @@ func (ls *liveSession) requestApproval(ctx context.Context, req serverapi.Approv
 	if req.SubagentId == "" {
 		turnId = ls.turnId
 	}
+	// Numbered as it starts pending, so a read of the pending approvals at a cursor never holds one the feed past that cursor announces again.
+	ls.emitEventLocked(serverapi.StreamEvent{Type: serverapi.EventApprovalRequest, Approval: &req, TurnId: turnId}, true)
 	ls.mu.Unlock()
-	ls.emit(serverapi.StreamEvent{Type: serverapi.EventApprovalRequest, Approval: &req, TurnId: turnId})
 
 	viaAnswer := false
 	defer func() {
@@ -2654,13 +2680,18 @@ func (ls *liveSession) answerApproval(id string, answer serverapi.ApprovalAnswer
 
 func (ls *liveSession) pendingApprovals() []serverapi.ApprovalRequest {
 	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	return ls.pendingApprovalsLocked(func(serverapi.ApprovalRequest) bool { return true })
+}
+
+// pendingApprovalsLocked lists the unanswered approvals keep takes, oldest first.
+func (ls *liveSession) pendingApprovalsLocked(keep func(serverapi.ApprovalRequest) bool) []serverapi.ApprovalRequest {
 	out := make([]serverapi.ApprovalRequest, 0, len(ls.approvals))
 	for _, p := range ls.approvals {
-		if !p.answered {
+		if !p.answered && keep(p.req) {
 			out = append(out, p.req)
 		}
 	}
-	ls.mu.Unlock()
 	// Map order would reshuffle the queue on every poll, so a UI could not tell
 	// which request is the oldest.
 	slices.SortFunc(out, func(a, b serverapi.ApprovalRequest) int {
@@ -2670,6 +2701,52 @@ func (ls *liveSession) pendingApprovals() []serverapi.ApprovalRequest {
 		return strings.Compare(a.Id, b.Id)
 	})
 	return out
+}
+
+// subagents lists the session's subagents with what only the session knows of each: whether it waits on an
+// approval, and whether it belongs to the turn the user's latest message started.
+func (ls *liveSession) subagents() []serverapi.Subagent {
+	subs := ls.agent.Subagents()
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	waiting := map[string]bool{}
+	for _, p := range ls.approvals {
+		waiting[p.req.SubagentId] = waiting[p.req.SubagentId] || !p.answered
+	}
+	for i := range subs {
+		sub := &subs[i]
+		sub.AwaitingApproval = waiting[sub.ID]
+		sub.Current = sub.Status == serverapi.SubagentRunning || sub.StartedAt != nil && sub.StartedAt.After(ls.lastUserMessageAt)
+	}
+	return subs
+}
+
+// subagentDetail pairs a subagent's conversation with the feed cursor it was read at, as sessionDetailWith does the
+// session's; ok is false when the session has no such subagent.
+func (ls *liveSession) subagentDetail(subId string) (serverapi.SubagentDetail, bool) {
+	child := ls.agent.subagentById(subId)
+	if child == nil {
+		return serverapi.SubagentDetail{}, false
+	}
+	// The cursor is sampled before everything read after it: what lands in between replays past the cursor as a
+	// duplicate rather than vanishing from both. The approvals and the streaming reply are read with it.
+	ls.mu.Lock()
+	detail := serverapi.SubagentDetail{
+		LastSeq:   ls.seq,
+		Approvals: ls.pendingApprovalsLocked(func(req serverapi.ApprovalRequest) bool { return req.SubagentId == subId }),
+	}
+	reply := ls.childReplies[subId]
+	ls.mu.Unlock()
+	subs := ls.subagents()
+	i := slices.IndexFunc(subs, func(sub serverapi.Subagent) bool { return sub.ID == subId })
+	if i < 0 {
+		return serverapi.SubagentDetail{}, false
+	}
+	detail.Subagent = subs[i]
+	detail.AwaitingApproval = len(detail.Approvals) > 0
+	live, replies := child.historyAfter(0)
+	detail.History = withStartLines(wireHistory(reply.withStreamedReply(live, replies)), child.cwd())
+	return detail, true
 }
 
 // emit appends to the replay buffer and fans out to watchers, never blocking
@@ -2723,8 +2800,15 @@ func (ls *liveSession) emitEventLocked(ev serverapi.StreamEvent, touch bool) {
 		// Cleared with the turn's last event, so no detail names a turn whose end its cursor skips.
 		ls.turnId = ""
 	}
-	if ev.Id == "" && endsStreamedReply(ev.Type) {
-		ls.reply = streamedReply{}
+	if endsStreamedReply(ev.Type) {
+		if ev.Id == "" {
+			ls.reply = streamedReply{}
+		} else {
+			delete(ls.childReplies, ev.Id)
+		}
+	}
+	if ev.Type == serverapi.EventUserMessage {
+		ls.lastUserMessageAt = time.Now()
 	}
 	if listChangingEvent(ev.Type) {
 		ls.notifyList()

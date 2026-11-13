@@ -43,6 +43,7 @@ import type {
   PwCodeSessionStatus,
   PwCodeGoalProgress,
   PwCodeStreamEvent,
+  PwCodeSubagentDetail,
   PwCodeToolDecision,
   PwCodeTurnEnd,
 } from './types'
@@ -766,6 +767,50 @@ export function initialTranscript(
   }
 }
 
+/** A subagent's detail as the session detail its transcript seeds from. Its run
+ *  has no turn id on the wire, so its own id names the one in flight. */
+export function subagentSessionDetail(
+  sub: PwCodeSubagentDetail
+): PwCodeSessionDetail {
+  const running = sub.status === 'running'
+  return {
+    status: sub.approvals?.length
+      ? 'awaiting_approval'
+      : running
+        ? 'running'
+        : 'idle',
+    history: sub.history ?? [],
+    approvals: sub.approvals ?? [],
+    lastSeq: sub.lastSeq ?? 0,
+    ...(running ? { turnId: sub.id } : {}),
+    ...(running && sub.startedAt ? { turnStartedAt: sub.startedAt } : {}),
+  }
+}
+
+/** A session frame as one subagent's transcript reads it. A turn someone
+ *  prompted on the subagent streams under its id, and a note it was handed
+ *  arrives as its own event; the task it was given streams nothing, so a frame
+ *  that only says it moved on is `refetch`. Null is a frame for someone else. */
+export function subagentFrame(
+  ev: PwCodeStreamEvent,
+  id: string
+): PwCodeStreamEvent | 'refetch' | null {
+  if (ev.type === 'replay_truncated' || ev.type === 'approval_resolved') {
+    return ev
+  }
+  if (ev.type === 'approval_request') {
+    return ev.approval?.subagentId === id ? ev : null
+  }
+  if (ev.id !== id || ev.seq === 0) {
+    return null
+  }
+  const { id: _, ...frame } = ev
+  if (ev.type === 'subagent_user_note') {
+    return { ...frame, type: 'user_note' }
+  }
+  return ev.type.startsWith('subagent_') ? 'refetch' : frame
+}
+
 /** The approvals the live feed is still waiting on. */
 export function pendingApprovals(transcript: TranscriptState): ApprovalPart[] {
   return (transcript.streaming?.parts ?? []).filter(
@@ -872,6 +917,18 @@ export function appendOwnMessage(
     turnStartedAt: nowIso(),
     opening: message.id,
   }
+}
+
+/** A subagent runs one turn at a time, so a message sent to it starts its next:
+ *  a turn the transcript still shows running has ended. */
+export function appendTurnMessage(
+  state: TranscriptState,
+  text: string,
+  id?: string,
+  pastes?: MessagePaste[],
+  previews?: PwCodeImage[]
+): TranscriptState {
+  return appendOwnMessage(finishTurn(state), text, id, pastes, previews)
 }
 
 /** An own message takes the pastes and images its echo says the model received. */
@@ -1583,6 +1640,13 @@ function placeNotes(state: TranscriptState): TranscriptState {
   }
 }
 
+function onlyAnsweredApprovals(message: ChatMessage | null): boolean {
+  const parts = message?.parts ?? []
+  return (
+    parts.length > 0 && parts.every(p => p.kind === 'approval' && p.resolved)
+  )
+}
+
 const OUTPUT_EVENTS = new Set(['chunk', 'reasoning', 'approval_request'])
 
 /** A hidden tool draws nothing, so a note placed there leaves the turn idle. */
@@ -1867,6 +1931,10 @@ export function applyStreamEvent(
     case 'approval_resolved':
       if (ev.approvalId) {
         next = resolveApprovalEverywhere(next, ev.approvalId)
+      }
+      // A subagent's approval opens a message after this conversation's turn ended; answered, nothing here runs.
+      if (next.turnEnded && onlyAnsweredApprovals(next.streaming)) {
+        next = finishTurn(next)
       }
       break
     case 'usage_limit_wait':

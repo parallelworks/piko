@@ -3,6 +3,7 @@ import {
   appendOwnMessage,
   appendShellRun,
   appendSteeredMessage,
+  appendTurnMessage,
   applyStreamEvent,
   dropMessage,
   initialTranscript,
@@ -15,6 +16,7 @@ import {
   type RecapNotice,
   type TranscriptWords,
   type StreamEffect,
+  subagentFrame,
   type TranscriptState,
   turnRunning,
 } from './transcript'
@@ -45,11 +47,20 @@ interface Unechoed {
   turnId?: string
   /** Steered into the running turn; its echo is the user_note, not a turn. */
   steered?: boolean
+  /** The first frame seen of the turn it started. */
+  placedSeq?: number
 }
 
 // Bounds the frames kept for re-applying over a refetch; a turn's frames
 // between two snapshots stay far below it.
 const MAX_REPLAY_FRAMES = 5000
+
+function keepForSeed(frames: PwCodeStreamEvent[], ev: PwCodeStreamEvent) {
+  frames.push(ev)
+  if (frames.length > MAX_REPLAY_FRAMES) {
+    frames.shift()
+  }
+}
 
 /** Matches the way the echo is recognised: by turn once the send has named it,
  *  by text before then. */
@@ -94,6 +105,24 @@ function forgetSettled(
   }
 }
 
+/** A turn prompted on a subagent echoes no user_message, so its history places
+ *  the message: once it reaches the turn's first frame, or ends on the same words. */
+function forgetPlaced(
+  unechoed: Map<string, Unechoed>,
+  detail: PwCodeSessionDetail
+) {
+  const last = detail.history?.findLast(
+    h => h.kind === 'user' && !h.fromMain
+  )?.text
+  for (const [localId, sent] of unechoed) {
+    const reached =
+      sent.placedSeq !== undefined && (detail.lastSeq ?? 0) >= sent.placedSeq
+    if (!sent.steered && (reached || sent.text === last)) {
+      unechoed.delete(localId)
+    }
+  }
+}
+
 interface SendOptions {
   steer?: boolean
   pastes?: MessagePaste[] | undefined
@@ -106,6 +135,7 @@ interface SendOptions {
  *  and the fetch: it feeds events to `onEvent` and posts through `send`. */
 export function usePwCodeTranscript({
   sessionId,
+  subagent,
   detail,
   send,
   steer,
@@ -119,6 +149,9 @@ export function usePwCodeTranscript({
 }: {
   /** The session shown, so frames from the conversation it cleared are dropped. */
   sessionId?: string | undefined
+  /** Shows this subagent's conversation instead of the main one: the frames
+   *  are still the session's, and `detail`, `send` and `steer` are the subagent's. */
+  subagent?: string | undefined
   detail: PwCodeSessionDetail | undefined
   send: (
     text: string,
@@ -199,6 +232,9 @@ export function usePwCodeTranscript({
       onEffectRef.current({ type: 'refetch' })
       return
     }
+    if (subagent) {
+      forgetPlaced(unechoed.current, detail)
+    }
     let next = initialTranscript(detail, {
       goalNotice: goalNoticeRef.current,
       compactionNotice: compactionNoticeRef.current,
@@ -206,6 +242,15 @@ export function usePwCodeTranscript({
       words: wordsRef.current,
       imageUrl: imageUrlRef.current,
     })
+    // No echo in the replay places a message sent to a subagent, so it goes in ahead of its turn's frames.
+    if (subagent) {
+      for (const [localId, sent] of unechoed.current) {
+        if (!sent.steered) {
+          const { text, pastes, previews } = sent
+          next = appendTurnMessage(next, text, localId, pastes, previews)
+        }
+      }
+    }
     const replay = appliedSinceSeed.current.filter(
       ev => ev.seq > (lastSeq ?? 0)
     )
@@ -222,9 +267,11 @@ export function usePwCodeTranscript({
     }
     for (const [localId, sent] of unechoed.current) {
       const { text, pastes, previews, steered } = sent
-      next = steered
-        ? appendSteeredMessage(next, text, localId, pastes, previews)
-        : appendOwnMessage(next, text, localId, pastes, previews)
+      if (steered) {
+        next = appendSteeredMessage(next, text, localId, pastes, previews)
+      } else if (!subagent) {
+        next = appendOwnMessage(next, text, localId, pastes, previews)
+      }
     }
     // A refetch can report a lastSeq behind frames already applied; resuming
     // from it would replay them.
@@ -232,7 +279,7 @@ export function usePwCodeTranscript({
     next = cursor === next.cursor ? next : { ...next, cursor }
     transcriptRef.current = next
     setTranscript(next)
-  }, [detail])
+  }, [detail, subagent])
 
   const apply = useCallback(
     (change: (state: TranscriptState) => TranscriptState) => {
@@ -248,10 +295,29 @@ export function usePwCodeTranscript({
   )
 
   const onEvent = useCallback(
-    (ev: PwCodeStreamEvent) => {
+    (frame: PwCodeStreamEvent) => {
+      const ev = subagent ? subagentFrame(frame, subagent) : frame
+      if (ev === 'refetch') {
+        onEffectRef.current({ type: 'refetch' })
+        return
+      }
+      if (!ev) {
+        return
+      }
       const current = transcriptRef.current
       if (!current) {
+        // The session's feed is already open when a subagent's page loads; the seed replays what it predates.
+        if (subagent) {
+          keepForSeed(appliedSinceSeed.current, ev)
+        }
         return
+      }
+      if (subagent && ev.turnId) {
+        for (const sent of unechoed.current.values()) {
+          if (sent.turnId === ev.turnId) {
+            sent.placedSeq ??= ev.seq
+          }
+        }
       }
       const echoOf = echoedSend(unechoed.current, ev)
       const { state, effects } = applyStreamEvent(current, ev, {
@@ -267,10 +333,7 @@ export function usePwCodeTranscript({
       if (ev.type === 'replay_truncated') {
         appliedSinceSeed.current = []
       } else if (state.cursor > current.cursor) {
-        appliedSinceSeed.current.push(ev)
-        if (appliedSinceSeed.current.length > MAX_REPLAY_FRAMES) {
-          appliedSinceSeed.current.shift()
-        }
+        keepForSeed(appliedSinceSeed.current, ev)
         if (echoOf) {
           unechoed.current.delete(echoOf)
         }
@@ -280,8 +343,12 @@ export function usePwCodeTranscript({
       for (const effect of effects) {
         onEffectRef.current(effect)
       }
+      // As in the terminal, its history draws a note it read: one from the main session is marked there, not here.
+      if (subagent && frame.type === 'subagent_user_note') {
+        onEffectRef.current({ type: 'refetch' })
+      }
     },
-    [apply, sessionId]
+    [apply, sessionId, subagent]
   )
 
   /** True once the running turn took the text, or the refusal if it may have.
@@ -329,7 +396,8 @@ export function usePwCodeTranscript({
       ownSeq.current += 1
       const localId = `own-${ownSeq.current}`
       unechoed.current.set(localId, { text, pastes, previews })
-      apply(state => appendOwnMessage(state, text, localId, pastes, previews))
+      const append = subagent ? appendTurnMessage : appendOwnMessage
+      apply(state => append(state, text, localId, pastes, previews))
       const result = await sendRef.current(text, pastes, images)
       setSending(false)
       if ('error' in result) {
@@ -338,6 +406,10 @@ export function usePwCodeTranscript({
         ownTexts.current.delete(text)
         unechoed.current.delete(localId)
         apply(state => dropMessage(state, localId))
+        // The subagent may be running a turn the message closed on the page.
+        if (subagent) {
+          onEffectRef.current({ type: 'refetch' })
+        }
         return result.error
       }
       // An echo that beat this response already placed the message.
@@ -354,7 +426,7 @@ export function usePwCodeTranscript({
       }
       return null
     },
-    [apply, trySteer]
+    [apply, trySteer, subagent]
   )
 
   const resolveApproval = useCallback(

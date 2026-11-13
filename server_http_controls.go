@@ -707,7 +707,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, mapSessionErr(err)
 		}
 		return &messageOutput{Body: serverapi.MessageResponse{TurnId: turnId}}, nil
-	})
+	}, func(op *huma.Operation) { op.MaxBodyBytes = serverapi.MaxMessageBodyBytes })
 
 	huma.Post(api, "/v1/sessions/{id}/direction", func(ctx context.Context, input *sessionDirectionInput) (*directionOutput, error) {
 		remote := input.RemoteUser != ""
@@ -791,7 +791,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		ls.cancelArchive(archiveCanceledByMessage)
 		id, delivered := ls.agent.directSubagent(child, input.SubId, note)
 		return &directionOutput{Body: serverapi.DirectionResponse{Delivered: delivered, Id: id}}, nil
-	})
+	}, func(op *huma.Operation) { op.MaxBodyBytes = serverapi.MaxMessageBodyBytes })
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/direction/withdraw", func(ctx context.Context, input *childDirectionWithdrawInput) (*directionWithdrawOutput, error) {
 		ls, err := s.liveOnly(input.Id)

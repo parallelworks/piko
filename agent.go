@@ -283,12 +283,14 @@ type Agent struct {
 	// maxRetries caps a failed request's retries; zero keeps maxStreamRetries.
 	maxRetries int
 
-	subagentsMu       sync.Mutex                    // guards subagents, subagentCancels, subagentsSpawned, pendingResults, backgroundRuns
+	subagentsMu       sync.Mutex                    // guards subagents, subagentCancels, promptedCancels, subagentRuns, subagentsSpawned, pendingResults, backgroundRuns
 	skillMutationMu   sync.Mutex                    // serializes session-wide skill mutations with child registration
 	skillMutations    atomic.Uint64                 // finished skill mutations; a child framed before one re-renders its preloads when it registers
 	skillMutationSeen uint64                        // the root's skillMutations when this child read its skill state
 	subagents         map[string]*Agent             // live child agents, kept alive for the switcher (id → child)
 	subagentCancels   map[string]context.CancelFunc // per-child turn cancel, for stop controls
+	promptedCancels   map[string]context.CancelFunc // per-child cancel of the turn the user prompted, which runs on no delegated task's context
+	subagentRuns      map[string]*subagentRun       // where each child's latest run stands, for the list
 	subagentsSpawned  int                           // total spawned this session, against maxSubagentsPerSession
 	subagentSlots     chan struct{}                 // semaphore bounding concurrent subagent tasks
 	pendingResults    []subagentOutcome             // finished background tasks awaiting delivery to the model

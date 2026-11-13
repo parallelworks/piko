@@ -166,6 +166,15 @@ export interface PwCodeSessionState {
   allowedDirs?: PwCodeAllowedDirectory[] | null
   /** The session's directory in the git worktree it moved into; unset while it works where it launched. */
   worktree?: string
+  /** Each subagent's own tokens, by its id; one that has used none is left out. */
+  subagentUsage?: Record<string, PwCodeSubagentUsage>
+}
+
+export interface PwCodeSubagentUsage {
+  inputTokens?: number
+  outputTokens?: number
+  /** Its latest request's input, cached tokens included. */
+  latestInputTokens?: number
 }
 
 /** Where a session's /goal loop stands; unset when it has no goal. */
@@ -248,6 +257,18 @@ export interface PwCodeSessionDetail {
   goal?: PwCodeGoalStatus
   addDirs?: PwCodeAddedDirectory[] | null
   allowedDirs?: PwCodeAllowedDirectory[] | null
+}
+
+/** A subagent's transcript, read at lastSeq of its session's feed. */
+export interface PwCodeSubagentDetail {
+  id: string
+  status: 'running' | 'done' | 'failed' | 'stopped'
+  /** When its latest run began: the task it was given, or a turn someone prompted on it. */
+  startedAt?: string
+  history?: PwCodeHistoryItem[] | null
+  /** The approvals it is waiting on. */
+  approvals?: PwCodeApprovalRequest[] | null
+  lastSeq?: number
 }
 
 /** The body the daemon accepts as the answer to an approval. */

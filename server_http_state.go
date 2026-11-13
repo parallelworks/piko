@@ -109,6 +109,9 @@ type subagentHistoryInput struct {
 	Id    string `path:"id"`
 	SubId string `path:"subId"`
 }
+type subagentDetailOutput struct {
+	Body serverapi.SubagentDetail
+}
 type historyOutput struct {
 	Body []serverapi.HistoryItem
 }
@@ -315,7 +318,19 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		return &subagentsOutput{Body: ls.agent.Subagents()}, nil
+		return &subagentsOutput{Body: ls.subagents()}, nil
+	})
+
+	huma.Get(api, "/v1/sessions/{id}/subagents/{subId}", func(ctx context.Context, input *subagentHistoryInput) (*subagentDetailOutput, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		detail, ok := ls.subagentDetail(input.SubId)
+		if !ok {
+			return nil, problem.Status(http.StatusNotFound, "no such subagent")
+		}
+		return &subagentDetailOutput{Body: detail}, nil
 	})
 
 	huma.Get(api, "/v1/sessions/{id}/subagents/{subId}/history", func(ctx context.Context, input *subagentHistoryInput) (*historyOutput, error) {

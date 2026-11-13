@@ -775,3 +775,221 @@ describe('usePwCodeTranscript taking back a queued message', () => {
     expect(hook.result.current.canRemoveQueued(sent)).toBe(false)
   })
 })
+
+describe('usePwCodeTranscript showing a subagent', () => {
+  const child = (
+    history: PwCodeHistoryItem[],
+    lastSeq: number,
+    running = false
+  ): PwCodeSessionDetail => ({
+    status: running ? 'running' : 'idle',
+    history,
+    lastSeq,
+    ...(running
+      ? { turnId: 'task-1', turnStartedAt: '2026-11-13T10:00:00Z' }
+      : {}),
+  })
+  const task = [
+    { kind: 'user' as const, text: 'Map the routes', fromMain: true },
+    { kind: 'assistant' as const, text: 'Mapped.' },
+  ]
+  const texts = (transcript: TranscriptState | null) =>
+    [
+      ...(transcript?.messages ?? []),
+      ...(transcript?.streaming ? [transcript.streaming] : []),
+    ].map(m =>
+      m.role === 'user'
+        ? m.content
+        : (m.parts ?? []).map(p => ('text' in p ? p.text : '')).join('')
+    )
+
+  function setupChild(
+    initial: PwCodeSessionDetail | undefined,
+    send: (text: string) => Promise<PwCodeSendResult> = async () => ({
+      turnId: 'c1',
+    }),
+    steer?: (text: string) => Promise<PwCodeSteerResult>
+  ) {
+    const effects: StreamEffect[] = []
+    const hook = renderHook(
+      ({ detail }) =>
+        usePwCodeTranscript({
+          subagent: 'task-1',
+          detail,
+          send,
+          ...(steer ? { steer } : {}),
+          onEffect: e => effects.push(e),
+        }),
+      { initialProps: { detail: initial } }
+    )
+    return { hook, effects }
+  }
+
+  it('streams a turn prompted on it and leaves the main conversation out', () => {
+    const { hook } = setupChild(child(task, 10))
+    act(() => {
+      const { onEvent } = hook.result.current
+      onEvent({ seq: 11, type: 'chunk', content: 'main reply' })
+      onEvent({ seq: 12, type: 'chunk', id: 'task-2', content: 'other' })
+      onEvent({ seq: 13, type: 'chunk', id: 'task-1', content: 'child reply' })
+    })
+    expect(texts(hook.result.current.transcript)).toEqual([
+      'Map the routes',
+      'Mapped.',
+      'child reply',
+    ])
+  })
+
+  it('asks for its history when the task it was given moves on', () => {
+    const { hook, effects } = setupChild(child(task, 10, true))
+    act(() => {
+      hook.result.current.onEvent({
+        seq: 11,
+        type: 'subagent_action',
+        id: 'task-1',
+        content: 'ReadFile',
+      })
+    })
+    expect(effects).toEqual([{ type: 'refetch' }])
+  })
+
+  it('keeps the frames that arrive before its history does', () => {
+    const { hook } = setupChild(undefined)
+    act(() => {
+      const { onEvent } = hook.result.current
+      onEvent({ seq: 9, type: 'chunk', id: 'task-1', content: 'old ' })
+      onEvent({ seq: 11, type: 'chunk', id: 'task-1', content: 'new' })
+    })
+    hook.rerender({ detail: child(task, 10) })
+    expect(texts(hook.result.current.transcript)).toEqual([
+      'Map the routes',
+      'Mapped.',
+      'new',
+    ])
+  })
+
+  it('shows a prompt once, whether its history has reached it or not', async () => {
+    const { hook } = setupChild(child(task, 10))
+    await act(async () => {
+      await hook.result.current.sendMessage('Now check the tests')
+    })
+    act(() => {
+      hook.result.current.onEvent({
+        seq: 12,
+        type: 'chunk',
+        id: 'task-1',
+        turnId: 'c1',
+        content: 'Checking.',
+      })
+    })
+    hook.rerender({ detail: child(task, 11, true) })
+    expect(texts(hook.result.current.transcript)).toEqual([
+      'Map the routes',
+      'Mapped.',
+      'Now check the tests',
+      'Checking.',
+    ])
+
+    const told = { kind: 'user' as const, text: 'Now check the tests' }
+    const reply = { kind: 'assistant' as const, text: 'Checking.' }
+    hook.rerender({ detail: child([...task, told, reply], 12, true) })
+    expect(texts(hook.result.current.transcript)).toEqual([
+      'Map the routes',
+      'Mapped.',
+      'Now check the tests',
+      'Checking.',
+    ])
+  })
+
+  it('places a note it was handed where the daemon says it read it', async () => {
+    const { hook, effects } = setupChild(
+      child(task, 10, true),
+      async () => ({ turnId: 'c1' }),
+      async () => ({ delivered: true })
+    )
+    await act(async () => {
+      await hook.result.current.sendMessage('Skip the vendored code')
+    })
+    expect(hook.result.current.transcript?.steered.map(m => m.content)).toEqual(
+      ['Skip the vendored code']
+    )
+    act(() => {
+      hook.result.current.onEvent({
+        seq: 11,
+        type: 'subagent_user_note',
+        id: 'task-1',
+        content: 'Skip the vendored code',
+      })
+    })
+    expect(hook.result.current.transcript?.steered).toEqual([])
+    expect(hook.result.current.transcript?.notes.map(m => m.content)).toEqual([
+      'Skip the vendored code',
+    ])
+    expect(effects).toEqual([{ type: 'refetch' }])
+
+    // Its history, read again, has the note where it was read, and nothing waits.
+    const told = { kind: 'user' as const, text: 'Skip the vendored code' }
+    hook.rerender({ detail: child([...task, told], 11, true) })
+    expect(texts(hook.result.current.transcript)).toEqual([
+      'Map the routes',
+      'Mapped.',
+      'Skip the vendored code',
+    ])
+    expect(hook.result.current.transcript?.steered).toEqual([])
+  })
+
+  it('reads its history again for a note the main session handed it', () => {
+    const { hook, effects } = setupChild(child(task, 10, true))
+    act(() => {
+      hook.result.current.onEvent({
+        seq: 11,
+        type: 'subagent_user_note',
+        id: 'task-1',
+        content: '[Direction from the main session]\nCheck the tests too',
+      })
+    })
+    expect(effects).toEqual([{ type: 'refetch' }])
+  })
+})
+
+describe('usePwCodeTranscript messaging a subagent the page thinks is running', () => {
+  const running: PwCodeSessionDetail = {
+    status: 'running',
+    history: [{ kind: 'assistant', text: 'Working.' }],
+    lastSeq: 10,
+    turnId: 'task-1',
+    turnStartedAt: '2026-11-13T10:00:00Z',
+  }
+  const setupRunning = (send: () => Promise<PwCodeSendResult>) => {
+    const effects: StreamEffect[] = []
+    const hook = renderHook(() =>
+      usePwCodeTranscript({
+        subagent: 'task-1',
+        detail: running,
+        send,
+        steer: async () => ({ delivered: false }),
+        onEffect: e => effects.push(e),
+      })
+    )
+    return { hook, effects }
+  }
+
+  it('starts its next turn with a message no running turn took', async () => {
+    const { hook } = setupRunning(async () => ({ turnId: 'c1' }))
+    await act(async () => {
+      await hook.result.current.sendMessage('Now check the tests')
+    })
+    const { transcript } = hook.result.current
+    expect(transcript?.queued).toEqual([])
+    expect(transcript?.messages.at(-1)?.content).toBe('Now check the tests')
+    expect(turnRunning(transcript)).toBe(true)
+  })
+
+  it('reads its history again when it refuses the message', async () => {
+    const { hook, effects } = setupRunning(async () => ({ error: 'busy' }))
+    await act(async () => {
+      await hook.result.current.sendMessage('Now check the tests')
+    })
+    expect(effects).toEqual([{ type: 'refetch' }])
+  })
+})

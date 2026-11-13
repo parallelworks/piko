@@ -758,6 +758,7 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 	if child.session != nil {
 		agentType = child.session.AgentType
 	}
+	root.beginSubagentRun(req.ID)
 	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, Name: req.Description, Args: req.Prompt, Background: req.Background, Color: child.agentColor, AgentType: agentType})
 	// The child is shared: two concurrent resumes of the same task_id (or a
 	// resume racing a switcher prompt) both reach here, so register this turn's
@@ -930,12 +931,14 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 		if reason := subagentFailureReason(failure, child.stallTimeout); reason != "" {
 			summary = reason + " · " + summary
 		}
+		interrupted := errors.Is(failure, context.Canceled)
+		root.endSubagentRun(req.ID, endedAs(isError, interrupted))
 		root.emitSubagent(AgentStreamEvent{
 			Type:        "subagent_end",
 			ID:          req.ID,
 			Result:      summary,
 			IsError:     isError,
-			Interrupted: errors.Is(failure, context.Canceled),
+			Interrupted: interrupted,
 		})
 	}
 	defer func() { emitEnd(true, nil) }()
@@ -1286,6 +1289,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		return "", fmt.Errorf("session was cleared before subagent %s started", req.ID)
 	}
 
+	root.beginSubagentRun(req.ID)
 	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, Name: req.Description, Args: req.Prompt, Background: req.Background, Color: child.agentColor, AgentType: req.Type})
 	// SubagentStart is non-blocking: it cannot stop the spawn.
 	root.hooks.DispatchAsync(hooks.SubagentStart, hooks.SubagentStartInput(req.ID, req.Type, req.Description))
@@ -1712,22 +1716,115 @@ func (a *Agent) subagentById(id string) *Agent {
 // Subagents lists the session root's live children in spawn order.
 func (a *Agent) Subagents() []serverapi.Subagent {
 	root := a.subagentRoot()
+	usage := root.SubagentUsage()
 	root.subagentsMu.Lock()
 	defer root.subagentsMu.Unlock()
 	ids := slices.SortedFunc(maps.Keys(root.subagents), compareTaskIds)
 	out := make([]serverapi.Subagent, 0, len(ids))
 	for _, id := range ids {
 		child := root.subagents[id]
-		info := serverapi.Subagent{ID: id, Description: id, Color: child.agentColor, Model: child.Model()}
+		info := serverapi.Subagent{ID: id, Description: id, Color: child.agentColor, Model: child.Model(), Status: serverapi.SubagentDone}
 		if s := child.session; s != nil {
 			if s.Description != "" {
 				info.Description = s.Description
 			}
 			info.AgentType = s.AgentType
 		}
+		if run := root.subagentRuns[id]; run != nil {
+			run.describe(&info)
+		}
+		if u, ok := usage[id]; ok {
+			info.Usage = &u
+		}
 		out = append(out, info)
 	}
 	return out
+}
+
+// subagentRun is where a child's latest run stands, a delegated task or a turn the user prompted; one revived from disk has none.
+type subagentRun struct {
+	// active counts the runs in flight: a follow-up task can wait behind a turn the user prompted.
+	active         int
+	started, ended time.Time
+	status         serverapi.SubagentStatus
+}
+
+func (r *subagentRun) describe(info *serverapi.Subagent) {
+	started := r.started
+	info.StartedAt = &started
+	if r.active > 0 {
+		info.Status = serverapi.SubagentRunning
+		return
+	}
+	ended := r.ended
+	info.Status, info.EndedAt = r.status, &ended
+}
+
+// endedAs names how a run ended; a stop is the user's own act, not a failure.
+func endedAs(failed, interrupted bool) serverapi.SubagentStatus {
+	switch {
+	case interrupted:
+		return serverapi.SubagentStopped
+	case failed:
+		return serverapi.SubagentFailed
+	}
+	return serverapi.SubagentDone
+}
+
+// beginSubagentRun marks a registered child running. It is called before the run's start is announced, so a list read on that event already says so.
+func (a *Agent) beginSubagentRun(id string) {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	if a.subagents[id] == nil {
+		return
+	}
+	run := a.subagentRuns[id]
+	if run == nil {
+		if a.subagentRuns == nil {
+			a.subagentRuns = map[string]*subagentRun{}
+		}
+		run = &subagentRun{}
+		a.subagentRuns[id] = run
+	}
+	run.active++
+	run.started, run.ended = time.Now(), time.Time{}
+}
+
+// endSubagentRun records how a run ended, before its end is announced; a child cleared since has no run left to end.
+func (a *Agent) endSubagentRun(id string, status serverapi.SubagentStatus) {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	run := a.subagentRuns[id]
+	if run == nil || run.active == 0 {
+		return
+	}
+	run.active--
+	run.status = status
+	if run.active == 0 {
+		run.ended = time.Now()
+	}
+}
+
+// beginPromptedTurn marks the child running a turn the user prompted, and keeps its cancel for the stop controls until endPromptedTurn.
+func (a *Agent) beginPromptedTurn(id string, cancel context.CancelFunc) {
+	a.beginSubagentRun(id)
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	if a.promptedCancels == nil {
+		a.promptedCancels = map[string]context.CancelFunc{}
+	}
+	a.promptedCancels[id] = cancel
+}
+
+func (a *Agent) endPromptedTurn(id string) {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	delete(a.promptedCancels, id)
+}
+
+// stopCancelsLocked lists what stops every child: each one's delegated task and the turn the user prompted on it.
+func (a *Agent) stopCancelsLocked() []context.CancelFunc {
+	return slices.AppendSeq(slices.Collect(maps.Values(a.subagentCancels)), maps.Values(a.promptedCancels))
 }
 
 func (a *Agent) SubagentUsage() map[string]serverapi.SubagentUsage {
@@ -1750,15 +1847,17 @@ func (a *Agent) SubagentUsage() map[string]serverapi.SubagentUsage {
 	return out
 }
 
-// StopSubagent cancels the child's in-flight turn (its initial task or a
-// user-prompted turn started on the same context).
+// StopSubagent cancels the child's in-flight work: its delegated task and the
+// turn the user prompted on it.
 func (a *Agent) StopSubagent(id string) {
 	a = a.subagentRoot()
 	a.subagentsMu.Lock()
-	cancel := a.subagentCancels[id]
+	cancels := []context.CancelFunc{a.subagentCancels[id], a.promptedCancels[id]}
 	a.subagentsMu.Unlock()
-	if cancel != nil {
-		cancel()
+	for _, cancel := range cancels {
+		if cancel != nil {
+			cancel()
+		}
 	}
 }
 
@@ -1766,10 +1865,7 @@ func (a *Agent) StopSubagent(id string) {
 func (a *Agent) StopAllSubagents() {
 	a = a.subagentRoot()
 	a.subagentsMu.Lock()
-	cancels := make([]context.CancelFunc, 0, len(a.subagentCancels))
-	for _, c := range a.subagentCancels {
-		cancels = append(cancels, c)
-	}
+	cancels := a.stopCancelsLocked()
 	a.subagentsMu.Unlock()
 	for _, c := range cancels {
 		c()
@@ -1784,14 +1880,13 @@ func (a *Agent) ClearSubagents(ctx context.Context) {
 	a = a.subagentRoot()
 	a.shellTasks.KillAll()
 	a.subagentsMu.Lock()
-	cancels := make([]context.CancelFunc, 0, len(a.subagentCancels))
-	for _, c := range a.subagentCancels {
-		cancels = append(cancels, c)
-	}
+	cancels := a.stopCancelsLocked()
 	children := slices.Collect(maps.Values(a.subagents))
 	worktrees := a.subagentWorktrees
 	a.subagents = nil
 	a.subagentCancels = nil
+	a.promptedCancels = nil
+	a.subagentRuns = nil
 	a.subagentsSpawned = 0
 	a.pendingResults = nil
 	a.backgroundRuns = nil

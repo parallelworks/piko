@@ -24,6 +24,8 @@ import {
   resolveApprovalEverywhere,
   resumeCursor,
   reviewingCount,
+  subagentFrame,
+  subagentSessionDetail,
   type TranscriptState,
   type TranscriptWords,
   turnVerb,
@@ -914,6 +916,31 @@ describe('applyStreamEvent', () => {
     expect(state.streaming?.parts?.[0]).toMatchObject({
       kind: 'approval',
       approvalKind: 'ask',
+      resolved: true,
+    })
+  })
+
+  it('leaves nothing running once a subagent’s approval after the turn is answered', () => {
+    let state = applyStreamEvent(
+      { ...empty, turnEnded: true },
+      ev(11, 'approval_request', {
+        approval: {
+          id: 'ap1',
+          kind: 'confirm',
+          createdAt: '2026-09-09T00:00:00Z',
+          agent: 'Check the build',
+          subagentId: 'task-1',
+        },
+      })
+    ).state
+    expect(turnRunning(state)).toBe(true)
+    state = applyStreamEvent(
+      state,
+      ev(12, 'approval_resolved', { approvalId: 'ap1' })
+    ).state
+    expect(turnRunning(state)).toBe(false)
+    expect(state.messages.at(-1)?.parts?.[0]).toMatchObject({
+      kind: 'approval',
       resolved: true,
     })
   })
@@ -3082,5 +3109,116 @@ describe('replayed clears', () => {
       opts
     )
     expect(later.effects).toEqual([{ type: 'cleared', newId: 'fourth' }])
+  })
+})
+
+describe('a subagent’s frames', () => {
+  it('reads a turn prompted on it as a turn of its own', () => {
+    expect(
+      subagentFrame(
+        ev(12, 'chunk', { id: 'task-1', turnId: 'c1', content: 'hi' }),
+        'task-1'
+      )
+    ).toEqual(ev(12, 'chunk', { turnId: 'c1', content: 'hi' }))
+  })
+
+  it('reads a note it was handed as a note', () => {
+    expect(
+      subagentFrame(
+        ev(12, 'subagent_user_note', { id: 'task-1', content: 'skip it' }),
+        'task-1'
+      )
+    ).toEqual(ev(12, 'user_note', { content: 'skip it' }))
+  })
+
+  it('asks for its history when the task it was given moves on', () => {
+    for (const type of ['subagent_start', 'subagent_action', 'subagent_end']) {
+      expect(subagentFrame(ev(12, type, { id: 'task-1' }), 'task-1')).toBe(
+        'refetch'
+      )
+    }
+  })
+
+  it('leaves the main conversation’s and other subagents’ frames out', () => {
+    expect(subagentFrame(ev(12, 'chunk', { content: 'main' }), 'task-1')).toBe(
+      null
+    )
+    expect(
+      subagentFrame(ev(12, 'chunk', { id: 'task-2', content: 'x' }), 'task-1')
+    ).toBe(null)
+    expect(
+      subagentFrame(ev(12, 'subagent_action', { id: 'task-2' }), 'task-1')
+    ).toBe(null)
+  })
+
+  it('keeps only the approvals it asked for', () => {
+    const asks = (subagentId?: string) =>
+      ev(12, 'approval_request', {
+        approval: {
+          id: 'ap-1',
+          kind: 'confirm',
+          createdAt: '2026-11-13T10:00:00Z',
+          ...(subagentId ? { subagentId } : {}),
+        },
+      })
+    expect(subagentFrame(asks('task-1'), 'task-1')).toEqual(asks('task-1'))
+    expect(subagentFrame(asks('task-2'), 'task-1')).toBe(null)
+    expect(subagentFrame(asks(), 'task-1')).toBe(null)
+    const resolved = ev(13, 'approval_resolved', { approvalId: 'ap-1' })
+    expect(subagentFrame(resolved, 'task-1')).toBe(resolved)
+  })
+})
+
+describe('subagentSessionDetail', () => {
+  it('seeds a running subagent as a turn in flight, from when its run began', () => {
+    const seeded = initialTranscript(
+      subagentSessionDetail({
+        id: 'task-1',
+        status: 'running',
+        startedAt: '2026-11-13T10:00:00Z',
+        history: [
+          item('user', { text: 'Map the routes', fromMain: true }),
+          item('assistant', { text: 'Reading.' }),
+        ],
+        lastSeq: 40,
+      })
+    )
+    expect(turnRunning(seeded)).toBe(true)
+    expect(seeded.turnStartedAt).toBe('2026-11-13T10:00:00Z')
+    expect(seeded.cursor).toBe(40)
+  })
+
+  it('seeds a finished subagent with nothing running', () => {
+    const seeded = initialTranscript(
+      subagentSessionDetail({
+        id: 'task-1',
+        status: 'done',
+        startedAt: '2026-11-13T10:00:00Z',
+        history: [item('assistant', { text: 'Done.' })],
+        lastSeq: 40,
+      })
+    )
+    expect(turnRunning(seeded)).toBe(false)
+    expect(seeded.streaming).toBeNull()
+  })
+
+  it('shows the approval a subagent waits on', () => {
+    const seeded = initialTranscript(
+      subagentSessionDetail({
+        id: 'task-1',
+        status: 'running',
+        approvals: [
+          {
+            id: 'ap-1',
+            kind: 'confirm',
+            createdAt: '2026-11-13T10:00:00Z',
+            command: 'git push',
+            subagentId: 'task-1',
+          },
+        ],
+        lastSeq: 40,
+      })
+    )
+    expect(pendingApprovals(seeded).map(p => p.id)).toEqual(['ap-1'])
   })
 })

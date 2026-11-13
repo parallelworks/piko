@@ -10,19 +10,29 @@ type streamedReply struct {
 	text []byte
 }
 
-// emitReplyChunk numbers a chunk of the main conversation's reply and adds it to the streamed reply in one step,
-// so a detail reads the reply exactly as far as the cursor it gives.
+// emitReplyChunk numbers a chunk of a reply, the main conversation's or the one a subagent gives a turn the user
+// prompted on it, and adds it to that streamed reply in one step, so a detail reads the reply exactly as far as
+// the cursor it gives.
 func (ls *liveSession) emitReplyChunk(ev serverapi.StreamEvent, replies int64) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	if ls.reply.replies != replies {
-		ls.reply = streamedReply{replies: replies}
+	reply := ls.reply
+	if ev.Id != "" {
+		reply = ls.childReplies[ev.Id]
 	}
-	ls.reply.text = append(ls.reply.text, ev.Content...)
+	if reply.replies != replies {
+		reply = streamedReply{replies: replies}
+	}
+	reply.text = append(reply.text, ev.Content...)
+	if ev.Id != "" {
+		ls.childReplies[ev.Id] = reply
+	} else {
+		ls.reply = reply
+	}
 	ls.emitEventLocked(ev, true)
 }
 
-// endsStreamedReply reports a main-conversation event after which no reply is streaming: a retract takes the
+// endsStreamedReply reports an event after which its conversation streams no reply: a retract takes the
 // text back, and a turn's start or end leaves none in flight.
 func endsStreamedReply(eventType string) bool {
 	switch eventType {

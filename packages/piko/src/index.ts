@@ -14,6 +14,8 @@ export type {
   PwCodeSessionState,
   PwCodeSessionStatus,
   PwCodeStreamEvent,
+  PwCodeSubagentDetail,
+  PwCodeSubagentUsage,
 } from './types'
 export {
   githubAttachmentAsset,
@@ -43,6 +45,8 @@ export {
   reviewingCount,
   resumeCursor,
   type StreamEffect,
+  subagentFrame,
+  subagentSessionDetail,
   type TranscriptState,
   type TranscriptWords,
   turnRunning,
