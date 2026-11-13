@@ -1022,7 +1022,8 @@ func (s *appServer) sessionDetailWith(id string, withHistory bool) (*serverapi.S
 		reply := ls.reply
 		ls.mu.Unlock()
 		detail.Goal = ls.agent.GoalStatus()
-		detail.AddDirs = ls.agent.AddedDirs()
+		detail.AddDirs = ls.agent.addedDirectories()
+		detail.AllowedDirs = ls.agent.allowedDirectories()
 		if withHistory {
 			var history []serverapi.HistoryItem
 			skip := 0

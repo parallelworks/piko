@@ -917,6 +917,10 @@ func mutatesStandingGrants(name, args string) bool {
 	}
 	switch name {
 	case "permissions":
+		// Closing a directory added for the session narrows access; its handler refuses one a settings file lists.
+		if _, ok := removeDirArg(args); ok {
+			return false
+		}
 		// Only the bare listing reads; whatever verb a later rule kind adds must not slip past.
 		return verb != ""
 	case "add-dir":

@@ -445,12 +445,18 @@ func TestRemoteWatchStopsAfterRevocation(t *testing.T) {
 	}
 }
 
-// A remote origin may open a directory for the session, at create or with /add-dir, but not save one.
+// A remote origin may open and close directories for the session, at create, with /add-dir and with /permissions remove dir, but not save or unsave one.
 func TestRemoteOriginAddsSessionDirectoriesOnly(t *testing.T) {
 	s, local := newTestServer(t)
 	remote := newTestRemoteBridge(t, local)
 	noSaveErr(t, settings.SaveCodeRemoteStart(true))
-	ws, created, added := t.TempDir(), t.TempDir(), t.TempDir()
+	ws, created, saved, added := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	writeJSON(t, settings.ProjectSettingsPath(ws, "settings.local.json"), map[string]any{"permissions": map[string]any{"additionalDirectories": []string{saved}}})
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
+	localSettings, err := os.ReadFile(settings.ProjectSettingsPath(ws, "settings.local.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m", AllowedTools: []string{"Bash"}}, false, true); err == nil {
 		t.Fatal("a remote create pre-approved commands")
@@ -460,25 +466,43 @@ func TestRemoteOriginAddsSessionDirectoriesOnly(t *testing.T) {
 		t.Fatalf("a remote create with addDirs: %v", err)
 	}
 
-	command := func(args string) (int, []byte) {
-		payload, _ := json.Marshal(serverapi.CommandRequest{Name: "add-dir", Args: args})
-		return do(t, http.MethodPost, remote.URL+"/v1/sessions/"+ls.id+"/commands", bytes.NewReader(payload))
+	command := func(name, args string) (int, string) {
+		payload, _ := json.Marshal(serverapi.CommandRequest{Name: name, Args: args})
+		status, body := do(t, http.MethodPost, remote.URL+"/v1/sessions/"+ls.id+"/commands", bytes.NewReader(payload))
+		return status, string(body)
 	}
-	if status, body := command("--remember " + added); status != http.StatusForbidden || !strings.Contains(string(body), `"code":"`+string(problems.StandingGrant.Code)+`"`) {
+	standing := func(status int, body string) bool {
+		return status == http.StatusForbidden && strings.Contains(body, `"code":"`+string(problems.StandingGrant.Code)+`"`)
+	}
+	if status, body := command("add-dir", "--remember "+added); !standing(status, body) {
 		t.Fatalf("/add-dir --remember from a remote origin: status %d, body %s; want 403", status, body)
 	}
-	if status, body := command(added); status != http.StatusOK || !strings.Contains(string(body), "for this session") {
-		t.Fatalf("/add-dir from a remote origin: status %d, body %s", status, body)
+	if status, body := command("add-dir", added); status != http.StatusOK || !strings.Contains(body, "for this session") || strings.Contains(body, "/permissions") {
+		t.Fatalf("/add-dir from a remote origin: status %d, body %s; want it added, with no pointer to the terminal's /permissions", status, body)
 	}
-	want := []string{canonicalizePath(created), canonicalizePath(added)}
-	if got := ls.stateSnapshot().AddDirs; !slices.Equal(got, want) {
-		t.Errorf("state addDirs = %q, want %q", got, want)
+	if status, body := command("add-dir", ""); status != http.StatusOK || strings.Contains(body, "--remember") || !strings.Contains(body, "Usage: /add-dir <path>") {
+		t.Errorf("bare /add-dir from a remote origin: status %d, body %s; want a usage without --remember", status, body)
 	}
-	if status, body := do(t, http.MethodGet, remote.URL+"/v1/sessions/"+ls.id, nil); status != http.StatusOK || !strings.Contains(string(body), `"addDirs":["`+want[0]) {
+	want := []serverapi.AddedDirectory{{Path: canonicalizePath(created)}, {Path: canonicalizePath(saved), Scopes: []string{"local"}}, {Path: canonicalizePath(added)}}
+	if got := ls.stateSnapshot().AddDirs; !slices.EqualFunc(got, want, func(a, b serverapi.AddedDirectory) bool { return a.Path == b.Path && slices.Equal(a.Scopes, b.Scopes) }) {
+		t.Errorf("state addDirs = %+v, want %+v", got, want)
+	}
+	if status, body := do(t, http.MethodGet, remote.URL+"/v1/sessions/"+ls.id, nil); status != http.StatusOK || !strings.Contains(string(body), `"addDirs":[{"path":"`+want[0].Path) {
 		t.Errorf("session detail: status %d, body %s; want addDirs", status, body)
 	}
-	if _, err := os.Stat(settings.ProjectSettingsPath(ws, "settings.local.json")); !os.IsNotExist(err) {
-		t.Errorf("a remote origin saved settings: %v", err)
+
+	if status, body := command("permissions", "remove dir "+saved); !standing(status, body) {
+		t.Fatalf("removing a saved directory from a remote origin: status %d, body %s; want 403", status, body)
+	}
+	if data, _ := os.ReadFile(settings.ProjectSettingsPath(ws, "settings.local.json")); string(data) != string(localSettings) {
+		t.Errorf("a remote origin changed the local settings:\n%s", data)
+	}
+	if status, body := command("permissions", "remove dir "+added); status != http.StatusOK || !strings.Contains(body, `"output":"Removed directory `) {
+		t.Fatalf("removing a session directory from a remote origin: status %d, body %s", status, body)
+	}
+	want = want[:2]
+	if got := ls.agent.AddedDirs(); !slices.Equal(got, []string{want[0].Path, want[1].Path}) {
+		t.Errorf("after the remote removal the session opens %q", got)
 	}
 
 	if err := AppendMessageAs(ls.id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""); err != nil {
@@ -492,7 +516,7 @@ func TestRemoteOriginAddsSessionDirectoriesOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("re-adopting the evicted session: %v", err)
 	}
-	if got := readopted.agent.AddedDirs(); !slices.Equal(got, want) {
-		t.Errorf("after eviction the session opens %q, want %q", got, want)
+	if got := readopted.agent.AddedDirs(); !slices.Equal(got, []string{want[0].Path, want[1].Path}) {
+		t.Errorf("after eviction the session opens %q", got)
 	}
 }

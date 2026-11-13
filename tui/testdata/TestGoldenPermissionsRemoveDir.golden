@@ -10,7 +10,7 @@ pw code
   ╭──────────────────────────────────────────────────────────────────────────╮
   │ Remove directory from workspace?                                         │
   │                                                                          │
-  │   /home/me/notes                                                         │
+  │   ~/notes                                                                │
   │   From /ws/core/.agents/settings.json                                    │
   │   From /ws/core/.agents/settings.local.json                              │
   │                                                                          │

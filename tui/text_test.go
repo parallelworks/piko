@@ -1,10 +1,12 @@
 package tui
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestWrapText(t *testing.T) {
@@ -57,5 +59,27 @@ func TestTruncateLine(t *testing.T) {
 	}
 	if got := truncateLine("one\ntwo", 100); got != "one two" {
 		t.Errorf("newlines should collapse to spaces, got %q", got)
+	}
+}
+
+func TestShortenPath(t *testing.T) {
+	for _, tc := range []struct {
+		path  string
+		width int
+		want  string
+	}{
+		{"~/dev/core", 20, "~/dev/core"},
+		{"~/dev/climate/datasets/era5-reanalysis", 24, "~/dev/…/era5-reanalysis"},
+		{"/Users/you/projects/era5-reanalysis", 22, "/…/era5-reanalysis"},
+		{"~/a-long-directory/era5-reanalysis", 17, "…/era5-reanalysis"},
+		{"~/dev/era5-reanalysis", 12, "~/dev/era5-…"},
+		{"~/データ/プロジェクト/気象", 16, "~/データ/…/気象"},
+		{"era5-reanalysis", 8, "era5-re…"},
+	} {
+		path, want := filepath.FromSlash(tc.path), filepath.FromSlash(tc.want)
+		got := shortenPath(path, tc.width)
+		if got != want || ansi.StringWidth(got) > tc.width {
+			t.Errorf("shortenPath(%q, %d) = %q (%d wide), want %q", path, tc.width, got, ansi.StringWidth(got), want)
+		}
 	}
 }

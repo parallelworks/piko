@@ -177,6 +177,26 @@
     "goalActive": "objetivo activo",
     "goalPaused": "objetivo en pausa",
     "addedDirectory": "Directorio de trabajo añadido: {path}",
+    "addedDirectoryAndMore": "{path} y {count, plural, one {# directorio de trabajo más} other {# directorios de trabajo más}}",
+    "workingDirectory": "Directorio de trabajo: {path}",
+    "directoriesMore": "+{count}",
+    "directoriesTitle": "Directorios de trabajo",
+    "originalDirectory": "Directorio de trabajo original",
+    "directoryScope": {
+      "session": "Esta sesión",
+      "local": "Guardado en la configuración local",
+      "project": "Guardado en la configuración del proyecto",
+      "user": "Guardado en la configuración de usuario"
+    },
+    "removeDirectory": "Quitar {path} de esta sesión",
+    "savedDirectoriesNote": "Los directorios guardados en la configuración se quitan con /permissions en el equipo que ejecuta esta sesión.",
+    "allowedDirectoriesTitle": "Permitidos en esta sesión",
+    "allowedAccess": {
+      "read": "Lectura",
+      "edit": "Lectura y edición",
+      "readFolder": "Lectura, solo esta carpeta",
+      "editFolder": "Lectura y edición, solo esta carpeta"
+    },
     "checkingGoal": "Comprobando el objetivo",
     "compacted": "Compactada",
     "compactedAutomatically": "✻ Conversación compactada",

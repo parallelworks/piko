@@ -1416,7 +1416,11 @@ func TestMutatesStandingGrants(t *testing.T) {
 		{"add-dir", "", false},
 		{"add-dir", "/data/shared", false},
 		{"add-dir", "--remember /data/shared", true},
-		{"permissions", "remove dir 1", true},
+		{"permissions", "remove dir 1", false},
+		{"permissions", "remove dir /data/shared", false},
+		{"permissions", "remove DIR Bash(ls *)", true},
+		{"permissions", "remove dir" + string(rune(0xa0)) + "Bash(ls *)", true},
+		{"permissions", "remove deny dir", true},
 	} {
 		if got := mutatesStandingGrants(c.name, c.args); got != c.want {
 			t.Errorf("mutatesStandingGrants(%q, %q) = %v, want %v", c.name, c.args, got, c.want)

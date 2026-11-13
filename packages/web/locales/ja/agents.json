@@ -177,6 +177,26 @@
     "goalActive": "目標を実行中",
     "goalPaused": "目標は一時停止中",
     "addedDirectory": "追加された作業ディレクトリ: {path}",
+    "addedDirectoryAndMore": "{path}、{count, plural, other {ほかの作業ディレクトリ # 件}}",
+    "workingDirectory": "作業ディレクトリ: {path}",
+    "directoriesMore": "+{count}",
+    "directoriesTitle": "作業ディレクトリ",
+    "originalDirectory": "元の作業ディレクトリ",
+    "directoryScope": {
+      "session": "このセッション",
+      "local": "ローカル設定に保存済み",
+      "project": "プロジェクト設定に保存済み",
+      "user": "ユーザー設定に保存済み"
+    },
+    "removeDirectory": "このセッションから {path} を削除",
+    "savedDirectoriesNote": "設定に保存されたディレクトリは、このセッションを実行しているコンピューターで /permissions を使って削除します。",
+    "allowedDirectoriesTitle": "このセッションで許可済み",
+    "allowedAccess": {
+      "read": "読み取り",
+      "edit": "読み取りと編集",
+      "readFolder": "読み取り、このフォルダーのみ",
+      "editFolder": "読み取りと編集、このフォルダーのみ"
+    },
     "checkingGoal": "目標を確認中",
     "compacted": "圧縮しました",
     "compactedAutomatically": "✻ 会話を圧縮しました",

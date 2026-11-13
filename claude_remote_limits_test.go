@@ -59,6 +59,7 @@ func TestWorkflowRemoteTurnWithholdsSavedRulesAndStandingGrants(t *testing.T) {
 
 			approval = awaitApproval(t, ls, "ReadFile", "ReadFile "+evidence)
 			require.FileExists(t, filepath.Join(rig.ws, "remote.txt"))
+			require.Equal(t, &serverapi.AllowedDirectory{Path: outside, Subtree: true}, approval.AllowDir, "the approval names the directory it would open")
 			status, body = remoteRequest(t, rig, http.MethodPost, "/v1/sessions/"+ls.id+"/approvals/"+approval.Id, serverapi.ApprovalAnswer{Allowed: true, AllowDir: true})
 			require.Equal(t, http.StatusNoContent, status, "%s", body)
 
@@ -68,6 +69,7 @@ func TestWorkflowRemoteTurnWithholdsSavedRulesAndStandingGrants(t *testing.T) {
 			testwait.Within(t, 15*time.Second, "the remote turn to finish", func() bool { return turns.Load() == 6 && !ls.goalBusy() })
 			require.NotContains(t, rawAllowRules(ls.agent), "Bash(touch:*)", "a remote approval must not save allow rules")
 			require.True(t, ls.agent.approvedReadDirs.contains(evidence), "a remote approval opens its directory for the session")
+			require.Equal(t, []serverapi.AllowedDirectory{{Path: outside, Subtree: true}}, ls.stateSnapshot().AllowedDirs, "the session lists what the approval opened")
 		})
 	}
 }

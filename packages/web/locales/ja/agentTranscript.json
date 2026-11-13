@@ -15,6 +15,8 @@
     "moreLines": "+{count, plural, other {さらに # 行}}",
     "allowOnce": "はい、このコマンドを許可",
     "allowDirectory": "はい、このセッション中はこのディレクトリを許可",
+    "allowDirectoryTree": "はい、このセッション中は {path} とその配下すべてを許可",
+    "allowDirectoryOnly": "はい、このセッション中は {path} を許可",
     "deny": "いいえ、このコマンドを拒否",
     "allowCode": "はい、このコードを実行",
     "denyCode": "いいえ、このコードは実行しない",

@@ -15,6 +15,8 @@
     "moreLines": "+{count, plural, one {# more line} other {# more lines}}",
     "allowOnce": "Yes, allow this command",
     "allowDirectory": "Yes, and allow this directory for the session",
+    "allowDirectoryTree": "Yes, and allow {path} and everything under it for the session",
+    "allowDirectoryOnly": "Yes, and allow {path} for the session",
     "deny": "No, deny this command",
     "allowCode": "Yes, run this code",
     "denyCode": "No, don't run this code",

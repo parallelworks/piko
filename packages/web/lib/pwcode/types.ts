@@ -122,6 +122,23 @@ export interface PwCodeApprovalRequest {
   questions?: PwCodeAskQuestion[] | null
   reason?: string
   subagentId?: string
+  /** The directory "Yes, and allow this directory for the session" would open. */
+  allowDir?: PwCodeAllowedDirectory
+}
+
+/** A directory open to the file tools besides the working directory; its
+ *  scopes name the settings files listing it, none meaning this session only. */
+export interface PwCodeAddedDirectory {
+  path: string
+  scopes?: string[] | null
+}
+
+/** A directory an approval opened for the session: only that directory
+ *  without `subtree`, and for reading only without `edit`. */
+export interface PwCodeAllowedDirectory {
+  path: string
+  subtree?: boolean
+  edit?: boolean
 }
 
 /** The settings a session reports on its state frames, as far as a
@@ -144,7 +161,9 @@ export interface PwCodeSessionState {
   pasteInlineMaxBytes?: number
   goal?: PwCodeGoalStatus
   /** The directories open to the file tools besides the working directory. */
-  addDirs?: string[] | null
+  addDirs?: PwCodeAddedDirectory[] | null
+  /** The directories approvals opened for the session. */
+  allowedDirs?: PwCodeAllowedDirectory[] | null
   /** The session's directory in the git worktree it moved into; unset while it works where it launched. */
   worktree?: string
 }
@@ -227,7 +246,8 @@ export interface PwCodeSessionDetail {
   /** When that usage limit resets. */
   usageLimitResumeAt?: string
   goal?: PwCodeGoalStatus
-  addDirs?: string[] | null
+  addDirs?: PwCodeAddedDirectory[] | null
+  allowedDirs?: PwCodeAllowedDirectory[] | null
 }
 
 /** The body the daemon accepts as the answer to an approval. */

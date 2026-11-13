@@ -26,6 +26,12 @@ func withSkillCommandOrigin(ctx context.Context, remote bool) context.Context {
 	return context.WithValue(ctx, skillCommandOriginKey{}, skillCommandOrigin{remote: remote, ceiling: sync.OnceValue(remoteCeiling)})
 }
 
+// remoteCommand reports whether a remote origin, such as the web, sent the command ctx runs.
+func remoteCommand(ctx context.Context) bool {
+	origin, ok := ctx.Value(skillCommandOriginKey{}).(skillCommandOrigin)
+	return ok && origin.remote
+}
+
 func (a *Agent) preloadOrigin(ctx context.Context) (remote bool, ceiling permissions.Mode) {
 	origin, explicit := ctx.Value(skillCommandOriginKey{}).(skillCommandOrigin)
 	if !explicit {

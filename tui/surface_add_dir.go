@@ -61,7 +61,7 @@ func rememberArgs(args string) bool {
 func newAddDirChoice(path string) *addDirChoice {
 	return &addDirChoice{choiceSurface{
 		title:   addDirTitle,
-		subject: sanitizeLabel(path),
+		subject: sanitizeLabel(homePath(path)),
 		prompt:  addDirExplain,
 		options: []choiceOption{
 			{label: "Yes, for this session", intent: addDirMsg{args: quotedPath(path)}},

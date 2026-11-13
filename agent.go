@@ -128,6 +128,8 @@ type Agent struct {
 	onTurnEnd func(end AgentStreamEvent) *serverapi.TurnEnd
 	// onPullRequest, which the daemon installs on the main conversation, hears which session linked a pull request.
 	onPullRequest func(sessionId string)
+	// onDirsChanged, which the daemon installs on the main conversation, hears that an approval opened a directory.
+	onDirsChanged func()
 
 	disableTools      bool // set to true if model doesn't support tool calling
 	disableToolsCfg   bool // chat-only mode requested at startup; survives model switches
@@ -4947,6 +4949,9 @@ func (a *Agent) ApprovePathsFromCommand(command, reason string) {
 	tools := a.currentTools()
 	if target, kind, ok := parseFileConfirm(command, reason); ok {
 		tools.access.grant(kind, target)
+		if notify := a.subagentRoot().onDirsChanged; notify != nil {
+			notify()
+		}
 	}
 }
 

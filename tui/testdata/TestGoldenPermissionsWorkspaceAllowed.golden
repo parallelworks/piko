@@ -1,0 +1,24 @@
+pw code                                                                         
+                                                                                
+> add error handling to the config loader                                       
+                                                                                
+● I'll guard the parse and return the error.                                    
+                                                                                
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  Permissions  Recently denied   Allow   Deny   Workspace      tab/⇧tab switch
+
+  pw code can read, search and edit files in these directories without asking.
+
+    /ws/core  (Original working directory)
+  ❯ /data/shared  this session
+    ~/notes  project · local
+    Add directory…
+
+  Allowed this session by approvals
+    ~  read · this folder only
+    ~/dev/scratch  read and edit
+    /srv/logs  read
+
+  ↑/↓ move · enter remove · esc close
+  me:test/model

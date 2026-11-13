@@ -9,16 +9,18 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 type (
-	PermissionRules = serverapi.PermissionRules
-	PermissionRule  = serverapi.PermissionRule
-	PermissionScope = serverapi.PermissionScope
-	AddedDirectory  = serverapi.AddedDirectory
+	PermissionRules  = serverapi.PermissionRules
+	PermissionRule   = serverapi.PermissionRule
+	PermissionScope  = serverapi.PermissionScope
+	AddedDirectory   = serverapi.AddedDirectory
+	AllowedDirectory = serverapi.AllowedDirectory
 )
 
 // ruleChangeMsg is an intent to run a /permissions subcommand that changes the rules.
@@ -405,17 +407,23 @@ func (s *deleteRuleSurface) view(width, _ int) string {
 	return "\n" + dangerBoxStyle.Width(width).Render(box) + "\n\n" + dimStyle.Render(choiceHint)
 }
 
-const workspaceHead = "pw code can read, search and edit files in these directories without asking."
+const (
+	workspaceHead = "pw code can read, search and edit files in these directories without asking."
+	// allowedShown caps the lines naming what approvals opened, so they never crowd out the list above.
+	allowedShown = 4
+)
 
-// workspaceTab lists the working directory, then each directory added to it and a row that adds one; enter on an added one asks to remove it.
+// workspaceTab lists the working directory, then each directory added to it and a row that adds one; enter on an added one asks to remove it. Under them it names, read-only, the directories approvals opened.
 type workspaceTab struct {
 	picker
 	ctx     context.Context
 	svc     DirectoryService
 	cwd     string
 	dirs    []AddedDirectory
+	allowed []AllowedDirectory
 	scopes  []PermissionScope
 	loadErr error
+	width   int // from the last render, which rows fit their paths to
 	height  int // from the last render, which keys and clicks measure against
 }
 
@@ -452,7 +460,7 @@ func (t *workspaceTab) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd,
 func (t *workspaceTab) setDirs(got PermissionRules, err error) {
 	t.loadErr = err
 	if err == nil {
-		t.cwd, t.dirs, t.scopes = got.WorkingDirectory, got.Directories, got.Scopes
+		t.cwd, t.dirs, t.allowed, t.scopes = got.WorkingDirectory, got.Directories, got.Allowed, got.Scopes
 	}
 	t.setRows(len(t.dirs)+1, func(int) string { return "" })
 }
@@ -481,15 +489,32 @@ func (t *workspaceTab) listTop() int {
 }
 
 func (t *workspaceTab) rowBudget() int {
-	budget := t.height - t.listTop()
+	budget := t.height - t.listTop() - t.allowedRows()
 	if len(t.rows) > budget {
 		budget -= 2
 	}
 	return max(budget, 3)
 }
 
+// allowedRows is the lines the approvals' section takes: a blank line, its heading and a line per directory up to allowedShown, fewer when the list above needs the room, and none when not even one directory fits.
+func (t *workspaceTab) allowedRows() int {
+	if len(t.allowed) == 0 {
+		return 0
+	}
+	list := len(t.rows)
+	if list > 3 {
+		// The fewest rows rowBudget scrolls the list in, and its markers.
+		list = 3 + 2
+	}
+	room := t.height - t.listTop() - list
+	if room < 2+min(len(t.allowed), 2) {
+		return 0
+	}
+	return min(2+min(len(t.allowed), allowedShown), room)
+}
+
 func (t *workspaceTab) body(width, height int) string {
-	t.height = height
+	t.width, t.height = width, height
 	head := dimStyle.Render(workspaceHead)
 	if t.loadErr != nil {
 		head = warnStyle.Render("Couldn't load the directories: " + t.loadErr.Error())
@@ -497,9 +522,10 @@ func (t *workspaceTab) body(width, height int) string {
 	var b strings.Builder
 	b.WriteString(truncateLine(head, width) + "\n\n")
 	if t.cwd != "" {
-		b.WriteString(oneLine(listRow(sanitizeLabel(t.cwd), false)+"  "+dimStyle.Render("(Original working directory)"), width) + "\n")
+		b.WriteString(oneLine(t.pathRow(t.cwd, "(Original working directory)", false), width) + "\n")
 	}
 	b.WriteString(listView(&t.picker, t.rowBudget(), width, "", t.row, nil))
+	b.WriteString(t.allowedView())
 	return b.String()
 }
 
@@ -508,7 +534,46 @@ func (t *workspaceTab) row(i int, selected bool) string {
 		return listRow("Add directory…", selected)
 	}
 	d := t.dirs[i]
-	return listRow(sanitizeLabel(d.Path), selected) + "  " + dimStyle.Render(dirScopeNames(d.Scopes))
+	return t.pathRow(d.Path, dirScopeNames(d.Scopes), selected)
+}
+
+// pathRow cuts a long path from the middle so the dim label after it stays in view, though the path keeps half the row, past which the label is cut instead.
+func (t *workspaceTab) pathRow(path, label string, selected bool) string {
+	text := t.width - ansi.StringWidth(pickerPointer)
+	room := max(text-2-ansi.StringWidth(label), text/2)
+	return listRow(shortenPath(sanitizeLabel(homePath(path)), room), selected) + "  " + dimStyle.Render(label)
+}
+
+// allowedView lists what approvals opened, which /permissions can't take back, so no cursor lands on it.
+func (t *workspaceTab) allowedView() string {
+	lines := t.allowedRows() - 2
+	if lines <= 0 {
+		return ""
+	}
+	shown, more := t.allowed, 0
+	if len(shown) > lines {
+		shown, more = shown[:lines-1], len(shown)-(lines-1)
+	}
+	var b strings.Builder
+	b.WriteString("\n" + dimStyle.Render(truncateLine("Allowed this session by approvals", t.width)) + "\n")
+	for _, d := range shown {
+		b.WriteString(oneLine(t.pathRow(d.Path, allowedAccess(d), false), t.width) + "\n")
+	}
+	if more > 0 {
+		b.WriteString(dimStyle.Render(truncateLine(pickerNoPointer+fmt.Sprintf("… and %d more", more), t.width)) + "\n")
+	}
+	return b.String()
+}
+
+func allowedAccess(d AllowedDirectory) string {
+	access := "read"
+	if d.Edit {
+		access = "read and edit"
+	}
+	if !d.Subtree {
+		access += " · this folder only"
+	}
+	return access
 }
 
 // dirScopeNames are the settings files listing an added directory; none means it lasts this session only.
@@ -529,7 +594,7 @@ func newRemoveDirSurface(d AddedDirectory, scopes []PermissionScope) *deleteRule
 	}
 	return &deleteRuleSurface{
 		title:   "Remove directory from workspace?",
-		subject: sanitizeLabel(d.Path),
+		subject: sanitizeLabel(homePath(d.Path)),
 		prompt:  "pw code will no longer have access to files in this directory.",
 		options: []choiceOption{{label: "Yes", intent: ruleChangeMsg{args: "remove dir " + quotedPath(d.Path)}}, {label: "No"}},
 		cursor:  1,

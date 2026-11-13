@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -58,4 +59,29 @@ func clampLines(s string, maxLines int) string {
 	kept := append(lines[:maxLines-1:maxLines-1],
 		dimStyle.Render(fmt.Sprintf("  … %d more (resize terminal to see)", len(lines)-(maxLines-1))))
 	return strings.Join(kept, "\n")
+}
+
+// shortenPath fits a path in width cells by cutting whole segments from its middle, keeping the last segment, which names the directory; only a last segment too long for that cuts the end.
+func shortenPath(path string, width int) string {
+	if ansi.StringWidth(path) <= width {
+		return path
+	}
+	sep := string(filepath.Separator)
+	i := strings.LastIndex(path, sep)
+	if i <= 0 || i == len(path)-1 {
+		return truncateLine(path, width)
+	}
+	tail := "…" + sep + path[i+1:]
+	room := width - ansi.StringWidth(tail)
+	if room < 0 {
+		return truncateLine(path, width)
+	}
+	keep := ""
+	for _, segment := range strings.SplitAfter(path[:i+1], sep) {
+		if ansi.StringWidth(keep+segment) > room {
+			break
+		}
+		keep += segment
+	}
+	return keep + tail
 }

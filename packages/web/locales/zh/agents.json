@@ -177,6 +177,26 @@
     "goalActive": "目标进行中",
     "goalPaused": "目标已暂停",
     "addedDirectory": "已添加的工作目录：{path}",
+    "addedDirectoryAndMore": "{path} 及{count, plural, other {另外 # 个工作目录}}",
+    "workingDirectory": "工作目录：{path}",
+    "directoriesMore": "+{count}",
+    "directoriesTitle": "工作目录",
+    "originalDirectory": "原始工作目录",
+    "directoryScope": {
+      "session": "本次会话",
+      "local": "已保存在本地设置中",
+      "project": "已保存在项目设置中",
+      "user": "已保存在用户设置中"
+    },
+    "removeDirectory": "从本次会话中移除 {path}",
+    "savedDirectoriesNote": "保存在设置中的目录需在运行此会话的电脑上用 /permissions 移除。",
+    "allowedDirectoriesTitle": "本次会话已允许",
+    "allowedAccess": {
+      "read": "读取",
+      "edit": "读取和编辑",
+      "readFolder": "读取，仅此文件夹",
+      "editFolder": "读取和编辑，仅此文件夹"
+    },
     "checkingGoal": "正在检查目标",
     "compacted": "已压缩",
     "compactedAutomatically": "✻ 已压缩对话",

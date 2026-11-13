@@ -177,6 +177,26 @@
     "goalActive": "goal active",
     "goalPaused": "goal paused",
     "addedDirectory": "Added working directory: {path}",
+    "addedDirectoryAndMore": "{path} and {count, plural, one {# more working directory} other {# more working directories}}",
+    "workingDirectory": "Working directory: {path}",
+    "directoriesMore": "+{count}",
+    "directoriesTitle": "Working directories",
+    "originalDirectory": "Original working directory",
+    "directoryScope": {
+      "session": "This session",
+      "local": "Saved in local settings",
+      "project": "Saved in project settings",
+      "user": "Saved in user settings"
+    },
+    "removeDirectory": "Remove {path} from this session",
+    "savedDirectoriesNote": "Directories saved in settings are removed on the computer running this session, with /permissions.",
+    "allowedDirectoriesTitle": "Allowed this session",
+    "allowedAccess": {
+      "read": "Read",
+      "edit": "Read and edit",
+      "readFolder": "Read, this folder only",
+      "editFolder": "Read and edit, this folder only"
+    },
     "checkingGoal": "Checking the goal",
     "compacted": "Compacted",
     "compactedAutomatically": "✻ Conversation compacted",

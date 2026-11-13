@@ -990,15 +990,17 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			ls.server.lists.notify(id)
 		}
 	}
+	agent.onDirsChanged = func() { ls.maybeEmitState() }
 
 	agent.SetInteractiveCallbacks(
 		func(ctx context.Context, tool, command, reason string) ConfirmResult {
 			answer, ok := ls.requestApproval(s.ctx, serverapi.ApprovalRequest{
-				Kind:    serverapi.ApprovalKindConfirm,
-				Tool:    tool,
-				Command: command,
-				Reason:  reason,
-				Mode:    agent.PermissionModeString(),
+				Kind:     serverapi.ApprovalKindConfirm,
+				Tool:     tool,
+				Command:  command,
+				Reason:   reason,
+				Mode:     agent.PermissionModeString(),
+				AllowDir: confirmAllowDir(command, reason),
 			}, nil)
 			if !ok {
 				return ConfirmResult{}
@@ -2311,7 +2313,8 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		PasteInlineMaxBytes:  agent.pasteInlineMaxBytes(),
 		PasteSessions:        true,
 		Worktree:             agent.WorktreeDir(),
-		AddDirs:              agent.AddedDirs(),
+		AddDirs:              agent.addedDirectories(),
+		AllowedDirs:          agent.allowedDirectories(),
 	}
 }
 
@@ -2527,6 +2530,7 @@ func (ls *liveSession) bridgeConfirm(m confirmRequestMsg) {
 		SubagentId: m.Session,
 		CallId:     m.CallId,
 		Mode:       mode,
+		AllowDir:   confirmAllowDir(m.Command, m.Reason),
 	}, m.Done)
 	if !ok {
 		m.Result <- ConfirmResult{Allowed: false}

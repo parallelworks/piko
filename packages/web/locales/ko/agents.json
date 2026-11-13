@@ -177,6 +177,26 @@
     "goalActive": "목표 진행 중",
     "goalPaused": "목표 일시 중지됨",
     "addedDirectory": "추가된 작업 디렉터리: {path}",
+    "addedDirectoryAndMore": "{path} 외 {count, plural, other {작업 디렉터리 #개}}",
+    "workingDirectory": "작업 디렉터리: {path}",
+    "directoriesMore": "+{count}",
+    "directoriesTitle": "작업 디렉터리",
+    "originalDirectory": "원래 작업 디렉터리",
+    "directoryScope": {
+      "session": "이 세션",
+      "local": "로컬 설정에 저장됨",
+      "project": "프로젝트 설정에 저장됨",
+      "user": "사용자 설정에 저장됨"
+    },
+    "removeDirectory": "이 세션에서 {path} 제거",
+    "savedDirectoriesNote": "설정에 저장된 디렉터리는 이 세션을 실행하는 컴퓨터에서 /permissions로 제거합니다.",
+    "allowedDirectoriesTitle": "이 세션에서 허용됨",
+    "allowedAccess": {
+      "read": "읽기",
+      "edit": "읽기 및 편집",
+      "readFolder": "읽기, 이 폴더만",
+      "editFolder": "읽기 및 편집, 이 폴더만"
+    },
     "checkingGoal": "목표 확인 중",
     "compacted": "압축됨",
     "compactedAutomatically": "✻ 대화를 압축했습니다",

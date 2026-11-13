@@ -15,6 +15,8 @@
     "moreLines": "+{count, plural, other {另外 # 行}}",
     "allowOnce": "是，允许此命令",
     "allowDirectory": "是，并在本次会话中允许此目录",
+    "allowDirectoryTree": "是，并在本次会话中允许 {path} 及其下的所有内容",
+    "allowDirectoryOnly": "是，并在本次会话中允许 {path}",
     "deny": "否，拒绝此命令",
     "allowCode": "是，运行此代码",
     "denyCode": "否，不运行此代码",

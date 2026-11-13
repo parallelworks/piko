@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -314,11 +315,12 @@ func TestPermissionsWorkspaceListsTheDirectories(t *testing.T) {
 }
 
 func TestPermissionsWorkspaceRemoveAsksWithNoAsTheDefault(t *testing.T) {
+	t.Setenv("HOME", "/home/me")
 	stub := &stubAgent{mode: "accept-edits", permissionRules: testPermissionRules(), slashResult: "Removed directory /home/me/notes from workspace"}
 	m := fsKey(t, workspaceFS(t, stub), tea.KeyPressMsg{Code: tea.KeyDown})
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	c := requireSurface[*deleteRuleSurface](t, m)
-	if c.title != "Remove directory from workspace?" || c.subject != "/home/me/notes" || c.cursor != 1 {
+	if c.title != "Remove directory from workspace?" || c.subject != "~/notes" || c.cursor != 1 {
 		t.Errorf("the confirm asks %q about %q with option %d focused", c.title, c.subject, c.cursor+1)
 	}
 	if want := []string{"From /ws/core/.agents/settings.json", "From /ws/core/.agents/settings.local.json"}; !slices.Equal(c.from, want) {
@@ -385,5 +387,135 @@ func TestPermissionsWorkspaceClickOpensTheRowsAction(t *testing.T) {
 	res, _, _ = tab.mouse(tea.MouseClickMsg{Button: tea.MouseLeft}, 5)
 	if _, ok := res.push.(*addDirSurface); !ok {
 		t.Errorf("a click on the add row = %+v, want the add dialog", res)
+	}
+}
+
+const longDataDir = "/home/me/dev/climate-research/shared-datasets/atmospheric/reanalysis/era5-reanalysis"
+
+// workspaceRules add what approvals opened to testPermissionRules: n directories, the first three each a kind of grant.
+func workspaceRules(n int) serverapi.PermissionRules {
+	rules := testPermissionRules()
+	kinds := []AllowedDirectory{
+		{Path: "/home/me"},
+		{Path: "/home/me/dev/scratch", Subtree: true, Edit: true},
+		{Path: "/srv/logs", Subtree: true},
+	}
+	for i := range n {
+		if i < len(kinds) {
+			rules.Allowed = append(rules.Allowed, kinds[i])
+			continue
+		}
+		rules.Allowed = append(rules.Allowed, AllowedDirectory{Path: fmt.Sprintf("/srv/extra%d", i), Subtree: true})
+	}
+	return rules
+}
+
+func workspaceTabOf(t *testing.T, rules serverapi.PermissionRules) *workspaceTab {
+	t.Helper()
+	return newPermissionsSurface(t.Context(), &stubAgent{permissionRules: rules}, nil, true).tabs[permissionsWorkspace].(*workspaceTab)
+}
+
+func TestPermissionsWorkspaceListsWhatApprovalsOpened(t *testing.T) {
+	t.Setenv("HOME", "/home/me")
+	tab := workspaceTabOf(t, workspaceRules(3))
+	want := []string{
+		"pw code can read, search and edit files in these directories without asking.",
+		"",
+		"  /ws/core  (Original working directory)",
+		pickerPointer + "/data/shared  this session",
+		"  ~/notes  project · local",
+		"  Add directory…",
+		"",
+		"Allowed this session by approvals",
+		"  ~  read · this folder only",
+		"  ~/dev/scratch  read and edit",
+		"  /srv/logs  read",
+	}
+	if got := strings.Split(strings.TrimSuffix(ansi.Strip(tab.body(80, 20)), "\n"), "\n"); !slices.Equal(got, want) {
+		t.Errorf("Workspace reads\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	for range 6 {
+		tab.update(tea.KeyPressMsg{Code: tea.KeyDown})
+	}
+	if _, adding := tab.current(); !adding || tab.cursor != len(tab.dirs) || !strings.Contains(tab.hint(), "enter add") {
+		t.Errorf("the cursor went to %d past the add row at %d", tab.cursor, len(tab.dirs))
+	}
+	for row := 6; row <= 10; row++ {
+		if res, _, _ := tab.mouse(tea.MouseClickMsg{Button: tea.MouseLeft}, row); res.push != nil {
+			t.Errorf("a click on row %d, under the list, pushed %T", row, res.push)
+		}
+	}
+}
+
+func TestPermissionsWorkspaceCapsWhatApprovalsOpened(t *testing.T) {
+	for n, want := range map[int][]string{
+		4: {"  ~  read · this folder only", "  ~/dev/scratch  read and edit", "  /srv/logs  read", "  /srv/extra3  read"},
+		6: {"  ~  read · this folder only", "  ~/dev/scratch  read and edit", "  /srv/logs  read", "  … and 3 more"},
+	} {
+		t.Setenv("HOME", "/home/me")
+		body := strings.TrimSuffix(ansi.Strip(workspaceTabOf(t, workspaceRules(n)).body(80, 30)), "\n")
+		_, section, _ := strings.Cut(body, "Allowed this session by approvals\n")
+		if got := strings.Split(section, "\n"); !slices.Equal(got, want) {
+			t.Errorf("%d directories list\n%s\nwant\n%s", n, section, strings.Join(want, "\n"))
+		}
+	}
+}
+
+// The section gives up lines, then itself, before the list scrolls tighter than it does without it.
+func TestPermissionsWorkspaceFitsItsHeight(t *testing.T) {
+	rules := workspaceRules(6)
+	for i := range 6 {
+		rules.Directories = append(rules.Directories, AddedDirectory{Path: fmt.Sprintf("/data/set%d", i)})
+	}
+	for height := 8; height <= 20; height++ {
+		tab := workspaceTabOf(t, rules)
+		tab.body(80, height)
+		for range len(rules.Directories) {
+			tab.update(tea.KeyPressMsg{Code: tea.KeyDown})
+		}
+		body := ansi.Strip(tab.body(80, height))
+		if lines := strings.Count(body, "\n"); lines > height || !strings.Contains(body, pickerPointer+"Add directory…") {
+			t.Errorf("at %d rows the tab takes %d with the cursor on the add row:\n%s", height, lines, body)
+		}
+		if section := strings.Contains(body, "Allowed this session"); section != (height >= 12) {
+			t.Errorf("at %d rows the section shows: %v\n%s", height, section, body)
+		}
+	}
+}
+
+// The section never makes the panel taller than the screen leaves it, and gives way where the panel can't fit, which at 20 columns the Allow tab's wrapped search box already makes it outgrow.
+func TestPermissionsWorkspaceFitsNarrowTerminals(t *testing.T) {
+	t.Setenv("HOME", "/home/me")
+	withAllowed := workspaceRules(6)
+	withAllowed.Directories = append(withAllowed.Directories, AddedDirectory{Path: longDataDir, Scopes: []string{"local"}})
+	without := withAllowed
+	without.Allowed = nil
+	open := func(rules serverapi.PermissionRules, width, height int) FSModel {
+		stub := &stubAgent{mode: "accept-edits", permissionRules: rules}
+		m := submitFS(t, sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), width, height), "/permissions")
+		m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+		return fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	}
+	rows := func(m FSModel) int {
+		return strings.Count(framedView(m.host.owner(), m.width, m.host.budget(m.height)), "\n") + 1
+	}
+	for _, width := range []int{20, 40, 80} {
+		for _, height := range []int{24, 30} {
+			m := open(withAllowed, width, height)
+			p := requireSurface[*permissionsSurface](t, m)
+			want := append([]string{"Workspace"}, strings.Fields(p.tabs[p.active].hint())...)
+			budget := m.host.budget(m.height)
+			if width >= 40 {
+				want = append(want, "Add directory…", "era5-reanalysis  local")
+				if got := rows(m); got > budget {
+					t.Errorf("%dx%d: the panel takes %d rows of %d", width, height, got, budget)
+				}
+			}
+			requireOnScreen(t, m, want...)
+			if got, before := rows(m), rows(open(without, width, height)); got > max(budget, before) {
+				t.Errorf("%dx%d: the section grew the panel from %d rows to %d of %d", width, height, before, got, budget)
+			}
+		}
 	}
 }

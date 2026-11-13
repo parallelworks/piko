@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type {
+  PwCodeAllowedDirectory,
   PwCodeApprovalRequest,
   PwCodeHistoryItem,
   PwCodeStreamEvent,
@@ -1704,6 +1705,101 @@ describe('approval mapping', () => {
     ).toBe(false)
   })
 
+  describe('names the directory its grant would open', () => {
+    const words = {
+      allowDirectory: ({ path, subtree }: PwCodeAllowedDirectory) =>
+        subtree ? `allow ${path} and below` : `allow ${path}`,
+    }
+    const outside = (extra: Partial<PwCodeApprovalRequest>) =>
+      approvalToPart(
+        {
+          id: 'ap1',
+          kind: 'confirm',
+          createdAt: '2026-09-10T00:00:00Z',
+          tool: 'ReadFile',
+          command: 'ReadFile /etc/app/config.toml',
+          reason: 'file is outside the workspace',
+          ...extra,
+        },
+        words
+      )
+
+    it('for a grant on the directory and everything under it', () => {
+      expect(
+        outside({ allowDir: { path: '/etc/app', subtree: true } })
+          .allowDirectoryLabel
+      ).toBe('allow /etc/app and below')
+    })
+
+    it('for a grant on that directory only, which the daemon sends without subtree', () => {
+      expect(
+        outside({ allowDir: { path: '/etc/app' } }).allowDirectoryLabel
+      ).toBe('allow /etc/app')
+    })
+
+    it('not without a directory to name', () => {
+      expect(outside({}).allowDirectoryLabel).toBeUndefined()
+      expect(
+        approvalToPart({
+          id: 'ap1',
+          kind: 'confirm',
+          createdAt: '2026-09-10T00:00:00Z',
+          reason: 'file is outside the workspace',
+          allowDir: { path: '/etc/app', subtree: true },
+        }).allowDirectoryLabel
+      ).toBeUndefined()
+    })
+
+    it('not where the directory cannot be allowed', () => {
+      const part = approvalToPart(
+        {
+          id: 'ap1',
+          kind: 'confirm',
+          createdAt: '2026-09-10T00:00:00Z',
+          tool: 'Bash',
+          command: 'cat /etc/app/config.toml',
+          allowDir: { path: '/etc/app', subtree: true },
+        },
+        words
+      )
+      expect(part.canAllowDirectory).toBe(false)
+      expect(part.allowDirectoryLabel).toBeUndefined()
+    })
+  })
+
+  it('names the directory on a card the fetch and the feed bring', () => {
+    const req: PwCodeApprovalRequest = {
+      id: 'ap1',
+      kind: 'confirm',
+      createdAt: '2026-09-10T00:00:00Z',
+      tool: 'ReadFile',
+      command: 'ReadFile /etc/app/config.toml',
+      reason: 'file is outside the workspace',
+      allowDir: { path: '/etc/app', subtree: true },
+    }
+    const words = {
+      goalDetail: () => null,
+      turnEnd: () => '',
+      planAnswer: (path: string) => path,
+      deliveryLine: () => '',
+      allowDirectory: ({ path }: PwCodeAllowedDirectory) => `allow ${path}`,
+    }
+    const fetched = initialTranscript(
+      { status: 'awaiting_approval', history: [], approvals: [req] },
+      { words }
+    )
+    const streamed = applyStreamEvent(
+      initialTranscript({ status: 'running', history: [], turnId: 't1' }),
+      { seq: 2, type: 'approval_request', approval: req },
+      { words }
+    ).state
+    for (const state of [fetched, streamed]) {
+      expect(pendingApprovals(state).map(p => p.allowDirectoryLabel)).toEqual([
+        'allow /etc/app',
+      ])
+    }
+  })
+
   it('sends a confirm as allowed plus the directory grant or the deny message', () => {
     expect(
       approvalAnswerBody({ kind: 'confirm', allowed: true, allowDir: true })
@@ -2254,6 +2350,7 @@ describe('terminal parity', () => {
     planAnswer: (path, opened) => (opened ? `Opened ${path}` : path),
     deliveryLine: n =>
       `${n.interim ? 'message' : n.failed ? 'failed' : 'done'}: ${n.description}`,
+    allowDirectory: d => `allow ${d.path}`,
   }
   const notice = (state: TranscriptState) =>
     [...state.messages, ...(state.streaming ? [state.streaming] : [])]
@@ -2589,6 +2686,7 @@ describe('what the transcript UI draws', () => {
     turnEnd: () => '',
     planAnswer: (path, opened) => (opened ? `Opened ${path}` : path),
     deliveryLine: n => `${n.failed ? 'failed' : 'done'}: ${n.description}`,
+    allowDirectory: d => `allow ${d.path}`,
   }
   const png = { mime: 'image/png', data: 'AAAA' }
 

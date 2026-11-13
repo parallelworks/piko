@@ -3,6 +3,8 @@
 // toolfmt.go, diff.go, fs_app.go and shared.go, and cmd/cli/cmd/code/compact.go
 // are the spec, so change them together.
 export type {
+  PwCodeAddedDirectory,
+  PwCodeAllowedDirectory,
   PwCodeApprovalAnswer,
   PwCodeApprovalRequest,
   PwCodeAskOption,

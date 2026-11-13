@@ -31,6 +31,7 @@ import {
 } from '@parallelworks/ui/ai'
 import { DateTime } from 'luxon'
 import type {
+  PwCodeAllowedDirectory,
   PwCodeApprovalAnswer,
   PwCodeApprovalRequest,
   PwCodeAskQuestion,
@@ -249,8 +250,12 @@ function approvalSubject(req: PwCodeApprovalRequest): ApprovalSubject {
   return 'command'
 }
 
-export function approvalToPart(req: PwCodeApprovalRequest): ApprovalPart {
+export function approvalToPart(
+  req: PwCodeApprovalRequest,
+  words?: Pick<TranscriptWords, 'allowDirectory'>
+): ApprovalPart {
   const subject = req.kind === 'confirm' ? approvalSubject(req) : undefined
+  const canAllowDirectory = subject === 'path'
   return {
     kind: 'approval',
     id: req.id,
@@ -265,7 +270,10 @@ export function approvalToPart(req: PwCodeApprovalRequest): ApprovalPart {
     ...(req.kind === 'ask' ? { questions: askQuestions(req.questions) } : {}),
     ...(req.callId !== undefined ? { toolCallId: req.callId } : {}),
     ...(req.plan !== undefined ? { plan: req.plan } : {}),
-    canAllowDirectory: subject === 'path',
+    canAllowDirectory,
+    ...(canAllowDirectory && req.allowDir && words
+      ? { allowDirectoryLabel: words.allowDirectory(req.allowDir) }
+      : {}),
   }
 }
 
@@ -724,7 +732,9 @@ export function initialTranscript(
     messages.pop()
   }
   if (detail.approvals && detail.approvals.length > 0) {
-    const approvals = detail.approvals.map(approvalToPart)
+    const approvals = detail.approvals.map(req =>
+      approvalToPart(req, options.words)
+    )
     streaming = streaming
       ? { ...streaming, parts: [...(streaming.parts ?? []), ...approvals] }
       : assistantMessage(approvals)
@@ -1030,7 +1040,8 @@ export function todosFromArgs(argsJSON: string): TodoItem[] | null {
 function applyPartEvent(
   parts: MessagePart[],
   ev: PwCodeStreamEvent,
-  imageUrl?: ImageUrl
+  imageUrl?: ImageUrl,
+  words?: TranscriptWords
 ): MessagePart[] | null {
   switch (ev.type) {
     case 'chunk':
@@ -1154,7 +1165,7 @@ function applyPartEvent(
       return ev.approval
         ? applyPartDelta(parts, {
             type: 'approval_request',
-            approval: approvalToPart(ev.approval),
+            approval: approvalToPart(ev.approval, words),
           })
         : parts
     default:
@@ -1220,6 +1231,8 @@ export interface TranscriptWords {
   planAnswer: (path: string, opened: boolean) => string
   /** The line a background subagent's or command's report enters the conversation with. */
   deliveryLine: (notice: SubagentNotice) => string
+  /** An approval's option that opens the directory it names for the session. */
+  allowDirectory: (dir: PwCodeAllowedDirectory) => string
 }
 
 function deliveryLine(
@@ -1795,7 +1808,8 @@ export function applyStreamEvent(
   const parts = applyPartEvent(
     next.streaming?.parts ?? [],
     ev,
-    options.imageUrl
+    options.imageUrl,
+    options.words
   )
   // A frame with nothing to pair to (a tool_end whose call is already closed, a
   // retract with nothing in flight) leaves the parts untouched; opening a turn
