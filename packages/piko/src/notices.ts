@@ -1,0 +1,124 @@
+import { sanitizeLabel } from '@parallelworks/ui/ai/headless'
+import { DateTime } from 'luxon'
+import { useCallback, useMemo } from 'react'
+import { useFormatter } from 'use-intl'
+import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
+import type {
+  CompactionNotice,
+  RecapNotice,
+  TranscriptWords,
+} from './transcript'
+
+/** When a usage limit resets, as a session's notices name it. */
+export function useResumeTime(): (at: string) => string {
+  const format = useFormatter()
+  return useCallback(
+    at =>
+      format.dateTime(DateTime.fromISO(at).toJSDate(), {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      }),
+    [format]
+  )
+}
+
+export function useCompactionNotice(): CompactionNotice {
+  const t = usePwCodeTranslations('agents')
+  return useMemo(
+    () => ({
+      command: t('detail.compacted'),
+      automatic: t('detail.compactedAutomatically'),
+    }),
+    [t]
+  )
+}
+
+export function useRecapNotice(): RecapNotice {
+  const t = usePwCodeTranslations('agents')
+  return useCallback((recap: string) => t('detail.recap', { recap }), [t])
+}
+
+/** How long a turn took, as the terminal says it: 42s, 2m 5s, 1h 4m. */
+export function turnDuration(
+  t: PwCodeTranslator<'agents'>,
+  ms: number
+): string {
+  const total = Math.round(ms / 1000)
+  if (total < 60) {
+    return t('detail.turnSeconds', { seconds: total })
+  }
+  if (total < 3600) {
+    return t('detail.turnMinutes', {
+      minutes: Math.floor(total / 60),
+      seconds: total % 60,
+    })
+  }
+  return t('detail.turnHours', {
+    hours: Math.floor(total / 3600),
+    minutes: Math.floor(total / 60) % 60,
+  })
+}
+
+/** The session's own lines: what a goal step opens to, how a turn ended,
+ *  which plan a /plan showed, and how a background task reported back. */
+export function useTranscriptWords(): TranscriptWords {
+  const t = usePwCodeTranslations('agents')
+  const tTranscript = usePwCodeTranslations('agentTranscript')
+  const format = useFormatter()
+  return useMemo(
+    () => ({
+      goalDetail: p =>
+        t('detail.goalDetail', {
+          condition: p.condition ?? '',
+          reason: p.reason ?? '',
+        }),
+      turnEnd: (te, verb, waiting) => {
+        if (waiting) {
+          return t('detail.turnEndWaiting', { count: te.pendingAgents ?? 0 })
+        }
+        const ended = DateTime.fromISO(te.endedAt)
+        // The time of day today, with the weekday within a week and the date before that.
+        const days = Math.floor(
+          DateTime.now().startOf('day').diff(ended.startOf('day'), 'days').days
+        )
+        const time = format.dateTime(ended.toJSDate(), {
+          hour: 'numeric',
+          minute: '2-digit',
+          ...(days > 0 ? { weekday: 'long' } : {}),
+          ...(days >= 7 ? { month: 'short', day: 'numeric' } : {}),
+        })
+        return t('detail.turnEnd', {
+          verb,
+          duration: turnDuration(t, te.durationMs),
+          time,
+        })
+      },
+      planAnswer: (path, opened) =>
+        opened ? t('detail.planOpened', { path }) : path,
+      deliveryLine: n => {
+        const name = sanitizeLabel(n.description) || n.id
+        if (n.interim) {
+          return t('detail.subagentMessage', { name })
+        }
+        if (n.shell) {
+          return n.exitCode
+            ? t('detail.commandFailed', { name, code: n.exitCode })
+            : t('detail.commandCompleted', { name })
+        }
+        const outcome = n.failed ? 'failed' : 'finished'
+        return n.elapsedMs
+          ? t('detail.agentEndedAfter', {
+              name,
+              outcome,
+              elapsed: turnDuration(t, n.elapsedMs),
+            })
+          : t('detail.agentEnded', { name, outcome })
+      },
+      allowDirectory: ({ path, subtree }) =>
+        subtree
+          ? tTranscript('transcript.allowDirectoryTree', { path })
+          : tTranscript('transcript.allowDirectoryOnly', { path }),
+    }),
+    [t, tTranscript, format]
+  )
+}

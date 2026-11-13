@@ -1,0 +1,194 @@
+import { nameToEmoji } from 'gemoji'
+import { isMachineDown, type PwCodeMachine } from './machine'
+import type { PwCodeTranslator } from './messages'
+import {
+  type PwCodePendingApprovals,
+  type PwCodeSession,
+  sessionKey,
+  waitsOnAnswer,
+} from './session'
+import type { PwCodeSessionStatus } from './types'
+
+type Translate = PwCodeTranslator<'agents'>
+
+/** How a prompt refers to an image sent with it: `[Image #1]`. */
+export const IMAGE_PLACEHOLDER = /\[Image #(\d+)\]/g
+
+// The machine lists a first prompt only once the model has answered it, so a
+// session started here shows what was sent until then.
+const sentPreviews = new Map<string, string>()
+const PREVIEW_MAX = 80
+
+/** Mirrors the machine's preview of a first prompt, so the label does not
+ *  change when the listed one arrives. */
+export function rememberSentPrompt(machine: string, id: string, text: string) {
+  const words = (text.replace(IMAGE_PLACEHOLDER, '').trim() || text)
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(' ')
+  if (words) {
+    sentPreviews.set(
+      sessionKey({ machineId: machine, id }),
+      words.length > PREVIEW_MAX ? `${words.slice(0, PREVIEW_MAX)}...` : words
+    )
+  }
+}
+
+/** The id is never a label: it is a timestamp the reader did not choose. */
+export function sessionLabel(
+  s: Pick<PwCodeSession, 'machineId' | 'id' | 'name' | 'autoName' | 'preview'>,
+  t: Translate
+): string {
+  const label =
+    s.name ||
+    s.autoName ||
+    s.preview ||
+    sentPreviews.get(sessionKey(s)) ||
+    t('sidebar.untitled')
+  return label.replace(/:([\w+-]+):/g, (match, name: string) => {
+    const key = name.toLowerCase()
+    return Object.hasOwn(nameToEmoji, key) ? (nameToEmoji[key] ?? match) : match
+  })
+}
+
+export function sessionStatusText(
+  s: {
+    status: PwCodeSessionStatus
+    liveHost?: string | undefined
+    approvals?: PwCodePendingApprovals
+  },
+  t: Translate
+): string {
+  if (s.status === 'awaiting_approval' && waitsOnAnswer(s.approvals)) {
+    return t('status.awaiting_answer')
+  }
+  return t(`status.${s.status}`, { host: s.liveHost ?? '' })
+}
+
+const DOWN_STATUSES = [
+  'no_daemon',
+  'no_agent',
+  'unreachable',
+  'unsupported_agent',
+] as const
+
+function isDownStatus(
+  status: string
+): status is (typeof DOWN_STATUSES)[number] {
+  return (DOWN_STATUSES as readonly string[]).includes(status)
+}
+
+/** A dropped machine outranks the session's own state. */
+export function sessionStateText(
+  s: Parameters<typeof sessionStatusText>[0],
+  machine: Pick<PwCodeMachine, 'status'> | undefined,
+  t: Translate
+): string {
+  if (!isMachineDown(machine)) {
+    return sessionStatusText(s, t)
+  }
+  // A status newer than this package reads as the machine not answering.
+  return t(
+    `machine.${isDownStatus(machine.status) ? machine.status : 'unreachable'}`
+  )
+}
+
+export function machineHint(
+  machine: Pick<PwCodeMachine, 'status' | 'error' | 'agentVersion'>,
+  t: Translate
+): { text: string; detail?: string } | null {
+  const detail = machine.error ? { detail: machine.error } : {}
+  switch (machine.status) {
+    case 'connected':
+      return null
+    case 'no_daemon':
+      return { text: t('machine.noDaemonHint'), ...detail }
+    case 'no_agent':
+      return { text: t('machine.noAgentHint'), ...detail }
+    case 'unsupported_agent':
+      return {
+        text: machine.agentVersion
+          ? t('machine.unsupportedHintVersion', {
+              version: machine.agentVersion,
+            })
+          : t('machine.unsupportedHint'),
+        ...detail,
+      }
+    default:
+      return { text: t('machine.unreachableHint'), ...detail }
+  }
+}
+
+export function composerState(args: {
+  unreachable: boolean
+  /** Anything sent to an archived session would attach it, which restores it. */
+  archived: boolean
+  machineName: string
+  /** How long ago the transcript was last read, already abbreviated. */
+  staleFor: string
+  status: PwCodeSessionStatus | null
+  liveHost: string | undefined
+  /** What the session is waiting on while it awaits approval. */
+  approvals?: PwCodePendingApprovals
+  /** The `!` command this client is running on the machine, if any. */
+  shellRun?: string | undefined
+  t: Translate
+}): { placeholder: string; hint: string; locked: boolean } {
+  const {
+    unreachable,
+    archived,
+    machineName,
+    staleFor,
+    status,
+    liveHost,
+    approvals,
+    shellRun,
+    t,
+  } = args
+  if (unreachable) {
+    return {
+      placeholder: t('detail.composerUnreachable', { machine: machineName }),
+      hint: t('detail.footerUnreachable', { when: staleFor }),
+      locked: true,
+    }
+  }
+  if (archived) {
+    return {
+      placeholder: t('detail.composerArchived'),
+      hint: t('detail.footerArchived'),
+      locked: true,
+    }
+  }
+  if (status === 'live_elsewhere') {
+    return {
+      placeholder: t('detail.composerLiveElsewhere', { host: liveHost ?? '' }),
+      hint: t('detail.footerLiveElsewhere'),
+      locked: true,
+    }
+  }
+  if (status === 'awaiting_approval') {
+    const answer = waitsOnAnswer(approvals)
+    return {
+      placeholder: t(
+        answer ? 'detail.composerAwaitingAnswer' : 'detail.composerAwaiting'
+      ),
+      hint: t(answer ? 'detail.footerAwaitingAnswer' : 'detail.footerAwaiting'),
+      locked: true,
+    }
+  }
+  // The machine would refuse a second command while this one runs.
+  if (shellRun) {
+    return {
+      placeholder: t('detail.composerShellRunning'),
+      hint: t('detail.footerShellRunning', { command: shellRun }),
+      locked: true,
+    }
+  }
+  // A composer that works needs no caption; the hints left are the reasons one
+  // is locked.
+  return {
+    placeholder: t('detail.composerPlaceholder'),
+    hint: '',
+    locked: false,
+  }
+}

@@ -3,12 +3,12 @@ import { renderHook } from '@testing-library/react'
 import { DateTime } from 'luxon'
 import type { ReactNode } from 'react'
 import { IntlProvider } from 'use-intl'
-import en from '../../../../locales/en'
-import ja from '../../../../locales/ja/agents.json'
-import { useTranscriptWords } from './-transcriptNotices'
+import en from '../locales/en/agents.json'
+import ja from '../locales/ja/agents.json'
+import { useTranscriptWords } from './notices'
 
 function wordsIn(locale: 'en' | 'ja') {
-  const messages = { agents: locale === 'en' ? en.agents : ja }
+  const messages = { agents: locale === 'en' ? en : ja }
   const wrapper = ({ children }: { children: ReactNode }) => (
     <IntlProvider
       locale={locale}

@@ -16,8 +16,10 @@ moves here only when it runs the same in every host:
 
 - The host owns the fetch and the socket. Nothing here imports an API client,
   opens a WebSocket, or knows how a host signs its requests; it takes callbacks.
-- No router, translations or user preferences. Text a person reads comes in
-  from the host, as `TranscriptWords` and `GoalNotice` do.
+- No router or user preferences. Text a person reads comes from the
+  package's own catalogs in `locales/`, through use-intl, so every host words
+  a session alike; a host that formats it with something this package cannot
+  import, as `GoalNotice` does, passes it in.
 - Nothing that needs a DOM. A native app imports this package, so from
   `@parallelworks/ui` it takes only `@parallelworks/ui/ai/headless`; the other
   entries reach React components. Lint refuses them in the source, and
@@ -32,6 +34,20 @@ change this package with it. `@parallelworks/ui/ai`'s agent rendering
 reproduces pw code's TUI: `cmd/cli/cmd/code/tui`'s `toolfmt.go`, `diff.go`,
 `fs_app.go` and `shared.go`, and `cmd/cli/cmd/code/compact.go`, are its spec.
 
+## Messages
+
+`locales/<lang>/<namespace>.json` holds the messages, one file per namespace,
+in every language the package lists in `pwCodeLocales`. Change a key in every
+language, not just English. A new namespace needs a file in each language and
+a line in each `src/locales/<lang>.ts`; `pnpm locales:index` regenerates
+`locales/en/index.ts`, which `pnpm validate-locales` checks along with the
+keys, ICU syntax and arguments of every language. `pnpm find-dead-locale-keys`
+looks for keys neither this package nor the web app reads.
+
+Keys are type-checked from the English catalogs: take a translator with
+`usePwCodeTranslations`, or type one passed in as `PwCodeTranslator`. The
+package never declares use-intl's `AppConfig`, which belongs to each host.
+
 ## Development
 
 The monorepo consumes the package directly from `src/`.
@@ -39,6 +55,7 @@ The monorepo consumes the package directly from `src/`.
 ```bash
 pnpm -F @parallelworks/code test
 pnpm -F @parallelworks/code check-types
+pnpm -F @parallelworks/code validate-locales
 pnpm -F @parallelworks/code build
 ```
 

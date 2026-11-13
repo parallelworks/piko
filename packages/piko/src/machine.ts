@@ -7,6 +7,10 @@ export interface PwCodeMachine {
   kind: string
   /** `connected`, or why the machine cannot be reached. */
   status: string
+  /** What reaching the machine failed with, in its own words. */
+  error?: string | undefined
+  /** The version of the pw agent the machine runs. */
+  agentVersion?: string | undefined
   owner?: string | undefined
   hostname?: string | undefined
   daemonId?: string | undefined

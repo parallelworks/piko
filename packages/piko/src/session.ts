@@ -13,6 +13,12 @@ export interface PwCodeSession {
   machineId: string
   id: string
   status: PwCodeSessionStatus
+  /** The name the reader gave the session. */
+  name?: string | undefined
+  /** The name the session gave itself. */
+  autoName?: string | undefined
+  /** The start of its first prompt, once the model has answered it. */
+  preview?: string | undefined
   /** The host whose client holds the session, while one does. */
   liveHost?: string | undefined
   archivedAt?: string | undefined

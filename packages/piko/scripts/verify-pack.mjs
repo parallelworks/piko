@@ -33,15 +33,23 @@ const run = (cmd, args, cwd) =>
 
 // npm force-includes README* and LICENSE* whatever `files` says, so a
 // contributor-facing doc left in the package root reaches consumers.
-const SHIPPED_PATHS = new Set(['dist', 'LICENSE', 'package.json', 'README.md'])
+const SHIPPED_PATHS = new Set([
+  'dist',
+  'locales',
+  'LICENSE',
+  'package.json',
+  'README.md',
+])
 
 // A native app bundles this package, and its bundler keeps everything an
 // import reaches: any other entry of @parallelworks/ui brings React components
 // and their browser-only dependencies with it, and in a declaration it brings
-// their types.
+// their types. use-intl renders no DOM, and gemoji is data.
 const ALLOWED_IMPORTS = new Set([
   'react',
   'luxon',
+  'use-intl',
+  'gemoji',
   '@parallelworks/ui/ai/headless',
 ])
 
@@ -88,6 +96,16 @@ try {
   if (tests.length) {
     throw new Error(`tarball ships tests: ${tests.join(', ')}`)
   }
+  const catalogs = entries.filter(entry => entry.startsWith('locales/'))
+  const notCatalogs = catalogs.filter(entry => !/\.json$/.test(entry))
+  if (notCatalogs.length) {
+    throw new Error(
+      `tarball ships non-catalog locales: ${notCatalogs.join(', ')}`
+    )
+  }
+  if (!catalogs.includes('locales/en/agents.json')) {
+    throw new Error('tarball ships no locales/en/agents.json')
+  }
 
   console.log('• checking types resolution (arethetypeswrong)')
   console.log(
@@ -111,6 +129,7 @@ try {
           '@parallelworks/ui': pkg.devDependencies['@parallelworks/ui'],
           react: pkg.devDependencies.react,
           'react-dom': pkg.devDependencies['react-dom'],
+          'use-intl': pkg.devDependencies['use-intl'],
           '@types/react': pkg.devDependencies['@types/react'],
           // Matches the compiler the repo builds with, so the consumer check
           // exercises the same resolution behaviour as our own type checks.
@@ -156,6 +175,8 @@ try {
     path.join(fixture, 'smoke.mjs'),
     [
       "import * as code from '@parallelworks/code'",
+      "import agents from '@parallelworks/code/locales/es/agents.json' with { type: 'json' }",
+      "import { createTranslator } from 'use-intl'",
       'const need = key => {',
       '  if (!(key in code)) throw new Error(`missing export ${key}`)',
       '}',
@@ -174,7 +195,20 @@ try {
       "if (code.sessionStatusVariant('awaiting_approval') !== 'warning') {",
       "  throw new Error('sessionStatusVariant misbehaves')",
       '}',
-      "console.log('entrypoint imports and a stream event reduces')",
+      'for (const locale of code.pwCodeLocales) {',
+      '  const messages = await code.loadPwCodeMessages(locale)',
+      '  for (const namespace of code.pwCodeNamespaces) {',
+      '    if (!messages[namespace]) throw new Error(`${locale} has no ${namespace}`)',
+      '  }',
+      '}',
+      "const es = await code.loadPwCodeMessages('es')",
+      "if (es.agents.status.idle !== agents.status.idle) throw new Error('the shipped catalog and the bundled messages differ')",
+      "const t = createTranslator({ locale: 'es', messages: es, namespace: 'agents' })",
+      "const status = code.sessionStatusText({ status: 'live_elsewhere', liveHost: 'hpc-01' }, t)",
+      "if (status !== agents.status.live_elsewhere.replace('{host}', 'hpc-01')) {",
+      '  throw new Error(`sessionStatusText reads ${status}`)',
+      '}',
+      "console.log('entrypoint imports, a stream event reduces and a session is worded in Spanish')",
     ].join('\n')
   )
   console.log(`  ${run('node', ['smoke.mjs'], fixture).trim()}`)
@@ -183,8 +217,15 @@ try {
   writeFileSync(
     path.join(fixture, 'consumer.ts'),
     [
-      "import { applyStreamEvent, initialTranscript, pendingMessages, usePwCodeTranscript } from '@parallelworks/code'",
-      "import type { PwCodeSessionDetail, PwCodeStreamEvent, StreamEffect, TranscriptState } from '@parallelworks/code'",
+      "import { applyStreamEvent, initialTranscript, loadPwCodeMessages, pendingMessages, sessionLabel, usePwCodeTranscript, usePwCodeTranslations } from '@parallelworks/code'",
+      "import type { PwCodeMessages, PwCodeSessionDetail, PwCodeStreamEvent, PwCodeTranslator, StreamEffect, TranscriptState } from '@parallelworks/code'",
+      "import { createTranslator } from 'use-intl'",
+      'export const messages: Promise<PwCodeMessages> = loadPwCodeMessages("en")',
+      "export const label = (m: PwCodeMessages) => sessionLabel({ machineId: 'm', id: 's' }, createTranslator({ locale: 'en', messages: m, namespace: 'agents' }))",
+      "export const untitled = (t: PwCodeTranslator<'agents'>): string => t('sidebar.untitled')",
+      'export const translations = usePwCodeTranslations',
+      '// @ts-expect-error a key the catalogs do not have',
+      "export const missing = (t: PwCodeTranslator<'agents'>): string => t('sidebar.nope')",
       "const detail: PwCodeSessionDetail = { status: 'idle', history: [], lastSeq: 0 }",
       'export const seeded: TranscriptState = initialTranscript(detail)',
       "const frame: PwCodeStreamEvent = { seq: 1, type: 'chunk', content: 'hi' }",
