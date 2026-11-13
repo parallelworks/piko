@@ -60,6 +60,16 @@ func (s *stubSessions) ArchiveSession(id string) error {
 	return nil
 }
 
+func (s *stubSessions) UnarchiveSession(id string) error {
+	s.actions = append(s.actions, "restore "+id)
+	for i := range s.sessions {
+		if s.sessions[i].Id == id {
+			s.sessions[i].Archived = false
+		}
+	}
+	return nil
+}
+
 func (s *stubSessions) PinSession(id string, pinned bool) error {
 	s.actions = append(s.actions, fmt.Sprintf("pin %s %v", id, pinned))
 	for i := range s.sessions {

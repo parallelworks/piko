@@ -36,10 +36,10 @@ var Cmd = &cobra.Command{
 
 		The default interactive mode opens the agent command center: sessions
 		grouped by project and filtered by status (needs you, working, ready,
-		inactive), with a details pane showing each one's last message. From
-		it you can open, start, fork, rename, pin, stop, archive, hide, or
-		delete sessions, or start one in a new git worktree; press ? for the
-		keys.
+		inactive, archived), with a details pane showing each one's last
+		message. From it you can open, start, fork, rename, pin, stop, archive,
+		restore, hide, or delete sessions, or start one in a new git worktree;
+		press ? for the keys.
 		Inside pw code, press ← at an empty prompt or run /agents to open it.
 		It downgrades to the text listing when stdout is not a terminal.
 

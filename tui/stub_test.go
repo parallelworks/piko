@@ -534,6 +534,7 @@ func (s *stubAgent) RestoreSession() error {
 	s.centerActions = append(s.centerActions, "restore")
 	return s.restoreErr
 }
+func (s *stubAgent) UnarchiveSession(string) error     { return nil }
 func (s *stubAgent) PinSession(string, bool) error     { return nil }
 func (s *stubAgent) AgentsKeymap() map[string][]string { return s.agentsKeymap }
 func (s *stubAgent) WatchSessions() (<-chan SessionsChange, func(), error) {

@@ -323,9 +323,11 @@ type SessionService interface {
 	// StopSession interrupts a session's turn and pauses its goal; an unloaded
 	// session has nothing to stop.
 	StopSession(id string) error
-	// ArchiveSession stops a session's work and drops it from the agents
-	// list; opening it again restores it.
+	// ArchiveSession stops a session's work and lists it as archived; opening
+	// it again restores it.
 	ArchiveSession(id string) error
+	// UnarchiveSession restores an archived session without opening it.
+	UnarchiveSession(id string) error
 	PinSession(id string, pinned bool) error
 	// DeleteSavedSession deletes a session, and with worktreeRoot set the worktree there that SessionWorktree reported
 	// it could remove.

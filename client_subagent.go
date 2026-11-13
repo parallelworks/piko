@@ -223,6 +223,7 @@ func (c *childRunner) SessionHistory(id string) ([]serverapi.HistoryItem, error)
 func (c *childRunner) AgentSessions() ([]tui.SessionInfo, error) { return c.root.AgentSessions() }
 func (c *childRunner) StopSession(id string) error               { return c.root.StopSession(id) }
 func (c *childRunner) ArchiveSession(id string) error            { return c.root.ArchiveSession(id) }
+func (c *childRunner) UnarchiveSession(id string) error          { return c.root.UnarchiveSession(id) }
 func (c *childRunner) RestoreSession() error                     { return c.root.RestoreSession() }
 func (c *childRunner) PinSession(id string, pinned bool) error {
 	return c.root.PinSession(id, pinned)

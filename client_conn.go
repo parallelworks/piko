@@ -708,6 +708,10 @@ func (c *daemonConn) archiveSession(ctx context.Context, id string) error {
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/archive", nil, nil)
 }
 
+func (c *daemonConn) unarchiveSession(ctx context.Context, id string) error {
+	return c.call(ctx, http.MethodDelete, "/v1/sessions/"+url.PathEscape(id)+"/archive", nil, nil)
+}
+
 func (c *daemonConn) pinSession(ctx context.Context, id string, pinned bool) error {
 	method := http.MethodDelete
 	if pinned {

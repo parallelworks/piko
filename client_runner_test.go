@@ -212,7 +212,7 @@ func TestClientRunnerHearsItsSessionArchivedAndRestoresIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaitUI[tui.SessionArchivedMsg](t, runner)
-	if err := newDaemonConn(rig.dial).call(t.Context(), http.MethodDelete, "/v1/sessions/"+id+"/archive", nil, nil); err != nil {
+	if err := newDaemonConn(rig.dial).unarchiveSession(t.Context(), id); err != nil {
 		t.Fatalf("restore elsewhere: %v", err)
 	}
 	if got := awaitUI[tui.SessionRestoredMsg](t, runner); got.Session != id {
