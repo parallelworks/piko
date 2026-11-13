@@ -1,37 +1,92 @@
 # @parallelworks/code
 
-What every client that shows pw code sessions shares. The web app's `/code`
-pages use it today; it lives outside `packages/web` so the mobile app and
-ACTIVATE Studio can take the same code instead of keeping a copy.
+Shared client logic for pw code sessions on Parallel Works ACTIVATE: what a
+session's daemon sends, and the transcript its
+history and live event stream reduce to. Every app that shows a session uses
+the same code, so a session reads the same in each.
 
-It holds:
+It draws nothing and makes no requests. The host fetches the session, holds
+the socket and renders the messages; this package turns the one into the
+other.
 
-- the wire a pw code daemon serves, as far as a client reads it (the `PwCode…`
-  types);
-- the transcript: the pure reducers that turn a session's replayed history and
-  live event stream into the messages and parts `@parallelworks/ui/ai` draws,
-  and `usePwCodeTranscript`, the React state they reduce into;
-- the URLs a session's images are served from.
+```bash
+pnpm add @parallelworks/code @parallelworks/ui react
+```
 
-## What belongs here
+`@parallelworks/ui` and `react` are peer dependencies. Only
+`@parallelworks/ui/ai/headless` is imported from the ui package, for the
+message and part types and the reducers that build them.
 
-Code moves here only when it runs the same in every host:
+## What is in it
 
-- The host owns the fetch and the socket. Nothing here imports an API client,
-  opens a WebSocket, or knows how a host signs its requests; it takes callbacks.
-- No router, translations or user preferences. Text a person reads comes in
-  from the host, as `TranscriptWords` and `GoalNotice` do.
-- Nothing that needs a DOM. A native app imports this package, so from
-  `@parallelworks/ui` it takes only `@parallelworks/ui/ai/headless`; the other
-  entries reach React components, and lint refuses them here.
-- A host that generates its API types asserts that they extend the wire types
-  here, as `packages/web/routes/_main/_ai/code/-agentsApi.test.ts` does, so a
-  change to the daemon's wire fails type-checking in every host.
+- The wire types (`PwCodeSessionDetail`, `PwCodeStreamEvent`,
+  `PwCodeApprovalRequest`, ...): a session's replayed history, its event
+  frames and the answers it accepts. A host that generates its API types can
+  assert they extend these.
+- The transcript reducers, which are pure functions: `initialTranscript` seeds
+  a `TranscriptState` from a fetched session, `applyStreamEvent` applies one
+  event frame to it, and `historyToMessages` maps replayed history alone.
+- `usePwCodeTranscript`, the React state those reduce into, with sending,
+  steering a running turn, and taking back a queued message.
+- `approvalToPart` and `approvalAnswerBody`, between a session's approval
+  requests and the answer it accepts.
+- The paths a session's images are served from (`sessionImageUrl`,
+  `sessionGitHubImageUrl`).
 
-`cmd/cli/cmd/code` is the spec for the wire and for how a session is drawn, so
-change this package with it.
+## Using the hook
 
-## Not published yet
+```tsx
+import {
+  pendingMessages,
+  turnRunning,
+  usePwCodeTranscript,
+} from '@parallelworks/code'
 
-The package is private: the web app imports its source through the workspace,
-and nothing is built or released from here.
+function useSession(sessionId: string) {
+  // The host's own fetch of the session: its status, history and last seq.
+  const { detail, refetch } = useSessionDetail(sessionId)
+  const { transcript, onEvent, cursor, sendMessage } = usePwCodeTranscript({
+    sessionId,
+    detail,
+    // Resolves to { turnId, queued } once accepted, or { error } to show.
+    send: (text, pastes, images) =>
+      postMessage(sessionId, text, pastes, images),
+    onEffect: effect => {
+      // What a frame asks of the host: 'refetch', 'cleared', 'state' or 'notice'.
+      if (effect.type === 'refetch') {
+        refetch()
+      }
+    },
+  })
+  // The host's own socket: it reconnects from cursor(), the last seq applied.
+  useSessionEvents(sessionId, cursor, onEvent)
+
+  return {
+    messages: transcript?.messages ?? [],
+    streaming: transcript?.streaming ?? null,
+    queued: transcript ? pendingMessages(transcript) : [],
+    running: turnRunning(transcript),
+    sendMessage,
+  }
+}
+```
+
+`steer` hands text to the turn that is running and `withdraw` takes a queued
+message back; without them every message sent during a turn waits for it to
+end. `goalNotice`, `compactionNotice`, `recapNotice` and `words` supply the
+transcript's own lines in the reader's language, and `imageUrl` turns an
+image's `ref` into the URL the host serves it from.
+
+On the web, `SessionView` from `@parallelworks/ui/ai` draws these messages. A
+host with its own components renders `ChatMessage` and its parts itself.
+
+## No DOM
+
+The build imports `react`, `luxon` and `@parallelworks/ui/ai/headless`, and
+nothing else, so it loads where there is no DOM: a React Native bundle, a
+server, a test. The reducers need no React at all.
+
+## Versions
+
+The wire types follow the pw code daemon. Before 1.0 a minor release can
+change them.

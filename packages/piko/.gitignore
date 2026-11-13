@@ -1,0 +1,3 @@
+dist/
+# publint and `pnpm pack` leave a tarball here
+*.tgz

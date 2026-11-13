@@ -1,33 +1,60 @@
 {
   "name": "@parallelworks/code",
-  "version": "0.0.0",
-  "private": true,
-  "description": "What every client of pw code sessions shares: the daemon's wire types and the transcript its history and event stream make",
+  "version": "0.1.0",
+  "description": "Shared client logic for pw code sessions on Parallel Works ACTIVATE: the session wire types, and the transcript a session's history and event stream reduce to",
+  "license": "Apache-2.0",
+  "author": "Parallel Works <support@parallelworks.com>",
+  "homepage": "https://parallelworks.com/docs",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
   },
+  "files": [
+    "dist"
+  ],
   "scripts": {
+    "build": "vite build && pnpm build:types",
+    "build:types": "tsc -p tsconfig.build.json && node scripts/declaration-extensions.mjs",
+    "clean": "rm -rf dist",
     "check-types": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepublishOnly": "pnpm clean && pnpm build",
+    "lint:package": "publint --strict",
+    "verify:pack": "node scripts/verify-pack.mjs"
   },
   "dependencies": {
     "luxon": "^3.7.2"
   },
   "peerDependencies": {
-    "@parallelworks/ui": "^0.130.0",
+    "@parallelworks/ui": ">=0.130.0 <1",
     "react": "^19.0.0"
   },
   "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
     "@parallelworks/ui": "^0.130.0",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@types/luxon": "^3.7.6",
+    "@types/node": "^26.6.6",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "jsdom": "^26.1.0",
+    "publint": "^0.3.25",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.5",
     "vitest": "^5.0.5"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      }
+    }
   }
 }

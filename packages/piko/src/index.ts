@@ -1,7 +1,3 @@
-// @parallelworks/ui/ai's agent rendering (agent/toolfmt, diff, transcript,
-// classifier and ActivityLine) reproduces pw code's TUI: cmd/cli/cmd/code/tui
-// toolfmt.go, diff.go, fs_app.go and shared.go, and cmd/cli/cmd/code/compact.go
-// are the spec, so change them together.
 export type {
   PwCodeAddedDirectory,
   PwCodeAllowedDirectory,

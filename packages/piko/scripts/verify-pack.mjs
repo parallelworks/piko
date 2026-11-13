@@ -1,0 +1,233 @@
+#!/usr/bin/env node
+// Verifies the artifact a consumer actually receives.
+//
+// Unit tests run against src, so they cannot catch a broken exports map, a
+// missing runtime dependency, or emitted specifiers Node can't resolve. This
+// builds dist (pnpm pack runs no scripts), packs the package, runs
+// arethetypeswrong over the tarball, then installs it into a throwaway fixture
+// and both imports it under Node ESM and typechecks a consumer file under
+// `moduleResolution: nodenext`.
+//
+// Packing MUST go through `pnpm pack`: the dist-facing `exports` map lives in
+// `publishConfig`, and substituting those fields is a pnpm feature.
+import { execFileSync } from 'node:child_process'
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const pkg = JSON.parse(readFileSync(path.join(pkgDir, 'package.json'), 'utf8'))
+const run = (cmd, args, cwd) =>
+  execFileSync(cmd, args, {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+
+// npm force-includes README* and LICENSE* whatever `files` says, so a
+// contributor-facing doc left in the package root reaches consumers.
+const SHIPPED_PATHS = new Set(['dist', 'LICENSE', 'package.json', 'README.md'])
+
+// A native app bundles this package, and its bundler keeps everything an
+// import reaches: any other entry of @parallelworks/ui brings React components
+// and their browser-only dependencies with it, and in a declaration it brings
+// their types.
+const ALLOWED_IMPORTS = new Set([
+  'react',
+  'luxon',
+  '@parallelworks/ui/ai/headless',
+])
+
+function sources(dir) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+    const p = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      return sources(p)
+    }
+    return /\.(js|d\.ts)$/.test(entry.name) ? [p] : []
+  })
+}
+
+const fixture = mkdtempSync(path.join(tmpdir(), 'code-pack-'))
+let failed = false
+
+try {
+  console.log('• building dist (pnpm pack runs no scripts)')
+  run('pnpm', ['clean'], pkgDir)
+  run('pnpm', ['build'], pkgDir)
+
+  console.log('• packing with pnpm (applies publishConfig)')
+  run('pnpm', ['pack', '--pack-destination', fixture], pkgDir)
+  const tarball = readdirSync(fixture).find(f => f.endsWith('.tgz'))
+  if (!tarball) {
+    throw new Error('pnpm pack produced no tarball')
+  }
+  const tarballPath = path.join(fixture, tarball)
+
+  console.log('• asserting the tarball ships only the allowlisted paths')
+  const entries = run('tar', ['-tzf', tarballPath], fixture)
+    .split('\n')
+    .map(entry => entry.replace(/^package\//, ''))
+    .filter(Boolean)
+  const unexpected = [
+    ...new Set(entries.map(entry => entry.split('/')[0])),
+  ].filter(entry => !SHIPPED_PATHS.has(entry))
+  if (unexpected.length) {
+    throw new Error(
+      `tarball ships unexpected paths: ${unexpected.sort().join(', ')}`
+    )
+  }
+  const tests = entries.filter(entry => /\.test\./.test(entry))
+  if (tests.length) {
+    throw new Error(`tarball ships tests: ${tests.join(', ')}`)
+  }
+
+  console.log('• checking types resolution (arethetypeswrong)')
+  console.log(
+    run('attw', [tarballPath, '--profile', 'esm-only'], pkgDir)
+      .trimEnd()
+      .split('\n')
+      .map(l => `  ${l}`)
+      .join('\n')
+  )
+
+  writeFileSync(
+    path.join(fixture, 'package.json'),
+    JSON.stringify(
+      {
+        name: 'code-pack-fixture',
+        private: true,
+        type: 'module',
+        dependencies: {
+          '@parallelworks/code': `file:./${tarball}`,
+          // Peers, at the versions the package is developed against.
+          '@parallelworks/ui': pkg.devDependencies['@parallelworks/ui'],
+          react: pkg.devDependencies.react,
+          'react-dom': pkg.devDependencies['react-dom'],
+          '@types/react': pkg.devDependencies['@types/react'],
+          // Matches the compiler the repo builds with, so the consumer check
+          // exercises the same resolution behaviour as our own type checks.
+          typescript: '7.0.2',
+        },
+      },
+      null,
+      2
+    )
+  )
+
+  console.log(
+    '• installing the tarball into a fixture (npm, as a consumer would)'
+  )
+  run(
+    'npm',
+    ['install', '--no-audit', '--no-fund', '--loglevel', 'error'],
+    fixture
+  )
+
+  console.log('• asserting the build imports nothing that needs a DOM')
+  const dist = path.join(fixture, 'node_modules/@parallelworks/code/dist')
+  for (const file of sources(dist)) {
+    const source = readFileSync(file, 'utf8')
+    const specifiers = [
+      /^\s*import\s*(?:[^'"]*?\bfrom\s*)?["']([^"']+)["']/gm,
+      /^\s*export\s*(?:\*|\{[^}]*\})\s*from\s*["']([^"']+)["']/gm,
+      /\bimport\(\s*["']([^"']+)["']\s*\)/g,
+    ].flatMap(statement =>
+      [...source.matchAll(statement)].map(([, spec]) => spec)
+    )
+    for (const spec of specifiers) {
+      if (!spec.startsWith('.') && !ALLOWED_IMPORTS.has(spec)) {
+        throw new Error(
+          `dist/${path.relative(dist, file)} imports ${spec}; only ${[...ALLOWED_IMPORTS].join(', ')} are allowed`
+        )
+      }
+    }
+  }
+
+  console.log('• importing the entrypoint under Node ESM')
+  writeFileSync(
+    path.join(fixture, 'smoke.mjs'),
+    [
+      "import * as code from '@parallelworks/code'",
+      'const need = key => {',
+      '  if (!(key in code)) throw new Error(`missing export ${key}`)',
+      '}',
+      "need('usePwCodeTranscript')",
+      "need('initialTranscript')",
+      "need('applyStreamEvent')",
+      "need('historyToMessages')",
+      "need('approvalAnswerBody')",
+      "need('sessionImageUrl')",
+      "need('sessionStatusVariant')",
+      "const idle = code.initialTranscript({ status: 'idle', history: [], lastSeq: 0 })",
+      "const { state } = code.applyStreamEvent(idle, { seq: 1, type: 'chunk', content: 'hello' })",
+      "if (state.cursor !== 1 || state.streaming?.parts?.[0]?.text !== 'hello') {",
+      "  throw new Error('applyStreamEvent misbehaves')",
+      '}',
+      "if (code.sessionStatusVariant('awaiting_approval') !== 'warning') {",
+      "  throw new Error('sessionStatusVariant misbehaves')",
+      '}',
+      "console.log('entrypoint imports and a stream event reduces')",
+    ].join('\n')
+  )
+  console.log(`  ${run('node', ['smoke.mjs'], fixture).trim()}`)
+
+  console.log('• typechecking a consumer against the shipped .d.ts')
+  writeFileSync(
+    path.join(fixture, 'consumer.ts'),
+    [
+      "import { applyStreamEvent, initialTranscript, pendingMessages, usePwCodeTranscript } from '@parallelworks/code'",
+      "import type { PwCodeSessionDetail, PwCodeStreamEvent, StreamEffect, TranscriptState } from '@parallelworks/code'",
+      "const detail: PwCodeSessionDetail = { status: 'idle', history: [], lastSeq: 0 }",
+      'export const seeded: TranscriptState = initialTranscript(detail)',
+      "const frame: PwCodeStreamEvent = { seq: 1, type: 'chunk', content: 'hi' }",
+      'export const effects: StreamEffect[] = applyStreamEvent(seeded, frame).effects',
+      'export const waiting: string[] = pendingMessages(seeded).map(m => m.id)',
+      'export const hook = usePwCodeTranscript',
+    ].join('\n')
+  )
+  writeFileSync(
+    path.join(fixture, 'tsconfig.json'),
+    JSON.stringify(
+      {
+        compilerOptions: {
+          // nodenext is the strict case: it holds the package's exports map and
+          // emitted specifiers to Node's ESM resolution rules.
+          module: 'nodenext',
+          moduleResolution: 'nodenext',
+          target: 'es2022',
+          lib: ['dom', 'esnext'],
+          strict: true,
+          noEmit: true,
+        },
+        files: ['consumer.ts'],
+      },
+      null,
+      2
+    )
+  )
+  run(
+    path.join(fixture, 'node_modules/.bin/tsc'),
+    ['-p', 'tsconfig.json'],
+    fixture
+  )
+  console.log('  consumer typechecks under module: nodenext')
+
+  console.log('\n✓ the published tarball is consumable')
+} catch (err) {
+  failed = true
+  console.error('\n✗ pack verification failed\n')
+  const out = `${err.stdout ?? ''}${err.stderr ?? ''}`.trim()
+  console.error(out || err.message)
+} finally {
+  rmSync(fixture, { recursive: true, force: true })
+}
+
+process.exit(failed ? 1 : 0)
