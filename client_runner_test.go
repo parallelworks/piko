@@ -2,6 +2,7 @@ package code
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2247,7 +2248,7 @@ func webSessionIds(t *testing.T, rig *clientTestRig) []string {
 func TestPickerLaunchStartsItsSessionOnceTheWindowLeavesThePicker(t *testing.T) {
 	for name, spec := range map[string]sessionSpec{
 		"pw agents":  {resumePicker: true, agentCenter: true},
-		"pw code -r": {resumePicker: true, create: serverapi.CreateSessionRequest{Effort: "high"}},
+		"pw code -r": {resumePicker: true, create: serverapi.CreateSessionRequest{Effort: "max"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rig := newClientTestRig(t)
@@ -2274,8 +2275,8 @@ func TestPickerLaunchStartsItsSessionOnceTheWindowLeavesThePicker(t *testing.T) 
 			if rig.server.get(id) == nil || runner.Model() != "o:p/m" || runner.startedSession() != id {
 				t.Fatalf("session %q on model %q, remembered as %q; want one live session on the saved model", id, runner.Model(), runner.startedSession())
 			}
-			if got := rig.server.get(id).agent.Effort(); got != spec.create.Effort {
-				t.Errorf("effort = %q, want the %q the launch was given", got, spec.create.Effort)
+			if got, want := rig.server.get(id).agent.Effort(), cmp.Or(spec.create.Effort, serverapi.DefaultEffort); got != want {
+				t.Errorf("effort = %q, want %q: the level the launch was given, else the default", got, want)
 			}
 			testwait.Within(t, 5*time.Second, "the web to list the session the window is now in", func() bool {
 				return slices.Equal(webSessionIds(t, rig), []string{id})

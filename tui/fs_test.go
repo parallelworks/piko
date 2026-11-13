@@ -2674,8 +2674,14 @@ func TestFSShiftArrowsStepEffort(t *testing.T) {
 		t.Errorf("a saved level noted on the mode line: %q", m.keyNote)
 	}
 
+	// A level the model lacks is still a stop, which the model runs as its nearest.
 	m, _ = pressFS(t, m, shiftUp)
-	if stub.effort != "high" || m.keyNote != "Effort already at high" {
+	if stub.effort != "xhigh" || m.keyNote != "" {
+		t.Errorf("shift+↑ past the model's top level: effort %q, note %q", stub.effort, m.keyNote)
+	}
+
+	m, _ = pressFS(t, m, shiftUp, shiftUp)
+	if stub.effort != "max" || m.keyNote != "Effort already at max" {
 		t.Errorf("shift+↑ at the top: effort %q, note %q", stub.effort, m.keyNote)
 	}
 
@@ -2686,7 +2692,7 @@ func TestFSShiftArrowsStepEffort(t *testing.T) {
 
 	m = beginTurn(t, m, "refactor the parser")
 	m, _ = pressFS(t, m, shiftDown, shiftDown, shiftDown)
-	if stub.effort != "" || m.keyNote != "" {
+	if stub.effort != "medium" || m.keyNote != "" {
 		t.Errorf("shift+↓ three times mid-turn: effort %q, note %q", stub.effort, m.keyNote)
 	}
 }
@@ -2694,7 +2700,7 @@ func TestFSShiftArrowsStepEffort(t *testing.T) {
 // A note on the mode line clears itself, and a key that says the same again outlives the earlier timer.
 func TestFSKeyNoteClearsItself(t *testing.T) {
 	shiftUp := tea.KeyPressMsg{Code: tea.KeyUp, Mod: tea.ModShift}
-	stub := &stubAgent{mode: "accept-edits", effort: "high", supportedEfforts: []string{"low", "medium", "high"}}
+	stub := &stubAgent{mode: "accept-edits", effort: "max"}
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 100, 24)
 
 	m, _ = pressFS(t, m, shiftUp)
@@ -2702,7 +2708,7 @@ func TestFSKeyNoteClearsItself(t *testing.T) {
 	m, _ = pressFS(t, m, shiftUp)
 	next, _ := m.Update(keyNoteExpiredMsg{gen: first})
 	m = next.(FSModel)
-	if m.keyNote != "Effort already at high" {
+	if m.keyNote != "Effort already at max" {
 		t.Fatalf("the first press's timer cleared the second's note: %q", m.keyNote)
 	}
 	next, _ = m.Update(keyNoteExpiredMsg{gen: m.keyNoteGen})

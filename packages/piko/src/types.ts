@@ -150,7 +150,7 @@ export interface PwCodeSessionState {
   model: string
   /** The names to show in place of model IDs; an ID it leaves out has none. */
   modelNames?: Record<string, string>
-  /** Empty for the model's own default. */
+  /** A level on pw code's scale; empty from a daemon that predates it. */
   effort?: string
   allocation?: string
   permissionMode?: string

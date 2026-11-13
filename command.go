@@ -160,7 +160,7 @@ func init() {
 	Cmd.Flags().StringVarP(&flagModel, "model", "m", "", "Model ID, e.g. alice:openai/gpt-5.2 or org:openai/gpt-5.2 (run 'pw ai models ls' to list)")
 	Cmd.Flags().StringVar(&flagAccount, "account", "", "Local Claude Code account profile for a new session")
 	Cmd.Flags().StringVar(&flagBackend, "backend", "", "Session backend: native (default; ACTIVATE or locally configured inference servers) or claude-code (uses a local Claude subscription login)")
-	Cmd.Flags().StringVar(&flagEffort, "effort", "", "Reasoning effort: default, none, minimal, low, medium, high, xhigh, or max (support varies by model)")
+	Cmd.Flags().StringVar(&flagEffort, "effort", "", "Reasoning effort: low, medium, high, xhigh, or max; a model runs it at the nearest level it takes (default high)")
 	Cmd.Flags().StringVar(&flagAllocation, "allocation", "", "Budget allocation name (required for org provider models)")
 	Cmd.Flags().StringVarP(&flagPrompt, "prompt", "p", "", "Run one prompt non-interactively and exit; approvals are denied (in auto mode, the auto-reviewer answers them), and the saved model and allocation apply when none is given")
 	Cmd.Flags().StringVarP(&flagWorkspace, "workspace", "w", "", "Workspace root directory (default: current directory)")
@@ -451,7 +451,7 @@ func run(cmd *cobra.Command, args []string) error {
 	if flagEffort != "" {
 		level, ok := serverapi.ParseEffort(flagEffort)
 		if !ok {
-			return fmt.Errorf("invalid effort %q; expected one of: default, none, minimal, low, medium, high, xhigh, max", flagEffort)
+			return fmt.Errorf("invalid effort %q; expected one of: %s", flagEffort, strings.Join(serverapi.EffortLevels(), ", "))
 		}
 		flagEffort = level
 	}

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -35,7 +36,7 @@ func TestParseSkillExecutionFrontmatter(t *testing.T) {
 		{name: "other context values are refused", fields: "context: inline\n", invalid: `"context" must be "fork"`},
 		{name: "empty context is refused", fields: "context: \"\"\n", invalid: `"context" must be "fork"`},
 		{name: "unknown effort is refused", fields: "effort: turbo\n", invalid: `"effort" must be one of`},
-		{name: "default is not an effort", fields: "effort: default\n", invalid: `"effort" must be one of`},
+		{name: "an older name runs as the level it became", fields: "effort: minimal\n", want: Skill{Effort: "low"}},
 		{name: "background must be a boolean", fields: "context: fork\nbackground: \"no\"\n", invalid: `"background" must be a boolean`},
 	}
 	for _, tc := range cases {
@@ -56,25 +57,6 @@ func TestParseSkillExecutionFrontmatter(t *testing.T) {
 					got.Fork, got.Agent, got.ForegroundFork, got.Model, got.Effort, tc.want)
 			}
 		})
-	}
-}
-
-func TestNearestSupportedEffort(t *testing.T) {
-	cases := []struct {
-		level     string
-		supported []string
-		want      string
-	}{
-		{"xhigh", nil, "xhigh"},
-		{"high", []string{"low", "medium", "high"}, "high"},
-		{"max", []string{"low", "medium", "high"}, "high"},
-		{"xhigh", []string{"low", "high", "max"}, "high"},
-		{"low", []string{"high", "max"}, "high"},
-	}
-	for _, tc := range cases {
-		if got := nearestSupportedEffort(tc.level, tc.supported); got != tc.want {
-			t.Errorf("nearestSupportedEffort(%q, %v) = %q, want %q", tc.level, tc.supported, got, tc.want)
-		}
 	}
 }
 
@@ -219,8 +201,8 @@ func TestForkedSkillRunsAsAFreshSubagent(t *testing.T) {
 	if _, err := agent.RunTurn(t.Context(), prompt); err != nil {
 		t.Fatal(err)
 	}
-	if got := requests()[3]; got.Effort != "" || !strings.Contains(got.text(), "is untrusted") {
-		t.Errorf("untrusted fork request effort=%q text=%q, want no effort and the untrusted notice", got.Effort, got.text())
+	if got := requests()[3]; got.Effort != agent.Effort() || !strings.Contains(got.text(), "is untrusted") {
+		t.Errorf("untrusted fork request effort=%q text=%q, want the session's effort and the untrusted notice", got.Effort, got.text())
 	}
 }
 
@@ -298,10 +280,10 @@ func TestSkillEffortLastsForTheInvokingTurn(t *testing.T) {
 	if got[0].Effort != "xhigh" {
 		t.Errorf("invoking turn effort = %q, want the skill's xhigh", got[0].Effort)
 	}
-	if got[1].Effort != "" {
-		t.Errorf("next turn effort = %q, want the session's (none)", got[1].Effort)
+	if got[1].Effort != serverapi.DefaultEffort {
+		t.Errorf("next turn effort = %q, want the session's", got[1].Effort)
 	}
-	if agent.Effort() != "" {
+	if agent.Effort() != serverapi.DefaultEffort {
 		t.Errorf("session effort = %q; a skill's effort must not change the session's", agent.Effort())
 	}
 }

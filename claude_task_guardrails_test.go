@@ -469,6 +469,9 @@ func TestWorkflowBackgroundTaskFailurePreservesPartialOutput(t *testing.T) {
 						require.NotEmpty(t, thinking)
 						require.NotEqual(t, thinking[0], thinking[len(thinking)-1], "SDK compatibility fallback must change its rejected thinking representation")
 					}
+				} else if status == http.StatusBadRequest {
+					// A 400 is tried once more without the effort level, in case the model takes none.
+					require.EqualValues(t, 3, children.Load())
 				} else {
 					require.EqualValues(t, 2, children.Load())
 				}

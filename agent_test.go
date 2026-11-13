@@ -1770,6 +1770,7 @@ func TestRunTurnRejectsImageOnNonVisionModel(t *testing.T) {
 		OnContent:    func(s string) { streamed.WriteString(s) },
 	})
 	agent.modelMetadataLoaded = true
+	agent.reasoningEfforts = noEffortLevels("glm-4.6")
 
 	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", ImageAttachment{
 		Placeholder: "[Image #1]",
@@ -1953,6 +1954,11 @@ func TestRunTurnUnrelatedErrorWithImageDoesNotDisableTools(t *testing.T) {
 	}
 }
 
+// noEffortLevels is a catalog's word for a model with no levels to pick, so its requests carry none.
+func noEffortLevels(model string) map[string][]string {
+	return map[string][]string{model: {"none"}}
+}
+
 // A 400 on a turn with no image content anywhere must surface as-is, not retry.
 func TestRunTurnBadRequestWithoutImagesDoesNotRetry(t *testing.T) {
 	var requests int
@@ -1969,6 +1975,7 @@ func TestRunTurnBadRequestWithoutImagesDoesNotRetry(t *testing.T) {
 		DisableTools: true,
 	})
 	agent.modelMetadataLoaded = true
+	agent.reasoningEfforts = noEffortLevels("glm-4.6")
 
 	if _, err := agent.RunTurn(t.Context(), "hello"); err == nil {
 		t.Fatal("expected the 400 to surface")
@@ -3829,7 +3836,7 @@ func TestRunTurnDoesNotDowngradeEmulatedToolCallingModel(t *testing.T) {
 	defer srv.Close()
 
 	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "me:test/model"})
-	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "me:test/model", ToolCallingMode: "emulated"}})
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "me:test/model", ToolCallingMode: "emulated", ReasoningEfforts: []string{"none"}}})
 	_, err := agent.RunTurn(t.Context(), "hello")
 	require.Error(t, err)
 	assert.Equal(t, 1, requests)
@@ -3854,7 +3861,7 @@ func TestRunTurnKeepsToolCapabilityFallbackForNativeMode(t *testing.T) {
 	defer srv.Close()
 
 	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "me:test/model"})
-	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "me:test/model", ToolCallingMode: "native"}})
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "me:test/model", ToolCallingMode: "native", ReasoningEfforts: []string{"none"}}})
 	content, err := agent.RunTurn(t.Context(), "hello")
 	require.NoError(t, err)
 	assert.Equal(t, "chat response", content)
@@ -3878,7 +3885,7 @@ func TestRunTurnKeepsLegacyToolCapabilityFallback(t *testing.T) {
 	defer srv.Close()
 
 	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "me:test/model"})
-	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "me:test/model"}})
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "me:test/model", ReasoningEfforts: []string{"none"}}})
 	content, err := agent.RunTurn(t.Context(), "hello")
 	require.NoError(t, err)
 	assert.Equal(t, "chat response", content)
@@ -4121,7 +4128,7 @@ func TestRunTurnStreamsResponsesReasoningSummary(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	require.Len(t, bodies, 1)
-	assert.Contains(t, bodies[0], `"reasoning":{"summary":"auto"}`)
+	assert.Contains(t, bodies[0], `"reasoning":{"effort":"high","summary":"auto"}`)
 	msgs := agent.Messages()
 	last := msgs[len(msgs)-1]
 	require.NotNil(t, last.ReasoningContent)
@@ -4383,7 +4390,7 @@ func TestRunTurnBadRequestOnVisionModelIsNotAnImageRejection(t *testing.T) {
 		DisableTools: true,
 		OnContent:    func(s string) { streamed.WriteString(s) },
 	})
-	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "gpt-5-mini", SupportsVision: new(true)}})
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "gpt-5-mini", SupportsVision: new(true), ReasoningEfforts: []string{"none"}}})
 
 	_, err := agent.RunTurn(t.Context(), "whats this [Image #1]", ImageAttachment{
 		Placeholder: "[Image #1]",

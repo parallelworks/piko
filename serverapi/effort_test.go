@@ -1,9 +1,6 @@
 package serverapi
 
-import (
-	"slices"
-	"testing"
-)
+import "testing"
 
 func TestParseEffort(t *testing.T) {
 	cases := []struct {
@@ -11,15 +8,14 @@ func TestParseEffort(t *testing.T) {
 		want  string
 		valid bool
 	}{
-		{"default", "", true},
-		{"DEFAULT", "", true},
 		{" high ", "high", true},
-		{"xhigh", "xhigh", true},
+		{"XHIGH", "xhigh", true},
 		{"max", "max", true},
-		{"minimal", "minimal", true},
-		{"none", "none", true},
+		{"default", "high", true},
+		{"", "high", true},
+		{"minimal", "low", true},
+		{"none", "low", true},
 		{"turbo", "", false},
-		{"", "", false},
 	}
 	for _, c := range cases {
 		got, ok := ParseEffort(c.in)
@@ -29,8 +25,39 @@ func TestParseEffort(t *testing.T) {
 	}
 }
 
-func TestEffortChoices(t *testing.T) {
-	if got := EffortChoices([]string{"low", "high"}); !slices.Equal(got, []string{"default", "low", "high"}) {
-		t.Errorf("choices = %v", got)
+func TestModelEffort(t *testing.T) {
+	cases := []struct {
+		level     string
+		supported []string
+		want      string
+	}{
+		{"xhigh", nil, "xhigh"},
+		{"high", []string{"low", "medium", "high"}, "high"},
+		{"max", []string{"low", "medium", "high"}, "high"},
+		{"xhigh", []string{"none", "minimal", "low", "medium", "high", "max"}, "high"},
+		{"low", []string{"high", "max"}, "high"},
+		{"high", []string{"none"}, ""},
+	}
+	for _, tc := range cases {
+		if got := ModelEffort(tc.level, tc.supported); got != tc.want {
+			t.Errorf("ModelEffort(%q, %v) = %q, want %q", tc.level, tc.supported, got, tc.want)
+		}
+	}
+}
+
+func TestEffortRunsAs(t *testing.T) {
+	for _, tc := range []struct {
+		level     string
+		supported []string
+		want      string
+	}{
+		{"high", nil, ""},
+		{"high", []string{"low", "high"}, ""},
+		{"max", []string{"low", "high"}, ", which this model runs as high"},
+		{"max", []string{"none"}, ", though this model has no effort levels"},
+	} {
+		if got := EffortRunsAs(tc.level, tc.supported); got != tc.want {
+			t.Errorf("EffortRunsAs(%q, %v) = %q, want %q", tc.level, tc.supported, got, tc.want)
+		}
 	}
 }

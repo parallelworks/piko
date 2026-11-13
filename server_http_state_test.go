@@ -207,7 +207,7 @@ func TestSettingsPicksAreAnnouncedInThePickersWords(t *testing.T) {
 	apply(model, saveModel, model, saveModel)
 	startTestTurn(ls)
 	apply(serverapi.SessionSettingsPatch{Model: new("o:p/third")}, serverapi.SessionSettingsPatch{Model: new("o:p/third"), PersistModel: true})
-	apply(serverapi.SessionSettingsPatch{Effort: new("high"), PersistEffort: true}, serverapi.SessionSettingsPatch{Effort: new("default")})
+	apply(serverapi.SessionSettingsPatch{Effort: new("max"), PersistEffort: true}, serverapi.SessionSettingsPatch{Effort: new("default")})
 	ls.emit(serverapi.StreamEvent{Type: serverapi.EventUsageLimitWait, Content: "waiting"})
 	apply(serverapi.SessionSettingsPatch{Allocation: new("research")}, serverapi.SessionSettingsPatch{Allocation: new("research"), PersistAllocation: true})
 	apply(serverapi.SessionSettingsPatch{SubagentModel: new("o:p/child")})
@@ -215,8 +215,9 @@ func TestSettingsPicksAreAnnouncedInThePickersWords(t *testing.T) {
 		"Model: o:p/next",
 		"Model: o:p/next",
 		"Model: o:p/third (applies to the next turn)",
+		"Effort: max (applies to the next turn)",
+		// An earlier name for a level is said as the level it is.
 		"Effort: high (applies to the next turn)",
-		"Effort: default (applies to the next turn)",
 		"Allocation: research (applies now)",
 		"Subagent model: o:p/child",
 	}
@@ -231,17 +232,48 @@ func TestSettingsSayOnlyWhatChanges(t *testing.T) {
 	for _, p := range []serverapi.SessionSettingsPatch{
 		{Model: new("o:p/m"), Allocation: new("research")},
 		{Model: new("o:p/next"), Allocation: new("research")},
-		{Effort: new("high")},
+		{Effort: new("max")},
 		{PermissionMode: new("plan")},
-		{Effort: new("high"), PersistEffort: true},
+		{Effort: new("max"), PersistEffort: true},
 		{SubagentModel: new("o:p/child")},
-		{SubagentModel: new("o:p/child"), Effort: new("high")},
+		{SubagentModel: new("o:p/child"), Effort: new("max")},
 	} {
 		if err := ls.applySettings(t.Context(), p, false); err != nil {
 			t.Fatal(err)
 		}
 	}
-	want := []string{"Allocation: research", "Model: o:p/next", "Effort: high", "Subagent model: o:p/child"}
+	want := []string{"Allocation: research", "Model: o:p/next", "Effort: max", "Subagent model: o:p/child"}
+	if got := announced(ls.agent); !slices.Equal(got, want) {
+		t.Errorf("announced %q, want %q", got, want)
+	}
+}
+
+// A level the model lacks is said with the level the model runs it as, for the model the same patch picks.
+func TestEffortPickSaysWhatTheModelRunsItAs(t *testing.T) {
+	ls := newSettingsTestSession(t)
+	ls.agent.SetModelCatalog([]parallelworks.ModelEntry{
+		{ID: "o:p/m", ReasoningEfforts: []string{"low", "medium", "high"}},
+		{ID: "o:p/wide", ReasoningEfforts: []string{"low", "medium", "high", "xhigh", "max"}},
+		{ID: "o:p/fixed", ReasoningEfforts: []string{"none"}},
+	})
+	for _, p := range []serverapi.SessionSettingsPatch{
+		{Effort: new("xhigh")},
+		{Effort: new("medium")},
+		{Model: new("o:p/wide"), Effort: new("max")},
+		{Model: new("o:p/fixed"), Effort: new("low")},
+	} {
+		if err := ls.applySettings(t.Context(), p, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{
+		"Effort: xhigh, which this model runs as high",
+		"Effort: medium",
+		"Model: o:p/wide",
+		"Effort: max",
+		"Model: o:p/fixed",
+		"Effort: low, though this model has no effort levels",
+	}
 	if got := announced(ls.agent); !slices.Equal(got, want) {
 		t.Errorf("announced %q, want %q", got, want)
 	}

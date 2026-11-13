@@ -85,33 +85,33 @@ func TestHandleEffort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Current effort: default") {
-		t.Errorf("bare /effort should report the default level, got: %s", out)
+	if !strings.Contains(out, "Current effort: high") || !strings.Contains(out, "/effort <low|medium|high|xhigh|max>") {
+		t.Errorf("bare /effort should report the default level and every level, got: %s", out)
 	}
 
-	out, err = handleEffort(t.Context(), agent, "HIGH")
+	out, err = handleEffort(t.Context(), agent, "MAX")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Effort set to high") {
+	if !strings.Contains(out, "Effort set to max") {
 		t.Errorf("got: %s", out)
 	}
-	if agent.Effort() != "high" {
-		t.Errorf("agent effort = %q, want high", agent.Effort())
+	if agent.Effort() != "max" {
+		t.Errorf("agent effort = %q, want max", agent.Effort())
 	}
-	if got := settings.LoadCode().Effort; got != "high" {
-		t.Errorf("persisted effort = %q, want high", got)
+	if got := settings.LoadCode().Effort; got != "max" {
+		t.Errorf("persisted effort = %q, want max", got)
 	}
 
-	out, err = handleEffort(t.Context(), agent, "default")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "Effort set to default") {
-		t.Errorf("got: %s", out)
-	}
-	if agent.Effort() != "" {
-		t.Errorf("agent effort = %q, want empty (provider default)", agent.Effort())
+	// The names pw code took before it had its own scale still work.
+	for name, want := range map[string]string{"none": "low", "minimal": "low", "default": "high"} {
+		out, err = handleEffort(t.Context(), agent, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "Effort set to "+want) || agent.Effort() != want {
+			t.Errorf("/effort %s: effort %q, got: %s", name, agent.Effort(), out)
+		}
 	}
 
 	out, err = handleEffort(t.Context(), agent, "turbo")
@@ -222,77 +222,72 @@ func TestHandleAutoCompact(t *testing.T) {
 	}
 }
 
-func TestHandleEffortCatalogValidation(t *testing.T) {
+func TestHandleEffortSaysWhatTheModelRunsALevelAs(t *testing.T) {
 	setTestHome(t)
 	agent := NewAgent(AgentConfig{Model: "org:prov/model-a"})
 	agent.SetModelCatalog([]parallelworks.ModelEntry{
 		{ID: "org:prov/model-a", ReasoningEfforts: []string{"low", "medium", "high"}},
+		{ID: "org:prov/fixed", ReasoningEfforts: []string{"none"}},
 	})
 
 	out, err := handleEffort(t.Context(), agent, "xhigh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "not supported by model") || !strings.Contains(out, "low, medium, high") {
-		t.Errorf("rejection must name the supported set, got: %s", out)
+	if !strings.Contains(out, "Effort set to xhigh, which this model runs as high") || agent.Effort() != "xhigh" {
+		t.Errorf("a level the model lacks must be kept and its nearest named, got %q: %s", agent.Effort(), out)
 	}
-	if agent.Effort() != "" {
-		t.Errorf("a rejected level must not be applied, got %q", agent.Effort())
+	if level, active := agent.EffectiveEffort(); level != "high" || !active {
+		t.Errorf("effective effort = (%q, %v), want (high, true)", level, active)
 	}
 
-	out, err = handleEffort(t.Context(), agent, "")
+	out, err = handleEffort(t.Context(), agent, "medium")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "/effort <default|low|medium|high>") {
-		t.Errorf("usage must list the model's levels, got: %s", out)
+	if !strings.HasSuffix(out, "Effort set to medium") {
+		t.Errorf("a level the model takes needs no note, got: %s", out)
 	}
 
-	out, err = handleEffort(t.Context(), agent, "high")
+	agent.SetModel("org:prov/fixed")
+	out, err = handleEffort(t.Context(), agent, "max")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Effort set to high") || agent.Effort() != "high" {
-		t.Errorf("supported level must apply, got: %s", out)
+	if !strings.Contains(out, "Effort set to max, though this model has no effort levels") || agent.requestEffort() != "" {
+		t.Errorf("a model with no levels must be sent none, sends %q: %s", agent.requestEffort(), out)
 	}
 
-	if _, err = handleEffort(t.Context(), agent, "default"); err != nil {
-		t.Fatal(err)
-	}
-	if agent.Effort() != "" {
-		t.Error("default must always be accepted")
-	}
-
-	// A model without capability data passes any vocabulary level through.
+	// A model without capability data gets the level as picked.
 	agent.SetModel("org:prov/mystery")
 	out, err = handleEffort(t.Context(), agent, "xhigh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Effort set to xhigh") || agent.Effort() != "xhigh" {
-		t.Errorf("unknown model must not gate levels, got: %s", out)
+	if !strings.HasSuffix(out, "Effort set to xhigh") || agent.requestEffort() != "xhigh" {
+		t.Errorf("unknown model must get the level as picked, sends %q: %s", agent.requestEffort(), out)
 	}
 }
 
 func TestEffectiveEffort(t *testing.T) {
-	agent := NewAgent(AgentConfig{Model: "m", Effort: "minimal"})
-	if level, active := agent.EffectiveEffort(); level != "minimal" || !active {
-		t.Fatalf("configured effort = (%q, %v), want (minimal, true)", level, active)
+	agent := NewAgent(AgentConfig{Model: "m", Effort: "max"})
+	if level, active := agent.EffectiveEffort(); level != "max" || !active {
+		t.Fatalf("configured effort = (%q, %v), want (max, true)", level, active)
 	}
 
-	agent.recordAppliedEffort("low")
-	if level, active := agent.EffectiveEffort(); level != "low" || !active {
-		t.Fatalf("translated effort = (%q, %v), want (low, true)", level, active)
+	agent.recordAppliedEffort("xhigh")
+	if level, active := agent.EffectiveEffort(); level != "xhigh" || !active {
+		t.Fatalf("translated effort = (%q, %v), want (xhigh, true)", level, active)
 	}
 
 	agent.recordAppliedEffort("")
-	if level, active := agent.EffectiveEffort(); level != "minimal" || !active {
+	if level, active := agent.EffectiveEffort(); level != "max" || !active {
 		t.Fatalf("a turn without a report must clear the applied level, got (%q, %v)", level, active)
 	}
 
-	agent.recordAppliedEffort("dropped:model-always-reasons")
-	if level, active := agent.EffectiveEffort(); level != "minimal" || active {
-		t.Fatalf("gateway-dropped effort = (%q, %v), want (minimal, false)", level, active)
+	agent.recordAppliedEffort("dropped:model-effort-unsupported")
+	if level, active := agent.EffectiveEffort(); level != "max" || active {
+		t.Fatalf("gateway-dropped effort = (%q, %v), want (max, false)", level, active)
 	}
 
 	agent.SetEffort("high")
@@ -311,8 +306,8 @@ func TestEffectiveEffort(t *testing.T) {
 	}
 
 	agent.SetEffort("")
-	if level, active := agent.EffectiveEffort(); level != "" || !active {
-		t.Fatalf("default effort = (%q, %v), want (\"\", true)", level, active)
+	if level, active := agent.EffectiveEffort(); level != serverapi.DefaultEffort || !active {
+		t.Fatalf("an unset effort = (%q, %v), want the default level", level, active)
 	}
 }
 

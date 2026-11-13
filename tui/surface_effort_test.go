@@ -10,85 +10,44 @@ import (
 )
 
 func TestEffortSliderLevels(t *testing.T) {
-	values := func(levels []EffortLevel) []string {
-		out := make([]string, len(levels))
-		for i, l := range levels {
-			out[i] = l.Value
-		}
-		return out
+	var got []string
+	for _, l := range EffortSliderLevels() {
+		got = append(got, l.Value)
 	}
-
-	// No capability data: default plus the full vocabulary.
-	if got := values(EffortSliderLevels(nil)); !slices.Equal(got, []string{"", "none", "minimal", "low", "medium", "high", "xhigh", "max"}) {
-		t.Errorf("unknown model levels = %v", got)
-	}
-
-	// Catalog-known model: default plus exactly its set, in vocabulary order.
-	if got := values(EffortSliderLevels([]string{"high", "low", "medium"})); !slices.Equal(got, []string{"", "low", "medium", "high"}) {
-		t.Errorf("catalog levels = %v", got)
-	}
-
-	// A model that rejects effort entirely reports only "none".
-	if got := values(EffortSliderLevels([]string{"none"})); !slices.Equal(got, []string{"", "none"}) {
-		t.Errorf("effortless model levels = %v", got)
-	}
-}
-
-func TestEffortLevelsForInsertsActiveLevel(t *testing.T) {
-	values := func(levels []EffortLevel) []string {
-		out := make([]string, len(levels))
-		for i, l := range levels {
-			out[i] = l.Value
-		}
-		return out
-	}
-
-	// An active level the model's set doesn't offer is inserted in vocabulary order.
-	if got := values(effortLevelsFor("minimal", []string{"low", "medium", "high"})); !slices.Equal(got, []string{"", "minimal", "low", "medium", "high"}) {
-		t.Errorf("levels = %v", got)
-	}
-	if got := values(effortLevelsFor("max", []string{"low", "medium"})); !slices.Equal(got, []string{"", "low", "medium", "max"}) {
-		t.Errorf("levels = %v", got)
-	}
-
-	// A supported or default active level leaves the stops untouched.
-	if got := values(effortLevelsFor("high", []string{"low", "high"})); !slices.Equal(got, []string{"", "low", "high"}) {
-		t.Errorf("levels = %v", got)
-	}
-	if got := values(effortLevelsFor("", []string{"low"})); !slices.Equal(got, []string{"", "low"}) {
+	if !slices.Equal(got, []string{"low", "medium", "high", "xhigh", "max"}) {
 		t.Errorf("levels = %v", got)
 	}
 }
 
 func TestEffortIndex(t *testing.T) {
-	full := EffortSliderLevels(nil)
-	if got := effortIndex("high", full); got != 5 {
-		t.Errorf("effortIndex(high) = %d, want 5", got)
-	}
-	if got := effortIndex("", full); got != 0 {
-		t.Errorf("effortIndex(default) = %d, want 0", got)
-	}
-	// A level the model's slider doesn't offer lands on the default stop, not out of range.
-	narrow := EffortSliderLevels([]string{"low", "medium"})
-	if got := effortIndex("xhigh", narrow); got != 0 {
-		t.Errorf("effortIndex(xhigh, narrow) = %d, want 0", got)
+	levels := EffortSliderLevels()
+	for value, want := range map[string]int{
+		"low": 0, "high": 2, "max": 4,
+		// What an older daemon may still report.
+		"": 2, "none": 0, "minimal": 0, "turbo": 2,
+	} {
+		if got := effortIndex(value, levels); got != want {
+			t.Errorf("effortIndex(%q) = %d, want %d", value, got, want)
+		}
 	}
 }
 
 func TestStepEffort(t *testing.T) {
-	svc := &stubModels{effort: "low", supported: []string{"low", "medium", "high"}}
+	// The stops don't follow the model: one it lacks is still a stop, and the model runs it as its nearest.
+	svc := &stubModels{effort: "high", supported: []string{"low", "medium", "high"}}
 	for _, tc := range []struct {
 		delta   int
 		want    string
 		changed bool
 	}{
-		{1, "medium", true},
-		{1, "high", true},
-		{1, "high", false},
+		{1, "xhigh", true},
+		{1, "max", true},
+		{1, "max", false},
+		{-1, "xhigh", true},
+		{-1, "high", true},
 		{-1, "medium", true},
 		{-1, "low", true},
-		{-1, "", true},
-		{-1, "", false},
+		{-1, "low", false},
 	} {
 		level, changed := stepEffort(svc, tc.delta)
 		if level.Value != tc.want || changed != tc.changed || svc.effort != tc.want {
@@ -99,26 +58,15 @@ func TestStepEffort(t *testing.T) {
 		}
 	}
 
-	// A level the model doesn't offer is a stop until stepped off, as on the slider.
-	svc = &stubModels{effort: "max", supported: []string{"low", "medium"}}
-	if level, _ := stepEffort(svc, -1); level.Value != "medium" {
-		t.Errorf("down from an unoffered max = %q, want medium", level.Value)
-	}
-	if level, changed := stepEffort(svc, 1); level.Value != "medium" || changed {
-		t.Errorf("up from medium once max is left = (%q, %v), want medium unchanged", level.Value, changed)
-	}
-
-	// A level outside the vocabulary sits on the default stop without being it, so either key moves off it.
-	for delta, want := range map[int]string{-1: "", 1: "low"} {
-		svc = &stubModels{effort: "turbo", supported: []string{"low", "medium"}}
-		if level, moved := stepEffort(svc, delta); level.Value != want || !moved || svc.effort != want {
-			t.Errorf("step %+d from an unknown level = (%q, %v) with effort %q, want %q", delta, level.Value, moved, svc.effort, want)
-		}
+	// An older daemon's level sits on the stop it runs as without being it, so stepping onto that stop still saves.
+	svc = &stubModels{effort: "none"}
+	if level, moved := stepEffort(svc, -1); level.Value != "low" || !moved || svc.effort != "low" {
+		t.Errorf("down from none = (%q, %v) with effort %q, want low saved", level.Value, moved, svc.effort)
 	}
 }
 
 func TestEffortSliderRowsMarkerTracksSelection(t *testing.T) {
-	levels := EffortSliderLevels(nil)
+	levels := EffortSliderLevels()
 	for cursor := range levels {
 		rows := effortSliderRows(cursor, levels)
 		header, rule, labels := ansi.Strip(rows[0]), []rune(ansi.Strip(rows[1])), ansi.Strip(rows[2])
@@ -145,7 +93,7 @@ func wordSpan(row string, n int) (start, end int) {
 }
 
 func TestEffortMaxChip(t *testing.T) {
-	levels := EffortSliderLevels(nil)
+	levels := EffortSliderLevels()
 	maxStop := len(levels) - 1
 
 	chipRows := effortSliderRows(maxStop, levels)
@@ -190,7 +138,7 @@ func TestEffortCloudFillsPanel(t *testing.T) {
 	cloudBlocks := func(view string) int {
 		return strings.Count(ansi.Strip(view), "▀")
 	}
-	levels := EffortSliderLevels(nil)
+	levels := EffortSliderLevels()
 	onMax := func(phase int) string {
 		return effortView(&effortSurface{levels: levels, cursor: len(levels) - 1, wavePhase: phase})
 	}
@@ -266,59 +214,41 @@ func TestEffortWaveReduceMotion(t *testing.T) {
 func TestEffortSliderOpenAdjustConfirm(t *testing.T) {
 	svc := &stubModels{effort: "medium", supported: []string{"low", "medium", "high"}}
 	e := newEffortSurface(svc, false)
-	// Stops are the model's set: default, low, medium, high.
-	if len(e.levels) != 4 {
-		t.Fatalf("levels = %d, want 4 (default + the model's set)", len(e.levels))
+	if len(e.levels) != 5 {
+		t.Fatalf("levels = %d, want pw code's five whatever the model takes", len(e.levels))
 	}
-	if e.cursor != 2 {
-		t.Fatalf("cursor = %d, want 2 (the current level, medium)", e.cursor)
+	if e.cursor != 1 {
+		t.Fatalf("cursor = %d, want 1 (the current level, medium)", e.cursor)
 	}
 
 	view := ansi.Strip(effortView(e))
 	if !strings.Contains(view, "Effort") || !strings.Contains(view, "←/→ to adjust") {
 		t.Error("effort panel missing title or hint")
 	}
-	if strings.Contains(view, "xhigh") {
-		t.Error("slider must not offer levels the model does not support")
+	if !strings.Contains(view, "xhigh") {
+		t.Error("slider must offer a level the model lacks, which it runs as its nearest")
 	}
 
-	pressEffort(e, tea.KeyRight, tea.KeyRight)
-	if e.cursor != 3 {
-		t.Fatalf("cursor = %d, want 3 (clamped at the last stop)", e.cursor)
+	pressEffort(e, tea.KeyRight, tea.KeyRight, tea.KeyRight, tea.KeyRight)
+	if e.cursor != 4 {
+		t.Fatalf("cursor = %d, want 4 (clamped at the last stop)", e.cursor)
 	}
 
 	res := pressEffort(e, tea.KeyEnter)
 	if _, ok := res.intent.(effortPickedMsg); !res.close || !ok {
 		t.Fatalf("enter left %+v, want the slider closed on its pick", res)
 	}
-	if svc.effort != "high" || svc.savedEffort != "high" {
-		t.Errorf("effort %q, saved %q; want both high", svc.effort, svc.savedEffort)
+	if svc.effort != "max" || svc.savedEffort != "max" {
+		t.Errorf("effort %q, saved %q; want both max", svc.effort, svc.savedEffort)
 	}
 }
 
-func TestEffortSliderRepresentsUnsupportedActiveLevel(t *testing.T) {
-	svc := &stubModels{effort: "xhigh", supported: []string{"low", "medium", "high"}}
-	e := newEffortSurface(svc, false)
-	if len(e.levels) != 5 {
-		t.Fatalf("levels = %d, want 5 (the model's set plus the active level)", len(e.levels))
-	}
-	if e.cursor != 4 || e.levels[4].Value != "xhigh" {
-		t.Fatalf("cursor = %d on %q, want the active level highlighted", e.cursor, e.levels[e.cursor].Value)
-	}
-
-	// A reflexive enter keeps the configured level instead of resetting it.
-	pressEffort(e, tea.KeyEnter)
-	if svc.effort != "xhigh" {
-		t.Errorf("enter on the active stop must keep the level, got %q", svc.effort)
-	}
-}
-
-// The stops and the cursor come from one read, so a change mid-open can't strand the cursor on default.
+// A change mid-open can't move the cursor off the level the slider opened on.
 func TestEffortSliderReadsTheLevelOnce(t *testing.T) {
 	svc := &peerEffort{supported: []string{"low", "medium", "high"}, reads: []string{"xhigh", "max"}}
 	e := newEffortSurface(svc, false)
 	if got := e.levels[e.cursor].Value; got != "xhigh" {
-		t.Fatalf("slider opened on %q, want the xhigh stop it inserted", got)
+		t.Fatalf("slider opened on %q, want xhigh", got)
 	}
 }
 

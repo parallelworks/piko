@@ -18,47 +18,26 @@ import (
 
 // EffortLevel is one stop on the /effort slider.
 type EffortLevel struct {
-	Value string // sent as the request's reasoning effort; empty sends nothing
+	Value string
 	Label string
 }
 
-func EffortSliderLevels(supported []string) []EffortLevel {
-	levels := []EffortLevel{{Value: "", Label: "default"}}
-	for _, v := range serverapi.EffortLevels(supported) {
+// EffortSliderLevels are the same stops for every model; a model runs a stop at the nearest level it takes.
+func EffortSliderLevels() []EffortLevel {
+	var levels []EffortLevel
+	for _, v := range serverapi.EffortLevels() {
 		levels = append(levels, EffortLevel{Value: v, Label: v})
 	}
 	return levels
 }
 
-// effortLevelsFor keeps an active level the model doesn't offer, so a reflexive enter can't reset it.
-func effortLevelsFor(current string, supported []string) []EffortLevel {
-	levels := EffortSliderLevels(supported)
-	if current == "" || effortIndex(current, levels) != 0 {
-		return levels
-	}
-	vocabulary := serverapi.EffortLevels(nil)
-	ci := slices.Index(vocabulary, current)
-	if ci < 0 {
-		return levels
-	}
-	at := len(levels)
-	for i, l := range levels[1:] {
-		if slices.Index(vocabulary, l.Value) > ci {
-			at = i + 1
-			break
-		}
-	}
-	return slices.Insert(levels, at, EffortLevel{Value: current, Label: current})
-}
-
-// effortIndex puts a level the slider doesn't offer on the default stop.
+// effortIndex puts a level from an older daemon on the stop it now runs as.
 func effortIndex(value string, levels []EffortLevel) int {
-	for i, l := range levels {
-		if l.Value == value {
-			return i
-		}
+	level, ok := serverapi.ParseEffort(value)
+	if !ok {
+		level = serverapi.DefaultEffort
 	}
-	return 0
+	return max(slices.IndexFunc(levels, func(l EffortLevel) bool { return l.Value == level }), 0)
 }
 
 // effortSurface is the /effort slider; at max its curtain also paints the status line.
@@ -72,9 +51,8 @@ type effortSurface struct {
 }
 
 func newEffortSurface(svc ModelService, reduceMotion bool) *effortSurface {
-	current := svc.Effort()
-	levels := effortLevelsFor(current, svc.SupportedEfforts())
-	return &effortSurface{svc: svc, levels: levels, cursor: effortIndex(current, levels), reduceMotion: reduceMotion}
+	levels := EffortSliderLevels()
+	return &effortSurface{svc: svc, levels: levels, cursor: effortIndex(svc.Effort(), levels), reduceMotion: reduceMotion}
 }
 
 func (*effortSurface) id() string { return "effort" }
@@ -117,9 +95,9 @@ type effortPickedMsg struct{}
 // stepEffort moves effort one stop along the /effort slider and saves it; moved is false when it was already there.
 func stepEffort(svc ModelService, delta int) (level EffortLevel, moved bool) {
 	current := svc.Effort()
-	levels := effortLevelsFor(current, svc.SupportedEfforts())
+	levels := EffortSliderLevels()
 	level = levels[min(max(effortIndex(current, levels)+delta, 0), len(levels)-1)]
-	// Compared by value, as a level outside the vocabulary sits on the default stop without being it.
+	// Compared by value, as an older daemon's level sits on a stop without being it.
 	if level.Value == current {
 		return level, false
 	}

@@ -52,7 +52,7 @@ type Agent struct {
 	model         string
 	claudeAccount string
 	modelMu       sync.Mutex // guards model, effort, and disableTools: the TUI and task_id resumes write them while a turn goroutine reads
-	effort        string     // reasoning effort sent with requests; empty = provider default
+	effort        string     // the level on pw code's scale; requests carry the nearest one the model takes
 	effortDropped bool       // the current model rejected the configured effort; stop sending it
 	skillEffort   string     // a skill's effort for the rest of the running turn; wins over effort
 	appliedEffort string     // the gateway's applied-effort report for the last turn
@@ -368,7 +368,7 @@ type AgentConfig struct {
 	ClaudeUsage       *claudeUsageCache // the daemon's, which /usage shares with the account panel; nil reads usage on each /usage
 	Client            *parallelworks.Client
 	Model             string
-	Effort            string // reasoning effort for requests; empty = provider default
+	Effort            string // the level on pw code's scale; empty is the default level
 	Allocation        string
 	Workspace         string
 	Mode              permissions.Mode
@@ -436,7 +436,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		client:                 cfg.Client,
 		logCtx:                 cfg.LogCtx,
 		model:                  cfg.Model,
-		effort:                 cfg.Effort,
+		effort:                 sessionEffort(cfg.Effort),
 		allocation:             cfg.Allocation,
 		workspace:              cfg.Workspace,
 		addDirs:                cfg.AddDirs,
@@ -2979,7 +2979,7 @@ func (a *Agent) compactionWindow() int64 {
 	return effectiveContextWindow(a.autoCompactWindow, a.apiContextWindow)
 }
 
-// Effort returns the configured reasoning effort ("" = provider default).
+// Effort returns the session's level on pw code's scale; a model may run it as another.
 func (a *Agent) Effort() string {
 	a.modelMu.Lock()
 	defer a.modelMu.Unlock()
@@ -2989,7 +2989,7 @@ func (a *Agent) Effort() string {
 // SetEffort updates the reasoning effort for subsequent turns.
 func (a *Agent) SetEffort(effort string) {
 	a.modelMu.Lock()
-	a.effort = effort
+	a.effort = sessionEffort(effort)
 	a.effortDropped = false
 	a.appliedEffort = ""
 	a.modelMu.Unlock()
@@ -3022,18 +3022,24 @@ func (a *Agent) effortsFor(model string) []string {
 // gateway-applied level when reported, and active=false when the configured
 // level was dropped (by the gateway's report or the local retry latch).
 func (a *Agent) EffectiveEffort() (string, bool) {
+	supported := a.SupportedEfforts()
 	a.modelMu.Lock()
 	defer a.modelMu.Unlock()
-	if a.effort == "" {
-		return "", true
-	}
 	if a.effortDropped || strings.HasPrefix(a.appliedEffort, effortDroppedPrefix) {
 		return a.effort, false
 	}
 	if a.appliedEffort != "" {
 		return a.appliedEffort, true
 	}
-	return a.effort, true
+	return serverapi.ModelEffort(a.effort, supported), true
+}
+
+// sessionEffort puts a level from an older client or a hand-edited file on pw code's scale.
+func sessionEffort(effort string) string {
+	if level, ok := serverapi.ParseEffort(effort); ok {
+		return level
+	}
+	return serverapi.DefaultEffort
 }
 
 // recordAppliedEffort stores the turn's applied-effort report; the header is

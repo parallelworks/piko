@@ -685,14 +685,14 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		unloaded = false
 	}
 
-	// A hand-edited settings value falls back to the provider default rather than
+	// A hand-edited settings value falls back to the default level rather than
 	// 400ing every turn, but a value the caller passed is reported back to it.
-	effort := ""
+	effort := serverapi.DefaultEffort
 	switch {
 	case req.Effort != "":
 		level, ok := serverapi.ParseEffort(req.Effort)
 		if !ok {
-			return nil, invalid(problems.EffortInvalid, "invalid effort %q; expected one of: default, none, minimal, low, medium, high, xhigh, max", req.Effort)
+			return nil, invalid(problems.EffortInvalid, "invalid effort %q; expected one of: %s", req.Effort, strings.Join(serverapi.EffortLevels(), ", "))
 		}
 		effort = level
 	case unloaded:

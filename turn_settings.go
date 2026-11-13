@@ -202,7 +202,8 @@ func (a *Agent) settingNotices(p serverapi.SessionSettingsPatch, picked settingP
 		notices = append(notices, a.turnSettingNotice("Model: "+a.modelName(*p.Model), held))
 	}
 	if picked.effort {
-		notices = append(notices, a.turnSettingNotice("Effort: "+serverapi.EffortDisplay(*p.Effort), held))
+		// Said for the model the change lands on, which the same patch may have picked.
+		notices = append(notices, a.turnSettingNotice("Effort: "+*p.Effort+serverapi.EffortRunsAs(*p.Effort, a.effortsFor(a.nextModel())), held))
 	}
 	if picked.allocation && *p.Allocation != "" {
 		notices = append(notices, a.turnSettingNotice("Allocation: "+*p.Allocation, held))

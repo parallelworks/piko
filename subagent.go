@@ -1149,7 +1149,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	if req.Model != "" {
 		model = req.Model
 	}
-	effort := nearestSupportedEffort(req.Effort, a.effortsFor(model))
+	effort := serverapi.ModelEffort(req.Effort, a.effortsFor(model))
 	childOnly, childDeny, err := childToolScope(a.onlyTools, a.denyTools, def.Tools, def.Disallowed)
 	if err != nil {
 		return "", fmt.Errorf("subagent_type %q is unusable from this agent: %w", req.Type, err)
