@@ -77,10 +77,15 @@ func aboveRemoteCeiling(mode permissions.Mode) bool {
 	return exceedsCeiling(mode, remoteCeiling())
 }
 
+// remoteCantEdit reports whether a remote origin driving a session at mode may not change files.
+func remoteCantEdit(mode permissions.Mode) bool {
+	return permissions.ReadOnlyMode(permissions.Clamp(mode, remoteCeiling()))
+}
+
 // errWorktreeReadOnly refuses a remote origin removing a worktree, which is an edit, for a session it drives where
 // edits are refused.
 func errWorktreeReadOnly(mode permissions.Mode) error {
-	if permissions.ReadOnlyMode(permissions.Clamp(mode, remoteCeiling())) {
+	if remoteCantEdit(mode) {
 		return problems.WorktreeReadOnly.New("the session can't change files when driven remotely, so its worktree was kept")
 	}
 	return nil

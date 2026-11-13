@@ -134,12 +134,12 @@ func validateWorktreeName(name string) error {
 	return nil
 }
 
-func randomWorktreeName() (string, error) {
+func randomWorktreeName(prefix string) (string, error) {
 	b := make([]byte, 3)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
 	}
-	return "wt-" + hex.EncodeToString(b), nil
+	return prefix + hex.EncodeToString(b), nil
 }
 
 // cwd is where the agent works: the worktree it entered, or the directory it started in.
@@ -164,6 +164,15 @@ func (a *Agent) worktreeRecord() *SessionWorktree {
 		return &rec
 	}
 	return nil
+}
+
+// borrowed is the worktree for a copy of the session to work in, as if it had entered it by path: removing it stays
+// with the session that made it, whose work it holds.
+func (w *SessionWorktree) borrowed() *SessionWorktree {
+	if w == nil {
+		return nil
+	}
+	return &SessionWorktree{Root: w.Root, Dir: w.Dir, Hook: w.Hook}
 }
 
 // isolation is what keeps this agent out of the checkouts it left: its own while it works in a worktree it entered,
@@ -312,7 +321,7 @@ func (a *Agent) enterWorktree(ctx context.Context, name, path string) (string, e
 // worktree of that name that already exists is reopened.
 func (a *Agent) createWorktree(ctx context.Context, name string) (*activeWorktree, bool, error) {
 	if name == "" {
-		generated, err := randomWorktreeName()
+		generated, err := randomWorktreeName("wt-")
 		if err != nil {
 			return nil, false, err
 		}
@@ -354,23 +363,62 @@ func (a *Agent) gitWorktree(ctx context.Context, name string) (*activeWorktree, 
 	if err != nil {
 		return nil, false, err
 	}
-	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+	rec, err := addNamedWorktree(ctx, a.workspace, main, name, base)
+	if err != nil {
 		return nil, false, err
 	}
-	removal := wt.removal(a.workspace)
-	if err := gitAddWorktree(ctx, a.workspace, dir, wt.Branch, base); err != nil {
+	rec.Dir = worktreeChildDir(ctx, a.workspace, rec.Root)
+	return &activeWorktree{SessionWorktree: rec, mains: wt.mains}, false, nil
+}
+
+// addNamedWorktree checks base out on a new branch in the worktree for name under .agents/worktrees of main, the main
+// checkout of source's repository.
+func addNamedWorktree(ctx context.Context, source, main, name, base string) (SessionWorktree, error) {
+	wt := SessionWorktree{Root: filepath.Join(main, ".agents", "worktrees", filepath.FromSlash(name)), Name: name, Branch: worktreeBranchPrefix + name}
+	if err := os.MkdirAll(filepath.Dir(wt.Root), 0o755); err != nil {
+		return SessionWorktree{}, err
+	}
+	removal := wt.removal(source)
+	if err := gitAddWorktree(ctx, source, wt.Root, wt.Branch, base); err != nil {
 		// Only the folders: what git refused may be another session's worktree of the same name.
-		removeEmptyFolders(dir, removal.parent)
-		return nil, false, err
+		removeEmptyFolders(wt.Root, removal.parent)
+		return SessionWorktree{}, err
 	}
-	head, err := runGitCmd(ctx, dir, "rev-parse", "HEAD")
+	head, err := runGitCmd(ctx, wt.Root, "rev-parse", "HEAD")
 	if err != nil {
 		_ = removal.removeChecked(ctx)
-		return nil, false, fmt.Errorf("read the new worktree's HEAD: %w", err)
+		return SessionWorktree{}, fmt.Errorf("read the new worktree's HEAD: %w", err)
 	}
 	wt.Base = strings.TrimSpace(head)
-	wt.Dir = worktreeChildDir(ctx, a.workspace, dir)
-	return wt, false, nil
+	return wt, nil
+}
+
+// forkWorktree makes the worktree for a copy of a session that launched in workspace, of the repository whose main
+// checkout is main, and works in dir: a new one on a branch of its own at the commit dir is at, with the copy in the
+// same directory of it that the session works in.
+func forkWorktree(ctx context.Context, workspace, main, dir string) (*SessionWorktree, error) {
+	head, err := worktreeBase(ctx, dir, settings.WorktreeBaseHead, false)
+	if err != nil {
+		return nil, err
+	}
+	name, err := randomWorktreeName("fork-")
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(main, ".agents", "worktrees", name)
+	if link := symlinkBelow(main, path); link != "" {
+		return nil, fmt.Errorf("%s is a symlink, which could aim the worktree outside the repository", link)
+	}
+	// A fork never reopens a worktree, which would put the copy where another session works.
+	if _, err := os.Lstat(path); err == nil {
+		return nil, fmt.Errorf("%s already exists", path)
+	}
+	wt, err := addNamedWorktree(ctx, workspace, main, name, head)
+	if err != nil {
+		return nil, err
+	}
+	wt.Dir = worktreeChildDir(ctx, dir, wt.Root)
+	return &wt, nil
 }
 
 // removal is how a worktree git made for EnterWorktree goes away: with its branch and the folders its name made below

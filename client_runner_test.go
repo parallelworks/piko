@@ -2267,7 +2267,7 @@ func requireForkAnswered(t *testing.T, parent, copyID string) {
 	}
 }
 
-const forkedOnGoOn = `⑂ Forked this conversation into "hello ⑂ go on", which is working on your prompt in this same checkout.`
+const forkedOnGoOn = `⑂ Forked this conversation into "hello ⑂ go on", which is working on your prompt in this same checkout, since it isn't in a git repository.`
 
 func TestForkSessionStartsTheCopyOnItsPrompt(t *testing.T) {
 	_, id, runner := forkRig(t)
@@ -2294,7 +2294,7 @@ func TestForkSessionWithoutAPromptLeavesTheCopyIdle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "⑂ Forked this conversation into a new session in this same checkout."; res.Output != want {
+		if want := "⑂ Forked this conversation into a new session in this same checkout, since it isn't in a git repository."; res.Output != want {
 			t.Errorf("fork %q: output = %q, want %q", prompt, res.Output, want)
 		}
 		if rig.server.get(res.Id) != nil {
@@ -2403,7 +2403,7 @@ func TestRemoteForkPromptAnswersToTheCeiling(t *testing.T) {
 				requireForkAnswered(t, id, res.Id)
 				return
 			}
-			if !strings.HasPrefix(res.Output, "⑂ Forked this conversation, but the copy didn't take your prompt: ") {
+			if !strings.HasPrefix(res.Output, "⑂ Forked this conversation into a new session ") || !strings.Contains(res.Output, " The copy didn't take your prompt: ") {
 				t.Errorf("output = %q, want the ceiling's refusal", res.Output)
 			}
 			if got, want := savedMessages(t, res.Id), savedMessages(t, id); !slices.Equal(got, want) {

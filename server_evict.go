@@ -136,7 +136,7 @@ func untouchedSession(id string) bool {
 	if err != nil || header == nil || hasContent {
 		return false
 	}
-	if header.Name != "" || header.Goal != nil || len(header.Crons) > 0 || !readSessionView(id).empty() {
+	if header.Name != "" || header.Goal != nil || len(header.Crons) > 0 || header.Worktree != nil || !readSessionView(id).empty() {
 		return false
 	}
 	worktrees, err := sessionWorktreesDir()

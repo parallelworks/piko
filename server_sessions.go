@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
@@ -25,9 +26,21 @@ func (s *appServer) fork(ctx context.Context, id string, req serverapi.ForkReque
 	if err != nil {
 		return serverapi.ForkResponse{}, err
 	}
+	// Held while placed: the copy's id is in the store already, and an adoption or delete meanwhile would race the
+	// header placing writes.
+	release := s.beginCreate(copied.Id)
+	place, err := placeFork(ctx, copied, remote)
+	if err != nil {
+		discardForkedSession(copied.Id)
+		release()
+		return serverapi.ForkResponse{}, err
+	}
+	release()
+	// Announced once placed, so nothing opens the copy before it knows where it works.
+	s.lists.notify(copied.Id)
 	out := serverapi.ForkResponse{Id: copied.Id}
 	if req.Prompt == "" {
-		out.Output = "⑂ Forked this conversation into a new session in this same checkout."
+		out.Output = "⑂ Forked this conversation into a new session " + place.where() + "." + place.note()
 		return out, nil
 	}
 	// The copy holds the parent's pastes under the same ids.
@@ -40,10 +53,10 @@ func (s *appServer) fork(ctx context.Context, id string, req serverapi.ForkReque
 	// The remote gate let this request through on the parent's id, and the copy
 	// carries the parent's remote control, so the copy may take the same origin's prompt.
 	if _, err := s.sendMessage(ctx, copied.Id, serverapi.MessageRequest{Text: req.Prompt, Pastes: pastes, TerminalEnv: req.TerminalEnv}, remote); err != nil {
-		out.Output = "⑂ Forked this conversation, but the copy didn't take your prompt: " + mapSessionErr(err).Error()
+		out.Output = "⑂ Forked this conversation into a new session " + place.where() + "." + place.note() + " The copy didn't take your prompt: " + mapSessionErr(err).Error()
 		return out, nil
 	}
-	out.Output = fmt.Sprintf("⑂ Forked this conversation into %q, which is working on your prompt in this same checkout.", copied.Name)
+	out.Output = fmt.Sprintf("⑂ Forked this conversation into %q, which is working on your prompt %s.", copied.Name, place.where()) + place.note()
 	return out, nil
 }
 
@@ -91,8 +104,94 @@ func (s *appServer) copySession(id, prompt string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.lists.notify(copied.Id)
 	return copied, nil
+}
+
+// forkPlace is where a copy of a session works: in worktree, one of its own, or in the session's checkout, for the
+// reason shared gives.
+type forkPlace struct {
+	worktree    *SessionWorktree
+	shared      string
+	uncommitted bool
+}
+
+func (p forkPlace) where() string {
+	if p.worktree == nil {
+		return "in this same checkout, since " + p.shared
+	}
+	return fmt.Sprintf("in its own worktree at %s, on branch %s", p.worktree.Root, p.worktree.Branch)
+}
+
+// note says what the copy's worktree leaves out.
+func (p forkPlace) note() string {
+	if p.worktree == nil || !p.uncommitted {
+		return ""
+	}
+	return " Your uncommitted changes stay in this checkout: the worktree starts at its last commit."
+}
+
+// placeFork gives a new copy of a session a worktree of its own, as Claude Code's /fork does, so the copy doesn't edit
+// the checkout the session works in. It keeps sharing that checkout when it can't have one, for the reason it gives.
+func placeFork(ctx context.Context, copied *Session, remote bool) (forkPlace, error) {
+	dir, root := copied.Workspace, ""
+	if w := copied.Worktree; w != nil && lostWorktree(ctx, *w, copied.Workspace) == "" {
+		dir, root = w.Dir, w.Root
+	}
+	if remote {
+		// A mode nothing recorded can't show the session may change files.
+		mode, ok := permissions.ParseMode(copied.PermissionMode)
+		if !ok {
+			mode = permissions.ModeReadOnly
+		}
+		if remoteCantEdit(mode) {
+			return forkPlace{shared: "the session can't change files when driven remotely"}, nil
+		}
+	}
+	main := mainCheckoutRoot(ctx, copied.Workspace)
+	if main == "" {
+		return forkPlace{shared: "it isn't in a git repository"}, nil
+	}
+	if cfg, _ := loadHookConfig(dir, copied.Workspace); !cfg.Disabled && len(cfg.Events[hooks.WorktreeCreate]) > 0 {
+		return forkPlace{shared: "a WorktreeCreate hook makes this repository's worktrees, which a fork doesn't run"}, nil
+	}
+	// Without the exclude, a repository that doesn't ignore .agents/ lists the worktrees made there as changes.
+	status, _ := runGitCmd(ctx, dir, "status", "--porcelain", "--untracked-files=normal", "--", ":(top,exclude).agents/worktrees")
+	wt, err := forkWorktree(ctx, copied.Workspace, main, dir)
+	if err != nil {
+		//nolint:nilerr // A copy that can't have a worktree shares the checkout, and its line says why.
+		return forkPlace{shared: "its worktree couldn't be made: " + err.Error()}, nil
+	}
+	copied.Worktree = wt
+	if err := followFork(copied, root); err != nil {
+		_ = wt.removal(copied.Workspace).removeChecked(ctx)
+		return forkPlace{}, err
+	}
+	return forkPlace{worktree: wt, uncommitted: strings.TrimSpace(status) != ""}, nil
+}
+
+// followFork records the copy's worktree, and moves the copied subagents that worked in root, the session's worktree,
+// into it: one with none already works where the copy does.
+func followFork(copied *Session, root string) error {
+	if err := SaveSession(copied); err != nil {
+		return err
+	}
+	if root == "" {
+		return nil
+	}
+	for _, task := range ListSubagentSessionIds(copied.Id) {
+		header, _, _, err := LoadSession(SubagentSessionId(copied.Id, task))
+		if err != nil {
+			return err
+		}
+		if header.Worktree == nil || header.Worktree.Root != root {
+			continue
+		}
+		header.Worktree = nil
+		if err := SaveSession(header); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // forkSavedSession copies a session's surviving history into a fresh session
@@ -134,10 +233,12 @@ func forkSavedSession(id, prompt string) (*Session, error) {
 	// org-model fork loses its allocation and fails every turn, and a remote
 	// origin refused on the parent could drive the fork instead. RemoteControl
 	// does too, so the fork is as reachable as its parent: one made from the
-	// web stays open to the web, and no more.
+	// web stays open to the web, and no more. So does the worktree, or the copy
+	// would work in the checkout its parent left.
 	fork := &Session{
 		UsageVersion: 1,
 		Id:           NewSessionId(), Name: name, AutoName: autoName, Model: session.Model, Workspace: session.Workspace,
+		Worktree:       session.Worktree.borrowed(),
 		PermissionMode: session.PermissionMode, Effort: session.Effort, Allocation: session.Allocation,
 		RemoteControl: session.RemoteControl, Owner: session.Owner, ClaudeAccount: session.ClaudeAccount,
 		NoTools: session.NoTools, Notebook: session.Notebook, MainAgent: session.MainAgent, AgentsJSON: session.AgentsJSON,
@@ -273,6 +374,7 @@ func copySubagentTranscripts(from, to string) error {
 		}
 		header.Id = id
 		header.UsageVersion = 1
+		header.Worktree = header.Worktree.borrowed()
 		header.clearClaudeRuntime()
 		if err := SaveSession(header); err != nil {
 			return err
