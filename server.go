@@ -919,7 +919,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	builtAgent = agent
 	// Skill preloads run before the first turn sets its permission origin.
 	agent.engine.SetRemoteTurn(remote)
-	agent.engine.SetRemoteCeiling(remoteCeiling())
+	applyOwnerSettings(agent.engine)
 	// The recorded owner survives account switches; only a fresh session (or a
 	// pre-stamp header) takes the machine's current identity.
 	owner := currentPlatformSubject()
@@ -1970,7 +1970,7 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	// can be reading the flag here. A child spawned by this turn pins its own
 	// copy at spawn and keeps it after the flag moves with the next turn.
 	ls.agent.engine.SetRemoteTurn(p.remote)
-	ls.agent.engine.SetRemoteCeiling(remoteCeiling())
+	applyOwnerSettings(ls.agent.engine)
 	// Sized now rather than at submit, so a queued message goes inline or as a
 	// file for the model its turn actually runs on, whose window must be known.
 	if len(p.pastes) > 0 {

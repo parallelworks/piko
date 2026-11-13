@@ -79,15 +79,41 @@ type Engine struct {
 	// remoteCeiling is the owner's cap on remote turns; a followed engine
 	// resolves its session's, so one setting reaches every child.
 	remoteCeiling atomic.Int32
+	// planFrom is the mode the session left for plan mode; one that starts in plan counts as read-only, which Claude Code calls default.
+	planFrom atomic.Int32
+	// planReviewOff is the user's useAutoModeDuringPlan set to false.
+	planReviewOff atomic.Bool
 }
 
 // SetOffline keeps this engine's shell off the network.
 func (e *Engine) SetOffline(offline bool) { e.offline.Store(offline) }
 
-// AutoReview reports whether the automatic reviewer, not a person, answers this engine's confirmations now, a narrowed child's included.
+// AutoReview reports whether the automatic reviewer, not a person, answers this engine's confirmations now, a narrowed child's included. As in Claude Code, plan mode keeps it unless the session entered plan from bypass, the user turned useAutoModeDuringPlan off, or a web turn's ceiling is below auto.
 func (e *Engine) AutoReview() bool {
-	return e.sessionModeFor(e.remoteTurn.Load(), e.RemoteCeiling()) == ModeAuto && !e.planGated()
+	remote, ceiling := e.remoteTurn.Load(), e.RemoteCeiling()
+	if !e.planGated() {
+		return e.sessionModeFor(remote, ceiling) == ModeAuto
+	}
+	if remote && Clamp(ModeAuto, ceiling) != ModeAuto {
+		return false
+	}
+	return e.planReviewed()
 }
+
+// planReviewed reports whether the reviewer answers in plan mode: in an auto session whose child is narrowed to plan, or in a session that entered plan from any mode but bypass.
+func (e *Engine) planReviewed() bool {
+	if p := e.parent.Load(); p != nil {
+		return p.planReviewed()
+	}
+	if e.planReviewOff.Load() {
+		return false
+	}
+	mode := Mode(e.mode.Load())
+	return mode == ModeAuto || mode == ModePlan && Mode(e.planFrom.Load()) != ModeBypass
+}
+
+// SetPlanReview applies the user's useAutoModeDuringPlan setting.
+func (e *Engine) SetPlanReview(on bool) { e.planReviewOff.Store(!on) }
 
 // SessionBypass reports whether this engine's session asks no one now, so a narrowed child keeps its refusals but skips its confirmations.
 func (e *Engine) SessionBypass() bool {
@@ -168,6 +194,10 @@ func (e *Engine) SetMode(m Mode) {
 	if e.parent.Load() != nil {
 		e.ceiling.Store(int32(m))
 		return
+	}
+	// Recorded before the mode, so no decision reads plan with the previous entry's origin.
+	if old := e.mode.Load(); m == ModePlan && Mode(old) != ModePlan {
+		e.planFrom.Store(old)
 	}
 	e.mode.Store(int32(m))
 }

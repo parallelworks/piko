@@ -53,6 +53,8 @@ type CodeSettings struct {
 	// empty leaves the provider default.
 	Effort         string `json:"effort,omitempty"`
 	PermissionMode string `json:"permissionMode,omitempty"`
+	// UseAutoModeDuringPlan lets the auto reviewer answer plan mode's prompts, as Claude Code's setting of the same name does. User-level only; nil defaults to on.
+	UseAutoModeDuringPlan *bool `json:"useAutoModeDuringPlan,omitempty"`
 	// CodeReview is what /code-review reuses when an invocation leaves it out.
 	CodeReview *CodeReviewSettings `json:"codeReview,omitempty"`
 	// Permissions is the permissions block; only Allow is enforced.
@@ -274,6 +276,11 @@ func (c CodeSettings) MouseClicksEnabled() bool {
 // RecapEnabled reports whether the session is recapped while the user is away. It defaults to true when unset.
 func (c CodeSettings) RecapEnabled() bool {
 	return c.AwaySummaryEnabled == nil || *c.AwaySummaryEnabled
+}
+
+// AutoModeDuringPlan reports whether the auto reviewer answers plan mode's prompts. It defaults to true when unset.
+func (c CodeSettings) AutoModeDuringPlan() bool {
+	return c.UseAutoModeDuringPlan == nil || *c.UseAutoModeDuringPlan
 }
 
 // ReduceMotionEnabled reports whether spinner animation should be suppressed. It

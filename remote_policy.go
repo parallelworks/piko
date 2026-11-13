@@ -51,6 +51,12 @@ func loadRemotePolicy() remotePolicy {
 
 func remoteCeiling() permissions.Mode { return loadRemotePolicy().ceiling }
 
+// applyOwnerSettings re-reads the permission settings only the user's own file sets, so a change applies from the next turn.
+func applyOwnerSettings(engine *permissions.Engine) {
+	engine.SetRemoteCeiling(remoteCeiling())
+	engine.SetPlanReview(settings.LoadCode().AutoModeDuringPlan())
+}
+
 // remoteSessionURL is where the web app shows the session, empty while remote
 // control is off or no platform is configured.
 func remoteSessionURL(agent *Agent) string {

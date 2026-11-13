@@ -236,8 +236,78 @@ func TestAutoReviewFollowsTheClampedMode(t *testing.T) {
 	planner := NewEngine(ModeAuto, nil)
 	planner.Follow(NewEngine(ModeAuto, nil), ModePlan)
 	planned.Follow(planner, ModeReadOnly)
+	if !planned.AutoReview() {
+		t.Error("a read-only child under a plan-gated parent of an auto session is reviewed, as plan mode keeps auto's reviewer")
+	}
+	planner.Follow(NewEngine(ModeAcceptEdits, nil), ModePlan)
 	if planned.AutoReview() {
-		t.Error("a read-only child under a plan-gated parent goes to a person")
+		t.Error("a child narrowed to plan under an accept-edits session goes to a person")
+	}
+}
+
+// As in Claude Code, plan mode keeps auto mode's reviewer, whatever mode it was entered from but bypass.
+func TestPlanModeKeepsTheReviewer(t *testing.T) {
+	for _, from := range []Mode{ModeAuto, ModeAcceptEdits, ModeReadOnly} {
+		e := NewEngine(from, nil)
+		e.SetMode(ModePlan)
+		if !e.AutoReview() {
+			t.Errorf("plan entered from %s goes to a person", from)
+		}
+		e.SetMode(ModeAcceptEdits)
+		if e.AutoReview() {
+			t.Errorf("leaving plan for accept-edits from %s kept the reviewer", from)
+		}
+	}
+	if !NewEngine(ModePlan, nil).AutoReview() {
+		t.Error("a session that starts in plan, as from default, goes to a person")
+	}
+
+	e := NewEngine(ModeBypass, nil)
+	e.SetMode(ModePlan)
+	if e.AutoReview() {
+		t.Error("plan entered from bypass is reviewed")
+	}
+	if d := e.Decide("Bash", json.RawMessage(`{"command":"make"}`)); !d.Allow || !d.NeedsConfirm {
+		t.Errorf("plan entered from bypass still asks a person, got %+v", d)
+	}
+	e.SetMode(ModeAuto)
+	e.SetMode(ModePlan)
+	if !e.AutoReview() {
+		t.Error("re-entering plan from auto forgets an earlier entry from bypass")
+	}
+
+	e.SetPlanReview(false)
+	if e.AutoReview() {
+		t.Error("useAutoModeDuringPlan off still reviews plan mode")
+	}
+	child := NewEngine(ModeReadOnly, nil)
+	child.Follow(e, ModeReadOnly)
+	if child.AutoReview() {
+		t.Error("a subagent of a session that turned plan review off is reviewed")
+	}
+	e.SetPlanReview(true)
+	if !child.AutoReview() {
+		t.Error("a subagent of a reviewed plan session goes to a person")
+	}
+	e.SetMode(ModeAuto)
+	e.SetPlanReview(false)
+	if !e.AutoReview() {
+		t.Error("useAutoModeDuringPlan off turned auto mode's own reviewer off")
+	}
+
+	remote := NewEngine(ModeAuto, nil)
+	remote.SetMode(ModePlan)
+	remote.SetRemoteTurn(true)
+	if remote.AutoReview() {
+		t.Error("a web turn under the default accept-edits ceiling is reviewed in plan mode")
+	}
+	remote.SetRemoteCeiling(ModeAuto)
+	if !remote.AutoReview() {
+		t.Error("a web turn whose ceiling admits auto goes to a person in plan mode")
+	}
+	remote.SetRemoteCeiling(ModePlan)
+	if remote.AutoReview() {
+		t.Error("a web turn capped at plan is reviewed")
 	}
 }
 
