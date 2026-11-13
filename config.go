@@ -275,7 +275,7 @@ func settingsParseWarnings(workspace string) []hooks.Warning {
 					return slices.Contains(effective, r)
 				}); len(missing) > 0 {
 					warns = append(warns, hooks.Warning{Source: layer.source,
-						Message: fmt.Sprintf("the %s rules %v here are read by nothing; pw code reads %s rules from %s", kind, missing, kind, userRulesLabel())})
+						Message: fmt.Sprintf("the %s rules %v here are not read; pw code reads %s rules from %s", kind, missing, kind, userRulesLabel())})
 				}
 			}
 		case s != nil && len(s.LegacyAllowedTools) > 0:

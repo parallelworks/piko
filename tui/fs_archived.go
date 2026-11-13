@@ -55,7 +55,7 @@ func (m FSModel) applyArchived(msg SessionArchivedMsg) (tea.Model, tea.Cmd) {
 	if m.endArchivedWork() {
 		text += ", which stopped what was running"
 	}
-	m.addNotice(text+". Nothing runs in this session until it's restored.", warnStyle)
+	m.addNotice(text+".", warnStyle)
 	m.transcript.setFollow(true)
 	m.rebuild()
 	return m, nil

@@ -33,7 +33,7 @@ func TestFSArchiveEndsTheRunningTurn(t *testing.T) {
 	if got := m.composer.value(); got != "then run the tests" {
 		t.Errorf("input = %q, want the queued message back", got)
 	}
-	want := "⏹ Archived from another terminal at 2:41 PM, which stopped what was running. Nothing runs in this session until it's restored."
+	want := "⏹ Archived from another terminal at 2:41 PM, which stopped what was running."
 	if !hasNotice(m.sessions[0].items, want) {
 		t.Errorf("transcript lacks %q:\n%s", want, rootTranscriptText(m))
 	}
@@ -47,7 +47,7 @@ func TestFSArchiveEndsTheRunningTurn(t *testing.T) {
 func TestFSArchiveByTheAgentSaysSo(t *testing.T) {
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
 	m, _ = updated(m, SessionArchivedMsg{At: archivedAt(), Agent: true})
-	want := "⏹ Archived by the agent at 2:41 PM. Nothing runs in this session until it's restored."
+	want := "⏹ Archived by the agent at 2:41 PM."
 	if !hasNotice(m.sessions[0].items, want) {
 		t.Errorf("transcript lacks %q:\n%s", want, rootTranscriptText(m))
 	}
