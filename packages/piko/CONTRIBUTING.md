@@ -49,9 +49,11 @@ The published artifact is built with Vite (`pnpm build`) and validated with
 
 Merging a version bump to `canary` is the release: a push touching
 `packages/code/package.json` runs the **Publish code** workflow, which
-publishes only when that version is not yet on npm. Bump it in a
-`chore(code): release x.y.z` commit. Dispatch the workflow manually with
-`dry_run` (on by default) to rehearse everything up to the publish call.
+publishes only when that version is not yet on npm. release-please opens the
+bump as a `chore(code): release x.y.z` pull request once a `feat` or `fix`
+that touches the package reaches `canary`; changes under `scripts/` alone
+don't count. Dispatch the workflow manually with `dry_run` (on by default) to
+rehearse everything up to the publish call.
 
 The workflow holds no npm token; it authenticates over OIDC trusted publishing.
 It refuses to republish a version that already exists.
