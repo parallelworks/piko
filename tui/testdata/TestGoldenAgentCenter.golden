@@ -1,0 +1,24 @@
+  Agent command center   Group: Project  g
+   All 5   Needs you 1   Working 1   Ready 1   Inactive 1   Archived 1 
+  ────────────────────────────────────────────────────────────────────────────
+      Tasks                                               Status       Updated
+  /src/core  3
+  ❯ ● Cache Go modules in the docker build                Working      12m ago
+    ○ Add a scrollbar to the logs panel                   Ready         3h ago
+    ○ Upgrade the Postgres chart to 16                    Archived      6d ago
+  
+  /src/web  2
+    ● Fix the login redirect loop                         Needs input  40m ago
+    ○ Find out why the nightly end-to-end run times out … Inactive      2d ago
+
+
+
+
+
+
+
+
+
+
+
+  ? help  esc back  ↑/↓ move  enter open  n new

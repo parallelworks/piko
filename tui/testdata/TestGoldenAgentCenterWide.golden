@@ -1,0 +1,30 @@
+  Agent command center   Group: Project  g
+   All 5   Needs you 1   Working 1   Ready 1   Inactive 1   Archived 1                                 tab/⇧tab filter
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+      Tasks                                              Status       Updated │ Task details
+  /src/core  3                                                                │ 
+  ❯ ● Cache Go modules in the docker build               Working      12m ago │ Cache Go modules in the docker build
+    ○ Add a scrollbar to the logs panel                  Ready         3h ago │ ● Working
+    ○ Upgrade the Postgres chart to 16                   Archived      6d ago │ 
+                                                                              │ Model: me:anthropic/claude-opus
+  /src/web  2                                                                 │ Reasoning: high
+    ● Fix the login redirect loop                        Needs input  40m ago │ Tokens: 182.4k in · 9.1k out
+    ○ Find out why the nightly end-to-end run times out… Inactive      2d ago │ 
+                                                                              │ Project
+                                                                              │ /src/core
+                                                                              │ 
+                                                                              │ Branch
+                                                                              │ worktree-build-cache
+                                                                              │ 
+                                                                              │ Pull request
+                                                                              │ ○ parallelworks/core#23375 · Open
+                                                                              │ 
+                                                                              │ Last message
+                                                                              │ Moved go mod download into its own
+                                                                              │ layer: a clean build takes 3m 40s.
+                                                                              │ 
+                                                                              │ Prompt
+                                                                              │ the docker build takes 9 minutes,
+                                                                              │ cache the go module downloads
+
+  ? help  esc back  ↑/↓ move  enter open  n new
