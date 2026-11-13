@@ -573,6 +573,25 @@ func compactRecentStart(messages []parallelworks.ChatMessage, msgStart int, tail
 	for recentStart > msgStart && messages[recentStart].Role == "tool" {
 		recentStart--
 	}
+	callStarts := make(map[string]int)
+	for i := msgStart; i < recentStart; i++ {
+		if messages[i].Role != "assistant" {
+			continue
+		}
+		for _, call := range messages[i].ToolCalls {
+			if call.ID != nil && *call.ID != "" {
+				callStarts[*call.ID] = i
+			}
+		}
+	}
+	// Claude can split parallel calls across assistant messages and interleave their results.
+	for i := len(messages) - 1; i >= recentStart; i-- {
+		if msg := messages[i]; msg.Role == "tool" && msg.ToolCallID != nil {
+			if start, ok := callStarts[*msg.ToolCallID]; ok {
+				recentStart = min(recentStart, start)
+			}
+		}
+	}
 	// A tail that swallows everything would have the summarizer describe an empty
 	// history, and compaction would "succeed" while growing the conversation.
 	return max(recentStart, msgStart+1)

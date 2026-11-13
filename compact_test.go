@@ -1330,6 +1330,84 @@ func TestCompactRecentStartKeepsToolCallWithAllResults(t *testing.T) {
 	assert.Equal(t, 4, compactRecentStart(messages, 1, 450))
 }
 
+func TestCompactRecentStartKeepsSplitToolReplies(t *testing.T) {
+	call := func(id string) parallelworks.ChatMessage {
+		return parallelworks.ChatMessage{Role: "assistant", ToolCalls: []parallelworks.ToolCall{{
+			ID: new(id), Function: parallelworks.FunctionCall{Name: "Bash", Arguments: "{}"},
+		}}}
+	}
+	result := func(id string) parallelworks.ChatMessage {
+		return parallelworks.ChatMessage{Role: "tool", ToolCallID: new(id), Content: "output"}
+	}
+	for name, reply := range map[string][]parallelworks.ChatMessage{
+		"parallel": {
+			call("toolu_A"), call("toolu_B"), result("toolu_A"), result("toolu_B"),
+			{Role: "assistant", Content: "done"},
+		},
+		"interleaved": {
+			call("toolu_A"), call("toolu_B"), result("toolu_A"), call("toolu_C"),
+			result("toolu_B"), result("toolu_C"), {Role: "assistant", Content: "done"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			messages := []parallelworks.ChatMessage{
+				{Role: "system", Content: "system"},
+				{Role: "user", Content: "run the tools"},
+			}
+			messages = append(messages, reply...)
+			assert.Equal(t, 2, compactRecentStart(messages, 1, 0))
+		})
+	}
+}
+
+func TestCompactMessagesPreservesSplitToolRepliesForResponses(t *testing.T) {
+	var bodies []string
+	srv := httptest.NewServer(captureSummaryRequests(&bodies))
+	defer srv.Close()
+
+	messages := compactTestMessages("older turn", 6)
+	reply := []parallelworks.ChatMessage{
+		{Role: "assistant", ToolCalls: []parallelworks.ToolCall{{
+			ID: new("toolu_A"), Function: parallelworks.FunctionCall{Name: "Bash", Arguments: "{}"},
+		}}},
+		{Role: "assistant", ToolCalls: []parallelworks.ToolCall{{
+			ID: new("toolu_B"), Function: parallelworks.FunctionCall{Name: "ReadFile", Arguments: "{}"},
+		}}},
+		{Role: "tool", ToolCallID: new("toolu_A"), Content: strings.Repeat("a", 40_000)},
+		{Role: "tool", ToolCallID: new("toolu_B"), Content: strings.Repeat("b", 40_000)},
+		{Role: "assistant", Content: "done"},
+	}
+	messages = append(messages, reply...)
+	compacted, _, _, _, err := CompactMessages(t.Context(), parallelworks.NewClient(srv.URL), "m", messages, CompactOptions{})
+	if err != nil {
+		t.Fatalf("CompactMessages: %v", err)
+	}
+	assert.Equal(t, reply, compacted[2:])
+	assertMessagesUnchanged(t, messages[len(messages)-len(reply):], reply)
+
+	for range 2 {
+		compacted = append(compacted, parallelworks.ChatMessage{Role: "user", Content: "continue"})
+		pending := map[string]bool{}
+		var calls, results int
+		for _, item := range inputItems(t, requestJSON(t, compacted, nil)) {
+			wire := item.(map[string]any)
+			switch wire["type"] {
+			case "function_call":
+				pending[wire["call_id"].(string)] = true
+				calls++
+			case "function_call_output":
+				id := wire["call_id"].(string)
+				assert.True(t, pending[id], "tool result %s must have a preceding call", id)
+				delete(pending, id)
+				results++
+			}
+		}
+		assert.Equal(t, 2, calls)
+		assert.Equal(t, 2, results)
+		assert.Empty(t, pending)
+	}
+}
+
 func TestCompactRecentStartGrowsToTheTokenBudget(t *testing.T) {
 	messages := compactTestMessages(strings.Repeat("x", 400), 20) // 100 tokens each
 
