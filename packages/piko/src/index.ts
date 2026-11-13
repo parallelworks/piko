@@ -19,7 +19,12 @@ export type {
   PwCodeSessionStatus,
   PwCodeStreamEvent,
 } from './types'
-export { isSessionImageUrl, sessionImageUrl } from './images'
+export {
+  githubAttachmentAsset,
+  isSessionImageUrl,
+  sessionGitHubImageUrl,
+  sessionImageUrl,
+} from './images'
 export { sessionStatusVariant } from './session'
 export {
   appendOwnMessage,

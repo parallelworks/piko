@@ -1,0 +1,33 @@
+{
+  "name": "@parallelworks/code",
+  "version": "0.0.0",
+  "private": true,
+  "description": "What every client of pw code sessions shares: the daemon's wire types and the transcript its history and event stream make",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "check-types": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "luxon": "^3.7.2"
+  },
+  "peerDependencies": {
+    "@parallelworks/ui": "^0.129.0",
+    "react": "^19.0.0"
+  },
+  "devDependencies": {
+    "@parallelworks/ui": "^0.129.0",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@types/luxon": "^3.7.6",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "jsdom": "^26.1.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "vitest": "^5.0.5"
+  }
+}
