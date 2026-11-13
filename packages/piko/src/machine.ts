@@ -1,0 +1,100 @@
+/** A machine as the sessions listing has it, as far as the shared logic reads
+ *  it. A host that types its API from a spec asserts its type extends this. */
+export interface PwCodeMachine {
+  id: string
+  name: string
+  /** `local` for a computer; anything else is a resource. */
+  kind: string
+  /** `connected`, or why the machine cannot be reached. */
+  status: string
+  owner?: string | undefined
+  hostname?: string | undefined
+  daemonId?: string | undefined
+  storeId?: string | undefined
+  remoteStart?: boolean | undefined
+}
+
+/** A computer's daemon connected itself; every other machine is a resource
+ *  reached through its pw agent. */
+export function isComputer(machine: Pick<PwCodeMachine, 'kind'>): boolean {
+  return machine.kind === 'local'
+}
+
+export type TerminalHandoff =
+  | { on: 'resource'; command: string; args: string[]; resource: string }
+  | { on: 'computer'; command: string; host: string }
+
+/** The pw code command that picks a session up. A resource's daemon answers
+ *  any terminal signed in to pw; a computer's only that computer. */
+export function terminalHandoff(
+  machine: PwCodeMachine,
+  sessionId: string,
+  username: string | undefined
+): TerminalHandoff {
+  if (isComputer(machine)) {
+    return {
+      on: 'computer',
+      command: `pw code -r ${sessionId}`,
+      host: machine.hostname || machine.name,
+    }
+  }
+  // A bare name resolves against the caller's own resources.
+  const resource =
+    machine.owner && machine.owner !== username
+      ? `pw://${machine.owner}/${machine.name}`
+      : machine.name
+  const args = ['code', 'attach', `${resource}/${sessionId}`]
+  return { on: 'resource', command: `pw ${args.join(' ')}`, args, resource }
+}
+
+export function splitMachines<M extends Pick<PwCodeMachine, 'kind'>>(
+  machines: readonly M[]
+): {
+  computers: M[]
+  resources: M[]
+} {
+  return {
+    computers: machines.filter(isComputer),
+    resources: machines.filter(m => !isComputer(m)),
+  }
+}
+
+export function isConnected(
+  machine: Pick<PwCodeMachine, 'status'> | undefined
+): boolean {
+  return machine?.status === 'connected'
+}
+
+/** A machine the listing does not know is not down: only one that reports a
+ *  status other than connected is. */
+export function isMachineDown<M extends Pick<PwCodeMachine, 'status'>>(
+  machine: M | undefined
+): machine is M {
+  return !!machine && !isConnected(machine)
+}
+
+const unreachableCodes = new Set([
+  'agents_unreachable',
+  'agents_no_daemon',
+  'agents_no_agent',
+])
+
+/** A request that failed because pw code on the machine could not be reached. */
+export function isUnreachableError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code
+  return typeof code === 'string' && unreachableCodes.has(code)
+}
+
+export function machinesById<M extends Pick<PwCodeMachine, 'id'>>(
+  machines: readonly M[]
+): Map<string, M> {
+  return new Map(machines.map(m => [m.id, m]))
+}
+
+/** Only a machine whose owner turned on starting from another client lets one
+ *  start a session; every other machine only shows what its owner opened. */
+export function canStartHere(
+  machine: Pick<PwCodeMachine, 'status' | 'remoteStart'>
+): boolean {
+  return isConnected(machine) && !!machine.remoteStart
+}

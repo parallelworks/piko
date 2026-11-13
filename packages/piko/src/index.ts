@@ -23,7 +23,54 @@ export {
   sessionGitHubImageUrl,
   sessionImageUrl,
 } from './images'
-export { sessionStatusVariant } from './session'
+export {
+  type PwCodePalette,
+  type PwCodeSlashCommand,
+  paletteOptions,
+  type SlashAction,
+  shellCommand,
+  slashAction,
+  steerMayHaveLanded,
+} from './command'
+export {
+  canStartHere,
+  isComputer,
+  isConnected,
+  isMachineDown,
+  isUnreachableError,
+  machinesById,
+  type PwCodeMachine,
+  splitMachines,
+  type TerminalHandoff,
+  terminalHandoff,
+} from './machine'
+export {
+  pastedPullRequestLabel,
+  pullRequestKind,
+  pullRequestLabel,
+  pullRequestShortLabel,
+} from './pullRequest'
+export {
+  isActiveSession,
+  isArchived,
+  isMidTurn,
+  isSession,
+  needsYou,
+  newestFirst,
+  pathBasename,
+  type PwCodePendingApprovals,
+  type PwCodeSession,
+  type RecentDirectory,
+  recentDirectories,
+  sessionClock,
+  sessionKey,
+  sessionStatusVariant,
+  sessionVariant,
+  sharedStoreCopy,
+  spansMachines,
+  triageSessions,
+  waitsOnAnswer,
+} from './session'
 export {
   appendOwnMessage,
   appendSteeredMessage,

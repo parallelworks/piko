@@ -32,6 +32,18 @@ message and part types and the reducers that build them.
   requests and the answer it accepts.
 - The paths a session's images are served from (`sessionImageUrl`,
   `sessionGitHubImageUrl`).
+- What a list of sessions and machines means, as pure functions over the
+  structural `PwCodeSession` and `PwCodeMachine`: which sessions wait on the
+  reader and in what order they show (`triageSessions`, `newestFirst`,
+  `needsYou`, `isActiveSession`, `isMidTurn`), the tone a row takes
+  (`sessionVariant`), whether a machine can be reached or can start a session
+  (`isMachineDown`, `canStartHere`), the folders a machine's sessions suggest
+  (`recentDirectories`), and the command that picks a session up in a terminal
+  (`terminalHandoff`).
+- Where typed text goes (`slashAction`, `shellCommand`) and the commands a
+  session offers (`paletteOptions`), read from the structural `PwCodePalette`.
+- The short label of a pull or merge request link (`pullRequestLabel`,
+  `pastedPullRequestLabel`).
 
 ## Using the hook
 

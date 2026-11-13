@@ -1,0 +1,113 @@
+/** A command a session's palette lists. */
+export interface PwCodeSlashCommand {
+  name: string
+  description?: string | undefined
+  usage?: string | undefined
+}
+
+/** What a session can run from a slash, as far as typed text is dispatched by
+ *  it. A host that types its API from a spec asserts its type extends this. */
+export interface PwCodePalette {
+  commands?: readonly PwCodeSlashCommand[] | null | undefined
+  mcpPrompts?: readonly PwCodeSlashCommand[] | null | undefined
+  prompts?: readonly string[] | null | undefined
+}
+
+export type SlashAction =
+  | { kind: 'message' }
+  | { kind: 'clear' }
+  | { kind: 'compact'; focus: string }
+  | { kind: 'goal'; args: string }
+  | { kind: 'plan'; args: string }
+  | { kind: 'archive' }
+  | { kind: 'command'; name: string; args: string }
+
+// A command name, as the daemon reads one; a path such as /etc/hosts is prose.
+const INVOCATION = /^\/([A-Za-z0-9_:-]+)(?:\s+([\s\S]*))?$/
+
+/** Where typed text goes, in the order the terminal dispatches it: skills,
+ *  custom commands, and MCP prompts expand into a turn, so they are messages;
+ *  built-ins run as commands, five of them on routes of their own. */
+export function slashAction(
+  text: string,
+  palette: PwCodePalette | null
+): SlashAction {
+  const match = INVOCATION.exec(text.trim())
+  const name = match?.[1]
+  if (!match || !name || !palette) {
+    return { kind: 'message' }
+  }
+  const args = (match[2] ?? '').trim()
+  if (name.startsWith('mcp__') || (palette.prompts ?? []).includes(name)) {
+    return { kind: 'message' }
+  }
+  switch (name) {
+    case 'clear':
+      return { kind: 'clear' }
+    case 'compact':
+      return { kind: 'compact', focus: args }
+    case 'goal':
+      return { kind: 'goal', args }
+    case 'plan':
+      return { kind: 'plan', args }
+    case 'archive':
+      return { kind: 'archive' }
+  }
+  if ((palette.commands ?? []).some(c => c.name === name)) {
+    return { kind: 'command', name, args }
+  }
+  // The daemon names what is unknown, so a typo answers as a refused message.
+  return { kind: 'message' }
+}
+
+export function paletteOptions(
+  palette: PwCodePalette | null,
+  claudeAccountDescription?: string,
+  archiveDescription?: string
+): PwCodeSlashCommand[] {
+  const commands: PwCodeSlashCommand[] = [
+    ...(palette?.commands ?? []),
+    ...(palette?.mcpPrompts ?? []),
+  ]
+    .filter(c => c.name !== 'claude-code')
+    .map(c => ({ name: c.name, description: c.description, usage: c.usage }))
+  // A host archives through its own route, so a pw too old to list /archive still runs it.
+  if (
+    archiveDescription !== undefined &&
+    !commands.some(c => c.name === 'archive')
+  ) {
+    const at = commands.findIndex(c => c.name > 'archive')
+    commands.splice(at === -1 ? commands.length : at, 0, {
+      name: 'archive',
+      description: archiveDescription,
+      usage: '/archive',
+    })
+  }
+  return claudeAccountDescription === undefined
+    ? commands
+    : [
+        { name: 'claude-code', description: claudeAccountDescription },
+        ...commands,
+      ]
+}
+
+/** The command a `!` line runs, read as the terminal reads it: empty for a bare
+ *  `!`, which runs nothing, and null for text that is not a shell escape. */
+export function shellCommand(text: string): string | null {
+  const trimmed = text.trim()
+  return trimmed.startsWith('!') ? trimmed.slice(1).trim() : null
+}
+
+/** A proxy's 502 or 504 is not a problem, so it has no type: like the platform's no answer, it may have landed. */
+export function steerMayHaveLanded(error: {
+  code?: string | undefined
+  type?: string | undefined
+  status?: number | undefined
+}): boolean {
+  return (
+    error.code === 'upstream_no_answer' ||
+    (!error.code &&
+      !error.type &&
+      (error.status === 502 || error.status === 504))
+  )
+}
