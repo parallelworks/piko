@@ -2669,8 +2669,9 @@ func TestFSShiftArrowsStepEffort(t *testing.T) {
 	if got := m.composer.value(); got != "first\nsecond" || m.composer.textarea.HasSelection() {
 		t.Errorf("shift+↑ reached the input: value %q, selection %v", got, m.composer.textarea.HasSelection())
 	}
-	if footer := footerText(m); !strings.Contains(footer, "Effort set to high") {
-		t.Errorf("no effort note on the mode line:\n%s", footer)
+	// The session says a saved level in the transcript, so the mode line doesn't say it too.
+	if m.keyNote != "" {
+		t.Errorf("a saved level noted on the mode line: %q", m.keyNote)
 	}
 
 	m, _ = pressFS(t, m, shiftUp)
@@ -2678,21 +2679,15 @@ func TestFSShiftArrowsStepEffort(t *testing.T) {
 		t.Errorf("shift+↑ at the top: effort %q, note %q", stub.effort, m.keyNote)
 	}
 
-	m = beginTurn(t, m, "refactor the parser")
-	m, _ = pressFS(t, m, shiftDown, shiftDown, shiftDown)
-	if stub.effort != "" || m.keyNote != "Effort set to default (applies to the next turn)" {
-		t.Errorf("shift+↓ three times mid-turn: effort %q, note %q", stub.effort, m.keyNote)
-	}
-
 	m = typeFS(t, m, "x")
 	if m.keyNote != "" {
 		t.Errorf("the note outlived the next key: %q", m.keyNote)
 	}
 
-	stub.effortSaveFails = true
-	m, _ = pressFS(t, m, shiftUp)
+	m = beginTurn(t, m, "refactor the parser")
+	m, _ = pressFS(t, m, shiftDown, shiftDown, shiftDown)
 	if stub.effort != "" || m.keyNote != "" {
-		t.Errorf("a failed save: effort %q, note %q, want no change and no note", stub.effort, m.keyNote)
+		t.Errorf("shift+↓ three times mid-turn: effort %q, note %q", stub.effort, m.keyNote)
 	}
 }
 
@@ -2717,20 +2712,16 @@ func TestFSKeyNoteClearsItself(t *testing.T) {
 	}
 }
 
-// The slider says the level it saved on the mode line, as shift+↑/↓ does, and adds nothing to the transcript.
-func TestFSEffortSliderPickIsAModeLineNote(t *testing.T) {
+// The slider leaves saying the level it saved to the session's transcript notice, as shift+↑/↓ does.
+func TestFSEffortSliderPickLeavesTheModeLine(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits", effort: "medium", supportedEfforts: []string{"low", "medium", "high"}}
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 100, 24)
 	m = submitFS(t, m, "/effort")
 	requireSurface[*effortSurface](t, m)
-	items := len(m.cur().items)
 
 	m, _ = pressFS(t, m, tea.KeyPressMsg{Code: tea.KeyRight}, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if stub.effort != "high" || m.keyNote != "Effort set to high" {
-		t.Errorf("effort %q, note %q; want high on the mode line", stub.effort, m.keyNote)
-	}
-	if len(m.cur().items) != items {
-		t.Errorf("the pick added %d transcript items, want none", len(m.cur().items)-items)
+	if stub.effort != "high" || m.keyNote != "" {
+		t.Errorf("effort %q, note %q; want high saved and no mode line note", stub.effort, m.keyNote)
 	}
 }
 

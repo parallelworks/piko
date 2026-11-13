@@ -126,7 +126,6 @@ type stubAgent struct {
 	setModel         string   // captures the last SetModel call
 	effort           string   // current effort; also captures SetEffort calls
 	supportedEfforts []string // returned by SupportedEfforts
-	effortSaveFails  bool     // SaveEffortPreference leaves effort as it was, as a failed PATCH does
 	appliedEffort    string   // EffectiveEffort returns this when set
 	effortInactive   bool     // EffectiveEffort reports the configured level as dropped
 	toolCallingMode  string
@@ -353,17 +352,13 @@ func (s *stubAgent) EffectiveEffort() (string, bool) {
 	}
 	return s.effort, true
 }
-func (s *stubAgent) Allocation() string          { return "" }
-func (s *stubAgent) EffectiveAllocation() string { return "" }
-func (s *stubAgent) SetAllocation(string)        {}
-func (s *stubAgent) UsageStatusLine() string     { return "0 tokens" }
-func (s *stubAgent) UsageTokens() (int64, int64) { return s.inTok, s.outTok }
-func (s *stubAgent) SaveModelPreference(string)  {}
-func (s *stubAgent) SaveEffortPreference(e string) {
-	if !s.effortSaveFails {
-		s.effort = e
-	}
-}
+func (s *stubAgent) Allocation() string              { return "" }
+func (s *stubAgent) EffectiveAllocation() string     { return "" }
+func (s *stubAgent) SetAllocation(string)            {}
+func (s *stubAgent) UsageStatusLine() string         { return "0 tokens" }
+func (s *stubAgent) UsageTokens() (int64, int64)     { return s.inTok, s.outTok }
+func (s *stubAgent) SaveModelPreference(string)      {}
+func (s *stubAgent) SaveEffortPreference(e string)   { s.effort = e }
 func (s *stubAgent) SaveAllocationPreference(string) {}
 func (s *stubAgent) PermissionModeString() string    { return s.mode }
 func (s *stubAgent) RemoteControl() bool             { return s.remoteControl }

@@ -370,17 +370,6 @@ func (m FSModel) rootWaitingAtUsageLimit() bool {
 	return root.turnInFlight() && root.waitingForUsageLimit
 }
 
-// settingTakesEffect says when a model, effort or allocation just set reaches the root's turn.
-func (m FSModel) settingTakesEffect() string {
-	switch {
-	case m.rootWaitingAtUsageLimit():
-		return " (applies now)"
-	case m.sessions[0].turnInFlight():
-		return " (applies to the next turn)"
-	}
-	return ""
-}
-
 func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
@@ -693,7 +682,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case effortPickedMsg:
-		m.noteEffort(msg.level)
 		if m.host.owner() != nil {
 			return m, nil
 		}

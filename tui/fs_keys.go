@@ -308,19 +308,10 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+// shiftEffort steps effort a stop; the session says a level it saves in the transcript.
 func (m *FSModel) shiftEffort(delta int) {
-	level, moved := stepEffort(m.agent, delta)
-	if !moved {
+	if level, moved := stepEffort(m.agent, delta); !moved {
 		m.keyNote = "Effort already at " + level.Label
-		return
-	}
-	m.noteEffort(level)
-}
-
-// noteEffort says on the mode line that effort is now level, unless the save failed and the runner already said why.
-func (m *FSModel) noteEffort(level EffortLevel) {
-	if m.agent.Effort() == level.Value {
-		m.keyNote = "Effort set to " + level.Label + m.settingTakesEffect()
 	}
 }
 

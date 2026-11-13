@@ -149,8 +149,8 @@ func (a *Agent) turnSettingNotice(msg string, held bool) string {
 	return msg + " (applies to the next turn)"
 }
 
-// settingPicks is which of a settings patch's settings it picks; effort is said on the picking window's mode line instead.
-type settingPicks struct{ claudeAccount, model, allocation, subagentModel bool }
+// settingPicks is which of a settings patch's settings it picks.
+type settingPicks struct{ claudeAccount, model, effort, allocation, subagentModel bool }
 
 // pickedSettings reads, before p applies, what p picks: a setting it changes, or one it names alone without saving it, as a picker re-picking does.
 func (a *Agent) pickedSettings(p serverapi.SessionSettingsPatch) settingPicks {
@@ -172,6 +172,7 @@ func (a *Agent) pickedSettings(p serverapi.SessionSettingsPatch) settingPicks {
 		// The route persists every local account pick itself, so the flag is no save following a pick.
 		claudeAccount: picks(p.ClaudeAccount, account, false),
 		model:         picks(p.Model, a.nextModel(), p.PersistModel),
+		effort:        picks(p.Effort, a.nextEffort(), p.PersistEffort),
 		allocation:    picks(p.Allocation, a.nextAllocation(), p.PersistAllocation),
 		subagentModel: picks(p.SubagentModel, a.SubagentModel(), false),
 	}
@@ -199,6 +200,9 @@ func (a *Agent) settingNotices(p serverapi.SessionSettingsPatch, picked settingP
 	}
 	if picked.model {
 		notices = append(notices, a.turnSettingNotice("Model: "+a.modelName(*p.Model), held))
+	}
+	if picked.effort {
+		notices = append(notices, a.turnSettingNotice("Effort: "+serverapi.EffortDisplay(*p.Effort), held))
 	}
 	if picked.allocation && *p.Allocation != "" {
 		notices = append(notices, a.turnSettingNotice("Allocation: "+*p.Allocation, held))

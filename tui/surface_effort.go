@@ -106,13 +106,13 @@ func (e *effortSurface) handleKey(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) 
 	case key.Matches(msg, effortKeys.confirm):
 		level := e.levels[e.cursor]
 		e.svc.SaveEffortPreference(level.Value)
-		return surfaceResult{close: true, intent: effortPickedMsg{level: level}}, nil
+		return surfaceResult{close: true, intent: effortPickedMsg{}}, nil
 	}
 	return surfaceResult{}, nil
 }
 
-// effortPickedMsg is an intent for the mode line to say the effort the slider saved.
-type effortPickedMsg struct{ level EffortLevel }
+// effortPickedMsg is the slider's intent once it saved a level, which the session says in the transcript.
+type effortPickedMsg struct{}
 
 // stepEffort moves effort one stop along the /effort slider and saves it; moved is false when it was already there.
 func stepEffort(svc ModelService, delta int) (level EffortLevel, moved bool) {

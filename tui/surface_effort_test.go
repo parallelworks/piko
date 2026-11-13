@@ -288,8 +288,8 @@ func TestEffortSliderOpenAdjustConfirm(t *testing.T) {
 	}
 
 	res := pressEffort(e, tea.KeyEnter)
-	if picked, ok := res.intent.(effortPickedMsg); !res.close || !ok || picked.level.Value != "high" {
-		t.Fatalf("enter left %+v, want the slider closed with high for the mode line", res)
+	if _, ok := res.intent.(effortPickedMsg); !res.close || !ok {
+		t.Fatalf("enter left %+v, want the slider closed on its pick", res)
 	}
 	if svc.effort != "high" || svc.savedEffort != "high" {
 		t.Errorf("effort %q, saved %q; want both high", svc.effort, svc.savedEffort)

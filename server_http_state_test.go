@@ -207,6 +207,7 @@ func TestSettingsPicksAreAnnouncedInThePickersWords(t *testing.T) {
 	apply(model, saveModel, model, saveModel)
 	startTestTurn(ls)
 	apply(serverapi.SessionSettingsPatch{Model: new("o:p/third")}, serverapi.SessionSettingsPatch{Model: new("o:p/third"), PersistModel: true})
+	apply(serverapi.SessionSettingsPatch{Effort: new("high"), PersistEffort: true}, serverapi.SessionSettingsPatch{Effort: new("default")})
 	ls.emit(serverapi.StreamEvent{Type: serverapi.EventUsageLimitWait, Content: "waiting"})
 	apply(serverapi.SessionSettingsPatch{Allocation: new("research")}, serverapi.SessionSettingsPatch{Allocation: new("research"), PersistAllocation: true})
 	apply(serverapi.SessionSettingsPatch{SubagentModel: new("o:p/child")})
@@ -214,6 +215,8 @@ func TestSettingsPicksAreAnnouncedInThePickersWords(t *testing.T) {
 		"Model: o:p/next",
 		"Model: o:p/next",
 		"Model: o:p/third (applies to the next turn)",
+		"Effort: high (applies to the next turn)",
+		"Effort: default (applies to the next turn)",
 		"Allocation: research (applies now)",
 		"Subagent model: o:p/child",
 	}
@@ -222,7 +225,7 @@ func TestSettingsPicksAreAnnouncedInThePickersWords(t *testing.T) {
 	}
 }
 
-// A setting the web sends unchanged beside the one picked, a save after another window's patch, and effort, which the picking window says on its mode line, say nothing.
+// A setting the web sends unchanged beside the one picked, and a save after another window's patch, say nothing.
 func TestSettingsSayOnlyWhatChanges(t *testing.T) {
 	ls := newSettingsTestSession(t)
 	for _, p := range []serverapi.SessionSettingsPatch{
@@ -238,7 +241,7 @@ func TestSettingsSayOnlyWhatChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	want := []string{"Allocation: research", "Model: o:p/next", "Subagent model: o:p/child"}
+	want := []string{"Allocation: research", "Model: o:p/next", "Effort: high", "Subagent model: o:p/child"}
 	if got := announced(ls.agent); !slices.Equal(got, want) {
 		t.Errorf("announced %q, want %q", got, want)
 	}
