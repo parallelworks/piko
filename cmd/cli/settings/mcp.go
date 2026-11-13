@@ -41,7 +41,7 @@ func ReadWorkspaceSettingsFile(workspace, path string) ([]byte, error) {
 		return nil, fmt.Errorf("%s is not a regular file", resolved)
 	}
 	if resolvedInfo.Size() > maxDigestReadBytes {
-		return nil, fmt.Errorf("%s exceeds the %d bytes the trust digest covers", path, maxDigestReadBytes)
+		return nil, fmt.Errorf("%s is larger than the %d bytes pw reads from a workspace settings file", path, maxDigestReadBytes)
 	}
 	// O_NONBLOCK so a FIFO swapped in after the stat cannot hang the read; SameFile rejects the swap.
 	f, err := os.OpenFile(resolved, os.O_RDONLY|syscall.O_NONBLOCK, 0)
@@ -265,7 +265,7 @@ func normalizeMCPServers(path string, raw map[string]json.RawMessage, data []byt
 		return nil
 	}
 	if key, ok := objectRepeatedAsNonObject(data); ok {
-		return fmt.Errorf("%s repeats the key %q with a value that is not an object last, so a rewrite would drop the servers before it; pw will not save over it; fix or remove it", path, key)
+		return fmt.Errorf("%s has the key %q more than once, and its last value is not an object. Saving would lose the servers listed before it, so pw will not save over it; fix or remove the repeated key", path, key)
 	}
 	var file struct {
 		MCPServers rawServers `json:"mcpServers"`

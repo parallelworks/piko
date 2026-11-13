@@ -55,7 +55,7 @@ shell expansion without an approval step are unavailable through the remote API.
 
 Raising the ceiling to `bypass-permissions` is an explicit host-owner choice that permits remote
 clients to select that mode and run tools without individual prompts. A session already above
-the ceiling remains viewable and interruptible remotely, but remote clients cannot send turns
+the ceiling remains viewable and interruptible remotely, but remote clients cannot send messages
 or approve actions in it. Changing the ceiling affects subsequent requests and turns; it does
 not cancel work already accepted or retroactively change a running turn's ceiling.
 

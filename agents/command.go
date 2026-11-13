@@ -32,7 +32,8 @@ var Cmd = &cobra.Command{
 	Short: "Browse, attach to, and manage pw code agent sessions on this machine",
 	Long: templates.LongDesc(`
 		Browse pw code agent sessions and their live status: running, awaiting
-		approval, idle, or live on another host sharing this session store.
+		approval, idle, or live on another host that shares your home
+		directory.
 
 		The default interactive mode opens the agent command center: sessions
 		grouped by project and filtered by status (needs you, working, ready,
@@ -44,8 +45,9 @@ var Cmd = &cobra.Command{
 		It downgrades to the text listing when stdout is not a terminal.
 
 		The text view shows every live session plus the most recent idle ones,
-		leaving out archived sessions; **--all** lists the whole
-		session store. Listing never starts a daemon; attaching does.
+		leaving out archived sessions; **--all** lists every saved session.
+		Listing sessions does not start the pw code daemon; attaching to one
+		does.
 	`),
 	Example: templates.Examples(`
 		# Open the agent command center

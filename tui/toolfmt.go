@@ -524,7 +524,7 @@ func parseRejection(result string) (feedback string, ok bool) {
 }
 
 // unattendedText stands in for the model's account of a call nobody could approve.
-const unattendedText = "Denied: nobody could approve it here"
+const unattendedText = "Denied: this session cannot ask for approval"
 
 // rejectionText is the dim verdict under a declined call, followed by the user's reason.
 func rejectionText(name, args, feedback string) string {

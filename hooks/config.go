@@ -67,7 +67,7 @@ func ParseConfig(layers []Layer) (Config, []Warning) {
 					// An async tool guard's block verdict would be silently dropped;
 					// other blockable events keep async fire-and-forget .
 					if def.Async && (ev == PreToolUse || ev == PermissionRequest) {
-						warns = append(warns, Warning{layer.Source, fmt.Sprintf("%s[%d].hooks[%d]: \"async\" would disable this guard's block verdict; running synchronously", evName, i, j)})
+						warns = append(warns, Warning{layer.Source, fmt.Sprintf("%s[%d].hooks[%d]: an \"async\" hook can't block the call, so this one runs synchronously", evName, i, j)})
 						def.Async = false
 					}
 					def.source = layer.Source

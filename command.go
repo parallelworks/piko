@@ -73,7 +73,7 @@ var Cmd = &cobra.Command{
 	Short: "AI coding agent",
 	Long: templates.LongDesc(`
 		Start an AI coding agent that can read, write, and edit files in your
-		workspace. The agent uses tool-calling to execute tasks autonomously.
+		workspace. It works through a task on its own by calling tools.
 
 		If no model is specified, you'll be prompted to choose one.
 		Run 'pw ai models ls' to list the model IDs available to you.
@@ -83,9 +83,9 @@ var Cmd = &cobra.Command{
 		When attaching remotely, configure servers on the machine running the session.
 		Their models use inference-server/<name>/<model-id> and require no ACTIVATE login.
 
-		Sessions are hosted by a per-user background daemon this command starts
-		automatically; the terminal is a client of it, so exiting detaches and a
-		running turn finishes in the background. Stop the daemon with
+		Sessions run in a per-user background daemon that this command starts
+		automatically. Exiting the terminal leaves the session running, and a
+		turn in progress finishes in the background. Stop the daemon with
 		**pw code daemon stop**. Attach to another machine's sessions with
 		**pw code attach**.
 

@@ -392,7 +392,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		// session only, matching how remote approval answers are stripped of
 		// allowRules.
 		if remote && mutatesStandingGrants(name, input.Body.Args) {
-			return nil, problems.StandingGrant.Newf("/%s %s changes standing permissions and cannot run from a remote origin", name, input.Body.Args)
+			return nil, problems.StandingGrant.Newf("/%s %s changes standing permissions and cannot be run remotely", name, input.Body.Args)
 		}
 		model, account := ls.agent.Model(), ls.agent.ClaudeAccount()
 		ctx, answer := withCommandAnswer(ctx)
@@ -836,7 +836,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, problems.CommandUnavailable.Newf("/%s is not available on a subagent", name)
 		}
 		if input.RemoteUser != "" && mutatesStandingGrants(name, input.Body.Args) {
-			return nil, problems.StandingGrant.Newf("/%s %s changes standing permissions and cannot run from a remote origin", name, input.Body.Args)
+			return nil, problems.StandingGrant.Newf("/%s %s changes standing permissions and cannot be run remotely", name, input.Body.Args)
 		}
 		ctx, answer := withCommandAnswer(ctx)
 		output, err := ls.runCommand(ctx, child, name, input.Body.Args, input.RemoteUser != "")

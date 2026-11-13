@@ -1042,9 +1042,9 @@ func (r *ClientRunner) refuseSignIn() error {
 	switch src := auth.CredentialOverride(); src {
 	case "":
 	case "--context":
-		return fmt.Errorf("--context picks the credential this session uses, so a new sign-in would not reach it; restart %s code without it", auth.ProgramName())
+		return fmt.Errorf("--context sets the credential this session uses, so a new sign-in won't apply to it; restart %s code without --context", auth.ProgramName())
 	default:
-		return fmt.Errorf("%s is set and picks the credential this session uses, so a new sign-in would not reach it; unset it and restart %s code", src, auth.ProgramName())
+		return fmt.Errorf("%s sets the credential this session uses, so a new sign-in won't apply to it; unset it and restart %s code", src, auth.ProgramName())
 	}
 	// The daemon takes a credential only into a live session.
 	if r.remote && r.currentSession() == "" {

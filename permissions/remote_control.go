@@ -58,7 +58,7 @@ func (s RemoteControlStatus) Message(modeName string) string {
 	}
 	if s.ViewOnly(modeName) {
 		mode, _ := ParseMode(modeName)
-		out += fmt.Sprintf("\nThis session runs at %s, above that ceiling. Remote clients can watch and interrupt it, but cannot send turns or approve actions.", mode)
+		out += fmt.Sprintf("\nThis session runs at %s, above that ceiling. Remote clients can watch and interrupt it, but cannot send messages or approve actions.", mode)
 	}
 	return out
 }

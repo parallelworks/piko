@@ -25,7 +25,7 @@ var (
 	ClaudeLoginInvalid     = define("claude_login_invalid", http.StatusUnprocessableEntity, "Invalid Claude Code sign-in request", "Use an account name of 1–64 letters, numbers, dots, @, hyphens or underscores, excluding the names \".\" and \"..\". Terminal input is limited to 4096 bytes and its size to 1–500 columns and 1–200 rows.")
 	ClaudeLoginFinished    = define("claude_login_finished", http.StatusConflict, "Claude Code sign-in finished", "This sign-in has finished. Refresh the accounts or start sign-in again.")
 	ClaudeSignInRequired   = define("claude_sign_in_required", http.StatusConflict, "Claude Code not signed in", "The Claude Code account is not signed in on this computer. Sign in to it from the Claude Code accounts, or with /claude-code in pw code there.")
-	ClaudeNotInstalled     = define("claude_not_installed", http.StatusConflict, "Claude Code not installed", "Claude Code is not installed on this computer. Install it with the official installer, or make claude available on the pw daemon's PATH.")
+	ClaudeNotInstalled     = define("claude_not_installed", http.StatusConflict, "Claude Code not installed", "Claude Code is not installed on this computer. Install it with the official installer, or add claude to the PATH pw code runs with.")
 	ClaudeTimedOut         = define("claude_timed_out", http.StatusGatewayTimeout, "Claude Code did not answer", "Claude Code did not answer in time on this computer. Try again.")
 	ClaudeUpdateRequired   = define("claude_update_required", http.StatusConflict, "Claude Code update required", "This Claude Code version cannot report subscription usage. Update Claude Code on this computer.")
 	ClaudeUsageUnavailable = define("claude_usage_unavailable", http.StatusBadGateway, "Claude Code usage unavailable", "Claude Code could not report this account's usage. Try again later, or run claude auth status on this computer.")
@@ -33,17 +33,17 @@ var (
 	ClaudeDisabled         = define("claude_disabled", http.StatusForbidden, "Claude Code disabled", "The organization disabled Claude Code through managed settings. Use an approved platform or inference endpoint model.")
 	OrgManaged             = define("org_managed", http.StatusForbidden, "Set by your organization", "Your organization sets this for its members, so it can't be changed here. An organization admin changes it on the organization's pw code page.")
 	AboveRemoteCeiling     = define("above_remote_ceiling", http.StatusForbidden, "Above the remote permission ceiling",
-		"The session runs, or would run, with permissions wider than a remote origin may drive. Continue it on the machine hosting it.")
+		"The session runs, or would run, with permissions above the remote permission ceiling. Continue it on the machine hosting it.")
 	RemoteControlOff = define("remote_control_off", http.StatusForbidden, "Remote control off",
 		"The session's owner has not turned remote control on for it. Run /rc on the machine hosting it.")
 	RemoteStartOff = define("remote_start_off", http.StatusForbidden, "Remote session start off",
-		"Starting sessions from a remote origin is off on this machine. Turn on Allow remote session start under /settings in pw code there.")
+		"Starting sessions remotely is off on this machine. Turn on Allow remote session start under /settings in pw code there.")
 	HostOnly = define("host_only", http.StatusForbidden, "Only on the hosting machine",
 		"Changing remote control, reauthenticating and stopping the daemon are only available on the machine hosting the session.")
 	ShellRefused = define("shell_refused", http.StatusForbidden, "Shell command refused",
-		"A ! command from a remote origin runs only what a remote approval of the same Bash call could. The session's mode, pw code's guard on its own configuration, or the owner's hooks refused this one. Run it on the machine hosting the session.", "reason")
+		"A ! command sent remotely is held to the same limits as a Bash call approved remotely. This one was refused by the session's permission mode, by pw code's protection of its own configuration, or by the owner's hooks. Run it on the machine hosting the session.", "reason")
 	StandingGrant = define("standing_grant", http.StatusForbidden, "Changes standing permissions",
-		"The command changes permissions that outlast the session, which a remote origin may not. Run it on the machine hosting the session.")
+		"The command changes permissions that outlast the session, which can't be done remotely. Run it on the machine hosting the session.")
 	OwnerMismatch = define("owner_mismatch", http.StatusForbidden, "Computer signed in as another user",
 		"This computer's pw is not signed in as you. Sign in there as yourself with /auth in pw code, then try again, or start a new session.")
 	SessionBusy = define("session_busy", http.StatusConflict, "Session mid-turn",
@@ -53,9 +53,9 @@ var (
 	SessionNotLive = define("session_not_live", http.StatusNotFound, "Session not live",
 		"The daemon is not hosting the session right now. Open it again to load it.")
 	SessionArchived = define("session_archived", http.StatusConflict, "Session archived",
-		"The session is archived, so nothing runs in it. Open it from the resume picker to restore it.")
+		"The session is archived. Open it from the resume picker to restore it.")
 	WorktreeChanged = define("worktree_changed", http.StatusConflict, "Worktree changed",
-		"The session works in another worktree than the one the request named, or in none, so nothing was deleted. Look at the session's worktree again and choose.")
+		"The session is not working in the worktree you asked to remove: it is in a different one, or in none. Nothing was deleted. Check the session's worktree and choose again.")
 	WorktreeInUse = define("worktree_in_use", http.StatusConflict, "Worktree in use",
 		"Another session on this computer works in the worktree, so nothing was deleted. Close that session first, or delete this one and keep the worktree.")
 	WorktreeReadOnly = define("worktree_read_only", http.StatusForbidden, "Worktree removal refused",
@@ -81,7 +81,7 @@ var (
 	EffortInvalid = define("effort_invalid", http.StatusUnprocessableEntity, "Effort invalid",
 		"Effort is one of default, none, minimal, low, medium, high, xhigh or max.")
 	PermissionModeInvalid = define("permission_mode_invalid", http.StatusUnprocessableEntity, "Permission mode invalid",
-		"The permission mode is not one pw code knows, or not one this action accepts.")
+		"pw code has no such permission mode, or this action doesn't accept it.")
 	AgentInvalid = define("agent_invalid", http.StatusUnprocessableEntity, "Agent definition invalid",
 		"The named agent does not exist in the workspace, or its definition cannot run as a main session. Fix the definition or choose another agent.")
 	CommandUnknown = define("command_unknown", http.StatusUnprocessableEntity, "Unknown command",

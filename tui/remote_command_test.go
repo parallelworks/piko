@@ -40,7 +40,7 @@ func TestFSRemoteCommand(t *testing.T) {
 	mm, _ = m.submitMessage("/rc")
 	m = mm.(FSModel)
 	m.relayout()
-	if v := m.View().Content; !strings.Contains(v, "cannot send turns or approve actions") {
+	if v := m.View().Content; !strings.Contains(v, "cannot send messages or approve actions") {
 		t.Errorf("view missing the permission ceiling notice:\n%s", v)
 	}
 }

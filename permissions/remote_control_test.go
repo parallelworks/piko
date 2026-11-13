@@ -45,7 +45,7 @@ func TestRemoteControlViewOnlyAboveTheCeiling(t *testing.T) {
 	if !s.ViewOnly("bypass-permissions") {
 		t.Error("a session above the ceiling is view-only")
 	}
-	if !strings.Contains(s.Message("bypass-permissions"), "cannot send turns or approve actions") {
+	if !strings.Contains(s.Message("bypass-permissions"), "cannot send messages or approve actions") {
 		t.Error("/rc must explain a view-only session")
 	}
 }

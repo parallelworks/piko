@@ -272,10 +272,10 @@ func TestClientRunnerSignInRefusesWhenTheEnvironmentPicksTheCredential(t *testin
 	for _, override := range []string{"PW_API_KEY", "PW_CONTEXT"} {
 		t.Run(override, func(t *testing.T) {
 			t.Setenv(override, "ada")
-			if _, err := runner.SignIn(t.Context(), &signInRecorder{}); err == nil || !strings.Contains(err.Error(), override+" is set") {
+			if _, err := runner.SignIn(t.Context(), &signInRecorder{}); err == nil || !strings.Contains(err.Error(), override+" sets the credential") {
 				t.Errorf("SignIn err = %v, want it to name %s", err, override)
 			}
-			if _, err := runner.ReauthenticateWithCredential(t.Context(), "pwt_grace"); err == nil || !strings.Contains(err.Error(), override+" is set") {
+			if _, err := runner.ReauthenticateWithCredential(t.Context(), "pwt_grace"); err == nil || !strings.Contains(err.Error(), override+" sets the credential") {
 				t.Errorf("ReauthenticateWithCredential err = %v, want it to name %s", err, override)
 			}
 		})

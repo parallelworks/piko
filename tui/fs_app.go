@@ -2248,7 +2248,7 @@ func (m FSModel) handleApproveCommand() (tea.Model, tea.Cmd) {
 	}
 	denials := m.agent.ReviewDenials()
 	if len(denials) == 0 {
-		m.addNotice("No recent auto-review denials in this session.\nDenials are recorded after auto-review rejects an action.", dimStyle)
+		m.addNotice("No recent auto-review denials in this session.\nActions the auto-reviewer denies are listed here.", dimStyle)
 		m.rebuild()
 		return m, nil
 	}

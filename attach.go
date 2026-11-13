@@ -33,8 +33,8 @@ func newAttachCmd() *cobra.Command {
 		Short: "Attach the TUI to pw code sessions on a remote resource",
 		Long: templates.LongDesc(`
 			Connect this terminal's TUI to the pw code daemon on a remote resource
-			over SSH. Sessions run on the resource — its workspace, its tools, its
-			transcripts — and this TUI renders and steers them.
+			over SSH. Sessions run on the resource and use its workspace, tools and
+			transcripts; this terminal shows and controls them.
 
 			With only a resource, the session picker lists the resource's sessions.
 			Append /<session-id> to attach to one directly, or pass -w with a remote

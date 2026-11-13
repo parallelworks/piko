@@ -271,8 +271,8 @@ func warnShadowing(cmd *cobra.Command, workspace, target, name string) {
 		return
 	}
 	if targetIdx != eff {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: servers in %s are shadowed by %s, so %q will not be used (config files replace, not merge, the mcpServers map)\n",
-			target, locs[eff].Path, name)
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %q will not be used: pw code loads MCP servers from one config file only, and %s takes precedence over %s\n",
+			name, locs[eff].Path, target)
 		return
 	}
 	var shadowed int
@@ -282,7 +282,7 @@ func warnShadowing(cmd *cobra.Command, workspace, target, name string) {
 		}
 	}
 	if shadowed > 0 {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s now supplies the entire MCP server set; %d server(s) in other config files are inactive (config files replace, not merge, the mcpServers map)\n",
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: pw code loads MCP servers from one config file only, and that is now %s; %d server(s) in other config files are not loaded\n",
 			target, shadowed)
 	}
 }

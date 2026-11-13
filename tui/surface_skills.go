@@ -523,9 +523,9 @@ func skillNotes(sk SkillInfo) []string {
 	}
 	switch {
 	case sk.OverModelLimit && sk.UserInvocable:
-		notes = append(notes, "Hidden from the model: more skills than its catalog holds. You can still run it.")
+		notes = append(notes, "Hidden from the model, which can list only so many skills. You can still run it.")
 	case sk.OverModelLimit:
-		notes = append(notes, "Hidden from the model: more skills than its catalog holds, and it has no /name, so neither you nor the model can run it.")
+		notes = append(notes, "Hidden from the model, which can list only so many skills. It has no /name, so neither you nor the model can run it.")
 	}
 	if sk.ShadowsCommand {
 		notes = append(notes, "Hides the custom command /"+sk.Name+".")

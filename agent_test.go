@@ -85,7 +85,7 @@ func TestResolveSkill(t *testing.T) {
 	if !agent.HasSlashPrompt("model-collide") {
 		t.Error("a model-only skill needs slash ownership so manual attempts receive an actionable error")
 	}
-	if err := agent.ValidateSlashPrompt("model-collide", ""); err == nil || !strings.Contains(err.Error(), "model-only") {
+	if err := agent.ValidateSlashPrompt("model-collide", ""); err == nil || !strings.Contains(err.Error(), "can only be started by the model") {
 		t.Fatalf("model-only manual invocation error = %v", err)
 	}
 

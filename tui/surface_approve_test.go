@@ -31,7 +31,7 @@ func TestApproveApprovesTheChosenDenial(t *testing.T) {
 	if agent.approvedDenial != "1" {
 		t.Fatalf("approved %q, want 1", agent.approvedDenial)
 	}
-	if view := next.(FSModel).View().Content; !strings.Contains(view, "Approval recorded for one retry") {
+	if view := next.(FSModel).View().Content; !strings.Contains(view, "Approved one retry of the selected denied action") {
 		t.Errorf("approval notice missing:\n%s", view)
 	}
 }

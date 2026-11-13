@@ -805,7 +805,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		// allowRules saves, which remote answers are stripped of. Added
 		// directories last the session only, as /add-dir's do.
 		if len(req.AllowedTools) > 0 {
-			return nil, problems.AboveRemoteCeiling.New("allowedTools pre-approves commands and cannot be set from a remote origin").WithCause(errRemoteAboveCeiling)
+			return nil, problems.AboveRemoteCeiling.New("allowedTools pre-approves commands and cannot be set remotely").WithCause(errRemoteAboveCeiling)
 		}
 	}
 	var prevDirs []string
@@ -985,7 +985,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	agent.onTurnPanic = func(r any) {
 		defer func() { _ = recover() }()
 		fmt.Fprintf(os.Stderr, "session %s: turn panicked: %v\n%s", ls.currentId(), r, debug.Stack())
-		ls.emit(serverapi.StreamEvent{Type: "error", Content: fmt.Sprintf("session stopped: the turn panicked: %v", r)})
+		ls.emit(serverapi.StreamEvent{Type: "error", Content: fmt.Sprintf("session stopped: pw code hit an internal error during the turn: %v", r)})
 		go func() {
 			defer func() { _ = recover() }()
 			ls.dropSelf(reasonPanic)
@@ -1081,7 +1081,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			agent.announceOnLoad("notice", notice)
 		}
 		if resumeSession.Goal != nil && resumeSession.Goal.Remote == nil && agent.goalUnfinished() {
-			agent.announceOnLoad("notice", "This saved goal does not record its permission origin, so it uses remote permission limits. Pause and resume the goal on this host to use local permissions.")
+			agent.announceOnLoad("notice", "This saved goal has no record of whether it was set locally or remotely, so it runs under the remote permission limits. To use local permissions, pause and resume it on this machine.")
 		}
 		// Resuming restores the model recorded in the header, which would silently
 		// undo a model the caller asked for on this request. rebuildSystemPrompt
@@ -1240,7 +1240,7 @@ const (
 	msgSessionArchived      = "session is archived; open it from the resume picker to restore it"
 	msgRemoteControlOff     = "remote control is off for this session; run /rc on the machine hosting it"
 	msgClaudeSignInRequired = "Claude Code is not signed in; open /claude-code and press l to sign in"
-	msgRemoteStartOff       = "starting sessions from a remote origin is off on this machine; turn on \"Allow remote session start\" under /settings in pw code there"
+	msgRemoteStartOff       = "starting sessions remotely is off on this machine; turn on \"Allow remote session start\" under /settings in pw code there"
 	msgRemoteControlLocal   = "remote control can only be changed from the machine hosting the session"
 	msgInvalidSessionId     = "invalid session id"
 	msgQueueFull            = "too many messages queued on this session"
@@ -1337,7 +1337,7 @@ var remoteShellBudget = 24 * time.Second
 // remoteShellPostHookTime is held back from the command for the owner's PostToolUse hooks.
 const remoteShellPostHookTime = 4 * time.Second
 
-const remoteShellStopped = "[stopped: a ! command from a remote origin ran out of time; run longer ones from the terminal]"
+const remoteShellStopped = "[stopped: a ! command sent remotely ran out of time; run longer ones from the terminal]"
 
 const msgShellBusy = "session is busy: run the command once the turn or command ahead of it finishes"
 
@@ -1662,7 +1662,7 @@ func (ls *liveSession) resolveUserPrompt(ctx context.Context, text string, remot
 		// args are appended to the body before expansion, so an injection smuggled
 		// through them runs the same way and is refused the same way.
 		if remote && (agent.slashPromptDeclaresShell(slashName) || declaresShellInjections(slashArgs)) {
-			return turnPrompt{}, problems.HostOnly.Newf("/%s runs shell during expansion, which a remote origin cannot invoke", slashName).WithCause(errHostOnly)
+			return turnPrompt{}, problems.HostOnly.Newf("/%s runs shell commands when it expands, so it can't be run remotely", slashName).WithCause(errHostOnly)
 		}
 		return turnPrompt{text: text, remote: remote, resolve: func(ctx context.Context) string {
 			if p, ok := agent.ResolvePromptCommand(ctx, slashName, slashArgs); ok {
@@ -3237,7 +3237,7 @@ func (ls *liveSession) guardSession(site string) {
 	// The stack goes to stderr — the daemon's log file — not the event stream:
 	// without it a daemon-only panic can only be diagnosed by reproducing it.
 	fmt.Fprintf(os.Stderr, "session %s: %s panicked: %v\n%s", ls.currentId(), site, r, debug.Stack())
-	ls.emit(serverapi.StreamEvent{Type: "error", Content: fmt.Sprintf("session stopped: %s panicked: %v", site, r)})
+	ls.emit(serverapi.StreamEvent{Type: "error", Content: fmt.Sprintf("session stopped: pw code hit an internal error (%s: %v)", site, r)})
 	// The drop runs the user's SessionEnd hooks; a second panic there has no
 	// recover left above this frame and would end every session on the machine.
 	defer func() { _ = recover() }()
@@ -3483,7 +3483,7 @@ func (s *appServer) rotateCredential(ctx context.Context, except *liveSession) {
 			continue
 		}
 		if _, err := ls.agent.ReauthenticateFromStore(ctx); err != nil {
-			ls.agent.announceAs("warning", "re-authentication did not reach this session: "+err.Error())
+			ls.agent.announceAs("warning", "this session could not switch to the new sign-in: "+err.Error())
 		}
 	}
 }

@@ -1170,7 +1170,7 @@ func TestHandleSkillsReportsCatalogOmissions(t *testing.T) {
 	if !strings.Contains(out, "model (hidden: over catalog limit)") {
 		t.Errorf("over-cap skill not labeled as hidden:\n%s", out)
 	}
-	if !strings.Contains(out, "1 skill(s) exceed") {
+	if !strings.Contains(out, "1 skill(s) are hidden from the model") {
 		t.Errorf("missing catalog-limit summary:\n%s", out)
 	}
 
@@ -1183,7 +1183,7 @@ func TestHandleSkillsReportsCatalogOmissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "1 model-only skill(s) over that limit are unavailable") {
+	if !strings.Contains(out, "1 of them have no /name, so neither you nor the model can run them") {
 		t.Errorf("model-only catalog omission lacks an actionable warning:\n%s", out)
 	}
 }

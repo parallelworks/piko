@@ -222,8 +222,8 @@ func TestToolSummary(t *testing.T) {
 
 		{"edit falls through", "EditFile", `{}`, "Edited a.go: replaced 1 occurrence(s)", false, "Edited a.go: replaced 1 occurrence(s)"},
 
-		{"read nobody could approve", "ReadFile", `{"path":"/etc/hosts"}`, serverapi.UnattendedToolUse("ReadFile /etc/hosts (file is outside the workspace)"), false, "Denied: nobody could approve it here"},
-		{"edit nobody could approve", "EditFile", `{"path":"/etc/hosts","old_string":"a","new_string":"b"}`, serverapi.UnattendedToolUse("EditFile /etc/hosts (file is outside the workspace)"), false, "Denied: nobody could approve it here"},
+		{"read nobody could approve", "ReadFile", `{"path":"/etc/hosts"}`, serverapi.UnattendedToolUse("ReadFile /etc/hosts (file is outside the workspace)"), false, "Denied: this session cannot ask for approval"},
+		{"edit nobody could approve", "EditFile", `{"path":"/etc/hosts","old_string":"a","new_string":"b"}`, serverapi.UnattendedToolUse("EditFile /etc/hosts (file is outside the workspace)"), false, "Denied: this session cannot ask for approval"},
 		{"mcp falls through", "mcp__linear__list_issues", `{}`, "one\ntwo", false, "one  (+1 lines)"},
 		{"unknown falls through", "TotallyUnknown", `{}`, "hello", false, "hello"},
 		{"error short-circuits counting", "ReadFile", `{}`, "permission denied", true, "permission denied"},

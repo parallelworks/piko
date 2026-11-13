@@ -161,7 +161,7 @@ func TestForkSharesTheCheckoutWhereItCantHaveAWorktree(t *testing.T) {
 		name, mode, remoteUser, reason string
 		hook                           bool
 	}{
-		{name: "a WorktreeCreate hook", hook: true, reason: "a WorktreeCreate hook makes this repository's worktrees, which a fork doesn't run"},
+		{name: "a WorktreeCreate hook", hook: true, reason: "this repository makes its worktrees with a WorktreeCreate hook, and /fork does not run that hook"},
 		{name: "remote read-only", mode: "read-only", remoteUser: "remote-user", reason: "the session can't change files when driven remotely"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

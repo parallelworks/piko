@@ -6295,9 +6295,9 @@ func (a *Agent) ValidateSlashPrompt(name, args string) error {
 		}
 		if !skill.UserInvocable {
 			if skill.DisableModelInvocation {
-				return problems.SkillUnavailable.Newf("skill /%s is not invocable because both user and model invocation are disabled", name)
+				return problems.SkillUnavailable.Newf("skill /%s can't be run by you or the model: its definition disables both", name)
 			}
-			return problems.SkillUnavailable.Newf("skill /%s is model-only; request it by name in natural language", name)
+			return problems.SkillUnavailable.Newf("skill /%s can only be started by the model; ask for it by name in a message", name)
 		}
 		if !skill.Fork && !a.skillRuntime.CanActivate(name) {
 			return problems.SkillUnavailable.Newf("skill activation limit (%d) reached; run /clear or disable an active skill before activating /%s", maxActiveSkillPrompts, name)

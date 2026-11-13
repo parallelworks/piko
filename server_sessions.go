@@ -53,7 +53,7 @@ func (s *appServer) fork(ctx context.Context, id string, req serverapi.ForkReque
 	// The remote gate let this request through on the parent's id, and the copy
 	// carries the parent's remote control, so the copy may take the same origin's prompt.
 	if _, err := s.sendMessage(ctx, copied.Id, serverapi.MessageRequest{Text: req.Prompt, Pastes: pastes, TerminalEnv: req.TerminalEnv}, remote); err != nil {
-		out.Output = "⑂ Forked this conversation into a new session " + place.where() + "." + place.note() + " The copy didn't take your prompt: " + mapSessionErr(err).Error()
+		out.Output = "⑂ Forked this conversation into a new session " + place.where() + "." + place.note() + " Your prompt could not be sent to the copy: " + mapSessionErr(err).Error()
 		return out, nil
 	}
 	out.Output = fmt.Sprintf("⑂ Forked this conversation into %q, which is working on your prompt %s.", copied.Name, place.where()) + place.note()
@@ -152,7 +152,7 @@ func placeFork(ctx context.Context, copied *Session, remote bool) (forkPlace, er
 		return forkPlace{shared: "it isn't in a git repository"}, nil
 	}
 	if cfg, _ := loadHookConfig(dir, copied.Workspace); !cfg.Disabled && len(cfg.Events[hooks.WorktreeCreate]) > 0 {
-		return forkPlace{shared: "a WorktreeCreate hook makes this repository's worktrees, which a fork doesn't run"}, nil
+		return forkPlace{shared: "this repository makes its worktrees with a WorktreeCreate hook, and /fork does not run that hook"}, nil
 	}
 	// Without the exclude, a repository that doesn't ignore .agents/ lists the worktrees made there as changes.
 	status, _ := runGitCmd(ctx, dir, "status", "--porcelain", "--untracked-files=normal", "--", ":(top,exclude).agents/worktrees")

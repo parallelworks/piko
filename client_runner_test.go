@@ -2586,7 +2586,7 @@ func TestRemoteForkPromptAnswersToTheCeiling(t *testing.T) {
 				requireForkAnswered(t, id, res.Id)
 				return
 			}
-			if !strings.HasPrefix(res.Output, "⑂ Forked this conversation into a new session ") || !strings.Contains(res.Output, " The copy didn't take your prompt: ") {
+			if !strings.HasPrefix(res.Output, "⑂ Forked this conversation into a new session ") || !strings.Contains(res.Output, " Your prompt could not be sent to the copy: ") {
 				t.Errorf("output = %q, want the ceiling's refusal", res.Output)
 			}
 			if got, want := savedMessages(t, res.Id), savedMessages(t, id); !slices.Equal(got, want) {
