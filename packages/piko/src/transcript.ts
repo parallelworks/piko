@@ -28,7 +28,7 @@ import {
   taskCallFromArgs,
   type TodoItem,
   type ToolDecision,
-} from '@parallelworks/ui/ai'
+} from '@parallelworks/ui/ai/headless'
 import { DateTime } from 'luxon'
 import type {
   PwCodeAllowedDirectory,

@@ -21,6 +21,9 @@ Code moves here only when it runs the same in every host:
   opens a WebSocket, or knows how a host signs its requests; it takes callbacks.
 - No router, translations or user preferences. Text a person reads comes in
   from the host, as `TranscriptWords` and `GoalNotice` do.
+- Nothing that needs a DOM. A native app imports this package, so from
+  `@parallelworks/ui` it takes only `@parallelworks/ui/ai/headless`; the other
+  entries reach React components, and lint refuses them here.
 - A host that generates its API types asserts that they extend the wire types
   here, as `packages/web/routes/_main/_ai/code/-agentsApi.test.ts` does, so a
   change to the daemon's wire fails type-checking in every host.

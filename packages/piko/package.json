@@ -15,11 +15,11 @@
     "luxon": "^3.7.2"
   },
   "peerDependencies": {
-    "@parallelworks/ui": "^0.129.0",
+    "@parallelworks/ui": "^0.130.0",
     "react": "^19.0.0"
   },
   "devDependencies": {
-    "@parallelworks/ui": "^0.129.0",
+    "@parallelworks/ui": "^0.130.0",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@types/luxon": "^3.7.6",

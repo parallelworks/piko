@@ -24,7 +24,7 @@ import type {
   PwCodeSessionDetail,
   PwCodeStreamEvent,
 } from './types'
-import type { MessagePaste } from '@parallelworks/ui/ai'
+import type { MessagePaste } from '@parallelworks/ui/ai/headless'
 
 export type PwCodeSendResult =
   | { turnId?: string | undefined; queued?: boolean | undefined }
