@@ -29,7 +29,7 @@ type SessionView struct {
 	// Group is the id of the reader's group the session is in; the groups themselves are an account preference.
 	Group        string   `json:"group,omitempty"`
 	PullRequests []string `json:"pull_requests,omitempty"`
-	// PullRequestStates is each pull request's state the last time gh was asked, keyed by URL.
+	// PullRequestStates is each pull request's state the last time gh or glab was asked, keyed by URL.
 	PullRequestStates map[string]string `json:"pull_request_states,omitempty"`
 }
 

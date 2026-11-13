@@ -3,7 +3,6 @@ package tui
 import (
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -245,16 +244,13 @@ func sessionMatches(s SessionInfo, lowerQuery string) bool {
 	return false
 }
 
-// pullRequestRe admits only a plain PR URL: the value comes from a file or a peer daemon and reaches the terminal.
-var pullRequestRe = regexp.MustCompile(`^https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)$`)
-
-// pullRequestLabel shortens a pull request URL to owner/repo#number, "" for anything else.
+// pullRequestLabel shortens a pull request URL to owner/repo#number, or a GitLab merge request's to group/project!number; "" for anything else.
 func pullRequestLabel(url string) string {
-	m := pullRequestRe.FindStringSubmatch(url)
-	if m == nil {
+	ref, ok := serverapi.ParsePullRequestURL(url)
+	if !ok {
 		return ""
 	}
-	return m[1] + "#" + m[2]
+	return ref.Label()
 }
 
 // pullRequestIcon is a pull request's state in GitHub's colors, shaped so states read apart without color; "" until it is known.
@@ -611,15 +607,16 @@ func (p *sessionPickerSurface) expandedLines(s SessionInfo) []string {
 	add("workspace", s.Workspace)
 	add("model", s.Model)
 	for _, url := range s.PullRequests {
-		if pullRequestLabel(url) == "" {
+		ref, ok := serverapi.ParsePullRequestURL(url)
+		if !ok {
 			continue
 		}
 		state := s.PullRequestStates[url]
 		if icon := pullRequestIcon(state); icon != "" {
-			lines = append(lines, sessionDetailIndent+dimStyle.Render("pull request: ")+icon+" "+dimStyle.Render(pullRequestStateName(state)+" · "+url))
+			lines = append(lines, sessionDetailIndent+dimStyle.Render(ref.Noun()+": ")+icon+" "+dimStyle.Render(pullRequestStateName(state)+" · "+url))
 			continue
 		}
-		add("pull request", url)
+		add(ref.Noun(), url)
 	}
 	add("created", s.CreatedAt.Format("2006-01-02 15:04"))
 	add("updated", s.UpdatedAt.Format("2006-01-02 15:04"))

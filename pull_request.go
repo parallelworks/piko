@@ -3,7 +3,6 @@ package code
 import (
 	"encoding/json"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -11,15 +10,17 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
-var pullRequestURL = regexp.MustCompile(`https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)`)
-
-// openedPullRequest is the URL a successful Bash `gh pr create` printed, "" for any other call.
+// openedPullRequest is the URL a successful Bash `gh pr create`, `glab mr create` or push with GitLab's merge_request.create option printed, "" for any other call.
 func openedPullRequest(tool string, rawArgs json.RawMessage, output string) string {
 	if tool != "Bash" {
 		return ""
 	}
 	var args bashArgs
-	if json.Unmarshal(rawArgs, &args) != nil || !runsPullRequestCreate(args.Command) {
+	if json.Unmarshal(rawArgs, &args) != nil {
+		return ""
+	}
+	forges, pushes := pullRequestCreates(args.Command)
+	if len(forges) == 0 && !pushes {
 		return ""
 	}
 	// A create that fails because the branch has a PR prints that PR, which may be another session's.
@@ -28,25 +29,87 @@ func openedPullRequest(tool string, rawArgs json.RawMessage, output string) stri
 	}
 	// gh prints a created PR on stdout; the URL on stderr is the PR a failed create found.
 	stdout, _, _ := strings.Cut("\n"+output, "\nSTDERR:\n")
-	// gh prints the new PR on a line of its own and last, after anything a compound command's earlier steps printed.
+	// gh and glab print the new PR on a line of its own and last, after anything a compound command's earlier steps printed.
 	var url string
 	for line := range strings.Lines(stdout) {
-		if line = strings.TrimSpace(line); plainPullRequestURL.MatchString(line) {
+		line = strings.TrimSpace(line)
+		if ref, ok := serverapi.ParsePullRequestURL(line); ok && slices.Contains(forges, ref.Forge) {
 			url = line
 		}
+	}
+	if url == "" && pushes {
+		url = pushedMergeRequest(output)
 	}
 	return url
 }
 
-// runsPullRequestCreate reports a command that runs `gh pr create`, not one that only mentions it, as a grep pattern or a script's text does.
-func runsPullRequestCreate(command string) bool {
-	return slices.ContainsFunc(permissions.Commands(command), func(words []string) bool {
-		return filepath.Base(words[0]) == "gh" && ghPRCreate(words[1:])
-	})
+// pushedMergeRequest is the merge request GitLab names for a pushed branch: the one the create option opened, or the one the branch had. git relays the server's lines after "remote:", on stderr.
+func pushedMergeRequest(output string) string {
+	var url string
+	named := false
+	for line := range strings.Lines(output) {
+		text, remote := strings.CutPrefix(strings.TrimSpace(line), "remote:")
+		text = strings.TrimSpace(text)
+		if ref, ok := serverapi.ParsePullRequestURL(text); named && remote && ok && ref.Forge == serverapi.ForgeGitLab {
+			url = text
+		}
+		named = remote && strings.HasPrefix(text, "View merge request for ")
+	}
+	return url
 }
 
-// ghPRCreate reports gh arguments naming `pr create` or its `new` alias, with flags such as -R owner/repo before either word.
-func ghPRCreate(args []string) bool {
+// pullRequestCreates is the forges a command runs `gh pr create` or `glab mr create` for, and whether it pushes with GitLab's merge_request.create option; a command that only mentions one, as a grep pattern or a script's text does, runs none.
+func pullRequestCreates(command string) (forges []string, pushes bool) {
+	for _, words := range permissions.Commands(command) {
+		switch cli, args := filepath.Base(words[0]), words[1:]; {
+		case cli == "gh" && namesCreate(args, "pr"):
+			forges = append(forges, serverapi.ForgeGitHub)
+		case cli == "glab" && namesCreate(args, "mr"):
+			forges = append(forges, serverapi.ForgeGitLab)
+		case cli == "git" && pushCreatesMergeRequest(args):
+			pushes = true
+		}
+	}
+	return forges, pushes
+}
+
+// pushCreatesMergeRequest reports git arguments that push with the option merge_request.create or its short form mr.create, given to push or as push.pushOption.
+func pushCreatesMergeRequest(args []string) bool {
+	creates := false
+	option := func(value string) {
+		name, _, _ := strings.Cut(value, "=")
+		creates = creates || name == "merge_request.create" || name == "mr.create"
+	}
+	i := 0
+	for ; i < len(args) && strings.HasPrefix(args[i], "-"); i++ {
+		if !permissions.GitGlobalFlagTakesValue(args[i]) || i+1 == len(args) {
+			continue
+		}
+		i++
+		if key, value, ok := strings.Cut(args[i], "="); ok && args[i-1] == "-c" && strings.EqualFold(key, "push.pushOption") {
+			option(value)
+		}
+	}
+	if i >= len(args) || args[i] != "push" {
+		return false
+	}
+	for i++; i < len(args) && args[i] != "--"; i++ {
+		switch a := args[i]; {
+		case a == "-o" || a == "--push-option":
+			if i++; i < len(args) {
+				option(args[i])
+			}
+		case strings.HasPrefix(a, "--push-option="):
+			option(strings.TrimPrefix(a, "--push-option="))
+		case strings.HasPrefix(a, "-o"):
+			option(a[2:])
+		}
+	}
+	return creates
+}
+
+// namesCreate reports CLI arguments naming `<noun> create` or its `new` alias, with flags such as -R owner/repo before either word.
+func namesCreate(args []string, noun string) bool {
 	var verbs []string
 	for i := 0; i < len(args) && len(verbs) < 2; i++ {
 		switch a := args[i]; {
@@ -56,7 +119,7 @@ func ghPRCreate(args []string) bool {
 			verbs = append(verbs, a)
 		}
 	}
-	return len(verbs) == 2 && verbs[0] == "pr" && (verbs[1] == "create" || verbs[1] == "new")
+	return len(verbs) == 2 && verbs[0] == noun && (verbs[1] == "create" || verbs[1] == "new")
 }
 
 // recordPullRequest links the session to a pull request it opened; a subagent's links the session it was spawned in.

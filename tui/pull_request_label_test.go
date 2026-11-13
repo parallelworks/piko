@@ -15,6 +15,12 @@ func TestPullRequestLabel(t *testing.T) {
 		"https://github.com/evil\x1b]0;x\x07/r/pull/1":     "",
 		"https://github.com/o/r/pull/1\x1b[2J":             "",
 		"":                                                 "",
+
+		"https://gitlab.com/parallelworks/core/-/merge_requests/12":      "parallelworks/core!12",
+		"https://gitlab.example.com/hpc/solvers/mesh/-/merge_requests/7": "hpc/solvers/mesh!7",
+		"https://gitlab.com/parallelworks/core/-/merge_requests":         "",
+		"https://gitlab.com/evil\x1b]0;x\x07/r/-/merge_requests/1":       "",
+		"https://gitlab.com/o/r/-/merge_requests/1\x1b[2J":               "",
 	}
 	for url, want := range tests {
 		if got := pullRequestLabel(url); got != want {
@@ -71,5 +77,27 @@ func TestResumePickerShowsPullRequestState(t *testing.T) {
 	p.recompute()
 	if len(p.filtered) != 1 || p.filtered[0].Id != "a" {
 		t.Fatalf("searching for merged found %v", p.filtered)
+	}
+}
+
+func TestResumePickerShowsAGitLabMergeRequest(t *testing.T) {
+	const draft = "https://gitlab.example.com/hpc/solvers/mesh/-/merge_requests/7"
+	p := newSessionPickerSurface(&stubSessions{sessions: []SessionInfo{
+		{Id: "a", Name: "Refine the mesh", PullRequests: []string{draft}, PullRequestStates: map[string]string{draft: serverapi.PullRequestDraft}},
+		{Id: "b", Name: "Ping volume"},
+	}}, "", "", scopeAll)
+
+	if view := ansi.Strip(p.view(120, 20)); !strings.Contains(view, "Refine the mesh · ◌ hpc/solvers/mesh!7") {
+		t.Fatalf("a merge request should show as GitLab writes it:\n%s", view)
+	}
+	p.expanded = true
+	if view, want := ansi.Strip(p.view(120, 30)), "merge request: ◌ Draft · "+draft; !strings.Contains(view, want) {
+		t.Fatalf("expanded row lacks %q:\n%s", want, view)
+	}
+
+	p.setQuery("mesh!7")
+	p.recompute()
+	if len(p.filtered) != 1 || p.filtered[0].Id != "a" {
+		t.Fatalf("searching for mesh!7 found %v", p.filtered)
 	}
 }

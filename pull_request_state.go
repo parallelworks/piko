@@ -9,8 +9,8 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
-// lookupPullRequestState reads a pull request's state; tests swap it so listing a session never runs gh.
-var lookupPullRequestState = ghPullRequestState
+// lookupPullRequestState reads a pull request's state; tests swap it so listing a session never runs gh or glab.
+var lookupPullRequestState = cliPullRequestState
 
 // pullRequestRecheck is how long a state stands before a listing asks again; ok is false for one that never changes.
 func pullRequestRecheck(state string) (after time.Duration, ok bool) {
@@ -50,7 +50,7 @@ func (w *pullRequestWatcher) watch(rows []serverapi.Session) {
 	defer w.mu.Unlock()
 	for _, row := range rows {
 		for _, url := range row.PullRequests {
-			if !plainPullRequestURL.MatchString(url) || !w.due(url, row.PullRequestStates[url], now) {
+			if _, ok := serverapi.ParsePullRequestURL(url); !ok || !w.due(url, row.PullRequestStates[url], now) {
 				continue
 			}
 			if !w.queued[url] {

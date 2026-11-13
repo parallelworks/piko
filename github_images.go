@@ -31,14 +31,14 @@ var htmlImageSource = regexp.MustCompile(`<img\s[^>]*?\bsrc="([^"]+)"`)
 // ghPullRequestBody asks gh for the description as GitHub renders it, the only
 // form in which a private repository's attachments carry a URL that loads.
 func ghPullRequestBody(ctx context.Context, prURL string) (string, error) {
-	parts := plainPullRequestURL.FindStringSubmatch(prURL)
-	if parts == nil {
-		return "", fmt.Errorf("not a pull request URL: %q", prURL)
+	ref, ok := serverapi.ParsePullRequestURL(prURL)
+	if !ok || ref.Forge != serverapi.ForgeGitHub {
+		return "", fmt.Errorf("not a GitHub pull request URL: %q", prURL)
 	}
 	// Requests share this lookup, so it must outlive the one that started it.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pullRequestLookupTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "gh", "api", "-H", "Accept: application/vnd.github.html+json", "repos/"+parts[1]+"/"+parts[2]+"/pulls/"+parts[3], "--jq", ".body_html").Output()
+	out, err := exec.CommandContext(ctx, "gh", "api", "-H", "Accept: application/vnd.github.html+json", "repos/"+ref.Repo+"/pulls/"+ref.Number, "--jq", ".body_html").Output()
 	return string(out), err
 }
 

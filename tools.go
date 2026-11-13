@@ -52,7 +52,7 @@ type ToolResult struct {
 	skillActivation *SessionSkillActivation
 	// stopsTurn marks a rejection with nothing to go on, which stops the turn at this call.
 	stopsTurn bool
-	// pullRequest is the URL a successful `gh pr create` printed, read before hooks and the size cap change Text.
+	// pullRequest is the URL a successful `gh pr create`, `glab mr create` or push that creates a merge request printed, read before hooks and the size cap change Text.
 	pullRequest string
 }
 

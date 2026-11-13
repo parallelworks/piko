@@ -15,6 +15,13 @@ import (
 
 func TestOpenedPullRequest(t *testing.T) {
 	const url = "https://github.com/parallelworks/core/pull/23375"
+	const mr = "https://gitlab.com/parallelworks/core/-/merge_requests/12"
+	const selfManaged = "https://gitlab.example.com/hpc/solvers/mesh/-/merge_requests/7"
+	// GitLab's lines as git relays them, padded, with its own after.
+	pushed := func(mr string) string {
+		return "remote: \nremote: View merge request for x:        \nremote:   " + mr + "        \nremote: \nTo gitlab.com:parallelworks/core.git\n * [new branch]      x -> x"
+	}
+	const offered = "STDERR:\nremote: \nremote: To create a merge request for x, visit:        \nremote:   https://gitlab.com/parallelworks/core/-/merge_requests/new?merge_request%5Bsource_branch%5D=x        \nremote: \nTo gitlab.com:parallelworks/core.git\n * [new branch]      x -> x"
 	tests := []struct {
 		name, tool, command, output, want string
 	}{
@@ -31,6 +38,31 @@ func TestOpenedPullRequest(t *testing.T) {
 		{"URL inside other output", "Bash", "gh pr create --fill && cat notes.json", url + "\n" + `{"url": "https://github.com/parallelworks/core/pull/1"}`, url},
 		{"script handed a shell", "Bash", "bash -c 'gh pr create --fill'", url, url},
 		{"wrapper", "Bash", "timeout 120 gh pr create --fill && rm -rf /tmp/pr", url + "\n", url},
+		{"glab mr create", "Bash", "glab mr create --fill --yes", mr + "\nSTDERR:\n\nCreating merge request for x into main in parallelworks/core", mr},
+		{"glab mr new", "Bash", "glab mr new --fill", mr, mr},
+		{"glab on a terminal", "Bash", "glab mr create --fill --yes", "!12 Add x (x)\n " + mr + "\n", mr},
+		{"repo flag before create", "Bash", "glab mr -R parallelworks/core create --fill", mr, mr},
+		{"self-managed GitLab", "Bash", "glab mr create --fill --yes", selfManaged, selfManaged},
+		{"failed glab create", "Bash", "glab mr create --fill --yes", "STDERR:\nAnother open merge request already exists for this source branch: !12\nExit code: 1", ""},
+		{"other glab command", "Bash", "glab mr view 12 --web", mr, ""},
+		{"glab create that previews in a browser", "Bash", "glab mr create --fill --web", "https://gitlab.com/parallelworks/core/-/merge_requests/new?merge_request%5Btitle%5D=x", ""},
+		{"gh create beside a merge request", "Bash", "gh pr create --fill; cat notes", url + "\n" + mr, url},
+		{"glab create beside a pull request", "Bash", "glab mr create --fill --yes; cat notes", mr + "\n" + url, mr},
+		{"push that creates", "Bash", "git push -o merge_request.create -o merge_request.target=main origin x", "STDERR:\n" + pushed(mr), mr},
+		{"push option joined to its flag", "Bash", "git push -omr.create origin x", "STDERR:\n" + pushed(mr), mr},
+		{"push option spelled out", "Bash", "git push --push-option=merge_request.create origin x", "STDERR:\n" + pushed(mr), mr},
+		{"push option after the branch", "Bash", "git push -u origin x --push-option merge_request.create", "STDERR:\n" + pushed(mr), mr},
+		{"push option as configuration", "Bash", "git -C repo -c push.pushOption=merge_request.create push origin x", "STDERR:\n" + pushed(mr), mr},
+		{"push to a self-managed GitLab", "Bash", "git push -o merge_request.create", "STDERR:\n" + pushed(selfManaged), selfManaged},
+		{"push with stderr folded into stdout", "Bash", "git push -o merge_request.create 2>&1", pushed(mr), mr},
+		{"push after other output", "Bash", "git commit -qm x && git push -o merge_request.create", "[x 1a2b3c4] x\nSTDERR:\n" + pushed(mr), mr},
+		{"push without the option", "Bash", "git push origin x", "STDERR:\n" + pushed(mr), ""},
+		{"push with another option", "Bash", "git push -o merge_request.target=main -o ci.skip origin x", "STDERR:\n" + pushed(mr), ""},
+		{"push that created nothing", "Bash", "git push -o merge_request.create origin x", offered, ""},
+		{"failed push", "Bash", "git push -o merge_request.create origin x", "STDERR:\n" + pushed(mr) + "\nerror: failed to push some refs\nExit code: 1", ""},
+		{"commit message naming the option", "Bash", "git commit -m 'push -o merge_request.create'", "STDERR:\n" + pushed(mr), ""},
+		{"option that is a refspec", "Bash", "git push origin -- -omr.create", "STDERR:\n" + pushed(mr), ""},
+		{"merge request named off a remote line", "Bash", "git push -o merge_request.create", "STDERR:\nremote: View merge request for x:\n" + mr, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -98,6 +130,18 @@ func TestBashLinksOnlyThePullRequestACreateOpened(t *testing.T) {
 	}
 	if after, err := os.Stat(path); err != nil || !os.SameFile(before, after) {
 		t.Errorf("a duplicate create rewrote the view: %v", err)
+	}
+	const merge = "https://gitlab.example.com/hpc/solvers/mesh/-/merge_requests/7"
+	if got := bash("glab() { echo 'Creating merge request for x into main in hpc/solvers/mesh' >&2; echo " + merge + "; }; glab mr create --fill --yes"); !slices.Equal(got, []string{created, second, merge}) {
+		t.Fatalf("a merge request glab created linked %q, want [%q %q %q]", got, created, second, merge)
+	}
+	const pushedMR = "https://gitlab.example.com/hpc/solvers/mesh/-/merge_requests/8"
+	gitlab := `git() { echo 'remote: View merge request for x:        ' >&2; echo 'remote:   ` + pushedMR + `        ' >&2; }; `
+	if got := bash(gitlab + "git push origin x"); !slices.Equal(got, []string{created, second, merge}) {
+		t.Fatalf("a push to a branch with a merge request linked %q", got)
+	}
+	if got := bash(gitlab + "git push -o merge_request.create origin x"); !slices.Equal(got, []string{created, second, merge, pushedMR}) {
+		t.Fatalf("a push that created a merge request linked %q, want it to add %q", got, pushedMR)
 	}
 }
 
