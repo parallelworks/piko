@@ -44,6 +44,11 @@ export {
   type SlashDeps,
 } from './commandsApi'
 export {
+  type PwCodeSessionSettings,
+  type PwCodeSessionSettingsOptions,
+} from './settingsApi'
+export { chatHandoffPrompt, type PwCodeHandoffChat } from './chatHandoff'
+export {
   type ClaudeLogin,
   type ClaudeLoginEvent,
   type ClaudeLoginInput,

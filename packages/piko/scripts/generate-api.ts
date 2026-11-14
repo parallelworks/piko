@@ -47,6 +47,7 @@ export const ROUTES = [
     'queued/{turnId}',
     'recap',
     'rename',
+    'settings',
     'shell',
     'stop',
     'subagents',

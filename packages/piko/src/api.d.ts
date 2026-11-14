@@ -722,6 +722,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/machines/{machine}/sessions/{id}/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change a running pw code session's model, effort, allocation or authority
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Changes what a live session runs as, and answers with its new state. The machine's daemon decides whether it is allowed: the session must be live, an org provider model needs an allocation, and a session already running above the remote permission ceiling can only be changed from the machine itself.
+         */
+        patch: operations["update-agent-session-settings"];
+        trace?: never;
+    };
     "/api/code/machines/{machine}/sessions/{id}/shell": {
         parameters: {
             query?: never;
@@ -1320,6 +1342,24 @@ export interface components {
         AgentSessionGroupBody: {
             /** @description Id of one of the reader's groups, as their preferences name it. */
             group: string;
+        };
+        AgentSessionSettingsBody: {
+            /** @description Allocation to bill; the daemon requires one for org provider models. */
+            allocation?: string;
+            /** @description An existing Claude Code account on the machine; applies after the current turn. */
+            claudeAccount?: string;
+            /**
+             * @description Reasoning effort from the session's next turn on: low, medium, high, xhigh or max, which a model runs at the nearest level it takes. default, none and minimal are earlier names for high, low and low.
+             * @enum {string}
+             */
+            effort?: "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+            /** @description Model id to switch the session to. */
+            model?: string;
+            /**
+             * @description Authority the session runs with; the machine refuses anything above its remoteMaxPermissionMode.
+             * @enum {string}
+             */
+            permissionMode?: "read-only" | "accept-edits" | "auto" | "bypass-permissions";
         };
         AgentSessionWorktree: {
             /** @description The branch git made for the worktree. */
@@ -3038,6 +3078,44 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "update-agent-session-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentSessionSettingsBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionState"];
+                };
             };
             /** @description Error */
             default: {

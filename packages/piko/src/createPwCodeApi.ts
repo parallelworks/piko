@@ -10,6 +10,7 @@ import {
   sessionEvents,
 } from './sessionEvents'
 import { sessionsApi } from './sessionsApi'
+import { settingsApi } from './settingsApi'
 
 export type PwCodeApiOptions = PwCodeSocketOptions
 
@@ -44,6 +45,7 @@ export function createPwCodeApi<P extends {}>(
     ...sessions,
     ...commandsApi(routes),
     ...claudeApi(routes),
+    ...settingsApi(routes),
     useMachines,
     useSessionEvents,
   }

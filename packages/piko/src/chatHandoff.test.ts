@@ -1,8 +1,10 @@
-import type { Translate } from './-agentsShared'
-import { chatHandoffPrompt } from './-chatHandoff'
+import { chatHandoffPrompt } from './chatHandoff'
+import type { PwCodeTranslator } from './messages'
 
 const t = ((key: string, vars?: Record<string, string | number>) =>
-  vars ? `${key}(${Object.values(vars).join(',')})` : key) as Translate
+  vars
+    ? `${key}(${Object.values(vars).join(',')})`
+    : key) as unknown as PwCodeTranslator<'agents'>
 
 const message = (role: string, content: string | null, id = role) => ({
   id,

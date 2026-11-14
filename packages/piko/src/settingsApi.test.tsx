@@ -1,0 +1,322 @@
+// @vitest-environment jsdom
+import { act, renderHook, waitFor } from '@testing-library/react'
+import { fakeApi, heldAnswers, type Reply } from '../test/fakeApi'
+import { createPwCodeApi } from './createPwCodeApi'
+import type { PwCodeSessionSettingsOptions } from './settingsApi'
+
+type Props = Partial<PwCodeSessionSettingsOptions> &
+  Pick<PwCodeSessionSettingsOptions, 'model' | 'allocation' | 'live'>
+
+const ORG = 'org:acme/claude'
+
+function setup(answer: () => Reply | Promise<Reply> = () => ({})) {
+  const fake = fakeApi(answer)
+  const api = createPwCodeApi(fake.client)
+  const onError = vi.fn()
+  const onModePicked = vi.fn()
+  const onEffortPicked = vi.fn()
+  const onAccountSaved = vi.fn()
+  const render = (initial: Props) =>
+    renderHook(
+      (p: Props) =>
+        api.useSessionSettings({
+          machine: 'm1',
+          sessionId: 's1',
+          locked: false,
+          onPatched: () => {},
+          onError,
+          onModePicked,
+          onEffortPicked,
+          onAccountSaved,
+          ...p,
+        }),
+      { initialProps: initial }
+    )
+  const bodies = () => fake.calls.map(call => call.body)
+  return {
+    ...fake,
+    api,
+    render,
+    bodies,
+    onError,
+    onModePicked,
+    onEffortPicked,
+    onAccountSaved,
+  }
+}
+
+describe('updateSessionSettings', () => {
+  it("patches the session's settings and answers with its state", async () => {
+    const state = { model: ORG, allocation: 'misc' }
+    const { api, calls } = setup(() => ({ body: state }))
+    const { data } = await api.updateSessionSettings('m1', 's1', {
+      effort: 'high',
+    })
+    expect(data).toEqual(state)
+    expect(calls).toMatchObject([
+      {
+        method: 'PATCH',
+        path: '/api/code/machines/m1/sessions/s1/settings',
+        body: { effort: 'high' },
+      },
+    ])
+  })
+})
+
+describe('useSessionSettings', () => {
+  it("shows the session's own model and allocation", () => {
+    const { render } = setup()
+    const { result } = render({ model: ORG, allocation: 'misc', live: true })
+    expect(result.current.model.value).toBe(ORG)
+    expect(result.current.allocation.value).toBe('misc')
+    expect(result.current.model.disabled).toBe(false)
+  })
+
+  it('patches a model pick, keeping the allocation', async () => {
+    const { render, bodies } = setup()
+    const { result } = render({ model: ORG, allocation: 'misc', live: true })
+    act(() => result.current.model.onChange('org:acme/gpt'))
+    expect(result.current.model.value).toBe('org:acme/gpt')
+    await waitFor(() =>
+      expect(bodies()).toEqual([{ model: 'org:acme/gpt', allocation: 'misc' }])
+    )
+  })
+
+  it('patches an allocation pick with the model', async () => {
+    const { render, bodies } = setup()
+    const { result } = render({ model: ORG, allocation: 'misc', live: true })
+    act(() => result.current.allocation.onChange('research'))
+    await waitFor(() =>
+      expect(bodies()).toEqual([{ model: ORG, allocation: 'research' }])
+    )
+  })
+
+  it('clears the allocation for Claude and restores it on the way back', async () => {
+    const { render, bodies } = setup()
+    const { result, rerender } = render({
+      model: ORG,
+      allocation: 'research',
+      live: true,
+    })
+    act(() => result.current.model.onChange('claude-code/sonnet'))
+    await waitFor(() => expect(bodies()).toHaveLength(1))
+    rerender({ model: 'claude-code/sonnet', allocation: '', live: true })
+    act(() => result.current.model.onChange(ORG))
+    await waitFor(() =>
+      expect(bodies()).toEqual([
+        { model: 'claude-code/sonnet', allocation: '' },
+        { model: ORG, allocation: 'research' },
+      ])
+    )
+  })
+
+  it('bills a platform model to the fallback allocation when the session has none', async () => {
+    const { render, bodies } = setup()
+    const { result } = render({
+      model: 'claude-code/sonnet',
+      allocation: '',
+      nativeAllocation: 'misc',
+      live: true,
+    })
+    act(() => result.current.model.onChange(ORG))
+    await waitFor(() =>
+      expect(bodies()).toEqual([{ model: ORG, allocation: 'misc' }])
+    )
+  })
+
+  it('bills the fallback allocation the host learns after the session opens', async () => {
+    const { render, bodies } = setup()
+    const { result, rerender } = render({
+      model: 'claude-code/sonnet',
+      allocation: '',
+      live: true,
+    })
+    rerender({
+      model: 'claude-code/sonnet',
+      allocation: '',
+      nativeAllocation: 'misc',
+      live: true,
+    })
+    act(() => result.current.model.onChange(ORG))
+    await waitFor(() =>
+      expect(bodies()).toEqual([{ model: ORG, allocation: 'misc' }])
+    )
+  })
+
+  it('patches only the account, and reports it once the machine takes it', async () => {
+    const { render, bodies, onAccountSaved } = setup()
+    const { result } = render({
+      model: 'claude-code/sonnet',
+      allocation: '',
+      claudeAccount: 'default',
+      live: true,
+    })
+    act(() => result.current.account.onChange('work@pw'))
+    expect(result.current.account.value).toBe('work@pw')
+    expect(onAccountSaved).not.toHaveBeenCalled()
+    await waitFor(() =>
+      expect(onAccountSaved).toHaveBeenCalledExactlyOnceWith('work@pw')
+    )
+    expect(bodies()).toEqual([{ claudeAccount: 'work@pw' }])
+  })
+
+  it('does not report an account the machine refuses', async () => {
+    const refused = {
+      message: 'sign in first',
+      code: 'claude_sign_in_required',
+    }
+    const { render, onError, onAccountSaved } = setup(() => ({
+      status: 409,
+      body: refused,
+    }))
+    const { result } = render({
+      model: 'claude-code/sonnet',
+      allocation: '',
+      claudeAccount: 'default',
+      live: true,
+    })
+    act(() => result.current.account.onChange('work@pw'))
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(refused))
+    await act(async () => {})
+    expect(onAccountSaved).not.toHaveBeenCalled()
+    expect(result.current.account.value).toBe('default')
+  })
+
+  it('patches only an effort pick, reporting it as it is sent', async () => {
+    const { render, bodies, onEffortPicked } = setup()
+    const { result, rerender } = render({
+      model: ORG,
+      allocation: 'misc',
+      effort: '',
+      live: true,
+    })
+    expect(result.current.effort.value).toBe('')
+    act(() => result.current.effort.onChange('high'))
+    expect(result.current.effort.value).toBe('high')
+    expect(onEffortPicked).toHaveBeenCalledExactlyOnceWith('high')
+    await waitFor(() => expect(bodies()).toEqual([{ effort: 'high' }]))
+
+    rerender({ model: ORG, allocation: 'misc', effort: 'high', live: true })
+    act(() => result.current.effort.onChange('low'))
+    await waitFor(() =>
+      expect(bodies()).toEqual([{ effort: 'high' }, { effort: 'low' }])
+    )
+    expect(onEffortPicked).toHaveBeenLastCalledWith('low')
+  })
+
+  it('keeps effort open while it saves, sending picks made meanwhile in order, newest last', async () => {
+    const turns = heldAnswers()
+    const { render, bodies } = setup(turns.answer)
+    const { result, rerender } = render({
+      model: ORG,
+      allocation: 'misc',
+      effort: 'high',
+      live: true,
+    })
+    act(() => result.current.effort.onChange('xhigh'))
+    expect(result.current.effort.disabled).toBe(false)
+    expect(result.current.model.disabled).toBe(true)
+    act(() => result.current.effort.onChange('max'))
+    act(() => result.current.effort.onChange('low'))
+    expect(result.current.effort.value).toBe('low')
+    await waitFor(() => expect(bodies()).toHaveLength(1))
+
+    await act(async () => turns.held[0]?.({}))
+    await waitFor(() =>
+      expect(bodies()).toEqual([{ effort: 'xhigh' }, { effort: 'low' }])
+    )
+    // The session reports the first save while the newest is still on its way.
+    rerender({ model: ORG, allocation: 'misc', effort: 'xhigh', live: true })
+    expect(result.current.effort.value).toBe('low')
+
+    await act(async () => turns.held[1]?.({}))
+    rerender({ model: ORG, allocation: 'misc', effort: 'low', live: true })
+    expect(result.current.effort.value).toBe('low')
+  })
+
+  it('keeps the other pickers shut until every save in flight ends', async () => {
+    const turns = heldAnswers()
+    const { render, bodies } = setup(turns.answer)
+    const { result } = render({ model: ORG, allocation: 'misc', live: true })
+    act(() => result.current.model.onChange('org:acme/gpt'))
+    act(() => result.current.effort.onChange('high'))
+    await waitFor(() => expect(bodies()).toHaveLength(2))
+    await act(async () => turns.held[1]?.({}))
+    expect(result.current.saving).toBe(true)
+    expect(result.current.model.disabled).toBe(true)
+
+    await act(async () => turns.held[0]?.({}))
+    await waitFor(() => expect(result.current.saving).toBe(false))
+    expect(result.current.model.disabled).toBe(false)
+  })
+
+  it('disables the pickers while the session cannot take a change', () => {
+    const { render } = setup()
+    const { result, rerender } = render({
+      model: ORG,
+      allocation: undefined,
+      live: false,
+    })
+    expect(result.current.model.disabled).toBe(true)
+    expect(result.current.effort.disabled).toBe(true)
+    rerender({ model: ORG, allocation: undefined, live: true, locked: true })
+    expect(result.current.allocation.disabled).toBe(true)
+    expect(result.current.account.disabled).toBe(true)
+  })
+
+  it('takes a refused pick back to what the session has and says why', async () => {
+    const refused = { message: 'nope', code: 'bad_request' }
+    const { render, onError } = setup(() => ({ status: 400, body: refused }))
+    const { result } = render({ model: ORG, allocation: undefined, live: true })
+    act(() => result.current.model.onChange('org:acme/gpt'))
+    expect(result.current.model.value).toBe('org:acme/gpt')
+    await waitFor(() => {
+      expect(onError).toHaveBeenCalledExactlyOnceWith(refused)
+      expect(result.current.model.value).toBe(ORG)
+    })
+  })
+
+  it('takes a pick back and frees the pickers when its save gets no answer', async () => {
+    const offline = new TypeError('Failed to fetch')
+    const { render, onError } = setup(() => Promise.reject(offline))
+    const { result } = render({ model: ORG, allocation: 'misc', live: true })
+    act(() => result.current.model.onChange('org:acme/gpt'))
+    await waitFor(() => {
+      expect(onError).toHaveBeenCalledExactlyOnceWith(offline)
+      expect(result.current.model.value).toBe(ORG)
+      expect(result.current.saving).toBe(false)
+    })
+    expect(result.current.model.disabled).toBe(false)
+  })
+
+  it('patches a mode, reporting every one as it is sent', async () => {
+    const { render, bodies, onModePicked } = setup()
+    const { result } = render({ model: ORG, allocation: 'misc', live: true })
+    act(() => result.current.setMode('read-only'))
+    act(() => result.current.setMode('bypass-permissions'))
+    expect(onModePicked.mock.calls).toEqual([
+      ['read-only'],
+      ['bypass-permissions'],
+    ])
+    await waitFor(() =>
+      expect(bodies()).toEqual([
+        { permissionMode: 'read-only' },
+        { permissionMode: 'bypass-permissions' },
+      ])
+    )
+  })
+
+  it('reports each save the machine takes', async () => {
+    const onPatched = vi.fn()
+    const { render, bodies } = setup()
+    const { result } = render({
+      model: ORG,
+      allocation: 'misc',
+      live: true,
+      onPatched,
+    })
+    act(() => result.current.allocation.onChange('research'))
+    await waitFor(() => expect(onPatched).toHaveBeenCalledOnce())
+    expect(bodies()).toHaveLength(1)
+  })
+})
