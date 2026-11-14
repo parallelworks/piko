@@ -2,10 +2,16 @@
 import type { Client } from 'openapi-fetch'
 import { useMemo } from 'react'
 import { accountApi, type PwCodeAccountOptions } from './accountApi'
-import type { PwCodeClient, PwCodePaths, Schemas } from './apiClient'
+import type {
+  PwCodeApiError,
+  PwCodeClient,
+  PwCodePaths,
+  Schemas,
+} from './apiClient'
 import { claudeApi } from './claudeApi'
 import { commandsApi } from './commandsApi'
 import { directoriesApi } from './directories'
+import { createQuery } from './query'
 import {
   type PwCodeSocketOptions,
   reachedByFeed,
@@ -33,8 +39,24 @@ export function createPwCodeApi<P extends {}>(
   options: PwCodeApiOptions = {}
 ) {
   const routes = client as unknown as PwCodeClient
+  const useQuery = createQuery(routes)
   const sessions = sessionsApi(routes, options)
   const { useSessionEvents, useFedMachines } = sessionEvents(options)
+
+  /** The AI chat a new session is to carry on, for `chatHandoffStart`;
+   *  undefined without one. */
+  function useChatHandoff(chat: string | undefined):
+    | {
+        conversation: Schemas['ConversationResponse'] | undefined
+        error: PwCodeApiError | undefined
+      }
+    | undefined {
+    const { data, error } = useQuery(
+      '/api/aichat/conversations/{id}',
+      chat ? { params: { path: { id: chat } } } : null
+    )
+    return chat ? { conversation: data, error } : undefined
+  }
 
   /** The listing's machines. One with a session feed open counts as connected
    *  whatever the poll says: the feed is the machine answering, and the polled
@@ -54,6 +76,7 @@ export function createPwCodeApi<P extends {}>(
     ...accountApi(routes, options),
     useMachines,
     useSessionEvents,
+    useChatHandoff,
   }
 }
 

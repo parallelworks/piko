@@ -73,3 +73,58 @@ describe('createPwCodeApi', () => {
     ).toEqual({ machines: [], sessions: [] })
   })
 })
+
+describe('useChatHandoff', () => {
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false }}>
+      {children}
+    </SWRConfig>
+  )
+  const chat = {
+    id: 'c1',
+    title: 'Scaling plan',
+    messages: [{ id: 'm1', role: 'user', content: 'shard it' }],
+  }
+
+  it('asks for nothing without a chat', async () => {
+    const { client, calls } = fakeApi()
+    const api = createPwCodeApi(client)
+    const { result } = renderHook(() => api.useChatHandoff(undefined), {
+      wrapper,
+    })
+    expect(result.current).toBeUndefined()
+    await Promise.resolve()
+    expect(calls).toEqual([])
+  })
+
+  it('reads the chat, loading until it arrives', async () => {
+    const { client, calls } = fakeApi(() => ({ body: chat }))
+    const api = createPwCodeApi(client)
+    const { result } = renderHook(() => api.useChatHandoff('c1'), {
+      wrapper,
+    })
+    expect(result.current).toEqual({
+      conversation: undefined,
+      error: undefined,
+    })
+    await waitFor(() => expect(result.current?.conversation).toEqual(chat))
+    expect(calls.map(c => `${c.method} ${c.path}`)).toEqual([
+      'GET /api/aichat/conversations/c1',
+    ])
+  })
+
+  it('keeps why the chat could not be read', async () => {
+    const { client } = fakeApi(() => ({
+      status: 404,
+      body: { code: 'not_found', message: 'no such conversation' },
+    }))
+    const api = createPwCodeApi(client)
+    const { result } = renderHook(() => api.useChatHandoff('gone'), {
+      wrapper,
+    })
+    await waitFor(() =>
+      expect(result.current?.error).toMatchObject({ code: 'not_found' })
+    )
+    expect(result.current?.conversation).toBeUndefined()
+  })
+})

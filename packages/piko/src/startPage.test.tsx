@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
-import { renderHook } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { SWRConfig } from 'swr'
+import { type Call, fakeApi, type Reply } from '../test/fakeApi'
 import type { Schemas } from './apiClient'
+import { createPwCodeApi } from './createPwCodeApi'
 import type { PwCodeTranslator } from './messages'
 import { triageSessions } from './session'
 import {
@@ -10,6 +14,8 @@ import {
   startSearch,
   startShortlist,
   useSessionLink,
+  useStartScreen,
+  waitingQuestions,
   waitingSince,
 } from './startPage'
 import { startMachines } from './startSession'
@@ -201,18 +207,32 @@ describe('machineMenu', () => {
 })
 
 describe('chatHandoffStart', () => {
+  const describeError = (error: unknown) =>
+    `said:${(error as { code: string }).code}`
+
   it('sends the typed task as it is without a chat', () => {
-    expect(chatHandoffStart(undefined, t)).toEqual({
+    expect(chatHandoffStart(undefined, t, describeError)).toEqual({
       waiting: false,
       firstPrompt: undefined,
+      placeholder: 'start.composerPlaceholder',
+      notice: null,
     })
   })
 
-  it('waits for the chat, then sends it after the task', () => {
+  it('waits for the chat, saying so, then sends it after the task', () => {
     expect(
-      chatHandoffStart({ conversation: undefined, error: undefined }, t)
-    ).toEqual({ waiting: true, firstPrompt: undefined })
-    const { waiting, firstPrompt } = chatHandoffStart(
+      chatHandoffStart(
+        { conversation: undefined, error: undefined },
+        t,
+        describeError
+      )
+    ).toEqual({
+      waiting: true,
+      firstPrompt: undefined,
+      placeholder: 'start.composerPlaceholder',
+      notice: { text: 'start.handoffLoading', failed: false },
+    })
+    const { waiting, firstPrompt, placeholder, notice } = chatHandoffStart(
       {
         conversation: {
           title: 'Fix the build',
@@ -220,9 +240,15 @@ describe('chatHandoffStart', () => {
         },
         error: undefined,
       },
-      t
+      t,
+      describeError
     )
     expect(waiting).toBe(false)
+    expect(placeholder).toBe('start.handoffPlaceholder')
+    expect(notice).toEqual({
+      text: 'start.handoffCard:Fix the build',
+      failed: false,
+    })
     expect(firstPrompt?.('look into it')).toBe(
       [
         'look into it',
@@ -232,9 +258,203 @@ describe('chatHandoffStart', () => {
     )
   })
 
-  it('no longer waits on a chat that failed to load', () => {
+  it('names a chat without a title as untitled', () => {
     expect(
-      chatHandoffStart({ conversation: undefined, error: { code: 'x' } }, t)
-    ).toEqual({ waiting: false, firstPrompt: undefined })
+      chatHandoffStart(
+        { conversation: { title: '', messages: [] }, error: undefined },
+        t,
+        describeError
+      ).notice?.text
+    ).toBe('start.handoffCard:start.handoffUntitled')
+  })
+
+  it('says why a chat failed to load, and no longer waits on it', () => {
+    expect(
+      chatHandoffStart(
+        { conversation: undefined, error: { code: 'not_found' } },
+        t,
+        describeError
+      )
+    ).toEqual({
+      waiting: false,
+      firstPrompt: undefined,
+      placeholder: 'start.composerPlaceholder',
+      notice: { text: 'said:not_found', failed: true },
+    })
+  })
+})
+
+describe('waitingQuestions', () => {
+  const words = { allowDirectory: () => 'allow' }
+
+  it('offers the questions a session waits on, to answer where it is listed', () => {
+    const { questions, inSession } = waitingQuestions(
+      {
+        approvals: [
+          {
+            id: 'ap1',
+            kind: 'confirm',
+            createdAt: '2026-11-12T10:01:00Z',
+            command: 'rm -rf ./build',
+          },
+        ],
+      },
+      words,
+      t
+    )
+    expect(questions).toEqual([
+      expect.objectContaining({
+        kind: 'approval',
+        id: 'ap1',
+        command: 'rm -rf ./build',
+      }),
+    ])
+    expect(inSession).toBeNull()
+  })
+
+  it('sends the reader into a session whose questions the listing does not carry', () => {
+    expect(waitingQuestions({ approvals: null }, words, t)).toEqual({
+      questions: [],
+      inSession: 'dash.answerInSession',
+    })
+  })
+})
+
+describe('useStartScreen', () => {
+  const describeError = (error: unknown) =>
+    `said:${(error as { code: string }).code}`
+  const none = { startable: [], down: [] }
+
+  function wrapper({ children }: { children: ReactNode }) {
+    return (
+      <SWRConfig
+        value={{
+          provider: () => new Map(),
+          shouldRetryOnError: false,
+          dedupingInterval: 0,
+        }}
+      >
+        {children}
+      </SWRConfig>
+    )
+  }
+
+  function screenOver(
+    answer: (call: Call) => Reply | Promise<Reply>,
+    location: { startable: unknown[]; down: unknown[] } = none
+  ) {
+    const fake = fakeApi(answer)
+    const api = createPwCodeApi(fake.client)
+    const view = renderHook(
+      () => useStartScreen(api, { location, describeError }),
+      { wrapper }
+    )
+    return { ...fake, ...view }
+  }
+
+  it('offers the composer and explains nothing while the listing loads', () => {
+    const { result } = screenOver(() => new Promise<Reply>(() => {}))
+    expect(result.current).toMatchObject({
+      loading: true,
+      failed: null,
+      showComposer: true,
+      explainEmpty: false,
+    })
+  })
+
+  it('explains how sessions appear once the listing comes back empty', async () => {
+    const { result } = screenOver(() => ({
+      body: { machines: [], sessions: [] },
+    }))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.explainEmpty).toBe(true)
+    expect(result.current.failed).toBeNull()
+  })
+
+  it('leaves the composer out only when no machine can start or is down', async () => {
+    const listed = () => ({
+      body: { machines: [machine()], sessions: [session()] },
+    })
+    const closed = screenOver(listed)
+    await waitFor(() => expect(closed.result.current.loading).toBe(false))
+    expect(closed.result.current.showComposer).toBe(false)
+    expect(closed.result.current.explainEmpty).toBe(false)
+
+    const down = screenOver(listed, { startable: [], down: [machine()] })
+    await waitFor(() => expect(down.result.current.loading).toBe(false))
+    expect(down.result.current.showComposer).toBe(true)
+
+    const open = screenOver(listed, { startable: [machine()], down: [] })
+    await waitFor(() => expect(open.result.current.loading).toBe(false))
+    expect(open.result.current.showComposer).toBe(true)
+  })
+
+  it('says why a listing never loaded, by its code', async () => {
+    const { result } = screenOver(() => ({
+      status: 403,
+      body: {
+        status: 403,
+        code: 'forbidden',
+        message: 'not while impersonating',
+      },
+    }))
+    await waitFor(() => expect(result.current.failed).not.toBeNull())
+    expect(result.current.failed).toEqual({ message: 'said:forbidden' })
+    expect(result.current.explainEmpty).toBe(false)
+  })
+
+  it("leaves a failure nothing is known of to the host's own line", async () => {
+    const { result } = screenOver(() => ({ status: 500, body: {} }))
+    await waitFor(() => expect(result.current.failed).not.toBeNull())
+    expect(result.current.failed).toEqual({ message: undefined })
+  })
+
+  it('answers a question, then reads the listing again', async () => {
+    const { result, calls } = screenOver(call =>
+      call.method === 'POST'
+        ? { body: {} }
+        : { body: { machines: [machine()], sessions: [session()] } }
+    )
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    const listings = () =>
+      calls.filter(c => c.path === '/api/code/sessions').length
+    const before = listings()
+    let refused: string | null = 'unset'
+    await act(async () => {
+      refused = await result.current.answer(
+        { machineId: 'm1', id: 'a' },
+        'ap1',
+        { kind: 'confirm', allowed: true }
+      )
+    })
+    expect(refused).toBeNull()
+    expect(calls).toContainEqual(
+      expect.objectContaining({
+        method: 'POST',
+        path: '/api/code/machines/m1/sessions/a/approvals/ap1',
+        body: { allowed: true },
+      })
+    )
+    await waitFor(() => expect(listings()).toBe(before + 1))
+  })
+
+  it('words a refused answer, and leaves the listing as it is', async () => {
+    const { result, calls } = screenOver(call =>
+      call.method === 'POST'
+        ? { status: 409, body: { code: 'conflict', message: 'gone' } }
+        : { body: { machines: [machine()], sessions: [session()] } }
+    )
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    const before = calls.length
+    let refused: string | null = null
+    await act(async () => {
+      refused = await result.current.answer(
+        { machineId: 'm1', id: 'a' },
+        'ap1',
+        { kind: 'confirm', allowed: false }
+      )
+    })
+    expect(refused).toBe('said:conflict')
+    expect(calls.slice(before).map(c => c.method)).toEqual(['POST'])
   })
 })

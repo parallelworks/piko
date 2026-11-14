@@ -1,9 +1,16 @@
-import { useEffect, useRef } from 'react'
+import type {
+  ApprovalAnswerValue,
+  ApprovalPart,
+} from '@parallelworks/ui/ai/headless'
+import { useCallback, useEffect, useRef } from 'react'
 import { type PwCodeHandoffChat, chatHandoffPrompt } from './chatHandoff'
+import type { PwCodeApi } from './createPwCodeApi'
+import { loadErrorMessage } from './loadError'
 import { isComputer } from './machine'
 import type { PwCodeTranslator } from './messages'
 import type { PwCodeSession } from './session'
 import type { PwCodeStartLocation, PwCodeStartMachine } from './startSession'
+import { approvalToPart, type TranscriptWords } from './transcript'
 import type { PwCodeApprovalRequest } from './types'
 import { machineHint } from './wording'
 
@@ -29,6 +36,86 @@ export function waitingSince(
   }
 ): string | undefined {
   return s.approvals?.[0]?.createdAt ?? s.updatedAt
+}
+
+/** What a session waiting on the reader asks, answerable where it is listed,
+ *  or, when the listing carries none of its questions, `inSession`: a line
+ *  sending the reader into the session to answer. */
+export function waitingQuestions(
+  s: { approvals?: readonly PwCodeApprovalRequest[] | null },
+  words: Pick<TranscriptWords, 'allowDirectory'>,
+  t: Translate
+): { questions: ApprovalPart[]; inSession: string | null } {
+  const questions = (s.approvals ?? []).map(req => approvalToPart(req, words))
+  return {
+    questions,
+    inSession: questions.length > 0 ? null : t('dash.answerInSession'),
+  }
+}
+
+/** A start page around its composer, from the listing `api.useSessions` reads. */
+export interface PwCodeStartScreen {
+  /** The listing has yet to answer. */
+  loading: boolean
+  /** Shown in place of the page while the listing never loaded, since an
+   *  empty one would read as having no sessions: why, or undefined for the
+   *  host's own line. */
+  failed: { message: string | undefined } | null
+  /** Otherwise no machine lets a session start here, and the host says so.
+   *  A machine not answering keeps it: such a machine reports starting off,
+   *  so the menu says why rather than sending the reader to that setting. */
+  showComposer: boolean
+  /** Nothing is listed, so the host explains how sessions appear (`howSessionsAppear`). */
+  explainEmpty: boolean
+  /** Answers a listed session's question, then reads the listing again;
+   *  resolves to the refusal in `describeError`'s words, or null. */
+  answer: (
+    session: Pick<PwCodeSession, 'machineId' | 'id'>,
+    approvalId: string,
+    value: ApprovalAnswerValue
+  ) => Promise<string | null>
+}
+
+export function useStartScreen(
+  api: Pick<PwCodeApi, 'useSessions' | 'answerApproval'>,
+  {
+    location,
+    describeError,
+  }: {
+    location: { startable: readonly unknown[]; down: readonly unknown[] }
+    /** Words a refusal or failure for the reader. */
+    describeError: (error: unknown) => string
+  }
+): PwCodeStartScreen {
+  const { data, error, mutate } = api.useSessions()
+  const answer = useCallback<PwCodeStartScreen['answer']>(
+    async (session, approvalId, value) => {
+      const refusal = await api.answerApproval(
+        session.machineId,
+        session.id,
+        approvalId,
+        value
+      )
+      if (refusal) {
+        return describeError(refusal)
+      }
+      void mutate()
+      return null
+    },
+    [api, describeError, mutate]
+  )
+  const loading = data === undefined
+  return {
+    loading,
+    failed:
+      error && !data
+        ? { message: loadErrorMessage(error, describeError) }
+        : null,
+    showComposer:
+      loading || location.startable.length > 0 || location.down.length > 0,
+    explainEmpty: !loading && (data.sessions ?? []).length === 0,
+    answer,
+  }
 }
 
 /** What a start page's address asks for: a session to open, named by the
@@ -149,10 +236,17 @@ export interface PwCodeStartHandoff {
  *  back. */
 export function chatHandoffStart(
   handoff: PwCodeStartHandoff | undefined,
-  t: Translate
+  t: Translate,
+  /** Words a failure for the reader. */
+  describeError: (error: unknown) => string
 ): {
   waiting: boolean
   firstPrompt: ((typed: string) => string) | undefined
+  /** The composer's placeholder; once the chat has arrived, it asks what to do with it. */
+  placeholder: string
+  /** The card above the composer naming the chat, or saying it is loading
+   *  or why it failed to; null without a chat. */
+  notice: { text: string; failed: boolean } | null
 } {
   const conversation = handoff?.conversation
   return {
@@ -160,5 +254,27 @@ export function chatHandoffStart(
     firstPrompt: conversation
       ? typed => chatHandoffPrompt(conversation, typed, t)
       : undefined,
+    placeholder: t(
+      conversation ? 'start.handoffPlaceholder' : 'start.composerPlaceholder'
+    ),
+    notice: handoff ? handoffNotice(handoff, t, describeError) : null,
+  }
+}
+
+function handoffNotice(
+  { conversation, error }: PwCodeStartHandoff,
+  t: Translate,
+  describeError: (error: unknown) => string
+): { text: string; failed: boolean } {
+  if (error) {
+    return { text: describeError(error), failed: true }
+  }
+  return {
+    text: conversation
+      ? t('start.handoffCard', {
+          title: conversation.title || t('start.handoffUntitled'),
+        })
+      : t('start.handoffLoading'),
+    failed: false,
   }
 }

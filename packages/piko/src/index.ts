@@ -63,11 +63,14 @@ export {
   type PwCodeMachineMenu,
   type PwCodeSessionLinkState,
   type PwCodeStartHandoff,
+  type PwCodeStartScreen,
   type PwCodeStartSearch,
   START_SHORTLIST,
   startSearch,
   startShortlist,
   useSessionLink,
+  useStartScreen,
+  waitingQuestions,
   waitingSince,
 } from './startPage'
 export {

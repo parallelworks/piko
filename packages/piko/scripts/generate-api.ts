@@ -15,6 +15,7 @@ export const OUTPUT = join(root, 'src/api.d.ts')
 const session = '/api/code/machines/{machine}/sessions/{id}'
 
 export const ROUTES = [
+  '/api/aichat/conversations/{id}',
   '/api/allocations',
   '/api/openai/v1/models',
   '/api/previews',

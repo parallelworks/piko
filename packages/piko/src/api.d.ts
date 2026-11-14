@@ -4,6 +4,40 @@
  */
 
 export interface paths {
+    "/api/aichat/conversations/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get conversation
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Get a conversation by ID. Optionally specify a branch to view.
+         */
+        get: operations["getAIChatConversation"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete conversation
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Delete a conversation. Only the owner can delete.
+         */
+        delete: operations["deleteAIChatConversation"];
+        options?: never;
+        head?: never;
+        /**
+         * Update conversation
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Update conversation title or active branch.
+         */
+        patch: operations["updateAIChatConversation"];
+        trace?: never;
+    };
     "/api/allocations": {
         parameters: {
             query?: never;
@@ -1846,6 +1880,51 @@ export interface components {
             question?: string;
             text?: string;
         };
+        AttachmentResponse: {
+            /** @description MIME type */
+            contentType: string;
+            /** @description Parent conversation ID */
+            conversationId?: string;
+            /** @description Original filename */
+            filename: string;
+            /** @description Attachment ID */
+            id: string;
+            /** @description Associated message ID */
+            messageId?: string;
+            /**
+             * Format: int64
+             * @description File size in bytes
+             */
+            size: number;
+            /**
+             * Format: date-time
+             * @description Upload timestamp
+             */
+            uploadedAt: string;
+        };
+        ChatToolDecision: {
+            /**
+             * Format: date-time
+             * @description When it was settled
+             */
+            at: string;
+            /**
+             * @description Who settled it
+             * @enum {string}
+             */
+            by: "user";
+            /** @description Whether the user changed the arguments before allowing the call */
+            edited?: boolean;
+            /** @description The display name of the user who answered */
+            name?: string;
+            /**
+             * @description How the call was settled
+             * @enum {string}
+             */
+            status: "approved" | "denied" | "expired";
+            /** @description The user who answered */
+            username?: string;
+        };
         ClaudeLogin: {
             account: string;
             email?: string;
@@ -1856,6 +1935,32 @@ export interface components {
             id: string;
             /** @enum {string} */
             status: "running" | "checking" | "signed_in" | "failed" | "canceled" | "expired";
+        };
+        ConversationResponse: {
+            /** @description Currently active branch leaf ID */
+            activeBranchId: string | null;
+            /** @description All branch leaf IDs */
+            branches?: string[] | null;
+            /** @description Whether the user can add messages */
+            canCollaborate: boolean;
+            /**
+             * Format: date-time
+             * @description Creation timestamp
+             */
+            createdAt: string;
+            /** @description Conversation ID */
+            id: string;
+            /** @description Whether the current user owns this conversation */
+            isOwner: boolean;
+            /** @description Message tree */
+            messages: components["schemas"]["MessageResponse"][] | null;
+            /** @description Conversation title */
+            title: string | null;
+            /**
+             * Format: date-time
+             * @description Last update timestamp
+             */
+            updatedAt: string | null;
         };
         CreateSessionBody: {
             /** @description Allocation to bill the session to. Required for org provider models. */
@@ -1907,6 +2012,14 @@ export interface components {
             params?: {
                 [key: string]: unknown;
             };
+        };
+        FunctionCall: {
+            /** @description JSON string of arguments */
+            arguments: string;
+            /** @description Function name */
+            name: string;
+        } & {
+            [key: string]: unknown;
         };
         GoalProgress: {
             condition?: string;
@@ -1970,6 +2083,87 @@ export interface components {
             server: string;
             /** Format: int64 */
             tools?: number;
+        };
+        MessageAuthor: {
+            /** @description Avatar image URL */
+            avatarUrl?: string;
+            /** @description User ID */
+            id: string;
+            /** @description Display name */
+            name?: string;
+            /** @description Username */
+            username: string;
+        };
+        MessagePart: {
+            /** @description Arguments as a JSON string */
+            args: string;
+            /** @description How a call that asked first was settled */
+            decision?: components["schemas"]["ChatToolDecision"];
+            /**
+             * Format: date-time
+             * @description When a waiting call stops being answerable
+             */
+            expiresAt?: string;
+            /** @description Tool call ID */
+            id: string;
+            /**
+             * @description Part kind
+             * @enum {string}
+             */
+            kind: "tool_call" | "text";
+            /** @description Tool name */
+            name: string;
+            /** @description What the tool returned to the model */
+            result: string;
+            /**
+             * @description Whether the call succeeded, or that it waits for the user's approval
+             * @enum {string}
+             */
+            status: "waiting" | "running" | "ok" | "error";
+            /** @description What the model wrote at this point, for a text part */
+            text?: string;
+        };
+        MessageResponse: {
+            /** @description Attachment details */
+            attachments?: components["schemas"]["AttachmentResponse"][] | null;
+            /** @description Message author info */
+            author?: components["schemas"]["MessageAuthor"];
+            /** @description Message content */
+            content: string | null;
+            /** @description Message UUID */
+            id: string;
+            /** @description Model used */
+            model: string | null;
+            /** @description Parent message ID */
+            parentId: string | null;
+            /** @description Platform tool calls the server ran while writing this answer and the text written around them, in order. The last text part, when it ends the list, is the answer in content. Echo each run of calls back in history as an assistant message with the text before it and the calls, then one tool message per result. */
+            parts?: components["schemas"]["MessagePart"][] | null;
+            /** @description Provider ID */
+            providerId: string | null;
+            /** @description Reasoning/thinking content from the model */
+            reasoning?: string;
+            /**
+             * Format: double
+             * @description Reasoning duration in milliseconds
+             */
+            reasoningDuration?: number;
+            /** @description Raw Responses API output items (reasoning with encrypted_content, function calls); echo back in history for cross-turn reasoning continuity */
+            responsesOutput?: unknown[] | null;
+            /** @description Message role */
+            role: string;
+            /** @description Whether the message was stopped early by user */
+            stopped?: boolean;
+            /**
+             * Format: date-time
+             * @description Message timestamp
+             */
+            timestamp: string;
+            /** @description Token usage */
+            tokensUsed?: components["schemas"]["Usage"];
+            /** @description Tool call ID */
+            toolCallId?: string;
+            /** @description Tool calls */
+            toolCalls?: components["schemas"]["ToolCall"][] | null;
         };
         ModelEntry: {
             /** @description Budget allocation the provider's resource group bills; absent for org and session models */
@@ -2036,6 +2230,18 @@ export interface components {
             platform: boolean;
             /** @description Name of the preview. */
             preview: string;
+        };
+        PromptTokensDetails: {
+            /**
+             * Format: int64
+             * @description Prompt tokens written to the provider's prompt cache
+             */
+            cache_write_tokens?: number;
+            /**
+             * Format: int64
+             * @description Prompt tokens served from the provider's prompt cache
+             */
+            cached_tokens: number;
         };
         ProviderIssue: {
             /** @description The provider's own explanation, when it gave one */
@@ -2173,6 +2379,21 @@ export interface components {
             /** Format: int64 */
             outputTokens?: number;
         };
+        ToolCall: {
+            /** @description Function call details */
+            function: components["schemas"]["FunctionCall"];
+            /** @description Unique tool call ID */
+            id?: string;
+            /**
+             * Format: int64
+             * @description Tool call index (for streaming)
+             */
+            index?: number;
+            /** @description Tool type */
+            type?: string;
+        } & {
+            [key: string]: unknown;
+        };
         ToolDecision: {
             action?: string;
             answers?: components["schemas"]["AskQuestionAnswer"][] | null;
@@ -2216,11 +2437,33 @@ export interface components {
             name: string;
             owner: string;
         };
+        UpdateConversationInputBody: {
+            activeBranchId?: string;
+            title?: string;
+        };
         UpdateUserPreferencesInputBody: {
             /** @description Preference keys to write. A null value removes the key; keys not present are left unchanged. */
             preferences: {
                 [key: string]: unknown;
             };
+        };
+        Usage: {
+            /**
+             * Format: int64
+             * @description Tokens in the completion
+             */
+            completion_tokens: number;
+            /**
+             * Format: int64
+             * @description Tokens in the prompt, cached ones included
+             */
+            prompt_tokens: number;
+            prompt_tokens_details?: components["schemas"]["PromptTokensDetails"];
+            /**
+             * Format: int64
+             * @description Total tokens used
+             */
+            total_tokens: number;
         };
         UserPreferencesBody: {
             /** @description The user's saved UI preferences keyed by view id. Values are opaque JSON owned by the client. */
@@ -2237,6 +2480,107 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    getAIChatConversation: {
+        parameters: {
+            query?: {
+                /** @description Specific branch to return (optional) */
+                branchId?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Conversation ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    deleteAIChatConversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Conversation ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    updateAIChatConversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Conversation ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateConversationInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "list-user-allocations": {
         parameters: {
             query?: {
