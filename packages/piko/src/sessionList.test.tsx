@@ -156,6 +156,33 @@ describe('sessionSections', () => {
     ])
   })
 
+  it('holds what is live in place as its messages arrive', () => {
+    const live = (updated: [number, number]) =>
+      shape(
+        sessionSections(
+          [
+            session({
+              id: 'first',
+              status: 'running',
+              createdAt: at(60),
+              updatedAt: at(updated[0]),
+            }),
+            session({
+              id: 'second',
+              liveHost: 'mac-studio',
+              createdAt: at(30),
+              updatedAt: at(updated[1]),
+            }),
+          ],
+          [],
+          byId,
+          t
+        )
+      )
+    expect(live([1, 9])).toEqual([['Active', ['second', 'first']]])
+    expect(live([9, 1])).toEqual(live([1, 9]))
+  })
+
   it('lists no group while no session is listed', () => {
     expect(sessionSections([], [{ id: 'g', name: 'g' }], byId, t)).toEqual([])
   })

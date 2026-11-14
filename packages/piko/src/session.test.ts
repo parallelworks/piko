@@ -3,6 +3,7 @@ import { machinesById, type PwCodeMachine } from './machine'
 import {
   isActiveSession,
   isMidTurn,
+  newestCreatedFirst,
   newestFirst,
   pathBasename,
   type PwCodeSession,
@@ -78,6 +79,25 @@ describe('ordering and triage', () => {
       s({ id: 'new', updatedAt: '2026-09-02T00:00:00+02:00' }),
     ])
     expect(sorted.map(x => x.id)).toEqual(['new', 'old', 'bad'])
+  })
+
+  it('orders by when each began, whatever updated since, and breaks a tie by key', () => {
+    const sorted = newestCreatedFirst([
+      s({
+        id: 'old',
+        createdAt: '2026-09-01T00:00:00Z',
+        updatedAt: '2026-09-05T00:00:00Z',
+      }),
+      s({ id: 'b', machineId: 'm2', createdAt: '2026-09-02T00:00:00Z' }),
+      s({ id: 'b', createdAt: '2026-09-02T00:00:00Z' }),
+      s({ id: 'new', createdAt: '2026-09-03T00:00:00Z' }),
+    ])
+    expect(sorted.map(x => `${x.machineId}/${x.id}`)).toEqual([
+      'm1/new',
+      'm1/b',
+      'm2/b',
+      'm1/old',
+    ])
   })
 
   it('asks for the reader only where the machine can take the answer', () => {

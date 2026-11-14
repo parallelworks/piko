@@ -4,6 +4,7 @@ import {
   isActiveSession,
   isArchived,
   needsYou,
+  newestCreatedFirst,
   type PwCodeSession,
 } from './session'
 
@@ -24,7 +25,13 @@ export interface ListedGroup<S = PwCodeSession> {
 
 type Grouped = Pick<
   PwCodeSession,
-  'machineId' | 'status' | 'liveHost' | 'archivedAt' | 'group'
+  | 'machineId'
+  | 'id'
+  | 'status'
+  | 'liveHost'
+  | 'archivedAt'
+  | 'group'
+  | 'createdAt'
 >
 
 type Machines = ReadonlyMap<string, Pick<PwCodeMachine, 'status'>>
@@ -54,7 +61,8 @@ export function isWorking(
 }
 
 /** Sessions as a group lists them: what waits on the reader, then what is
- *  live, then the rest, with how many wait and how many are working. */
+ *  live, newest begun first, then the rest, with how many wait and how many
+ *  are working. */
 export function inFlightFirst<S extends Grouped>(
   sessions: readonly S[],
   machineById: Machines
@@ -63,7 +71,7 @@ export function inFlightFirst<S extends Grouped>(
     needsYou(s, machineById.get(s.machineId))
   )
   const rest = sessions.filter(s => !waiting.includes(s))
-  const live = rest.filter(isActiveSession)
+  const live = newestCreatedFirst(rest.filter(isActiveSession))
   return {
     sessions: [...waiting, ...live, ...rest.filter(s => !isActiveSession(s))],
     waiting: waiting.length,

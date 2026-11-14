@@ -9,6 +9,7 @@ import {
   isArchived,
   isSession,
   needsYou,
+  newestCreatedFirst,
   newestFirst,
   type PwCodeSession,
   sessionKey,
@@ -40,11 +41,13 @@ type Machines = ReadonlyMap<string, Pick<PwCodeMachine, 'status'>>
 type Listed = Pick<
   PwCodeSession,
   | 'machineId'
+  | 'id'
   | 'status'
   | 'liveHost'
   | 'archivedAt'
   | 'pinnedAt'
   | 'group'
+  | 'createdAt'
   | 'updatedAt'
 >
 
@@ -113,7 +116,7 @@ function statusSections<S extends Listed>(
       key: 'active',
       kind: 'active',
       label: t('sidebar.groupActive'),
-      sessions: rest.filter(isActiveSession),
+      sessions: newestCreatedFirst(rest.filter(isActiveSession)),
       target: UNGROUPED,
     },
     {

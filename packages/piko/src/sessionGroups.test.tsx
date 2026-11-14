@@ -80,14 +80,26 @@ describe('listGroups', () => {
     expect(ungrouped.map(x => x.id)).toEqual(['c', 'd'])
   })
 
-  it('lists what waits on the reader, then what is live, then the rest', () => {
+  it('lists what waits on the reader, then what is live by when it began, then the rest', () => {
     const all: SessionGroup[] = [{ id: 'g', name: 'g' }]
     const { listed } = listGroups(
       all,
       [
         s({ group: 'g', id: 'idle' }),
-        s({ group: 'g', id: 'run', status: 'running' }),
-        s({ group: 'g', id: 'held', liveHost: 'mac-studio' }),
+        s({
+          group: 'g',
+          id: 'held',
+          liveHost: 'mac-studio',
+          createdAt: '2026-09-01T00:00:00Z',
+          updatedAt: '2026-09-03T00:00:00Z',
+        }),
+        s({
+          group: 'g',
+          id: 'run',
+          status: 'running',
+          createdAt: '2026-09-02T00:00:00Z',
+          updatedAt: '2026-09-02T00:00:00Z',
+        }),
         s({ group: 'g', id: 'ask', status: 'awaiting_approval' }),
       ],
       byId

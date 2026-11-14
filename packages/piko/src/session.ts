@@ -27,6 +27,7 @@ export interface PwCodeSession {
   group?: string | undefined
   /** Links to the pull requests the session opened or was pointed at. */
   pullRequests?: string[] | null | undefined
+  createdAt?: string | undefined
   updatedAt?: string | undefined
   turnStartedAt?: string | undefined
   workspace?: string | undefined
@@ -191,7 +192,7 @@ export function recentDirectories(
     const found = byPath.get(s.workspace)
     if (found) {
       found.sessions += 1
-      if (updatedMillis(s) > updatedMillis(found)) {
+      if (millis(s.updatedAt) > millis(found.updatedAt)) {
         found.updatedAt = s.updatedAt ?? ''
       }
       continue
@@ -208,15 +209,27 @@ export function recentDirectories(
 
 /** An unparseable timestamp would make the comparator return NaN, which leaves
  *  the sort order up to the engine. */
-function updatedMillis(item: { updatedAt?: string | undefined }): number {
-  const millis = DateTime.fromISO(item.updatedAt ?? '').toMillis()
-  return Number.isFinite(millis) ? millis : 0
+function millis(iso: string | undefined): number {
+  const ms = DateTime.fromISO(iso ?? '').toMillis()
+  return Number.isFinite(ms) ? ms : 0
 }
 
 export function newestFirst<T extends { updatedAt?: string | undefined }>(
   items: readonly T[]
 ): T[] {
-  return [...items].sort((a, b) => updatedMillis(b) - updatedMillis(a))
+  return [...items].sort((a, b) => millis(b.updatedAt) - millis(a.updatedAt))
+}
+
+/** Live sessions update with every message, so ordering them by that would
+ *  move a row out from under the reader's pointer; when each began holds still. */
+export function newestCreatedFirst<
+  T extends Pick<PwCodeSession, 'machineId' | 'id' | 'createdAt'>,
+>(items: readonly T[]): T[] {
+  return [...items].sort(
+    (a, b) =>
+      millis(b.createdAt) - millis(a.createdAt) ||
+      sessionKey(a).localeCompare(sessionKey(b))
+  )
 }
 
 /** An approval blocks the agent and goes first; a running turn is context;
