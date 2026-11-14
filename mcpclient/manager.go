@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"reflect"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 
@@ -40,11 +42,12 @@ type Manager struct {
 	logf    func(format string, args ...any)
 	// Dir is the working directory stdio servers spawn in. The process cwd is
 	// wrong for them under the daemon, whose cwd is wherever `daemon start`
-	// ran; empty falls back to the process cwd.
+	// ran; empty falls back to the process cwd. Set it before connecting;
+	// Reconfigure moves it after.
 	Dir      string
 	OnChange func(ServerResult)
 
-	mu        sync.Mutex // guards sessions
+	mu        sync.Mutex // guards sessions, and servers and Dir once connecting starts
 	sessions  map[string]*mcp.ClientSession
 	closed    bool
 	refreshMu map[*mcp.ClientSession]*sync.Mutex
@@ -71,6 +74,8 @@ func NewManager(servers map[string]settings.MCPServerConfig, logf func(format st
 
 // Names returns the configured server names.
 func (m *Manager) Names() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	names := make([]string, 0, len(m.servers))
 	for name := range m.servers {
 		names = append(names, name)
@@ -78,14 +83,44 @@ func (m *Manager) Names() []string {
 	return names
 }
 
+func (m *Manager) config(name string) (settings.MCPServerConfig, string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cfg, ok := m.servers[name]
+	return cfg, m.Dir, ok
+}
+
+// Reconfigure takes servers in place of those configured, stdio ones spawning in dir from now on, and names the
+// servers whose connection no longer matches: added, removed or changed, and stdio ones that spawn somewhere else.
+// It closes nothing; the caller reconnects or closes each.
+func (m *Manager) Reconfigure(servers map[string]settings.MCPServerConfig, dir string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var changed []string
+	for name, cfg := range servers {
+		old, ok := m.servers[name]
+		if !ok || !reflect.DeepEqual(old, cfg) || (dir != m.Dir && cfg.EffectiveType() == "stdio") {
+			changed = append(changed, name)
+		}
+	}
+	for name := range m.servers {
+		if _, ok := servers[name]; !ok {
+			changed = append(changed, name)
+		}
+	}
+	m.servers, m.Dir = servers, dir
+	slices.Sort(changed)
+	return changed
+}
+
 // ConnectServer connects to one named server, recording the session on success.
 // Failures are logged and returned, not fatal; used for the initial round and retries.
 func (m *Manager) ConnectServer(ctx context.Context, name string) ServerResult {
-	cfg, ok := m.servers[name]
+	cfg, dir, ok := m.config(name)
 	if !ok {
 		return ServerResult{Server: name, Err: fmt.Errorf("unknown MCP server %q", name)}
 	}
-	transport, err := buildTransport(ctx, cfg, m.Dir)
+	transport, err := buildTransport(ctx, cfg, dir)
 	if err != nil {
 		return ServerResult{Server: name, Err: err}
 	}
@@ -225,7 +260,8 @@ func (m *Manager) refresh(ctx context.Context, name string, session *mcp.ClientS
 	if !m.Current(result) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, connectTimeoutFor(m.servers[name]))
+	cfg, _, _ := m.config(name)
+	ctx, cancel := context.WithTimeout(ctx, connectTimeoutFor(cfg))
 	defer cancel()
 	result.Tools, result.Err = listTools(ctx, session, name)
 	if result.Err == nil {

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -104,8 +105,12 @@ func LoadSettings(workspace string) settings.CodeSettings {
 	// workspace merge, so read trust from the full user settings, not from the
 	// accumulating base.
 	user := settings.LoadCode()
+	return loadSettings(user, workspace, user.WorkspaceTrusted(workspace))
+}
+
+// loadSettings merges as LoadSettings does, applying the workspace layers when trusted is set.
+func loadSettings(user settings.CodeSettings, workspace string, trusted bool) settings.CodeSettings {
 	globalDisableShell := user.DisableSkillShellExecution
-	trusted := user.WorkspaceTrusted(workspace)
 	var base settings.CodeSettings
 	workspaceModel := false
 	for _, layer := range settingsLayers(workspace) {
@@ -354,7 +359,10 @@ func LoadHookLayers(workspace string) []hooks.Layer {
 
 // MCPConfigPaths resolves real file paths, not layer labels, since /mcp shows them.
 func MCPConfigPaths(workspace string) map[string]string {
-	trusted := settings.LoadCode().WorkspaceTrusted(workspace)
+	return mcpConfigPaths(workspace, settings.LoadCode().WorkspaceTrusted(workspace))
+}
+
+func mcpConfigPaths(workspace string, trusted bool) map[string]string {
 	for _, layer := range slices.Backward(settingsLayers(workspace)) {
 		// The agents dir's user file feeds only hooks.
 		if layer.hooksOnly || (!layer.userLevel && !trusted) {
@@ -371,6 +379,38 @@ func MCPConfigPaths(workspace string) map[string]string {
 		return files
 	}
 	return nil
+}
+
+// projectMCPServers is what workspace's own files define, approved or not: the last layer naming any wins, as in LoadSettings.
+func projectMCPServers(workspace string) map[string]settings.MCPServerConfig {
+	var servers map[string]settings.MCPServerConfig
+	for _, layer := range settingsLayers(workspace) {
+		if layer.userLevel {
+			continue
+		}
+		if s := layer.load().settings; s != nil && len(s.MCPServers) > 0 {
+			servers = s.MCPServers
+		}
+	}
+	return servers
+}
+
+// mcpServersAt is what a session that launched in launch runs while working in dir, with the file each comes from:
+// launch's what it started with. A worktree defining the same project servers as launch, whose settings are approved,
+// carries that approval, as project hooks do. It reports false while a worktree defines project servers nobody has
+// decided on, for the session to keep what it runs.
+func mcpServersAt(dir, launch string) (map[string]settings.MCPServerConfig, map[string]string, bool) {
+	user := settings.LoadCode()
+	trusted := user.WorkspaceTrusted(dir)
+	if own := projectMCPServers(dir); !trusted && dir != launch && len(own) > 0 {
+		switch {
+		case user.WorkspaceTrusted(launch) && reflect.DeepEqual(own, projectMCPServers(launch)):
+			trusted = true
+		case !user.WorkspaceTrustDecided(dir):
+			return nil, nil, false
+		}
+	}
+	return loadSettings(user, dir, trusted).MCPServers, mcpConfigPaths(dir, trusted), true
 }
 
 // mcpServerFile names the file server name comes from as pw code mcp list names it, since older files stand in until code.json exists.

@@ -192,6 +192,29 @@ func TestConnectServerReportsFailure(t *testing.T) {
 	}
 }
 
+func TestReconfigureNamesTheServersWhoseConnectionMoves(t *testing.T) {
+	stdio := settings.MCPServerConfig{Command: "serve"}
+	web := settings.MCPServerConfig{URL: "https://mcp.example.com"}
+	m := NewManager(map[string]settings.MCPServerConfig{"stdio": stdio, "web": web, "gone": stdio, "edited": web}, nil)
+	m.Dir = "/repo"
+
+	changed := m.Reconfigure(map[string]settings.MCPServerConfig{
+		"stdio":  stdio,
+		"web":    web,
+		"edited": {URL: "https://other.example.com"},
+		"added":  web,
+	}, "/repo/.agents/worktrees/feature")
+	require.Equal(t, []string{"added", "edited", "gone", "stdio"}, changed)
+	require.ElementsMatch(t, []string{"stdio", "web", "edited", "added"}, m.Names())
+
+	cfg, dir, ok := m.config("stdio")
+	require.True(t, ok)
+	require.Equal(t, stdio, cfg)
+	require.Equal(t, "/repo/.agents/worktrees/feature", dir)
+
+	require.Empty(t, m.Reconfigure(map[string]settings.MCPServerConfig{"stdio": stdio, "web": web, "edited": {URL: "https://other.example.com"}, "added": web}, "/repo/.agents/worktrees/feature"))
+}
+
 func TestConnectTimeoutFor(t *testing.T) {
 	// per-server timeout wins over everything
 	if d := connectTimeoutFor(settings.MCPServerConfig{Timeout: settings.MCPDuration(5 * time.Second)}); d != 5*time.Second {

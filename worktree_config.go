@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"sync"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 )
 
@@ -36,6 +38,82 @@ func (a *Agent) followProjectConfig(ctx context.Context) {
 	}
 	if skills != prev[0] || commands != prev[1] {
 		a.ReloadSkills(ctx)
+	}
+	a.followMCPServers()
+}
+
+// followMCPServers runs the MCP servers where the session now works defines, stdio ones spawning there. Where those
+// wait on a decision about the folder's settings, the session keeps the servers it runs, and says so.
+func (a *Agent) followMCPServers() {
+	if a.mcpManager == nil {
+		return
+	}
+	dir := a.cwd()
+	servers, paths, ok := mcpServersAt(dir, a.workspace)
+	if !ok {
+		a.queueHookNotices(fmt.Sprintf("mcp: %s defines MCP servers you have not approved, so the session keeps the ones it had, running where they were. Start pw code there to review them.", dir))
+		return
+	}
+	a.moveMCPServers(withInlineMCPServers(servers, a.mcpInline), paths, dir)
+}
+
+// moveMCPServers takes servers in place of those the session runs, stdio ones spawning in dir, and reconnects each the
+// change moves. Their tools leave at once; closing and connecting run in the background, or in the first connect
+// round when it has not started.
+func (a *Agent) moveMCPServers(servers map[string]settings.MCPServerConfig, paths map[string]string, dir string) {
+	changed := a.mcpManager.Reconfigure(servers, dir)
+	gens := make(map[string]int, len(changed))
+	for _, name := range changed {
+		gens[name] = a.nextMCPGen(name)
+		a.removeMCPServerTools(name)
+	}
+	a.mcpMu.Lock()
+	ctx, onStatus := a.mcpCtx, a.mcpStatusChanged
+	var removed, connect []string
+	for name := range a.mcpStatus {
+		if _, ok := servers[name]; !ok {
+			delete(a.mcpStatus, name)
+			removed = append(removed, name)
+		}
+	}
+	for name, cfg := range servers {
+		info := a.mcpStatus[name]
+		if info == nil {
+			info = &serverapi.MCPServer{Name: name}
+			a.mcpStatus[name] = info
+		}
+		info.Transport, info.Command, info.Args, info.URL, info.ConfigPath = cfg.EffectiveType(), cfg.Command, cfg.Args, cfg.URL, paths[name]
+		if _, moved := gens[name]; moved && !info.Disabled {
+			info.Connecting, info.Connected, info.Err, info.Tools, info.Prompts = ctx != nil, false, "", nil, nil
+			connect = append(connect, name)
+		}
+	}
+	a.mcpMu.Unlock()
+	if ctx == nil {
+		return
+	}
+	for _, name := range removed {
+		if onStatus != nil {
+			onStatus(name, 0, 0, nil)
+		}
+	}
+	go func() {
+		var wg sync.WaitGroup
+		for _, name := range changed {
+			wg.Go(func() { a.closeMCPServer(name, gens[name]) })
+		}
+		wg.Wait()
+		a.retryMCP(ctx, a.connectMCPServers(ctx, connect, onStatus), onStatus)
+	}()
+}
+
+// closeMCPServer closes a server's session for the action gen started, unless a newer one owns the server.
+func (a *Agent) closeMCPServer(name string, gen int) {
+	mu := a.serverConnMu(name)
+	mu.Lock()
+	defer mu.Unlock()
+	if a.currentMCPGen(name) == gen {
+		_ = a.mcpManager.CloseServer(name)
 	}
 }
 

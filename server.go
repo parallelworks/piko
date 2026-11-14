@@ -921,6 +921,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			return ok
 		}, mainDef.MCPServers)
 		agentCfg.MCPServers = withInlineMCPServers(cfgSettings.MCPServers, inlineMCP)
+		agentCfg.InlineMCPServers = inlineMCP
 	}
 	agent := NewAgent(agentCfg)
 	builtAgent = agent

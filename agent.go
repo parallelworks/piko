@@ -183,6 +183,8 @@ type Agent struct {
 	mcpConnectOnce   sync.Once
 	mcpStatusChanged mcpStatusFunc
 	mcpPending       map[string]mcpclient.ServerResult
+	mcpCtx           context.Context                     // what servers connect under once ConnectMCPBackground ran; nil before (guarded by mcpMu)
+	mcpInline        map[string]settings.MCPServerConfig // the main agent definition's own servers, kept when the settings' are reread
 
 	fileListMu sync.Mutex
 	fileList   []string  // cached workspace file list for the @ picker
@@ -413,7 +415,8 @@ type AgentConfig struct {
 	SkillDiagnostics       []SkillDiagnostic
 	DefsWorkspace          string // workspace for trust-gated definition scans; "" = untrusted
 	MCPServers             map[string]settings.MCPServerConfig
-	MCPConfigPaths         map[string]string // settings file each MCP server came from (for /mcp display)
+	MCPConfigPaths         map[string]string                   // settings file each MCP server came from (for /mcp display)
+	InlineMCPServers       map[string]settings.MCPServerConfig // those of MCPServers the main agent definition adds
 
 	OnContent        func(string)
 	OnReasoning      func(string)
@@ -526,6 +529,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 	// Servers connect later via ConnectMCP so startup never blocks; failures
 	// surface via the status callback and /mcp, never to the TUI-corrupting stderr.
 	if len(cfg.MCPServers) > 0 {
+		a.mcpInline = cfg.InlineMCPServers
 		a.mcpManager = mcpclient.NewManager(cfg.MCPServers, nil)
 		a.mcpManager.OnChange = a.refreshMCPServer
 		a.mcpManager.Dir = cfg.Workspace
@@ -608,6 +612,7 @@ const mcpTurnReadyWait = 3 * time.Second
 func (a *Agent) ConnectMCPBackground(ctx context.Context, onStatus mcpStatusFunc) {
 	a.mcpMu.Lock()
 	a.mcpStatusChanged = onStatus
+	a.mcpCtx = ctx
 	a.mcpMu.Unlock()
 	if a.mcpManager == nil {
 		a.markMCPReady()
@@ -648,13 +653,18 @@ func (a *Agent) refreshMCPServer(result mcpclient.ServerResult) {
 	}
 }
 
-// connectMCPOnce runs one guarded connect attempt per server concurrently,
-// registers the tools of those that succeed, and returns the names that failed.
+// connectMCPOnce is the initial connect round over every configured server.
 func (a *Agent) connectMCPOnce(ctx context.Context, onStatus mcpStatusFunc) []string {
 	defer a.markMCPReady()
 	if a.mcpManager == nil {
 		return nil
 	}
+	return a.connectMCPServers(ctx, a.mcpManager.Names(), onStatus)
+}
+
+// connectMCPServers runs one guarded connect attempt per server concurrently,
+// registers the tools of those that succeed, and returns the names that failed.
+func (a *Agent) connectMCPServers(ctx context.Context, names []string, onStatus mcpStatusFunc) []string {
 	var (
 		wg     sync.WaitGroup
 		mu     sync.Mutex // serializes onStatus and guards failed
@@ -667,7 +677,7 @@ func (a *Agent) connectMCPOnce(ctx context.Context, onStatus mcpStatusFunc) []st
 			onStatus(server, toolCount, promptCount, err)
 		}
 	}
-	for _, name := range a.mcpManager.Names() {
+	for _, name := range names {
 		wg.Add(1)
 		go func(name string) {
 			defer wg.Done()

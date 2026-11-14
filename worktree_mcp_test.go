@@ -1,0 +1,184 @@
+package code
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/internal/testwait"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// whereServerEnv runs the test binary as serveWhere's stdio MCP server.
+const whereServerEnv = "PW_TEST_MCP_WHERE_SERVER"
+
+// serveWhere serves one tool, which answers with the directory the server runs in.
+func serveWhere() {
+	server := mcp.NewServer(&mcp.Implementation{Name: "where", Version: "1"}, nil)
+	mcp.AddTool(server, &mcp.Tool{Name: "cwd", Description: "The directory the server runs in"},
+		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, struct{}, error) {
+			dir, err := os.Getwd()
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: dir}}}, struct{}{}, err
+		})
+	if err := server.Run(context.TODO(), &mcp.StdioTransport{}); err != nil {
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+func mcpServersJSON(t *testing.T, servers map[string]any) string {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"mcpServers": servers})
+	require.NoError(t, err)
+	return string(raw)
+}
+
+func whereServer(t *testing.T) map[string]any {
+	t.Helper()
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	return map[string]any{"command": exe, "env": map[string]string{whereServerEnv: "1"}}
+}
+
+// whereRepo is a repository whose committed .mcp.json runs the where server, approved in the main checkout along with
+// settings only the main checkout has, so a worktree's settings differ from those approved, and a session in it.
+func whereRepo(t *testing.T) (*Agent, string) {
+	t.Helper()
+	setTestHome(t)
+	repo := canonicalizePath(t.TempDir())
+	gitInit(t, repo)
+	writeTestFile(t, filepath.Join(repo, ".mcp.json"), mcpServersJSON(t, map[string]any{"where": whereServer(t)}))
+	runGit(t, repo, "add", ".mcp.json")
+	runGit(t, repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "mcp")
+	writeTestFile(t, settings.ProjectSettingsPath(repo, "settings.json"), "{}")
+	require.NoError(t, settings.SaveWorkspaceSettingsTrust(repo, true))
+
+	a := NewAgent(AgentConfig{
+		Workspace: repo, SessionId: "mcp-wt", Mode: permissions.ModeBypass,
+		MCPServers: LoadSettings(repo).MCPServers, MCPConfigPaths: MCPConfigPaths(repo),
+	})
+	t.Cleanup(func() { _ = a.Close(context.WithoutCancel(t.Context())) })
+	a.ConnectMCPBackground(t.Context(), nil)
+	return a, repo
+}
+
+// whereRuns waits for the where server's tool, then asks it where the server runs.
+func whereRuns(t *testing.T, a *Agent) string {
+	t.Helper()
+	var dir string
+	testwait.Within(t, 30*time.Second, "the where server to answer", func() bool {
+		if a.currentTools().tool("mcp__where__cwd") == nil {
+			return false
+		}
+		dir = callTool(t, a, "mcp__where__cwd", map[string]any{})
+		return filepath.IsAbs(dir)
+	})
+	return canonicalizePath(dir)
+}
+
+func addWorktree(t *testing.T, repo, name string) string {
+	t.Helper()
+	wt := filepath.Join(repo, ".agents", "worktrees", name)
+	runGit(t, repo, "worktree", "add", "-q", "-b", name, wt)
+	return wt
+}
+
+func TestStdioMCPServersRunWhereTheSessionWorks(t *testing.T) {
+	a, repo := whereRepo(t)
+	require.Equal(t, repo, whereRuns(t, a))
+
+	wt := addWorktree(t, repo, "feature")
+	require.False(t, settings.LoadCode().WorkspaceTrusted(wt), "the worktree's settings must differ from those approved")
+	_, err := a.enterWorktree(t.Context(), "", wt)
+	require.NoError(t, err)
+	assert.Equal(t, canonicalizePath(wt), whereRuns(t, a), "the server still runs in the main checkout")
+	servers := a.MCPServers()
+	require.Len(t, servers, 1)
+	assert.Equal(t, filepath.Join(wt, ".mcp.json"), servers[0].ConfigPath)
+
+	_, err = a.exitWorktree(t.Context(), "keep", false)
+	require.NoError(t, err)
+	assert.Equal(t, repo, whereRuns(t, a), "the server stayed in the worktree the session left")
+}
+
+func TestAWorktreeWhoseMCPServersNobodyApprovedLeavesTheSessionsAlone(t *testing.T) {
+	a, repo := whereRepo(t)
+	require.Equal(t, repo, whereRuns(t, a))
+
+	wt := addWorktree(t, repo, "changed")
+	writeTestFile(t, filepath.Join(wt, ".mcp.json"), mcpServersJSON(t, map[string]any{
+		"where": whereServer(t),
+		"other": map[string]any{"command": "pw-code-nonexistent-binary-xyz"},
+	}))
+	_, err := a.enterWorktree(t.Context(), "", wt)
+	require.NoError(t, err)
+	assert.Equal(t, repo, whereRuns(t, a))
+	assert.Len(t, a.MCPServers(), 1, "an unapproved server was added")
+	notices := strings.Join(a.drainHookNotices(), "\n")
+	assert.Contains(t, notices, wt+" defines MCP servers you have not approved")
+}
+
+func TestMCPServersAt(t *testing.T) {
+	launchServers := map[string]any{"where": map[string]any{"command": "where"}}
+	userServers := map[string]any{"mine": map[string]any{"command": "mine"}}
+	want := func(names ...string) []string { return names }
+	cases := []struct {
+		name string
+		// worktree's .mcp.json, and whether it is decided on (true for approved, false for declined), or undecided when nil.
+		servers  map[string]any
+		approved *bool
+		ok       bool
+		running  []string
+	}{
+		{name: "an approved worktree runs its own", servers: map[string]any{"other": map[string]any{"command": "other"}}, approved: new(true), ok: true, running: want("other")},
+		{name: "the launch checkout's approval carries to the same servers", servers: launchServers, ok: true, running: want("where")},
+		{name: "a worktree nobody decided on waits", servers: map[string]any{"other": map[string]any{"command": "other"}}},
+		{name: "a declined worktree runs the user's", servers: map[string]any{"other": map[string]any{"command": "other"}}, approved: new(false), ok: true, running: want("mine")},
+		{name: "a worktree with none of its own runs the user's", ok: true, running: want("mine")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := setTestHome(t)
+			writeUserSettings(t, home, map[string]any{"mcpServers": userServers})
+			launch, wt := canonicalizePath(t.TempDir()), canonicalizePath(t.TempDir())
+			writeTestFile(t, filepath.Join(launch, ".mcp.json"), mcpServersJSON(t, launchServers))
+			writeTestFile(t, settings.ProjectSettingsPath(launch, "settings.json"), "{}")
+			require.NoError(t, settings.SaveWorkspaceSettingsTrust(launch, true))
+			if tc.servers != nil {
+				writeTestFile(t, filepath.Join(wt, ".mcp.json"), mcpServersJSON(t, tc.servers))
+			}
+			if tc.approved != nil {
+				require.NoError(t, settings.SaveWorkspaceSettingsTrust(wt, *tc.approved))
+			}
+
+			servers, paths, ok := mcpServersAt(wt, launch)
+			require.Equal(t, tc.ok, ok)
+			var running []string
+			for name := range servers {
+				running = append(running, name)
+			}
+			assert.ElementsMatch(t, tc.running, running)
+			for name := range servers {
+				assert.NotEmpty(t, paths[name], "no file named for %s", name)
+			}
+		})
+	}
+
+	t.Run("the launch checkout runs what it started with, approved or not", func(t *testing.T) {
+		home := setTestHome(t)
+		writeUserSettings(t, home, map[string]any{"mcpServers": userServers})
+		launch := canonicalizePath(t.TempDir())
+		writeTestFile(t, filepath.Join(launch, ".mcp.json"), mcpServersJSON(t, launchServers))
+		servers, _, ok := mcpServersAt(launch, launch)
+		require.True(t, ok)
+		assert.Equal(t, LoadSettings(launch).MCPServers, servers)
+	})
+}
