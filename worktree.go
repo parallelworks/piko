@@ -18,6 +18,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/internal/env"
+	"github.com/parallelworks/core/cmd/cli/internal/owngit"
 	"github.com/parallelworks/core/cmd/cli/settings"
 )
 
@@ -495,7 +496,7 @@ func fetchedWithin(ctx context.Context, dir string, d time.Duration) bool {
 
 // quietGit runs git with no terminal to ask on: a prompt for credentials or a new host key fails the call instead.
 func quietGit(ctx context.Context, dir string, args ...string) error {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := exec.CommandContext(ctx, "git", owngit.Args(args...)...)
 	cmd.Dir = dir
 	cmd.Env = append(childEnv(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never", "SSH_ASKPASS_REQUIRE=never")
 	if env.GitSSHCommand() == "" {

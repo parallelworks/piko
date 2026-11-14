@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/internal/owngit"
 	"github.com/parallelworks/core/internal/paths"
 )
 
@@ -80,7 +81,7 @@ func gitAddWorktree(ctx context.Context, source, dir, branch, base string) error
 	}
 	// Uncancelled: killed mid-checkout, git leaves a locked half-made worktree
 	// that neither prune nor a plain remove clears.
-	if out, err := exec.CommandContext(context.WithoutCancel(ctx), "git", args...).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(context.WithoutCancel(ctx), "git", owngit.Args(args...)...).CombinedOutput(); err != nil {
 		return fmt.Errorf("git worktree add: %s", strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -100,11 +101,11 @@ func (w sessionWorktree) removeChecked(ctx context.Context) error {
 	}
 	ctx = context.WithoutCancel(ctx)
 	var errs []error
-	if out, err := exec.CommandContext(ctx, "git", "-C", w.source, "worktree", "remove", "--force", w.dir).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(ctx, "git", owngit.Args("-C", w.source, "worktree", "remove", "--force", w.dir)...).CombinedOutput(); err != nil {
 		errs = append(errs, fmt.Errorf("git worktree remove: %s", strings.TrimSpace(string(out))))
 	}
 	if w.branch != "" {
-		if out, err := exec.CommandContext(ctx, "git", "-C", w.source, "branch", "-D", w.branch).CombinedOutput(); err != nil {
+		if out, err := exec.CommandContext(ctx, "git", owngit.Args("-C", w.source, "branch", "-D", w.branch)...).CombinedOutput(); err != nil {
 			errs = append(errs, fmt.Errorf("git branch -D: %s", strings.TrimSpace(string(out))))
 		}
 	}

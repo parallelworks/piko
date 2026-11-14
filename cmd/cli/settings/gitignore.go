@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/internal/owngit"
 	"github.com/parallelworks/core/internal/paths"
 )
 
@@ -27,7 +28,7 @@ func keepLocalSettingsOutOfGit(ctx context.Context, local string) {
 func ignoreLocalSettings(ctx context.Context, root string) {
 	// check-ignore exits 1 only for a path a repository does not ignore.
 	var exit *exec.ExitError
-	err := exec.CommandContext(ctx, "git", "-C", root, "check-ignore", "-q", "--", ".agents/"+localSettingsFileName).Run()
+	err := exec.CommandContext(ctx, "git", owngit.ReadArgs("-C", root, "check-ignore", "-q", "--", ".agents/"+localSettingsFileName)...).Run()
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
 		return
 	}
