@@ -48,6 +48,23 @@ package, for the message and part types and the reducers that build them.
   (`isMachineDown`, `canStartHere`), the folders a machine's sessions suggest
   (`recentDirectories`), and the command that picks a session up in a terminal
   (`terminalHandoff`).
+- Starting a session, as hooks a host draws its own start screen over:
+  where it starts (`useStartLocation`, `startMachines`), the permission mode
+  it starts in (`useStartPermissionMode`, `startingMode`), its model,
+  allocation and Claude Code account (`useStartModel`), and the start itself
+  with its first prompt and images (`useStartSession`). The host passes in its
+  saved preferences and opens the session once it starts.
+- The models a session can run (`isClaudeModel`, `runsClaude`, `canRunModel`,
+  `modelLabel`), the picker a typed command opens (`pickerCommand`), and the
+  machine's Claude models a model picker offers (`useModelCatalog`).
+- A session's working directories: the path helpers that cut a long path to
+  fit (`pathSegments`, `shortestPath`, `cutToFit`, `cutSpacing`,
+  `lastSegmentAt`), where a directory is saved (`isSavedDirectory`,
+  `directoryScopes`), what an approval allowed in one (`allowedAccess`), and
+  closing one added for the session only (`useRemoveSessionDirectory`).
+- The choice to keep or remove a session's worktree when the session is
+  deleted (`useWorktreeChoice`), and what removing it would delete
+  (`worktreeWork`).
 - Where typed text goes (`slashAction`, `shellCommand`) and the commands a
   session offers (`paletteOptions`), read from the structural `PwCodePalette`.
 - The short label of a pull or merge request link (`pullRequestLabel`,

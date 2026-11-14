@@ -1,0 +1,122 @@
+import { useState } from 'react'
+import type { PwCodeApiError, Schemas } from './apiClient'
+import type { PwCodeApi } from './createPwCodeApi'
+
+/** A Claude Code subscription model, which bills no allocation. */
+export const isClaudeModel = (model: string | null | undefined): boolean =>
+  !!model?.startsWith('claude-code/')
+
+/** Claude Code runs only where it is installed and its owner allows it. */
+export function runsClaude(
+  machine:
+    | {
+        claudeInstalled?: boolean | undefined
+        claudeCodeAllowed?: boolean | undefined
+      }
+    | undefined
+): boolean {
+  return machine?.claudeInstalled === true && machine.claudeCodeAllowed === true
+}
+
+/** Whether `model` is one the session could start on. A list still loading,
+ *  or one that failed to load, is passed as undefined and keeps it. */
+export function canRunModel(
+  model: string | undefined,
+  claudeReady: boolean,
+  platformModels: readonly { id: string }[] | undefined,
+  claudeModels: readonly { id: string }[] | undefined
+): boolean {
+  if (isClaudeModel(model) && !claudeReady) {
+    return false
+  }
+  const offered = isClaudeModel(model) ? claudeModels : platformModels
+  return !offered || offered.some(m => m.id === model)
+}
+
+/** A model's name, or its id without the provider when it has none. */
+export function modelLabel(id: string, name?: string, fallback = ''): string {
+  return name || id.slice(id.indexOf('/') + 1) || fallback
+}
+
+/** The picker a composer opens in place of sending: the model picker, or the
+ *  Claude Code accounts. */
+export type PwCodePicker = 'models' | 'claude' | null
+
+/** The picker a prompt typed as a command opens instead of being sent. */
+export function pickerCommand(text: string): PwCodePicker {
+  switch (text.trim()) {
+    case '/model':
+      return 'models'
+    case '/claude-code':
+    case '/claude-code use':
+      return 'claude'
+    default:
+      return null
+  }
+}
+
+/** The Claude models a model picker offers on a machine, and how their list stands. */
+export interface PwCodeModelCatalog {
+  models: Schemas['AgentClaudeModel'][]
+  error: PwCodeApiError | undefined
+  isLoading: boolean
+  /** Asks for the list once the picker is opened, and keeps it after. */
+  request: () => void
+  /** Asks the machine for its list again rather than the copy it keeps. */
+  refresh: () => void
+}
+
+/** The machine's Claude models for a model picker. A session's own list is
+ *  read only once the picker opens, since reading it adopts the session, which
+ *  viewing it must not do; until then a Claude model chosen where a session
+ *  could start reads the machine's. */
+export function useModelCatalog(
+  api: Pick<PwCodeApi, 'useClaudeModels'>,
+  {
+    machine,
+    sessionId,
+    claudeReady,
+    canStart,
+    model,
+    account,
+    open,
+  }: {
+    machine: string
+    sessionId?: string | undefined
+    claudeReady: boolean
+    canStart: boolean
+    model: string | null | undefined
+    account: string | undefined
+    /** The picker is showing. */
+    open: boolean
+  }
+): PwCodeModelCatalog {
+  const [requested, setRequested] = useState(false)
+  const [forceRefresh, setForceRefresh] = useState(false)
+  const hostCatalog = api.useClaudeModels(
+    machine,
+    undefined,
+    account,
+    claudeReady && canStart && isClaudeModel(model)
+  )
+  const local = api.useClaudeModels(
+    machine,
+    sessionId,
+    account,
+    claudeReady && (requested || open),
+    forceRefresh
+  )
+  return {
+    models: local.data ?? hostCatalog.data ?? [],
+    error: local.error,
+    isLoading: local.isLoading,
+    request: () => setRequested(true),
+    refresh: () => {
+      if (forceRefresh) {
+        void local.mutate()
+      } else {
+        setForceRefresh(true)
+      }
+    },
+  }
+}

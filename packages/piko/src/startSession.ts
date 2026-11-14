@@ -1,0 +1,503 @@
+import {
+  clampPermissionMode,
+  type EffortLevel,
+  type PermissionMode,
+} from '@parallelworks/ui/ai/headless'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { Schemas } from './apiClient'
+import type { PwCodeApi } from './createPwCodeApi'
+import {
+  canStartHere,
+  isMachineDown,
+  type PwCodeMachine,
+  splitMachines,
+} from './machine'
+import { canRunModel, isClaudeModel, runsClaude } from './models'
+import {
+  type PwCodeSession,
+  type RecentDirectory,
+  recentDirectories,
+} from './session'
+import type { PwCodeImageRef } from './types'
+import { rememberSentPrompt } from './wording'
+
+/** A machine as far as starting a session on it reads it. */
+export interface PwCodeStartMachine extends PwCodeMachine {
+  /** The widest mode its owner lets a session started from another client run in. */
+  remoteMaxPermissionMode?: string | undefined
+  /** The modes its pw code takes; one that lists none predates auto. */
+  permissionModes?: readonly string[] | null | undefined
+  claudeInstalled?: boolean | undefined
+  claudeCodeAllowed?: boolean | undefined
+}
+
+/** The machines a session can start on, then those listed but not answering,
+ *  each with computers before resources. A resource with no agent on it is
+ *  one the reader has not touched, so it is not counted as down. */
+export function startMachines<M extends PwCodeStartMachine>(
+  machines: readonly M[]
+): { startable: M[]; down: M[] } {
+  const ordered = (list: M[]) => {
+    const { computers, resources } = splitMachines(list)
+    return [...computers, ...resources]
+  }
+  return {
+    startable: ordered(machines.filter(canStartHere)),
+    down: ordered(
+      machines.filter(m => m.status !== 'no_agent' && isMachineDown(m))
+    ),
+  }
+}
+
+/** clampPermissionMode falls to a machine's widest mode, which would turn auto
+ *  into bypass on a machine too old for auto; capping at the mode itself first
+ *  keeps the result from ever being wider than what was asked for. */
+export function startingMode(
+  mode: PermissionMode,
+  machine:
+    | Pick<PwCodeStartMachine, 'remoteMaxPermissionMode' | 'permissionModes'>
+    | undefined
+): PermissionMode {
+  const accepted = machine?.permissionModes ?? undefined
+  return clampPermissionMode(
+    clampPermissionMode(mode, mode, accepted),
+    machine?.remoteMaxPermissionMode,
+    accepted
+  )
+}
+
+/** Where a session starts: the machine, and the directory on it. */
+export interface PwCodeStartLocation<M> {
+  /** The machines a session can start on, computers first. */
+  startable: M[]
+  /** The machines listed but not answering, computers first, so a missing one can be traced. */
+  down: M[]
+  /** The machine picked, or the only one a session can start on. */
+  machine: M | undefined
+  pickMachine: (id: string) => void
+  /** The directories the machine's sessions worked in, newest first. */
+  directories: RecentDirectory[]
+  /** The directory picked or typed, or else the newest one. */
+  directory: string
+  /** The directory is typed rather than picked from the recent ones. */
+  typing: boolean
+  pickDirectory: (path: string) => void
+  typeDirectory: (path: string) => void
+  /** Turns to typing a directory, keeping what was typed so far. */
+  typeOtherDirectory: () => void
+}
+
+export function useStartLocation<M extends PwCodeStartMachine>(
+  machines: readonly M[],
+  sessions: readonly Pick<
+    PwCodeSession,
+    'machineId' | 'workspace' | 'updatedAt'
+  >[]
+): PwCodeStartLocation<M> {
+  const { startable, down } = useMemo(() => startMachines(machines), [machines])
+  const [machineId, setMachineId] = useState('')
+  // One machine that allows starting needs no choosing; several do.
+  const machine =
+    startable.find(m => m.id === machineId) ??
+    (startable.length === 1 ? startable[0] : undefined)
+  const directories = useMemo(
+    () => recentDirectories(sessions, machine?.id),
+    [sessions, machine]
+  )
+  const [dir, setDir] = useState('')
+  // Typing a path owns the field outright: falling back to a recent directory
+  // would refill it the moment the last character is deleted.
+  const [typing, setTyping] = useState(false)
+  // A path belongs to the machine it was chosen on, and the machine can change
+  // without being picked: the chosen one stops answering and one other is left.
+  const settledOn = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (settledOn.current === machine?.id) {
+      return
+    }
+    settledOn.current = machine?.id
+    setDir('')
+    setTyping(false)
+  }, [machine?.id])
+  const directory = typing ? dir : dir || directories[0]?.path || ''
+  const typeDirectory = (path: string) => {
+    setTyping(true)
+    setDir(path)
+  }
+  return {
+    startable,
+    down,
+    machine,
+    pickMachine: id => {
+      setMachineId(id)
+      setDir('')
+      setTyping(false)
+    },
+    directories,
+    directory,
+    typing,
+    pickDirectory: path => {
+      setDir(path)
+      setTyping(false)
+    },
+    typeDirectory,
+    typeOtherDirectory: () => typeDirectory(typing ? directory : ''),
+  }
+}
+
+/** The mode a session starts in: the one saved, or one picked on this visit,
+ *  within what the machine allows. A pick holds until the visit ends, so one
+ *  the host declines to save, such as bypass, still applies to this start. */
+export function useStartPermissionMode(
+  preference: {
+    saved: PermissionMode
+    remember: (mode: PermissionMode) => void
+  },
+  machine:
+    | Pick<PwCodeStartMachine, 'remoteMaxPermissionMode' | 'permissionModes'>
+    | undefined
+): { mode: PermissionMode; pick: (mode: PermissionMode) => void } {
+  const [picked, setPicked] = useState<PermissionMode | null>(null)
+  return {
+    mode: startingMode(picked ?? preference.saved, machine),
+    pick: mode => {
+      setPicked(mode)
+      preference.remember(mode)
+    },
+  }
+}
+
+type ClaudeMachine = Pick<
+  PwCodeStartMachine,
+  'id' | 'claudeInstalled' | 'claudeCodeAllowed'
+>
+
+type StartApi = Pick<
+  PwCodeApi,
+  | 'useClaudeModels'
+  | 'useClaudeAccountNames'
+  | 'createSession'
+  | 'sendMessage'
+  | 'useSessions'
+>
+
+/** A model last picked for a session, and the allocation that billed it. */
+export interface PwCodeLastModel {
+  model?: string | undefined
+  allocation?: string | undefined
+}
+
+// An account removed from the machine since would fail the start; a list still loading keeps it.
+function useRememberedAccount(
+  api: Pick<StartApi, 'useClaudeAccountNames'>,
+  machine: ClaudeMachine | undefined,
+  saved: string | undefined
+): string | undefined {
+  const claudeReady = runsClaude(machine)
+  const names = api.useClaudeAccountNames(
+    machine?.id ?? '',
+    claudeReady && !!saved
+  )
+  const listed = !names.data || names.data.some(a => a.name === saved)
+  // A cached list can predate an account added elsewhere, so the machine is asked again.
+  const { mutate } = names
+  useEffect(() => {
+    if (saved && !listed) {
+      void mutate()
+    }
+  }, [saved, listed, mutate])
+  return claudeReady && listed ? saved : undefined
+}
+
+// A chat handed off carries on with the model it was talking to.
+function useRememberedModel(
+  api: Pick<StartApi, 'useClaudeModels'>,
+  machine: ClaudeMachine | undefined,
+  account: string | undefined,
+  last: PwCodeLastModel,
+  platformModels: readonly { id: string }[] | undefined,
+  handedOff: boolean
+): PwCodeLastModel | null {
+  const claudeReady = runsClaude(machine)
+  // The picker asks for the same list, so this adds no request of its own.
+  const claudeModels = api.useClaudeModels(
+    machine?.id ?? '',
+    undefined,
+    account,
+    claudeReady && !handedOff && isClaudeModel(last.model)
+  )
+  const runs = canRunModel(
+    last.model,
+    claudeReady,
+    platformModels,
+    claudeModels.data ?? undefined
+  )
+  return runs && !handedOff ? last : null
+}
+
+/** The model, allocation and Claude Code account a session starts on. */
+export interface PwCodeStartModel {
+  model: string | null | undefined
+  allocation: string | null | undefined
+  account: string | undefined
+  /** The account picked on this visit, rather than one remembered. */
+  pickedAccount: string | undefined
+  pickModel: (model: string) => void
+  pickAllocation: (allocation: string) => void
+  /** Picks the account and remembers it for the machine. */
+  pickAccount: (account: string) => void
+}
+
+/** Picks hold for the machine they were made on. Until then a session starts
+ *  on the model last picked where the machine and the platform still offer
+ *  it, else on the host's selected one, and on the account saved for the
+ *  machine where the machine still lists it. */
+export function useStartModel(
+  api: Pick<StartApi, 'useClaudeModels' | 'useClaudeAccountNames'>,
+  {
+    machine,
+    platform,
+    last,
+    account: accountPreference,
+    handedOff,
+  }: {
+    machine: ClaudeMachine | undefined
+    platform: {
+      /** The platform's models: undefined while they load, or when they failed to. */
+      models: readonly { id: string }[] | undefined
+      /** The host's selected model and allocation. */
+      model: string | null | undefined
+      allocation: string | null | undefined
+    }
+    last: PwCodeLastModel
+    /** The Claude Code account saved for this machine. */
+    account: {
+      saved: string | undefined
+      remember: (account: string) => void
+    }
+    /** A chat handed off to the session, which keeps the host's selected model. */
+    handedOff: boolean
+  }
+): PwCodeStartModel {
+  const [picked, setPicked] = useState<{
+    machine: string
+    model?: string
+    allocation?: string
+    account?: string
+  } | null>(null)
+  const choice = picked?.machine === machine?.id ? picked : null
+  const remembered = useRememberedAccount(api, machine, accountPreference.saved)
+  const account = choice?.account ?? remembered
+  const lastModel = useRememberedModel(
+    api,
+    machine,
+    account,
+    last,
+    platform.models,
+    handedOff
+  )
+  const pick = (change: {
+    model?: string
+    allocation?: string
+    account?: string
+  }) => {
+    if (machine) {
+      setPicked({ ...choice, ...change, machine: machine.id })
+    }
+  }
+  return {
+    model: choice?.model ?? lastModel?.model ?? platform.model,
+    allocation:
+      choice?.allocation ?? lastModel?.allocation ?? platform.allocation,
+    account,
+    pickedAccount: choice?.account,
+    pickModel: model => pick({ model }),
+    pickAllocation: allocation => pick({ allocation }),
+    pickAccount: next => {
+      pick({ account: next })
+      accountPreference.remember(next)
+    },
+  }
+}
+
+/** Images that wait to go with a session's first prompt. */
+export interface PwCodeStartImages {
+  count: number
+  /** Saves them with the session; null when one could not be saved, which
+   *  the host reports. */
+  saveTo: (
+    machine: string,
+    sessionId: string
+  ) => Promise<PwCodeImageRef[] | null>
+}
+
+export interface PwCodeStartSession {
+  /** A machine and an absolute directory are chosen, and nothing holds the start back. */
+  ready: boolean
+  starting: boolean
+  /** Why the last start failed: the machine's refusal, or what was thrown. */
+  error: unknown
+  /** Starts the session with `prompt` as its first message. False hands the
+   *  prompt back to the composer. */
+  start: (prompt: string) => Promise<boolean>
+}
+
+type StartChoices = {
+  directory: string
+  mode: PermissionMode
+  model: string | null | undefined
+  effort: EffortLevel | ''
+  allocation: string | null | undefined
+  account: string | undefined
+}
+
+function sessionBody(
+  machine: Pick<PwCodeStartMachine, 'claudeCodeAllowed'>,
+  { directory, mode, model, effort, allocation, account }: StartChoices,
+  prompt: string
+): Schemas['CreateSessionBody'] {
+  return {
+    workspace: directory,
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+    ...(!isClaudeModel(model) && allocation ? { allocation } : {}),
+    ...(machine.claudeCodeAllowed && account ? { claudeAccount: account } : {}),
+    permissionMode: mode,
+    ...(prompt ? { prompt } : {}),
+  }
+}
+
+/** The prompt, then each image it does not name already. */
+function withPlaceholders(prompt: string, images: PwCodeImageRef[]): string {
+  return [
+    prompt,
+    ...images
+      .map(image => image.placeholder)
+      .filter(placeholder => !prompt.includes(placeholder)),
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+
+/** Starts a session, reads the listing again so it shows there, and hands it
+ *  to `onStarted` once its first prompt is sent. With images, the session is
+ *  created first and they are saved with it; a retry after they fail reuses
+ *  that session while nothing it started with has changed. */
+export function useStartSession(
+  api: Pick<StartApi, 'createSession' | 'sendMessage' | 'useSessions'>,
+  options: {
+    machine: Pick<PwCodeStartMachine, 'id' | 'claudeCodeAllowed'> | undefined
+    directory: string
+    mode: PermissionMode
+    model: string | null | undefined
+    /** Empty starts at the machine's own level. */
+    effort: EffortLevel | ''
+    allocation: string | null | undefined
+    account: string | undefined
+    images?: PwCodeStartImages | undefined
+    /** The first message to send for what the reader typed. */
+    firstPrompt?: ((typed: string) => string) | undefined
+    /** Something the first message needs has not arrived yet. */
+    waiting?: boolean | undefined
+    /** The host opens the session. */
+    onStarted: (machine: string, sessionId: string) => void
+  }
+): PwCodeStartSession {
+  const { machine, directory, images, firstPrompt, onStarted } = options
+  const { mutate } = api.useSessions()
+  const [starting, setStarting] = useState(false)
+  const [error, setError] = useState<unknown>(null)
+  const pendingSession = useRef<{ id: string; config: string } | null>(null)
+  const config = JSON.stringify([
+    machine?.id,
+    directory,
+    options.mode,
+    options.model,
+    options.effort,
+    options.allocation,
+    options.account,
+  ])
+  // A relative path would root the agent wherever the daemon was started.
+  const ready =
+    !!machine && directory.startsWith('/') && !starting && !options.waiting
+
+  const started = (machineId: string, id: string, text: string) => {
+    rememberSentPrompt(machineId, id, text)
+    void mutate()
+    onStarted(machineId, id)
+  }
+
+  type Target = NonNullable<typeof machine>
+
+  /** The new session's id, or null once its refusal is kept. */
+  const create = async (on: Target, prompt: string) => {
+    const { data, error: failed } = await api.createSession(
+      on.id,
+      sessionBody(on, options, prompt)
+    )
+    if (failed) {
+      setError(failed)
+      return null
+    }
+    return data?.id || null
+  }
+
+  const send = async (on: Target, id: string, first: string) => {
+    const saved = images ? await images.saveTo(on.id, id) : []
+    if (saved === null) {
+      return false
+    }
+    const text = withPlaceholders(first, saved)
+    const { error: failed } = await api.sendMessage(on.id, id, {
+      text,
+      images: saved,
+    })
+    if (failed) {
+      setError(failed)
+      return false
+    }
+    started(on.id, id, text)
+    return true
+  }
+
+  const attempt = async (on: Target, prompt: string) => {
+    const pending =
+      pendingSession.current?.config === config ? pendingSession.current.id : ''
+    const first = firstPrompt ? firstPrompt(prompt) : prompt
+    const withImages = !!images?.count
+    if (withImages) {
+      pendingSession.current = { id: pending, config }
+    }
+    if (pending) {
+      return send(on, pending, first)
+    }
+    const id = await create(on, withImages ? '' : first)
+    if (!id) {
+      return false
+    }
+    if (!withImages) {
+      started(on.id, id, first)
+      return true
+    }
+    pendingSession.current = { id, config }
+    return send(on, id, first)
+  }
+
+  const start = async (prompt: string): Promise<boolean> => {
+    if (!ready || !machine) {
+      return false
+    }
+    setStarting(true)
+    setError(null)
+    try {
+      return await attempt(machine, prompt)
+    } catch (thrown) {
+      setError(thrown)
+      return false
+    } finally {
+      setStarting(false)
+    }
+  }
+
+  return { ready, starting, error, start }
+}

@@ -39,6 +39,48 @@ export {
   useLastReadAt,
 } from './sessionsApi'
 export {
+  type PwCodeLastModel,
+  type PwCodeStartImages,
+  type PwCodeStartLocation,
+  type PwCodeStartMachine,
+  type PwCodeStartModel,
+  type PwCodeStartSession,
+  startingMode,
+  startMachines,
+  useStartLocation,
+  useStartModel,
+  useStartPermissionMode,
+  useStartSession,
+} from './startSession'
+export {
+  canRunModel,
+  isClaudeModel,
+  modelLabel,
+  pickerCommand,
+  type PwCodeModelCatalog,
+  type PwCodePicker,
+  runsClaude,
+  useModelCatalog,
+} from './models'
+export {
+  allowedAccess,
+  cutSpacing,
+  cutToFit,
+  directoryScopes,
+  isSavedDirectory,
+  lastSegmentAt,
+  pathSegments,
+  type PwCodeDirectoryScope,
+  shortestPath,
+  useRemoveSessionDirectory,
+} from './workingDirectories'
+export {
+  type PwCodeWorktreeLines,
+  type PwCodeWorktreeWork,
+  useWorktreeChoice,
+  worktreeWork,
+} from './worktreeChoice'
+export {
   backgroundOfferDelayMs,
   type CommandOutcome,
   type SlashDeps,
