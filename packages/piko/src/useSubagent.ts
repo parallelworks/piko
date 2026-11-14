@@ -20,7 +20,11 @@ import {
   subagentSessionDetail,
   turnRunning,
 } from './transcript'
-import { directionOutcome, transcriptMessages } from './useConversation'
+import {
+  directionOutcome,
+  transcriptMessages,
+  withdrawalOutcome,
+} from './useConversation'
 import { usePwCodeTranscript } from './useTranscript'
 import { pasteRefs } from './sessionsApi'
 import type { PwCodeSubagentUsage } from './types'
@@ -115,6 +119,18 @@ export function usePwCodeSubagent({
     [api, describeError, machine, sessionId, subId, t]
   )
 
+  const withdrawDirection = useCallback(
+    (noteId: string) =>
+      withdrawalOutcome(
+        noteId,
+        () =>
+          api.withdrawSubagentDirection(machine, sessionId, subId, [noteId]),
+        t('detail.steerAlreadyRead'),
+        describeError
+      ),
+    [api, describeError, machine, sessionId, subId, t]
+  )
+
   const runEffect = useCallback(
     (effect: StreamEffect) => {
       if (effect.type === 'refetch') {
@@ -134,16 +150,29 @@ export function usePwCodeSubagent({
     onEvent,
     sendMessage: sendToTranscript,
     resolveApproval,
+    canRemoveQueued,
+    removeQueued: removeFromTranscript,
   } = usePwCodeTranscript({
     subagent: subId,
     detail,
     send: postMessage,
     steer: postDirection,
+    withdrawDirection,
     onEffect: runEffect,
     words,
     imageUrl,
   })
   useEffect(() => subscribe(onEvent), [subscribe, onEvent])
+
+  const removeQueued = useCallback(
+    async (id: string) => {
+      const refusal = await removeFromTranscript(id)
+      if (refusal) {
+        setNotice(refusal)
+      }
+    },
+    [removeFromTranscript]
+  )
 
   const send = useCallback(
     async (typed: string, sent?: MessagePaste[]): Promise<boolean> => {
@@ -232,6 +261,8 @@ export function usePwCodeSubagent({
     dismissNotice,
     /** Sends what was typed; false hands it back to the composer. */
     send,
+    canRemoveQueued,
+    removeQueued,
     turn: { running: running && !sessionLock, stop, stopping },
     answerApproval,
     composer: {

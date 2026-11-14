@@ -540,6 +540,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/machines/{machine}/sessions/{id}/direction/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take back text steered into a pw code session's turn
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Takes back text steered into the running turn that the model has not read yet, as removing a pending message does in the pw code terminal. Answers with the ids taken back; the model already read the rest. Like taking back a queued message, it is not held to the remote permission ceiling.
+         */
+        post: operations["withdraw-agent-session-direction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/sessions/{id}/fork": {
         parameters: {
             query?: never;
@@ -992,6 +1014,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/machines/{machine}/sessions/{id}/subagents/{subId}/direction/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take back text steered into a pw code subagent's work
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Takes back text steered into the subagent's work in flight that its model has not read yet. Answers with the ids taken back; the model already read the rest.
+         */
+        post: operations["withdraw-agent-session-subagent-direction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/sessions/{id}/subagents/{subId}/messages": {
         parameters: {
             query?: never;
@@ -1222,6 +1266,16 @@ export interface components {
         AgentDirectionDelivered: {
             /** @description False when no turn was running to take the text; send it as a message instead. */
             delivered: boolean;
+            /** @description Names the delivered text, for taking it back before the model reads it and for matching the user_note event that reports it did. Empty from a machine whose pw code is too old to take it back. */
+            id?: string;
+        };
+        AgentDirectionWithdrawBody: {
+            /** @description The ids steering the text answered with. */
+            ids: string[] | null;
+        };
+        AgentDirectionWithdrawn: {
+            /** @description The ids taken back. The model already read the rest. */
+            withdrawn: string[] | null;
         };
         AgentDirectories: {
             /** @description The folders in the directory, by name. */
@@ -3154,6 +3208,44 @@ export interface operations {
             };
         };
     };
+    "withdraw-agent-session-direction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentDirectionWithdrawBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentDirectionWithdrawn"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "fork-agent-session": {
         parameters: {
             query?: never;
@@ -3915,6 +4007,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentDirectionDelivered"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "withdraw-agent-session-subagent-direction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+                /** @description Subagent id from the session's subagents. */
+                subId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentDirectionWithdrawBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentDirectionWithdrawn"];
                 };
             };
             /** @description Error */

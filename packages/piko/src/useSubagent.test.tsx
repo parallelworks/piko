@@ -123,6 +123,39 @@ describe('usePwCodeSubagent', () => {
     expect(view(open).notice).toBe(en.detail.steerUncertain)
   })
 
+  it('takes back a direction its model has not read, and says when it already has', async () => {
+    const host = hostApi()
+    host.state.subagent = subagentDetail({
+      status: 'running',
+      startedAt: '2026-11-13T10:00:00Z',
+    })
+    host.state.routes[`POST ${sub}/direction`] = {
+      body: { delivered: true, id: 'note-1' },
+    }
+    host.state.routes[`POST ${sub}/direction/withdraw`] = {
+      body: { withdrawn: ['note-1'] },
+    }
+    const open = await shown(host)
+    await send(open, 'Skip the vendored code')
+    await send(open, 'And the generated code')
+    const [first, second] = view(open).queued
+    expect(view(open).canRemoveQueued(first?.id ?? '')).toBe(true)
+
+    await act(() => view(open).removeQueued(first?.id ?? ''))
+    expect(host.posts(`${sub}/direction/withdraw`)[0]?.body).toEqual({
+      ids: ['note-1'],
+    })
+    expect(view(open).queued.map(m => m.content)).toEqual([
+      'And the generated code',
+    ])
+
+    host.state.routes[`POST ${sub}/direction/withdraw`] = {
+      body: { withdrawn: [] },
+    }
+    await act(() => view(open).removeQueued(second?.id ?? ''))
+    expect(view(open).notice).toBe(en.detail.steerAlreadyRead)
+  })
+
   it('says why the subagent refused a message', async () => {
     const host = hostApi()
     host.state.routes[`POST ${sub}/messages`] = {

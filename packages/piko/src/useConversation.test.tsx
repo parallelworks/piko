@@ -246,6 +246,35 @@ describe('usePwCodeConversation queued messages', () => {
     const [steered] = conversation(open).queued
     expect(conversation(open).queueDelivery(steered?.id ?? '')).toBe('nextStep')
   })
+
+  it('takes back a steered message by the note the machine named it, until the model reads it', async () => {
+    const host = hostApi()
+    const take = 'POST /api/code/machines/m1/sessions/s1/direction/withdraw'
+    host.state.routes['POST /api/code/machines/m1/sessions/s1/direction'] = {
+      body: { delivered: true, id: 'note-1' },
+    }
+    host.state.routes[take] = { body: { withdrawn: ['note-1'] } }
+    const open = await opened(openSession(host))
+    frames({ seq: 1, type: 'turn_start', turnId: 't1' })
+    await act(async () => {
+      await conversation(open).deliver('also this', {})
+      await conversation(open).deliver('and this', {})
+    })
+    const [first, second] = conversation(open).queued
+    expect(conversation(open).canRemoveQueued(first?.id ?? '')).toBe(true)
+
+    await act(() => conversation(open).removeQueued(first?.id ?? ''))
+    expect(
+      host.calls.filter(c => `${c.method} ${c.path}` === take).map(c => c.body)
+    ).toEqual([{ ids: ['note-1'] }])
+    expect(conversation(open).queued.map(m => m.content)).toEqual(['and this'])
+
+    host.state.routes[take] = { body: { withdrawn: [] } }
+    await act(() => conversation(open).removeQueued(second?.id ?? ''))
+    expect(conversation(open).notice?.text).toBe(
+      "The agent already read this message, so it can't be taken back."
+    )
+  })
 })
 
 describe('usePwCodeConversation and its subagents', () => {

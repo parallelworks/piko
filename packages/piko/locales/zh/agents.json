@@ -158,6 +158,7 @@
     "archiveWhileRunning": "请等待本轮结束后再运行 /archive。",
     "archived": "已归档“{name}”。要再次使用，请从“已归档”分组中恢复。",
     "steerUncertain": "没有收到回应，这条消息可能已送达智能体。再次发送前请先查看记录。",
+    "steerAlreadyRead": "智能体已读取这条消息，无法撤回。",
     "shellStopped": "钩子阻止了智能体作出回应：{reason}",
     "backgroundHint": "（按 {key} 在后台运行）",
     "backgroundTitle": "命令继续运行，智能体无需等待它即可继续工作",

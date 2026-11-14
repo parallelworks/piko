@@ -797,6 +797,18 @@ export function sessionsApi(
     })
   }
 
+  /** Takes back steered text the model has not read, by the ids steering answered with. */
+  function withdrawDirection(
+    machine: string,
+    id: string,
+    ids: string[]
+  ): Promise<PwCodeResult<Schemas['AgentDirectionWithdrawn']>> {
+    return client.POST(
+      '/api/code/machines/{machine}/sessions/{id}/direction/withdraw',
+      { params: { path: { machine, id } }, body: { ids } }
+    )
+  }
+
   /** Takes back a message still queued behind the running turn. */
   function withdrawQueued(
     machine: string,
@@ -830,6 +842,18 @@ export function sessionsApi(
     return client.POST(
       '/api/code/machines/{machine}/sessions/{id}/subagents/{subId}/direction',
       { params: { path: { machine, id, subId } }, body }
+    )
+  }
+
+  function withdrawSubagentDirection(
+    machine: string,
+    id: string,
+    subId: string,
+    ids: string[]
+  ): Promise<PwCodeResult<Schemas['AgentDirectionWithdrawn']>> {
+    return client.POST(
+      '/api/code/machines/{machine}/sessions/{id}/subagents/{subId}/direction/withdraw',
+      { params: { path: { machine, id, subId } }, body: { ids } }
     )
   }
 
@@ -924,9 +948,11 @@ export function sessionsApi(
     createSession,
     sendMessage,
     steer,
+    withdrawDirection,
     withdrawQueued,
     messageSubagent,
     steerSubagent,
+    withdrawSubagentDirection,
     saveImage,
     answerApproval,
     removeSessionDirectory,

@@ -27,7 +27,11 @@ import {
   type TranscriptState,
 } from './transcript'
 import type { PwCodeImage, PwCodeImageRef, PwCodeSessionState } from './types'
-import { type PwCodeSteerResult, usePwCodeTranscript } from './useTranscript'
+import {
+  type PwCodeSteerResult,
+  type PwCodeWithdrawResult,
+  usePwCodeTranscript,
+} from './useTranscript'
 
 type Session = Schemas['AgentSession']
 type SessionDetail = Schemas['AgentSessionDetail']
@@ -73,13 +77,31 @@ export async function directionOutcome(
   try {
     const { data, error } = await request()
     if (!error) {
-      return { delivered: !!data?.delivered }
+      return { delivered: !!data?.delivered, id: data?.id }
     }
     return steerMayHaveLanded(error)
       ? { lost }
       : { error: describeError(error) }
   } catch {
     return { lost }
+  }
+}
+
+/** Taking back a direction is refused once the model read it, and a lost connection refuses it too. */
+export async function withdrawalOutcome(
+  noteId: string,
+  request: () => Promise<PwCodeResult<Schemas['AgentDirectionWithdrawn']>>,
+  alreadyRead: string,
+  describeError: (error: unknown) => string
+): Promise<PwCodeWithdrawResult> {
+  try {
+    const { data, error } = await request()
+    if (error) {
+      return { error: describeError(error) }
+    }
+    return data?.withdrawn?.includes(noteId) ? {} : { error: alreadyRead }
+  } catch (error) {
+    return { error: describeError(error) }
   }
 }
 
@@ -264,6 +286,17 @@ export function usePwCodeConversation({
     [api, describeError, machine, sessionId, t]
   )
 
+  const withdrawDirection = useCallback(
+    (noteId: string) =>
+      withdrawalOutcome(
+        noteId,
+        () => api.withdrawDirection(machine, sessionId, [noteId]),
+        t('detail.steerAlreadyRead'),
+        describeError
+      ),
+    [api, describeError, machine, sessionId, t]
+  )
+
   const compactionNotice = useCompactionNotice()
   const recapNotice = useRecapNotice()
   const words = useTranscriptWords()
@@ -287,6 +320,7 @@ export function usePwCodeConversation({
     send: postMessage,
     steer: postDirection,
     withdraw: withdrawQueued,
+    withdrawDirection,
     onEffect: runEffect,
     ...(goalNotice ? { goalNotice } : {}),
     compactionNotice,

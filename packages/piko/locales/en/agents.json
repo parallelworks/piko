@@ -158,6 +158,7 @@
     "archiveWhileRunning": "Wait for the turn to finish, then run /archive.",
     "archived": "Archived “{name}”. Restore it from the Archived group to use it again.",
     "steerUncertain": "No answer came back, so this may have reached the agent. Check the transcript before you send it again.",
+    "steerAlreadyRead": "The agent already read this message, so it can't be taken back.",
     "shellStopped": "A hook stopped the agent from reacting: {reason}",
     "backgroundHint": "({key} to run in background)",
     "backgroundTitle": "The command keeps running, and the agent carries on without waiting for it",

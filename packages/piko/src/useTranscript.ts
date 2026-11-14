@@ -32,9 +32,10 @@ export type PwCodeSendResult =
   | { turnId?: string | undefined; queued?: boolean | undefined }
   | { error: string }
 
-/** lost: no answer came, so the direction may have reached the turn. */
+/** lost: no answer came, so the direction may have reached the turn. id takes
+ *  a delivered direction back; older machines name none. */
 export type PwCodeSteerResult =
-  | { delivered: boolean }
+  | { delivered: boolean; id?: string | undefined }
   | { error: string }
   | { lost: string }
 
@@ -47,6 +48,8 @@ interface Unechoed {
   turnId?: string
   /** Steered into the running turn; its echo is the user_note, not a turn. */
   steered?: boolean
+  /** The id the machine named a steered message by, which takes it back. */
+  noteId?: string
   /** The first frame seen of the turn it started. */
   placedSeq?: number
 }
@@ -140,6 +143,7 @@ export function usePwCodeTranscript({
   send,
   steer,
   withdraw,
+  withdrawDirection,
   onEffect,
   goalNotice,
   compactionNotice,
@@ -166,6 +170,8 @@ export function usePwCodeTranscript({
   ) => Promise<PwCodeSteerResult>
   /** Takes back a queued message, by the turn it was accepted as. */
   withdraw?: (turnId: string) => Promise<PwCodeWithdrawResult>
+  /** Takes back a steered message by the id steering named it; refused once the model read it. */
+  withdrawDirection?: (noteId: string) => Promise<PwCodeWithdrawResult>
   onEffect: (effect: StreamEffect) => void
   goalNotice?: GoalNotice
   compactionNotice?: CompactionNotice
@@ -180,7 +186,8 @@ export function usePwCodeTranscript({
   sendMessage: (text: string, options?: SendOptions) => Promise<string | null>
   resolveApproval: (approvalId: string) => void
   noteShellRun: (command: string, output: string) => void
-  /** Queued messages the daemon has named a turn for can be taken back. */
+  /** Pending messages the daemon named a turn or note for can be taken back
+   *  until they reach the model. */
   canRemoveQueued: (id: string) => boolean
   /** Resolves to the refusal, or null once the message is gone. */
   removeQueued: (id: string) => Promise<string | null>
@@ -204,10 +211,12 @@ export function usePwCodeTranscript({
   const sendRef = useRef(send)
   const steerRef = useRef(steer)
   const withdrawRef = useRef(withdraw)
+  const withdrawDirectionRef = useRef(withdrawDirection)
   const onEffectRef = useRef(onEffect)
   sendRef.current = send
   steerRef.current = steer
   withdrawRef.current = withdraw
+  withdrawDirectionRef.current = withdrawDirection
   onEffectRef.current = onEffect
   const goalNoticeRef = useRef(goalNotice)
   goalNoticeRef.current = goalNotice
@@ -371,6 +380,11 @@ export function usePwCodeTranscript({
       )
       const result = await steerTo(text, pastes, images)
       if ('delivered' in result && result.delivered) {
+        // An echo that beat this response already placed it, past taking back.
+        const sent = unechoed.current.get(localId)
+        if (sent && result.id) {
+          sent.noteId = result.id
+        }
         return true
       }
       // No turn took it (it ended, or the daemon predates steering): it runs
@@ -441,31 +455,45 @@ export function usePwCodeTranscript({
     [apply]
   )
 
-  const queuedTurn = (id: string) => {
+  /** Takes back a message queued as a turn of its own, or one steered into
+   *  the turn that the model has not been handed yet. */
+  const withdrawal = (id: string) => {
     const sent = unechoed.current.get(id)
-    const queued = transcriptRef.current?.queued.some(m => m.id === id)
-    return sent && !sent.steered && queued ? sent.turnId : undefined
+    const state = transcriptRef.current
+    if (!sent || !state) {
+      return undefined
+    }
+    const { noteId, turnId } = sent
+    if (sent.steered) {
+      const withdrawNote = withdrawDirectionRef.current
+      return noteId && withdrawNote && state.steered.some(m => m.id === id)
+        ? () => withdrawNote(noteId)
+        : undefined
+    }
+    const withdrawTurn = withdrawRef.current
+    return turnId && withdrawTurn && state.queued.some(m => m.id === id)
+      ? () => withdrawTurn(turnId)
+      : undefined
   }
 
-  const canRemoveQueued = useCallback(
-    (id: string) => !!withdrawRef.current && !!queuedTurn(id),
-    []
-  )
+  const canRemoveQueued = useCallback((id: string) => !!withdrawal(id), [])
 
   const removeQueued = useCallback(
     async (id: string) => {
-      const turnId = queuedTurn(id)
-      const withdrawFrom = withdrawRef.current
-      if (!turnId || !withdrawFrom) {
+      const withdrawIt = withdrawal(id)
+      if (!withdrawIt) {
         return null
       }
-      const result = await withdrawFrom(turnId)
+      const turnId = unechoed.current.get(id)?.turnId
+      const result = await withdrawIt()
       if (result.error) {
-        // Its turn started first; the echo brings it into the transcript.
+        // Its turn started first, or the model read it; the echo brings it into the transcript.
         return result.error
       }
       unechoed.current.delete(id)
-      ownTurnIds.current.delete(turnId)
+      if (turnId) {
+        ownTurnIds.current.delete(turnId)
+      }
       apply(state => dropMessage(state, id))
       return null
     },

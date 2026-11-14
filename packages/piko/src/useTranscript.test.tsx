@@ -776,6 +776,81 @@ describe('usePwCodeTranscript taking back a queued message', () => {
   })
 })
 
+describe('usePwCodeTranscript taking back a steered message', () => {
+  function steeredIntoTurn(
+    withdrawDirection: (noteId: string) => Promise<PwCodeWithdrawResult>,
+    noteId?: string
+  ) {
+    const hook = renderHook(() =>
+      usePwCodeTranscript({
+        detail: idle,
+        send: async () => ({ turnId: 'tn-2' }),
+        steer: async () => ({ delivered: true, id: noteId }),
+        withdrawDirection,
+        onEffect: () => {},
+      })
+    )
+    act(() => {
+      hook.result.current.onEvent({ seq: 1, type: 'chunk', content: 'working' })
+    })
+    return hook
+  }
+  const steeredId = (hook: ReturnType<typeof steeredIntoTurn>) =>
+    hook.result.current.transcript?.steered[0]?.id ?? ''
+
+  it('removes it by the note it was steered as, before the model reads it', async () => {
+    const withdrawDirection = vi.fn(async () => ({}))
+    const hook = steeredIntoTurn(withdrawDirection, 'note-1')
+    await act(async () => {
+      await hook.result.current.sendMessage('also the docs')
+    })
+    const id = steeredId(hook)
+    expect(hook.result.current.canRemoveQueued(id)).toBe(true)
+    let refusal: string | null = 'unset'
+    await act(async () => {
+      refusal = await hook.result.current.removeQueued(id)
+    })
+    expect(refusal).toBeNull()
+    expect(withdrawDirection).toHaveBeenCalledWith('note-1')
+    expect(hook.result.current.transcript?.steered).toEqual([])
+  })
+
+  it('keeps it once the model read it, and lets the echo hand it over', async () => {
+    const hook = steeredIntoTurn(
+      async () => ({ error: 'already read' }),
+      'note-1'
+    )
+    await act(async () => {
+      await hook.result.current.sendMessage('also the docs')
+    })
+    const id = steeredId(hook)
+    let refusal: string | null = null
+    await act(async () => {
+      refusal = await hook.result.current.removeQueued(id)
+    })
+    expect(refusal).toBe('already read')
+    act(() => {
+      hook.result.current.onEvent({
+        seq: 2,
+        type: 'user_note',
+        content: 'also the docs',
+      })
+    })
+    const { notes, steered } = hook.result.current.transcript!
+    expect(steered).toEqual([])
+    expect(notes.map(m => m.content)).toEqual(['also the docs'])
+    expect(hook.result.current.canRemoveQueued(notes[0]?.id ?? '')).toBe(false)
+  })
+
+  it('offers nothing to take back when the machine named no note', async () => {
+    const hook = steeredIntoTurn(async () => ({}))
+    await act(async () => {
+      await hook.result.current.sendMessage('also the docs')
+    })
+    expect(hook.result.current.canRemoveQueued(steeredId(hook))).toBe(false)
+  })
+})
+
 describe('usePwCodeTranscript showing a subagent', () => {
   const child = (
     history: PwCodeHistoryItem[],
