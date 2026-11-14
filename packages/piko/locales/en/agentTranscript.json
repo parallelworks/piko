@@ -24,19 +24,21 @@
     "denyPath": "No, deny",
     "allowCall": "Yes, allow this call",
     "denyCall": "No, deny this call",
-    "denyWithFeedback": "No, and provide feedback to the agent",
-    "feedbackPlaceholder": "Tell the agent what to do instead…",
+    "denyWithFeedback": "No, and tell the assistant why",
+    "feedbackPlaceholder": "Tell the assistant what to do instead…",
     "answered": "Answered",
-    "allowedBy": "Allowed by {name}",
-    "deniedBy": "Denied by {name}",
+    "allowedBy": "{name} approved",
+    "allowedWithChangesBy": "{name} approved with changes",
+    "deniedBy": "{name} denied",
     "allowed": "Allowed",
+    "allowedWithChanges": "Allowed with changes",
     "denied": "Denied",
-    "allowedByReviewer": "Allowed by the auto-reviewer",
-    "deniedByReviewer": "Denied by the auto-reviewer",
+    "allowedByReviewer": "Auto-reviewer approved",
+    "deniedByReviewer": "Auto-reviewer denied",
     "approvalExpired": "Expired without an answer",
     "approvalTimedOut": "Denied: no answer in time",
-    "reviewTimedOut": "Denied: the auto-reviewer timed out",
-    "reviewFailed": "Denied: the auto-reviewer failed",
+    "reviewTimedOut": "Auto-review timed out",
+    "reviewFailed": "Auto-review failed",
     "writeOwnAnswer": "Write my own answer…",
     "subagent": "Task",
     "tasks": "Tasks",
@@ -48,7 +50,7 @@
     "approvalDenied": "Declined",
     "approvalRequestExpired": "This request expired. Ask again to run it.",
     "approvalWaitingOn": "Waiting for {name} to answer",
-    "feedbackLabel": "Feedback for the agent",
+    "feedbackLabel": "Feedback for the assistant",
     "ownAnswerLabel": "Your answer",
     "typeYourAnswer": "Type your answer…",
     "questionsLabel": "Questions",
@@ -131,7 +133,58 @@
     "remove": "Remove paste"
   },
   "thinking": {
-    "thoughtProcess": "Thought process"
+    "label": "Thinking",
+    "ellipsis": "Thinking…",
+    "thoughtFor": "Thought for {duration}",
+    "thoughtProcess": "Thought process",
+    "activity": "Activity",
+    "ranToolCalls": "{count, plural, one {Ran # tool call} other {Ran # tool calls}}",
+    "ranToolCallsAs": "{count, plural, one {Ran # tool call as {name}} other {Ran # tool calls as {name}}}"
+  },
+  "activity": {
+    "tokens": "↑{input} ↓{output} tokens",
+    "stop": "Stop"
+  },
+  "input": {
+    "stopGenerating": "Stop generating (Escape)",
+    "loadingCommands": "Loading commands…"
+  },
+  "thread": {
+    "jumpToPrompt": "Go to message: {text}"
+  },
+  "find": {
+    "label": "Find in conversation",
+    "count": "{current, number} of {total, number}",
+    "countCapped": "{current, number} of {total, number}+",
+    "none": "No results",
+    "previous": "Previous match",
+    "next": "Next match",
+    "close": "Close find"
+  },
+  "chrome": {
+    "jumpToLatest": "Jump to latest"
+  },
+  "messageMeta": {
+    "copyLabel": "message"
+  },
+  "attachmentManager": {
+    "unnamedImage": "Image attachment",
+    "unnamedFile": "File",
+    "open": "Open {name}",
+    "download": "Download {name}",
+    "previousImage": "Previous image",
+    "nextImage": "Next image",
+    "imagePosition": "{position, number} of {total, number}",
+    "fullImageFailed": "Couldn't load the full image. Showing a preview."
+  },
+  "markdownImage": {
+    "untitled": "Image",
+    "open": "Open {name} on GitHub"
+  },
+  "sidebar": {
+    "openSidebar": "Open sidebar",
+    "closeSidebar": "Close sidebar",
+    "manageProviders": "Manage providers"
   },
   "modelPicker": {
     "choose": "Model",

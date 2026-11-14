@@ -162,6 +162,7 @@ export {
   pwCodeNamespaces,
   usePwCodeTranslations,
 } from './messages'
+export { type PwCodeChatStrings, usePwCodeChatStrings } from './chatStrings'
 export {
   turnDuration,
   useCompactionNotice,

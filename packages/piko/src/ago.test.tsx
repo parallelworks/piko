@@ -1,31 +1,22 @@
 // @vitest-environment jsdom
-// biome-ignore lint/style/noRestrictedImports: proves UIProvider's strings reach a hook built on the headless entry
-import { UIProvider } from '@parallelworks/ui'
-import {
-  type UIStringOverrides,
-  UIStringsProvider,
-} from '@parallelworks/ui/headless'
+import { UIStringsProvider } from '@parallelworks/ui/headless'
 import { act, renderHook } from '@testing-library/react'
 import type { ReactNode } from 'react'
+import { IntlProvider } from 'use-intl'
+import en from './locales/en'
+import es from './locales/es'
+import ja from './locales/ja'
 import { useCompactAgo } from './ago'
 
-const spanish: UIStringOverrides = {
-  time: {
-    now: 'ahora',
-    minutes: n => `${n} min`,
-    hours: n => `${n} h`,
-    days: n => `${n} d`,
-  },
-}
+const catalogs = { en, es, ja }
 
-function under(provider: 'strings' | 'ui', strings?: UIStringOverrides) {
+function under(locale: keyof typeof catalogs) {
   return renderHook(() => useCompactAgo(), {
-    wrapper: ({ children }: { children: ReactNode }) =>
-      provider === 'ui' ? (
-        <UIProvider strings={strings}>{children}</UIProvider>
-      ) : (
-        <UIStringsProvider strings={strings}>{children}</UIStringsProvider>
-      ),
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <IntlProvider locale={locale} messages={catalogs[locale]}>
+        {children}
+      </IntlProvider>
+    ),
   })
 }
 
@@ -43,7 +34,7 @@ describe('useCompactAgo', () => {
   })
 
   it('reads a time in minutes, hours, then days', () => {
-    const { compactMinutes } = under('strings').result.current
+    const { compactMinutes } = under('en').result.current
     expect(compactMinutes(0)).toBe('now')
     expect(compactMinutes(Number.NaN)).toBe('now')
     expect(compactMinutes(5)).toBe('5m')
@@ -51,36 +42,42 @@ describe('useCompactAgo', () => {
     expect(compactMinutes(3 * 24 * 60)).toBe('3d')
   })
 
-  // ui deprecated `time.years`, so a ui that drops it must not break an old session.
   it('counts days past a year, never reading years', () => {
-    const { compactMinutes } = under('strings', {
-      time: {
-        years: () => {
-          throw new Error('read years')
-        },
-      },
-    }).result.current
-    expect(compactMinutes(400 * 24 * 60)).toBe('400d')
+    expect(under('en').result.current.compactMinutes(400 * 24 * 60)).toBe(
+      '400d'
+    )
+    expect(under('ja').result.current.compactMinutes(400 * 24 * 60)).toBe(
+      '400日'
+    )
   })
 
   it('reads nothing for a missing time', () => {
-    expect(under('strings').result.current.compact(undefined)).toBe('')
+    expect(under('en').result.current.compact(undefined)).toBe('')
   })
 
-  it('says it in the strings UIStringsProvider sets', () => {
-    const { compact } = under('strings', spanish).result.current
+  it("says it in the reader's language", () => {
+    const { compact } = under('es').result.current
     expect(compact(minutesBefore(0))).toBe('ahora')
     expect(compact(minutesBefore(5))).toBe('5 min')
     expect(compact(minutesBefore(150))).toBe('2 h')
+    expect(compact(minutesBefore(3 * 24 * 60))).toBe('3 d')
   })
 
-  it('says it in the strings UIProvider sets', () => {
-    const { compact } = under('ui', spanish).result.current
-    expect(compact(minutesBefore(5))).toBe('5 min')
+  it("keeps pw code's words whatever time strings the UI is given", () => {
+    const { result } = renderHook(() => useCompactAgo(), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <IntlProvider locale='es' messages={es}>
+          <UIStringsProvider strings={{ time: { minutes: n => `${n}m` } }}>
+            {children}
+          </UIStringsProvider>
+        </IntlProvider>
+      ),
+    })
+    expect(result.current.compactMinutes(5)).toBe('5 min')
   })
 
   it('re-reads the time every 30 seconds, not every second', () => {
-    const hook = under('strings', spanish)
+    const hook = under('es')
     const at = minutesBefore(4.5)
     expect(hook.result.current.compact(at)).toBe('4 min')
     expect(hook.result.current.now).toBe(start)

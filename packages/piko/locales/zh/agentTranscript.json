@@ -24,31 +24,33 @@
     "denyPath": "否，拒绝",
     "allowCall": "是，允许此调用",
     "denyCall": "否，拒绝此调用",
-    "denyWithFeedback": "否，并向代理提供反馈",
-    "feedbackPlaceholder": "告诉代理改为做什么…",
+    "denyWithFeedback": "否，并告诉助手原因",
+    "feedbackPlaceholder": "告诉助手改做什么…",
     "answered": "已回答",
     "allowedBy": "{name} 已允许",
+    "allowedWithChangesBy": "{name} 已更改后允许",
     "deniedBy": "{name} 已拒绝",
     "allowed": "已允许",
+    "allowedWithChanges": "已更改后允许",
     "denied": "已拒绝",
     "allowedByReviewer": "自动审核已允许",
     "deniedByReviewer": "自动审核已拒绝",
     "approvalExpired": "已过期，未获答复",
     "approvalTimedOut": "已拒绝：未及时答复",
-    "reviewTimedOut": "已拒绝：自动审核超时",
-    "reviewFailed": "已拒绝：自动审核失败",
+    "reviewTimedOut": "自动审核超时",
+    "reviewFailed": "自动审核失败",
     "writeOwnAnswer": "自己写答案…",
     "subagent": "任务",
     "tasks": "任务",
     "planPending": "计划正在终端中等待批准",
     "approvalPending": "正在终端中等待答复",
     "approvalOptions": "提供的选项",
-    "approvalLabel": "正在等待你的答复",
+    "approvalLabel": "正在等待你的回答",
     "approvalAllowed": "已允许",
     "approvalDenied": "已拒绝",
     "approvalRequestExpired": "此请求已过期。请重新请求以运行。",
-    "approvalWaitingOn": "正在等待 {name} 答复",
-    "feedbackLabel": "给代理的反馈",
+    "approvalWaitingOn": "正在等待 {name} 回答",
+    "feedbackLabel": "给助手的反馈",
     "ownAnswerLabel": "你的答案",
     "typeYourAnswer": "输入你的答案…",
     "questionsLabel": "问题",
@@ -131,7 +133,58 @@
     "remove": "移除粘贴内容"
   },
   "thinking": {
-    "thoughtProcess": "思考过程"
+    "label": "思考中",
+    "ellipsis": "思考中...",
+    "thoughtFor": "思考了 {duration}",
+    "thoughtProcess": "思考过程",
+    "activity": "活动",
+    "ranToolCalls": "{count, plural, other {运行了 # 次工具调用}}",
+    "ranToolCallsAs": "{count, plural, other {以 {name} 的身份运行了 # 次工具调用}}"
+  },
+  "activity": {
+    "tokens": "↑{input} ↓{output} 个令牌",
+    "stop": "停止"
+  },
+  "input": {
+    "stopGenerating": "停止生成 (Escape)",
+    "loadingCommands": "正在加载命令..."
+  },
+  "thread": {
+    "jumpToPrompt": "跳到消息：{text}"
+  },
+  "find": {
+    "label": "在对话中查找",
+    "count": "{current, number} / {total, number}",
+    "countCapped": "{current, number} / {total, number}+",
+    "none": "无结果",
+    "previous": "上一个匹配项",
+    "next": "下一个匹配项",
+    "close": "关闭查找"
+  },
+  "chrome": {
+    "jumpToLatest": "跳到最新"
+  },
+  "messageMeta": {
+    "copyLabel": "消息"
+  },
+  "attachmentManager": {
+    "unnamedImage": "图片附件",
+    "unnamedFile": "文件",
+    "open": "打开 {name}",
+    "download": "下载 {name}",
+    "previousImage": "上一张图片",
+    "nextImage": "下一张图片",
+    "imagePosition": "第 {position, number} 张，共 {total, number} 张",
+    "fullImageFailed": "无法加载完整图片，正在显示预览。"
+  },
+  "markdownImage": {
+    "untitled": "图片",
+    "open": "在 GitHub 上打开 {name}"
+  },
+  "sidebar": {
+    "openSidebar": "打开侧边栏",
+    "closeSidebar": "关闭侧边栏",
+    "manageProviders": "管理提供商"
   },
   "modelPicker": {
     "choose": "模型",

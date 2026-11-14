@@ -1,5 +1,11 @@
 {
   "title": "pw code",
+  "ago": {
+    "now": "ahora",
+    "minutes": "{n} min",
+    "hours": "{n} h",
+    "days": "{n} d"
+  },
   "sidebar": {
     "label": "Sesiones",
     "listNoun": "sesiones",

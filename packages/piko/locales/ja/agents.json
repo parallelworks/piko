@@ -1,5 +1,11 @@
 {
   "title": "pw code",
+  "ago": {
+    "now": "現在",
+    "minutes": "{n}分",
+    "hours": "{n}時間",
+    "days": "{n}日"
+  },
   "sidebar": {
     "label": "セッション",
     "listNoun": "セッション",

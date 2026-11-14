@@ -1,5 +1,11 @@
 {
   "title": "pw code",
+  "ago": {
+    "now": "刚刚",
+    "minutes": "{n}分",
+    "hours": "{n}小时",
+    "days": "{n}天"
+  },
   "sidebar": {
     "label": "会话",
     "listNoun": "会话",

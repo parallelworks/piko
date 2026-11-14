@@ -24,19 +24,21 @@
     "denyPath": "No, denegar",
     "allowCall": "Sí, permitir esta llamada",
     "denyCall": "No, denegar esta llamada",
-    "denyWithFeedback": "No, y dar indicaciones al agente",
-    "feedbackPlaceholder": "Dile al agente qué hacer en su lugar…",
+    "denyWithFeedback": "No, y decirle al asistente por qué",
+    "feedbackPlaceholder": "Dile al asistente qué hacer en su lugar…",
     "answered": "Respondido",
-    "allowedBy": "Permitido por {name}",
-    "deniedBy": "Denegado por {name}",
+    "allowedBy": "{name} aprobó",
+    "allowedWithChangesBy": "{name} aprobó con cambios",
+    "deniedBy": "{name} denegó",
     "allowed": "Permitido",
+    "allowedWithChanges": "Permitido con cambios",
     "denied": "Denegado",
-    "allowedByReviewer": "Permitido por el revisor automático",
-    "deniedByReviewer": "Denegado por el revisor automático",
+    "allowedByReviewer": "El revisor automático aprobó",
+    "deniedByReviewer": "El revisor automático denegó",
     "approvalExpired": "Caducó sin respuesta",
     "approvalTimedOut": "Denegado: sin respuesta a tiempo",
-    "reviewTimedOut": "Denegado: el revisor automático agotó el tiempo",
-    "reviewFailed": "Denegado: el revisor automático falló",
+    "reviewTimedOut": "La revisión automática agotó el tiempo",
+    "reviewFailed": "La revisión automática falló",
     "writeOwnAnswer": "Escribir mi propia respuesta…",
     "subagent": "Tarea",
     "tasks": "Tareas",
@@ -48,7 +50,7 @@
     "approvalDenied": "Rechazado",
     "approvalRequestExpired": "Esta solicitud caducó. Vuelve a pedirla para ejecutarla.",
     "approvalWaitingOn": "Esperando la respuesta de {name}",
-    "feedbackLabel": "Indicaciones para el agente",
+    "feedbackLabel": "Comentarios para el asistente",
     "ownAnswerLabel": "Tu respuesta",
     "typeYourAnswer": "Escribe tu respuesta…",
     "questionsLabel": "Preguntas",
@@ -131,7 +133,58 @@
     "remove": "Quitar texto pegado"
   },
   "thinking": {
-    "thoughtProcess": "Razonamiento"
+    "label": "Pensando",
+    "ellipsis": "Pensando...",
+    "thoughtFor": "Pensó durante {duration}",
+    "thoughtProcess": "Razonamiento",
+    "activity": "Actividad",
+    "ranToolCalls": "{count, plural, one {Ejecutó # llamada a herramienta} other {Ejecutó # llamadas a herramientas}}",
+    "ranToolCallsAs": "{count, plural, one {Ejecutó # llamada a herramienta como {name}} other {Ejecutó # llamadas a herramientas como {name}}}"
+  },
+  "activity": {
+    "tokens": "↑{input} ↓{output} tokens",
+    "stop": "Detener"
+  },
+  "input": {
+    "stopGenerating": "Detener generación (Escape)",
+    "loadingCommands": "Cargando comandos..."
+  },
+  "thread": {
+    "jumpToPrompt": "Ir al mensaje: {text}"
+  },
+  "find": {
+    "label": "Buscar en la conversación",
+    "count": "{current, number} de {total, number}",
+    "countCapped": "{current, number} de {total, number}+",
+    "none": "Sin resultados",
+    "previous": "Coincidencia anterior",
+    "next": "Coincidencia siguiente",
+    "close": "Cerrar búsqueda"
+  },
+  "chrome": {
+    "jumpToLatest": "Ir a lo más reciente"
+  },
+  "messageMeta": {
+    "copyLabel": "mensaje"
+  },
+  "attachmentManager": {
+    "unnamedImage": "Imagen adjunta",
+    "unnamedFile": "Archivo",
+    "open": "Abrir {name}",
+    "download": "Descargar {name}",
+    "previousImage": "Imagen anterior",
+    "nextImage": "Imagen siguiente",
+    "imagePosition": "{position, number} de {total, number}",
+    "fullImageFailed": "No se pudo cargar la imagen completa. Se muestra una vista previa."
+  },
+  "markdownImage": {
+    "untitled": "Imagen",
+    "open": "Abrir {name} en GitHub"
+  },
+  "sidebar": {
+    "openSidebar": "Abrir barra lateral",
+    "closeSidebar": "Cerrar barra lateral",
+    "manageProviders": "Gestionar proveedores"
   },
   "modelPicker": {
     "choose": "Modelo",

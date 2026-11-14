@@ -1,5 +1,11 @@
 {
   "title": "pw code",
+  "ago": {
+    "now": "지금",
+    "minutes": "{n}분",
+    "hours": "{n}시간",
+    "days": "{n}일"
+  },
   "sidebar": {
     "label": "세션",
     "listNoun": "세션",

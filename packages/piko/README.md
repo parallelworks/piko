@@ -18,8 +18,8 @@ pnpm add @parallelworks/code @parallelworks/ui @parallelworks/problem react open
 and `use-intl` are peer dependencies. Only the ui package's two entries without
 a DOM are imported: `@parallelworks/ui/ai/headless`, for the message and part
 types and the reducers that build them, and `@parallelworks/ui/headless`, for
-its duration format, its strings and its clock. Of `@parallelworks/problem`,
-only its root, to read an error's code as the host's own error messages do.
+its duration format and its clock. Of `@parallelworks/problem`, only its root,
+to read an error's code as the host's own error messages do.
 
 ## What is in it
 
@@ -88,10 +88,12 @@ only its root, to read an error's code as the host's own error messages do.
   locked (`composerState`), and the transcript's own lines
   (`useTranscriptWords`, `useGoalNotice`, `useCompactionNotice`,
   `useRecapNotice`, `useToolStrings`).
+- Every word of `@parallelworks/ui/ai`'s chat a session's pages show, by
+  `ChatStrings` section (`usePwCodeChatStrings`), for a host to pass as its
+  chat config's `strings`.
 - How long ago something happened, as "5m", for labels passed as strings
-  (`useCompactAgo`). It reads `@parallelworks/ui`'s `time` strings, which a
-  host sets on `UIProvider`, or on `UIStringsProvider` where there is no DOM,
-  and re-reads every 30 seconds on the ui package's clock.
+  (`useCompactAgo`). It reads the `agents` messages, not `@parallelworks/ui`'s
+  `time` strings, and re-reads every 30 seconds on the ui package's clock.
 
 ## Messages
 

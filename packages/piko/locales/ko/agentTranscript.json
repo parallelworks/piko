@@ -22,21 +22,23 @@
     "denyCode": "아니요, 이 코드를 실행하지 않음",
     "allowPath": "예, 이번만 허용",
     "denyPath": "아니요, 거부",
-    "allowCall": "예, 이 호출을 허용",
-    "denyCall": "아니요, 이 호출을 거부",
-    "denyWithFeedback": "아니요, 에이전트에게 의견 전달",
-    "feedbackPlaceholder": "대신 무엇을 할지 에이전트에게 알려 주세요…",
+    "allowCall": "예, 이 호출을 허용합니다",
+    "denyCall": "아니요, 이 호출을 거부합니다",
+    "denyWithFeedback": "아니요, 이유를 어시스턴트에게 알립니다",
+    "feedbackPlaceholder": "대신 무엇을 할지 어시스턴트에게 알려 주세요…",
     "answered": "응답함",
     "allowedBy": "{name} 님이 허용함",
+    "allowedWithChangesBy": "{name} 님이 변경 후 허용함",
     "deniedBy": "{name} 님이 거부함",
     "allowed": "허용됨",
+    "allowedWithChanges": "변경 후 허용됨",
     "denied": "거부됨",
     "allowedByReviewer": "자동 검토자가 허용함",
     "deniedByReviewer": "자동 검토자가 거부함",
     "approvalExpired": "응답 없이 만료됨",
     "approvalTimedOut": "거부됨: 제때 응답이 없음",
-    "reviewTimedOut": "거부됨: 자동 검토자 시간 초과",
-    "reviewFailed": "거부됨: 자동 검토자 실패",
+    "reviewTimedOut": "자동 검토 시간 초과",
+    "reviewFailed": "자동 검토 실패",
     "writeOwnAnswer": "직접 답변 작성…",
     "subagent": "작업",
     "tasks": "작업",
@@ -45,10 +47,10 @@
     "approvalOptions": "제시된 선택지",
     "approvalLabel": "응답을 기다리는 중",
     "approvalAllowed": "허용됨",
-    "approvalDenied": "거절됨",
+    "approvalDenied": "거부됨",
     "approvalRequestExpired": "이 요청이 만료되었습니다. 실행하려면 다시 요청하세요.",
-    "approvalWaitingOn": "{name} 님의 응답을 기다리는 중",
-    "feedbackLabel": "에이전트에게 전달할 의견",
+    "approvalWaitingOn": "{name}님의 응답을 기다리는 중",
+    "feedbackLabel": "어시스턴트에 대한 피드백",
     "ownAnswerLabel": "내 답변",
     "typeYourAnswer": "답변을 입력하세요…",
     "questionsLabel": "질문",
@@ -131,7 +133,58 @@
     "remove": "붙여넣기 삭제"
   },
   "thinking": {
-    "thoughtProcess": "사고 과정"
+    "label": "생각 중",
+    "ellipsis": "생각 중...",
+    "thoughtFor": "{duration} 동안 생각함",
+    "thoughtProcess": "사고 과정",
+    "activity": "활동",
+    "ranToolCalls": "{count, plural, other {도구 호출 #회 실행}}",
+    "ranToolCallsAs": "{count, plural, other {{name} 권한으로 도구 호출 #회 실행}}"
+  },
+  "activity": {
+    "tokens": "↑{input} ↓{output} 토큰",
+    "stop": "중지"
+  },
+  "input": {
+    "stopGenerating": "생성 중지 (Escape)",
+    "loadingCommands": "명령 불러오는 중..."
+  },
+  "thread": {
+    "jumpToPrompt": "메시지로 이동: {text}"
+  },
+  "find": {
+    "label": "대화에서 찾기",
+    "count": "{current, number} / {total, number}",
+    "countCapped": "{current, number} / {total, number}+",
+    "none": "결과 없음",
+    "previous": "이전 항목",
+    "next": "다음 항목",
+    "close": "찾기 닫기"
+  },
+  "chrome": {
+    "jumpToLatest": "최신으로 이동"
+  },
+  "messageMeta": {
+    "copyLabel": "메시지"
+  },
+  "attachmentManager": {
+    "unnamedImage": "이미지 첨부 파일",
+    "unnamedFile": "파일",
+    "open": "{name} 열기",
+    "download": "{name} 다운로드",
+    "previousImage": "이전 이미지",
+    "nextImage": "다음 이미지",
+    "imagePosition": "{position, number}/{total, number}",
+    "fullImageFailed": "전체 이미지를 불러오지 못했습니다. 미리보기를 표시합니다."
+  },
+  "markdownImage": {
+    "untitled": "이미지",
+    "open": "GitHub에서 {name} 열기"
+  },
+  "sidebar": {
+    "openSidebar": "사이드바 열기",
+    "closeSidebar": "사이드바 닫기",
+    "manageProviders": "공급자 관리"
   },
   "modelPicker": {
     "choose": "모델",
