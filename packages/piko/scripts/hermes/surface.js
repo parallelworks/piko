@@ -240,6 +240,23 @@ function callPackage(code, useIntl, urls) {
     ),
     code.pastedPullRequestLabel(' https://github.com/a/b/pull/1 '),
   ])
+  run(owner, 'sessionSearchScore', () =>
+    [
+      'https://GitHub.com/ParallelWorks/Core/pull/23444#issuecomment-1',
+      '23445',
+      '2344',
+      'link',
+    ].map(search =>
+      code.sessionSearchScore(
+        {
+          value: 'Links mac-studio parallelworks/core#23444',
+          keywords: ['Retry 4 times'],
+        },
+        search,
+        () => 0.5
+      )
+    )
+  )
   run(owner, 'sessionStatusVariant', () =>
     ['idle', 'running', 'awaiting_approval', 'live_elsewhere'].map(
       code.sessionStatusVariant

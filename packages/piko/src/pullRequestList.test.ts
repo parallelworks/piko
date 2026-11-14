@@ -131,8 +131,14 @@ describe('donePullRequestsToFold', () => {
     { states: ['open', 'draft'], fold: 0 },
   ])('folds $fold of $states, from two', ({ states, fold }) => {
     expect(
-      donePullRequestsToFold(ordered(states.length), stateOf(...states), 2)
+      donePullRequestsToFold(ordered(states.length), stateOf(...states))
     ).toBe(fold)
+  })
+
+  it('folds from as many as it is given', () => {
+    const states = stateOf('open', 'merged', 'closed')
+    expect(donePullRequestsToFold(ordered(3), states, 3)).toBe(0)
+    expect(donePullRequestsToFold(ordered(3), states, 1)).toBe(2)
   })
 })
 

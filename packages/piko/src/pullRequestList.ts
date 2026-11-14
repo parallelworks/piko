@@ -73,11 +73,14 @@ export function pullRequestFoldGroups(
   return ordered.map(({ url }) => isDone(stateOf(url)))
 }
 
+/** Once a listed session's row has this many merged and closed pull requests to fold, they fold into their count even when they fit. */
+export const FOLD_DONE_PULL_REQUESTS_FROM = 2
+
 /** How many of `ordered` fold whether or not they fit: its merged and closed ones, which come last, once there are `from` of them to fold; the first stays when every one is merged or closed. */
 export function donePullRequestsToFold(
   ordered: readonly LabeledPullRequest[],
   stateOf: PullRequestStateOf,
-  from: number
+  from = FOLD_DONE_PULL_REQUESTS_FROM
 ): number {
   const done = ordered.filter(({ url }) => isDone(stateOf(url))).length
   const foldable = done === ordered.length ? done - 1 : done

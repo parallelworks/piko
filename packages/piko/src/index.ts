@@ -137,9 +137,15 @@ export {
   isSavedDirectory,
   lastSegmentAt,
   pathSegments,
+  type PwCodeAddedDirectoryRow,
+  type PwCodeAllowedDirectoryRow,
   type PwCodeDirectoryScope,
+  type PwCodeSessionDirectories,
+  type PwCodeWorkingDirectoryText,
+  sessionDirectories,
   shortestPath,
   useRemoveSessionDirectory,
+  workingDirectoryText,
 } from './workingDirectories'
 export {
   FOLDER_LIMIT,
@@ -268,6 +274,7 @@ export {
 } from './pullRequest'
 export {
   donePullRequestsToFold,
+  FOLD_DONE_PULL_REQUESTS_FROM,
   foldPullRequests,
   isPullRequestState,
   type LabeledPullRequest,
@@ -331,6 +338,7 @@ export {
 export {
   groupSectionKey,
   isUngroupedTarget,
+  type PwCodeSearchScorer,
   searchedSessions,
   type SessionDropTarget,
   type SessionGroupKey,
@@ -339,7 +347,10 @@ export {
   type SessionSection,
   type SessionSectionKind,
   sessionMark,
+  sessionRailLabel,
   sessionRowState,
+  sessionSearchScore,
+  sessionSearchStatus,
   sessionSearchText,
   sessionSections,
   showsPinMark,

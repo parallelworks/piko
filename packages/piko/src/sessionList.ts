@@ -3,7 +3,7 @@ import type { PwCodeApiError, Schemas } from './apiClient'
 import type { PwCodeApi } from './createPwCodeApi'
 import { isConnected, isMachineDown, type PwCodeMachine } from './machine'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
-import { pullRequestLabel } from './pullRequest'
+import { pastedPullRequestLabel, pullRequestLabel } from './pullRequest'
 import {
   isActiveSession,
   isArchived,
@@ -234,6 +234,76 @@ export function sessionSearchText(
   }
 }
 
+/** Ranks a fuzzy match of `search` in `value` and its `keywords` from 0 to 1,
+ *  on command-score's scale, as cmdk's `defaultFilter` and the
+ *  `command-score` package do. */
+export type PwCodeSearchScorer = (
+  value: string,
+  search: string,
+  keywords: string[]
+) => number
+
+// command-score multiplies by 0.17 for every character skipped inside a word,
+// so any scattered subsequence still scores above zero: "token" matches
+// "Storage-Workspace Mounts". This keeps matches with at most one skipped
+// character.
+const MIN_SCORE = 0.1
+
+/** How well `search` finds a session by its `sessionSearchText`, 0 for not at
+ *  all: a pasted pull request link finds the sessions with that one, a number
+ *  only text holding it as typed, and `score` ranks the rest. */
+export function sessionSearchScore(
+  { value, keywords }: { value: string; keywords: string[] },
+  search: string,
+  score: PwCodeSearchScorer
+): number {
+  const text = [value, ...keywords].join(' ')
+  // A link names one pull request: a link to #2344 must not find #23444.
+  const pr = pastedPullRequestLabel(search)?.toLowerCase()
+  if (pr && text.toLowerCase().split(/\s+/).includes(pr)) {
+    return 1
+  }
+  // Fuzzy matching would piece 23444 together from #23445 and a later 4.
+  if (search.match(/\d+/g)?.some(number => !text.includes(number))) {
+    return 0
+  }
+  const fuzzy = score(value, search, keywords)
+  return fuzzy < MIN_SCORE ? 0 : fuzzy
+}
+
+/** The state a search result shows: that it is archived, or what a live one
+ *  is doing. One at rest shows none. */
+export function sessionSearchStatus(
+  session: Parameters<typeof sessionStateText>[0] &
+    Pick<PwCodeSession, 'archivedAt'>,
+  machine: Pick<PwCodeMachine, 'status'> | undefined,
+  t: Translate
+): { kind: 'archived' | 'active'; text: string } | undefined {
+  if (isArchived(session)) {
+    return { kind: 'archived', text: t('sidebar.groupArchived') }
+  }
+  return isActiveSession(session)
+    ? { kind: 'active', text: sessionStateText(session, machine, t) }
+    : undefined
+}
+
+/** What a session's mark on a collapsed list is called: its label, its
+ *  machine and its state. */
+export function sessionRailLabel(
+  session: Parameters<typeof sessionLabel>[0] &
+    Parameters<typeof sessionStateText>[0],
+  machine: Pick<PwCodeMachine, 'name' | 'status'> | undefined,
+  t: Translate
+): string {
+  return [
+    sessionLabel(session, t),
+    machine?.name,
+    sessionStateText(session, machine, t),
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
 /** A second line costs a row its height, so the state takes one only when the
  *  mark cannot express it: not "idle" or "running", but "waiting on you" and a
  *  dead machine. */
@@ -368,6 +438,9 @@ export interface SessionList<R> {
   error: PwCodeApiError | undefined
   /** The first listing has not answered yet. */
   loading: boolean
+  /** Why no listing came, the error to show in the list's place. A poll that
+   *  fails after one did keeps the last listing and says nothing. */
+  loadError: PwCodeApiError | undefined
   /** The listing, with what a machine that stopped answering listed last. */
   sessions: Session[]
   sections: SessionSection<Session>[]
@@ -521,6 +594,7 @@ export function useSessionList<R = unknown>({
     data,
     error,
     loading,
+    loadError: data ? undefined : error,
     sessions,
     sections,
     // Nothing to find on a first run, but the field holds its place while

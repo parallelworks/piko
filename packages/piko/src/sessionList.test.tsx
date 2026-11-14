@@ -4,7 +4,7 @@ import { type ReactNode, useState } from 'react'
 import { SWRConfig } from 'swr'
 import { createTranslator, IntlProvider } from 'use-intl'
 import agents from '../locales/en/agents.json'
-import { type Call, fakeApi } from '../test/fakeApi'
+import { type Call, fakeApi, type Reply } from '../test/fakeApi'
 import type { Schemas } from './apiClient'
 import { createPwCodeApi } from './createPwCodeApi'
 import { machinesById, type PwCodeMachine } from './machine'
@@ -17,10 +17,14 @@ import {
 import { type SessionGroup, useSessionGroups } from './sessionGroups'
 import {
   isUngroupedTarget,
+  type PwCodeSearchScorer,
   searchedSessions,
   sessionMark,
+  sessionRailLabel,
   sessionRowState,
   type SessionListOptions,
+  sessionSearchScore,
+  sessionSearchStatus,
   sessionSearchText,
   sessionSections,
   showsPinMark,
@@ -248,6 +252,105 @@ describe('sessionSearchText', () => {
   })
 })
 
+describe('sessionSearchScore', () => {
+  const text = sessionSearchText(
+    session({
+      id: '20240101-000000-a1a1',
+      autoName: 'Links',
+      pullRequests: [
+        'https://github.com/parallelworks/core/pull/23444',
+        'https://gitlab.example.com/hpc/solvers/mesh/-/merge_requests/7',
+      ],
+    }),
+    machine(),
+    t
+  )
+  const scoring = (fuzzy: number) => {
+    const calls: Parameters<PwCodeSearchScorer>[] = []
+    const score: PwCodeSearchScorer = (...args) => {
+      calls.push(args)
+      return fuzzy
+    }
+    return { calls, score }
+  }
+
+  it.each([
+    'https://github.com/parallelworks/core/pull/23444/files#diff-4f2a',
+    ' github.com/parallelworks/core/pull/23444 ',
+    'https://GitHub.com/ParallelWorks/Core/pull/23444',
+    'https://gitlab.example.com/hpc/solvers/mesh/-/merge_requests/7#note_41',
+  ])('finds the session with a pasted pull request link: %s', search => {
+    const { calls, score } = scoring(0)
+    expect(sessionSearchScore(text, search, score)).toBe(1)
+    expect(calls).toEqual([])
+  })
+
+  it('finds a number only in text that holds it as typed', () => {
+    const { score } = scoring(0.9)
+    expect(sessionSearchScore(text, '23445', score)).toBe(0)
+    expect(sessionSearchScore(text, '2344', score)).toBe(0.9)
+    expect(
+      sessionSearchScore(
+        {
+          value: 'Links parallelworks/core#23445',
+          keywords: ['Retry 4 times'],
+        },
+        '23444',
+        score
+      )
+    ).toBe(0)
+  })
+
+  it('ranks the rest by the fuzzy score, dropping a scattered match', () => {
+    const { calls, score } = scoring(0.5)
+    expect(sessionSearchScore(text, 'link', score)).toBe(0.5)
+    expect(calls).toEqual([[text.value, 'link', ['Links']]])
+    expect(sessionSearchScore(text, 'lnks', scoring(0.1).score)).toBe(0.1)
+    expect(sessionSearchScore(text, 'lks', scoring(0.09).score)).toBe(0)
+  })
+})
+
+describe('sessionSearchStatus', () => {
+  it('says a session is archived, whatever it is doing', () => {
+    expect(
+      sessionSearchStatus(
+        session({ archivedAt: at(1), status: 'running' }),
+        machine(),
+        t
+      )
+    ).toEqual({ kind: 'archived', text: 'Archived' })
+  })
+
+  it('says what a live session is doing, and nothing for one at rest', () => {
+    expect(
+      sessionSearchStatus(session({ status: 'running' }), machine(), t)
+    ).toEqual({ kind: 'active', text: 'running' })
+    expect(
+      sessionSearchStatus(session({ liveHost: 'login1' }), machine(), t)
+    ).toEqual({ kind: 'active', text: 'idle' })
+    expect(
+      sessionSearchStatus(
+        session({ status: 'running' }),
+        machine({ status: 'unreachable' }),
+        t
+      )
+    ).toEqual({ kind: 'active', text: 'unreachable' })
+    expect(sessionSearchStatus(session(), machine(), t)).toBeUndefined()
+  })
+})
+
+describe('sessionRailLabel', () => {
+  it('names the session, its machine and its state', () => {
+    const running = session({ autoName: 'Cookie drop', status: 'running' })
+    expect(sessionRailLabel(running, machine(), t)).toBe(
+      'Cookie drop · mac-studio · running'
+    )
+    expect(sessionRailLabel(running, undefined, t)).toBe(
+      'Cookie drop · running'
+    )
+  })
+})
+
 describe('sessionRowState', () => {
   it('leaves a resting or running session to its mark', () => {
     expect(sessionRowState(session(), machine(), t)).toEqual({
@@ -341,16 +444,16 @@ describe('useSessionList', () => {
     machines = [machine()],
     open = {},
     store,
+    listing = { body: { machines, sessions } },
   }: {
     sessions: Session[]
     groups?: SessionGroup[]
     machines?: PwCodeMachine[]
     open?: { machine?: string; sessionId?: string }
     store?: SessionListOptions<string>['folded']
+    listing?: Reply
   }) {
-    const fake = fakeApi((call: Call) =>
-      call.method === 'GET' ? { body: { machines, sessions } } : {}
-    )
+    const fake = fakeApi((call: Call) => (call.method === 'GET' ? listing : {}))
     const api = createPwCodeApi(fake.client)
     const machineById = machinesById(machines)
     const asked: SessionConfirmation<string>[] = []
@@ -402,7 +505,8 @@ describe('useSessionList', () => {
           actions,
           ...host,
         })
-        return { list, custom, folded: folded[0] }
+        const { mutate: poll } = api.useSessions()
+        return { list, custom, folded: folded[0], poll }
       },
       { wrapper }
     )
@@ -410,8 +514,27 @@ describe('useSessionList', () => {
       fake.calls
         .filter(c => c.method !== 'GET')
         .map(c => `${c.method} ${c.path}`)
-    return { ...hook, host, asked, sent }
+    return { ...hook, fake, host, asked, sent }
   }
+
+  const failed = { status: 503, body: { error: 'down', code: 'unavailable' } }
+
+  it('shows why the first listing failed in the list’s place', async () => {
+    const { result } = setup({ sessions: [], listing: failed })
+    await loaded(result)
+    expect(result.current.list.error).toMatchObject({ code: 'unavailable' })
+    expect(result.current.list.loadError).toBe(result.current.list.error)
+  })
+
+  it('keeps the last listing and says nothing when a later poll fails', async () => {
+    const { result, fake } = setup({ sessions: [session()] })
+    await loaded(result)
+    fake.answer(() => failed)
+    await act(() => result.current.poll())
+    await waitFor(() => expect(result.current.list.error).toBeDefined())
+    expect(result.current.list.sessions).toHaveLength(1)
+    expect(result.current.list.loadError).toBeUndefined()
+  })
 
   const loaded = async (result: { current: { list: { loading: boolean } } }) =>
     waitFor(() => expect(result.current.list.loading).toBe(false))

@@ -1,6 +1,9 @@
 import { useState } from 'react'
 import type { PwCodeApi } from './createPwCodeApi'
+import type { PwCodeTranslator } from './messages'
 import type { PwCodeAddedDirectory, PwCodeAllowedDirectory } from './types'
+
+type Translate = PwCodeTranslator<'agents'>
 
 /** Where a path's last segment starts, at its last separator. */
 export const lastSegmentAt = (path: string): number =>
@@ -75,6 +78,71 @@ export function allowedAccess({
     return edit ? 'editFolder' : 'readFolder'
   }
   return edit ? 'edit' : 'read'
+}
+
+/** A session's working directory as it is written, on its machine. */
+export interface PwCodeWorkingDirectoryText {
+  /** Stays whole before the path, which may be cut from the middle. */
+  prefix: string
+  text: string
+  /** What a control that opens the session's directories is called. */
+  label: string
+}
+
+export function workingDirectoryText(
+  machineName: string,
+  workspace: string,
+  t: Translate
+): PwCodeWorkingDirectoryText {
+  const prefix = `${machineName}:`
+  const text = `${prefix}${workspace}`
+  return { prefix, text, label: t('detail.workingDirectory', { path: text }) }
+}
+
+export interface PwCodeAddedDirectoryRow {
+  path: string
+  /** Where it is kept, a line each: the session alone, or each settings file it is saved in. */
+  scopes: string[]
+  /** Only one added for the session alone: one saved in settings outlives it. */
+  removable: boolean
+  removeLabel: string
+}
+
+export interface PwCodeAllowedDirectoryRow {
+  path: string
+  access: string
+}
+
+/** A session's added and allowed directories as they are listed. */
+export interface PwCodeSessionDirectories {
+  added: PwCodeAddedDirectoryRow[]
+  /** How the ones saved in settings are removed instead, while one is listed. */
+  savedNote: string | undefined
+  allowed: PwCodeAllowedDirectoryRow[]
+}
+
+export function sessionDirectories(
+  added: readonly PwCodeAddedDirectory[],
+  allowed: readonly PwCodeAllowedDirectory[],
+  t: Translate
+): PwCodeSessionDirectories {
+  return {
+    added: added.map(dir => ({
+      path: dir.path,
+      scopes: isSavedDirectory(dir)
+        ? directoryScopes(dir).map(scope => t(`detail.directoryScope.${scope}`))
+        : [t('detail.directoryScope.session')],
+      removable: !isSavedDirectory(dir),
+      removeLabel: t('detail.removeDirectory', { path: dir.path }),
+    })),
+    savedNote: added.some(isSavedDirectory)
+      ? t('detail.savedDirectoriesNote')
+      : undefined,
+    allowed: allowed.map(dir => ({
+      path: dir.path,
+      access: t(`detail.allowedAccess.${allowedAccess(dir)}`),
+    })),
+  }
 }
 
 /** Removing the directories added for a session only, one request per path at
