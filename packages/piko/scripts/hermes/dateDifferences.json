@@ -1,0 +1,68 @@
+{
+  "hook en useGoalNotice": [
+    {
+      "device": "Nov 14, 2026 at 3:30\u202fPM",
+      "web": "Nov 14, 2026, 3:30 PM"
+    }
+  ],
+  "hook en useResumeTime": [
+    {
+      "device": "Nov 14, 2026 at 3:30\u202fPM",
+      "web": "Nov 14, 2026, 3:30 PM"
+    }
+  ],
+  "hook en useTranscriptWords": [
+    {
+      "device": "11:59\u202fAM",
+      "web": "11:59 AM"
+    },
+    {
+      "device": "Wednesday 12:00\u202fPM",
+      "web": "Wednesday 12:00 PM"
+    },
+    {
+      "device": "Wednesday, Nov 4 at 12:00\u202fPM",
+      "web": "Wednesday, Nov 4, 12:00 PM"
+    }
+  ],
+  "hook en useClaudeAccountUsage": [
+    {
+      "device": "Sat, Nov 14 at 12:05\u202fPM CST",
+      "web": "Sat, Nov 14, 12:05 PM CST"
+    },
+    {
+      "device": "Tue, Nov 17 at 1:00\u202fPM CST",
+      "web": "Tue, Nov 17, 1:00 PM CST"
+    }
+  ],
+  "hook ja useTranscriptWords": [
+    {
+      "device": "水曜日 12:00",
+      "web": "12:00 (水曜日)"
+    },
+    {
+      "device": "11月4日 水曜日 12:00",
+      "web": "11月4日水曜日 12:00"
+    }
+  ],
+  "hook zh useTranscriptWords": [
+    {
+      "device": "星期三 12:00",
+      "web": "星期三12:00"
+    },
+    {
+      "device": "11月4日 星期三 12:00",
+      "web": "11月4日星期三 12:00"
+    }
+  ],
+  "hook zh useClaudeAccountUsage": [
+    {
+      "device": "11月14日 周六 GMT-6 12:05",
+      "web": "11月14日周六 GMT-6 12:05"
+    },
+    {
+      "device": "11月17日 周二 GMT-6 13:00",
+      "web": "11月17日周二 GMT-6 13:00"
+    }
+  ]
+}

@@ -4,8 +4,9 @@
 // Unit tests run against src, so they cannot catch a broken exports map, a
 // missing runtime dependency, or emitted specifiers Node can't resolve. This
 // builds dist (pnpm pack runs no scripts), packs the package, runs
-// arethetypeswrong over the tarball, then installs it into a throwaway fixture
-// and both imports it under Node ESM and typechecks a consumer file under
+// arethetypeswrong over the tarball, then installs it into a throwaway fixture,
+// checks the build for anything Hermes lacks (scripts/hermesSupport.ts), and
+// both imports it under Node ESM and typechecks a consumer file under
 // `moduleResolution: nodenext`.
 //
 // Packing MUST go through `pnpm pack`: the dist-facing `exports` map lives in
@@ -21,6 +22,7 @@ import {
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { findUnsupported, HERMES_VERSION } from './hermesSupport.ts'
 
 const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(readFileSync(path.join(pkgDir, 'package.json'), 'utf8'))
@@ -180,6 +182,28 @@ try {
         )
       }
     }
+  }
+
+  console.log(
+    `• asserting the build uses nothing Hermes ${HERMES_VERSION} lacks`
+  )
+  const unsupported = sources(dist)
+    .filter(file => file.endsWith('.js'))
+    .flatMap(file =>
+      findUnsupported(
+        readFileSync(file, 'utf8'),
+        `dist/${path.relative(dist, file)}`,
+        'js'
+      )
+    )
+  if (unsupported.length) {
+    throw new Error(
+      unsupported
+        .map(
+          ({ file, line, api, why }) => `${file}:${line} uses ${api}: ${why}`
+        )
+        .join('\n')
+    )
   }
 
   console.log('• importing the entrypoint under Node ESM')

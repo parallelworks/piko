@@ -7,37 +7,78 @@ import {
 const asset = 'aaaabbbb-cccc-4ddd-8eee-ffff00001111'
 const attachment = `https://github.com/user-attachments/assets/${asset}`
 
-it('reads the asset id of a GitHub attachment', () => {
-  expect(githubAttachmentAsset(attachment)).toBe(asset)
+class StaticlessURL extends URL {}
+Object.defineProperties(StaticlessURL, {
+  canParse: { value: undefined },
+  parse: { value: undefined },
 })
 
-it.each([
-  `HTTPS://GitHub.com/user-attachments/assets/${asset}`,
-  `https://github.com:443/user-attachments/assets/${asset}`,
-  `${attachment}?raw=true`,
-  `${attachment}#preview`,
-  ` ${attachment} `,
-])('reads the asset id of %j', src => {
-  expect(githubAttachmentAsset(src)).toBe(asset)
-})
+// The getters of React Native's Libraries/Blob/URL.js, which match the string as given.
+class ReactNativeURL {
+  readonly #url: string
+  constructor(url: string) {
+    this.#url = url
+  }
+  get protocol() {
+    const match = /^([a-zA-Z][a-zA-Z\d+\-.]*):/.exec(this.#url)
+    return match ? `${match[1]}:` : ''
+  }
+  get origin() {
+    return /^(https?:\/\/[^/]+)/.exec(this.#url)?.[1] ?? ''
+  }
+  get hostname() {
+    return /^https?:\/\/(?:[^@]+@)?([^:/?#]+)/.exec(this.#url)?.[1] ?? ''
+  }
+  get pathname() {
+    return /https?:\/\/[^/]+(\/[^?#]*)?/.exec(this.#url)?.[1] || '/'
+  }
+}
 
-it.each([
-  `http://github.com/user-attachments/assets/${asset}`,
-  `https://gist.github.com/user-attachments/assets/${asset}`,
-  `https://github.com.evil.example/user-attachments/assets/${asset}`,
-  `https://github.com:8443/user-attachments/assets/${asset}`,
-  `https://someone@github.com/user-attachments/assets/${asset}`,
-  `https://github.com/user-attachments/assets/${asset}/x`,
-  `https://github.com/user-attachments/assets/${asset.toUpperCase()}`,
-  'https://github.com/user-attachments/assets/not-an-id',
-  `/user-attachments/assets/${asset}`,
-  'https://github.com',
-  'not a url',
-  `${String.fromCharCode(0xa0)}${attachment}`,
-  `${String.fromCharCode(0xfeff)}${attachment}`,
-  '',
-])('ignores %j', src => {
-  expect(githubAttachmentAsset(src)).toBeUndefined()
+describe.each([
+  ['the platform URL', URL],
+  ["a URL without canParse or parse, as React Native's is", StaticlessURL],
+  ["React Native's own URL", ReactNativeURL],
+])('with %s', (_name, url) => {
+  beforeEach(() => {
+    vi.stubGlobal('URL', url)
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('reads the asset id of a GitHub attachment', () => {
+    expect(githubAttachmentAsset(attachment)).toBe(asset)
+  })
+
+  it.each([
+    `HTTPS://GitHub.com/user-attachments/assets/${asset}`,
+    `https://github.com:443/user-attachments/assets/${asset}`,
+    `${attachment}?raw=true`,
+    `${attachment}#preview`,
+    ` ${attachment} `,
+  ])('reads the asset id of %j', src => {
+    expect(githubAttachmentAsset(src)).toBe(asset)
+  })
+
+  it.each([
+    `http://github.com/user-attachments/assets/${asset}`,
+    `https://gist.github.com/user-attachments/assets/${asset}`,
+    `https://github.com.evil.example/user-attachments/assets/${asset}`,
+    `https://evil.example/user-attachments/assets/${asset}?@github.com`,
+    `https://github.com:8443/user-attachments/assets/${asset}`,
+    `https://someone@github.com/user-attachments/assets/${asset}`,
+    `https://github.com/user-attachments/assets/${asset}/x`,
+    `https://github.com/user-attachments/assets/${asset.toUpperCase()}`,
+    'https://github.com/user-attachments/assets/not-an-id',
+    `/user-attachments/assets/${asset}`,
+    'https://github.com',
+    'not a url',
+    `${String.fromCharCode(0xa0)}${attachment}`,
+    `${String.fromCharCode(0xfeff)}${attachment}`,
+    '',
+  ])('ignores %j', src => {
+    expect(githubAttachmentAsset(src)).toBeUndefined()
+  })
 })
 
 it('names the session route for an attachment', () => {

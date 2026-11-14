@@ -25,6 +25,7 @@
     "prepublishOnly": "pnpm clean && pnpm build",
     "lint:package": "publint --strict",
     "verify:pack": "node scripts/verify-pack.mjs",
+    "verify:hermes": "node scripts/verify-hermes.mjs",
     "validate-locales": "parallelworks-i18n check --dir locales",
     "locales:index": "parallelworks-i18n index --dir locales",
     "find-dead-locale-keys": "parallelworks-i18n unused --dir locales --src src --src ../web"
