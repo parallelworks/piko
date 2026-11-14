@@ -13,3 +13,14 @@ export function loadErrorMessage(
   }
   return describeError(new ApiError({ status, code, params }))
 }
+
+/** A read that failed before anything loaded, in `loadErrorMessage`'s words. */
+export function loadFailure(
+  error: unknown,
+  loaded: boolean,
+  describeError: (error: unknown) => string
+): { message: string | undefined } | null {
+  return error && !loaded
+    ? { message: loadErrorMessage(error, describeError) }
+    : null
+}

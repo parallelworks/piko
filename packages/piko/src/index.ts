@@ -170,8 +170,10 @@ export {
   worktreeWork,
 } from './worktreeChoice'
 export {
+  BACKGROUND_TOOL,
   backgroundOfferDelayMs,
   type CommandOutcome,
+  offersBackground,
   type SlashDeps,
 } from './commandsApi'
 export {
@@ -447,9 +449,14 @@ export {
 } from './sessionScreen'
 export { fitImageWith, type PwCodeImageFit } from './imageFit'
 export { loadErrorMessage } from './loadError'
-export { markdownImageSources, type PwCodeMarkdownImage } from './images'
+export {
+  markdownImageLink,
+  markdownImageSources,
+  type PwCodeMarkdownImage,
+} from './images'
 export { type PwCodeSubagent, usePwCodeSubagent } from './useSubagent'
 export {
+  agentMark,
   type PwCodeAgentLine,
   type PwCodeAgentState,
   type PwCodeAgentSwitcher,

@@ -49,18 +49,20 @@ describe('sessionBanner', () => {
     expect(sessionBanner(stands, t)).toBeNull()
   })
 
-  it('says for how long the machine has not answered, and offers to check again', () => {
+  it('says for how long the machine has not answered, as a fault, and offers to check again', () => {
     expect(sessionBanner({ ...stands, unreachable: true }, t)).toEqual({
       kind: 'unreachable',
+      tone: 'danger',
       title: 'No response from Workstation for 5m',
       body: en.detail.unreachableBody,
       action: en.detail.checkAgain,
     })
   })
 
-  it('says where the session runs in pw code, and offers to read it again', () => {
+  it('says where the session runs in pw code, as news, and offers to read it again', () => {
     expect(sessionBanner({ ...stands, liveElsewhere: true }, t)).toEqual({
       kind: 'liveElsewhere',
+      tone: 'info',
       title: 'Live on login-2',
       body: en.detail.liveElsewhereBody.replace('{host}', 'login-2'),
       action: en.detail.refresh,
@@ -70,8 +72,7 @@ describe('sessionBanner', () => {
   it('puts a machine that does not answer before a session live elsewhere', () => {
     expect(
       sessionBanner({ ...stands, unreachable: true, liveElsewhere: true }, t)
-        ?.kind
-    ).toBe('unreachable')
+    ).toMatchObject({ kind: 'unreachable', tone: 'danger' })
   })
 })
 

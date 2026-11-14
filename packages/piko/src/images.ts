@@ -1,3 +1,5 @@
+import type { PwCodeTranslator } from './messages'
+
 const SESSION_IMAGES = '/api/code/machines/'
 
 // Read from the text rather than a URL object: React Native's URL neither
@@ -77,4 +79,14 @@ export function markdownImageSources(
       : [src],
     link: src,
   }
+}
+
+/** The link a GitHub attachment becomes once none of its sources loads: its
+ *  alt text, or the word for an image when it has none. */
+export function markdownImageLink(
+  alt: string | undefined,
+  t: PwCodeTranslator<'agentTranscript'>
+): { name: string; title: string } {
+  const name = alt || t('markdownImage.untitled')
+  return { name, title: t('markdownImage.open', { name }) }
 }

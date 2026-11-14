@@ -30,6 +30,7 @@ import {
   type ToolDecision,
 } from '@parallelworks/ui/ai/headless'
 import { DateTime } from 'luxon'
+import { runsInBackgroundTool } from './commandsApi'
 import { sessionImagePreviewUrl } from './images'
 import type {
   PwCodeAllowedDirectory,
@@ -1060,7 +1061,7 @@ export function turnRunning(state: TranscriptState | null): boolean {
 /** Whether the turn waits on a Bash call, which the machine can move to the background. */
 export function bashRunning(state: TranscriptState | null): boolean {
   return (state?.streaming?.parts ?? []).some(
-    p => p.kind === 'tool_call' && p.name === 'Bash' && p.status === 'running'
+    p => p.kind === 'tool_call' && runsInBackgroundTool(p)
   )
 }
 

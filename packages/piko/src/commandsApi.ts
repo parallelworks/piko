@@ -1,4 +1,5 @@
 // biome-ignore-all lint/correctness/noComponentHookFactories: a host builds these hooks once per API client, at module level
+import type { ToolCallPart } from '@parallelworks/ui/ai/headless'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PwCodeClient, PwCodeResult, Schemas } from './apiClient'
 import { createQuery } from './query'
@@ -36,6 +37,24 @@ export interface SlashDeps {
 
 // The terminal holds its ctrl+b hint back as long, off commands that end before anyone could press it.
 export const backgroundOfferDelayMs = 2000
+
+/** The tool whose running calls the machine can move to the background. */
+export const BACKGROUND_TOOL = 'Bash'
+
+export function runsInBackgroundTool(
+  part: Pick<ToolCallPart, 'name' | 'status'>
+): boolean {
+  return part.name === BACKGROUND_TOOL && part.status === 'running'
+}
+
+/** The offer to move a turn's commands to the background sits under each of
+ *  its running `BACKGROUND_TOOL` calls, once the session makes it. */
+export function offersBackground(
+  part: Pick<ToolCallPart, 'name' | 'status'>,
+  background: { offered: boolean } | null | undefined
+): boolean {
+  return !!background?.offered && runsInBackgroundTool(part)
+}
 
 function planOutcome(
   plan: Schemas['AgentPlanResult'],

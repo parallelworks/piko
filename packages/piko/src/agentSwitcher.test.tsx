@@ -3,6 +3,7 @@ import { act, renderHook } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { IntlProvider } from 'use-intl'
 import {
+  agentMark,
   type PwCodeSwitcherAgent,
   switcherAgent,
   useAgentTypeLabel,
@@ -118,6 +119,22 @@ describe('switcherAgent', () => {
       endedAt: undefined,
       tokens: 0,
     })
+  })
+})
+
+describe('agentMark', () => {
+  it('turns while the agent runs', () => {
+    expect(agentMark('running')).toEqual({ working: true })
+  })
+
+  it.each([
+    ['approval', 'warning', true, false],
+    ['failed', 'error', false, false],
+    ['done', 'success', false, false],
+    ['stopped', 'muted', false, true],
+    ['idle', 'muted', false, true],
+  ] as const)('shows %s as a %s dot', (state, tone, pulse, off) => {
+    expect(agentMark(state)).toEqual({ working: false, tone, pulse, off })
   })
 })
 

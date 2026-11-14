@@ -234,6 +234,96 @@ describe('usePwCodeSubagent', () => {
     expect(view(open).composer.locked).toBe(false)
   })
 
+  it('waits for its first read, then shows it', async () => {
+    const open = openSubagent(hostApi())
+    expect(view(open).loading).toBe(true)
+    expect(view(open).failed).toBeNull()
+    await waitFor(() => expect(view(open).loading).toBe(false))
+    expect(view(open).failed).toBeNull()
+  })
+
+  it('says why it never loaded by its code alone', async () => {
+    const host = hostApi()
+    host.state.routes[`GET ${sub}`] = {
+      status: 404,
+      body: {
+        status: 404,
+        code: 'agents_subagent_gone',
+        message: 'task-1 not in the store',
+      },
+    }
+    const open = openSubagent(host)
+    await waitFor(() =>
+      expect(view(open).failed).toEqual({
+        message: 'refused: agents_subagent_gone',
+      })
+    )
+    expect(view(open).loading).toBe(false)
+  })
+
+  it('leaves a read that failed with nothing known to the host’s own line', async () => {
+    const host = hostApi()
+    host.state.routes[`GET ${sub}`] = { status: 500, body: 'went away' }
+    const open = openSubagent(host)
+    await waitFor(() =>
+      expect(view(open).failed).toEqual({ message: undefined })
+    )
+  })
+
+  it('names who wrote each message once the main conversation wrote one', async () => {
+    const open = await shown(hostApi())
+    expect(view(open).showAuthor).toBe(true)
+
+    const host = hostApi()
+    host.state.subagent = subagentDetail({
+      history: [{ kind: 'user', text: 'Map the routes' }],
+    })
+    expect(view(await shown(host)).showAuthor).toBe(false)
+  })
+
+  it('takes what is queued into its next step, never after a reply', async () => {
+    const host = hostApi()
+    host.state.subagent = subagentDetail({
+      status: 'running',
+      startedAt: '2026-11-13T10:00:00Z',
+    })
+    host.state.routes[`POST ${sub}/direction`] = { body: { delivered: true } }
+    const open = await shown(host)
+    await send(open, 'Skip the vendored code')
+    const [queued] = view(open).queued
+    expect(queued?.content).toBe('Skip the vendored code')
+    expect(view(open).queueDelivery(queued?.id ?? '')).toBe('nextStep')
+  })
+
+  it('says how long its turn has run and what it has used', async () => {
+    const host = hostApi()
+    host.state.subagent = subagentDetail({
+      status: 'running',
+      startedAt: '2026-11-13T10:00:00Z',
+    })
+    const open = await shown(host)
+    frames({
+      seq: 6,
+      type: 'state',
+      state: {
+        model: 'sonnet',
+        subagentUsage: { 'task-1': { inputTokens: 1200, outputTokens: 300 } },
+      },
+    })
+    expect(view(open).activity).toEqual({
+      kind: 'working',
+      startedAt: '2026-11-13T10:00:00Z',
+      inputTokens: 1200,
+      outputTokens: 300,
+      word: undefined,
+    })
+  })
+
+  it('shows no activity while it rests', async () => {
+    const open = await shown(hostApi())
+    expect(view(open).activity).toBeNull()
+  })
+
   it('locks its composer with the session’s when nothing can reach the session', async () => {
     const host = hostApi()
     host.state.machine = machine({ status: 'unreachable' })
@@ -246,6 +336,7 @@ describe('usePwCodeSubagent', () => {
         'Workstation is unreachable, so messages cannot be delivered',
     })
     expect(view(open).turn.running).toBe(false)
+    expect(view(open).activity).toBeNull()
     act(() => lastSocket().open())
     expect(view(open).composer.locked).toBe(false)
   })

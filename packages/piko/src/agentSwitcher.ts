@@ -51,6 +51,35 @@ function agentState(agent: PwCodeSwitcherAgent): PwCodeAgentState {
   return agent.awaitingApproval ? 'approval' : agent.status
 }
 
+/** An agent at work shows a turning mark, as a session does. Any other shows
+ *  a dot in its state's tone, pulsing while it waits on the reader and unlit
+ *  once it was stopped or rests. */
+export function agentMark(state: PwCodeAgentState | PwCodeConversationState):
+  | { working: true }
+  | {
+      working: false
+      tone: 'warning' | 'error' | 'success' | 'muted'
+      pulse: boolean
+      off: boolean
+    } {
+  if (state === 'running') {
+    return { working: true }
+  }
+  return {
+    working: false,
+    tone:
+      state === 'approval'
+        ? 'warning'
+        : state === 'failed'
+          ? 'error'
+          : state === 'done'
+            ? 'success'
+            : 'muted',
+    pulse: state === 'approval',
+    off: state === 'stopped' || state === 'idle',
+  }
+}
+
 /** `explore`, or the transcript's word for a task with no type of its own. */
 export function useAgentTypeLabel(): (agentType: string | undefined) => string {
   const t = usePwCodeTranslations('agentTranscript')

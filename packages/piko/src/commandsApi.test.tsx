@@ -2,7 +2,12 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { fakeApi, type Reply } from '../test/fakeApi'
 import type { Schemas } from './apiClient'
-import { backgroundOfferDelayMs, type SlashDeps } from './commandsApi'
+import {
+  BACKGROUND_TOOL,
+  backgroundOfferDelayMs,
+  offersBackground,
+  type SlashDeps,
+} from './commandsApi'
 import { createPwCodeApi } from './createPwCodeApi'
 
 const palette: Schemas['AgentPalette'] = {
@@ -370,6 +375,38 @@ describe('useBackgroundCommands', () => {
     await act(() => result.current.move())
     expect(onError).toHaveBeenCalledWith(refusal)
     expect(result.current.moving).toBe(false)
+  })
+})
+
+describe('offersBackground', () => {
+  const call = (name: string, status: 'running' | 'ok') => ({ name, status })
+
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('sits under a running Bash call once the session offers it', () => {
+    const { result } = renderHook(() =>
+      answering().api.useBackgroundCommands({
+        machine: 'm1',
+        sessionId: 's1',
+        running: true,
+        onError: vi.fn(),
+      })
+    )
+    expect(BACKGROUND_TOOL).toBe('Bash')
+    expect(offersBackground(call('Bash', 'running'), result.current)).toBe(
+      false
+    )
+    act(() => vi.advanceTimersByTime(backgroundOfferDelayMs))
+    expect(offersBackground(call('Bash', 'running'), result.current)).toBe(true)
+  })
+
+  it.each([
+    ['a finished call', call('Bash', 'ok'), { offered: true }],
+    ['another tool', call('ReadFile', 'running'), { offered: true }],
+    ['a view outside a session', call('Bash', 'running'), null],
+  ])('leaves out %s', (_, part, background) => {
+    expect(offersBackground(part, background)).toBe(false)
   })
 })
 

@@ -1,5 +1,8 @@
+import { createTranslator } from 'use-intl'
+import messages from '../locales/en'
 import {
   githubAttachmentAsset,
+  markdownImageLink,
   markdownImageSources,
   sessionGitHubImageUrl,
 } from './images'
@@ -117,5 +120,27 @@ describe('markdownImageSources', () => {
         { machine: 'm', sessionId: 's' }
       )
     ).toBeNull()
+  })
+})
+
+describe('markdownImageLink', () => {
+  const t = createTranslator({
+    locale: 'en',
+    messages,
+    namespace: 'agentTranscript',
+  })
+
+  it('names the link by the image’s alt text', () => {
+    expect(markdownImageLink('Waiting at the limit', t)).toEqual({
+      name: 'Waiting at the limit',
+      title: 'Open Waiting at the limit on GitHub',
+    })
+  })
+
+  it.each([undefined, ''])('calls an image with alt %j an image', alt => {
+    expect(markdownImageLink(alt, t)).toEqual({
+      name: 'Image',
+      title: 'Open Image on GitHub',
+    })
   })
 })

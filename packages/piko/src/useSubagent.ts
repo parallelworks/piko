@@ -12,6 +12,7 @@ import type { Schemas } from './apiClient'
 import { shellCommand, slashAction } from './command'
 import type { PwCodeApi } from './createPwCodeApi'
 import { sessionImageUrl } from './images'
+import { loadFailure } from './loadError'
 import { usePwCodeTranslations } from './messages'
 import { useTranscriptWords } from './notices'
 import {
@@ -26,9 +27,13 @@ import {
   withdrawalOutcome,
 } from './useConversation'
 import { usePwCodeTranscript } from './useTranscript'
+import { workingActivity } from './sessionScreen'
 import { pasteRefs } from './sessionsApi'
 import type { PwCodeSubagentUsage } from './types'
 import { composerState } from './wording'
+
+// What a running subagent is sent goes into its next step: none of it waits for a reply.
+const nextStep = (_id: string): 'nextStep' | 'afterReply' => 'nextStep'
 
 /** One subagent's conversation in place of the main one: its transcript, kept
  *  current from the session's feed, and a composer that talks to it. Commands
@@ -55,6 +60,7 @@ export function usePwCodeSubagent({
   /** The subagent, as `api.useSubagentDetail` reads it. */
   subagent: {
     data: Schemas['SubagentDetail'] | undefined
+    error?: unknown
     refresh: () => void
   }
   /** Its row in the session's switcher, which the feed keeps current; its own read stands in until the list has it. */
@@ -74,7 +80,7 @@ export function usePwCodeSubagent({
 }) {
   const t = usePwCodeTranslations('agents')
   const typeLabel = useAgentTypeLabel()
-  const { data, refresh } = subagent
+  const { data, error, refresh } = subagent
   const known = listed ?? (data ? switcherAgent(data, usage) : undefined)
   const name = known ? typeLabel(known.agentType) : ''
   const detail = useMemo(
@@ -249,11 +255,14 @@ export function usePwCodeSubagent({
           locked: false,
         }
 
+  const messages = transcriptMessages(transcript)
+  const working = running && !sessionLock
+
   return {
     /** The subagent as its own view shows it; unset until it is listed or read. */
     agent,
     transcript,
-    ...transcriptMessages(transcript),
+    ...messages,
     sending,
     running,
     approvals,
@@ -263,7 +272,17 @@ export function usePwCodeSubagent({
     send,
     canRemoveQueued,
     removeQueued,
-    turn: { running: running && !sessionLock, stop, stopping },
+    showAuthor: messages.all.some(m => m.author),
+    /** The subagent has yet to load for the first time. */
+    loading: !data && !error,
+    /** Shown in place of a transcript that never loaded: why, or undefined
+     *  for the host's own line. */
+    failed: loadFailure(error, !!data, describeError),
+    /** Whether a queued message goes into the running turn's next step or waits for its reply. */
+    queueDelivery: nextStep,
+    /** The composer's activity line while the subagent's turn runs. */
+    activity: working ? workingActivity(transcript, usage) : null,
+    turn: { running: working, stop, stopping },
     answerApproval,
     composer: {
       ...composer,

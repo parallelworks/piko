@@ -7,7 +7,7 @@ import {
 import { useCompactAgo } from './ago'
 import type { Schemas } from './apiClient'
 import { paletteOptions } from './command'
-import { loadErrorMessage } from './loadError'
+import { loadFailure } from './loadError'
 import { canStartHere } from './machine'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import {
@@ -33,6 +33,8 @@ export interface PwCodeSessionBanner {
   /** `unreachable` asks for the machine again and reads the session again;
    *  `liveElsewhere` only reads the session again. */
   kind: 'unreachable' | 'liveElsewhere'
+  /** A machine that does not answer is a fault; a session live elsewhere is news. */
+  tone: 'danger' | 'info'
   title: string
   body: string
   action: string
@@ -59,6 +61,7 @@ export function sessionBanner(
   if (unreachable) {
     return {
       kind: 'unreachable',
+      tone: 'danger',
       title: t('detail.unreachableTitle', {
         machine: machineName,
         when: staleFor,
@@ -71,6 +74,7 @@ export function sessionBanner(
     const host = liveHost ?? ''
     return {
       kind: 'liveElsewhere',
+      tone: 'info',
       title: t('detail.liveOn', { host }),
       body: t('detail.liveElsewhereBody', { host }),
       action: t('detail.refresh'),
@@ -221,6 +225,27 @@ export type PwCodeSessionActivity =
       word: string | undefined
     }
 
+/** A turn at work: when it started and what it has used so far. */
+export function workingActivity(
+  transcript: Pick<TranscriptState, 'turnStartedAt'> | null,
+  tokens:
+    | {
+        inputTokens?: number | undefined
+        outputTokens?: number | undefined
+      }
+    | null
+    | undefined,
+  word?: string | undefined
+): Extract<PwCodeSessionActivity, { kind: 'working' }> {
+  return {
+    kind: 'working',
+    startedAt: transcript?.turnStartedAt ?? null,
+    inputTokens: tokens?.inputTokens,
+    outputTokens: tokens?.outputTokens,
+    word,
+  }
+}
+
 /** What the composer's activity line says: the feed reconnecting outranks a
  *  turn, and a turn waiting on a usage limit says so in place of working. */
 export function sessionActivity(
@@ -253,17 +278,15 @@ export function sessionActivity(
     }
   }
   const reviewing = reviewingCount(transcript)
-  return {
-    kind: 'working',
-    startedAt: transcript?.turnStartedAt ?? null,
-    inputTokens: liveState?.inputTokens,
-    outputTokens: liveState?.outputTokens,
-    word: composer.checkingGoal
+  return workingActivity(
+    transcript,
+    liveState,
+    composer.checkingGoal
       ? t('detail.checkingGoal')
       : reviewing
         ? tTranscript('transcript.reviewing', { count: reviewing })
-        : undefined,
-  }
+        : undefined
+  )
 }
 
 /** What a machine allows of Claude Code, for its account panel and model picker. */
@@ -357,10 +380,7 @@ export function usePwCodeSessionScreen({
     loading: read.isLoading && !detail,
     /** Shown in place of a transcript that never loaded: why, or undefined
      *  for the host's own line. */
-    failed:
-      read.error && !detail
-        ? { message: loadErrorMessage(read.error, describeError) }
-        : null,
+    failed: loadFailure(read.error, !!detail, describeError),
     retry,
     /** Why the workspace's own settings, skills and hooks did not load. */
     untrusted: detail?.workspaceUntrusted ? t('detail.untrusted') : null,
