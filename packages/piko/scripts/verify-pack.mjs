@@ -42,7 +42,8 @@ const SHIPPED_PATHS = new Set([
 ])
 
 // A native app bundles this package, and its bundler keeps everything an
-// import reaches: any other entry of @parallelworks/ui brings React components
+// import reaches: @parallelworks/ui's two headless entries reach no further
+// than React, luxon and dequal, while any other entry brings React components
 // and their browser-only dependencies with it, and in a declaration it brings
 // their types. use-intl renders no DOM, gemoji is data, and the API client and
 // SWR are the host's own, which none of these tie to a DOM.
@@ -51,6 +52,7 @@ const ALLOWED_IMPORTS = new Set([
   'luxon',
   'use-intl',
   'gemoji',
+  '@parallelworks/ui/headless',
   '@parallelworks/ui/ai/headless',
   'openapi-fetch',
   'swr',

@@ -4,8 +4,9 @@ import { DateTime } from 'luxon'
 import type { ReactNode } from 'react'
 import { IntlProvider } from 'use-intl'
 import en from '../locales/en/agents.json'
+import es from '../locales/es/agents.json'
 import ja from '../locales/ja/agents.json'
-import { useTranscriptWords } from './notices'
+import { useGoalNotice, useTranscriptWords } from './notices'
 
 function wordsIn(locale: 'en' | 'ja') {
   const messages = { agents: locale === 'en' ? en : ja }
@@ -59,6 +60,69 @@ describe('useTranscriptWords', () => {
     const endedAt = DateTime.now().toISO()
     expect(turnEnd({ durationMs: 125_000, endedAt }, 'worked', false)).toMatch(
       /^✻ 2分5秒作業しました · /
+    )
+  })
+})
+
+describe('useGoalNotice', () => {
+  const notice = (locale: 'en' | 'es' = 'en') =>
+    renderHook(() => useGoalNotice(), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <IntlProvider
+          locale={locale}
+          timeZone='UTC'
+          messages={{ agents: locale === 'en' ? en : es }}
+        >
+          {children}
+        </IntlProvider>
+      ),
+    }).result.current
+
+  it('reads an achieved step with its time, turns and tokens', () => {
+    expect(
+      notice()({
+        outcome: 'achieved',
+        turns: 1,
+        elapsedMs: 6557,
+        tokens: 28190,
+      })
+    ).toBe('✓ Goal achieved (6s · 1 turn · 28.2K tokens)')
+    expect(
+      notice()({
+        outcome: 'achieved',
+        turns: 2,
+        elapsedMs: 90_000,
+        tokens: 512,
+      })
+    ).toBe('✓ Goal achieved (1m 30s · 2 turns · 512 tokens)')
+  })
+
+  it('says how long a step took in the reader’s language', () => {
+    expect(
+      notice('es')({
+        outcome: 'achieved',
+        turns: 2,
+        elapsedMs: 90_000,
+        tokens: 512,
+      })
+    ).toBe('✓ Objetivo cumplido (1min y 30s · 2 turnos · 512 tokens)')
+  })
+
+  it('reads a step that has not met the goal yet', () => {
+    expect(notice()({ turns: 1, reason: 'not yet' })).toBe(
+      '○ Goal not yet met… continuing'
+    )
+  })
+
+  it('says when a usage limit lets the loop check the goal again', () => {
+    expect(notice()({ resumeAt: '2026-10-12T15:42:00Z' })).toBe(
+      'Usage limit reached. The goal is checked again at Oct 12, 2026, 3:42 PM.'
+    )
+  })
+
+  it('names why a check failed, even for a stopped loop', () => {
+    expect(notice()({ err: 'model unavailable', outcome: 'stopped' })).toBe(
+      'Goal check failed: model unavailable. The goal is still set and is checked again after the next turn.'
     )
   })
 })

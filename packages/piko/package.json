@@ -34,7 +34,7 @@
     "luxon": "^3.7.2"
   },
   "peerDependencies": {
-    "@parallelworks/ui": ">=0.130.0 <1",
+    "@parallelworks/ui": ">=0.132.0 <1",
     "openapi-fetch": "^0.17.0",
     "react": "^19.0.0",
     "swr": "^2.0.0",

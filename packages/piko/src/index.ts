@@ -165,10 +165,12 @@ export {
 export {
   turnDuration,
   useCompactionNotice,
+  useGoalNotice,
   useRecapNotice,
   useResumeTime,
   useTranscriptWords,
 } from './notices'
+export { useCompactAgo } from './ago'
 export {
   pastedPullRequestLabel,
   pullRequestKind,

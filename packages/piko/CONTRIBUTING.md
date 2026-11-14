@@ -21,11 +21,11 @@ moves here only when it runs the same in every host:
 - No router or user preferences. Text a person reads comes from the
   package's own catalogs in `locales/`, through use-intl, so every host words
   a session alike; a host that formats it with something this package cannot
-  import, as `GoalNotice` does, passes it in.
+  import passes it in.
 - Nothing that needs a DOM. A native app imports this package, so from
-  `@parallelworks/ui` it takes only `@parallelworks/ui/ai/headless`; the other
-  entries reach React components. Lint refuses them in the source, and
-  `verify:pack` refuses them in the build.
+  `@parallelworks/ui` it takes only `@parallelworks/ui/ai/headless` and
+  `@parallelworks/ui/headless`; the other entries reach React components. Lint
+  refuses them in the source, and `verify:pack` refuses them in the build.
 - A host that generates its API types asserts that they extend the wire types
   here, as `packages/web/routes/_main/_ai/code/-agentsApi.test.ts` does, so a
   change to the daemon's wire fails type-checking in every host.

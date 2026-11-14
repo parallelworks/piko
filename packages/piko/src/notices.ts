@@ -1,10 +1,12 @@
 import { sanitizeLabel } from '@parallelworks/ui/ai/headless'
+import { formatDuration } from '@parallelworks/ui/headless'
 import { DateTime } from 'luxon'
 import { useCallback, useMemo } from 'react'
-import { useFormatter } from 'use-intl'
+import { useFormatter, useLocale } from 'use-intl'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import type {
   CompactionNotice,
+  GoalNotice,
   RecapNotice,
   TranscriptWords,
 } from './transcript'
@@ -19,6 +21,38 @@ export function useResumeTime(): (at: string) => string {
         timeStyle: 'short',
       }),
     [format]
+  )
+}
+
+export function useGoalNotice(): GoalNotice {
+  const t = usePwCodeTranslations('agents')
+  const format = useFormatter()
+  const locale = useLocale()
+  const resumeTime = useResumeTime()
+  return useCallback(
+    p => {
+      if (p.resumeAt) {
+        return t('detail.goalUsageLimit', { time: resumeTime(p.resumeAt) })
+      }
+      if (p.err) {
+        return t('detail.goalCheckFailed', { error: p.err })
+      }
+      if (p.outcome === 'achieved') {
+        return t('detail.goalAchieved', {
+          elapsed: formatDuration(
+            Math.floor((p.elapsedMs ?? 0) / 1000) * 1000,
+            locale
+          ),
+          turns: p.turns ?? 0,
+          tokens: format.number(p.tokens ?? 0, {
+            notation: 'compact',
+            maximumFractionDigits: 1,
+          }),
+        })
+      }
+      return t('detail.goalContinuing')
+    },
+    [t, format, locale, resumeTime]
   )
 }
 

@@ -15,8 +15,10 @@ pnpm add @parallelworks/code @parallelworks/ui react openapi-fetch swr use-intl
 ```
 
 `@parallelworks/ui`, `react`, `openapi-fetch`, `swr` and `use-intl` are peer
-dependencies. Only `@parallelworks/ui/ai/headless` is imported from the ui
-package, for the message and part types and the reducers that build them.
+dependencies. Only the ui package's two entries without a DOM are imported:
+`@parallelworks/ui/ai/headless`, for the message and part types and the
+reducers that build them, and `@parallelworks/ui/headless`, for its duration
+format, its strings and its clock.
 
 ## What is in it
 
@@ -83,8 +85,12 @@ package, for the message and part types and the reducers that build them.
   session's label and status (`sessionLabel`, `sessionStateText`), why a
   machine can't be reached (`machineHint`), what the composer says while it is
   locked (`composerState`), and the transcript's own lines
-  (`useTranscriptWords`, `useCompactionNotice`, `useRecapNotice`,
-  `useToolStrings`).
+  (`useTranscriptWords`, `useGoalNotice`, `useCompactionNotice`,
+  `useRecapNotice`, `useToolStrings`).
+- How long ago something happened, as "5m", for labels passed as strings
+  (`useCompactAgo`). It reads `@parallelworks/ui`'s `time` strings, which a
+  host sets on `UIProvider`, or on `UIStringsProvider` where there is no DOM,
+  and re-reads every 30 seconds on the ui package's clock.
 
 ## Messages
 
@@ -210,9 +216,9 @@ function useSession(machine: string, sessionId: string) {
 `steer` hands text to the turn that is running and `withdraw` takes a queued
 message back; without them every message sent during a turn waits for it to
 end. `goalNotice`, `compactionNotice`, `recapNotice` and `words` supply the
-transcript's own lines in the reader's language: `useCompactionNotice()`,
-`useRecapNotice()` and `useTranscriptWords()` give them from this package's
-messages. `imageUrl` turns an image's `ref` into the URL the host serves it
+transcript's own lines in the reader's language: `useGoalNotice()`,
+`useCompactionNotice()`, `useRecapNotice()` and `useTranscriptWords()` give
+them from this package's messages. `imageUrl` turns an image's `ref` into the URL the host serves it
 from.
 
 On the web, `SessionView` from `@parallelworks/ui/ai` draws these messages. A
@@ -221,8 +227,9 @@ host with its own components renders `ChatMessage` and its parts itself.
 ## No DOM
 
 The build imports `react`, `luxon`, `swr`, `use-intl`, `gemoji` (for the
-emoji shortcodes in a session's name) and `@parallelworks/ui/ai/headless`, and
-its declarations `openapi-fetch` too, and nothing else, so it loads where there
+emoji shortcodes in a session's name), `@parallelworks/ui/ai/headless` and
+`@parallelworks/ui/headless`, and its declarations `openapi-fetch` too, and
+nothing else, so it loads where there
 is no DOM: a React Native bundle, a server, a test. It opens sockets only
 through the host's `openSocket`. The reducers need no React at all.
 
