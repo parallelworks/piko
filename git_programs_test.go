@@ -236,6 +236,35 @@ func TestGitAsksAboutAProgrammedRepository(t *testing.T) {
 	gitRepoAt(t, at("listed"))
 	writeTestFile(t, at("listed/.gitmodules"), "[submodule \"e\"]\n\tpath = e\n")
 	gitRepoAt(t, at("listed/e"), "core.fsmonitor", "touch x; false")
+	// One only its index records: no .gitmodules lists it, and git keeps it in its own .git folder.
+	gitRepoAt(t, at("indexed"))
+	gitRepoAt(t, at("indexed/s"), "core.fsmonitor", "touch x; false")
+	commit := commitEmpty(t, at("indexed/s"), "s")
+	addGitlink(t, at("indexed"), "", "s", commit)
+	// One only an index the command names records.
+	gitRepoAt(t, at("alternate"))
+	gitRepoAt(t, at("alternate/s"), "core.fsmonitor", "touch x; false")
+	addGitlink(t, at("alternate"), at("alternate/alt"), "s", commit)
+	// One under the working tree core.worktree names, read from the .git folder.
+	gitRepoAt(t, at("relocated"), "core.worktree", "../../tree")
+	gitRepoAt(t, at("tree/m"), "core.fsmonitor", "touch x; false")
+	addGitlink(t, at("relocated"), "", "m", commit)
+	// One under the working tree config.worktree names, which git reads with extensions.worktreeConfig.
+	gitRepoAt(t, at("perworktree"), "core.repositoryformatversion", "1", "extensions.worktreeConfig", "true")
+	gitRepoAt(t, at("tree2/m"), "core.fsmonitor", "touch x; false")
+	writeTestFile(t, at("perworktree/.git/config.worktree"), "[core]\n\tworktree = ../../tree2\n")
+	addGitlink(t, at("perworktree"), "", "m", commit)
+	// More submodules listed than pw code reads repositories of, none checked out.
+	gitRepoAt(t, at("many"))
+	var modules strings.Builder
+	for i := range maxSubmodules + 1 {
+		fmt.Fprintf(&modules, "[submodule \"m%d\"]\n\tpath = m%d\n", i, i)
+	}
+	writeTestFile(t, at("many/.gitmodules"), modules.String())
+	// One under the directory git runs in, its working tree when --git-dir names the repository and nothing names a tree.
+	gitRepoAt(t, at("gd"))
+	gitRepoAt(t, at("top/s2"), "core.fsmonitor", "touch x; false")
+	addGitlink(t, at("gd"), "", "s2", commit)
 	gitRepoAt(t, at("large"))
 	large, err := os.OpenFile(at("large/.git/config"), os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
@@ -269,6 +298,17 @@ func TestGitAsksAboutAProgrammedRepository(t *testing.T) {
 		{"git -C indexhook describe --dirty", programmedRepositoryReason + ": " + at("indexhook/.git/hooks/post-index-change") + " is a hook git may run"},
 		{"git -C absorbed status", programmedRepositoryReason + ": " + at("absorbed/.git/modules/s/.git/config") + " sets core.fsmonitor"},
 		{"git -C listed status", programmedRepositoryReason + ": " + at("listed/e/.git/config") + " sets core.fsmonitor"},
+		{"git -C indexed status", programmedRepositoryReason + ": " + at("indexed/s/.git/config") + " sets core.fsmonitor"},
+		{"git -C alternate status", ""},
+		{"GIT_INDEX_FILE=alt git -C alternate status", programmedRepositoryReason + ": " + at("alternate/s/.git/config") + " sets core.fsmonitor"},
+		{"env GIT_INDEX_FILE=alt git -C alternate status", programmedRepositoryReason + ": " + at("alternate/s/.git/config") + " sets core.fsmonitor"},
+		{"git -C relocated status", programmedRepositoryReason + ": " + at("tree/m/.git/config") + " sets core.fsmonitor"},
+		{"git -C perworktree status", programmedRepositoryReason + ": " + at("tree2/m/.git/config") + " sets core.fsmonitor"},
+		{"git -C many status", ""},
+		{"cd top && git --git-dir=../gd/.git status", programmedRepositoryReason + ": " + at("top/s2/.git/config") + " sets core.fsmonitor"},
+		{"git --git-dir=gd/.git --work-tree=top status", programmedRepositoryReason + ": " + at("top/s2/.git/config") + " sets core.fsmonitor"},
+		{"GIT_WORK_TREE=top git --git-dir=gd/.git status", programmedRepositoryReason + ": " + at("top/s2/.git/config") + " sets core.fsmonitor"},
+		{"git --git-dir=gd/.git status", ""},
 		{"git -C large log", programmedRepositoryReason + ": " + at("large/.git/config") + " is larger than pw code reads"},
 		{"tar xf x.tar && git -C fresh status", unprotectedRepositoryReason + ": it runs git in " + at("fresh") + ", which doesn't exist until the command runs"},
 		{"mkdir fresh && git -C fresh init", ""},

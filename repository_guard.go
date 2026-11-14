@@ -1,6 +1,7 @@
 package code
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"os"
@@ -31,6 +32,10 @@ type gitCall struct {
 	cwd string
 	// config are the settings -c, --config-env or GIT_TEMPLATE_DIR give it, as key=value.
 	config []string
+	// workTree is where --work-tree or a GIT_WORK_TREE the command sets puts its working tree, "" when neither does.
+	workTree string
+	// indexFile is a GIT_INDEX_FILE the command sets, as given: git reads a relative one from the working tree's root.
+	indexFile string
 	// sub is its subcommand, "" for none, and args what follows it.
 	sub  string
 	args []string
@@ -38,7 +43,7 @@ type gitCall struct {
 
 func gitCallFrom(args []string, pwd string) gitCall {
 	var call gitCall
-	dir, gitDir := pwd, ""
+	dir, gitDir, workTree := pwd, "", ""
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
@@ -64,14 +69,19 @@ func gitCallFrom(args []string, pwd string) gitCall {
 			call.dir = dir
 		case "--git-dir":
 			gitDir = value
+		case "--work-tree":
+			workTree = value
 		case "-c", "--config-env":
 			call.config = append(call.config, value)
 		}
 	}
 	call.cwd = dir
-	// git moves for every -C before it reads --git-dir, so a relative one is read from the last.
+	// git moves for every -C before it reads --git-dir or --work-tree, so a relative one is read from the last.
 	if gitDir != "" {
 		call.gitDir = absPath(dir, gitDir)
+	}
+	if workTree != "" {
+		call.workTree = absPath(dir, workTree)
 	}
 	return call
 }
@@ -130,7 +140,8 @@ func unprotectedRepository(command string, env map[string]string, workspace, wor
 			if bad {
 				return fmt.Sprintf("%s: it points git at %s, outside any .git directory", unprotectedRepositoryReason, dir)
 			}
-			repos = append(repos, repository{gitDir: dir})
+			// Pointed at a repository and given no working tree, git takes the directory it runs in for one.
+			repos = append(repos, repository{gitDir: dir, workTree: cmp.Or(call.workTree, call.cwd)})
 			continue
 		}
 		if call.dir != "" {
@@ -148,11 +159,20 @@ func unprotectedRepository(command string, env map[string]string, workspace, wor
 	}
 	// The workspace's own repository is the user's; another's config and hooks may have come with files no review read, such as an archive's.
 	use := gitHookUse(read.gitCalls)
+	var set commandGit
+	for _, call := range read.gitCalls {
+		if call.indexFile != "" {
+			set.indexFiles = append(set.indexFiles, call.indexFile)
+		}
+		if call.workTree != "" {
+			set.workTrees = append(set.workTrees, call.workTree)
+		}
+	}
 	for _, repo := range repos {
 		if underAnyRoot(repo.gitDir, trusted) {
 			continue
 		}
-		if what := programmedRepository(repo, use); what != "" {
+		if what := programmedRepository(repo, use, set); what != "" {
 			return programmedRepositoryReason + ": " + what
 		}
 	}
@@ -305,15 +325,21 @@ func readSmallFile(path string) (string, bool) {
 
 // readFileCapped reads up to limit bytes of a regular file, as readSmallFile does.
 func readFileCapped(path string, limit int64) (string, bool) {
+	data, ok := readBytesCapped(path, limit)
+	return string(data), ok
+}
+
+// readBytesCapped is readFileCapped without copying the bytes into a string.
+func readBytesCapped(path string, limit int64) ([]byte, bool) {
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
-		return "", false
+		return nil, false
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, limit))
-	return string(data), err == nil
+	return data, err == nil
 }

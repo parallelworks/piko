@@ -843,7 +843,7 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 		call.unknown = unknown
 		// git reads a relative one where it runs, after any -C. An inherited one is the user's own setup; only what this command sets counts: the Bash tool's env, an assignment, its prefix or a wrapper, the last winning.
 		base := cmp.Or(call.dir, pwd)
-		for _, name := range []string{"GIT_DIR", "GIT_COMMON_DIR", "GIT_TEMPLATE_DIR"} {
+		for _, name := range []string{"GIT_DIR", "GIT_COMMON_DIR", "GIT_TEMPLATE_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"} {
 			v := overrides[name]
 			if set, ok := env.set[name]; ok {
 				v = set.String()
@@ -857,6 +857,13 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 			case v == "":
 			case name == "GIT_TEMPLATE_DIR":
 				call.config = append(call.config, "init.templatedir="+v)
+			case name == "GIT_INDEX_FILE":
+				call.indexFile = v
+			case name == "GIT_WORK_TREE":
+				// --work-tree overrides it.
+				if call.workTree == "" {
+					call.workTree = absPath(base, v)
+				}
 			case name == "GIT_COMMON_DIR":
 				call.commonDir = absPath(base, v)
 			case call.gitDir == "":
@@ -974,7 +981,7 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 					var prefix []string
 					if name == "git" || wrappedGit(args) > 0 {
 						for _, a := range w.prefix {
-							if a.Name == nil || a.Value == nil || !slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_TEMPLATE_DIR"}, a.Name.Value) {
+							if a.Name == nil || a.Value == nil || !slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_TEMPLATE_DIR", "GIT_INDEX_FILE"}, a.Name.Value) {
 								continue
 							}
 							if v, ok := value(a.Value); ok && v != "" {
