@@ -390,9 +390,15 @@ func (s *appServer) registerRoutes(api huma.API) {
 		}
 		fillBranches(out)
 		s.pullRequests.watch(out)
-		listed := &sessionsOutput{Body: out}
+		listed := &sessionsOutput{Status: http.StatusOK, Body: out}
 		if remote {
 			listed.DaemonStatus = new(serverapi.EncodeStatusHeader(s.daemonStatus()))
+			tag := serverapi.ListTag(out)
+			listed.ETag = serverapi.QuoteTag(tag)
+			// The status still goes with it: it is not part of what the tag names.
+			if serverapi.TagHeld(input.IfNoneMatch, tag) {
+				listed.Status = http.StatusNotModified
+			}
 		}
 		return listed, nil
 	})
@@ -858,14 +864,19 @@ type statusOutput struct {
 }
 type listSessionsInput struct {
 	RemoteUser string `header:"X-PW-User"`
+	// IfNoneMatch is the ETag of the listing a remote lister holds, which is answered 304 while it is the listing still.
+	IfNoneMatch string `header:"If-None-Match"`
 	// Own is set by another daemon reading this one's rows, which must not
 	// send this one back to that daemon for its rows.
 	Own bool `query:"own"`
 }
 type sessionsOutput struct {
+	Status int
 	// DaemonStatus is serverapi.StatusHeader's value, sent to a remote lister.
 	DaemonStatus *string `header:"X-PW-Daemon-Status"`
-	Body         []serverapi.Session
+	// ETag is the listing's serverapi.ListTag, sent to a remote lister.
+	ETag string `header:"ETag"`
+	Body []serverapi.Session
 }
 type createSessionInput struct {
 	RemoteUser string `header:"X-PW-User"`

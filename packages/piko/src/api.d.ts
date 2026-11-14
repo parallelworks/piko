@@ -2283,7 +2283,10 @@ export interface operations {
     "list-agent-sessions": {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description The ETag of a listing you hold. While nothing in it has changed, the answer is 304 with no body, and the machines are not asked to send their sessions again. */
+                "If-None-Match"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -2292,6 +2295,8 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
