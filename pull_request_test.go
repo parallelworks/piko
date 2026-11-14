@@ -37,6 +37,8 @@ func TestOpenedPullRequests(t *testing.T) {
 		{"creates on both forges", "Bash", "glab mr create --fill --yes; gh pr view 1 --json url -q .url; gh pr create --fill", mr + "\nhttps://github.com/parallelworks/core/pull/1\n" + url, mr + "\n" + url},
 		{"failed create", "Bash", "gh pr view 1 --json url -q .url; gh pr create", "https://github.com/parallelworks/core/pull/1\nSTDERR:\nGraphQL: something went wrong\nExit code: 1", ""},
 		{"URL only on stderr", "Bash", "gh pr create --fill || true", "STDERR:\na pull request for branch \"x\" into branch \"canary\" already exists:\n" + url, ""},
+		{"failed create folded into stdout", "Bash", "gh pr create --fill 2>&1 || true", "a pull request for branch \"x\" into branch \"canary\" already exists:\n" + url, ""},
+		{"failed create folded beside a new one", "Bash", "gh pr view 1 --json url -q .url; gh pr create --head a 2>&1; gh pr create --head b 2>&1", "https://github.com/parallelworks/core/pull/1\na pull request for branch \"a\" into branch \"canary\" already exists:\n" + url + "\n" + next, next},
 		{"other gh command", "Bash", "gh pr view 23375", url, ""},
 		{"no url printed", "Bash", "gh pr create", "STDERR:\nno commits between canary and x\nExit code: 1", ""},
 		{"grep pattern naming it", "Bash", "grep -l 'gh pr create' *.jsonl | wc -l; cat *.view", "92\n" + `{"pull_requests":["` + url + `"]}`, ""},

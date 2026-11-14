@@ -29,17 +29,21 @@ func openedPullRequests(tool string, rawArgs json.RawMessage, output string) []s
 	}
 	// gh prints a created PR on stdout; the URL on stderr is the PR a failed create found.
 	stdout, _, _ := strings.Cut("\n"+output, "\nSTDERR:\n")
-	// gh and glab print each new PR on a line of its own and last, so a forge's n creates take its last n URLs, skipping any an earlier step printed.
+	// gh and glab print each new PR on a line of its own and last, so a forge's n creates take its last n URLs. n counts the creates the command names, not those that run: one an || or if skips lets an earlier step's URL in, and one a loop repeats links only the last PR.
 	left := make(map[string]int)
 	for _, forge := range forges {
 		left[forge]++
 	}
+	lines := slices.Collect(strings.Lines(stdout))
 	var urls []string
-	for _, line := range slices.Backward(slices.Collect(strings.Lines(stdout))) {
+	for i, line := range slices.Backward(lines) {
 		line = strings.TrimSpace(line)
 		if ref, ok := serverapi.ParsePullRequestURL(line); ok && left[ref.Forge] > 0 {
 			left[ref.Forge]--
-			urls = append(urls, line)
+			// With stderr folded into stdout, a create that found the branch's existing PR prints it here: it uses up that create but isn't linked.
+			if i == 0 || !strings.HasSuffix(strings.TrimSpace(lines[i-1]), "already exists:") {
+				urls = append(urls, line)
+			}
 		}
 	}
 	slices.Reverse(urls)
