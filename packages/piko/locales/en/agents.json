@@ -233,7 +233,9 @@
   "switcher": {
     "title": "Agents",
     "main": "Main conversation",
-    "runningOf": "{running} of {total} running",
+    "runningCount": "{count} running",
+    "doneCount": "{count} done",
+    "stoppedCount": "{count} stopped",
     "earlierOnly": "{count, plural, one {# earlier agent} other {# earlier agents}}",
     "approvals": "{count, plural, one {# approval needed} other {# approvals needed}}",
     "failedCount": "{count} failed",

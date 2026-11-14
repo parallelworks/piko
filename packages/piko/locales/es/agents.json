@@ -233,7 +233,9 @@
   "switcher": {
     "title": "Agentes",
     "main": "Conversación principal",
-    "runningOf": "{running} de {total} en ejecución",
+    "runningCount": "{count} en ejecución",
+    "doneCount": "{count, plural, one {# terminado} other {# terminados}}",
+    "stoppedCount": "{count, plural, one {# detenido} other {# detenidos}}",
     "earlierOnly": "{count, plural, one {# agente anterior} other {# agentes anteriores}}",
     "approvals": "{count, plural, one {# aprobación pendiente} other {# aprobaciones pendientes}}",
     "failedCount": "{count, plural, one {# falló} other {# fallaron}}",

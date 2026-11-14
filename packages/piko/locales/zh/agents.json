@@ -233,7 +233,9 @@
   "switcher": {
     "title": "代理",
     "main": "主对话",
-    "runningOf": "{total} 个中 {running} 个运行中",
+    "runningCount": "{count} 个运行中",
+    "doneCount": "{count} 个已完成",
+    "stoppedCount": "{count} 个已停止",
     "earlierOnly": "{count} 个较早的代理",
     "approvals": "{count} 项待批准",
     "failedCount": "{count} 个失败",

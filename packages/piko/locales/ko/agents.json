@@ -233,7 +233,9 @@
   "switcher": {
     "title": "에이전트",
     "main": "메인 대화",
-    "runningOf": "{total}개 중 {running}개 실행 중",
+    "runningCount": "{count}개 실행 중",
+    "doneCount": "{count}개 완료",
+    "stoppedCount": "{count}개 중지됨",
     "earlierOnly": "이전 에이전트 {count}개",
     "approvals": "승인 필요 {count}건",
     "failedCount": "{count}개 실패",

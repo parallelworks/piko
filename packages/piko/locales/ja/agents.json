@@ -233,7 +233,9 @@
   "switcher": {
     "title": "エージェント",
     "main": "メインの会話",
-    "runningOf": "{total}件中{running}件が実行中",
+    "runningCount": "{count}件実行中",
+    "doneCount": "{count}件完了",
+    "stoppedCount": "{count}件停止",
     "earlierOnly": "以前のエージェント{count}件",
     "approvals": "承認待ち{count}件",
     "failedCount": "{count}件失敗",
