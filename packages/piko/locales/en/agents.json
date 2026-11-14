@@ -238,8 +238,6 @@
     "approvals": "{count, plural, one {# approval needed} other {# approvals needed}}",
     "failedCount": "{count} failed",
     "stopAll": "Stop all",
-    "show": "Show agents",
-    "hide": "Hide agents",
     "showEarlier": "{count, plural, one {Show # earlier agent} other {Show # earlier agents}}",
     "hideEarlier": "{count, plural, one {Hide # earlier agent} other {Hide # earlier agents}}",
     "agentName": "{type}: {description}",

@@ -238,8 +238,6 @@
     "approvals": "{count, plural, one {# aprobación pendiente} other {# aprobaciones pendientes}}",
     "failedCount": "{count, plural, one {# falló} other {# fallaron}}",
     "stopAll": "Detener todos",
-    "show": "Mostrar agentes",
-    "hide": "Ocultar agentes",
     "showEarlier": "{count, plural, one {Mostrar # agente anterior} other {Mostrar # agentes anteriores}}",
     "hideEarlier": "{count, plural, one {Ocultar # agente anterior} other {Ocultar # agentes anteriores}}",
     "agentName": "{type}: {description}",

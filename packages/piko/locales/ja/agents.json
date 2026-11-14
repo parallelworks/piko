@@ -238,8 +238,6 @@
     "approvals": "承認待ち{count}件",
     "failedCount": "{count}件失敗",
     "stopAll": "すべて停止",
-    "show": "エージェントを表示",
-    "hide": "エージェントを隠す",
     "showEarlier": "以前のエージェント{count}件を表示",
     "hideEarlier": "以前のエージェント{count}件を隠す",
     "agentName": "{type}: {description}",

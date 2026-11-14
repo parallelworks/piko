@@ -238,8 +238,6 @@
     "approvals": "승인 필요 {count}건",
     "failedCount": "{count}개 실패",
     "stopAll": "모두 중지",
-    "show": "에이전트 표시",
-    "hide": "에이전트 숨기기",
     "showEarlier": "이전 에이전트 {count}개 표시",
     "hideEarlier": "이전 에이전트 {count}개 숨기기",
     "agentName": "{type}: {description}",

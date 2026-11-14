@@ -238,8 +238,6 @@
     "approvals": "{count} 项待批准",
     "failedCount": "{count} 个失败",
     "stopAll": "全部停止",
-    "show": "显示代理",
-    "hide": "隐藏代理",
     "showEarlier": "显示 {count} 个较早的代理",
     "hideEarlier": "隐藏 {count} 个较早的代理",
     "agentName": "{type}: {description}",
