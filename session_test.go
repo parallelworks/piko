@@ -19,7 +19,7 @@ import (
 // setTestHome isolates the user home and the XDG dirs; the XDG_*_HOME vars must
 // be overridden too since paths prefers them over HOME, so a machine that
 // exports them would otherwise have tests read and write the real user config.
-func setTestHome(t *testing.T) string {
+func setTestHome(t testing.TB) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)

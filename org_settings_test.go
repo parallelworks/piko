@@ -51,7 +51,7 @@ func newPolicyTestClient(t *testing.T, url string) *parallelworks.Client {
 }
 
 // resetOrgSettings starts the test with no organization settings and clears what it leaves once its reads end.
-func resetOrgSettings(t *testing.T) {
+func resetOrgSettings(t testing.TB) {
 	t.Helper()
 	empty := func() {
 		orgLayer.mu.Lock()

@@ -26,12 +26,12 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
-func newTestServer(t *testing.T) (*appServer, *httptest.Server) {
+func newTestServer(t testing.TB) (*appServer, *httptest.Server) {
 	t.Helper()
 	return newTestServerFor(t, "http://localhost:0")
 }
 
-func newTestServerFor(t *testing.T, modelURL string) (*appServer, *httptest.Server) {
+func newTestServerFor(t testing.TB, modelURL string) (*appServer, *httptest.Server) {
 	t.Helper()
 	setTestHome(t)
 	s := newAppServer(t.Context(), parallelworks.NewClient(modelURL), "test")

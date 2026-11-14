@@ -19,6 +19,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
@@ -229,9 +230,27 @@ func (s *appServer) remoteControlEnabled(id string) (enabled, known bool) {
 	return summary.RemoteControl, recorded
 }
 
+// remoteReplyCompression is the gzip level for replies to the platform: past it a transcript
+// shrinks a few percent more for half again the time.
+const remoteReplyCompression = 5
+
+// compressRemote gzips a reply the platform asked to have compressed. It crosses the machine's
+// tunnel, where a transcript or a long session list is what takes the time; a window on this
+// machine reads the socket, where compressing would only cost it.
+func compressRemote(next http.Handler) http.Handler {
+	compressed := middleware.Compress(remoteReplyCompression)(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(httpheaders.UserHeader) == "" || r.Header.Get("Upgrade") != "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		compressed.ServeHTTP(w, r)
+	})
+}
+
 func (s *appServer) handler() http.Handler {
 	router := chi.NewRouter()
-	router.Use(s.peerMiddleware, s.remoteMiddleware)
+	router.Use(compressRemote, s.peerMiddleware, s.remoteMiddleware)
 	// The daemon answers only its owner, so a 5xx keeps its cause as the detail
 	// for the TUI to show.
 	humaproblem.Install(humaproblem.Options{Debug: true})
