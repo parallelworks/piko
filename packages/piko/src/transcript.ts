@@ -143,6 +143,13 @@ function userMessage(
 
 /** The daemon sends a preview of each image inline; one whose original it
  *  names opens at full size from the host, any other from its preview. */
+/** The preview's size, which holds its place in the page until it has loaded. */
+function previewBox(image: PwCodeImage) {
+  return image.width && image.height
+    ? { previewWidth: image.width, previewHeight: image.height }
+    : {}
+}
+
 function imageAttachments(
   images?: PwCodeImage[] | null,
   imageUrl?: ImageUrl
@@ -170,6 +177,7 @@ function imageAttachments(
           contentType: (original && image.originalMime) || image.mime,
           size: original ? (image.originalSize ?? 0) : previewSize,
           uploadedAt: '',
+          ...previewBox(image),
         },
       ]
     })

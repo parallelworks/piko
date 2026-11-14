@@ -43,13 +43,16 @@ func previewTestImages(t *testing.T) []serverapi.ImageContent {
 }
 
 // withOriginalRefs is images as a tool result's previews: each names its
-// original by position, and these fixtures are small enough to be their own previews.
+// original by position and says its size, and these fixtures are small enough to be their own previews.
 func withOriginalRefs(images []serverapi.ImageContent) []serverapi.ImageContent {
 	want := slices.Clone(images)
 	for i := range want {
 		want[i].Ref = serverapi.OriginalRef(want[i].Data, i)
 		want[i].OriginalMime = want[i].Mime
 		want[i].OriginalSize = len(want[i].Data)
+		if cfg, _, err := image.DecodeConfig(bytes.NewReader(want[i].Data)); err == nil {
+			want[i].Width, want[i].Height = cfg.Width, cfg.Height
+		}
 	}
 	return want
 }

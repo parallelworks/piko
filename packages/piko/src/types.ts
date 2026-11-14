@@ -89,6 +89,9 @@ export interface PwCodeImage {
   ref?: string
   originalMime?: string
   originalSize?: number
+  /** The preview's size in pixels. */
+  width?: number
+  height?: number
 }
 
 /** An image the session saved, sent with the message that names its placeholder. */

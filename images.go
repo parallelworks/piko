@@ -27,6 +27,7 @@ func imagePreviews(images []ImageAttachment) []serverapi.ImageContent {
 			continue
 		}
 		preview := serverapi.ImageContent{Mime: http.DetectContentType(data), Data: data}
+		preview.Width, preview.Height = clipimage.Size(data)
 		if mime, ok := serverapi.ServedImageType(img.Data); ok {
 			preview.Ref = serverapi.RefTo(digest, i)
 			preview.OriginalMime = mime

@@ -1838,11 +1838,15 @@ export interface components {
         };
         ImageContent: {
             data: string;
+            /** Format: int64 */
+            height?: number;
             mime: string;
             originalMime?: string;
             /** Format: int64 */
             originalSize?: number;
             ref?: string;
+            /** Format: int64 */
+            width?: number;
         };
         MCPStatus: {
             err?: string;

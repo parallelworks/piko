@@ -1309,6 +1309,32 @@ describe('images', () => {
       ])
     })
 
+    it("says how large a preview is, for one left to its ref and one that isn't", () => {
+      const sized = { ...first, data: '', width: 1024, height: 640 }
+      const state = initialTranscript(
+        {
+          status: 'idle',
+          history: [
+            item('user', {
+              text: '[Image #1] [Image #2] [Image #3]',
+              images: [sized, { ...second, width: 300, height: 900 }, first],
+            }),
+          ],
+        },
+        { imageUrl }
+      )
+      expect(
+        state.messages[0]?.attachments?.map(a => [
+          a.previewWidth,
+          a.previewHeight,
+        ])
+      ).toEqual([
+        [1024, 640],
+        [300, 900],
+        [undefined, undefined],
+      ])
+    })
+
     it('opens each image from the original its ref names, keeping the preview as its thumbnail', () => {
       const state = initialTranscript(
         {

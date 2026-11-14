@@ -90,6 +90,25 @@ func TestAnImagesPreviewIsFittedOnce(t *testing.T) {
 	require.Equal(t, serverapi.OriginalRef(shot[0].Data, 1), second[0].Ref)
 }
 
+// A reader that loads a preview by its ref holds the preview's place until it arrives.
+func TestAPreviewSaysHowLargeItIs(t *testing.T) {
+	previews := imagePreviews([]ImageAttachment{{Mime: "image/png", Data: screenshot(t, 301)}})
+	require.Len(t, previews, 1)
+	// 2880 by 1800, fitted within 640 on a side.
+	require.Equal(t, 640, previews[0].Width)
+	require.Equal(t, 400, previews[0].Height)
+	cfg, err := png.DecodeConfig(bytes.NewReader(previews[0].Data))
+	require.NoError(t, err)
+	require.Equal(t, [2]int{cfg.Width, cfg.Height}, [2]int{previews[0].Width, previews[0].Height})
+
+	var s appServer
+	history := []serverapi.HistoryItem{{Kind: "tool_result", Images: previews}}
+	s.leavePreviewsToRefs("20240101-000000-aaaa", history)
+	left := history[0].Images[0]
+	require.Empty(t, left.Data)
+	require.Equal(t, [2]int{640, 400}, [2]int{left.Width, left.Height}, "a preview left to its ref still says how large it is")
+}
+
 func TestFittedPreviewsDropTheOldestPastTheirBudget(t *testing.T) {
 	shots := [][]byte{screenshot(t, 201), screenshot(t, 202), screenshot(t, 203)}
 	whole := previewCache{budget: maxPreviewCacheBytes}
