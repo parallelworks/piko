@@ -1,0 +1,375 @@
+import type { MessagePaste } from '@parallelworks/ui/ai/headless'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { Schemas } from './apiClient'
+import { shellCommand } from './command'
+import type { PwCodeApi } from './createPwCodeApi'
+import { isMachineDown } from './machine'
+import { usePwCodeTranslations } from './messages'
+import {
+  bashRunning,
+  liveSessionStatus,
+  pendingApprovals,
+  turnRunning,
+} from './transcript'
+import type { PwCodeConversation } from './useConversation'
+import type { PwCodeTakenImages } from './useComposerImages'
+import { composerState, sessionLabel } from './wording'
+
+type Session = Schemas['AgentSession']
+
+/** The composer's history of sent prompts, as `@parallelworks/ui/ai`'s
+ *  `ComposerHistory` takes it. */
+export interface PwCodeComposerHistory {
+  /** Composers with the same name share one history. */
+  name: string
+  /** Text to forget, such as a command carrying a secret. */
+  skip?: ((text: string) => boolean) | undefined
+}
+
+/** Per person, since someone else can sign in where the history is kept, and
+ *  without `/auth`, which can carry a key. */
+export function promptHistory(username: string): PwCodeComposerHistory {
+  return {
+    name: `agents:${username}`,
+    skip: text => /^\/auth(\s|$)/.test(text),
+  }
+}
+
+/** What a command printed, shown below the transcript under the command as typed. */
+export interface PwCodeCommandOutput {
+  id: number
+  command: string
+  text: string
+}
+
+export function useCommandOutputs(): {
+  outputs: PwCodeCommandOutput[]
+  add: (command: string, text: string) => void
+  dismiss: (id: number) => void
+  clear: () => void
+} {
+  const [outputs, setOutputs] = useState<PwCodeCommandOutput[]>([])
+  const seq = useRef(0)
+  const add = useCallback((command: string, text: string) => {
+    seq.current += 1
+    const id = seq.current
+    setOutputs(prev => [...prev, { id, command, text }])
+  }, [])
+  const dismiss = useCallback(
+    (id: number) => setOutputs(prev => prev.filter(o => o.id !== id)),
+    []
+  )
+  // Outputs sit below the transcript, so a message sent after them would read
+  // as coming first; they go when the conversation moves on.
+  const clear = useCallback(() => setOutputs([]), [])
+  return { outputs, add, dismiss, clear }
+}
+
+/** What the reader can do from an open session's composer, and how the
+ *  session stands for it: what is typed goes out as a message, a direction to
+ *  the running turn, a command or a `!` shell run, and the composer locks
+ *  while the machine is unreachable, the session is archived or live
+ *  elsewhere, or it waits on an approval. */
+export function usePwCodeComposer({
+  api,
+  machine,
+  sessionId,
+  conversation,
+  machineInfo,
+  feed,
+  staleFor,
+  images,
+  handleLocally,
+  notify,
+  onCleared,
+  onArchived,
+}: {
+  api: PwCodeApi
+  machine: string
+  sessionId: string
+  /** What `usePwCodeConversation` returned for the session. */
+  conversation: PwCodeConversation
+  /** The session's machine, as `api.useMachine` reads it. */
+  machineInfo: Schemas['AgentMachine'] | undefined
+  /** The session's feed, as `api.useSessionEvents` reports it. */
+  feed: { connected: boolean; disconnected: boolean }
+  /** How long ago the transcript was last read, already abbreviated: see `useLastReadAt`. */
+  staleFor: string
+  /** The images waiting to go with the next message, as `useComposerImages` holds them. */
+  images?:
+    | { take: () => Promise<PwCodeTakenImages>; taking: boolean }
+    | undefined
+  /** Typed text the host acts on itself, such as a command that opens one of
+   *  its own panels; true takes it, sending nothing. */
+  handleLocally?: ((typed: string) => boolean) | undefined
+  /** Tells the reader something in passing, such as in a toast. */
+  notify: (text: string) => void
+  /** Shows the session `/clear` started in place of this one. */
+  onCleared: (newId: string) => void
+  /** Leaves the session `/archive` archived. */
+  onArchived: () => void
+}) {
+  const t = usePwCodeTranslations('agents')
+  const {
+    session,
+    detail,
+    transcript,
+    goal,
+    sending,
+    refetch,
+    warn,
+    showError,
+    reached,
+    deliver,
+    noteShellRun,
+  } = conversation
+  const [shellRun, setShellRun] = useState<string | null>(null)
+  // A stop the machine gets before the message it would stop finds nothing running, and the message's turn runs anyway.
+  const delivering = useRef<Promise<unknown> | null>(null)
+
+  const {
+    palette,
+    loading: paletteLoading,
+    load: loadPalette,
+  } = api.usePalette(machine, sessionId)
+  // The menu asks again whenever this changes; a send reports a failed load.
+  const openPalette = useCallback(
+    () => void loadPalette().catch(() => {}),
+    [loadPalette]
+  )
+  const commandOutputs = useCommandOutputs()
+  const running = turnRunning(transcript)
+  const checkingGoal = !!goal?.checking
+
+  // The machine starts the model's reply to a `!` run itself, unless the owner's hook stopped it.
+  const onShellRun = useCallback(
+    (command: string, output: string, stop: string | undefined) => {
+      commandOutputs.clear()
+      noteShellRun(command, output)
+      if (stop) {
+        warn(t('detail.shellStopped', { reason: stop }))
+      }
+    },
+    [commandOutputs.clear, noteShellRun, t, warn]
+  )
+
+  const { archiveSession, archiveAfterTurn, stopSession } =
+    api.useSessionMutations()
+  /** Resolves to the machine's refusal. A session archived once its turn ends stays open, and the machine says so in the transcript. */
+  const archiveTyped = useCallback(
+    async (s: Session, waits: boolean): Promise<unknown> => {
+      const { refusal, deferred } = waits
+        ? await archiveAfterTurn(s)
+        : { refusal: await archiveSession(s), deferred: false }
+      if (!refusal && !deferred) {
+        notify(t('detail.archived', { name: sessionLabel(s, t) }))
+        onArchived()
+      }
+      return refusal
+    },
+    [archiveAfterTurn, archiveSession, notify, onArchived, t]
+  )
+
+  const takeImages = images?.take
+  const send = useCallback(
+    async (typed: string, pastes?: MessagePaste[]): Promise<boolean> => {
+      // The machine refuses a `!` command mid-turn; this says so without the
+      // round trip, and the machine catches a turn the reader has not seen yet.
+      const command = shellCommand(typed)
+      if (command && running) {
+        warn(t('detail.shellWhileRunning'))
+        return false
+      }
+      if (handleLocally?.(typed)) {
+        return true
+      }
+      if (command) {
+        setShellRun(command)
+      }
+      let refused = false
+      const refuse = (error: unknown) => {
+        refused = true
+        showError(error)
+      }
+      const text = await api
+        .resolveTyped(typed, {
+          machine,
+          sessionId,
+          palette,
+          loadPalette,
+          planOnMachine: path => t('detail.planOnMachine', { path }),
+          onOutput: commandOutputs.add,
+          onShellRun,
+          onCompacted: () => void refetch(),
+          onCleared,
+          onArchive: async () => {
+            // An older pw stops a running turn to archive, so this waits for the turn there, as the terminal does.
+            const waits = machineInfo?.archiveAfterTurn === true
+            if (running && !waits) {
+              refused = true
+              warn(t('detail.archiveWhileRunning'))
+              return
+            }
+            const refusal = session && (await archiveTyped(session, waits))
+            if (refusal) {
+              refuse(refusal)
+            }
+          },
+          onRefused: refuse,
+        })
+        .catch((error: unknown) => {
+          refuse(error)
+          return null
+        })
+        .finally(() => setShellRun(null))
+      if (text === null) {
+        return !refused
+      }
+      commandOutputs.clear()
+      const { saved, settle } = takeImages
+        ? await takeImages()
+        : { saved: [], settle: () => {} }
+      const refs = saved.map(i => i.ref)
+      const unnamed = refs
+        .map(i => i.placeholder)
+        .filter(p => !text.includes(p))
+      const message = [text, ...unnamed].filter(Boolean).join(' ')
+      // A command that resolved to a prompt (/plan's turn) runs as a turn of
+      // its own, as it does when typed into a busy terminal.
+      const delivery = deliver(message, {
+        steer: text === typed,
+        pastes,
+        images: refs,
+        previews: saved.map(i => i.preview),
+      })
+      delivering.current = delivery
+      const refusal = await delivery
+      settle(!refusal)
+      if (refusal) {
+        warn(refusal.text, refusal.unreachable)
+      } else {
+        reached()
+      }
+      return !refusal
+    },
+    [
+      api,
+      archiveTyped,
+      commandOutputs.add,
+      commandOutputs.clear,
+      deliver,
+      handleLocally,
+      loadPalette,
+      machine,
+      machineInfo?.archiveAfterTurn,
+      onCleared,
+      onShellRun,
+      palette,
+      reached,
+      refetch,
+      running,
+      session,
+      sessionId,
+      showError,
+      t,
+      takeImages,
+      warn,
+    ]
+  )
+
+  const [stopping, setStopping] = useState(false)
+  const stop = useCallback(async () => {
+    if (!session) {
+      return
+    }
+    setStopping(true)
+    await delivering.current
+    const refusal = await stopSession(session)
+    setStopping(false)
+    if (refusal) {
+      showError(refusal)
+    }
+  }, [showError, session, stopSession])
+
+  const status = detail
+    ? liveSessionStatus(detail.status, transcript, goal)
+    : null
+  const approvals = transcript
+    ? pendingApprovals(transcript).map(p => ({ kind: p.approvalKind }))
+    : detail?.approvals
+  // An open feed is the machine answering: the polled listing can lose one this session still reads from.
+  const unreachable = isMachineDown(machineInfo) && !feed.connected
+  const liveElsewhere = status === 'live_elsewhere'
+  const reconnecting =
+    !!detail && feed.disconnected && !unreachable && !liveElsewhere
+  const archived = !!session?.archivedAt
+  const machineName = machineInfo?.name ?? machine
+  // On the feed reopening or the listing finding the machine again, not on every render.
+  useEffect(() => {
+    if (!unreachable && !feed.disconnected) {
+      reached()
+    }
+  }, [unreachable, feed.disconnected, reached])
+  const working = status === 'running' && !unreachable
+  const background = api.useBackgroundCommands({
+    machine,
+    sessionId,
+    running: working && bashRunning(transcript),
+    onError: showError,
+  })
+
+  const state = composerState({
+    unreachable,
+    archived,
+    machineName,
+    staleFor,
+    status,
+    liveHost: detail?.liveHost,
+    approvals,
+    shellRun: shellRun ?? undefined,
+    t,
+  })
+
+  return {
+    /** Sends what was typed; false hands it back to the composer. */
+    send,
+    turn: {
+      running: (running || checkingGoal) && !unreachable,
+      stop,
+      stopping,
+    },
+    composer: {
+      ...state,
+      disabled: sending || !!images?.taking || state.locked,
+    },
+    /** Why nothing can be sent to the session at all, which a subagent's composer shows too. */
+    sessionLock: unreachable || archived || liveElsewhere ? state : null,
+    shellRun,
+    outputs: commandOutputs.outputs,
+    dismissOutput: commandOutputs.dismiss,
+    palette,
+    paletteLoading,
+    /** Opens the command menu, which asks for the session's palette again. */
+    openPalette,
+    loadPalette,
+    status,
+    approvals,
+    unreachable,
+    reconnecting,
+    archived,
+    machineName,
+    /** A turn is under way on a machine that answers. */
+    working,
+    checkingGoal,
+    /** The session rests between turns and can be reached. */
+    idle: status === 'idle' && !unreachable && !archived && !feed.disconnected,
+    /** Ends the transcript while the machine cannot be reached. */
+    endNote: unreachable
+      ? t('detail.transcriptEnds', { machine: machineName })
+      : undefined,
+    /** The offer to move the Bash commands the turn waits on to the background. */
+    background,
+  }
+}
+
+export type PwCodeComposer = ReturnType<typeof usePwCodeComposer>

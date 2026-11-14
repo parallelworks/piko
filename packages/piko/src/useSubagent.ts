@@ -1,0 +1,225 @@
+import type {
+  ApprovalAnswerValue,
+  MessagePaste,
+} from '@parallelworks/ui/ai/headless'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import type { Schemas } from './apiClient'
+import { shellCommand, slashAction } from './command'
+import type { PwCodeApi } from './createPwCodeApi'
+import { sessionImageUrl } from './images'
+import { usePwCodeTranslations } from './messages'
+import { useTranscriptWords } from './notices'
+import {
+  pendingApprovals,
+  type StreamEffect,
+  subagentSessionDetail,
+  turnRunning,
+} from './transcript'
+import { directionOutcome, transcriptMessages } from './useConversation'
+import { usePwCodeTranscript } from './useTranscript'
+import { pasteRefs } from './sessionsApi'
+import { composerState } from './wording'
+
+/** One subagent's conversation in place of the main one: its transcript, kept
+ *  current from the session's feed, and a composer that talks to it. Commands
+ *  and `!` stay with the main conversation's composer. The host reads the
+ *  subagent with `api.useSubagentDetail`. */
+export function usePwCodeSubagent({
+  api,
+  machine,
+  sessionId,
+  subId,
+  subagent,
+  subscribe,
+  loadPalette,
+  describeError,
+  sessionLock,
+  name,
+  onSent,
+}: {
+  api: PwCodeApi
+  machine: string
+  sessionId: string
+  subId: string
+  /** The subagent, as `api.useSubagentDetail` reads it. */
+  subagent: {
+    data: Schemas['SubagentDetail'] | undefined
+    refresh: () => void
+  }
+  /** Hands over each frame of the session's feed until the returned call: the main conversation's `subscribe`. */
+  subscribe: (listener: (ev: Schemas['AgentStreamEvent']) => void) => () => void
+  /** The session's palette, which says what typed text is a command. */
+  loadPalette: () => Promise<Schemas['AgentPalette'] | null>
+  /** Words a refusal or failure for the reader. */
+  describeError: (error: unknown) => string
+  /** Why nothing can be sent to the session at all, such as an unreachable machine. */
+  sessionLock: { placeholder: string; hint: string } | null
+  /** What the composer calls the subagent. */
+  name: string
+  /** The subagent took a message, so the session's list of them reads differently. */
+  onSent: () => void
+}) {
+  const t = usePwCodeTranslations('agents')
+  const { data, refresh } = subagent
+  const detail = useMemo(
+    () => (data ? subagentSessionDetail(data) : undefined),
+    [data]
+  )
+  const [notice, setNotice] = useState<string | null>(null)
+
+  const postMessage = useCallback(
+    async (text: string, sent?: MessagePaste[]) => {
+      try {
+        const { data: accepted, error: refusal } = await api.messageSubagent(
+          machine,
+          sessionId,
+          subId,
+          {
+            text,
+            ...pasteRefs(sent),
+          }
+        )
+        return refusal
+          ? { error: describeError(refusal) }
+          : { turnId: accepted?.turnId }
+      } catch (thrown) {
+        return { error: describeError(thrown) }
+      }
+    },
+    [api, describeError, machine, sessionId, subId]
+  )
+
+  const postDirection = useCallback(
+    (text: string, sent?: MessagePaste[]) =>
+      directionOutcome(
+        () =>
+          api.steerSubagent(machine, sessionId, subId, {
+            text,
+            ...pasteRefs(sent),
+          }),
+        t('detail.steerUncertain'),
+        describeError
+      ),
+    [api, describeError, machine, sessionId, subId, t]
+  )
+
+  const runEffect = useCallback(
+    (effect: StreamEffect) => {
+      if (effect.type === 'refetch') {
+        refresh()
+      }
+    },
+    [refresh]
+  )
+  const words = useTranscriptWords()
+  const imageUrl = useCallback(
+    (ref: string) => sessionImageUrl(machine, sessionId, ref),
+    [machine, sessionId]
+  )
+  const {
+    transcript,
+    sending,
+    onEvent,
+    sendMessage: sendToTranscript,
+    resolveApproval,
+  } = usePwCodeTranscript({
+    subagent: subId,
+    detail,
+    send: postMessage,
+    steer: postDirection,
+    onEffect: runEffect,
+    words,
+    imageUrl,
+  })
+  useEffect(() => subscribe(onEvent), [subscribe, onEvent])
+
+  const send = useCallback(
+    async (typed: string, sent?: MessagePaste[]): Promise<boolean> => {
+      // Commands and `!` act on the session, which the main conversation's composer runs.
+      const command =
+        shellCommand(typed) !== null ||
+        (typed.trimStart().startsWith('/') &&
+          slashAction(typed, await loadPalette().catch(() => null)).kind !==
+            'message')
+      if (command) {
+        setNotice(t('switcher.commandsOnMain'))
+        return false
+      }
+      const refusal = await sendToTranscript(typed, { pastes: sent })
+      setNotice(refusal)
+      if (!refusal) {
+        onSent()
+      }
+      return !refusal
+    },
+    [loadPalette, onSent, sendToTranscript, t]
+  )
+
+  const [stopping, setStopping] = useState(false)
+  const stop = useCallback(async () => {
+    setStopping(true)
+    const refusal = await api.stopSubagent(machine, sessionId, subId)
+    setStopping(false)
+    setNotice(refusal ? describeError(refusal) : null)
+  }, [api, describeError, machine, sessionId, subId])
+
+  const answerApproval = useCallback(
+    async (approvalId: string, answer: ApprovalAnswerValue) => {
+      const refusal = await api.answerApproval(
+        machine,
+        sessionId,
+        approvalId,
+        answer
+      )
+      if (refusal) {
+        setNotice(describeError(refusal))
+        return
+      }
+      setNotice(null)
+      resolveApproval(approvalId)
+    },
+    [api, describeError, machine, resolveApproval, sessionId]
+  )
+  const dismissNotice = useCallback(() => setNotice(null), [])
+
+  const running = turnRunning(transcript)
+  const approvals = transcript ? pendingApprovals(transcript) : []
+  const composer = sessionLock
+    ? { ...sessionLock, locked: true }
+    : approvals.length > 0
+      ? composerState({
+          unreachable: false,
+          archived: false,
+          machineName: '',
+          staleFor: '',
+          status: 'awaiting_approval',
+          liveHost: undefined,
+          approvals: approvals.map(p => ({ kind: p.approvalKind })),
+          t,
+        })
+      : {
+          placeholder: t('switcher.composer', { name }),
+          hint: running ? t('switcher.steerHint') : '',
+          locked: false,
+        }
+
+  return {
+    transcript,
+    ...transcriptMessages(transcript),
+    sending,
+    running,
+    approvals,
+    notice,
+    dismissNotice,
+    /** Sends what was typed; false hands it back to the composer. */
+    send,
+    turn: { running: running && !sessionLock, stop, stopping },
+    answerApproval,
+    composer: {
+      ...composer,
+      disabled: sending || composer.locked || !data,
+    },
+  }
+}
+
+export type PwCodeSubagent = ReturnType<typeof usePwCodeSubagent>

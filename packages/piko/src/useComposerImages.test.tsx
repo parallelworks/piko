@@ -1,0 +1,301 @@
+// @vitest-environment jsdom
+import { act, renderHook, waitFor } from '@testing-library/react'
+import agents from '../locales/en/agents.json'
+import { fakeApi, type Reply } from '../test/fakeApi'
+import {
+  describeError,
+  intlWrapper,
+  png,
+  type TestImage,
+} from '../test/sessionHost'
+import { createPwCodeApi } from './createPwCodeApi'
+import {
+  IMAGE_READ_MAX_BYTES,
+  nextImageSeq,
+  PwCodeImageTooLarge,
+  type PwCodeImageType,
+  type PwCodeTakenImages,
+  useComposerImages,
+} from './useComposerImages'
+import type { PwCodeImageRef } from './types'
+
+const messages = [
+  { content: 'compare [Image #2] with [Image #7]' },
+  { content: 'They differ.' },
+]
+const texts = messages.map(m => m.content)
+const saved = { path: '/cache/s1/image-8.png' }
+
+const defaultEncode = async (file: TestImage, mime: PwCodeImageType) => ({
+  data: btoa(file.name),
+  mime,
+})
+
+function render({
+  answer = () => ({ body: saved }),
+  session = true,
+  encode = defaultEncode,
+}: {
+  answer?: () => Reply | Promise<Reply>
+  session?: boolean
+  encode?: typeof defaultEncode
+} = {}) {
+  const fake = fakeApi(answer)
+  const api = createPwCodeApi(fake.client)
+  const onError = vi.fn<(text: string) => void>()
+  const release = vi.fn<(url: string) => void>()
+  const hook = renderHook(
+    () =>
+      useComposerImages<TestImage>({
+        api,
+        ...(session ? { machine: 'm1', sessionId: 's1' } : {}),
+        messages: session ? messages : [],
+        onError,
+        describeError,
+        encode,
+        preview: file => `preview:${file.name}`,
+        release,
+      }),
+    { wrapper: intlWrapper() }
+  )
+  const posts = () => fake.calls.filter(c => c.method === 'POST')
+  return { hook, onError, release, posts }
+}
+
+async function take(hook: ReturnType<typeof render>['hook']) {
+  let taken: PwCodeTakenImages = { saved: [], settle: () => {} }
+  await act(async () => {
+    taken = await hook.result.current.take()
+  })
+  act(() => taken.settle(true))
+  return taken.saved
+}
+
+/** An answer held until `release` hands it over. */
+function held() {
+  let give: (reply: Reply) => void = () => {}
+  const answer = () =>
+    new Promise<Reply>(resolve => {
+      give = resolve
+    })
+  return { answer, give: (reply: Reply) => give(reply) }
+}
+
+describe('nextImageSeq', () => {
+  it('numbers past every placeholder the session names, and past its own', () => {
+    expect(nextImageSeq(texts, 0)).toBe(8)
+    expect(nextImageSeq(texts, 9)).toBe(10)
+    expect(nextImageSeq(undefined, 0)).toBe(1)
+  })
+
+  it('skips a typed number too large to name a saved file', () => {
+    expect(nextImageSeq(['see [Image #99999999999999999999]'], 3)).toBe(4)
+  })
+})
+
+describe('useComposerImages', () => {
+  it('saves an image with the session and hands it to the next message', async () => {
+    const { hook, posts } = render()
+    act(() => hook.result.current.add([png()]))
+    expect(hook.result.current.images).toEqual([
+      {
+        key: '[Image #8]',
+        placeholder: '[Image #8]',
+        previewUrl: 'preview:shot.png',
+        saved: false,
+      },
+    ])
+    await waitFor(() => expect(hook.result.current.images[0]?.saved).toBe(true))
+    expect(posts()).toMatchObject([
+      {
+        path: '/api/code/machines/m1/sessions/s1/images',
+        body: { seq: 8, mime: 'image/png', data: btoa('shot.png') },
+      },
+    ])
+
+    expect(await take(hook)).toEqual([
+      {
+        ref: {
+          placeholder: '[Image #8]',
+          path: '/cache/s1/image-8.png',
+          mime: 'image/png',
+        },
+        preview: { mime: 'image/png', data: btoa('shot.png') },
+      },
+    ])
+    expect(hook.result.current.images).toEqual([])
+  })
+
+  it('keeps images until there is a session, and its references free of the image bytes', async () => {
+    const { hook, posts } = render({
+      answer: () => ({ body: { path: '/cache/s1/image-1.png' } }),
+      session: false,
+    })
+    act(() => hook.result.current.add([png()]))
+    expect(hook.result.current.images[0]?.saved).toBe(true)
+    expect(posts()).toEqual([])
+    let refs: PwCodeImageRef[] | null = null
+    await act(async () => {
+      refs = await hook.result.current.saveTo('m1', 's1')
+    })
+    expect(refs).toEqual([
+      {
+        placeholder: '[Image #1]',
+        path: '/cache/s1/image-1.png',
+        mime: 'image/png',
+      },
+    ])
+  })
+
+  it('says why an image could not be saved with the new session', async () => {
+    const { hook, onError } = render({
+      answer: () => ({ status: 409, body: { code: 'agents_session_busy' } }),
+      session: false,
+    })
+    act(() => hook.result.current.add([png()]))
+    let refs: PwCodeImageRef[] | null = []
+    await act(async () => {
+      refs = await hook.result.current.saveTo('m1', 's1')
+    })
+    expect(refs).toBeNull()
+    expect(onError).toHaveBeenCalledWith('refused: agents_session_busy')
+  })
+
+  it('waits for an image still on its way when the message is sent', async () => {
+    const { answer, give } = held()
+    const { hook, posts } = render({ answer })
+    act(() => hook.result.current.add([png()]))
+    await waitFor(() => expect(posts()).toHaveLength(1))
+    let taking: Promise<PwCodeTakenImages> = Promise.resolve({
+      saved: [],
+      settle: () => {},
+    })
+    act(() => {
+      taking = hook.result.current.take()
+    })
+    expect(hook.result.current.taking).toBe(true)
+    await act(async () => {
+      give({ body: saved })
+      await taking
+    })
+    expect((await taking).saved.map(i => i.ref.path)).toEqual([saved.path])
+    expect(hook.result.current.taking).toBe(false)
+  })
+
+  it('puts images back for a message that failed, without saving them again', async () => {
+    const { hook, posts, release } = render()
+    act(() => hook.result.current.add([png()]))
+    await waitFor(() => expect(hook.result.current.images[0]?.saved).toBe(true))
+    const before = hook.result.current.images
+
+    let taken: PwCodeTakenImages = { saved: [], settle: () => {} }
+    await act(async () => {
+      taken = await hook.result.current.take()
+    })
+    expect(hook.result.current.images).toEqual([])
+    act(() => taken.settle(false))
+    expect(hook.result.current.images).toEqual(before)
+    expect(release).not.toHaveBeenCalled()
+
+    expect((await take(hook)).map(i => i.ref.path)).toEqual([saved.path])
+    expect(posts()).toHaveLength(1)
+    expect(release).toHaveBeenCalledWith('preview:shot.png')
+  })
+
+  it('puts back an image taken mid-upload as saved', async () => {
+    const { answer, give } = held()
+    const { hook, posts } = render({ answer })
+    act(() => hook.result.current.add([png()]))
+    expect(hook.result.current.images[0]?.saved).toBe(false)
+    let taking: Promise<PwCodeTakenImages> = Promise.resolve({
+      saved: [],
+      settle: () => {},
+    })
+    act(() => {
+      taking = hook.result.current.take()
+    })
+    await waitFor(() => expect(posts()).toHaveLength(1))
+    give({ body: saved })
+    const taken = await taking
+    act(() => taken.settle(false))
+    expect(hook.result.current.images[0]?.saved).toBe(true)
+  })
+
+  it('frees the previews of images the composer left behind', async () => {
+    const { hook, release } = render()
+    act(() => hook.result.current.add([png('a.png')]))
+    await waitFor(() => expect(hook.result.current.images[0]?.saved).toBe(true))
+    let taken: PwCodeTakenImages = { saved: [], settle: () => {} }
+    await act(async () => {
+      taken = await hook.result.current.take()
+    })
+    act(() => hook.result.current.add([png('b.png')]))
+    hook.unmount()
+    expect(release).toHaveBeenCalledWith('preview:b.png')
+    taken.settle(false)
+    expect(release).toHaveBeenCalledWith('preview:a.png')
+  })
+
+  it('does not put back an image that never saved', async () => {
+    const { hook } = render({
+      answer: () => {
+        throw new Error('refused')
+      },
+    })
+    act(() => hook.result.current.add([png()]))
+    let taken: PwCodeTakenImages = { saved: [], settle: () => {} }
+    await act(async () => {
+      taken = await hook.result.current.take()
+    })
+    expect(taken.saved).toEqual([])
+    act(() => taken.settle(false))
+    expect(hook.result.current.images).toEqual([])
+  })
+
+  it('refuses what the machine would not take, without sending it', () => {
+    const { hook, onError, posts } = render()
+    act(() =>
+      hook.result.current.add([
+        { name: 'shot.bmp', type: 'image/bmp', size: 3 },
+        { name: 'big.png', type: 'image/png', size: IMAGE_READ_MAX_BYTES + 1 },
+      ])
+    )
+    expect(onError).toHaveBeenCalledWith(agents.detail.imageUnsupported)
+    expect(onError).toHaveBeenCalledWith(agents.detail.imageTooLarge)
+    expect(posts()).toEqual([])
+    expect(hook.result.current.images).toEqual([])
+  })
+
+  it('drops an image the host cannot fit under the cap', async () => {
+    const { hook, onError, posts, release } = render({
+      encode: async () => {
+        throw new PwCodeImageTooLarge()
+      },
+    })
+    act(() => hook.result.current.add([png()]))
+    await waitFor(() => {
+      expect(onError).toHaveBeenCalledWith(agents.detail.imageTooLarge)
+      expect(hook.result.current.images).toEqual([])
+    })
+    expect(posts()).toEqual([])
+    expect(release).toHaveBeenCalledWith('preview:shot.png')
+  })
+
+  it('drops an image the machine refused and says why', async () => {
+    const { hook, onError } = render({
+      answer: () => ({ status: 409, body: { code: 'agents_session_busy' } }),
+    })
+    act(() => hook.result.current.add([png()]))
+    // Taken while the upload is in flight, so take itself must drop what the machine refused.
+    expect(await take(hook)).toEqual([])
+    expect(onError).toHaveBeenCalledWith('refused: agents_session_busy')
+  })
+
+  it('keeps a removed image out of the message', async () => {
+    const { hook } = render()
+    act(() => hook.result.current.add([png()]))
+    act(() => hook.result.current.remove('[Image #8]'))
+    expect(hook.result.current.images).toEqual([])
+    expect(await take(hook)).toEqual([])
+  })
+})

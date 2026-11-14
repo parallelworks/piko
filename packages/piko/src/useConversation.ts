@@ -1,0 +1,462 @@
+import type {
+  ApprovalAnswerValue,
+  ChatMessage,
+  MessagePaste,
+} from '@parallelworks/ui/ai/headless'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { KeyedMutator } from 'swr'
+import type { PwCodeResult, Schemas } from './apiClient'
+import { steerMayHaveLanded } from './command'
+import type { PwCodeApi } from './createPwCodeApi'
+import { sessionImageUrl } from './images'
+import { isUnreachableError } from './machine'
+import { usePwCodeTranslations } from './messages'
+import {
+  useCompactionNotice,
+  useRecapNotice,
+  useTranscriptWords,
+} from './notices'
+import { isSession, sharedStoreCopy } from './session'
+import { changesSubagents } from './sessionEvents'
+import { pasteRefs, patchSessionNames } from './sessionsApi'
+import {
+  type GoalNotice,
+  pendingApprovals,
+  pendingMessages,
+  type StreamEffect,
+  type TranscriptState,
+} from './transcript'
+import type { PwCodeImage, PwCodeImageRef, PwCodeSessionState } from './types'
+import { type PwCodeSteerResult, usePwCodeTranscript } from './useTranscript'
+
+type Session = Schemas['AgentSession']
+type SessionDetail = Schemas['AgentSessionDetail']
+type SessionsResponse = Schemas['AgentSessionsResponse']
+type StreamEvent = Schemas['AgentStreamEvent']
+
+/** A word for the reader above the composer, until they dismiss it. */
+export interface PwCodeNotice {
+  text: string
+  warn: boolean
+  /** Said because the machine could not be reached, so it goes once the machine answers. */
+  unreachable?: boolean | undefined
+}
+
+/** How a main or subagent conversation stands in a list of them. */
+export type PwCodeConversationState = 'approval' | 'running' | 'idle'
+
+/** A transcript's messages as a view draws them: those it holds, then the one
+ *  streaming, then those still waiting to be taken. */
+export function transcriptMessages(transcript: TranscriptState | null): {
+  messages: ChatMessage[]
+  queued: ChatMessage[]
+  all: ChatMessage[]
+} {
+  const messages = transcript?.messages ?? []
+  const queued = transcript ? pendingMessages(transcript) : []
+  const all = transcript
+    ? [
+        ...messages,
+        ...(transcript.streaming ? [transcript.streaming] : []),
+        ...queued,
+      ]
+    : messages
+  return { messages, queued, all }
+}
+
+/** A direction that got no answer may have landed, so it reads as lost, never as refused. */
+export async function directionOutcome(
+  request: () => Promise<PwCodeResult<Schemas['AgentDirectionDelivered']>>,
+  lost: string,
+  describeError: (error: unknown) => string
+): Promise<PwCodeSteerResult> {
+  try {
+    const { data, error } = await request()
+    if (!error) {
+      return { delivered: !!data?.delivered }
+    }
+    return steerMayHaveLanded(error)
+      ? { lost }
+      : { error: describeError(error) }
+  } catch {
+    return { lost }
+  }
+}
+
+/** What a frame says of the main conversation's own turn; null leaves it to the refetched detail, undefined says nothing. */
+function mainTurnAfter(ev: StreamEvent): boolean | null | undefined {
+  if (ev.type === 'replay_truncated') {
+    // The frame that ended the turn may be in the gap.
+    return null
+  }
+  if (ev.id) {
+    return undefined
+  }
+  if (ev.type === 'user_message' || ev.type === 'turn_start') {
+    return true
+  }
+  // An error outside any turn names none, and ends none.
+  if (ev.turnId && (ev.type === 'done' || ev.type === 'error')) {
+    return false
+  }
+  return undefined
+}
+
+/** An open session's conversation: its live transcript, sends routed to the
+ *  machine, approvals, the notice above the composer, and its subagents. The
+ *  host reads the listing and the session (`api.useSessions`,
+ *  `api.useSessionDetail`) and opens the feed with `api.useSessionEvents`,
+ *  handing it `onEvent` and, once the detail is this visit's own, `cursor`. */
+export function usePwCodeConversation({
+  api,
+  machine,
+  sessionId,
+  sessions,
+  detail: read,
+  describeError,
+  notify,
+  onCleared,
+  onMoved,
+  goalNotice,
+}: {
+  api: PwCodeApi
+  machine: string
+  sessionId: string
+  /** The listing, as `api.useSessions` reads it. */
+  sessions: {
+    data: SessionsResponse | undefined
+    mutate: KeyedMutator<SessionsResponse>
+  }
+  /** The session, as `api.useSessionDetail` reads it. */
+  detail: { data: SessionDetail | undefined; mutate: () => Promise<unknown> }
+  /** Words a refusal or failure for the reader. */
+  describeError: (error: unknown) => string
+  /** Tells the reader something in passing, such as in a toast. */
+  notify: (text: string) => void
+  /** Shows the session that a clear made elsewhere started in place of this one. */
+  onCleared: (newId: string) => void
+  /** Shows the copy of this session the listing now has from a shared store. */
+  onMoved: (copy: Session) => void
+  goalNotice?: GoalNotice
+}) {
+  const t = usePwCodeTranslations('agents')
+  const { data: list, mutate: mutateSessions } = sessions
+  const { data: detail, mutate } = read
+  const listed = list?.sessions?.find(s => isSession(s, machine, sessionId))
+  // The listed row first: the detail is not revalidated, so it would keep a
+  // name or archive the listing has since changed.
+  const session: Session | undefined = listed ?? detail
+  const moved = sharedStoreCopy(list, machine, sessionId)
+  const onMovedRef = useRef(onMoved)
+  onMovedRef.current = onMoved
+  useEffect(() => {
+    if (moved) {
+      onMovedRef.current(moved)
+    }
+  }, [moved])
+
+  const [liveState, setLiveState] = useState<PwCodeSessionState | null>(null)
+  const [notice, setNotice] = useState<PwCodeNotice | null>(null)
+  const showError = useCallback(
+    (error: unknown) =>
+      setNotice({
+        text: describeError(error),
+        warn: true,
+        unreachable: isUnreachableError(error),
+      }),
+    [describeError]
+  )
+  const warn = useCallback(
+    (text: string, unreachable?: boolean) =>
+      setNotice(
+        unreachable === undefined
+          ? { text, warn: true }
+          : { text, warn: true, unreachable }
+      ),
+    []
+  )
+  const dismissNotice = useCallback(() => setNotice(null), [])
+  // Saying the machine cannot be reached is wrong once it answers again.
+  const reached = useCallback(
+    () => setNotice(current => (current?.unreachable ? null : current)),
+    []
+  )
+  // The transcript hands back only the text of a send's refusal.
+  const sendUnreachable = useRef(false)
+
+  const runEffect = useCallback(
+    (effect: StreamEffect) => {
+      switch (effect.type) {
+        case 'refetch':
+          void mutate()
+          break
+        case 'cleared':
+          notify(t('detail.cleared'))
+          onCleared(effect.newId)
+          break
+        case 'state': {
+          setLiveState(effect.state)
+          const names = {
+            name: effect.state.name ?? '',
+            autoName: effect.state.autoName ?? '',
+          }
+          void mutateSessions(
+            current => patchSessionNames(current, machine, sessionId, names),
+            { revalidate: false }
+          )
+          break
+        }
+        case 'notice':
+          setNotice({ text: effect.text, warn: effect.warn })
+          break
+        default:
+          break
+      }
+    },
+    [machine, sessionId, mutate, mutateSessions, notify, onCleared, t]
+  )
+
+  const postMessage = useCallback(
+    async (
+      text: string,
+      pastes?: MessagePaste[],
+      images?: PwCodeImageRef[]
+    ) => {
+      // A lost connection throws, and a send left unanswered holds the composer shut.
+      try {
+        const { data, error } = await api.sendMessage(machine, sessionId, {
+          text,
+          ...pasteRefs(pastes),
+          ...(images ? { images } : {}),
+        })
+        if (error) {
+          sendUnreachable.current = isUnreachableError(error)
+          return { error: describeError(error) }
+        }
+        return { turnId: data?.turnId, queued: data?.queued }
+      } catch (error) {
+        return { error: describeError(error) }
+      }
+    },
+    [api, describeError, machine, sessionId]
+  )
+
+  const withdrawQueued = useCallback(
+    async (turnId: string) => {
+      const { error } = await api.withdrawQueued(machine, sessionId, turnId)
+      return error ? { error: describeError(error) } : {}
+    },
+    [api, describeError, machine, sessionId]
+  )
+
+  const postDirection = useCallback(
+    (text: string, pastes?: MessagePaste[], images?: PwCodeImageRef[]) =>
+      directionOutcome(
+        () =>
+          api.steer(machine, sessionId, {
+            text,
+            ...pasteRefs(pastes),
+            ...(images ? { images } : {}),
+          }),
+        t('detail.steerUncertain'),
+        describeError
+      ),
+    [api, describeError, machine, sessionId, t]
+  )
+
+  const compactionNotice = useCompactionNotice()
+  const recapNotice = useRecapNotice()
+  const words = useTranscriptWords()
+  const imageUrl = useCallback(
+    (ref: string) => sessionImageUrl(machine, sessionId, ref),
+    [machine, sessionId]
+  )
+  const {
+    transcript,
+    sending,
+    onEvent: applyEvent,
+    sendMessage: sendToTranscript,
+    resolveApproval,
+    noteShellRun,
+    canRemoveQueued,
+    removeQueued: removeFromTranscript,
+    cursor,
+  } = usePwCodeTranscript({
+    sessionId,
+    detail,
+    send: postMessage,
+    steer: postDirection,
+    withdraw: withdrawQueued,
+    onEffect: runEffect,
+    ...(goalNotice ? { goalNotice } : {}),
+    compactionNotice,
+    recapNotice,
+    words,
+    imageUrl,
+  })
+
+  /** Resolves to the refusal and whether it was the machine not answering, or null once the session took the message. */
+  const deliver = useCallback(
+    async (
+      text: string,
+      options: {
+        steer?: boolean
+        pastes?: MessagePaste[] | undefined
+        images?: PwCodeImageRef[] | undefined
+        previews?: PwCodeImage[] | undefined
+      }
+    ): Promise<{ text: string; unreachable: boolean } | null> => {
+      sendUnreachable.current = false
+      const refusal = await sendToTranscript(text, options)
+      return refusal === null
+        ? null
+        : { text: refusal, unreachable: sendUnreachable.current }
+    },
+    [sendToTranscript]
+  )
+
+  const removeQueued = useCallback(
+    async (id: string) => {
+      const refusal = await removeFromTranscript(id)
+      if (refusal) {
+        setNotice({ text: refusal, warn: true })
+      }
+    },
+    [removeFromTranscript]
+  )
+
+  const answerApproval = useCallback(
+    async (approvalId: string, answer: ApprovalAnswerValue) => {
+      const refusal = await api.answerApproval(
+        machine,
+        sessionId,
+        approvalId,
+        answer
+      )
+      if (refusal) {
+        showError(refusal)
+        return
+      }
+      setNotice(null)
+      resolveApproval(approvalId)
+    },
+    [api, showError, resolveApproval, machine, sessionId]
+  )
+
+  const { subagents, refresh: refreshSubagents } = api.useSubagents(
+    machine,
+    sessionId,
+    !!detail && detail.status !== 'live_elsewhere'
+  )
+  // A subagent's view reads the feed the main conversation does.
+  const feedListeners = useRef(new Set<(ev: StreamEvent) => void>())
+  const subscribe = useCallback((listener: (ev: StreamEvent) => void) => {
+    feedListeners.current.add(listener)
+    return () => {
+      feedListeners.current.delete(listener)
+    }
+  }, [])
+  // Whether the main conversation's own turn runs, as the feed last said; the fetch's word until it has.
+  const [mainTurn, setMainTurn] = useState<boolean | null>(null)
+  // A turn someone prompted on a subagent has no frame of its own to start it; its first frame is the first word of it.
+  const childTurns = useRef(new Set<string>())
+  const onEvent = useCallback(
+    (ev: StreamEvent) => {
+      applyEvent(ev)
+      for (const listener of feedListeners.current) {
+        listener(ev)
+      }
+      const said = mainTurnAfter(ev)
+      if (said !== undefined) {
+        setMainTurn(said)
+      }
+      const childTurn = ev.id ? ev.turnId : undefined
+      const started = !!childTurn && !childTurns.current.has(childTurn)
+      if (childTurn) {
+        childTurns.current.add(childTurn)
+      }
+      if (started || changesSubagents(ev)) {
+        refreshSubagents()
+      }
+    },
+    [applyEvent, refreshSubagents]
+  )
+
+  const stopSubagent = useCallback(
+    async (id: string) => {
+      const refusal = await api.stopSubagent(machine, sessionId, id)
+      if (refusal) {
+        showError(refusal)
+      }
+    },
+    [api, machine, sessionId, showError]
+  )
+  const stopAllSubagents = useCallback(async () => {
+    const refusal = await api.stopAllSubagents(machine, sessionId)
+    if (refusal) {
+      showError(refusal)
+    }
+  }, [api, machine, sessionId, showError])
+
+  // A state frame without a goal or directories has none, so the fetch's are not the fallback.
+  const goal = liveState ? liveState.goal : detail?.goal
+  const addDirs = liveState ? liveState.addDirs : detail?.addDirs
+  const allowedDirs = liveState ? liveState.allowedDirs : detail?.allowedDirs
+
+  const steered = new Set(
+    transcript
+      ? [...transcript.notes, ...transcript.steered].map(m => m.id)
+      : []
+  )
+  // A subagent's approval shows in the main transcript too, and reads there as a turn under way; the main conversation waits only on its own.
+  const mainWaits =
+    !!transcript && pendingApprovals(transcript).some(p => !p.agent)
+  const mainRuns = mainTurn ?? !!detail?.turnId
+  const mainState: PwCodeConversationState = mainWaits
+    ? 'approval'
+    : mainRuns
+      ? 'running'
+      : 'idle'
+
+  return {
+    /** The session as the listing has it, or as its fetch does until then. */
+    session,
+    detail,
+    /** The session's state as its last state frame said, until which the detail stands. */
+    liveState,
+    goal,
+    addDirs,
+    allowedDirs,
+    refetch: mutate,
+    transcript,
+    ...transcriptMessages(transcript),
+    sending,
+    /** Hands each frame of the session's feed to the transcript and the subagent views. */
+    onEvent,
+    /** Where the feed resumes from. */
+    cursor,
+    /** Hands every frame of the feed to `listener` until the returned call, as a subagent's view reads it. */
+    subscribe,
+    notice,
+    dismissNotice,
+    warn,
+    showError,
+    /** Takes back a notice that the machine could not be reached, once it answers. */
+    reached,
+    deliver,
+    noteShellRun,
+    canRemoveQueued,
+    removeQueued,
+    /** Whether a queued message goes into the running turn's next step or waits for its reply. */
+    queueDelivery: (id: string): 'nextStep' | 'afterReply' =>
+      steered.has(id) ? 'nextStep' : 'afterReply',
+    answerApproval,
+    subagents,
+    refreshSubagents,
+    stopSubagent,
+    stopAllSubagents,
+    mainState,
+  }
+}
+
+export type PwCodeConversation = ReturnType<typeof usePwCodeConversation>

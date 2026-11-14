@@ -304,6 +304,42 @@ export {
   usePwCodeTranscript,
 } from './useTranscript'
 export {
+  type PwCodeConversation,
+  type PwCodeConversationState,
+  type PwCodeNotice,
+  transcriptMessages,
+  usePwCodeConversation,
+} from './useConversation'
+export {
+  promptHistory,
+  type PwCodeCommandOutput,
+  type PwCodeComposer,
+  type PwCodeComposerHistory,
+  useCommandOutputs,
+  usePwCodeComposer,
+} from './useComposer'
+export { type PwCodeSubagent, usePwCodeSubagent } from './useSubagent'
+export {
+  IMAGE_MAX_BYTES,
+  IMAGE_MAX_SIDE,
+  IMAGE_READ_MAX_BYTES,
+  IMAGE_TYPES,
+  nextImageSeq,
+  type PwCodeComposerImage,
+  type PwCodeImageFile,
+  PwCodeImageTooLarge,
+  type PwCodeImageType,
+  type PwCodeSavedImage,
+  type PwCodeTakenImages,
+  useComposerImages,
+} from './useComposerImages'
+export {
+  type PwCodePresence,
+  recapAfterLeavingMs,
+  recapAfterTurnMs,
+  useAwayRecap,
+} from './useAwayRecap'
+export {
   composerState,
   IMAGE_PLACEHOLDER,
   machineHint,

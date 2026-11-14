@@ -1,0 +1,182 @@
+// @vitest-environment jsdom
+import { act, waitFor } from '@testing-library/react'
+import en from '../locales/en/agents.json'
+import { lastSocket } from '../test/fakeSocket'
+import {
+  frames,
+  hostApi,
+  machine,
+  openSubagent,
+  opened,
+  subagentDetail,
+} from '../test/sessionHost'
+
+type Open = ReturnType<typeof openSubagent>
+
+const sub = '/api/code/machines/m1/sessions/s1/subagents/task-1'
+const view = (open: Open) => open.hook.result.current.subagent
+
+async function shown(host: ReturnType<typeof hostApi>) {
+  const open = await opened(openSubagent(host))
+  await waitFor(() => expect(view(open).composer.disabled).toBe(false))
+  return open
+}
+
+async function send(open: Open, text: string) {
+  let accepted: boolean | undefined
+  await act(async () => {
+    accepted = await view(open).send(text)
+  })
+  return accepted
+}
+
+describe('usePwCodeSubagent', () => {
+  it('shows the task it was given, and offers to message it by name', async () => {
+    const open = await shown(hostApi())
+    expect(view(open).messages.map(m => m.content)).toEqual(['Map the routes'])
+    expect(view(open).composer).toMatchObject({
+      placeholder: 'Message explore',
+      hint: '',
+      locked: false,
+    })
+  })
+
+  it('starts a turn on an idle subagent with what is sent', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${sub}/messages`] = { body: { turnId: 'c1' } }
+    const open = await shown(host)
+    expect(await send(open, 'Now check the tests')).toBe(true)
+    expect(host.posts(`${sub}/messages`)[0]?.body).toEqual({
+      text: 'Now check the tests',
+    })
+    expect(host.posts('/api/code/machines/m1/sessions/s1/messages')).toEqual([])
+    expect(open.onSent).toHaveBeenCalled()
+    expect(view(open).running).toBe(true)
+    expect(view(open).composer.hint).toBe(en.switcher.steerHint)
+  })
+
+  it('hands a running subagent what is sent as direction', async () => {
+    const host = hostApi()
+    host.state.subagent = subagentDetail({
+      status: 'running',
+      startedAt: '2026-11-13T10:00:00Z',
+    })
+    host.state.routes[`POST ${sub}/direction`] = { body: { delivered: true } }
+    const open = await shown(host)
+    expect(await send(open, 'Skip the vendored code')).toBe(true)
+    expect(host.posts(`${sub}/direction`)[0]?.body).toEqual({
+      text: 'Skip the vendored code',
+    })
+    expect(host.posts(`${sub}/messages`)).toEqual([])
+  })
+
+  it('never runs a direction twice when no answer came back', async () => {
+    const host = hostApi()
+    host.state.subagent = subagentDetail({
+      status: 'running',
+      startedAt: '2026-11-13T10:00:00Z',
+    })
+    host.state.routes[`POST ${sub}/direction`] = {
+      status: 504,
+      body: { code: 'upstream_no_answer' },
+    }
+    const open = await shown(host)
+    expect(await send(open, 'Skip the vendored code')).toBe(false)
+    expect(host.posts(`${sub}/messages`)).toEqual([])
+    expect(view(open).notice).toBe(en.detail.steerUncertain)
+  })
+
+  it('says why the subagent refused a message', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${sub}/messages`] = {
+      status: 409,
+      body: { code: 'agents_subagent_gone' },
+    }
+    const open = await shown(host)
+    expect(await send(open, 'hello')).toBe(false)
+    expect(view(open).notice).toBe('refused: agents_subagent_gone')
+    expect(open.onSent).not.toHaveBeenCalled()
+    act(() => view(open).dismissNotice())
+    expect(view(open).notice).toBeNull()
+  })
+
+  it('leaves commands and ! to the main conversation', async () => {
+    const host = hostApi()
+    const open = await shown(host)
+    const before = host.calls.filter(c => c.method === 'POST').length
+    expect(await send(open, '/clear')).toBe(false)
+    expect(await send(open, '!ls')).toBe(false)
+    expect(host.calls.filter(c => c.method === 'POST')).toHaveLength(before)
+    expect(view(open).notice).toBe(en.switcher.commandsOnMain)
+  })
+
+  it('stops the subagent in view, not the session, and lets go when the machine gives no answer', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${sub}/stop`] = () => {
+      throw new TypeError('Failed to fetch')
+    }
+    const open = await shown(host)
+    await act(() => view(open).turn.stop())
+    expect(host.posts(`${sub}/stop`)).toHaveLength(1)
+    expect(host.posts('/api/code/machines/m1/sessions/s1/stop')).toEqual([])
+    expect(view(open).turn.stopping).toBe(false)
+    expect(view(open).notice).toBe('refused: TypeError: Failed to fetch')
+  })
+
+  it('reads its history again when the feed says its task moved on', async () => {
+    const host = hostApi()
+    await shown(host)
+    const reads = () =>
+      host.calls.filter(c => c.method === 'GET' && c.path === sub).length
+    const before = reads()
+    frames({
+      seq: 6,
+      type: 'subagent_action',
+      id: 'task-1',
+      content: 'ReadFile',
+    })
+    await waitFor(() => expect(reads()).toBe(before + 1))
+  })
+
+  it('answers its approval, locking the composer until then', async () => {
+    const host = hostApi()
+    const open = await shown(host)
+    frames({
+      seq: 6,
+      type: 'approval_request',
+      approval: {
+        id: 'ap-1',
+        kind: 'confirm',
+        createdAt: '2026-11-13T10:00:00Z',
+        subagentId: 'task-1',
+      },
+    })
+    expect(view(open).composer).toMatchObject({
+      locked: true,
+      placeholder: en.detail.composerAwaiting,
+    })
+    await act(() =>
+      view(open).answerApproval('ap-1', { kind: 'confirm', allowed: true })
+    )
+    expect(
+      host.posts('/api/code/machines/m1/sessions/s1/approvals/ap-1')
+    ).toHaveLength(1)
+    expect(view(open).composer.locked).toBe(false)
+  })
+
+  it('locks its composer with the session’s when nothing can reach the session', async () => {
+    const host = hostApi()
+    host.state.machine = machine({ status: 'unreachable' })
+    const open = openSubagent(host)
+    await waitFor(() => expect(view(open).transcript).not.toBeNull())
+    expect(view(open).composer).toMatchObject({
+      locked: true,
+      disabled: true,
+      placeholder:
+        'Workstation is unreachable, so messages cannot be delivered',
+    })
+    expect(view(open).turn.running).toBe(false)
+    act(() => lastSocket().open())
+    expect(view(open).composer.locked).toBe(false)
+  })
+})

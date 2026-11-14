@@ -1,0 +1,482 @@
+// @vitest-environment jsdom
+import { act, renderHook, waitFor } from '@testing-library/react'
+import en from '../locales/en/agents.json'
+import { heldAnswers } from '../test/fakeApi'
+import { FakeSocket, lastSocket } from '../test/fakeSocket'
+import {
+  detail,
+  frames,
+  hostApi,
+  machine,
+  openSession,
+  opened,
+  png,
+  session,
+} from '../test/sessionHost'
+import { promptHistory, useCommandOutputs } from './useComposer'
+
+const messages = '/api/code/machines/m1/sessions/s1/messages'
+const direction = '/api/code/machines/m1/sessions/s1/direction'
+const shell = '/api/code/machines/m1/sessions/s1/shell'
+const commands = '/api/code/machines/m1/sessions/s1/commands'
+const archive = '/api/code/machines/m1/sessions/s1/archive'
+const stop = '/api/code/machines/m1/sessions/s1/stop'
+
+type Open = ReturnType<typeof openSession>
+
+async function send(open: Open, text: string) {
+  let accepted: boolean | undefined
+  await act(async () => {
+    accepted = await open.hook.result.current.composer.send(text)
+  })
+  return accepted
+}
+
+const composer = (open: Open) => open.hook.result.current.composer
+const notice = (open: Open) =>
+  open.hook.result.current.conversation.notice?.text
+
+/** A turn the feed says has started, so typed text steers it. */
+function turnRuns() {
+  frames({ seq: 1, type: 'turn_start', turnId: 't0' })
+}
+
+describe('promptHistory', () => {
+  it('keeps each person apart', () => {
+    expect(promptHistory('carol').name).not.toBe(promptHistory('alice').name)
+  })
+
+  it.each([
+    ['/auth', true],
+    ['/auth sk-secret', true],
+    ['/auth\tsk-secret', true],
+    ['/authors of this file', false],
+    ['tell me about /auth', false],
+    ['/review', false],
+  ])('skip(%j) is %s', (text, skipped) => {
+    expect(promptHistory('carol').skip?.(text)).toBe(skipped)
+  })
+})
+
+describe('useCommandOutputs', () => {
+  it('keeps each output until it is dismissed or the conversation moves on', () => {
+    const { result } = renderHook(() => useCommandOutputs())
+    act(() => result.current.add('/status', 'Model: gpt'))
+    act(() => result.current.add('/cost', '$0.10'))
+    expect(result.current.outputs.map(o => o.command)).toEqual([
+      '/status',
+      '/cost',
+    ])
+    act(() => result.current.dismiss(result.current.outputs[0]?.id ?? 0))
+    expect(result.current.outputs.map(o => o.command)).toEqual(['/cost'])
+    act(() => result.current.clear())
+    expect(result.current.outputs).toEqual([])
+  })
+})
+
+describe('usePwCodeComposer sending what was typed', () => {
+  it('sends a message with the images waiting to go with it', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${messages}`] = { body: { turnId: 't1' } }
+    host.state.routes['POST /api/code/machines/m1/sessions/s1/images'] = {
+      body: { path: '/cache/s1/image-1.png' },
+    }
+    const open = await opened(openSession(host))
+    act(() => open.hook.result.current.images.add([png()]))
+    await waitFor(() =>
+      expect(open.hook.result.current.images.images[0]?.saved).toBe(true)
+    )
+
+    expect(await send(open, 'compare these')).toBe(true)
+    expect(host.posts(messages)[0]?.body).toEqual({
+      text: 'compare these [Image #1]',
+      images: [
+        {
+          placeholder: '[Image #1]',
+          path: '/cache/s1/image-1.png',
+          mime: 'image/png',
+        },
+      ],
+    })
+    expect(open.hook.result.current.images.images).toEqual([])
+    expect(
+      open.hook.result.current.conversation.messages.map(m => m.content)
+    ).toEqual(['compare these [Image #1]'])
+  })
+
+  it('hands back a message the session refused, with its images, and says why', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${messages}`] = {
+      status: 403,
+      body: { code: 'forbidden' },
+    }
+    host.state.routes['POST /api/code/machines/m1/sessions/s1/images'] = {
+      body: { path: '/cache/s1/image-1.png' },
+    }
+    const open = await opened(openSession(host))
+    act(() => open.hook.result.current.images.add([png()]))
+    await waitFor(() =>
+      expect(open.hook.result.current.images.images[0]?.saved).toBe(true)
+    )
+
+    expect(await send(open, 'hello')).toBe(false)
+    expect(notice(open)).toBe('refused: forbidden')
+    expect(
+      open.hook.result.current.images.images.map(i => i.placeholder)
+    ).toEqual(['[Image #1]'])
+  })
+
+  it('takes back word that the machine cannot be reached once a message gets through', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${messages}`] = {
+      status: 502,
+      body: { code: 'agents_unreachable' },
+    }
+    const open = await opened(openSession(host))
+    expect(await send(open, 'yes')).toBe(false)
+    expect(open.hook.result.current.conversation.notice).toMatchObject({
+      text: 'refused: agents_unreachable',
+      unreachable: true,
+    })
+
+    host.state.routes[`POST ${messages}`] = { body: { turnId: 't1' } }
+    expect(await send(open, 'yes')).toBe(true)
+    expect(open.hook.result.current.conversation.notice).toBeNull()
+  })
+
+  it.each([
+    ['takes back', 'agents_unreachable', null],
+    ['keeps', 'agents_session_busy', 'refused: agents_session_busy'],
+  ])(
+    '%s a refusal like %s once the feed reconnects',
+    async (_case, code, kept) => {
+      const host = hostApi()
+      host.state.routes[`POST ${messages}`] = { status: 502, body: { code } }
+      const open = await opened(openSession(host))
+      expect(await send(open, 'yes')).toBe(false)
+      act(() => lastSocket().close())
+      expect(notice(open)).toBe(`refused: ${code}`)
+
+      await waitFor(() => expect(FakeSocket.all).toHaveLength(2), {
+        timeout: 2000,
+      })
+      act(() => lastSocket().open())
+      expect(notice(open) ?? null).toBe(kept)
+    }
+  )
+
+  it('hands the running turn what is typed as direction', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${direction}`] = { body: { delivered: true } }
+    const open = await opened(openSession(host))
+    turnRuns()
+    expect(await send(open, 'also the docs')).toBe(true)
+    expect(host.posts(direction)[0]?.body).toEqual({
+      text: 'also the docs',
+      images: [],
+    })
+    expect(host.posts(messages)).toHaveLength(0)
+  })
+
+  it('never runs a direction twice when no answer came back', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${direction}`] = {
+      status: 504,
+      body: { code: 'upstream_no_answer' },
+    }
+    const open = await opened(openSession(host))
+    turnRuns()
+    expect(await send(open, 'also the docs')).toBe(false)
+    expect(host.posts(messages)).toHaveLength(0)
+    expect(notice(open)).toBe(en.detail.steerUncertain)
+  })
+
+  it('runs a ! command on the machine, locking the composer until it ends', async () => {
+    const host = hostApi()
+    const held = heldAnswers()
+    host.state.routes[`POST ${shell}`] = held.answer
+    const open = await opened(openSession(host))
+    let sent: Promise<boolean> = Promise.resolve(false)
+    act(() => {
+      sent = composer(open).send('!ls')
+    })
+    await waitFor(() => expect(held.held).toHaveLength(1))
+    expect(composer(open).shellRun).toBe('ls')
+    expect(composer(open).composer).toMatchObject({
+      locked: true,
+      placeholder: en.detail.composerShellRunning,
+      hint: 'Running ! ls on the machine…',
+    })
+
+    await act(async () => {
+      held.release({ body: { output: 'a.txt' } })
+      await sent
+    })
+    expect(await sent).toBe(true)
+    expect(host.posts(shell)[0]?.body).toEqual({ command: 'ls' })
+    expect(host.posts(messages)).toHaveLength(0)
+    expect(composer(open).composer.locked).toBe(false)
+    expect(
+      open.hook.result.current.conversation.messages.at(-1)?.parts?.[0]
+    ).toMatchObject({ kind: 'notice', text: '! ls' })
+  })
+
+  it('says why the model did not react to a ! command', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${shell}`] = {
+      body: { output: 'a.txt', stop: 'policy' },
+    }
+    const open = await opened(openSession(host))
+    expect(await send(open, '!ls')).toBe(true)
+    expect(notice(open)).toBe('A hook stopped the agent from reacting: policy')
+  })
+
+  it('hands back a ! command while a turn runs, without asking the machine', async () => {
+    const host = hostApi()
+    const open = await opened(openSession(host))
+    turnRuns()
+    expect(await send(open, '!ls')).toBe(false)
+    expect(host.posts(shell)).toHaveLength(0)
+    expect(notice(open)).toBe(en.detail.shellWhileRunning)
+  })
+
+  it('shows what a command printed until the conversation moves on', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${commands}`] = { body: { output: 'Model: gpt' } }
+    host.state.routes[`POST ${messages}`] = { body: { turnId: 't1' } }
+    const open = await opened(openSession(host))
+    expect(await send(open, ' /status ')).toBe(true)
+    expect(composer(open).outputs).toMatchObject([
+      { command: '/status', text: 'Model: gpt' },
+    ])
+    expect(host.posts(messages)).toHaveLength(0)
+
+    expect(await send(open, 'thanks')).toBe(true)
+    expect(composer(open).outputs).toEqual([])
+  })
+
+  it('leaves a command the host acts on to it, sending nothing', async () => {
+    const host = hostApi()
+    const opens: string[] = []
+    const open = await opened(
+      openSession(host, {
+        handleLocally: typed => {
+          if (typed === '/model') {
+            opens.push(typed)
+            return true
+          }
+          return false
+        },
+      })
+    )
+    const before = host.calls.length
+    expect(await send(open, '/model')).toBe(true)
+    expect(opens).toEqual(['/model'])
+    expect(host.calls).toHaveLength(before)
+  })
+
+  it('leaves the composer open after a ! command the host takes', async () => {
+    const host = hostApi()
+    const open = await opened(
+      openSession(host, { handleLocally: typed => typed.startsWith('!') })
+    )
+    expect(await send(open, '!ls')).toBe(true)
+    expect(host.posts(shell)).toHaveLength(0)
+    expect(composer(open).shellRun).toBeNull()
+    expect(composer(open).composer.locked).toBe(false)
+  })
+
+  it('shows the session a /clear started', async () => {
+    const host = hostApi()
+    host.state.routes['POST /api/code/machines/m1/sessions/s1/clear'] = {
+      body: { id: 's2' },
+    }
+    const open = await opened(openSession(host))
+    expect(await send(open, '/clear')).toBe(true)
+    expect(open.onCleared).toHaveBeenCalledWith('s2')
+    expect(open.notify).not.toHaveBeenCalled()
+  })
+
+  it('hands back a command when the palette cannot load', async () => {
+    const host = hostApi()
+    host.state.routes['GET /api/code/machines/m1/sessions/s1/palette'] = () => {
+      throw new TypeError('Failed to fetch')
+    }
+    const open = await opened(openSession(host))
+    expect(await send(open, '/review this')).toBe(false)
+    expect(notice(open)).toBe('refused: TypeError: Failed to fetch')
+    expect(host.posts(messages)).toHaveLength(0)
+  })
+})
+
+describe('usePwCodeComposer /archive', () => {
+  it('archives an idle session and leaves it, saying so', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${archive}`] = { body: {} }
+    const open = await opened(openSession(host))
+    expect(await send(open, '/archive')).toBe(true)
+    expect(open.notify).toHaveBeenCalledWith(
+      'Archived “Fix the tests”. Restore it from the Archived group to use it again.'
+    )
+    expect(open.onArchived).toHaveBeenCalled()
+  })
+
+  it('waits for the running turn on a machine that can', async () => {
+    const host = hostApi()
+    host.state.machine = machine({ archiveAfterTurn: true })
+    host.state.routes[`POST ${archive}`] = { body: { deferred: true } }
+    const open = await opened(openSession(host))
+    turnRuns()
+    expect(await send(open, '/archive')).toBe(true)
+    expect(host.posts(archive)[0]?.body).toEqual({ afterTurn: true })
+    expect(open.onArchived).not.toHaveBeenCalled()
+  })
+
+  it('asks for the turn to end first on a machine that would stop it', async () => {
+    const host = hostApi()
+    const open = await opened(openSession(host))
+    turnRuns()
+    expect(await send(open, '/archive')).toBe(false)
+    expect(host.posts(archive)).toHaveLength(0)
+    expect(notice(open)).toBe(en.detail.archiveWhileRunning)
+  })
+})
+
+describe('usePwCodeComposer stopping a turn', () => {
+  it('is offered as soon as a message is sent, and waits for the machine to take it', async () => {
+    const host = hostApi()
+    const held = heldAnswers()
+    host.state.routes[`POST ${messages}`] = held.answer
+    const open = await opened(openSession(host))
+    expect(composer(open).turn.running).toBe(false)
+    let sent: Promise<boolean> = Promise.resolve(false)
+    act(() => {
+      sent = composer(open).send('hello')
+    })
+    await waitFor(() => expect(held.held).toHaveLength(1))
+    expect(composer(open).turn.running).toBe(true)
+
+    act(() => {
+      void composer(open).turn.stop()
+    })
+    expect(composer(open).turn.stopping).toBe(true)
+    await act(async () => {})
+    expect(host.posts(stop)).toHaveLength(0)
+
+    await act(async () => {
+      held.release({ body: { turnId: 't1' } })
+      await sent
+    })
+    await waitFor(() => expect(host.posts(stop)).toHaveLength(1))
+    await waitFor(() => expect(composer(open).turn.stopping).toBe(false))
+  })
+})
+
+describe('usePwCodeComposer and how the session stands', () => {
+  it('locks the composer while the machine cannot be reached, until its feed opens', async () => {
+    const host = hostApi()
+    host.state.machine = machine({ status: 'unreachable' })
+    const open = openSession(host)
+    await waitFor(() =>
+      expect(open.hook.result.current.conversation.transcript).not.toBeNull()
+    )
+    expect(composer(open)).toMatchObject({
+      unreachable: true,
+      endNote:
+        'End of transcript. This is the last state read from Workstation.',
+      composer: {
+        locked: true,
+        disabled: true,
+        placeholder:
+          'Workstation is unreachable, so messages cannot be delivered',
+        hint: 'Read-only, last read 5m',
+      },
+    })
+    expect(composer(open).sessionLock).not.toBeNull()
+
+    act(() => lastSocket().open())
+    expect(composer(open)).toMatchObject({
+      unreachable: false,
+      endNote: undefined,
+      composer: { locked: false, placeholder: en.detail.composerPlaceholder },
+      sessionLock: null,
+    })
+  })
+
+  it('reads as reconnecting once the feed drops from a machine still listed', async () => {
+    const host = hostApi()
+    const open = await opened(openSession(host))
+    expect(composer(open).reconnecting).toBe(false)
+    expect(composer(open).idle).toBe(true)
+    act(() => lastSocket().close())
+    expect(composer(open).reconnecting).toBe(true)
+    expect(composer(open).idle).toBe(false)
+  })
+
+  it('locks an archived session', async () => {
+    const host = hostApi()
+    host.state.sessions = [session({ archivedAt: '2026-11-12T11:00:00Z' })]
+    const open = await opened(openSession(host))
+    await waitFor(() => expect(composer(open).archived).toBe(true))
+    expect(composer(open).composer).toMatchObject({
+      locked: true,
+      placeholder: en.detail.composerArchived,
+    })
+    expect(composer(open).sessionLock).not.toBeNull()
+    expect(composer(open).idle).toBe(false)
+  })
+
+  it('locks a session running in pw code elsewhere', async () => {
+    const host = hostApi()
+    host.state.detail = detail({
+      status: 'live_elsewhere',
+      liveHost: 'login2',
+    })
+    const open = openSession(host)
+    await waitFor(() => expect(composer(open).status).toBe('live_elsewhere'))
+    expect(composer(open).composer).toMatchObject({
+      locked: true,
+      placeholder: 'Running in pw code on login2',
+    })
+    expect(composer(open).sessionLock).not.toBeNull()
+  })
+
+  it('locks the composer while an approval waits, and runs the turn', async () => {
+    const host = hostApi()
+    const open = await opened(openSession(host))
+    frames({
+      seq: 1,
+      type: 'approval_request',
+      approval: {
+        id: 'ap-1',
+        kind: 'confirm',
+        createdAt: '2026-11-13T10:00:00Z',
+      },
+    })
+    expect(composer(open)).toMatchObject({
+      status: 'awaiting_approval',
+      approvals: [{ kind: 'confirm' }],
+      composer: { locked: true, placeholder: en.detail.composerAwaiting },
+      sessionLock: null,
+    })
+  })
+
+  it('reads as working while a turn runs, and idle once it ends', async () => {
+    const host = hostApi()
+    const open = await opened(openSession(host))
+    turnRuns()
+    expect(composer(open)).toMatchObject({
+      status: 'running',
+      working: true,
+      idle: false,
+      turn: { running: true },
+    })
+    frames({ seq: 2, type: 'done', turnId: 't0' })
+    expect(composer(open)).toMatchObject({
+      status: 'idle',
+      working: false,
+      idle: true,
+      turn: { running: false },
+    })
+  })
+})

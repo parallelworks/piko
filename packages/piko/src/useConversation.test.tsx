@@ -1,0 +1,334 @@
+// @vitest-environment jsdom
+import { act, waitFor } from '@testing-library/react'
+import {
+  detail,
+  frames,
+  hostApi,
+  machine,
+  openSession,
+  opened,
+  session,
+} from '../test/sessionHost'
+import { transcriptMessages } from './useConversation'
+import { initialTranscript } from './transcript'
+
+type Open = ReturnType<typeof openSession>
+
+const conversation = (open: Open) => open.hook.result.current.conversation
+const subagents = '/api/code/machines/m1/sessions/s1/subagents'
+
+describe('transcriptMessages', () => {
+  it('draws the streaming message after those held, then those waiting', () => {
+    const state = initialTranscript(
+      { status: 'idle', history: [{ kind: 'user', text: 'hello' }] },
+      {}
+    )
+    const streaming = { id: 'live', role: 'assistant' as const, content: '' }
+    const queued = { id: 'q1', role: 'user' as const, content: 'next' }
+    const {
+      messages,
+      queued: waiting,
+      all,
+    } = transcriptMessages({
+      ...state,
+      streaming,
+      queued: [queued],
+    })
+    expect(messages.map(m => m.content)).toEqual(['hello'])
+    expect(waiting).toEqual([queued])
+    expect(all.map(m => m.id)).toEqual([messages[0]?.id, 'live', 'q1'])
+    expect(transcriptMessages(null)).toEqual({
+      messages: [],
+      queued: [],
+      all: [],
+    })
+  })
+})
+
+describe('usePwCodeConversation', () => {
+  it('shows what the feed streams in the transcript', async () => {
+    const open = await opened(openSession(hostApi()))
+    frames(
+      { seq: 1, type: 'user_message', content: 'hi', turnId: 't1' },
+      { seq: 2, type: 'chunk', content: 'Hello', turnId: 't1' }
+    )
+    expect(conversation(open).messages.map(m => m.content)).toEqual(['hi'])
+    expect(conversation(open).transcript?.streaming?.parts).toMatchObject([
+      { kind: 'text', text: 'Hello' },
+    ])
+    expect(conversation(open).all).toHaveLength(2)
+    expect(conversation(open).cursor()).toBe(2)
+  })
+
+  it("keeps the state a frame says, and puts the session's new name in the listing", async () => {
+    const host = hostApi()
+    host.state.detail = detail({ addDirs: [{ path: '/data/shared' }] })
+    const open = await opened(openSession(host))
+    expect(conversation(open).addDirs).toEqual([{ path: '/data/shared' }])
+
+    frames({
+      seq: 1,
+      type: 'state',
+      state: { model: 'm', name: 'Renamed', autoName: '' },
+    })
+    expect(conversation(open).liveState?.model).toBe('m')
+    expect(conversation(open).session?.name).toBe('Renamed')
+    // A state frame without directories has none.
+    expect(conversation(open).addDirs).toBeUndefined()
+  })
+
+  it('shows the session a clear elsewhere started, saying so', async () => {
+    const open = await opened(openSession(hostApi()))
+    frames({ seq: 1, type: 'cleared', newId: 's2' })
+    expect(open.notify).toHaveBeenCalledWith(
+      'The session was cleared; showing the new session.'
+    )
+    expect(open.onCleared).toHaveBeenCalledWith('s2')
+  })
+
+  it('says what the machine notices, until it is dismissed', async () => {
+    const open = await opened(openSession(hostApi()))
+    frames({ seq: 0, type: 'warning', content: 'Disk is nearly full' })
+    expect(conversation(open).notice).toEqual({
+      text: 'Disk is nearly full',
+      warn: true,
+    })
+    act(() => conversation(open).dismissNotice())
+    expect(conversation(open).notice).toBeNull()
+  })
+
+  it('reads the session again when the feed says its history changed', async () => {
+    const host = hostApi()
+    await opened(openSession(host))
+    const reads = () =>
+      host.calls.filter(c => c.path === '/api/code/machines/m1/sessions/s1')
+        .length
+    const before = reads()
+    frames({ seq: 1, type: 'history_changed' })
+    await waitFor(() => expect(reads()).toBe(before + 1))
+  })
+
+  it('shows the copy a shared store now lists in its place', async () => {
+    const host = hostApi()
+    host.state.machine = machine({ storeId: 'store' })
+    host.state.others = [machine({ id: 'm2', storeId: 'store' })]
+    host.state.sessions = [session({ machineId: 'm2' })]
+    const open = openSession(host)
+    await waitFor(() =>
+      expect(open.onMoved).toHaveBeenCalledWith(
+        expect.objectContaining({ machineId: 'm2', id: 's1' })
+      )
+    )
+  })
+})
+
+describe('usePwCodeConversation approvals', () => {
+  const approval = {
+    seq: 1,
+    type: 'approval_request',
+    approval: {
+      id: 'ap-1',
+      kind: 'confirm',
+      createdAt: '2026-11-13T10:00:00Z',
+    },
+  }
+  const answered = '/api/code/machines/m1/sessions/s1/approvals/ap-1'
+
+  it('answers an approval and stops waiting on it', async () => {
+    const host = hostApi()
+    const open = await opened(openSession(host))
+    frames(approval)
+    expect(open.hook.result.current.composer.status).toBe('awaiting_approval')
+
+    await act(() =>
+      conversation(open).answerApproval('ap-1', {
+        kind: 'confirm',
+        allowed: true,
+      })
+    )
+    expect(host.posts(answered)).toHaveLength(1)
+    expect(open.hook.result.current.composer.status).not.toBe(
+      'awaiting_approval'
+    )
+  })
+
+  it('says why the machine refused an answer, and keeps waiting', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${answered}`] = {
+      status: 409,
+      body: { code: 'agents_approval_gone' },
+    }
+    const open = await opened(openSession(host))
+    frames(approval)
+    await act(() =>
+      conversation(open).answerApproval('ap-1', {
+        kind: 'confirm',
+        allowed: true,
+      })
+    )
+    expect(conversation(open).notice?.text).toBe(
+      'refused: agents_approval_gone'
+    )
+    expect(open.hook.result.current.composer.status).toBe('awaiting_approval')
+  })
+})
+
+describe('usePwCodeConversation queued messages', () => {
+  const withdraw = '/api/code/machines/m1/sessions/s1/queued/t2'
+
+  async function queueOne(host: ReturnType<typeof hostApi>) {
+    host.state.routes['POST /api/code/machines/m1/sessions/s1/messages'] = {
+      body: { turnId: 't2', queued: true },
+    }
+    const open = await opened(openSession(host))
+    frames({ seq: 1, type: 'turn_start', turnId: 't1' })
+    await act(async () => {
+      await conversation(open).deliver('after this', { steer: false })
+    })
+    const [queued] = conversation(open).queued
+    return { open, id: queued?.id ?? '' }
+  }
+
+  it('waits for the reply, and can be taken back', async () => {
+    const host = hostApi()
+    const { open, id } = await queueOne(host)
+    expect(conversation(open).queueDelivery(id)).toBe('afterReply')
+    expect(conversation(open).canRemoveQueued(id)).toBe(true)
+
+    await act(() => conversation(open).removeQueued(id))
+    expect(
+      host.calls.filter(c => c.method === 'DELETE' && c.path === withdraw)
+    ).toHaveLength(1)
+    expect(conversation(open).queued).toEqual([])
+  })
+
+  it('says why it could not be taken back', async () => {
+    const host = hostApi()
+    host.state.routes[`DELETE ${withdraw}`] = {
+      status: 409,
+      body: { code: 'agents_turn_started' },
+    }
+    const { open, id } = await queueOne(host)
+    await act(() => conversation(open).removeQueued(id))
+    expect(conversation(open).notice?.text).toBe('refused: agents_turn_started')
+  })
+
+  it('goes into the running turn when it was steered', async () => {
+    const host = hostApi()
+    host.state.routes['POST /api/code/machines/m1/sessions/s1/direction'] = {
+      body: { delivered: true },
+    }
+    const open = await opened(openSession(host))
+    frames({ seq: 1, type: 'turn_start', turnId: 't1' })
+    await act(async () => {
+      await conversation(open).deliver('also this', {})
+    })
+    const [steered] = conversation(open).queued
+    expect(conversation(open).queueDelivery(steered?.id ?? '')).toBe('nextStep')
+  })
+})
+
+describe('usePwCodeConversation and its subagents', () => {
+  it('hands every frame to a subagent view until it leaves', async () => {
+    const open = await opened(openSession(hostApi()))
+    const seen: number[] = []
+    let leave = () => {}
+    act(() => {
+      leave = conversation(open).subscribe(ev => seen.push(ev.seq))
+    })
+    frames({ seq: 1, type: 'chunk', content: 'x', id: 'task-1' })
+    leave()
+    frames({ seq: 2, type: 'chunk', content: 'y', id: 'task-1' })
+    expect(seen).toEqual([1])
+  })
+
+  it('asks for them again when the feed says one started, or at the first frame of a turn prompted on one', async () => {
+    const host = hostApi()
+    await opened(openSession(host))
+    const reads = () =>
+      host.calls.filter(c => c.method === 'GET' && c.path === subagents).length
+    await waitFor(() => expect(reads()).toBe(1))
+    frames({ seq: 1, type: 'subagent_start', id: 'task-2' })
+    await waitFor(() => expect(reads()).toBe(2))
+
+    await new Promise(resolve => setTimeout(resolve, 1100))
+    frames(
+      { seq: 2, type: 'chunk', id: 'task-1', turnId: 'c9', content: 'x' },
+      { seq: 3, type: 'chunk', id: 'task-1', turnId: 'c9', content: 'y' }
+    )
+    await waitFor(() => expect(reads()).toBe(3))
+    await new Promise(resolve => setTimeout(resolve, 1100))
+    expect(reads()).toBe(3)
+  })
+
+  it('reads none while the session runs in pw code elsewhere', async () => {
+    const host = hostApi()
+    host.state.detail = detail({ status: 'live_elsewhere' })
+    const open = openSession(host)
+    await waitFor(() => expect(conversation(open).detail).toBeDefined())
+    expect(host.calls.some(c => c.path === subagents)).toBe(false)
+  })
+
+  it('reads the main conversation as running from its turn’s start to its end', async () => {
+    const open = await opened(openSession(hostApi()))
+    expect(conversation(open).mainState).toBe('idle')
+    frames({ seq: 1, type: 'turn_start', turnId: 't1' })
+    expect(conversation(open).mainState).toBe('running')
+    frames(
+      { seq: 2, type: 'chunk', id: 'task-1', content: 'x' },
+      { seq: 3, type: 'done', id: 'task-1' },
+      { seq: 4, type: 'error', content: 'ambient' }
+    )
+    expect(conversation(open).mainState).toBe('running')
+    frames({ seq: 5, type: 'done', turnId: 't1' })
+    expect(conversation(open).mainState).toBe('idle')
+  })
+
+  it('takes the detail’s word on the main conversation after a gap in the feed', async () => {
+    const open = await opened(openSession(hostApi()))
+    frames({ seq: 1, type: 'turn_start', turnId: 't1' })
+    frames({ seq: 9, type: 'replay_truncated' })
+    expect(conversation(open).mainState).toBe('idle')
+  })
+
+  it('reads the main conversation as idle while only a subagent waits on an approval', async () => {
+    const open = await opened(openSession(hostApi()))
+    frames({
+      seq: 1,
+      type: 'approval_request',
+      approval: {
+        id: 'ap-1',
+        kind: 'confirm',
+        createdAt: '2026-11-13T10:00:00Z',
+        agent: 'Map ingress routes',
+        subagentId: 'task-1',
+      },
+    })
+    expect(conversation(open).mainState).toBe('idle')
+    frames({
+      seq: 2,
+      type: 'approval_request',
+      approval: {
+        id: 'ap-2',
+        kind: 'confirm',
+        createdAt: '2026-11-13T10:00:00Z',
+      },
+    })
+    expect(conversation(open).mainState).toBe('approval')
+  })
+
+  it('stops one subagent or all of them, saying why the machine refused', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${subagents}/stop-all`] = {
+      status: 409,
+      body: { code: 'agents_session_busy' },
+    }
+    const open = await opened(openSession(host))
+    await act(() => conversation(open).stopSubagent('task-1'))
+    expect(host.posts(`${subagents}/task-1/stop`)).toHaveLength(1)
+    expect(conversation(open).notice).toBeNull()
+
+    await act(() => conversation(open).stopAllSubagents())
+    expect(conversation(open).notice?.text).toBe('refused: agents_session_busy')
+  })
+})
