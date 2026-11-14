@@ -2398,6 +2398,11 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 				if a.continueAfterStopHook(ctx, emit, result.Content) {
 					continue
 				}
+				if a.nudgeOpenTodos() {
+					// The model may settle its list and end silently; that is not an empty turn.
+					emptyNudgeSent = true
+					continue
+				}
 			}
 			a.compactAndSave(ctx, emit)
 			return contentText(assistantMsg.Content), nil

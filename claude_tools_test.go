@@ -253,7 +253,8 @@ func TestClaudeTodoReminderReachesTheRunningProcess(t *testing.T) {
 	t.Setenv("PW_CLAUDE_BATCH_CONTEXT_LOG", batchContext)
 	t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"GlobSearch","input":{"pattern":"*.go"}}]`)
 	// Nine responses since the plan, so the turn's tool batch is the tenth.
-	history := slices.Concat([]parallelworks.ChatMessage{{Role: "user", Content: "fix the parser"}}, todoStep("plan", "TodoWrite", reminderPlan), searchSteps(8), []parallelworks.ChatMessage{{Role: "assistant", Content: "paused"}})
+	// Already nudged about the open plan at a stop, so the turn's end restarts nothing.
+	history := slices.Concat([]parallelworks.ChatMessage{{Role: "user", Content: "fix the parser"}}, todoStep("plan", "TodoWrite", reminderPlan), searchSteps(8), []parallelworks.ChatMessage{{Role: "assistant", Content: "paused"}, openTodoNudgeStub()})
 	a.SetMessages(append(a.snapshotMessages(), history...), nil)
 	_, err := a.RunTurn(t.Context(), "keep going")
 	require.NoError(t, err)
@@ -270,6 +271,26 @@ func TestClaudeTodoReminderReachesTheRunningProcess(t *testing.T) {
 	log := readClaudeExchangeLog(t, exchanges)
 	require.Len(t, log, 2)
 	require.NotEmpty(t, log[1].Resume, "recording the reminder broke resuming the Claude Code session")
+}
+
+func TestClaudeOpenTodosAtStopGetOneFollowUp(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	exchanges := filepath.Join(t.TempDir(), "exchanges.jsonl")
+	t.Setenv("PW_CLAUDE_EXCHANGE_LOG", exchanges)
+	history := slices.Concat([]parallelworks.ChatMessage{{Role: "user", Content: "fix the parser"}}, todoStep("plan", "TodoWrite", reminderPlan), []parallelworks.ChatMessage{{Role: "assistant", Content: "paused"}})
+	a.SetMessages(append(a.snapshotMessages(), history...), nil)
+	nudges := func() int {
+		return len(slices.DeleteFunc(a.snapshotMessages(), func(m parallelworks.ChatMessage) bool { return m.AdditionalProperties[todoOpenAtStopProperty] != true }))
+	}
+
+	_, err := a.RunTurn(t.Context(), "keep going")
+	require.NoError(t, err)
+	require.Equal(t, 1, nudges())
+	require.Len(t, readClaudeExchangeLog(t, exchanges), 2, "the open plan should earn exactly one follow-up request")
+
+	_, err = a.RunTurn(t.Context(), "next")
+	require.NoError(t, err)
+	require.Equal(t, 1, nudges(), "an unchanged plan was nudged again")
 }
 
 func TestClaudeDaemonToolsPreserveHistoryAndCheckpoints(t *testing.T) {

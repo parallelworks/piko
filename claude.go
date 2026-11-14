@@ -952,7 +952,9 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 				mu.Lock()
 				text := strings.Join(assistantTextParts, "")
 				mu.Unlock()
-				a.continueAfterStopHook(boundaryCtx, emit, text)
+				if !a.continueAfterStopHook(boundaryCtx, emit, text) {
+					a.nudgeOpenTodos()
+				}
 				again = a.MessageCount() > before
 				if replaced, _ := compaction.maybe(boundaryCtx, a, 0, false, emit); replaced {
 					contextChanged = true
