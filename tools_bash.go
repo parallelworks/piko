@@ -191,9 +191,13 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		}
 
 		destructive := validation.Risk == permissions.BashRiskDestructive && !bypass
-		configReason := ""
+		configReason, repositoryReason := "", ""
 		if !destructive {
 			configReason = protectedConfigWrite(t.engine, validation, args.Command, t.workspace, workdir)
+		}
+		if !destructive && configReason == "" {
+			// Inspections included: git log runs what its repository's config names.
+			repositoryReason = unprotectedRepositoryUse(t.engine, args.Command, args.Env, t.workspace, workdir)
 		}
 		switch {
 		case destructive:
@@ -201,6 +205,8 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		// Ahead of the case an allow rule can lift.
 		case configReason != "":
 			needConfirm, reason = true, configReason
+		case repositoryReason != "":
+			needConfirm, reason = true, repositoryReason
 		case outsideWorkspace != nil && !bypass:
 			needConfirm, reason = true, "command runs outside the workspace"
 		case len(args.Env) > 0 && !bypass:

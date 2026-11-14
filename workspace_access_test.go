@@ -555,6 +555,45 @@ func TestRepositoryMetadataIsProtected(t *testing.T) {
 	}
 }
 
+// As in Claude Code, any repository's .git is protected, nested or not: git runs what its hooks and config name.
+func TestEveryGitDirIsProtected(t *testing.T) {
+	ws := canonicalizePath(t.TempDir())
+	elsewhere := canonicalizePath(t.TempDir())
+	for path, want := range map[string]string{
+		filepath.Join(ws, "sub", ".git", "config"):               protectedMetadataReason,
+		filepath.Join(ws, "a", "b", ".git", "hooks", "pre-push"): protectedMetadataReason,
+		filepath.Join(ws, "sub", ".git"):                         protectedMetadataReason,
+		filepath.Join(ws, "sub", ".GIT", "config"):               protectedMetadataReason,
+		filepath.Join(elsewhere, ".git", "config"):               protectedMetadataReason,
+		filepath.Join(ws, ".github", "workflows", "ci.yml"):      "",
+		filepath.Join(ws, ".gitignore"):                          "",
+		filepath.Join(ws, "repo.git", "config"):                  "",
+		filepath.Join(ws, "sub", "main.go"):                      "",
+	} {
+		if got, _ := protectedPathReason(ws, path); got != want {
+			t.Errorf("protectedPathReason(%s) = %q, want %q", path, got, want)
+		}
+	}
+	for command, want := range map[string]string{
+		"printf x > sub/.git/config":                          protectedMetadataReason,
+		"cp hook a/b/.GIT/hooks/pre-commit":                   protectedMetadataReason,
+		"printf x | tee */.g?t/config":                        protectedMetadataReason,
+		"ln -s ../evil sub/.git":                              protectedMetadataReason,
+		"printf x > " + filepath.Join(elsewhere, ".git/HEAD"): protectedMetadataReason,
+		"bash sub/.git/hooks/pre-commit":                      protectedMetadataScriptReason,
+		"printf x > .gitignore":                               "",
+		"printf x > .github/workflows/ci.yml":                 "",
+		"git commit -m wip":                                   "",
+	} {
+		if got := namesProtectedConfig(command, ws, ws); got != want {
+			t.Errorf("namesProtectedConfig(%q) = %q, want %q", command, got, want)
+		}
+	}
+	if got := changesProtectedConfig(permissions.ValidateBashCommand("cat sub/.git/config", permissions.ModeAcceptEdits, ws), "cat sub/.git/config", ws, ws); got != "" {
+		t.Errorf("reading a nested .git = %q, want nothing to confirm", got)
+	}
+}
+
 func TestLinkedWorktreeMetadataIsProtected(t *testing.T) {
 	main := canonicalizePath(t.TempDir())
 	gitDir := filepath.Join(main, ".git", "worktrees", "wt")

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"unicode"
@@ -243,27 +244,43 @@ func protectedPathReason(workspace, resolved string) (reason, denied string) {
 		return userSettingsReason, userSettingsDenied
 	case underAnyRoot(resolved, protectedConfigRoots(workspace)) && !underAnyRoot(resolved, protectedConfigExempt(workspace)):
 		return protectedConfigReason, protectedConfigDenied
-	case underAnyRoot(resolved, protectedMetadataRoots(workspace)):
+	case underAnyRoot(resolved, protectedMetadataRoots(workspace)) || inGitDir(resolved):
 		return protectedMetadataReason, protectedMetadataDenied
 	}
 	return "", ""
 }
 
-// protectedMetadataRoots are the repository's .git and the workspace's .aws: a hook, an fsmonitor or a credential written there runs or is used later without review.
-func protectedMetadataRoots(workspace string) []string {
-	workspace = canonicalizePath(workspace)
-	roots := []string{canonicalizeAncestor(filepath.Join(workspace, ".aws"))}
-	for dir := workspace; ; dir = filepath.Dir(dir) {
-		dotGit := filepath.Join(dir, ".git")
-		if _, err := os.Lstat(dotGit); err == nil {
-			roots = append(roots, gitMetadataRoots(dotGit)...)
-			break
+// inGitDir reports a path with a .git component, the metadata of any repository, nested or not: git runs its hooks and the programs its config names later without review.
+func inGitDir(path string) bool {
+	for c := range strings.SplitSeq(filepath.ToSlash(path), "/") {
+		if runtime.GOOS == "windows" {
+			// NTFS reads .git::$INDEX_ALLOCATION as .git.
+			c, _, _ = strings.Cut(c, ":")
 		}
-		if filepath.Dir(dir) == dir {
-			break
+		// Windows drops trailing dots and spaces, and a case-insensitive filesystem makes .GIT the same folder.
+		if strings.EqualFold(strings.TrimRight(c, ". "), ".git") {
+			return true
 		}
 	}
-	return roots
+	return false
+}
+
+// protectedMetadataRoots are the repository's .git and the workspace's .aws: a hook, an fsmonitor or a credential written there runs or is used later without review.
+func protectedMetadataRoots(workspace string) []string {
+	return append(workspaceGitRoots(workspace), canonicalizeAncestor(filepath.Join(canonicalizePath(workspace), ".aws")))
+}
+
+// workspaceGitRoots are the git directories of the repository the workspace is in, from the nearest .git above it.
+func workspaceGitRoots(workspace string) []string {
+	for dir := canonicalizePath(workspace); ; dir = filepath.Dir(dir) {
+		dotGit := filepath.Join(dir, ".git")
+		if _, err := os.Lstat(dotGit); err == nil {
+			return gitMetadataRoots(dotGit)
+		}
+		if filepath.Dir(dir) == dir {
+			return nil
+		}
+	}
 }
 
 // gitMetadataRoots are .git and, when it is a file as in a linked worktree, the git directory it names and the common one holding the hooks and config.
@@ -424,12 +441,14 @@ func namesProtectedConfig(command, workspace, workdir string) string {
 	read := shellPaths(command, workdir, nil)
 	protections := []struct {
 		roots, exempt []string
+		// anyGitDir counts a path in any repository's .git too, not only the workspace's.
+		anyGitDir bool
 		// reasons say how the command names a path: as a word of its own, as the script an interpreter runs, or in inline code.
 		reasons [3]string
 	}{
-		{userSettingsRoots(workspace), userSettingsExempt(), [3]string{userSettingsReason, userSettingsScriptReason, userSettingsCodeReason}},
-		{protectedConfigRoots(workspace), protectedConfigExempt(workspace), [3]string{protectedConfigReason, protectedConfigScriptReason, protectedConfigCodeReason}},
-		{protectedMetadataRoots(workspace), nil, [3]string{protectedMetadataReason, protectedMetadataScriptReason, protectedMetadataCodeReason}},
+		{userSettingsRoots(workspace), userSettingsExempt(), false, [3]string{userSettingsReason, userSettingsScriptReason, userSettingsCodeReason}},
+		{protectedConfigRoots(workspace), protectedConfigExempt(workspace), false, [3]string{protectedConfigReason, protectedConfigScriptReason, protectedConfigCodeReason}},
+		{protectedMetadataRoots(workspace), nil, true, [3]string{protectedMetadataReason, protectedMetadataScriptReason, protectedMetadataCodeReason}},
 	}
 	for i, words := range []shellReading{
 		read.without(read.programs, read.scripts, read.inlineCode),
@@ -441,7 +460,7 @@ func namesProtectedConfig(command, workspace, workdir string) string {
 			return uncheckedPathsReason
 		}
 		for _, protected := range protections {
-			if namesRoot(words, workdir, protected.roots, protected.exempt...) {
+			if namesRoot(words, workdir, protected.roots, protected.exempt...) || protected.anyGitDir && namesGitDir(words, workdir) {
 				return protected.reasons[i]
 			}
 		}
@@ -464,6 +483,26 @@ func namesRoot(read shellReading, workdir string, roots []string, exempt ...stri
 	return slices.ContainsFunc(read.globs, func(p string) bool {
 		return slices.ContainsFunc(read.dirs, func(dir string) bool {
 			return patternNamesRoot(dir, p, roots, read.dotGlob) && !globWithin(dir, p, exempt)
+		})
+	})
+}
+
+// namesGitDir reports a command naming a path in any repository's .git, or a glob that could name one.
+func namesGitDir(read shellReading, workdir string) bool {
+	for resolved := range namedPaths(read, workdir) {
+		if inGitDir(resolved) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(read.globs, func(p string) bool {
+		return slices.ContainsFunc(read.dirs, func(dir string) bool {
+			glob := p
+			if !strings.HasPrefix(glob, "/") {
+				glob = pattern.QuoteMeta(dir, 0) + "/" + glob
+			}
+			return slices.ContainsFunc(globComponents(glob), func(c string) bool {
+				return componentsMatch([]string{strings.ToLower(c)}, []string{".git"}, read.dotGlob)
+			})
 		})
 	})
 }
@@ -583,6 +622,8 @@ type shellReading struct {
 	dirs []string
 	// gitDirs are where a git call is pointed with -C, --git-dir, --work-tree, GIT_DIR or GIT_WORK_TREE.
 	gitDirs []string
+	// gitCalls are the git calls, by where each looks for its repository.
+	gitCalls []gitCall
 	// unknownDir is set when the command moves to a directory the guard can't read.
 	unknownDir bool
 	// opaque says why the guard can't tell from the text what the command runs, or where it points git.
@@ -771,16 +812,18 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 		pwd = dir
 		setString("PWD", pwd)
 		setString("HOME +", pwd)
-		if len(read.dirs) == maxShellDirs {
-			read.complete = false
+		if slices.Contains(read.dirs, pwd) {
 			return
 		}
-		if !slices.Contains(read.dirs, pwd) {
-			read.dirs = append(read.dirs, pwd)
+		if len(read.dirs) == maxShellDirs {
+			// A directory left unread is one a later git call could run in unchecked.
+			read.complete, read.unknownDir = false, true
+			return
 		}
+		read.dirs = append(read.dirs, pwd)
 	}
-	// readGit reads where a git call with these arguments points git, with the variables a wrapper such as env set for it.
-	readGit := func(args, assigned []string) {
+	// readGit reads where a git call with these arguments points git, with the variables its prefix or a wrapper such as env set for it; unknown is set when the wrapper moves it or fills its arguments in as it runs.
+	readGit := func(args, assigned []string, unknown bool) {
 		read.gitDirs = append(read.gitDirs, permissions.GitDirectories(args, pwd)...)
 		for _, name := range []string{"GIT_DIR", "GIT_WORK_TREE"} {
 			if v := env.Get(name); v.IsSet() && v.String() != "" {
@@ -792,10 +835,34 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 				read.gitDirs = append(read.gitDirs, absPath(pwd, v))
 			}
 		}
+		call := gitCallFrom(args, pwd)
+		call.unknown = unknown
+		// git reads a relative one where it runs, after any -C. An inherited one is the user's own setup; only what this command sets counts: the Bash tool's env, an assignment, its prefix or a wrapper, the last winning.
+		base := cmp.Or(call.dir, pwd)
+		for _, name := range []string{"GIT_DIR", "GIT_COMMON_DIR"} {
+			v := overrides[name]
+			if set, ok := env.set[name]; ok {
+				v = set.String()
+			}
+			for _, a := range assigned {
+				if value, ok := strings.CutPrefix(a, name+"="); ok {
+					v = value
+				}
+			}
+			switch {
+			case v == "":
+			case name == "GIT_COMMON_DIR":
+				call.commonDir = absPath(base, v)
+			case call.gitDir == "":
+				// --git-dir overrides it.
+				call.gitDir = absPath(base, v)
+			}
+		}
+		read.gitCalls = append(read.gitCalls, call)
 	}
-	readCall := func(args []string) {
+	readCall := func(args, prefix []string) {
 		if at := wrappedGit(args); at > 0 {
-			readGit(args[at+1:], args[1:at])
+			readGit(args[at+1:], append(slices.Clone(prefix), args[1:at]...), slices.ContainsFunc(args[:at], movesOrFills))
 		}
 		switch name := filepath.Base(args[0]); name {
 		case "cd", "pushd":
@@ -814,7 +881,7 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 				pushed = pushed[:n-1]
 			}
 		case "git":
-			readGit(args[1:], nil)
+			readGit(args[1:], prefix, false)
 		case "shopt":
 			if slices.Contains(args, "dotglob") {
 				read.dotGlob, cfg.DotGlob = true, true
@@ -898,17 +965,18 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 					case len(permissions.ShellScripts(args)) > 0 && slices.ContainsFunc(w.call[1:], substitutes):
 						opaque("the script it hands a shell holds a substitution's output")
 					}
+					var prefix []string
 					if name == "git" || wrappedGit(args) > 0 {
 						for _, a := range w.prefix {
-							if a.Name == nil || a.Value == nil || a.Name.Value != "GIT_DIR" && a.Name.Value != "GIT_WORK_TREE" {
+							if a.Name == nil || a.Value == nil || !slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"}, a.Name.Value) {
 								continue
 							}
 							if v, ok := value(a.Value); ok && v != "" {
-								read.gitDirs = append(read.gitDirs, absPath(pwd, v))
+								prefix = append(prefix, a.Name.Value+"="+v)
 							}
 						}
 					}
-					readCall(args)
+					readCall(args, prefix)
 				}
 				continue
 			case w.array != nil:

@@ -50,6 +50,9 @@ func checkShellCommand(engine *permissions.Engine, command, workspace string, re
 		if reason := changesProtectedConfig(validation, command, workspace, workspace); reason != "" {
 			return shellConfig, reason
 		}
+		if reason := unprotectedRepository(command, nil, workspace, workspace); reason != "" {
+			return shellConfig, reason
+		}
 	}
 	risky := mode != permissions.ModeBypass && (validation.Risk == permissions.BashRiskDestructive || validation.NeedsConfirm)
 	confirm := cmp.Or(validation.ConfirmReason, validation.Reason)
