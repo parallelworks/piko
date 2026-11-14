@@ -2995,8 +2995,17 @@ func (ls *liveSession) replayFromLocked(after int64) []serverapi.StreamEvent {
 	if generationReset || (len(ls.events) > 0 && ls.events[0].Seq > start+1) {
 		replay = append(replay, serverapi.StreamEvent{Type: serverapi.EventReplayTruncated, Seq: cursor})
 	}
+	// A state event is the session's whole state, which the next one replaces, so a replay
+	// carries only the last: on a busy session they are half of what its buffer weighs.
+	lastState := int64(-1)
+	for _, ev := range slices.Backward(ls.events) {
+		if ev.Type == serverapi.EventState {
+			lastState = ev.Seq
+			break
+		}
+	}
 	for _, ev := range ls.events {
-		if ev.Seq > after {
+		if ev.Seq > after && (ev.Type != serverapi.EventState || ev.Seq == lastState) {
 			replay = append(replay, ev)
 		}
 	}
