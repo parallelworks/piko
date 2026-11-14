@@ -467,7 +467,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		return &createSessionOutput{Body: *detail}, nil
 	})
 
-	huma.Get(api, "/v1/sessions/{id}", func(ctx context.Context, input *sessionDetailInput) (*sessionDetailOutput, error) {
+	huma.Get(api, "/v1/sessions/{id}", func(ctx context.Context, input *sessionDetailInput) (*sessionReadOutput, error) {
 		detail, err := s.sessionDetail(input.Id)
 		if err != nil {
 			return nil, err
@@ -475,7 +475,17 @@ func (s *appServer) registerRoutes(api huma.API) {
 		if input.Previews == serverapi.PreviewsByRef {
 			s.leavePreviewsToRefs(input.Id, detail.History)
 		}
-		return &sessionDetailOutput{Body: *detail}, nil
+		read := &sessionReadOutput{Status: http.StatusOK, Body: *detail}
+		// A page reads a session's transcript again each time the session is opened, and a
+		// session nobody is driving has not changed since.
+		if input.RemoteUser != "" {
+			tag := serverapi.ListTag(detail)
+			read.ETag = serverapi.QuoteTag(tag)
+			if serverapi.TagHeld(input.IfNoneMatch, tag) {
+				read.Status = http.StatusNotModified
+			}
+		}
+		return read, nil
 	})
 
 	// The remote gate covers this as it covers the transcript it is part of.
@@ -900,7 +910,17 @@ type sessionImageInput struct {
 type sessionDetailInput struct {
 	Id string `path:"id"`
 	// Previews set to serverapi.PreviewsByRef leaves each image that has a ref without its preview.
-	Previews string `query:"previews"`
+	Previews   string `query:"previews"`
+	RemoteUser string `header:"X-PW-User"`
+	// IfNoneMatch is the ETag of the transcript a remote reader holds, which is answered 304 while it is the transcript still.
+	IfNoneMatch string `header:"If-None-Match"`
+}
+
+type sessionReadOutput struct {
+	Status int
+	// ETag is the transcript's serverapi.ListTag, sent to a remote reader.
+	ETag string `header:"ETag"`
+	Body serverapi.SessionDetail
 }
 
 type githubImageInput struct {

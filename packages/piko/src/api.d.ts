@@ -3160,7 +3160,10 @@ export interface operations {
                 /** @description Set to refs, each image in the history that has a ref comes with empty data: its preview is read from the session's image route with preview=true. Previews are most of what a transcript with pictures weighs. A machine whose pw predates this sends every preview. */
                 previews?: "refs";
             };
-            header?: never;
+            header?: {
+                /** @description The ETag of a transcript you hold. While the session has not changed, the answer is 304 with no body, and its machine does not send the transcript again. */
+                "If-None-Match"?: string;
+            };
             path: {
                 /** @description Machine id from the machines list. */
                 machine: string;
@@ -3174,6 +3177,8 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
