@@ -2649,7 +2649,10 @@ export interface operations {
     };
     "get-agent-session": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Set to refs, each image in the history that has a ref comes with empty data: its preview is read from the session's image route with preview=true. Previews are most of what a transcript with pictures weighs. A machine whose pw predates this sends every preview. */
+                previews?: "refs";
+            };
             header?: never;
             path: {
                 /** @description Machine id from the machines list. */

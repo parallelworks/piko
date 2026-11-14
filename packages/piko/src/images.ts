@@ -18,6 +18,18 @@ export function sessionImageUrl(
   return `${SESSION_IMAGES}${encodeURIComponent(machine)}/sessions/${encodeURIComponent(session)}/images/${encodeURIComponent(ref)}`
 }
 
+/** The preview of the image `original` serves, as a transcript read with
+ *  `PREVIEWS_BY_REF` leaves it to be loaded. */
+export function sessionImagePreviewUrl(original: string): string {
+  return `${original}?preview=true`
+}
+
+/** Asks for a session's transcript with each image that has a ref left
+ *  without its preview. Previews are most of what a transcript with pictures
+ *  weighs, and the page loads only the ones it draws. A machine whose pw code
+ *  predates it sends every preview, which draws as before. */
+export const PREVIEWS_BY_REF = 'refs'
+
 export function isSessionImageUrl(url: string): boolean {
   return url.startsWith(SESSION_IMAGES) && url.includes('/images/')
 }

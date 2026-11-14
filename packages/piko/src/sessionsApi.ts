@@ -14,6 +14,7 @@ import type {
   Schemas,
 } from './apiClient'
 import { bytesToBase64 } from './base64'
+import { PREVIEWS_BY_REF } from './images'
 import { createQuery } from './query'
 import { machinesById } from './machine'
 import { isSession, triageSessions } from './session'
@@ -231,7 +232,19 @@ function sessionPath(s: Session) {
   return { params: { path: { machine: s.machineId, id: s.id } } }
 }
 
-export function sessionsApi(client: PwCodeClient) {
+export interface PwCodeSessionOptions {
+  /** Whether the host shows an image from its URL on the platform's API, signed
+   *  in as the API client is, as a browser on the platform's origin does. Set,
+   *  a session's transcript is read with each image's preview left to its ref,
+   *  and the preview is loaded from there when it is drawn: previews are most
+   *  of what a transcript with pictures weighs. */
+  previewsByRef?: boolean | undefined
+}
+
+export function sessionsApi(
+  client: PwCodeClient,
+  { previewsByRef = false }: PwCodeSessionOptions = {}
+) {
   const useQuery = createQuery(client)
 
   /** Every session on every machine the reader can reach, with each machine's reachability. */
@@ -278,7 +291,12 @@ export function sessionsApi(client: PwCodeClient) {
   } {
     const { data, error, isLoading, isValidating, mutate } = useQuery(
       '/api/code/machines/{machine}/sessions/{id}',
-      { params: { path: { machine, id } } },
+      {
+        params: {
+          path: { machine, id },
+          ...(previewsByRef ? { query: { previews: PREVIEWS_BY_REF } } : {}),
+        },
+      },
       {
         revalidateIfStale: false,
         revalidateOnFocus: false,

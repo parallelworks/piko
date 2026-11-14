@@ -30,6 +30,7 @@ import {
   type ToolDecision,
 } from '@parallelworks/ui/ai/headless'
 import { DateTime } from 'luxon'
+import { sessionImagePreviewUrl } from './images'
 import type {
   PwCodeAllowedDirectory,
   PwCodeApprovalAnswer,
@@ -148,20 +149,29 @@ function imageAttachments(
 ): AttachmentRef[] {
   return (images ?? [])
     .filter(image => image.mime.startsWith('image/'))
-    .map(image => {
-      const preview = `data:${image.mime};base64,${image.data}`
+    .flatMap(image => {
+      const original = image.ref && imageUrl ? imageUrl(image.ref) : undefined
+      // A transcript read with its previews left to their refs has no data for
+      // an image that has one: the page loads the preview as it draws it.
+      const preview = image.data
+        ? `data:${image.mime};base64,${image.data}`
+        : original && sessionImagePreviewUrl(original)
+      if (!preview) {
+        return []
+      }
       const previewSize =
         Math.floor((image.data.length * 3) / 4) -
         (image.data.match(/=*$/)?.[0].length ?? 0)
-      const original = image.ref && imageUrl ? imageUrl(image.ref) : undefined
-      return {
-        id: original ?? preview,
-        previewUrl: preview,
-        filename: '',
-        contentType: (original && image.originalMime) || image.mime,
-        size: original ? (image.originalSize ?? 0) : previewSize,
-        uploadedAt: '',
-      }
+      return [
+        {
+          id: original ?? preview,
+          previewUrl: preview,
+          filename: '',
+          contentType: (original && image.originalMime) || image.mime,
+          size: original ? (image.originalSize ?? 0) : previewSize,
+          uploadedAt: '',
+        },
+      ]
     })
 }
 

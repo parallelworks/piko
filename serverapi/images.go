@@ -24,6 +24,11 @@ var GitHubAssetPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4
 // ImagePlaceholderPattern matches the "[Image #1]" a pasted image leaves in its prompt's text.
 var ImagePlaceholderPattern = regexp.MustCompile(`\[Image #(\d+)\]`)
 
+// PreviewsByRef is the value of a transcript read's previews query that leaves each image which
+// has a ref without its preview: its Data is empty, and the image route answers the preview when
+// asked with preview=true. A daemon that predates it sends every preview, as it always did.
+const PreviewsByRef = "refs"
+
 // OriginalImageCacheControl lets a browser keep an original for good: its ref names its bytes.
 const OriginalImageCacheControl = "private, max-age=31536000, immutable"
 

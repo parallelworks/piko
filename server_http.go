@@ -460,17 +460,24 @@ func (s *appServer) registerRoutes(api huma.API) {
 		return &createSessionOutput{Body: *detail}, nil
 	})
 
-	huma.Get(api, "/v1/sessions/{id}", func(ctx context.Context, input *sessionIdPath) (*sessionDetailOutput, error) {
+	huma.Get(api, "/v1/sessions/{id}", func(ctx context.Context, input *sessionDetailInput) (*sessionDetailOutput, error) {
 		detail, err := s.sessionDetail(input.Id)
 		if err != nil {
 			return nil, err
+		}
+		if input.Previews == serverapi.PreviewsByRef {
+			s.leavePreviewsToRefs(input.Id, detail.History)
 		}
 		return &sessionDetailOutput{Body: *detail}, nil
 	})
 
 	// The remote gate covers this as it covers the transcript it is part of.
 	huma.Get(api, "/v1/sessions/{id}/images/{ref}", func(ctx context.Context, input *sessionImageInput) (*sessionImageOutput, error) {
-		data, mime, err := s.sessionImage(input.Id, input.Ref)
+		read := s.sessionImage
+		if input.Preview {
+			read = s.sessionImagePreview
+		}
+		data, mime, err := read(input.Id, input.Ref)
 		if err != nil {
 			return nil, err
 		}
@@ -874,6 +881,14 @@ type sessionDetailOutput struct {
 type sessionImageInput struct {
 	Id  string `path:"id"`
 	Ref string `path:"ref"`
+	// Preview asks for the image's preview, as a transcript carries it, in place of the image.
+	Preview bool `query:"preview"`
+}
+
+type sessionDetailInput struct {
+	Id string `path:"id"`
+	// Previews set to serverapi.PreviewsByRef leaves each image that has a ref without its preview.
+	Previews string `query:"previews"`
 }
 
 type githubImageInput struct {
@@ -1188,6 +1203,58 @@ func (s *appServer) sessionDetailWith(id string, withHistory bool) (*serverapi.S
 		detail.History = withStartLines(wireHistory(append(compactedHistory(compacted.spans, decisions), messagesToHistory(entriesToTranscriptMessages(entries[compacted.skip:]), decisions)...)), detail.Workspace)
 	}
 	return detail, nil
+}
+
+// leavePreviewsToRefs takes the preview out of each image whose ref serves it. Previews are most
+// of what a transcript with pictures weighs, and a reader over a slow connection can then show
+// the conversation first and load only the previews it draws.
+func (s *appServer) leavePreviewsToRefs(id string, history []serverapi.HistoryItem) {
+	named := map[string]struct{}{}
+	for i := range history {
+		if len(history[i].Images) == 0 {
+			continue
+		}
+		// A copy: an item the agent holds shares its images with every read of it.
+		images := slices.Clone(history[i].Images)
+		for j := range images {
+			if images[j].Ref == "" {
+				continue
+			}
+			named[serverapi.OriginalRefDigest(images[j].Ref)] = struct{}{}
+			images[j].Data = []byte{}
+		}
+		history[i].Images = images
+	}
+	s.previewsByRef.record(id, named)
+}
+
+// sessionImagePreview is the preview of the image a ref names, as the session's transcript
+// carries it when it is not left to the ref.
+func (s *appServer) sessionImagePreview(id, ref string) ([]byte, string, error) {
+	if err := checkSessionId(id); err != nil {
+		return nil, "", mapSessionErr(err)
+	}
+	if !serverapi.OriginalRefPattern.MatchString(ref) {
+		return nil, "", problem.Status(http.StatusBadRequest, "invalid image reference")
+	}
+	digest := serverapi.OriginalRefDigest(ref)
+	if s.previewsByRef.names(id, digest) {
+		// The session may have been deleted since its transcript was read.
+		if exists, err := sessionFileExists(id); s.get(id) == nil && (err != nil || !exists) {
+			s.previewsByRef.forget(id)
+		} else if preview, ok := fittedPreviews.find(digest); ok {
+			return preview, http.DetectContentType(preview), nil
+		}
+	}
+	data, _, err := s.sessionImage(id, ref)
+	if err != nil {
+		return nil, "", err
+	}
+	preview, err := fittedPreviews.fit(digest, data)
+	if err != nil {
+		return nil, "", problem.Status(http.StatusNotFound, "the session has no such image")
+	}
+	return preview, http.DetectContentType(preview), nil
 }
 
 // sessionImage finds the image a ref names in the session's conversation, then

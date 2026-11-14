@@ -1284,6 +1284,31 @@ describe('images', () => {
       size: 2_400_000,
     })
 
+    it('loads a preview left to its ref from the ref, and leaves out one with nothing to show it', () => {
+      const left = { ...first, data: '' }
+      const state = initialTranscript(
+        {
+          status: 'idle',
+          history: [
+            item('user', {
+              text: '[Image #1] [Image #2] [Image #3]',
+              images: [left, second, { mime: 'image/png', data: '' }],
+            }),
+          ],
+        },
+        { imageUrl }
+      )
+      expect(state.messages[0]?.attachments).toEqual([
+        {
+          ...full(first.ref),
+          previewUrl: `${imageUrl(first.ref)}?preview=true`,
+          filename: '',
+          uploadedAt: '',
+        },
+        { ...full(second.ref), filename: '', uploadedAt: '' },
+      ])
+    })
+
     it('opens each image from the original its ref names, keeping the preview as its thumbnail', () => {
       const state = initialTranscript(
         {

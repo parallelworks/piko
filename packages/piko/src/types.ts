@@ -81,7 +81,8 @@ export interface PwCodeHistoryItem {
 
 /** A preview of an image a message carried, base64-encoded; ref names the
  *  full-size image when the daemon can serve it, and originalMime and
- *  originalSize describe that image. */
+ *  originalSize describe that image. Data is empty where the transcript was
+ *  read with its previews left to their refs. */
 export interface PwCodeImage {
   mime: string
   data: string

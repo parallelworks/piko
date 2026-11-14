@@ -294,6 +294,30 @@ describe('calls', () => {
   })
 })
 
+describe('useSessionDetail', () => {
+  const detail = { ...session({ id: 's1' }), history: [] }
+  async function read(options?: { previewsByRef: boolean }) {
+    const { client, calls } = fakeApi(() => ({ body: detail }))
+    const api = createPwCodeApi(client, options)
+    const hook = renderHook(() => api.useSessionDetail('m1', 's1', undefined), {
+      wrapper: wrapper(),
+    })
+    await waitFor(() => expect(hook.result.current.data).toBeDefined())
+    return calls.map(c => [c.path, c.query])
+  }
+
+  // Previews are most of what a transcript with pictures weighs.
+  it('reads the transcript with its previews left to their refs for a host that loads them by URL', async () => {
+    expect(await read({ previewsByRef: true })).toEqual([
+      ['/api/code/machines/m1/sessions/s1', { previews: 'refs' }],
+    ])
+  })
+
+  it('reads the transcript with its previews for any other host', async () => {
+    expect(await read()).toEqual([['/api/code/machines/m1/sessions/s1', {}]])
+  })
+})
+
 describe('useSessionMutations', () => {
   it('patches the listed row at once and reads the list again', async () => {
     const listing = { machines: [], sessions: [session({ id: 's1' })] }

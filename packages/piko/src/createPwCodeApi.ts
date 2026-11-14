@@ -10,10 +10,12 @@ import {
   reachedByFeed,
   sessionEvents,
 } from './sessionEvents'
-import { sessionsApi } from './sessionsApi'
+import { type PwCodeSessionOptions, sessionsApi } from './sessionsApi'
 import { settingsApi } from './settingsApi'
 
-export type PwCodeApiOptions = PwCodeSocketOptions & PwCodeAccountOptions
+export type PwCodeApiOptions = PwCodeSocketOptions &
+  PwCodeAccountOptions &
+  PwCodeSessionOptions
 
 /** Refuses a client whose API types lack a route this package calls, or type
  *  one differently, naming the routes it lacks. */
@@ -30,7 +32,7 @@ export function createPwCodeApi<P extends {}>(
   options: PwCodeApiOptions = {}
 ) {
   const routes = client as unknown as PwCodeClient
-  const sessions = sessionsApi(routes)
+  const sessions = sessionsApi(routes, options)
   const { useSessionEvents, useFedMachines } = sessionEvents(options)
 
   /** The listing's machines. One with a session feed open counts as connected

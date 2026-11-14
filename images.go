@@ -53,6 +53,14 @@ type previewCache struct {
 
 var fittedPreviews = previewCache{budget: maxPreviewCacheBytes}
 
+// find is the preview kept for an image, if one is.
+func (c *previewCache) find(digest string) ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	preview, ok := c.byDigest[digest]
+	return preview, ok
+}
+
 func (c *previewCache) fit(digest string, data []byte) ([]byte, error) {
 	c.mu.Lock()
 	preview, ok := c.byDigest[digest]
@@ -86,6 +94,45 @@ func (c *previewCache) fit(digest string, data []byte) ([]byte, error) {
 	c.order = append(c.order, digest)
 	c.bytes += len(preview)
 	return preview, nil
+}
+
+// maxSessionsWithPreviewsByRef bounds previewsByRef; a session let go finds its next preview's image again.
+const maxSessionsWithPreviewsByRef = 64
+
+// previewsByRef remembers the images each session's transcript last named by ref with no
+// preview beside it, so a reader that then asks for one of those previews is answered from
+// what the transcript's read already fitted, without the image being found in the session again.
+type previewsByRef struct {
+	mu       sync.Mutex
+	sessions map[string]map[string]struct{}
+}
+
+func (p *previewsByRef) record(id string, digests map[string]struct{}) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.sessions == nil {
+		p.sessions = map[string]map[string]struct{}{}
+	}
+	if _, ok := p.sessions[id]; !ok && len(p.sessions) >= maxSessionsWithPreviewsByRef {
+		for other := range p.sessions {
+			delete(p.sessions, other)
+			break
+		}
+	}
+	p.sessions[id] = digests
+}
+
+func (p *previewsByRef) names(id, digest string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, ok := p.sessions[id][digest]
+	return ok
+}
+
+func (p *previewsByRef) forget(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.sessions, id)
 }
 
 func contentImagePreviews(content any) []serverapi.ImageContent {
