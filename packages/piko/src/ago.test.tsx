@@ -15,7 +15,6 @@ const spanish: UIStringOverrides = {
     minutes: n => `${n} min`,
     hours: n => `${n} h`,
     days: n => `${n} d`,
-    years: n => `${n} a`,
   },
 }
 
@@ -43,14 +42,25 @@ describe('useCompactAgo', () => {
     vi.useRealTimers()
   })
 
-  it('reads a time in minutes, hours, days, then years', () => {
+  it('reads a time in minutes, hours, then days', () => {
     const { compactMinutes } = under('strings').result.current
     expect(compactMinutes(0)).toBe('now')
     expect(compactMinutes(Number.NaN)).toBe('now')
     expect(compactMinutes(5)).toBe('5m')
     expect(compactMinutes(90)).toBe('1h')
     expect(compactMinutes(3 * 24 * 60)).toBe('3d')
-    expect(compactMinutes(400 * 24 * 60)).toBe('1y')
+  })
+
+  // ui deprecated `time.years`, so a ui that drops it must not break an old session.
+  it('counts days past a year, never reading years', () => {
+    const { compactMinutes } = under('strings', {
+      time: {
+        years: () => {
+          throw new Error('read years')
+        },
+      },
+    }).result.current
+    expect(compactMinutes(400 * 24 * 60)).toBe('400d')
   })
 
   it('reads nothing for a missing time', () => {

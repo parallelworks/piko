@@ -2,9 +2,9 @@ import { useClock, useStrings } from '@parallelworks/ui/headless'
 import { DateTime } from 'luxon'
 import { useCallback, useMemo } from 'react'
 
-/** "5m" since a time, in `@parallelworks/ui`'s `time` strings as a compact
- *  RelativeTime reads, for labels built into sentences and passed as strings.
- *  It re-reads every 30 seconds. */
+/** "5m" since a time, in `@parallelworks/ui`'s `time` strings, for labels built
+ *  into sentences. It counts days rather than turning into a date as a compact
+ *  RelativeTime does, and re-reads every 30 seconds. */
 export function useCompactAgo() {
   const t = useStrings().time
   const tick = useClock(current => Math.floor(current / 30_000))
@@ -22,8 +22,7 @@ export function useCompactAgo() {
       if (hours < 24) {
         return t.hours(hours)
       }
-      const days = Math.floor(hours / 24)
-      return days < 365 ? t.days(days) : t.years(Math.floor(days / 365))
+      return t.days(Math.floor(hours / 24))
     },
     [t]
   )
