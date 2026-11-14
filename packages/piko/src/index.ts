@@ -53,6 +53,64 @@ export {
   useStartSession,
 } from './startSession'
 export {
+  chatHandoffStart,
+  machineMenu,
+  type PwCodeMachineChoice,
+  type PwCodeMachineMenu,
+  type PwCodeSessionLinkState,
+  type PwCodeStartHandoff,
+  type PwCodeStartSearch,
+  START_SHORTLIST,
+  startSearch,
+  startShortlist,
+  useSessionLink,
+  waitingSince,
+} from './startPage'
+export {
+  modelGroups,
+  platformModelStatus,
+  providerIssueOf,
+  type PwCodeModelChoice,
+  type PwCodeModelEntry,
+  type PwCodeModelGroup,
+  type PwCodeModelPicker,
+  type PwCodePlatformModelList,
+  useModelPicker,
+} from './modelPicker'
+export {
+  aiAllocations,
+  allocationChoice,
+  allocationProblem,
+  allocationsForType,
+  allocationUsage,
+  billsAllocation,
+  type PwCodeAllocationChoice,
+  type PwCodeAllocationProblem,
+  useModelAllocations,
+} from './allocations'
+export {
+  type PwCodeAccountOptions,
+  type PwCodePlatformModels,
+  PW_CODE_PREVIEW,
+  pwCodeEnabled,
+} from './accountApi'
+export {
+  chatModelPreference,
+  foldedGroupsPreference,
+  lastModelPreference,
+  preferenceKey,
+  type PwCodePreference,
+  type PwCodePreferenceState,
+  sessionGroupsPreference,
+  startAccountPreference,
+  startEffortPreference,
+  startModePreference,
+  useLastModelPreference,
+  useStartAccountPreference,
+  useStartEffortPreference,
+  useStartModePreference,
+} from './preferences'
+export {
   canRunModel,
   isClaudeModel,
   modelLabel,

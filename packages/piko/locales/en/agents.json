@@ -291,6 +291,14 @@
       "plan": "The workspace is left unchanged while a plan is drafted."
     }
   },
+  "allocation": {
+    "notRatedInUsd": "Not rated in USD",
+    "noBudget": "No budget set",
+    "noActivePeriod": "No active period",
+    "budgetSpent": "Budget used up",
+    "noAccess": "Not shared with you to bill",
+    "budgetExceeded": "Budget exceeded"
+  },
   "dash": {
     "needsYou": "Needs you",
     "waitingFor": "waiting {when}",

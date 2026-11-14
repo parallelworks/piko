@@ -323,13 +323,19 @@ export function useRetainedSessions<S extends Pick<PwCodeSession, 'machineId'>>(
   }, [machines, sessions])
 }
 
+function foldedKeys(stored: unknown): string[] {
+  return Array.isArray(stored) ? stored : []
+}
+
 export interface SessionListOptions<R> {
   api: Pick<PwCodeApi, 'useSessions'>
   machineById: ReadonlyMap<string, PwCodeMachine>
   groups: SessionGroups
   /** The keys of the folded sections as the host keeps them, which may hold
-   *  anything an older copy stored, and how it keeps new ones. */
-  folded: readonly [unknown, (keys: string[]) => void]
+   *  anything an older copy stored, and how it keeps new ones. A change is an
+   *  update from the kept keys, so a store that has not loaded them yet can
+   *  apply it to them rather than to its fallback. */
+  folded: readonly [unknown, (update: (previous: unknown) => string[]) => void]
   open: OpenSessionRef
   actions: Pick<
     SessionActions<R>,
@@ -407,7 +413,7 @@ export function useSessionList<R = unknown>({
   const rawSessions = useMemo(() => data?.sessions ?? [], [data])
   // By the poll alone: a machine it lost sent no rows, even one a feed still reaches.
   const sessions = useRetainedSessions(listed, rawSessions)
-  const folded: string[] = Array.isArray(storedFolded) ? storedFolded : []
+  const folded = foldedKeys(storedFolded)
   const sections = sessionSections(sessions, groups.groups, machineById, t)
   const listedSessions = sections.flatMap(s => s.sessions)
   const openSession = listedSessions.find(s =>
@@ -425,7 +431,7 @@ export function useSessionList<R = unknown>({
     const key = groupSectionKey(group.id)
     // The list keeps a folded group's key for its return, and this one has none.
     if (folded.includes(key)) {
-      setFolded(folded.filter(k => k !== key))
+      setFolded(previous => foldedKeys(previous).filter(k => k !== key))
     }
     // A session left naming the group is in none, so one that cannot be
     // reached now needs nothing later.
@@ -520,9 +526,10 @@ export function useSessionList<R = unknown>({
     ),
     folded,
     toggleFold: key =>
-      setFolded(
-        folded.includes(key) ? folded.filter(k => k !== key) : [...folded, key]
-      ),
+      setFolded(previous => {
+        const keys = foldedKeys(previous)
+        return keys.includes(key) ? keys.filter(k => k !== key) : [...keys, key]
+      }),
     holdsOpen: section =>
       folded.includes(section.key) &&
       !!openSession &&

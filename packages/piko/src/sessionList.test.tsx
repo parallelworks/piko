@@ -20,6 +20,7 @@ import {
   searchedSessions,
   sessionMark,
   sessionRowState,
+  type SessionListOptions,
   sessionSearchText,
   sessionSections,
   showsPinMark,
@@ -339,11 +340,13 @@ describe('useSessionList', () => {
     groups = [],
     machines = [machine()],
     open = {},
+    store,
   }: {
     sessions: Session[]
     groups?: SessionGroup[]
     machines?: PwCodeMachine[]
     open?: { machine?: string; sessionId?: string }
+    store?: SessionListOptions<string>['folded']
   }) {
     const fake = fakeApi((call: Call) =>
       call.method === 'GET' ? { body: { machines, sessions } } : {}
@@ -376,7 +379,8 @@ describe('useSessionList', () => {
     const hook = renderHook(
       () => {
         const custom = useSessionGroups(useState(groups), newId)
-        const folded = useState<string[]>([])
+        const kept = useState<string[]>([])
+        const folded = store ?? kept
         const actions = useSessionActions<string>({
           api,
           machineById,
@@ -532,6 +536,25 @@ describe('useSessionList', () => {
     expect(result.current.list.holdsOpen(pinned)).toBe(false)
     act(() => result.current.list.toggleFold('pinned'))
     expect(result.current.list.holdsOpen(pinned)).toBe(true)
+  })
+
+  // A store that has not loaded the reader's folded keys shows its fallback.
+  it('folds through an update from the kept keys, not the shown ones', async () => {
+    const updates: ((previous: unknown) => string[])[] = []
+    const groups = [{ id: 'core', name: 'core' }]
+    const { result } = setup({
+      sessions: [session({ group: 'core' })],
+      groups,
+      store: [[], update => updates.push(update)],
+    })
+    await loaded(result)
+    act(() => result.current.list.toggleFold('group:core'))
+    act(() => result.current.list.toggleFold('pinned'))
+    expect(updates.map(update => update(['group:old', 'pinned']))).toEqual([
+      ['group:old', 'pinned', 'group:core'],
+      ['group:old'],
+    ])
+    expect(updates[0]?.('an older copy')).toEqual(['group:core'])
   })
 
   it('offers a new group from the list only while a session is listed', async () => {

@@ -291,6 +291,14 @@
       "plan": "プランが作成される間、ワークスペースは変更されません。"
     }
   },
+  "allocation": {
+    "notRatedInUsd": "USD 建てではありません",
+    "noBudget": "予算が未設定",
+    "noActivePeriod": "有効な期間なし",
+    "budgetSpent": "予算を使い切りました",
+    "noAccess": "請求用に共有されていません",
+    "budgetExceeded": "予算超過"
+  },
   "dash": {
     "needsYou": "対応が必要",
     "waitingFor": "{when} 待機中",

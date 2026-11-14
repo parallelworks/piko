@@ -291,6 +291,14 @@
       "plan": "在制定计划期间，工作区不会被更改。"
     }
   },
+  "allocation": {
+    "notRatedInUsd": "未以 USD 计价",
+    "noBudget": "未设置预算",
+    "noActivePeriod": "无进行中的周期",
+    "budgetSpent": "预算已用完",
+    "noAccess": "未与你共享计费权限",
+    "budgetExceeded": "预算已超出"
+  },
   "dash": {
     "needsYou": "需要你处理",
     "waitingFor": "已等待 {when}",

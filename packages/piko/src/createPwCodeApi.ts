@@ -1,6 +1,7 @@
 // biome-ignore-all lint/correctness/noComponentHookFactories: a host builds these hooks once per API client, at module level
 import type { Client } from 'openapi-fetch'
 import { useMemo } from 'react'
+import { accountApi, type PwCodeAccountOptions } from './accountApi'
 import type { PwCodeClient, PwCodePaths, Schemas } from './apiClient'
 import { claudeApi } from './claudeApi'
 import { commandsApi } from './commandsApi'
@@ -12,7 +13,7 @@ import {
 import { sessionsApi } from './sessionsApi'
 import { settingsApi } from './settingsApi'
 
-export type PwCodeApiOptions = PwCodeSocketOptions
+export type PwCodeApiOptions = PwCodeSocketOptions & PwCodeAccountOptions
 
 /** Refuses a client whose API types lack a route this package calls, or type
  *  one differently, naming the routes it lacks. */
@@ -46,6 +47,7 @@ export function createPwCodeApi<P extends {}>(
     ...commandsApi(routes),
     ...claudeApi(routes),
     ...settingsApi(routes),
+    ...accountApi(routes, options),
     useMachines,
     useSessionEvents,
   }

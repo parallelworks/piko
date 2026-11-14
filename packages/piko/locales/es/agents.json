@@ -291,6 +291,14 @@
       "plan": "El espacio de trabajo no se modifica mientras se elabora un plan."
     }
   },
+  "allocation": {
+    "notRatedInUsd": "No valorada en USD",
+    "noBudget": "Sin presupuesto asignado",
+    "noActivePeriod": "Sin periodo activo",
+    "budgetSpent": "Presupuesto agotado",
+    "noAccess": "No compartida contigo para facturar",
+    "budgetExceeded": "Presupuesto agotado"
+  },
   "dash": {
     "needsYou": "Te necesita",
     "waitingFor": "esperando {when}",

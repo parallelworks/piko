@@ -18,10 +18,13 @@ moves here only when it runs the same in every host:
   `openapi-fetch` client it passes to `createPwCodeApi`, and the event feed
   through its `openSocket`; nothing here knows the platform's address or how a
   host signs its requests.
-- No router or user preferences. Text a person reads comes from the
-  package's own catalogs in `locales/`, through use-intl, so every host words
-  a session alike; a host that formats it with something this package cannot
-  import passes it in.
+- No router: a host navigates, through the callbacks it passes in. User
+  preferences are named in `preferences.ts`, so every client keeps a choice
+  under the same key and fallback; `usePreference` keeps them in the account,
+  and a host with its own store hands its `[value, set]` pair to the rules.
+- Text a person reads comes from the package's own catalogs in `locales/`,
+  through use-intl, so every host words a session alike; a host that formats
+  it with something this package cannot import passes it in.
 - Nothing that needs a DOM. A native app imports this package, so from
   `@parallelworks/ui` it takes only `@parallelworks/ui/ai/headless` and
   `@parallelworks/ui/headless`; the other entries reach React components. Lint

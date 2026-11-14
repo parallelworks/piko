@@ -1,0 +1,143 @@
+import {
+  type EffortLevel,
+  isEffortLevel,
+  type PermissionMode,
+} from '@parallelworks/ui/ai/headless'
+import { type Dispatch, type SetStateAction, useCallback } from 'react'
+import type { SessionGroup } from './sessionGroups'
+import type { PwCodeLastModel } from './startSession'
+
+/** A choice kept in the reader's account, which every client reads and
+ *  writes under `key`; `fallback` stands until one is saved. */
+export interface PwCodePreference<T> {
+  key: string
+  fallback: T
+}
+
+/** A preference as `useState` returns it: its value, and its setter. */
+export type PwCodePreferenceState<T> = readonly [T, Dispatch<SetStateAction<T>>]
+
+/** The key a preference is saved under in the account, which refuses a dot. */
+export function preferenceKey(key: string): string {
+  return key.replaceAll('.', ':')
+}
+
+export const startModePreference: PwCodePreference<PermissionMode> = {
+  key: 'agents:startMode',
+  fallback: 'auto',
+}
+
+/** Empty starts a session at the machine's own pw code setting. */
+export const startEffortPreference: PwCodePreference<string> = {
+  key: 'agents:startEffort',
+  fallback: '',
+}
+
+/** Each machine's account, by machine id. */
+export const startAccountPreference: PwCodePreference<Record<string, string>> =
+  {
+    key: 'agents:startAccount',
+    fallback: {},
+  }
+
+export const lastModelPreference: PwCodePreference<PwCodeLastModel> = {
+  key: 'agents:lastModel',
+  fallback: {},
+}
+
+/** The model an AI chat last picked, which cannot be a Claude model. */
+export const chatModelPreference: PwCodePreference<string | null> = {
+  key: 'aiChat:model',
+  fallback: null,
+}
+
+/** The keys of the session list's folded sections, which `useSessionList`
+ *  takes as `folded`. */
+export const foldedGroupsPreference: PwCodePreference<string[]> = {
+  key: 'aiChatSidebarCollapsedGroups',
+  fallback: [],
+}
+
+const NO_GROUPS: SessionGroup[] = []
+
+/** The reader's session groups, kept per user: a copy kept on a shared
+ *  device would otherwise go to whoever signs in next, or to a user being
+ *  impersonated. */
+export function sessionGroupsPreference(
+  userId: string
+): PwCodePreference<SessionGroup[]> {
+  return { key: `agentsSessionGroups:${userId}`, fallback: NO_GROUPS }
+}
+
+/** The mode new sessions start in. Bypass is never kept, as in pw code, so a
+ *  later session never starts in it unasked. */
+export function useStartModePreference([
+  saved,
+  save,
+]: PwCodePreferenceState<PermissionMode>): {
+  saved: PermissionMode
+  remember: (mode: PermissionMode) => void
+} {
+  const remember = useCallback(
+    (mode: PermissionMode) => {
+      if (mode !== 'bypass-permissions') {
+        save(mode)
+      }
+    },
+    [save]
+  )
+  return { saved, remember }
+}
+
+/** The effort new sessions start at; empty, or a level no longer offered,
+ *  starts them at the machine's own. */
+export function useStartEffortPreference([
+  saved,
+  save,
+]: PwCodePreferenceState<string>): {
+  saved: EffortLevel | ''
+  remember: (effort: string) => void
+} {
+  const remember = useCallback(
+    (effort: string) => save(isEffortLevel(effort) ? effort : ''),
+    [save]
+  )
+  return { saved: isEffortLevel(saved) ? saved : '', remember }
+}
+
+/** The Claude Code account new sessions on `machine` start on. Kept per
+ *  machine, whose accounts are its own, so a pick here never changes the one
+ *  pw code starts on there. */
+export function useStartAccountPreference(
+  [accounts, save]: PwCodePreferenceState<Record<string, string>>,
+  machine: string | undefined
+): { saved: string | undefined; remember: (account: string) => void } {
+  const remember = useCallback(
+    (account: string) => {
+      if (machine) {
+        save(previous => ({ ...previous, [machine]: account }))
+      }
+    },
+    [machine, save]
+  )
+  const saved = machine ? accounts[machine] : undefined
+  return { saved: typeof saved === 'string' ? saved : undefined, remember }
+}
+
+/** The model last picked for a session, and the allocation it billed. Kept
+ *  apart from the chat's model, which cannot be a Claude one; a Claude pick
+ *  bills no allocation, so the platform one waits for the next pick. */
+export function useLastModelPreference([
+  last,
+  setLast,
+]: PwCodePreferenceState<PwCodeLastModel>): {
+  last: PwCodeLastModel
+  remember: (model: string, allocation: string | null | undefined) => void
+} {
+  const remember = (model: string, allocation: string | null | undefined) =>
+    setLast(previous => ({
+      model,
+      allocation: allocation || previous.allocation,
+    }))
+  return { last, remember }
+}

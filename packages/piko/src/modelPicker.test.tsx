@@ -1,0 +1,375 @@
+// @vitest-environment jsdom
+import type { BoundSetting } from '@parallelworks/ui/ai/headless'
+import { act, renderHook, waitFor } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { SWRConfig } from 'swr'
+import { createTranslator, IntlProvider } from 'use-intl'
+import agentTranscript from '../locales/en/agentTranscript.json'
+import agents from '../locales/en/agents.json'
+import { type Call, fakeApi } from '../test/fakeApi'
+import { createPwCodeApi } from './createPwCodeApi'
+import type { PwCodeTranslator } from './messages'
+import {
+  modelGroups,
+  platformModelStatus,
+  providerIssueOf,
+  type PwCodePlatformModelList,
+  useModelPicker,
+} from './modelPicker'
+
+const words = createTranslator({
+  locale: 'en',
+  messages: { agentTranscript },
+  namespace: 'agentTranscript',
+}) as unknown as PwCodeTranslator<'agentTranscript'>
+
+const machine = '0123456789abcdef01234567'
+const hostModels = `/api/code/machines/${machine}/claude-code/models`
+
+const gpt = {
+  id: 'org:openai/gpt-5',
+  name: 'GPT-5',
+  provider: 'OpenAI',
+  provider_name: 'openai',
+  provider_owner: 'org',
+}
+const mine = {
+  id: 'carol:local/qwen',
+  name: 'Qwen',
+  provider: 'Local',
+  provider_name: 'local',
+  provider_owner: 'carol',
+}
+const shared = {
+  id: 'ana:lab/llama',
+  name: 'Llama',
+  provider: 'Lab',
+  provider_name: 'lab',
+  provider_owner: 'ana',
+}
+
+describe('providerIssueOf', () => {
+  const rejected = {
+    provider_name: 'lab',
+    provider_owner: 'ana',
+    status: 'unauthorized' as const,
+  }
+
+  it('matches the connection by its name and owner', () => {
+    expect(providerIssueOf([rejected], shared)).toBe(rejected)
+    expect(
+      providerIssueOf([rejected], { ...shared, provider_owner: 'carol' })
+    ).toBeUndefined()
+  })
+
+  it('reads a missing owner as the organization connection, which has none', () => {
+    const org = { provider_name: 'openai', status: 'unreachable' as const }
+    expect(providerIssueOf([org], { provider_name: 'openai' })).toBe(org)
+  })
+
+  it('finds none for a model that names no connection', () => {
+    expect(providerIssueOf([rejected], { provider_owner: 'ana' })).toBe(
+      undefined
+    )
+  })
+})
+
+describe('modelGroups', () => {
+  it("groups the models by their id's provider, under its name", () => {
+    const groups = modelGroups(
+      [gpt, { ...gpt, id: 'org:openai/gpt-5-mini', name: '' }, mine],
+      [],
+      'carol',
+      words
+    )
+    expect(groups).toEqual([
+      {
+        label: 'OpenAI',
+        description: undefined,
+        items: [
+          { value: 'org:openai/gpt-5', label: 'GPT-5', disabled: false },
+          {
+            value: 'org:openai/gpt-5-mini',
+            label: 'gpt-5-mini',
+            disabled: false,
+          },
+        ],
+      },
+      {
+        label: 'Local',
+        description: undefined,
+        items: [{ value: 'carol:local/qwen', label: 'Qwen', disabled: false }],
+      },
+    ])
+  })
+
+  it('names who shared models, and disables the ones a broken connection serves', () => {
+    const [lab, openai] = modelGroups(
+      [shared, gpt],
+      [
+        { provider_name: 'lab', provider_owner: 'ana', status: 'unauthorized' },
+        {
+          provider_name: 'openai',
+          provider_owner: 'org',
+          status: 'unreachable',
+        },
+      ],
+      'carol',
+      words
+    )
+    expect(lab).toMatchObject({
+      description: 'Shared by ana · API key rejected',
+      items: [{ disabled: true }],
+    })
+    expect(openai).toMatchObject({
+      description: 'Endpoint unreachable',
+      items: [{ disabled: true }],
+    })
+  })
+})
+
+describe('platformModelStatus', () => {
+  it('says why the platform offers no model', () => {
+    expect(
+      platformModelStatus({ isLoading: true, error: undefined }, words)
+    ).toBe('Loading models…')
+    expect(platformModelStatus({ isLoading: true, error: 'down' }, words)).toBe(
+      'Failed to load models'
+    )
+    expect(platformModelStatus({ isLoading: false, error: null }, words)).toBe(
+      'No models available'
+    )
+  })
+})
+
+function wrapper({ children }: { children: ReactNode }) {
+  return (
+    <IntlProvider locale='en' messages={{ agents, agentTranscript }}>
+      <SWRConfig
+        value={{
+          provider: () => new Map(),
+          shouldRetryOnError: false,
+          dedupingInterval: 0,
+        }}
+      >
+        {children}
+      </SWRConfig>
+    </IntlProvider>
+  )
+}
+
+type PickerOptions = Parameters<typeof useModelPicker>[1]
+
+function renderPicker(over: Partial<PickerOptions> = {}) {
+  const fake = fakeApi((call: Call) =>
+    call.query['account'] === 'signed-out'
+      ? { status: 403, body: { code: 'agents_claude_sign_in_required' } }
+      : call.path === hostModels
+        ? {
+            body: [
+              {
+                id: 'claude-code/sonnet',
+                name: call.query['refresh'] === 'true' ? 'Sonnet 5' : 'Sonnet',
+              },
+            ],
+          }
+        : { status: 404, body: { code: 'not_found' } }
+  )
+  const api = createPwCodeApi(fake.client)
+  const remember = vi.fn()
+  const pickModel = vi.fn()
+  const pickAllocation = vi.fn()
+  const onAccounts = vi.fn()
+  const refreshPlatform = vi.fn()
+  const platform: PwCodePlatformModelList = {
+    models: [gpt, shared],
+    providerIssues: [],
+    isLoading: false,
+    error: undefined,
+    refresh: refreshPlatform,
+  }
+  const model: BoundSetting = { value: gpt.id, onChange: pickModel }
+  const allocation: BoundSetting = {
+    value: 'research',
+    onChange: pickAllocation,
+  }
+  const hook = renderHook(
+    (props: Partial<PickerOptions>) =>
+      useModelPicker(api, {
+        machine,
+        claudeReady: true,
+        canStart: true,
+        account: undefined,
+        open: false,
+        model,
+        allocation,
+        platform,
+        reader: 'carol',
+        errorMessage: () => 'Claude is not signed in on this machine',
+        remember,
+        onAccounts,
+        ...over,
+        ...props,
+      }),
+    { wrapper, initialProps: {} }
+  )
+  return {
+    ...fake,
+    ...hook,
+    remember,
+    pickModel,
+    pickAllocation,
+    onAccounts,
+    refreshPlatform,
+  }
+}
+
+describe('useModelPicker', () => {
+  it("offers the platform's models, the machine's Claude ones with its accounts, then a refresh", async () => {
+    const { result } = renderPicker({ open: true })
+    await waitFor(() =>
+      expect(result.current.entries).toEqual([
+        {
+          label: 'OpenAI',
+          description: undefined,
+          items: [{ value: gpt.id, label: 'GPT-5', disabled: false }],
+        },
+        {
+          label: 'Lab',
+          description: 'Shared by ana',
+          items: [{ value: shared.id, label: 'Llama', disabled: false }],
+        },
+        {
+          label: 'Claude subscription',
+          description: undefined,
+          items: [
+            { value: 'claude-code/sonnet', label: 'Sonnet' },
+            { value: 'claude-code-accounts', label: 'Claude Code accounts' },
+          ],
+        },
+        { value: 'refresh', label: 'Refresh models' },
+      ])
+    )
+    expect(result.current.label).toBe('GPT-5')
+  })
+
+  it('says why the platform offers none, and while the Claude list loads', async () => {
+    const { result } = renderPicker({
+      open: true,
+      platform: {
+        models: [],
+        providerIssues: [],
+        isLoading: true,
+        error: undefined,
+        refresh: () => {},
+      },
+    })
+    expect(result.current.entries[0]).toEqual({
+      label: 'Platform models',
+      description: 'Loading models…',
+      items: [],
+    })
+    expect(result.current.entries[1]).toMatchObject({
+      label: 'Claude subscription',
+      description: 'Loading Claude models…',
+    })
+    await waitFor(() =>
+      expect(result.current.entries[1]).toMatchObject({
+        description: undefined,
+      })
+    )
+  })
+
+  it("says why the Claude list is missing in the reader's words, keeping the accounts", async () => {
+    const errorMessage = vi.fn(() => 'Claude is not signed in on this machine')
+    const { result } = renderPicker({
+      open: true,
+      account: 'signed-out',
+      errorMessage,
+    })
+    await waitFor(() =>
+      expect(result.current.entries[2]).toEqual({
+        label: 'Claude subscription',
+        description: 'Claude is not signed in on this machine',
+        items: [
+          { value: 'claude-code-accounts', label: 'Claude Code accounts' },
+        ],
+      })
+    )
+    expect(errorMessage).toHaveBeenLastCalledWith({
+      code: 'agents_claude_sign_in_required',
+    })
+  })
+
+  it('leaves out the Claude models where Claude Code cannot run', () => {
+    const { result, calls } = renderPicker({ claudeReady: false, open: true })
+    expect(result.current.entries.map(e => e.label)).toEqual([
+      'OpenAI',
+      'Lab',
+      'Refresh models',
+    ])
+    expect(calls).toEqual([])
+  })
+
+  it('remembers a model picked with the allocation it bills, then picks it', () => {
+    const { result, remember, pickModel } = renderPicker()
+    act(() => result.current.pick(shared.id))
+    expect(remember).toHaveBeenCalledExactlyOnceWith(shared.id, 'research')
+    expect(pickModel).toHaveBeenCalledExactlyOnceWith(shared.id)
+  })
+
+  it('opens the accounts rather than picking a model', () => {
+    const { result, remember, pickModel, onAccounts } = renderPicker()
+    act(() => result.current.pick('claude-code-accounts'))
+    expect(onAccounts).toHaveBeenCalledOnce()
+    expect(remember).not.toHaveBeenCalled()
+    expect(pickModel).not.toHaveBeenCalled()
+  })
+
+  it('reads both lists again on refresh, the Claude one from the machine', async () => {
+    const { result, refreshPlatform, calls, pickModel } = renderPicker({
+      open: true,
+    })
+    await waitFor(() => expect(calls).toHaveLength(1))
+    act(() => result.current.pick('refresh'))
+    expect(refreshPlatform).toHaveBeenCalledOnce()
+    expect(pickModel).not.toHaveBeenCalled()
+    await waitFor(() =>
+      expect(result.current.entries[2]).toMatchObject({
+        items: [{ label: 'Sonnet 5' }, {}],
+      })
+    )
+    expect(calls.map(c => c.query['refresh'])).toEqual(['false', 'true'])
+  })
+
+  it('remembers an allocation picked with its model, then picks it', () => {
+    const { result, remember, pickAllocation } = renderPicker()
+    act(() => result.current.allocation?.onChange('misc'))
+    expect(remember).toHaveBeenCalledExactlyOnceWith(gpt.id, 'misc')
+    expect(pickAllocation).toHaveBeenCalledExactlyOnceWith('misc')
+    expect(result.current.allocation).toMatchObject({ value: 'research' })
+  })
+
+  it('shows no allocation for a Claude model, which bills none', () => {
+    const { result } = renderPicker({
+      canStart: false,
+      model: { value: 'claude-code/sonnet', onChange: () => {} },
+    })
+    expect(result.current.allocation).toBeNull()
+  })
+
+  it('names the model as the session does, else as its list does, else asks for one', async () => {
+    expect(
+      renderPicker({ names: { [gpt.id]: 'GPT-5 (session)' } }).result.current
+        .label
+    ).toBe('GPT-5 (session)')
+    expect(
+      renderPicker({ model: { value: 'org:gone/model', onChange: () => {} } })
+        .result.current.label
+    ).toBe('model')
+    expect(
+      renderPicker({ model: { value: undefined, onChange: () => {} } }).result
+        .current.label
+    ).toBe('Select a model')
+  })
+})

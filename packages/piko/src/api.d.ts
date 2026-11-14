@@ -4,6 +4,100 @@
  */
 
 export interface paths {
+    "/api/allocations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List allocations
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Returns allocations the user can access.
+         */
+        get: operations["list-user-allocations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/openai/v1/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List available AI models
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Returns all AI models the user has access to. Model IDs are formatted as 'provider-id/model-name'.
+         */
+        get: operations["listAIChatModels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/previews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get previews
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Returns the enabled previews for the current user.
+         */
+        get: operations["get-previews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/user/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get user preferences
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Returns the current user's saved UI preferences, such as list page display options and filters, keyed by view id.
+         */
+        get: operations["get-user-preferences"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update user preferences
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Writes the given preference keys for the current user. A null value removes a key; keys not in the request are left unchanged.
+         */
+        patch: operations["update-user-preferences"];
+        trace?: never;
+    };
     "/api/code/sessions": {
         parameters: {
             query?: never;
@@ -1456,6 +1550,130 @@ export interface components {
              */
             outcome: "left" | "removed" | "remove_failed";
         };
+        Allocation: {
+            /**
+             * Format: double
+             * @description Sum of the amounts of all the allocation's periods, a repeating period counted once per window. Absent without periods.
+             */
+            readonly allPeriodsTotal?: number;
+            /** @description Resource types a managed allocation may fund. Empty means unrestricted. */
+            allowed?: ("aws" | "azure" | "google" | "oracle" | "openstack" | "kubernetes" | "ai")[] | null;
+            /** @description Names of the allocations above this one, the top-level one first. Only set when reading a single allocation. */
+            readonly ancestors?: string[] | null;
+            /** @description Whether the current user can edit the allocation amount */
+            readonly canEditTotal?: boolean;
+            /**
+             * Format: int64
+             * @description Current organization threshold level
+             */
+            readonly currentOrgThreshold?: number;
+            /** @description Whether crossing an organization threshold freezes or shuts down resources charged to this allocation or the allocations under it. When false, its thresholds only notify, and its budget running out stops only work charged to it directly, not the allocations under it. Defaults to true. */
+            enforceThresholds?: boolean;
+            /**
+             * Format: double
+             * @description Estimated amount used
+             */
+            readonly estimatedUsed?: number;
+            /** @description The allocation's period amounts summed by the fiscal year each period window starts in, earliest first. Absent without periods. */
+            readonly fiscalYears?: components["schemas"]["AllocationFiscalYear"][] | null;
+            /** @description Whether any allocation sits under this one. Only set when reading a single allocation. */
+            readonly hasChildren?: boolean;
+            /** @description Whether this allocation has associated cloud usage records */
+            readonly hasCloudUsage?: boolean;
+            /** @description Allocation ID, which its events target */
+            readonly id?: string;
+            /** @description Allocation name */
+            name: string;
+            /** @description Not chargeable: the allocation only holds budget for the allocations under it, and can't be billed directly. */
+            nonChargeable?: boolean;
+            /** @description Parent allocation name */
+            parent?: string;
+            /** @description Budget per period. Periods can't overlap, and the total follows the current period's amount. */
+            periods?: components["schemas"]["AllocationPeriodAmount"][] | null;
+            /** @description Whether the allocation's unit is rated in USD (false = a raw consumption unit) */
+            readonly ratedInUsd?: boolean;
+            /**
+             * Format: int64
+             * @description Number of resource groups currently billing this allocation
+             */
+            readonly resourceGroups?: number;
+            /** @description Highest organization allocation threshold this allocation has crossed */
+            readonly threshold?: components["schemas"]["CrossedThreshold"];
+            /**
+             * Format: double
+             * @description Total allocation amount
+             */
+            total: number;
+            /**
+             * @description Allocation type: managed (USD, rated by the billing system) or custom (denominated in a custom unit). Derived from the unit when omitted.
+             * @enum {string}
+             */
+            type?: "managed" | "custom";
+            /** @description Unit of measurement */
+            unit: string;
+            /**
+             * @description Why new resources cannot bill this allocation: no budget set, a freeze/shutdown threshold crossed, a not chargeable allocation, no period covers today, its budget or an enforcing ancestor's is used up, or, in a listing of your own allocations, it is shared with you to read but not to bill
+             * @enum {string}
+             */
+            readonly unusableReason?: "no-budget" | "over-threshold" | "non-chargeable" | "no-active-period" | "budget-spent" | "no-access";
+            /** @description Whether new resources can bill this allocation right now */
+            readonly usable?: boolean;
+            /**
+             * Format: double
+             * @description Amount used
+             */
+            readonly used?: number;
+        };
+        AllocationFiscalYear: {
+            /**
+             * Format: double
+             * @description Sum of the allocation's period amounts whose windows start in this fiscal year
+             */
+            amount: number;
+            /**
+             * Format: date-time
+             * @description End of the fiscal year (exclusive)
+             */
+            end: string;
+            /**
+             * @description Fiscal year label, such as FY27
+             * @example FY27
+             */
+            name: string;
+            /** @description Names of the periods counted in this fiscal year */
+            periods: string[] | null;
+            /**
+             * Format: date-time
+             * @description Start of the fiscal year
+             */
+            start: string;
+        };
+        AllocationPeriodAmount: {
+            /** @description Whether the period covers now */
+            readonly active?: boolean;
+            /**
+             * Format: double
+             * @description Budget for the period
+             */
+            amount: number;
+            /**
+             * Format: date-time
+             * @description End of the period (exclusive)
+             */
+            readonly end?: string;
+            /** @description Period name */
+            period: string;
+            /**
+             * @description How the period repeats; each window gets the full amount. Absent for a period that doesn't repeat.
+             * @enum {string}
+             */
+            readonly repeat?: "monthly";
+            /**
+             * Format: date-time
+             * @description Start of the period
+             */
+            readonly start?: string;
+        };
         AllowedDirectory: {
             edit?: boolean;
             path: string;
@@ -1548,6 +1766,21 @@ export interface components {
             /** @description Absolute path on the machine to run in. Offer the caller workspaces their existing sessions already use. */
             workspace: string;
         };
+        CrossedThreshold: {
+            /**
+             * @description Actions this threshold takes; only notify for an allocation that doesn't enforce thresholds
+             * @example [
+             *       "freeze"
+             *     ]
+             */
+            actions: string[] | null;
+            /**
+             * Format: double
+             * @description Usage percent of the crossed threshold
+             * @example 80
+             */
+            threshold: number;
+        };
         Error: {
             /** @description Stable, machine-readable error code, for clients to show a localized message. Every error carries one. Documented at /problems/. */
             code?: string;
@@ -1619,6 +1852,50 @@ export interface components {
             /** Format: int64 */
             tools?: number;
         };
+        ModelEntry: {
+            /** @description Budget allocation the provider's resource group bills; absent for org and session models */
+            allocation?: string;
+            /**
+             * Format: double
+             * @description USD per prompt token written to the provider's prompt cache; 0 means cache writes are free
+             */
+            cache_write_rate?: number;
+            /**
+             * Format: double
+             * @description USD per prompt token served from the provider's prompt cache; 0 means cache reads are free
+             */
+            cached_input_rate?: number;
+            /** Format: int64 */
+            context_window?: number;
+            /** Format: int64 */
+            created: number;
+            id: string;
+            /** Format: double */
+            input_rate?: number;
+            name?: string;
+            object: string;
+            /** Format: double */
+            output_rate?: number;
+            owned_by: string;
+            provider?: string;
+            provider_name?: string;
+            provider_owner?: string;
+            provider_type?: string;
+            reasoning_efforts?: string[] | null;
+            supports_responses?: boolean;
+            supports_usage?: boolean;
+            /** @description Whether the model accepts image input; absent when the platform has no capability data for it */
+            supports_vision?: boolean;
+            /** @enum {string} */
+            tool_calling_mode: "native" | "emulated" | "none";
+            usage_not_supported?: boolean;
+        };
+        ModelsResponse: {
+            data: components["schemas"]["ModelEntry"][] | null;
+            object: string;
+            provider_issues?: components["schemas"]["ProviderIssue"][] | null;
+            unreachable_sessions?: components["schemas"]["UnreachableSession"][] | null;
+        };
         PasteRef: {
             /** Format: int64 */
             id: number;
@@ -1634,6 +1911,27 @@ export interface components {
             lines: number;
             placeholder: string;
             text?: string;
+        };
+        Preview: {
+            /** @description Indicates if the preview was enabled at a platform-wide level. */
+            platform: boolean;
+            /** @description Name of the preview. */
+            preview: string;
+        };
+        ProviderIssue: {
+            /** @description The provider's own explanation, when it gave one */
+            message?: string;
+            /** @description Provider display name, matching the models it covers */
+            provider: string;
+            /** @description Stable provider name */
+            provider_name: string;
+            /** @description Provider owner's username; empty for organization connections */
+            provider_owner?: string;
+            /**
+             * @description Why the connection is unusable
+             * @enum {string}
+             */
+            status: "unauthorized" | "unreachable";
         };
         RemotePolicy: {
             maxPermissionMode: string;
@@ -1793,6 +2091,22 @@ export interface components {
             outputTokens?: number;
             skills?: string[] | null;
         };
+        UnreachableSession: {
+            name: string;
+            owner: string;
+        };
+        UpdateUserPreferencesInputBody: {
+            /** @description Preference keys to write. A null value removes the key; keys not present are left unchanged. */
+            preferences: {
+                [key: string]: unknown;
+            };
+        };
+        UserPreferencesBody: {
+            /** @description The user's saved UI preferences keyed by view id. Values are opaque JSON owned by the client. */
+            preferences: {
+                [key: string]: unknown;
+            };
+        };
     };
     responses: never;
     parameters: never;
@@ -1802,6 +2116,166 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    "list-user-allocations": {
+        parameters: {
+            query?: {
+                /** @description Maximum number of allocations to return */
+                limit?: number;
+                /** @description Number of allocations to skip */
+                skip?: number;
+                /** @description Filter by allocation name (case-insensitive contains) */
+                name?: string;
+                /** @description Sort field and direction */
+                sort?: "name" | "-name" | "total" | "-total";
+                /** @description Which allocations to list: mine (default), those shared with you, or all, every allocation in the organization. Widening requires administrator access. */
+                scope?: "mine" | "all";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Allocation"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    listAIChatModels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelsResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-previews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Preview"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-user-preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserPreferencesBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "update-user-preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUserPreferencesInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserPreferencesBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "list-agent-sessions": {
         parameters: {
             query?: never;
