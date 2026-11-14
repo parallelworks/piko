@@ -120,6 +120,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/machines/{machine}/directories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the folders a new pw code session could start in
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Lists the folders in one directory of the machine, as the account its sessions run as sees them, leaving out files and anything the machine's deny rules cover. The machine answers only when its owner lets sessions start remotely.
+         */
+        get: operations["list-agent-machine-directories"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/palette": {
         parameters: {
             query?: never;
@@ -1201,6 +1223,21 @@ export interface components {
             /** @description False when no turn was running to take the text; send it as a message instead. */
             delivered: boolean;
         };
+        AgentDirectories: {
+            /** @description The folders in the directory, by name. */
+            entries: components["schemas"]["AgentDirectory"][] | null;
+            /** @description Home directory of the account the machine's sessions run as. */
+            home?: string;
+            /** @description Absolute path of the directory listed, with ~ expanded. */
+            path: string;
+            /** @description The directory holds more folders than one answer lists; a filter reaches the rest. */
+            truncated?: boolean;
+        };
+        AgentDirectory: {
+            name: string;
+            /** @description The folder holds a .git, as a repository or one of its worktrees does. */
+            repository?: boolean;
+        };
         AgentGoalResult: {
             /** @description The unfinished goal's condition, empty with none standing. */
             condition?: string;
@@ -1264,6 +1301,8 @@ export interface components {
             claudeLogin?: boolean;
             /** @description Machine id the pw code daemon reported, when it answered. A local computer with the same id as a resource is the same host and is listed only as the resource. */
             daemonId?: string;
+            /** @description The daemon lists the machine's folders, for choosing where a session starts. */
+            directories?: boolean;
             error?: string;
             /** @description Hostname the daemon reported, when it answered. */
             hostname?: string;
@@ -2321,6 +2360,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentSessionsResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-agent-machine-directories": {
+        parameters: {
+            query?: {
+                /** @description Directory to list: an absolute path, or one starting at ~ for the home directory, which an empty path lists. */
+                path?: string;
+                /** @description Keeps the folders whose names hold this text, in any case, those starting with it first. */
+                filter?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentDirectories"];
                 };
             };
             /** @description Error */

@@ -57,6 +57,12 @@ to read an error's code as the host's own error messages do.
   allocation and Claude Code account (`useStartModel`), and the start itself
   with its first prompt and images (`useStartSession`). The host passes in its
   saved preferences and opens the session once it starts.
+- Choosing that directory: a machine's directories as it lists them
+  (`listDirectories`, `useDirectories`), and the rows a path field offers
+  under what is typed, the directory it names, the recent ones and the
+  directories inside it (`usePathCompletion`, `pathCompletions`), with the
+  helpers that read typed text as a path (`splitTypedPath`, `typedDirectory`,
+  `joinDirectory`, `parentDirectory`).
 - The models a session can run (`isClaudeModel`, `runsClaude`, `canRunModel`,
   `modelLabel`), the picker a typed command opens (`pickerCommand`), and the
   machine's Claude models a model picker offers (`useModelCatalog`).

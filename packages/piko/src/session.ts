@@ -172,8 +172,7 @@ export interface RecentDirectory {
   updatedAt: string
 }
 
-/** The daemon offers no way to browse, so the machine's own sessions are the
- *  only paths we can honestly suggest. */
+/** The directories the machine's sessions worked in, newest first. */
 export function recentDirectories(
   sessions: readonly Pick<
     PwCodeSession,

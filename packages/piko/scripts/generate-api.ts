@@ -20,6 +20,7 @@ export const ROUTES = [
   '/api/previews',
   '/api/user/preferences',
   '/api/code/sessions',
+  '/api/code/machines/{machine}/directories',
   '/api/code/machines/{machine}/palette',
   '/api/code/machines/{machine}/sessions',
   '/api/code/machines/{machine}/claude-code/models',

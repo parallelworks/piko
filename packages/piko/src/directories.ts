@@ -1,0 +1,271 @@
+// biome-ignore-all lint/correctness/noComponentHookFactories: a host builds these hooks once per API client, at module level
+import type {
+  PwCodeClient,
+  PwCodeQuery,
+  PwCodeResult,
+  Schemas,
+} from './apiClient'
+import { createQuery } from './query'
+import type { RecentDirectory } from './session'
+
+/** The folders in one directory of a machine. */
+export type PwCodeDirectories = Schemas['AgentDirectories']
+
+/** What typed text points at: the directory to list, and the start of a folder's name in it. */
+export interface TypedPath {
+  parent: string
+  partial: string
+}
+
+/** Text that starts at neither the root nor ~ is read from the home directory, so a bare name finds a folder there. */
+export function splitTypedPath(typed: string): TypedPath {
+  const text = typed.trimStart()
+  const path =
+    text.startsWith('/') || text === '~' || text.startsWith('~/')
+      ? text
+      : `~/${text}`
+  if (path === '~') {
+    return { parent: '~', partial: '' }
+  }
+  const cut = path.lastIndexOf('/')
+  return { parent: path.slice(0, cut) || '/', partial: path.slice(cut + 1) }
+}
+
+const withoutTrailingSlashes = (path: string) => path.replace(/\/+$/, '') || '/'
+
+/** The absolute path typed text names, with ~ read as `home`; null while it names none. */
+export function typedDirectory(
+  typed: string,
+  home: string | undefined
+): string | null {
+  const text = typed.trim()
+  if (text.startsWith('/')) {
+    return withoutTrailingSlashes(text)
+  }
+  if (home && (text === '~' || text.startsWith('~/'))) {
+    return withoutTrailingSlashes(`${home}${text.slice(1)}`)
+  }
+  return null
+}
+
+export const joinDirectory = (parent: string, name: string): string =>
+  parent.endsWith('/') ? `${parent}${name}` : `${parent}/${name}`
+
+/** The directory that holds `path`; null at the root. */
+export function parentDirectory(path: string): string | null {
+  const trimmed = withoutTrailingSlashes(path)
+  if (trimmed === '/') {
+    return null
+  }
+  return trimmed.slice(0, trimmed.lastIndexOf('/')) || '/'
+}
+
+/** A path as the field holds it while its folders are listed: it ends at a separator. */
+export const listedText = (path: string): string =>
+  path.endsWith('/') ? path : `${path}/`
+
+/** One row a path field offers under what is typed. */
+export type PathCompletion =
+  /** The directory the text names itself. Unlisted, nothing has confirmed it exists. */
+  | { kind: 'use'; path: string; listed: boolean }
+  /** A directory one of the machine's sessions worked in. */
+  | { kind: 'recent'; path: string; name: string }
+  /** The directory that holds the one listed. */
+  | { kind: 'up'; path: string }
+  | { kind: 'folder'; path: string; name: string; repository: boolean }
+
+/** How many recent directories lead the rows before anything is typed. */
+export const RECENT_LIMIT = 5
+/** How many folders the rows list at once; typing narrows to the rest. */
+export const FOLDER_LIMIT = 100
+
+const rank = (name: string, partial: string): number => {
+  if (name === partial) {
+    return 0
+  }
+  const lower = name.toLowerCase()
+  const wanted = partial.toLowerCase()
+  if (lower === wanted) {
+    return 1
+  }
+  return lower.startsWith(wanted) ? 2 : 3
+}
+
+/** The folders of `listing` whose names hold `partial`, the closest first. A hidden folder shows once the name typed starts with a dot. */
+export function matchingFolders(
+  listing: PwCodeDirectories,
+  partial: string
+): Schemas['AgentDirectory'][] {
+  const wanted = partial.toLowerCase()
+  const hidden = partial.startsWith('.')
+  const matches = (listing.entries ?? []).filter(
+    entry =>
+      (hidden || !entry.name.startsWith('.')) &&
+      entry.name.toLowerCase().includes(wanted)
+  )
+  if (!partial) {
+    return matches
+  }
+  return matches
+    .map((entry, index) => ({ entry, index, rank: rank(entry.name, partial) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(({ entry }) => entry)
+}
+
+/** The text starts at the root or at ~, rather than being a name to look for. */
+export const isPathText = (typed: string): boolean => /^\s*[/~]/.test(typed)
+
+/** The rows under a path field, and whether they leave folders out, which
+ *  typing a name reaches. `listing` is the listing of the directory `typed`
+ *  points at, once loaded; `untouched` holds until the text is edited, which
+ *  is when the recent directories lead. */
+export function pathCompletions({
+  typed,
+  untouched,
+  listing,
+  recents,
+}: {
+  typed: string
+  untouched: boolean
+  listing: PwCodeDirectories | undefined
+  recents: readonly RecentDirectory[]
+}): { rows: PathCompletion[]; cut: boolean } {
+  const { partial } = splitTypedPath(typed)
+  const rows: PathCompletion[] = []
+  const unlisted = listing ? null : typedDirectory(typed, undefined)
+  if (listing && !partial) {
+    rows.push({ kind: 'use', path: listing.path, listed: true })
+  } else if (unlisted) {
+    rows.push({ kind: 'use', path: unlisted, listed: false })
+  }
+  const offered = rows[0]?.path
+  if (untouched) {
+    rows.push(
+      ...recents
+        .filter(recent => recent.path !== offered)
+        .slice(0, RECENT_LIMIT)
+        .map(recent => ({ kind: 'recent' as const, ...named(recent) }))
+    )
+  } else if (!isPathText(typed) && typed.trim()) {
+    const wanted = typed.trim().toLowerCase()
+    const found = recents.filter(recent =>
+      recent.path.toLowerCase().includes(wanted)
+    )
+    const byName = (recent: RecentDirectory) =>
+      recent.name.toLowerCase().includes(wanted)
+    rows.push(
+      ...[...found.filter(byName), ...found.filter(r => !byName(r))].map(
+        recent => ({ kind: 'recent' as const, ...named(recent) })
+      )
+    )
+  }
+  if (!listing) {
+    return { rows, cut: false }
+  }
+  const up = partial ? null : parentDirectory(listing.path)
+  if (up) {
+    rows.push({ kind: 'up', path: up })
+  }
+  const folders = matchingFolders(listing, partial)
+  rows.push(
+    ...folders.slice(0, FOLDER_LIMIT).map(entry => ({
+      kind: 'folder' as const,
+      path: joinDirectory(listing.path, entry.name),
+      name: entry.name,
+      repository: entry.repository === true,
+    }))
+  )
+  return {
+    rows,
+    cut: folders.length > FOLDER_LIMIT || listing.truncated === true,
+  }
+}
+
+const named = ({ path, name }: RecentDirectory) => ({ path, name })
+
+/** The listing was refused because the path is no directory the machine's account can read. */
+export function isUnlistedDirectory(error: unknown): boolean {
+  return (
+    (error as { code?: unknown } | null)?.code === 'agents_workspace_invalid'
+  )
+}
+
+export function directoriesApi(client: PwCodeClient) {
+  const useQuery = createQuery(client)
+
+  const query = (path: string, filter: string) => ({
+    ...(path ? { path } : {}),
+    ...(filter ? { filter } : {}),
+  })
+
+  /** Lists the folders in `path` on the machine: absolute, or from ~, which an empty path lists. */
+  function listDirectories(
+    machine: string,
+    path: string,
+    filter = ''
+  ): Promise<PwCodeResult<PwCodeDirectories>> {
+    return client.GET('/api/code/machines/{machine}/directories', {
+      params: { path: { machine }, query: query(path, filter) },
+    })
+  }
+
+  /** The folders in `path` on the machine, kept while the visit lasts; a null path asks nothing. */
+  function useDirectories(
+    machine: string | undefined,
+    path: string | null,
+    filter = ''
+  ): PwCodeQuery<PwCodeDirectories> {
+    return useQuery(
+      '/api/code/machines/{machine}/directories',
+      machine && path !== null
+        ? { params: { path: { machine }, query: query(path, filter) } }
+        : null,
+      { shouldRetryOnError: false }
+    )
+  }
+
+  /** What a path field offers under `typed`: the machine's folders there, and
+   *  the directories its sessions worked in. A machine that cannot list its
+   *  folders still offers those, and the path as typed. */
+  function usePathCompletion({
+    machine,
+    listable,
+    typed,
+    untouched,
+    recents,
+  }: {
+    machine: string | undefined
+    /** The machine lists its folders; an older one takes a typed path only. */
+    listable: boolean
+    typed: string
+    untouched: boolean
+    recents: readonly RecentDirectory[]
+  }): {
+    rows: PathCompletion[]
+    /** The rows leave folders out; typing a name reaches them. */
+    cut: boolean
+    /** The directory whose folders the rows list, once it answered. */
+    listing: PwCodeDirectories | undefined
+    loading: boolean
+    /** Why the directory could not be listed. */
+    error: unknown
+  } {
+    const { parent, partial } = splitTypedPath(typed)
+    const whole = useDirectories(machine, listable ? parent : null)
+    // Past what one answer lists, only the machine can find a name.
+    const narrowed = useDirectories(
+      machine,
+      whole.data?.truncated && partial ? parent : null,
+      partial
+    )
+    const listing = narrowed.data ?? whole.data
+    return {
+      ...pathCompletions({ typed, untouched, listing, recents }),
+      listing,
+      loading: listable && !!machine && whole.isLoading,
+      error: whole.error,
+    }
+  }
+
+  return { listDirectories, useDirectories, usePathCompletion }
+}

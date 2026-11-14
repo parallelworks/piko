@@ -5,6 +5,7 @@ import { accountApi, type PwCodeAccountOptions } from './accountApi'
 import type { PwCodeClient, PwCodePaths, Schemas } from './apiClient'
 import { claudeApi } from './claudeApi'
 import { commandsApi } from './commandsApi'
+import { directoriesApi } from './directories'
 import {
   type PwCodeSocketOptions,
   reachedByFeed,
@@ -47,6 +48,7 @@ export function createPwCodeApi<P extends {}>(
   return {
     ...sessions,
     ...commandsApi(routes),
+    ...directoriesApi(routes),
     ...claudeApi(routes),
     ...settingsApi(routes),
     ...accountApi(routes, options),

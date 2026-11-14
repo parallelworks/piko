@@ -139,6 +139,22 @@ export {
   useRemoveSessionDirectory,
 } from './workingDirectories'
 export {
+  FOLDER_LIMIT,
+  isPathText,
+  isUnlistedDirectory,
+  joinDirectory,
+  listedText,
+  matchingFolders,
+  type PathCompletion,
+  parentDirectory,
+  pathCompletions,
+  type PwCodeDirectories,
+  RECENT_LIMIT,
+  splitTypedPath,
+  type TypedPath,
+  typedDirectory,
+} from './directories'
+export {
   type PwCodeWorktreeLines,
   type PwCodeWorktreeWork,
   useWorktreeChoice,

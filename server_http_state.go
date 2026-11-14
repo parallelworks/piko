@@ -83,6 +83,14 @@ type paletteInput struct {
 	Id         string `path:"id"`
 	RemoteUser string `header:"X-PW-User"`
 }
+type directoriesInput struct {
+	Path       string `query:"path"`
+	Filter     string `query:"filter" maxLength:"255"`
+	RemoteUser string `header:"X-PW-User"`
+}
+type directoriesOutput struct {
+	Body serverapi.Directories
+}
 type planOutput struct {
 	Body serverapi.PlanInfo
 }
@@ -252,6 +260,17 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 			return nil, mapSessionErr(err)
 		}
 		return &paletteOutput{Body: workspacePalette(ctx, ws, input.Model)}, nil
+	})
+
+	huma.Get(api, "/v1/directories", func(ctx context.Context, input *directoriesInput) (*directoriesOutput, error) {
+		if input.RemoteUser != "" && !loadRemotePolicy().remoteStart {
+			return nil, mapSessionErr(errRemoteStartOff)
+		}
+		listing, err := listDirectories(input.Path, input.Filter)
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		return &directoriesOutput{Body: *listing}, nil
 	})
 
 	huma.Get(api, "/v1/sessions/{id}/pull-requests", func(ctx context.Context, input *sessionIdPath) (*pullRequestsOutput, error) {

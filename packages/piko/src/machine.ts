@@ -17,6 +17,8 @@ export interface PwCodeMachine {
   storeId?: string | undefined
   /** The daemon stores which of the reader's groups a session is in. */
   sessionGroups?: boolean | undefined
+  /** The daemon lists the machine's folders, for choosing where a session starts. */
+  directories?: boolean | undefined
   remoteStart?: boolean | undefined
 }
 

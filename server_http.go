@@ -328,6 +328,7 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		SessionWorktreeLeave:    true,
 		ArchiveAfterTurn:        true,
 		SessionGroups:           true,
+		Directories:             true,
 	}
 }
 
