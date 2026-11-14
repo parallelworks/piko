@@ -18,22 +18,74 @@ import (
 func imagePreviews(images []ImageAttachment) []serverapi.ImageContent {
 	var previews []serverapi.ImageContent
 	for i, img := range images {
-		if len(img.Data) > maxRefImageReadBytes {
+		if len(img.Data) == 0 || len(img.Data) > maxRefImageReadBytes {
 			continue
 		}
-		data, err := clipimage.Fit(img.Data, 256<<10, 640)
+		digest := serverapi.ImageDigest(img.Data)
+		data, err := fittedPreviews.fit(digest, img.Data)
 		if err != nil {
 			continue
 		}
 		preview := serverapi.ImageContent{Mime: http.DetectContentType(data), Data: data}
 		if mime, ok := serverapi.ServedImageType(img.Data); ok {
-			preview.Ref = serverapi.OriginalRef(img.Data, i)
+			preview.Ref = serverapi.RefTo(digest, i)
 			preview.OriginalMime = mime
 			preview.OriginalSize = len(img.Data)
 		}
 		previews = append(previews, preview)
 	}
 	return previews
+}
+
+// maxPreviewCacheBytes bounds the previews kept; one let go is fitted again when next shown.
+const maxPreviewCacheBytes = 32 << 20
+
+// previewCache keeps each image's preview by the image's digest. Fitting one decodes the whole
+// image and encodes it again, and a session's transcript is read, previews and all, each time
+// the session is opened.
+type previewCache struct {
+	mu       sync.Mutex
+	budget   int
+	byDigest map[string][]byte
+	order    []string
+	bytes    int
+}
+
+var fittedPreviews = previewCache{budget: maxPreviewCacheBytes}
+
+func (c *previewCache) fit(digest string, data []byte) ([]byte, error) {
+	c.mu.Lock()
+	preview, ok := c.byDigest[digest]
+	c.mu.Unlock()
+	if ok {
+		return preview, nil
+	}
+	// Outside the lock: one large image must not hold up every other transcript's previews.
+	preview, err := clipimage.Fit(data, 256<<10, 640)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if kept, ok := c.byDigest[digest]; ok {
+		return kept, nil
+	}
+	if len(preview) > c.budget {
+		return preview, nil
+	}
+	if c.byDigest == nil {
+		c.byDigest = map[string][]byte{}
+	}
+	for c.bytes+len(preview) > c.budget {
+		oldest := c.order[0]
+		c.order = c.order[1:]
+		c.bytes -= len(c.byDigest[oldest])
+		delete(c.byDigest, oldest)
+	}
+	c.byDigest[digest] = preview
+	c.order = append(c.order, digest)
+	c.bytes += len(preview)
+	return preview, nil
 }
 
 func contentImagePreviews(content any) []serverapi.ImageContent {

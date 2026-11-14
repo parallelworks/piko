@@ -32,7 +32,12 @@ const OriginalImageCacheControl = "private, max-age=31536000, immutable"
 var ServedImageTypes = []string{"image/png", "image/jpeg", "image/gif", "image/webp"}
 
 func OriginalRef(data []byte, index int) string {
-	return ImageDigest(data) + "-" + strconv.Itoa(index)
+	return RefTo(ImageDigest(data), index)
+}
+
+// RefTo is OriginalRef for an image whose digest is already in hand.
+func RefTo(digest string, index int) string {
+	return digest + "-" + strconv.Itoa(index)
 }
 
 func ImageDigest(data []byte) string {
