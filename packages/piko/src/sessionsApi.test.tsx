@@ -2,7 +2,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { SWRConfig } from 'swr'
-import { type Call, fakeApi, heldAnswers } from '../test/fakeApi'
+import { type Call, fakeApi, heldAnswers, type Reply } from '../test/fakeApi'
 import type { Schemas } from './apiClient'
 import { createPwCodeApi } from './createPwCodeApi'
 import {
@@ -330,6 +330,142 @@ describe('useSessionMutations', () => {
     })
     expect(refusal).toEqual(refused)
     expect(calls.filter(c => c.method !== 'GET')).toHaveLength(1)
+  })
+
+  describe('a pin, a group and a restore', () => {
+    const listed = (over: Partial<Session> = {}) => ({
+      machines: [],
+      sessions: [session({ id: 's1', ...over }), session({ id: 's2' })],
+    })
+    function open(answer: (call: Call) => Reply | Promise<Reply>) {
+      const state = { listing: listed() }
+      const { client, calls } = fakeApi(call =>
+        call.path === '/api/code/sessions'
+          ? { body: state.listing }
+          : answer(call)
+      )
+      const api = createPwCodeApi(client)
+      const hook = renderHook(
+        () => ({ list: api.useSessions(), act: api.useSessionMutations() }),
+        { wrapper: wrapper() }
+      )
+      const row = (id: string) =>
+        hook.result.current.list.data?.sessions?.find(s => s.id === id)
+      const reads = () => calls.filter(c => c.method === 'GET').length
+      return { state, calls, hook, row, reads }
+    }
+
+    it('show in the list before the machine answers, which is then read again', async () => {
+      const machine = heldAnswers()
+      const { state, hook, row, reads } = open(machine.answer)
+      await waitFor(() => expect(row('s1')).toBeDefined())
+
+      let pinned: Promise<unknown> | undefined
+      act(() => {
+        pinned = hook.result.current.act.pinSession(session({ id: 's1' }), true)
+      })
+      await waitFor(() => expect(row('s1')?.pinnedAt).toBeDefined())
+      expect(machine.held).toHaveLength(1)
+      expect(reads()).toBe(1)
+
+      state.listing = listed({ pinnedAt: '2026-11-12T10:06:00Z' })
+      await act(async () => {
+        machine.release({ status: 204 })
+        await pinned
+      })
+      await expect(pinned).resolves.toBeNull()
+      await waitFor(() =>
+        expect(row('s1')?.pinnedAt).toBe('2026-11-12T10:06:00Z')
+      )
+      expect(reads()).toBe(2)
+    })
+
+    it('are taken back when the machine refuses', async () => {
+      const refused = { code: 'conflict', message: 'busy' }
+      const machine = heldAnswers()
+      const { hook, row } = open(machine.answer)
+      await waitFor(() => expect(row('s1')).toBeDefined())
+
+      let grouped: Promise<unknown> | undefined
+      act(() => {
+        grouped = hook.result.current.act.groupSession(
+          session({ id: 's1' }),
+          'g1'
+        )
+      })
+      await waitFor(() => expect(row('s1')?.group).toBe('g1'))
+
+      await act(async () => {
+        machine.release({ status: 409, body: refused })
+        await grouped
+      })
+      await expect(grouped).resolves.toEqual(refused)
+      expect(row('s1')?.group).toBeUndefined()
+    })
+
+    it('are taken back when the machine does not answer', async () => {
+      let lose: (() => void) | undefined
+      const { hook, row } = open(
+        () =>
+          new Promise<Reply>((_, reject) => {
+            lose = () => reject(new TypeError('Failed to fetch'))
+          })
+      )
+      await waitFor(() => expect(row('s1')).toBeDefined())
+
+      let pinned: Promise<unknown> | undefined
+      act(() => {
+        pinned = hook.result.current.act.pinSession(session({ id: 's1' }), true)
+        pinned.catch(() => {})
+      })
+      await waitFor(() => expect(row('s1')?.pinnedAt).toBeDefined())
+
+      await act(async () => {
+        lose?.()
+        await pinned?.catch(() => {})
+      })
+      await expect(pinned).rejects.toThrow('Failed to fetch')
+      expect(row('s1')?.pinnedAt).toBeUndefined()
+    })
+
+    it('each stay while another waits on its own answer', async () => {
+      const machine = heldAnswers()
+      const { state, hook, row } = open(machine.answer)
+      await waitFor(() => expect(row('s1')).toBeDefined())
+
+      let both: Promise<unknown[]> | undefined
+      act(() => {
+        const { pinSession, groupSession } = hook.result.current.act
+        both = Promise.all([
+          pinSession(session({ id: 's1' }), true),
+          groupSession(session({ id: 's2' }), 'g1'),
+        ])
+      })
+      await waitFor(() => expect(row('s2')?.group).toBe('g1'))
+      expect(row('s1')?.pinnedAt).toBeDefined()
+      expect(machine.held).toHaveLength(2)
+
+      state.listing = {
+        machines: [],
+        sessions: [
+          session({ id: 's1', pinnedAt: '2026-11-12T10:06:00Z' }),
+          session({ id: 's2', group: 'g1' }),
+        ],
+      }
+      const answered: (string | undefined)[] = []
+      const seen = () =>
+        answered.push(`${!!row('s1')?.pinnedAt} ${row('s2')?.group}`)
+      await act(async () => {
+        machine.held.shift()?.({ status: 204 })
+        await Promise.resolve()
+        seen()
+        machine.release({ status: 204 })
+        await both
+        seen()
+      })
+      await expect(both).resolves.toEqual([null, null])
+      expect(answered).toEqual(['true g1', 'true g1'])
+    })
   })
 })
 

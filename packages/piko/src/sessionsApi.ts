@@ -489,7 +489,8 @@ export function sessionsApi(client: PwCodeClient) {
   }
 
   /** Each resolves to the daemon's refusal, or null once the list is patched,
-   *  which happens at once so the row does not linger until the next poll. */
+   *  which happens at once so the row does not linger until the next poll. A
+   *  pin, a group and a restore show before the machine answers. */
   function useSessionMutations(): {
     /** Given the root of the worktree the session works in, removes that worktree too. */
     deleteSession: (s: Session, removeWorktree?: string) => Promise<unknown>
@@ -528,6 +529,50 @@ export function sessionsApi(client: PwCodeClient) {
             },
           { revalidate: true }
         )
+        return null
+      },
+      [mutate]
+    )
+    // Shown before the machine answers, which over a slow link is a moment the reader would
+    // otherwise spend looking at a row that has not moved. Taken back if it refuses or does not
+    // answer; the read that follows either says how the list really stands.
+    const patchedAtOnce = useCallback(
+      async (
+        s: Session,
+        request: Promise<{ error?: unknown }>,
+        change: (session: Session) => Session
+      ) => {
+        const refused: { error?: unknown } = {}
+        try {
+          await mutate(
+            async () => {
+              const { error } = await request
+              if (error) {
+                refused.error = error
+                throw error
+              }
+              return undefined
+            },
+            {
+              // From what the list shows, so a change still waiting on its own answer stays.
+              optimisticData: (_read, shown) =>
+                (shown && {
+                  ...shown,
+                  sessions: (shown.sessions ?? []).map(x =>
+                    sameSession(x, s) ? change(x) : x
+                  ),
+                }) as SessionsResponse,
+              populateCache: false,
+              rollbackOnError: true,
+              revalidate: true,
+            }
+          )
+        } catch (thrown) {
+          if ('error' in refused) {
+            return refused.error
+          }
+          throw thrown
+        }
         return null
       },
       [mutate]
@@ -603,7 +648,7 @@ export function sessionsApi(client: PwCodeClient) {
     )
     const restoreSession = useCallback(
       (s: Session) =>
-        patched(
+        patchedAtOnce(
           s,
           client.DELETE(
             '/api/code/machines/{machine}/sessions/{id}/archive',
@@ -611,12 +656,12 @@ export function sessionsApi(client: PwCodeClient) {
           ),
           ({ archivedAt: _, ...x }) => x
         ),
-      [patched]
+      [patchedAtOnce]
     )
     const pinSession = useCallback(
       (s: Session, pinned: boolean) =>
         pinned
-          ? patched(
+          ? patchedAtOnce(
               s,
               client.POST(
                 '/api/code/machines/{machine}/sessions/{id}/pin',
@@ -624,7 +669,7 @@ export function sessionsApi(client: PwCodeClient) {
               ),
               x => ({ ...x, pinnedAt: DateTime.now().toISO() })
             )
-          : patched(
+          : patchedAtOnce(
               s,
               client.DELETE(
                 '/api/code/machines/{machine}/sessions/{id}/pin',
@@ -632,12 +677,12 @@ export function sessionsApi(client: PwCodeClient) {
               ),
               ({ pinnedAt: _, ...x }) => x
             ),
-      [patched]
+      [patchedAtOnce]
     )
     const groupSession = useCallback(
       (s: Session, group: string | null) =>
         group
-          ? patched(
+          ? patchedAtOnce(
               s,
               client.PUT('/api/code/machines/{machine}/sessions/{id}/group', {
                 ...sessionPath(s),
@@ -645,7 +690,7 @@ export function sessionsApi(client: PwCodeClient) {
               }),
               x => ({ ...x, group })
             )
-          : patched(
+          : patchedAtOnce(
               s,
               client.DELETE(
                 '/api/code/machines/{machine}/sessions/{id}/group',
@@ -653,7 +698,7 @@ export function sessionsApi(client: PwCodeClient) {
               ),
               ({ group: _, ...x }) => x
             ),
-      [patched]
+      [patchedAtOnce]
     )
     const stopSession = useCallback(
       (s: Session) =>
