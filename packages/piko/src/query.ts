@@ -1,7 +1,12 @@
 // biome-ignore-all lint/correctness/noComponentHookFactories: a host builds these hooks once per API client, at module level
 import type { MaybeOptionalInit } from 'openapi-fetch'
-import { useCallback, useMemo } from 'react'
-import useSWR, { type SWRConfiguration, type SWRResponse } from 'swr'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
+import useSWR, {
+  type SWRConfiguration,
+  type SWRResponse,
+  unstable_serialize,
+  useSWRConfig,
+} from 'swr'
 import {
   type PwCodeApiError,
   type PwCodeClient,
@@ -32,32 +37,136 @@ type Reader = {
   ) => Promise<{ data?: unknown; error?: unknown }>
 }
 
+/** What a read given up rejects with. It is no answer, so it is never shown
+ *  and never retried. */
+const GIVEN_UP = Object.freeze({}) as PwCodeApiError
+
+/** Runs a hook's reads of a key so that each is aborted once the hook no
+ *  longer shows that key, and then rejects with GIVEN_UP. */
+function useGivingUp(shown: string | undefined) {
+  const reads = useRef(new Map<string, Set<AbortController>>())
+  const showing = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (shown === undefined) {
+      return
+    }
+    showing.current = shown
+    const started = reads.current
+    return () => {
+      showing.current = undefined
+      // StrictMode unmounts a hook and mounts it again at once, so a key is
+      // left only if it is still not shown a moment later.
+      queueMicrotask(() => {
+        if (showing.current !== shown) {
+          for (const read of started.get(shown) ?? []) {
+            read.abort()
+          }
+        }
+      })
+    }
+  }, [shown])
+  return useCallback(
+    async <T>(name: string, run: (signal: AbortSignal) => Promise<T>) => {
+      const read = new AbortController()
+      const started = reads.current.get(name) ?? new Set<AbortController>()
+      reads.current.set(name, started.add(read))
+      try {
+        return await run(read.signal)
+      } catch (error) {
+        throw read.signal.aborted ? GIVEN_UP : error
+      } finally {
+        started.delete(read)
+      }
+    },
+    []
+  )
+}
+
 /** A data hook over `client` that keys each read `[prefix, path, init]`, or
  *  `null` to skip it, and fetches it, as swr-openapi's query hook does: a host
  *  reading the same routes through `@parallelworks/client/swr` shares each
- *  cache entry with it. It throws the client's error, so SWR keeps it. */
+ *  cache entry with it. It throws the client's error, so SWR keeps it.
+ *
+ *  With `giveUpWhenLeft` a read still on its way when the hook stops showing
+ *  its key is aborted, for a large read only this hook shows: the connection
+ *  goes to what the reader moved on to. */
 export function createQuery(client: PwCodeClient) {
   const reader = client as unknown as Reader
   return function useQuery<P extends ReadPath>(
     path: P,
     init: ReadInit<P> | null,
-    config?: SWRConfiguration<ReadData<P>, PwCodeApiError>
+    config?: SWRConfiguration<ReadData<P>, PwCodeApiError>,
+    giveUpWhenLeft = false
   ): SWRResponse<ReadData<P>, PwCodeApiError> {
     const key = useMemo<ReadKey | null>(
       () => (init !== null ? [QUERY_KEY_PREFIX, path, init] : null),
       [path, init]
     )
-    const fetcher = useCallback(async ([, route, options]: ReadKey) => {
-      const { data, error } = await reader.GET(route, options)
-      if (error) {
-        throw error
-      }
-      return data as ReadData<P>
-    }, [])
-    return useSWR<ReadData<P>, PwCodeApiError, ReadKey | null>(
+    const leaving = useGivingUp(
+      giveUpWhenLeft && key ? unstable_serialize(key) : undefined
+    )
+    const fetcher = useCallback(
+      (read: ReadKey) => {
+        const [, route, options] = read
+        const get = async (signal?: AbortSignal) => {
+          const { data, error } = await reader.GET(
+            route,
+            signal ? { ...(options as object), signal } : options
+          )
+          if (error) {
+            throw error
+          }
+          return data as ReadData<P>
+        }
+        return giveUpWhenLeft ? leaving(unstable_serialize(read), get) : get()
+      },
+      [giveUpWhenLeft, leaving]
+    )
+    const shared = useSWRConfig()
+    const retry = config?.shouldRetryOnError ?? shared.shouldRetryOnError
+    const onError = config?.onError ?? shared.onError
+    const answered = useMemo<
+      SWRConfiguration<ReadData<P>, PwCodeApiError> | undefined
+    >(
+      () =>
+        giveUpWhenLeft
+          ? {
+              ...config,
+              shouldRetryOnError: error =>
+                error !== GIVEN_UP &&
+                (typeof retry === 'function' ? retry(error) : retry !== false),
+              onError: (error, ...rest) => {
+                if (error !== GIVEN_UP) {
+                  onError?.(error, ...rest)
+                }
+              },
+            }
+          : config,
+      [giveUpWhenLeft, config, retry, onError]
+    )
+    const response = useSWR<ReadData<P>, PwCodeApiError, ReadKey | null>(
       key,
       fetcher,
-      config
+      answered
     )
+    if (!giveUpWhenLeft) {
+      return response
+    }
+    // Getters, as SWR's own: a hook re-renders only for the state it reads.
+    return {
+      get data() {
+        return response.data
+      },
+      get error() {
+        return response.error === GIVEN_UP ? undefined : response.error
+      },
+      get isValidating() {
+        return response.isValidating
+      },
+      get isLoading() {
+        return response.isLoading
+      },
+      mutate: response.mutate,
+    }
   }
 }

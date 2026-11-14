@@ -46,6 +46,12 @@ export function cachedCopyCurrent(
   )
 }
 
+const SESSION_DETAIL_READ = {
+  revalidateIfStale: false,
+  revalidateOnFocus: false,
+  revalidateOnReconnect: false,
+}
+
 /** Whether this visit's own read has answered: a copy cached by an earlier
  *  visit has not, until the read started on mounting lands. */
 function useReadThisVisit<T>(
@@ -297,11 +303,10 @@ export function sessionsApi(
           ...(previewsByRef ? { query: { previews: PREVIEWS_BY_REF } } : {}),
         },
       },
-      {
-        revalidateIfStale: false,
-        revalidateOnFocus: false,
-        revalidateOnReconnect: false,
-      }
+      SESSION_DETAIL_READ,
+      // A transcript is the largest thing the page reads, and a reader who
+      // clicks through sessions is waiting for the last one.
+      true
     )
     const [current] = useState(
       () => data !== undefined && cachedCopyCurrent(listed, data)

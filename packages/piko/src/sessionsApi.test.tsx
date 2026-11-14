@@ -779,3 +779,35 @@ describe('useSessionPullRequestStates', () => {
     ])
   })
 })
+
+// A transcript is the largest thing the page reads, and a reader who clicks
+// through sessions is waiting for the last one.
+describe('a session left before its transcript arrived', () => {
+  it('gives the transcript up, and reads it again for a reader who comes back', async () => {
+    const { client, calls, answer } = fakeApi(
+      call =>
+        new Promise<Reply>((_, reject) => {
+          call.signal.addEventListener('abort', () =>
+            reject(call.signal.reason)
+          )
+        })
+    )
+    const api = createPwCodeApi(client)
+    const wrap = wrapper()
+    const read = () => api.useSessionDetail('m1', 's1', undefined)
+    const first = renderHook(read, { wrapper: wrap })
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0]?.signal.aborted).toBe(false)
+
+    first.unmount()
+    await waitFor(() => expect(calls[0]?.signal.aborted).toBe(true))
+
+    answer(() => ({
+      body: { id: 's1', machineId: 'm1', status: 'idle', history: [] },
+    }))
+    const again = renderHook(read, { wrapper: wrap })
+    await waitFor(() => expect(again.result.current.fresh).toBe(true))
+    expect(again.result.current.error).toBeUndefined()
+    expect(calls).toHaveLength(2)
+  })
+})
