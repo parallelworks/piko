@@ -606,7 +606,7 @@ func (o *movableOutput) moveTo(w io.Writer) *boundedCommandOutput {
 }
 
 // runMovable runs a foreground command that send now or the user can move into the background registry.
-func (t *BashTool) runMovable(ctx context.Context, args bashArgs, workdir string, timeout time.Duration, sendNow <-chan struct{}) (string, error) {
+func (t *BashTool) runMovable(ctx context.Context, args bashArgs, workdir string, timeout time.Duration, sendNow <-chan struct{}, shellEnv map[string]string) (string, error) {
 	description := ""
 	if args.Description != nil {
 		description = *args.Description
@@ -621,7 +621,7 @@ func (t *BashTool) runMovable(ctx context.Context, args bashArgs, workdir string
 	task := shells.newTask(args.Command, description)
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	before, cause, err := shells.foreground(runCtx, task, workdir, "bash", agentShellEnv(args.Env), foregroundHooks{sendNow: sendNow, byUser: shells.backgroundAsked()})
+	before, cause, err := shells.foreground(runCtx, task, workdir, "bash", shellEnv, foregroundHooks{sendNow: sendNow, byUser: shells.backgroundAsked()})
 	if err != nil {
 		return before, err
 	}

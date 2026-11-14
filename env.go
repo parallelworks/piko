@@ -1,6 +1,7 @@
 package code
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"os"
@@ -34,8 +35,8 @@ func validateCommandEnv(overrides map[string]string) error {
 	return nil
 }
 
-// agentShellEnv adds safe.bareRepository=explicit to the overrides a command the agent runs gets, as the next GIT_CONFIG_COUNT entry so inherited ones stay: git then refuses a repository it finds in a folder shaped like a bare one, so config planted there never runs, even in a command someone approved or in git that another program runs. git before 2.38 ignores it; an unreadable inherited count is left alone.
-func agentShellEnv(overrides map[string]string) map[string]string {
+// agentShellEnv adds git config to the overrides a command the agent runs gets, through GIT_CONFIG_COUNT, so git that another program runs gets it too. Unless keepPrograms, git includes the switch-off for each repository under workspace other than its own, ahead of the entries the user's environment sets so theirs still win; then safe.bareRepository=explicit, so git refuses a repository it finds in a folder shaped like a bare one, even in a command someone approved. git before 2.38 ignores that one; an unreadable inherited count is left alone.
+func agentShellEnv(ctx context.Context, workspace string, overrides map[string]string, keepPrograms bool) map[string]string {
 	count, ok := overrides["GIT_CONFIG_COUNT"]
 	if !ok {
 		count = env.GitConfigCount()
@@ -47,12 +48,48 @@ func agentShellEnv(overrides map[string]string) map[string]string {
 			return overrides
 		}
 	}
-	out := make(map[string]string, len(overrides)+3)
+	var entries [][2]string
+	if !keepPrograms && workspace != "" {
+		entries = gitSwitchOffEntries(ctx, workspace)
+	}
+	if inherited, ok := inheritedGitConfig(overrides, n); ok {
+		entries = append(entries, inherited...)
+	} else {
+		// git fails on a count past its entries anyway; theirs keep their places.
+		entries = append(make([][2]string, n), entries...)
+	}
+	entries = append(entries, [2]string{"safe.bareRepository", "explicit"})
+	out := make(map[string]string, len(overrides)+2*len(entries)+1)
 	maps.Copy(out, overrides)
-	out["GIT_CONFIG_COUNT"] = strconv.Itoa(n + 1)
-	out[fmt.Sprintf("GIT_CONFIG_KEY_%d", n)] = "safe.bareRepository"
-	out[fmt.Sprintf("GIT_CONFIG_VALUE_%d", n)] = "explicit"
+	out["GIT_CONFIG_COUNT"] = strconv.Itoa(len(entries))
+	for i, entry := range entries {
+		if entry == ([2]string{}) && i < n {
+			continue
+		}
+		out[fmt.Sprintf("GIT_CONFIG_KEY_%d", i)] = entry[0]
+		out[fmt.Sprintf("GIT_CONFIG_VALUE_%d", i)] = entry[1]
+	}
 	return out
+}
+
+// inheritedGitConfig are the n entries the Bash tool's env or pw code's own environment hands git; false when one is missing.
+func inheritedGitConfig(overrides map[string]string, n int) ([][2]string, bool) {
+	names := make([]string, 0, 2*n)
+	for i := range n {
+		names = append(names, fmt.Sprintf("GIT_CONFIG_KEY_%d", i), fmt.Sprintf("GIT_CONFIG_VALUE_%d", i))
+	}
+	set := env.Present(names)
+	maps.Copy(set, overrides)
+	out := make([][2]string, n)
+	for i := range n {
+		key, hasKey := set[names[2*i]]
+		value, hasValue := set[names[2*i+1]]
+		if !hasKey || !hasValue {
+			return nil, false
+		}
+		out[i] = [2]string{key, value}
+	}
+	return out, true
 }
 
 func commandEnv(overrides map[string]string) []string {

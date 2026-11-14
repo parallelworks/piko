@@ -199,6 +199,11 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 			// Inspections included: git log runs what its repository's config names.
 			repositoryReason = unprotectedRepositoryUse(t.engine, args.Command, args.Env, t.workspace, workdir)
 		}
+		// The switch-off rides in the environment, so a command that clears it would undo it for every git it runs; a local bypass keeps the programs anyway.
+		switchOffReason := ""
+		if !destructive && (t.engine.Mode() != permissions.ModeBypass || t.engine.RemoteTurn()) {
+			switchOffReason = dropsGitSwitchOff(args.Command)
+		}
 		switch {
 		case destructive:
 			needConfirm, reason = true, validation.Reason
@@ -207,6 +212,8 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 			needConfirm, reason = true, configReason
 		case repositoryReason != "":
 			needConfirm, reason = true, repositoryReason
+		case switchOffReason != "":
+			needConfirm, reason = true, switchOffReason
 		case outsideWorkspace != nil && !bypass:
 			needConfirm, reason = true, "command runs outside the workspace"
 		case len(args.Env) > 0 && !bypass:
@@ -273,8 +280,11 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		}
 	}
 
+	// The user's standing yes, or an approved prompt that named the programs a repository's config or hooks hold, lets them run.
+	keepPrograms := t.engine.Mode() == permissions.ModeBypass && !t.engine.RemoteTurn() || strings.HasPrefix(reason, programmedRepositoryReason)
+	shellEnv := agentShellEnv(ctx, t.workspace, args.Env, keepPrograms)
 	if args.RunInBackground != nil && *args.RunInBackground {
-		return t.runBackground(ctx, args, workdir)
+		return t.runBackground(ctx, args, workdir, shellEnv)
 	}
 
 	timeout := 120 * time.Second
@@ -283,12 +293,12 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	}
 
 	if t.canMoveToBackground() {
-		return t.runMovable(ctx, args, workdir, timeout, moveSignal(ctx))
+		return t.runMovable(ctx, args, workdir, timeout, moveSignal(ctx), shellEnv)
 	}
-	return runShellCommand(ctx, workdir, "bash", args.Command, timeout, agentShellEnv(args.Env))
+	return runShellCommand(ctx, workdir, "bash", args.Command, timeout, shellEnv)
 }
 
-func (t *BashTool) runBackground(ctx context.Context, args bashArgs, workdir string) (string, error) {
+func (t *BashTool) runBackground(ctx context.Context, args bashArgs, workdir string, shellEnv map[string]string) (string, error) {
 	if t.shells == nil {
 		return "Error: background execution is only available in the main session; run the command in the foreground instead.", nil
 	}
@@ -296,7 +306,7 @@ func (t *BashTool) runBackground(ctx context.Context, args bashArgs, workdir str
 	if args.Description != nil {
 		description = *args.Description
 	}
-	task, err := t.shells.Start(ctx, workdir, args.Command, description, agentShellEnv(args.Env))
+	task, err := t.shells.Start(ctx, workdir, args.Command, description, shellEnv)
 	if err != nil {
 		//nolint:nilerr // A failed start is serialized into the tool result for the model.
 		return "Error: failed to start background command: " + err.Error(), nil

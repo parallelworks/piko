@@ -18,17 +18,17 @@ import (
 func TestAgentShellEnvAddsSafeBareRepository(t *testing.T) {
 	t.Setenv("GIT_CONFIG_COUNT", "")
 	want := map[string]string{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.bareRepository", "GIT_CONFIG_VALUE_0": "explicit"}
-	if got := agentShellEnv(nil); !maps.Equal(got, want) {
+	if got := agentShellEnv(t.Context(), "", nil, false); !maps.Equal(got, want) {
 		t.Errorf("no inherited count: %v, want %v", got, want)
 	}
 
 	t.Setenv("GIT_CONFIG_COUNT", "2")
-	if got := agentShellEnv(nil); got["GIT_CONFIG_COUNT"] != "3" || got["GIT_CONFIG_KEY_2"] != "safe.bareRepository" || got["GIT_CONFIG_VALUE_2"] != "explicit" {
+	if got := agentShellEnv(t.Context(), "", nil, false); got["GIT_CONFIG_COUNT"] != "3" || got["GIT_CONFIG_KEY_2"] != "safe.bareRepository" || got["GIT_CONFIG_VALUE_2"] != "explicit" {
 		t.Errorf("an inherited count of 2: %v, want the third entry", got)
 	}
 
 	overrides := map[string]string{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.name", "GIT_CONFIG_VALUE_0": "x", "FOO": "bar"}
-	got := agentShellEnv(overrides)
+	got := agentShellEnv(t.Context(), "", overrides, false)
 	if got["GIT_CONFIG_COUNT"] != "2" || got["GIT_CONFIG_KEY_1"] != "safe.bareRepository" || got["GIT_CONFIG_KEY_0"] != "user.name" || got["FOO"] != "bar" {
 		t.Errorf("the Bash tool's own count: %v, want its entries kept and the second added", got)
 	}
@@ -37,7 +37,7 @@ func TestAgentShellEnvAddsSafeBareRepository(t *testing.T) {
 	}
 
 	t.Setenv("GIT_CONFIG_COUNT", "bogus")
-	if got := agentShellEnv(nil); got != nil {
+	if got := agentShellEnv(t.Context(), "", nil, false); got != nil {
 		t.Errorf("an unreadable inherited count: %v, want it left alone", got)
 	}
 }

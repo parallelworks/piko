@@ -1773,6 +1773,12 @@ func newShellInjectionGateForOrigin(engine *permissions.Engine, workspace string
 		if !trusted {
 			return false, shellUntrustedNotice
 		}
+		// A placeholder runs with the switch-off, as the Bash tool does; asking isn't possible here.
+		if remote || engine.Mode() != permissions.ModeBypass {
+			if reason := dropsGitSwitchOff(command); reason != "" {
+				return false, fmt.Sprintf("[shell command skipped: requires confirmation for %s]", reason)
+			}
+		}
 		verdict, reason := checkShellCommand(engine, command, workspace, remote, ceiling, false)
 		switch verdict {
 		case shellBlocked:
@@ -1871,7 +1877,7 @@ func runShellInjection(ctx context.Context, workspace, command string, gate shel
 	if allowed, notice := gate(command); !allowed {
 		return notice
 	}
-	out, _ := runShellCommand(ctx, workspace, "bash", command, skillShellTimeout, agentShellEnv(nil))
+	out, _ := runShellCommand(ctx, workspace, "bash", command, skillShellTimeout, agentShellEnv(ctx, workspace, nil, false))
 	return strings.TrimRight(out, "\n")
 }
 
