@@ -253,6 +253,17 @@ describe('calls', () => {
     ).resolves.toEqual(refusal)
   })
 
+  it('answerApproval resolves to what was thrown when the machine never answers', async () => {
+    const lost = new TypeError('Failed to fetch')
+    const { client } = fakeApi(() => {
+      throw lost
+    })
+    const api = createPwCodeApi(client)
+    await expect(
+      api.answerApproval('m1', 's1', 'a1', { kind: 'confirm', allowed: true })
+    ).resolves.toBe(lost)
+  })
+
   it('answerApproval resolves to null once the answer is accepted', async () => {
     const { client } = fakeApi(() => ({ status: 204 }))
     const api = createPwCodeApi(client)

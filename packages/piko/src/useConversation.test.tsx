@@ -171,6 +171,26 @@ describe('usePwCodeConversation approvals', () => {
     )
     expect(open.hook.result.current.composer.status).toBe('awaiting_approval')
   })
+
+  it('says so when an answer never reaches the machine, and keeps waiting', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${answered}`] = () => {
+      throw new TypeError('Failed to fetch')
+    }
+    const open = await opened(openSession(host))
+    frames(approval)
+    await act(() =>
+      conversation(open).answerApproval('ap-1', {
+        kind: 'confirm',
+        allowed: true,
+      })
+    )
+    expect(conversation(open).notice).toMatchObject({
+      text: 'refused: TypeError: Failed to fetch',
+      warn: true,
+    })
+    expect(open.hook.result.current.composer.status).toBe('awaiting_approval')
+  })
 })
 
 describe('usePwCodeConversation queued messages', () => {

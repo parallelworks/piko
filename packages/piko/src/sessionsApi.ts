@@ -6,12 +6,12 @@ import type {
 import { DateTime } from 'luxon'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyedMutator } from 'swr'
-import {
-  type PwCodeApiError,
-  type PwCodeClient,
-  type PwCodeQuery,
-  type PwCodeResult,
-  type Schemas,
+import type {
+  PwCodeApiError,
+  PwCodeClient,
+  PwCodeQuery,
+  PwCodeResult,
+  Schemas,
 } from './apiClient'
 import { bytesToBase64 } from './base64'
 import { createQuery } from './query'
@@ -823,21 +823,25 @@ export function sessionsApi(client: PwCodeClient) {
     })
   }
 
-  /** Resolves to the daemon's refusal, or null once the answer is accepted. */
+  /** Resolves to the daemon's refusal, or what was thrown when it did not answer, or null once the answer is accepted. */
   async function answerApproval(
     machine: string,
     sessionId: string,
     approvalId: string,
     answer: ApprovalAnswerValue
   ): Promise<unknown> {
-    const { error } = await client.POST(
-      '/api/code/machines/{machine}/sessions/{id}/approvals/{approvalId}',
-      {
-        params: { path: { machine, id: sessionId, approvalId } },
-        body: approvalAnswerBody(answer),
-      }
-    )
-    return error ?? null
+    try {
+      const { error } = await client.POST(
+        '/api/code/machines/{machine}/sessions/{id}/approvals/{approvalId}',
+        {
+          params: { path: { machine, id: sessionId, approvalId } },
+          body: approvalAnswerBody(answer),
+        }
+      )
+      return error ?? null
+    } catch (thrown) {
+      return thrown
+    }
   }
 
   /** Closes a directory added for this session only; resolves to the daemon's refusal, or null once it is closed. */
