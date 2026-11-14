@@ -10,7 +10,7 @@ import { machineHint, sessionLabel, sessionStatusText } from './wording'
 type Session = Schemas['AgentSession']
 type Translate = PwCodeTranslator<'agents'>
 
-const DELETE_KEYS = ['Backspace', 'Delete'] as const
+export const DELETE_KEYS = ['Backspace', 'Delete'] as const
 const ARCHIVE_KEY = 'A'
 
 /** The session the reader has open, if any. */

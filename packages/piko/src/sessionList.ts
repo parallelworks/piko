@@ -17,6 +17,7 @@ import {
   spansMachines,
 } from './session'
 import {
+  DELETE_KEYS,
   type OpenSessionRef,
   type SessionActions,
   type SessionMenuCommand,
@@ -350,10 +351,16 @@ export interface SessionListOptions<R> {
   newSession: () => void
   /** Asks the reader to name a group: one just made, or one to rename. */
   promptGroupName: (group: SessionGroup) => void
-  /** Asks the reader before a group goes; confirming calls `deleteGroup`. */
-  confirmGroupDelete: (group: SessionGroup) => void
+  /** Asks the reader before a group goes; confirming calls `deleteGroup`.
+   *  `fromKey` when a key pressed on its heading asked, so the next press may answer it. */
+  confirmGroupDelete: (group: SessionGroup, fromKey?: boolean) => void
   /** Says why a dropped session stays where it was. */
   onBlocked: (reason: string) => void
+}
+
+export interface SessionGroupKey {
+  keys: string | readonly string[]
+  run: () => void
 }
 
 export interface SessionList<R> {
@@ -388,6 +395,8 @@ export interface SessionList<R> {
   /** The session's actions, with a choice of the reader's groups. */
   menu: (session: Session, row?: R) => SessionMenuItem[]
   groupMenu: (group: SessionGroup) => SessionMenuItem[]
+  /** The keys a group's heading takes while it has focus, as its menu shows them. */
+  groupShortcuts: (group: SessionGroup) => SessionGroupKey[]
   /** For the list's empty space. */
   listMenu: SessionMenuItem[]
   shortcuts: (session: Session) => SessionRowKey<R>[]
@@ -545,11 +554,18 @@ export function useSessionList<R = unknown>({
       ),
       'divider',
       {
-        ...menuCommand('deleteGroup', t('sidebar.deleteGroup'), () =>
-          confirmGroupDelete(group)
+        ...menuCommand(
+          'deleteGroup',
+          t('sidebar.deleteGroup'),
+          () => confirmGroupDelete(group),
+          undefined,
+          DELETE_KEYS[0]
         ),
         destructive: true,
       },
+    ],
+    groupShortcuts: group => [
+      { keys: DELETE_KEYS, run: () => confirmGroupDelete(group, true) },
     ],
     listMenu: [
       menuCommand('newSession', t('sidebar.newSession'), newSession),

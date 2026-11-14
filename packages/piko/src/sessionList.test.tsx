@@ -583,10 +583,21 @@ describe('useSessionList', () => {
     commandIn(menu, 'renameGroup').run()
     expect(host.promptGroupName).toHaveBeenCalledWith(group)
     expect(commandIn(menu, 'deleteGroup').destructive).toBe(true)
+    expect(commandIn(menu, 'deleteGroup').shortcut).toBe('Backspace')
     commandIn(menu, 'deleteGroup').run()
     expect(host.confirmGroupDelete).toHaveBeenCalledWith(group)
     act(() => result.current.list.renameGroup(group, 'Core'))
     expect(result.current.custom.groups).toEqual([{ id: 'core', name: 'Core' }])
+  })
+
+  it('asks to delete a group on Backspace or Delete from its heading', async () => {
+    const group = { id: 'core', name: 'core' }
+    const { result, host } = setup({ sessions: [session()], groups: [group] })
+    await loaded(result)
+    const keys = result.current.list.groupShortcuts(group)
+    expect(keys.map(k => k.keys)).toEqual([['Backspace', 'Delete']])
+    keys[0]?.run()
+    expect(host.confirmGroupDelete).toHaveBeenCalledWith(group, true)
   })
 
   it('starts a new session on C from any row', async () => {

@@ -303,6 +303,7 @@ export {
   isUngroupedTarget,
   searchedSessions,
   type SessionDropTarget,
+  type SessionGroupKey,
   type SessionList,
   type SessionListOptions,
   type SessionSection,
