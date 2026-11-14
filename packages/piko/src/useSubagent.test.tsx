@@ -2,6 +2,7 @@
 import { act, waitFor } from '@testing-library/react'
 import en from '../locales/en/agents.json'
 import { lastSocket } from '../test/fakeSocket'
+import { switcherAgent } from './agentSwitcher'
 import {
   frames,
   hostApi,
@@ -53,6 +54,42 @@ describe('usePwCodeSubagent', () => {
     expect(open.onSent).toHaveBeenCalled()
     expect(view(open).running).toBe(true)
     expect(view(open).composer.hint).toBe(en.switcher.steerHint)
+  })
+
+  it('shows a subagent as running as soon as it takes a message, before its list says so', async () => {
+    const host = hostApi()
+    host.state.subagent = subagentDetail({
+      startedAt: '2026-11-13T10:00:00Z',
+      endedAt: '2026-11-13T10:01:00Z',
+      usage: { latestInputTokens: 900, outputTokens: 100 },
+    })
+    host.state.routes[`POST ${sub}/messages`] = { body: { turnId: 'c1' } }
+    const open = await shown(host)
+    expect(view(open).agent).toMatchObject({
+      id: 'task-1',
+      status: 'done',
+      endedAt: '2026-11-13T10:01:00Z',
+      tokens: 1000,
+    })
+    await send(open, 'Now check the tests')
+    expect(view(open).agent).toMatchObject({
+      status: 'running',
+      endedAt: undefined,
+    })
+  })
+
+  it('reads the subagent from its row in the list once it has one', async () => {
+    const listed = switcherAgent({
+      id: 'task-1',
+      agentType: 'default',
+      description: 'Map ingress routes',
+      status: 'running',
+      current: true,
+    })
+    const open = await opened(openSubagent(hostApi(), listed))
+    await waitFor(() => expect(view(open).composer.disabled).toBe(false))
+    expect(view(open).agent).toBe(listed)
+    expect(view(open).composer.placeholder).toBe('Message Task')
   })
 
   it('hands a running subagent what is sent as direction', async () => {

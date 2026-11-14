@@ -85,9 +85,9 @@ export {
   type CommandOutcome,
   type SlashDeps,
 } from './commandsApi'
-export {
-  type PwCodeSessionSettings,
-  type PwCodeSessionSettingsOptions,
+export type {
+  PwCodeSessionSettings,
+  PwCodeSessionSettingsOptions,
 } from './settingsApi'
 export { chatHandoffPrompt, type PwCodeHandoffChat } from './chatHandoff'
 export {
@@ -321,6 +321,18 @@ export {
   usePwCodeComposer,
 } from './useComposer'
 export { type PwCodeSubagent, usePwCodeSubagent } from './useSubagent'
+export {
+  type PwCodeAgentLine,
+  type PwCodeAgentState,
+  type PwCodeAgentSwitcher,
+  type PwCodeSwitcherAgent,
+  type PwCodeSwitcherCount,
+  type PwCodeSwitcherRow,
+  switcherAgent,
+  useAgentTypeLabel,
+  usePwCodeAgentLine,
+  usePwCodeAgentSwitcher,
+} from './agentSwitcher'
 export {
   IMAGE_MAX_BYTES,
   IMAGE_MAX_SIDE,

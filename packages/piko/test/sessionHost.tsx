@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { SWRConfig } from 'swr'
 import { IntlProvider } from 'use-intl'
 import en from '../locales/en'
+import type { PwCodeSwitcherAgent } from '../src/agentSwitcher'
 import type { Schemas } from '../src/apiClient'
 import { createPwCodeApi } from '../src/createPwCodeApi'
 import { isSession } from '../src/session'
@@ -231,7 +232,10 @@ export function openSession(
 }
 
 /** The session's view with subagent task-1's conversation shown in place of the main one. */
-export function openSubagent(host: ReturnType<typeof hostApi>) {
+export function openSubagent(
+  host: ReturnType<typeof hostApi>,
+  listed?: PwCodeSwitcherAgent
+) {
   FakeSocket.all = []
   const callbacks = hostCallbacks()
   const { api } = host
@@ -245,11 +249,12 @@ export function openSubagent(host: ReturnType<typeof hostApi>) {
         sessionId: 's1',
         subId: 'task-1',
         subagent: read,
+        listed,
+        usage: main.conversation.liveState?.subagentUsage?.['task-1'],
         subscribe: main.conversation.subscribe,
         loadPalette: main.composer.loadPalette,
         describeError,
         sessionLock: main.composer.sessionLock,
-        name: 'explore',
         onSent: callbacks.onSent,
       })
       return { ...main, subagent }

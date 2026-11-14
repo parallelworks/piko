@@ -3,6 +3,11 @@ import type {
   MessagePaste,
 } from '@parallelworks/ui/ai/headless'
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  type PwCodeSwitcherAgent,
+  switcherAgent,
+  useAgentTypeLabel,
+} from './agentSwitcher'
 import type { Schemas } from './apiClient'
 import { shellCommand, slashAction } from './command'
 import type { PwCodeApi } from './createPwCodeApi'
@@ -18,6 +23,7 @@ import {
 import { directionOutcome, transcriptMessages } from './useConversation'
 import { usePwCodeTranscript } from './useTranscript'
 import { pasteRefs } from './sessionsApi'
+import type { PwCodeSubagentUsage } from './types'
 import { composerState } from './wording'
 
 /** One subagent's conversation in place of the main one: its transcript, kept
@@ -30,11 +36,12 @@ export function usePwCodeSubagent({
   sessionId,
   subId,
   subagent,
+  listed,
+  usage,
   subscribe,
   loadPalette,
   describeError,
   sessionLock,
-  name,
   onSent,
 }: {
   api: PwCodeApi
@@ -46,6 +53,10 @@ export function usePwCodeSubagent({
     data: Schemas['SubagentDetail'] | undefined
     refresh: () => void
   }
+  /** Its row in the session's switcher, which the feed keeps current; its own read stands in until the list has it. */
+  listed: PwCodeSwitcherAgent | undefined
+  /** Its tokens as the session's feed last counted them. */
+  usage: PwCodeSubagentUsage | undefined
   /** Hands over each frame of the session's feed until the returned call: the main conversation's `subscribe`. */
   subscribe: (listener: (ev: Schemas['AgentStreamEvent']) => void) => () => void
   /** The session's palette, which says what typed text is a command. */
@@ -54,13 +65,14 @@ export function usePwCodeSubagent({
   describeError: (error: unknown) => string
   /** Why nothing can be sent to the session at all, such as an unreachable machine. */
   sessionLock: { placeholder: string; hint: string } | null
-  /** What the composer calls the subagent. */
-  name: string
   /** The subagent took a message, so the session's list of them reads differently. */
   onSent: () => void
 }) {
   const t = usePwCodeTranslations('agents')
+  const typeLabel = useAgentTypeLabel()
   const { data, refresh } = subagent
+  const known = listed ?? (data ? switcherAgent(data, usage) : undefined)
+  const name = known ? typeLabel(known.agentType) : ''
   const detail = useMemo(
     () => (data ? subagentSessionDetail(data) : undefined),
     [data]
@@ -183,6 +195,11 @@ export function usePwCodeSubagent({
   const dismissNotice = useCallback(() => setNotice(null), [])
 
   const running = turnRunning(transcript)
+  // The list trails a turn sent from here.
+  const agent: PwCodeSwitcherAgent | undefined =
+    known && running && known.status !== 'running'
+      ? { ...known, status: 'running', endedAt: undefined }
+      : known
   const approvals = transcript ? pendingApprovals(transcript) : []
   const composer = sessionLock
     ? { ...sessionLock, locked: true }
@@ -204,6 +221,8 @@ export function usePwCodeSubagent({
         }
 
   return {
+    /** The subagent as its own view shows it; unset until it is listed or read. */
+    agent,
     transcript,
     ...transcriptMessages(transcript),
     sending,
