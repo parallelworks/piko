@@ -124,6 +124,50 @@ func TestGoalCommandAnnouncesItsRecord(t *testing.T) {
 	})
 }
 
+// A window reads the goal mid-run through the edit form, which records nothing
+// and leaves the check it lands on to finish the loop.
+func TestGoalReadReportsTheRunSoFar(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var checks atomic.Int32
+		var held atomic.Bool
+		handler, _ := checkerHandler(func(*http.Request) {
+			if checks.Add(1) == 2 {
+				held.Store(true)
+				<-release
+			}
+		}, `{"ok": false, "reason": "b.md is still missing"}`, `{"ok": true, "reason": "both exist"}`)
+		rig := newGoalRigWithHandler(t, handler)
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
+		if _, err := ls.goalCommand("a.md and b.md exist", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 20*time.Second, "the second goal check to reach the model", held.Load)
+
+		resp, err := newDaemonConn(rig.dial).goalCommand(t.Context(), id, "edit", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Condition != "a.md and b.md exist" || resp.Turns != 1 || resp.Reason != "b.md is still missing" || resp.Tokens == 0 || !resp.Status.Active {
+			t.Fatalf("goal read mid-run = %+v", resp)
+		}
+
+		close(release)
+		awaitGoalSettled(t, ls)
+		if steps := goalEvents(ls); len(steps) == 0 || steps[len(steps)-1].Outcome != serverapi.GoalOutcomeAchieved {
+			t.Fatalf("the check the read landed on did not finish the loop: %+v", steps)
+		}
+		resp, err = newDaemonConn(rig.dial).goalCommand(t.Context(), id, "edit", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Condition != "" || resp.Turns != 0 || resp.Reason != "" || resp.Tokens != 0 {
+			t.Fatalf("an achieved goal still reads as unfinished: %+v", resp)
+		}
+	})
+}
+
 // emittedEvent reads the replay buffer a reconnecting watcher would catch up
 // from, so a test sees what a late window would.
 func emittedEvent(ls *liveSession, kind string) (serverapi.StreamEvent, bool) {

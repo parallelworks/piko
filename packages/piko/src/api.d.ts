@@ -553,7 +553,7 @@ export interface paths {
          * Set, show, or clear a pw code session's goal
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
-         *     Runs /goal with the same arguments the terminal takes. Setting or resuming a goal starts a turn on the session.
+         *     Runs /goal with the same arguments the terminal takes, and answers with the goal as the call left it. Setting or resuming a goal starts a turn on the session. A bare edit only reads the goal, and is the one form that joins nothing to the conversation.
          */
         post: operations["set-agent-session-goal"];
         delete?: never;
@@ -1200,6 +1200,26 @@ export interface components {
         AgentDirectionDelivered: {
             /** @description False when no turn was running to take the text; send it as a message instead. */
             delivered: boolean;
+        };
+        AgentGoalResult: {
+            /** @description The unfinished goal's condition, empty with none standing. */
+            condition?: string;
+            /** @description What /goal printed. */
+            output: string;
+            /** @description Why the last check found the goal unmet. */
+            reason?: string;
+            /** @description Where the goal's loop stands after the call. */
+            status?: components["schemas"]["GoalStatus"];
+            /**
+             * Format: int64
+             * @description Tokens the session has spent over those turns.
+             */
+            tokens?: number;
+            /**
+             * Format: int64
+             * @description Checks the unfinished goal has made since it was set, or since the session was last restored. A machine from before this field leaves it out.
+             */
+            turns?: number;
         };
         AgentImageBody: {
             /** @description The image, base64. Up to 6MiB. */
@@ -3112,7 +3132,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AgentCommandOutput"];
+                    "application/json": components["schemas"]["AgentGoalResult"];
                 };
             };
             /** @description Error */

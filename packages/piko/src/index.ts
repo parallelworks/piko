@@ -145,6 +145,11 @@ export {
   type CommandOutcome,
   type SlashDeps,
 } from './commandsApi'
+export {
+  type PwCodeGoal,
+  type PwCodeGoalAction,
+  useSessionGoal,
+} from './goal'
 export type {
   PwCodeSessionSettings,
   PwCodeSessionSettingsOptions,

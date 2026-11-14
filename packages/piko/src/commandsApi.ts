@@ -1,6 +1,6 @@
 // biome-ignore-all lint/correctness/noComponentHookFactories: a host builds these hooks once per API client, at module level
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { type PwCodeClient, type PwCodeResult, type Schemas } from './apiClient'
+import type { PwCodeClient, PwCodeResult, Schemas } from './apiClient'
 import { createQuery } from './query'
 import { type SlashAction, shellCommand, slashAction } from './command'
 
@@ -91,6 +91,19 @@ export function commandsApi(client: PwCodeClient) {
   // Kept for the visit, so a session opened again lists its commands at once while they refresh.
   const palettes = new Map<string, Palette>()
 
+  /** Runs /goal with the terminal's arguments, answering with the goal as the
+   *  call left it. A bare `edit` only reads it. */
+  function runGoal(
+    machine: string,
+    id: string,
+    args: string
+  ): Promise<PwCodeResult<Schemas['AgentGoalResult']>> {
+    return client.POST('/api/code/machines/{machine}/sessions/{id}/goal', {
+      params: { path: { machine, id } },
+      body: { args },
+    })
+  }
+
   /** Runs a command against the session's daemon, answering with what the
    *  host owes next. /plan's actions follow the terminal's, except that opening
    *  the plan file needs the machine's own editor. */
@@ -124,10 +137,7 @@ export function commandsApi(client: PwCodeClient) {
           : { kind: 'output', text: data.output }
       }
       case 'goal': {
-        const { data, error } = await client.POST(
-          '/api/code/machines/{machine}/sessions/{id}/goal',
-          { ...path, body: { args: action.args } }
-        )
+        const { data, error } = await runGoal(machine, id, action.args)
         return error
           ? { kind: 'refused', error }
           : { kind: 'output', text: data.output }
@@ -339,6 +349,7 @@ export function commandsApi(client: PwCodeClient) {
   }
 
   return {
+    runGoal,
     runSlashAction,
     resolveTyped,
     usePalette,

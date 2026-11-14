@@ -189,6 +189,8 @@ export interface PwCodeGoalStatus {
   paused?: boolean
   /** An evaluation is in flight, which spends tokens with no turn to show. */
   checking?: boolean
+  /** Time spent working toward it when the snapshot was taken; a pause stops it. */
+  elapsedMs?: number
 }
 
 /** One step of a /goal loop, as the daemon files and announces it. */
