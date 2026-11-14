@@ -408,6 +408,7 @@ export { useToolStrings } from './toolStrings'
 export {
   type PwCodeSendResult,
   type PwCodeSteerResult,
+  type PwCodeTakenBack,
   type PwCodeWithdrawResult,
   usePwCodeTranscript,
 } from './useTranscript'
@@ -484,6 +485,7 @@ export {
   type PwCodeSavedImage,
   type PwCodeTakenImages,
   useComposerImages,
+  withoutAppendedImages,
 } from './useComposerImages'
 export {
   type PwCodePresence,

@@ -16,6 +16,7 @@ import {
   type PwCodeImageType,
   type PwCodeTakenImages,
   useComposerImages,
+  withoutAppendedImages,
 } from './useComposerImages'
 import type { PwCodeImageRef } from './types'
 
@@ -90,6 +91,26 @@ describe('nextImageSeq', () => {
 
   it('skips a typed number too large to name a saved file', () => {
     expect(nextImageSeq(['see [Image #99999999999999999999]'], 3)).toBe(4)
+  })
+})
+
+describe('withoutAppendedImages', () => {
+  const images: PwCodeImageRef[] = [
+    { placeholder: '[Image #1]', path: '/c/image-1.png', mime: 'image/png' },
+    { placeholder: '[Image #2]', path: '/c/image-2.png', mime: 'image/png' },
+  ]
+
+  it('drops the placeholders the send appended', () => {
+    expect(withoutAppendedImages('compare [Image #1] [Image #2]', images)).toBe(
+      'compare'
+    )
+    expect(withoutAppendedImages('[Image #1] [Image #2]', images)).toBe('')
+  })
+
+  it('keeps one the text names before what it says', () => {
+    expect(
+      withoutAppendedImages('[Image #1] is newer [Image #2]', images)
+    ).toBe('[Image #1] is newer')
   })
 })
 
@@ -219,6 +240,32 @@ describe('useComposerImages', () => {
     const taken = await taking
     act(() => taken.settle(false))
     expect(hook.result.current.images[0]?.saved).toBe(true)
+  })
+
+  it('puts back the images of a message taken back, sending them without saving them again', async () => {
+    const { hook, posts } = render()
+    const back = {
+      ref: {
+        placeholder: '[Image #9]',
+        path: '/cache/s1/image-9.png',
+        mime: 'image/png' as const,
+      },
+      preview: { mime: 'image/png', data: 'iVBORw0KGgo=' },
+    }
+    act(() => hook.result.current.restore([back]))
+    expect(hook.result.current.images).toEqual([
+      {
+        key: '[Image #9]',
+        placeholder: '[Image #9]',
+        previewUrl: 'data:image/png;base64,iVBORw0KGgo=',
+        saved: true,
+      },
+    ])
+    expect(await take(hook)).toEqual([back])
+    expect(posts()).toHaveLength(0)
+
+    act(() => hook.result.current.add([png()]))
+    expect(hook.result.current.images[0]?.placeholder).toBe('[Image #10]')
   })
 
   it('frees the previews of images the composer left behind', async () => {

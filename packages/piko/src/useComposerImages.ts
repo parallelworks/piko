@@ -64,6 +64,23 @@ export function nextImageSeq(
   return seq + 1
 }
 
+/** The send appends the placeholders of images its text left out; a message
+ *  taken back gives them back as images, so they leave its text. */
+export function withoutAppendedImages(
+  text: string,
+  images: readonly PwCodeImageRef[] | undefined
+): string {
+  let rest = text
+  for (const { placeholder } of (images ?? []).toReversed()) {
+    if (rest === placeholder) {
+      rest = ''
+    } else if (rest.endsWith(` ${placeholder}`)) {
+      rest = rest.slice(0, -placeholder.length - 1)
+    }
+  }
+  return rest
+}
+
 /** Images stay with the reader until there is a session to save them with. */
 export function useComposerImages<F extends PwCodeImageFile>({
   api,
@@ -102,6 +119,8 @@ export function useComposerImages<F extends PwCodeImageFile>({
   remove: (key: string) => void
   /** Empties the composer and resolves to the saved images; settling with false puts them back. */
   take: () => Promise<PwCodeTakenImages>
+  /** Puts back the images a message taken back was sent with, already saved with the session. */
+  restore: (saved: readonly PwCodeSavedImage[]) => void
   /** Saves the images added before there was a session; null once one failed, which `onError` was told. */
   saveTo: (
     machine: string,
@@ -317,5 +336,27 @@ export function useComposerImages<F extends PwCodeImageFile>({
     }
   }, [releasePreview])
 
-  return { images, taking, add, remove, take, saveTo }
+  const restore = useCallback((saved: readonly PwCodeSavedImage[]) => {
+    if (saved.length === 0) {
+      return
+    }
+    lastSeq.current =
+      nextImageSeq(
+        saved.map(s => s.ref.placeholder),
+        lastSeq.current
+      ) - 1
+    const restored = saved.map(image => {
+      const { placeholder } = image.ref
+      uploads.current.set(placeholder, Promise.resolve(image))
+      return {
+        key: placeholder,
+        placeholder,
+        previewUrl: `data:${image.preview.mime};base64,${image.preview.data}`,
+        saved: true,
+      }
+    })
+    setImages(current => [...restored, ...current])
+  }, [])
+
+  return { images, taking, add, remove, take, restore, saveTo }
 }

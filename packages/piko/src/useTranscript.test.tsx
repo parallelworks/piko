@@ -851,6 +851,125 @@ describe('usePwCodeTranscript taking back a steered message', () => {
   })
 })
 
+describe('usePwCodeTranscript taking back everything pending', () => {
+  function busy(read: string[] = []) {
+    let notes = 0
+    let turns = 0
+    // Each withdrawal's start and end, to show they never overlap.
+    const log: string[] = []
+    const settle = async (id: string, result: PwCodeWithdrawResult) => {
+      log.push(`start ${id}`)
+      await Promise.resolve()
+      log.push(`end ${id}`)
+      return result
+    }
+    const withdraw = vi.fn((turnId: string) => settle(turnId, {}))
+    const withdrawDirection = vi.fn((noteId: string) =>
+      settle(noteId, read.includes(noteId) ? { error: 'already read' } : {})
+    )
+    const hook = renderHook(() =>
+      usePwCodeTranscript({
+        detail: idle,
+        send: async () => ({ turnId: `tn-${++turns}` }),
+        steer: async () => ({ delivered: true, id: `note-${++notes}` }),
+        withdraw,
+        withdrawDirection,
+        onEffect: () => {},
+      })
+    )
+    act(() => {
+      hook.result.current.onEvent({ seq: 1, type: 'chunk', content: 'working' })
+    })
+    return { hook, log }
+  }
+
+  it('takes back steered messages, then turns of their own, as they were sent', async () => {
+    const { hook, log } = busy()
+    const pastes = [
+      { placeholder: '[Pasted text #1 +3 lines]', id: 1, lines: 3, bytes: 30 },
+    ]
+    const images: PwCodeImageRef[] = [
+      { placeholder: '[Image #1]', path: '/c/image-1.png', mime: 'image/png' },
+    ]
+    const previews = [{ mime: 'image/png', data: 'iVBORw0KGgo=' }]
+    await act(async () => {
+      await hook.result.current.sendMessage('also the docs', {
+        pastes,
+        images,
+        previews,
+      })
+      await hook.result.current.sendMessage('/compact')
+      await hook.result.current.sendMessage('and the tests')
+    })
+    let result: Awaited<
+      ReturnType<typeof hook.result.current.takeBackPending>
+    > | null = null
+    await act(async () => {
+      result = await hook.result.current.takeBackPending()
+    })
+    expect(result).toEqual({
+      taken: [
+        { text: 'also the docs', pastes, images, previews },
+        { text: 'and the tests' },
+        { text: '/compact' },
+      ],
+      refusal: null,
+    })
+    // Newest first and one at a time, so what the model reads meanwhile is older than what comes back.
+    expect(log).toEqual([
+      'start tn-1',
+      'end tn-1',
+      'start note-2',
+      'end note-2',
+      'start note-1',
+      'end note-1',
+    ])
+    expect(hook.result.current.transcript?.steered).toEqual([])
+    expect(hook.result.current.transcript?.queued).toEqual([])
+  })
+
+  it('takes back what a command resolved to as it was typed', async () => {
+    const { hook } = busy()
+    await act(async () => {
+      await hook.result.current.sendMessage('add a cache', {
+        steer: false,
+        typed: '/plan add a cache',
+      })
+    })
+    let result: Awaited<
+      ReturnType<typeof hook.result.current.takeBackPending>
+    > | null = null
+    await act(async () => {
+      result = await hook.result.current.takeBackPending()
+    })
+    expect(result).toEqual({
+      taken: [{ text: '/plan add a cache' }],
+      refusal: null,
+    })
+  })
+
+  it('leaves one the model read meanwhile, and says why', async () => {
+    const { hook } = busy(['note-1'])
+    await act(async () => {
+      await hook.result.current.sendMessage('also the docs')
+      await hook.result.current.sendMessage('and the tests')
+    })
+    let result: Awaited<
+      ReturnType<typeof hook.result.current.takeBackPending>
+    > | null = null
+    await act(async () => {
+      result = await hook.result.current.takeBackPending()
+    })
+    expect(result).toEqual({
+      taken: [{ text: 'and the tests' }],
+      refusal: 'already read',
+    })
+    expect(hook.result.current.transcript?.steered.map(m => m.content)).toEqual(
+      ['also the docs']
+    )
+  })
+})
+
 describe('usePwCodeTranscript showing a subagent', () => {
   const child = (
     history: PwCodeHistoryItem[],

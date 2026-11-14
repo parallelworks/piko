@@ -124,7 +124,10 @@
     "remove": "대기 중인 메시지 삭제",
     "waiting": "대기 중 · 이 응답이 끝나면 전송",
     "waitingNextStep": "대기 중 · 현재 단계가 끝난 뒤 에이전트에게 전달",
-    "handedOver": "실행 중인 턴에 전송됨"
+    "handedOver": "실행 중인 턴에 전송됨",
+    "edit": "편집",
+    "editLabel": "대기 중인 메시지 편집",
+    "editHint": "↑ 키를 눌러 대기 중인 메시지 편집"
   },
   "paste": {
     "title": "붙여넣은 텍스트",

@@ -124,7 +124,10 @@
     "remove": "Quitar mensaje en cola",
     "waiting": "En cola · se envía cuando termine esta respuesta",
     "waitingNextStep": "En cola · llega al agente tras su paso actual",
-    "handedOver": "Enviado al turno en curso"
+    "handedOver": "Enviado al turno en curso",
+    "edit": "Editar",
+    "editLabel": "Editar mensajes en cola",
+    "editHint": "Pulsa ↑ para editar los mensajes en cola"
   },
   "paste": {
     "title": "Texto pegado",

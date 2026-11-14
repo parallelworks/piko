@@ -158,6 +158,7 @@ export function usePwCodeSubagent({
     resolveApproval,
     canRemoveQueued,
     removeQueued: removeFromTranscript,
+    takeBackPending,
   } = usePwCodeTranscript({
     subagent: subId,
     detail,
@@ -179,6 +180,14 @@ export function usePwCodeSubagent({
     },
     [removeFromTranscript]
   )
+
+  const takeBack = useCallback(async () => {
+    const { taken, refusal } = await takeBackPending()
+    if (refusal) {
+      setNotice(refusal)
+    }
+    return taken.map(({ text, pastes }) => ({ text, pastes }))
+  }, [takeBackPending])
 
   const send = useCallback(
     async (typed: string, sent?: MessagePaste[]): Promise<boolean> => {
@@ -272,6 +281,11 @@ export function usePwCodeSubagent({
     send,
     canRemoveQueued,
     removeQueued,
+    /** The composer's `recall`: ↑ in it, or Edit under the queue, takes back what waits. */
+    recall: {
+      available: messages.queued.some(m => canRemoveQueued(m.id)),
+      take: takeBack,
+    },
     showAuthor: messages.all.some(m => m.author),
     /** The subagent has yet to load for the first time. */
     loading: !data && !error,

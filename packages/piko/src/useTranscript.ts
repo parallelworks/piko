@@ -41,9 +41,19 @@ export type PwCodeSteerResult =
 
 export type PwCodeWithdrawResult = { error?: string }
 
-interface Unechoed {
+/** A pending message taken back before the model read it, as it was sent. */
+export interface PwCodeTakenBack {
   text: string
   pastes?: MessagePaste[] | undefined
+  images?: PwCodeImageRef[] | undefined
+  previews?: PwCodeImage[] | undefined
+}
+
+interface Unechoed {
+  text: string
+  typed?: string | undefined
+  pastes?: MessagePaste[] | undefined
+  images?: PwCodeImageRef[] | undefined
   previews?: PwCodeImage[] | undefined
   turnId?: string
   /** Steered into the running turn; its echo is the user_note, not a turn. */
@@ -128,6 +138,8 @@ function forgetPlaced(
 
 interface SendOptions {
   steer?: boolean
+  /** What was typed, when the text is what a command resolved it to, such as /plan's prompt; taken back, it returns as typed. */
+  typed?: string | undefined
   pastes?: MessagePaste[] | undefined
   images?: PwCodeImageRef[] | undefined
   /** Drawn on the message until its echo brings the daemon's; a note can wait a whole tool call for that. */
@@ -191,6 +203,12 @@ export function usePwCodeTranscript({
   canRemoveQueued: (id: string) => boolean
   /** Resolves to the refusal, or null once the message is gone. */
   removeQueued: (id: string) => Promise<string | null>
+  /** Takes back every pending message the machine still holds, with the first
+   *  refusal; one the model read meanwhile stays sent. */
+  takeBackPending: () => Promise<{
+    taken: PwCodeTakenBack[]
+    refusal: string | null
+  }>
   /** Where a reconnect resumes from: the last seq applied, read outside render. */
   cursor: () => number
 } {
@@ -363,7 +381,7 @@ export function usePwCodeTranscript({
   /** True once the running turn took the text, or the refusal if it may have.
    *  Commands and shell escapes change the next turn, so like the TUI they wait. */
   const trySteer = useCallback(
-    async (text: string, { pastes, images, previews }: SendOptions) => {
+    async (text: string, { typed, pastes, images, previews }: SendOptions) => {
       const steerTo = steerRef.current
       if (
         !steerTo ||
@@ -374,7 +392,14 @@ export function usePwCodeTranscript({
       }
       ownSeq.current += 1
       const localId = `own-${ownSeq.current}`
-      unechoed.current.set(localId, { text, pastes, previews, steered: true })
+      unechoed.current.set(localId, {
+        text,
+        typed,
+        pastes,
+        images,
+        previews,
+        steered: true,
+      })
       apply(state =>
         appendSteeredMessage(state, text, localId, pastes, previews)
       )
@@ -399,7 +424,7 @@ export function usePwCodeTranscript({
 
   const sendMessage = useCallback(
     async (text: string, options: SendOptions = {}) => {
-      const { pastes, images, previews } = options
+      const { typed, pastes, images, previews } = options
       setSending(true)
       const steered = options.steer !== false && (await trySteer(text, options))
       if (steered) {
@@ -409,7 +434,7 @@ export function usePwCodeTranscript({
       ownTexts.current.add(text)
       ownSeq.current += 1
       const localId = `own-${ownSeq.current}`
-      unechoed.current.set(localId, { text, pastes, previews })
+      unechoed.current.set(localId, { text, typed, pastes, images, previews })
       const append = subagent ? appendTurnMessage : appendOwnMessage
       apply(state => append(state, text, localId, pastes, previews))
       const result = await sendRef.current(text, pastes, images)
@@ -478,27 +503,62 @@ export function usePwCodeTranscript({
 
   const canRemoveQueued = useCallback((id: string) => !!withdrawal(id), [])
 
-  const removeQueued = useCallback(
-    async (id: string) => {
+  /** The message as it was sent once the machine gave it back, or the refusal. */
+  const withdrawMessage = useCallback(
+    async (
+      id: string
+    ): Promise<{ sent: Unechoed } | { refusal: string } | null> => {
       const withdrawIt = withdrawal(id)
-      if (!withdrawIt) {
+      const sent = unechoed.current.get(id)
+      if (!withdrawIt || !sent) {
         return null
       }
-      const turnId = unechoed.current.get(id)?.turnId
       const result = await withdrawIt()
       if (result.error) {
         // Its turn started first, or the model read it; the echo brings it into the transcript.
-        return result.error
+        return { refusal: result.error }
       }
       unechoed.current.delete(id)
-      if (turnId) {
-        ownTurnIds.current.delete(turnId)
+      if (sent.turnId) {
+        ownTurnIds.current.delete(sent.turnId)
       }
       apply(state => dropMessage(state, id))
-      return null
+      return { sent }
     },
     [apply]
   )
+
+  const removeQueued = useCallback(
+    async (id: string) => {
+      const outcome = await withdrawMessage(id)
+      return outcome && 'refusal' in outcome ? outcome.refusal : null
+    },
+    [withdrawMessage]
+  )
+
+  /** Takes back every pending message the machine still holds, as ↑ does in the
+   *  terminal: steered ones first, then turns of their own, each oldest first. */
+  const takeBackPending = useCallback(async () => {
+    const state = transcriptRef.current
+    const ids = state ? [...state.steered, ...state.queued].map(m => m.id) : []
+    // Newest first, one at a time: what the model reads or starts meanwhile is then
+    // always older than what comes back, as the terminal's single withdrawal keeps it.
+    const outcomes: Awaited<ReturnType<typeof withdrawMessage>>[] = []
+    for (const id of ids.toReversed()) {
+      outcomes.unshift(await withdrawMessage(id))
+    }
+    const taken: PwCodeTakenBack[] = []
+    let refusal: string | null = null
+    for (const outcome of outcomes) {
+      if (outcome && 'sent' in outcome) {
+        const { text, typed, pastes, images, previews } = outcome.sent
+        taken.push({ text: typed ?? text, pastes, images, previews })
+      } else if (outcome) {
+        refusal ??= outcome.refusal
+      }
+    }
+    return { taken, refusal }
+  }, [withdrawMessage])
 
   const cursor = useCallback(() => transcriptRef.current?.cursor ?? 0, [])
 
@@ -511,6 +571,7 @@ export function usePwCodeTranscript({
     noteShellRun,
     canRemoveQueued,
     removeQueued,
+    takeBackPending,
     cursor,
   }
 }

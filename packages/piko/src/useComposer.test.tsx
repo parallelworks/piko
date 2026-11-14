@@ -191,6 +191,64 @@ describe('usePwCodeComposer sending what was typed', () => {
     expect(notice(open)).toBe(en.detail.steerUncertain)
   })
 
+  it('takes back what waits into the composer, its images as chips again, as ↑ does', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${direction}`] = {
+      body: { delivered: true, id: 'note-1' },
+    }
+    host.state.routes['POST /api/code/machines/m1/sessions/s1/images'] = {
+      body: { path: '/cache/s1/image-1.png' },
+    }
+    host.state.routes[`POST ${direction}/withdraw`] = {
+      body: { withdrawn: ['note-1'] },
+    }
+    const open = await opened(openSession(host))
+    turnRuns()
+    act(() => open.hook.result.current.images.add([png()]))
+    await waitFor(() =>
+      expect(open.hook.result.current.images.images[0]?.saved).toBe(true)
+    )
+    expect(await send(open, 'compare these')).toBe(true)
+    expect(composer(open).recall.available).toBe(true)
+
+    let taken: { text: string }[] = []
+    await act(async () => {
+      taken = await composer(open).recall.take()
+    })
+    expect(taken).toEqual([{ text: 'compare these', pastes: undefined }])
+    expect(host.posts(`${direction}/withdraw`)[0]?.body).toEqual({
+      ids: ['note-1'],
+    })
+    expect(open.hook.result.current.images.images).toMatchObject([
+      { placeholder: '[Image #1]', saved: true },
+    ])
+    expect(open.hook.result.current.conversation.queued).toEqual([])
+    expect(composer(open).recall.available).toBe(false)
+  })
+
+  it('takes back a /plan sent mid-turn as it was typed, so it runs as its own turn again', async () => {
+    const host = hostApi()
+    host.state.routes['POST /api/code/machines/m1/sessions/s1/plan'] = {
+      body: { action: 'turn' },
+    }
+    host.state.routes[`POST ${messages}`] = {
+      body: { turnId: 't2', queued: true },
+    }
+    host.state.routes['DELETE /api/code/machines/m1/sessions/s1/queued/t2'] = {
+      status: 204,
+    }
+    const open = await opened(openSession(host))
+    turnRuns()
+    expect(await send(open, '/plan add a cache')).toBe(true)
+    expect(host.posts(messages)[0]?.body).toMatchObject({ text: 'add a cache' })
+
+    let taken: { text: string }[] = []
+    await act(async () => {
+      taken = await composer(open).recall.take()
+    })
+    expect(taken).toEqual([{ text: '/plan add a cache', pastes: undefined }])
+  })
+
   it('runs a ! command on the machine, locking the composer until it ends', async () => {
     const host = hostApi()
     const held = heldAnswers()

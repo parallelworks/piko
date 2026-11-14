@@ -263,10 +263,15 @@ export function usePwCodeConversation({
     [api, describeError, machine, sessionId]
   )
 
+  // A lost connection throws, and one withdrawal throwing would lose the messages the others took back.
   const withdrawQueued = useCallback(
     async (turnId: string) => {
-      const { error } = await api.withdrawQueued(machine, sessionId, turnId)
-      return error ? { error: describeError(error) } : {}
+      try {
+        const { error } = await api.withdrawQueued(machine, sessionId, turnId)
+        return error ? { error: describeError(error) } : {}
+      } catch (error) {
+        return { error: describeError(error) }
+      }
     },
     [api, describeError, machine, sessionId]
   )
@@ -313,6 +318,7 @@ export function usePwCodeConversation({
     noteShellRun,
     canRemoveQueued,
     removeQueued: removeFromTranscript,
+    takeBackPending,
     cursor,
   } = usePwCodeTranscript({
     sessionId,
@@ -335,6 +341,8 @@ export function usePwCodeConversation({
       text: string,
       options: {
         steer?: boolean
+        /** What was typed, when the text is what a command resolved it to. */
+        typed?: string | undefined
         pastes?: MessagePaste[] | undefined
         images?: PwCodeImageRef[] | undefined
         previews?: PwCodeImage[] | undefined
@@ -481,6 +489,8 @@ export function usePwCodeConversation({
     noteShellRun,
     canRemoveQueued,
     removeQueued,
+    /** Takes back every message the machine still holds, with the first refusal. */
+    takeBackPending,
     /** Whether a queued message goes into the running turn's next step or waits for its reply. */
     queueDelivery: (id: string): 'nextStep' | 'afterReply' =>
       steered.has(id) ? 'nextStep' : 'afterReply',

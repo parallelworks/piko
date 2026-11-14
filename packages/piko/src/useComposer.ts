@@ -12,7 +12,11 @@ import {
   turnRunning,
 } from './transcript'
 import type { PwCodeConversation } from './useConversation'
-import type { PwCodeTakenImages } from './useComposerImages'
+import {
+  type PwCodeSavedImage,
+  type PwCodeTakenImages,
+  withoutAppendedImages,
+} from './useComposerImages'
 import { composerState, sessionLabel } from './wording'
 
 type Session = Schemas['AgentSession']
@@ -40,6 +44,11 @@ export interface PwCodeCommandOutput {
   id: number
   command: string
   text: string
+}
+
+/** Typed text steers a running turn; what a command resolved to runs as a turn of its own, and comes back as typed. */
+function resolvedDelivery(text: string, typed: string) {
+  return text === typed ? { steer: true } : { steer: false, typed }
 }
 
 export function useCommandOutputs(): {
@@ -97,7 +106,11 @@ export function usePwCodeComposer({
   staleFor: string
   /** The images waiting to go with the next message, as `useComposerImages` holds them. */
   images?:
-    | { take: () => Promise<PwCodeTakenImages>; taking: boolean }
+    | {
+        take: () => Promise<PwCodeTakenImages>
+        restore: (saved: readonly PwCodeSavedImage[]) => void
+        taking: boolean
+      }
     | undefined
   /** Typed text the host acts on itself, such as a command that opens one of
    *  its own panels; true takes it, sending nothing. */
@@ -122,6 +135,9 @@ export function usePwCodeComposer({
     reached,
     deliver,
     noteShellRun,
+    queued,
+    canRemoveQueued,
+    takeBackPending,
   } = conversation
   const [shellRun, setShellRun] = useState<string | null>(null)
   // A stop the machine gets before the message it would stop finds nothing running, and the message's turn runs anyway.
@@ -237,7 +253,7 @@ export function usePwCodeComposer({
       // A command that resolved to a prompt (/plan's turn) runs as a turn of
       // its own, as it does when typed into a busy terminal.
       const delivery = deliver(message, {
-        steer: text === typed,
+        ...resolvedDelivery(text, typed),
         pastes,
         images: refs,
         previews: saved.map(i => i.preview),
@@ -291,6 +307,27 @@ export function usePwCodeComposer({
     }
   }, [showError, session, stopSession])
 
+  const restoreImages = images?.restore
+  /** Takes back what waits into the composer, as ↑ does in the terminal; one the model read meanwhile stays sent. */
+  const takeBack = useCallback(async () => {
+    const { taken, refusal } = await takeBackPending()
+    if (refusal) {
+      warn(refusal)
+    }
+    restoreImages?.(
+      taken.flatMap(({ images = [], previews = [] }) =>
+        images.flatMap((ref, i) => {
+          const preview = previews[i]
+          return preview ? [{ ref, preview }] : []
+        })
+      )
+    )
+    return taken.map(m => ({
+      text: withoutAppendedImages(m.text, m.images),
+      pastes: m.pastes,
+    }))
+  }, [restoreImages, takeBackPending, warn])
+
   const status = detail
     ? liveSessionStatus(detail.status, transcript, goal)
     : null
@@ -341,6 +378,11 @@ export function usePwCodeComposer({
     composer: {
       ...state,
       disabled: sending || !!images?.taking || state.locked,
+    },
+    /** The composer's `recall`: ↑ in it, or Edit under the queue, takes back what waits. */
+    recall: {
+      available: queued.some(m => canRemoveQueued(m.id)),
+      take: takeBack,
     },
     /** Why nothing can be sent to the session at all, which a subagent's composer shows too. */
     sessionLock: unreachable || archived || liveElsewhere ? state : null,

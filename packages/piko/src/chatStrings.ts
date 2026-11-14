@@ -93,6 +93,9 @@ function chatStrings(
       waiting: t('queue.waiting'),
       waitingNextStep: t('queue.waitingNextStep'),
       handedOver: t('queue.handedOver'),
+      edit: t('queue.edit'),
+      editLabel: t('queue.editLabel'),
+      editHint: t('queue.editHint'),
     },
     paste: {
       title: t('paste.title'),
