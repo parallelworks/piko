@@ -260,6 +260,7 @@
   },
   "effort": {
     "label": "추론 강도",
+    "named": "추론 강도: {level}",
     "low": "낮음",
     "medium": "중간",
     "high": "높음",

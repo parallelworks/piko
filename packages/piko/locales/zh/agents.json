@@ -260,6 +260,7 @@
   },
   "effort": {
     "label": "推理强度",
+    "named": "推理强度：{level}",
     "low": "低",
     "medium": "中",
     "high": "高",

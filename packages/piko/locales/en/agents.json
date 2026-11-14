@@ -260,6 +260,7 @@
   },
   "effort": {
     "label": "Effort",
+    "named": "Effort: {level}",
     "low": "low",
     "medium": "medium",
     "high": "high",
