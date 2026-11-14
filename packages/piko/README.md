@@ -51,7 +51,16 @@ package, for the message and part types and the reducers that build them.
 - Where typed text goes (`slashAction`, `shellCommand`) and the commands a
   session offers (`paletteOptions`), read from the structural `PwCodePalette`.
 - The short label of a pull or merge request link (`pullRequestLabel`,
-  `pastedPullRequestLabel`).
+  `pastedPullRequestLabel`), and how a session's pull requests are listed:
+  their order (`orderPullRequests`), which fold into a count and how the
+  counts read (`foldPullRequests`, `donePullRequestsToFold`,
+  `pullRequestGroupState`, `pullRequestWords`), and the row of directories
+  and pull requests under a session's title (`sessionContextRow`).
+- What a session's header offers: picking the session up in a terminal
+  (`terminalHandoffPanel`), the line a turn shows while it waits for a usage
+  limit (`useUsageLimitWait`), the worktree the session works in, read again
+  when it moves (`useFollowedWorktree`), and how sessions get listed
+  (`howSessionsAppear`).
 - The messages a session is shown in, in English, Spanish, Japanese, Korean
   and Chinese (`loadPwCodeMessages`), and the words built from them: a
   session's label and status (`sessionLabel`, `sessionStateText`), why a
