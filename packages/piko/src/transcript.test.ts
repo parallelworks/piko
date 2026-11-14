@@ -98,6 +98,7 @@ describe('historyToMessages', () => {
     expect(fromMain?.author).toMatchObject({
       username: 'main session',
       name: 'Main conversation',
+      kind: 'agent',
     })
   })
 

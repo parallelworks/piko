@@ -106,6 +106,7 @@ function mainConversationAuthor(
     id: 'main',
     username: 'main session',
     name: words?.mainConversation ?? 'Main conversation',
+    kind: 'agent',
   }
 }
 
