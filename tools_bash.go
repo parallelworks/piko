@@ -279,7 +279,7 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	if t.canMoveToBackground() {
 		return t.runMovable(ctx, args, workdir, timeout, moveSignal(ctx))
 	}
-	return runShellCommand(ctx, workdir, "bash", args.Command, timeout, args.Env)
+	return runShellCommand(ctx, workdir, "bash", args.Command, timeout, agentShellEnv(args.Env))
 }
 
 func (t *BashTool) runBackground(ctx context.Context, args bashArgs, workdir string) (string, error) {
@@ -290,7 +290,7 @@ func (t *BashTool) runBackground(ctx context.Context, args bashArgs, workdir str
 	if args.Description != nil {
 		description = *args.Description
 	}
-	task, err := t.shells.Start(ctx, workdir, args.Command, description, args.Env)
+	task, err := t.shells.Start(ctx, workdir, args.Command, description, agentShellEnv(args.Env))
 	if err != nil {
 		//nolint:nilerr // A failed start is serialized into the tool result for the model.
 		return "Error: failed to start background command: " + err.Error(), nil

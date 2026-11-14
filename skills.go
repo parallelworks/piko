@@ -1871,7 +1871,7 @@ func runShellInjection(ctx context.Context, workspace, command string, gate shel
 	if allowed, notice := gate(command); !allowed {
 		return notice
 	}
-	out, _ := runShellCommand(ctx, workspace, "bash", command, skillShellTimeout, nil)
+	out, _ := runShellCommand(ctx, workspace, "bash", command, skillShellTimeout, agentShellEnv(nil))
 	return strings.TrimRight(out, "\n")
 }
 

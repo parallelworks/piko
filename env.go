@@ -6,7 +6,10 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/parallelworks/core/cmd/cli/internal/env"
 )
 
 // childEnv is the environment for subprocesses (shell, git, rg), with the
@@ -29,6 +32,27 @@ func validateCommandEnv(overrides map[string]string) error {
 		}
 	}
 	return nil
+}
+
+// agentShellEnv adds safe.bareRepository=explicit to the overrides a command the agent runs gets, as the next GIT_CONFIG_COUNT entry so inherited ones stay: git then refuses a repository it finds in a folder shaped like a bare one, so config planted there never runs, even in a command someone approved or in git that another program runs. git before 2.38 ignores it; an unreadable inherited count is left alone.
+func agentShellEnv(overrides map[string]string) map[string]string {
+	count, ok := overrides["GIT_CONFIG_COUNT"]
+	if !ok {
+		count = env.GitConfigCount()
+	}
+	n := 0
+	if count != "" {
+		var err error
+		if n, err = strconv.Atoi(count); err != nil || n < 0 {
+			return overrides
+		}
+	}
+	out := make(map[string]string, len(overrides)+3)
+	maps.Copy(out, overrides)
+	out["GIT_CONFIG_COUNT"] = strconv.Itoa(n + 1)
+	out[fmt.Sprintf("GIT_CONFIG_KEY_%d", n)] = "safe.bareRepository"
+	out[fmt.Sprintf("GIT_CONFIG_VALUE_%d", n)] = "explicit"
+	return out
 }
 
 func commandEnv(overrides map[string]string) []string {

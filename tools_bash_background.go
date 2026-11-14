@@ -621,7 +621,7 @@ func (t *BashTool) runMovable(ctx context.Context, args bashArgs, workdir string
 	task := shells.newTask(args.Command, description)
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	before, cause, err := shells.foreground(runCtx, task, workdir, "bash", args.Env, foregroundHooks{sendNow: sendNow, byUser: shells.backgroundAsked()})
+	before, cause, err := shells.foreground(runCtx, task, workdir, "bash", agentShellEnv(args.Env), foregroundHooks{sendNow: sendNow, byUser: shells.backgroundAsked()})
 	if err != nil {
 		return before, err
 	}
