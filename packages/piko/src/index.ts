@@ -97,6 +97,29 @@ export {
   claudeLoginFinished,
 } from './claudeApi'
 export {
+  type ClaudeSignInCalls,
+  type ClaudeSignInState,
+  type ClaudeSignInTerminal,
+  type ClaudeTerminalSize,
+  useClaudeSignIn,
+} from './claudeSignIn'
+export {
+  type ClaudeAccount,
+  type ClaudeAccountAction,
+  type ClaudeAccountCalls,
+  type ClaudeAccountPanelState,
+  type ClaudeAccountUsage,
+  type ClaudeAccountView,
+  type ClaudeUsageLimit,
+  type ClaudeUsageReset,
+  claudeAccountName,
+  claudeSignInRequired,
+  useClaudeAccountName,
+  useClaudeAccountPanel,
+  useClaudeAccountRemoval,
+  useClaudeAccountUsage,
+} from './claudeAccounts'
+export {
   changesSubagents,
   reachedByFeed,
   sessionEventsPath,

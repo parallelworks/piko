@@ -13,6 +13,7 @@ import {
   type PwCodeResult,
   type Schemas,
 } from './apiClient'
+import { bytesToBase64 } from './base64'
 import { createQuery } from './query'
 import { machinesById } from './machine'
 import { isSession, triageSessions } from './session'
@@ -219,13 +220,7 @@ export type PwCodePasteUpload =
   | { unsupported: true }
 
 function utf8ToBase64(text: string): string {
-  const bytes = new TextEncoder().encode(text)
-  let binary = ''
-  // Chunked: spreading megabytes into one call overflows the stack.
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-  }
-  return btoa(binary)
+  return bytesToBase64(new TextEncoder().encode(text))
 }
 
 function sameSession(a: Session, b: Session): boolean {

@@ -1,0 +1,397 @@
+// @vitest-environment jsdom
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { SWRConfig } from 'swr'
+import { IntlProvider } from 'use-intl'
+import en from '../locales/en/agents.json'
+import { type Call, fakeApi, type Reply } from '../test/fakeApi'
+import {
+  type ClaudeAccount,
+  claudeAccountName,
+  claudeSignInRequired,
+  useClaudeAccountName,
+  useClaudeAccountPanel,
+  useClaudeAccountRemoval,
+  useClaudeAccountUsage,
+} from './claudeAccounts'
+import { createPwCodeApi } from './createPwCodeApi'
+
+const machine = '0123456789abcdef01234567'
+const accountsPath = `/api/code/machines/${machine}/claude-code/accounts`
+const modelsPath = `/api/code/machines/${machine}/claude-code/models`
+const signInRequired = { code: 'agents_claude_sign_in_required' }
+
+function wrapper({ children }: { children: ReactNode }) {
+  return (
+    <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false }}>
+      <IntlProvider
+        locale='en'
+        timeZone='America/Chicago'
+        messages={{ agents: en }}
+      >
+        {children}
+      </IntlProvider>
+    </SWRConfig>
+  )
+}
+
+afterEach(cleanup)
+
+/** A machine holding `accounts`, whose signed-out accounts refuse model reads. */
+function accountsMachine(initial: ClaudeAccount[]) {
+  const state = {
+    accounts: initial,
+    remove: (): Reply => ({ status: 204 }),
+  }
+  const fake = fakeApi((call: Call) => {
+    if (call.method === 'DELETE') {
+      return state.remove()
+    }
+    if (call.path === accountsPath) {
+      return {
+        body:
+          call.query['namesOnly'] === 'true'
+            ? state.accounts.map(({ name }) => ({ name }))
+            : state.accounts,
+      }
+    }
+    if (call.path === modelsPath) {
+      const account = state.accounts.find(
+        a => a.name === (call.query['account'] ?? 'default')
+      )
+      return account?.signInRequired
+        ? { status: 403, body: signInRequired }
+        : { body: [{ id: 'claude-code/sonnet', name: 'Sonnet' }] }
+    }
+    throw new Error(`unexpected ${call.method} ${call.path}`)
+  })
+  return { ...fake, state, api: createPwCodeApi(fake.client) }
+}
+
+type PanelOptions = {
+  selected?: string
+  disabled?: boolean
+  login?: boolean
+  remove?: boolean
+  allowed?: boolean
+}
+
+function renderPanel(initial: ClaudeAccount[], options: PanelOptions = {}) {
+  const machineApi = accountsMachine(initial)
+  const onChange = vi.fn()
+  const onClose = vi.fn()
+  const hook = renderHook(
+    ({ selected, disabled, login = true, remove, allowed = true }) =>
+      useClaudeAccountPanel(machineApi.api, {
+        machine,
+        claudeInstalled: true,
+        claudeAllowed: allowed,
+        claudeLogin: login,
+        claudeAccountRemove: remove,
+        account: { value: selected, onChange, disabled },
+        onClose,
+      }),
+    { wrapper, initialProps: options }
+  )
+  return { ...machineApi, ...hook, onChange, onClose }
+}
+
+const signedIn: ClaudeAccount[] = [
+  { name: 'default', email: 'me@example.test' },
+  { name: 'work', email: 'work@example.test' },
+  { name: 'lab', signInRequired: true },
+]
+
+it('chooses a signed-in account and closes, and opens sign-in for a signed-out one', async () => {
+  const { result, onChange, onClose } = renderPanel(signedIn, {
+    selected: 'default',
+  })
+  await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+  expect(result.current.view).toEqual({ kind: 'list' })
+  const [, work, lab] = result.current.accounts
+  expect(result.current.isDisabled(lab!)).toBe(false)
+
+  act(() => result.current.choose(lab!))
+  expect(result.current.view).toEqual({ kind: 'signIn', account: 'lab' })
+  expect(onChange).not.toHaveBeenCalled()
+
+  await act(async () => result.current.back())
+  await waitFor(() => expect(result.current.refreshing).toBe(false))
+  act(() => result.current.choose(work!))
+  expect(onChange).toHaveBeenCalledWith('work')
+  expect(onClose).toHaveBeenCalledTimes(1)
+})
+
+it('keeps signed-out accounts out of reach where the machine cannot sign in', async () => {
+  const { result } = renderPanel(signedIn, { login: false })
+  await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+  const lab = result.current.accounts[2]!
+  expect(result.current.isDisabled(lab)).toBe(true)
+  expect(result.current.canAdd).toBe(false)
+  expect(result.current.actions(lab)).toEqual([])
+})
+
+it('offers each row the actions the machine and the setting allow', async () => {
+  const { result, rerender, onChange } = renderPanel(signedIn, {
+    selected: 'default',
+    remove: true,
+  })
+  await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+  const [primary, work, lab] = result.current.accounts
+  const offered = (a: ClaudeAccount) =>
+    result.current.actions(a).map(({ kind, label, destructive }) => ({
+      kind,
+      label,
+      destructive,
+    }))
+  expect(offered(primary!)).toEqual([
+    { kind: 'use', label: en.claude.useAccount, destructive: false },
+    { kind: 'signInAgain', label: en.claude.signInAgain, destructive: false },
+  ])
+  expect(offered(lab!)).toEqual([
+    { kind: 'signIn', label: en.claude.signIn, destructive: false },
+    { kind: 'remove', label: en.claude.remove, destructive: true },
+  ])
+
+  const opened = result.current.actions(work!)
+  rerender({ selected: 'default', remove: true, disabled: true })
+  expect(result.current.actions(work!)).toEqual([])
+  expect(result.current.canAdd).toBe(false)
+  act(() => opened.find(a => a.kind === 'use')?.run())
+  expect(onChange).not.toHaveBeenCalled()
+
+  rerender({ selected: 'default', remove: true })
+  act(() => opened.find(a => a.kind === 'remove')?.run())
+  expect(result.current.view).toEqual({ kind: 'remove', account: 'work' })
+})
+
+it('adds an account through its sign-in, then reloads the list and the models of both accounts', async () => {
+  const { result, calls, state } = renderPanel(signedIn)
+  await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+  act(() => result.current.add())
+  expect(result.current.view).toEqual({ kind: 'add' })
+  act(() => result.current.startSignIn('new'))
+  expect(result.current.view).toEqual({ kind: 'signIn', account: 'new' })
+  expect(result.current.selectSignedIn).toBeTypeOf('function')
+
+  state.accounts = [...signedIn, { name: 'new', email: 'new@example.test' }]
+  calls.length = 0
+  await act(async () => result.current.finishSignIn())
+  await waitFor(() => expect(result.current.refreshing).toBe(false))
+  expect(
+    calls
+      .filter(c => c.path === modelsPath)
+      .map(c => c.query)
+      .sort((a, b) => (a['account'] ?? '').localeCompare(b['account'] ?? ''))
+  ).toEqual([{ refresh: 'true' }, { account: 'new', refresh: 'true' }])
+  expect(result.current.error).toBeNull()
+
+  await act(async () => result.current.back())
+  expect(result.current.view).toEqual({ kind: 'list' })
+  await waitFor(() =>
+    expect(result.current.accounts.map(a => a.name)).toContain('new')
+  )
+})
+
+it('passes over a selected account still signed out while another signs in, but not other failures', async () => {
+  const accounts: ClaudeAccount[] = [
+    { name: 'default', signInRequired: true },
+    { name: 'work', signInRequired: true },
+  ]
+  const { result, state, answer } = renderPanel(accounts)
+  await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+  act(() => result.current.startSignIn('work'))
+  state.accounts = [accounts[0]!, { name: 'work' }]
+  await act(async () => result.current.finishSignIn())
+  expect(result.current.error).toBeNull()
+
+  answer(call =>
+    call.path === accountsPath && call.query['refresh'] === 'true'
+      ? { status: 500, body: { code: 'internal_server_error' } }
+      : { body: [] }
+  )
+  await act(async () => result.current.refresh())
+  expect(result.current.error).toEqual({ code: 'internal_server_error' })
+})
+
+it.each([
+  ['the policy', { allowed: false }],
+  ['the sign-in capability', { login: false }],
+])(
+  'drops a sign-in when %s goes away, and does not restart it when it returns',
+  async (_reason, revoked) => {
+    const { result, rerender } = renderPanel(signedIn)
+    await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+    act(() => result.current.startSignIn('lab'))
+    rerender(revoked)
+    expect(result.current.view).toEqual({ kind: 'list' })
+    rerender({})
+    expect(result.current.view).toEqual({ kind: 'list' })
+  }
+)
+
+it('drops a removal when removing goes away', async () => {
+  const { result, rerender } = renderPanel(signedIn, { remove: true })
+  await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+  act(() =>
+    result.current
+      .actions(result.current.accounts[1]!)
+      .find(a => a.kind === 'remove')
+      ?.run()
+  )
+  expect(result.current.view).toEqual({ kind: 'remove', account: 'work' })
+  rerender({ remove: false })
+  rerender({ remove: true })
+  expect(result.current.view).toEqual({ kind: 'list' })
+})
+
+it('removes the selected account after confirmation, falling back to default', async () => {
+  const machineApi = accountsMachine(signedIn)
+  const onChange = vi.fn()
+  const onClose = vi.fn()
+  const { result } = renderHook(
+    () => {
+      const panel = useClaudeAccountPanel(machineApi.api, {
+        machine,
+        claudeInstalled: true,
+        claudeAllowed: true,
+        claudeLogin: true,
+        claudeAccountRemove: true,
+        account: { value: 'work', onChange },
+        onClose,
+      })
+      const removal = useClaudeAccountRemoval(() => panel.removeAccount('work'))
+      return { panel, removal }
+    },
+    { wrapper }
+  )
+  await waitFor(() => expect(result.current.panel.loadedUsage).toBe(true))
+  act(() =>
+    result.current.panel
+      .actions(result.current.panel.accounts[1]!)
+      .find(a => a.kind === 'remove')
+      ?.run()
+  )
+
+  machineApi.state.remove = () => ({
+    status: 409,
+    body: { code: 'agents_claude_account_in_use' },
+  })
+  await act(async () => result.current.removal.confirm())
+  expect(result.current.removal).toMatchObject({
+    pending: false,
+    error: { code: 'agents_claude_account_in_use' },
+  })
+  expect(result.current.panel.view).toEqual({ kind: 'remove', account: 'work' })
+  expect(onChange).not.toHaveBeenCalled()
+
+  machineApi.state.remove = () => ({ status: 204 })
+  machineApi.state.accounts = signedIn.filter(a => a.name !== 'work')
+  await act(async () => result.current.removal.confirm())
+  expect(result.current.removal.error).toBeNull()
+  expect(
+    machineApi.calls.filter(c => c.method === 'DELETE').map(c => c.path)
+  ).toEqual([`${accountsPath}/work`, `${accountsPath}/work`])
+  expect(onChange).toHaveBeenCalledWith('default')
+  expect(onClose).not.toHaveBeenCalled()
+  expect(result.current.panel.view).toEqual({ kind: 'list' })
+  await waitFor(() =>
+    expect(result.current.panel.accounts.map(a => a.name)).not.toContain('work')
+  )
+})
+
+it('takes only the names Claude Code can use for an account', () => {
+  expect(claudeAccountName(' giraffesyo@pw ')).toBe('giraffesyo@pw')
+  expect(claudeAccountName('a'.repeat(64))).toBe('a'.repeat(64))
+  for (const invalid of [
+    '',
+    'two words',
+    '.',
+    '..',
+    '.lock',
+    'work.lock',
+    'a'.repeat(65),
+  ]) {
+    expect(claudeAccountName(invalid)).toBeNull()
+  }
+})
+
+it('continues from the name field only with a name Claude Code takes', () => {
+  const onContinue = vi.fn()
+  const { result } = renderHook(() => useClaudeAccountName(onContinue))
+  act(() => result.current.change('work.lock'))
+  act(() => result.current.submit())
+  expect(result.current.invalid).toBe(true)
+  expect(onContinue).not.toHaveBeenCalled()
+  act(() => result.current.change(' work@pw '))
+  expect(result.current.invalid).toBe(false)
+  act(() => result.current.submit())
+  expect(onContinue).toHaveBeenCalledWith('work@pw')
+})
+
+it('recognizes the refusal of an account that needs signing in', () => {
+  expect(claudeSignInRequired(signInRequired)).toBe(true)
+  expect(claudeSignInRequired({ code: 'forbidden' })).toBe(false)
+  expect(claudeSignInRequired(null)).toBe(false)
+})
+
+describe('useClaudeAccountUsage', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-10-30T12:00:00Z'))
+  })
+  afterEach(() => vi.useRealTimers())
+
+  const usage = (account: ClaudeAccount, loaded = true) =>
+    renderHook(() => useClaudeAccountUsage(account, loaded), { wrapper }).result
+      .current
+
+  it('words why there is no usage to show', () => {
+    expect(usage({ name: 'w', signInRequired: true, error: 'x' })).toEqual({
+      status: en.claude.signedOut,
+      limits: [],
+    })
+    expect(usage({ name: 'w', error: 'unreachable' }).status).toBe(
+      en.claude.usageUnavailable
+    )
+    expect(usage({ name: 'w' }, false).status).toBe(en.claude.loadingUsage)
+  })
+
+  it('words each window’s use and when it resets', () => {
+    const { status, limits } = usage({
+      name: 'w',
+      fiveHourUsedPercent: 0,
+      fiveHourResetsAt: '2026-10-30T15:00:00Z',
+      weeklyResetsAt: '2026-11-01T11:00:00Z',
+    })
+    expect(status).toBeNull()
+    expect(limits).toEqual([
+      {
+        window: 'fiveHour',
+        label: en.claude.fiveHourColumn,
+        used: 0,
+        reset: {
+          at: expect.stringMatching(/^resets Fri, Oct 30, 10:00\sAM CDT$/),
+          countdown: 'Resets in 3h',
+          shortCountdown: 'in 3h',
+        },
+      },
+      {
+        window: 'week',
+        label: en.claude.weekColumn,
+        used: undefined,
+        reset: expect.objectContaining({ countdown: 'Resets in 2d' }),
+      },
+    ])
+  })
+
+  it('counts down the last hour in minutes and leaves out a reset it cannot read', () => {
+    const { limits } = usage({
+      name: 'w',
+      fiveHourResetsAt: '2026-10-30T12:04:30Z',
+      weeklyResetsAt: 'soon',
+    })
+    expect(limits[0]?.reset?.shortCountdown).toBe('in 5m')
+    expect(limits[1]?.reset).toBeNull()
+  })
+})
