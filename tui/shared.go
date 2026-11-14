@@ -208,6 +208,7 @@ type AgentRunner interface {
 	PendingSubagentWork() bool
 	// RunningShells counts the main session's background commands still running.
 	RunningShells() int
+	RunningMonitors() int
 	// SubagentUsage holds each of the session's children's own token counts, keyed by id.
 	SubagentUsage() map[string]serverapi.SubagentUsage
 	Username() string

@@ -1009,7 +1009,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if s.historyStale {
 			m.reseedFromHistory(s)
 		} else if msg.TurnEnd != nil {
-			s.items = append(s.items, liveTurnEndItem(*msg.TurnEnd, s.agent.RunningShells()))
+			s.items = append(s.items, liveTurnEndItem(*msg.TurnEnd, s.agent.RunningShells(), s.agent.RunningMonitors()))
 		}
 		if pausedGoal {
 			m.addNoticeTo(s, goalPausedNote, dimStyle)
@@ -1076,7 +1076,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.failed = true
 			s.items = append(s.items, &noticeItem{text: "Agent error: " + msg.Err.Error(), style: errorStyle, local: msg.TurnEnd == nil})
 			if msg.TurnEnd != nil {
-				s.items = append(s.items, liveTurnEndItem(*msg.TurnEnd, s.agent.RunningShells()))
+				s.items = append(s.items, liveTurnEndItem(*msg.TurnEnd, s.agent.RunningShells(), s.agent.RunningMonitors()))
 			}
 		}
 		if pausedGoal {
@@ -2934,7 +2934,7 @@ func (m *FSModel) seedHistory(items []HistoryItem) {
 func (m *FSModel) seedHistoryInto(s *agentSession, items []HistoryItem) {
 	seeded := buildTranscriptItems(items, m.contentWidth(), m.sessionWorkspace, m.isPlanFile)
 	if s.id == rootSessionID {
-		noteRunningShells(seeded, s.agent.RunningShells())
+		noteRunningShells(seeded, s.agent.RunningShells(), s.agent.RunningMonitors())
 		if m.backgroundAgentsPending() {
 			waitOnBackgroundAgents(seeded)
 		}

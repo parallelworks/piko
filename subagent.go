@@ -183,6 +183,8 @@ type subagentOutcome struct {
 	shellStopped bool
 	detached     bool // the result of a tool call send now left running; id is the call's
 	elapsed      time.Duration
+	monitorBatch *monitorBatch
+	monitorEnd   string
 }
 
 type subagentWorkQueuedMsg struct{}
@@ -238,7 +240,7 @@ func (a *Agent) pendingBackgroundAgents() int {
 	pending := map[string]bool{}
 	maps.Copy(pending, a.backgroundRuns)
 	for _, r := range a.pendingResults {
-		if r.shellExit == nil && !r.detached && !errors.Is(r.err, context.Canceled) {
+		if r.shellExit == nil && !r.detached && r.monitorBatch == nil && r.monitorEnd == "" && !errors.Is(r.err, context.Canceled) {
 			pending[r.id] = true
 		}
 	}
@@ -267,6 +269,12 @@ func (a *Agent) deliverPendingSubagentResults() int {
 		desc := sanitizeNoticeField(r.description)
 		if r.shellStopped {
 			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: fmt.Sprintf("[Background command %s (%s) was stopped by the user]\n(use BashOutput with bash_id %s to read its output)", r.id, desc, r.id)})
+			continue
+		}
+		if r.monitorBatch != nil || r.monitorEnd != "" {
+			content := monitorNotice(r, desc)
+			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: content})
+			a.emitSubagent(AgentStreamEvent{Type: "subagent_delivered", ID: r.id, Notice: content})
 			continue
 		}
 		if r.shellExit != nil {
@@ -336,7 +344,8 @@ func previewLine(text string) string {
 
 // subagentNoticePrefixes open the user-role messages deliverPendingSubagentResults
 // writes: a child's queued report or interim message entering the conversation.
-var subagentNoticePrefixes = []string{"[Background subagent ", "[Message from subagent ", "[Background command ", "[Result of detached call "}
+// A monitor's carries its id, so a log line such as "[Monitor] ok" isn't read as one.
+var subagentNoticePrefixes = []string{"[Background subagent ", "[Message from subagent ", "[Background command ", "[Result of detached call ", "[Monitor monitor-"}
 
 // isSubagentNotice reports whether a user-role message is a delivered subagent
 // result rather than something a person typed.

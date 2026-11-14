@@ -1,6 +1,7 @@
 package code
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -111,6 +112,25 @@ func TestAgentShellsRefuseAPlantedBareRepository(t *testing.T) {
 		exited := make(chan *shellTask, 1)
 		tool := &BashTool{workspace: ws, engine: permissions.NewEngine(permissions.ModeBypass, nil), shells: newShellTaskRegistry(nil, func(task *shellTask) { exited <- task }, nil)}
 		executeBash(t, tool, bashArgs{Command: "git status", Workdir: "bare", RunInBackground: new(true)})
+		task := waitShellExit(t, exited)
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("the planted fsmonitor ran: %v", err)
+		}
+		if out, _, _ := task.out.readFrom(0); !strings.Contains(out, "safe.bareRepository") {
+			t.Errorf("output = %q, want git's refusal", out)
+		}
+	})
+
+	t.Run("monitor", func(t *testing.T) {
+		ws := canonicalizePath(t.TempDir())
+		marker := plantFsmonitor(t, ws)
+		exited := make(chan *shellTask, 1)
+		shells := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task }, nil)
+		tool := &MonitorTool{bash: &BashTool{workspace: ws, engine: permissions.NewEngine(permissions.ModeBypass, nil), shells: shells}, shells: shells}
+		args, _ := json.Marshal(monitorArgs{Command: "cd bare && git status 2>&1", Description: "status"})
+		if _, err := tool.Execute(t.Context(), args); err != nil {
+			t.Fatal(err)
+		}
 		task := waitShellExit(t, exited)
 		if _, err := os.Stat(marker); !os.IsNotExist(err) {
 			t.Fatalf("the planted fsmonitor ran: %v", err)

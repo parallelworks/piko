@@ -139,11 +139,32 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	if err != nil {
 		return "", err
 	}
+	workdir, shellEnv, refused, err := t.authorize(ctx, t.Name(), rawArgs, args)
+	if refused != "" || err != nil {
+		return refused, err
+	}
+
+	if args.RunInBackground != nil && *args.RunInBackground {
+		return t.runBackground(ctx, args, workdir, shellEnv)
+	}
+
+	timeout := 120 * time.Second
+	if args.Timeout != nil && *args.Timeout > 0 {
+		timeout = min(time.Duration(*args.Timeout)*time.Millisecond, 10*time.Minute)
+	}
+
+	if t.canMoveToBackground() {
+		return t.runMovable(ctx, args, workdir, timeout, moveSignal(ctx), shellEnv)
+	}
+	return runShellCommand(ctx, workdir, "bash", args.Command, timeout, shellEnv)
+}
+
+func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawMessage, args bashArgs) (workdir string, shellEnv map[string]string, refused string, err error) {
 	if args.Command == "" {
-		return "", errors.New("command is required")
+		return "", nil, "", errors.New("command is required")
 	}
 	if err := validateCommandEnv(args.Env); err != nil {
-		return "", err
+		return "", nil, "", err
 	}
 	workdir, workspace := t.workspace, t.workspace
 	var outsideWorkspace error
@@ -152,10 +173,10 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		workspace = canonicalizePath(t.workspace)
 		info, err := os.Stat(workdir)
 		if err != nil {
-			return fmt.Sprintf("Error: invalid workdir %q: %v", args.Workdir, err), nil
+			return "", nil, fmt.Sprintf("Error: invalid workdir %q: %v", args.Workdir, err), nil
 		}
 		if !info.IsDir() {
-			return fmt.Sprintf("Error: workdir %q is not a directory", args.Workdir), nil
+			return "", nil, fmt.Sprintf("Error: workdir %q is not a directory", args.Workdir), nil
 		}
 	}
 
@@ -167,14 +188,14 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 
 	denied, unchecked := shellDenials(t.engine, args.Command, args.Env, t.workspace, workdir, mode)
 	if denied != "" {
-		return "Error: " + denied, nil
+		return "", nil, "Error: " + denied, nil
 	}
 	if refused := t.isolation.refuseShell(args.Command, args.Env, workdir); refused != "" {
-		return "Error: " + refused, nil
+		return "", nil, "Error: " + refused, nil
 	}
 	// Ahead of everything below, each of which can skip the configuration guard.
 	if t.engine.RemoteTurn() && changesUserSettings(permissions.ValidateBashCommandInDir(args.Command, mode, workspace, workdir), args.Command, t.workspace, workdir, args.Env) {
-		return remoteSettingsRefused(t.hooks, "Bash", rawArgs), nil
+		return "", nil, remoteSettingsRefused(t.hooks, tool, rawArgs), nil
 	}
 
 	// A remote turn keeps its checks under a bypass ceiling: the configuration guard runs in there.
@@ -195,7 +216,7 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	if !skipValidation {
 		validation := permissions.ValidateBashCommandInDir(args.Command, mode, workspace, workdir)
 		if validation.Blocked {
-			return fmt.Sprintf("Error: command blocked — %s. Current permission mode: %s",
+			return "", nil, fmt.Sprintf("Error: command blocked — %s. Current permission mode: %s",
 				validation.Reason, mode), nil
 		}
 
@@ -259,8 +280,8 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 
 	// The reviewer answers first: PermissionRequest fires only for a dialog a person would see.
 	if needConfirm && t.review.applies(reason) {
-		if err := t.review.settle(ctx, "Bash", rawArgs, reason); err != nil {
-			return "", err
+		if err := t.review.settle(ctx, tool, rawArgs, reason); err != nil {
+			return "", nil, "", err
 		}
 		needConfirm = false
 	}
@@ -268,11 +289,11 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	if needConfirm {
 		// A PermissionRequest hook can settle the dialog before it appears
 		// (including headless one-shot runs, which otherwise fail closed).
-		allowed, feedback, resolved, notices := resolvePermissionRequest(ctx, t.hooks, "Bash", rawArgs, reason)
+		allowed, feedback, resolved, notices := resolvePermissionRequest(ctx, t.hooks, tool, rawArgs, reason)
 		t.notifyHookNotices(notices)
 		if resolved {
 			if !allowed {
-				return "Error: PermissionRequest hook denied Bash: " + feedback, nil
+				return "", nil, "Error: PermissionRequest hook denied " + tool + ": " + feedback, nil
 			}
 			needConfirm = false
 		}
@@ -285,11 +306,11 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 			if unchecked != "" {
 				hint = ""
 			}
-			return fmt.Sprintf("Error: command requires confirmation but cannot prompt in this mode — %s.%s", reason, hint), nil
+			return "", nil, fmt.Sprintf("Error: command requires confirmation but cannot prompt in this mode — %s.%s", reason, hint), nil
 		}
-		notifyPermissionPrompt(t.hooks, "Bash", reason)
-		if rej := refusal(t.ConfirmDangerous(ctx, "Bash", args.Command, reason), args.Command, reason); rej != nil {
-			return "", rej
+		notifyPermissionPrompt(t.hooks, tool, reason)
+		if rej := refusal(t.ConfirmDangerous(ctx, tool, args.Command, reason), args.Command, reason); rej != nil {
+			return "", nil, "", rej
 		}
 	}
 
@@ -303,20 +324,7 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 
 	// The user's standing yes, or an approved prompt that named the programs a repository's config or hooks hold, lets them run.
 	keepPrograms := t.engine.Mode() == permissions.ModeBypass && !t.engine.RemoteTurn() || strings.HasPrefix(reason, programmedRepositoryReason)
-	shellEnv := agentShellEnv(ctx, t.workspace, args.Env, keepPrograms)
-	if args.RunInBackground != nil && *args.RunInBackground {
-		return t.runBackground(ctx, args, workdir, shellEnv)
-	}
-
-	timeout := 120 * time.Second
-	if args.Timeout != nil && *args.Timeout > 0 {
-		timeout = min(time.Duration(*args.Timeout)*time.Millisecond, 10*time.Minute)
-	}
-
-	if t.canMoveToBackground() {
-		return t.runMovable(ctx, args, workdir, timeout, moveSignal(ctx), shellEnv)
-	}
-	return runShellCommand(ctx, workdir, "bash", args.Command, timeout, shellEnv)
+	return workdir, agentShellEnv(ctx, t.workspace, args.Env, keepPrograms), "", nil
 }
 
 func (t *BashTool) runBackground(ctx context.Context, args bashArgs, workdir string, shellEnv map[string]string) (string, error) {

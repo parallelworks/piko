@@ -1,4 +1,7 @@
-import { sanitizeLabel } from '@parallelworks/ui/ai/headless'
+import {
+  type SubagentNotice,
+  sanitizeLabel,
+} from '@parallelworks/ui/ai/headless'
 import { formatDuration } from '@parallelworks/ui/headless'
 import { DateTime } from 'luxon'
 import { useCallback, useMemo } from 'react'
@@ -93,6 +96,54 @@ export function turnDuration(
   })
 }
 
+/** A monitor's line: the first line an event's script printed, or how the monitor ended. */
+function monitorLine(
+  t: PwCodeTranslator<'agents'>,
+  n: SubagentNotice,
+  name: string
+): string {
+  const elapsed = turnDuration(t, n.elapsedMs ?? 0)
+  switch (n.ended) {
+    case 'exited':
+      return n.exitCode
+        ? t('detail.monitorFailed', { name, code: n.exitCode })
+        : t('detail.monitorEnded', { name })
+    case 'expired':
+      return t('detail.monitorExpired', { name, elapsed, count: n.events ?? 0 })
+    case 'flooded':
+      return t('detail.monitorFlooded', { name, elapsed })
+    default:
+      return t('detail.monitorEvent', { name, line: n.preview })
+  }
+}
+
+/** The line a background agent's report, a command's end or a monitor's notice enters the conversation with. */
+function deliveryLine(
+  t: PwCodeTranslator<'agents'>,
+  n: SubagentNotice
+): string {
+  const name = sanitizeLabel(n.description) || n.id
+  if (n.monitor) {
+    return monitorLine(t, n, name)
+  }
+  if (n.interim) {
+    return t('detail.subagentMessage', { name })
+  }
+  if (n.shell) {
+    return n.exitCode
+      ? t('detail.commandFailed', { name, code: n.exitCode })
+      : t('detail.commandCompleted', { name })
+  }
+  const outcome = n.failed ? 'failed' : 'finished'
+  return n.elapsedMs
+    ? t('detail.agentEndedAfter', {
+        name,
+        outcome,
+        elapsed: turnDuration(t, n.elapsedMs),
+      })
+    : t('detail.agentEnded', { name, outcome })
+}
+
 /** The session's own lines: what a goal step opens to, how a turn ended,
  *  which plan a /plan showed, and how a background task reported back. */
 export function useTranscriptWords(): TranscriptWords {
@@ -129,25 +180,7 @@ export function useTranscriptWords(): TranscriptWords {
       },
       planAnswer: (path, opened) =>
         opened ? t('detail.planOpened', { path }) : path,
-      deliveryLine: n => {
-        const name = sanitizeLabel(n.description) || n.id
-        if (n.interim) {
-          return t('detail.subagentMessage', { name })
-        }
-        if (n.shell) {
-          return n.exitCode
-            ? t('detail.commandFailed', { name, code: n.exitCode })
-            : t('detail.commandCompleted', { name })
-        }
-        const outcome = n.failed ? 'failed' : 'finished'
-        return n.elapsedMs
-          ? t('detail.agentEndedAfter', {
-              name,
-              outcome,
-              elapsed: turnDuration(t, n.elapsedMs),
-            })
-          : t('detail.agentEnded', { name, outcome })
-      },
+      deliveryLine: n => deliveryLine(t, n),
       allowDirectory: ({ path, subtree }) =>
         subtree
           ? tTranscript('transcript.allowDirectoryTree', { path })

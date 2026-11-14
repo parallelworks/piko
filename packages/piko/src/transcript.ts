@@ -272,7 +272,7 @@ function approvalSubject(req: PwCodeApprovalRequest): ApprovalSubject {
   ) {
     return 'code'
   }
-  if (req.tool !== undefined && req.tool !== 'Bash') {
+  if (req.tool !== undefined && req.tool !== 'Bash' && req.tool !== 'Monitor') {
     return 'call'
   }
   return 'command'
@@ -596,16 +596,17 @@ export function historyToMessages(
       }
       case 'notice': {
         const text = item.text ?? ''
-        const delivery = parseSubagentNotice(text)
+        const delivery = readDelivery(text)
         if (delivery?.silent) {
           return
         }
+        const detail = delivery ? deliveryDetail(delivery) : undefined
         append(
           delivery
             ? {
                 kind: 'notice',
                 text: deliveryLine(delivery, words),
-                ...(delivery.body ? { detail: delivery.body } : {}),
+                ...(detail ? { detail } : {}),
               }
             : { kind: 'notice', text: text.trim() },
           index
@@ -1338,6 +1339,38 @@ function deliveryLine(
   return words ? words.deliveryLine(n) : subagentDeliveryLine(n)
 }
 
+// The daemon's scanner heads a report or a monitor's lines with this when they hold instruction-shaped text (serverapi.ReportScanHeaderPrefix).
+const REPORT_SCAN_HEADER = '[pw code: subagent report matched'
+
+/** A delivered notice, with a monitor event's line taken from what its script printed rather than the scanner's header above it. */
+function readDelivery(text: string): SubagentNotice | null {
+  const n = parseSubagentNotice(text)
+  if (!n?.monitor || !n.body.startsWith(REPORT_SCAN_HEADER)) {
+    return n
+  }
+  const nl = n.body.indexOf('\n')
+  return {
+    ...n,
+    preview: nl === -1 ? '' : firstNonEmptyLine(n.body.slice(nl + 1), 100),
+  }
+}
+
+/** What a delivery's line opens to. A monitor's lines are a script's output, which Markdown would run together, so they go in a code block. */
+function deliveryDetail(n: SubagentNotice): string | undefined {
+  if (!n.body) {
+    return undefined
+  }
+  if (!n.monitor) {
+    return n.body
+  }
+  const longest = Math.max(
+    0,
+    ...(n.body.match(/`+/g) ?? []).map(run => run.length)
+  )
+  const fence = '`'.repeat(Math.max(3, longest + 1))
+  return `${fence}\n${n.body}\n${fence}`
+}
+
 // The harness's plan file, as permissions.IsPlanFile reads a path.
 function isPlanFile(path: string): boolean {
   const slashed = path.replaceAll('\\', '/')
@@ -1991,12 +2024,12 @@ export function applyStreamEvent(
       }
       break
     case 'subagent_delivered': {
-      const delivery = parseSubagentNotice(ev.notice ?? '')
+      const delivery = readDelivery(ev.notice ?? '')
       if (delivery && !delivery.silent) {
         next = appendNotice(
           next,
           deliveryLine(delivery, options.words),
-          delivery.body || undefined
+          deliveryDetail(delivery)
         )
       }
       break

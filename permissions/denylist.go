@@ -808,7 +808,7 @@ func unescapeLit(s string, quoted bool) string {
 // toolNames are pw code's built-in tools, as rules name them.
 var toolNames = []string{
 	"ArchiveSession", "AskUserQuestion", "Bash", "BashOutput", "CronCreate", "CronDelete", "CronList", "EditFile",
-	"ExitPlanMode", "GlobSearch", "GrepSearch", "KillShell", "NotebookEdit", "NotebookRead",
+	"ExitPlanMode", "GlobSearch", "GrepSearch", "KillShell", "Monitor", "NotebookEdit", "NotebookRead",
 	"NotebookRun", "ReadFile", "ScheduleWakeup", "SendMessage", "Skill", "Task", "TodoWrite",
 	"WebFetch", "WriteFile", "create_goal", "get_goal", "update_goal",
 }

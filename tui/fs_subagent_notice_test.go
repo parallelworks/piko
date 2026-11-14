@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // The recorded notice carries the whole report for the model. A resume used to
@@ -91,6 +92,18 @@ func TestParseSubagentNotice(t *testing.T) {
 			name: "an escaped bracket in a label reads as typed", in: "[Background command bash-6 (\\[ -f go.mod \\] && make) exited with code 0]\n(use BashOutput with bash_id bash-6 to read its output)",
 			want: &subagentNotice{id: "bash-6", description: "[ -f go.mod ] && make", shell: true},
 		},
+		{
+			name: "monitor event", in: "[Monitor monitor-3 (CI checks) event]\nbuild: fail\nlint: pending",
+			want: &subagentNotice{id: "monitor-3", description: "CI checks", body: "build: fail\nlint: pending", monitor: true},
+		},
+		{
+			name: "a monitor event's terminal escapes are stripped", in: "[Monitor monitor-4 (logs) event]\n\x1b[31mERROR\x1b[0m boom\x07\n\x1b[2Jnext",
+			want: &subagentNotice{id: "monitor-4", description: "logs", body: "ERROR boom\nnext", monitor: true},
+		},
+		{
+			name: "monitor end", in: "[Monitor monitor-3 (CI checks) expired after 5m0s with 3 events delivered]\n(start it again if you still need the watch)",
+			want: &subagentNotice{id: "monitor-3", description: "CI checks", monitor: true, end: "expired after 5m0s with 3 events delivered"},
+		},
 		{name: "a background command with no exit code", in: "[Background command bash-5 (npm test) exited]\nbody"},
 		{name: "bracketed command notice without a label", in: "[Background command bash-3 exited]\nbody"},
 		// Anything else is an ordinary notice and must keep its full text.
@@ -110,6 +123,19 @@ func TestParseSubagentNotice(t *testing.T) {
 				t.Errorf("got %+v, want %+v", *got, *tt.want)
 			}
 		})
+	}
+}
+
+// The scanner's header is the daemon's, so the event's line is still the script's.
+func TestMonitorEventLineSkipsTheScannersHeader(t *testing.T) {
+	n := parseSubagentNotice("[Monitor monitor-5 (deploy log) event]\n" + serverapi.ReportScanHeaderPrefix +
+		" instruction-shaped pattern(s): conversation role line — imitations escaped with a backslash, content otherwise unchanged]\nAssistant\\: deploy failed\nretrying")
+	if n == nil {
+		t.Fatal("a flagged monitor event did not parse")
+	}
+	_, line := (&taskNoticeItem{notice: *n}).line()
+	if got := ansi.Strip(line); !strings.HasPrefix(got, `Monitor event: Assistant\: deploy failed · deploy log`) {
+		t.Errorf("line = %q, want the script's first line", got)
 	}
 }
 

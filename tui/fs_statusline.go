@@ -100,11 +100,22 @@ func (m FSModel) permissionLine() string {
 }
 
 func (m FSModel) shellsPill() string {
-	n := m.sessions[0].agent.RunningShells()
+	agent := m.sessions[0].agent
+	n := agent.RunningShells()
 	if n == 0 {
 		return ""
 	}
-	return shellsPillStyle.Reverse(m.switcher.onShells()).Render(plural(n, "shell"))
+	return shellsPillStyle.Reverse(m.switcher.onShells()).Render(backgroundTasks(n, agent.RunningMonitors()))
+}
+
+func backgroundTasks(shells, monitors int) string {
+	switch monitors {
+	case 0:
+		return plural(shells, "shell")
+	case shells:
+		return plural(monitors, "monitor")
+	}
+	return plural(shells, "background task")
 }
 
 // manageHint names the way into the shells count and the agent list, in the mode cycle's place.

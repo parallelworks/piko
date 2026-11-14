@@ -2023,6 +2023,8 @@ export interface components {
             autoCompactWindow?: number;
             autoName?: string;
             /** Format: int64 */
+            backgroundMonitors?: number;
+            /** Format: int64 */
             backgroundShells?: number;
             claudeAccount?: string;
             effectiveAllocation?: string;

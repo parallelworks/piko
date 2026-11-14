@@ -280,6 +280,7 @@ func (c *childRunner) Subagent(id string) tui.AgentRunner { return c.root.Subage
 func (c *childRunner) Subagents() []serverapi.Subagent    { return c.root.Subagents() }
 func (c *childRunner) PendingSubagentWork() bool          { return c.root.PendingSubagentWork() }
 func (c *childRunner) RunningShells() int                 { return c.root.RunningShells() }
+func (c *childRunner) RunningMonitors() int               { return c.root.RunningMonitors() }
 func (c *childRunner) Username() string                   { return c.root.Username() }
 func (c *childRunner) FetchUsername(ctx context.Context)  { c.root.FetchUsername(ctx) }
 func (c *childRunner) SubagentUsage() map[string]serverapi.SubagentUsage {

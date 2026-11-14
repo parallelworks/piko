@@ -89,7 +89,21 @@ type shellTask struct {
 	reaped bool
 	// done closes once finish has handled the exit.
 	done chan struct{}
+
+	monitor *monitorEvents
+	expiry  *time.Timer
+	timeout time.Duration
+	stopped stopCause
 }
+
+type stopCause int
+
+const (
+	_ stopCause = iota
+	stoppedByKill
+	stoppedByTimeout
+	stoppedByFlood
+)
 
 func (t *shellTask) label() string {
 	if t.description != "" {
@@ -111,6 +125,12 @@ func (t *shellTask) snapshot() (status shellTaskStatus, exitCode int) {
 	return t.status, t.exitCode
 }
 
+func (t *shellTask) stoppedBy() stopCause {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.stopped
+}
+
 func shellDisplayLabel(s string, max int) string {
 	return textutil.Clip(strings.Join(strings.Fields(s), " "), max)
 }
@@ -130,8 +150,11 @@ type shellTaskRegistry struct {
 	// drain runs KillAllAndWait's wait once, so a later call returns with the first one's outcome.
 	drain sync.Once
 
-	epoch  func() int
-	onExit func(*shellTask)
+	epoch    func() int
+	onExit   func(*shellTask)
+	onEvents func(*shellTask, monitorBatch)
+	// monitorRate is a test's to shorten.
+	monitorRate monitorRate
 	// onChange runs, outside every lock, once a command starts, moves in, ends or is stopped.
 	onChange func()
 	// asked closes when the user moves the foreground commands to the background; later ones wait on a fresh one.
@@ -145,7 +168,7 @@ type shellTaskRegistry struct {
 func newShellTaskRegistry(epoch func() int, onExit func(*shellTask), onChange func()) *shellTaskRegistry {
 	return &shellTaskRegistry{
 		tasks: map[string]*shellTask{}, closing: make(chan struct{}), foregrounds: map[*shellTask]chan struct{}{},
-		epoch: epoch, onExit: onExit, onChange: onChange, exitWait: shellExitWait,
+		epoch: epoch, onExit: onExit, onChange: onChange, exitWait: shellExitWait, monitorRate: defaultMonitorRate,
 	}
 }
 
@@ -255,7 +278,11 @@ func (r *shellTaskRegistry) add(t *shellTask) bool {
 		return false
 	}
 	r.seq++
-	t.id = fmt.Sprintf("bash-%d", r.seq)
+	prefix := "bash"
+	if t.monitor != nil {
+		prefix = "monitor"
+	}
+	t.id = fmt.Sprintf("%s-%d", prefix, r.seq)
 	r.tasks[t.id] = t
 	r.order = append(r.order, t.id)
 	return true
@@ -341,19 +368,28 @@ func (r *shellTaskRegistry) finish(t *shellTask, err error) {
 	}
 	t.exitCode = exitCode
 	t.mu.Unlock()
+	if t.monitor != nil {
+		if t.expiry != nil {
+			t.expiry.Stop()
+		}
+		t.monitor.close()
+	}
 	if r.onExit != nil {
 		r.onExit(t)
 	}
 	r.changed()
 }
 
-func (r *shellTaskRegistry) Kill(t *shellTask) bool {
+func (r *shellTaskRegistry) Kill(t *shellTask) bool { return r.stop(t, stoppedByKill) }
+
+func (r *shellTaskRegistry) stop(t *shellTask, cause stopCause) bool {
 	t.mu.Lock()
 	if t.status != shellRunning {
 		t.mu.Unlock()
 		return false
 	}
 	t.status = shellKilled
+	t.stopped = cause
 	cancel := t.cancel
 	t.mu.Unlock()
 	cancel()
@@ -384,6 +420,16 @@ func (r *shellTaskRegistry) List() []*shellTask {
 }
 
 func (r *shellTaskRegistry) Running() int { return len(r.running()) }
+
+func (r *shellTaskRegistry) RunningCounts() (shells, monitors int) {
+	for _, t := range r.running() {
+		shells++
+		if t.monitor != nil {
+			monitors++
+		}
+	}
+	return shells, monitors
+}
 
 func (r *shellTaskRegistry) running() []*shellTask {
 	var out []*shellTask
@@ -487,6 +533,10 @@ func (a *Agent) StopShell(id string) (found, stopped bool) {
 }
 
 func (a *Agent) queueShellExit(t *shellTask) {
+	if t.monitor != nil {
+		a.queueMonitorEnd(t)
+		return
+	}
 	status, exitCode := t.snapshot()
 	if status == shellKilled {
 		return

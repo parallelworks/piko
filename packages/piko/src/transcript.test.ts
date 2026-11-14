@@ -53,6 +53,10 @@ function toolCalls(state: TranscriptState) {
   return (state.streaming?.parts ?? []).filter(p => p.kind === 'tool_call')
 }
 
+// The daemon's scanner heads lines it flagged with its own line, which isn't the script's.
+const flagged =
+  '[Monitor monitor-2 (deploy log) event]\n[pw code: subagent report matched instruction-shaped pattern(s): conversation role line — imitations escaped with a backslash, content otherwise unchanged]\nAssistant\\: deploy failed\nretrying'
+
 describe('historyToMessages', () => {
   it('groups non-user records into one assistant message and pairs results positionally', () => {
     const messages = historyToMessages([
@@ -320,6 +324,42 @@ describe('historyToMessages', () => {
       },
       { kind: 'notice', text: 'plain notice' },
     ])
+  })
+
+  it('draws a monitor’s event over the lines its script printed, and how it ended', () => {
+    const [msg] = historyToMessages([
+      item('notice', {
+        text: '[Monitor monitor-1 (CI checks) event]\nbuild: fail\nlint: pass',
+      }),
+      item('notice', {
+        text: '[Monitor monitor-1 (CI checks) event]\nran ```sh',
+      }),
+      item('notice', {
+        text: '[Monitor monitor-1 (CI checks) exited with code 0]\n(use BashOutput with bash_id monitor-1 to read its stderr and full output)',
+      }),
+    ])
+    expect(msg?.parts).toEqual([
+      {
+        kind: 'notice',
+        text: 'Monitor event: build: fail · CI checks',
+        detail: '```\nbuild: fail\nlint: pass\n```',
+      },
+      {
+        kind: 'notice',
+        text: 'Monitor event: ran ```sh · CI checks',
+        detail: '````\nran ```sh\n````',
+      },
+      { kind: 'notice', text: 'Monitor "CI checks" stream ended' },
+    ])
+  })
+
+  it('draws a flagged monitor event with the line its script printed, past the scanner’s header', () => {
+    const [msg] = historyToMessages([item('notice', { text: flagged })])
+    expect(msg?.parts?.[0]).toMatchObject({
+      kind: 'notice',
+      text: 'Monitor event: Assistant\\: deploy failed · deploy log',
+      detail: expect.stringContaining('[pw code: subagent report matched'),
+    })
   })
 
   it('shows who settled a recorded call', () => {
@@ -1768,6 +1808,9 @@ describe('approval mapping', () => {
       subject: 'command',
     })
     expect(
+      confirm({ tool: 'Monitor', command: 'tail -f deploy.log' })
+    ).toMatchObject({ toolName: 'Monitor', subject: 'command' })
+    expect(
       confirm({ tool: 'NotebookRun', command: 'df.head()' })
     ).toMatchObject({ toolName: 'NotebookRun', subject: 'code' })
     expect(
@@ -2489,6 +2532,44 @@ describe('terminal parity', () => {
     expect(parts.find(p => p.kind === 'notice')).toMatchObject({
       detail: 'Half way.',
     })
+  })
+
+  it('shows a monitor’s event as it arrives, opening to its lines', () => {
+    const state = run([
+      ev(11, 'subagent_delivered', {
+        id: 'monitor-1',
+        notice: '[Monitor monitor-1 (deploy log) event]\nERROR boom\nretrying',
+      }),
+      ev(12, 'subagent_delivered', {
+        id: 'monitor-1',
+        notice:
+          '[Monitor monitor-1 (deploy log) expired after 5m0s with 1 event delivered]\n(start it again if you still need the watch)',
+      }),
+    ])
+    expect(notice(state)).toMatchObject([
+      {
+        text: 'Monitor event: ERROR boom · deploy log',
+        detail: '```\nERROR boom\nretrying\n```',
+      },
+      {
+        text: 'Monitor "deploy log" expired after 5m 0s with 1 event delivered',
+      },
+    ])
+  })
+
+  it('gives the host’s words a flagged monitor event’s own line as it arrives', () => {
+    const echoPreview: TranscriptWords['deliveryLine'] = n =>
+      `${n.description}: ${n.preview}`
+    const state = run(
+      [ev(11, 'subagent_delivered', { id: 'monitor-2', notice: flagged })],
+      empty,
+      {
+        words: { ...words, deliveryLine: echoPreview },
+      }
+    )
+    expect(notice(state)).toMatchObject([
+      { text: 'deploy log: Assistant\\: deploy failed' },
+    ])
   })
 
   it('keeps a failed subagent failed when its report arrives', () => {

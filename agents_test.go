@@ -376,6 +376,31 @@ func TestAddToolsRespectsScope(t *testing.T) {
 	}
 }
 
+func TestRegistryDenyingBashOffersNoMonitor(t *testing.T) {
+	r := NewToolRegistry(ToolRegistryConfig{
+		Workspace:  t.TempDir(),
+		Engine:     permissions.NewEngine(permissions.ModeBypass, nil),
+		DenyTools:  []string{"Bash"},
+		ShellTasks: newShellTaskRegistry(nil, nil, nil),
+	})
+	if hasTool(r.Definitions(), "Monitor") {
+		t.Error("a registry that denies Bash offers Monitor, which runs shell commands")
+	}
+}
+
+func TestBashDenyRuleTakesMonitorAwayToo(t *testing.T) {
+	engine := permissions.NewEngine(permissions.ModeBypass, nil)
+	r := NewToolRegistry(ToolRegistryConfig{Workspace: t.TempDir(), Engine: engine, ShellTasks: newShellTaskRegistry(nil, nil, nil)})
+	engine.SetRules([]permissions.Rule{denyRule("Bash(rm *)")})
+	if !hasTool(r.Definitions(), "Monitor") {
+		t.Error("a deny rule on one command took Monitor away")
+	}
+	engine.SetRules([]permissions.Rule{denyRule("Bash")})
+	if hasTool(r.Definitions(), "Monitor") {
+		t.Error("Monitor is offered while a deny rule takes Bash away, so every call would be refused")
+	}
+}
+
 func TestTaskToolEnumeratesTypes(t *testing.T) {
 	tool := &TaskTool{types: map[string]AgentDef{
 		"explore":  {Name: "explore", Description: "read-only exploration"},

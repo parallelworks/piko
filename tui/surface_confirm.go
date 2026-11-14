@@ -296,7 +296,7 @@ func (c *confirmPrompt) onRuleRow() bool {
 // subject is what the prompt calls the thing it approves: its field label and the allow and deny rows.
 func (c *confirmPrompt) subject() (field, allow, deny string) {
 	switch _, _, file := serverapi.SplitFileConfirm(c.command, c.reason); {
-	case c.tool == "Bash":
+	case c.tool == "Bash" || c.tool == "Monitor":
 		return "Command", "Yes, allow this command", "No, deny this command"
 	case c.tool == "NotebookRun":
 		return "Code", "Yes, run this code", "No, don't run this code"

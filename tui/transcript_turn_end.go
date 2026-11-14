@@ -20,7 +20,7 @@ type turnEndItem struct {
 	pending int
 	waiting bool
 	// shells counts the background commands running when the line was drawn.
-	shells int
+	shells, monitors int
 }
 
 func newTurnEndItem(te serverapi.TurnEnd, now time.Time) *turnEndItem {
@@ -35,10 +35,10 @@ func newTurnEndItem(te serverapi.TurnEnd, now time.Time) *turnEndItem {
 	}
 }
 
-func liveTurnEndItem(te serverapi.TurnEnd, shells int) *turnEndItem {
+func liveTurnEndItem(te serverapi.TurnEnd, shells, monitors int) *turnEndItem {
 	t := newTurnEndItem(te, time.Now())
 	t.waiting = t.pending > 0
-	t.shells = shells
+	t.shells, t.monitors = shells, monitors
 	return t
 }
 
@@ -57,10 +57,10 @@ func waitOnBackgroundAgents(items []transcriptItem) {
 }
 
 // noteRunningShells puts the background commands running now on the last rebuilt line, the way a live line notes those running when it's drawn.
-func noteRunningShells(items []transcriptItem, shells int) {
+func noteRunningShells(items []transcriptItem, shells, monitors int) {
 	for _, it := range slices.Backward(items) {
 		if t, ok := it.(*turnEndItem); ok {
-			t.shells = shells
+			t.shells, t.monitors = shells, monitors
 			return
 		}
 	}
@@ -69,7 +69,7 @@ func noteRunningShells(items []transcriptItem, shells int) {
 func (t *turnEndItem) render(width int) []string {
 	text := t.verb + " for " + formatAgentDuration(t.duration) + " · done " + t.done
 	if t.shells > 0 {
-		text += " · " + plural(t.shells, "shell") + " still running"
+		text += " · " + backgroundTasks(t.shells, t.monitors) + " still running"
 	}
 	if t.waiting {
 		text = "Waiting for " + plural(t.pending, "background agent") + " to finish"

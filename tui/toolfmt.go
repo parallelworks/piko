@@ -101,6 +101,8 @@ type subagentNotice struct {
 	elapsed  time.Duration
 	shell    bool
 	exitCode int
+	monitor  bool
+	end      string
 }
 
 // unescapeNoticeField undoes the daemon's bracket escaping, which keeps a label from closing the header.
@@ -114,6 +116,9 @@ func parseSubagentNotice(text string) *subagentNotice {
 		return nil
 	}
 	head = head[1 : len(head)-1]
+	if rest, ok := strings.CutPrefix(head, "Monitor "); ok {
+		return parseMonitorNotice(rest, body)
+	}
 	kind, rest, found := strings.Cut(head, " subagent ")
 	shell := false
 	if !found || !subagentNoticeHeads[kind+" subagent"] {
@@ -167,6 +172,29 @@ func parseSubagentNotice(text string) *subagentNotice {
 	return n
 }
 
+func parseMonitorNotice(head, body string) *subagentNotice {
+	id, rest, found := strings.Cut(head, " (")
+	end := strings.LastIndex(rest, ")")
+	if !found || end < 0 {
+		return nil
+	}
+	n := &subagentNotice{id: id, description: unescapeNoticeField.Replace(rest[:end]), monitor: true}
+	if tail := strings.TrimSpace(rest[end+1:]); tail != "event" {
+		n.end = tail
+		return n
+	}
+	n.body = strings.TrimSpace(sanitizePanelText(ansi.Strip(body)))
+	return n
+}
+
+// monitorEventLine is the first line the script printed, past the header the daemon's scanner puts above lines it flagged.
+func monitorEventLine(body string) string {
+	if head, rest, found := strings.Cut(body, "\n"); found && strings.HasPrefix(head, serverapi.ReportScanHeaderPrefix) {
+		body = rest
+	}
+	return firstNonEmptyLine(body, 100)
+}
+
 // firstNonEmptyLine clips a report to its first non-blank line.
 func firstNonEmptyLine(text string, max int) string {
 	for line := range strings.SplitSeq(text, "\n") {
@@ -190,6 +218,16 @@ type argStyle struct {
 // key: "value" so nothing is dropped.
 func summarizeToolArgs(primary, argsJSON string) string {
 	return formatToolArgs(primary, argsJSON, argStyle{valueClip: 50, totalClip: 100})
+}
+
+func headerArgs(name, primary, argsJSON string) string {
+	var m map[string]any
+	if name == "Monitor" && json.Unmarshal([]byte(argsJSON), &m) == nil {
+		if v, ok := m[primary]; ok {
+			return formatArgBare(primary, v, argStyle{multiline: true})
+		}
+	}
+	return fullToolArgs(primary, argsJSON)
 }
 
 // fullToolArgs renders the same summary with nothing clipped, for an expanded block.
@@ -475,6 +513,8 @@ func toolSummary(name, args, result string, isError bool) string {
 		return summarizeToolResult(result)
 	case "ReadFile":
 		s = readFileSummary(body)
+	case "Monitor":
+		s, _, _ = strings.Cut(body, "\n")
 	case "GrepSearch":
 		s = grepSearchSummary(args, body)
 	case "GlobSearch":

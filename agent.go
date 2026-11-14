@@ -524,6 +524,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 	a.seedClaudeContextWindow()
 	if cfg.SubagentDepth == 0 {
 		a.shellTasks = newShellTaskRegistry(a.currentSubagentEpoch, a.queueShellExit, a.shellsChanged)
+		a.shellTasks.onEvents = a.queueMonitorEvents
 	}
 
 	// Servers connect later via ConnectMCP so startup never blocks; failures

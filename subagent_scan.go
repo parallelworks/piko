@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // scanNoticeHeaderPrefix opens the harness-authored header scanSubagentReport
 // prepends. It is a notice phrase in its own right so a child cannot forge it.
-const scanNoticeHeaderPrefix = "[pw code: subagent report matched"
+const scanNoticeHeaderPrefix = serverapi.ReportScanHeaderPrefix
 
 var (
 	scanHarnessTag = regexp.MustCompile(`(?i)<(/?)(system-reminder|system_prompt|command-name|command-message|local-command-stdout|teammate-message)\b`)

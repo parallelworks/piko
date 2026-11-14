@@ -21,7 +21,7 @@ func TestGoldenTurnEndLines(t *testing.T) {
 		&assistantItem{rendered: RenderMarkdown("It tokenizes, then builds the tree.", m.contentWidth())},
 		newTurnEndItem(serverapi.TurnEnd{DurationMs: 16_000, EndedAt: now.Add(-25 * time.Minute)}, now),
 		&userItem{text: "check both packages in the background"},
-		liveTurnEndItem(serverapi.TurnEnd{PendingAgents: 2}, 0),
+		liveTurnEndItem(serverapi.TurnEnd{PendingAgents: 2}, 0, 0),
 	)
 	m.rebuild()
 	snapshot(t, m)

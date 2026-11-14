@@ -2286,6 +2286,7 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 	input, output := agent.UsageTokens()
 	effective, active := agent.EffectiveEffort()
 	name, autoName := agent.sessionLabels()
+	shells, monitors := agent.shellTasks.RunningCounts()
 	return serverapi.SessionState{
 		ClaudeAccount:        agent.ClaudeAccount(),
 		Name:                 name,
@@ -2315,7 +2316,8 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		SubagentModel:        agent.SubagentModel(),
 		SessionRetentionDays: agent.SessionRetentionDays(),
 		AutoCompactWindow:    agent.AutoCompactWindow(),
-		BackgroundShells:     agent.shellTasks.Running(),
+		BackgroundShells:     shells,
+		BackgroundMonitors:   monitors,
 		SubagentUsage:        agent.SubagentUsage(),
 		Attribution:          agent.AttributionEnabled(),
 		Goal:                 agent.GoalStatus(),
@@ -2333,7 +2335,7 @@ func (ls *liveSession) maybeEmitState() serverapi.SessionState { return ls.emitS
 // emitShellsState updates only what a shell starting, stopping or exiting moves, so it re-reads no settings.
 func (ls *liveSession) emitShellsState() {
 	ls.emitState(func(state serverapi.SessionState) serverapi.SessionState {
-		state.BackgroundShells = ls.agent.shellTasks.Running()
+		state.BackgroundShells, state.BackgroundMonitors = ls.agent.shellTasks.RunningCounts()
 		state.PendingSubagentWork = ls.agent.PendingSubagentWork()
 		return state
 	})

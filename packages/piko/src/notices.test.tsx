@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { parseSubagentNotice } from '@parallelworks/ui/ai/headless'
 import { renderHook } from '@testing-library/react'
 import { DateTime } from 'luxon'
 import type { ReactNode } from 'react'
@@ -60,6 +61,53 @@ describe('useTranscriptWords', () => {
     const endedAt = DateTime.now().toISO()
     expect(turnEnd({ durationMs: 125_000, endedAt }, 'worked', false)).toMatch(
       /^✻ 2分5秒作業しました · /
+    )
+  })
+
+  const monitor = (tail: string, body = '') => {
+    const notice = parseSubagentNotice(
+      `[Monitor monitor-1 (CI checks) ${tail}]${body}`
+    )
+    if (!notice) {
+      throw new Error(`not a monitor notice: ${tail}`)
+    }
+    return notice
+  }
+
+  it('words a monitor’s event and each way it ends', () => {
+    const { deliveryLine } = wordsIn('en')
+    expect(deliveryLine(monitor('event', '\nbuild: fail\nlint: pass'))).toBe(
+      'Monitor event: build: fail · CI checks'
+    )
+    expect(deliveryLine(monitor('exited with code 0'))).toBe(
+      'Monitor "CI checks" stream ended'
+    )
+    expect(deliveryLine(monitor('exited with code 2'))).toBe(
+      'Monitor "CI checks" script failed (exit 2)'
+    )
+    expect(
+      deliveryLine(monitor('expired after 5m0s with 3 events delivered'))
+    ).toBe('Monitor "CI checks" expired after 5m 0s with 3 events delivered')
+    expect(
+      deliveryLine(monitor('expired after 1s with 1 event delivered'))
+    ).toBe('Monitor "CI checks" expired after 1s with 1 event delivered')
+    expect(
+      deliveryLine(monitor('expired after 30m0s with no events delivered'))
+    ).toBe('Monitor "CI checks" expired after 30m 0s with no events delivered')
+    expect(deliveryLine(monitor('stopped after 30s of too much output'))).toBe(
+      'Monitor "CI checks" stopped after 30s of too much output'
+    )
+  })
+
+  it('words a monitor in the reader’s language', () => {
+    const { deliveryLine } = wordsIn('ja')
+    expect(
+      deliveryLine(monitor('expired after 5m0s with 3 events delivered'))
+    ).toBe(
+      'モニター「CI checks」は 5分0秒 後に期限切れになりました (3 件のイベントを配信)'
+    )
+    expect(deliveryLine(monitor('exited with code 0'))).toBe(
+      'モニター「CI checks」のストリームが終了しました'
     )
   })
 })

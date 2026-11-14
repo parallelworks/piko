@@ -605,6 +605,7 @@ func (s *stubAgent) Subagent(id string) AgentRunner { return s.subagentsByID[id]
 func (s *stubAgent) Subagents() []SubagentInfo      { return s.subagentInfos }
 func (s *stubAgent) PendingSubagentWork() bool      { return s.pendingWork }
 func (s *stubAgent) RunningShells() int             { return len(s.shells) }
+func (s *stubAgent) RunningMonitors() int           { return 0 }
 func (s *stubAgent) Username() string               { return s.username }
 func (s *stubAgent) FetchUsername(context.Context)  {}
 

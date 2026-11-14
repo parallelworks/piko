@@ -111,7 +111,7 @@ func reviewAction(tool string, args json.RawMessage) string {
 		NotebookPath string `json:"notebook_path"`
 	}
 	_ = json.Unmarshal(args, &target)
-	if permissions.CapabilityFor(tool) == permissions.CapBash {
+	if permissions.CapabilityFor(tool) == permissions.CapBash || tool == "Monitor" {
 		return target.Command
 	}
 	for _, path := range []string{target.FilePath, target.NotebookPath, target.Path} {

@@ -200,7 +200,7 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		writeDirs = newApprovedDirectories(approvedDirSet(cfg.AddDirs))
 	}
 	r.access = &workspaceAccess{engine: cfg.Engine, confirm: cfg.ConfirmDangerous, review: r.review, read: readDirs, write: writeDirs, sessionFiles: cfg.SessionFiles, isolation: cfg.Isolation}
-	r.register(&BashTool{
+	bash := &BashTool{
 		workspace:        cfg.Workspace,
 		baseline:         cfg.RepositoryBaseline,
 		engine:           cfg.Engine,
@@ -209,10 +209,14 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		isolation:        cfg.Isolation,
 		shells:           cfg.ShellTasks,
 		mainShells:       cfg.MainShellTasks,
-	})
+	}
+	r.register(bash)
 	if cfg.ShellTasks != nil {
 		r.register(&BashOutputTool{shells: cfg.ShellTasks})
 		r.register(&KillShellTool{shells: cfg.ShellTasks})
+		if !r.deny[bash.Name()] {
+			r.register(&MonitorTool{bash: bash, shells: cfg.ShellTasks})
+		}
 	}
 	r.register(&ReadFileTool{workspace: cfg.Workspace, access: r.access, skillRuntime: cfg.SkillRuntime})
 	r.register(&WriteFileTool{workspace: cfg.Workspace, access: r.access, checkpoints: cfg.Checkpoints})
@@ -390,10 +394,21 @@ func (r *ToolRegistry) visible() []ToolImpl {
 		return tools
 	}
 	deny := r.engine.Denylist()
+	_, noBash := deny.DeniesTool("Bash")
 	return slices.DeleteFunc(tools, func(t ToolImpl) bool {
 		_, denied := deny.DeniesTool(t.Name())
-		return denied
+		// Monitor runs its command through Bash's rules, so without Bash every call would be refused.
+		return denied || noBash && t.Name() == "Monitor"
 	})
+}
+
+// denies says why a deny rule refuses a call. Monitor's command is judged by the rules on Bash too, as it runs as a Bash command does.
+func (r *ToolRegistry) denies(name string, args json.RawMessage) (string, bool) {
+	deny := r.engine.Denylist()
+	if reason, ok := deny.Denies(name, args); ok || name != "Monitor" {
+		return reason, ok
+	}
+	return deny.Denies("Bash", args)
 }
 
 // Definitions returns the tool definitions in OpenAI function-calling format.
@@ -474,7 +489,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		hookPermission, hookReason = out.Permission, out.PermissionReason
 	}
 	// A deny rule judges the input the call would run with, and a hook's ask must not prompt for a call it refuses.
-	if reason, ok := r.engine.Denylist().Denies(name, args); ok {
+	if reason, ok := r.denies(name, args); ok {
 		r.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(name, useID, args, reason, "rule"))
 		return attachNotices(TextResult("Error: " + reason)), nil
 	}

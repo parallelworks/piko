@@ -150,6 +150,10 @@ func (a *Agent) attachRegistryHooks() {
 		case *BashTool:
 			tt.hooks = a.hooks
 			tt.queueNotices = a.queueHookNotices
+		// Monitor confirms through a Bash it holds, which an agent without Bash never registers.
+		case *MonitorTool:
+			tt.bash.hooks = a.hooks
+			tt.bash.queueNotices = a.queueHookNotices
 		case *WriteFileTool:
 			tt.hooks = a.hooks
 		case *EditFileTool:

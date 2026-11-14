@@ -119,6 +119,9 @@ func (t *taskNoticeItem) render(width int) []string {
 		return out
 	}
 	indent := strings.Repeat(" ", noticeDetailIndent)
+	if t.notice.monitor {
+		return append(out, styledLines(plainStyle, indent, ansi.Wrap(t.notice.body, max(width-noticeDetailIndent, 1), ""))...)
+	}
 	return append(out, styledLines(plainStyle, indent, RenderMarkdown(t.notice.body, max(width-noticeDetailIndent, 1)))...)
 }
 
@@ -136,6 +139,20 @@ func hangLines(lead string, lines []string) []string {
 	return lines
 }
 
+func monitorEndLine(n subagentNotice) (mark, text string) {
+	text = "Monitor \"" + sanitizeLabel(n.description) + "\" "
+	code, exited := strings.CutPrefix(n.end, "exited with code ")
+	switch {
+	case exited && code == "0":
+		return stepDotStyle.Render("●"), text + "stream ended"
+	case exited:
+		return errorStyle.Render("●"), text + "script failed (exit " + code + ")"
+	case strings.HasPrefix(n.end, "expired"):
+		return dimStyle.Render("●"), text + n.end
+	}
+	return errorStyle.Render("●"), text + n.end
+}
+
 // line renders ● Agent "scan the repo" finished · 2m 59s, a command's exit, or a running agent's message.
 func (t *taskNoticeItem) line() (mark, text string) {
 	n := t.notice
@@ -147,6 +164,14 @@ func (t *taskNoticeItem) line() (mark, text string) {
 			text += dimStyle.Render(" (ctrl+o to expand)")
 		}
 		return dimStyle.Render("›"), text
+	case n.monitor && n.end == "":
+		text = "Monitor event: " + monitorEventLine(n.body) + dimStyle.Render(" · "+sanitizeLabel(n.description))
+		if strings.Contains(n.body, "\n") && !t.opened {
+			text += dimStyle.Render(" (ctrl+o to expand)")
+		}
+		return "●", text
+	case n.monitor:
+		return monitorEndLine(n)
 	case n.shell && n.exitCode == 0:
 		return stepDotStyle.Render("●"), "Background command \"" + name + "\" completed (exit code 0)"
 	case n.shell:
@@ -784,7 +809,7 @@ func (t *toolItem) render(width int) []string {
 	if t.done && !edited {
 		// Only a groupable success folds to its summary; otherwise the body is the point.
 		switch {
-		case t.collapsed && groupableTool(t.name) && !t.isError:
+		case t.collapsed && (groupableTool(t.name) || t.name == "Monitor") && !t.isError:
 			out = append(out, resultRows(t.resultStyle().Render(t.summary()), width)...)
 		default:
 			out = append(out, t.resultBody()...)
@@ -825,7 +850,7 @@ func (t *toolItem) wrappedHeader(width int) []string {
 		return t.rows
 	}
 	text := toolNameStyle.Render(h.Label)
-	if args := fullToolArgs(h.Arg, t.args); args != "" {
+	if args := headerArgs(t.name, h.Arg, t.args); args != "" {
 		text += strings.Join(styledLines(toolArgsStyle, "", "("+args+")"), "\n")
 	}
 	t.rows = strings.Split(lipgloss.Wrap(text, max(width-stepIndent, 1), ""), "\n")
@@ -922,7 +947,7 @@ func groupableTool(name string) bool {
 	switch name {
 	// An edit's body is the point; a viewed child's Task starts and ends batch up and a run would
 	// swallow them. TodoWrite is hidden, but listed so un-hiding it cannot fold plans into a run.
-	case "EditFile", "WriteFile", "TodoWrite", "Task":
+	case "EditFile", "WriteFile", "TodoWrite", "Task", "Monitor":
 		return false
 	}
 	return true
