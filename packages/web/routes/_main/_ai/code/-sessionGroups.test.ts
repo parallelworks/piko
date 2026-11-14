@@ -31,9 +31,9 @@ describe('groupOf', () => {
 })
 
 describe('patchGroup', () => {
-  it('renames and folds one group and leaves the others', () => {
-    const patched = patchGroup(groups, 'docs', { name: 'DOCS', folded: true })
-    expect(patched[1]).toMatchObject({ name: 'DOCS', folded: true })
+  it('renames one group and leaves the others', () => {
+    const patched = patchGroup(groups, 'docs', { name: 'DOCS' })
+    expect(patched[1]).toMatchObject({ id: 'docs', name: 'DOCS' })
     expect(patched[0]).toBe(groups[0])
   })
 })

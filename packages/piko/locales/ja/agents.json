@@ -44,7 +44,6 @@
     "groupNamePlaceholder": "名前を入力",
     "deleteGroupTitle": "グループを削除",
     "deleteGroupBody": "「{name}」を削除します。セッションはリストに残ります。",
-    "groupActions": "{name} の操作",
     "groupsNeedUpdate": "{machine} の pw を更新すると、セッションをグループに入れられます",
     "groupWaiting": "{count, plural, other {# 件のセッションが要対応}}",
     "groupRunning": "{count, plural, other {# 件のセッションが実行中}}",

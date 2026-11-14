@@ -44,7 +44,6 @@
     "groupNamePlaceholder": "输入名称",
     "deleteGroupTitle": "删除分组",
     "deleteGroupBody": "将删除“{name}”。其中的会话仍保留在列表中。",
-    "groupActions": "{name} 的操作",
     "groupsNeedUpdate": "请更新 {machine} 上的 pw，才能将其会话放入分组",
     "groupWaiting": "{count, plural, other {# 个会话需要你处理}}",
     "groupRunning": "{count, plural, other {# 个会话正在运行}}",

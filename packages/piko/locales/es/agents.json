@@ -44,7 +44,6 @@
     "groupNamePlaceholder": "Introduce un nombre",
     "deleteGroupTitle": "Eliminar grupo",
     "deleteGroupBody": "Se eliminará «{name}». Sus sesiones siguen en la lista.",
-    "groupActions": "Acciones de {name}",
     "groupsNeedUpdate": "Actualiza pw en {machine} para organizar sus sesiones en grupos",
     "groupWaiting": "{count, plural, one {# sesión requiere tu atención} other {# sesiones requieren tu atención}}",
     "groupRunning": "{count, plural, one {# sesión en ejecución} other {# sesiones en ejecución}}",
