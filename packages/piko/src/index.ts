@@ -162,6 +162,48 @@ export {
   waitsOnAnswer,
 } from './session'
 export {
+  groupOf,
+  inFlightFirst,
+  isWorking,
+  type ListedGroup,
+  listGroups,
+  patchGroup,
+  type SessionGroup,
+  type SessionGroups,
+  useSessionGroups,
+} from './sessionGroups'
+export {
+  groupSectionKey,
+  isUngroupedTarget,
+  searchedSessions,
+  type SessionDropTarget,
+  type SessionList,
+  type SessionListOptions,
+  type SessionSection,
+  type SessionSectionKind,
+  sessionMark,
+  sessionRowState,
+  sessionSearchText,
+  sessionSections,
+  showsPinMark,
+  useRetainedSessions,
+  useSessionList,
+  withArchiveSection,
+} from './sessionList'
+export {
+  type OpenSessionRef,
+  type SessionActions,
+  type SessionActionsOptions,
+  type SessionConfirmation,
+  type SessionMenuAction,
+  type SessionMenuCommand,
+  type SessionMenuItem,
+  type SessionRename,
+  type SessionRowKey,
+  type SessionSubmenu,
+  useSessionActions,
+} from './sessionActions'
+export {
   appendOwnMessage,
   appendSteeredMessage,
   applyStreamEvent,

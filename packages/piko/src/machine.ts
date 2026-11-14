@@ -15,6 +15,8 @@ export interface PwCodeMachine {
   hostname?: string | undefined
   daemonId?: string | undefined
   storeId?: string | undefined
+  /** The daemon stores which of the reader's groups a session is in. */
+  sessionGroups?: boolean | undefined
   remoteStart?: boolean | undefined
 }
 

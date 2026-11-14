@@ -22,6 +22,11 @@ export interface PwCodeSession {
   /** The host whose client holds the session, while one does. */
   liveHost?: string | undefined
   archivedAt?: string | undefined
+  pinnedAt?: string | undefined
+  /** The id of the reader's group the session is in. */
+  group?: string | undefined
+  /** Links to the pull requests the session opened or was pointed at. */
+  pullRequests?: string[] | null | undefined
   updatedAt?: string | undefined
   turnStartedAt?: string | undefined
   workspace?: string | undefined

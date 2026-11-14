@@ -1,0 +1,550 @@
+// @vitest-environment jsdom
+import { act, renderHook, waitFor } from '@testing-library/react'
+import { type ReactNode, useState } from 'react'
+import { SWRConfig } from 'swr'
+import { createTranslator, IntlProvider } from 'use-intl'
+import agents from '../locales/en/agents.json'
+import { type Call, fakeApi } from '../test/fakeApi'
+import type { Schemas } from './apiClient'
+import { createPwCodeApi } from './createPwCodeApi'
+import { machinesById, type PwCodeMachine } from './machine'
+import type { PwCodeTranslator } from './messages'
+import {
+  type SessionConfirmation,
+  type SessionMenuItem,
+  useSessionActions,
+} from './sessionActions'
+import { type SessionGroup, useSessionGroups } from './sessionGroups'
+import {
+  isUngroupedTarget,
+  searchedSessions,
+  sessionMark,
+  sessionRowState,
+  sessionSearchText,
+  sessionSections,
+  showsPinMark,
+  useRetainedSessions,
+  useSessionList,
+  withArchiveSection,
+} from './sessionList'
+
+type Session = Schemas['AgentSession']
+
+const t = createTranslator({
+  locale: 'en',
+  messages: { agents },
+  namespace: 'agents',
+}) as unknown as PwCodeTranslator<'agents'>
+
+const at = (minutesAgo: number) =>
+  new Date(Date.UTC(2026, 10, 12, 12, 0) - minutesAgo * 60_000).toISOString()
+
+const session = (over: Partial<Session> = {}): Session => ({
+  machineId: 'm1',
+  id: 's1',
+  name: '',
+  preview: '',
+  createdAt: at(600),
+  updatedAt: at(10),
+  workspace: '/home/carol/core',
+  model: 'sonnet',
+  status: 'idle',
+  messages: 1,
+  ...over,
+})
+
+const machine = (over: Partial<PwCodeMachine> = {}): PwCodeMachine => ({
+  id: 'm1',
+  name: 'mac-studio',
+  kind: 'local',
+  status: 'connected',
+  sessionGroups: true,
+  ...over,
+})
+
+const byId = machinesById([
+  machine(),
+  machine({ id: 'm2', name: 'login1', status: 'unreachable' }),
+])
+
+type Command = Extract<SessionMenuItem, { run: unknown }>
+type Submenu = Extract<SessionMenuItem, { items: unknown }>
+
+function commandIn(items: SessionMenuItem[], action: string): Command {
+  const found = items.find(
+    (i): i is Command => i !== 'divider' && 'run' in i && i.action === action
+  )
+  if (!found) {
+    throw new Error(`no ${action} entry`)
+  }
+  return found
+}
+
+function submenuIn(items: SessionMenuItem[], action: string): Submenu {
+  const found = items.find(
+    (i): i is Submenu => i !== 'divider' && 'items' in i && i.action === action
+  )
+  if (!found) {
+    throw new Error(`no ${action} submenu`)
+  }
+  return found
+}
+
+const shape = (sections: ReturnType<typeof sessionSections<Session>>) =>
+  sections.map(s => [s.label, s.sessions.map(x => x.id)])
+
+describe('sessionSections', () => {
+  it('lists the pinned ones, the reader’s groups, then the rest by state', () => {
+    const groups: SessionGroup[] = [{ id: 'core', name: 'core' }]
+    const sections = sessionSections(
+      [
+        session({ id: 'idle', updatedAt: at(1) }),
+        session({ id: 'run', status: 'running', updatedAt: at(5) }),
+        session({ id: 'ask', status: 'awaiting_approval', updatedAt: at(9) }),
+        session({ id: 'pin', pinnedAt: at(30), group: 'core' }),
+        session({ id: 'grouped', group: 'core', status: 'running' }),
+        session({ id: 'old', archivedAt: at(60), pinnedAt: at(90) }),
+      ],
+      groups,
+      byId,
+      t
+    )
+    expect(shape(sections)).toEqual([
+      ['Pinned', ['pin']],
+      ['core', ['grouped']],
+      ['Needs you', ['ask']],
+      ['Active', ['run']],
+      ['Inactive', ['idle']],
+      ['Archived', ['old']],
+    ])
+    expect(sections.map(s => s.key)).toEqual([
+      'pinned',
+      'group:core',
+      'needsYou',
+      'active',
+      'inactive',
+      'archived',
+    ])
+    expect(sections[1]).toMatchObject({
+      kind: 'group',
+      group: groups[0],
+      target: { groupId: 'core' },
+      rollup: { waiting: 0, running: 1 },
+    })
+    expect(sections[0]?.target).toEqual({ pinned: true })
+    expect(sections.at(-1)?.target).toEqual({ archived: true })
+    expect(isUngroupedTarget(sections[2]?.target ?? { pinned: true })).toBe(
+      true
+    )
+  })
+
+  it('lists what needs the reader as the machines listed it, the rest newest first', () => {
+    const sections = sessionSections(
+      [
+        session({ id: 'a', status: 'awaiting_approval', updatedAt: at(9) }),
+        session({ id: 'b', status: 'awaiting_approval', updatedAt: at(1) }),
+        session({ id: 'c', updatedAt: at(9) }),
+        session({ id: 'd', updatedAt: at(1) }),
+      ],
+      [],
+      byId,
+      t
+    )
+    expect(shape(sections)).toEqual([
+      ['Needs you', ['a', 'b']],
+      ['Inactive', ['d', 'c']],
+    ])
+  })
+
+  it('lists no group while no session is listed', () => {
+    expect(sessionSections([], [{ id: 'g', name: 'g' }], byId, t)).toEqual([])
+  })
+
+  it('leaves an approval on a machine that stopped answering out of what needs you', () => {
+    const sections = sessionSections(
+      [session({ machineId: 'm2', status: 'awaiting_approval' })],
+      [],
+      byId,
+      t
+    )
+    expect(sections.map(s => s.kind)).toEqual(['active'])
+  })
+})
+
+describe('withArchiveSection', () => {
+  it('adds the archive, empty, only when it is not listed', () => {
+    const live = sessionSections([session()], [], byId, t)
+    const withArchive = withArchiveSection(live, t)
+    expect(withArchive.at(-1)).toMatchObject({
+      key: 'archived',
+      sessions: [],
+      target: { archived: true },
+    })
+    expect(withArchiveSection(withArchive, t)).toBe(withArchive)
+  })
+})
+
+describe('searchedSessions', () => {
+  const sessions = [
+    session({ id: 'old', archivedAt: at(1) }),
+    session({ id: 'new' }),
+  ]
+
+  it('leaves archived sessions out until a search reaches for them', () => {
+    expect(searchedSessions(sessions, '').map(s => s.id)).toEqual(['new'])
+    expect(searchedSessions(sessions, 'fix').map(s => s.id)).toEqual([
+      'new',
+      'old',
+    ])
+  })
+})
+
+describe('sessionSearchText', () => {
+  it('finds a session by its label, machine, directory, id and pull requests', () => {
+    const { value, keywords } = sessionSearchText(
+      session({
+        id: '20240101-000000-a1a1',
+        autoName: 'Cookie drop',
+        pullRequests: [
+          'https://github.com/parallelworks/core/pull/23479',
+          'https://example.com/not-a-pull-request',
+        ],
+      }),
+      machine(),
+      t
+    )
+    expect(value).toBe(
+      'Cookie drop mac-studio /home/carol/core 20240101-000000-a1a1 parallelworks/core#23479'
+    )
+    expect(keywords).toEqual(['Cookie drop'])
+  })
+})
+
+describe('sessionRowState', () => {
+  it('leaves a resting or running session to its mark', () => {
+    expect(sessionRowState(session(), machine(), t)).toEqual({
+      stateText: 'idle',
+      showSecondLine: false,
+      live: false,
+    })
+    expect(
+      sessionRowState(session({ status: 'running' }), machine(), t)
+    ).toMatchObject({ showSecondLine: false, live: true })
+  })
+
+  it('spells out what waits on the reader and a machine that is down', () => {
+    expect(
+      sessionRowState(session({ status: 'awaiting_approval' }), machine(), t)
+    ).toEqual({
+      stateText: 'approval needed',
+      showSecondLine: true,
+      live: true,
+    })
+    expect(
+      sessionRowState(
+        session({ status: 'running' }),
+        machine({ status: 'unreachable' }),
+        t
+      )
+    ).toEqual({ stateText: 'unreachable', showSecondLine: true, live: false })
+  })
+})
+
+describe('showsPinMark', () => {
+  it('marks only an archived pinned session, which no pinned heading names', () => {
+    expect(showsPinMark(session({ pinnedAt: at(1) }))).toBe(false)
+    expect(showsPinMark(session({ pinnedAt: at(1), archivedAt: at(0) }))).toBe(
+      true
+    )
+    expect(showsPinMark(session({ archivedAt: at(0) }))).toBe(false)
+  })
+})
+
+describe('sessionMark', () => {
+  it('turns while at work and is a dot in its tone otherwise', () => {
+    expect(sessionMark(session({ status: 'running' }), machine())).toEqual({
+      working: true,
+    })
+    expect(sessionMark(session(), machine())).toEqual({
+      working: false,
+      tone: 'success',
+      pulse: false,
+    })
+    expect(
+      sessionMark(session({ status: 'awaiting_approval' }), machine())
+    ).toEqual({ working: false, tone: 'warning', pulse: true })
+    expect(
+      sessionMark(
+        session({ status: 'running' }),
+        machine({ status: 'no_daemon' })
+      )
+    ).toEqual({ working: false, tone: 'error', pulse: false })
+  })
+})
+
+describe('useRetainedSessions', () => {
+  it('keeps what a machine listed last once it stops answering, until it is gone', () => {
+    const a = session({ id: 'a' })
+    const b = session({ id: 'b', machineId: 'm2' })
+    const { result, rerender } = renderHook(
+      ({ machines, sessions }) => useRetainedSessions(machines, sessions),
+      {
+        initialProps: {
+          machines: [machine(), machine({ id: 'm2' })],
+          sessions: [a, b],
+        },
+      }
+    )
+    expect(result.current).toEqual([a, b])
+    rerender({
+      machines: [machine(), machine({ id: 'm2', status: 'unreachable' })],
+      sessions: [a],
+    })
+    expect(result.current).toEqual([a, b])
+    rerender({ machines: [machine()], sessions: [a] })
+    expect(result.current).toEqual([a])
+  })
+})
+
+describe('useSessionList', () => {
+  function setup({
+    sessions,
+    groups = [],
+    machines = [machine()],
+    open = {},
+  }: {
+    sessions: Session[]
+    groups?: SessionGroup[]
+    machines?: PwCodeMachine[]
+    open?: { machine?: string; sessionId?: string }
+  }) {
+    const fake = fakeApi((call: Call) =>
+      call.method === 'GET' ? { body: { machines, sessions } } : {}
+    )
+    const api = createPwCodeApi(fake.client)
+    const machineById = machinesById(machines)
+    const asked: SessionConfirmation<string>[] = []
+    const host = {
+      newSession: vi.fn(),
+      promptGroupName: vi.fn(),
+      confirmGroupDelete: vi.fn(),
+      onBlocked: vi.fn(),
+    }
+    let ids = 0
+    const newId = () => `new${++ids}`
+    const cache = new Map()
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <SWRConfig
+        value={{
+          provider: () => cache,
+          shouldRetryOnError: false,
+          dedupingInterval: 0,
+        }}
+      >
+        <IntlProvider locale='en' messages={{ agents }} timeZone='UTC'>
+          {children}
+        </IntlProvider>
+      </SWRConfig>
+    )
+    const hook = renderHook(
+      () => {
+        const custom = useSessionGroups(useState(groups), newId)
+        const folded = useState<string[]>([])
+        const actions = useSessionActions<string>({
+          api,
+          machineById,
+          open,
+          confirm: request => {
+            asked.push(request)
+          },
+          onRefusal: () => {},
+          onWarning: () => {},
+          showStart: () => {},
+          showSession: () => {},
+        })
+        const list = useSessionList<string>({
+          api,
+          machineById,
+          groups: custom,
+          folded,
+          open,
+          actions,
+          ...host,
+        })
+        return { list, custom, folded: folded[0] }
+      },
+      { wrapper }
+    )
+    const sent = () =>
+      fake.calls
+        .filter(c => c.method !== 'GET')
+        .map(c => `${c.method} ${c.path}`)
+    return { ...hook, host, asked, sent }
+  }
+
+  const loaded = async (result: { current: { list: { loading: boolean } } }) =>
+    waitFor(() => expect(result.current.list.loading).toBe(false))
+
+  it('holds the search’s place while the first listing loads', async () => {
+    const { result } = setup({ sessions: [] })
+    expect(result.current.list.searchable).toBe(true)
+    await loaded(result)
+    expect(result.current.list.searchable).toBe(false)
+    expect(result.current.list.sections).toEqual([])
+  })
+
+  it('finds the open session and keeps it on the rail with what is live', async () => {
+    const { result } = setup({
+      sessions: [
+        session({ id: 'run', status: 'running' }),
+        session({ id: 'open' }),
+        session({ id: 'rest' }),
+      ],
+      open: { machine: 'm1', sessionId: 'open' },
+    })
+    await loaded(result)
+    expect(result.current.list.openSession?.id).toBe('open')
+    expect(result.current.list.rail.map(s => s.id)).toEqual(['run', 'open'])
+    expect(result.current.list.multiMachine).toBe(false)
+  })
+
+  it('moves a session into a group made from its menu, and names the group', async () => {
+    const { result, host, sent } = setup({ sessions: [session()] })
+    await loaded(result)
+    const menu = result.current.list.menu(session(), 'row')
+    const move = submenuIn(menu, 'moveToGroup')
+    expect(menu[menu.indexOf(move) + 1]).toBe('divider')
+    expect(move.label).toBe('Move to group')
+    expect(move.items).toHaveLength(1)
+    act(() => commandIn(move.items, 'moveToNewGroup').run())
+    expect(result.current.custom.groups).toEqual([
+      { id: 'new1', name: 'New group' },
+    ])
+    expect(host.promptGroupName).toHaveBeenCalledWith({
+      id: 'new1',
+      name: 'New group',
+    })
+    await waitFor(() =>
+      expect(sent()).toEqual(['PUT /api/code/machines/m1/sessions/s1/group'])
+    )
+  })
+
+  it('checks the group a session is in, and choosing it again takes it out', async () => {
+    const groups = [{ id: 'core', name: 'core' }]
+    const inCore = session({ group: 'core' })
+    const { result, sent } = setup({ sessions: [inCore], groups })
+    await loaded(result)
+    const move = submenuIn(result.current.list.menu(inCore), 'moveToGroup')
+    expect(move.items.map(i => (i === 'divider' ? i : i.action))).toEqual([
+      'joinGroup',
+      'divider',
+      'moveToNewGroup',
+    ])
+    const choice = commandIn(move.items, 'joinGroup')
+    expect(choice).toMatchObject({ label: 'core', checked: true })
+    act(() => choice.run())
+    await waitFor(() =>
+      expect(sent()).toEqual(['DELETE /api/code/machines/m1/sessions/s1/group'])
+    )
+  })
+
+  it('pins a session dropped on the pinned ones and asks before archiving one dropped on the archive', async () => {
+    const { result, asked, sent } = setup({ sessions: [session()] })
+    await loaded(result)
+    act(() => result.current.list.dropSession('m1/s1', { pinned: true }))
+    await waitFor(() =>
+      expect(sent()).toEqual(['POST /api/code/machines/m1/sessions/s1/pin'])
+    )
+    act(() => result.current.list.dropSession('m1/s1', { archived: true }))
+    expect(asked[0]?.action).toBe('archive')
+  })
+
+  it('says why a dropped session stays where it was', async () => {
+    const sessions = [session({ status: 'live_elsewhere', liveHost: 'login1' })]
+    const { result, host, asked } = setup({
+      sessions,
+      machines: [machine({ sessionGroups: false })],
+    })
+    await loaded(result)
+    act(() => result.current.list.dropSession('m1/s1', { archived: true }))
+    expect(host.onBlocked).toHaveBeenCalledWith('live on login1')
+    act(() => result.current.list.dropSession('m1/s1', { groupId: 'g' }))
+    expect(host.onBlocked).toHaveBeenLastCalledWith(
+      'Update pw on mac-studio to keep its sessions in groups'
+    )
+    expect(asked).toEqual([])
+  })
+
+  it('deletes a group, forgetting its fold and taking its sessions out of it', async () => {
+    const groups = [{ id: 'core', name: 'core' }]
+    const { result, sent } = setup({
+      sessions: [session({ group: 'core' })],
+      groups,
+    })
+    await loaded(result)
+    act(() => result.current.list.toggleFold('group:core'))
+    expect(result.current.folded).toEqual(['group:core'])
+    act(() => result.current.list.deleteGroup({ id: 'core', name: 'core' }))
+    expect(result.current.custom.groups).toEqual([])
+    expect(result.current.folded).toEqual([])
+    await waitFor(() =>
+      expect(sent()).toEqual(['DELETE /api/code/machines/m1/sessions/s1/group'])
+    )
+  })
+
+  it('marks a folded section that holds the open session', async () => {
+    const { result } = setup({
+      sessions: [session({ id: 'open', pinnedAt: at(1) })],
+      open: { machine: 'm1', sessionId: 'open' },
+    })
+    await loaded(result)
+    const pinned = result.current.list.sections[0]
+    if (!pinned) {
+      throw new Error('no pinned section')
+    }
+    expect(result.current.list.holdsOpen(pinned)).toBe(false)
+    act(() => result.current.list.toggleFold('pinned'))
+    expect(result.current.list.holdsOpen(pinned)).toBe(true)
+  })
+
+  it('offers a new group from the list only while a session is listed', async () => {
+    const empty = setup({ sessions: [] })
+    await loaded(empty.result)
+    expect(
+      empty.result.current.list.listMenu.map(i => i !== 'divider' && i.action)
+    ).toEqual(['newSession'])
+    const listed = setup({ sessions: [session()] })
+    await loaded(listed.result)
+    expect(
+      listed.result.current.list.listMenu.map(i => i !== 'divider' && i.action)
+    ).toEqual(['newSession', 'newGroup'])
+  })
+
+  it('renames a group and asks before deleting one from its menu', async () => {
+    const group = { id: 'core', name: 'core' }
+    const { result, host } = setup({ sessions: [session()], groups: [group] })
+    await loaded(result)
+    const menu = result.current.list.groupMenu(group)
+    expect(menu.map(i => (i === 'divider' ? i : i.label))).toEqual([
+      'Rename group',
+      'divider',
+      'Delete group',
+    ])
+    commandIn(menu, 'renameGroup').run()
+    expect(host.promptGroupName).toHaveBeenCalledWith(group)
+    expect(commandIn(menu, 'deleteGroup').destructive).toBe(true)
+    commandIn(menu, 'deleteGroup').run()
+    expect(host.confirmGroupDelete).toHaveBeenCalledWith(group)
+    act(() => result.current.list.renameGroup(group, 'Core'))
+    expect(result.current.custom.groups).toEqual([{ id: 'core', name: 'Core' }])
+  })
+
+  it('starts a new session on C from any row', async () => {
+    const { result, host } = setup({ sessions: [session()] })
+    await loaded(result)
+    const keys = result.current.list.shortcuts(session())
+    expect(keys.map(k => k.keys)).toEqual([['Backspace', 'Delete'], 'A', 'C'])
+    keys.at(-1)?.run('row')
+    expect(host.newSession).toHaveBeenCalled()
+  })
+})

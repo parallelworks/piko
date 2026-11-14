@@ -1,0 +1,561 @@
+import { useEffect, useMemo, useRef } from 'react'
+import type { PwCodeApiError, Schemas } from './apiClient'
+import type { PwCodeApi } from './createPwCodeApi'
+import { isConnected, isMachineDown, type PwCodeMachine } from './machine'
+import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
+import { pullRequestLabel } from './pullRequest'
+import {
+  isActiveSession,
+  isArchived,
+  isSession,
+  needsYou,
+  newestFirst,
+  type PwCodeSession,
+  sessionKey,
+  sessionVariant,
+  spansMachines,
+} from './session'
+import {
+  type OpenSessionRef,
+  type SessionActions,
+  type SessionMenuCommand,
+  type SessionMenuItem,
+  type SessionRowKey,
+  type SessionSubmenu,
+  menuCommand,
+} from './sessionActions'
+import {
+  groupOf,
+  inFlightFirst,
+  isWorking,
+  listGroups,
+  type SessionGroup,
+  type SessionGroups,
+} from './sessionGroups'
+import { sessionLabel, sessionStateText } from './wording'
+
+type Session = Schemas['AgentSession']
+type Translate = PwCodeTranslator<'agents'>
+type Machines = ReadonlyMap<string, Pick<PwCodeMachine, 'status'>>
+type Listed = Pick<
+  PwCodeSession,
+  | 'machineId'
+  | 'status'
+  | 'liveHost'
+  | 'archivedAt'
+  | 'pinnedAt'
+  | 'group'
+  | 'updatedAt'
+>
+
+/** Where a session dropped on a section goes: with the pinned ones, into one
+ *  of the reader's groups or out of any, or into the archive. */
+export type SessionDropTarget =
+  | { pinned: true }
+  | { groupId: string | null }
+  | { archived: true }
+
+const PINNED: SessionDropTarget = { pinned: true }
+const UNGROUPED: SessionDropTarget = { groupId: null }
+const ARCHIVED: SessionDropTarget = { archived: true }
+
+export type SessionSectionKind =
+  | 'pinned'
+  | 'group'
+  | 'needsYou'
+  | 'active'
+  | 'inactive'
+  | 'archived'
+
+export interface SessionSection<S> {
+  /** The same on every visit, so a host can keep which sections are folded by it. */
+  key: string
+  kind: SessionSectionKind
+  label: string
+  sessions: S[]
+  target: SessionDropTarget
+  /** How many of its sessions wait on the reader and how many are working,
+   *  for the pinned ones and the reader's groups, whose headings count them. */
+  rollup?: { waiting: number; running: number }
+  group?: SessionGroup
+}
+
+export const groupSectionKey = (id: string) => `group:${id}`
+
+function archiveSection<S>(sessions: S[], t: Translate): SessionSection<S> {
+  return {
+    key: 'archived',
+    kind: 'archived',
+    label: t('sidebar.groupArchived'),
+    sessions,
+    target: ARCHIVED,
+  }
+}
+
+/** A reader scanning for what needs them, then what is live, should not have
+ *  to read every mark. */
+function statusSections<S extends Listed>(
+  sessions: S[],
+  waiting: S[],
+  t: Translate
+): SessionSection<S>[] {
+  const needsYou = new Set(waiting)
+  const rest = sessions.filter(s => !needsYou.has(s) && !isArchived(s))
+  const sections: SessionSection<S>[] = [
+    {
+      key: 'needsYou',
+      kind: 'needsYou',
+      label: t('sidebar.groupNeedsYou'),
+      sessions: waiting,
+      target: UNGROUPED,
+    },
+    {
+      key: 'active',
+      kind: 'active',
+      label: t('sidebar.groupActive'),
+      sessions: rest.filter(isActiveSession),
+      target: UNGROUPED,
+    },
+    {
+      key: 'inactive',
+      kind: 'inactive',
+      label: t('sidebar.groupInactive'),
+      sessions: rest.filter(s => !isActiveSession(s)),
+      target: UNGROUPED,
+    },
+    archiveSection(sessions.filter(isArchived), t),
+  ]
+  return sections.filter(g => g.sessions.length > 0)
+}
+
+/** The sections a list of sessions reads in: the pinned ones, each of the
+ *  reader's groups, then the rest by whether they need the reader, are live,
+ *  are at rest or are archived. A pinned session is listed with the pinned
+ *  ones alone; it keeps its group and goes back to it once it is unpinned. */
+export function sessionSections<S extends Listed>(
+  sessions: S[],
+  groups: readonly SessionGroup[],
+  machineById: Machines,
+  t: Translate
+): SessionSection<S>[] {
+  const visible = newestFirst(sessions)
+  const waiting = sessions.filter(s =>
+    needsYou(s, machineById.get(s.machineId))
+  )
+  const isPinned = (s: S) => !!s.pinnedAt && !isArchived(s)
+  const pinned = inFlightFirst(visible.filter(isPinned), machineById)
+  const { listed, ungrouped } = listGroups(
+    groups,
+    visible.filter(s => !isPinned(s)),
+    machineById
+  )
+  return [
+    ...(pinned.sessions.length > 0
+      ? [
+          {
+            key: 'pinned',
+            kind: 'pinned' as const,
+            label: t('sidebar.pinned'),
+            sessions: pinned.sessions,
+            target: PINNED,
+            rollup: { waiting: pinned.waiting, running: pinned.running },
+          },
+        ]
+      : []),
+    // With no session to list, empty groups would stand in for saying so, or
+    // for why the listing failed.
+    ...(visible.length > 0 ? listed : []).map(l => ({
+      key: groupSectionKey(l.group.id),
+      kind: 'group' as const,
+      label: l.group.name,
+      sessions: l.sessions,
+      target: { groupId: l.group.id },
+      rollup: { waiting: l.waiting, running: l.running },
+      group: l.group,
+    })),
+    ...statusSections(
+      ungrouped,
+      waiting.filter(s => ungrouped.includes(s)),
+      t
+    ),
+  ]
+}
+
+/** The archive is listed only while it holds a session, so a dragged one
+ *  would otherwise have nowhere to be dropped until the first is archived. */
+export function withArchiveSection<S>(
+  sections: SessionSection<S>[],
+  t: Translate
+): SessionSection<S>[] {
+  return sections.some(s => s.kind === 'archived')
+    ? sections
+    : [...sections, archiveSection([], t)]
+}
+
+export function isUngroupedTarget(target: SessionDropTarget): boolean {
+  return 'groupId' in target && target.groupId === null
+}
+
+/** The sessions a search lists: archived ones stay out until a search reaches for them. */
+export function searchedSessions<S extends Pick<PwCodeSession, 'archivedAt'>>(
+  sessions: readonly S[],
+  search: string
+): S[] {
+  const current = sessions.filter(s => !isArchived(s))
+  return search ? [...current, ...sessions.filter(isArchived)] : current
+}
+
+/** What a search finds a session by: `value` its label, machine, directory,
+ *  id and pull requests, and `keywords` the name it was given or gave itself. */
+export function sessionSearchText(
+  session: Pick<
+    PwCodeSession,
+    | 'machineId'
+    | 'id'
+    | 'name'
+    | 'autoName'
+    | 'preview'
+    | 'workspace'
+    | 'pullRequests'
+  >,
+  machine: Pick<PwCodeMachine, 'name'> | undefined,
+  t: Translate
+): { value: string; keywords: string[] } {
+  const pullRequests = (session.pullRequests ?? []).flatMap(
+    url => pullRequestLabel(url) ?? []
+  )
+  return {
+    value: `${sessionLabel(session, t)} ${machine?.name ?? ''} ${session.workspace ?? ''} ${session.id} ${pullRequests.join(' ')}`,
+    keywords: [session.name || session.autoName || session.preview || ''],
+  }
+}
+
+/** A second line costs a row its height, so the state takes one only when the
+ *  mark cannot express it: not "idle" or "running", but "waiting on you" and a
+ *  dead machine. */
+export function sessionRowState(
+  session: Parameters<typeof sessionStateText>[0],
+  machine: Pick<PwCodeMachine, 'status'> | undefined,
+  t: Translate
+): { stateText: string; showSecondLine: boolean; live: boolean } {
+  const degraded = isMachineDown(machine)
+  return {
+    stateText: sessionStateText(session, machine, t),
+    showSecondLine:
+      degraded || (session.status !== 'idle' && session.status !== 'running'),
+    live: isActiveSession(session) && !degraded,
+  }
+}
+
+/** A pinned session is under the pinned ones' heading, which says so; only an
+ *  archived one, listed with the archive, needs the mark. */
+export function showsPinMark(
+  session: Pick<PwCodeSession, 'pinnedAt' | 'archivedAt'>
+): boolean {
+  return !!session.pinnedAt && isArchived(session)
+}
+
+/** A session at work shows a turning mark, which tells it from one resting
+ *  between turns by its shape and so holds with reduced motion. Any other
+ *  shows a dot in its state's tone, pulsing while it waits on the reader. */
+export function sessionMark(
+  session: Pick<PwCodeSession, 'status'>,
+  machine: Pick<PwCodeMachine, 'status'> | undefined
+):
+  | { working: true }
+  | {
+      working: false
+      tone: ReturnType<typeof sessionVariant<'success'>>
+      pulse: boolean
+    } {
+  if (isWorking(session, machine)) {
+    return { working: true }
+  }
+  return {
+    working: false,
+    tone: sessionVariant(session.status, machine, 'success'),
+    pulse: session.status === 'awaiting_approval',
+  }
+}
+
+/** The server stores nothing, so a dropped machine contributes no sessions to
+ *  the next poll; without this its sessions vanish instead of explaining themselves. */
+export function useRetainedSessions<S extends Pick<PwCodeSession, 'machineId'>>(
+  machines: readonly Pick<PwCodeMachine, 'id' | 'status'>[],
+  sessions: S[]
+): S[] {
+  const lastSeen = useRef<Map<string, S[]>>(new Map())
+  // Recorded after the render, not during it: a render React throws away must
+  // not be what a later poll remembers.
+  useEffect(() => {
+    const byMachine = new Map<string, S[]>()
+    for (const s of sessions) {
+      const found = byMachine.get(s.machineId)
+      if (found) {
+        found.push(s)
+      } else {
+        byMachine.set(s.machineId, [s])
+      }
+    }
+    const known = new Set(machines.map(m => m.id))
+    for (const id of [...lastSeen.current.keys()]) {
+      if (!known.has(id)) {
+        lastSeen.current.delete(id)
+      }
+    }
+    for (const machine of machines) {
+      if (isConnected(machine)) {
+        lastSeen.current.set(machine.id, byMachine.get(machine.id) ?? [])
+      }
+    }
+  }, [machines, sessions])
+  return useMemo(() => {
+    const retained: S[] = []
+    for (const machine of machines) {
+      if (!isConnected(machine)) {
+        retained.push(...(lastSeen.current.get(machine.id) ?? []))
+      }
+    }
+    return retained.length > 0 ? [...sessions, ...retained] : sessions
+  }, [machines, sessions])
+}
+
+export interface SessionListOptions<R> {
+  api: Pick<PwCodeApi, 'useSessions'>
+  machineById: ReadonlyMap<string, PwCodeMachine>
+  groups: SessionGroups
+  /** The keys of the folded sections as the host keeps them, which may hold
+   *  anything an older copy stored, and how it keeps new ones. */
+  folded: readonly [unknown, (keys: string[]) => void]
+  open: OpenSessionRef
+  actions: Pick<
+    SessionActions<R>,
+    | 'menu'
+    | 'shortcuts'
+    | 'togglePin'
+    | 'moveToGroup'
+    | 'groupBlocked'
+    | 'archiveBlocked'
+    | 'requestArchive'
+  >
+  newSession: () => void
+  /** Asks the reader to name a group: one just made, or one to rename. */
+  promptGroupName: (group: SessionGroup) => void
+  /** Asks the reader before a group goes; confirming calls `deleteGroup`. */
+  confirmGroupDelete: (group: SessionGroup) => void
+  /** Says why a dropped session stays where it was. */
+  onBlocked: (reason: string) => void
+}
+
+export interface SessionList<R> {
+  data: Schemas['AgentSessionsResponse'] | undefined
+  error: PwCodeApiError | undefined
+  /** The first listing has not answered yet. */
+  loading: boolean
+  /** The listing, with what a machine that stopped answering listed last. */
+  sessions: Session[]
+  sections: SessionSection<Session>[]
+  /** There is something to search for, or soon may be. */
+  searchable: boolean
+  /** The sessions span machines, so each one's names its machine. */
+  multiMachine: boolean
+  openSession: Session | undefined
+  /** What a collapsed list shows: what is live, and the open session so it
+   *  keeps a place while it is idle. */
+  rail: Session[]
+  folded: string[]
+  toggleFold: (key: string) => void
+  /** Folded over the open session, which would otherwise have no mark. */
+  holdsOpen: (
+    section: Pick<SessionSection<Session>, 'key' | 'sessions'>
+  ) => boolean
+  /** `key` is the dropped session's `sessionKey`. */
+  dropSession: (key: string, target: SessionDropTarget) => void
+  /** Made first and named second: what joins it is in it either way. */
+  newGroup: () => SessionGroup
+  renameGroup: (group: SessionGroup, name: string) => void
+  /** Its sessions stay in the list, in no group. */
+  deleteGroup: (group: SessionGroup) => void
+  /** The session's actions, with a choice of the reader's groups. */
+  menu: (session: Session, row?: R) => SessionMenuItem[]
+  groupMenu: (group: SessionGroup) => SessionMenuItem[]
+  /** For the list's empty space. */
+  listMenu: SessionMenuItem[]
+  shortcuts: (session: Session) => SessionRowKey<R>[]
+}
+
+/** The sessions as a list shows them, in sections, with what the reader can
+ *  do to a row, a group or the list. */
+export function useSessionList<R = unknown>({
+  api,
+  machineById,
+  groups,
+  folded: [storedFolded, setFolded],
+  open,
+  actions,
+  newSession,
+  promptGroupName,
+  confirmGroupDelete,
+  onBlocked,
+}: SessionListOptions<R>): SessionList<R> {
+  const t = usePwCodeTranslations('agents')
+  const { data, error, isLoading } = api.useSessions()
+  const listed = useMemo(() => data?.machines ?? [], [data])
+  const rawSessions = useMemo(() => data?.sessions ?? [], [data])
+  // By the poll alone: a machine it lost sent no rows, even one a feed still reaches.
+  const sessions = useRetainedSessions(listed, rawSessions)
+  const folded: string[] = Array.isArray(storedFolded) ? storedFolded : []
+  const sections = sessionSections(sessions, groups.groups, machineById, t)
+  const listedSessions = sections.flatMap(s => s.sessions)
+  const openSession = listedSessions.find(s =>
+    isSession(s, open.machine, open.sessionId)
+  )
+  const loading = isLoading && !data
+
+  const newGroup = () => {
+    const group = groups.create(t('sidebar.newGroupName'))
+    promptGroupName(group)
+    return group
+  }
+  const deleteGroup = (group: SessionGroup) => {
+    groups.remove(group.id)
+    const key = groupSectionKey(group.id)
+    // The list keeps a folded group's key for its return, and this one has none.
+    if (folded.includes(key)) {
+      setFolded(folded.filter(k => k !== key))
+    }
+    // A session left naming the group is in none, so one that cannot be
+    // reached now needs nothing later.
+    for (const s of sessions) {
+      if (s.group === group.id && !actions.groupBlocked(s)) {
+        actions.moveToGroup(s, null)
+      }
+    }
+  }
+  const dropOnArchive = (session: Session) => {
+    const blocked = actions.archiveBlocked(session)
+    if (blocked) {
+      onBlocked(blocked)
+      return
+    }
+    actions.requestArchive(session)
+  }
+  const dropSession = (key: string, target: SessionDropTarget) => {
+    const session = sessions.find(s => sessionKey(s) === key)
+    if (!session) {
+      return
+    }
+    if ('archived' in target) {
+      dropOnArchive(session)
+      return
+    }
+    const pin = 'pinned' in target
+    if (pin !== !!session.pinnedAt) {
+      actions.togglePin(session)
+    }
+    // A row let go where it was picked up is a drop too, and saves nothing.
+    if (
+      !pin &&
+      (groupOf(groups.groups, session)?.id ?? null) !== target.groupId
+    ) {
+      const blocked = actions.groupBlocked(session)
+      if (blocked) {
+        onBlocked(blocked)
+        return
+      }
+      actions.moveToGroup(session, target.groupId)
+    }
+  }
+  const menu = (session: Session, row?: R): SessionMenuItem[] => {
+    const items = actions.menu(session, row)
+    if (isArchived(session)) {
+      return items
+    }
+    const current = groupOf(groups.groups, session)
+    const blocked = actions.groupBlocked(session)
+    const choices: SessionMenuItem[] = [
+      ...groups.groups.map(
+        (g): SessionMenuCommand => ({
+          action: 'joinGroup',
+          label: g.name,
+          checked: g === current,
+          run: () => actions.moveToGroup(session, g === current ? null : g.id),
+        })
+      ),
+      ...(groups.groups.length > 0 ? ['divider' as const] : []),
+      menuCommand('moveToNewGroup', t('sidebar.newGroup'), () =>
+        actions.moveToGroup(session, newGroup().id)
+      ),
+    ]
+    const move: SessionSubmenu = {
+      action: 'moveToGroup',
+      label: t('sidebar.moveToGroup'),
+      ...(blocked ? { disabledReason: blocked } : {}),
+      items: choices,
+    }
+    const at = items.lastIndexOf('divider')
+    return at < 0
+      ? [...items, move]
+      : [...items.slice(0, at), move, ...items.slice(at)]
+  }
+
+  return {
+    data,
+    error,
+    loading,
+    sessions,
+    sections,
+    // Nothing to find on a first run, but the field holds its place while
+    // the list loads so it doesn't push the rows down when they arrive.
+    searchable: loading || sections.length > 0,
+    multiMachine: spansMachines(sessions),
+    openSession,
+    rail: listedSessions.filter(
+      s =>
+        (isActiveSession(s) && isConnected(machineById.get(s.machineId))) ||
+        s === openSession
+    ),
+    folded,
+    toggleFold: key =>
+      setFolded(
+        folded.includes(key) ? folded.filter(k => k !== key) : [...folded, key]
+      ),
+    holdsOpen: section =>
+      folded.includes(section.key) &&
+      !!openSession &&
+      section.sessions.includes(openSession),
+    dropSession,
+    newGroup,
+    renameGroup: (group, name) => groups.patch(group.id, { name }),
+    deleteGroup,
+    menu,
+    groupMenu: group => [
+      menuCommand('renameGroup', t('sidebar.renameGroup'), () =>
+        promptGroupName(group)
+      ),
+      'divider',
+      {
+        ...menuCommand('deleteGroup', t('sidebar.deleteGroup'), () =>
+          confirmGroupDelete(group)
+        ),
+        destructive: true,
+      },
+    ],
+    listMenu: [
+      menuCommand('newSession', t('sidebar.newSession'), newSession),
+      // With no session listed its groups are not either, so one made then
+      // would not show.
+      ...(sessions.length > 0
+        ? [
+            menuCommand('newGroup', t('sidebar.newGroup'), () => {
+              newGroup()
+            }),
+          ]
+        : []),
+    ],
+    shortcuts: session => [
+      ...actions.shortcuts(session),
+      { keys: 'C', run: newSession },
+    ],
+  }
+}

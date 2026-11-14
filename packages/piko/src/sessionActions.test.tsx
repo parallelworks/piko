@@ -1,0 +1,378 @@
+// @vitest-environment jsdom
+import { act, renderHook, waitFor } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { SWRConfig } from 'swr'
+import { IntlProvider } from 'use-intl'
+import agents from '../locales/en/agents.json'
+import { type Call, fakeApi, type Reply } from '../test/fakeApi'
+import type { Schemas } from './apiClient'
+import { createPwCodeApi } from './createPwCodeApi'
+import { machinesById, type PwCodeMachine } from './machine'
+import {
+  type OpenSessionRef,
+  type SessionConfirmation,
+  type SessionMenuItem,
+  useSessionActions,
+} from './sessionActions'
+
+type Session = Schemas['AgentSession']
+
+const session = (over: Partial<Session> = {}): Session => ({
+  machineId: 'm1',
+  id: 's1',
+  name: 'Fix the cookie drop',
+  preview: '',
+  createdAt: '2026-11-12T10:00:00Z',
+  updatedAt: '2026-11-12T10:05:00Z',
+  workspace: '/home/carol/core',
+  model: 'sonnet',
+  status: 'idle',
+  messages: 1,
+  ...over,
+})
+
+const machine = (over: Partial<PwCodeMachine> = {}): PwCodeMachine => ({
+  id: 'm1',
+  name: 'mac-studio',
+  kind: 'local',
+  status: 'connected',
+  sessionGroups: true,
+  ...over,
+})
+
+function setup({
+  machines = [machine()],
+  open = {},
+  reply = () => ({}),
+}: {
+  machines?: PwCodeMachine[]
+  open?: OpenSessionRef
+  reply?: (call: Call) => Reply
+} = {}) {
+  const api = fakeApi(call =>
+    call.method === 'GET' ? { body: { machines, sessions: [] } } : reply(call)
+  )
+  const asked: SessionConfirmation<string>[] = []
+  const host = {
+    confirm: vi.fn((request: SessionConfirmation<string>) => {
+      asked.push(request)
+    }),
+    onRefusal: vi.fn(),
+    onWarning: vi.fn(),
+    showStart: vi.fn(),
+    showSession: vi.fn(),
+  }
+  const cache = new Map()
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <SWRConfig
+      value={{
+        provider: () => cache,
+        shouldRetryOnError: false,
+        dedupingInterval: 0,
+      }}
+    >
+      <IntlProvider locale='en' messages={{ agents }} timeZone='UTC'>
+        {children}
+      </IntlProvider>
+    </SWRConfig>
+  )
+  const { result } = renderHook(
+    () =>
+      useSessionActions<string>({
+        api: createPwCodeApi(api.client),
+        machineById: machinesById(machines),
+        open,
+        ...host,
+      }),
+    { wrapper }
+  )
+  const sent = (method: string) =>
+    api.calls.filter(
+      c => c.method === method && c.path !== '/api/code/sessions'
+    )
+  return { result, host, asked, calls: api.calls, sent, answer: api.answer }
+}
+
+const actionsOf = (items: SessionMenuItem[]) =>
+  items.map(item => (item === 'divider' ? item : item.action))
+
+const entry = (items: SessionMenuItem[], action: string) => {
+  const found = items.find(item => item !== 'divider' && item.action === action)
+  if (!found || found === 'divider' || 'items' in found) {
+    throw new Error(`no ${action} entry`)
+  }
+  return found
+}
+
+describe('useSessionActions menu', () => {
+  it('offers what pw code offers on a session at rest', () => {
+    const { result } = setup()
+    const items = result.current.menu(session())
+    expect(actionsOf(items)).toEqual([
+      'rename',
+      'pin',
+      'fork',
+      'archive',
+      'divider',
+      'delete',
+    ])
+    for (const item of items) {
+      if (item !== 'divider') {
+        expect(item.disabledReason).toBeUndefined()
+      }
+    }
+    expect(entry(items, 'pin').label).toBe('Pin')
+    expect(entry(items, 'delete')).toMatchObject({
+      label: 'Delete',
+      destructive: true,
+    })
+  })
+
+  it('offers stop mid-turn and says why fork waits', () => {
+    const { result } = setup()
+    const items = result.current.menu(session({ status: 'running' }))
+    expect(actionsOf(items)).toContain('stop')
+    expect(entry(items, 'fork').disabledReason).toBe(
+      'Available once the turn ends'
+    )
+  })
+
+  it('offers restore in place of the live actions on an archived session', () => {
+    const { result } = setup()
+    const items = result.current.menu(
+      session({ archivedAt: '2026-11-12T11:00:00Z', pinnedAt: 'x' })
+    )
+    expect(actionsOf(items)).toEqual(['restore', 'rename', 'divider', 'delete'])
+  })
+
+  it('names the keys a row takes only when given the row', () => {
+    const { result } = setup()
+    const onRow = result.current.menu(session(), 'row')
+    expect(entry(onRow, 'delete').shortcut).toBe('Backspace')
+    expect(entry(onRow, 'archive').shortcut).toBe('A')
+    const inHeader = result.current.menu(session())
+    expect(entry(inHeader, 'delete').shortcut).toBeUndefined()
+    expect(entry(inHeader, 'archive').shortcut).toBeUndefined()
+  })
+
+  it('offers to leave the worktree it is given, after fork', () => {
+    const { result } = setup()
+    const items = result.current.menu(session(), undefined, {
+      root: '/wt',
+      refresh: () => {},
+    })
+    expect(actionsOf(items).slice(0, 4)).toEqual([
+      'rename',
+      'pin',
+      'fork',
+      'leaveWorktree',
+    ])
+  })
+
+  it('blocks archive and fork but not pin for a session live elsewhere', () => {
+    const { result } = setup()
+    const items = result.current.menu(
+      session({ status: 'live_elsewhere', liveHost: 'login1' })
+    )
+    expect(entry(items, 'archive').disabledReason).toBe('live on login1')
+    expect(entry(items, 'fork').disabledReason).toBe('live on login1')
+    expect(entry(items, 'pin').disabledReason).toBeUndefined()
+  })
+
+  it('blocks every action on a machine that cannot be reached', () => {
+    const { result } = setup({
+      machines: [machine({ status: 'unreachable' })],
+    })
+    const items = result.current.menu(session({ status: 'running' }))
+    for (const action of [
+      'rename',
+      'pin',
+      'fork',
+      'stop',
+      'archive',
+      'delete',
+    ]) {
+      expect(entry(items, action).disabledReason).toBeTruthy()
+    }
+    expect(result.current.shortcuts(session())).toEqual([])
+  })
+
+  it('takes Backspace and Delete on a row, and A unless it is archived', () => {
+    const { result } = setup()
+    expect(result.current.shortcuts(session()).map(k => k.keys)).toEqual([
+      ['Backspace', 'Delete'],
+      'A',
+    ])
+    expect(
+      result.current
+        .shortcuts(session({ archivedAt: '2026-11-12T11:00:00Z' }))
+        .map(k => k.keys)
+    ).toEqual([['Backspace', 'Delete']])
+  })
+
+  it('says why a machine whose pw predates groups cannot keep one', () => {
+    const { result } = setup({
+      machines: [machine({ sessionGroups: false })],
+    })
+    expect(result.current.groupBlocked(session())).toBe(
+      'Update pw on mac-studio to keep its sessions in groups'
+    )
+  })
+})
+
+describe('useSessionActions flows', () => {
+  it('asks before deleting, then removes the worktree the reader chose and shows the start', async () => {
+    const { result, asked, sent, host } = setup({
+      open: { machine: 'm1', sessionId: 's1' },
+    })
+    result.current.shortcuts(session())[0]?.run('row')
+    expect(asked[0]).toMatchObject({
+      action: 'delete',
+      title: 'Delete session',
+      confirmLabel: 'Delete',
+      destructive: true,
+      offersWorktreeRemoval: true,
+      removes: 'row',
+      fromKey: true,
+    })
+    await act(() => asked[0]?.onConfirm('/wt/fix'))
+    expect(sent('DELETE')[0]).toMatchObject({
+      path: '/api/code/machines/m1/sessions/s1',
+      query: { worktree: 'remove', worktreeRoot: '/wt/fix' },
+    })
+    expect(host.showStart).toHaveBeenCalled()
+  })
+
+  it('keeps asking with the refusal when a delete is refused, and stays put', async () => {
+    const { result, asked, host } = setup({
+      open: { machine: 'm1', sessionId: 's1' },
+      reply: () => ({
+        status: 409,
+        body: { code: 'agents_session_busy', message: 'busy' },
+      }),
+    })
+    result.current.requestDelete(session())
+    await expect(asked[0]?.onConfirm()).rejects.toMatchObject({
+      code: 'agents_session_busy',
+    })
+    expect(host.showStart).not.toHaveBeenCalled()
+  })
+
+  it('archives once confirmed, leaving another session open where it is', async () => {
+    const { result, asked, sent, host } = setup({
+      open: { machine: 'm1', sessionId: 'other' },
+    })
+    act(() => entry(result.current.menu(session()), 'archive').run())
+    expect(asked[0]).toMatchObject({
+      action: 'archive',
+      title: 'Archive “Fix the cookie drop”?',
+      destructive: false,
+    })
+    await act(() => asked[0]?.onConfirm())
+    expect(sent('POST')[0]?.path).toBe(
+      '/api/code/machines/m1/sessions/s1/archive'
+    )
+    expect(host.showStart).not.toHaveBeenCalled()
+  })
+
+  it('opens the copy once a session is forked', async () => {
+    const { result, host } = setup({
+      reply: () => ({ body: { machineId: 'm1', id: 's2' } }),
+    })
+    act(() => result.current.fork(session()))
+    await waitFor(() =>
+      expect(host.showSession).toHaveBeenCalledWith({
+        machineId: 'm1',
+        id: 's2',
+      })
+    )
+    expect(host.onRefusal).not.toHaveBeenCalled()
+  })
+
+  it('reports a request that never reaches the server', async () => {
+    const { result, host, answer } = setup()
+    const offline = new TypeError('offline')
+    answer(() => {
+      throw offline
+    })
+    act(() => result.current.togglePin(session()))
+    await waitFor(() => expect(host.onRefusal).toHaveBeenCalledWith(offline))
+  })
+
+  it('unpins a pinned session and takes one out of its group', async () => {
+    const { result, sent } = setup()
+    act(() => {
+      result.current.togglePin(session({ pinnedAt: '2026-11-12T10:00:00Z' }))
+      result.current.moveToGroup(session({ group: 'core' }), null)
+    })
+    await waitFor(() =>
+      expect(sent('DELETE').map(c => c.path)).toEqual([
+        '/api/code/machines/m1/sessions/s1/pin',
+        '/api/code/machines/m1/sessions/s1/group',
+      ])
+    )
+  })
+
+  it('renames to the trimmed name and closes, or stays open on a refusal', async () => {
+    const { result, sent, host, answer } = setup()
+    act(() => result.current.requestRename(session({ name: '' })))
+    expect(result.current.rename.session?.id).toBe('s1')
+    expect(result.current.rename.name).toBe('')
+    act(() => result.current.rename.setName('  Cookie fix  '))
+    await act(() => result.current.rename.confirm())
+    expect(sent('POST')[0]).toMatchObject({
+      path: '/api/code/machines/m1/sessions/s1/rename',
+      body: { name: 'Cookie fix' },
+    })
+    expect(result.current.rename.session).toBeNull()
+
+    answer(call =>
+      call.method === 'GET'
+        ? { body: { machines: [], sessions: [] } }
+        : { status: 409, body: { code: 'agents_live_elsewhere', message: 'x' } }
+    )
+    act(() => result.current.requestRename(session()))
+    expect(result.current.rename.name).toBe('Fix the cookie drop')
+    await act(() => result.current.rename.confirm())
+    expect(host.onRefusal).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'agents_live_elsewhere' })
+    )
+    expect(result.current.rename.session?.id).toBe('s1')
+  })
+
+  it('reports a rename that never reaches the server, and stays open', async () => {
+    const { result, host, answer } = setup()
+    act(() => result.current.requestRename(session()))
+    const offline = new TypeError('offline')
+    answer(() => {
+      throw offline
+    })
+    await act(() => result.current.rename.confirm())
+    expect(host.onRefusal).toHaveBeenCalledWith(offline)
+    expect(result.current.rename.session?.id).toBe('s1')
+  })
+
+  it('reads the worktree again after leaving it, and warns when it stays', async () => {
+    const { result, asked, host } = setup({
+      reply: () => ({ body: { outcome: 'remove_failed' } }),
+    })
+    const refresh = vi.fn()
+    act(() =>
+      entry(
+        result.current.menu(session(), undefined, { root: '/wt', refresh }),
+        'leaveWorktree'
+      ).run()
+    )
+    expect(asked[0]).toMatchObject({
+      action: 'leaveWorktree',
+      description:
+        'The session goes back to working in /home/carol/core. Its conversation stays as it is.',
+      offersWorktreeRemoval: true,
+    })
+    await act(() => asked[0]?.onConfirm('/wt'))
+    expect(refresh).toHaveBeenCalled()
+    expect(host.onWarning).toHaveBeenCalledWith(
+      agents.sidebar.leaveWorktreeKept
+    )
+  })
+})

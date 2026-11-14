@@ -1,19 +1,28 @@
-import { describe, expect, it } from 'vitest'
-import type { AgentMachine, AgentSession } from './-agentsApi'
-import { machinesById } from './-agentsShared'
+// @vitest-environment jsdom
+import { act, renderHook } from '@testing-library/react'
+import { useState } from 'react'
+import { machinesById, type PwCodeMachine } from './machine'
+import type { PwCodeSession } from './session'
 import {
   groupOf,
+  inFlightFirst,
+  isWorking,
   listGroups,
   patchGroup,
   type SessionGroup,
-} from './-sessionGroups'
+  useSessionGroups,
+} from './sessionGroups'
 
-const s = (over: Partial<AgentSession>) =>
-  ({ machineId: 'm1', status: 'idle', ...over }) as AgentSession
-const byId = machinesById([
-  { id: 'm1', name: 'm1', status: 'connected' },
-  { id: 'm2', name: 'm2', status: 'unreachable' },
-] as AgentMachine[])
+const s = (over: Partial<PwCodeSession>): PwCodeSession => ({
+  machineId: 'm1',
+  id: '',
+  status: 'idle',
+  ...over,
+})
+const byId = machinesById<PwCodeMachine>([
+  { id: 'm1', name: 'm1', kind: 'local', status: 'connected' },
+  { id: 'm2', name: 'm2', kind: 'local', status: 'unreachable' },
+])
 const groups: SessionGroup[] = [
   { id: 'core', name: 'core' },
   { id: 'docs', name: 'docs' },
@@ -35,6 +44,26 @@ describe('patchGroup', () => {
     const patched = patchGroup(groups, 'docs', { name: 'DOCS' })
     expect(patched[1]).toMatchObject({ id: 'docs', name: 'DOCS' })
     expect(patched[0]).toBe(groups[0])
+  })
+})
+
+describe('isWorking', () => {
+  it('counts a running turn only on a machine that answers', () => {
+    expect(isWorking(s({ status: 'running' }), byId.get('m1'))).toBe(true)
+    expect(isWorking(s({ status: 'running' }), undefined)).toBe(true)
+    expect(isWorking(s({ status: 'running' }), byId.get('m2'))).toBe(false)
+    expect(isWorking(s({ status: 'awaiting_approval' }), undefined)).toBe(false)
+  })
+})
+
+describe('inFlightFirst', () => {
+  it('keeps what it was given when nothing is in flight', () => {
+    const idle = [s({ id: 'a' }), s({ id: 'b' })]
+    expect(inFlightFirst(idle, byId)).toEqual({
+      sessions: idle,
+      waiting: 0,
+      running: 0,
+    })
   })
 })
 
@@ -99,5 +128,40 @@ describe('listGroups', () => {
       byId
     )
     expect(listed[0]).toMatchObject({ waiting: 0, running: 0 })
+  })
+})
+
+describe('useSessionGroups', () => {
+  const groupsIn = (initial: SessionGroup[] = []) => {
+    let next = 0
+    const newId = () => `g${++next}`
+    return renderHook(() => useSessionGroups(useState(initial), newId))
+  }
+
+  it('makes a group under a new id and keeps it in the host’s state', () => {
+    const { result } = groupsIn()
+    let made: SessionGroup | undefined
+    act(() => {
+      made = result.current.create('core')
+    })
+    expect(made).toEqual({ id: 'g1', name: 'core' })
+    expect(result.current.groups).toEqual([{ id: 'g1', name: 'core' }])
+  })
+
+  it('renames and removes a group by its id', () => {
+    const { result } = groupsIn(groups)
+    act(() => result.current.patch('docs', { name: 'Docs' }))
+    expect(result.current.groups.map(g => g.name)).toEqual(['core', 'Docs'])
+    act(() => result.current.remove('core'))
+    expect(result.current.groups).toEqual([{ id: 'docs', name: 'Docs' }])
+  })
+
+  it('makes two groups in one go, each from the one before', () => {
+    const { result } = groupsIn()
+    act(() => {
+      result.current.create('a')
+      result.current.create('b')
+    })
+    expect(result.current.groups.map(g => g.id)).toEqual(['g1', 'g2'])
   })
 })
