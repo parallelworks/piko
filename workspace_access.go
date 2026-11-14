@@ -388,7 +388,11 @@ func changesProtectedConfig(v permissions.BashValidationResult, command, workspa
 	if onlyInspects(v, command) {
 		return ""
 	}
-	return namesProtectedConfig(command, workspace, workdir)
+	if reason := namesProtectedConfig(command, workspace, workdir); reason != "" {
+		return reason
+	}
+	// git writes a repository's config or hooks without naming a .git path.
+	return setsGitProgram(command, workdir)
 }
 
 // changesUserSettings reports a command, read with its environment overrides, that names the user's settings for more than inspecting them.
@@ -839,7 +843,7 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 		call.unknown = unknown
 		// git reads a relative one where it runs, after any -C. An inherited one is the user's own setup; only what this command sets counts: the Bash tool's env, an assignment, its prefix or a wrapper, the last winning.
 		base := cmp.Or(call.dir, pwd)
-		for _, name := range []string{"GIT_DIR", "GIT_COMMON_DIR"} {
+		for _, name := range []string{"GIT_DIR", "GIT_COMMON_DIR", "GIT_TEMPLATE_DIR"} {
 			v := overrides[name]
 			if set, ok := env.set[name]; ok {
 				v = set.String()
@@ -851,6 +855,8 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 			}
 			switch {
 			case v == "":
+			case name == "GIT_TEMPLATE_DIR":
+				call.config = append(call.config, "init.templatedir="+v)
 			case name == "GIT_COMMON_DIR":
 				call.commonDir = absPath(base, v)
 			case call.gitDir == "":
@@ -968,7 +974,7 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 					var prefix []string
 					if name == "git" || wrappedGit(args) > 0 {
 						for _, a := range w.prefix {
-							if a.Name == nil || a.Value == nil || !slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"}, a.Name.Value) {
+							if a.Name == nil || a.Value == nil || !slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_TEMPLATE_DIR"}, a.Name.Value) {
 								continue
 							}
 							if v, ok := value(a.Value); ok && v != "" {
@@ -976,7 +982,13 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 							}
 						}
 					}
+					calls := len(read.gitCalls)
 					readCall(args, prefix)
+					if slices.ContainsFunc(w.call[1:], computedWord) {
+						for i := calls; i < len(read.gitCalls); i++ {
+							read.gitCalls[i].computed = true
+						}
+					}
 				}
 				continue
 			case w.array != nil:
