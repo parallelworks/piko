@@ -510,6 +510,10 @@ func (t *thinkingItem) render(width int) []string {
 	if t.streaming {
 		return t.body(width)
 	}
+	// A thought with no text has nothing to open, and the activity line already showed it.
+	if strings.TrimSpace(t.raw) == "" {
+		return nil
+	}
 	out := []string{thinkingStyle.Render("∴ " + t.label())}
 	if t.collapsed {
 		return out
@@ -540,7 +544,7 @@ func (t *thinkingItem) label() string {
 	if t.duration > 0 {
 		return "Thought for " + formatThinkingDuration(t.duration)
 	}
-	return "Thinking"
+	return "Thought process"
 }
 
 // thinkingHeading labels a folded thought by its opening heading, as reasoning summaries write one.

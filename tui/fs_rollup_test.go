@@ -1513,8 +1513,8 @@ func TestThinkingLabel(t *testing.T) {
 	cases := map[string]string{
 		"**Verifying route counts**\n\nmore": "Verifying route counts",
 		"## Planning the inventory":          "Planning the inventory",
-		"The user wants a list of routes":    "Thinking",
-		"":                                   "Thinking",
+		"The user wants a list of routes":    "Thought process",
+		"":                                   "Thought process",
 	}
 	for raw, want := range cases {
 		if got := (&thinkingItem{raw: raw}).label(); got != want {

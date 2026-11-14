@@ -4094,6 +4094,30 @@ func TestMessagesToHistoryEmitsThinkingBeforeAssistantOutput(t *testing.T) {
 	assert.Equal(t, reasoning, items[1].Text)
 }
 
+func TestSessionDetailKeepsEachThoughtsDuration(t *testing.T) {
+	setTestHome(t)
+	id := NewSessionId()
+	require.NoError(t, SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}))
+	reply := parallelworks.ChatMessage{Role: "assistant", Content: "Because."}
+	setReasoning(&reply, StreamResult{Reasoning: "because of the invariant", ReasoningDuration: 12_400 * time.Millisecond})
+	for _, msg := range []parallelworks.ChatMessage{{Role: "user", Content: "why?"}, reply} {
+		require.NoError(t, AppendMessageAs(id, msg, ""))
+	}
+
+	_, messages, _, err := LoadSession(id)
+	require.NoError(t, err)
+	agent := NewAgent(AgentConfig{Workspace: t.TempDir()})
+	agent.SetMessages(messages, nil)
+	hosted := &appServer{sessions: map[string]*liveSession{id: {id: id, agent: agent, approvals: map[string]*pendingApproval{}}}}
+	for name, s := range map[string]*appServer{"saved": {}, "hosted": hosted} {
+		detail, err := s.sessionDetail(id)
+		require.NoError(t, err, name)
+		at := slices.IndexFunc(detail.History, func(it serverapi.HistoryItem) bool { return it.Kind == "thinking" })
+		require.NotEqual(t, -1, at, name)
+		assert.Equal(t, int64(12_400), detail.History[at].DurationMs, name)
+	}
+}
+
 func TestRunTurnStreamsResponsesReasoningSummary(t *testing.T) {
 	setTestHome(t)
 	var mu sync.Mutex

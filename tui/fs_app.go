@@ -3006,7 +3006,7 @@ func buildTranscriptItems(items []HistoryItem, width int, workspace string, isPl
 		case "error":
 			out = append(out, &noticeItem{text: "Agent error: " + it.Text, style: errorStyle})
 		case "thinking":
-			out = appendThinking(out, &thinkingItem{raw: it.Text}, width)
+			out = appendThinking(out, &thinkingItem{raw: it.Text, duration: time.Duration(it.DurationMs) * time.Millisecond}, width)
 		case "assistant":
 			if isInterruptionMarker(it.Text) {
 				// Filed as the assistant's, but a status written on interrupt, not an answer.

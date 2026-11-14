@@ -69,7 +69,7 @@ func (r usageRecorder) record(model string, result StreamResult, messages []para
 			}
 		}
 		message := parallelworks.ChatMessage{Role: "assistant", Content: result.Content, ToolCalls: result.ToolCalls}
-		setReasoningContent(&message, result.Reasoning)
+		setReasoning(&message, result)
 		output := estimateMessagesTokens([]parallelworks.ChatMessage{message})
 		usage = &parallelworks.Usage{PromptTokens: input, CompletionTokens: output, TotalTokens: input + output}
 	}

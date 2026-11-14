@@ -78,6 +78,17 @@ describe('historyToMessages', () => {
     expect(read).toMatchObject({ name: 'Read', status: 'error' })
   })
 
+  it('keeps how long a recorded thought took', () => {
+    const [reply] = historyToMessages([
+      item('thinking', { text: 'plan', durationMs: 12_400 }),
+      item('thinking', { text: 'untimed' }),
+    ])
+    expect(reply?.parts).toEqual([
+      { kind: 'reasoning', text: 'plan', durationMs: 12_400 },
+      { kind: 'reasoning', text: 'untimed' },
+    ])
+  })
+
   it('classifies recorded slash commands as pseudo user messages and tags main-session text', () => {
     const [cmd, fromMain] = historyToMessages([
       item('user', { text: '<command-input>/help</command-input>' }),

@@ -107,8 +107,10 @@ type SessionMessage struct {
 	// TurnEnd is the line of the turn this message ended.
 	TurnEnd *serverapi.TurnEnd `json:"turnEnd,omitempty"`
 	// Recap is the session recap written after this message.
-	Recap     string    `json:"recap,omitempty"`
-	Timestamp time.Time `json:"timestamp"`
+	Recap string `json:"recap,omitempty"`
+	// ReasoningMs is how long the message's reasoning took.
+	ReasoningMs int64     `json:"reasoningMs,omitempty"`
+	Timestamp   time.Time `json:"timestamp"`
 	// IsCompactSummary marks a synthetic summary injected by compaction; it has Role "user" but is not a message the user sent.
 	IsCompactSummary bool `json:"isCompactSummary,omitempty"`
 	// SkillActivationMarker authenticates a slash-expanded user message against
@@ -761,6 +763,7 @@ func AppendMessagesBulk(sessionId string, msgs []parallelworks.ChatMessage) erro
 			SkillInvocation:       skillInvocationMessageText(msgs[i]),
 			TurnEnd:               messageTurnEnd(msgs[i]),
 			Recap:                 messageRecap(msgs[i]),
+			ReasoningMs:           messageReasoningMs(msgs[i]),
 			Pastes:                messagePasteRecords(msgs[i]),
 		}
 	}
@@ -799,6 +802,7 @@ func appendMessageEntry(sessionId string, msg parallelworks.ChatMessage, isCompa
 		Author:                author,
 		TurnEnd:               messageTurnEnd(msg),
 		Recap:                 messageRecap(msg),
+		ReasoningMs:           messageReasoningMs(msg),
 		Pastes:                messagePasteRecords(msg),
 	}
 
@@ -1174,6 +1178,9 @@ func entriesToTranscriptMessages(entries []SessionMessage) []parallelworks.ChatM
 		}
 		if entry.Recap != "" {
 			markRecap(&message, entry.Recap)
+		}
+		if entry.ReasoningMs > 0 {
+			markReasoningMs(&message, entry.ReasoningMs)
 		}
 		markPasteRecords(&message, entry.Pastes)
 		messages = append(messages, message)

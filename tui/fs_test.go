@@ -8031,7 +8031,7 @@ func TestFSSeedHistoryRendersThinkingFolded(t *testing.T) {
 	m.rebuild()
 
 	transcript := strings.Join(m.transcript.plainFull, "\n")
-	if !strings.Contains(transcript, "Thinking") || !strings.Contains(transcript, "Because.") {
+	if !strings.Contains(transcript, "Thought process") || !strings.Contains(transcript, "Because.") {
 		t.Fatalf("resumed thinking header or answer missing:\n%s", transcript)
 	}
 	if strings.Contains(transcript, "because of the invariant") {
@@ -8042,6 +8042,45 @@ func TestFSSeedHistoryRendersThinkingFolded(t *testing.T) {
 	m.rebuild()
 	if transcript := strings.Join(m.transcript.plainFull, "\n"); !strings.Contains(transcript, "because of the invariant") {
 		t.Fatalf("ctrl+o did not expand the resumed thinking:\n%s", transcript)
+	}
+}
+
+func TestFSSeedHistoryShowsRecordedThoughtDuration(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.seedHistory([]HistoryItem{
+		{Kind: "user", Text: "why?"},
+		{Kind: "thinking", Text: "because of the invariant", DurationMs: 12_400},
+		{Kind: "assistant", Text: "Because."},
+	})
+	m.rebuild()
+
+	if transcript := strings.Join(m.transcript.plainFull, "\n"); !strings.Contains(transcript, "Thought for 12s") {
+		t.Fatalf("resumed thought lost its duration:\n%s", transcript)
+	}
+}
+
+func TestFSThinkingWithNoTextLeavesNoLine(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	ch := make(chan any)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	next, _ := m.Update(agentReasoningMsg{Content: "", Session: rootSessionID})
+	m = next.(FSModel)
+	th := m.cur().thinking
+	next, _ = m.Update(agentStreamChunkMsg{Content: "the answer", Session: rootSessionID})
+	m = next.(FSModel)
+	if th == nil || th.streaming {
+		t.Fatalf("hidden reasoning did not open and close a block: %+v", th)
+	}
+	m.setVerbose(true)
+	m.rebuild()
+	transcript := strings.Join(m.transcript.plainFull, "\n")
+	if strings.Contains(transcript, "Thought") || !strings.Contains(transcript, "the answer") {
+		t.Fatalf("a thought with no text should leave no line:\n%s", transcript)
 	}
 }
 

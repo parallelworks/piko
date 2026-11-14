@@ -234,6 +234,7 @@ func TestStartStreamSeparatesReasoningFromContent(t *testing.T) {
 	require.NoError(t, result.Err)
 	require.Equal(t, "answer", result.Content)
 	require.Equal(t, "let me think", result.Reasoning)
+	require.Positive(t, result.ReasoningDuration)
 	require.Equal(t, []string{"answer"}, chunks)
 	require.Equal(t, []string{"let me ", "think"}, thoughts)
 }

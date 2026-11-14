@@ -1587,6 +1587,8 @@ export interface components {
         HistoryItem: {
             callId?: string;
             decision?: components["schemas"]["ToolDecision"];
+            /** Format: int64 */
+            durationMs?: number;
             fromMain?: boolean;
             images?: components["schemas"]["ImageContent"][] | null;
             /** @enum {string} */

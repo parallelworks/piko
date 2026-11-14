@@ -1895,11 +1895,25 @@ func retryAction(partial bool) string {
 	return "Retrying"
 }
 
-func setReasoningContent(msg *parallelworks.ChatMessage, reasoning string) {
-	if strings.TrimSpace(reasoning) == "" {
+func setReasoning(msg *parallelworks.ChatMessage, result StreamResult) {
+	if strings.TrimSpace(result.Reasoning) == "" {
 		return
 	}
-	msg.ReasoningContent = &reasoning
+	msg.ReasoningContent = &result.Reasoning
+	if ms := result.ReasoningDuration.Milliseconds(); ms > 0 {
+		markReasoningMs(msg, ms)
+	}
+}
+
+const reasoningMsProperty = "pw_reasoning_ms"
+
+func markReasoningMs(m *parallelworks.ChatMessage, ms int64) {
+	setMessageProperty(m, reasoningMsProperty, ms)
+}
+
+func messageReasoningMs(m parallelworks.ChatMessage) int64 {
+	ms, _ := m.AdditionalProperties[reasoningMsProperty].(int64)
+	return ms
 }
 
 func interruptedAssistantContent(result StreamResult) string {
@@ -2227,7 +2241,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 			acceptUserMessage()
 			if result.Content != "" {
 				partial := parallelworks.ChatMessage{Role: "assistant", Content: result.Content}
-				setReasoningContent(&partial, result.Reasoning)
+				setReasoning(&partial, result)
 				a.appendMessage(partial)
 			}
 			a.deliverBetweenRequests(notes, emit)
@@ -2239,7 +2253,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 				acceptUserMessage()
 				partial := interruptedAssistantContent(result)
 				assistantMsg := parallelworks.ChatMessage{Role: "assistant", Content: partial}
-				setReasoningContent(&assistantMsg, result.Reasoning)
+				setReasoning(&assistantMsg, result)
 				a.appendMessage(assistantMsg)
 				emit.notice(fmt.Sprintf("\n*Response interrupted (%v). The partial output was kept and marked incomplete. Send a message to continue once the connection is stable.*\n", result.Err))
 				a.compactAndSave(ctx, emit)
@@ -2304,7 +2318,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 					}
 					if userMsgSaved && result.Content != "" {
 						partial := parallelworks.ChatMessage{Role: "assistant", Content: result.Content}
-						setReasoningContent(&partial, result.Reasoning)
+						setReasoning(&partial, result)
 						a.appendMessage(partial)
 					}
 				}
@@ -2360,7 +2374,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 			Role:    "assistant",
 			Content: result.Content,
 		}
-		setReasoningContent(&assistantMsg, result.Reasoning)
+		setReasoning(&assistantMsg, result)
 		if len(result.ToolCalls) > 0 && !finalizing {
 			assistantMsg.ToolCalls = result.ToolCalls
 		}
@@ -5411,7 +5425,7 @@ func messageHistory(msg parallelworks.ChatMessage, decisions map[string]serverap
 	case "assistant":
 		var items []serverapi.HistoryItem
 		if msg.ReasoningContent != nil && strings.TrimSpace(*msg.ReasoningContent) != "" {
-			items = append(items, serverapi.HistoryItem{Kind: "thinking", Text: *msg.ReasoningContent})
+			items = append(items, serverapi.HistoryItem{Kind: "thinking", Text: *msg.ReasoningContent, DurationMs: messageReasoningMs(msg)})
 		}
 		if text := contentText(msg.Content); strings.TrimSpace(text) != "" {
 			items = append(items, serverapi.HistoryItem{Kind: "assistant", Text: text, TurnId: messageTerminalTurnId(msg)})

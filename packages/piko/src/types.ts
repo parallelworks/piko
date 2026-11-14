@@ -75,6 +75,8 @@ export interface PwCodeHistoryItem {
   turnEnd?: PwCodeTurnEnd
   /** On an EditFile call: the line its hunk begins on, as a live tool_start carries it. */
   startLine?: number
+  /** On a thinking item: how long the thought took, when the session recorded it. */
+  durationMs?: number
 }
 
 /** A preview of an image a message carried, base64-encoded; ref names the

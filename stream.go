@@ -9,6 +9,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"time"
 
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/rs/zerolog/log"
@@ -23,12 +24,14 @@ const effortDroppedPrefix = "dropped:"
 
 // StreamResult holds the accumulated result of a single streaming turn.
 type StreamResult struct {
-	Content         string
-	Reasoning       string
-	Thinking        bool
-	ToolCalls       []parallelworks.ToolCall
-	Usage           *parallelworks.Usage
-	ReasoningTokens int64
+	Content   string
+	Reasoning string
+	Thinking  bool
+	// ReasoningDuration runs from the request to the first output after reasoning, as the clients time a thought.
+	ReasoningDuration time.Duration
+	ToolCalls         []parallelworks.ToolCall
+	Usage             *parallelworks.Usage
+	ReasoningTokens   int64
 	// Raw provider output items for cross-turn reasoning replay: Responses
 	// items, or Anthropic thinking blocks the gateway relays on chat completions.
 	ResponsesOutput []any
@@ -373,6 +376,7 @@ func collectStream(ch <-chan streamEvent, onContent, onReasoning func(string), o
 	var result StreamResult
 	var completedToolCalls []parallelworks.ToolCall
 	var contentBuf, reasoningBuf bytes.Buffer
+	start := time.Now()
 
 	for evt := range ch {
 		if onProgress != nil {
@@ -404,6 +408,9 @@ func collectStream(ch <-chan streamEvent, onContent, onReasoning func(string), o
 		for _, delta := range evt.ToolCallDeltas {
 			acc.Accumulate(delta)
 		}
+		if result.Thinking && result.ReasoningDuration == 0 && (evt.Content != "" || len(evt.ToolCallDeltas) > 0) {
+			result.ReasoningDuration = time.Since(start)
+		}
 
 		if evt.Usage != nil {
 			result.Usage = evt.Usage
@@ -423,6 +430,9 @@ func collectStream(ch <-chan streamEvent, onContent, onReasoning func(string), o
 		}
 	}
 
+	if result.Thinking && result.ReasoningDuration == 0 {
+		result.ReasoningDuration = time.Since(start)
+	}
 	result.Content = contentBuf.String()
 	result.Reasoning = reasoningBuf.String()
 	result.ToolCalls = acc.Complete()

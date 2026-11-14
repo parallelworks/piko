@@ -479,7 +479,14 @@ export function historyToMessages(
         return
       }
       case 'thinking':
-        append({ kind: 'reasoning', text: item.text ?? '' }, index)
+        append(
+          {
+            kind: 'reasoning',
+            text: item.text ?? '',
+            ...(item.durationMs ? { durationMs: item.durationMs } : {}),
+          },
+          index
+        )
         return
       case 'tool_call': {
         const name = item.toolName ?? ''

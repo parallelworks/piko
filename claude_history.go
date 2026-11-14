@@ -92,6 +92,7 @@ func claudeHistoryDigest(messages []parallelworks.ChatMessage) string {
 			message.AdditionalProperties = maps.Clone(message.AdditionalProperties)
 			delete(message.AdditionalProperties, turnEndProperty)
 			delete(message.AdditionalProperties, recapProperty)
+			delete(message.AdditionalProperties, reasoningMsProperty)
 		}
 		portable = append(portable, message)
 	}
