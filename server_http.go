@@ -299,37 +299,41 @@ type interruptInput struct {
 	Body *serverapi.InterruptRequest
 }
 
+func (s *appServer) daemonStatus() serverapi.Status {
+	s.mu.Lock()
+	count := len(s.sessions)
+	s.mu.Unlock()
+	policy := loadRemotePolicy()
+	return serverapi.Status{
+		ClaudeAccounts:          true,
+		ClaudeLogin:             claudecode.LoginTerminalSupported(),
+		ClaudeAccountRemove:     true,
+		InferenceServers:        true,
+		ClaudeInstalled:         claudecode.Installed(),
+		ClaudeCodeAllowed:       !claudeCodeLocallyDisabled(),
+		ProtocolVersion:         serverapi.ProtocolVersion,
+		Version:                 s.version,
+		Pid:                     os.Getpid(),
+		Hostname:                currentHostname(),
+		Sessions:                count,
+		Health:                  s.daemonHealth(),
+		RemoteStart:             policy.remoteStart,
+		RemoteMaxPermissionMode: policy.ceiling.String(),
+		PermissionModes:         permissionModeNames(),
+		MachineId:               s.machineId(),
+		StoreId:                 s.storeId(),
+		TerminalEnv:             true,
+		SessionImages:           true,
+		SessionWorktreeRemove:   true,
+		SessionWorktreeLeave:    true,
+		ArchiveAfterTurn:        true,
+		SessionGroups:           true,
+	}
+}
+
 func (s *appServer) registerRoutes(api huma.API) {
 	huma.Get(api, "/v1/status", func(ctx context.Context, _ *struct{}) (*statusOutput, error) {
-		s.mu.Lock()
-		count := len(s.sessions)
-		s.mu.Unlock()
-		policy := loadRemotePolicy()
-		return &statusOutput{Body: serverapi.Status{
-			ClaudeAccounts:          true,
-			ClaudeLogin:             claudecode.LoginTerminalSupported(),
-			ClaudeAccountRemove:     true,
-			InferenceServers:        true,
-			ClaudeInstalled:         claudecode.Installed(),
-			ClaudeCodeAllowed:       !claudeCodeLocallyDisabled(),
-			ProtocolVersion:         serverapi.ProtocolVersion,
-			Version:                 s.version,
-			Pid:                     os.Getpid(),
-			Hostname:                currentHostname(),
-			Sessions:                count,
-			Health:                  s.daemonHealth(),
-			RemoteStart:             policy.remoteStart,
-			RemoteMaxPermissionMode: policy.ceiling.String(),
-			PermissionModes:         permissionModeNames(),
-			MachineId:               s.machineId(),
-			StoreId:                 s.storeId(),
-			TerminalEnv:             true,
-			SessionImages:           true,
-			SessionWorktreeRemove:   true,
-			SessionWorktreeLeave:    true,
-			ArchiveAfterTurn:        true,
-			SessionGroups:           true,
-		}}, nil
+		return &statusOutput{Body: s.daemonStatus()}, nil
 	})
 
 	huma.Get(api, "/v1/sessions", func(ctx context.Context, input *listSessionsInput) (*sessionsOutput, error) {
@@ -386,7 +390,11 @@ func (s *appServer) registerRoutes(api huma.API) {
 		}
 		fillBranches(out)
 		s.pullRequests.watch(out)
-		return &sessionsOutput{Body: out}, nil
+		listed := &sessionsOutput{Body: out}
+		if remote {
+			listed.DaemonStatus = new(serverapi.EncodeStatusHeader(s.daemonStatus()))
+		}
+		return listed, nil
 	})
 
 	huma.Post(api, "/v1/sessions", func(ctx context.Context, input *createSessionInput) (*createSessionOutput, error) {
@@ -848,7 +856,9 @@ type listSessionsInput struct {
 	Own bool `query:"own"`
 }
 type sessionsOutput struct {
-	Body []serverapi.Session
+	// DaemonStatus is serverapi.StatusHeader's value, sent to a remote lister.
+	DaemonStatus *string `header:"X-PW-Daemon-Status"`
+	Body         []serverapi.Session
 }
 type createSessionInput struct {
 	RemoteUser string `header:"X-PW-User"`
