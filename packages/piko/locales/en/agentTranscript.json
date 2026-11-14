@@ -140,11 +140,7 @@
     "loading": "Loading models…",
     "failed": "Failed to load models",
     "none": "No models available",
-    "sharedBy": "Shared by {owner}",
-    "connecting": "Connecting…",
-    "notResponding": "Not responding",
-    "manageProvider": "Manage provider",
-    "selectFirst": "Select a model first"
+    "sharedBy": "Shared by {owner}"
   },
   "allocationPicker": {
     "choose": "Allocation",
@@ -153,10 +149,6 @@
   },
   "providerIssue": {
     "keyRejected": "API key rejected",
-    "unreachable": "Endpoint unreachable",
-    "keyRejectedHint": "The provider rejected this connection's API key. Update the key in the provider settings to resume.",
-    "unreachableHint": "The provider's endpoint did not respond. Check the endpoint URL and network access.",
-    "bannerKeyRejected": "API key rejected for “{provider}”",
-    "bannerUnreachable": "“{provider}” is unreachable"
+    "unreachable": "Endpoint unreachable"
   }
 }

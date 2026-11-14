@@ -140,11 +140,7 @@
     "loading": "正在加载模型…",
     "failed": "无法加载模型",
     "none": "没有可用的模型",
-    "sharedBy": "由 {owner} 共享",
-    "connecting": "正在连接…",
-    "notResponding": "无响应",
-    "manageProvider": "管理提供商",
-    "selectFirst": "请先选择模型"
+    "sharedBy": "由 {owner} 共享"
   },
   "allocationPicker": {
     "choose": "配额",
@@ -153,10 +149,6 @@
   },
   "providerIssue": {
     "keyRejected": "API 密钥被拒绝",
-    "unreachable": "无法访问端点",
-    "keyRejectedHint": "提供商拒绝了此连接的 API 密钥。请在提供商设置中更新密钥以继续。",
-    "unreachableHint": "提供商的端点没有响应。请检查端点 URL 和网络访问。",
-    "bannerKeyRejected": "“{provider}”的 API 密钥被拒绝",
-    "bannerUnreachable": "无法访问“{provider}”"
+    "unreachable": "无法访问端点"
   }
 }

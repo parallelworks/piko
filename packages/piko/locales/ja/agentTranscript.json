@@ -140,11 +140,7 @@
     "loading": "モデルを読み込み中…",
     "failed": "モデルを読み込めませんでした",
     "none": "利用できるモデルがありません",
-    "sharedBy": "{owner} さんが共有",
-    "connecting": "接続中…",
-    "notResponding": "応答なし",
-    "manageProvider": "プロバイダーを管理",
-    "selectFirst": "先にモデルを選択してください"
+    "sharedBy": "{owner} さんが共有"
   },
   "allocationPicker": {
     "choose": "割り当て",
@@ -153,10 +149,6 @@
   },
   "providerIssue": {
     "keyRejected": "API キーが拒否されました",
-    "unreachable": "エンドポイントに接続できません",
-    "keyRejectedHint": "プロバイダーがこの接続の API キーを拒否しました。再開するにはプロバイダー設定でキーを更新してください。",
-    "unreachableHint": "プロバイダーのエンドポイントが応答しませんでした。エンドポイントの URL とネットワークアクセスを確認してください。",
-    "bannerKeyRejected": "「{provider}」の API キーが拒否されました",
-    "bannerUnreachable": "「{provider}」に接続できません"
+    "unreachable": "エンドポイントに接続できません"
   }
 }

@@ -140,11 +140,7 @@
     "loading": "Cargando modelos…",
     "failed": "No se pudieron cargar los modelos",
     "none": "No hay modelos disponibles",
-    "sharedBy": "Compartido por {owner}",
-    "connecting": "Conectando…",
-    "notResponding": "No responde",
-    "manageProvider": "Gestionar proveedor",
-    "selectFirst": "Selecciona primero un modelo"
+    "sharedBy": "Compartido por {owner}"
   },
   "allocationPicker": {
     "choose": "Asignación",
@@ -153,10 +149,6 @@
   },
   "providerIssue": {
     "keyRejected": "Clave de API rechazada",
-    "unreachable": "Endpoint inaccesible",
-    "keyRejectedHint": "El proveedor rechazó la clave de API de esta conexión. Actualiza la clave en la configuración del proveedor para continuar.",
-    "unreachableHint": "El endpoint del proveedor no respondió. Comprueba la URL del endpoint y el acceso de red.",
-    "bannerKeyRejected": "Clave de API rechazada para «{provider}»",
-    "bannerUnreachable": "«{provider}» no está accesible"
+    "unreachable": "Endpoint inaccesible"
   }
 }
