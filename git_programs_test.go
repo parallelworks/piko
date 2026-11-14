@@ -180,7 +180,7 @@ func TestBashConfirmsGitConfigNamingAProgram(t *testing.T) {
 	if len(reasons) != 1 || reasons[0] != gitProgramConfigReason+": core.fsmonitor" {
 		t.Errorf("reasons %q, want the git config reason", reasons)
 	}
-	verdict, reason := checkShellCommand(permissions.NewEngine(permissions.ModeAcceptEdits, nil), "git config alias.x '!sh'", ws, false, permissions.ModeAcceptEdits, false)
+	verdict, reason := checkShellCommand(permissions.NewEngine(permissions.ModeAcceptEdits, nil), "git config alias.x '!sh'", ws, false, permissions.ModeAcceptEdits, false, nil)
 	if verdict != shellConfig || reason != gitProgramConfigReason+": alias.x" {
 		t.Errorf("a skill's placeholder: %v %q, want it skipped as a config edit", verdict, reason)
 	}

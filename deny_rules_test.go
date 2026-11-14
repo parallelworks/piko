@@ -82,7 +82,7 @@ func TestShellGateRefusesADeniedCommand(t *testing.T) {
 	engine := permissions.NewEngine(permissions.ModeBypass, nil)
 	engine.SetRules([]permissions.Rule{denyRule("Bash(git push:*)")})
 	for _, remote := range []bool{false, true} {
-		verdict, reason := checkShellCommand(engine, "cd x && git push", t.TempDir(), remote, permissions.ModeBypass, true)
+		verdict, reason := checkShellCommand(engine, "cd x && git push", t.TempDir(), remote, permissions.ModeBypass, true, nil)
 		if verdict != shellBlocked || reason != "Permission to use Bash with command cd x && git push has been denied." {
 			t.Errorf("remote %v: verdict = %v %q", remote, verdict, reason)
 		}
@@ -150,7 +150,7 @@ func TestShellGateAsksAboutAnUncheckedCommand(t *testing.T) {
 	engine.SetRules([]permissions.Rule{denyRule("Bash(git push:*)")})
 	reason := "has parts pw code can't check against Bash(git push:*) before it runs"
 	for approved, want := range map[bool]shellVerdict{false: shellRisky, true: shellApproved} {
-		if verdict, got := checkShellCommand(engine, "$X push", t.TempDir(), false, permissions.ModeBypass, approved); verdict != want || got != reason {
+		if verdict, got := checkShellCommand(engine, "$X push", t.TempDir(), false, permissions.ModeBypass, approved, nil); verdict != want || got != reason {
 			t.Errorf("approved %v: verdict = %v %q, want %v %q", approved, verdict, got, want, reason)
 		}
 	}

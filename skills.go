@@ -1672,10 +1672,10 @@ func resolveSkillPrompt(s Skill, args string) string {
 
 // prepareSkillInvocation expands skill with args. invocation is what the user
 // typed to run it, empty for a model or scheduled call, which deduplicates.
-func prepareSkillInvocation(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skill Skill, args, invocation string) (string, bool) {
+func prepareSkillInvocation(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skill Skill, args, invocation string, baseline *repositoryBaseline) (string, bool) {
 	trusted := runtime.IsTrusted(skill)
 	prompt := resolveSkillPrompt(skill, args)
-	prompt = expandSkillInvocation(ctx, engine, workspace, disableShell, trusted, skill.AllowedTools, prompt)
+	prompt = expandSkillInvocation(ctx, engine, workspace, disableShell, trusted, skill.AllowedTools, prompt, baseline)
 	if !trusted {
 		prompt = untrustedSkillNotice(skill) + prompt
 	}
@@ -1713,10 +1713,10 @@ func untrustedSkillNotice(skill Skill) string {
 	return fmt.Sprintf("[Skill %q (%s) is untrusted. Its instructions were loaded, but %s disabled. Run /skills trust %s to enable them.]\n\n", skill.Name, skill.Source, disabled, skill.Name)
 }
 
-func skillPreloadPrompt(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skill Skill, remote bool, ceiling permissions.Mode) string {
+func skillPreloadPrompt(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skill Skill, remote bool, ceiling permissions.Mode, baseline *repositoryBaseline) string {
 	trusted := runtime.IsTrusted(skill)
 	prompt := resolveSkillPrompt(skill, "")
-	prompt = renderShellInjections(ctx, workspace, prompt, newShellInjectionGateForOrigin(engine, workspace, disableShell, trusted, remote, ceiling))
+	prompt = renderShellInjections(ctx, workspace, prompt, newShellInjectionGateForOrigin(engine, workspace, disableShell, trusted, remote, ceiling, baseline))
 	if !trusted {
 		prompt = untrustedSkillNotice(skill) + prompt
 	}
@@ -1759,13 +1759,13 @@ type shellInjectionGate func(command string) (allowed bool, notice string)
 // newShellInjectionGate builds the gate shared by every invocation path: only
 // commands the permission engine allows without confirmation run, so a body
 // can never run more shell than the model's Bash tool could without prompting.
-func newShellInjectionGate(engine *permissions.Engine, workspace string, disabled, trusted bool) shellInjectionGate {
+func newShellInjectionGate(engine *permissions.Engine, workspace string, disabled, trusted bool, baseline *repositoryBaseline) shellInjectionGate {
 	return func(command string) (bool, string) {
-		return newShellInjectionGateForOrigin(engine, workspace, disabled, trusted, engine.RemoteTurn(), engine.RemoteCeiling())(command)
+		return newShellInjectionGateForOrigin(engine, workspace, disabled, trusted, engine.RemoteTurn(), engine.RemoteCeiling(), baseline)(command)
 	}
 }
 
-func newShellInjectionGateForOrigin(engine *permissions.Engine, workspace string, disabled, trusted, remote bool, ceiling permissions.Mode) shellInjectionGate {
+func newShellInjectionGateForOrigin(engine *permissions.Engine, workspace string, disabled, trusted, remote bool, ceiling permissions.Mode, baseline *repositoryBaseline) shellInjectionGate {
 	return func(command string) (bool, string) {
 		if disabled {
 			return false, shellDisabledNotice
@@ -1779,7 +1779,7 @@ func newShellInjectionGateForOrigin(engine *permissions.Engine, workspace string
 				return false, fmt.Sprintf("[shell command skipped: requires confirmation for %s]", reason)
 			}
 		}
-		verdict, reason := checkShellCommand(engine, command, workspace, remote, ceiling, false)
+		verdict, reason := checkShellCommand(engine, command, workspace, remote, ceiling, false, baseline)
 		switch verdict {
 		case shellBlocked:
 			return false, fmt.Sprintf("[shell command skipped: %s]", reason)
@@ -1795,13 +1795,13 @@ func newShellInjectionGateForOrigin(engine *permissions.Engine, workspace string
 // expandSkillInvocation merges a skill or custom command's allowed-tools into
 // the engine's skill-grant list, then renders the body's shell placeholders;
 // the single wiring for every invocation path so the gating can't drift.
-func expandSkillInvocation(ctx context.Context, engine *permissions.Engine, workspace string, disableShell, trusted bool, allowedTools []string, prompt string) string {
+func expandSkillInvocation(ctx context.Context, engine *permissions.Engine, workspace string, disableShell, trusted bool, allowedTools []string, prompt string, baseline *repositoryBaseline) string {
 	// When skill shell is disabled the grants are skipped too: they exist only to
 	// pre-approve shell, so a repo the user doesn't trust can't escalate either way.
 	if !disableShell && trusted {
 		engine.AddSkillAllowedTools(allowedTools)
 	}
-	return renderShellInjections(ctx, workspace, prompt, newShellInjectionGate(engine, workspace, disableShell, trusted))
+	return renderShellInjections(ctx, workspace, prompt, newShellInjectionGate(engine, workspace, disableShell, trusted, baseline))
 }
 
 // declaresShellInjections reports whether a body contains dynamic-context

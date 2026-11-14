@@ -29,9 +29,11 @@ type Session struct {
 	UsageVersion int            `json:"usage_version,omitempty"`
 	usageRecords []SessionUsage `json:"-"`
 	// decisions and instructions are what the file's decision and instructions lines recorded.
-	decisions      map[string]serverapi.ToolDecision
-	instructions   map[string]string
-	displayHistory []displayHistoryMessage
+	decisions    map[string]serverapi.ToolDecision
+	instructions map[string]string
+	// repositoryBaseline is what its last repository_baseline line recorded, when it has one.
+	repositoryBaseline *SessionRepositoryBaseline
+	displayHistory     []displayHistoryMessage
 
 	Id       string `json:"id"`
 	Name     string `json:"name,omitempty"`      // user-assigned label via /rename
@@ -96,7 +98,7 @@ type SessionGoal struct {
 // SessionMessage is a single message entry in the session JSONL file.
 type SessionMessage struct {
 	Usage           *SessionUsage              `json:"usage,omitempty"`
-	Type            string                     `json:"type"` // "session", "message", "compaction", "skill_activation", "retained_context", "decision", "instructions", "usage", "turn", "recap"
+	Type            string                     `json:"type"` // "session", "message", "compaction", "skill_activation", "retained_context", "decision", "instructions", "repository_baseline", "usage", "turn", "recap"
 	Session         *Session                   `json:"session,omitempty"`
 	Message         *parallelworks.ChatMessage `json:"message,omitempty"`
 	Compaction      *SessionCompaction         `json:"compaction,omitempty"`
@@ -104,6 +106,8 @@ type SessionMessage struct {
 	Retained        *SessionRetained           `json:"retained,omitempty"`
 	Decision        *serverapi.ToolDecision    `json:"decision,omitempty"`
 	Instructions    *SessionInstructions       `json:"instructions,omitempty"`
+	// RepositoryBaseline is what the workspace's repository names for git to run, as the session last accepted it.
+	RepositoryBaseline *SessionRepositoryBaseline `json:"repositoryBaseline,omitempty"`
 	// TurnEnd is the line of the turn this message ended.
 	TurnEnd *serverapi.TurnEnd `json:"turnEnd,omitempty"`
 	// Recap is the session recap written after this message.
@@ -191,6 +195,20 @@ func appendRecap(sessionId, text string) error {
 type SessionInstructions struct {
 	Workspace string `json:"workspace"`
 	Text      string `json:"text"`
+}
+
+// SessionRepositoryBaseline is what the workspace's repository named for git to run when the session first ran a command, with what it accepted since.
+type SessionRepositoryBaseline struct {
+	Programs []repositoryProgram `json:"programs"`
+}
+
+// AppendRepositoryBaseline records the whole baseline; the last line wins.
+func AppendRepositoryBaseline(sessionId string, programs []repositoryProgram) error {
+	path, err := sessionFilePath(sessionId)
+	if err != nil {
+		return err
+	}
+	return appendJSONL(path, SessionMessage{Type: "repository_baseline", RepositoryBaseline: &SessionRepositoryBaseline{Programs: programs}, Timestamp: time.Now()})
 }
 
 // AppendInstructions records the AGENTS.md files a session read, so a resume keeps that copy.
@@ -917,6 +935,7 @@ func readSessionEntries(sessionId string, compacted *compactionLog) (*Session, [
 	var activations []SessionSkillActivation
 	var decisions map[string]serverapi.ToolDecision
 	var instructions map[string]string
+	var repositoryBaseline *SessionRepositoryBaseline
 	hasContent := false
 	// A segment opens with its compaction's summary and copies of what it kept, which the span before shows.
 	// A marker older than Kept leaves the count to infer.
@@ -1052,6 +1071,10 @@ func readSessionEntries(sessionId string, compacted *compactionLog) (*Session, [
 					instructions[in.Workspace] = in.Text
 				}
 			}
+		case "repository_baseline":
+			if entry.RepositoryBaseline != nil {
+				repositoryBaseline = entry.RepositoryBaseline
+			}
 		}
 	}
 	if compacted != nil {
@@ -1074,7 +1097,7 @@ func readSessionEntries(sessionId string, compacted *compactionLog) (*Session, [
 	}
 
 	session.usageRecords = usageRecords
-	session.decisions, session.instructions = decisions, instructions
+	session.decisions, session.instructions, session.repositoryBaseline = decisions, instructions, repositoryBaseline
 	session.displayHistory = displayHistoryFromEntries(messages)
 	return session, messages, activations, hasContent, nil
 }

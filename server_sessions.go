@@ -301,6 +301,13 @@ func forkSavedSession(id, prompt string) (*Session, error) {
 			return nil, err
 		}
 	}
+	// Taken afresh, it would accept what the copied history may have unpacked over the repository.
+	if baseline := session.repositoryBaseline; baseline != nil {
+		if err := AppendRepositoryBaseline(fork.Id, baseline.Programs); err != nil {
+			discardForkedSession(fork.Id)
+			return nil, err
+		}
+	}
 	if session.PlanPath != "" {
 		fork.PlanPath, err = copyForkPlan(session.PlanPath, fork.Id)
 		if err != nil {

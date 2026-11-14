@@ -771,7 +771,7 @@ func TestRenderShellInjections(t *testing.T) {
 	ws := t.TempDir()
 	// A bypass-mode engine approves everything, isolating the placeholder
 	// parsing under test from the permission gating (tested separately).
-	gate := newShellInjectionGate(permissions.NewEngine(permissions.ModeBypass, nil), ws, false, true)
+	gate := newShellInjectionGate(permissions.NewEngine(permissions.ModeBypass, nil), ws, false, true, nil)
 
 	t.Run("inline", func(t *testing.T) {
 		got := renderShellInjections(ctx, ws, "Diff:\n!`echo hi`\ndone", gate)
@@ -807,14 +807,14 @@ func TestRenderShellInjections(t *testing.T) {
 		}
 	})
 	t.Run("disabled-by-policy", func(t *testing.T) {
-		disabled := newShellInjectionGate(permissions.NewEngine(permissions.ModeBypass, nil), ws, true, true)
+		disabled := newShellInjectionGate(permissions.NewEngine(permissions.ModeBypass, nil), ws, true, true, nil)
 		got := renderShellInjections(ctx, ws, "x !`echo hi` y", disabled)
 		if !strings.Contains(got, shellDisabledNotice) || strings.Contains(got, "hi") {
 			t.Errorf("expected policy notice, got %q", got)
 		}
 	})
 	t.Run("untrusted-project-skill", func(t *testing.T) {
-		untrusted := newShellInjectionGate(permissions.NewEngine(permissions.ModeBypass, nil), ws, false, false)
+		untrusted := newShellInjectionGate(permissions.NewEngine(permissions.ModeBypass, nil), ws, false, false, nil)
 		got := renderShellInjections(ctx, ws, "x !`echo hi` y", untrusted)
 		if !strings.Contains(got, "not trusted") || strings.Contains(got, "hi") {
 			t.Errorf("untrusted project skill executed shell: %q", got)
@@ -822,7 +822,7 @@ func TestRenderShellInjections(t *testing.T) {
 	})
 	t.Run("destructive-command-still-needs-normal-validation", func(t *testing.T) {
 		engine := permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"Bash(rm:*)"}))
-		got := renderShellInjections(ctx, ws, "!`rm -rf ./does-not-exist`", newShellInjectionGate(engine, ws, false, true))
+		got := renderShellInjections(ctx, ws, "!`rm -rf ./does-not-exist`", newShellInjectionGate(engine, ws, false, true, nil))
 		if !strings.Contains(got, "requires confirmation") {
 			t.Errorf("destructive dynamic command bypassed normal validation: %q", got)
 		}
@@ -851,7 +851,7 @@ func TestShellInjectionGateModes(t *testing.T) {
 
 	run := func(mode permissions.Mode, allowed []string) string {
 		engine := permissions.NewEngine(mode, permissions.NewAllowlist(allowed))
-		return renderShellInjections(ctx, ws, body, newShellInjectionGate(engine, ws, false, true))
+		return renderShellInjections(ctx, ws, body, newShellInjectionGate(engine, ws, false, true, nil))
 	}
 
 	t.Run("read-only-honors-explicit-user-rule", func(t *testing.T) {
@@ -870,14 +870,14 @@ func TestShellInjectionGateModes(t *testing.T) {
 		})
 		t.Run(mode.String()+"-skips-mutating", func(t *testing.T) {
 			engine := permissions.NewEngine(mode, nil)
-			got := renderShellInjections(ctx, ws, "out: !`rm -rf build`", newShellInjectionGate(engine, ws, false, true))
+			got := renderShellInjections(ctx, ws, "out: !`rm -rf build`", newShellInjectionGate(engine, ws, false, true, nil))
 			if !strings.Contains(got, "skipped") {
 				t.Errorf("%s executed a mutating shell placeholder: %q", mode, got)
 			}
 		})
 		t.Run(mode.String()+"-skips-unrecognized", func(t *testing.T) {
 			engine := permissions.NewEngine(mode, nil)
-			got := renderShellInjections(ctx, ws, "out: !`./deploy.sh`", newShellInjectionGate(engine, ws, false, true))
+			got := renderShellInjections(ctx, ws, "out: !`./deploy.sh`", newShellInjectionGate(engine, ws, false, true, nil))
 			if !strings.Contains(got, shellNotAllowedNotice) {
 				t.Errorf("%s ran a placeholder that would have needed a prompt: %q", mode, got)
 			}
@@ -896,14 +896,14 @@ func TestShellInjectionGateModes(t *testing.T) {
 	t.Run("skill-grant-runs", func(t *testing.T) {
 		engine := permissions.NewEngine(permissions.ModeAcceptEdits, nil)
 		engine.AddSkillAllowedTools([]string{"Bash(echo:*)"})
-		got := renderShellInjections(ctx, ws, body, newShellInjectionGate(engine, ws, false, true))
+		got := renderShellInjections(ctx, ws, body, newShellInjectionGate(engine, ws, false, true, nil))
 		if got != "out: hi" {
 			t.Errorf("skill-granted command should run: %q", got)
 		}
 	})
 	t.Run("accept-edits-skips-config-writes", func(t *testing.T) {
 		engine := permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"Bash(echo:*)"}))
-		got := renderShellInjections(ctx, ws, "out: !`echo x > .agents/settings.local.json`", newShellInjectionGate(engine, ws, false, true))
+		got := renderShellInjections(ctx, ws, "out: !`echo x > .agents/settings.local.json`", newShellInjectionGate(engine, ws, false, true, nil))
 		if !strings.Contains(got, protectedConfigReason) {
 			t.Errorf("an allowlisted placeholder wrote a config file: %q", got)
 		}

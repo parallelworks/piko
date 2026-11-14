@@ -301,7 +301,7 @@ func TestSkillShellSkipsGitOnAnUnprotectedRepository(t *testing.T) {
 		t.Skip("reads commands as bash")
 	}
 	ws := plantedWorkspace(t)
-	verdict, reason := checkShellCommand(permissions.NewEngine(permissions.ModeAcceptEdits, nil), "cd bare && git status", ws, false, permissions.ModeAcceptEdits, false)
+	verdict, reason := checkShellCommand(permissions.NewEngine(permissions.ModeAcceptEdits, nil), "cd bare && git status", ws, false, permissions.ModeAcceptEdits, false, nil)
 	if verdict != shellConfig || !strings.HasPrefix(reason, unprotectedRepositoryReason) {
 		t.Errorf("verdict %v, %q, want the unprotected repository refused", verdict, reason)
 	}

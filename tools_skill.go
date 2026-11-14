@@ -22,6 +22,7 @@ type SkillTool struct {
 	effort       func() string
 	runFork      func(context.Context, Skill, string, bool) (string, error)
 	applyEffort  func(Skill, bool)
+	baseline     func() *repositoryBaseline
 }
 
 func (t *SkillTool) sessionEffort() string {
@@ -103,7 +104,7 @@ func (t *SkillTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessage) 
 	if !t.runtime.CanActivate(s.Name) {
 		return TextResult(fmt.Sprintf("Error: active skill limit (%d) reached; ask the user to clear the session or disable an active skill before activating %q", maxActiveSkillPrompts, s.Name)), nil
 	}
-	prompt, activated := prepareSkillInvocation(ctx, t.engine, t.workspace, t.disableShell, t.runtime, s, skillArgs, "")
+	prompt, activated := prepareSkillInvocation(ctx, t.engine, t.workspace, t.disableShell, t.runtime, s, skillArgs, "", baselineOf(t.baseline))
 	if !activated && !t.runtime.IsActive(s.Name) {
 		return TextResult(fmt.Sprintf("Error: active skill limit (%d) reached; ask the user to clear the session or disable an active skill before activating %q", maxActiveSkillPrompts, s.Name)), nil
 	}

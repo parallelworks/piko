@@ -25,6 +25,8 @@ type BashTool struct {
 	workspace string
 	engine    *permissions.Engine
 	hooks     *hooks.Engine
+	// baseline is the session's baseline of what the workspace's repository names for git to run; nil in tests that don't check it.
+	baseline func() *repositoryBaseline
 	// ConfirmDangerous is called for destructive or out-of-workspace commands; nil means fail closed.
 	ConfirmDangerous ConfirmFunc
 	review           *autoReviewer
@@ -179,10 +181,17 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	skipValidation := args.DangerouslyDisableSandbox != nil && *args.DangerouslyDisableSandbox && mode == permissions.ModeBypass && !t.engine.RemoteTurn()
 	// A child of a bypass session still validates in its own mode, so its refusals stand, but it asks no one.
 	bypass := mode == permissions.ModeBypass || t.engine.SessionBypass()
+	// make or a script runs git too, so every command is checked, whatever it names; a local bypass is the user's standing yes, as for the repository guard.
+	baseline := baselineOf(t.baseline)
+	baselineReason, baselineCurrent := "", []repositoryProgram(nil)
+	if t.engine.Mode() != permissions.ModeBypass || t.engine.RemoteTurn() {
+		baselineReason, baselineCurrent = baseline.check(t.workspace)
+	}
 
 	// At most one confirmation: destructive/out-of-workspace from the classifier, or from the engine (every non-allowlisted shell command in accept-edits, and a command read-only or plan mode can't recognize as read-only).
 	needConfirm := false
 	reason := ""
+	configReason := ""
 	if !skipValidation {
 		validation := permissions.ValidateBashCommandInDir(args.Command, mode, workspace, workdir)
 		if validation.Blocked {
@@ -191,7 +200,7 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		}
 
 		destructive := validation.Risk == permissions.BashRiskDestructive && !bypass
-		configReason, repositoryReason := "", ""
+		repositoryReason := ""
 		if !destructive {
 			configReason = protectedConfigWrite(t.engine, validation, args.Command, t.workspace, workdir)
 		}
@@ -225,6 +234,10 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 			if d := t.engine.Decide("Bash", rawArgs); d.NeedsConfirm {
 				needConfirm, reason = true, d.Reason
 			}
+		}
+		// Ahead of any allow rule, and named beside another reason, so an answer to the prompt answers it too.
+		if baselineReason != "" {
+			needConfirm, reason = true, strings.TrimPrefix(reason+"; "+baselineReason, "; ")
 		}
 		if needConfirm && args.Workdir != "" {
 			reason += fmt.Sprintf(" (workdir: %s)", workdir)
@@ -278,6 +291,14 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		if rej := refusal(t.ConfirmDangerous(ctx, "Bash", args.Command, reason), args.Command, reason); rej != nil {
 			return "", rej
 		}
+	}
+
+	// The prompt named them, and whoever answered it said yes.
+	if baselineReason != "" {
+		baseline.adopt(baselineCurrent)
+	}
+	if strings.HasPrefix(configReason, gitProgramConfigReason) {
+		baseline.expect(gitConfigPrograms(args.Command, workdir))
 	}
 
 	// The user's standing yes, or an approved prompt that named the programs a repository's config or hooks hold, lets them run.

@@ -343,7 +343,7 @@ func TestBashAsksBeforeClearingTheSwitchOff(t *testing.T) {
 		t.Errorf("the allowed script asked %q and ran %v", reasons, got)
 	}
 
-	gate := newShellInjectionGate(permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"Bash(env:*)"})), ws, false, true)
+	gate := newShellInjectionGate(permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"Bash(env:*)"})), ws, false, true, nil)
 	if ok, notice := gate("env -u GIT_CONFIG_COUNT ./run.sh"); ok || !strings.Contains(notice, gitSwitchOffDroppedReason) {
 		t.Errorf("gate = %v, %q; want it skipped, naming the switch-off", ok, notice)
 	}

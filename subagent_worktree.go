@@ -67,6 +67,10 @@ func (a *Agent) addIsolationWorktree(ctx context.Context, taskID string) (subage
 		}
 		return subagentWorktree{dir: wt.Root, workspace: wt.Dir, hook: true}, nil
 	}
+	// git worktree add runs the repository's hooks and the programs its config names.
+	if reason := a.unacceptedRepositoryChange(a.cwd()); reason != "" {
+		return subagentWorktree{}, fmt.Errorf("adding a worktree %s", reason)
+	}
 	return addSubagentWorktree(ctx, a.cwd(), LoadSettings(a.cwd()).WorktreeBaseRef())
 }
 

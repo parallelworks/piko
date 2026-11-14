@@ -141,8 +141,10 @@ type ToolRegistryConfig struct {
 	ApprovedWriteDirs *approvedDirectories
 	// SessionFiles reports files the session itself owns, which any origin may
 	// read without a prompt.
-	SessionFiles  func(path string) bool
-	SpawnSubagent SpawnSubagentFunc
+	SessionFiles func(path string) bool
+	// RepositoryBaseline is the session's baseline of what the workspace's repository names for git to run.
+	RepositoryBaseline func() *repositoryBaseline
+	SpawnSubagent      SpawnSubagentFunc
 	// ApplySkillEffort sets an inline skill's effort for the rest of the turn.
 	ApplySkillEffort func(Skill, bool)
 	// RunForkedSkill runs a context: fork skill as a fresh subagent.
@@ -200,6 +202,7 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 	r.access = &workspaceAccess{engine: cfg.Engine, confirm: cfg.ConfirmDangerous, review: r.review, read: readDirs, write: writeDirs, sessionFiles: cfg.SessionFiles, isolation: cfg.Isolation}
 	r.register(&BashTool{
 		workspace:        cfg.Workspace,
+		baseline:         cfg.RepositoryBaseline,
 		engine:           cfg.Engine,
 		ConfirmDangerous: cfg.ConfirmDangerous,
 		review:           r.review,
@@ -261,6 +264,7 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 			effort:       cfg.Effort,
 			runFork:      cfg.RunForkedSkill,
 			applyEffort:  cfg.ApplySkillEffort,
+			baseline:     cfg.RepositoryBaseline,
 		})
 	}
 	if !cfg.DisableTask {

@@ -222,7 +222,7 @@ func TestForkedSkillTakesItsArgumentsFromTheTurnPrompt(t *testing.T) {
 func TestForkedSkillShellUsesItsAllowedTools(t *testing.T) {
 	agent, _ := newRecordingAgent(t, nil)
 	s := Skill{Name: "status", Body: "State: !`echo forked-state`", Fork: true, Source: SkillSourceUser, AllowedTools: []string{"Bash(echo:*)"}}
-	req, err := forkSkillRequest(t.Context(), agent.engine, agent.workspace, false, true, agent.agentDefs, s, "", true)
+	req, err := forkSkillRequest(t.Context(), agent.engine, agent.workspace, false, true, agent.agentDefs, s, "", true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

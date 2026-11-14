@@ -82,7 +82,7 @@ func (a *Agent) refreshPreloadedSkills(ctx context.Context, name string) []strin
 			skipped = append(skipped, entry.name)
 			continue
 		}
-		entry.prompt = skillPreloadPrompt(ctx, a.engine, a.cwd(), a.disableSkillShell, a.skillRuntime, skill, remote, ceiling)
+		entry.prompt = skillPreloadPrompt(ctx, a.engine, a.cwd(), a.disableSkillShell, a.skillRuntime, skill, remote, ceiling, a.repositoryBaseline())
 	}
 	a.promptSuffixMu.Lock()
 	a.preloadedSkills = preloads

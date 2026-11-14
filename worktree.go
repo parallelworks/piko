@@ -360,6 +360,10 @@ func (a *Agent) gitWorktree(ctx context.Context, name string) (*activeWorktree, 
 		wt.Dir = worktreeChildDir(ctx, a.workspace, dir)
 		return wt, true, nil
 	}
+	// The fetch and git worktree add below run the repository's hooks and the programs its config names.
+	if reason := a.unacceptedRepositoryChange(a.workspace); reason != "" {
+		return nil, false, fmt.Errorf("adding a worktree %s. A Bash command asks about it; once that is approved, try again", reason)
+	}
 	base, err := worktreeBase(ctx, a.workspace, baseRef, true)
 	if err != nil {
 		return nil, false, err
@@ -648,6 +652,12 @@ func (a *Agent) exitWorktreeLocked(ctx context.Context, action string, discard b
 	}
 	if n := a.shellTasks.Running(); n > 0 {
 		return worktreeExit{fmt.Sprintf("Error: %d background command(s) are still running. Stop them with KillShell before removing the worktree they may be using.", n), serverapi.WorktreeBusy}, nil
+	}
+	// git branch -D runs the repository's reference-transaction hook.
+	if expectedRoot == "" && !wt.Hook {
+		if reason := a.unacceptedRepositoryChange(a.workspace); reason != "" {
+			return worktreeExit{"Error: removing the worktree " + reason + ". A Bash command asks about it; once that is approved, try again, or use action \"keep\".", serverapi.WorktreeRefused}, nil
+		}
 	}
 	if !discard {
 		if wt.Hook {

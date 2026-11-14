@@ -1410,7 +1410,7 @@ func (ls *liveSession) refuseRemoteShell(ctx context.Context, command string) (p
 	if _, ok := ls.agent.Tools().lookup("Bash"); !ok || ls.agent.NoToolsMode() {
 		return nil, shellRefused("this session has no Bash tool")
 	}
-	verdict, reason := checkShellCommand(ls.agent.engine, command, ls.agent.workspace, true, ceiling, true)
+	verdict, reason := checkShellCommand(ls.agent.engine, command, ls.agent.workspace, true, ceiling, true, ls.agent.repositoryBaseline())
 	switch verdict {
 	case shellAllowed, shellApproved:
 	default:

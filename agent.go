@@ -309,9 +309,13 @@ type Agent struct {
 	instructionSnapshots map[string]string
 	instructionsRecorded map[string]bool
 	instructionsMu       sync.Mutex
-	notesMu              sync.Mutex     // guards pendingNotes, pendingCommandRecords and send now
-	sendNowCuts          map[int]func() // cut the waits in progress on a reply or on calls that can move to the background
-	sendNowSeq           int
+	// repoBaseline is what the workspace's repository named for git to run when the session first ran a command; subagents use the root's.
+	repoBaseline *repositoryBaseline
+	// detachedCalls counts the root's tool calls send now left running, which could change the workspace's repository while a `!` runs.
+	detachedCalls atomic.Int64
+	notesMu       sync.Mutex     // guards pendingNotes, pendingCommandRecords and send now
+	sendNowCuts   map[int]func() // cut the waits in progress on a reply or on calls that can move to the background
+	sendNowSeq    int
 	// sendNowAsked holds a send now until its direction reaches the model or is taken back, so one asked for between cuts isn't lost.
 	sendNowAsked bool
 	// pendingNotes holds direction sent to this agent mid-turn, injected as user
@@ -542,42 +546,44 @@ func NewAgent(cfg AgentConfig) *Agent {
 		}
 	}
 
+	a.repoBaseline = &repositoryBaseline{record: a.recordRepositoryBaseline}
 	approvePlan, savePlan := a.planToolHooks()
 	a.tools = NewToolRegistry(ToolRegistryConfig{
-		Workspace:         cfg.Workspace,
-		Engine:            a.engine,
-		ConfirmDangerous:  cfg.ConfirmDangerous,
-		AutoReview:        a.autoReview,
-		RecordDecision:    a.recordDecision,
-		AskUser:           a.recordingAskUser(cfg.AskUser),
-		ApprovePlan:       approvePlan,
-		SavePlan:          savePlan,
-		Skills:            cfg.Skills,
-		SkillRuntime:      skillRuntime,
-		DisableSkillShell: cfg.DisableSkillShell,
-		Effort:            a.Effort,
-		AddDirs:           cfg.AddDirs,
-		Notebook:          cfg.Notebook,
-		Client:            a.currentClient,
-		ApprovedReadDirs:  a.approvedReadDirs,
-		ApprovedWriteDirs: a.approvedWriteDirs,
-		SessionFiles:      a.ownsSavedPaste,
-		DisableTask:       a.disableTask,
-		ChildrenNestable:  a.childrenCanNest(),
-		AgentTypes:        agentDefs,
-		OnlyTools:         cfg.OnlyTools,
-		DenyTools:         cfg.DenyTools,
-		SendToMain:        a.sendToMain,
-		Subagent:          a.depth > 0,
-		ShellTasks:        a.shellTasks,
-		MainShellTasks:    a.mainShellTasks,
-		Detach:            a.detachFunc(),
-		Checkpoints:       a.checkpoints,
-		Schedules:         a.schedules,
-		Goals:             a.goalTools(),
-		Archive:           a.archiveTools(),
-		Worktrees:         a.worktreeTools(),
-		Isolation:         a.isolation(),
+		Workspace:          cfg.Workspace,
+		Engine:             a.engine,
+		ConfirmDangerous:   cfg.ConfirmDangerous,
+		AutoReview:         a.autoReview,
+		RecordDecision:     a.recordDecision,
+		AskUser:            a.recordingAskUser(cfg.AskUser),
+		ApprovePlan:        approvePlan,
+		SavePlan:           savePlan,
+		Skills:             cfg.Skills,
+		SkillRuntime:       skillRuntime,
+		DisableSkillShell:  cfg.DisableSkillShell,
+		Effort:             a.Effort,
+		AddDirs:            cfg.AddDirs,
+		Notebook:           cfg.Notebook,
+		Client:             a.currentClient,
+		ApprovedReadDirs:   a.approvedReadDirs,
+		ApprovedWriteDirs:  a.approvedWriteDirs,
+		SessionFiles:       a.ownsSavedPaste,
+		RepositoryBaseline: a.repositoryBaseline,
+		DisableTask:        a.disableTask,
+		ChildrenNestable:   a.childrenCanNest(),
+		AgentTypes:         agentDefs,
+		OnlyTools:          cfg.OnlyTools,
+		DenyTools:          cfg.DenyTools,
+		SendToMain:         a.sendToMain,
+		Subagent:           a.depth > 0,
+		ShellTasks:         a.shellTasks,
+		MainShellTasks:     a.mainShellTasks,
+		Detach:             a.detachFunc(),
+		Checkpoints:        a.checkpoints,
+		Schedules:          a.schedules,
+		Goals:              a.goalTools(),
+		Archive:            a.archiveTools(),
+		Worktrees:          a.worktreeTools(),
+		Isolation:          a.isolation(),
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
 			return a.runSubagent(ctx, req)
 		},
@@ -3976,41 +3982,42 @@ func (a *Agent) rebuildTools() {
 	defer a.mcpMu.Unlock()
 	approvePlan, savePlan := a.planToolHooks()
 	a.tools = NewToolRegistry(ToolRegistryConfig{
-		Workspace:         a.cwd(),
-		Engine:            a.engine,
-		ConfirmDangerous:  a.confirm,
-		AutoReview:        a.autoReview,
-		RecordDecision:    a.recordDecision,
-		AskUser:           a.recordingAskUser(a.askUser),
-		ApprovePlan:       approvePlan,
-		SavePlan:          savePlan,
-		Skills:            skills,
-		SkillRuntime:      a.skillRuntime,
-		DisableSkillShell: a.disableSkillShell,
-		Effort:            a.Effort,
-		ExtraTools:        extra,
-		AddDirs:           a.AddedDirs(),
-		Notebook:          a.notebook,
-		Client:            a.currentClient,
-		ApprovedReadDirs:  a.approvedReadDirs,
-		ApprovedWriteDirs: a.approvedWriteDirs,
-		SessionFiles:      a.ownsSavedPaste,
-		DisableTask:       a.taskDisabled(),
-		ChildrenNestable:  a.childrenCanNest(),
-		AgentTypes:        a.agentDefsSnapshot(),
-		OnlyTools:         a.onlyTools,
-		DenyTools:         a.denyTools,
-		SendToMain:        a.sendToMain,
-		Subagent:          a.depth > 0,
-		ShellTasks:        a.shellTasks,
-		MainShellTasks:    a.mainShellTasks,
-		Detach:            a.detachFunc(),
-		Checkpoints:       a.checkpoints,
-		Schedules:         a.schedules,
-		Goals:             a.goalTools(),
-		Archive:           a.archiveTools(),
-		Worktrees:         a.worktreeTools(),
-		Isolation:         a.isolation(),
+		Workspace:          a.cwd(),
+		Engine:             a.engine,
+		ConfirmDangerous:   a.confirm,
+		AutoReview:         a.autoReview,
+		RecordDecision:     a.recordDecision,
+		AskUser:            a.recordingAskUser(a.askUser),
+		ApprovePlan:        approvePlan,
+		SavePlan:           savePlan,
+		Skills:             skills,
+		SkillRuntime:       a.skillRuntime,
+		DisableSkillShell:  a.disableSkillShell,
+		Effort:             a.Effort,
+		ExtraTools:         extra,
+		AddDirs:            a.AddedDirs(),
+		Notebook:           a.notebook,
+		Client:             a.currentClient,
+		ApprovedReadDirs:   a.approvedReadDirs,
+		ApprovedWriteDirs:  a.approvedWriteDirs,
+		SessionFiles:       a.ownsSavedPaste,
+		RepositoryBaseline: a.repositoryBaseline,
+		DisableTask:        a.taskDisabled(),
+		ChildrenNestable:   a.childrenCanNest(),
+		AgentTypes:         a.agentDefsSnapshot(),
+		OnlyTools:          a.onlyTools,
+		DenyTools:          a.denyTools,
+		SendToMain:         a.sendToMain,
+		Subagent:           a.depth > 0,
+		ShellTasks:         a.shellTasks,
+		MainShellTasks:     a.mainShellTasks,
+		Detach:             a.detachFunc(),
+		Checkpoints:        a.checkpoints,
+		Schedules:          a.schedules,
+		Goals:              a.goalTools(),
+		Archive:            a.archiveTools(),
+		Worktrees:          a.worktreeTools(),
+		Isolation:          a.isolation(),
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
 			return a.runSubagent(ctx, req)
 		},
@@ -5250,6 +5257,7 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 	a.switchSession(session.Id)
 	a.restoreDecisions(session)
 	a.restoreProjectInstructions(session)
+	a.restoreRepositoryBaseline(session)
 	// Ahead of the header and the children: a header save would drop the record, and a child revives where the session works.
 	a.restoreWorktree(ctx, session.Worktree)
 	// Restart the adopted session's retention clock: nothing else writes the
@@ -5526,7 +5534,9 @@ func userShell() string {
 
 // shortcutRun is how a `!` command runs: by, when set, ends both the wait for the run ahead and the command; stopped notes a run its time cut off; after sees the output before it is recorded.
 type shortcutRun struct {
-	shell   string
+	shell string
+	// owner is set for a `!` the session's owner typed, whose changes to the workspace's repository are theirs.
+	owner   bool
 	limit   time.Duration
 	by      time.Time
 	stopped string
@@ -5537,11 +5547,20 @@ type shortcutRun struct {
 
 // terminalShortcut is a `!` typed in client's terminal, which skips the permission engine: typing it is the approval.
 func terminalShortcut(client string) shortcutRun {
-	return shortcutRun{shell: userShell(), limit: shellShortcutTimeout, client: client}
+	return shortcutRun{shell: userShell(), limit: shellShortcutTimeout, client: client, owner: true}
 }
 
 // minShortcutTime is the least a run with a deadline starts with; one left less gives up instead.
 const minShortcutTime = time.Second
+
+// agentWorkRunning reports a background command, subagent or tool call send now detached of the session still running, which could change the workspace's repository while a `!` runs.
+func (a *Agent) agentWorkRunning() bool {
+	root := a.subagentRoot()
+	root.subagentsMu.Lock()
+	runs := len(root.backgroundRuns)
+	root.subagentsMu.Unlock()
+	return runs > 0 || root.detachedCalls.Load() > 0 || root.shellTasks != nil && root.shellTasks.Running() > 0
+}
 
 const shortcutMovedNote = "Command was moved to the background by the user with ID: %[1]s. Read its output with BashOutput (bash_id %[1]s); you will be notified when it exits."
 
@@ -5615,10 +5634,19 @@ func (a *Agent) runShortcut(ctx context.Context, command string, run shortcutRun
 	}
 	runCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
+	// What agent work running beside it changes isn't the user's.
+	owned := run.owner && !a.agentWorkRunning()
+	var before []repositoryProgram
+	if owned {
+		_, before = a.repositoryBaseline().check(a.cwd())
+	}
 	task := a.shellTasks.newTask(command, "")
 	moved, stopMoving := a.shortcutMover(run.client)
 	output, cause, err := a.shellTasks.foreground(runCtx, task, a.cwd(), run.shell, nil, foregroundHooks{byUser: moved, watch: run.watch})
 	stopMoving()
+	if owned && !a.agentWorkRunning() {
+		a.repositoryBaseline().adoptMade(a.cwd(), before)
+	}
 	if err != nil {
 		return shortcutResult{output: output}, fmt.Errorf("%w: %w", errSessionClosed, err)
 	}
@@ -6144,7 +6172,7 @@ func (a *Agent) ResolveScheduledPrompt(ctx context.Context, name, args, original
 		return a.stageForkedSkill(s, args, false)
 	}
 	a.applySkillEffort(s, a.skillRuntime.IsTrusted(s))
-	prompt, activated := prepareSkillInvocation(ctx, a.engine, a.cwd(), a.disableSkillShell, a.skillRuntime, s, args, "")
+	prompt, activated := prepareSkillInvocation(ctx, a.engine, a.cwd(), a.disableSkillShell, a.skillRuntime, s, args, "", a.repositoryBaseline())
 	if !activated && prompt == "" {
 		return original
 	}
@@ -6189,7 +6217,7 @@ func (a *Agent) ResolveSkill(ctx context.Context, name, args string) (string, bo
 		return a.stageForkedSkill(s, skillArgs, true), true
 	}
 	a.applySkillEffort(s, a.skillRuntime.IsTrusted(s))
-	prompt, _ := prepareSkillInvocation(ctx, a.engine, a.cwd(), a.disableSkillShell, a.skillRuntime, s, skillArgs, slashInvocationText(s.Name, args))
+	prompt, _ := prepareSkillInvocation(ctx, a.engine, a.cwd(), a.disableSkillShell, a.skillRuntime, s, skillArgs, slashInvocationText(s.Name, args), a.repositoryBaseline())
 	return prompt, true
 }
 
@@ -6212,7 +6240,7 @@ func (a *Agent) ResolveCustomCommand(ctx context.Context, name, args string) (st
 	if args != "" && !fullArgsConsumed {
 		prompt += "\n\nARGUMENTS: " + args
 	}
-	prompt = expandSkillInvocation(ctx, a.engine, a.cwd(), a.disableSkillShell, trusted, cmd.AllowedTools, prompt)
+	prompt = expandSkillInvocation(ctx, a.engine, a.cwd(), a.disableSkillShell, trusted, cmd.AllowedTools, prompt, a.repositoryBaseline())
 	if !trusted && (len(cmd.AllowedTools) > 0 || declaresShellInjections(cmd.Body)) {
 		prompt = fmt.Sprintf("[Command %q (%s) is untrusted. Its prompt was loaded, but allowed-tools and dynamic shell execution are disabled. Run /skills trust %s to enable them.]\n\n%s", cmd.Name, cmd.Source, cmd.Name, prompt)
 	}
