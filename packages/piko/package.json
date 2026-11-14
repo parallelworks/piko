@@ -46,7 +46,7 @@
     "@arethetypeswrong/cli": "^0.18.5",
     "@parallelworks/i18n": "^0.3.0",
     "@parallelworks/problem": "^0.6.1",
-    "@parallelworks/ui": "^0.138.0",
+    "@parallelworks/ui": "^0.140.0",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@types/luxon": "^3.7.6",
