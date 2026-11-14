@@ -53,6 +53,10 @@ export {
   useStartSession,
 } from './startSession'
 export {
+  type PwCodePlatformDefaults,
+  usePlatformDefaults,
+} from './platformDefaults'
+export {
   chatHandoffStart,
   machineMenu,
   type PwCodeMachineChoice,
@@ -387,6 +391,13 @@ export {
   useCommandOutputs,
   usePwCodeComposer,
 } from './useComposer'
+export {
+  pasteCardText,
+  type PwCodePasteCards,
+  type PwCodePasteSend,
+  useComposerPastes,
+  usePasteCards,
+} from './useComposerPastes'
 export {
   claudeAccountChip,
   claudeOnMachine,

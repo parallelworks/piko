@@ -1,3 +1,4 @@
+import { isOrgModel } from '@parallelworks/ui/ai/headless'
 import { useMemo } from 'react'
 import { useFormatter } from 'use-intl'
 import type { Schemas } from './apiClient'
@@ -32,7 +33,7 @@ export function aiAllocations<
 /** An organization model, which the platform bills to an allocation; the
  *  gateway refuses one without it. */
 export function billsAllocation(model: string | null | undefined): boolean {
-  return model?.startsWith('org:') ?? false
+  return isOrgModel(model)
 }
 
 /** Why new usage cannot bill an allocation. */

@@ -447,6 +447,26 @@ const HOOKS = {
       strings.rollup.sentence(['searched 3 patterns', 'read 2 files']),
     ],
   ],
+  usePwCodeChatStrings: [
+    code => {
+      const words = code.usePwCodeChatStrings().paste
+      return card => code.pasteCardText(card, words)
+    },
+    text =>
+      [
+        [1, 999],
+        [120, 52_431],
+        [4000, 3_456_789],
+      ].map(([lines, bytes]) =>
+        text({
+          key: 'paste-1',
+          text: '',
+          lines,
+          bytes,
+          paste: { id: 3, placeholder: '[Pasted text #3]', lines, bytes },
+        })
+      ),
+  ],
   useCompactionNotice: [code => code.useCompactionNotice(), notice => notice],
   useRecapNotice: [
     code => code.useRecapNotice(),

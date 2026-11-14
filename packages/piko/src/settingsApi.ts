@@ -16,7 +16,9 @@ export interface PwCodeSessionSettingsOptions {
   effort?: string | undefined
   allocation: string | undefined
   claudeAccount?: string | undefined
-  /** Billed by a switch to a model the platform bills, while the session has had no allocation of its own. */
+  /** Billed by a switch to a model the platform bills, while the session has
+   *  had no allocation of its own: the host's selected one, such as its
+   *  chat's, or `usePlatformDefaults`'s. */
   nativeAllocation?: string | null | undefined
   locked: boolean
   live: boolean

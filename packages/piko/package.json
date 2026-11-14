@@ -36,7 +36,7 @@
   },
   "peerDependencies": {
     "@parallelworks/problem": ">=0.6.1 <1",
-    "@parallelworks/ui": ">=0.132.0 <1",
+    "@parallelworks/ui": ">=0.136.0 <1",
     "openapi-fetch": "^0.17.0",
     "react": "^19.0.0",
     "swr": "^2.0.0",

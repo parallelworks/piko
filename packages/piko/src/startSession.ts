@@ -269,10 +269,12 @@ export function useStartModel(
     handedOff,
   }: {
     machine: ClaudeMachine | undefined
+    /** The platform's models and the host's selected model and allocation,
+     *  such as its chat's; `usePlatformDefaults` gives all three to a host
+     *  without one. */
     platform: {
       /** The platform's models: undefined while they load, or when they failed to. */
       models: readonly { id: string }[] | undefined
-      /** The host's selected model and allocation. */
       model: string | null | undefined
       allocation: string | null | undefined
     }

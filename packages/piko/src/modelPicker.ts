@@ -170,6 +170,7 @@ export function useModelPicker(
     open: boolean
     model: BoundSetting
     allocation: BoundSetting
+    /** The host's list, such as its chat's, or `usePlatformDefaults`'s `list`. */
     platform: PwCodePlatformModelList
     /** The reader's username, whose own shared models name no one. */
     reader: string
