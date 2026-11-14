@@ -84,7 +84,27 @@ describe('historyToMessages', () => {
       item('user', { text: 'hello', fromMain: true }),
     ])
     expect(cmd?.pseudo).toBe('command-input')
-    expect(fromMain?.author?.username).toBe('main session')
+    expect(fromMain?.author).toMatchObject({
+      username: 'main session',
+      name: 'Main conversation',
+    })
+  })
+
+  it('names the main conversation as the author in the reader’s words', () => {
+    const [fromMain] = historyToMessages(
+      [item('user', { text: 'hello', fromMain: true })],
+      {
+        words: {
+          goalDetail: () => null,
+          turnEnd: () => '',
+          planAnswer: path => path,
+          deliveryLine: () => '',
+          allowDirectory: d => d.path,
+          mainConversation: 'Conversación principal',
+        },
+      }
+    )
+    expect(fromMain?.author?.name).toBe('Conversación principal')
   })
 
   it('draws a recorded ! run as the command with its output, ahead of the reply', () => {
@@ -1810,6 +1830,7 @@ describe('approval mapping', () => {
       planAnswer: (path: string) => path,
       deliveryLine: () => '',
       allowDirectory: ({ path }: PwCodeAllowedDirectory) => `allow ${path}`,
+      mainConversation: 'Main',
     }
     const fetched = initialTranscript(
       { status: 'awaiting_approval', history: [], approvals: [req] },
@@ -2378,6 +2399,7 @@ describe('terminal parity', () => {
     deliveryLine: n =>
       `${n.interim ? 'message' : n.failed ? 'failed' : 'done'}: ${n.description}`,
     allowDirectory: d => `allow ${d.path}`,
+    mainConversation: 'Main',
   }
   const notice = (state: TranscriptState) =>
     [...state.messages, ...(state.streaming ? [state.streaming] : [])]
@@ -2714,6 +2736,7 @@ describe('what the transcript UI draws', () => {
     planAnswer: (path, opened) => (opened ? `Opened ${path}` : path),
     deliveryLine: n => `${n.failed ? 'failed' : 'done'}: ${n.description}`,
     allowDirectory: d => `allow ${d.path}`,
+    mainConversation: 'Main',
   }
   const png = { mime: 'image/png', data: 'AAAA' }
 

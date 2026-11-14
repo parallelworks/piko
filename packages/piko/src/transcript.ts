@@ -99,7 +99,15 @@ export type StreamEffect =
   | { type: 'state'; state: PwCodeSessionState }
   | { type: 'notice'; text: string; warn: boolean }
 
-const MAIN_SESSION_AUTHOR = { id: 'main', username: 'main session' }
+function mainConversationAuthor(
+  words: TranscriptWords | undefined
+): ChatMessage['author'] {
+  return {
+    id: 'main',
+    username: 'main session',
+    name: words?.mainConversation ?? 'Main conversation',
+  }
+}
 
 /** Where the host serves the full-size image a preview's ref names. */
 export type ImageUrl = (ref: string) => string
@@ -112,7 +120,7 @@ function synthId(prefix: string): string {
 
 function userMessage(
   text: string,
-  fromMain: boolean,
+  author: ChatMessage['author'],
   id?: string,
   pastes?: MessagePaste[] | null,
   images?: PwCodeImage[] | null,
@@ -125,7 +133,7 @@ function userMessage(
     role: 'user',
     content: text,
     ...(pseudo ? { pseudo } : {}),
-    ...(fromMain ? { author: MAIN_SESSION_AUTHOR } : {}),
+    ...(author ? { author } : {}),
     ...(pastes?.length ? { pastes } : {}),
     ...(attachments.length ? { attachments } : {}),
   }
@@ -409,7 +417,7 @@ export function historyToMessages(
     }
     flush(true)
     messages.push({
-      ...userMessage(command, false, `h-u-${index}`),
+      ...userMessage(command, undefined, `h-u-${index}`),
       commandAnswer: answer,
     })
   }
@@ -451,7 +459,7 @@ export function historyToMessages(
         messages.push(
           userMessage(
             item.text ?? '',
-            item.fromMain ?? false,
+            item.fromMain ? mainConversationAuthor(words) : undefined,
             `h-u-${index}`,
             item.pastes,
             item.images,
@@ -904,7 +912,7 @@ export function appendOwnMessage(
   pastes?: MessagePaste[],
   previews?: PwCodeImage[]
 ): TranscriptState {
-  const message = userMessage(text, false, id, pastes, previews)
+  const message = userMessage(text, undefined, id, pastes, previews)
   if (turnRunning(state)) {
     return { ...state, queued: [...state.queued, message] }
   }
@@ -965,7 +973,10 @@ export function appendSteeredMessage(
 ): TranscriptState {
   return {
     ...state,
-    steered: [...state.steered, userMessage(text, false, id, pastes, previews)],
+    steered: [
+      ...state.steered,
+      userMessage(text, undefined, id, pastes, previews),
+    ],
   }
 }
 
@@ -1290,6 +1301,8 @@ export interface TranscriptWords {
   deliveryLine: (notice: SubagentNotice) => string
   /** An approval's option that opens the directory it names for the session. */
   allowDirectory: (dir: PwCodeAllowedDirectory) => string
+  /** Who wrote a subagent's prompt: the conversation that started it. */
+  mainConversation: string
 }
 
 function deliveryLine(
@@ -1714,7 +1727,14 @@ function noteHandedOver(
       ? withSentPastesAndImages([...state.notes, note], ev, note.id, imageUrl)
       : [
           ...state.notes,
-          userMessage(text, false, undefined, ev.pastes, ev.images, imageUrl),
+          userMessage(
+            text,
+            undefined,
+            undefined,
+            ev.pastes,
+            ev.images,
+            imageUrl
+          ),
         ],
   }
 }
@@ -1911,7 +1931,7 @@ export function applyStreamEvent(
               ...next.messages,
               userMessage(
                 ev.content ?? '',
-                false,
+                undefined,
                 undefined,
                 ev.pastes,
                 ev.images,

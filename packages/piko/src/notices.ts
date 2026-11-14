@@ -118,6 +118,7 @@ export function useTranscriptWords(): TranscriptWords {
         subtree
           ? tTranscript('transcript.allowDirectoryTree', { path })
           : tTranscript('transcript.allowDirectoryOnly', { path }),
+      mainConversation: t('switcher.main'),
     }),
     [t, tTranscript, format]
   )
