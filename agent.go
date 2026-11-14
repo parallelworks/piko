@@ -2455,9 +2455,7 @@ func (a *Agent) executeToolCall(ctx context.Context, tc parallelworks.ToolCall) 
 	if err != nil {
 		return toolCallOutcome{text: fmt.Sprintf("Error: %s", err.Error()), isError: true}
 	}
-	if toolResult.pullRequest != "" {
-		a.recordPullRequest(toolResult.pullRequest)
-	}
+	a.recordPullRequest(toolResult.pullRequests...)
 	return toolCallOutcome{
 		text:            toolResult.Text,
 		images:          toolResult.Images,

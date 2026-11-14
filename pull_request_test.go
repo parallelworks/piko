@@ -5,6 +5,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,8 +14,9 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
-func TestOpenedPullRequest(t *testing.T) {
+func TestOpenedPullRequests(t *testing.T) {
 	const url = "https://github.com/parallelworks/core/pull/23375"
+	const next = "https://github.com/parallelworks/core/pull/23376"
 	const mr = "https://gitlab.com/parallelworks/core/-/merge_requests/12"
 	const selfManaged = "https://gitlab.example.com/hpc/solvers/mesh/-/merge_requests/7"
 	// GitLab's lines as git relays them, padded, with its own after.
@@ -22,6 +24,7 @@ func TestOpenedPullRequest(t *testing.T) {
 		return "remote: \nremote: View merge request for x:        \nremote:   " + mr + "        \nremote: \nTo gitlab.com:parallelworks/core.git\n * [new branch]      x -> x"
 	}
 	const offered = "STDERR:\nremote: \nremote: To create a merge request for x, visit:        \nremote:   https://gitlab.com/parallelworks/core/-/merge_requests/new?merge_request%5Bsource_branch%5D=x        \nremote: \nTo gitlab.com:parallelworks/core.git\n * [new branch]      x -> x"
+	// want is the linked URLs, one per line.
 	tests := []struct {
 		name, tool, command, output, want string
 	}{
@@ -29,6 +32,9 @@ func TestOpenedPullRequest(t *testing.T) {
 		{"gh pr new", "Bash", "gh pr new --fill", url, url},
 		{"repo flag before pr", "Bash", "gh -R parallelworks/core pr create --fill", url, url},
 		{"compound command takes the last URL", "Bash", "gh pr view 1 --json url -q .url && gh pr create", "https://github.com/parallelworks/core/pull/1\n" + url, url},
+		{"two creates", "Bash", "gh pr create --head a 2>&1 | tail -1\ngh pr create --head b 2>&1 | tail -1", url + "\n" + next + "\n", url + "\n" + next},
+		{"two creates after another step's URL", "Bash", "gh pr view 1 --json url -q .url && gh pr create --head a && gh pr create --head b", "https://github.com/parallelworks/core/pull/1\n" + url + "\n" + next, url + "\n" + next},
+		{"creates on both forges", "Bash", "glab mr create --fill --yes; gh pr view 1 --json url -q .url; gh pr create --fill", mr + "\nhttps://github.com/parallelworks/core/pull/1\n" + url, mr + "\n" + url},
 		{"failed create", "Bash", "gh pr view 1 --json url -q .url; gh pr create", "https://github.com/parallelworks/core/pull/1\nSTDERR:\nGraphQL: something went wrong\nExit code: 1", ""},
 		{"URL only on stderr", "Bash", "gh pr create --fill || true", "STDERR:\na pull request for branch \"x\" into branch \"canary\" already exists:\n" + url, ""},
 		{"other gh command", "Bash", "gh pr view 23375", url, ""},
@@ -70,8 +76,8 @@ func TestOpenedPullRequest(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := openedPullRequest(tt.tool, args, tt.output); got != tt.want {
-				t.Errorf("openedPullRequest = %q, want %q", got, tt.want)
+			if got := openedPullRequests(tt.tool, args, tt.output); strings.Join(got, "\n") != tt.want {
+				t.Errorf("openedPullRequests = %q, want %q", got, tt.want)
 			}
 		})
 	}
@@ -142,6 +148,11 @@ func TestBashLinksOnlyThePullRequestACreateOpened(t *testing.T) {
 	}
 	if got := bash(gitlab + "git push -o merge_request.create origin x"); !slices.Equal(got, []string{created, second, merge, pushedMR}) {
 		t.Fatalf("a push that created a merge request linked %q, want it to add %q", got, pushedMR)
+	}
+	both := []string{"https://github.com/parallelworks/core/pull/23377", "https://github.com/parallelworks/core/pull/23378"}
+	twice := `n=6; gh() { n=$((n+1)); echo https://github.com/parallelworks/core/pull/2337$n; }; `
+	if got := bash(twice + "gh pr create --head a; gh pr create --head b"); !slices.Equal(got, append([]string{created, second, merge, pushedMR}, both...)) {
+		t.Fatalf("one command's two creates linked %q, want it to add %q", got, both)
 	}
 }
 

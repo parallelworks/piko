@@ -10,37 +10,45 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
-// openedPullRequest is the URL a successful Bash `gh pr create`, `glab mr create` or push with GitLab's merge_request.create option printed, "" for any other call.
-func openedPullRequest(tool string, rawArgs json.RawMessage, output string) string {
+// openedPullRequests are the URLs successful Bash `gh pr create`, `glab mr create` or pushes with GitLab's merge_request.create option printed, nil for any other call.
+func openedPullRequests(tool string, rawArgs json.RawMessage, output string) []string {
 	if tool != "Bash" {
-		return ""
+		return nil
 	}
 	var args bashArgs
 	if json.Unmarshal(rawArgs, &args) != nil {
-		return ""
+		return nil
 	}
 	forges, pushes := pullRequestCreates(args.Command)
 	if len(forges) == 0 && !pushes {
-		return ""
+		return nil
 	}
 	// A create that fails because the branch has a PR prints that PR, which may be another session's.
 	if _, _, failed := serverapi.BashExitCode(output); failed {
-		return ""
+		return nil
 	}
 	// gh prints a created PR on stdout; the URL on stderr is the PR a failed create found.
 	stdout, _, _ := strings.Cut("\n"+output, "\nSTDERR:\n")
-	// gh and glab print the new PR on a line of its own and last, after anything a compound command's earlier steps printed.
-	var url string
-	for line := range strings.Lines(stdout) {
+	// gh and glab print each new PR on a line of its own and last, so a forge's n creates take its last n URLs, skipping any an earlier step printed.
+	left := make(map[string]int)
+	for _, forge := range forges {
+		left[forge]++
+	}
+	var urls []string
+	for _, line := range slices.Backward(slices.Collect(strings.Lines(stdout))) {
 		line = strings.TrimSpace(line)
-		if ref, ok := serverapi.ParsePullRequestURL(line); ok && slices.Contains(forges, ref.Forge) {
-			url = line
+		if ref, ok := serverapi.ParsePullRequestURL(line); ok && left[ref.Forge] > 0 {
+			left[ref.Forge]--
+			urls = append(urls, line)
 		}
 	}
-	if url == "" && pushes {
-		url = pushedMergeRequest(output)
+	slices.Reverse(urls)
+	if len(urls) == 0 && pushes {
+		if url := pushedMergeRequest(output); url != "" {
+			urls = []string{url}
+		}
 	}
-	return url
+	return urls
 }
 
 // pushedMergeRequest is the merge request GitLab names for a pushed branch: the one the create option opened, or the one the branch had. git relays the server's lines after "remote:", on stderr.
@@ -122,18 +130,20 @@ func namesCreate(args []string, noun string) bool {
 	return len(verbs) == 2 && verbs[0] == noun && (verbs[1] == "create" || verbs[1] == "new")
 }
 
-// recordPullRequest links the session to a pull request it opened; a subagent's links the session it was spawned in.
-func (a *Agent) recordPullRequest(url string) {
+// recordPullRequest links the session to pull requests it opened; a subagent's links the session it was spawned in.
+func (a *Agent) recordPullRequest(urls ...string) {
 	id := a.sessionId
 	if a.parentRoot != nil {
 		id = a.rootSessionId
 	}
-	if id == "" {
+	if id == "" || len(urls) == 0 {
 		return
 	}
 	changed, err := updateSessionView(id, func(v *SessionView) {
-		if !slices.Contains(v.PullRequests, url) {
-			v.PullRequests = append(v.PullRequests, url)
+		for _, url := range urls {
+			if !slices.Contains(v.PullRequests, url) {
+				v.PullRequests = append(v.PullRequests, url)
+			}
 		}
 	})
 	if notify := a.subagentRoot().onPullRequest; err == nil && changed && notify != nil {
