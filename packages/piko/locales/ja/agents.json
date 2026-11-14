@@ -219,6 +219,7 @@
     "goalAchieved": "✓ 目標を達成しました（{elapsed} · {turns, plural, other {# ターン}} · {tokens} トークン）",
     "goalContinuing": "○ 目標はまだ達成されていません… 続行中",
     "goalCheckFailed": "目標のチェックに失敗しました: {error}。目標は設定されたままで、次のターンの後に再度チェックされます。",
+    "goalCheckin": "○ 目標の途中確認: バックグラウンドの作業がまだ実行中です ({waited})",
     "goalUsageLimit": "使用量の上限に達しました。目標は {time} に再度チェックされます。",
     "goalActive": "目標を実行中",
     "goalPaused": "目標は一時停止中",

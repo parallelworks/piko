@@ -405,6 +405,8 @@ type liveSession struct {
 	goalGen int64
 	// goalPending marks a goal between turns: from arming a check until it starts a turn or ends the loop.
 	goalPending bool
+	// goalWait is the check's wait on background work, which a check-in turn breaks up when it runs long.
+	goalWait goalWait
 	// wakeGen invalidates earlier pending auto-wakes so a burst of background
 	// completions arms one continuation rather than one per result.
 	wakeGen int64
@@ -1542,6 +1544,12 @@ func (ls *liveSession) submit(p turnPrompt) (queued bool, err error) {
 		return false, problems.SessionBusy.New("session is leaving its worktree; retry once it settles").WithCause(ErrTurnBusy)
 	}
 	ls.lastActive = time.Now()
+	if p.scheduleID == "" {
+		// The user has seen where things stand, so a long wait may check in again,
+		// a full interval after this turn ends rather than straight after it. The
+		// check polls only while the session is idle, so it restarts the clock then.
+		ls.goalWait.unanswered, ls.goalWait.last = 0, time.Time{}
+	}
 	if ls.turnActive || ls.forking {
 		// Bounded because the daemon holds the queue in memory and runs every
 		// entry back to back when the turn ends: a retry loop pointed at a busy
@@ -2030,7 +2038,7 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	ls.maybeEmitState()
 	// A standing goal decides whether this turn was the last one. Armed for every
 	// turn end, whatever else follows: the checker itself waits out a queued
-	// prompt or a fork.
+	// prompt, a fork, or background work.
 	ls.armGoalCheck()
 }
 

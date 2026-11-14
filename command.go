@@ -918,7 +918,9 @@ func runOneShot(ctx context.Context, conn *daemonConn, spec sessionSpec) error {
 		turnId = resp.TurnId
 	}
 
-	done, err := drainOneShot(ctx, conn, ws, id, turnId, goal)
+	done, err := drainOneShot(ctx, conn, ws, id, turnId, goal,
+		newOneShotWait(conn, id, LoadSettings(spec.workspace).PromptBackgroundWaitMinutes,
+			flagOutputFormat == "text" && term.IsTerminal(int(os.Stderr.Fd()))))
 	if err != nil {
 		return err
 	}
@@ -952,19 +954,37 @@ func oneShotAnswer(kind string) serverapi.ApprovalAnswer {
 // diagnostics to stderr, approvals auto-denied (fail closed — nobody is at this
 // terminal to answer). While the goal stands it keeps going past the last turn;
 // the daemon starts the loop's turns, so they are adopted as they appear, and an
-// EventGoal outcome or the goal no longer standing is what ends the run.
-func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id, turnId string, goal *goalFollower) (serverapi.StreamEvent, error) {
+// EventGoal outcome or the goal no longer standing is what ends the run. Between
+// turns it waits on the goal's background work only as long as wait allows.
+func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id, turnId string, goal *goalFollower, wait *oneShotWait) (serverapi.StreamEvent, error) {
 	var done serverapi.StreamEvent
 	awaitingGoalTurn := goal.following.Load() && turnId == ""
 	betweenTurns := false
+	stop := make(chan struct{})
+	defer close(stop)
+	events := readStreamEvents(ws, stop)
+	ticker := time.NewTicker(oneShotWaitTick)
+	defer ticker.Stop()
+	if awaitingGoalTurn {
+		wait.since = time.Now()
+	}
 	for {
-		var ev serverapi.StreamEvent
-		if err := ws.ReadJSON(&ev); err != nil {
+		var read streamRead
+		select {
+		case now := <-ticker.C:
+			if goal.following.Load() && wait.tick(ctx, now) {
+				return done, nil
+			}
+			continue
+		case read = <-events:
+		}
+		if read.err != nil {
 			if ctx.Err() != nil {
 				return done, ctx.Err()
 			}
-			return done, fmt.Errorf("event stream ended before the turn did: %w", err)
+			return done, fmt.Errorf("event stream ended before the turn did: %w", read.err)
 		}
+		ev := read.ev
 		// Ctrl+C relayed an interrupt, which paused the goal session-side: no
 		// further goal event or turn is coming, so stop following and let this
 		// turn's end finish the run.
@@ -997,9 +1017,11 @@ func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id,
 			awaitingGoalTurn = true
 			continue
 		}
-		// A turn the goal started: adopt it, since nothing here submitted it.
-		if awaitingGoalTurn && ev.TurnId != "" && ev.Id == "" {
+		// A turn the goal started, or one a background agent's result woke while the
+		// check waited on it: adopt it, since nothing here submitted it.
+		if (awaitingGoalTurn || betweenTurns && ev.Type == serverapi.EventTurnStart) && ev.TurnId != "" && ev.Id == "" {
 			turnId, awaitingGoalTurn, betweenTurns = ev.TurnId, false, false
+			wait.since = time.Time{}
 		}
 		// Only the followed turn's root events render; a subagent's own
 		// tool traffic never reached the in-process callbacks either.
@@ -1037,8 +1059,37 @@ func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id,
 				return done, nil
 			}
 			betweenTurns = true
+			wait.since = time.Now()
 		}
 	}
+}
+
+// streamRead is one event off a feed, or the error that ended it.
+type streamRead struct {
+	ev  serverapi.StreamEvent
+	err error
+}
+
+// readStreamEvents reads the feed on a goroutine of its own, since a read
+// deadline would break the connection; it ends after the error that ends the
+// feed, or once stop closes.
+func readStreamEvents(ws *websocket.Conn, stop <-chan struct{}) <-chan streamRead {
+	out := make(chan streamRead)
+	go func() {
+		for {
+			var read streamRead
+			read.err = ws.ReadJSON(&read.ev)
+			select {
+			case out <- read:
+			case <-stop:
+				return
+			}
+			if read.err != nil {
+				return
+			}
+		}
+	}()
+	return out
 }
 
 func finishOneShot(ctx context.Context, conn *daemonConn, id string, done serverapi.StreamEvent) error {

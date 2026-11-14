@@ -117,6 +117,22 @@ unparseable — the failure is reported, the loop stops, and the goal stays set 
 turn's check, so a broken checker can never spin the session. `/goal resume` restarts it
 without waiting for that turn.
 
+A turn that ends while background agents or commands are still running is waiting for them,
+so the check waits too. So does a web fetch that Send now left running. It runs after the turn
+that reads the last result, or as soon as you stop the last of the work. Until then the goal stays active, and a turn or time limit in the
+condition takes effect only when the check next runs. Every goal turn tells the agent that
+work left running holds the check, so it stops a dev server or watcher it no longer needs
+before it ends the turn.
+
+A long wait gets a check-in: a turn that looks at the work still running, keeps waiting if it
+is progressing, and stops or redirects what is stuck. The first comes 30 minutes into the
+wait, the next an hour after that, then every two hours, and no more than three in a row
+before you next send a message:
+
+```text
+○ Goal check-in: background work still running (1h 30m)
+```
+
 Check tokens are billed like any other request on the session model and are small next to a
 turn.
 
@@ -132,3 +148,14 @@ The model's answer goes to stdout; the goal's progress lines go to stderr, so pi
 result stays clean. Reading (`/goal`) or clearing (`/goal clear`) prints its text and exits
 without running a turn. Interrupt with ctrl+c to stop before the condition is met; that pauses
 the goal, so `pw code -r <id> -p "/goal resume"` picks the same run back up.
+
+A run waits for background agents and commands the goal's check is waiting on, but only for
+10 minutes after the last turn. Then it stops what is still running, pauses the goal, and
+exits with the last turn's answer, so a dev server left running can't hold the run forever:
+
+```text
+Background work still running 10m after the last turn (command "npm run dev"); stopping it and pausing the goal.
+```
+
+Set `promptBackgroundWaitMinutes` in `code.json` to wait longer, or to `-1` to wait however
+long the work runs.

@@ -396,6 +396,278 @@ func TestDaemonGoalLoopRunsUntilTheConditionSaysStop(t *testing.T) {
 	})
 }
 
+// awaitGoalHeld waits for the goal's turn to end and its check to come due, then
+// returns with whatever the check did about it.
+func awaitGoalHeld(t *testing.T, ls *liveSession) {
+	t.Helper()
+	testwait.Within(t, 20*time.Second, "the goal's turn to end", func() bool { return !ls.goalBusy() })
+	time.Sleep(10 * goalCheckDebounce) //nolint:forbidigo // outlasting the production check debounce, on synctest's clock
+	synctest.Wait()
+}
+
+// A turn that ends with background agents out ended to wait for them. A check
+// there finds the goal unmet and starts a turn that can only end on the same
+// wait, over and over until an agent reports; the check holds until the last
+// result is read instead.
+func TestDaemonGoalCheckWaitsForBackgroundAgents(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig, bodies := newGoalRig(t, `{"ok": true, "reason": "done"}`)
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
+		epoch := ls.agent.currentSubagentEpoch()
+		ls.agent.registerBackgroundRun("task-1", func() {}, epoch)
+		ls.agent.registerBackgroundRun("task-2", func() {}, epoch)
+
+		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		awaitGoalHeld(t, ls)
+		if checks, continuations := countGoalRequests(*bodies); checks != 0 || continuations != 0 {
+			t.Fatalf("with two agents running the loop made %d checks and %d continuation turns, want none", checks, continuations)
+		}
+		if got := ls.status(); got != serverapi.SessionStatusRunning {
+			t.Fatalf("status while the check waits on agents = %q, want running", got)
+		}
+
+		// One of two reports: its result wakes a turn, which ends on the other still out.
+		ls.agent.queueSubagentOutcome(subagentOutcome{id: "task-1", description: "build", content: "built"}, epoch)
+		testwait.Within(t, 20*time.Second, "the first result to be read", func() bool { return ls.agent.pendingBackgroundAgents() == 1 })
+		awaitGoalHeld(t, ls)
+		if checks, continuations := countGoalRequests(*bodies); checks != 0 || continuations != 0 {
+			t.Fatalf("with one agent still running the loop made %d checks and %d continuation turns, want none", checks, continuations)
+		}
+
+		ls.agent.queueSubagentOutcome(subagentOutcome{id: "task-2", description: "test", content: "passed"}, epoch)
+		events := awaitGoalReported(t, ls)
+		if got := events[len(events)-1].Outcome; got != serverapi.GoalOutcomeAchieved {
+			t.Fatalf("outcome once the last agent reported = %q, want achieved", got)
+		}
+		if checks, continuations := countGoalRequests(*bodies); checks != 1 || continuations != 0 {
+			t.Fatalf("the loop made %d checks and %d continuation turns, want 1 and 0", checks, continuations)
+		}
+	})
+}
+
+// An agent the user stops wakes no turn, so the held check has to notice on its
+// own that the wait is over; a goal left waiting for a turn end would never run again.
+func TestDaemonGoalCheckRunsOnceAStoppedAgentEndsTheWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig, bodies := newGoalRig(t,
+			`{"ok": false, "reason": "the agent was stopped before the tests ran"}`,
+			`{"ok": true, "reason": "done"}`,
+		)
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
+		epoch := ls.agent.currentSubagentEpoch()
+		ls.agent.registerBackgroundRun("task-1", func() {}, epoch)
+
+		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		awaitGoalHeld(t, ls)
+		if checks, _ := countGoalRequests(*bodies); checks != 0 {
+			t.Fatalf("the goal was checked %d times while its agent ran", checks)
+		}
+
+		ls.agent.queueSubagentOutcome(subagentOutcome{id: "task-1", description: "build", err: context.Canceled}, epoch)
+		awaitGoalReported(t, ls)
+		if checks, continuations := countGoalRequests(*bodies); checks != 2 || continuations != 1 {
+			t.Fatalf("after the stop the loop made %d checks and %d continuation turns, want 2 and 1", checks, continuations)
+		}
+	})
+}
+
+// fakeBackgroundCommand registers a running background command with no process
+// behind it, which a synctest bubble cannot wait on; exit ends it as a process's exit would.
+func fakeBackgroundCommand(a *Agent, command string) (task *shellTask, exit func(code int)) {
+	task = &shellTask{command: command, epoch: a.currentSubagentEpoch(), started: time.Now(), status: shellRunning, cancel: func() {}, done: make(chan struct{})}
+	a.shellTasks.add(task)
+	return task, func(code int) {
+		task.mu.Lock()
+		task.status, task.exitCode = shellCompleted, code
+		task.mu.Unlock()
+		a.queueShellExit(task)
+	}
+}
+
+// A build left running in the background is the wait an agent's is: the turn
+// ended to wait for it. A command that exits wakes a turn; one the user stops
+// wakes none, and the check has to see that the wait is over without one.
+func TestDaemonGoalCheckWaitsForBackgroundCommands(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig, bodies := newGoalRig(t, `{"ok": true, "reason": "done"}`)
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
+		_, exit := fakeBackgroundCommand(ls.agent, "go test ./...")
+		server, _ := fakeBackgroundCommand(ls.agent, "npm run dev")
+
+		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		awaitGoalHeld(t, ls)
+		exit(0)
+		testwait.Within(t, 20*time.Second, "the exit to be read", func() bool { return !ls.agent.PendingSubagentWork() })
+		awaitGoalHeld(t, ls)
+		if checks, continuations := countGoalRequests(*bodies); checks != 0 || continuations != 0 {
+			t.Fatalf("with a command running the loop made %d checks and %d continuation turns, want none", checks, continuations)
+		}
+
+		ls.agent.StopShell(server.id)
+		events := awaitGoalReported(t, ls)
+		if got := events[len(events)-1].Outcome; got != serverapi.GoalOutcomeAchieved {
+			t.Fatalf("outcome once the last command was stopped = %q, want achieved", got)
+		}
+		if checks, _ := countGoalRequests(*bodies); checks != 1 {
+			t.Fatalf("the goal was checked %d times, want once", checks)
+		}
+	})
+}
+
+// A WebFetch that send now left running is a wait like an agent's: its result
+// arrives on its own and wakes a turn. A check before then could only find the
+// goal unmet and start a turn with nothing to do. A /clear drops the call's
+// result, but the call still runs until it ends, so it counts until then.
+func TestDaemonGoalCheckWaitsForACallSendNowLeftRunning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig, bodies := newGoalRig(t, `{"ok": true, "reason": "done"}`)
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
+		deliver := ls.agent.detachFunc()("call_1", "WebFetch")
+		if got := ls.agent.runningBackgroundWork(); !slices.Equal(got, []backgroundTask{{id: "call_1", kind: "call", label: "WebFetch"}}) {
+			t.Fatalf("running work = %+v, want the detached call", got)
+		}
+
+		if _, err := ls.goalCommand("the page is summarized", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		awaitGoalHeld(t, ls)
+		if checks, continuations := countGoalRequests(*bodies); checks != 0 || continuations != 0 {
+			t.Fatalf("with the call running the loop made %d checks and %d continuation turns, want none", checks, continuations)
+		}
+
+		deliver("<html>the page</html>")
+		events := awaitGoalReported(t, ls)
+		if got := events[len(events)-1].Outcome; got != serverapi.GoalOutcomeAchieved {
+			t.Fatalf("outcome once the call's result was read = %q, want achieved", got)
+		}
+		if checks, continuations := countGoalRequests(*bodies); checks != 1 || continuations != 0 {
+			t.Fatalf("the loop made %d checks and %d continuation turns, want 1 and 0", checks, continuations)
+		}
+
+		finish := ls.agent.detachFunc()("call_2", "WebFetch")
+		ls.agent.ClearSubagents(t.Context())
+		if got := ls.agent.runningBackgroundWork(); len(got) != 1 || got[0].id != "call_2" {
+			t.Fatalf("running work after /clear = %+v, want the call still running", got)
+		}
+		finish("<html>a page nobody reads</html>")
+		if got := ls.agent.runningBackgroundWork(); len(got) != 0 {
+			t.Fatalf("running work once the call ended = %+v, want none", got)
+		}
+		if ls.agent.PendingSubagentWork() {
+			t.Fatal("the result of a call from before /clear was queued for the new conversation")
+		}
+	})
+}
+
+// goalCheckins lists how long each check-in said the check had waited.
+func goalCheckins(ls *liveSession) []time.Duration {
+	var waited []time.Duration
+	for _, p := range goalEvents(ls) {
+		if p.WaitedMs > 0 {
+			waited = append(waited, (time.Duration(p.WaitedMs) * time.Millisecond).Round(time.Minute))
+		}
+	}
+	return waited
+}
+
+// A wait that runs long gets a turn that checks on the work, as Claude Code's
+// does: 30 minutes in, then 60 and 120 minutes apart, and no more than three
+// until the user writes, after which the next comes a full interval later.
+func TestDaemonGoalChecksInOnALongWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig, bodies := newGoalRig(t, `{"ok": true, "reason": "done"}`)
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
+		ls.agent.registerBackgroundRun("task-1", func() {}, ls.agent.currentSubagentEpoch())
+		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		awaitGoalHeld(t, ls)
+
+		after := func(d time.Duration, want ...time.Duration) {
+			t.Helper()
+			time.Sleep(d) //nolint:forbidigo // waiting out production check-in intervals, on synctest's clock
+			awaitGoalHeld(t, ls)
+			if got := goalCheckins(ls); !slices.Equal(got, want) {
+				t.Fatalf("check-ins = %v, want %v", got, want)
+			}
+		}
+		after(29 * time.Minute)
+		after(time.Minute, 30*time.Minute)
+		after(60*time.Minute, 30*time.Minute, 90*time.Minute)
+		after(120*time.Minute, 30*time.Minute, 90*time.Minute, 210*time.Minute)
+		after(8*time.Hour, 30*time.Minute, 90*time.Minute, 210*time.Minute)
+
+		last := (*bodies)[len(*bodies)-1]
+		if !strings.Contains(last, "task-1 · agent") || !strings.Contains(last, "No further check-in wakes this session") {
+			t.Errorf("the third check-in's prompt named neither the work nor that it was the last:\n%s", last)
+		}
+		if checks, _ := countGoalRequests(*bodies); checks != 0 {
+			t.Fatalf("the goal was checked %d times while its agent ran", checks)
+		}
+
+		if _, err := ls.submit(turnPrompt{text: "how is it going?", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		awaitGoalHeld(t, ls)
+		after(119*time.Minute, 30*time.Minute, 90*time.Minute, 210*time.Minute)
+		after(time.Minute, 30*time.Minute, 90*time.Minute, 210*time.Minute, 13*time.Hour+30*time.Minute)
+	})
+}
+
+// A message restarts the check-in clock when its turn ends, not when it was
+// sent: a long turn the user started must not end straight into a check-in.
+func TestDaemonGoalCheckinClockRestartsWhenTheUsersTurnEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var held atomic.Bool
+		respond, _ := verdictResponder()
+		answer := sseHandler(respond)
+		rig := newGoalRigWithHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			// The turn's own request carries tools; the session-naming probe that also quotes the message has none.
+			if strings.Contains(string(body), "a long question") && strings.Contains(string(body), `"tools":`) && held.CompareAndSwap(false, true) {
+				<-release
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			answer(w, r)
+		}))
+		ls := rig.server.get(rig.newSession(t))
+		ls.agent.registerBackgroundRun("task-1", func() {}, ls.agent.currentSubagentEpoch())
+		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		awaitGoalHeld(t, ls)
+
+		time.Sleep(10 * time.Minute) //nolint:forbidigo // into the wait, on synctest's clock
+		if _, err := ls.submit(turnPrompt{text: "a long question", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(45 * time.Minute) //nolint:forbidigo // a turn longer than the check-in interval, on synctest's clock
+		close(release)
+		awaitGoalHeld(t, ls)
+		if got := goalCheckins(ls); len(got) != 0 {
+			t.Fatalf("the user's turn ended straight into check-ins %v", got)
+		}
+
+		time.Sleep(30 * time.Minute) //nolint:forbidigo // the full interval after the turn ended, on synctest's clock
+		awaitGoalHeld(t, ls)
+		if got := goalCheckins(ls); len(got) != 1 {
+			t.Fatalf("check-ins once a full interval followed the user's turn = %v, want one", got)
+		}
+	})
+}
+
 // A goal outlives the session being unloaded: adopting the transcript again
 // restarts the loop instead of waiting for someone to send a prompt.
 func TestDaemonGoalRestartsWhenTheSessionIsAdoptedAgain(t *testing.T) {

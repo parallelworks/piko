@@ -26,6 +26,29 @@ const goalCheckAttempts = 3
 
 var errGoalCheckStalled = fmt.Errorf("no answer from the model for %s", goalCheckStallTimeout)
 
+// goalCheckinAfter is how long the check waits on background work before a turn
+// checks on it. Each check-in in the same wait doubles it, up to four times as long.
+const goalCheckinAfter = 30 * time.Minute
+
+// goalCheckinLimit is how many check-ins a wait starts before the user next sends
+// a message, so a session nobody is watching does not spend a turn every two hours.
+const goalCheckinLimit = 3
+
+// goalWait is a check waiting on background work. A check there could only find
+// the goal unmet and start a turn with nothing to do but end on the same wait.
+type goalWait struct {
+	began time.Time // zero while the check is not waiting
+	// last is the wait's start, its latest check-in, or the end of the user's latest
+	// turn, which the next one is due from. Zero restarts it at the next poll.
+	last       time.Time
+	checkins   int
+	unanswered int // check-ins since the user last sent a message
+}
+
+func (w goalWait) checkinDue(now time.Time) bool {
+	return w.unanswered < goalCheckinLimit && now.Sub(w.last) >= goalCheckinAfter<<min(w.checkins, 2)
+}
+
 func (ls *liveSession) armGoalCheck() {
 	if !ls.agent.GoalStatus().Active {
 		// A goal the turn paused must not stay listed as working behind a check waiting out a usage limit.
@@ -59,6 +82,7 @@ func (ls *liveSession) abandonGoalCheck() {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 	ls.goalGen++
+	ls.goalWait = goalWait{}
 	if ls.goalPending {
 		ls.goalPending = false
 		ls.notifyList()
@@ -88,6 +112,9 @@ func (ls *liveSession) runGoalCheck(gen int64) {
 	}
 	if ls.goalBusy() {
 		ls.scheduleGoalCheck()
+		return
+	}
+	if ls.waitOnBackgroundWork(gen) {
 		return
 	}
 	// Marked as checking for the whole step, not just the model call: the verdict
@@ -145,15 +172,61 @@ func (ls *liveSession) runGoalCheck(gen int64) {
 		ls.endGoalCheck(gen)
 		ls.emitGoal(progress)
 	default:
-		ls.emitGoal(progress)
-		switch {
-		case ls.startGoalTurn(gen, verdict.ContinuePrompt):
-		case ls.goalCheckArmed(gen):
-			ls.awaitGoalSlot(gen, verdict.ContinuePrompt)
-		default:
-			// A client following the loop must not wait for a turn that is not coming.
-			ls.emitGoal(serverapi.GoalProgress{Turns: verdict.Turns, Outcome: serverapi.GoalOutcomeStopped})
-		}
+		ls.continueGoal(gen, progress, verdict.ContinuePrompt)
+	}
+}
+
+// waitOnBackgroundWork holds the check while background work is out, reporting
+// whether it did. It re-arms rather than leaving the check to the turn the work's
+// results wake, since work the user stops wakes none. A long wait gets a turn
+// that checks on the work still running.
+func (ls *liveSession) waitOnBackgroundWork(gen int64) bool {
+	running := ls.agent.runningBackgroundWork()
+	waiting := len(running) > 0 || ls.agent.PendingSubagentWork()
+	now := time.Now()
+	ls.mu.Lock()
+	if !waiting {
+		ls.goalWait = goalWait{unanswered: ls.goalWait.unanswered}
+		ls.mu.Unlock()
+		return false
+	}
+	if ls.goalWait.began.IsZero() {
+		ls.goalWait.began = now
+	}
+	if ls.goalWait.last.IsZero() {
+		ls.goalWait.last = now
+	}
+	// A result still to be read wakes a turn of its own; a check-in names work still running.
+	due := len(running) > 0 && ls.goalWait.checkinDue(now)
+	wait := ls.goalWait
+	if due {
+		ls.goalWait.last = now
+		ls.goalWait.checkins++
+		ls.goalWait.unanswered++
+	}
+	ls.mu.Unlock()
+	if !due {
+		ls.scheduleGoalCheck()
+		return true
+	}
+	condition, _ := ls.agent.GoalCondition()
+	waited := now.Sub(wait.began)
+	prompt := goalCheckinPrompt(condition, waited, running, wait.unanswered+1 == goalCheckinLimit)
+	ls.continueGoal(gen, serverapi.GoalProgress{Condition: condition, WaitedMs: waited.Milliseconds()}, prompt)
+	return true
+}
+
+// continueGoal reports a step and starts the turn it decided on once the session
+// is free.
+func (ls *liveSession) continueGoal(gen int64, progress serverapi.GoalProgress, prompt string) {
+	ls.emitGoal(progress)
+	switch {
+	case ls.startGoalTurn(gen, prompt):
+	case ls.goalCheckArmed(gen):
+		ls.awaitGoalSlot(gen, prompt)
+	default:
+		// A client following the loop must not wait for a turn that is not coming.
+		ls.emitGoal(serverapi.GoalProgress{Turns: progress.Turns, Outcome: serverapi.GoalOutcomeStopped})
 	}
 }
 

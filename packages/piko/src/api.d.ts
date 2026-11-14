@@ -1868,6 +1868,8 @@ export interface components {
             tokens?: number;
             /** Format: int64 */
             turns?: number;
+            /** Format: int64 */
+            waitedMs?: number;
         };
         GoalStatus: {
             active?: boolean;

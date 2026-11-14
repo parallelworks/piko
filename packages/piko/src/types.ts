@@ -202,6 +202,8 @@ export interface PwCodeGoalProgress {
   err?: string
   /** Set when a usage limit stopped the check; the goal is checked again then. */
   resumeAt?: string
+  /** Set on a check-in: how long the check has waited on background work still running. */
+  waitedMs?: number
   elapsedMs?: number
   tokens?: number
 }

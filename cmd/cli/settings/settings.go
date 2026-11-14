@@ -88,6 +88,10 @@ type CodeSettings struct {
 	// SubagentTimeoutMinutes is how long a delegated turn may go without progress;
 	// 0 uses 15 minutes and a negative value disables the limit.
 	SubagentTimeoutMinutes int `json:"subagentTimeoutMinutes,omitempty"`
+	// PromptBackgroundWaitMinutes is how long a -p run following a goal waits on
+	// background work after its last turn before stopping it; 0 uses 10 minutes
+	// and a negative value waits however long the work runs.
+	PromptBackgroundWaitMinutes int `json:"promptBackgroundWaitMinutes,omitempty"`
 	// SubagentModel is the model delegated tasks run on when neither the agent
 	// definition nor the Task call names one; empty = inherit the session's.
 	SubagentModel string `json:"subagentModel,omitempty"`

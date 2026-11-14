@@ -684,6 +684,9 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	if override.SubagentTimeoutMinutes != 0 {
 		base.SubagentTimeoutMinutes = override.SubagentTimeoutMinutes
 	}
+	if override.PromptBackgroundWaitMinutes != 0 {
+		base.PromptBackgroundWaitMinutes = override.PromptBackgroundWaitMinutes
+	}
 	if override.Worktree != nil && override.Worktree.BaseRef != "" {
 		base.Worktree = &settings.WorktreeSettings{BaseRef: override.Worktree.BaseRef}
 	}

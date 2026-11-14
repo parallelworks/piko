@@ -295,6 +295,18 @@ func TestFSGoalProgressFoldsOnlyWhatItHides(t *testing.T) {
 	}
 }
 
+// A check-in comes on the minute, so its wait reads in whole minutes, as the web's does.
+func TestFSGoalCheckinReadsInMinutes(t *testing.T) {
+	for waited, want := range map[time.Duration]string{
+		30*time.Minute + 300*time.Millisecond: "(30m)",
+		90*time.Minute + 20*time.Second:       "(1h 30m)",
+	} {
+		if got := (&goalProgressItem{msg: GoalProgressMsg{Waited: waited}}).line(); !strings.HasSuffix(got, want) {
+			t.Errorf("check-in after %s reads %q, want it to end %q", waited, got, want)
+		}
+	}
+}
+
 // A stopped loop with nothing to say files nothing: the event exists to unblock a
 // run following the loop, not to report.
 func TestFSGoalStoppedWithoutAnErrorFilesNothing(t *testing.T) {

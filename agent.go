@@ -285,7 +285,7 @@ type Agent struct {
 	// maxRetries caps a failed request's retries; zero keeps maxStreamRetries.
 	maxRetries int
 
-	subagentsMu       sync.Mutex                    // guards subagents, subagentCancels, promptedCancels, subagentRuns, subagentsSpawned, pendingResults, backgroundRuns
+	subagentsMu       sync.Mutex                    // guards subagents, subagentCancels, promptedCancels, subagentRuns, subagentsSpawned, pendingResults, backgroundRuns, detachedCalls
 	skillMutationMu   sync.Mutex                    // serializes session-wide skill mutations with child registration
 	skillMutations    atomic.Uint64                 // finished skill mutations; a child framed before one re-renders its preloads when it registers
 	skillMutationSeen uint64                        // the root's skillMutations when this child read its skill state
@@ -297,6 +297,7 @@ type Agent struct {
 	subagentSlots     chan struct{}                 // semaphore bounding concurrent subagent tasks
 	pendingResults    []subagentOutcome             // finished background tasks awaiting delivery to the model
 	backgroundRuns    map[string]bool               // background tasks whose outcome is still to queue
+	detachedCalls     map[string]string             // the root's calls send now left running (id → tool), until they end: they hold a goal's check and could change the workspace's repository while a `!` runs
 	subagentWorktrees map[string]subagentWorktree   // isolated children's worktrees, reaped when clean on /clear
 	subagentEpoch     int                           // bumped by ClearSubagents; a stale spawn may not register into the new conversation
 	shellTasks        *shellTaskRegistry
@@ -313,11 +314,9 @@ type Agent struct {
 	instructionsMu       sync.Mutex
 	// repoBaseline is what the workspace's repository named for git to run when the session first ran a command; subagents use the root's.
 	repoBaseline *repositoryBaseline
-	// detachedCalls counts the root's tool calls send now left running, which could change the workspace's repository while a `!` runs.
-	detachedCalls atomic.Int64
-	notesMu       sync.Mutex     // guards pendingNotes, pendingCommandRecords and send now
-	sendNowCuts   map[int]func() // cut the waits in progress on a reply or on calls that can move to the background
-	sendNowSeq    int
+	notesMu      sync.Mutex     // guards pendingNotes, pendingCommandRecords and send now
+	sendNowCuts  map[int]func() // cut the waits in progress on a reply or on calls that can move to the background
+	sendNowSeq   int
 	// sendNowAsked holds a send now until its direction reaches the model or is taken back, so one asked for between cuts isn't lost.
 	sendNowAsked bool
 	// pendingNotes holds direction sent to this agent mid-turn, injected as user
@@ -5568,9 +5567,9 @@ const minShortcutTime = time.Second
 func (a *Agent) agentWorkRunning() bool {
 	root := a.subagentRoot()
 	root.subagentsMu.Lock()
-	runs := len(root.backgroundRuns)
+	runs := len(root.backgroundRuns) + len(root.detachedCalls)
 	root.subagentsMu.Unlock()
-	return runs > 0 || root.detachedCalls.Load() > 0 || root.shellTasks != nil && root.shellTasks.Running() > 0
+	return runs > 0 || root.shellTasks != nil && root.shellTasks.Running() > 0
 }
 
 const shortcutMovedNote = "Command was moved to the background by the user with ID: %[1]s. Read its output with BashOutput (bash_id %[1]s); you will be notified when it exits."

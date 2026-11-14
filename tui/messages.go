@@ -307,8 +307,10 @@ type GoalProgressMsg struct {
 	Err     string
 	// ResumeAt is when a usage limit lets the loop check the goal again.
 	ResumeAt time.Time
-	Elapsed  time.Duration
-	Tokens   int64
+	// Waited is set on a check-in: how long the check has waited on background work.
+	Waited  time.Duration
+	Elapsed time.Duration
+	Tokens  int64
 }
 
 func GoalProgressFromWire(p serverapi.GoalProgress) GoalProgressMsg {
@@ -324,6 +326,7 @@ func GoalProgressFromWire(p serverapi.GoalProgress) GoalProgressMsg {
 		Stopped:   p.Outcome == serverapi.GoalOutcomeStopped,
 		Err:       p.Err,
 		ResumeAt:  resumeAt,
+		Waited:    time.Duration(p.WaitedMs) * time.Millisecond,
 		Elapsed:   time.Duration(p.ElapsedMs) * time.Millisecond,
 		Tokens:    p.Tokens,
 	}

@@ -247,6 +247,33 @@ func (a *Agent) pendingBackgroundAgents() int {
 	return len(pending)
 }
 
+// backgroundTask is a background agent or command still running.
+type backgroundTask struct {
+	id, kind, label string
+}
+
+// runningBackgroundWork lists the background agents, commands and detached calls still running.
+func (a *Agent) runningBackgroundWork() []backgroundTask {
+	a.subagentsMu.Lock()
+	ids := slices.SortedFunc(maps.Keys(a.backgroundRuns), compareTaskIds)
+	work := make([]backgroundTask, 0, len(ids)+len(a.detachedCalls))
+	for _, id := range ids {
+		label := id
+		if child := a.subagents[id]; child != nil && child.session != nil && child.session.Description != "" {
+			label = child.session.Description
+		}
+		work = append(work, backgroundTask{id: id, kind: "agent", label: label})
+	}
+	for _, id := range slices.Sorted(maps.Keys(a.detachedCalls)) {
+		work = append(work, backgroundTask{id: id, kind: "call", label: a.detachedCalls[id]})
+	}
+	a.subagentsMu.Unlock()
+	for _, s := range a.Shells() {
+		work = append(work, backgroundTask{id: s.ID, kind: "command", label: s.Command})
+	}
+	return work
+}
+
 func (a *Agent) takePendingSubagentResults() []subagentOutcome {
 	a.subagentsMu.Lock()
 	defer a.subagentsMu.Unlock()

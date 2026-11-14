@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strconv"
 	"strings"
 	"time"
 
@@ -73,11 +74,25 @@ func (g *goalProgressItem) isCollapsed() bool   { return g.collapsed }
 
 // A fold that reveals nothing reads as a failed block, so only a continuing step offers one.
 func (g *goalProgressItem) canCollapse(int) bool {
-	return !g.msg.Achieved && g.msg.Err == "" && g.msg.ResumeAt.IsZero() && strings.TrimSpace(g.msg.Reason) != ""
+	return !g.msg.Achieved && g.msg.Err == "" && g.msg.ResumeAt.IsZero() && g.msg.Waited == 0 && strings.TrimSpace(g.msg.Reason) != ""
 }
 
 func (g *goalProgressItem) headerRows(width int) int {
-	return strings.Count(ansi.Wrap(goalContinuingLine, max(width, 1), ""), "\n") + 1
+	return strings.Count(ansi.Wrap(g.line(), max(width, 1), ""), "\n") + 1
+}
+
+// line is a continuing step's, or a check-in's, which starts a turn without a check behind it.
+func (g *goalProgressItem) line() string {
+	if g.msg.Waited > 0 {
+		// Whole minutes, as the web draws it: check-ins come on the minute, so seconds would only ever read 0s.
+		waited := g.msg.Waited.Truncate(time.Minute)
+		label := formatAgentDuration(waited)
+		if waited < time.Hour {
+			label = strconv.Itoa(int(waited.Minutes())) + "m"
+		}
+		return "○ Goal check-in: background work still running (" + label + ")"
+	}
+	return goalContinuingLine
 }
 
 func (g *goalProgressItem) render(width int) []string {
@@ -97,7 +112,7 @@ func (g *goalProgressItem) render(width int) []string {
 			" · " + compactCount(g.msg.Tokens) + " tokens)"
 		return []string{successStyle.Render("✓") + " " + boldStyle.Render("Goal achieved") + dimStyle.Render(meta)}
 	}
-	lines := styledLines(dimStyle, "", ansi.Wrap(goalContinuingLine, w, ""))
+	lines := styledLines(dimStyle, "", ansi.Wrap(g.line(), w, ""))
 	if g.collapsed || !g.canCollapse(width) {
 		return lines
 	}

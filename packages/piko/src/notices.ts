@@ -53,6 +53,14 @@ export function useGoalNotice(): GoalNotice {
           }),
         })
       }
+      if (p.waitedMs) {
+        return t('detail.goalCheckin', {
+          waited: formatDuration(
+            Math.floor(p.waitedMs / 60_000) * 60_000,
+            locale
+          ),
+        })
+      }
       return t('detail.goalContinuing')
     },
     [t, format, locale, resumeTime]

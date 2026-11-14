@@ -162,6 +162,12 @@ describe('useGoalNotice', () => {
     )
   })
 
+  it('says a check-in ran no check, and how long it waited', () => {
+    expect(
+      notice()({ condition: 'the tests pass', waitedMs: 90 * 60_000 + 20_000 })
+    ).toBe('○ Goal check-in: background work still running (1h 30m)')
+  })
+
   it('says when a usage limit lets the loop check the goal again', () => {
     expect(notice()({ resumeAt: '2026-10-12T15:42:00Z' })).toBe(
       'Usage limit reached. The goal is checked again at Oct 12, 2026, 3:42 PM.'
