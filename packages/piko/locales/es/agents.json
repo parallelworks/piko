@@ -127,7 +127,7 @@
     "archived": "Se archivó “{name}”. Restáurala desde el grupo Archivadas para volver a usarla.",
     "steerUncertain": "No llegó ninguna respuesta, así que es posible que esto haya llegado al agente. Revisa la transcripción antes de volver a enviarlo.",
     "shellStopped": "Un hook impidió que el agente reaccionara: {reason}",
-    "background": "Ejecutar en segundo plano",
+    "backgroundHint": "({key} para ejecutar en segundo plano)",
     "backgroundTitle": "El comando sigue ejecutándose y el agente continúa sin esperarlo",
     "liveOn": "Activa en {host}",
     "pullRequest": "{kind, select, mergeRequest {Merge request} other {Pull request}} {pr}, abierto por esta sesión",

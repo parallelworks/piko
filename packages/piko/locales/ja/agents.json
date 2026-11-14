@@ -127,7 +127,7 @@
     "archived": "「{name}」をアーカイブしました。再び使うには「アーカイブ済み」グループから復元してください。",
     "steerUncertain": "応答が返ってこなかったため、エージェントに届いている可能性があります。もう一度送信する前にトランスクリプトを確認してください。",
     "shellStopped": "フックによりエージェントの応答が止められました: {reason}",
-    "background": "バックグラウンドで実行",
+    "backgroundHint": "（{key} でバックグラウンド実行）",
     "backgroundTitle": "コマンドは実行を続け、エージェントは完了を待たずに作業を続けます",
     "liveOn": "{host} で稼働中",
     "pullRequest": "このセッションが作成した{kind, select, mergeRequest {マージリクエスト} other {プルリクエスト}} {pr}",
