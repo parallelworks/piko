@@ -1270,38 +1270,55 @@ func withoutImagePlaceholders(s string) string {
 // summarizeEntries derives the listing summary from already-parsed entries, so
 // a caller that also needs the messages doesn't re-read the transcript.
 func summarizeEntries(session *Session, entries []SessionMessage, hasContent bool) (summary SessionSummary, hidden bool) {
-	preview := ""
-	commandFallback := ""
-	userMessages := 0
+	var said listedMessages
 	for _, entry := range entries {
-		msg := *entry.Message
-		if msg.Role != "user" || entry.IsCompactSummary || isCompactSummaryMessage(msg) {
-			continue
-		}
-		markPasteRecords(&msg, entry.Pastes)
-		s := entry.SkillInvocation
-		if s == "" {
-			if isInjectedContext(contentText(displayMessage(msg).Content)) {
-				continue
-			}
-			s = userVisibleText(msg)
-		}
-		if isSyntheticUserMessage(s) {
-			// A session with no typed prompt at all still previews as
-			// "/status" rather than empty.
-			if commandFallback == "" {
-				commandFallback = recordedCommandLabel(s)
-			}
-			continue
-		}
-		userMessages++
-		if preview == "" && s != "" {
-			preview = withoutImagePlaceholders(s)
-		}
+		said.add(entry)
 	}
-	if preview == "" {
-		preview = commandFallback
+	var inputTokens, outputTokens int64
+	for _, u := range session.usageRecords {
+		inputTokens += u.Usage.PromptTokens
+		outputTokens += u.Usage.CompletionTokens
 	}
+	return said.summary(session, inputTokens, outputTokens, hasContent)
+}
+
+// listedMessages is what a listing shows of a session's messages: how many the user sent, and
+// the first of them.
+type listedMessages struct {
+	preview         string
+	commandFallback string
+	sent            int
+}
+
+func (l *listedMessages) add(entry SessionMessage) {
+	msg := *entry.Message
+	if msg.Role != "user" || entry.IsCompactSummary || isCompactSummaryMessage(msg) {
+		return
+	}
+	markPasteRecords(&msg, entry.Pastes)
+	s := entry.SkillInvocation
+	if s == "" {
+		if isInjectedContext(contentText(displayMessage(msg).Content)) {
+			return
+		}
+		s = userVisibleText(msg)
+	}
+	if isSyntheticUserMessage(s) {
+		// A session with no typed prompt at all still previews as
+		// "/status" rather than empty.
+		if l.commandFallback == "" {
+			l.commandFallback = recordedCommandLabel(s)
+		}
+		return
+	}
+	l.sent++
+	if l.preview == "" && s != "" {
+		l.preview = withoutImagePlaceholders(s)
+	}
+}
+
+func (l *listedMessages) summary(session *Session, inputTokens, outputTokens int64, hasContent bool) (SessionSummary, bool) {
+	preview := cmp.Or(l.preview, l.commandFallback)
 	// Collapse newlines and indentation into single spaces so a multi-line
 	// message reads as one preview line.
 	preview = strings.Join(strings.Fields(preview), " ")
@@ -1310,12 +1327,6 @@ func summarizeEntries(session *Session, entries []SessionMessage, hasContent boo
 		// multi-byte preview truncates without a mojibake tail.
 		preview = strings.ToValidUTF8(preview[:80], "") + "..."
 	}
-	var inputTokens, outputTokens int64
-	for _, u := range session.usageRecords {
-		inputTokens += u.Usage.PromptTokens
-		outputTokens += u.Usage.CompletionTokens
-	}
-
 	return SessionSummary{
 		Id:             session.Id,
 		Name:           session.Name,
@@ -1324,7 +1335,7 @@ func summarizeEntries(session *Session, entries []SessionMessage, hasContent boo
 		Workspace:      session.Workspace,
 		CreatedAt:      session.CreatedAt,
 		UpdatedAt:      session.UpdatedAt,
-		Messages:       userMessages,
+		Messages:       l.sent,
 		Preview:        preview,
 		PermissionMode: session.PermissionMode,
 		Effort:         session.Effort,
@@ -1422,7 +1433,16 @@ func summarize(dir string, entries []os.DirEntry, busy map[string]bool) ([]Sessi
 			}
 		}
 
-		summary, hidden, err := summarizeSession(sessionId)
+		// Only a session at work is read from where its last read ended: what goes into
+		// the index on disk comes from the whole transcript.
+		var summary SessionSummary
+		var hidden bool
+		if busy[sessionId] {
+			summary, hidden, err = foldedSummary(sessionId)
+		} else {
+			forgetFold(sessionId)
+			summary, hidden, err = summarizeSession(sessionId)
+		}
 		if err != nil {
 			continue
 		}

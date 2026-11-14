@@ -64,6 +64,11 @@ func pruneMemoSummaries(live map[string]bool) {
 			delete(summaryMemo, id)
 		}
 	}
+	for id := range summaryFolds {
+		if !live[id] {
+			delete(summaryFolds, id)
+		}
+	}
 	summaryMemoMu.Unlock()
 }
 
@@ -118,7 +123,7 @@ func cachedListing(id string) (SessionSummary, bool, error) {
 	if cached, ok := idx.Entries[id]; ok && cached.Size == info.Size() && cached.MtimeNs == info.ModTime().UnixNano() {
 		return cached.Summary, cached.Hidden, nil
 	}
-	summary, hidden, err := summarizeSession(id)
+	summary, hidden, err := foldedSummary(id)
 	if err != nil {
 		return SessionSummary{}, false, err
 	}
