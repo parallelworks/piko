@@ -11,14 +11,15 @@ renders the messages this package turns the session into, worded in the
 reader's language.
 
 ```bash
-pnpm add @parallelworks/code @parallelworks/ui react openapi-fetch swr use-intl
+pnpm add @parallelworks/code @parallelworks/ui @parallelworks/problem react openapi-fetch swr use-intl
 ```
 
-`@parallelworks/ui`, `react`, `openapi-fetch`, `swr` and `use-intl` are peer
-dependencies. Only the ui package's two entries without a DOM are imported:
-`@parallelworks/ui/ai/headless`, for the message and part types and the
-reducers that build them, and `@parallelworks/ui/headless`, for its duration
-format, its strings and its clock.
+`@parallelworks/ui`, `@parallelworks/problem`, `react`, `openapi-fetch`, `swr`
+and `use-intl` are peer dependencies. Only the ui package's two entries without
+a DOM are imported: `@parallelworks/ui/ai/headless`, for the message and part
+types and the reducers that build them, and `@parallelworks/ui/headless`, for
+its duration format, its strings and its clock. Of `@parallelworks/problem`,
+only its root, to read an error's code as the host's own error messages do.
 
 ## What is in it
 
@@ -227,8 +228,9 @@ host with its own components renders `ChatMessage` and its parts itself.
 ## No DOM
 
 The build imports `react`, `luxon`, `swr`, `use-intl`, `gemoji` (for the
-emoji shortcodes in a session's name), `@parallelworks/ui/ai/headless` and
-`@parallelworks/ui/headless`, and its declarations `openapi-fetch` too, and
+emoji shortcodes in a session's name), `@parallelworks/ui/ai/headless`,
+`@parallelworks/ui/headless` and `@parallelworks/problem`, and its
+declarations `openapi-fetch` too, and
 nothing else, so it loads where there
 is no DOM: a React Native bundle, a server, a test. It opens sockets only
 through the host's `openSocket`. The reducers need no React at all.

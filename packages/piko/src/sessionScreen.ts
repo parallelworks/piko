@@ -1,0 +1,397 @@
+import {
+  type Dispatch,
+  type SetStateAction,
+  useCallback,
+  useState,
+} from 'react'
+import { useCompactAgo } from './ago'
+import type { Schemas } from './apiClient'
+import { paletteOptions } from './command'
+import { loadErrorMessage } from './loadError'
+import { canStartHere } from './machine'
+import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
+import {
+  isClaudeModel,
+  type PwCodePicker,
+  pickerCommand,
+  runsClaude,
+} from './models'
+import type { PwCodeSessionSettingsOptions } from './settingsApi'
+import { useLastReadAt } from './sessionsApi'
+import { reviewingCount, type TranscriptState } from './transcript'
+import type { PwCodeGoalStatus, PwCodeSessionState } from './types'
+import type { PwCodeComposer } from './useComposer'
+import type { PwCodeConversation } from './useConversation'
+import { sessionStatusText } from './wording'
+
+type Translate = PwCodeTranslator<'agents'>
+type Machine = Schemas['AgentMachine']
+type SessionDetail = Schemas['AgentSessionDetail']
+
+/** The bar above an open session's transcript while nothing new can reach it. */
+export interface PwCodeSessionBanner {
+  /** `unreachable` asks for the machine again and reads the session again;
+   *  `liveElsewhere` only reads the session again. */
+  kind: 'unreachable' | 'liveElsewhere'
+  title: string
+  body: string
+  action: string
+}
+
+/** A machine that does not answer outranks a session running in pw code elsewhere. */
+export function sessionBanner(
+  {
+    unreachable,
+    liveElsewhere,
+    machineName,
+    staleFor,
+    liveHost,
+  }: {
+    unreachable: boolean
+    liveElsewhere: boolean
+    machineName: string
+    /** How long ago the transcript was last read, already abbreviated. */
+    staleFor: string
+    liveHost: string | undefined
+  },
+  t: Translate
+): PwCodeSessionBanner | null {
+  if (unreachable) {
+    return {
+      kind: 'unreachable',
+      title: t('detail.unreachableTitle', {
+        machine: machineName,
+        when: staleFor,
+      }),
+      body: t('detail.unreachableBody'),
+      action: t('detail.checkAgain'),
+    }
+  }
+  if (liveElsewhere) {
+    const host = liveHost ?? ''
+    return {
+      kind: 'liveElsewhere',
+      title: t('detail.liveOn', { host }),
+      body: t('detail.liveElsewhereBody', { host }),
+      action: t('detail.refresh'),
+    }
+  }
+  return null
+}
+
+export interface PwCodeGoalLabel {
+  active: boolean
+  text: string
+}
+
+/** The goal loop's state, which stands apart from the session's: a paused
+ *  goal leaves the turn it paused in running. Null without a goal. */
+export function goalLabel(
+  goal: PwCodeGoalStatus | null | undefined,
+  t: Translate
+): PwCodeGoalLabel | null {
+  if (!goal?.active && !goal?.paused) {
+    return null
+  }
+  const active = goal.active === true
+  return {
+    active,
+    text: active ? t('detail.goalActive') : t('detail.goalPaused'),
+  }
+}
+
+export interface PwCodeAccountChip {
+  account: string
+  label: string
+}
+
+/** The Claude Code account a Claude model runs as, pw code's `default` until
+ *  one is chosen; null for any other model. */
+export function claudeAccountChip(
+  model: string | null | undefined,
+  account: string | null | undefined,
+  t: Translate
+): PwCodeAccountChip | null {
+  if (!isClaudeModel(model)) {
+    return null
+  }
+  const name = account || 'default'
+  return { account: name, label: t('claude.selected', { account: name }) }
+}
+
+/** The composer's draft key. By the session rather than its machine: the
+ *  screen follows a session to another login node, and the draft goes with it. */
+export function sessionDraftKey(
+  sessionId: string,
+  detail: Pick<SessionDetail, 'id'> | undefined
+): string {
+  return `agents:${detail?.id ?? sessionId}`
+}
+
+/** How long ago the transcript was last read, abbreviated, for the composer
+ *  and banner to say how stale it is once the machine stops answering. */
+export function useStaleFor(
+  detail: SessionDetail | undefined,
+  feedOpen: boolean
+): string {
+  const { now, compactMinutes } = useCompactAgo()
+  const lastReadAt = useLastReadAt(detail, feedOpen)
+  return compactMinutes(
+    lastReadAt ? Math.floor((now - lastReadAt.toMillis()) / 60_000) : 0
+  )
+}
+
+/** What an open session's settings pickers show and whether they can change. */
+export function sessionSettingsOptions(
+  machine: string,
+  conversation: Pick<PwCodeConversation, 'liveState' | 'detail'>,
+  composer: Pick<PwCodeComposer, 'unreachable' | 'archived' | 'status'>
+): Pick<
+  PwCodeSessionSettingsOptions,
+  | 'machine'
+  | 'sessionId'
+  | 'model'
+  | 'effort'
+  | 'allocation'
+  | 'claudeAccount'
+  | 'locked'
+  | 'live'
+> {
+  const { liveState, detail } = conversation
+  return {
+    machine,
+    sessionId: detail?.id ?? '',
+    model: liveState?.model ?? detail?.model,
+    // A state frame without an effort runs at the machine's own, so the fetch's is not the fallback.
+    effort: liveState ? liveState.effort : detail?.effort,
+    allocation: liveState?.allocation ?? detail?.allocation,
+    claudeAccount: liveState?.claudeAccount ?? detail?.claudeAccount,
+    locked: composer.unreachable || composer.archived,
+    live: !!detail && composer.status !== 'live_elsewhere',
+  }
+}
+
+/** Which of the composer's pickers is open; `/model` and `/claude-code` open
+ *  one in place of being sent, and stay out of the transcript. */
+export function useSessionPicker(): {
+  picker: PwCodePicker
+  setPicker: Dispatch<SetStateAction<PwCodePicker>>
+  /** Closes `panel` unless another has opened since. */
+  close: (panel: Exclude<PwCodePicker, null>) => void
+  /** For the composer's `handleLocally`. */
+  handleLocally: (typed: string) => boolean
+  addsToTranscript: (typed: string) => boolean
+} {
+  const [picker, setPicker] = useState<PwCodePicker>(null)
+  const close = useCallback(
+    (panel: Exclude<PwCodePicker, null>) =>
+      setPicker(current => (current === panel ? null : current)),
+    []
+  )
+  const handleLocally = useCallback((typed: string) => {
+    const panel = pickerCommand(typed)
+    if (panel) {
+      setPicker(panel)
+    }
+    return !!panel
+  }, [])
+  const addsToTranscript = useCallback(
+    (typed: string) => !pickerCommand(typed),
+    []
+  )
+  return { picker, setPicker, close, handleLocally, addsToTranscript }
+}
+
+/** The line in place of the composer's activity while the session is busy or
+ *  its feed is down. */
+export type PwCodeSessionActivity =
+  | { kind: 'reconnecting'; text: string }
+  | {
+      kind: 'usageLimit'
+      resumeAt: string | null | undefined
+      /** Another Claude Code account can take the turn over. */
+      offersAccounts: boolean
+    }
+  | {
+      kind: 'working'
+      startedAt: string | null
+      inputTokens: number | undefined
+      outputTokens: number | undefined
+      /** What the turn is doing when it is more than working. */
+      word: string | undefined
+    }
+
+/** What the composer's activity line says: the feed reconnecting outranks a
+ *  turn, and a turn waiting on a usage limit says so in place of working. */
+export function sessionActivity(
+  {
+    composer,
+    transcript,
+    liveState,
+    claudeModel,
+  }: {
+    composer: Pick<PwCodeComposer, 'reconnecting' | 'working' | 'checkingGoal'>
+    transcript: TranscriptState | null
+    liveState: PwCodeSessionState | null
+    /** The session runs a Claude Code model on a machine where Claude Code runs. */
+    claudeModel: boolean
+  },
+  t: Translate,
+  tTranscript: PwCodeTranslator<'agentTranscript'>
+): PwCodeSessionActivity | null {
+  if (composer.reconnecting) {
+    return { kind: 'reconnecting', text: t('detail.reconnecting') }
+  }
+  if (!composer.working) {
+    return null
+  }
+  if (transcript?.waitingForUsageLimit) {
+    return {
+      kind: 'usageLimit',
+      resumeAt: transcript.usageLimitResumeAt,
+      offersAccounts: claudeModel,
+    }
+  }
+  const reviewing = reviewingCount(transcript)
+  return {
+    kind: 'working',
+    startedAt: transcript?.turnStartedAt ?? null,
+    inputTokens: liveState?.inputTokens,
+    outputTokens: liveState?.outputTokens,
+    word: composer.checkingGoal
+      ? t('detail.checkingGoal')
+      : reviewing
+        ? tTranscript('transcript.reviewing', { count: reviewing })
+        : undefined,
+  }
+}
+
+/** What a machine allows of Claude Code, for its account panel and model picker. */
+export function claudeOnMachine(machine: Machine | undefined): {
+  /** Claude Code is installed and its owner allows it. */
+  available: boolean
+  installed: boolean
+  allowed: boolean
+  login: boolean
+  accountRemove: boolean
+} {
+  return {
+    available: runsClaude(machine),
+    installed: machine?.claudeInstalled === true,
+    allowed: machine?.claudeCodeAllowed === true,
+    login: machine?.claudeLogin === true,
+    accountRemove:
+      machine?.claudeAccountRemove === true && machine.remoteStart === true,
+  }
+}
+
+/** An open session's screen around its transcript and composer: the banner,
+ *  the activity line, the goal, what the transcript shows when it never
+ *  loaded, the command menu and the settings row. The host reads the session
+ *  (`api.useSessionDetail`, `api.useMachine`) and runs the conversation,
+ *  composer and settings it passes here. */
+export function usePwCodeSessionScreen({
+  conversation,
+  composer,
+  read,
+  machine,
+  staleFor,
+  settings,
+  images,
+  describeError,
+}: {
+  conversation: PwCodeConversation
+  composer: PwCodeComposer
+  /** The session, as `api.useSessionDetail` reads it. */
+  read: { error?: unknown; isLoading: boolean }
+  /** The session's machine, as `api.useMachine` reads it. */
+  machine: { machine: Machine | undefined; recheck: () => void }
+  /** What `useStaleFor` says, as the composer was given it. */
+  staleFor: string
+  /** The session's own model, and whether a change to its settings is saving. */
+  settings: { model: { value?: string | null | undefined }; saving: boolean }
+  /** The images waiting to go with the next message. */
+  images: readonly unknown[]
+  /** Words a refusal or failure for the reader. */
+  describeError: (error: unknown) => string
+}) {
+  const t = usePwCodeTranslations('agents')
+  const tTranscript = usePwCodeTranslations('agentTranscript')
+  const { detail, liveState, transcript, refetch } = conversation
+  const { machine: info, recheck } = machine
+  const claude = claudeOnMachine(info)
+
+  const retry = useCallback(() => void refetch(), [refetch])
+  const banner = sessionBanner(
+    {
+      unreachable: composer.unreachable,
+      liveElsewhere: detail?.status === 'live_elsewhere',
+      machineName: composer.machineName,
+      staleFor,
+      liveHost: detail?.liveHost,
+    },
+    t
+  )
+  const rechecks = banner?.kind === 'unreachable'
+  const act = useCallback(() => {
+    if (rechecks) {
+      recheck()
+    }
+    void refetch()
+  }, [rechecks, recheck, refetch])
+
+  return {
+    /** The session's state in a sentence, for a screen reader. */
+    statusText: composer.status
+      ? sessionStatusText(
+          {
+            status: composer.status,
+            liveHost: detail?.liveHost,
+            approvals: composer.approvals,
+          },
+          t
+        )
+      : '',
+    banner: banner && { ...banner, act },
+    /** The transcript has yet to load for the first time. */
+    loading: read.isLoading && !detail,
+    /** Shown in place of a transcript that never loaded: why, or undefined
+     *  for the host's own line. */
+    failed:
+      read.error && !detail
+        ? { message: loadErrorMessage(read.error, describeError) }
+        : null,
+    retry,
+    /** Why the workspace's own settings, skills and hooks did not load. */
+    untrusted: detail?.workspaceUntrusted ? t('detail.untrusted') : null,
+    activity: sessionActivity(
+      {
+        composer,
+        transcript,
+        liveState,
+        claudeModel: claude.available && isClaudeModel(settings.model.value),
+      },
+      t,
+      tTranscript
+    ),
+    goal: goalLabel(conversation.goal, t),
+    commands: paletteOptions(
+      composer.palette,
+      claude.available ? t('claude.choose') : undefined,
+      t('detail.archiveCommand')
+    ),
+    showAuthor: conversation.all.some(m => m.author),
+    /** A message may go without text while images go with it. */
+    allowEmpty: images.length > 0,
+    permission: {
+      mode: liveState?.permissionMode ?? detail?.permissionMode,
+      ceiling: info?.remoteMaxPermissionMode,
+      accepted: info?.permissionModes ?? undefined,
+      disabled: composer.composer.locked || settings.saving,
+    },
+    claude,
+    canStart: !!info && canStartHere(info),
+  }
+}
+
+export type PwCodeSessionScreen = ReturnType<typeof usePwCodeSessionScreen>

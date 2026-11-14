@@ -26,6 +26,8 @@ moves here only when it runs the same in every host:
   `@parallelworks/ui` it takes only `@parallelworks/ui/ai/headless` and
   `@parallelworks/ui/headless`; the other entries reach React components. Lint
   refuses them in the source, and `verify:pack` refuses them in the build.
+  Of `@parallelworks/problem` it takes only the root, which imports nothing;
+  `/react` stays the host's.
 - A host that generates its API types asserts that they extend the wire types
   here, as `packages/web/routes/_main/_ai/code/-agentsApi.test.ts` does, so a
   change to the daemon's wire fails type-checking in every host.

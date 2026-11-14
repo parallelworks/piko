@@ -1,0 +1,587 @@
+// @vitest-environment jsdom
+import { act, renderHook, waitFor } from '@testing-library/react'
+import { createTranslator } from 'use-intl'
+import messages from '../locales/en'
+import { FakeSocket, lastSocket } from '../test/fakeSocket'
+import {
+  describeError,
+  detail,
+  frames,
+  hostApi,
+  intlWrapper,
+  machine,
+} from '../test/sessionHost'
+import { isSession } from './session'
+import {
+  claudeAccountChip,
+  claudeOnMachine,
+  goalLabel,
+  sessionActivity,
+  sessionBanner,
+  sessionDraftKey,
+  sessionSettingsOptions,
+  usePwCodeSessionScreen,
+  useSessionPicker,
+  useStaleFor,
+} from './sessionScreen'
+import { initialTranscript } from './transcript'
+import { usePwCodeComposer } from './useComposer'
+import { usePwCodeConversation } from './useConversation'
+
+const t = createTranslator({ locale: 'en', messages, namespace: 'agents' })
+const tTranscript = createTranslator({
+  locale: 'en',
+  messages,
+  namespace: 'agentTranscript',
+})
+const en = messages.agents
+
+describe('sessionBanner', () => {
+  const stands = {
+    unreachable: false,
+    liveElsewhere: false,
+    machineName: 'Workstation',
+    staleFor: '5m',
+    liveHost: 'login-2',
+  }
+
+  it('says nothing while the session can be reached here', () => {
+    expect(sessionBanner(stands, t)).toBeNull()
+  })
+
+  it('says for how long the machine has not answered, and offers to check again', () => {
+    expect(sessionBanner({ ...stands, unreachable: true }, t)).toEqual({
+      kind: 'unreachable',
+      title: 'No response from Workstation for 5m',
+      body: en.detail.unreachableBody,
+      action: en.detail.checkAgain,
+    })
+  })
+
+  it('says where the session runs in pw code, and offers to read it again', () => {
+    expect(sessionBanner({ ...stands, liveElsewhere: true }, t)).toEqual({
+      kind: 'liveElsewhere',
+      title: 'Live on login-2',
+      body: en.detail.liveElsewhereBody.replace('{host}', 'login-2'),
+      action: en.detail.refresh,
+    })
+  })
+
+  it('puts a machine that does not answer before a session live elsewhere', () => {
+    expect(
+      sessionBanner({ ...stands, unreachable: true, liveElsewhere: true }, t)
+        ?.kind
+    ).toBe('unreachable')
+  })
+})
+
+describe('goalLabel', () => {
+  it.each([undefined, null, {}, { active: false, paused: false }])(
+    'shows nothing for %j',
+    goal => {
+      expect(goalLabel(goal, t)).toBeNull()
+    }
+  )
+
+  it('tells an active goal from a paused one', () => {
+    expect(goalLabel({ active: true }, t)).toEqual({
+      active: true,
+      text: en.detail.goalActive,
+    })
+    expect(goalLabel({ paused: true }, t)).toEqual({
+      active: false,
+      text: en.detail.goalPaused,
+    })
+  })
+})
+
+describe('claudeAccountChip', () => {
+  it('names the account a Claude model runs as', () => {
+    expect(claudeAccountChip('claude-code/sonnet', 'work@pw', t)).toEqual({
+      account: 'work@pw',
+      label: 'Claude Code · work@pw',
+    })
+  })
+
+  it.each([undefined, null, ''])(
+    'reads %j as pw code’s default account',
+    account => {
+      expect(claudeAccountChip('claude-code/sonnet', account, t)).toEqual({
+        account: 'default',
+        label: 'Claude Code · default',
+      })
+    }
+  )
+
+  it.each([undefined, 'admin:openai/gpt-5'])(
+    'shows no account for %j',
+    model => {
+      expect(claudeAccountChip(model, 'work@pw', t)).toBeNull()
+    }
+  )
+})
+
+it('keeps the draft with the session wherever its machine moves it', () => {
+  expect(sessionDraftKey('s1', undefined)).toBe('agents:s1')
+  expect(sessionDraftKey('s1', { id: 's1-copy' })).toBe('agents:s1-copy')
+})
+
+describe('sessionSettingsOptions', () => {
+  const live = {
+    model: 'claude-code/sonnet',
+    allocation: 'alloc-live',
+    claudeAccount: 'work',
+    permissionMode: 'auto',
+  }
+  const read = detail({
+    model: 'admin:openai/gpt-5',
+    effort: 'high',
+    allocation: 'alloc-1',
+    claudeAccount: 'default',
+  })
+  const composer = {
+    unreachable: false,
+    archived: false,
+    status: 'idle' as const,
+  }
+
+  it('starts from the fetch until a state frame says otherwise', () => {
+    expect(
+      sessionSettingsOptions('m1', { liveState: null, detail: read }, composer)
+    ).toEqual({
+      machine: 'm1',
+      sessionId: 's1',
+      model: 'admin:openai/gpt-5',
+      effort: 'high',
+      allocation: 'alloc-1',
+      claudeAccount: 'default',
+      locked: false,
+      live: true,
+    })
+  })
+
+  it('takes a state frame’s, whose missing effort is the machine’s own', () => {
+    expect(
+      sessionSettingsOptions('m1', { liveState: live, detail: read }, composer)
+    ).toMatchObject({
+      model: 'claude-code/sonnet',
+      effort: undefined,
+      allocation: 'alloc-live',
+      claudeAccount: 'work',
+    })
+  })
+
+  it.each([
+    [{ unreachable: true }, { locked: true, live: true }],
+    [{ archived: true }, { locked: true, live: true }],
+    [{ status: 'live_elsewhere' as const }, { locked: false, live: false }],
+  ])('with %j is %j', (over, expected) => {
+    expect(
+      sessionSettingsOptions(
+        'm1',
+        { liveState: null, detail: read },
+        { ...composer, ...over }
+      )
+    ).toMatchObject(expected)
+  })
+
+  it('cannot change before the session is read', () => {
+    expect(
+      sessionSettingsOptions(
+        'm1',
+        { liveState: null, detail: undefined },
+        composer
+      )
+    ).toMatchObject({ sessionId: '', live: false })
+  })
+})
+
+describe('sessionActivity', () => {
+  const running = initialTranscript({
+    status: 'running',
+    history: [],
+    turnId: 't0',
+    turnStartedAt: '2026-11-13T12:00:00Z',
+    lastSeq: 1,
+  })
+  const waiting = { ...running, waitingForUsageLimit: true }
+  const state = { model: 'm', inputTokens: 1200, outputTokens: 300 }
+  const busy = { reconnecting: false, working: true, checkingGoal: false }
+  const activity = (
+    composer: Partial<typeof busy>,
+    transcript = running,
+    claudeModel = false
+  ) =>
+    sessionActivity(
+      {
+        composer: { ...busy, ...composer },
+        transcript,
+        liveState: state,
+        claudeModel,
+      },
+      t,
+      tTranscript
+    )
+
+  it('shows nothing between turns', () => {
+    expect(activity({ working: false })).toBeNull()
+  })
+
+  it('says the feed is reconnecting before anything about the turn', () => {
+    expect(activity({ reconnecting: true }, waiting)).toEqual({
+      kind: 'reconnecting',
+      text: en.detail.reconnecting,
+    })
+  })
+
+  it('shows the turn at work, and its tokens', () => {
+    expect(activity({})).toEqual({
+      kind: 'working',
+      startedAt: '2026-11-13T12:00:00Z',
+      inputTokens: 1200,
+      outputTokens: 300,
+      word: undefined,
+    })
+  })
+
+  it('says when the goal is being checked', () => {
+    expect(activity({ checkingGoal: true })).toMatchObject({
+      word: en.detail.checkingGoal,
+    })
+  })
+
+  it('says the turn waits for a usage limit, offering accounts only on Claude Code', () => {
+    expect(activity({}, waiting)).toEqual({
+      kind: 'usageLimit',
+      resumeAt: null,
+      offersAccounts: false,
+    })
+    expect(activity({}, waiting, true)).toMatchObject({ offersAccounts: true })
+  })
+})
+
+describe('claudeOnMachine', () => {
+  it('runs Claude Code only where it is installed and allowed', () => {
+    expect(
+      claudeOnMachine(
+        machine({ claudeInstalled: true, claudeCodeAllowed: false })
+      )
+    ).toMatchObject({ available: false, installed: true, allowed: false })
+    expect(
+      claudeOnMachine(
+        machine({ claudeInstalled: true, claudeCodeAllowed: true })
+      )
+    ).toMatchObject({ available: true })
+    expect(claudeOnMachine(undefined)).toEqual({
+      available: false,
+      installed: false,
+      allowed: false,
+      login: false,
+      accountRemove: false,
+    })
+  })
+
+  it('removes accounts only on a machine that starts sessions from here', () => {
+    expect(
+      claudeOnMachine(machine({ claudeAccountRemove: true })).accountRemove
+    ).toBe(false)
+    expect(
+      claudeOnMachine(machine({ claudeAccountRemove: true, remoteStart: true }))
+        .accountRemove
+    ).toBe(true)
+  })
+})
+
+describe('useSessionPicker', () => {
+  it('opens a picker for its command, which stays out of the transcript', () => {
+    const { result } = renderHook(() => useSessionPicker())
+    let taken = false
+    act(() => {
+      taken = result.current.handleLocally('/model')
+    })
+    expect(taken).toBe(true)
+    expect(result.current.picker).toBe('models')
+    expect(result.current.addsToTranscript('/model')).toBe(false)
+
+    act(() => {
+      taken = result.current.handleLocally('hello')
+    })
+    expect(taken).toBe(false)
+    expect(result.current.picker).toBe('models')
+    expect(result.current.addsToTranscript('hello')).toBe(true)
+  })
+
+  it('closes a panel only while it is the one open', () => {
+    const { result } = renderHook(() => useSessionPicker())
+    act(() => result.current.setPicker('claude'))
+    act(() => result.current.close('models'))
+    expect(result.current.picker).toBe('claude')
+    act(() => result.current.close('claude'))
+    expect(result.current.picker).toBeNull()
+  })
+})
+
+/** An open session's screen as a host lays it out, over a real API client. */
+function openScreen(host: ReturnType<typeof hostApi>, model?: string) {
+  FakeSocket.all = []
+  const { api } = host
+  return renderHook(
+    () => {
+      const sessions = api.useSessions()
+      const listed = sessions.data?.sessions?.find(s =>
+        isSession(s, 'm1', 's1')
+      )
+      const read = api.useSessionDetail('m1', 's1', listed)
+      const machineRead = api.useMachine('m1')
+      const conversation = usePwCodeConversation({
+        api,
+        machine: 'm1',
+        sessionId: 's1',
+        sessions,
+        detail: read,
+        describeError,
+        notify: () => {},
+        onCleared: () => {},
+        onMoved: () => {},
+      })
+      const feed = api.useSessionEvents(
+        'm1',
+        's1',
+        read.fresh ? conversation.cursor : undefined,
+        conversation.onEvent
+      )
+      const staleFor = useStaleFor(read.data, feed.connected)
+      const picker = useSessionPicker()
+      const composer = usePwCodeComposer({
+        api,
+        machine: 'm1',
+        sessionId: 's1',
+        conversation,
+        machineInfo: machineRead.machine,
+        feed,
+        staleFor,
+        handleLocally: picker.handleLocally,
+        notify: () => {},
+        onCleared: () => {},
+        onArchived: () => {},
+      })
+      const settings = api.useSessionSettings({
+        ...sessionSettingsOptions('m1', conversation, composer),
+        onPatched: () => {},
+        onError: () => {},
+      })
+      const screen = usePwCodeSessionScreen({
+        conversation,
+        composer,
+        read,
+        machine: machineRead,
+        staleFor,
+        settings: model
+          ? { ...settings, model: { ...settings.model, value: model } }
+          : settings,
+        images: [],
+        describeError,
+      })
+      return { ...screen, openPalette: composer.openPalette }
+    },
+    { wrapper: intlWrapper() }
+  ).result
+}
+
+const reads = (host: ReturnType<typeof hostApi>, path: string) =>
+  host.calls.filter(c => c.method === 'GET' && c.path === path).length
+
+describe('usePwCodeSessionScreen', () => {
+  const listing = '/api/code/sessions'
+  const session = '/api/code/machines/m1/sessions/s1'
+
+  it('shows a session that can be reached as it stands', async () => {
+    const host = hostApi()
+    host.state.detail = detail({
+      goal: { active: true },
+      permissionMode: 'accept-edits',
+      workspaceUntrusted: true,
+    })
+    host.state.machine = machine({
+      remoteMaxPermissionMode: 'auto',
+      permissionModes: ['read-only', 'accept-edits', 'auto'],
+      remoteStart: true,
+    })
+    const screen = openScreen(host)
+    await waitFor(() => expect(screen.current.canStart).toBe(true))
+    expect(screen.current).toMatchObject({
+      statusText: en.status.idle,
+      banner: null,
+      loading: false,
+      failed: null,
+      untrusted: en.detail.untrusted,
+      activity: null,
+      goal: { active: true, text: en.detail.goalActive },
+      showAuthor: false,
+      allowEmpty: false,
+      permission: {
+        mode: 'accept-edits',
+        ceiling: 'auto',
+        accepted: ['read-only', 'accept-edits', 'auto'],
+        disabled: false,
+      },
+    })
+  })
+
+  it('has the command menu offer archive, and the Claude Code accounts only where Claude Code runs', async () => {
+    const host = hostApi()
+    const screen = openScreen(host)
+    await waitFor(() => expect(screen.current.statusText).not.toBe(''))
+    act(() => screen.current.openPalette())
+    await waitFor(() =>
+      expect(screen.current.commands.map(c => c.name)).toEqual([
+        'archive',
+        'status',
+        'clear',
+      ])
+    )
+
+    const claude = hostApi()
+    claude.state.machine = machine({
+      claudeInstalled: true,
+      claudeCodeAllowed: true,
+    })
+    const offered = openScreen(claude)
+    await waitFor(() => expect(offered.current.claude.available).toBe(true))
+    await waitFor(() =>
+      expect(offered.current.commands[0]).toEqual({
+        name: 'claude-code',
+        description: en.claude.choose,
+      })
+    )
+  })
+
+  it('checks for a machine that does not answer, and reads the session again', async () => {
+    const host = hostApi()
+    host.state.machine = machine({ status: 'unreachable' })
+    const screen = openScreen(host)
+    await waitFor(() =>
+      expect(screen.current.banner).toMatchObject({
+        kind: 'unreachable',
+        title: 'No response from Workstation for now',
+      })
+    )
+    const [listed, read] = [reads(host, listing), reads(host, session)]
+    act(() => screen.current.banner?.act())
+    await waitFor(() => expect(reads(host, listing)).toBe(listed + 1))
+    await waitFor(() => expect(reads(host, session)).toBe(read + 1))
+  })
+
+  it('reads a session live elsewhere again, without asking for its machine', async () => {
+    const host = hostApi()
+    host.state.detail = detail({
+      status: 'live_elsewhere',
+      liveHost: 'login-2',
+    })
+    const screen = openScreen(host)
+    await waitFor(() =>
+      expect(screen.current.banner).toMatchObject({
+        kind: 'liveElsewhere',
+        title: 'Live on login-2',
+      })
+    )
+    const [listed, read] = [reads(host, listing), reads(host, session)]
+    act(() => screen.current.banner?.act())
+    await waitFor(() => expect(reads(host, session)).toBe(read + 1))
+    expect(reads(host, listing)).toBe(listed)
+  })
+
+  it('says why a transcript never loaded by its code alone', async () => {
+    const host = hostApi()
+    host.state.routes[`GET ${session}`] = {
+      status: 404,
+      body: {
+        status: 404,
+        code: 'agents_session_not_found',
+        message: 'session 20261113 not in the store',
+      },
+    }
+    const screen = openScreen(host)
+    await waitFor(() =>
+      expect(screen.current.failed).toEqual({
+        message: 'refused: agents_session_not_found',
+      })
+    )
+    expect(screen.current.loading).toBe(false)
+
+    const read = reads(host, session)
+    act(() => screen.current.retry())
+    await waitFor(() => expect(reads(host, session)).toBe(read + 1))
+  })
+
+  it('leaves a transcript that failed with nothing known to the host’s own line', async () => {
+    const host = hostApi()
+    host.state.routes[`GET ${session}`] = {
+      status: 500,
+      body: 'upstream went away',
+    }
+    const screen = openScreen(host)
+    await waitFor(() =>
+      expect(screen.current.failed).toEqual({ message: undefined })
+    )
+  })
+
+  it('says how the running turn stands', async () => {
+    const host = hostApi()
+    const screen = openScreen(host)
+    await waitFor(() => expect(FakeSocket.all.length).toBeGreaterThan(0))
+    act(() => lastSocket().open())
+
+    frames(
+      { seq: 1, type: 'turn_start', turnId: 't0' },
+      { seq: 2, type: 'tool_start', name: 'Bash', args: '{}', callId: 'c1' },
+      {
+        seq: 3,
+        type: 'decision',
+        decision: {
+          callId: 'c1',
+          by: 'auto-reviewer',
+          status: 'reviewing',
+          at: '2026-11-13T12:00:00Z',
+        },
+      }
+    )
+    expect(screen.current.activity).toMatchObject({
+      kind: 'working',
+      word: 'Reviewing approval request',
+    })
+    expect(screen.current.statusText).toBe(en.status.running)
+
+    act(() => lastSocket().close())
+    expect(screen.current.activity).toEqual({
+      kind: 'reconnecting',
+      text: en.detail.reconnecting,
+    })
+  })
+
+  it('offers another Claude Code account to a turn waiting on a usage limit', async () => {
+    const host = hostApi()
+    host.state.machine = machine({
+      claudeInstalled: true,
+      claudeCodeAllowed: true,
+    })
+    const screen = openScreen(host, 'claude-code/sonnet')
+    await waitFor(() => expect(FakeSocket.all.length).toBeGreaterThan(0))
+    act(() => lastSocket().open())
+    frames(
+      { seq: 1, type: 'turn_start', turnId: 't0' },
+      {
+        seq: 2,
+        type: 'usage_limit_wait',
+        turnId: 't0',
+        content: 'Waiting for usage limit reset',
+        resumeAt: '2026-11-13T21:30:00Z',
+      }
+    )
+    expect(screen.current.activity).toEqual({
+      kind: 'usageLimit',
+      resumeAt: '2026-11-13T21:30:00Z',
+      offersAccounts: true,
+    })
+  })
+})

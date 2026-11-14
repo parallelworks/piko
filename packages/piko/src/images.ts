@@ -1,7 +1,13 @@
 const SESSION_IMAGES = '/api/code/machines/'
 
+// Read from the text rather than a URL object: React Native's URL neither
+// rejects what isn't one nor folds the host's case.
+const GITHUB_ORIGIN = /^https:\/\/github\.com(?::443)?(?=[/?#]|$)/i
+// Only what a URL parser also strips: trim() takes Unicode spaces too, which
+// leave a browser reading the source as a path on this site.
+const ENDS_SPACE = /^[\t\n\f\r ]+|[\t\n\f\r ]+$/g
 const GITHUB_ASSET_PATH =
-  /^\/user-attachments\/assets\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
+  /^\/user-attachments\/assets\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[?#]|$)/
 
 /** The full-size image a session's transcript names by ref. */
 export function sessionImageUrl(
@@ -18,14 +24,12 @@ export function isSessionImageUrl(url: string): boolean {
 
 /** The asset id of a file attached on GitHub, which a private repository shows only to its members. */
 export function githubAttachmentAsset(src: string): string | undefined {
-  if (!URL.canParse(src)) {
+  const url = src.replace(ENDS_SPACE, '')
+  const origin = GITHUB_ORIGIN.exec(url)
+  if (!origin) {
     return undefined
   }
-  const url = new URL(src)
-  if (url.protocol !== 'https:' || url.hostname !== 'github.com') {
-    return undefined
-  }
-  return GITHUB_ASSET_PATH.exec(url.pathname)?.[1]
+  return GITHUB_ASSET_PATH.exec(url.slice(origin[0].length))?.[1]
 }
 
 /** A GitHub attachment as the session's machine reads it from a pull request the session opened. */
@@ -35,4 +39,30 @@ export function sessionGitHubImageUrl(
   asset: string
 ): string {
   return `${SESSION_IMAGES}${encodeURIComponent(machine)}/sessions/${encodeURIComponent(session)}/github-images/${encodeURIComponent(asset)}`
+}
+
+/** Where a markdown image that is a GitHub attachment loads from, in order,
+ *  and what it links to once none of them loads. */
+export interface PwCodeMarkdownImage {
+  sources: string[]
+  link: string
+}
+
+/** A private repository's GitHub attachment loads only through the session's
+ *  machine, so that comes first, then GitHub itself. Null for any other image,
+ *  which loads as it is. */
+export function markdownImageSources(
+  src: string,
+  session?: { machine: string; sessionId: string } | undefined
+): PwCodeMarkdownImage | null {
+  const asset = githubAttachmentAsset(src)
+  if (!asset) {
+    return null
+  }
+  return {
+    sources: session
+      ? [sessionGitHubImageUrl(session.machine, session.sessionId, asset), src]
+      : [src],
+    link: src,
+  }
 }

@@ -34,6 +34,7 @@
     "luxon": "^3.7.2"
   },
   "peerDependencies": {
+    "@parallelworks/problem": ">=0.6.1 <1",
     "@parallelworks/ui": ">=0.132.0 <1",
     "openapi-fetch": "^0.17.0",
     "react": "^19.0.0",
@@ -43,6 +44,7 @@
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
     "@parallelworks/i18n": "^0.3.0",
+    "@parallelworks/problem": "^0.6.1",
     "@parallelworks/ui": "^0.134.2",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",

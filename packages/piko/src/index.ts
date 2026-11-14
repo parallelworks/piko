@@ -320,6 +320,26 @@ export {
   useCommandOutputs,
   usePwCodeComposer,
 } from './useComposer'
+export {
+  claudeAccountChip,
+  claudeOnMachine,
+  goalLabel,
+  type PwCodeAccountChip,
+  type PwCodeGoalLabel,
+  type PwCodeSessionActivity,
+  type PwCodeSessionBanner,
+  type PwCodeSessionScreen,
+  sessionActivity,
+  sessionBanner,
+  sessionDraftKey,
+  sessionSettingsOptions,
+  usePwCodeSessionScreen,
+  useSessionPicker,
+  useStaleFor,
+} from './sessionScreen'
+export { fitImageWith, type PwCodeImageFit } from './imageFit'
+export { loadErrorMessage } from './loadError'
+export { markdownImageSources, type PwCodeMarkdownImage } from './images'
 export { type PwCodeSubagent, usePwCodeSubagent } from './useSubagent'
 export {
   type PwCodeAgentLine,
