@@ -33,6 +33,12 @@ export const startEffortPreference: PwCodePreference<string> = {
   fallback: '',
 }
 
+/** The id of the machine new sessions were last started on. */
+export const startMachinePreference: PwCodePreference<string> = {
+  key: 'agents:startMachine',
+  fallback: '',
+}
+
 /** Each machine's account, by machine id. */
 export const startAccountPreference: PwCodePreference<Record<string, string>> =
   {
@@ -103,6 +109,21 @@ export function useStartEffortPreference([
     [save]
   )
   return { saved: isEffortLevel(saved) ? saved : '', remember }
+}
+
+/** The machine picked last, which `useStartLocation` starts on while it can. */
+export function useStartMachinePreference([
+  saved,
+  save,
+]: PwCodePreferenceState<string>): {
+  saved: string | undefined
+  remember: (id: string) => void
+} {
+  const remember = useCallback((id: string) => save(id), [save])
+  return {
+    saved: typeof saved === 'string' && saved ? saved : undefined,
+    remember,
+  }
 }
 
 /** The Claude Code account new sessions on `machine` start on. Kept per

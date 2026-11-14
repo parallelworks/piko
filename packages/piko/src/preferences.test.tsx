@@ -9,10 +9,12 @@ import {
   sessionGroupsPreference,
   startAccountPreference,
   startEffortPreference,
+  startMachinePreference,
   startModePreference,
   useLastModelPreference,
   useStartAccountPreference,
   useStartEffortPreference,
+  useStartMachinePreference,
   useStartModePreference,
 } from './preferences'
 
@@ -22,6 +24,7 @@ describe('the keys every client keeps pw code choices under', () => {
       [
         startModePreference,
         startEffortPreference,
+        startMachinePreference,
         startAccountPreference,
         lastModelPreference,
         chatModelPreference,
@@ -31,6 +34,7 @@ describe('the keys every client keeps pw code choices under', () => {
     ).toEqual([
       ['agents:startMode', 'auto'],
       ['agents:startEffort', ''],
+      ['agents:startMachine', ''],
       ['agents:startAccount', {}],
       ['agents:lastModel', {}],
       ['aiChat:model', null],
@@ -67,6 +71,17 @@ describe('useStartEffortPreference', () => {
     expect(result.current.saved).toBe('high')
     act(() => result.current.remember('max-ish'))
     expect(result.current.saved).toBe('')
+  })
+})
+
+describe('useStartMachinePreference', () => {
+  it('keeps the machine picked, and reads none saved as none', () => {
+    const { result } = renderHook(() =>
+      useStartMachinePreference(useState(startMachinePreference.fallback))
+    )
+    expect(result.current.saved).toBeUndefined()
+    act(() => result.current.remember('m2'))
+    expect(result.current.saved).toBe('m2')
   })
 })
 

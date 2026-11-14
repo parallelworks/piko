@@ -72,7 +72,7 @@ export interface PwCodeStartLocation<M> {
   startable: M[]
   /** The machines listed but not answering, computers first, so a missing one can be traced. */
   down: M[]
-  /** The machine picked, or the only one a session can start on. */
+  /** The machine picked, else the one picked last time, or the only one a session can start on. */
   machine: M | undefined
   pickMachine: (id: string) => void
   /** The directories the machine's sessions worked in, newest first. */
@@ -92,13 +92,19 @@ export function useStartLocation<M extends PwCodeStartMachine>(
   sessions: readonly Pick<
     PwCodeSession,
     'machineId' | 'workspace' | 'updatedAt'
-  >[]
+  >[],
+  /** The machine the host saved the last pick of. */
+  preference?: {
+    saved: string | undefined
+    remember: (id: string) => void
+  }
 ): PwCodeStartLocation<M> {
   const { startable, down } = useMemo(() => startMachines(machines), [machines])
   const [machineId, setMachineId] = useState('')
+  const wanted = machineId || preference?.saved
   // One machine that allows starting needs no choosing; several do.
   const machine =
-    startable.find(m => m.id === machineId) ??
+    startable.find(m => m.id === wanted) ??
     (startable.length === 1 ? startable[0] : undefined)
   const directories = useMemo(
     () => recentDirectories(sessions, machine?.id),
@@ -130,6 +136,7 @@ export function useStartLocation<M extends PwCodeStartMachine>(
     machine,
     pickMachine: id => {
       setMachineId(id)
+      preference?.remember(id)
       setDir('')
       setTyping(false)
     },

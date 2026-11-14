@@ -155,6 +155,29 @@ describe('useStartLocation', () => {
     expect(result.current.directory).toBe('/srv/app')
   })
 
+  it('starts on the machine picked last time, and remembers a new pick', () => {
+    const remember = vi.fn()
+    const { result } = renderHook(() =>
+      useStartLocation([m1, m2], sessions, { saved: 'm2', remember })
+    )
+    expect(result.current.machine).toBe(m2)
+    expect(result.current.directory).toBe('/srv/app')
+    act(() => result.current.pickMachine('m1'))
+    expect(result.current.machine).toBe(m1)
+    expect(remember).toHaveBeenCalledWith('m1')
+  })
+
+  it('needs a pick when the machine picked last time cannot start one', () => {
+    const { result } = renderHook(() =>
+      useStartLocation(
+        [m1, m2, machine({ id: 'm3', remoteStart: false })],
+        sessions,
+        { saved: 'm3', remember: () => {} }
+      )
+    )
+    expect(result.current.machine).toBeUndefined()
+  })
+
   it('takes a recent directory picked', () => {
     const { result } = renderLocation([m1])
     act(() => result.current.pickDirectory('/home/carol/docs'))

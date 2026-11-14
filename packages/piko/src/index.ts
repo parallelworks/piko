@@ -104,10 +104,12 @@ export {
   sessionGroupsPreference,
   startAccountPreference,
   startEffortPreference,
+  startMachinePreference,
   startModePreference,
   useLastModelPreference,
   useStartAccountPreference,
   useStartEffortPreference,
+  useStartMachinePreference,
   useStartModePreference,
 } from './preferences'
 export {
