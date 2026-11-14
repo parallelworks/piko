@@ -197,12 +197,14 @@ export {
   type ClaudeSignInState,
   type ClaudeSignInTerminal,
   type ClaudeTerminalSize,
+  canOpenSignInLink,
   useClaudeSignIn,
 } from './claudeSignIn'
 export {
   type ClaudeAccount,
   type ClaudeAccountAction,
   type ClaudeAccountCalls,
+  type ClaudeAccountDetail,
   type ClaudeAccountPanelState,
   type ClaudeAccountUsage,
   type ClaudeAccountView,
@@ -213,6 +215,7 @@ export {
   useClaudeAccountName,
   useClaudeAccountPanel,
   useClaudeAccountRemoval,
+  useClaudeAccountStartRow,
   useClaudeAccountUsage,
 } from './claudeAccounts'
 export {

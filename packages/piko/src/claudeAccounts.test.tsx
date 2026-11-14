@@ -12,6 +12,7 @@ import {
   useClaudeAccountName,
   useClaudeAccountPanel,
   useClaudeAccountRemoval,
+  useClaudeAccountStartRow,
   useClaudeAccountUsage,
 } from './claudeAccounts'
 import { createPwCodeApi } from './createPwCodeApi'
@@ -74,6 +75,7 @@ type PanelOptions = {
   login?: boolean
   remove?: boolean
   allowed?: boolean
+  installed?: boolean
 }
 
 function renderPanel(initial: ClaudeAccount[], options: PanelOptions = {}) {
@@ -81,10 +83,18 @@ function renderPanel(initial: ClaudeAccount[], options: PanelOptions = {}) {
   const onChange = vi.fn()
   const onClose = vi.fn()
   const hook = renderHook(
-    ({ selected, disabled, login = true, remove, allowed = true }) =>
+    ({
+      selected,
+      disabled,
+      login = true,
+      remove,
+      allowed = true,
+      installed = true,
+    }) =>
       useClaudeAccountPanel(machineApi.api, {
         machine,
-        claudeInstalled: true,
+        machineName: 'My computer',
+        claudeInstalled: installed,
         claudeAllowed: allowed,
         claudeLogin: login,
         claudeAccountRemove: remove,
@@ -230,6 +240,233 @@ it.each([
   }
 )
 
+it('says why Claude Code cannot run on the machine, its policy before its install', async () => {
+  const notice = (options: PanelOptions) =>
+    renderPanel(signedIn, options).result.current.notice
+  expect(notice({ allowed: false, installed: false })).toBe(en.claude.disabled)
+  expect(notice({ installed: false })).toBe(en.claude.notInstalled)
+  const { result } = renderPanel(signedIn)
+  await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+  expect(result.current.notice).toBeNull()
+})
+
+it('words each view, naming the machine or the account on it the view acts on, and keeps the list’s controls to the list', async () => {
+  const { result } = renderPanel(signedIn, { remove: true })
+  await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+  const heading = () => {
+    const { title, description, signInNote, removeBody, showAdd, showRefresh } =
+      result.current
+    return { title, description, signInNote, removeBody, showAdd, showRefresh }
+  }
+  const away = { signInNote: null, removeBody: null, showAdd: false }
+  expect(heading()).toEqual({
+    title: en.claude.accounts,
+    description: 'Accounts on My computer',
+    signInNote: 'Your Claude Code login stays on My computer.',
+    removeBody: null,
+    showAdd: true,
+    showRefresh: true,
+  })
+  act(() => result.current.add())
+  expect(heading()).toEqual({
+    ...away,
+    title: en.claude.addAccount,
+    description: 'Accounts on My computer',
+    showRefresh: false,
+  })
+  act(() => result.current.startSignIn('lab'))
+  expect(heading()).toEqual({
+    ...away,
+    title: en.claude.signInTitle,
+    description: 'lab on My computer',
+    showRefresh: false,
+  })
+  await act(async () => result.current.back())
+  await waitFor(() => expect(result.current.refreshing).toBe(false))
+  act(() =>
+    result.current
+      .actions(result.current.accounts[1]!)
+      .find(a => a.kind === 'remove')
+      ?.run()
+  )
+  expect(heading()).toEqual({
+    title: en.claude.removeAccount,
+    description: 'work on My computer',
+    signInNote: null,
+    removeBody: 'Sign work out and remove it from My computer?',
+    showAdd: false,
+    showRefresh: false,
+  })
+})
+
+it('shows adding only where an account can be added, and neither control where Claude Code cannot run', async () => {
+  const controls = async (options: PanelOptions) => {
+    const { result } = renderPanel(signedIn, options)
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    const { showAdd, showRefresh } = result.current
+    cleanup()
+    return { showAdd, showRefresh }
+  }
+  expect(await controls({})).toEqual({ showAdd: true, showRefresh: true })
+  expect(await controls({ login: false })).toEqual({
+    showAdd: false,
+    showRefresh: true,
+  })
+  expect(await controls({ disabled: true })).toEqual({
+    showAdd: false,
+    showRefresh: true,
+  })
+  for (const unavailable of [{ allowed: false }, { installed: false }]) {
+    const { result } = renderPanel(signedIn, unavailable)
+    expect(result.current).toMatchObject({
+      showAdd: false,
+      showRefresh: false,
+    })
+    cleanup()
+  }
+})
+
+it('starts the list on the selected account, else the first one signed in or that can sign in here', async () => {
+  const startIndex = async (
+    accounts: ClaudeAccount[],
+    options: PanelOptions = {}
+  ) => {
+    const { result } = renderPanel(accounts, options)
+    await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+    const { startIndex, isDisabled } = result.current
+    const disabled = result.current.accounts.map(isDisabled)
+    cleanup()
+    return { startIndex, disabled }
+  }
+  const signedOutFirst: ClaudeAccount[] = [
+    { name: 'lab', signInRequired: true },
+    { name: 'default', email: 'me@example.test' },
+    { name: 'work', email: 'work@example.test' },
+  ]
+  expect(
+    (await startIndex(signedOutFirst, { selected: 'work' })).startIndex
+  ).toBe(2)
+  expect((await startIndex(signedOutFirst)).startIndex).toBe(0)
+  expect((await startIndex(signedOutFirst, { login: false })).startIndex).toBe(
+    1
+  )
+  expect(
+    (await startIndex(signedOutFirst, { login: false, selected: 'gone' }))
+      .startIndex
+  ).toBe(1)
+  expect(
+    (await startIndex(signedOutFirst, { login: false, selected: 'lab' }))
+      .startIndex
+  ).toBe(0)
+  expect(await startIndex(signedOutFirst, { disabled: true })).toEqual({
+    startIndex: 0,
+    disabled: [true, true, true],
+  })
+  expect(
+    (
+      await startIndex([{ name: 'lab', signInRequired: true }], {
+        login: false,
+      })
+    ).startIndex
+  ).toBe(-1)
+  expect((await startIndex([])).startIndex).toBe(-1)
+})
+
+it('says to sign in on the machine itself where it cannot sign in from here', async () => {
+  const { result, rerender } = renderPanel(signedIn, { login: false })
+  await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+  const [primary, , lab] = result.current.accounts
+  const expired = {
+    name: 'old',
+    email: 'old@example.test',
+    signInRequired: true,
+  }
+  expect(result.current.signInNote).toBe(en.claude.loginOnHost)
+  expect(result.current.emptyHint).toBe(en.claude.loginOnHost)
+  expect(result.current.detail(lab!)).toEqual({
+    kind: 'signInHint',
+    text: en.claude.loginOnHost,
+  })
+  expect(result.current.detail(expired)).toEqual({
+    kind: 'signInHint',
+    text: en.claude.loginOnHost,
+  })
+  expect(result.current.detail(primary!)).toEqual({
+    kind: 'email',
+    text: 'me@example.test',
+  })
+
+  rerender({ login: true })
+  expect(result.current.emptyHint).toBeNull()
+  expect(result.current.detail(lab!)).toBeNull()
+  expect(result.current.detail(expired)).toEqual({
+    kind: 'email',
+    text: 'old@example.test',
+  })
+  expect(result.current.detail(primary!)).toEqual({
+    kind: 'email',
+    text: 'me@example.test',
+  })
+})
+
+it('moves the highlight to the start row, and back to the selection each time the first enabled row moves', async () => {
+  const usage = Promise.withResolvers<Reply>()
+  const accounts: ClaudeAccount[] = [
+    { name: 'lab', signInRequired: true },
+    { name: 'default', email: 'me@example.test' },
+    { name: 'work', email: 'work@example.test' },
+  ]
+  const fake = fakeApi(call => {
+    if (call.path === accountsPath && call.query['namesOnly'] === 'true') {
+      return { body: accounts.map(({ name }) => ({ name })) }
+    }
+    if (call.path === accountsPath) {
+      return usage.promise
+    }
+    throw new Error(`unexpected ${call.method} ${call.path}`)
+  })
+  const api = createPwCodeApi(fake.client)
+  const setActive = vi.fn()
+  const { result, rerender } = renderHook(
+    () => {
+      const panel = useClaudeAccountPanel(api, {
+        machine,
+        machineName: 'My computer',
+        claudeInstalled: true,
+        claudeAllowed: true,
+        claudeLogin: false,
+        account: { value: 'work', onChange: vi.fn() },
+        onClose: vi.fn(),
+      })
+      useClaudeAccountStartRow(panel, setActive)
+      return panel
+    },
+    { wrapper }
+  )
+  expect(setActive.mock.calls).toEqual([[-1]])
+
+  await waitFor(() => expect(result.current.accounts).toHaveLength(3))
+  expect(result.current).toMatchObject({
+    selectedIndex: 2,
+    firstEnabledIndex: 0,
+    startIndex: 2,
+  })
+  expect(setActive.mock.calls).toEqual([[-1], [2]])
+
+  await act(async () => usage.resolve({ body: accounts }))
+  await waitFor(() => expect(result.current.loadedUsage).toBe(true))
+  expect(result.current).toMatchObject({
+    selectedIndex: 2,
+    firstEnabledIndex: 1,
+    startIndex: 2,
+  })
+  expect(setActive.mock.calls).toEqual([[-1], [2], [2]])
+
+  rerender()
+  await act(async () => {})
+  expect(setActive).toHaveBeenCalledTimes(3)
+})
+
 it('drops a removal when removing goes away', async () => {
   const { result, rerender } = renderPanel(signedIn, { remove: true })
   await waitFor(() => expect(result.current.loadedUsage).toBe(true))
@@ -253,6 +490,7 @@ it('removes the selected account after confirmation, falling back to default', a
     () => {
       const panel = useClaudeAccountPanel(machineApi.api, {
         machine,
+        machineName: 'My computer',
         claudeInstalled: true,
         claudeAllowed: true,
         claudeLogin: true,

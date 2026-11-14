@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useFormatter } from 'use-intl'
 import type { Schemas } from './apiClient'
 import type { claudeApi } from './claudeApi'
-import { usePwCodeTranslations } from './messages'
+import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 
 export type ClaudeAccount = Schemas['AgentClaudeAccount']
 
@@ -28,10 +28,30 @@ export interface ClaudeAccountAction {
   run: () => void
 }
 
+/** The line under an account's name: its email, or, for a signed-out account
+ *  the machine can't sign in from here, how to sign it in on the machine. */
+export interface ClaudeAccountDetail {
+  kind: 'email' | 'signInHint'
+  text: string
+}
+
 export interface ClaudeAccountPanelState {
   /** Claude Code is allowed and installed on the machine. */
   available: boolean
+  /** Why Claude Code can't run on the machine, shown in place of the view;
+   *  null when it can. */
+  notice: string | null
   view: ClaudeAccountView
+  title: string
+  /** The machine, or the account on it that the view acts on. */
+  description: string
+  /** Where signing in happens, beside the list's description; null on the
+   *  other views. */
+  signInNote: string | null
+  /** The question a removal is confirmed with; null on the other views. */
+  removeBody: string | null
+  /** Said under an empty list when the machine can't sign in from here. */
+  emptyHint: string | null
   accounts: ClaudeAccount[]
   loading: boolean
   loadedUsage: boolean
@@ -41,7 +61,20 @@ export interface ClaudeAccountPanelState {
   empty: boolean
   refreshing: boolean
   canAdd: boolean
+  /** The list is shown and an account can be added from it. */
+  showAdd: boolean
+  /** The list is shown on a machine that runs Claude Code. */
+  showRefresh: boolean
+  /** The row a list starts on: the selected account's, else the first that
+   *  is signed in or can sign in from here; -1 when there is none. */
+  startIndex: number
+  /** The selected account's row; -1 when it isn't listed. */
+  selectedIndex: number
+  /** The first row that is signed in or can sign in from here, whether or
+   *  not the setting can change now; -1 when there is none. */
+  firstEnabledIndex: number
   isDisabled: (account: ClaudeAccount) => boolean
+  detail: (account: ClaudeAccount) => ClaudeAccountDetail | null
   /** Picks a row: an account that needs signing in opens its sign-in. */
   choose: (account: ClaudeAccount) => void
   /** Makes the account the setting's value and closes the panel. */
@@ -84,6 +117,120 @@ export function claudeAccountName(input: string): string | null {
   return name
 }
 
+function unavailableNotice(
+  allowed: boolean,
+  installed: boolean,
+  t: PwCodeTranslator<'agents'>
+): string | null {
+  if (!allowed) {
+    return t('claude.disabled')
+  }
+  return installed ? null : t('claude.notInstalled')
+}
+
+function viewWords(
+  view: ClaudeAccountView,
+  host: string,
+  hint: string | null,
+  t: PwCodeTranslator<'agents'>
+): Pick<
+  ClaudeAccountPanelState,
+  'title' | 'description' | 'signInNote' | 'removeBody'
+> {
+  switch (view.kind) {
+    case 'signIn':
+      return {
+        title: t('claude.signInTitle'),
+        description: t('claude.profileOnHost', { account: view.account, host }),
+        signInNote: null,
+        removeBody: null,
+      }
+    case 'remove':
+      return {
+        title: t('claude.removeAccount'),
+        description: t('claude.profileOnHost', { account: view.account, host }),
+        signInNote: null,
+        removeBody: t('claude.removeBody', { account: view.account, host }),
+      }
+    case 'add':
+      return {
+        title: t('claude.addAccount'),
+        description: t('claude.hostAccounts', { host }),
+        signInNote: null,
+        removeBody: null,
+      }
+    default:
+      return {
+        title: t('claude.accounts'),
+        description: t('claude.hostAccounts', { host }),
+        signInNote: hint ?? t('claude.loginStaysOnHost', { host }),
+        removeBody: null,
+      }
+  }
+}
+
+function listControls(
+  view: ClaudeAccountView,
+  available: boolean,
+  canAdd: boolean
+): Pick<ClaudeAccountPanelState, 'showAdd' | 'showRefresh'> {
+  const showRefresh = available && view.kind === 'list'
+  return { showAdd: showRefresh && canAdd, showRefresh }
+}
+
+function startRows(
+  accounts: ClaudeAccount[],
+  selected: string | null | undefined,
+  claudeLogin: boolean
+): Pick<
+  ClaudeAccountPanelState,
+  'startIndex' | 'selectedIndex' | 'firstEnabledIndex'
+> {
+  const selectedIndex = accounts.findIndex(a => a.name === selected)
+  const firstEnabledIndex = accounts.findIndex(
+    a => claudeLogin || !a.signInRequired
+  )
+  return {
+    startIndex: startIndexOf(selectedIndex, firstEnabledIndex),
+    selectedIndex,
+    firstEnabledIndex,
+  }
+}
+
+function startIndexOf(selectedIndex: number, firstEnabledIndex: number) {
+  return selectedIndex < 0 ? firstEnabledIndex : selectedIndex
+}
+
+/** Moves a host's highlight to the list's start row, then back to it each
+ *  time the selected or first enabled row changes, such as when the
+ *  accounts' sign-in states arrive. */
+export function useClaudeAccountStartRow(
+  panel: Pick<ClaudeAccountPanelState, 'selectedIndex' | 'firstEnabledIndex'>,
+  setActive: (index: number) => void
+): void {
+  const { selectedIndex, firstEnabledIndex } = panel
+  useEffect(() => {
+    setActive(startIndexOf(selectedIndex, firstEnabledIndex))
+  }, [selectedIndex, firstEnabledIndex, setActive])
+}
+
+function signInHint(
+  claudeLogin: boolean,
+  t: PwCodeTranslator<'agents'>
+): string | null {
+  return claudeLogin ? null : t('claude.loginOnHost')
+}
+
+function accountDetail(
+  account: ClaudeAccount,
+  hint: string | null
+): ClaudeAccountDetail | null {
+  if (account.signInRequired && hint !== null) {
+    return { kind: 'signInHint', text: hint }
+  }
+  return account.email ? { kind: 'email', text: account.email } : null
+}
+
 /** The Claude Code accounts on a machine, and the steps a panel listing them
  *  takes: adding, signing in, removing after a confirmation the host shows,
  *  and choosing one for the `account` setting. */
@@ -91,6 +238,7 @@ export function useClaudeAccountPanel(
   calls: ClaudeAccountCalls,
   {
     machine,
+    machineName,
     sessionId,
     claudeInstalled,
     claudeAllowed,
@@ -100,6 +248,7 @@ export function useClaudeAccountPanel(
     onClose,
   }: {
     machine: string
+    machineName: string
     sessionId?: string | undefined
     claudeInstalled: boolean
     claudeAllowed: boolean
@@ -212,18 +361,26 @@ export function useClaudeAccountPanel(
         : removing !== null
           ? { kind: 'remove', account: removing }
           : { kind: 'list' }
+  const hint = signInHint(claudeLogin, t)
+  const canAdd = claudeLogin && !account.disabled
 
   return {
     available,
+    notice: unavailableNotice(claudeAllowed, claudeInstalled, t),
     view,
+    ...viewWords(view, machineName, hint, t),
+    emptyHint: hint,
     accounts: catalog.accounts,
     loading: catalog.loading,
     loadedUsage: catalog.loadedUsage,
     error: catalog.error || refreshError,
     empty: !catalog.loading && !catalog.error && catalog.accounts.length === 0,
     refreshing: catalog.refreshing || refreshingModels,
-    canAdd: claudeLogin && !account.disabled,
+    canAdd,
+    ...listControls(view, available, canAdd),
+    ...startRows(catalog.accounts, account.value, claudeLogin),
     isDisabled: a => !!account.disabled || (!!a.signInRequired && !claudeLogin),
+    detail: a => accountDetail(a, hint),
     choose: a => {
       if (a.signInRequired && claudeLogin) {
         setSignIn(a.name)

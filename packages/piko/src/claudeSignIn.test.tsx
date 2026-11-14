@@ -5,7 +5,11 @@ import { IntlProvider } from 'use-intl'
 import en from '../locales/en/agents.json'
 import { type Call, fakeApi, type Reply } from '../test/fakeApi'
 import type { ClaudeLoginEvent } from './claudeApi'
-import { type ClaudeSignInTerminal, useClaudeSignIn } from './claudeSignIn'
+import {
+  type ClaudeSignInTerminal,
+  canOpenSignInLink,
+  useClaudeSignIn,
+} from './claudeSignIn'
 import { createPwCodeApi } from './createPwCodeApi'
 
 type Status = ClaudeLoginEvent['login']['status']
@@ -112,6 +116,7 @@ function renderSignIn(
     () =>
       useClaudeSignIn(machineApi.api, {
         machine,
+        machineName: 'My computer',
         sessionId,
         account: 'work',
         terminal,
@@ -177,6 +182,63 @@ it('offers the sign-in address once all of it has arrived', async () => {
     })
   })
   expect(result.current.link).toBe(address)
+})
+
+it('offers the sign-in page only while the sign-in runs, and words the view until it completes', async () => {
+  const printed = `visit: ${address}\r\n`
+  const { result, reads } = renderSignIn(() => ({
+    body: frame('running', printed),
+  }))
+  await waitFor(() => expect(reads).toHaveLength(1))
+  expect(result.current).toMatchObject({
+    signInPage: address,
+    instructions: en.claude.signInInstructions.replace('{host}', 'My computer'),
+    truncatedNote: null,
+    closeLabel: en.claude.cancelSignIn,
+  })
+
+  await act(async () => {
+    reads[0]?.answer({ body: frame('running', 'later output', 70_000) })
+  })
+  expect(result.current).toMatchObject({
+    signInPage: address,
+    truncatedNote: en.claude.terminalTruncated,
+  })
+
+  await waitFor(() => expect(reads).toHaveLength(2))
+  await act(async () => {
+    reads[1]?.answer({ body: frame('checking', '', 70_012) })
+  })
+  expect(result.current).toMatchObject({
+    signInPage: null,
+    truncatedNote: en.claude.terminalTruncated,
+    closeLabel: en.claude.cancelSignIn,
+  })
+
+  await waitFor(() => expect(reads).toHaveLength(3))
+  await act(async () => {
+    reads[2]?.answer({ body: frame('signed_in', '', 70_012) })
+  })
+  expect(result.current).toMatchObject({
+    signInPage: null,
+    instructions: null,
+    truncatedNote: null,
+    closeLabel: en.claude.backToAccounts,
+  })
+})
+
+it('opens only web links from the sign-in’s output', () => {
+  expect(canOpenSignInLink(address)).toBe(true)
+  expect(canOpenSignInLink('HTTP://example.test/')).toBe(true)
+  for (const uri of [
+    'javascript:alert(1)',
+    'file:///etc/passwd',
+    'data:text/html,hi',
+    ' https://claude.com/',
+    'claude.com/oauth',
+  ]) {
+    expect(canOpenSignInLink(uri)).toBe(false)
+  }
 })
 
 it('sends input as UTF-8 in batches of at most 4 KiB, and refuses what overfills the queue', async () => {
@@ -283,6 +345,7 @@ it('offers a retry after a failed sign-in, which starts a new one', async () => 
     signedIn: false,
     canRetry: true,
     status: en.claude.signInStatus.failed,
+    closeLabel: en.claude.backToAccounts,
   })
   act(() => result.current.retry())
   expect(result.current).toMatchObject({ attempt: 1, login: null })

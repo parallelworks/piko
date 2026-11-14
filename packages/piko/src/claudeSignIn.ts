@@ -49,6 +49,15 @@ export interface ClaudeSignInState {
   inputTooLong: boolean
   /** The sign-in page's address, as Claude Code last printed it. */
   link: string | null
+  /** The address to offer opening the sign-in page at: `link`, while the
+   *  sign-in runs. */
+  signInPage: string | null
+  /** What to do, until the sign-in completes. */
+  instructions: string | null
+  /** That earlier output was dropped, until the sign-in completes. */
+  truncatedNote: string | null
+  /** Leaving the view: back once the sign-in finished, cancelling it before. */
+  closeLabel: string
   /** The last 8192 characters of output since the screen was last cleared. */
   output: string
   acceptsInput: boolean
@@ -88,6 +97,12 @@ const maxQueuedInput = 16_384
 const inputChunk = 4096
 const inputBatchMs = 30
 
+/** Whether a link in the sign-in's output may be opened: web addresses only,
+ *  never a script or a local file. */
+export function canOpenSignInLink(uri: string): boolean {
+  return /^https?:\/\//i.test(uri)
+}
+
 /** Runs Claude Code's sign-in for `account` on a machine: starts it at the
  *  terminal's size, follows its output into the terminal, sends what is typed,
  *  and cancels it when the host leaves before it finishes. */
@@ -95,12 +110,14 @@ export function useClaudeSignIn(
   calls: ClaudeSignInCalls,
   {
     machine,
+    machineName,
     sessionId,
     account,
     terminal,
     onSignedIn,
   }: {
     machine: string
+    machineName: string
     sessionId: string | undefined
     account: string
     terminal: ClaudeSignInTerminal
@@ -365,6 +382,15 @@ export function useClaudeSignIn(
     truncated,
     inputTooLong,
     link,
+    signInPage: login?.status === 'running' ? link : null,
+    instructions: signedIn
+      ? null
+      : t('claude.signInInstructions', { host: machineName }),
+    truncatedNote:
+      truncated && !signedIn ? t('claude.terminalTruncated') : null,
+    closeLabel: finished
+      ? t('claude.backToAccounts')
+      : t('claude.cancelSignIn'),
     output,
     acceptsInput,
     starting: !login && !error,
