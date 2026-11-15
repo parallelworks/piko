@@ -1991,7 +1991,24 @@ func (a *Agent) reapCleanSubagentWorktrees(ctx context.Context) {
 const subagentReapWait = 5 * time.Second
 
 // emitSubagent uses the streaming turn's channel, or the daemon out-of-band once the turn ended or its teardown won the send.
+// startedByBackgroundAgent reports whether a background agent, rather than a turn, started subagent id, directly or further up its line.
+func (a *Agent) startedByBackgroundAgent(id string) bool {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	child := a.subagents[id]
+	if child == nil {
+		return false
+	}
+	for spawner := child.spawnedBy; spawner != nil && spawner != a; spawner = spawner.spawnedBy {
+		if a.backgroundRuns[spawner.taskId] {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *Agent) emitSubagent(ev AgentStreamEvent) {
+	ev.OutsideTurns = a.startedByBackgroundAgent(ev.ID)
 	// The lock is held across the call so the turn goroutine can clear the
 	// hook under it before closing its channel (no send-on-closed). Holding
 	// it cannot wedge: teardown cancels the send context before waiting on

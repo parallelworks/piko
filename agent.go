@@ -4388,6 +4388,8 @@ type AgentStreamEvent struct {
 	Blocked    string // on "done": the reason a UserPromptSubmit/Expansion hook rejected the prompt
 	// Interrupted marks the "error" ending a turn whose context was cancelled.
 	Interrupted bool
+	// OutsideTurns marks a subagent's frame no turn owns, though it may drain through one, so it carries no turn's id.
+	OutsideTurns bool
 	// Pastes describe the placeholders in a "user_note" event's Content.
 	Pastes   []serverapi.PasteView
 	Decision *serverapi.ToolDecision // on "decision" and "subagent_decision": who answered an approval, or a review starting

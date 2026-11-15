@@ -1204,15 +1204,23 @@ function applyPartEvent(
       const images = imageAttachments(ev.images, imageUrl)
       return images.length ? [...parts, { kind: 'image', images }] : parts
     }
-    case 'subagent_start':
-      return applyPartDelta(parts, {
+    case 'subagent_start': {
+      const id = ev.id ?? String(ev.seq)
+      const started = applyPartDelta(parts, {
         type: 'subagent_start',
-        id: ev.id ?? String(ev.seq),
+        id,
         ...(ev.agentType !== undefined ? { agentType: ev.agentType } : {}),
         ...(ev.color !== undefined ? { color: ev.color } : {}),
         ...(ev.background !== undefined ? { background: ev.background } : {}),
         ...(ev.name !== undefined ? { description: ev.name } : {}),
       })
+      // No turn started it, as with a background agent's own subagent, so no turn's boundary ends it.
+      return ev.turnId
+        ? started
+        : started.map(p =>
+            p.kind === 'subagent' && p.id === id ? { ...p, detached: true } : p
+          )
+    }
     case 'subagent_action':
       return applyPartDelta(parts, {
         type: 'subagent_action',

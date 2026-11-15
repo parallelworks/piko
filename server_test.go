@@ -2994,3 +2994,43 @@ func TestEventPayloadCountsAnAsksPreviewsAndNotes(t *testing.T) {
 		t.Errorf("a decision with %d bytes of notes counts %d bytes", len(notes), got)
 	}
 }
+
+// A background agent's own subagents outlive every turn, so a watcher must not close them when the turn they drained through ends.
+func TestSubagentOfABackgroundAgentClaimsNoTurn(t *testing.T) {
+	s, _ := newTestServer(t)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := ls.agent
+	epoch := root.currentSubagentEpoch()
+	spawn := func(spawner *Agent, id string) *Agent {
+		child := spawner.newChildAgent(root, childSpec{taskId: id, workspace: root.workspace, mode: permissions.ModeBypass})
+		root.registerSubagent(t.Context(), id, child, func() {}, epoch)
+		return child
+	}
+	background := spawn(root, "task-1")
+	root.registerBackgroundRun("task-1", func() {}, epoch)
+	review := spawn(background, "task-2")
+	spawn(review, "task-3")
+	spawn(root, "task-4")
+
+	root.setSubagentEmit(func(ev AgentStreamEvent) bool { return ls.handleTurnMessage(ev, "t1") })
+	defer root.setSubagentEmit(nil)
+	for _, id := range []string{"task-1", "task-2", "task-3", "task-4"} {
+		root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: id})
+	}
+
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	got := map[string]string{}
+	for _, ev := range ls.replayFromLocked(0) {
+		if ev.Type == "subagent_start" {
+			got[ev.Id] = ev.TurnId
+		}
+	}
+	want := map[string]string{"task-1": "t1", "task-2": "", "task-3": "", "task-4": "t1"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("turn ids by subagent = %v, want %v", got, want)
+	}
+}

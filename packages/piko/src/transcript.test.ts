@@ -2663,6 +2663,51 @@ describe('terminal parity', () => {
     ).toHaveLength(1)
   })
 
+  it('keeps a subagent no turn started running through the next turn, until its own end', () => {
+    const card = (state: TranscriptState) =>
+      state.messages
+        .flatMap(m => m.parts ?? [])
+        .find(p => p.kind === 'subagent')
+    const resumed = run([
+      ev(11, 'subagent_start', { id: 'task-5', name: '/code-review' }),
+      ev(12, 'turn_start', { turnId: 't1' }),
+    ])
+    expect(card(resumed)).toMatchObject({ status: 'running' })
+    expect(card(resumed)).not.toHaveProperty('interrupted')
+    const ended = run(
+      [ev(13, 'subagent_end', { id: 'task-5', result: '3 findings' })],
+      resumed
+    )
+    expect(card(ended)).toMatchObject({ status: 'done', summary: '3 findings' })
+    expect(card(ended)).not.toHaveProperty('interrupted')
+  })
+
+  it('keeps a subagent no turn owns running past the end of the turn it started in', () => {
+    const state = run([
+      ev(11, 'turn_start', { turnId: 't1' }),
+      ev(12, 'subagent_start', { id: 'task-7', name: '/code-review' }),
+      ev(13, 'done', { turnId: 't1' }),
+    ])
+    expect(
+      state.messages
+        .flatMap(m => m.parts ?? [])
+        .find(p => p.kind === 'subagent')
+    ).toMatchObject({ status: 'running' })
+  })
+
+  it("ends a turn's own subagent with the turn when it is stopped", () => {
+    const state = run([
+      ev(11, 'turn_start', { turnId: 't1' }),
+      ev(12, 'subagent_start', { id: 'task-6', name: 'Audit', turnId: 't1' }),
+      ev(13, 'error', { interrupted: true, turnId: 't1' }),
+    ])
+    expect(
+      state.messages
+        .flatMap(m => m.parts ?? [])
+        .find(p => p.kind === 'subagent')
+    ).toMatchObject({ status: 'failed', interrupted: true })
+  })
+
   it('reads a call a stop cut off the way its record replays', () => {
     const live = run([
       ev(11, 'tool_start', {

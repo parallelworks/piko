@@ -2200,6 +2200,9 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 			Interrupted: m.Interrupted, Pastes: m.Pastes, NoteId: m.NoteID, Decision: m.Decision, CallId: m.CallID,
 			TurnEnd: m.TurnEnd, ResumeAt: m.ResumeAt, Recorded: m.Recorded,
 		}
+		if m.OutsideTurns {
+			ev.TurnId = ""
+		}
 		// The done event carries the turn's outcome summary so one-shot clients
 		// and status lines need no follow-up request to price the turn.
 		if m.Type == "done" && m.ID == "" {
