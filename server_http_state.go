@@ -210,20 +210,13 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 	})
 
 	huma.Patch(api, "/v1/sessions/{id}/settings", func(ctx context.Context, input *settingsInput) (*stateOutput, error) {
-		remote := input.RemoteUser != ""
 		ls, err := s.liveOnly(input.Id)
 		if err != nil {
 			return nil, err
 		}
-		if err := ls.refuseRemoteDrive(remote); err != nil {
-			return nil, mapSessionErr(err)
-		}
-		if err := ls.applySettings(ctx, input.Body, remote); err != nil {
-			return nil, mapSessionErr(err)
-		}
-		state := ls.maybeEmitState()
-		if input.Body.Model != nil || input.Body.ClaudeAccount != nil {
-			ls.loadModelMetadata()
+		state, err := ls.patchSettings(ctx, input.Body, input.RemoteUser != "")
+		if err != nil {
+			return nil, err
 		}
 		return &stateOutput{Body: state}, nil
 	})
@@ -383,6 +376,21 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		}
 		return &backgroundOutputOutput{Body: out}, nil
 	})
+}
+
+// patchSettings applies p as the settings route does, answering with the state it leaves.
+func (ls *liveSession) patchSettings(ctx context.Context, p serverapi.SessionSettingsPatch, remote bool) (serverapi.SessionState, error) {
+	if err := ls.refuseRemoteDrive(remote); err != nil {
+		return serverapi.SessionState{}, mapSessionErr(err)
+	}
+	if err := ls.applySettings(ctx, p, remote); err != nil {
+		return serverapi.SessionState{}, mapSessionErr(err)
+	}
+	state := ls.maybeEmitState()
+	if p.Model != nil || p.ClaudeAccount != nil {
+		ls.loadModelMetadata()
+	}
+	return state, nil
 }
 
 // applySettings maps each present patch field onto exactly one agent setter.

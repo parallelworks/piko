@@ -167,7 +167,7 @@ func (c *claudeAccountUsageCache) pollTick(msg claudeAccountUsagePollMsg) {
 }
 
 func completedClaudeAccount(value string) (string, bool) {
-	fields := strings.Fields(value)
+	fields := claudeUseFields(value)
 	if len(fields) == 3 && fields[0] == "/claude-code" && fields[1] == "use" && (strings.HasSuffix(value, " ") || strings.HasSuffix(value, "\t")) {
 		return fields[2], true
 	}

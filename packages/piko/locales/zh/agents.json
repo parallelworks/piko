@@ -409,7 +409,10 @@
       "expired": "登录已过期。请重试。"
     },
     "useAccount": "使用",
-    "accountActions": "{account} 的操作"
+    "accountActions": "{account} 的操作",
+    "continueOnAnother": "改用其他账户继续",
+    "moveOthers": "{count, plural, other {同时移动 {account} 上的其他 # 个会话}}",
+    "movedOthers": "{count, plural, =0 {没有其他会话移至 {account}} other {已将其他 # 个会话移至 {account}}}"
   },
   "terminal": {
     "title": "在终端中继续",

@@ -409,7 +409,10 @@
       "expired": "로그인이 만료되었습니다. 다시 시도하세요."
     },
     "useAccount": "사용",
-    "accountActions": "{account} 작업"
+    "accountActions": "{account} 작업",
+    "continueOnAnother": "다른 계정으로 계속",
+    "moveOthers": "{count, plural, other {{account}의 다른 세션 #개도 이동}}",
+    "movedOthers": "{count, plural, =0 {{account}(으)로 이동한 다른 세션이 없습니다} other {다른 세션 #개를 {account}(으)로 이동했습니다}}"
   },
   "terminal": {
     "title": "터미널에서 계속하기",

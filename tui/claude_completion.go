@@ -38,11 +38,28 @@ func claudeAccountPrefetch(value string) bool {
 	return len(command) >= len("/cla") && strings.HasPrefix("/claude-code", command)
 }
 
+// claudeUseFields are value's fields without use's --all, so `use --all <name>` completes as `use <name>` does.
+func claudeUseFields(value string) []string {
+	fields := strings.Fields(value)
+	if len(fields) > 2 && fields[1] == "use" && fields[2] == "--all" {
+		return slices.Delete(fields, 2, 3)
+	}
+	return fields
+}
+
+// claudeUseCompletion is what a completed account name follows, keeping a typed --all.
+func claudeUseCompletion(value string) string {
+	if len(claudeUseFields(value)) < len(strings.Fields(value)) {
+		return "claude-code use --all "
+	}
+	return "claude-code use "
+}
+
 func claudeAccountQuery(value string) (string, bool) {
 	if !strings.HasPrefix(value, "/claude-code ") || strings.Contains(value, "\n") {
 		return "", false
 	}
-	fields := strings.Fields(value)
+	fields := claudeUseFields(value)
 	if len(fields) < 2 || len(fields) > 3 || fields[1] != "use" {
 		return "", false
 	}

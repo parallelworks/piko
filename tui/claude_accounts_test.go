@@ -352,6 +352,57 @@ func TestClaudeAccountSwitchLandsAfterThePanelClosed(t *testing.T) {
 	}
 }
 
+type movingAccountAgent struct {
+	*accountTestAgent
+	moves   [][2]string
+	moved   []string
+	moveErr error
+}
+
+func (s *movingAccountAgent) MoveClaudeAccountSessions(_ context.Context, from, to string) ([]string, error) {
+	s.moves = append(s.moves, [2]string{from, to})
+	return s.moved, s.moveErr
+}
+
+func TestClaudeCodeUseAllMovesTheOtherSessionsOnTheAccount(t *testing.T) {
+	agent := &movingAccountAgent{accountTestAgent: accountFixture(), moved: []string{"a", "b"}}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: "pw code"}), 80, 24)
+	use := func(text string) string {
+		t.Helper()
+		m.composer.textarea.SetValue(text)
+		next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		m = landAccountCommands(t, next.(FSModel), cmd)
+		if m.host.owner() != nil {
+			t.Fatalf("%s opened the panel", text)
+		}
+		return strings.Join(strings.Fields(ansi.Strip(m.View().Content)), " ")
+	}
+
+	if view := use("/claude-code use --all work"); !strings.Contains(view, "Moved 2 other sessions to work") {
+		t.Fatalf("the move went unreported:\n%s", view)
+	}
+	if !slices.Equal(agent.selections, []string{"work"}) || !slices.Equal(agent.moves, [][2]string{{"default", "work"}}) {
+		t.Fatalf("selections = %v, moves = %v; want this session switched, then the rest moved off default", agent.selections, agent.moves)
+	}
+
+	agent.moved, agent.moveErr = nil, errors.New("restart the pw code daemon to move sessions between Claude accounts")
+	if view := use("/claude-code use default --all"); !strings.Contains(view, "Other sessions stay on work: restart the pw code daemon") {
+		t.Fatalf("a refused move went unreported:\n%s", view)
+	}
+	if agent.account != "default" {
+		t.Fatalf("account = %s; a refused move undid this session's switch", agent.account)
+	}
+
+	use("/claude-code use work")
+	if len(agent.moves) != 2 {
+		t.Fatalf("moves = %v; use without --all moved other sessions", agent.moves)
+	}
+
+	if view := use("/claude-code use --all work"); strings.Contains(view, "No other session uses work") || len(agent.moves) != 2 {
+		t.Fatalf("moves = %v; --all onto the account this session is on moved or reported a move:\n%s", agent.moves, view)
+	}
+}
+
 func TestClaudeCodeUseSwitchesWithoutOpeningThePanel(t *testing.T) {
 	agent := accountFixture()
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: "pw code"}), 80, 24)

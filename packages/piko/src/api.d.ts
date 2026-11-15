@@ -292,6 +292,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/machines/{machine}/claude-code/accounts/{name}/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move a Claude Code account's sessions to another account
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Move a Claude Code account's sessions to another account. Switches every live session running Claude Code on the account to another, as the session settings route does for one: a turn waiting at the account's usage limit continues at once, and a running one switches after it. Every session on an account shares its usage limit, so this moves them off a spent one together. The daemon enforces each session's control policy.
+         */
+        post: operations["move-agent-machine-claude-account-sessions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/claude-code/logins": {
         parameters: {
             query?: never;
@@ -1230,12 +1252,23 @@ export interface components {
             name: string;
             plan?: string;
             refreshing?: boolean;
+            sessions?: string[] | null;
             signInRequired?: boolean;
             usage?: string;
             /** Format: date-time */
             weeklyResetsAt?: string;
             /** Format: double */
             weeklyUsedPercent?: number;
+        };
+        AgentClaudeAccountMoveBody: {
+            /** @description Session id to leave on its account, such as the one the caller switches itself. */
+            except?: string;
+            /** @description Claude Code account on the machine to move the sessions to. */
+            to: string;
+        };
+        AgentClaudeAccountMoved: {
+            /** @description Ids of the sessions now on the account moved to. A session the caller may not drive stays where it is. */
+            moved: string[] | null;
         };
         AgentClaudeLoginEvent: {
             data?: string;
@@ -3005,6 +3038,42 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "move-agent-machine-claude-account-sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentClaudeAccountMoveBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentClaudeAccountMoved"];
+                };
             };
             /** @description Error */
             default: {

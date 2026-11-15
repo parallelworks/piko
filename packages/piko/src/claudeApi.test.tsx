@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  waitFor,
+} from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { SWRConfig, unstable_serialize, useSWRConfig } from 'swr'
 import { type Call, fakeApi, type Reply } from '../test/fakeApi'
@@ -31,6 +37,19 @@ function wrapper({ children }: { children: ReactNode }) {
       {children}
     </SWRConfig>
   )
+}
+
+function Accounts({
+  api,
+  sessionId,
+  fresh,
+}: {
+  api: ReturnType<typeof createPwCodeApi>
+  sessionId: string | undefined
+  fresh?: boolean
+}) {
+  api.useClaudeAccounts(machine, sessionId, true, fresh)
+  return null
 }
 
 afterEach(cleanup)
@@ -95,6 +114,33 @@ describe.each([
     expect(result.current.catalog.accounts).toEqual(initialAccounts)
     expect(result.current.catalog.loadedUsage).toBe(true)
     expect(result.current.catalog.refreshing).toBe(false)
+  })
+
+  it("takes each account's sessions from the names, which are read more often", async () => {
+    const { result } = renderAccounts(call => ({
+      body:
+        call.query['namesOnly'] === 'true'
+          ? [{ name: 'default', sessions: ['now'] }]
+          : [{ ...initialAccounts[0], sessions: ['earlier'] }],
+    }))
+    await waitFor(() => expect(result.current.catalog.loadedUsage).toBe(true))
+    expect(result.current.catalog.accounts).toEqual([
+      { ...initialAccounts[0], sessions: ['now'] },
+    ])
+  })
+
+  it('reads the names again when mounted fresh, however recently they were read', async () => {
+    const { client, calls } = fakeApi(accountsReply(initialAccounts))
+    const api = createPwCodeApi(client)
+    const names = () => calls.filter(c => c.query['namesOnly'] === 'true')
+
+    const view = render(<Accounts api={api} sessionId={sessionId} />, {
+      wrapper,
+    })
+    await waitFor(() => expect(calls).toHaveLength(2))
+    view.rerender(null)
+    view.rerender(<Accounts api={api} sessionId={sessionId} fresh />)
+    await waitFor(() => expect(names()).toHaveLength(2))
   })
 
   it('forces each explicit refresh, reloads names, and updates the ordinary usage cache', async () => {

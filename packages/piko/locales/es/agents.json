@@ -409,7 +409,10 @@
       "expired": "El inicio de sesión ha caducado. Vuelve a intentarlo."
     },
     "useAccount": "Usar",
-    "accountActions": "Acciones de {account}"
+    "accountActions": "Acciones de {account}",
+    "continueOnAnother": "Continuar en otra cuenta",
+    "moveOthers": "{count, plural, one {Mover también # sesión más de {account}} other {Mover también # sesiones más de {account}}}",
+    "movedOthers": "{count, plural, =0 {Ninguna otra sesión se movió a {account}} one {Se movió # sesión más a {account}} other {Se movieron # sesiones más a {account}}}"
   },
   "terminal": {
     "title": "Continuar en una terminal",

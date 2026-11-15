@@ -379,9 +379,10 @@ func (c composer) filteredCommands() []SlashCommandInfo {
 			return nil
 		}
 		var choices []SlashCommandInfo
+		use := claudeUseCompletion(c.textarea.Value())
 		for _, name := range c.claudeCompletion.names {
 			if strings.HasPrefix(strings.ToLower(name), strings.ToLower(query)) {
-				choices = append(choices, SlashCommandInfo{Name: "claude-code use " + name, Usage: name, Description: c.claudeUsage.summary(name)})
+				choices = append(choices, SlashCommandInfo{Name: use + name, Usage: name, Description: c.claudeUsage.summary(name)})
 			}
 		}
 		return choices

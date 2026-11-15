@@ -2769,8 +2769,10 @@ func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 			return m, nil, false
 		}
 		words := strings.Fields(args)
-		if len(words) == 2 && words[0] == "use" {
-			return m, useClaudeAccount(m.ctx, svc, words[1]), true
+		if name, all, ok := claudeUseArgs(words); ok && all {
+			return m, useClaudeAccountEverywhere(m.ctx, svc, name), true
+		} else if ok {
+			return m, useClaudeAccount(m.ctx, svc, name), true
 		}
 		panel := newClaudeAccountsSurface(m.ctx, svc, m.claudeUsageCache())
 		completion := m.composer.claudeCompletion
@@ -2797,7 +2799,7 @@ func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 			return m, panel.show(0), true
 		}
 		if len(words) > 0 && (len(words) != 1 || words[0] != "use") {
-			t.note = "Usage: /claude-code [login <name>|use <name>|remove <name>]"
+			t.note = "Usage: /claude-code [login <name>|use [--all] <name>|remove <name>]"
 		}
 		return m, panel.show(0), true
 	case name == "model" && args == "":

@@ -22,6 +22,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/httpheaders"
 	"github.com/parallelworks/foundation/problem"
+	"golang.org/x/sync/errgroup"
 )
 
 func (a *Agent) ClaudeAccount() string {
@@ -173,22 +174,79 @@ func (s *appServer) readClaudeAccounts(ctx context.Context, namesOnly, cached, r
 	if err != nil {
 		return nil, err
 	}
+	var accounts []serverapi.ClaudeAccount
 	if namesOnly {
-		out := make([]serverapi.ClaudeAccount, len(names))
+		accounts = make([]serverapi.ClaudeAccount, len(names))
 		for i, name := range names {
-			out[i] = serverapi.ClaudeAccount{Name: name}
+			accounts[i] = serverapi.ClaudeAccount{Name: name}
 		}
-		return out, nil
+	} else {
+		accounts = s.claudeUsage.accounts(ctx, names, !cached, refresh)
 	}
-	accounts := s.claudeUsage.accounts(ctx, names, !cached, refresh)
-	if remote {
-		for i := range accounts {
-			if accounts[i].ErrorCode != "" {
-				accounts[i].Error = claudeUsageFailureDetail(problem.Code(accounts[i].ErrorCode))
-			}
+	for i := range accounts {
+		if remote && accounts[i].ErrorCode != "" {
+			accounts[i].Error = claudeUsageFailureDetail(problem.Code(accounts[i].ErrorCode))
+		}
+		for _, ls := range s.claudeAccountSessions(accounts[i].Name, remote) {
+			accounts[i].Sessions = append(accounts[i].Sessions, ls.currentId())
 		}
 	}
 	return accounts, nil
+}
+
+// claudeAccountSessions are the live sessions running Claude Code on name, after any switch held for their turn, that a caller may move off it.
+func (s *appServer) claudeAccountSessions(name string, remote bool) []*liveSession {
+	s.mu.Lock()
+	live := slices.Collect(maps.Values(s.sessions))
+	s.mu.Unlock()
+	live = slices.DeleteFunc(live, func(ls *liveSession) bool {
+		agent := ls.agent
+		account := agent.ClaudeAccount()
+		if held := agent.heldTurnSettings().ClaudeAccount; held != nil {
+			account = *held
+		}
+		if !sameClaudeAccount(account, name) || !serverapi.IsClaudeModel(agent.nextModel()) {
+			return true
+		}
+		return remote && (!agent.RemoteControl() || ls.refuseRemoteDrive(true) != nil || ls.refuseForeignOwner() != nil)
+	})
+	slices.SortFunc(live, func(a, b *liveSession) int { return strings.Compare(a.currentId(), b.currentId()) })
+	return live
+}
+
+// moveClaudeAccountSessions switches the sessions claudeAccountSessions names, but for except, to another account. It answers with those it moved, and fails only when none did.
+func (s *appServer) moveClaudeAccountSessions(ctx context.Context, from, to, except string, remote bool) ([]string, error) {
+	moved := []string{}
+	if sameClaudeAccount(from, to) {
+		return moved, nil
+	}
+	sessions := slices.DeleteFunc(s.claudeAccountSessions(from, remote), func(ls *liveSession) bool { return ls.currentId() == except })
+	ids, errs := make([]string, len(sessions)), make([]error, len(sessions))
+	// Together, the switches share one load of the account's models rather than each starting Claude Code again.
+	var switches errgroup.Group
+	switches.SetLimit(8)
+	for i, ls := range sessions {
+		ids[i] = ls.currentId()
+		switches.Go(func() error {
+			_, errs[i] = ls.patchSettings(ctx, serverapi.SessionSettingsPatch{ClaudeAccount: &to}, remote)
+			return nil
+		})
+	}
+	_ = switches.Wait()
+	var failed error
+	for i, id := range ids {
+		if errs[i] != nil {
+			if failed == nil {
+				failed = errs[i]
+			}
+			continue
+		}
+		moved = append(moved, id)
+	}
+	if len(moved) == 0 && failed != nil {
+		return nil, failed
+	}
+	return moved, nil
 }
 
 func readClaudeAccountUsage(ctx context.Context, policy claudecode.Policy, name string) claudeUsageRead {
@@ -305,6 +363,25 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 			return nil, err
 		}
 		return &struct{}{}, nil
+	})
+
+	type moveInput struct {
+		Name       string `path:"name"`
+		RemoteUser string `header:"X-PW-User"`
+		Body       serverapi.ClaudeAccountMoveRequest
+	}
+	type moveOutput struct {
+		Body serverapi.ClaudeAccountMoveResponse
+	}
+	huma.Post(api, "/v1/claude-code/accounts/{name}/move", func(ctx context.Context, in *moveInput) (*moveOutput, error) {
+		if err := s.requireClaudeAccounts(ctx); err != nil {
+			return nil, err
+		}
+		moved, err := s.moveClaudeAccountSessions(ctx, in.Name, in.Body.To, in.Body.Except, in.RemoteUser != "")
+		if err != nil {
+			return nil, err
+		}
+		return &moveOutput{Body: serverapi.ClaudeAccountMoveResponse{Moved: moved}}, nil
 	})
 
 	type input struct {
@@ -522,6 +599,17 @@ func (r *ClientRunner) SelectClaudeAccount(ctx context.Context, name string) err
 	}
 	return err
 }
+
+// MoveClaudeAccountSessions moves the daemon's other live sessions on from to to, answering with those it moved.
+func (r *ClientRunner) MoveClaudeAccountSessions(ctx context.Context, from, to string) ([]string, error) {
+	var out serverapi.ClaudeAccountMoveResponse
+	err := r.conn.call(ctx, http.MethodPost, "/v1/claude-code/accounts/"+url.PathEscape(from)+"/move", serverapi.ClaudeAccountMoveRequest{To: to, Except: r.currentSession()}, &out)
+	if daemonRouteMissing(err) {
+		return nil, errors.New("restart the pw code daemon to move sessions between Claude accounts")
+	}
+	return out.Moved, err
+}
+
 func (r *ClientRunner) RemoveClaudeAccount(ctx context.Context, name string) error {
 	err := r.conn.call(ctx, http.MethodDelete, "/v1/claude-code/accounts/"+url.PathEscape(name), nil, nil)
 	if daemonRouteMissing(err) {

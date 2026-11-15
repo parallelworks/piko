@@ -55,6 +55,17 @@ func TestClaudeAccountCompletionUsesPaletteAndTab(t *testing.T) {
 	}
 }
 
+func TestClaudeAccountCompletionKeepsUseAll(t *testing.T) {
+	m, _ := accountCompletionModel(t, 80)
+	for _, r := range " --all gi" {
+		m = fsKey(t, m, tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
+	if m.composer.value() != "/claude-code use --all giraffesyo@pw " {
+		t.Fatalf("tab produced %q", m.composer.value())
+	}
+}
+
 func TestClaudeAccountCompletionEnterSelectsHighlightedAccount(t *testing.T) {
 	for _, test := range []struct {
 		navigate bool

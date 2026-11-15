@@ -1,5 +1,5 @@
 // biome-ignore-all lint/correctness/noComponentHookFactories: a host builds these hooks once per API client, at module level
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useSWRConfig } from 'swr'
 import {
   type PwCodeApiError,
@@ -75,6 +75,18 @@ function sessionAccountOptions(
       query: { namesOnly, ...(refresh && { refresh }) },
     },
   }
+}
+
+/** An account's usage with the sessions its names read gave, as that read is repeated more often. */
+function withNamedSessions(
+  named: ClaudeAccount,
+  usage: ClaudeAccount | undefined
+): ClaudeAccount {
+  if (!usage) {
+    return named
+  }
+  const { sessions: _stale, ...rest } = usage
+  return named.sessions ? { ...rest, sessions: named.sessions } : rest
 }
 
 export function claudeLoginFinished(status: ClaudeLogin['status']): boolean {
@@ -192,10 +204,12 @@ export function claudeApi(client: PwCodeClient) {
     )
   }
 
+  /** With `fresh`, the names, which say what sessions each account runs, are read again on mount. */
   function useClaudeAccounts(
     machine: string,
     sessionId: string | undefined,
-    enabled: boolean
+    enabled: boolean,
+    fresh?: boolean
   ): {
     accounts: ClaudeAccount[]
     loadedUsage: boolean
@@ -215,6 +229,15 @@ export function claudeApi(client: PwCodeClient) {
       cache
     )
     const names = sessionId ? sessionNames : hostNames
+    const reloadNames = names.mutate
+    const cachedNames = useRef(false)
+    cachedNames.current = names.data !== undefined
+    // A mount re-reads a cached key only once the dedupe interval has passed since the last read.
+    useEffect(() => {
+      if (fresh && cachedNames.current) {
+        void reloadNames()
+      }
+    }, [fresh, reloadNames])
     const hostUsage = useQuery(
       hostAccountsPath,
       enabled && machine && !sessionId && names.data
@@ -268,7 +291,9 @@ export function claudeApi(client: PwCodeClient) {
       }
     }
     return {
-      accounts: (names.data ?? []).map(a => metadata.get(a.name) ?? a),
+      accounts: (names.data ?? []).map(a =>
+        withNamedSessions(a, metadata.get(a.name))
+      ),
       loadedUsage: !!usage.data,
       loading: names.isLoading,
       error: names.error ?? usage.error,
@@ -322,6 +347,42 @@ export function claudeApi(client: PwCodeClient) {
             : []),
         ])
       )
+    }
+  }
+
+  /** Moves the live sessions on one account but this one to another,
+   *  answering with those moved; the account lists read again. */
+  function useMoveClaudeAccountSessions(
+    machine: string,
+    sessionId: string | undefined
+  ): (from: string, to: string) => Promise<string[]> {
+    const { mutate } = useSWRConfig()
+    return async (from: string, to: string) => {
+      const { data, error } = await client.POST(
+        '/api/code/machines/{machine}/claude-code/accounts/{name}/move',
+        {
+          params: { path: { machine, name: from } },
+          body: { to, ...(sessionId ? { except: sessionId } : {}) },
+          signal: deadline(60_000),
+        }
+      )
+      if (error) {
+        throw error
+      }
+      await Promise.all([
+        mutate([
+          QUERY_KEY_PREFIX,
+          hostAccountsPath,
+          hostAccountOptions(machine, true),
+        ]),
+        sessionId &&
+          mutate([
+            QUERY_KEY_PREFIX,
+            sessionAccountsPath,
+            sessionAccountOptions(machine, sessionId, true),
+          ]),
+      ])
+      return data?.moved ?? []
     }
   }
 
@@ -434,6 +495,7 @@ export function claudeApi(client: PwCodeClient) {
     useClaudeAccountNames,
     useClaudeAccounts,
     useRemoveClaudeAccount,
+    useMoveClaudeAccountSessions,
     startClaudeLogin,
     writeClaudeLogin,
     cancelClaudeLogin,

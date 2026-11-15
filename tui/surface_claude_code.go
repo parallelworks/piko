@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"os/exec"
 	"slices"
 	"strings"
@@ -151,6 +152,57 @@ func useClaudeAccount(ctx context.Context, svc claudeAccountService, name string
 		return claudeAccountSelectedMsg{name: name, current: svc.ClaudeAccount()}
 	}
 }
+
+type claudeAccountMover interface {
+	MoveClaudeAccountSessions(ctx context.Context, from, to string) ([]string, error)
+}
+
+// claudeUseArgs reads `use [--all] <name>`.
+func claudeUseArgs(words []string) (name string, all, ok bool) {
+	if len(words) < 2 || words[0] != "use" {
+		return "", false, false
+	}
+	rest := slices.DeleteFunc(slices.Clone(words[1:]), func(w string) bool { return w == "--all" })
+	if len(rest) != 1 {
+		return "", false, false
+	}
+	return rest[0], len(rest) < len(words)-1, true
+}
+
+// useClaudeAccountEverywhere switches as useClaudeAccount does, then moves the daemon's other sessions on the account this one leaves, to name as well.
+func useClaudeAccountEverywhere(ctx context.Context, svc claudeAccountService, name string) tea.Cmd {
+	mover, ok := svc.(claudeAccountMover)
+	if !ok {
+		return useClaudeAccount(ctx, svc, name)
+	}
+	return func() tea.Msg {
+		from := svc.ClaudeAccount()
+		if err := svc.SelectClaudeAccount(ctx, name); err != nil {
+			return claudeUseFailedMsg{name: name, err: err}
+		}
+		selected := claudeAccountSelectedMsg{name: name, current: svc.ClaudeAccount()}
+		if strings.EqualFold(from, name) {
+			return selected
+		}
+		moved, err := mover.MoveClaudeAccountSessions(ctx, from, name)
+		notice := noticeMsg{text: movedSessionsNotice(len(moved), from, name), style: dimStyle}
+		if err != nil {
+			notice = noticeMsg{text: "Other sessions stay on " + from + ": " + err.Error(), style: errorStyle}
+		}
+		return tea.BatchMsg{func() tea.Msg { return selected }, func() tea.Msg { return notice }}
+	}
+}
+
+func movedSessionsNotice(moved int, from, to string) string {
+	switch moved {
+	case 0:
+		return "No other session uses " + from
+	case 1:
+		return "Moved 1 other session to " + to
+	}
+	return fmt.Sprintf("Moved %d other sessions to %s", moved, to)
+}
+
 func (t *claudeAccountsTab) confirmRemove(name string) {
 	if name == "" || name == "default" {
 		t.note = "default is your own Claude login; sign out of it with `claude auth logout`."

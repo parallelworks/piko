@@ -538,6 +538,103 @@ it('removes the selected account after confirmation, falling back to default', a
   )
 })
 
+describe('a pick while the session waits at its usage limit', () => {
+  const sessionId = 'self'
+  const sessionAccountsPath = `/api/code/machines/${machine}/sessions/${sessionId}/claude-code/accounts`
+  const movePath = `/api/code/machines/${machine}/claude-code/accounts/work/move`
+  const accounts: ClaudeAccount[] = [
+    { name: 'work', sessions: ['other', 'self', 'third'] },
+    { name: 'spare' },
+  ]
+
+  function renderHandoff(
+    move: () => Reply = () => ({ body: { moved: ['other', 'third'] } })
+  ) {
+    const fake = fakeApi((call: Call) => {
+      if (call.path === sessionAccountsPath) {
+        return { body: accounts }
+      }
+      if (call.path === movePath) {
+        return move()
+      }
+      return { body: [] }
+    })
+    const onChange = vi.fn()
+    const onClose = vi.fn()
+    const onMovedOthers = vi.fn()
+    const onMoveError = vi.fn()
+    const hook = renderHook(
+      ({ waitingAtLimit }) =>
+        useClaudeAccountPanel(createPwCodeApi(fake.client), {
+          machine,
+          machineName: 'My computer',
+          sessionId,
+          claudeInstalled: true,
+          claudeAllowed: true,
+          waitingAtLimit,
+          account: { value: 'work', onChange },
+          onClose,
+          onMovedOthers,
+          onMoveError,
+        }),
+      { wrapper, initialProps: { waitingAtLimit: true } }
+    )
+    return { ...fake, ...hook, onChange, onClose, onMovedOthers, onMoveError }
+  }
+
+  const moves = (calls: Call[]) => calls.filter(c => c.path === movePath)
+
+  it('takes the other sessions on the spent account along, leaving this one to its own switch', async () => {
+    const { result, calls, onChange, onClose, onMovedOthers } = renderHandoff()
+    await waitFor(() => expect(result.current.others).toBe(2))
+    expect(result.current.handoff).toBe(true)
+    expect(result.current.title).toBe(en.claude.continueOnAnother)
+    expect(result.current.moveOthers).toBe(true)
+
+    act(() => result.current.select('spare'))
+    expect(onChange).toHaveBeenCalledWith('spare')
+    expect(onClose).toHaveBeenCalled()
+    await waitFor(() => expect(onMovedOthers).toHaveBeenCalledWith(2, 'spare'))
+    expect(moves(calls).map(c => c.body)).toEqual([
+      { to: 'spare', except: sessionId },
+    ])
+  })
+
+  it('moves only this session when asked to, or when it picks the account it is on', async () => {
+    const { result, calls, onChange } = renderHandoff()
+    await waitFor(() => expect(result.current.others).toBe(2))
+    act(() => result.current.select('work'))
+    act(() => result.current.setMoveOthers(false))
+    act(() => result.current.select('spare'))
+    expect(onChange.mock.calls).toEqual([['work'], ['spare']])
+    expect(moves(calls)).toEqual([])
+  })
+
+  it('offers nothing to take along when the turn is not waiting', async () => {
+    const { result, rerender } = renderHandoff()
+    await waitFor(() => expect(result.current.others).toBe(2))
+    rerender({ waitingAtLimit: false })
+    expect(result.current.handoff).toBe(false)
+    expect(result.current.title).toBe(en.claude.accounts)
+    expect(result.current.others).toBe(0)
+  })
+
+  it('reports a move the machine refused', async () => {
+    const { result, onMoveError, onMovedOthers } = renderHandoff(() => ({
+      status: 404,
+      body: { code: 'not_found' },
+    }))
+    await waitFor(() => expect(result.current.others).toBe(2))
+    act(() => result.current.select('spare'))
+    await waitFor(() =>
+      expect(onMoveError).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'not_found' })
+      )
+    )
+    expect(onMovedOthers).not.toHaveBeenCalled()
+  })
+})
+
 it('takes only the names Claude Code can use for an account', () => {
   expect(claudeAccountName(' giraffesyo@pw ')).toBe('giraffesyo@pw')
   expect(claudeAccountName('a'.repeat(64))).toBe('a'.repeat(64))

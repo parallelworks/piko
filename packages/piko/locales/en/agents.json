@@ -409,7 +409,10 @@
       "expired": "Sign-in expired. Try again."
     },
     "useAccount": "Use",
-    "accountActions": "Actions for {account}"
+    "accountActions": "Actions for {account}",
+    "continueOnAnother": "Continue on another account",
+    "moveOthers": "{count, plural, one {Also move # other session on {account}} other {Also move # other sessions on {account}}}",
+    "movedOthers": "{count, plural, =0 {No other session moved to {account}} one {Moved # other session to {account}} other {Moved # other sessions to {account}}}"
   },
   "terminal": {
     "title": "Continue in a terminal",
