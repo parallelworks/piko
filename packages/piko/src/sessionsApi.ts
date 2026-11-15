@@ -12,7 +12,13 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react'
-import { type KeyedMutator, unstable_serialize } from 'swr'
+import { toApiError } from '@parallelworks/problem'
+import {
+  type KeyedMutator,
+  type SWRConfiguration,
+  unstable_serialize,
+  useSWRConfig,
+} from 'swr'
 import {
   type PwCodeApiError,
   type PwCodeClient,
@@ -271,25 +277,48 @@ export function sessionsApi(
   {
     previewsByRef = false,
     transcriptEndFirst = false,
-  }: PwCodeSessionOptions = {}
+  }: PwCodeSessionOptions = {},
+  /** Told the machines of each listing that answers. */
+  listed?: (machines: Schemas['AgentMachine'][]) => void
 ) {
   const useQuery = createQuery(client)
   const transcripts = createTranscriptReads(client, previewsByRef)
 
+  /** The listing, asked for again every `every` ms. */
+  function useListing(
+    enabled: boolean,
+    every: number
+  ): PwCodeQuery<SessionsResponse> {
+    const { onErrorRetry } = useSWRConfig()
+    const config = useMemo<SWRConfiguration<SessionsResponse, PwCodeApiError>>(
+      () => ({
+        refreshInterval: every,
+        onSuccess: listing => listed?.(listing.machines ?? []),
+        // A listing that got no answer failed on the connection, which is
+        // back when it is back: SWR's own retries back off into minutes, and
+        // stop the poll meanwhile, so a reader whose connection returned
+        // would look at a stale list. One the platform refused keeps them.
+        onErrorRetry: (error, key, swr, revalidate, attempt) => {
+          if (toApiError(error).code === 'network') {
+            setTimeout(() => void revalidate(attempt), SESSIONS_REFRESH_MS)
+            return
+          }
+          onErrorRetry(error, key, swr, revalidate, attempt)
+        },
+      }),
+      [every, onErrorRetry]
+    )
+    return useQuery('/api/code/sessions', enabled ? undefined : null, config)
+  }
+
   /** Every session on every machine the reader can reach, with each machine's reachability. */
   function useSessions(): PwCodeQuery<SessionsResponse> {
-    return useQuery('/api/code/sessions', undefined, {
-      refreshInterval: SESSIONS_REFRESH_MS,
-    })
+    return useListing(true, SESSIONS_REFRESH_MS)
   }
 
   /** Every listing asks each machine, so an app-wide count polls slower; the list's own poll keeps it current beside the list. */
   function useWaitingSessionCount(enabled: boolean): number {
-    const { data } = useQuery(
-      '/api/code/sessions',
-      enabled ? undefined : null,
-      { refreshInterval: WAITING_REFRESH_MS }
-    )
+    const { data } = useListing(enabled, WAITING_REFRESH_MS)
     return useMemo(
       () =>
         data

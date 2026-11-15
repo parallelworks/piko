@@ -13,6 +13,7 @@ import { createPwCodeApi, type PwCodeApiOptions } from './createPwCodeApi'
 import {
   changesSubagents,
   reachedByFeed,
+  sessionEvents,
   sessionEventsPath,
 } from './sessionEvents'
 
@@ -393,5 +394,115 @@ describe('changesSubagents', () => {
     expect(
       changesSubagents({ seq: 1, type } as Schemas['AgentStreamEvent'])
     ).toBe(changes)
+  })
+})
+
+// The wait between tries reaches half a minute, which a reader whose
+// connection is back would otherwise sit through.
+describe('a feed waiting to try again', () => {
+  beforeEach(() => {
+    FakeSocket.all = []
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const listing = (id: string, status: string) => ({ id, status }) as Machine
+
+  /** A feed that opened, dropped, and has failed until its wait is the longest. */
+  function waitingFeed() {
+    const feeds = sessionEvents({ openSocket: openFakeSocket })
+    const hook = renderHook(() =>
+      feeds.useSessionEvents(
+        'm1',
+        's1',
+        () => 0,
+        () => {}
+      )
+    )
+    act(() => last().open())
+    for (const wait of [1000, 2000, 4000, 8000, 16_000]) {
+      act(() => last().close())
+      act(() => vi.advanceTimersByTime(wait))
+    }
+    act(() => last().close())
+    return { feeds, hook, tried: FakeSocket.all.length }
+  }
+
+  it('tries at once when the listing shows its machine connected, and backs off from the start again', () => {
+    const { feeds, tried } = waitingFeed()
+    act(() => vi.advanceTimersByTime(5000))
+    expect(FakeSocket.all).toHaveLength(tried)
+
+    act(() => feeds.listed([listing('m1', 'connected')]))
+    expect(FakeSocket.all).toHaveLength(tried + 1)
+    // The wait it was in does not try a second time.
+    act(() => vi.advanceTimersByTime(30_000))
+    expect(FakeSocket.all).toHaveLength(tried + 1)
+
+    act(() => last().close())
+    act(() => vi.advanceTimersByTime(1000))
+    expect(FakeSocket.all).toHaveLength(tried + 2)
+  })
+
+  // The listing answers every five seconds: a feed that cannot open while it
+  // does, behind a proxy that blocks sockets say, would be tried as often.
+  it('tries at once only once for each time it drops', () => {
+    const { feeds, tried } = waitingFeed()
+    act(() => feeds.listed([listing('m1', 'connected')]))
+    expect(FakeSocket.all).toHaveLength(tried + 1)
+
+    let wait = 1000
+    for (let again = 2; again <= 6; again++) {
+      act(() => last().close())
+      act(() => feeds.listed([listing('m1', 'connected')]))
+      act(() => vi.advanceTimersByTime(wait - 1))
+      expect(FakeSocket.all).toHaveLength(tried + again - 1)
+      act(() => vi.advanceTimersByTime(1))
+      expect(FakeSocket.all).toHaveLength(tried + again)
+      wait *= 2
+    }
+
+    act(() => last().open())
+    act(() => last().close())
+    act(() => feeds.listed([listing('m1', 'connected')]))
+    expect(FakeSocket.all).toHaveLength(tried + 7)
+  })
+
+  it('keeps waiting while the listing shows its machine down, or lists only others', () => {
+    const { feeds, tried } = waitingFeed()
+    act(() =>
+      feeds.listed([listing('m1', 'unreachable'), listing('m2', 'connected')])
+    )
+    act(() => feeds.listed([]))
+    expect(FakeSocket.all).toHaveLength(tried)
+    act(() => vi.advanceTimersByTime(30_000))
+    expect(FakeSocket.all).toHaveLength(tried + 1)
+  })
+
+  it('leaves alone a feed that is open or on its way', () => {
+    const feeds = sessionEvents({ openSocket: openFakeSocket })
+    renderHook(() =>
+      feeds.useSessionEvents(
+        'm1',
+        's1',
+        () => 0,
+        () => {}
+      )
+    )
+    act(() => feeds.listed([listing('m1', 'connected')]))
+    expect(FakeSocket.all).toHaveLength(1)
+    act(() => last().open())
+    act(() => feeds.listed([listing('m1', 'connected')]))
+    expect(FakeSocket.all).toHaveLength(1)
+    expect(last().closed).toBe(false)
+  })
+
+  it('is forgotten once its session is left', () => {
+    const { feeds, hook, tried } = waitingFeed()
+    hook.unmount()
+    act(() => feeds.listed([listing('m1', 'connected')]))
+    expect(FakeSocket.all).toHaveLength(tried)
   })
 })

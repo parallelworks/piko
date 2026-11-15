@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { SWRConfig } from 'swr'
 import { type Call, fakeApi, heldAnswers, type Reply } from '../test/fakeApi'
+import { FakeSocket, lastSocket, openFakeSocket } from '../test/fakeSocket'
 import type { Schemas } from './apiClient'
 import { createPwCodeApi } from './createPwCodeApi'
 import {
@@ -872,5 +873,105 @@ describe('a session left before its transcript arrived', () => {
     await waitFor(() => expect(again.result.current.fresh).toBe(true))
     expect(again.result.current.error).toBeUndefined()
     expect(calls).toHaveLength(2)
+  })
+})
+
+// A reader whose connection returns is looking at the list as it stood before.
+describe('a listing that got no answer', () => {
+  beforeEach(() => {
+    FakeSocket.all = []
+    vi.useFakeTimers()
+  })
+  afterEach(() => vi.useRealTimers())
+
+  const retrying = ({ children }: { children: ReactNode }) => (
+    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+      {children}
+    </SWRConfig>
+  )
+  const listing = { machines: [], sessions: [] }
+  const asks = (calls: Call[]) =>
+    calls.filter(c => c.path === '/api/code/sessions').length
+
+  it('is asked for again every five seconds, and shows as soon as one answers', async () => {
+    let reachable = false
+    const { client, calls } = fakeApi(() => {
+      if (!reachable) {
+        // How fetch reports a request that never completed.
+        throw new TypeError('Failed to fetch')
+      }
+      return { body: listing }
+    })
+    const api = createPwCodeApi(client)
+    // Read while rendering: SWR re-renders only for what a render reads.
+    const { result } = renderHook(
+      () => {
+        const { data, error } = api.useSessions()
+        return { data, error }
+      },
+      { wrapper: retrying }
+    )
+    await act(() => vi.advanceTimersByTimeAsync(100))
+    expect(asks(calls)).toBe(1)
+    expect(result.current.error).toBeDefined()
+
+    // SWR's own retries would have asked two or three times in a minute.
+    await act(() => vi.advanceTimersByTimeAsync(60_000))
+    expect(asks(calls)).toBeGreaterThanOrEqual(12)
+    expect(asks(calls)).toBeLessThanOrEqual(13)
+
+    reachable = true
+    await act(() => vi.advanceTimersByTimeAsync(5000))
+    expect(result.current.data).toEqual(listing)
+    expect(result.current.error).toBeUndefined()
+  })
+
+  it('keeps to the backoff when the platform answered that it failed', async () => {
+    const { client, calls } = fakeApi(() => ({
+      status: 500,
+      body: { code: 'internal', status: 500 },
+    }))
+    const api = createPwCodeApi(client)
+    renderHook(() => api.useSessions(), { wrapper: retrying })
+    await act(() => vi.advanceTimersByTimeAsync(60_000))
+    expect(asks(calls)).toBeLessThanOrEqual(5)
+  })
+})
+
+describe('a listing that answers', () => {
+  beforeEach(() => {
+    FakeSocket.all = []
+  })
+
+  // The feed backs off for up to half a minute, and the listing is asked every five seconds.
+  it('has a feed that waits to try a machine it shows connected try at once', async () => {
+    const { client } = fakeApi(() => ({
+      body: {
+        machines: [{ id: 'm1', status: 'connected' }],
+        sessions: [],
+      },
+    }))
+    const api = createPwCodeApi(client, { openSocket: openFakeSocket })
+    const { result } = renderHook(
+      () => ({
+        list: api.useSessions(),
+        feed: api.useSessionEvents(
+          'm1',
+          's1',
+          () => 0,
+          () => {}
+        ),
+      }),
+      { wrapper: wrapper() }
+    )
+    await waitFor(() => expect(result.current.list.data).toBeDefined())
+    act(() => lastSocket().open())
+    act(() => lastSocket().close())
+    expect(FakeSocket.all).toHaveLength(1)
+
+    await act(async () => {
+      await result.current.list.mutate()
+    })
+    expect(FakeSocket.all).toHaveLength(2)
   })
 })

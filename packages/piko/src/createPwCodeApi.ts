@@ -40,8 +40,8 @@ export function createPwCodeApi<P extends {}>(
 ) {
   const routes = client as unknown as PwCodeClient
   const useQuery = createQuery(routes)
-  const sessions = sessionsApi(routes, options)
-  const { useSessionEvents, useFedMachines } = sessionEvents(options)
+  const { useSessionEvents, useFedMachines, listed } = sessionEvents(options)
+  const sessions = sessionsApi(routes, options, listed)
 
   /** The AI chat a new session is to carry on, for `chatHandoffStart`;
    *  undefined without one. */

@@ -84,6 +84,7 @@ function useReconnectingSocket({
   onOpen,
   onMessage,
   onClose,
+  whenReachable,
 }: {
   open: ((path: string) => WebSocket | Promise<WebSocket>) | undefined
   /** Read on every attempt, so a reconnect resumes where the last one left off. */
@@ -93,10 +94,20 @@ function useReconnectingSocket({
   onOpen: () => void
   onMessage: (data: unknown) => void
   onClose: () => void
+  /** Hands over what tries the socket at once if it is waiting to try again,
+   *  for whoever learns its far end can be reached; returns what takes it back. */
+  whenReachable?: (tryNow: () => void) => () => void
 }): boolean {
   const [connected, setConnected] = useState(false)
-  const latest = useRef({ open, path, onOpen, onMessage, onClose })
-  latest.current = { open, path, onOpen, onMessage, onClose }
+  const latest = useRef({
+    open,
+    path,
+    onOpen,
+    onMessage,
+    onClose,
+    whenReachable,
+  })
+  latest.current = { open, path, onOpen, onMessage, onClose, whenReachable }
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the key is what reopens the socket
   useEffect(() => {
@@ -106,6 +117,7 @@ function useReconnectingSocket({
     let stopped = false
     let socket: WebSocket | null = null
     let attempts = 0
+    let hurried = false
     let timer: ReturnType<typeof setTimeout> | undefined
 
     const retry = () => {
@@ -132,6 +144,7 @@ function useReconnectingSocket({
           return
         }
         attempts = 0
+        hurried = false
         setConnected(true)
         latest.current.onOpen()
       }
@@ -183,8 +196,22 @@ function useReconnectingSocket({
       }
     }
     connect()
+    // The backoff reaches half a minute, which a reader whose connection is
+    // back would otherwise sit through: one waiting out a retry tries now.
+    // Once for each time it drops, so a socket that cannot open while its far
+    // end can be reached, behind a proxy that blocks them say, keeps to it.
+    const forget = latest.current.whenReachable?.(() => {
+      if (stopped || timer === undefined || hurried) {
+        return
+      }
+      hurried = true
+      clearTimeout(timer)
+      attempts = 0
+      connect()
+    })
     return () => {
       stopped = true
+      forget?.()
       clearTimeout(timer)
       const ws = socket
       socket = null
@@ -225,6 +252,32 @@ export function sessionEvents({
     listeners.add(notify)
     return () => {
       listeners.delete(notify)
+    }
+  }
+
+  // What tries each machine's feeds that are waiting to try again.
+  const waiting = new Map<string, Set<() => void>>()
+  function whenListed(machine: string, tryNow: () => void) {
+    const feeds = waiting.get(machine) ?? new Set<() => void>()
+    waiting.set(machine, feeds.add(tryNow))
+    return () => {
+      feeds.delete(tryNow)
+      if (feeds.size === 0) {
+        waiting.delete(machine)
+      }
+    }
+  }
+
+  /** The listing answered, so the platform can be reached: a feed waiting to
+   *  try a machine the listing shows connected again tries at once, once for
+   *  each time it drops. */
+  function listed(machines: readonly Machine[]) {
+    for (const machine of machines) {
+      if (isConnected(machine)) {
+        for (const tryNow of [...(waiting.get(machine.id) ?? [])]) {
+          tryNow()
+        }
+      }
     }
   }
 
@@ -280,6 +333,7 @@ export function sessionEvents({
         sessionEventsPath(machine, id, cursor?.() ?? 0, previewsByRef),
       connectionKey: key,
       enabled: cursor !== undefined,
+      whenReachable: tryNow => whenListed(machine, tryNow),
       onOpen: () => setFeed({ key, open: true }),
       // Applied before the reconnect reads the cursor, so it resumes after them.
       onClose: () => {
@@ -314,5 +368,5 @@ export function sessionEvents({
     return { connected: reading, disconnected: open === false }
   }
 
-  return { useSessionEvents, useFedMachines }
+  return { useSessionEvents, useFedMachines, listed }
 }
