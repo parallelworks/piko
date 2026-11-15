@@ -186,8 +186,13 @@ export {
   type SlashDeps,
 } from './commandsApi'
 export {
+  goalElapsed,
+  goalFacts,
   type PwCodeGoal,
   type PwCodeGoalAction,
+  type PwCodeGoalMark,
+  type PwCodeSessionGoal,
+  useGoalElapsed,
   useSessionGoal,
 } from './goal'
 export type {

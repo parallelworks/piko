@@ -6,6 +6,7 @@ import { formatDuration } from '@parallelworks/ui/headless'
 import { DateTime } from 'luxon'
 import { useCallback, useMemo } from 'react'
 import { useFormatter, useLocale } from 'use-intl'
+import { goalElapsed } from './goal'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import type {
   CompactionNotice,
@@ -42,10 +43,7 @@ export function useGoalNotice(): GoalNotice {
       }
       if (p.outcome === 'achieved') {
         return t('detail.goalAchieved', {
-          elapsed: formatDuration(
-            Math.floor((p.elapsedMs ?? 0) / 1000) * 1000,
-            locale
-          ),
+          elapsed: goalElapsed(p.elapsedMs ?? 0, 'panel', locale),
           turns: p.turns ?? 0,
           tokens: format.number(p.tokens ?? 0, {
             notation: 'compact',

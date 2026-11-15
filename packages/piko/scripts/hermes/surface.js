@@ -298,6 +298,28 @@ function callPackage(code, useIntl, urls) {
     run(owner, `sessionLabel ${locale}`, () =>
       code.sessionLabel({ machineId: 'm', id: 's' }, t)
     )
+    run(owner, `goalElapsed ${locale}`, () =>
+      [0, 59_999, 60_000, 2_762_999, 3_725_000, 90_061_000].flatMap(ms => [
+        code.goalElapsed(ms, 'chip', locale),
+        code.goalElapsed(ms, 'panel', locale),
+      ])
+    )
+    const format = useIntl.createFormatter({ locale, timeZone: TIME_ZONE })
+    run(owner, `goalFacts ${locale}`, () =>
+      [
+        { turns: 3, tokens: 1_240_000 },
+        { turns: 1, tokens: 987 },
+        { turns: 21, tokens: 12_345 },
+        {},
+      ].map(goal =>
+        code.goalFacts(
+          code.goalElapsed(2_762_000, 'panel', locale),
+          goal,
+          t,
+          format
+        )
+      )
+    )
   }
 
   const dev = {

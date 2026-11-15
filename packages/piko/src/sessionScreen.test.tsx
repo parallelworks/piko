@@ -84,14 +84,24 @@ describe('goalLabel', () => {
     }
   )
 
-  it('tells an active goal from a paused one', () => {
+  it('tells an active goal from a paused one, and pulses while it is checked', () => {
     expect(goalLabel({ active: true }, t)).toEqual({
       active: true,
       text: en.detail.goalActive,
+      tone: 'info',
+      off: false,
+      pulse: false,
     })
     expect(goalLabel({ paused: true }, t)).toEqual({
       active: false,
       text: en.detail.goalPaused,
+      tone: 'info',
+      off: true,
+      pulse: false,
+    })
+    expect(goalLabel({ active: true, checking: true }, t)).toMatchObject({
+      off: false,
+      pulse: true,
     })
   })
 })

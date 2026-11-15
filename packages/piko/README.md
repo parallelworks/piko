@@ -111,11 +111,18 @@ showing a toast, wording an error. Types are exported beside each.
 - `usePwCodeSessionScreen`, the screen around those two: the banner while
   nothing new can reach the transcript (`sessionBanner`, whose `tone` is
   `danger` for a machine that does not answer and `info` for a session live
-  elsewhere), the activity line (`sessionActivity`), the goal (`goalLabel`),
-  what shows when the transcript never loaded (`loadErrorMessage`), the
-  command menu and the settings row.
+  elsewhere), the activity line (`sessionActivity`), the goal (`goalLabel`,
+  whose dot, a `PwCodeGoalMark`, has the `info` tone, unlit while paused and
+  pulsing while a check runs), what shows when the transcript never loaded
+  (`loadErrorMessage`), the command menu and the settings row.
   The goal itself is read, edited, paused, resumed and cleared from a panel
-  over `useSessionGoal`.
+  over `useSessionGoal` (a `PwCodeSessionGoal`), which also gives the panel's
+  `view` and `note`, the run's `state`, `lastCheck` and `pausedNote`, which
+  of pause and resume to offer (`toggle`), when nothing can be asked
+  (`busy`), and the draft of a rewritten condition (`draft`, `setDraft`,
+  `startEdit`, `empty`, `unchanged`, `canSave`, `saving`, `save`). Its
+  working time runs with `useGoalElapsed` and is rounded by `goalElapsed`;
+  `goalFacts` says what follows the state.
   Its parts: how stale the transcript is (`useStaleFor`), the draft's key
   (`sessionDraftKey`), which picker the composer opens (`useSessionPicker`),
   the settings' options (`sessionSettingsOptions`), what the machine allows

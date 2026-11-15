@@ -7,6 +7,7 @@ import {
 import { useCompactAgo } from './ago'
 import type { Schemas } from './apiClient'
 import { paletteOptions } from './command'
+import { goalMark, type PwCodeGoalMark } from './goal'
 import { loadFailure } from './loadError'
 import { canStartHere } from './machine'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
@@ -83,7 +84,7 @@ export function sessionBanner(
   return null
 }
 
-export interface PwCodeGoalLabel {
+export interface PwCodeGoalLabel extends PwCodeGoalMark {
   active: boolean
   text: string
 }
@@ -99,6 +100,7 @@ export function goalLabel(
   }
   const active = goal.active === true
   return {
+    ...goalMark(goal),
     active,
     text: active ? t('detail.goalActive') : t('detail.goalPaused'),
   }
