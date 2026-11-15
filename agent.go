@@ -5321,15 +5321,6 @@ func (a *Agent) headerPlanPath() (string, bool) {
 	return a.session.PlanPath, true
 }
 
-// resetSessionHeader forgets the header when /clear swaps in a new session id,
-// so the next write builds one for the conversation that replaced it.
-func (a *Agent) resetSessionHeader() {
-	a.headerMu.Lock()
-	defer a.headerMu.Unlock()
-	a.session = nil
-	a.headerSaved = false
-}
-
 // WaitForTurn blocks until any in-flight turn goroutine has finished. A slash
 // command that mutates session state must call this first: after an interrupt
 // the TUI returns to ready while the turn goroutine is still draining, and its
@@ -5384,7 +5375,32 @@ var errSwitchWritersBusy = errors.New("a background task is still writing; try a
 
 // switchSession points the agent and every store keyed by its session at id; the usage tracker resets apart, as it also clears the counters.
 func (a *Agent) switchSession(id string) {
+	a.headerMu.Lock()
+	a.setSessionIdLocked(id)
+	a.headerMu.Unlock()
+	a.checkpoints.setSession(id)
+	a.skillRuntime.SetSessionID(id)
+}
+
+// setSessionIdLocked changes the id under headerMu and labelMu both: a naming
+// request still in flight reads it under one or the other.
+func (a *Agent) setSessionIdLocked(id string) {
+	a.labelMu.Lock()
 	a.sessionId = id
+	a.labelMu.Unlock()
+}
+
+// startFreshSession is switchSession for a conversation that begins empty. The
+// id, the labels and the header change as one: a header write landing between
+// them would file the conversation left behind under the id that replaced it,
+// for the new one to load as its own.
+func (a *Agent) startFreshSession(id string) {
+	a.headerMu.Lock()
+	a.setSessionIdLocked(id)
+	a.resetLabels()
+	a.session = nil
+	a.headerSaved = false
+	a.headerMu.Unlock()
 	a.checkpoints.setSession(id)
 	a.skillRuntime.SetSessionID(id)
 }
