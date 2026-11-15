@@ -511,6 +511,227 @@ describe('historyToMessages', () => {
       },
     ])
   })
+
+  // Pinned from the implementation that copied the reply's parts for every part.
+  it('pairs results to the calls of each reply across every kind of call and a turn cut short', () => {
+    const history = [
+      item('user', { text: 'ship it' }),
+      item('thinking', { text: 'plan', durationMs: 900 }),
+      item('tool_call', {
+        toolName: 'Bash',
+        toolArgs: '{"command":"ls"}',
+        callId: 'c1',
+        startLine: 3,
+      }),
+      item('tool_call', { toolName: 'ReadFile', toolArgs: '{"path":"a"}' }),
+      item('tool_result', { text: 'a b c' }),
+      item('tool_result', { text: 'Error: not found' }),
+      item('tool_call', {
+        toolName: 'TodoWrite',
+        toolArgs:
+          '{"todos":[{"content":"one","status":"pending","activeForm":"Doing one"}]}',
+      }),
+      item('tool_call', {
+        toolName: 'Task',
+        toolArgs:
+          '{"description":"Inventory routes","prompt":"p","subagent_type":"explore"}',
+      }),
+      item('tool_call', {
+        toolName: 'Task',
+        toolArgs: '{"description":"Watch CI","prompt":"p"}',
+      }),
+      item('tool_result', { text: 'Todos have been modified successfully.' }),
+      item('tool_result', { text: 'Bottom line: 21 routes remain.\nmore' }),
+      item('tool_result', { text: 'Started background subagent task-2' }),
+      item('tool_call', {
+        toolName: 'AskUserQuestion',
+        toolArgs: '{"question":"Ship it?"}',
+      }),
+      item('tool_result', { text: ' Yes ' }),
+      item('tool_call', {
+        toolName: 'ExitPlanMode',
+        toolArgs: '{"plan":"# Plan"}',
+      }),
+      item('tool_result', { text: 'approved' }),
+      item('tool_call', {
+        toolName: 'TodoWrite',
+        toolArgs:
+          '{"todos":[{"content":"one","status":"completed","activeForm":"Doing one"}]}',
+      }),
+      item('tool_result', { text: 'Todos have been modified successfully.' }),
+      item('goal_view', { text: 'Goal: ship' }),
+      // Still running when the user spoke: its result never came, and its slot stays.
+      item('tool_call', {
+        toolName: 'Bash',
+        toolArgs: '{"command":"sleep 100"}',
+      }),
+      item('user', { text: 'stop that' }),
+      item('tool_call', { toolName: 'Bash', toolArgs: '{"command":"a"}' }),
+      item('tool_result', {
+        text: 'first',
+        images: [{ mime: 'image/png', data: 'AAAA' }],
+      }),
+      item('goal_view', { toolName: '/goal', text: 'Goal: ship' }),
+      // A result with no reply open opens one.
+      item('tool_result', { text: 'orphan' }),
+      item('assistant', { text: 'done' }),
+      item('user', { text: 'more' }),
+      item('tool_call', {
+        toolName: 'AskUserQuestion',
+        toolArgs: '{"questions":[{"question":"Which?"}]}',
+      }),
+      item('tool_call', { toolName: 'Bash', toolArgs: '{"command":"c"}' }),
+    ]
+    const lastCall = {
+      kind: 'tool_call',
+      id: 'h-28',
+      name: 'Bash',
+      args: '{"command":"c"}',
+    }
+    expect(historyToMessages(history)).toEqual([
+      { id: 'h-u-0', role: 'user', content: 'ship it' },
+      {
+        id: 'h-a-1',
+        role: 'assistant',
+        parts: [
+          { kind: 'reasoning', text: 'plan', durationMs: 900 },
+          {
+            kind: 'tool_call',
+            id: 'c1',
+            name: 'Bash',
+            args: '{"command":"ls"}',
+            status: 'ok',
+            startLine: 3,
+            result: 'a b c',
+          },
+          {
+            kind: 'tool_call',
+            id: 'h-3',
+            name: 'ReadFile',
+            args: '{"path":"a"}',
+            status: 'error',
+            result: 'Error: not found',
+          },
+          {
+            kind: 'todo_snapshot',
+            todos: [
+              { content: 'one', status: 'completed', activeForm: 'Doing one' },
+            ],
+          },
+          {
+            kind: 'subagent',
+            id: 'h-7',
+            status: 'done',
+            description: 'Inventory routes',
+            agentType: 'explore',
+            summary: 'Bottom line: 21 routes remain.',
+          },
+          {
+            kind: 'subagent',
+            id: 'h-8',
+            status: 'running',
+            description: 'Watch CI',
+            background: true,
+          },
+          {
+            kind: 'approval',
+            id: 'h-12',
+            approvalKind: 'ask',
+            questions: [{ question: 'Ship it?' }],
+            canAllowDirectory: false,
+            resolved: true,
+            answer: 'Yes',
+          },
+          { kind: 'text', text: '# Plan' },
+          { kind: 'notice', text: 'Goal: ship' },
+          {
+            kind: 'tool_call',
+            id: 'h-19',
+            name: 'Bash',
+            args: '{"command":"sleep 100"}',
+            status: 'error',
+            result: 'interrupted',
+          },
+        ],
+      },
+      { id: 'h-u-20', role: 'user', content: 'stop that' },
+      {
+        id: 'h-a-21',
+        role: 'assistant',
+        parts: [
+          {
+            kind: 'tool_call',
+            id: 'h-21',
+            name: 'Bash',
+            args: '{"command":"a"}',
+            status: 'ok',
+            result: 'first',
+          },
+          {
+            kind: 'image',
+            images: [
+              {
+                id: 'data:image/png;base64,AAAA',
+                previewUrl: 'data:image/png;base64,AAAA',
+                filename: '',
+                contentType: 'image/png',
+                size: 3,
+                uploadedAt: '',
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: 'h-u-23',
+        role: 'user',
+        content: '/goal',
+        commandAnswer: { text: 'Goal: ship' },
+      },
+      {
+        id: 'h-a--1',
+        role: 'assistant',
+        parts: [{ kind: 'text', text: 'done' }],
+      },
+      { id: 'h-u-26', role: 'user', content: 'more' },
+      {
+        id: 'h-a-27',
+        role: 'assistant',
+        parts: [{ ...lastCall, status: 'error', result: 'interrupted' }],
+      },
+    ])
+    expect(historyToMessages(history, { finalizeOpen: false }).at(-1)).toEqual({
+      id: 'h-a-27',
+      role: 'assistant',
+      parts: [{ ...lastCall, status: 'running' }],
+    })
+  })
+
+  // A long autonomous turn is one reply of thousands of calls, seeded whenever the session is read.
+  it('seeds a reply in time that grows with its calls, not with their square', () => {
+    const reply = (calls: number) =>
+      Array.from({ length: calls }, (_, i) => [
+        item('tool_call', {
+          toolName: 'Bash',
+          toolArgs: '{}',
+          callId: `c${i}`,
+        }),
+        item('tool_result', { text: 'ok' }),
+      ]).flat()
+    const fastest = (history: PwCodeHistoryItem[]) => {
+      let best = Number.POSITIVE_INFINITY
+      for (let run = 0; run < 5; run++) {
+        const start = performance.now()
+        historyToMessages(history)
+        best = Math.min(best, performance.now() - start)
+      }
+      return best
+    }
+    const short = fastest(reply(1000))
+    const long = fastest(reply(20_000))
+    // Twenty times the calls: about twenty times as long, where copying the parts for each took four hundred.
+    expect(long / short).toBeLessThan(100)
+  })
 })
 
 describe('initialTranscript', () => {

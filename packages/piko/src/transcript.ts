@@ -238,30 +238,6 @@ export function appendShellRun(
   }
 }
 
-/** The daemon pairs results to calls positionally; the wire carries no ids. */
-function completeOldestRunning(
-  parts: MessagePart[],
-  result: string
-): MessagePart[] {
-  const idx = parts.findIndex(
-    p => p.kind === 'tool_call' && p.status === 'running'
-  )
-  if (idx === -1) {
-    return parts
-  }
-  return parts.map((p, i) =>
-    i === idx && p.kind === 'tool_call'
-      ? {
-          ...p,
-          status: resultFailed(p.name, result)
-            ? ('error' as const)
-            : ('ok' as const),
-          result,
-        }
-      : p
-  )
-}
-
 // The reasons are serverapi.OutsideFileConfirmReason and permissions.KernelConfirmReason; older daemons send no tool.
 function approvalSubject(req: PwCodeApprovalRequest): ApprovalSubject {
   if (req.reason === 'file is outside the workspace') {
@@ -395,24 +371,31 @@ export function historyToMessages(
   )
   const messages: ChatMessage[] = []
   let current: ChatMessage | null = null
+  // The open reply's parts are built in place: a long turn is one reply, and copying them for each part is quadratic in it.
+  let parts: MessagePart[] = []
+  // Where the open reply's calls still running are, oldest first, and its subagent blocks and ask cards by id.
+  const running: number[] = []
+  const cards = new Map<string, number>()
   const flush = (finalize: boolean) => {
     if (current) {
-      if (finalize) {
-        current = { ...current, parts: finalizeParts(current.parts ?? []) }
-      }
-      messages.push(current)
+      messages.push({
+        ...current,
+        parts: finalize ? finalizeParts(parts) : parts,
+      })
       current = null
     }
   }
   const open = (index: number) => {
     if (!current) {
       current = assistantMessage([], `h-a-${index}`)
+      parts = []
+      running.length = 0
+      cards.clear()
     }
-    return current
   }
   const append = (part: MessagePart, index: number) => {
-    const message = open(index)
-    current = { ...message, parts: [...(message.parts ?? []), part] }
+    open(index)
+    return parts.push(part) - 1
   }
   // What the user ran is their message, with its answer hung under it as the
   // terminal draws it; an automatic compaction has no command, and its line
@@ -445,11 +428,18 @@ export function historyToMessages(
   // Results pair to calls in order, and a call the transcript does not draw
   // still takes a slot, or the next result would land on the wrong block.
   const pending: PendingCall[] = []
+  // The daemon pairs results to calls positionally; the wire carries no ids.
   const settle = (call: PendingCall, result: string) => {
-    const message = open(-1)
-    current = {
-      ...message,
-      parts: settleCall(message.parts ?? [], call, result),
+    open(-1)
+    const at =
+      call.kind === 'tool'
+        ? running.shift()
+        : call.kind === 'hidden'
+          ? undefined
+          : cards.get(call.id)
+    const part = at === undefined ? undefined : parts[at]
+    if (at !== undefined && part) {
+      parts[at] = settledPart(part, result)
     }
   }
   // A question with no result yet is still waiting, and its pending approval draws it rather than a card from history.
@@ -458,12 +448,7 @@ export function historyToMessages(
       pending.flatMap(call => (call.kind === 'ask' ? [call.id] : []))
     )
     if (current && waiting.size > 0) {
-      current = {
-        ...current,
-        parts: (current.parts ?? []).filter(
-          p => !(p.kind === 'approval' && waiting.has(p.id))
-        ),
-      }
+      parts = parts.filter(p => !(p.kind === 'approval' && waiting.has(p.id)))
     }
   }
 
@@ -514,22 +499,25 @@ export function historyToMessages(
         const id = `h-${index}`
         if (name === 'Task') {
           const { description, agentType } = taskCallFromArgs(args)
-          append(
-            {
-              kind: 'subagent',
-              id,
-              status: 'running',
-              description,
-              ...(agentType ? { agentType } : {}),
-            },
-            index
+          cards.set(
+            id,
+            append(
+              {
+                kind: 'subagent',
+                id,
+                status: 'running',
+                description,
+                ...(agentType ? { agentType } : {}),
+              },
+              index
+            )
           )
           pending.push({ kind: 'subagent', id })
           return
         }
         if (name === 'AskUserQuestion') {
           const [card, call] = askCard(id, args, item.decision)
-          append(card, index)
+          cards.set(id, append(card, index))
           pending.push(call)
           return
         }
@@ -540,14 +528,8 @@ export function historyToMessages(
         }
         const todos = name === 'TodoWrite' ? todosFromArgs(args) : null
         if (todos?.length) {
-          const message = open(index)
-          current = {
-            ...message,
-            parts: applyPartDelta(message.parts ?? [], {
-              type: 'todo_snapshot',
-              todos,
-            }),
-          }
+          open(index)
+          parts = applyPartDelta(parts, { type: 'todo_snapshot', todos })
           pending.push({ kind: 'hidden' })
           return
         }
@@ -556,19 +538,21 @@ export function historyToMessages(
           return
         }
         const decision = item.decision && toolDecision(item.decision)
-        append(
-          {
-            kind: 'tool_call',
-            // Keyed like a live tool_start, so a turn joined mid-flight can end the calls history drew.
-            id: item.callId || id,
-            name,
-            args,
-            status: 'running',
-            ...(item.startLine ? { startLine: item.startLine } : {}),
-            ...(planFileEdit(name, args) ? { foldDiff: true } : {}),
-            ...(decision ? { decision } : {}),
-          },
-          index
+        running.push(
+          append(
+            {
+              kind: 'tool_call',
+              // Keyed like a live tool_start, so a turn joined mid-flight can end the calls history drew.
+              id: item.callId || id,
+              name,
+              args,
+              status: 'running',
+              ...(item.startLine ? { startLine: item.startLine } : {}),
+              ...(planFileEdit(name, args) ? { foldDiff: true } : {}),
+              ...(decision ? { decision } : {}),
+            },
+            index
+          )
         )
         pending.push({ kind: 'tool' })
         return
@@ -701,39 +685,29 @@ function askCard(
 
 const BACKGROUND_STARTED_PREFIX = 'Started background subagent'
 
-function settleCall(
-  parts: MessagePart[],
-  call: PendingCall,
-  result: string
-): MessagePart[] {
-  switch (call.kind) {
-    case 'tool':
-      return completeOldestRunning(parts, result)
+/** The block a call drew, as its result leaves it. */
+function settledPart(part: MessagePart, result: string): MessagePart {
+  switch (part.kind) {
+    case 'tool_call':
+      return {
+        ...part,
+        status: resultFailed(part.name, result) ? 'error' : 'ok',
+        result,
+      }
     case 'subagent':
-      return parts.map(p => {
-        if (p.kind !== 'subagent' || p.id !== call.id) {
-          return p
-        }
-        // A launch says nothing of how the child will end; its report arrives on a line of its own.
-        if (result.startsWith(BACKGROUND_STARTED_PREFIX)) {
-          return { ...p, background: true }
-        }
-        return {
-          ...p,
-          status: resultFailed('Task', result)
-            ? ('failed' as const)
-            : ('done' as const),
-          summary: firstNonEmptyLine(result, 60),
-        }
-      })
-    case 'ask':
-      return parts.map(p =>
-        p.kind === 'approval' && p.id === call.id
-          ? { ...p, resolved: true, answer: result.trim() }
-          : p
-      )
+      // A launch says nothing of how the child will end; its report arrives on a line of its own.
+      if (result.startsWith(BACKGROUND_STARTED_PREFIX)) {
+        return { ...part, background: true }
+      }
+      return {
+        ...part,
+        status: resultFailed('Task', result) ? 'failed' : 'done',
+        summary: firstNonEmptyLine(result, 60),
+      }
+    case 'approval':
+      return { ...part, resolved: true, answer: result.trim() }
     default:
-      return parts
+      return part
   }
 }
 
