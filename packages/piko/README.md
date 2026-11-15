@@ -171,12 +171,14 @@ showing a toast, wording an error. Types are exported beside each.
 - The short label of a pull or merge request link (`pullRequestLabel`,
   `pastedPullRequestLabel`, `pullRequestShortLabel`, `pullRequestKind`), and
   how a session's pull requests are listed: their order
-  (`orderPullRequests`), which fold into a count and how the counts read
+  (`orderPullRequests`), the tone each state shows in (`pullRequestTone`),
+  which fold into a count and how the counts read
   (`foldPullRequests`, `pullRequestGroupState`, `pullRequestWords`), with
   the merged and closed ones folding even when they fit once a row has
   `FOLD_DONE_PULL_REQUESTS_FROM` of them (`donePullRequestsToFold`), and the
   row of directories and pull requests under a session's title
-  (`sessionContextRow`).
+  (`sessionContextRow`), whose states the API's `useSessionPullRequestStates`
+  reads for the links the session lists.
 
 ### The session list
 
@@ -192,9 +194,12 @@ showing a toast, wording an error. Types are exported beside each.
   terminal (`terminalHandoff`).
 - `useSessionList`, the list in sections: the pinned sessions, each of the
   reader's groups, then the rest by whether they wait on the reader, are live,
-  rest or are archived (`sessionSections`), with folding, dropping a session
-  on a section, the menus and keys of a row, a group and the list, and the
-  error to show in the list's place while no listing has loaded
+  rest or are archived (`sessionSections`, the one that waits on the reader
+  with a `tone`), with folding, dropping a session on a section (`canDrag`,
+  `dropSession`), naming a group without the spaces around its name and the
+  words of the prompts for it (`renameGroup`, `groupNameWords`,
+  `groupDeleteWords`), the menus and keys of a row, a group and the list, and
+  the error to show in the list's place while no listing has loaded
   (`loadError`). Beside it, what a search lists (`searchedSessions`), what it
   finds a session by (`sessionSearchText`) and how well
   (`sessionSearchScore`, over the host's own fuzzy scorer, a
@@ -206,7 +211,8 @@ showing a toast, wording an error. Types are exported beside each.
 - `useSessionActions`, what can be done to a session from the list and the
   flows behind each: renaming, pinning, grouping, forking, leaving its
   worktree, stopping, archiving, restoring and deleting, asking the reader
-  first where it should.
+  first where it should. Its `rename` carries the words of the prompt for the
+  name, and `nameToSave` is the name a prompt saves, or none.
 - The reader's groups (`useSessionGroups`), and the sessions in each
   (`listGroups`, `inFlightFirst`, `groupOf`).
 
@@ -614,6 +620,11 @@ change them.
   `(previous) => string[]`, in place of the new keys, so a store that has not
   loaded them yet applies it to them rather than to its fallback. A
   `[value, set]` pair from `useState` or `usePreference` takes it as it is.
+- `useSessionList`'s `dropSession` leaves an archived session where it was,
+  and its `renameGroup` saves the name without the spaces around it, and
+  nothing for a blank one. The API's `useSessionPullRequestStates` takes the
+  links a session lists and returns the states of only the pull and merge
+  requests among them, leaving any other link out.
 - `useClaudeAccountPanel` and `useClaudeSignIn` require a `machineName`
   option, the machine's name as the reader knows it, which their words name
   the machine by.

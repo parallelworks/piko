@@ -18,6 +18,8 @@ import {
 } from './session'
 import {
   DELETE_KEYS,
+  type NamePromptWords,
+  nameToSave,
   type OpenSessionRef,
   type SessionActions,
   type SessionMenuCommand,
@@ -82,6 +84,8 @@ export interface SessionSection<S> {
    *  for the pinned ones and the reader's groups, whose headings count them. */
   rollup?: { waiting: number; running: number }
   group?: SessionGroup
+  /** Set on the sessions that wait on the reader, whose heading draws the eye. */
+  tone?: 'attention' | undefined
 }
 
 export const groupSectionKey = (id: string) => `group:${id}`
@@ -112,6 +116,7 @@ function statusSections<S extends Listed>(
       label: t('sidebar.groupNeedsYou'),
       sessions: waiting,
       target: UNGROUPED,
+      tone: 'attention',
     },
     {
       key: 'active',
@@ -433,6 +438,13 @@ export interface SessionGroupKey {
   run: () => void
 }
 
+/** What asking before a group goes says. */
+export interface GroupDeleteWords {
+  title: string
+  description: (group: SessionGroup) => string
+  confirmLabel: string
+}
+
 export interface SessionList<R> {
   data: Schemas['AgentSessionsResponse'] | undefined
   error: PwCodeApiError | undefined
@@ -458,11 +470,19 @@ export interface SessionList<R> {
   holdsOpen: (
     section: Pick<SessionSection<Session>, 'key' | 'sessions'>
   ) => boolean
-  /** `key` is the dropped session's `sessionKey`. */
+  /** An archived session stays with the archive, so its row is not dragged. */
+  canDrag: (session: Session) => boolean
+  /** `key` is the dropped session's `sessionKey`. One `canDrag` refuses stays where it was. */
   dropSession: (key: string, target: SessionDropTarget) => void
   /** Made first and named second: what joins it is in it either way. */
   newGroup: () => SessionGroup
-  renameGroup: (group: SessionGroup, name: string) => void
+  /** Saves the name without the spaces around it. A blank one is not saved,
+   *  and false says so, for a prompt to stay open. */
+  renameGroup: (group: SessionGroup, name: string) => boolean
+  /** What the prompt `promptGroupName` asks for says. */
+  groupNameWords: NamePromptWords
+  /** What the question `confirmGroupDelete` asks says. */
+  groupDeleteWords: GroupDeleteWords
   /** Its sessions stay in the list, in no group. */
   deleteGroup: (group: SessionGroup) => void
   /** The session's actions, with a choice of the reader's groups. */
@@ -531,9 +551,10 @@ export function useSessionList<R = unknown>({
     }
     actions.requestArchive(session)
   }
+  const canDrag = (session: Session) => !isArchived(session)
   const dropSession = (key: string, target: SessionDropTarget) => {
     const session = sessions.find(s => sessionKey(s) === key)
-    if (!session) {
+    if (!session || !canDrag(session)) {
       return
     }
     if ('archived' in target) {
@@ -617,9 +638,27 @@ export function useSessionList<R = unknown>({
       folded.includes(section.key) &&
       !!openSession &&
       section.sessions.includes(openSession),
+    canDrag,
     dropSession,
     newGroup,
-    renameGroup: (group, name) => groups.patch(group.id, { name }),
+    renameGroup: (group, name) => {
+      const saved = nameToSave(name)
+      if (saved) {
+        groups.patch(group.id, { name: saved })
+      }
+      return !!saved
+    },
+    groupNameWords: {
+      title: t('sidebar.renameGroupTitle'),
+      label: t('sidebar.groupNameLabel'),
+      placeholder: t('sidebar.groupNamePlaceholder'),
+      confirmLabel: t('sidebar.renameAction'),
+    },
+    groupDeleteWords: {
+      title: t('sidebar.deleteGroupTitle'),
+      description: group => t('sidebar.deleteGroupBody', { name: group.name }),
+      confirmLabel: t('sidebar.deleteAction'),
+    },
     deleteGroup,
     menu,
     groupMenu: group => [

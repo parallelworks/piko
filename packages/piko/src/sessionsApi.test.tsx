@@ -720,10 +720,13 @@ describe('useSessionPullRequestStates', () => {
       pullRequestStates: states,
     })
 
-  function mount(sessions: Session[]) {
+  function mount(
+    sessions: Session[],
+    { links }: { links: string[] | null | undefined } = { links: [pr] }
+  ) {
     let listing = sessions
     const reads = heldAnswers()
-    const { client } = fakeApi((call: Call) =>
+    const { client, calls } = fakeApi((call: Call) =>
       call.path === '/api/code/sessions'
         ? { body: { machines: [], sessions: listing } }
         : reads.answer()
@@ -733,7 +736,7 @@ describe('useSessionPullRequestStates', () => {
       () => {
         const { data: list, mutate: refetch } = api.useSessions()
         return {
-          states: api.useSessionPullRequestStates('m1', 's1', [pr]),
+          states: api.useSessionPullRequestStates('m1', 's1', links),
           list,
           refetch,
         }
@@ -752,8 +755,36 @@ describe('useSessionPullRequestStates', () => {
       await waitFor(() => expect(reads.held.length).toBeGreaterThan(0))
       await act(async () => reads.release({ body: { pullRequests } }))
     }
-    return { hook, listed, relist, answer }
+    const asked = () =>
+      calls.filter(c => c.path.endsWith('/pull-requests')).length
+    return { hook, listed, relist, answer, asked }
   }
+
+  it('returns the states of the links that are pull or merge requests, and only those', async () => {
+    const issue = 'https://github.com/parallelworks/core/issues/1'
+    const { hook, answer } = mount([], { links: [issue, pr] })
+    await answer([{ url: pr, state: 'draft' }])
+    await waitFor(() =>
+      expect(hook.result.current.states).toEqual([{ url: pr, state: 'draft' }])
+    )
+  })
+
+  it.each([
+    { links: undefined },
+    { links: null },
+    { links: ['https://example.com/notes'] },
+  ])(
+    'does not ask the machine for a session with no pull requests in $links',
+    async ({ links }) => {
+      const { hook, listed, asked } = mount(
+        [session({ machineId: 'm1', id: 's1' })],
+        { links }
+      )
+      await waitFor(() => expect(listed()).toHaveLength(1))
+      expect(asked()).toBe(0)
+      expect(hook.result.current.states).toBeUndefined()
+    }
+  )
 
   it('shows the listed state until its own read arrives', async () => {
     const { hook, listed } = mount([

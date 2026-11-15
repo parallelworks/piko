@@ -12,6 +12,7 @@ import {
   pullRequestGroupState,
   pullRequestStateBreaks,
   pullRequestStateOf,
+  pullRequestTone,
   pullRequestWords,
 } from './pullRequestList'
 
@@ -217,6 +218,14 @@ describe('pullRequestStateBreaks', () => {
       true,
       false,
     ])
+  })
+})
+
+describe('pullRequestTone', () => {
+  it('colors each state as the forges do', () => {
+    expect(
+      (['open', 'draft', 'merged', 'closed'] as const).map(pullRequestTone)
+    ).toEqual(['success', 'muted', 'done', 'error'])
   })
 })
 

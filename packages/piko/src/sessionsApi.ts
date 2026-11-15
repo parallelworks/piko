@@ -17,6 +17,7 @@ import { bytesToBase64 } from './base64'
 import { PREVIEWS_BY_REF } from './images'
 import { createQuery } from './query'
 import { machinesById } from './machine'
+import { labeledPullRequests } from './pullRequestList'
 import { isSession, triageSessions } from './session'
 import { approvalAnswerBody } from './transcript'
 
@@ -357,14 +358,16 @@ export function sessionsApi(
     return query
   }
 
-  /** A session's pull request states, as the sessions list has them so every
-   *  view of the session agrees, or its own read where the list has none. Each
-   *  read goes into the list at once. */
+  /** The states of the session's `pullRequests` that are pull or merge requests
+   *  (`labeledPullRequests`), as the sessions list has them so every view of
+   *  the session agrees, or its own read where the list has none. Each read
+   *  goes into the list at once. */
   function useSessionPullRequestStates(
     machine: string,
     id: string,
-    urls: string[]
+    pullRequests: readonly string[] | null | undefined
   ): { url: string; state: string | undefined }[] | undefined {
+    const urls = labeledPullRequests(pullRequests).map(({ url }) => url)
     const { data: list, mutate } = useSessions()
     // Only a fetch lands here, never a copy cached by an earlier visit, which could put back a state the list has moved past.
     const { data } = usePullRequests(machine, id, urls, read => {

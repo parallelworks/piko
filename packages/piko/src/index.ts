@@ -289,11 +289,13 @@ export {
   type PullRequestFoldGroup,
   type PullRequestState,
   type PullRequestStateOf,
+  type PullRequestTone,
   type PullRequestWords,
   pullRequestFoldGroups,
   pullRequestGroupState,
   pullRequestStateBreaks,
   pullRequestStateOf,
+  pullRequestTone,
   pullRequestWords,
 } from './pullRequestList'
 export { type PwCodeContextRow, sessionContextRow } from './contextRow'
@@ -341,6 +343,7 @@ export {
   useSessionGroups,
 } from './sessionGroups'
 export {
+  type GroupDeleteWords,
   groupSectionKey,
   isUngroupedTarget,
   type PwCodeSearchScorer,
@@ -364,6 +367,8 @@ export {
   withArchiveSection,
 } from './sessionList'
 export {
+  type NamePromptWords,
+  nameToSave,
   type OpenSessionRef,
   type SessionActions,
   type SessionActionsOptions,

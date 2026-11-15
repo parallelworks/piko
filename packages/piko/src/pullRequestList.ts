@@ -150,6 +150,21 @@ export function pullRequestStateBreaks(
   )
 }
 
+/** The tone a pull request's state shows in, as the forges color them: `done`
+ *  is their purple for merged work. */
+export type PullRequestTone = 'success' | 'muted' | 'done' | 'error'
+
+const stateTones: Record<PullRequestState, PullRequestTone> = {
+  open: 'success',
+  draft: 'muted',
+  merged: 'done',
+  closed: 'error',
+}
+
+export function pullRequestTone(state: PullRequestState): PullRequestTone {
+  return stateTones[state]
+}
+
 const stateTitles = {
   open: 'detail.pullRequestOpen',
   draft: 'detail.pullRequestDraft',

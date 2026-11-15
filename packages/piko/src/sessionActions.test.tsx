@@ -9,6 +9,7 @@ import type { Schemas } from './apiClient'
 import { createPwCodeApi } from './createPwCodeApi'
 import { machinesById, type PwCodeMachine } from './machine'
 import {
+  nameToSave,
   type OpenSessionRef,
   type SessionConfirmation,
   type SessionMenuItem,
@@ -103,6 +104,15 @@ const entry = (items: SessionMenuItem[], action: string) => {
   }
   return found
 }
+
+describe('nameToSave', () => {
+  it('drops the spaces around a name, and a name of nothing else', () => {
+    expect(nameToSave('  Cookie fix  ')).toBe('Cookie fix')
+    expect(nameToSave('Cookie fix')).toBe('Cookie fix')
+    expect(nameToSave('   ')).toBeUndefined()
+    expect(nameToSave('')).toBeUndefined()
+  })
+})
 
 describe('useSessionActions menu', () => {
   it('offers what pw code offers on a session at rest', () => {
@@ -337,6 +347,26 @@ describe('useSessionActions flows', () => {
     expect(host.onRefusal).toHaveBeenCalledWith(
       expect.objectContaining({ code: 'agents_live_elsewhere' })
     )
+    expect(result.current.rename.session?.id).toBe('s1')
+  })
+
+  it('words the prompt for a session’s name', () => {
+    const { result } = setup()
+    act(() => result.current.requestRename(session()))
+    expect(result.current.rename).toMatchObject({
+      title: 'Rename session',
+      label: 'Session name',
+      placeholder: 'Enter a new name',
+      confirmLabel: 'Rename',
+    })
+  })
+
+  it('saves nothing for a name of spaces, and stays open', async () => {
+    const { result, sent } = setup()
+    act(() => result.current.requestRename(session()))
+    act(() => result.current.rename.setName('   '))
+    await act(() => result.current.rename.confirm())
+    expect(sent('POST')).toEqual([])
     expect(result.current.rename.session?.id).toBe('s1')
   })
 

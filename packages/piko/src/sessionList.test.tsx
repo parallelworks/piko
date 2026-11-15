@@ -188,6 +188,26 @@ describe('sessionSections', () => {
     expect(live([9, 1])).toEqual(live([1, 9]))
   })
 
+  it('draws the eye to what needs the reader, and to nothing else', () => {
+    const sections = sessionSections(
+      [
+        session({ id: 'ask', status: 'awaiting_approval' }),
+        session({ id: 'run', status: 'running' }),
+        session({ id: 'pin', pinnedAt: at(1), status: 'awaiting_approval' }),
+        session({ id: 'old', archivedAt: at(60) }),
+      ],
+      [],
+      byId,
+      t
+    )
+    expect(sections.map(s => [s.kind, s.tone])).toEqual([
+      ['pinned', undefined],
+      ['needsYou', 'attention'],
+      ['active', undefined],
+      ['archived', undefined],
+    ])
+  })
+
   it('lists no group while no session is listed', () => {
     expect(sessionSections([], [{ id: 'g', name: 'g' }], byId, t)).toEqual([])
   })
@@ -629,6 +649,25 @@ describe('useSessionList', () => {
     expect(asked).toEqual([])
   })
 
+  it('keeps an archived session with the archive, whatever it is dropped on', async () => {
+    const old = session({ archivedAt: at(60) })
+    const { result, host, asked, sent } = setup({
+      sessions: [old],
+      groups: [{ id: 'core', name: 'core' }],
+    })
+    await loaded(result)
+    expect(result.current.list.canDrag(old)).toBe(false)
+    expect(result.current.list.canDrag(session())).toBe(true)
+    act(() => {
+      result.current.list.dropSession('m1/s1', { pinned: true })
+      result.current.list.dropSession('m1/s1', { groupId: 'core' })
+      result.current.list.dropSession('m1/s1', { archived: true })
+    })
+    expect(sent()).toEqual([])
+    expect(asked).toEqual([])
+    expect(host.onBlocked).not.toHaveBeenCalled()
+  })
+
   it('deletes a group, forgetting its fold and taking its sessions out of it', async () => {
     const groups = [{ id: 'core', name: 'core' }]
     const { result, sent } = setup({
@@ -711,6 +750,44 @@ describe('useSessionList', () => {
     expect(host.confirmGroupDelete).toHaveBeenCalledWith(group)
     act(() => result.current.list.renameGroup(group, 'Core'))
     expect(result.current.custom.groups).toEqual([{ id: 'core', name: 'Core' }])
+  })
+
+  it('names a group without the spaces around its name, and refuses a blank one', async () => {
+    const group = { id: 'core', name: 'core' }
+    const { result } = setup({ sessions: [session()], groups: [group] })
+    await loaded(result)
+    let saved: boolean | undefined
+    act(() => {
+      saved = result.current.list.renameGroup(group, '  Platform  ')
+    })
+    expect(saved).toBe(true)
+    expect(result.current.custom.groups).toEqual([
+      { id: 'core', name: 'Platform' },
+    ])
+    act(() => {
+      saved = result.current.list.renameGroup(group, '   ')
+    })
+    expect(saved).toBe(false)
+    expect(result.current.custom.groups).toEqual([
+      { id: 'core', name: 'Platform' },
+    ])
+  })
+
+  it('words the prompt for a group’s name and the question before it goes', async () => {
+    const { result } = setup({ sessions: [session()] })
+    await loaded(result)
+    expect(result.current.list.groupNameWords).toEqual({
+      title: 'Name group',
+      label: 'Group name',
+      placeholder: 'Enter a name',
+      confirmLabel: 'Rename',
+    })
+    const { groupDeleteWords } = result.current.list
+    expect(groupDeleteWords.title).toBe('Delete group')
+    expect(groupDeleteWords.description({ id: 'core', name: 'core' })).toBe(
+      '“core” will be removed. Its sessions stay in the list.'
+    )
+    expect(groupDeleteWords.confirmLabel).toBe('Delete')
   })
 
   it('asks to delete a group on Backspace or Delete from its heading', async () => {

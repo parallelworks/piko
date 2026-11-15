@@ -86,8 +86,21 @@ export interface SessionConfirmation<R> {
   onConfirm: (removeWorktree?: string) => Promise<void>
 }
 
+/** What a prompt for a name says. */
+export interface NamePromptWords {
+  title: string
+  label: string
+  placeholder: string
+  confirmLabel: string
+}
+
+/** A name as typed, without the spaces around it; undefined when nothing else was typed. */
+export function nameToSave(name: string): string | undefined {
+  return name.trim() || undefined
+}
+
 /** The session being renamed while the host's prompt for its name is up. */
-export interface SessionRename {
+export interface SessionRename extends NamePromptWords {
   session: Session | null
   name: string
   setName: (name: string) => void
@@ -206,11 +219,11 @@ export function useSessionActions<R = unknown>({
     setName('')
   }
   const confirmRename = async () => {
-    const trimmed = name.trim()
-    if (toRename === null || !trimmed) {
+    const saved = nameToSave(name)
+    if (toRename === null || !saved) {
       return
     }
-    const refusal = await renameSession(toRename, trimmed).catch(
+    const refusal = await renameSession(toRename, saved).catch(
       (thrown: unknown) => thrown
     )
     if (refusal) {
@@ -422,6 +435,10 @@ export function useSessionActions<R = unknown>({
       setName,
       confirm: confirmRename,
       close: closeRename,
+      title: t('sidebar.renameTitle'),
+      label: t('sidebar.renameLabel'),
+      placeholder: t('sidebar.renamePlaceholder'),
+      confirmLabel: t('sidebar.renameAction'),
     },
     requestRename,
     requestDelete,

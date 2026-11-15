@@ -240,6 +240,12 @@ function callPackage(code, useIntl, urls) {
     ),
     code.pastedPullRequestLabel(' https://github.com/a/b/pull/1 '),
   ])
+  run(owner, 'pullRequestTone', () =>
+    ['open', 'draft', 'merged', 'closed'].map(code.pullRequestTone)
+  )
+  run(owner, 'nameToSave', () =>
+    ['  Cookie fix  ', '   '].map(name => code.nameToSave(name) ?? null)
+  )
   run(owner, 'sessionSearchScore', () =>
     [
       'https://GitHub.com/ParallelWorks/Core/pull/23444#issuecomment-1',
