@@ -551,6 +551,90 @@ async function renderHook(code, useIntl, locale, messages, name) {
   renderer.unmount()
 }
 
+// useClaudeSignIn decodes the sign-in's output with the host's TextDecoder as
+// a stream: these frames split two-, three- and four-byte characters.
+async function callSignInOutput(code, useIntl, messages) {
+  // Following the sign-in takes React Native's AbortController, which comes
+  // with the rest of its network globals: so this call runs last.
+  await import('react-native/Libraries/Core/setUpXHR')
+  const React = await import('react')
+  const TestRenderer = await import('react-test-renderer')
+  const owner = '@parallelworks/code'
+  const call = 'useClaudeSignIn output, UTF-8 split across frames'
+  const bytes = new TextEncoder().encode(
+    'Öffnen für: https://claude.ai/oauth/authorize?code=true 認証してください 🎉 ✓ fin\r\n'
+  )
+  const frames = []
+  for (let at = 0; at < bytes.length; at += 5) {
+    frames.push(bytes.subarray(at, at + 5))
+  }
+  let next = 0
+  const event = (frame, status) => {
+    const offset = next
+    next += frame.length
+    return {
+      login: {
+        id: 'login-1',
+        account: 'work',
+        status,
+        expiresAt: '2026-11-14T19:00:00Z',
+      },
+      offset,
+      next,
+      data: btoa(String.fromCharCode(...frame)),
+    }
+  }
+  const calls = {
+    startClaudeLogin: async () => event(frames[0], 'running'),
+    followClaudeLogin: async (_machine, _login, _after, _signal, receive) => {
+      for (const [i, frame] of frames.slice(1).entries()) {
+        receive(event(frame, i === frames.length - 2 ? 'signed_in' : 'running'))
+      }
+    },
+    writeClaudeLogin: async () => {},
+    cancelClaudeLogin: async () => {},
+  }
+  let result
+  let renderer
+  try {
+    renderer = TestRenderer.create(
+      React.createElement(
+        useIntl.IntlProvider,
+        { locale: 'en', messages, timeZone: TIME_ZONE },
+        React.createElement(Probe, {
+          use: () =>
+            code.useClaudeSignIn(calls, {
+              machine: 'm',
+              machineName: 'Workstation',
+              sessionId: undefined,
+              account: 'work',
+              terminal: { size: () => ({ columns: 80, rows: 24 }) },
+            }),
+          onResult: value => {
+            result = value
+          },
+        })
+      )
+    )
+  } catch (error) {
+    emit({ call, owner, error: errorText(error) })
+    return
+  }
+  for (let tick = 0; tick < 50 && !result?.signedIn; tick++) {
+    await new Promise(resolve => setTimeout(resolve, 0))
+  }
+  run(owner, call, () => {
+    if (result?.error) {
+      throw result.error
+    }
+    if (!result?.signedIn) {
+      throw new Error('the sign-in never finished')
+    }
+    return { output: result.output, link: result.link }
+  })
+  renderer.unmount()
+}
+
 async function main() {
   const luxon = await load('luxon', () => import('luxon'))
   const useIntl = await load('use-intl', () => import('use-intl'))
@@ -584,6 +668,7 @@ async function main() {
       await renderHook(code, useIntl, locale, messages, name)
     }
   }
+  await callSignInOutput(code, useIntl, await code.loadPwCodeMessages('en'))
 }
 
 main().catch(error => {

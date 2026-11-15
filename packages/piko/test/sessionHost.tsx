@@ -255,6 +255,7 @@ export function openSubagent(
         loadPalette: main.composer.loadPalette,
         describeError,
         sessionLock: main.composer.sessionLock,
+        modelNames: main.conversation.liveState?.modelNames,
         onSent: callbacks.onSent,
       })
       return { ...main, subagent }

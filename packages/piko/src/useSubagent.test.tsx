@@ -340,6 +340,37 @@ describe('usePwCodeSubagent', () => {
     })
   })
 
+  it('keeps its draft under its own key, apart from the main conversation’s', async () => {
+    const open = await shown(hostApi())
+    expect(view(open).draftKey).toBe('agents:s1:task-1')
+  })
+
+  it('names the model it runs on as the session names it, or by its id until then', async () => {
+    const host = hostApi()
+    host.state.subagent = subagentDetail({ model: 'claude-code/haiku' })
+    const open = await shown(host)
+    expect(view(open)).toMatchObject({
+      model: 'claude-code/haiku',
+      modelLabel: 'haiku',
+    })
+    frames({
+      seq: 6,
+      type: 'state',
+      state: {
+        model: 'sonnet',
+        modelNames: { 'claude-code/haiku': 'Haiku 4.5' },
+      },
+    })
+    expect(view(open).modelLabel).toBe('Haiku 4.5')
+  })
+
+  it('names no model before it is read', async () => {
+    const host = hostApi()
+    host.state.routes[`GET ${sub}`] = () => new Promise(() => {})
+    const open = await opened(openSubagent(host))
+    expect(view(open)).toMatchObject({ model: '', modelLabel: '' })
+  })
+
   it('shows no activity while it rests', async () => {
     const open = await shown(hostApi())
     expect(view(open).activity).toBeNull()

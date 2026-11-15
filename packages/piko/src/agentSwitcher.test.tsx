@@ -161,6 +161,7 @@ describe('usePwCodeAgentLine', () => {
       description: 'Map ingress routes',
       state: 'approval',
       stateWord: 'Approval needed',
+      stateTone: 'warning',
       flagged: true,
       stoppable: true,
       stopLabel: 'Stop explore: Map ingress routes',
@@ -174,6 +175,7 @@ describe('usePwCodeAgentLine', () => {
       description: 'Fix stop',
       state: 'failed',
       stateWord: 'Failed',
+      stateTone: 'error',
       flagged: true,
       stoppable: false,
     })
@@ -181,6 +183,16 @@ describe('usePwCodeAgentLine', () => {
       state: 'done',
       flagged: false,
     })
+  })
+
+  it('mutes the word of a state that needs nothing of the reader', () => {
+    const shown = line()
+    for (const status of ['running', 'done', 'stopped'] as const) {
+      expect(shown(agent({ id: 'a', status }))).toMatchObject({
+        stateTone: 'muted',
+        flagged: false,
+      })
+    }
   })
 })
 
@@ -289,13 +301,24 @@ describe('usePwCodeAgentSwitcher', () => {
     expect(switcher({ agents: [] }).summary).toBe('')
   })
 
-  it('says how the main conversation stands', () => {
+  it('says how the main conversation stands, in words beside its mark only while it waits on an approval', () => {
     expect(switcher({ mainState: 'approval' }).main).toEqual({
       state: 'approval',
       stateWord: 'Approval needed',
+      stateTone: 'warning',
+      flagged: true,
       viewing: true,
     })
-    expect(switcher({ mainState: 'idle' }).main.stateWord).toBe('Idle')
+    expect(switcher({ mainState: 'idle' }).main).toMatchObject({
+      stateWord: 'Idle',
+      stateTone: 'muted',
+      flagged: false,
+    })
+    expect(switcher({ mainState: 'running' }).main).toMatchObject({
+      stateWord: 'Running',
+      stateTone: 'muted',
+      flagged: false,
+    })
   })
 
   it('says it in the reader’s language', () => {

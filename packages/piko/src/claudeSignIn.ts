@@ -64,6 +64,8 @@ export interface ClaudeSignInState {
   starting: boolean
   signedIn: boolean
   finished: boolean
+  /** `onUse`, offered only once the account is signed in. */
+  use: (() => void) | undefined
   /** Following broke while the sign-in still runs. */
   canReconnect: boolean
   /** The sign-in never started or ended without signing in. */
@@ -115,6 +117,7 @@ export function useClaudeSignIn(
     account,
     terminal,
     onSignedIn,
+    onUse,
   }: {
     machine: string
     machineName: string
@@ -122,6 +125,9 @@ export function useClaudeSignIn(
     account: string
     terminal: ClaudeSignInTerminal
     onSignedIn?: (() => void) | undefined
+    /** Makes the account the one in use, such as `useClaudeAccountPanel`'s
+     *  `selectSignedIn`; unset where it can't be. */
+    onUse?: (() => void) | undefined
   }
 ): ClaudeSignInState {
   const t = usePwCodeTranslations('agents')
@@ -396,6 +402,7 @@ export function useClaudeSignIn(
     starting: !login && !error,
     signedIn,
     finished,
+    use: signedIn ? onUse : undefined,
     canReconnect: Boolean(error) && !!login && !finished,
     canRetry: (Boolean(error) && !login) || (finished && !signedIn),
     status: login

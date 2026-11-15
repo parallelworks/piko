@@ -27,7 +27,8 @@ import {
   withdrawalOutcome,
 } from './useConversation'
 import { usePwCodeTranscript } from './useTranscript'
-import { workingActivity } from './sessionScreen'
+import { modelLabel } from './models'
+import { sessionDraftKey, workingActivity } from './sessionScreen'
 import { pasteRefs } from './sessionsApi'
 import type { PwCodeSubagentUsage } from './types'
 import { composerState } from './wording'
@@ -51,6 +52,7 @@ export function usePwCodeSubagent({
   loadPalette,
   describeError,
   sessionLock,
+  modelNames,
   onSent,
 }: {
   api: PwCodeApi
@@ -75,6 +77,8 @@ export function usePwCodeSubagent({
   describeError: (error: unknown) => string
   /** Why nothing can be sent to the session at all, such as an unreachable machine. */
   sessionLock: { placeholder: string; hint: string } | null
+  /** Names the session gives its models, as its state frames carry them. */
+  modelNames?: Readonly<Record<string, string>> | undefined
   /** The subagent took a message, so the session's list of them reads differently. */
   onSent: () => void
 }) {
@@ -268,10 +272,17 @@ export function usePwCodeSubagent({
 
   const messages = transcriptMessages(transcript)
   const working = running && !sessionLock
+  const model = data?.model ?? ''
 
   return {
     /** The subagent as its own view shows it; unset until it is listed or read. */
     agent,
+    /** The composer's draft key, under its session's and apart from the main conversation's. */
+    draftKey: `${sessionDraftKey(sessionId, undefined)}:${subId}`,
+    /** The model it runs on; empty until it is read, or when it names none. */
+    model,
+    /** That model's name as the session gives it, or its id without the provider. */
+    modelLabel: modelLabel(model, modelNames?.[model]),
     transcript,
     ...messages,
     sending,

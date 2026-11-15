@@ -82,7 +82,7 @@ export function claudeLoginFinished(status: ClaudeLogin['status']): boolean {
 }
 
 /** Aborts after `ms`, or with `signal`. Built by hand where AbortSignal has no
- *  `timeout` or `any`, as React Native's polyfill has neither. */
+ *  `timeout` or `any`, as React Native's before 0.87 had neither. */
 function deadline(ms: number, signal?: AbortSignal): AbortSignal {
   if (
     typeof AbortSignal.timeout === 'function' &&

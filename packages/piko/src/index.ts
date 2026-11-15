@@ -469,6 +469,7 @@ export {
   type PwCodeAgentLine,
   type PwCodeAgentState,
   type PwCodeAgentSwitcher,
+  type PwCodeStateTone,
   type PwCodeSwitcherAgent,
   type PwCodeSwitcherCount,
   type PwCodeSwitcherRow,

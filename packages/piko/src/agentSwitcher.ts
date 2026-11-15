@@ -51,6 +51,19 @@ function agentState(agent: PwCodeSwitcherAgent): PwCodeAgentState {
   return agent.awaitingApproval ? 'approval' : agent.status
 }
 
+/** The tone a state's word is said in, which the host maps to its own colors. */
+export type PwCodeStateTone = 'warning' | 'error' | 'muted'
+
+function stateTone(
+  state: PwCodeConversationState | PwCodeAgentState
+): PwCodeStateTone {
+  return state === 'approval'
+    ? 'warning'
+    : state === 'failed'
+      ? 'error'
+      : 'muted'
+}
+
 /** An agent at work shows a turning mark, as a session does. Any other shows
  *  a dot in its state's tone, pulsing while it waits on the reader and unlit
  *  once it was stopped or rests. */
@@ -67,14 +80,7 @@ export function agentMark(state: PwCodeAgentState | PwCodeConversationState):
   }
   return {
     working: false,
-    tone:
-      state === 'approval'
-        ? 'warning'
-        : state === 'failed'
-          ? 'error'
-          : state === 'done'
-            ? 'success'
-            : 'muted',
+    tone: state === 'done' ? 'success' : stateTone(state),
     pulse: state === 'approval',
     off: state === 'stopped' || state === 'idle',
   }
@@ -91,6 +97,9 @@ export function useAgentTypeLabel(): (agentType: string | undefined) => string {
     [t]
   )
 }
+
+const flagged = (state: PwCodeConversationState | PwCodeAgentState) =>
+  state === 'approval' || state === 'failed'
 
 function stateWord(
   state: PwCodeConversationState | PwCodeAgentState,
@@ -119,6 +128,7 @@ export interface PwCodeAgentLine {
   description: string
   state: PwCodeAgentState
   stateWord: string
+  stateTone: PwCodeStateTone
   /** The state needs the reader, so it is said in words beside its mark. */
   flagged: boolean
   /** Still running, so it can be stopped. */
@@ -143,7 +153,8 @@ export function usePwCodeAgentLine(): (
         description,
         state,
         stateWord: stateWord(state, t),
-        flagged: state === 'approval' || state === 'failed',
+        stateTone: stateTone(state),
+        flagged: flagged(state),
         stoppable: agent.status === 'running',
         stopLabel: t('switcher.stop', {
           name: t('switcher.agentName', { type, description }),
@@ -173,7 +184,14 @@ export interface PwCodeSwitcherCount {
 }
 
 export interface PwCodeAgentSwitcher {
-  main: { state: PwCodeConversationState; stateWord: string; viewing: boolean }
+  main: {
+    state: PwCodeConversationState
+    stateWord: string
+    stateTone: PwCodeStateTone
+    /** Waits on an approval, so it is said in words beside its mark. */
+    flagged: boolean
+    viewing: boolean
+  }
   /** This turn's agents, then earlier ones. */
   agents: PwCodeSwitcherRow[]
   /** The row that unfolds the earlier agents; null when there are none. */
@@ -284,6 +302,8 @@ export function usePwCodeAgentSwitcher({
       main: {
         state: mainState,
         stateWord: stateWord(mainState, t),
+        stateTone: stateTone(mainState),
+        flagged: flagged(mainState),
         viewing: viewing === null,
       },
       agents: [...current, ...earlier].map(row),

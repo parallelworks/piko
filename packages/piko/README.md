@@ -139,12 +139,16 @@ showing a toast, wording an error. Types are exported beside each.
   loading or never loaded (`loading`, and `failed` from its `subagent`
   read's `error`), whether messages show their author (`showAuthor`), its
   activity line (`activity`), where a queued message goes
-  (`queueDelivery`), and taking one back (`canRemoveQueued`,
-  `removeQueued`) or all of them into the composer (`recall`, as the main
-  composer's). Beside it, the switcher that lists them
+  (`queueDelivery`), taking one back (`canRemoveQueued`, `removeQueued`) or
+  all of them into the composer (`recall`, as the main composer's), its
+  composer's draft key (`draftKey`), and the model it runs on (`model`) and
+  that model's name (`modelLabel`, from the `modelNames` option, the session
+  state's). Beside it, the switcher that lists them
   (`usePwCodeAgentSwitcher`, `switcherAgent`, `usePwCodeAgentLine`,
-  `useAgentTypeLabel`), and the mark each agent shows for its state
-  (`agentMark`).
+  `useAgentTypeLabel`), the mark each agent shows for its state
+  (`agentMark`), and the tone of its state's word (`stateTone`, a
+  `PwCodeStateTone` the host maps to its colors) and whether that word
+  shows beside the mark (`flagged`), the main conversation's included.
 - Where typed text goes (`slashAction`, `shellCommand`), the commands a
   session offers (`paletteOptions`), read from the structural
   `PwCodePalette`, whether a direction that got no answer may have landed
@@ -272,7 +276,8 @@ showing a toast, wording an error. Types are exported beside each.
   `useState` setter does: a new one moves the highlight back too.
 - The sign-in itself, run in the host's terminal (`useClaudeSignIn`, also
   given `machineName`), with the sign-in page to offer opening, what to do,
-  a note when earlier output was dropped, and the label that leaves it.
+  a note when earlier output was dropped, the label that leaves it, and,
+  once signed in, the host's `onUse` to offer (`use`).
   `canOpenSignInLink` says whether a link in its output may be opened: web
   addresses only, never a script or a local file.
 - The steps of a removal and of naming a new account

@@ -107,7 +107,8 @@ function wrapper({ children }: { children: ReactNode }) {
 }
 
 function renderSignIn(
-  started: () => Reply | Promise<Reply> = () => ({ body: frame() })
+  started: () => Reply | Promise<Reply> = () => ({ body: frame() }),
+  onUse?: () => void
 ) {
   const machineApi = signInMachine(started)
   const { screen, terminal } = fakeTerminal()
@@ -121,6 +122,7 @@ function renderSignIn(
         account: 'work',
         terminal,
         onSignedIn,
+        onUse,
       }),
     { wrapper }
   )
@@ -320,6 +322,38 @@ it('reports a completed sign-in once, and leaves it in place on unmount', async 
   unmount()
   await act(async () => {})
   expect(calls.filter(isCancel)).toHaveLength(0)
+})
+
+it('offers using the account only once it is signed in', async () => {
+  const onUse = vi.fn()
+  const { result, reads } = renderSignIn(undefined, onUse)
+  await waitFor(() => expect(reads).toHaveLength(1))
+  expect(result.current.use).toBeUndefined()
+  await act(async () => {
+    reads[0]?.answer({ body: frame('signed_in', 'Success', frame().next) })
+  })
+  expect(result.current.use).toBe(onUse)
+})
+
+it('offers no use of an account whose sign-in failed, or that can’t be used', async () => {
+  const failed = renderSignIn(undefined, vi.fn())
+  await waitFor(() => expect(failed.reads).toHaveLength(1))
+  await act(async () => {
+    failed.reads[0]?.answer({ body: frame('failed', '', frame().next) })
+  })
+  expect(failed.result.current.use).toBeUndefined()
+
+  const fixed = renderSignIn()
+  await waitFor(() => expect(fixed.reads).toHaveLength(1))
+  await act(async () => {
+    fixed.reads[0]?.answer({
+      body: frame('signed_in', 'Success', frame().next),
+    })
+  })
+  expect(fixed.result.current).toMatchObject({
+    signedIn: true,
+    use: undefined,
+  })
 })
 
 it('clears the screen and says so when earlier output was dropped', async () => {
