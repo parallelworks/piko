@@ -43,6 +43,7 @@ func TestARemoteTranscriptIsNotSentAgainWhileItIsUnchanged(t *testing.T) {
 	require.Len(t, detail.History, 1)
 	tag := header.Get("ETag")
 	require.NotEmpty(t, tag)
+	require.Equal(t, serverapi.QuoteTag(serverapi.TranscriptTag(detail)), tag, "the tag names the transcript sent")
 
 	status, header, detail = read(remote.URL, "", tag)
 	require.Equal(t, http.StatusNotModified, status)

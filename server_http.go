@@ -481,7 +481,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		// A page reads a session's transcript again each time the session is opened, and a
 		// session nobody is driving has not changed since.
 		if input.RemoteUser != "" {
-			tag := serverapi.ListTag(detail)
+			tag := serverapi.TranscriptTag(detail)
 			read.ETag = serverapi.QuoteTag(tag)
 			if serverapi.TagHeld(input.IfNoneMatch, tag) {
 				read.Status = http.StatusNotModified
@@ -1383,9 +1383,10 @@ func wireHistory(items []serverapi.HistoryItem) []serverapi.HistoryItem {
 
 // withStartLines numbers each edit's hunk from the file on this host, which a viewer elsewhere can't read.
 func withStartLines(items []serverapi.HistoryItem, workspace string) []serverapi.HistoryItem {
+	files := serverapi.EditedFiles{}
 	for i := range items {
 		if items[i].Kind == "tool_call" {
-			items[i].StartLine = serverapi.DiffStartLine(workspace, items[i].ToolName, items[i].ToolArgs)
+			items[i].StartLine = files.DiffStartLine(workspace, items[i].ToolName, items[i].ToolArgs)
 		}
 	}
 	return items

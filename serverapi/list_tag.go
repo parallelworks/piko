@@ -21,6 +21,24 @@ func ListTag(listing any) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:12])
 }
 
+// TranscriptTag is ListTag for a session's transcript, written an item at a time: a long
+// transcript is tens of megabytes as JSON, and a reader that already holds it asks for its tag alone.
+func TranscriptTag(detail *SessionDetail) string {
+	hash := sha256.New()
+	enc := json.NewEncoder(hash)
+	head := *detail
+	head.History = nil
+	if enc.Encode(head) != nil {
+		return ""
+	}
+	for i := range detail.History {
+		if enc.Encode(&detail.History[i]) != nil {
+			return ""
+		}
+	}
+	return base64.RawURLEncoding.EncodeToString(hash.Sum(nil)[:12])
+}
+
 // QuoteTag is tag as an ETag or If-None-Match value. Weak, since a listing is compressed on its way.
 func QuoteTag(tag string) string {
 	if tag == "" {

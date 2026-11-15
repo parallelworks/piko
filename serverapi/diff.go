@@ -9,6 +9,31 @@ import (
 
 // DiffStartLine is the 1-based line an EditFile hunk begins on, or 0 when ambiguous, since no number beats a wrong one.
 func DiffStartLine(workspace, toolName, argsJSON string) int {
+	return EditedFiles(nil).DiffStartLine(workspace, toolName, argsJSON)
+}
+
+// EditedFiles keeps each file DiffStartLine reads, for a transcript whose edits are of the same few files many times over. A nil one keeps none.
+type EditedFiles map[string]editedFile
+
+type editedFile struct {
+	content string
+	read    bool
+}
+
+func (f EditedFiles) file(path string) (string, bool) {
+	if kept, ok := f[path]; ok {
+		return kept.content, kept.read
+	}
+	data, err := os.ReadFile(path)
+	file := editedFile{content: string(data), read: err == nil}
+	if f != nil {
+		f[path] = file
+	}
+	return file.content, file.read
+}
+
+// DiffStartLine is the package's DiffStartLine, reading each file once.
+func (f EditedFiles) DiffStartLine(workspace, toolName, argsJSON string) int {
 	if toolName != "EditFile" {
 		return 0
 	}
@@ -30,11 +55,10 @@ func DiffStartLine(workspace, toolName, argsJSON string) int {
 		}
 		p = filepath.Join(workspace, p)
 	}
-	data, err := os.ReadFile(p)
-	if err != nil {
+	content, ok := f.file(p)
+	if !ok {
 		return 0
 	}
-	content := string(data)
 	// replace_all makes old_string non-unique by construction; the hunk drawn is the first.
 	if a.ReplaceAll {
 		return firstLine(content, a.OldString)

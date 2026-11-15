@@ -49,6 +49,43 @@ func TestDiffStartLine(t *testing.T) {
 	}
 }
 
+// A transcript edits the same few files many times over, and numbering its edits reads each once.
+func TestEditedFilesReadAFileOnce(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f.go")
+	if err := os.WriteFile(path, []byte("line1\nline2\nUNIQUE\nline4"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args := `{"path":"f.go","old_string":"GONE","new_string":"UNIQUE"}`
+	missing := `{"path":"missing.go","old_string":"GONE","new_string":"UNIQUE"}`
+	files := EditedFiles{}
+	if got := files.DiffStartLine(dir, "EditFile", args); got != 3 {
+		t.Fatalf("DiffStartLine = %d, want 3", got)
+	}
+	if got := files.DiffStartLine(dir, "EditFile", missing); got != 0 {
+		t.Fatalf("DiffStartLine of a missing file = %d, want 0", got)
+	}
+
+	if err := os.WriteFile(path, []byte("UNIQUE\nline2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "missing.go"), []byte("UNIQUE"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := files.DiffStartLine(dir, "EditFile", args); got != 3 {
+		t.Errorf("a file already read was read again: line %d, want 3", got)
+	}
+	if got := files.DiffStartLine(dir, "EditFile", missing); got != 0 {
+		t.Errorf("a file already found missing was looked for again: line %d, want 0", got)
+	}
+	if got := DiffStartLine(dir, "EditFile", args); got != 1 {
+		t.Errorf("DiffStartLine with no files kept = %d, want 1", got)
+	}
+	if got := (EditedFiles{}).DiffStartLine(dir, "EditFile", args); got != 1 {
+		t.Errorf("another transcript's read = %d, want 1", got)
+	}
+}
+
 // The session preview has no workspace, so a relative edit path must not be
 // resolved against wherever the CLI happens to be running.
 func TestDiffStartLineNeedsAWorkspace(t *testing.T) {
