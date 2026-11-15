@@ -5,6 +5,11 @@ export interface PwCodeSlashCommand {
   usage?: string | undefined
 }
 
+/** A palette entry with what it takes after its name, for the composer to show. */
+export interface PwCodePaletteOption extends PwCodeSlashCommand {
+  argumentHint?: string | undefined
+}
+
 /** What a session can run from a slash, as far as typed text is dispatched by
  *  it. A host that types its API from a spec asserts its type extends this. */
 export interface PwCodePalette {
@@ -64,13 +69,18 @@ export function paletteOptions(
   palette: PwCodePalette | null,
   claudeAccountDescription?: string,
   archiveDescription?: string
-): PwCodeSlashCommand[] {
-  const commands: PwCodeSlashCommand[] = [
+): PwCodePaletteOption[] {
+  const commands: PwCodePaletteOption[] = [
     ...(palette?.commands ?? []),
     ...(palette?.mcpPrompts ?? []),
   ]
     .filter(c => c.name !== 'claude-code')
-    .map(c => ({ name: c.name, description: c.description, usage: c.usage }))
+    .map(c => ({
+      name: c.name,
+      description: c.description,
+      usage: c.usage,
+      argumentHint: argumentHint(c),
+    }))
   // A host archives through its own route, so a pw too old to list /archive still runs it.
   if (
     archiveDescription !== undefined &&
@@ -89,6 +99,14 @@ export function paletteOptions(
         { name: 'claude-code', description: claudeAccountDescription },
         ...commands,
       ]
+}
+
+// The daemon's usage is the whole invocation, such as `/goal [condition|pause]`.
+function argumentHint(c: PwCodeSlashCommand): string | undefined {
+  const name = `/${c.name} `
+  return c.usage?.startsWith(name)
+    ? c.usage.slice(name.length).trim() || undefined
+    : undefined
 }
 
 /** The command a `!` line runs, read as the terminal reads it: empty for a bare

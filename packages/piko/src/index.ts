@@ -253,6 +253,7 @@ export {
 } from './images'
 export {
   type PwCodePalette,
+  type PwCodePaletteOption,
   type PwCodeSlashCommand,
   paletteOptions,
   type SlashAction,

@@ -120,6 +120,23 @@ describe('paletteOptions', () => {
     expect(paletteOptions(null)).toEqual([])
   })
 
+  it('says what each command takes after its name', () => {
+    const hints = paletteOptions({
+      commands: [
+        { name: 'goal', usage: '/goal [condition|edit|clear|pause|resume]' },
+        { name: 'clear', usage: '/clear' },
+        { name: 'goals', usage: '/goal [condition]' },
+      ],
+      mcpPrompts: [{ name: 'mcp__github__pr', usage: '/mcp__github__pr <pr>' }],
+    }).map(o => [o.name, o.argumentHint])
+    expect(hints).toEqual([
+      ['goal', '[condition|edit|clear|pause|resume]'],
+      ['clear', undefined],
+      ['goals', undefined],
+      ['mcp__github__pr', '<pr>'],
+    ])
+  })
+
   it('lists /archive, which the page runs itself, where a pw too old to know it leaves it out', () => {
     expect(
       paletteOptions(palette, undefined, 'Archive this session').map(
