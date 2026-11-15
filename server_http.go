@@ -1115,6 +1115,7 @@ func (s *appServer) wireSession(sum SessionSummary, ls *liveSession, lease *Sess
 		if startedAt, ok := ls.turnStarted(); ok {
 			out.TurnStartedAt = &startedAt
 		}
+		out.WaitingForUsageLimit, out.UsageLimitResumeAt = ls.usageLimitWait()
 		out.RemoteControl = ls.agent.RemoteControl()
 		out.Approvals = ls.pendingApprovals()
 		out.LastError = ls.failure()

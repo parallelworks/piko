@@ -1550,6 +1550,9 @@ export interface components {
             turnStartedAt?: string;
             /** Format: date-time */
             updatedAt: string;
+            /** Format: date-time */
+            usageLimitResumeAt?: string;
+            waitingForUsageLimit?: boolean;
             workspace: string;
         };
         AgentSessionCleared: {

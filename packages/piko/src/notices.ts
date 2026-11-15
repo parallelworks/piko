@@ -15,6 +15,35 @@ import type {
   TranscriptWords,
 } from './transcript'
 
+/** The time of day on the day itself, with the weekday within a week and the date beyond. */
+function nearTime(
+  format: ReturnType<typeof useFormatter>,
+  at: DateTime,
+  weekday: 'long' | 'short'
+): string {
+  // Rounded, since a day that changes the clock is not 24 hours long.
+  const days = Math.abs(
+    Math.round(
+      DateTime.now().startOf('day').diff(at.startOf('day'), 'days').days
+    )
+  )
+  return format.dateTime(at.toJSDate(), {
+    hour: 'numeric',
+    minute: '2-digit',
+    ...(days > 0 ? { weekday } : {}),
+    ...(days >= 7 ? { month: 'short', day: 'numeric' } : {}),
+  })
+}
+
+/** When a usage limit resets, short enough for a row in a list of sessions. */
+export function useResumeClock(): (at: string) => string {
+  const format = useFormatter()
+  return useCallback(
+    at => nearTime(format, DateTime.fromISO(at), 'short'),
+    [format]
+  )
+}
+
 /** When a usage limit resets, as a session's notices name it. */
 export function useResumeTime(): (at: string) => string {
   const format = useFormatter()
@@ -167,21 +196,10 @@ export function useTranscriptWords(): TranscriptWords {
         if (waiting) {
           return t('detail.turnEndWaiting', { count: te.pendingAgents ?? 0 })
         }
-        const ended = DateTime.fromISO(te.endedAt)
-        // The time of day today, with the weekday within a week and the date before that.
-        const days = Math.floor(
-          DateTime.now().startOf('day').diff(ended.startOf('day'), 'days').days
-        )
-        const time = format.dateTime(ended.toJSDate(), {
-          hour: 'numeric',
-          minute: '2-digit',
-          ...(days > 0 ? { weekday: 'long' } : {}),
-          ...(days >= 7 ? { month: 'short', day: 'numeric' } : {}),
-        })
         return t('detail.turnEnd', {
           verb,
           duration: turnDuration(t, te.durationMs),
-          time,
+          time: nearTime(format, DateTime.fromISO(te.endedAt), 'long'),
         })
       },
       planAnswer: (path, opened) =>

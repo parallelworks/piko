@@ -6,6 +6,7 @@ import {
   needsYou,
   newestCreatedFirst,
   type PwCodeSession,
+  waitsOnUsageLimit,
 } from './session'
 
 /** A group the reader made. Its name is theirs, so the host keeps it with
@@ -28,6 +29,7 @@ type Grouped = Pick<
   | 'machineId'
   | 'id'
   | 'status'
+  | 'waitingForUsageLimit'
   | 'liveHost'
   | 'archivedAt'
   | 'group'
@@ -52,12 +54,16 @@ export function groupOf(
   return session.group ? groups.find(g => g.id === session.group) : undefined
 }
 
-/** A turn is running on a machine that still answers. */
+/** A turn is running on a machine that still answers, and not held by a usage limit. */
 export function isWorking(
-  session: Pick<PwCodeSession, 'status'>,
+  session: Pick<PwCodeSession, 'status' | 'waitingForUsageLimit'>,
   machine: Pick<PwCodeMachine, 'status'> | undefined
 ): boolean {
-  return session.status === 'running' && !isMachineDown(machine)
+  return (
+    session.status === 'running' &&
+    !waitsOnUsageLimit(session) &&
+    !isMachineDown(machine)
+  )
 }
 
 /** Sessions as a group lists them: what waits on the reader, then what is

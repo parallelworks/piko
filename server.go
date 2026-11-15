@@ -2159,6 +2159,17 @@ func (ls *liveSession) turnStarted() (time.Time, bool) {
 	return ls.turnStartedAt, ls.turnActive && !ls.turnStartedAt.IsZero()
 }
 
+// usageLimitWait reports whether the running turn waits for a usage limit to
+// reset, and when it resets once that is known.
+func (ls *liveSession) usageLimitWait() (bool, *time.Time) {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if !ls.turnActive || !ls.waitingForUsageLimit {
+		return false, nil
+	}
+	return true, ls.usageLimitResumeAt
+}
+
 // handleAgentMessage converts one agent-side value (turn event, out-of-band
 // send, or approval request) into wire events. It reports true so SetUISend
 // callers treat the sink as always attached.

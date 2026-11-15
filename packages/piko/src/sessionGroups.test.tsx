@@ -54,6 +54,15 @@ describe('isWorking', () => {
     expect(isWorking(s({ status: 'running' }), byId.get('m2'))).toBe(false)
     expect(isWorking(s({ status: 'awaiting_approval' }), undefined)).toBe(false)
   })
+
+  it('leaves out a turn a usage limit holds', () => {
+    expect(
+      isWorking(
+        s({ status: 'running', waitingForUsageLimit: true }),
+        byId.get('m1')
+      )
+    ).toBe(false)
+  })
 })
 
 describe('inFlightFirst', () => {

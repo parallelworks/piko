@@ -7,7 +7,7 @@ import { IntlProvider } from 'use-intl'
 import en from '../locales/en/agents.json'
 import es from '../locales/es/agents.json'
 import ja from '../locales/ja/agents.json'
-import { useGoalNotice, useTranscriptWords } from './notices'
+import { useGoalNotice, useResumeClock, useTranscriptWords } from './notices'
 
 function wordsIn(locale: 'en' | 'ja') {
   const messages = { agents: locale === 'en' ? en : ja }
@@ -109,6 +109,35 @@ describe('useTranscriptWords', () => {
     expect(deliveryLine(monitor('exited with code 0'))).toBe(
       'モニター「CI checks」のストリームが終了しました'
     )
+  })
+})
+
+describe('useResumeClock', () => {
+  const clock = () =>
+    renderHook(() => useResumeClock(), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <IntlProvider
+          locale='en'
+          messages={{ agents: en }}
+          timeZone={Intl.DateTimeFormat().resolvedOptions().timeZone}
+        >
+          {children}
+        </IntlProvider>
+      ),
+    }).result.current
+
+  it('names the time alone on the day the limit resets', () => {
+    const at = DateTime.now().endOf('day').minus({ minutes: 20 }).toISO() ?? ''
+    expect(clock()(at)).toMatch(/^\d{1,2}:\d{2}\s?[AP]M$/)
+  })
+
+  it('names the weekday of a reset later in the week, and the date beyond it', () => {
+    const later = DateTime.now().plus({ days: 2 }).toISO() ?? ''
+    expect(clock()(later)).toMatch(
+      /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2}:\d{2}/
+    )
+    const far = DateTime.now().plus({ days: 9 }).toISO() ?? ''
+    expect(clock()(far)).toMatch(/[A-Z][a-z]{2} \d{1,2}, /)
   })
 })
 

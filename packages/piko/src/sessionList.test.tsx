@@ -375,6 +375,7 @@ describe('sessionRowState', () => {
   it('leaves a resting or running session to its mark', () => {
     expect(sessionRowState(session(), machine(), t)).toEqual({
       stateText: 'idle',
+      tone: 'muted',
       showSecondLine: false,
       live: false,
     })
@@ -388,6 +389,7 @@ describe('sessionRowState', () => {
       sessionRowState(session({ status: 'awaiting_approval' }), machine(), t)
     ).toEqual({
       stateText: 'approval needed',
+      tone: 'warning',
       showSecondLine: true,
       live: true,
     })
@@ -397,7 +399,41 @@ describe('sessionRowState', () => {
         machine({ status: 'unreachable' }),
         t
       )
-    ).toEqual({ stateText: 'unreachable', showSecondLine: true, live: false })
+    ).toEqual({
+      stateText: 'unreachable',
+      tone: 'error',
+      showSecondLine: true,
+      live: false,
+    })
+  })
+
+  it('says a turn waits on a usage limit, and when it resumes', () => {
+    const held = session({ status: 'running', waitingForUsageLimit: true })
+    expect(sessionRowState(held, machine(), t)).toEqual({
+      stateText: 'usage limit reached',
+      tone: 'warning',
+      showSecondLine: true,
+      live: true,
+    })
+    const clock = (iso: string) => `at ${iso}`
+    expect(
+      sessionRowState(
+        { ...held, usageLimitResumeAt: '2026-11-12T15:40:00Z' },
+        machine(),
+        t,
+        clock
+      ).stateText
+    ).toBe('limit resets at 2026-11-12T15:40:00Z')
+    expect(
+      sessionRowState(held, machine({ status: 'unreachable' }), t)
+    ).toMatchObject({ stateText: 'unreachable', tone: 'error' })
+    expect(
+      sessionRowState(
+        session({ status: 'idle', waitingForUsageLimit: true }),
+        machine(),
+        t
+      )
+    ).toMatchObject({ stateText: 'idle', showSecondLine: false })
   })
 })
 
@@ -430,6 +466,21 @@ describe('sessionMark', () => {
         machine({ status: 'no_daemon' })
       )
     ).toEqual({ working: false, tone: 'error', pulse: false })
+  })
+
+  it('holds still while a usage limit holds the turn', () => {
+    const held = session({ status: 'running', waitingForUsageLimit: true })
+    expect(sessionMark(held, machine())).toEqual({
+      working: false,
+      usageLimit: true,
+      tone: 'warning',
+      pulse: false,
+    })
+    expect(sessionMark(held, machine({ status: 'no_daemon' }))).toEqual({
+      working: false,
+      tone: 'error',
+      pulse: false,
+    })
   })
 })
 

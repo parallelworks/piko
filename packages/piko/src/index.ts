@@ -290,6 +290,7 @@ export {
   useCompactionNotice,
   useGoalNotice,
   useRecapNotice,
+  useResumeClock,
   useResumeTime,
   useTranscriptWords,
 } from './notices'
@@ -353,6 +354,7 @@ export {
   spansMachines,
   triageSessions,
   waitsOnAnswer,
+  waitsOnUsageLimit,
 } from './session'
 export {
   groupOf,

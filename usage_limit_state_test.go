@@ -106,6 +106,26 @@ func TestUsageLimitWaitSessionDetailNamesTheReset(t *testing.T) {
 	}
 }
 
+// A listing row says its turn waits on a usage limit, so a list can tell it from a turn at work.
+func TestUsageLimitWaitListingRow(t *testing.T) {
+	ls := newUsageLimitTestSession(t)
+	resumeAt := time.Date(2026, 11, 11, 21, 43, 0, 0, time.UTC)
+	row := func() serverapi.Session { return ls.server.wireSession(ls.summary(), ls, nil) }
+	if got := row(); got.WaitingForUsageLimit || got.UsageLimitResumeAt != nil {
+		t.Fatalf("a turn at work lists as waiting until %v", got.UsageLimitResumeAt)
+	}
+	ls.emit(serverapi.StreamEvent{Type: serverapi.EventUsageLimitWait, TurnId: "root-turn", Content: "waiting", ResumeAt: &resumeAt})
+	if got := row(); !got.WaitingForUsageLimit || got.UsageLimitResumeAt == nil || !got.UsageLimitResumeAt.Equal(resumeAt) {
+		t.Fatalf("row = (waiting %t, resumes %v), want (true, %v)", got.WaitingForUsageLimit, got.UsageLimitResumeAt, resumeAt)
+	}
+	ls.mu.Lock()
+	ls.turnActive = false
+	ls.mu.Unlock()
+	if got := row(); got.WaitingForUsageLimit || got.UsageLimitResumeAt != nil {
+		t.Fatalf("a session with no turn running lists as waiting until %v", got.UsageLimitResumeAt)
+	}
+}
+
 // A hosted turn at a usage limit tells its watchers when the limit resets, in the frame and in the detail.
 func TestHostedUsageLimitWaitSendsItsReset(t *testing.T) {
 	var limited atomic.Bool

@@ -131,7 +131,9 @@
     "running": "실행 중",
     "awaiting_approval": "승인 필요",
     "awaiting_answer": "답변 필요",
-    "live_elsewhere": "{host}에서 실행 중"
+    "live_elsewhere": "{host}에서 실행 중",
+    "usage_limit": "사용량 한도 도달",
+    "usage_limit_until": "한도 {time}에 초기화"
   },
   "machine": {
     "connected": "연결됨",

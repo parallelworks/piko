@@ -131,7 +131,9 @@
     "running": "运行中",
     "awaiting_approval": "需要批准",
     "awaiting_answer": "需要回答",
-    "live_elsewhere": "在 {host} 上运行"
+    "live_elsewhere": "在 {host} 上运行",
+    "usage_limit": "已达用量上限",
+    "usage_limit_until": "上限于 {time} 重置"
   },
   "machine": {
     "connected": "已连接",

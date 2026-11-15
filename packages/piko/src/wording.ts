@@ -6,6 +6,7 @@ import {
   type PwCodeSession,
   sessionKey,
   waitsOnAnswer,
+  waitsOnUsageLimit,
 } from './session'
 import type { PwCodeSessionStatus } from './types'
 
@@ -51,16 +52,27 @@ export function sessionLabel(
   })
 }
 
+/** `resumeClock` writes when a usage limit resets, which is left out without it. */
 export function sessionStatusText(
   s: {
     status: PwCodeSessionStatus
     liveHost?: string | undefined
     approvals?: PwCodePendingApprovals
+    waitingForUsageLimit?: boolean | undefined
+    usageLimitResumeAt?: string | undefined
   },
-  t: Translate
+  t: Translate,
+  resumeClock?: (at: string) => string
 ): string {
   if (s.status === 'awaiting_approval' && waitsOnAnswer(s.approvals)) {
     return t('status.awaiting_answer')
+  }
+  if (waitsOnUsageLimit(s)) {
+    return s.usageLimitResumeAt && resumeClock
+      ? t('status.usage_limit_until', {
+          time: resumeClock(s.usageLimitResumeAt),
+        })
+      : t('status.usage_limit')
   }
   return t(`status.${s.status}`, { host: s.liveHost ?? '' })
 }
@@ -82,10 +94,11 @@ function isDownStatus(
 export function sessionStateText(
   s: Parameters<typeof sessionStatusText>[0],
   machine: Pick<PwCodeMachine, 'status'> | undefined,
-  t: Translate
+  t: Translate,
+  resumeClock?: (at: string) => string
 ): string {
   if (!isMachineDown(machine)) {
-    return sessionStatusText(s, t)
+    return sessionStatusText(s, t, resumeClock)
   }
   // A status newer than this package reads as the machine not answering.
   return t(

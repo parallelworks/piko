@@ -118,9 +118,8 @@ func (ls *liveSession) applyHeldAtUsageLimit() {
 }
 
 func (ls *liveSession) waitingAtUsageLimit() bool {
-	ls.mu.Lock()
-	defer ls.mu.Unlock()
-	return ls.turnActive && ls.waitingForUsageLimit
+	waiting, _ := ls.usageLimitWait()
+	return waiting
 }
 
 // waitingAtUsageLimit reports the running turn waits out a usage limit, which applies what is held at once.

@@ -15,6 +15,7 @@ import {
   sessionKey,
   sessionVariant,
   spansMachines,
+  waitsOnUsageLimit,
 } from './session'
 import {
   DELETE_KEYS,
@@ -46,6 +47,7 @@ type Listed = Pick<
   | 'machineId'
   | 'id'
   | 'status'
+  | 'waitingForUsageLimit'
   | 'liveHost'
   | 'archivedAt'
   | 'pinnedAt'
@@ -298,30 +300,45 @@ export function sessionRailLabel(
   session: Parameters<typeof sessionLabel>[0] &
     Parameters<typeof sessionStateText>[0],
   machine: Pick<PwCodeMachine, 'name' | 'status'> | undefined,
-  t: Translate
+  t: Translate,
+  resumeClock?: (at: string) => string
 ): string {
   return [
     sessionLabel(session, t),
     machine?.name,
-    sessionStateText(session, machine, t),
+    sessionStateText(session, machine, t, resumeClock),
   ]
     .filter(Boolean)
     .join(' · ')
 }
 
 /** A second line costs a row its height, so the state takes one only when the
- *  mark cannot express it: not "idle" or "running", but "waiting on you" and a
- *  dead machine. */
+ *  mark cannot express it: not "idle" or "running", but "waiting on you", a
+ *  usage limit and when it resets, and a dead machine. */
 export function sessionRowState(
   session: Parameters<typeof sessionStateText>[0],
   machine: Pick<PwCodeMachine, 'status'> | undefined,
-  t: Translate
-): { stateText: string; showSecondLine: boolean; live: boolean } {
+  t: Translate,
+  resumeClock?: (at: string) => string
+): {
+  stateText: string
+  /** The tone the state's words read in. */
+  tone: ReturnType<typeof sessionVariant<'muted'>>
+  showSecondLine: boolean
+  live: boolean
+} {
   const degraded = isMachineDown(machine)
+  const held = waitsOnUsageLimit(session)
   return {
-    stateText: sessionStateText(session, machine, t),
+    stateText: sessionStateText(session, machine, t, resumeClock),
+    tone:
+      held && !degraded
+        ? 'warning'
+        : sessionVariant(session.status, machine, 'muted'),
     showSecondLine:
-      degraded || (session.status !== 'idle' && session.status !== 'running'),
+      degraded ||
+      held ||
+      (session.status !== 'idle' && session.status !== 'running'),
     live: isActiveSession(session) && !degraded,
   }
 }
@@ -335,20 +352,26 @@ export function showsPinMark(
 }
 
 /** A session at work shows a turning mark, which tells it from one resting
- *  between turns by its shape and so holds with reduced motion. Any other
- *  shows a dot in its state's tone, pulsing while it waits on the reader. */
+ *  between turns by its shape and so holds with reduced motion. One held by a
+ *  usage limit is still, and keeps a dot's tone for a host that draws only
+ *  dots. Any other shows a dot in its state's tone, pulsing while it waits on
+ *  the reader. */
 export function sessionMark(
-  session: Pick<PwCodeSession, 'status'>,
+  session: Pick<PwCodeSession, 'status' | 'waitingForUsageLimit'>,
   machine: Pick<PwCodeMachine, 'status'> | undefined
 ):
   | { working: true }
   | {
       working: false
+      usageLimit?: boolean
       tone: ReturnType<typeof sessionVariant<'success'>>
       pulse: boolean
     } {
   if (isWorking(session, machine)) {
     return { working: true }
+  }
+  if (waitsOnUsageLimit(session) && !isMachineDown(machine)) {
+    return { working: false, usageLimit: true, tone: 'warning', pulse: false }
   }
   return {
     working: false,

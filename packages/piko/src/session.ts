@@ -30,6 +30,10 @@ export interface PwCodeSession {
   createdAt?: string | undefined
   updatedAt?: string | undefined
   turnStartedAt?: string | undefined
+  /** The running turn waits for a usage limit to reset. */
+  waitingForUsageLimit?: boolean | undefined
+  /** When that usage limit resets, once the machine knows. */
+  usageLimitResumeAt?: string | undefined
   workspace?: string | undefined
 }
 
@@ -134,6 +138,13 @@ export function isActiveSession(
 /** The daemon lists archived sessions too and leaves hiding them to its clients. */
 export function isArchived(s: Pick<PwCodeSession, 'archivedAt'>): boolean {
   return !!s.archivedAt
+}
+
+/** The running turn is held until a usage limit resets, and goes on by itself then. */
+export function waitsOnUsageLimit(
+  s: Pick<PwCodeSession, 'status' | 'waitingForUsageLimit'>
+): boolean {
+  return s.status === 'running' && !!s.waitingForUsageLimit
 }
 
 /** A turn is in flight: there is work to stop, and the daemon refuses a fork. */

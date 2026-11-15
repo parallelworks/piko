@@ -131,7 +131,9 @@
     "running": "実行中",
     "awaiting_approval": "承認が必要",
     "awaiting_answer": "回答が必要",
-    "live_elsewhere": "{host} で稼働中"
+    "live_elsewhere": "{host} で稼働中",
+    "usage_limit": "使用量の上限に到達",
+    "usage_limit_until": "上限は {time} にリセット"
   },
   "machine": {
     "connected": "接続済み",

@@ -131,7 +131,9 @@
     "running": "running",
     "awaiting_approval": "approval needed",
     "awaiting_answer": "answer needed",
-    "live_elsewhere": "live on {host}"
+    "live_elsewhere": "live on {host}",
+    "usage_limit": "usage limit reached",
+    "usage_limit_until": "limit resets {time}"
   },
   "machine": {
     "connected": "connected",
