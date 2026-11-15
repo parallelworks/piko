@@ -61,6 +61,7 @@ export {
 } from './platformDefaults'
 export {
   chatHandoffStart,
+  machineChip,
   machineMenu,
   type PwCodeMachineChoice,
   type PwCodeMachineMenu,
@@ -450,6 +451,7 @@ export {
   type PwCodeCommandOutput,
   type PwCodeComposer,
   type PwCodeComposerHistory,
+  stopTurn,
   useCommandOutputs,
   usePwCodeComposer,
 } from './useComposer'
@@ -473,6 +475,7 @@ export {
   sessionActivity,
   sessionBanner,
   sessionDraftKey,
+  sessionModel,
   sessionSettingsOptions,
   usePwCodeSessionScreen,
   useSessionPicker,

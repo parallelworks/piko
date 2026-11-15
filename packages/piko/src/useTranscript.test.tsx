@@ -968,6 +968,25 @@ describe('usePwCodeTranscript taking back everything pending', () => {
       ['also the docs']
     )
   })
+
+  it('takes nothing back while a take-back runs', async () => {
+    const { hook, log } = busy()
+    await act(async () => {
+      await hook.result.current.sendMessage('also the docs')
+    })
+    let results: unknown[] = []
+    await act(async () => {
+      results = await Promise.all([
+        hook.result.current.takeBackPending(),
+        hook.result.current.takeBackPending(),
+      ])
+    })
+    expect(results).toEqual([
+      { taken: [{ text: 'also the docs' }], refusal: null },
+      { taken: [], refusal: null },
+    ])
+    expect(log).toEqual(['start note-1', 'end note-1'])
+  })
 })
 
 describe('usePwCodeTranscript showing a subagent', () => {

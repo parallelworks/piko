@@ -20,6 +20,7 @@ import {
   sessionActivity,
   sessionBanner,
   sessionDraftKey,
+  sessionModel,
   sessionSettingsOptions,
   usePwCodeSessionScreen,
   useSessionPicker,
@@ -141,6 +142,16 @@ it('keeps the draft with the session wherever its machine moves it', () => {
 it("keeps a new session's draft per reader", () => {
   expect(newSessionDraftKey('carol')).toBe('agents:new:carol')
   expect(newSessionDraftKey('ana')).toBe('agents:new:ana')
+})
+
+it('runs the model a live session reports, else the one read of it', () => {
+  const read = { model: 'admin:openai/gpt-5' }
+  expect(sessionModel({ model: 'claude-code/sonnet' }, read)).toBe(
+    'claude-code/sonnet'
+  )
+  expect(sessionModel(null, read)).toBe('admin:openai/gpt-5')
+  expect(sessionModel({}, read)).toBe('admin:openai/gpt-5')
+  expect(sessionModel(null, undefined)).toBeUndefined()
 })
 
 describe('sessionSettingsOptions', () => {

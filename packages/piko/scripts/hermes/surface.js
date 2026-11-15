@@ -318,6 +318,11 @@ function callPackage(code, useIntl, urls) {
         t
       )
     )
+    run(owner, `machineChip ${locale}`, () => [
+      code.machineChip(undefined, t),
+      code.machineChip({ name: 'mac-studio' }, t),
+      code.machineChip(undefined, t, true),
+    ])
     run(owner, `goalElapsed ${locale}`, () =>
       [0, 59_999, 60_000, 2_762_999, 3_725_000, 90_061_000].flatMap(ms => [
         code.goalElapsed(ms, 'chip', locale),
@@ -439,6 +444,11 @@ function callPackage(code, useIntl, urls) {
     code.startControls(undefined, false),
   ])
   run(owner, 'newSessionDraftKey', () => code.newSessionDraftKey('carol'))
+  run(owner, 'sessionModel', () => [
+    code.sessionModel({ model: 'claude-code/sonnet' }, { model: 'gpt-5' }),
+    code.sessionModel({}, { model: 'gpt-5' }),
+    code.sessionModel(null, undefined) ?? null,
+  ])
 
   const history = [
     { kind: 'user', text: 'Fix the build', turnId: 't1' },
@@ -521,6 +531,37 @@ function callPackage(code, useIntl, urls) {
       effects,
     }
   })
+}
+
+async function callStopTurn(code) {
+  const owner = '@parallelworks/code'
+  const steps = []
+  try {
+    for (const available of [true, false]) {
+      const failure = await code.stopTurn(
+        {
+          recall: { available },
+          turn: { stop: async () => steps.push(`stop ${available}`) },
+        },
+        async () => steps.push(`take back ${available}`)
+      )
+      steps.push(failure?.message ?? 'no failure')
+    }
+    const failure = await code.stopTurn(
+      {
+        recall: { available: true },
+        turn: { stop: async () => steps.push('stop after failure') },
+      },
+      async () => {
+        throw new Error('no box')
+      }
+    )
+    steps.push(failure?.message ?? 'no failure')
+  } catch (error) {
+    emit({ call: 'stopTurn', owner, error: errorText(error) })
+    return
+  }
+  run(owner, 'stopTurn', () => steps)
 }
 
 const iso = ms => new Date(ms).toISOString()
@@ -802,6 +843,7 @@ async function main() {
     'react-native': (await import('react-native/Libraries/Blob/URL')).URL,
     whatwg: (await import('whatwg-url-minimum')).URL,
   })
+  await callStopTurn(code)
   for (const locale of LOCALES) {
     const messages = await code.loadPwCodeMessages(locale)
     for (const name of Object.keys(HOOKS)) {

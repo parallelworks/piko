@@ -9,6 +9,7 @@ import type { PwCodeTranslator } from './messages'
 import { triageSessions } from './session'
 import {
   chatHandoffStart,
+  machineChip,
   machineMenu,
   START_SHORTLIST,
   sessionLinkNotice,
@@ -293,6 +294,32 @@ describe('machineMenu', () => {
   })
 })
 
+describe('machineChip', () => {
+  it('names the machine chosen after a dot of one that answers', () => {
+    expect(machineChip(machine({ name: 'laptop' }), t)).toEqual({
+      text: 'laptop',
+      label: 'start.chooseMachine',
+      dot: 'success',
+    })
+  })
+
+  it('asks for a machine, with no dot, until one is chosen', () => {
+    expect(machineChip(undefined, t)).toEqual({
+      text: 'start.chooseMachine',
+      label: 'start.chooseMachine',
+      dot: null,
+    })
+  })
+
+  it('says the machines are still being found, with no dot, while they are', () => {
+    expect(machineChip(machine({ name: 'laptop' }), t, true)).toEqual({
+      text: 'start.findingMachines',
+      label: 'start.findingMachines',
+      dot: null,
+    })
+  })
+})
+
 describe('chatHandoffStart', () => {
   const describeError = (error: unknown) =>
     `said:${(error as { code: string }).code}`
@@ -317,7 +344,7 @@ describe('chatHandoffStart', () => {
       waiting: true,
       firstPrompt: undefined,
       placeholder: 'start.composerPlaceholder',
-      notice: { text: 'start.handoffLoading', failed: false },
+      notice: { text: 'start.handoffLoading', failed: false, tone: 'neutral' },
     })
     const { waiting, firstPrompt, placeholder, notice } = chatHandoffStart(
       {
@@ -335,6 +362,7 @@ describe('chatHandoffStart', () => {
     expect(notice).toEqual({
       text: 'start.handoffCard:Fix the build',
       failed: false,
+      tone: 'neutral',
     })
     expect(firstPrompt?.('look into it')).toBe(
       [
@@ -355,7 +383,7 @@ describe('chatHandoffStart', () => {
     ).toBe('start.handoffCard:start.handoffUntitled')
   })
 
-  it('says why a chat failed to load, and no longer waits on it', () => {
+  it('says why a chat failed to load, as a warning, and no longer waits on it', () => {
     expect(
       chatHandoffStart(
         { conversation: undefined, error: { code: 'not_found' } },
@@ -366,7 +394,7 @@ describe('chatHandoffStart', () => {
       waiting: false,
       firstPrompt: undefined,
       placeholder: 'start.composerPlaceholder',
-      notice: { text: 'said:not_found', failed: true },
+      notice: { text: 'said:not_found', failed: true, tone: 'warning' },
     })
   })
 })

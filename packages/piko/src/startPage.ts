@@ -277,6 +277,26 @@ export function machineMenu<M extends PwCodeStartMachine>(
   }
 }
 
+/** The chip naming the machine a session starts on, which opens the
+ *  `machineMenu`: the machine's name after a dot in the `success` tone, since
+ *  only a machine that answers can be chosen, or, until one is, a call to
+ *  choose one and no dot. While the machines are still being listed
+ *  (`finding`), it says so and opens nothing. `label` names the chip's action. */
+export function machineChip(
+  machine: Pick<PwCodeStartMachine, 'name'> | undefined,
+  t: Translate,
+  finding = false
+): { text: string; label: string; dot: 'success' | null } {
+  if (finding) {
+    const text = t('start.findingMachines')
+    return { text, label: text, dot: null }
+  }
+  const choose = t('start.chooseMachine')
+  return machine
+    ? { text: machine.name, label: choose, dot: 'success' }
+    : { text: choose, label: choose, dot: null }
+}
+
 /** A chat handed to a new session, while it loads or once it failed to. */
 export interface PwCodeStartHandoff {
   conversation: PwCodeHandoffChat | undefined
@@ -298,8 +318,12 @@ export function chatHandoffStart(
   /** The composer's placeholder; once the chat has arrived, it asks what to do with it. */
   placeholder: string
   /** The card above the composer naming the chat, or saying it is loading
-   *  or why it failed to; null without a chat. */
-  notice: { text: string; failed: boolean } | null
+   *  or why it failed to, which is a warning; null without a chat. */
+  notice: {
+    text: string
+    failed: boolean
+    tone: 'neutral' | 'warning'
+  } | null
 } {
   const conversation = handoff?.conversation
   return {
@@ -318,9 +342,9 @@ function handoffNotice(
   { conversation, error }: PwCodeStartHandoff,
   t: Translate,
   describeError: (error: unknown) => string
-): { text: string; failed: boolean } {
+): { text: string; failed: boolean; tone: 'neutral' | 'warning' } {
   if (error) {
-    return { text: describeError(error), failed: true }
+    return { text: describeError(error), failed: true, tone: 'warning' }
   }
   return {
     text: conversation
@@ -329,5 +353,6 @@ function handoffNotice(
         })
       : t('start.handoffLoading'),
     failed: false,
+    tone: 'neutral',
   }
 }

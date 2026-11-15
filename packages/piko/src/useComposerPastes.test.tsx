@@ -57,7 +57,7 @@ describe('useComposerPastes', () => {
           machine: 'm1',
           sessionId: 's1',
           liveState: null,
-          model: 'zai/glm-5',
+          detail: { model: 'zai/glm-5' },
           describeError,
           ...over,
         }),
@@ -86,6 +86,19 @@ describe('useComposerPastes', () => {
     await waitFor(() =>
       expect(result.current?.inlineMaxBytes).toBe(pasteInlineMaxBytes(8000))
     )
+  })
+
+  it("takes the session's model from what was read of it until it is live", async () => {
+    const { result, rerender } = render(
+      models([model('zai/glm-5', 8000), model('org:openai/gpt-5', 400_000)])
+    )
+    await waitFor(() =>
+      expect(result.current?.inlineMaxBytes).toBe(pasteInlineMaxBytes(8000))
+    )
+    rerender({ detail: { model: 'org:openai/gpt-5' } })
+    expect(result.current?.inlineMaxBytes).toBe(pasteInlineMaxBytes(400_000))
+    rerender({ detail: undefined })
+    expect(result.current?.inlineMaxBytes).toBe(pasteInlineMaxBytes(undefined))
   })
 
   it('takes the default for a model the list does not name', async () => {

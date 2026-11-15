@@ -17,8 +17,8 @@ import type { PwCodeSessionState } from './types'
 /** Where a session's large pastes are saved, and the size past which one is.
  *  A live session's own limit stands, and a live session that reports none
  *  predates paste uploads, so its pastes stay text. Before the session is
- *  live, the model's context window sets the limit once the platform's
- *  models have loaded; until then every paste stays text. */
+ *  live, the context window of the model read of it sets the limit once the
+ *  platform's models have loaded; until then every paste stays text. */
 export function useComposerPastes(
   api: Pick<PwCodeApi, 'uploadPaste'> & {
     /** The package's, or a host's list it already holds. */
@@ -30,20 +30,21 @@ export function useComposerPastes(
     machine,
     sessionId,
     liveState,
-    model,
+    detail,
     describeError,
   }: {
     machine: string
     sessionId: string
     /** What the session reported while live, as `usePwCodeConversation` holds it; null before. */
     liveState: Pick<PwCodeSessionState, 'pasteInlineMaxBytes'> | null
-    model: string | undefined
+    /** The session as `api.useSessionDetail` read it. */
+    detail: Pick<Schemas['AgentSessionDetail'], 'model'> | undefined
     /** A failed save in the reader's language. */
     describeError: (error: unknown) => string
   }
 ): ComposerPastes | undefined {
   const { models } = api.usePlatformModels()
-  const contextWindow = models.find(m => m.id === model)?.context_window
+  const contextWindow = models.find(m => m.id === detail?.model)?.context_window
   const listedMax =
     models.length > 0 ? pasteInlineMaxBytes(contextWindow) : undefined
   const supported = !liveState || liveState.pasteInlineMaxBytes !== undefined

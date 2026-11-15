@@ -394,18 +394,15 @@ export function directoriesApi(client: PwCodeClient) {
 
   /** What a path field offers under `typed`: the machine's folders there, and
    *  the directories its sessions worked in. A machine that cannot list its
-   *  folders still offers those, and the path as typed. */
+   *  folders, an older one, still offers those, and the path as typed. */
   function usePathCompletion({
     machine,
-    listable,
     typed,
     untouched,
     recents,
     describeError,
   }: {
-    machine: string | undefined
-    /** The machine lists its folders; an older one takes a typed path only. */
-    listable: boolean
+    machine: Pick<Schemas['AgentMachine'], 'id' | 'directories'> | undefined
     typed: string
     untouched: boolean
     recents: readonly RecentDirectory[]
@@ -417,6 +414,8 @@ export function directoriesApi(client: PwCodeClient) {
     sections: PwCodePathSection[]
     /** The line under the rows (`pathNote`). */
     note: string | null
+    /** The machine lists its folders, so the field offers to browse them. */
+    canBrowse: boolean
     /** Where browsing opens (`browseStart`). */
     browseFrom: string
     /** The rows leave folders out; typing a name reaches them. */
@@ -429,15 +428,16 @@ export function directoriesApi(client: PwCodeClient) {
   } {
     const t = usePwCodeTranslations('agents')
     const { parent, partial } = splitTypedPath(typed)
-    const whole = useDirectories(machine, listable ? parent : null)
+    const listable = machine?.directories === true
+    const whole = useDirectories(machine?.id, listable ? parent : null)
     // Past what one answer lists, only the machine can find a name.
     const narrowed = useDirectories(
-      machine,
+      machine?.id,
       whole.data?.truncated && partial ? parent : null,
       partial
     )
     const listing = narrowed.data ?? whole.data
-    const loading = listable && !!machine && whole.isLoading
+    const loading = listable && whole.isLoading
     const error = whole.error
     const { rows, cut } = pathCompletions({
       typed,
@@ -454,6 +454,7 @@ export function directoriesApi(client: PwCodeClient) {
         t,
         describeError
       ),
+      canBrowse: listable,
       browseFrom: browseStart(typed, listing),
       cut,
       listing,

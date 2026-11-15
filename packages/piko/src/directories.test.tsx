@@ -530,15 +530,17 @@ describe('usePathCompletion', () => {
   function renderCompletion(
     typed: string,
     answer: Parameters<typeof fakeApi>[0] = () => ({ body: dev }),
-    listable = true
+    machine: { id: string; directories?: boolean } = {
+      id: 'm1',
+      directories: true,
+    }
   ) {
     const fake = fakeApi(answer)
     const api = createPwCodeApi(fake.client)
     const hook = renderHook(
       ({ typed }: { typed: string }) =>
         api.usePathCompletion({
-          machine: 'm1',
-          listable,
+          machine,
           typed,
           untouched: false,
           recents,
@@ -562,6 +564,7 @@ describe('usePathCompletion', () => {
       },
     ])
     expect(result.current.note).toBeNull()
+    expect(result.current.canBrowse).toBe(true)
     expect(result.current.browseFrom).toBe('/home/carol/dev')
     await waitFor(() => expect(result.current.listing).toEqual(dev))
     expect(result.current.loading).toBe(false)
@@ -640,8 +643,16 @@ describe('usePathCompletion', () => {
     expect(result.current.browseFrom).toBe('/home')
   })
 
-  it('asks nothing of a machine that cannot list its folders', () => {
-    const { result, calls } = renderCompletion('core', undefined, false)
+  it('asks nothing of a machine that cannot list its folders, nor offers to browse them', () => {
+    const older = renderCompletion('core', undefined, { id: 'm1' })
+    expect(older.result.current.canBrowse).toBe(false)
+    expect(older.calls).toHaveLength(0)
+    older.unmount()
+    const { result, calls } = renderCompletion('core', undefined, {
+      id: 'm1',
+      directories: false,
+    })
+    expect(result.current.canBrowse).toBe(false)
     expect(calls).toHaveLength(0)
     expect(result.current.loading).toBe(false)
     expect(result.current.sections).toEqual([

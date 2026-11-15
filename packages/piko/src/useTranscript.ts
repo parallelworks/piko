@@ -536,28 +536,41 @@ export function usePwCodeTranscript({
     [withdrawMessage]
   )
 
+  const takingBack = useRef(false)
   /** Takes back every pending message the machine still holds, as ↑ does in the
-   *  terminal: steered ones first, then turns of their own, each oldest first. */
+   *  terminal: steered ones first, then turns of their own, each oldest first.
+   *  One runs at a time: another meanwhile takes nothing. */
   const takeBackPending = useCallback(async () => {
-    const state = transcriptRef.current
-    const ids = state ? [...state.steered, ...state.queued].map(m => m.id) : []
-    // Newest first, one at a time: what the model reads or starts meanwhile is then
-    // always older than what comes back, as the terminal's single withdrawal keeps it.
-    const outcomes: Awaited<ReturnType<typeof withdrawMessage>>[] = []
-    for (const id of ids.toReversed()) {
-      outcomes.unshift(await withdrawMessage(id))
+    // A second would withdraw the same messages again, and warn when the machine refuses.
+    if (takingBack.current) {
+      return { taken: [], refusal: null }
     }
-    const taken: PwCodeTakenBack[] = []
-    let refusal: string | null = null
-    for (const outcome of outcomes) {
-      if (outcome && 'sent' in outcome) {
-        const { text, typed, pastes, images, previews } = outcome.sent
-        taken.push({ text: typed ?? text, pastes, images, previews })
-      } else if (outcome) {
-        refusal ??= outcome.refusal
+    takingBack.current = true
+    try {
+      const state = transcriptRef.current
+      const ids = state
+        ? [...state.steered, ...state.queued].map(m => m.id)
+        : []
+      // Newest first, one at a time: what the model reads or starts meanwhile is then
+      // always older than what comes back, as the terminal's single withdrawal keeps it.
+      const outcomes: Awaited<ReturnType<typeof withdrawMessage>>[] = []
+      for (const id of ids.toReversed()) {
+        outcomes.unshift(await withdrawMessage(id))
       }
+      const taken: PwCodeTakenBack[] = []
+      let refusal: string | null = null
+      for (const outcome of outcomes) {
+        if (outcome && 'sent' in outcome) {
+          const { text, typed, pastes, images, previews } = outcome.sent
+          taken.push({ text: typed ?? text, pastes, images, previews })
+        } else if (outcome) {
+          refusal ??= outcome.refusal
+        }
+      }
+      return { taken, refusal }
+    } finally {
+      takingBack.current = false
     }
-    return { taken, refusal }
   }, [withdrawMessage])
 
   const cursor = useCallback(() => transcriptRef.current?.cursor ?? 0, [])

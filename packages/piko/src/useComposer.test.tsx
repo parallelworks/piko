@@ -13,7 +13,7 @@ import {
   png,
   session,
 } from '../test/sessionHost'
-import { promptHistory, useCommandOutputs } from './useComposer'
+import { promptHistory, stopTurn, useCommandOutputs } from './useComposer'
 
 const messages = '/api/code/machines/m1/sessions/s1/messages'
 const direction = '/api/code/machines/m1/sessions/s1/direction'
@@ -427,6 +427,87 @@ describe('usePwCodeComposer stopping a turn', () => {
     })
     await waitFor(() => expect(host.posts(stop)).toHaveLength(1))
     await waitFor(() => expect(composer(open).turn.stopping).toBe(false))
+  })
+})
+
+describe('stopTurn', () => {
+  async function waiting() {
+    const host = hostApi()
+    host.state.routes[`POST ${direction}`] = {
+      body: { delivered: true, id: 'note-1' },
+    }
+    host.state.routes[`POST ${direction}/withdraw`] = {
+      body: { withdrawn: ['note-1'] },
+    }
+    host.state.routes[`POST ${stop}`] = { body: {} }
+    const open = await opened(openSession(host))
+    turnRuns()
+    expect(await send(open, 'also the docs')).toBe(true)
+    return { host, open }
+  }
+
+  const order = (host: ReturnType<typeof hostApi>) =>
+    host.calls
+      .filter(c => c.method === 'POST')
+      .map(c => c.path)
+      .filter(path => path === stop || path === `${direction}/withdraw`)
+
+  it('takes back what waits into the composer, then stops the turn', async () => {
+    const { host, open } = await waiting()
+    const box: string[] = []
+    await act(async () => {
+      await stopTurn(composer(open), async () => {
+        const taken = await composer(open).recall.take()
+        box.push(...taken.map(m => m.text))
+      })
+    })
+    expect(box).toEqual(['also the docs'])
+    expect(order(host)).toEqual([`${direction}/withdraw`, stop])
+    expect(open.hook.result.current.conversation.queued).toEqual([])
+  })
+
+  it('only stops while nothing waits', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${stop}`] = { body: {} }
+    const open = await opened(openSession(host))
+    turnRuns()
+    expect(composer(open).recall.available).toBe(false)
+    const takeBack = vi.fn(async () => {})
+    await act(() => stopTurn(composer(open), takeBack))
+    expect(takeBack).not.toHaveBeenCalled()
+    expect(order(host)).toEqual([stop])
+  })
+
+  it('stops the turn even when taking back failed, resolving to why', async () => {
+    const { host, open } = await waiting()
+    const failed = new Error('the box is gone')
+    let failure: unknown
+    await act(async () => {
+      failure = await stopTurn(composer(open), async () => {
+        throw failed
+      })
+    })
+    expect(failure).toBe(failed)
+    expect(order(host)).toEqual([stop])
+  })
+
+  it('takes back once, so a second stop while it runs stops at once', async () => {
+    const { host, open } = await waiting()
+    const box: string[] = []
+    const takeBack = async () => {
+      const taken = await composer(open).recall.take()
+      box.push(...taken.map(m => m.text))
+    }
+    await act(async () => {
+      await Promise.all([
+        stopTurn(composer(open), takeBack),
+        stopTurn(composer(open), takeBack),
+      ])
+    })
+    expect(box).toEqual(['also the docs'])
+    expect(host.posts(`${direction}/withdraw`)).toHaveLength(1)
+    expect(host.posts(stop)).toHaveLength(2)
+    expect(notice(open)).toBeUndefined()
   })
 })
 

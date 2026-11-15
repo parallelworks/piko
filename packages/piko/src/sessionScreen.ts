@@ -152,6 +152,15 @@ export function useStaleFor(
   )
 }
 
+/** The model a session runs: the one it reports while live, else the one
+ *  read of it. */
+export function sessionModel(
+  liveState: Partial<Pick<PwCodeSessionState, 'model'>> | null | undefined,
+  detail: Pick<SessionDetail, 'model'> | undefined
+): string | undefined {
+  return liveState?.model ?? detail?.model
+}
+
 /** What an open session's settings pickers show and whether they can change. */
 export function sessionSettingsOptions(
   machine: string,
@@ -172,7 +181,7 @@ export function sessionSettingsOptions(
   return {
     machine,
     sessionId: detail?.id ?? '',
-    model: liveState?.model ?? detail?.model,
+    model: sessionModel(liveState, detail),
     // A state frame without an effort runs at the machine's own, so the fetch's is not the fallback.
     effort: liveState ? liveState.effort : detail?.effort,
     allocation: liveState?.allocation ?? detail?.allocation,

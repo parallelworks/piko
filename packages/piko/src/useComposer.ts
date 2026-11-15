@@ -415,3 +415,29 @@ export function usePwCodeComposer({
 }
 
 export type PwCodeComposer = ReturnType<typeof usePwCodeComposer>
+
+/** Stops a composer's turn as `@parallelworks/ui/ai`'s session view does,
+ *  for a host that draws its own composer: while what waits can come back
+ *  (`recall.available`), `takeBack`, the composer's own take-back into its
+ *  box, runs first, so none of it starts a turn once this one stops; then
+ *  the turn stops, even when taking back failed. Resolves to what taking
+ *  back threw, which the session view only logs.
+ *  Takes `usePwCodeComposer`'s or `usePwCodeSubagent`'s result. */
+export async function stopTurn(
+  composer: {
+    recall: { available: boolean }
+    turn: { stop: () => Promise<void> }
+  },
+  takeBack: () => Promise<unknown>
+): Promise<unknown> {
+  let failure: unknown
+  if (composer.recall.available) {
+    try {
+      await takeBack()
+    } catch (error) {
+      failure = error
+    }
+  }
+  await composer.turn.stop()
+  return failure
+}

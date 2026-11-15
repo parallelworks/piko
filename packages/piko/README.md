@@ -94,8 +94,8 @@ showing a toast, wording an error. Types are exported beside each.
 
 - `usePwCodeConversation`, the session's conversation: its live transcript,
   sends routed to its machine and taking them back while they wait, one at a
-  time or all at once (`takeBackPending`), approvals, the notice above the
-  composer, and its subagents.
+  time or all at once (`takeBackPending`, which takes nothing while another
+  runs), approvals, the notice above the composer, and its subagents.
 - `usePwCodeComposer`, what the composer can do and how the session stands
   for it: typed text goes out as a message, a direction to the running turn,
   a command or a `!` shell run, and the composer locks while the machine is
@@ -103,9 +103,14 @@ showing a toast, wording an error. Types are exported beside each.
   approval. Its `recall` takes back what waits into the composer, as ↑ or
   Edit under the queue does on the web: `available` says whether anything
   can come back, and `take` resolves to each message's text and pastes, in
-  the order they would have reached the model, having put their images back
+  the order they would have reached the model (to none while another `take`
+  runs), having put their images back
   through the `images` option's `restore`. It has the shape of the `recall`
-  that `@parallelworks/ui/ai`'s composer takes from 0.139.0. Its command
+  that `@parallelworks/ui/ai`'s composer takes from 0.139.0. A host drawing
+  its own composer stops a turn with `stopTurn`, as that composer's stop
+  does: while anything can come back, the composer's own take-back runs
+  first, then the turn stops, even when the take-back threw, which
+  `stopTurn` resolves to. Its command
   outputs (`useCommandOutputs`) and sent prompts (`promptHistory`, per
   person) go with it.
 - `usePwCodeSessionScreen`, the screen around those two: the banner while
@@ -125,7 +130,8 @@ showing a toast, wording an error. Types are exported beside each.
   `goalFacts` says what follows the state.
   Its parts: how stale the transcript is (`useStaleFor`), the draft's key
   (`sessionDraftKey`), which picker the composer opens (`useSessionPicker`),
-  the settings' options (`sessionSettingsOptions`), what the machine allows
+  the model it runs (`sessionModel`), the settings' options
+  (`sessionSettingsOptions`), what the machine allows
   of Claude Code (`claudeOnMachine`), and the account a Claude model runs as
   (`claudeAccountChip`).
 - Images and pastes sent with a message. `useComposerImages` holds the images
@@ -137,7 +143,8 @@ showing a toast, wording an error. Types are exported beside each.
   `restore` puts back the images of a message taken back, already saved with
   the session, and `withoutAppendedImages` takes the placeholders its send
   appended out of that message's text. `useComposerPastes` says where a
-  session's long pastes are saved and past what size, `usePasteCards` turns
+  session's long pastes are saved and past what size, set by its model until
+  it is live, `usePasteCards` turns
   each one past it into a card that goes as its placeholder, and
   `pasteCardText` words a card.
 - A recap written while the reader is away (`useAwayRecap`), as pw code
@@ -231,7 +238,10 @@ showing a toast, wording an error. Types are exported beside each.
 ### Starting a session
 
 - Hooks a host draws its own start screen over: where it starts
-  (`useStartLocation`, `startMachines`, `machineMenu`), the permission mode it
+  (`useStartLocation`, `startMachines`, `machineMenu`, and the chip naming
+  the machine, `machineChip`, whose `dot` has the `success` tone once one is
+  chosen, and which says the machines are still being found while
+  `finding`), the permission mode it
   starts in and the machine's bounds on its picker (`useStartPermissionMode`,
   a `PwCodeStartPermission`, `startingMode`), its model, allocation and
   Claude Code account (`useStartModel`), and the start itself with its first
@@ -252,7 +262,8 @@ showing a toast, wording an error. Types are exported beside each.
   whether choosing it lists its folders, and the line beside its name), the
   rows in their headed sections (`sections`, from `pathSections`), the line
   under them (`note`, from `pathNote`, which words a failed listing with the
-  host's `describeError`) and where browsing opens (`browseFrom`, from
+  host's `describeError`), whether to offer browsing, on a machine that lists
+  its folders (`canBrowse`), and where browsing opens (`browseFrom`, from
   `browseStart`). `pickedOnClose` is the directory a field closed with an
   edited path picks, and `directoryChip` words the chip naming the directory.
 - Browsing for it: a folder tree of the machine, where it opens, its title
@@ -273,7 +284,8 @@ showing a toast, wording an error. Types are exported beside each.
   composer's commands (`startCommands`) and draft key
   (`newSessionDraftKey`); and a chat handed to a new session, read with the
   API's `useChatHandoff`: the composer's `placeholder`, the `notice` above it
-  naming the chat or why it did not load, and its first prompt
+  naming the chat or why it did not load (whose `tone` is then `warning`),
+  and its first prompt
   (`chatHandoffStart`, `chatHandoffPrompt`).
 - The models a session can run (`isClaudeModel`, `runsClaude`,
   `canRunModel`, `modelLabel`), the picker a typed command opens
