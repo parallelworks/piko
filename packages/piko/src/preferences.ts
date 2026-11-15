@@ -64,6 +64,13 @@ export const foldedGroupsPreference: PwCodePreference<string[]> = {
   fallback: [],
 }
 
+/** Whether a folder tree shows hidden folders, a choice the platform's file
+ *  browser shares. */
+export const showHiddenPreference: PwCodePreference<boolean> = {
+  key: 'computeExplorer:showHidden',
+  fallback: false,
+}
+
 const NO_GROUPS: SessionGroup[] = []
 
 /** The reader's session groups, kept per user: a copy kept on a shared

@@ -300,6 +300,99 @@ function callPackage(code, useIntl, urls) {
     )
   }
 
+  const dev = {
+    path: '/home/ana/dev',
+    home: '/home/ana',
+    entries: [{ name: '.cache' }, { name: 'core', repository: true }],
+  }
+  const recents = [{ path: '/srv/app', name: 'app' }]
+  run(owner, 'visibleFolders', () =>
+    [false, true].map(shown => code.visibleFolders(dev, shown))
+  )
+  run(owner, 'browseStart', () => [
+    code.browseStart('/home/ana/dev/co', dev),
+    code.browseStart('/scratch/run/', undefined),
+    code.browseStart('~/run/', undefined),
+  ])
+  run(owner, 'pickedOnClose', () =>
+    [
+      { typed: '~/dev/', home: '/home/ana', edited: true },
+      { typed: '/srv/app/', home: undefined, edited: true },
+      { typed: '/scratch', home: undefined, edited: false },
+      { typed: 'dev', home: '/home/ana', edited: true },
+    ].map(left => code.pickedOnClose(left, '/srv/app'))
+  )
+  for (const locale of LOCALES) {
+    const t = useIntl.createTranslator({
+      locale,
+      messages: catalogs[locale],
+      namespace: 'agents',
+      timeZone: TIME_ZONE,
+    })
+    const describeError = error => `refused ${error.code}`
+    run(owner, `directoryChip ${locale}`, () => [
+      code.directoryChip('', t),
+      code.directoryChip('/home/ana/dev', t),
+    ])
+    run(owner, `pathSections ${locale}`, () =>
+      [
+        ['/home/ana/dev/', true],
+        ['co', false],
+        ['r', false],
+        ['/scratch/', false],
+      ].map(([typed, untouched]) => {
+        const listing = typed === '/scratch/' ? undefined : dev
+        const { rows } = code.pathCompletions({
+          typed,
+          untouched,
+          listing,
+          recents,
+        })
+        return code.pathSections(rows, { typed, untouched }, t)
+      })
+    )
+    run(owner, `pathNote ${locale}`, () =>
+      [
+        { listable: false },
+        { loading: true },
+        {
+          typed: '/scratch/',
+          listing: undefined,
+          error: { code: 'agents_workspace_invalid' },
+        },
+        { listing: undefined, error: { code: 'agents_unreachable' } },
+        { listing: undefined },
+        { cut: true },
+        { typed: '/home/ana/dev/zzz' },
+        { listing: { path: '/home/ana/dev', entries: [] } },
+        {},
+      ].map(over => {
+        const typed = over.typed ?? '/home/ana/dev/'
+        const listing = 'listing' in over ? over.listing : dev
+        const { rows, cut } = code.pathCompletions({
+          typed,
+          untouched: false,
+          listing,
+          recents,
+        })
+        return code.pathNote(
+          {
+            typed,
+            listable: true,
+            loading: false,
+            error: undefined,
+            listing,
+            rows,
+            cut,
+            ...over,
+          },
+          t,
+          describeError
+        )
+      })
+    )
+  }
+
   const history = [
     { kind: 'user', text: 'Fix the build', turnId: 't1' },
     { kind: 'thinking', text: 'Looking at it', turnId: 't1', durationMs: 4200 },

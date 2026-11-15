@@ -1,12 +1,16 @@
 // biome-ignore-all lint/correctness/noComponentHookFactories: a host builds these hooks once per API client, at module level
+import { useState } from 'react'
 import type {
   PwCodeClient,
   PwCodeQuery,
   PwCodeResult,
   Schemas,
 } from './apiClient'
+import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import { createQuery } from './query'
-import type { RecentDirectory } from './session'
+import { pathBasename, type RecentDirectory } from './session'
+
+type Translate = PwCodeTranslator<'agents'>
 
 /** The folders in one directory of a machine. */
 export type PwCodeDirectories = Schemas['AgentDirectories']
@@ -91,17 +95,24 @@ const rank = (name: string, partial: string): number => {
   return lower.startsWith(wanted) ? 2 : 3
 }
 
+/** The folders of `listing` to show: a hidden one, named from a dot, only once hidden folders are asked for. */
+export function visibleFolders(
+  listing: PwCodeDirectories,
+  showHidden: boolean
+): Schemas['AgentDirectory'][] {
+  return (listing.entries ?? []).filter(
+    entry => showHidden || !entry.name.startsWith('.')
+  )
+}
+
 /** The folders of `listing` whose names hold `partial`, the closest first. A hidden folder shows once the name typed starts with a dot. */
 export function matchingFolders(
   listing: PwCodeDirectories,
   partial: string
 ): Schemas['AgentDirectory'][] {
   const wanted = partial.toLowerCase()
-  const hidden = partial.startsWith('.')
-  const matches = (listing.entries ?? []).filter(
-    entry =>
-      (hidden || !entry.name.startsWith('.')) &&
-      entry.name.toLowerCase().includes(wanted)
+  const matches = visibleFolders(listing, partial.startsWith('.')).filter(
+    entry => entry.name.toLowerCase().includes(wanted)
   )
   if (!partial) {
     return matches
@@ -190,6 +201,165 @@ export function isUnlistedDirectory(error: unknown): boolean {
   )
 }
 
+/** A row under a path field as it is shown. */
+export type PwCodePathRow = PathCompletion & {
+  /** Choosing the row lists its folders in the field rather than picking it. */
+  opens: boolean
+  /** The line beside its name: what choosing it does, or where it is. */
+  detail: string | undefined
+}
+
+/** A run of a path field's rows, under its heading where it has one. */
+export interface PwCodePathSection {
+  key: 'named' | 'recent' | 'folders'
+  label: string | undefined
+  rows: PwCodePathRow[]
+}
+
+function pathRow(row: PathCompletion, t: Translate): PwCodePathRow {
+  switch (row.kind) {
+    case 'use':
+      return {
+        ...row,
+        opens: false,
+        detail: t(row.listed ? 'start.useDirectory' : 'start.useTypedPath'),
+      }
+    case 'recent':
+      return {
+        ...row,
+        opens: false,
+        detail: parentDirectory(row.path) ?? row.path,
+      }
+    case 'up':
+      return { ...row, opens: true, detail: row.path }
+    case 'folder':
+      return { ...row, opens: false, detail: undefined }
+  }
+}
+
+/** `rows`, in the order `pathCompletions` gives them, as the sections a path
+ *  field shows: the directory the text names, the recent ones, then the
+ *  folders listed, which are headed only below recent ones. Empty sections
+ *  are left out. */
+export function pathSections(
+  rows: readonly PathCompletion[],
+  { typed, untouched }: { typed: string; untouched: boolean },
+  t: Translate
+): PwCodePathSection[] {
+  const shown = rows.map(row => pathRow(row, t))
+  const recent = shown.filter(row => row.kind === 'recent')
+  const sections: PwCodePathSection[] = [
+    {
+      key: 'named',
+      label: undefined,
+      rows: shown.filter(row => row.kind === 'use'),
+    },
+    { key: 'recent', label: t('start.recentDirectories'), rows: recent },
+    {
+      key: 'folders',
+      label:
+        recent.length > 0
+          ? t(
+              untouched || isPathText(typed)
+                ? 'start.inThisDirectory'
+                : 'start.inHomeDirectory'
+            )
+          : undefined,
+      rows: shown.filter(row => row.kind === 'up' || row.kind === 'folder'),
+    },
+  ]
+  return sections.filter(section => section.rows.length > 0)
+}
+
+/** The one line under a path field's rows: why there are none, or what they
+ *  leave out; null for none. */
+export function pathNote(
+  {
+    typed,
+    listable,
+    loading,
+    error,
+    listing,
+    rows,
+    cut,
+  }: {
+    typed: string
+    listable: boolean
+    loading: boolean
+    error: unknown
+    listing: PwCodeDirectories | undefined
+    rows: readonly PathCompletion[]
+    cut: boolean
+  },
+  t: Translate,
+  describeError: (error: unknown) => string
+): string | null {
+  if (!listable) {
+    return t('start.directoriesUnsupported')
+  }
+  if (loading) {
+    return null
+  }
+  const { parent, partial } = splitTypedPath(typed)
+  if (error) {
+    return isUnlistedDirectory(error)
+      ? t('start.directoryUnlisted', { path: parent })
+      : describeError(error)
+  }
+  if (!listing) {
+    return null
+  }
+  if (cut) {
+    return t('start.directoriesCut')
+  }
+  if (rows.some(row => row.kind === 'folder')) {
+    return null
+  }
+  return partial
+    ? t('start.noDirectoryMatches', { name: partial })
+    : t('start.noDirectories')
+}
+
+/** Where browsing from a path field opens: the directory listed, else the one
+ *  the text names; empty for the home directory. */
+export function browseStart(
+  typed: string,
+  listing: PwCodeDirectories | undefined
+): string {
+  return listing?.path ?? typedDirectory(typed, undefined) ?? ''
+}
+
+/** The directory a path field picks as it closes, from what it was left
+ *  holding: the one an edited text names, unless that is `chosen` already;
+ *  null for none. A field closed to cancel picks nothing; the host does not
+ *  ask this of it. */
+export function pickedOnClose(
+  left: { typed: string; home: string | undefined; edited: boolean },
+  chosen: string
+): string | null {
+  if (!left.edited) {
+    return null
+  }
+  const path = typedDirectory(left.typed, left.home)
+  return path && path !== chosen ? path : null
+}
+
+/** The chip naming the directory a session starts in: its last segment, with
+ *  the whole path as its label; both ask for one while `directory` is empty. */
+export function directoryChip(
+  directory: string,
+  t: Translate
+): { text: string; label: string } {
+  if (!directory) {
+    const choose = t('start.chooseDirectory')
+    return { text: choose, label: choose }
+  }
+  return {
+    text: pathBasename(directory),
+    label: t('detail.workingDirectory', { path: directory }),
+  }
+}
+
 export function directoriesApi(client: PwCodeClient) {
   const useQuery = createQuery(client)
 
@@ -233,6 +403,7 @@ export function directoriesApi(client: PwCodeClient) {
     typed,
     untouched,
     recents,
+    describeError,
   }: {
     machine: string | undefined
     /** The machine lists its folders; an older one takes a typed path only. */
@@ -240,8 +411,16 @@ export function directoriesApi(client: PwCodeClient) {
     typed: string
     untouched: boolean
     recents: readonly RecentDirectory[]
+    /** Words a failed listing for the reader. */
+    describeError: (error: unknown) => string
   }): {
-    rows: PathCompletion[]
+    /** The sections' rows, in order. */
+    rows: PwCodePathRow[]
+    sections: PwCodePathSection[]
+    /** The line under the rows (`pathNote`). */
+    note: string | null
+    /** Where browsing opens (`browseStart`). */
+    browseFrom: string
     /** The rows leave folders out; typing a name reaches them. */
     cut: boolean
     /** The directory whose folders the rows list, once it answered. */
@@ -250,6 +429,7 @@ export function directoriesApi(client: PwCodeClient) {
     /** Why the directory could not be listed. */
     error: unknown
   } {
+    const t = usePwCodeTranslations('agents')
     const { parent, partial } = splitTypedPath(typed)
     const whole = useDirectories(machine, listable ? parent : null)
     // Past what one answer lists, only the machine can find a name.
@@ -259,13 +439,70 @@ export function directoriesApi(client: PwCodeClient) {
       partial
     )
     const listing = narrowed.data ?? whole.data
-    return {
-      ...pathCompletions({ typed, untouched, listing, recents }),
+    const loading = listable && !!machine && whole.isLoading
+    const error = whole.error
+    const { rows, cut } = pathCompletions({
+      typed,
+      untouched,
       listing,
-      loading: listable && !!machine && whole.isLoading,
-      error: whole.error,
+      recents,
+    })
+    const sections = pathSections(rows, { typed, untouched }, t)
+    return {
+      rows: sections.flatMap(section => section.rows),
+      sections,
+      note: pathNote(
+        { typed, listable, loading, error, listing, rows, cut },
+        t,
+        describeError
+      ),
+      browseFrom: browseStart(typed, listing),
+      cut,
+      listing,
+      loading,
+      error,
     }
   }
 
-  return { listDirectories, useDirectories, usePathCompletion }
+  /** A folder tree of the machine: where it opens, at `from` or else the home
+   *  directory, and its moves up from there. */
+  function useDirectoryTree(
+    machine: Pick<Schemas['AgentMachine'], 'id' | 'name'>,
+    from: string
+  ): {
+    /** The directory the tree lists; undefined until the home directory is found. */
+    root: string | undefined
+    /** The tree's name: its directory's, or the machine's until that is known. */
+    title: string
+    /** The directory above `root`; null at the root. */
+    above: string | null
+    /** Moves the tree to `above`. */
+    goUp: () => void
+    /** Why the home directory could not be found. */
+    error: unknown
+  } {
+    const home = useDirectories(machine.id, from ? null : '~')
+    const [moved, setMoved] = useState<string | null>(null)
+    // At the directory itself rather than the root above it, whose folders can run to thousands and may not be listable at all.
+    const root = moved ?? (from || home.data?.path)
+    const above = root ? parentDirectory(root) : null
+    return {
+      root,
+      title: root ? pathBasename(root) || root : machine.name,
+      above,
+      goUp: () => {
+        if (above) {
+          setMoved(above)
+        }
+      },
+      error: root ? undefined : home.error,
+    }
+  }
+
+  return {
+    listDirectories,
+    useDirectories,
+    usePathCompletion,
+    useDirectoryTree,
+  }
 }

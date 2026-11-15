@@ -109,6 +109,7 @@ export {
   type PwCodePreference,
   type PwCodePreferenceState,
   sessionGroupsPreference,
+  showHiddenPreference,
   startAccountPreference,
   startEffortPreference,
   startMachinePreference,
@@ -148,6 +149,8 @@ export {
   workingDirectoryText,
 } from './workingDirectories'
 export {
+  browseStart,
+  directoryChip,
   FOLDER_LIMIT,
   isPathText,
   isUnlistedDirectory,
@@ -157,11 +160,17 @@ export {
   type PathCompletion,
   parentDirectory,
   pathCompletions,
+  pathNote,
+  pathSections,
+  pickedOnClose,
   type PwCodeDirectories,
+  type PwCodePathRow,
+  type PwCodePathSection,
   RECENT_LIMIT,
   splitTypedPath,
   type TypedPath,
   typedDirectory,
+  visibleFolders,
 } from './directories'
 export {
   type PwCodeWorktreeLines,

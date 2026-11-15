@@ -43,11 +43,12 @@ showing a toast, wording an error. Types are exported beside each.
   `useBackgroundCommands`, `requestRecap`, `runGoal`), its subagents, pull
   requests, worktree, images and pastes, and the Claude Code models, accounts
   and sign-in of its machine, and the machine's directories
-  (`useDirectories`, `usePathCompletion`). It also reads the platform's models
-  (`usePlatformModels`), the reader's allocations (`useAllocations`) and the
-  AI chat a new session is to carry on (`useChatHandoff(chatId)`), says
-  whether pw code is on for the reader (`usePwCodeEnabled`), and keeps the
-  reader's choices in their account (`usePreference`).
+  (`useDirectories`, `usePathCompletion`, `useDirectoryTree`). It also reads
+  the platform's models (`usePlatformModels`), the reader's allocations
+  (`useAllocations`) and the AI chat a new session is to carry on
+  (`useChatHandoff(chatId)`), says whether pw code is on for the reader
+  (`usePwCodeEnabled`), and keeps the reader's choices in their account
+  (`usePreference`).
 - The wire types (`PwCodeSessionDetail`, `PwCodeStreamEvent`,
   `PwCodeApprovalRequest`, ...): a session's replayed history, its event
   frames and the answers it accepts. A host that generates its API types can
@@ -236,6 +237,16 @@ showing a toast, wording an error. Types are exported beside each.
   (`splitTypedPath`, `typedDirectory`, `joinDirectory`, `parentDirectory`,
   `isPathText`, `listedText`), and the refusal of a path that is no
   directory the machine can list (`isUnlistedDirectory`).
+  `usePathCompletion` also returns each row as shown (`PwCodePathRow`:
+  whether choosing it lists its folders, and the line beside its name), the
+  rows in their headed sections (`sections`, from `pathSections`), the line
+  under them (`note`, from `pathNote`, which words a failed listing with the
+  host's `describeError`) and where browsing opens (`browseFrom`, from
+  `browseStart`). `pickedOnClose` is the directory a field closed with an
+  edited path picks, and `directoryChip` words the chip naming the directory.
+- Browsing for it: a folder tree of the machine, where it opens, its title
+  and the way up (the API's `useDirectoryTree`), and the folders it shows,
+  hidden ones only when asked for (`visibleFolders`).
 - The screen around the composer (`useStartScreen`, `PwCodeStartScreen`):
   whether the listing is still loading or never loaded (`loading`,
   `failed`), whether the composer shows or the host says no machine can
@@ -290,12 +301,12 @@ showing a toast, wording an error. Types are exported beside each.
 Each choice a client keeps for the reader, under the key and fallback every
 client uses (`startModePreference`, `startEffortPreference`,
 `startMachinePreference`, `startAccountPreference`, `lastModelPreference`,
-`chatModelPreference`, `foldedGroupsPreference`, `sessionGroupsPreference`),
-and the rules for keeping it (`useStartModePreference`,
-`useStartEffortPreference`, `useStartMachinePreference`,
-`useStartAccountPreference`, `useLastModelPreference`). Each rule takes the
-preference as a `[value, set]` pair, from `usePreference` or the host's own
-store.
+`chatModelPreference`, `foldedGroupsPreference`, `sessionGroupsPreference`,
+`showHiddenPreference`), and the rules for keeping it
+(`useStartModePreference`, `useStartEffortPreference`,
+`useStartMachinePreference`, `useStartAccountPreference`,
+`useLastModelPreference`). Each rule takes the preference as a `[value, set]`
+pair, from `usePreference` or the host's own store.
 
 ### Words
 

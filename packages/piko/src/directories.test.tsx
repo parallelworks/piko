@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { SWRConfig } from 'swr'
+import { createTranslator, IntlProvider } from 'use-intl'
+import en from '../locales/en'
 import { fakeApi } from '../test/fakeApi'
 import { createPwCodeApi } from './createPwCodeApi'
 import {
+  browseStart,
+  directoryChip,
   FOLDER_LIMIT,
   isUnlistedDirectory,
   joinDirectory,
@@ -13,11 +17,25 @@ import {
   type PwCodeDirectories,
   parentDirectory,
   pathCompletions,
+  pathNote,
+  pathSections,
+  pickedOnClose,
   RECENT_LIMIT,
   splitTypedPath,
   typedDirectory,
+  visibleFolders,
 } from './directories'
+import type { PwCodeTranslator } from './messages'
 import type { RecentDirectory } from './session'
+
+const t = createTranslator({
+  locale: 'en',
+  messages: en,
+  namespace: 'agents',
+}) as unknown as PwCodeTranslator<'agents'>
+
+const describeError = (error: unknown) =>
+  `refused: ${(error as { code?: string } | null)?.code}`
 
 const dev: PwCodeDirectories = {
   path: '/home/carol/dev',
@@ -117,6 +135,22 @@ describe('matchingFolders', () => {
   it('shows hidden folders once the name starts with a dot', () => {
     expect(names('.')).toEqual(['.cache'])
     expect(names('ca')).toEqual([])
+  })
+})
+
+describe('visibleFolders', () => {
+  it('leaves hidden folders out until they are asked for', () => {
+    const names = (showHidden: boolean) =>
+      visibleFolders(dev, showHidden).map(entry => entry.name)
+    expect(names(false)).toEqual(['conda', 'core', 'Core-docs', 'encore'])
+    expect(names(true)).toEqual([
+      '.cache',
+      'conda',
+      'core',
+      'Core-docs',
+      'encore',
+    ])
+    expect(visibleFolders({ path: '/empty', entries: null }, true)).toEqual([])
   })
 })
 
@@ -280,6 +314,192 @@ describe('pathCompletions', () => {
   })
 })
 
+describe('pathSections', () => {
+  const sections = (
+    typed: string,
+    over: Partial<Parameters<typeof pathCompletions>[0]> = {}
+  ) => {
+    const untouched = over.untouched ?? false
+    const { rows } = pathCompletions({
+      typed,
+      untouched,
+      listing: dev,
+      recents,
+      ...over,
+    })
+    return pathSections(rows, { typed, untouched }, t)
+  }
+  const outline = (typed: string, over = {}) =>
+    sections(typed, over).map(section => ({
+      label: section.label,
+      rows: section.rows.map(row => row.path),
+    }))
+
+  it('heads the folders as the directory listed below the recent directories', () => {
+    expect(outline('/home/carol/dev/', { untouched: true })).toEqual([
+      { label: undefined, rows: ['/home/carol/dev'] },
+      { label: 'Recent', rows: ['/home/carol/dev/core', '/srv/app'] },
+      {
+        label: 'In this directory',
+        rows: [
+          '/home/carol',
+          '/home/carol/dev/conda',
+          '/home/carol/dev/core',
+          '/home/carol/dev/Core-docs',
+          '/home/carol/dev/encore',
+        ],
+      },
+    ])
+  })
+
+  it('heads the folders as the home directory below recent directories found by name', () => {
+    const home = { ...dev, path: '/home/carol', entries: [{ name: 'apps' }] }
+    expect(outline('app', { listing: home })).toEqual([
+      { label: 'Recent', rows: ['/srv/app'] },
+      { label: 'In the home directory', rows: ['/home/carol/apps'] },
+    ])
+  })
+
+  it('leaves the folders unheaded with no recent directory above them', () => {
+    expect(outline('/home/carol/dev/co')).toEqual([
+      {
+        label: undefined,
+        rows: [
+          '/home/carol/dev/conda',
+          '/home/carol/dev/core',
+          '/home/carol/dev/Core-docs',
+          '/home/carol/dev/encore',
+        ],
+      },
+    ])
+    expect(outline('/home/carol/dev/zzz')).toEqual([])
+  })
+
+  it('says what choosing each row does, and where a recent one is', () => {
+    const rows = sections('/home/carol/dev/', { untouched: true }).flatMap(
+      section => section.rows
+    )
+    expect(
+      rows.map(({ kind, opens, detail }) => ({ kind, opens, detail }))
+    ).toEqual([
+      { kind: 'use', opens: false, detail: 'Use this directory' },
+      { kind: 'recent', opens: false, detail: '/home/carol/dev' },
+      { kind: 'recent', opens: false, detail: '/srv' },
+      { kind: 'up', opens: true, detail: '/home/carol' },
+      { kind: 'folder', opens: false, detail: undefined },
+      { kind: 'folder', opens: false, detail: undefined },
+      { kind: 'folder', opens: false, detail: undefined },
+      { kind: 'folder', opens: false, detail: undefined },
+    ])
+    expect(
+      sections('/scratch/run/', { listing: undefined })[0]?.rows[0]?.detail
+    ).toBe('Use this path as typed')
+  })
+})
+
+describe('pathNote', () => {
+  const note = (over: Partial<Parameters<typeof pathNote>[0]> = {}) => {
+    const typed = over.typed ?? '/home/carol/dev/'
+    const listing = 'listing' in over ? over.listing : dev
+    return pathNote(
+      {
+        typed,
+        listable: true,
+        loading: false,
+        error: undefined,
+        listing,
+        cut: false,
+        rows: pathCompletions({ typed, untouched: false, listing, recents })
+          .rows,
+        ...over,
+      },
+      t,
+      describeError
+    )
+  }
+
+  it('says when the machine cannot list its directories, whatever else holds', () => {
+    expect(note({ listable: false, loading: true })).toBe(
+      'pw code on this machine is too old to list its directories. Type a path, or update pw there.'
+    )
+  })
+
+  it('says nothing while the directory is listed, or once it lists folders', () => {
+    expect(note({ loading: true, listing: undefined })).toBeNull()
+    expect(note()).toBeNull()
+    expect(note({ listing: undefined })).toBeNull()
+  })
+
+  it('names the directory that could not be listed, and words any other failure', () => {
+    const unlisted = { code: 'agents_workspace_invalid' }
+    expect(
+      note({ typed: '/scratch/run/', listing: undefined, error: unlisted })
+    ).toBe('No directory at /scratch/run, or this account cannot read it.')
+    expect(
+      note({ listing: undefined, error: { code: 'agents_unreachable' } })
+    ).toBe('refused: agents_unreachable')
+  })
+
+  it('says when folders are left out', () => {
+    expect(note({ cut: true })).toBe(
+      'More directories than fit here. Type a name to narrow them.'
+    )
+  })
+
+  it('says why no folder is listed', () => {
+    expect(note({ typed: '/home/carol/dev/zzz' })).toBe(
+      'No directory here matches “zzz”.'
+    )
+    expect(note({ listing: { path: '/home/carol/dev', entries: [] } })).toBe(
+      'No directories in here.'
+    )
+  })
+})
+
+describe('browseStart', () => {
+  it('opens at the directory listed, else at the one typed, else at home', () => {
+    expect(browseStart('/home/carol/dev/co', dev)).toBe('/home/carol/dev')
+    expect(browseStart('/scratch/run/', undefined)).toBe('/scratch/run')
+    expect(browseStart('~/nope/', undefined)).toBe('')
+    expect(browseStart('core', undefined)).toBe('')
+  })
+})
+
+describe('pickedOnClose', () => {
+  const left = (typed: string, edited = true) => ({
+    typed,
+    home: '/home/carol',
+    edited,
+  })
+
+  it('picks the directory an edited path names', () => {
+    expect(pickedOnClose(left('/srv/app/'), '/home/carol/dev')).toBe('/srv/app')
+    expect(pickedOnClose(left('~/dev/'), '')).toBe('/home/carol/dev')
+  })
+
+  it('picks nothing unedited, already chosen, or not absolute', () => {
+    expect(pickedOnClose(left('/srv/app', false), '/home/carol/dev')).toBeNull()
+    expect(pickedOnClose(left('/home/carol/dev/'), '/home/carol/dev')).toBeNull()
+    expect(pickedOnClose(left('core'), '/home/carol/dev')).toBeNull()
+    expect(
+      pickedOnClose({ typed: '~/dev', home: undefined, edited: true }, '')
+    ).toBeNull()
+  })
+})
+
+describe('directoryChip', () => {
+  it('names the directory by its last segment, and asks for one while there is none', () => {
+    expect(directoryChip('/home/carol/dev/core', t)).toEqual({
+      text: 'core',
+      label: 'Working directory: /home/carol/dev/core',
+    })
+    expect(directoryChip('', t)).toEqual({
+      text: 'Choose a directory',
+      label: 'Choose a directory',
+    })
+  })
+})
+
 describe('isUnlistedDirectory', () => {
   it('tells a path that is no readable directory from any other failure', () => {
     expect(isUnlistedDirectory({ code: 'agents_workspace_invalid' })).toBe(true)
@@ -297,7 +517,9 @@ function wrapper({ children }: { children: ReactNode }) {
         dedupingInterval: 0,
       }}
     >
-      {children}
+      <IntlProvider locale='en' timeZone='UTC' messages={en}>
+        {children}
+      </IntlProvider>
     </SWRConfig>
   )
 }
@@ -320,6 +542,7 @@ describe('usePathCompletion', () => {
           typed,
           untouched: false,
           recents,
+          describeError,
         }),
       { wrapper, initialProps: { typed } }
     )
@@ -330,10 +553,29 @@ describe('usePathCompletion', () => {
     const { result, rerender, calls } = renderCompletion('/home/carol/dev/')
     expect(result.current.loading).toBe(true)
     expect(result.current.rows).toEqual([
-      { kind: 'use', path: '/home/carol/dev', listed: false },
+      {
+        kind: 'use',
+        path: '/home/carol/dev',
+        listed: false,
+        opens: false,
+        detail: 'Use this path as typed',
+      },
     ])
+    expect(result.current.note).toBeNull()
+    expect(result.current.browseFrom).toBe('/home/carol/dev')
     await waitFor(() => expect(result.current.listing).toEqual(dev))
     expect(result.current.loading).toBe(false)
+    expect(result.current.rows).toEqual(
+      result.current.sections.flatMap(section => section.rows)
+    )
+    expect(result.current.rows.map(row => row.kind)).toEqual([
+      'use',
+      'up',
+      'folder',
+      'folder',
+      'folder',
+      'folder',
+    ])
     rerender({ typed: '/home/carol/dev/co' })
     rerender({ typed: '/home/carol/dev/core' })
     expect(result.current.rows[0]).toMatchObject({
@@ -360,6 +602,9 @@ describe('usePathCompletion', () => {
           }
     )
     await waitFor(() => expect(result.current.cut).toBe(true))
+    expect(result.current.note).toBe(
+      'More directories than fit here. Type a name to narrow them.'
+    )
     rerender({ typed: '/data/res' })
     await waitFor(() =>
       expect(result.current.rows).toEqual([
@@ -368,11 +613,14 @@ describe('usePathCompletion', () => {
           path: '/data/zz-results',
           name: 'zz-results',
           repository: false,
+          opens: false,
+          detail: undefined,
         },
       ])
     )
     expect(calls.at(-1)?.query).toEqual({ path: '/data', filter: 'res' })
     expect(result.current.cut).toBe(false)
+    expect(result.current.note).toBeNull()
   })
 
   it('keeps the typed path on offer when the directory cannot be listed', async () => {
@@ -383,17 +631,97 @@ describe('usePathCompletion', () => {
     await waitFor(() =>
       expect(isUnlistedDirectory(result.current.error)).toBe(true)
     )
-    expect(result.current.rows).toEqual([
-      { kind: 'use', path: '/home', listed: false },
+    expect(result.current.rows.map(row => [row.kind, row.path])).toEqual([
+      ['use', '/home'],
     ])
+    expect(result.current.note).toBe(
+      'No directory at /home, or this account cannot read it.'
+    )
+    expect(result.current.browseFrom).toBe('/home')
   })
 
   it('asks nothing of a machine that cannot list its folders', () => {
     const { result, calls } = renderCompletion('core', undefined, false)
     expect(calls).toHaveLength(0)
     expect(result.current.loading).toBe(false)
-    expect(result.current.rows).toEqual([
-      { kind: 'recent', path: '/home/carol/dev/core', name: 'core' },
+    expect(result.current.sections).toEqual([
+      {
+        key: 'recent',
+        label: 'Recent',
+        rows: [
+          {
+            kind: 'recent',
+            path: '/home/carol/dev/core',
+            name: 'core',
+            opens: false,
+            detail: '/home/carol/dev',
+          },
+        ],
+      },
     ])
+    expect(result.current.note).toBe(
+      'pw code on this machine is too old to list its directories. Type a path, or update pw there.'
+    )
+  })
+})
+
+describe('useDirectoryTree', () => {
+  const machine = { id: 'm1', name: 'Workstation' }
+  const home = { path: '/home/carol', home: '/home/carol', entries: [] }
+
+  function renderTree(from: string, answer: Parameters<typeof fakeApi>[0]) {
+    const fake = fakeApi(answer)
+    const api = createPwCodeApi(fake.client)
+    return {
+      ...fake,
+      ...renderHook(() => api.useDirectoryTree(machine, from), { wrapper }),
+    }
+  }
+
+  it('opens at the directory given, asking nothing, and moves up a directory at a time', () => {
+    const { result, calls } = renderTree('/home/carol/dev', () => ({
+      body: dev,
+    }))
+    expect(calls).toHaveLength(0)
+    expect(result.current).toMatchObject({
+      root: '/home/carol/dev',
+      title: 'dev',
+      above: '/home/carol',
+      error: undefined,
+    })
+    act(() => result.current.goUp())
+    expect(result.current).toMatchObject({
+      root: '/home/carol',
+      title: 'carol',
+      above: '/home',
+    })
+    act(() => result.current.goUp())
+    act(() => result.current.goUp())
+    expect(result.current).toMatchObject({ root: '/', title: '/', above: null })
+    act(() => result.current.goUp())
+    expect(result.current.root).toBe('/')
+  })
+
+  it('opens at the home directory when given none, named for the machine until it is found', async () => {
+    const { result, calls } = renderTree('', () => ({ body: home }))
+    expect(result.current).toMatchObject({
+      root: undefined,
+      title: 'Workstation',
+      above: null,
+    })
+    await waitFor(() => expect(result.current.root).toBe('/home/carol'))
+    expect(result.current.title).toBe('carol')
+    expect(calls[0]?.query).toEqual({ path: '~' })
+  })
+
+  it('says why the home directory could not be found', async () => {
+    const { result } = renderTree('', () => ({
+      status: 422,
+      body: { code: 'agents_workspace_invalid', message: 'not readable' },
+    }))
+    await waitFor(() =>
+      expect(isUnlistedDirectory(result.current.error)).toBe(true)
+    )
+    expect(result.current.root).toBeUndefined()
   })
 })
