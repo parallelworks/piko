@@ -301,6 +301,7 @@
     "hideEarlier": "이전 에이전트 {count}개 숨기기",
     "agentName": "{type}: {description}",
     "stop": "{name} 중지",
+    "dismiss": "목록에서 {name} 제거",
     "stopThis": "중지",
     "back": "메인으로 돌아가기",
     "tokens": "{tokens} 토큰",

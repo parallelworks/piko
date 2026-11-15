@@ -668,6 +668,10 @@ func (c *daemonConn) subagentStop(ctx context.Context, id, subId string) error {
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/stop", nil, nil)
 }
 
+func (c *daemonConn) subagentDismiss(ctx context.Context, id, subId string) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/dismiss", nil, nil)
+}
+
 func (c *daemonConn) shells(ctx context.Context, id string) ([]serverapi.Shell, error) {
 	var out []serverapi.Shell
 	err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/shells", nil, &out)

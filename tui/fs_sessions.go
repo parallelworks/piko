@@ -488,6 +488,17 @@ func (m *FSModel) applySubagentEvent(msg SubagentEventMsg) {
 		if msg.Decision != nil {
 			m.applySubagentDecision(msg.ID, *msg.Decision)
 		}
+	case serverapi.EventSubagentDismissed:
+		m.applySubagentDismissed(msg.ID)
+	}
+}
+
+// applySubagentDismissed drops the row another window dismissed, unless this one is viewing it, has it at work, or
+// holds a draft that the row is the only way back to.
+func (m *FSModel) applySubagentDismissed(id string) {
+	i := slices.IndexFunc(m.sessions, func(s *agentSession) bool { return s.id == id })
+	if i > 0 && i != m.active && m.sessions[i].dismissable() && strings.TrimSpace(m.sessions[i].draft) == "" {
+		m.dismissSession(i)
 	}
 }
 

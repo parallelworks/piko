@@ -5810,6 +5810,9 @@ func TestFSStopKeyDismissesFinishedChild(t *testing.T) {
 	if len(stub.stopped) != 0 {
 		t.Errorf("dismiss wrongly called StopSubagent: %v", stub.stopped)
 	}
+	if !slices.Equal(stub.dismissed, []string{"task-1"}) {
+		t.Errorf("dismissed on the daemon = %v, want task-1, so other windows drop it too", stub.dismissed)
+	}
 	if m.switcher.focused {
 		t.Error("list still focused with only the root row left")
 	}
@@ -5848,6 +5851,32 @@ func TestFSDismissViewedChildReturnsToRoot(t *testing.T) {
 	m.stopSession(1)
 	if m.activeID() != rootSessionID || len(m.sessions) != 1 {
 		t.Fatalf("active=%q sessions=%d, want back on root with the row gone", m.activeID(), len(m.sessions))
+	}
+}
+
+// Another window's dismissal drops the row here, but not the one being viewed, one at work, or one holding a draft.
+func TestFSDismissalFromAnotherWindow(t *testing.T) {
+	m := idleChildrenFS(t, 4)
+	m.switchSession(slices.IndexFunc(m.sessions, func(s *agentSession) bool { return s.id == "task-2" }))
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-3", Description: "scout 3", Background: true})
+	m = next.(FSModel)
+	m.sessionByID["task-4"].draft = "also check go.mod before you finish"
+
+	for _, id := range []string{"task-1", "task-2", "task-3", "task-4"} {
+		next, _ = m.Update(SubagentEventMsg{Type: serverapi.EventSubagentDismissed, ID: id})
+		m = next.(FSModel)
+	}
+	if m.sessionByID["task-1"] != nil || slices.ContainsFunc(m.sessions, func(s *agentSession) bool { return s.id == "task-1" }) {
+		t.Error("the idle child another window dismissed is still listed")
+	}
+	if m.activeID() != "task-2" || m.sessionByID["task-2"] == nil {
+		t.Errorf("active=%q: the child being viewed was taken out from under the reader", m.activeID())
+	}
+	if m.sessionByID["task-3"] == nil {
+		t.Error("a running child was dropped")
+	}
+	if m.sessionByID["task-4"] == nil {
+		t.Error("a child holding an unsent draft was dropped, and the draft with it")
 	}
 }
 

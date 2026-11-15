@@ -388,6 +388,7 @@ describe('reachedByFeed', () => {
 describe('changesSubagents', () => {
   it.each([
     ['subagent_start', true],
+    ['subagent_dismissed', true],
     ['approval_resolved', true],
     ['done', true],
     ['chunk', false],

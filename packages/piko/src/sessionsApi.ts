@@ -551,6 +551,22 @@ export function sessionsApi(
     }
   }
 
+  async function dismissSubagent(
+    machine: string,
+    id: string,
+    subId: string
+  ): Promise<unknown> {
+    try {
+      const { error } = await client.POST(
+        '/api/code/machines/{machine}/sessions/{id}/subagents/{subId}/dismiss',
+        { params: { path: { machine, id, subId } } }
+      )
+      return error ?? null
+    } catch (thrown) {
+      return thrown
+    }
+  }
+
   async function stopAllSubagents(
     machine: string,
     id: string
@@ -1022,6 +1038,7 @@ export function sessionsApi(
     useSubagentDetail,
     stopSubagent,
     stopAllSubagents,
+    dismissSubagent,
     useSessionWorktree,
     leaveWorktree,
     useSessionMutations,

@@ -63,6 +63,7 @@ export const ROUTES = [
     'subagents/{subId}',
     'subagents/{subId}/direction',
     'subagents/{subId}/direction/withdraw',
+    'subagents/{subId}/dismiss',
     'subagents/{subId}/messages',
     'subagents/{subId}/stop',
     'texts',

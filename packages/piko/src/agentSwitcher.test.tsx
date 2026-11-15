@@ -178,6 +178,7 @@ describe('usePwCodeAgentLine', () => {
       stateTone: 'error',
       flagged: true,
       stoppable: false,
+      dismissLabel: 'Remove explore: Fix stop from the list',
     })
     expect(line()(agent({ id: 'a', status: 'done' }))).toMatchObject({
       state: 'done',

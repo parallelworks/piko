@@ -1525,7 +1525,14 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 		child.usage.restoreUsage(hdr, true)
 		child.SeedSessionHeader(hdr)
 		child.restoreDecisions(hdr)
-		a.registerSubagent(ctx, taskId, child, func() {}, epoch)
+		if a.registerSubagent(ctx, taskId, child, func() {}, epoch) && hdr.Dismissed {
+			a.subagentsMu.Lock()
+			if a.subagentDismissed == nil {
+				a.subagentDismissed = map[string]bool{}
+			}
+			a.subagentDismissed[taskId] = true
+			a.subagentsMu.Unlock()
+		}
 	}
 	// Restored agents are flattened for permissions; historical usage keeps its original ancestry.
 	trackers := map[string]*UsageTracker{}
@@ -1749,8 +1756,13 @@ func (a *Agent) subagentById(id string) *Agent {
 	return root.subagents[id]
 }
 
-// Subagents lists the session root's live children in spawn order.
+// Subagents lists the session root's live children in spawn order, but not those the user dismissed.
 func (a *Agent) Subagents() []serverapi.Subagent {
+	return a.subagentList(false)
+}
+
+// subagentList is Subagents, with the dismissed children too when withDismissed is set.
+func (a *Agent) subagentList(withDismissed bool) []serverapi.Subagent {
 	root := a.subagentRoot()
 	usage := root.SubagentUsage()
 	root.subagentsMu.Lock()
@@ -1758,6 +1770,9 @@ func (a *Agent) Subagents() []serverapi.Subagent {
 	ids := slices.SortedFunc(maps.Keys(root.subagents), compareTaskIds)
 	out := make([]serverapi.Subagent, 0, len(ids))
 	for _, id := range ids {
+		if !withDismissed && root.subagentDismissed[id] {
+			continue
+		}
 		child := root.subagents[id]
 		info := serverapi.Subagent{ID: id, Description: id, Color: child.agentColor, Model: child.Model(), Status: serverapi.SubagentDone}
 		if s := child.session; s != nil {
@@ -1807,11 +1822,15 @@ func endedAs(failed, interrupted bool) serverapi.SubagentStatus {
 	return serverapi.SubagentDone
 }
 
-// beginSubagentRun marks a registered child running. It is called before the run's start is announced, so a list read on that event already says so.
+// beginSubagentRun marks a registered child running, and listed again if it was dismissed. It is called before the
+// run's start is announced, so a list read on that event already says so.
 func (a *Agent) beginSubagentRun(id string) {
+	a.dismissMu.Lock()
+	defer a.dismissMu.Unlock()
 	a.subagentsMu.Lock()
-	defer a.subagentsMu.Unlock()
-	if a.subagents[id] == nil {
+	child := a.subagents[id]
+	if child == nil {
+		a.subagentsMu.Unlock()
 		return
 	}
 	run := a.subagentRuns[id]
@@ -1824,6 +1843,58 @@ func (a *Agent) beginSubagentRun(id string) {
 	}
 	run.active++
 	run.started, run.ended = time.Now(), time.Time{}
+	dismissed := a.subagentDismissed[id]
+	delete(a.subagentDismissed, id)
+	a.subagentsMu.Unlock()
+	if dismissed {
+		child.recordDismissed(false)
+	}
+}
+
+var (
+	errNoSuchSubagent  = errors.New("no such subagent")
+	errSubagentRunning = errors.New("the subagent is still running")
+)
+
+// DismissSubagent takes an idle child off the session's list. It stays registered, so a task_id follow-up or a
+// message still reaches it, and running again lists it again.
+func (a *Agent) DismissSubagent(id string) error {
+	a = a.subagentRoot()
+	a.dismissMu.Lock()
+	defer a.dismissMu.Unlock()
+	a.subagentsMu.Lock()
+	child := a.subagents[id]
+	if child == nil {
+		a.subagentsMu.Unlock()
+		return errNoSuchSubagent
+	}
+	if run := a.subagentRuns[id]; run != nil && run.active > 0 {
+		a.subagentsMu.Unlock()
+		return errSubagentRunning
+	}
+	if a.subagentDismissed == nil {
+		a.subagentDismissed = map[string]bool{}
+	}
+	a.subagentDismissed[id] = true
+	a.subagentsMu.Unlock()
+	child.recordDismissed(true)
+	return nil
+}
+
+// recordDismissed keeps the child's dismissal in its header, which a resume revives it from. A header never written
+// yet carries it to its first write.
+func (a *Agent) recordDismissed(dismissed bool) {
+	a.headerMu.Lock()
+	defer a.headerMu.Unlock()
+	if !a.headerSaved {
+		a.sessionHeaderLocked().Dismissed = dismissed
+		return
+	}
+	if a.session.Dismissed == dismissed {
+		return
+	}
+	a.session.Dismissed = dismissed
+	_ = a.saveHeaderPreservingUpdatedAtLocked()
 }
 
 // endSubagentRun records how a run ended, before its end is announced; a child cleared since has no run left to end.
@@ -1923,6 +1994,7 @@ func (a *Agent) ClearSubagents(ctx context.Context) {
 	a.subagentCancels = nil
 	a.promptedCancels = nil
 	a.subagentRuns = nil
+	a.subagentDismissed = nil
 	a.subagentsSpawned = 0
 	a.pendingResults = nil
 	a.backgroundRuns = nil

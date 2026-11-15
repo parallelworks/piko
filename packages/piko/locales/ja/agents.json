@@ -301,6 +301,7 @@
     "hideEarlier": "以前のエージェント{count}件を隠す",
     "agentName": "{type}: {description}",
     "stop": "{name} を停止",
+    "dismiss": "{name} を一覧から外す",
     "stopThis": "停止",
     "back": "メインに戻る",
     "tokens": "{tokens} トークン",

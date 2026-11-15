@@ -82,6 +82,8 @@ type Session struct {
 	Depth int `json:"depth,omitempty"`
 	// HookIsolation marks a child isolated in a worktree a WorktreeCreate hook made, which revives there as its own.
 	HookIsolation bool `json:"hook_isolation,omitempty"`
+	// Dismissed marks a child taken off the session's list of subagents; it revives off the list until it runs again.
+	Dismissed bool `json:"dismissed,omitempty"`
 	// Goal is the session's standing /goal condition. Resume restores it only
 	// while it is active or paused; an achieved or cleared one is history.
 	Goal  *SessionGoal  `json:"goal,omitempty"`

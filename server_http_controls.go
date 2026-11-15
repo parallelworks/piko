@@ -859,6 +859,22 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		return &struct{}{}, nil
 	})
 
+	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/dismiss", func(ctx context.Context, input *childStopInput) (*struct{}, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		// Outside the remote ceiling like a stop: it only takes a row off the list.
+		switch err := ls.agent.DismissSubagent(input.SubId); {
+		case errors.Is(err, errNoSuchSubagent):
+			return nil, problem.Status(http.StatusNotFound, "no such subagent")
+		case errors.Is(err, errSubagentRunning):
+			return nil, problem.Status(http.StatusConflict, "the subagent is still running")
+		}
+		ls.emit(serverapi.StreamEvent{Type: serverapi.EventSubagentDismissed, Id: input.SubId})
+		return &struct{}{}, nil
+	})
+
 	huma.Post(api, "/v1/sessions/{id}/shells/{shellId}/stop", func(ctx context.Context, input *backgroundShellInput) (*struct{}, error) {
 		ls, err := s.liveOnly(input.Id)
 		if err != nil {

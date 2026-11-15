@@ -503,6 +503,19 @@ export function usePwCodeConversation({
       showError(refusal)
     }
   }, [api, machine, sessionId, showError])
+  /** Resolves to whether the machine took the subagent off the list. */
+  const dismissSubagent = useCallback(
+    async (id: string): Promise<boolean> => {
+      const refusal = await api.dismissSubagent(machine, sessionId, id)
+      if (refusal) {
+        showError(refusal)
+        return false
+      }
+      refreshSubagents()
+      return true
+    },
+    [api, machine, sessionId, showError, refreshSubagents]
+  )
 
   // A state frame without a goal or directories has none, so the fetch's are not the fallback.
   const goal = liveState ? liveState.goal : detail?.goal
@@ -573,6 +586,7 @@ export function usePwCodeConversation({
     refreshSubagents,
     stopSubagent,
     stopAllSubagents,
+    dismissSubagent,
     mainState,
   }
 }

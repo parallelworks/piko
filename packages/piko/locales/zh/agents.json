@@ -301,6 +301,7 @@
     "hideEarlier": "隐藏 {count} 个较早的代理",
     "agentName": "{type}: {description}",
     "stop": "停止 {name}",
+    "dismiss": "从列表中移除 {name}",
     "stopThis": "停止",
     "back": "返回主对话",
     "tokens": "{tokens} 个令牌",

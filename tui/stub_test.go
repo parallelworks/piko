@@ -203,6 +203,7 @@ type stubAgent struct {
 	subModel        string
 	stopped         []string // captures StopSubagent calls
 	stopAllCount    int      // captures StopAllSubagents calls
+	dismissed       []string // captures DismissSubagent calls
 	clearedCount    int      // captures ClearSubagents calls
 	directed        []string
 	directDelivered bool
@@ -626,7 +627,11 @@ func (s *stubAgent) AutoCompactWindow() int64             { return 0 }
 func (s *stubAgent) SetAutoCompactWindow(int64)           {}
 func (s *stubAgent) StopSubagent(id string)               { s.stopped = append(s.stopped, id) }
 func (s *stubAgent) StopAllSubagents()                    { s.stopAllCount++ }
-func (s *stubAgent) ClearSubagents(context.Context)       { s.clearedCount++ }
+func (s *stubAgent) DismissSubagent(id string) error {
+	s.dismissed = append(s.dismissed, id)
+	return nil
+}
+func (s *stubAgent) ClearSubagents(context.Context) { s.clearedCount++ }
 func (s *stubAgent) DirectSubagent(_ context.Context, id, text string, _ []serverapi.PasteRef, _ []ImageAttachment) (string, bool, error) {
 	s.directed = append(s.directed, id+"|"+text)
 	return text, s.directDelivered, nil

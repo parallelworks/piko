@@ -468,6 +468,8 @@ func (m *FSModel) stopSession(idx int) {
 	s := m.sessions[idx]
 	s.abortCompaction()
 	if s.dismissable() {
+		// Dropped here whatever the daemon says: one that predates dismissal still lists it elsewhere.
+		_ = m.sessions[0].agent.DismissSubagent(s.id)
 		m.dismissSession(idx)
 		return
 	}

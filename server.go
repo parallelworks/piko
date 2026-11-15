@@ -2741,7 +2741,10 @@ func (ls *liveSession) pendingApprovalsLocked(keep func(serverapi.ApprovalReques
 // subagents lists the session's subagents with what only the session knows of each: whether it waits on an
 // approval, and whether it belongs to the turn the user's latest message started.
 func (ls *liveSession) subagents() []serverapi.Subagent {
-	subs := ls.agent.Subagents()
+	return ls.describeSubagents(ls.agent.Subagents())
+}
+
+func (ls *liveSession) describeSubagents(subs []serverapi.Subagent) []serverapi.Subagent {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 	waiting := map[string]bool{}
@@ -2772,7 +2775,8 @@ func (ls *liveSession) subagentDetail(subId string) (serverapi.SubagentDetail, b
 	}
 	reply := ls.childReplies[subId]
 	ls.mu.Unlock()
-	subs := ls.subagents()
+	// A dismissed subagent is off the list, not gone: what links to it still opens it.
+	subs := ls.describeSubagents(ls.agent.subagentList(true))
 	i := slices.IndexFunc(subs, func(sub serverapi.Subagent) bool { return sub.ID == subId })
 	if i < 0 {
 		return serverapi.SubagentDetail{}, false

@@ -131,10 +131,12 @@ export interface PwCodeAgentLine {
   stateTone: PwCodeStateTone
   /** The state needs the reader, so it is said in words beside its mark. */
   flagged: boolean
-  /** Still running, so it can be stopped. */
+  /** Still running, so it can be stopped; once it is not, it can be taken off the list instead. */
   stoppable: boolean
   /** Names the agent, for a stop button among others. */
   stopLabel: string
+  /** Names the agent, for a button among others that takes it off the list. */
+  dismissLabel: string
 }
 
 export function usePwCodeAgentLine(): (
@@ -147,6 +149,7 @@ export function usePwCodeAgentLine(): (
       const state = agentState(agent)
       const type = typeLabel(agent.agentType)
       const description = sanitizeLabel(agent.description)
+      const name = t('switcher.agentName', { type, description })
       return {
         agent,
         type,
@@ -156,9 +159,8 @@ export function usePwCodeAgentLine(): (
         stateTone: stateTone(state),
         flagged: flagged(state),
         stoppable: agent.status === 'running',
-        stopLabel: t('switcher.stop', {
-          name: t('switcher.agentName', { type, description }),
-        }),
+        stopLabel: t('switcher.stop', { name }),
+        dismissLabel: t('switcher.dismiss', { name }),
       }
     },
     [t, typeLabel]

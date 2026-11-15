@@ -301,6 +301,7 @@
     "hideEarlier": "{count, plural, one {Hide # earlier agent} other {Hide # earlier agents}}",
     "agentName": "{type}: {description}",
     "stop": "Stop {name}",
+    "dismiss": "Remove {name} from the list",
     "stopThis": "Stop",
     "back": "Back to main",
     "tokens": "{tokens} tokens",

@@ -1640,6 +1640,10 @@ func (r *ClientRunner) StopAllSubagents() {
 	_ = r.conn.subagentStopAll(r.ctx, r.currentSession())
 }
 
+func (r *ClientRunner) DismissSubagent(id string) error {
+	return r.conn.subagentDismiss(r.ctx, r.currentSession(), id)
+}
+
 func (r *ClientRunner) ClearSubagents(ctx context.Context) {
 	_ = r.conn.subagentClear(ctx, r.currentSession())
 	r.mu.Lock()

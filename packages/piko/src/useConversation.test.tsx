@@ -522,4 +522,33 @@ describe('usePwCodeConversation and its subagents', () => {
     await act(() => conversation(open).stopAllSubagents())
     expect(conversation(open).notice?.text).toBe('refused: agents_session_busy')
   })
+
+  it('takes a subagent off the list and reads the list again, saying why the machine refused', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${subagents}/task-2/dismiss`] = {
+      status: 422,
+      body: { code: 'agents_subagent_dismiss_unsupported' },
+    }
+    const open = await opened(openSession(host))
+    const lists = () =>
+      host.calls.filter(c => c.method === 'GET' && c.path === subagents).length
+    const before = lists()
+
+    let taken = false
+    await act(async () => {
+      taken = await conversation(open).dismissSubagent('task-1')
+    })
+    expect(taken).toBe(true)
+    expect(host.posts(`${subagents}/task-1/dismiss`)).toHaveLength(1)
+    await waitFor(() => expect(lists()).toBeGreaterThan(before))
+    expect(conversation(open).notice).toBeNull()
+
+    await act(async () => {
+      taken = await conversation(open).dismissSubagent('task-2')
+    })
+    expect(taken).toBe(false)
+    expect(conversation(open).notice?.text).toBe(
+      'refused: agents_subagent_dismiss_unsupported'
+    )
+  })
 })

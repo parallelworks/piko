@@ -60,12 +60,13 @@ function isHeartbeat(data: unknown): boolean {
   }
 }
 
-/** Frames after which the list of subagents may read differently: one started
- *  or ended, one asked for or got an approval, or a turn began or closed. */
+/** Frames after which the list of subagents may read differently: one started,
+ *  ended or was dismissed, one asked for or got an approval, or a turn began or closed. */
 export function changesSubagents(ev: StreamEvent): boolean {
   return (
     ev.type === 'subagent_start' ||
     ev.type === 'subagent_end' ||
+    ev.type === 'subagent_dismissed' ||
     ev.type === 'approval_request' ||
     ev.type === 'approval_resolved' ||
     ev.type === 'user_message' ||

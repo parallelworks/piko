@@ -218,6 +218,8 @@ type AgentRunner interface {
 	StopSubagent(id string)
 	// StopAllSubagents cancels every child subagent's in-flight turn.
 	StopAllSubagents()
+	// DismissSubagent takes an idle child off the session's list for every window; running again lists it again.
+	DismissSubagent(id string) error
 	DirectSubagent(ctx context.Context, id, text string, pastes []serverapi.PasteRef, images []ImageAttachment) (noteID string, delivered bool, err error)
 	// Steer delivers a message into this session's running turn, injected at
 	// the next model-call boundary, and returns the id naming it. Reports false

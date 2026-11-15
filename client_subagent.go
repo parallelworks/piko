@@ -316,4 +316,5 @@ func (c *childRunner) SendNow(ctx context.Context) error {
 
 func (c *childRunner) StopSubagent(id string)             { c.root.StopSubagent(id) }
 func (c *childRunner) StopAllSubagents()                  { c.root.StopAllSubagents() }
+func (c *childRunner) DismissSubagent(id string) error    { return c.root.DismissSubagent(id) }
 func (c *childRunner) ClearSubagents(ctx context.Context) { c.root.ClearSubagents(ctx) }

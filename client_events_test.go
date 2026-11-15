@@ -185,6 +185,20 @@ func TestChildTurnFromAnotherClientIsNotAdopted(t *testing.T) {
 	}
 }
 
+// Another window's dismissal reaches the TUI with the subagent it names, outside any turn.
+func TestSubagentDismissalReachesTheTUI(t *testing.T) {
+	p, r := newTestPump(t)
+	p.dispatch(serverapi.StreamEvent{Seq: 1, Type: serverapi.EventSubagentDismissed, Id: "task-1"})
+	select {
+	case msg := <-r.UIEvents():
+		if got, ok := msg.(tui.SubagentEventMsg); !ok || got.Type != serverapi.EventSubagentDismissed || got.ID != "task-1" {
+			t.Fatalf("the dismissal reached the UI as %#v", msg)
+		}
+	default:
+		t.Fatal("the dismissal never reached the UI")
+	}
+}
+
 // A turn's recorded notice streams with the turn and a session's warning apart from it; both drop the cached history.
 func TestRecordedNoticesReachTheWindowWhereTheSessionFiledThem(t *testing.T) {
 	p, r := newTestPump(t)

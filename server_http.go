@@ -331,6 +331,7 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		ArchiveAfterTurn:        true,
 		SessionGroups:           true,
 		Directories:             true,
+		SubagentDismiss:         true,
 	}
 }
 
