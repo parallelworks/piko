@@ -2,8 +2,10 @@ package code
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net"
@@ -1413,6 +1415,15 @@ var wsUpgrader = websocket.Upgrader{
 	CheckOrigin: func(*http.Request) bool { return true },
 }
 
+// feedUpgrader upgrades a session's event feed, and takes a reader's offer to compress it: a
+// reader back after a gap is sent hundreds of kilobytes of what it missed.
+var feedUpgrader = websocket.Upgrader{
+	ReadBufferSize:    wsUpgrader.ReadBufferSize,
+	WriteBufferSize:   wsUpgrader.WriteBufferSize,
+	CheckOrigin:       wsUpgrader.CheckOrigin,
+	EnableCompression: true,
+}
+
 // writeStatusError renders an error on a plain http.ResponseWriter with the
 // status mapSessionErr assigns, so the websocket route classifies (and
 // sanitizes) errors exactly like the huma handlers.
@@ -1453,7 +1464,7 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	conn, err := wsUpgrader.Upgrade(w, r, nil)
+	conn, err := feedUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
@@ -1506,7 +1517,13 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 		if conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout)) != nil {
 			return false
 		}
-		return conn.WriteJSON(ev) == nil
+		data, err := json.Marshal(ev)
+		if err != nil {
+			return false
+		}
+		// Only for a reader that asked: the platform, whose link to this machine may be slow.
+		conn.EnableWriteCompression(len(data) >= serverapi.FeedCompressFrom)
+		return conn.WriteMessage(websocket.TextMessage, data) == nil
 	}
 	// A session another live process holds can produce nothing on this feed
 	// until that holder exits and something adopts it here, so the parked
@@ -1551,7 +1568,13 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer close(disconnected)
 		for {
-			if _, _, err := conn.ReadMessage(); err != nil {
+			// Never read into memory: a reader that asked for compression may send a frame
+			// that inflates to a thousand times the limit on what it sends.
+			_, frame, err := conn.NextReader()
+			if err != nil {
+				return
+			}
+			if _, err := io.Copy(io.Discard, io.LimitReader(frame, wsReadLimit)); err != nil {
 				return
 			}
 		}
