@@ -1513,7 +1513,8 @@ type turnPrompt struct {
 	scheduleID string
 	wake       bool // the daemon started the turn to deliver background results
 	// label names a prompt expanded before its turn, carried with it so no other queued turn takes it.
-	label turnLabel
+	label      turnLabel
+	unattended bool
 }
 
 func newTurnId() string {
@@ -2020,7 +2021,7 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 		ls.emit(ev)
 	}
 	text, records := ls.agent.expandTurnPastes(p.value(ctx), pastes)
-	ch := ls.beginTurnStream(withTurnLabel(ctx, p.label), text, records, p.images)
+	ch := ls.beginTurnStream(withUnattendedTurn(withTurnLabel(ctx, p.label), p.unattended), text, records, p.images)
 	if ch == nil {
 		settle()
 		// A goal turn cancelled before the agent ran still owes its loop the

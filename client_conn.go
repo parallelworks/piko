@@ -303,7 +303,12 @@ func (c *daemonConn) sendMessage(ctx context.Context, id string, req serverapi.M
 	if req.TerminalEnv == nil {
 		req.TerminalEnv = c.terminalReport(ctx)
 	}
-	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/messages", req, &out); err != nil {
+	var header http.Header
+	if req.Unattended {
+		header = http.Header{}
+		header.Set(serverapi.UnattendedHeader, "true")
+	}
+	if err := c.callWithHeader(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/messages", header, req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

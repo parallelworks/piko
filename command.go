@@ -911,7 +911,7 @@ func runOneShot(ctx context.Context, conn *daemonConn, spec sessionSpec) error {
 
 	turnId := ""
 	if prompt != "" || !goalStanding {
-		resp, err := conn.sendMessage(ctx, id, serverapi.MessageRequest{Text: prompt})
+		resp, err := conn.sendMessage(ctx, id, serverapi.MessageRequest{Text: prompt, Unattended: true})
 		if err != nil {
 			return err
 		}

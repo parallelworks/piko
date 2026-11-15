@@ -83,10 +83,7 @@ func TestClaudeUsageLimitUsesTheQueuedAccount(t *testing.T) {
 							return stub(ctx, at, keepWaiting)
 						}
 					}
-					reset := 30 * time.Hour
-					if duringWait {
-						reset = 3 * time.Hour
-					}
+					reset := 6 * 24 * time.Hour
 					events := ""
 					if accepted {
 						events = `{"type":"assistant","message":{"id":"before-limit","content":[{"type":"text","text":"accepted answer marker"}]}},`
@@ -173,14 +170,16 @@ func TestClaudeTurnWaitsOutAUsageLimit(t *testing.T) {
 		overage    bool
 		maxRetries int
 		reselect   bool
+		unattended bool
 		waits      bool
 	}{
 		{name: "resets within a day", resets: 3 * time.Hour, waits: true},
 		{name: "reselecting the same account keeps waiting", resets: 3 * time.Hour, reselect: true, waits: true},
-		{name: "resets past the longest wait", resets: 30 * time.Hour},
+		{name: "weekly limit resets days later", resets: 6 * 24 * time.Hour, waits: true},
 		{name: "extra usage serves the requests", resets: 3 * time.Hour, overage: true},
 		{name: "already reset", resets: -time.Hour},
 		{name: "caller caps its retries", resets: 3 * time.Hour, maxRetries: 1},
+		{name: "unattended turn", resets: 3 * time.Hour, unattended: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			a, _ := claudeCompletionAgent(t)
@@ -209,7 +208,7 @@ func TestClaudeTurnWaitsOutAUsageLimit(t *testing.T) {
 			exchanges := filepath.Join(t.TempDir(), "exchanges.jsonl")
 			t.Setenv("PW_CLAUDE_EXCHANGE_LOG", exchanges)
 
-			_, err := a.RunTurn(t.Context(), "keep working")
+			_, err := a.RunTurn(withUnattendedTurn(t.Context(), test.unattended), "keep working")
 			data, readErr := os.ReadFile(exchanges)
 			require.NoError(t, readErr)
 			if !test.waits {

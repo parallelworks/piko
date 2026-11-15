@@ -391,8 +391,8 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 			userMessage, forceRebuild = nil, true
 			continue
 		}
-		// As natively, a caller that caps its retries fails at a usage limit rather than waiting it out.
-		if limited, ok := errors.AsType[*claudeUsageLimitError](err); ok && ctx.Err() == nil && a.maxRetries == 0 {
+		// As natively, a caller that caps its retries fails at a usage limit rather than waiting it out, as does an unattended turn.
+		if limited, ok := errors.AsType[*claudeUsageLimitError](err); ok && ctx.Err() == nil && a.maxRetries == 0 && !unattendedTurn(ctx) {
 			switched, modelSwitched := false, false
 			keepWaiting := func() bool {
 				a.applyHeldAtUsageLimit()
@@ -401,12 +401,12 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 				return !switched
 			}
 			keepWaiting()
-			wait := time.Until(limited.resetsAt)
-			// Claude does not retry a spent window itself, so even a short wait is waited out here.
-			if switched || wait <= maxUsageLimitWait && limitWaits < maxUsageLimitWaits {
+			// Claude does not retry a spent window itself, so even a short wait is waited out here. Unlike a
+			// platform limit, a weekly one days off is too; the turn continues on an account picked during the wait.
+			if switched || limitWaits < maxUsageLimitWaits {
 				if !switched {
 					limitWaits++
-					if waitErr := waitOutUsageLimit(ctx, emit, limited.err, limited.resetsAt, wait, keepWaiting); waitErr != nil {
+					if waitErr := waitOutUsageLimit(ctx, emit, limited.err, limited.resetsAt, time.Until(limited.resetsAt), keepWaiting); waitErr != nil {
 						return output.String(), waitErr
 					}
 				}

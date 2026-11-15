@@ -1619,8 +1619,10 @@ type streamRetryState struct {
 	limitWaits int
 	// limit overrides maxStreamRetries when set, and a caller that sets it
 	// fails at a usage limit rather than waiting it out.
-	limit    int
-	onResult func(StreamResult)
+	limit int
+	// failAtLimit fails at a usage limit too, for an unattended turn.
+	failAtLimit bool
+	onResult    func(StreamResult)
 	// moved, polled through a usage-limit wait, reports that the turn now runs
 	// on another model, which ends the wait with errMovedAtUsageLimit.
 	moved func() bool
@@ -1689,7 +1691,7 @@ var waitForUsageLimit = sleepUntil
 // waitsOutUsageLimit reports whether a provider's requested wait is a usage
 // limit, longer than any retry waits, that this retry state sleeps through.
 func waitsOutUsageLimit(wait time.Duration, state *streamRetryState) bool {
-	return wait > maxProviderRetryAfter && wait <= maxUsageLimitWait && state.limit == 0 && state.limitWaits < maxUsageLimitWaits
+	return wait > maxProviderRetryAfter && wait <= maxUsageLimitWait && state.limit == 0 && !state.failAtLimit && state.limitWaits < maxUsageLimitWaits
 }
 
 func isContextError(err error) bool {
@@ -1875,11 +1877,17 @@ func waitOutUsageLimit(ctx context.Context, emit turnEmitter, cause error, resum
 	})
 }
 
-// formatLimitWait rounds a long wait to minutes: "45m", "1h", "1h20m".
+// formatLimitWait rounds a long wait to minutes, or past a day to hours: "45m", "1h", "1h20m", "6d2h".
 func formatLimitWait(d time.Duration) string {
 	d = max(time.Minute, d.Round(time.Minute))
 	hours, minutes := int(d/time.Hour), int(d%time.Hour/time.Minute)
 	switch {
+	case hours >= 24:
+		hours = int(d.Round(time.Hour) / time.Hour)
+		if hours%24 == 0 {
+			return fmt.Sprintf("%dd", hours/24)
+		}
+		return fmt.Sprintf("%dd%dh", hours/24, hours%24)
 	case hours == 0:
 		return fmt.Sprintf("%dm", minutes)
 	case minutes == 0:
@@ -2038,6 +2046,21 @@ type resumedTurnKey struct{}
 func resumedTurn(ctx context.Context) bool {
 	resumed, _ := ctx.Value(resumedTurnKey{}).(bool)
 	return resumed
+}
+
+type unattendedTurnKey struct{}
+
+// withUnattendedTurn marks a turn nobody is there to switch accounts or models for, as a -p run's, which fails at a usage limit rather than waiting it out.
+func withUnattendedTurn(ctx context.Context, unattended bool) context.Context {
+	if !unattended {
+		return ctx
+	}
+	return context.WithValue(ctx, unattendedTurnKey{}, true)
+}
+
+func unattendedTurn(ctx context.Context) bool {
+	unattended, _ := ctx.Value(unattendedTurnKey{}).(bool)
+	return unattended
 }
 
 const switchedModelReminder = "PW switched models after a usage limit. Continue the existing task."
@@ -2227,7 +2250,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 		effort := a.requestEffort()
 		requestModel := a.Model()
 		recorder := a.usageRecorder(ctx, "conversation")
-		retryState := streamRetryState{limit: a.maxRetries, onResult: func(result StreamResult) {
+		retryState := streamRetryState{limit: a.maxRetries, failAtLimit: unattendedTurn(ctx), onResult: func(result StreamResult) {
 			recorder.record(requestModel, result, outgoing, toolDefs)
 		}}
 		if a.parentRoot == nil {

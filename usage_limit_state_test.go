@@ -11,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/internal/testwait"
+	"github.com/stretchr/testify/require"
 )
 
 func newUsageLimitTestSession(t *testing.T) *liveSession {
@@ -186,6 +188,73 @@ func TestHostedUsageLimitWaitSendsItsReset(t *testing.T) {
 	}
 	if after.WaitingForUsageLimit || after.UsageLimitResumeAt != nil {
 		t.Fatalf("after the turn the detail still waits until %v", after.UsageLimitResumeAt)
+	}
+}
+
+// A -p run's message fails at a usage limit, with nobody there to switch accounts or models; only a local client can ask for that.
+func TestUnattendedMessageFailsAtAUsageLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		unattended bool
+		remoteUser string
+		waits      bool
+	}{
+		{name: "-p run", unattended: true},
+		{name: "attended", waits: true},
+		{name: "remote", unattended: true, remoteUser: "someone@example.com", waits: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var limited atomic.Bool
+			limited.Store(true)
+			model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/chat/completions") && limited.Load() {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = w.Write(codexUsageLimit.Body)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n")
+			}))
+			t.Cleanup(model.Close)
+			rig := newClientTestRigWithModel(t, model.URL)
+			conn := newDaemonConn(rig.dial)
+			detail, err := conn.createSession(t.Context(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "o:p/m", PermissionMode: permissions.DefaultRemoteCeiling.String(), RemoteControl: new(true)})
+			require.NoError(t, err)
+			ls := rig.server.get(detail.Id)
+			skipModelMetadata(ls.agent)
+			suppressAutoName(ls.agent)
+			waits := stubUsageLimitWait(t)
+			stub := waitForUsageLimit
+			waitForUsageLimit = func(ctx context.Context, at time.Time, keepWaiting func() bool) error {
+				limited.Store(false)
+				return stub(ctx, at, keepWaiting)
+			}
+
+			message := serverapi.MessageRequest{Text: "summarize the build log", Unattended: tc.unattended}
+			if tc.remoteUser == "" {
+				_, err = conn.sendMessage(t.Context(), detail.Id, message)
+			} else {
+				header := http.Header{}
+				header.Set(serverapi.UnattendedHeader, "true")
+				header.Set("X-PW-User", tc.remoteUser)
+				err = conn.callWithHeader(t.Context(), http.MethodPost, "/v1/sessions/"+detail.Id+"/messages", header, message, nil)
+			}
+			require.NoError(t, err)
+			testwait.Within(t, 10*time.Second, "the turn to end", func() bool {
+				ls.mu.Lock()
+				defer ls.mu.Unlock()
+				return !ls.turnActive
+			})
+
+			if tc.waits {
+				require.Len(t, waits.at, 1, "the turn did not wait out the limit")
+				require.Empty(t, ls.failure())
+			} else {
+				require.Empty(t, waits.at, "the unattended turn waited out the limit")
+				require.Contains(t, ls.failure(), "usage limit")
+			}
+		})
 	}
 }
 

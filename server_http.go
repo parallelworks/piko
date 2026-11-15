@@ -511,6 +511,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/messages", func(ctx context.Context, input *messageInput) (*messageOutput, error) {
+		input.Body.Unattended = input.Unattended && input.RemoteUser == ""
 		out, err := s.sendMessage(ctx, input.Id, input.Body, input.RemoteUser != "")
 		if err != nil {
 			return nil, mapSessionErr(err)
@@ -938,6 +939,7 @@ type sessionImageOutput struct {
 type messageInput struct {
 	Id         string `path:"id"`
 	RemoteUser string `header:"X-PW-User"`
+	Unattended bool   `header:"X-PW-Unattended"`
 	Body       serverapi.MessageRequest
 }
 type messageOutput struct {
@@ -1010,6 +1012,7 @@ func (s *appServer) sendMessage(ctx context.Context, id string, msg serverapi.Me
 			return serverapi.MessageResponse{}, err
 		}
 		prompt.turnId = newTurnId()
+		prompt.unattended = msg.Unattended
 		queued, err := ls.submit(prompt)
 		if errors.Is(err, errSessionClosed) && attempt == 0 {
 			continue

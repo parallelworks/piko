@@ -506,6 +506,7 @@ func TestCollectStreamWithRetryStopsAtAUsageLimitItCannotWaitOut(t *testing.T) {
 		{name: "longer than a day", err: rateLimited(48 * 3600)},
 		{name: "caller caps its retries", err: rateLimited(3600), state: streamRetryState{limit: 1}},
 		{name: "waited out too often", err: rateLimited(3600), state: streamRetryState{limitWaits: maxUsageLimitWaits}},
+		{name: "unattended turn", err: rateLimited(3600), state: streamRetryState{failAtLimit: true}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -555,6 +556,8 @@ func TestFormatLimitWait(t *testing.T) {
 	assert.Equal(t, "45m", formatLimitWait(45*time.Minute))
 	assert.Equal(t, "1h", formatLimitWait(time.Hour+20*time.Second))
 	assert.Equal(t, "1h20m", formatLimitWait(80*time.Minute))
+	assert.Equal(t, "1d", formatLimitWait(24*time.Hour+10*time.Minute))
+	assert.Equal(t, "6d3h", formatLimitWait(6*24*time.Hour+2*time.Hour+40*time.Minute))
 }
 
 func TestCollectStreamWithRetryDoesNotRetryNonTransientError(t *testing.T) {
