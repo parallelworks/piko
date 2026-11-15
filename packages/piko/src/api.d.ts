@@ -1158,6 +1158,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/machines/{machine}/sessions/{id}/transcript": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a pw code session transcript, its end first
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Returns the session as get-agent-session does, with its history in two parts: tail holds the session and the end of its history, and older the history before it. The tail is written first, so a reader on a slow connection can show where the conversation stands while the rest arrives.
+         */
+        get: operations["get-agent-session-transcript"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/sessions/{id}/worktree": {
         parameters: {
             query?: never;
@@ -1725,6 +1747,12 @@ export interface components {
         AgentSubagents: {
             /** @description The session's subagents in the order they started. Their status is empty when the machine's pw code is too old to say how its subagents stand. */
             subagents: components["schemas"]["Subagent"][] | null;
+        };
+        AgentTranscript: {
+            /** @description The history before the tail's, oldest first. The whole history is older followed by tail.history. */
+            older: components["schemas"]["HistoryItem"][] | null;
+            /** @description The session, with the end of its history: what a reader sees first. */
+            tail: components["schemas"]["AgentSessionDetail"];
         };
         AgentWorktreeLeft: {
             /**
@@ -4580,6 +4608,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentPasteSaved"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-agent-session-transcript": {
+        parameters: {
+            query?: {
+                /** @description Set to refs, each image in the history that has a ref comes with empty data: its preview is read from the session's image route with preview=true. */
+                previews?: "refs";
+                /** @description About how many history items the tail holds. It is longer when no item that near the end starts cleanly: a tool result is never parted from its call. */
+                tail?: number;
+            };
+            header?: {
+                /** @description The ETag of a transcript you hold. While the session has not changed, the answer is 304 with no body, and its machine does not send the transcript again. */
+                "If-None-Match"?: string;
+            };
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentTranscript"];
                 };
             };
             /** @description Error */

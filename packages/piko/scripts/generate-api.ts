@@ -66,6 +66,7 @@ export const ROUTES = [
     'subagents/{subId}/messages',
     'subagents/{subId}/stop',
     'texts',
+    'transcript',
     'worktree',
     'worktree/leave',
   ].map(route => `${session}/${route}`),

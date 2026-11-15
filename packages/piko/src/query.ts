@@ -96,7 +96,13 @@ export function createQuery(client: PwCodeClient) {
     path: P,
     init: ReadInit<P> | null,
     config?: SWRConfiguration<ReadData<P>, PwCodeApiError>,
-    giveUpWhenLeft = false
+    giveUpWhenLeft = false,
+    /** Reads the key some other way than a GET of `path`; `name` is the key,
+     *  serialized. It throws what the client answered with. */
+    readWith?: (
+      name: string,
+      signal: AbortSignal | undefined
+    ) => Promise<ReadData<P>>
   ): SWRResponse<ReadData<P>, PwCodeApiError> {
     const key = useMemo<ReadKey | null>(
       () => (init !== null ? [QUERY_KEY_PREFIX, path, init] : null),
@@ -108,7 +114,11 @@ export function createQuery(client: PwCodeClient) {
     const fetcher = useCallback(
       (read: ReadKey) => {
         const [, route, options] = read
+        const name = unstable_serialize(read)
         const get = async (signal?: AbortSignal) => {
+          if (readWith) {
+            return readWith(name, signal)
+          }
           const { data, error } = await reader.GET(
             route,
             signal ? { ...(options as object), signal } : options
@@ -118,9 +128,9 @@ export function createQuery(client: PwCodeClient) {
           }
           return data as ReadData<P>
         }
-        return giveUpWhenLeft ? leaving(unstable_serialize(read), get) : get()
+        return giveUpWhenLeft ? leaving(name, get) : get()
       },
-      [giveUpWhenLeft, leaving]
+      [giveUpWhenLeft, leaving, readWith]
     )
     const shared = useSWRConfig()
     const retry = config?.shouldRetryOnError ?? shared.shouldRetryOnError

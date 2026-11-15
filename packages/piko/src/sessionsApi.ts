@@ -4,14 +4,22 @@ import type {
   MessagePaste,
 } from '@parallelworks/ui/ai/headless'
 import { DateTime } from 'luxon'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { KeyedMutator } from 'swr'
-import type {
-  PwCodeApiError,
-  PwCodeClient,
-  PwCodeQuery,
-  PwCodeResult,
-  Schemas,
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
+import { type KeyedMutator, unstable_serialize } from 'swr'
+import {
+  type PwCodeApiError,
+  type PwCodeClient,
+  type PwCodeQuery,
+  type PwCodeResult,
+  QUERY_KEY_PREFIX,
+  type Schemas,
 } from './apiClient'
 import { bytesToBase64 } from './base64'
 import { PREVIEWS_BY_REF } from './images'
@@ -20,6 +28,7 @@ import { machinesById } from './machine'
 import { labeledPullRequests } from './pullRequestList'
 import { isSession, triageSessions } from './session'
 import { approvalAnswerBody } from './transcript'
+import { createTranscriptReads } from './transcriptRead'
 
 type Session = Schemas['AgentSession']
 type SessionDetail = Schemas['AgentSessionDetail']
@@ -46,6 +55,8 @@ export function cachedCopyCurrent(
     listed.updatedAt === cached.updatedAt
   )
 }
+
+const SESSION_DETAIL = '/api/code/machines/{machine}/sessions/{id}'
 
 const SESSION_DETAIL_READ = {
   revalidateIfStale: false,
@@ -246,13 +257,24 @@ export interface PwCodeSessionOptions {
    *  and the preview is loaded from there when it is drawn: previews are most
    *  of what a transcript with pictures weighs. */
   previewsByRef?: boolean | undefined
+  /** Whether the host's `fetch` hands over a response's body as it arrives
+   *  (`response.body`), as a browser's does. Set, a session's transcript is
+   *  read end first, and the end of the conversation is drawn while the rest
+   *  arrives: over a slow connection the transcript is most of the wait. A
+   *  host without it, such as React Native's own fetch, reads the session
+   *  whole. */
+  transcriptEndFirst?: boolean | undefined
 }
 
 export function sessionsApi(
   client: PwCodeClient,
-  { previewsByRef = false }: PwCodeSessionOptions = {}
+  {
+    previewsByRef = false,
+    transcriptEndFirst = false,
+  }: PwCodeSessionOptions = {}
 ) {
   const useQuery = createQuery(client)
+  const transcripts = createTranscriptReads(client, previewsByRef)
 
   /** Every session on every machine the reader can reach, with each machine's reachability. */
   function useSessions(): PwCodeQuery<SessionsResponse> {
@@ -291,31 +313,57 @@ export function sessionsApi(
     listed: Session | undefined
   ): {
     data: SessionDetail | undefined
+    /** The session with only the end of its history, while the rest of the
+     *  transcript is still arriving and there is nothing else to show. */
+    preview: SessionDetail | undefined
     error: PwCodeApiError | undefined
     isLoading: boolean
     mutate: KeyedMutator<SessionDetail>
     fresh: boolean
   } {
-    const { data, error, isLoading, isValidating, mutate } = useQuery(
-      '/api/code/machines/{machine}/sessions/{id}',
-      {
+    const init = useMemo(() => {
+      const query: { previews: typeof PREVIEWS_BY_REF } = {
+        previews: PREVIEWS_BY_REF,
+      }
+      return {
         params: {
           path: { machine, id },
-          ...(previewsByRef ? { query: { previews: PREVIEWS_BY_REF } } : {}),
+          ...(previewsByRef ? { query } : {}),
         },
-      },
+      }
+    }, [machine, id])
+    const read = useCallback(
+      (name: string, signal: AbortSignal | undefined) =>
+        transcripts.read(machine, id, name, signal),
+      [machine, id]
+    )
+    const { data, error, isLoading, isValidating, mutate } = useQuery(
+      SESSION_DETAIL,
+      init,
       SESSION_DETAIL_READ,
       // A transcript is the largest thing the page reads, and a reader who
       // clicks through sessions is waiting for the last one.
-      true
+      true,
+      transcriptEndFirst ? read : undefined
+    )
+    const name = useMemo(
+      () => unstable_serialize([QUERY_KEY_PREFIX, SESSION_DETAIL, init]),
+      [init]
+    )
+    const tail = useSyncExternalStore(
+      transcripts.subscribe,
+      () => transcripts.tail(name),
+      () => undefined
     )
     const [current] = useState(
       () => data !== undefined && cachedCopyCurrent(listed, data)
     )
     const answered = useReadThisVisit(data, isValidating, mutate)
     const hidden = !current && !answered
+    const shown = hidden ? undefined : data
     return {
-      data: hidden ? undefined : data,
+      data: shown,
+      preview: shown === undefined ? tail : undefined,
       error,
       isLoading: isLoading || hidden,
       mutate,

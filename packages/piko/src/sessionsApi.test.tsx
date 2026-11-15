@@ -312,7 +312,10 @@ describe('calls', () => {
 
 describe('useSessionDetail', () => {
   const detail = { ...session({ id: 's1' }), history: [] }
-  async function read(options?: { previewsByRef: boolean }) {
+  async function read(options?: {
+    previewsByRef: boolean
+    transcriptEndFirst?: boolean
+  }) {
     const { client, calls } = fakeApi(() => ({ body: detail }))
     const api = createPwCodeApi(client, options)
     const hook = renderHook(() => api.useSessionDetail('m1', 's1', undefined), {
@@ -331,6 +334,19 @@ describe('useSessionDetail', () => {
 
   it('reads the transcript with its previews for any other host', async () => {
     expect(await read()).toEqual([['/api/code/machines/m1/sessions/s1', {}]])
+  })
+
+  // Over a slow connection the transcript is most of the wait, and a host whose
+  // fetch hands over a body as it arrives can draw its end first.
+  it('reads the transcript end first for a host whose fetch streams', async () => {
+    expect(
+      await read({ previewsByRef: true, transcriptEndFirst: true })
+    ).toEqual([
+      [
+        '/api/code/machines/m1/sessions/s1/transcript',
+        { previews: 'refs', tail: '200' },
+      ],
+    ])
   })
 })
 

@@ -3,7 +3,7 @@ import type {
   ChatMessage,
   MessagePaste,
 } from '@parallelworks/ui/ai/headless'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyedMutator } from 'swr'
 import type { PwCodeResult, Schemas } from './apiClient'
 import { steerMayHaveLanded } from './command'
@@ -21,6 +21,7 @@ import { changesSubagents } from './sessionEvents'
 import { pasteRefs, patchSessionNames } from './sessionsApi'
 import {
   type GoalNotice,
+  initialTranscript,
   pendingApprovals,
   pendingMessages,
   type StreamEffect,
@@ -124,6 +125,52 @@ function mainTurnAfter(ev: StreamEvent): boolean | null | undefined {
   return undefined
 }
 
+/** The end of a conversation, drawn while the rest of its transcript is still
+ *  arriving: nothing is live until the whole of it has. It stays until the
+ *  whole is drawn in its place, a render after it arrives. */
+function useConversationEnd(
+  transcript: TranscriptState | null,
+  preview: SessionDetail | undefined,
+  {
+    goalNotice,
+    ...notices
+  }: Omit<
+    NonNullable<Parameters<typeof initialTranscript>[1]>,
+    'goalNotice'
+  > & {
+    goalNotice: GoalNotice | undefined
+  }
+): ReturnType<typeof transcriptMessages> | null {
+  const [held, setHeld] = useState(preview)
+  if (preview && preview !== held) {
+    setHeld(preview)
+  }
+  const end = transcript ? undefined : (preview ?? held)
+  const { compactionNotice, recapNotice, words, imageUrl } = notices
+  return useMemo(() => {
+    if (!end) {
+      return null
+    }
+    // Nothing in it can be answered yet, so what waits on the reader is left
+    // to the whole conversation: an answer given here would settle nothing
+    // on the page, and could be given twice.
+    const state = initialTranscript(
+      { ...end, approvals: [] },
+      {
+        ...(goalNotice ? { goalNotice } : {}),
+        compactionNotice,
+        recapNotice,
+        words,
+        imageUrl,
+      }
+    )
+    const messages = state.streaming
+      ? [...state.messages, state.streaming]
+      : state.messages
+    return { messages, queued: [], all: messages }
+  }, [end, goalNotice, compactionNotice, recapNotice, words, imageUrl])
+}
+
 /** An open session's conversation: its live transcript, sends routed to the
  *  machine, approvals, the notice above the composer, and its subagents. The
  *  host reads the listing and the session (`api.useSessions`,
@@ -150,7 +197,11 @@ export function usePwCodeConversation({
     mutate: KeyedMutator<SessionsResponse>
   }
   /** The session, as `api.useSessionDetail` reads it. */
-  detail: { data: SessionDetail | undefined; mutate: () => Promise<unknown> }
+  detail: {
+    data: SessionDetail | undefined
+    preview?: SessionDetail | undefined
+    mutate: () => Promise<unknown>
+  }
   /** Words a refusal or failure for the reader. */
   describeError: (error: unknown) => string
   /** Tells the reader something in passing, such as in a toast. */
@@ -163,7 +214,7 @@ export function usePwCodeConversation({
 }) {
   const t = usePwCodeTranslations('agents')
   const { data: list, mutate: mutateSessions } = sessions
-  const { data: detail, mutate } = read
+  const { data: detail, mutate, preview } = read
   const listed = list?.sessions?.find(s => isSession(s, machine, sessionId))
   // The listed row first: the detail is not revalidated, so it would keep a
   // name or archive the listing has since changed.
@@ -460,6 +511,14 @@ export function usePwCodeConversation({
       ? 'running'
       : 'idle'
 
+  const early = useConversationEnd(transcript, preview, {
+    goalNotice,
+    compactionNotice,
+    recapNotice,
+    words,
+    imageUrl,
+  })
+
   return {
     /** The session as the listing has it, or as its fetch does until then. */
     session,
@@ -471,7 +530,9 @@ export function usePwCodeConversation({
     allowedDirs,
     refetch: mutate,
     transcript,
-    ...transcriptMessages(transcript),
+    ...(early ?? transcriptMessages(transcript)),
+    /** Only the end of the conversation is drawn: the rest of its transcript is still arriving. */
+    endOnly: early !== null,
     sending,
     /** Hands each frame of the session's feed to the transcript and the subagent views. */
     onEvent,

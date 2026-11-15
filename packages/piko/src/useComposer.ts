@@ -377,7 +377,9 @@ export function usePwCodeComposer({
     },
     composer: {
       ...state,
-      disabled: sending || !!images?.taking || state.locked,
+      // The end of a conversation still arriving is drawn, but nothing is live yet.
+      disabled:
+        sending || !!images?.taking || state.locked || conversation.endOnly,
     },
     /** The composer's `recall`: ↑ in it, or Edit under the queue, takes back what waits. */
     recall: {

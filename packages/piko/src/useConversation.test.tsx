@@ -46,6 +46,87 @@ describe('transcriptMessages', () => {
 })
 
 describe('usePwCodeConversation', () => {
+  // Over a slow connection the transcript is most of the wait, and where the
+  // conversation stands is at its end.
+  it('draws the end of a conversation while the rest of its transcript arrives, then the whole of it', async () => {
+    const host = hostApi({ transcriptEndFirst: true })
+    const history = Array.from({ length: 204 }, (_, i) =>
+      i % 2
+        ? { kind: 'assistant' as const, text: `answer ${i}` }
+        : { kind: 'user' as const, text: `ask ${i}` }
+    )
+    host.state.detail = detail({ history })
+    let arrive = () => {}
+    const rest = new Promise<void>(resolve => {
+      arrive = resolve
+    })
+    host.state.routes['GET /api/code/machines/m1/sessions/s1'] = () => ({
+      body: host.state.detail,
+      rest,
+    })
+    const drawn: number[] = []
+    const open = openSession(host, {
+      onRender: view => drawn.push(view.conversation.messages.length),
+    })
+    await waitFor(() => expect(conversation(open).messages).toHaveLength(200))
+    // Nothing is live yet: the feed opens on the whole transcript.
+    expect(conversation(open).transcript).toBeNull()
+    expect(conversation(open).detail).toBeUndefined()
+    expect(conversation(open).messages[0]?.content).toBe('ask 4')
+    expect(conversation(open).all).toHaveLength(200)
+    expect(conversation(open).queued).toEqual([])
+    expect(conversation(open).endOnly).toBe(true)
+    // It is drawn to be read: nothing is sent to a session that is not live yet.
+    expect(open.hook.result.current.composer.composer.disabled).toBe(true)
+
+    arrive()
+    await waitFor(() => expect(conversation(open).transcript).not.toBeNull())
+    // The end stays drawn until the whole is: no render between the two is empty.
+    expect(drawn.slice(drawn.indexOf(200))).not.toContain(0)
+    expect(conversation(open).endOnly).toBe(false)
+    expect(open.hook.result.current.composer.composer.disabled).toBe(false)
+    expect(conversation(open).messages).toHaveLength(204)
+    expect(conversation(open).messages[0]?.content).toBe('ask 0')
+    expect(conversation(open).detail?.history).toHaveLength(204)
+  })
+
+  // An answer given to the end drawn early would settle nothing on the page,
+  // which would offer it again.
+  it('leaves an approval that waits to the whole conversation, not its end drawn early', async () => {
+    const host = hostApi({ transcriptEndFirst: true })
+    host.state.detail = detail({
+      status: 'awaiting_approval',
+      history: [
+        { kind: 'user', text: 'run the tests' },
+        { kind: 'assistant', text: 'Running them now.' },
+      ],
+      approvals: [
+        { id: 'ap-1', kind: 'confirm', createdAt: '2026-11-13T10:00:00Z' },
+      ],
+    })
+    let arrive = () => {}
+    const rest = new Promise<void>(resolve => {
+      arrive = resolve
+    })
+    host.state.routes['GET /api/code/machines/m1/sessions/s1'] = () => ({
+      body: host.state.detail,
+      rest,
+    })
+    const waits = (open: Open) =>
+      conversation(open).all.flatMap(m =>
+        (m.parts ?? []).filter(part => part.kind === 'approval')
+      )
+    const open = openSession(host)
+    await waitFor(() => expect(conversation(open).endOnly).toBe(true))
+    expect(conversation(open).all.length).toBeGreaterThan(0)
+    expect(waits(open)).toEqual([])
+    expect(open.hook.result.current.composer.composer.disabled).toBe(true)
+
+    arrive()
+    await waitFor(() => expect(conversation(open).transcript).not.toBeNull())
+    expect(waits(open)).toMatchObject([{ id: 'ap-1' }])
+  })
+
   it('shows what the feed streams in the transcript', async () => {
     const open = await opened(openSession(hostApi()))
     frames(

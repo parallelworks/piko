@@ -393,7 +393,7 @@ export function usePwCodeSessionScreen({
       : '',
     banner: banner && { ...banner, act },
     /** The transcript has yet to load for the first time. */
-    loading: read.isLoading && !detail,
+    loading: read.isLoading && !detail && !conversation.endOnly,
     /** Shown in place of a transcript that never loaded: why, or undefined
      *  for the host's own line. */
     failed: loadFailure(read.error, !!detail, describeError),

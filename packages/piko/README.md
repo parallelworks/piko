@@ -433,6 +433,12 @@ Its other options:
   ref, to be loaded when it is drawn. Set it only where the host loads an
   image from its URL on the platform's API signed in as the API client is, as
   a browser on the platform's origin does.
+- `transcriptEndFirst` reads a session's transcript end first and draws the
+  end of the conversation while the rest arrives, which over a slow
+  connection is most of the wait. Set it only where the client's `fetch` hands
+  over a response's body as it arrives (`response.body`), as a browser's does
+  and React Native's own does not. Until the whole transcript is there the
+  composer is disabled and nothing that waits on the reader is drawn.
 
 The package carries the types of the routes it calls (`PwCodePaths`), generated
 from the platform's OpenAPI spec. A client whose own API types lack one of

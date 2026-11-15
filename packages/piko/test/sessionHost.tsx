@@ -89,7 +89,7 @@ type Route = Reply | ((call: Call) => Reply | Promise<Reply>)
 
 /** A real API client answering each `METHOD /path` from `routes`, and the
  *  listing, session and palette reads from what the test set. */
-export function hostApi() {
+export function hostApi(options: { transcriptEndFirst?: boolean } = {}) {
   const state = {
     machine: machine(),
     /** Listed beside the session's machine. */
@@ -133,6 +133,7 @@ export function hostApi() {
   const api = createPwCodeApi(fake.client, {
     openSocket: openFakeSocket,
     hidden: () => true,
+    ...options,
   })
   const posts = (path: string) =>
     fake.calls.filter(c => c.method === 'POST' && c.path === path)
@@ -220,12 +221,20 @@ function useHostSession(
 
 export function openSession(
   host: ReturnType<typeof hostApi>,
-  options: { handleLocally?: (typed: string) => boolean } = {}
+  options: {
+    handleLocally?: (typed: string) => boolean
+    /** Handed the view on every render, for what must hold between two states. */
+    onRender?: (view: ReturnType<typeof useHostSession>) => void
+  } = {}
 ) {
   FakeSocket.all = []
   const callbacks = hostCallbacks()
   const hook = renderHook(
-    () => useHostSession(host.api, callbacks, options.handleLocally),
+    () => {
+      const view = useHostSession(host.api, callbacks, options.handleLocally)
+      options.onRender?.(view)
+      return view
+    },
     { wrapper: intlWrapper() }
   )
   return { hook, ...callbacks }
