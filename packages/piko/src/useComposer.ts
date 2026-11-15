@@ -1,4 +1,4 @@
-import type { MessagePaste } from '@parallelworks/ui/ai/headless'
+import type { ChatMessage, MessagePaste } from '@parallelworks/ui/ai/headless'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Schemas } from './apiClient'
 import { shellCommand } from './command'
@@ -26,15 +26,37 @@ type Session = Schemas['AgentSession']
 export interface PwCodeComposerHistory {
   /** Composers with the same name share one history. */
   name: string
+  /** What was sent before this tab, oldest first. */
+  seed?: readonly string[] | undefined
   /** Text to forget, such as a command carrying a secret. */
   skip?: ((text: string) => boolean) | undefined
 }
 
+/** What the reader typed into a conversation, oldest first: not the recorded
+ *  commands and `!` runs, nor what the main session told a subagent. */
+export function typedPrompts(messages: readonly ChatMessage[]): string[] {
+  return messages.flatMap(m =>
+    m.role === 'user' && m.content && !m.pseudo && !m.commandAnswer && !m.author
+      ? [m.content]
+      : []
+  )
+}
+
 /** Per person, since someone else can sign in where the history is kept, and
- *  without `/auth`, which can carry a key. */
-export function promptHistory(username: string): PwCodeComposerHistory {
+ *  per conversation, such as a session or one of its subagents, so ↑ in one
+ *  recalls only what was sent to it. Without `/auth`, which can carry a key. */
+export function promptHistory(
+  username: string,
+  conversation?: {
+    id: string
+    messages: readonly ChatMessage[] | undefined
+  }
+): PwCodeComposerHistory {
   return {
-    name: `agents:${username}`,
+    name: conversation
+      ? `agents:${username}:${conversation.id}`
+      : `agents:${username}`,
+    seed: conversation?.messages && typedPrompts(conversation.messages),
     skip: text => /^\/auth(\s|$)/.test(text),
   }
 }

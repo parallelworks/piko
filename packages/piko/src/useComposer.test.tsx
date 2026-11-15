@@ -13,7 +13,19 @@ import {
   png,
   session,
 } from '../test/sessionHost'
-import { promptHistory, stopTurn, useCommandOutputs } from './useComposer'
+import { historyToMessages } from './transcript'
+import type { PwCodeHistoryItem } from './types'
+import {
+  promptHistory,
+  stopTurn,
+  typedPrompts,
+  useCommandOutputs,
+} from './useComposer'
+
+const item = (
+  kind: PwCodeHistoryItem['kind'],
+  rest: Partial<PwCodeHistoryItem> = {}
+): PwCodeHistoryItem => ({ kind, ...rest })
 
 const messages = '/api/code/machines/m1/sessions/s1/messages'
 const direction = '/api/code/machines/m1/sessions/s1/direction'
@@ -46,6 +58,25 @@ describe('promptHistory', () => {
     expect(promptHistory('carol').name).not.toBe(promptHistory('alice').name)
   })
 
+  it('keeps each conversation apart', () => {
+    const names = [
+      promptHistory('carol').name,
+      promptHistory('carol', { id: 's1', messages: [] }).name,
+      promptHistory('carol', { id: 's2', messages: [] }).name,
+      promptHistory('carol', { id: 's1:sub1', messages: [] }).name,
+    ]
+    expect(new Set(names).size).toBe(names.length)
+  })
+
+  it('seeds a conversation with what was typed into it', () => {
+    const messages = historyToMessages([
+      item('user', { text: 'started from the new session page' }),
+    ])
+    expect(promptHistory('carol', { id: 's1', messages }).seed).toEqual([
+      'started from the new session page',
+    ])
+  })
+
   it.each([
     ['/auth', true],
     ['/auth sk-secret', true],
@@ -55,6 +86,23 @@ describe('promptHistory', () => {
     ['/review', false],
   ])('skip(%j) is %s', (text, skipped) => {
     expect(promptHistory('carol').skip?.(text)).toBe(skipped)
+  })
+})
+
+describe('typedPrompts', () => {
+  it('keeps what the reader typed, oldest first, and nothing the session recorded', () => {
+    const messages = historyToMessages([
+      item('user', { text: 'first prompt' }),
+      item('assistant', { text: 'a reply' }),
+      item('user', { text: '<command-input>/help</command-input>' }),
+      item('user', {
+        text: '<shell-input>ls</shell-input>\n<shell-stdout>a.go</shell-stdout>',
+      }),
+      item('goal_view', { toolName: '/goal pause', text: 'Goal paused' }),
+      item('user', { text: 'from the main session', fromMain: true }),
+      item('user', { text: 'second prompt' }),
+    ])
+    expect(typedPrompts(messages)).toEqual(['first prompt', 'second prompt'])
   })
 })
 
