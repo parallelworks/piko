@@ -234,3 +234,73 @@ func TestClaudeTurnWaitsOutAUsageLimit(t *testing.T) {
 		})
 	}
 }
+
+// terminalEvent drains a turn and returns the event that ended it.
+func terminalEvent(ch <-chan any) AgentStreamEvent {
+	var end AgentStreamEvent
+	for ev := range ch {
+		if e, ok := ev.(AgentStreamEvent); ok && (e.Type == "done" || e.Type == "error") {
+			end = e
+		}
+	}
+	return end
+}
+
+// A daemon handing its sessions over ends a turn waiting at a Claude usage limit with its prompt kept, and the
+// turn the successor starts waits on until the same reset, then goes on with the task.
+func TestClaudeUsageLimitWaitMovesToTheNextDaemon(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	waits := stubUsageLimitWait(t)
+	stub := waitForUsageLimit
+	waitForUsageLimit = func(ctx context.Context, at time.Time, keepWaiting func() bool) error {
+		if len(waits.at) == 0 {
+			require.True(t, keepWaiting(), "the wait ended with no handoff")
+			a.limitWaitHandoff.Store(true)
+			require.False(t, keepWaiting(), "the handoff did not end the wait")
+		}
+		return stub(ctx, at, keepWaiting)
+	}
+	resetsAt := time.Now().Add(6 * 24 * time.Hour).Truncate(time.Second)
+	t.Setenv("PW_CLAUDE_STREAM_EVENTS", fmt.Sprintf(`[{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":%d}}]`, resetsAt.Unix()))
+	t.Setenv("PW_CLAUDE_STREAM_ONCE", filepath.Join(t.TempDir(), "limit-once"))
+	t.Setenv("PW_CLAUDE_CONTEXT_ERROR", "You've hit your limit")
+	t.Setenv("PW_CLAUDE_CONTEXT_ONCE", filepath.Join(t.TempDir(), "error-once"))
+	exchanges := filepath.Join(t.TempDir(), "exchanges.jsonl")
+	t.Setenv("PW_CLAUDE_EXCHANGE_LOG", exchanges)
+	exchangeLines := func() []string {
+		data, err := os.ReadFile(exchanges)
+		require.NoError(t, err)
+		return strings.Split(strings.TrimSpace(string(data)), "\n")
+	}
+
+	end := terminalEvent(a.runTurnStreaming(t.Context(), "keep working marker", nil, nil))
+	require.Equal(t, "done", end.Type, "the handed-over turn ended with %q", end.Content)
+	handedOff := a.handedOffWait.Load()
+	require.NotNil(t, handedOff, "the turn did not say when its wait resumes")
+	require.True(t, handedOff.Equal(resetsAt), "handed over a wait until %v, want %v", *handedOff, resetsAt)
+	require.Len(t, exchangeLines(), 1)
+	_, saved, _, err := LoadSession(a.sessionId)
+	require.NoError(t, err)
+	require.Equal(t, 1, promptCountIn(saved, "keep working marker"), "the handoff did not save the prompt for the next daemon")
+
+	a.limitWaitHandoff.Store(false)
+	end = terminalEvent(a.runTurnStreaming(withResumedLimitWait(t.Context(), resetsAt), "", nil, nil))
+	require.Equal(t, "done", end.Type, "the resumed turn ended with %q", end.Content)
+	require.Len(t, waits.at, 2)
+	require.True(t, waits.at[1].Equal(resetsAt), "the resumed turn waited until %v, want %v", waits.at[1], resetsAt)
+	lines := exchangeLines()
+	require.Len(t, lines, 2, "the resumed turn did not go on after the wait")
+	require.Contains(t, lines[1], "PW waited for the Claude usage limit to reset")
+	require.Equal(t, 1, promptCount(a, "keep working marker"), "the move lost or repeated the prompt")
+	require.Nil(t, a.handedOffWait.Load(), "a turn that finished left a wait to hand over")
+}
+
+func promptCountIn(messages []parallelworks.ChatMessage, prompt string) int {
+	count := 0
+	for _, message := range messages {
+		if message.Role == "user" && strings.Contains(contentText(message.Content), prompt) {
+			count++
+		}
+	}
+	return count
+}

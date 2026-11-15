@@ -34,7 +34,9 @@ import (
 // from the new binary on the same listening socket, so no client sees a gap,
 // and keeps only the sessions it cannot move mid-turn. It releases each one
 // once it settles, while the successor forwards their requests to it on a
-// socket of its own, and exits when it holds none.
+// socket of its own, and exits when it holds none. A turn doing nothing but
+// waiting out a usage limit ends its wait so its session moves, and the
+// successor waits on in a turn of its own.
 
 // daemonForwardedHeader marks a request another daemon forwarded, which the
 // receiver serves itself rather than forwarding again.
@@ -319,7 +321,12 @@ func (s *appServer) peerMiddleware(next http.Handler) http.Handler {
 // run its schedules, but not one running a turn, a goal or a background
 // command. The caller holds ls.mu and has checked handoffMovable.
 func (ls *liveSession) handoffSettledLocked() bool {
-	if ls.closed || ls.turnActive || ls.forking || ls.goalPending || len(ls.queued) > 0 {
+	return !ls.turnActive && ls.quietBesidesTurnLocked()
+}
+
+// quietBesidesTurnLocked reports nothing but a turn could keep the session from moving.
+func (ls *liveSession) quietBesidesTurnLocked() bool {
+	if ls.closed || ls.forking || ls.goalPending || len(ls.queued) > 0 {
 		return false
 	}
 	for _, p := range ls.approvals {
@@ -333,6 +340,20 @@ func (ls *liveSession) handoffSettledLocked() bool {
 // handoffMovable checks what lives outside the session lock, before it is taken.
 func (ls *liveSession) handoffMovable() bool {
 	return !ls.agent.busy() && ls.agent.shellTasks.Running() == 0 && !ls.agent.GoalStatus().Active
+}
+
+// handOffLimitWait ends the main turn's usage-limit wait when that wait is all the session is doing, so the
+// session can move and its successor waits on; anything else at work keeps it here until it settles.
+func (ls *liveSession) handOffLimitWait() {
+	if ls.agent.GoalStatus().Active || !ls.agent.onlyMainTurn() {
+		return
+	}
+	ls.mu.Lock()
+	waiting := ls.turnActive && ls.waitingForUsageLimit && ls.quietBesidesTurnLocked()
+	ls.mu.Unlock()
+	if waiting {
+		ls.agent.limitWaitHandoff.Store(true)
+	}
 }
 
 // claimHandoff closes a session that can move to the successor.
@@ -378,13 +399,14 @@ func (s *appServer) releaseForHandoff(ctx context.Context, h *daemonHandoff, ls 
 		if ls.schedules != nil {
 			ls.schedules.unbind()
 		}
-		h.toSuccessor(ctx, id, "handoff", handedOver(ls.unloadRecord()))
+		record := ls.unloadRecord()
+		h.toSuccessor(ctx, id, "handoff", handedOver(record))
 		watchers := ls.takeWatchers()
 		ls.teardown(reasonIdle)
 		for ch := range watchers {
 			close(ch)
 		}
-		return scheduled || len(watchers) > 0, true
+		return scheduled || record.limitWait != nil || len(watchers) > 0, true
 	}()
 	if released && adopt {
 		h.toSuccessor(ctx, id, "adopt", nil)
@@ -405,6 +427,7 @@ func (s *appServer) releaseSettled(ctx context.Context, h *daemonHandoff) (remai
 	for _, ls := range live {
 		func() {
 			defer ls.guardSession("the handoff")
+			ls.handOffLimitWait()
 			s.releaseForHandoff(ctx, h, ls)
 		}()
 	}
@@ -440,6 +463,8 @@ type handedOverSession struct {
 	TerminalEnv   map[string]string `json:"terminalEnv,omitempty"`
 	SelfWake      *selfPacedWake    `json:"selfWake,omitempty"`
 	AddDirs       []string          `json:"addDirs,omitempty"`
+	// LimitWait is the usage-limit wait the main turn ended to move, which the successor resumes.
+	LimitWait *handedOffLimitWait `json:"limitWait,omitempty"`
 }
 
 func handedOver(record unloadedSession) handedOverSession {
@@ -451,6 +476,7 @@ func handedOver(record unloadedSession) handedOverSession {
 		TerminalEnv:   record.terminalEnv,
 		SelfWake:      record.selfWake,
 		AddDirs:       record.addDirs,
+		LimitWait:     record.limitWait,
 	}
 }
 
@@ -509,6 +535,7 @@ func (s *appServer) handleHandoffRecord(w http.ResponseWriter, r *http.Request) 
 		terminalEnv:   in.TerminalEnv,
 		selfWake:      in.SelfWake,
 		addDirs:       in.AddDirs,
+		limitWait:     in.LimitWait,
 	})
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -815,6 +842,12 @@ func (s *appServer) handOver(ctx context.Context, server *http.Server, main *mai
 			s.handingOver.Store(false)
 			s.tunnel.nudge(false)
 			_ = peer.Close()
+			s.mu.Lock()
+			live := slices.Collect(maps.Values(s.sessions))
+			s.mu.Unlock()
+			for _, ls := range live {
+				ls.keepLimitWait()
+			}
 		}
 	}()
 	return nil

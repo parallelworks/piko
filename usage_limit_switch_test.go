@@ -90,13 +90,7 @@ func switchModelDuringWait(t *testing.T, a *Agent, model string) *usageLimitWait
 }
 
 func promptCount(a *Agent, prompt string) int {
-	count := 0
-	for _, message := range a.snapshotMessages() {
-		if message.Role == "user" && strings.Contains(contentText(message.Content), prompt) {
-			count++
-		}
-	}
-	return count
+	return promptCountIn(a.snapshotMessages(), prompt)
 }
 
 func TestUsageLimitModelSwitchContinuesOnAnotherPlatformModel(t *testing.T) {

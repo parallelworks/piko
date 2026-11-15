@@ -124,6 +124,10 @@ type Agent struct {
 
 	// promptDropped reports the last turn ended before it kept its prompt, so it left nothing.
 	promptDropped bool
+	// limitWaitHandoff, set by a daemon handing its sessions over, ends the main turn's usage-limit wait so the session can move.
+	limitWaitHandoff atomic.Bool
+	// handedOffWait is when the wait the last main turn handed over resets, for the daemon to send its successor.
+	handedOffWait atomic.Pointer[time.Time]
 	// onTurnEnd, which the daemon installs on the main conversation, records the line a turn ends with.
 	onTurnEnd func(end AgentStreamEvent) *serverapi.TurnEnd
 	// onPullRequest, which the daemon installs on the main conversation, hears which session linked a pull request.
@@ -1626,10 +1630,19 @@ type streamRetryState struct {
 	// moved, polled through a usage-limit wait, reports that the turn now runs
 	// on another model, which ends the wait with errMovedAtUsageLimit.
 	moved func() bool
+	// handedOff, polled through a usage-limit wait, ends it with a usageLimitHandoff.
+	handedOff func() bool
+	// resumeAt resumes a usage-limit wait the turn took over from another daemon before the first request.
+	resumeAt time.Time
 }
 
 // errMovedAtUsageLimit ends a request whose usage-limit wait the user cut short by switching models.
 var errMovedAtUsageLimit = errors.New("the model changed while waiting for a usage limit to reset")
+
+// usageLimitHandoff ends a main turn waiting out a usage limit so the daemon can hand its session to its successor, which waits on until resumeAt.
+type usageLimitHandoff struct{ resumeAt time.Time }
+
+func (e *usageLimitHandoff) Error() string { return "the usage-limit wait moved to the updated daemon" }
 
 // providerRetryAfter reads the wait the gateway relays from a rate-limited
 // provider; the SDK's error carries the body but not the Retry-After header.
@@ -1795,6 +1808,12 @@ func streamResultHasOutput(result StreamResult) bool {
 // the replacement response repeats it; where it cannot, the partial attempt is
 // returned for the caller to preserve.
 func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent, emit turnEmitter, retryState *streamRetryState) StreamResult {
+	if resumeAt := retryState.resumeAt; !resumeAt.IsZero() {
+		retryState.resumeAt = time.Time{}
+		if err := waitOutStreamLimit(ctx, emit, nil, resumeAt, retryState); err != nil {
+			return StreamResult{Err: err}
+		}
+	}
 	for {
 		result := collectStream(start(), emit.onChunk, emit.onReasoning, emit.onProgress)
 		if retryState.onResult != nil {
@@ -1822,19 +1841,8 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 			}
 		}
 		if waitOutLimit {
-			moved := retryState.moved != nil && retryState.moved()
-			if !moved {
-				retryState.limitWaits++
-				keepWaiting := func() bool {
-					moved = retryState.moved != nil && retryState.moved()
-					return !moved
-				}
-				if err := waitOutUsageLimit(ctx, emit, result.Err, time.Now().Add(retryAfter), retryAfter, keepWaiting); err != nil {
-					return StreamResult{Err: err}
-				}
-			}
-			if moved {
-				return StreamResult{Err: errMovedAtUsageLimit}
+			if err := waitOutStreamLimit(ctx, emit, result.Err, time.Now().Add(retryAfter), retryState); err != nil {
+				return StreamResult{Err: err}
 			}
 			continue
 		}
@@ -1852,17 +1860,19 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 	}
 }
 
-// waitOutUsageLimit shows the usage-limit notice and sleeps until resumeAt.
+// waitOutUsageLimit shows the usage-limit notice and sleeps until resumeAt. A nil cause resumes a wait another daemon already announced.
 func waitOutUsageLimit(ctx context.Context, emit turnEmitter, cause error, resumeAt time.Time, wait time.Duration, keepWaiting ...func() bool) error {
 	if emit.onUsageLimit != nil {
 		emit.onUsageLimit(resumeAt)
 		defer emit.onUsageLimit(time.Time{})
 	}
-	headline := fmt.Sprintf("Usage limit reached (%v)", cause)
-	if msg := ApiErrorMessage(cause); msg != "" {
-		headline = strings.TrimSuffix(msg, ".")
+	if cause != nil {
+		headline := fmt.Sprintf("Usage limit reached (%v)", cause)
+		if msg := ApiErrorMessage(cause); msg != "" {
+			headline = strings.TrimSuffix(msg, ".")
+		}
+		emit.warning(fmt.Sprintf("\n%s.\nResuming at %s (in about %s). Stop the turn to cancel.\n\n", headline, resumeAt.Format(usageLimitTimeLayout), formatLimitWait(wait)))
 	}
-	emit.warning(fmt.Sprintf("\n%s.\nResuming at %s (in about %s). Stop the turn to cancel.\n\n", headline, resumeAt.Format(usageLimitTimeLayout), formatLimitWait(wait)))
 	// A delegated turn's stall watchdog would otherwise read the wait as a stall.
 	return waitForUsageLimit(ctx, resumeAt, func() bool {
 		if emit.onProgress != nil {
@@ -1875,6 +1885,29 @@ func waitOutUsageLimit(ctx context.Context, emit turnEmitter, cause error, resum
 		}
 		return true
 	})
+}
+
+// waitOutStreamLimit waits out a platform request's usage limit, returning errMovedAtUsageLimit or a usageLimitHandoff for a wait cut short.
+func waitOutStreamLimit(ctx context.Context, emit turnEmitter, cause error, resumeAt time.Time, retryState *streamRetryState) error {
+	moved, handedOff := false, false
+	keepWaiting := func() bool {
+		moved = retryState.moved != nil && retryState.moved()
+		handedOff = !moved && retryState.handedOff != nil && retryState.handedOff()
+		return !moved && !handedOff
+	}
+	if keepWaiting() {
+		retryState.limitWaits++
+		if err := waitOutUsageLimit(ctx, emit, cause, resumeAt, time.Until(resumeAt), keepWaiting); err != nil {
+			return err
+		}
+	}
+	switch {
+	case moved:
+		return errMovedAtUsageLimit
+	case handedOff:
+		return &usageLimitHandoff{resumeAt: resumeAt}
+	}
+	return nil
 }
 
 // formatLimitWait rounds a long wait to minutes, or past a day to hours: "45m", "1h", "1h20m", "6d2h".
@@ -2048,6 +2081,29 @@ func resumedTurn(ctx context.Context) bool {
 	return resumed
 }
 
+type resumedLimitWaitKey struct{}
+
+// withResumedLimitWait starts a continuation turn by waiting, until resumeAt, on the usage limit a turn handed over from another daemon waited on.
+func withResumedLimitWait(ctx context.Context, resumeAt time.Time) context.Context {
+	if resumeAt.IsZero() {
+		return ctx
+	}
+	return context.WithValue(context.WithValue(ctx, resumedTurnKey{}, true), resumedLimitWaitKey{}, resumeAt)
+}
+
+func resumedLimitWait(ctx context.Context) time.Time {
+	resumeAt, _ := ctx.Value(resumedLimitWaitKey{}).(time.Time)
+	return resumeAt
+}
+
+// withoutResumedLimitWait is a turn's context once its runtime has resumed the wait.
+func withoutResumedLimitWait(ctx context.Context) context.Context {
+	if resumedLimitWait(ctx).IsZero() {
+		return ctx
+	}
+	return context.WithValue(ctx, resumedLimitWaitKey{}, time.Time{})
+}
+
 type unattendedTurnKey struct{}
 
 // withUnattendedTurn marks a turn nobody is there to switch accounts or models for, as a -p run's, which fails at a usage limit rather than waiting it out.
@@ -2087,7 +2143,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 			return text, err
 		}
 		userPrompt, pastes, images = "", nil, nil
-		ctx = context.WithValue(ctx, resumedTurnKey{}, true)
+		ctx = withoutResumedLimitWait(context.WithValue(ctx, resumedTurnKey{}, true))
 	}
 }
 
@@ -2214,6 +2270,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 	}
 
 	limitNoticeSent := false
+	resumeLimitAt := resumedLimitWait(ctx)
 	emptyNudgeSent := false
 	for {
 		if reason := a.stopAtTokenBudget(work, emit); reason != "" {
@@ -2250,14 +2307,16 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 		effort := a.requestEffort()
 		requestModel := a.Model()
 		recorder := a.usageRecorder(ctx, "conversation")
-		retryState := streamRetryState{limit: a.maxRetries, failAtLimit: unattendedTurn(ctx), onResult: func(result StreamResult) {
+		retryState := streamRetryState{limit: a.maxRetries, failAtLimit: unattendedTurn(ctx), resumeAt: resumeLimitAt, onResult: func(result StreamResult) {
 			recorder.record(requestModel, result, outgoing, toolDefs)
 		}}
+		resumeLimitAt = time.Time{}
 		if a.parentRoot == nil {
 			retryState.moved = func() bool {
 				a.applyHeldAtUsageLimit()
 				return a.Model() != requestModel
 			}
+			retryState.handedOff = a.handingOffLimitWait
 		}
 		replyCtx, cutReply := context.WithCancelCause(ctx)
 		var result StreamResult
@@ -2335,6 +2394,11 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 			imageRejected := ctx.Err() == nil && sentImages && (!visionKnown || !visionSupported) && !isContextLengthError(result.Err) && imageTurnRejected(result.Err)
 			if ctx.Err() == nil && isBadRequestError(result.Err) && (!imageRejected || effort != "") {
 				result = a.retryDowngrades(ctx, result, outgoing, toolDefs, streamEmit, &retryState)
+			}
+			if handoff, ok := errors.AsType[*usageLimitHandoff](result.Err); ok {
+				// Kept, so the turn the session's next daemon resumes answers it.
+				acceptUserMessage()
+				return "", handoff
 			}
 			if errors.Is(result.Err, errMovedAtUsageLimit) {
 				a.iterations = work.retryStep()
@@ -4400,6 +4464,22 @@ func (a *Agent) busy() bool {
 	return a.PendingSubagentWork() || !a.turnsSettled()
 }
 
+// onlyMainTurn reports that nothing but the main conversation's own turn is at work: no child mid-turn, nothing in the background, and nothing waiting to be delivered.
+func (a *Agent) onlyMainTurn() bool {
+	if a.PendingSubagentWork() || len(a.runningBackgroundWork()) > 0 || a.hasPendingNotes() {
+		return false
+	}
+	a.subagentsMu.Lock()
+	children := slices.Collect(maps.Values(a.subagents))
+	a.subagentsMu.Unlock()
+	return !slices.ContainsFunc(children, (*Agent).turnActive)
+}
+
+// handingOffLimitWait reports the daemon wants the main turn's usage-limit wait ended, unless direction a release would drop is waiting.
+func (a *Agent) handingOffLimitWait() bool {
+	return a.limitWaitHandoff.Load() && !a.hasPendingNotes()
+}
+
 // turnsSettled reports that neither the main conversation nor any child is
 // mid-turn. Unlike busy it ignores undelivered results, so a caller that is
 // discarding the session anyway (delete) can wait out the writers alone.
@@ -4636,6 +4716,9 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 		if prevDone != nil {
 			<-prevDone
 		}
+		if a.parentRoot == nil {
+			a.handedOffWait.Store(nil)
+		}
 		if a.parentRoot == nil && (userPrompt != "" || len(images) > 0) {
 			a.holdNotices()
 			// A panic skips the settling below; nothing may stay held past the turn.
@@ -4761,6 +4844,7 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 		if err == nil {
 			a.releaseNotices(true)
 		}
+		ctx = withoutResumedLimitWait(ctx)
 		// Direction queued mid-turn (the user steering this session, or a task_id
 		// follow-up to a child) is drained only at a model-call boundary; a turn
 		// whose last response was text would otherwise strand it until the next
@@ -4785,6 +4869,13 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 		// The TUI stops reading this channel after the terminal event; route
 		// subagent events out-of-band from here so none are lost in teardown.
 		a.setSubagentEmit(nil)
+		if handoff, ok := errors.AsType[*usageLimitHandoff](err); ok {
+			// The turn goes on in the next daemon, so it ends here with no line of its own.
+			a.handedOffWait.Store(&handoff.resumeAt)
+			a.releaseNotices(true)
+			send(AgentStreamEvent{Type: "done", Iters: a.iterations})
+			return
+		}
 		if err != nil {
 			// Record an interruption marker so the next prompt starts fresh; a prompt handed back left nothing to mark.
 			interrupted := ctx.Err() != nil

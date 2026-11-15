@@ -353,6 +353,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	var output strings.Builder
 	forceRebuild := false
 	limitWaits := 0
+	resumeLimitAt := resumedLimitWait(ctx)
 	for {
 		if reason := a.stopAtTokenBudget(work, emit); reason != "" {
 			return reason, ctx.Err()
@@ -363,7 +364,17 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 			emit.notice(stepLimitNotice(a.maxTurns))
 		}
 		requestAccount, requestModel := a.ClaudeAccount(), a.Model()
-		text, again, err := a.runClaudeExchange(ctx, userMessage, emit, forceRebuild, compaction)
+		var text string
+		var again bool
+		var err error
+		resumed := !resumeLimitAt.IsZero()
+		if resumed {
+			// The wait another daemon handed over goes on before anything is sent.
+			err = &claudeUsageLimitError{resetsAt: resumeLimitAt, err: errResumedLimitWait}
+			resumeLimitAt = time.Time{}
+		} else {
+			text, again, err = a.runClaudeExchange(ctx, userMessage, emit, forceRebuild, compaction)
+		}
 		output.WriteString(text)
 		if reason := a.stopAtTokenBudget(work, emit); reason != "" {
 			if err == nil && a.endsOnReply() {
@@ -393,22 +404,34 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		}
 		// As natively, a caller that caps its retries fails at a usage limit rather than waiting it out, as does an unattended turn.
 		if limited, ok := errors.AsType[*claudeUsageLimitError](err); ok && ctx.Err() == nil && a.maxRetries == 0 && !unattendedTurn(ctx) {
-			switched, modelSwitched := false, false
+			switched, modelSwitched, handedOff := false, false, false
 			keepWaiting := func() bool {
 				a.applyHeldAtUsageLimit()
 				modelSwitched = a.Model() != requestModel
 				switched = modelSwitched || !sameClaudeAccount(requestAccount, a.syncClaudeAccount())
-				return !switched
+				handedOff = !switched && a.handingOffLimitWait()
+				return !switched && !handedOff
 			}
 			keepWaiting()
 			// Claude does not retry a spent window itself, so even a short wait is waited out here. Unlike a
 			// platform limit, a weekly one days off is too; the turn continues on an account picked during the wait.
-			if switched || limitWaits < maxUsageLimitWaits {
-				if !switched {
+			if switched || handedOff || limitWaits < maxUsageLimitWaits {
+				if !switched && !handedOff {
 					limitWaits++
-					if waitErr := waitOutUsageLimit(ctx, emit, limited.err, limited.resetsAt, time.Until(limited.resetsAt), keepWaiting); waitErr != nil {
+					cause := limited.err
+					if resumed {
+						cause = nil
+					}
+					if waitErr := waitOutUsageLimit(ctx, emit, cause, limited.resetsAt, time.Until(limited.resetsAt), keepWaiting); waitErr != nil {
 						return output.String(), waitErr
 					}
+				}
+				if handedOff {
+					// Kept, so the turn the session's next daemon resumes answers it.
+					if a.promptDropped && userMessage != nil {
+						a.keepClaudePrompt(*userMessage, emit)
+					}
+					return output.String(), &usageLimitHandoff{resumeAt: limited.resetsAt}
 				}
 				if modelSwitched && !serverapi.IsClaudeModel(a.Model()) {
 					if a.promptDropped && userMessage != nil {
@@ -471,6 +494,9 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 }
 
 var errClaudeStepLimit = errors.New("Claude exceeded the PW agentic step limit")
+
+// errResumedLimitWait stands for the refusal behind a usage-limit wait another daemon handed over.
+var errResumedLimitWait = errors.New("Claude's usage limit is still reached")
 
 // claudeUsageLimitError is a request Claude refused because the subscription's usage limit is reached.
 type claudeUsageLimitError struct {

@@ -3,10 +3,14 @@ package code
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -332,4 +336,150 @@ func TestUsageLimitWaitEventPump(t *testing.T) {
 			}
 		})
 	}
+}
+
+// usageLimitedModel answers chat requests with a spent usage limit while limited is set and with "answer" after, recording each request's body.
+func usageLimitedModel(t *testing.T) (url string, limited *atomic.Bool, requests func() []string) {
+	t.Helper()
+	limited = &atomic.Bool{}
+	limited.Store(true)
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			body, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			bodies = append(bodies, string(body))
+			mu.Unlock()
+			if limited.Load() {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write(codexUsageLimit.Body)
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, limited, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(bodies)
+	}
+}
+
+func sessionEvents(ls *liveSession) []serverapi.StreamEvent {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	return slices.Clone(ls.events)
+}
+
+// endOfTurn is the event that ended the main turn named, or the first main turn other than one named by a leading "!".
+func endOfTurn(ls *liveSession, turnId string) *serverapi.StreamEvent {
+	other, ok := strings.CutPrefix(turnId, "!")
+	for _, ev := range sessionEvents(ls) {
+		if ev.Id != "" || ev.Type != "done" && ev.Type != "error" {
+			continue
+		}
+		if ok && ev.TurnId != other || !ok && ev.TurnId == turnId {
+			return &ev
+		}
+	}
+	return nil
+}
+
+// awaitShownWait holds a stubbed wait until its session shows it, as a real one is shown long before it ends.
+func awaitShownWait(t *testing.T, ls *liveSession) {
+	t.Helper()
+	testwait.Within(t, 5*time.Second, "the session to show the wait", func() bool {
+		ls.mu.Lock()
+		defer ls.mu.Unlock()
+		return ls.waitingForUsageLimit
+	})
+}
+
+// The daemon handing its sessions over ends a turn that is only waiting at a usage limit, keeping its prompt and
+// when the wait resumes. Should the handoff fall through, the daemon that kept the session resumes the wait itself,
+// and the task goes on once the limit resets.
+func TestUsageLimitWaitResumesWhereAnAbandonedHandoffLeftIt(t *testing.T) {
+	url, limited, requests := usageLimitedModel(t)
+	rig := newClientTestRigWithModel(t, url)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	suppressAutoName(ls.agent)
+	rig.server.handoff.Store(&daemonHandoff{mainSocket: filepath.Join(t.TempDir(), "unused.sock")})
+	waits := stubUsageLimitWait(t)
+	stub := waitForUsageLimit
+	waitForUsageLimit = func(ctx context.Context, at time.Time, keepWaiting func() bool) error {
+		if len(waits.at) == 0 {
+			awaitShownWait(t, ls)
+			require.True(t, keepWaiting(), "the wait ended before the handoff")
+			ls.handOffLimitWait()
+			require.False(t, keepWaiting(), "handing the session over did not end its wait")
+		} else {
+			limited.Store(false)
+		}
+		return stub(ctx, at, keepWaiting)
+	}
+
+	sent, err := newDaemonConn(rig.dial).sendMessage(t.Context(), id, serverapi.MessageRequest{Text: "summarize the build log"})
+	require.NoError(t, err)
+	var end *serverapi.StreamEvent
+	testwait.Within(t, 10*time.Second, "the waiting turn to end", func() bool {
+		end = endOfTurn(ls, sent.TurnId)
+		return end != nil
+	})
+	require.Equal(t, "done", end.Type, "the handed-over turn ended with %q", end.Content)
+	require.Nil(t, end.TurnEnd, "a turn going on elsewhere ended with a line of its own")
+	record := ls.unloadRecord()
+	require.NotNil(t, record.limitWait, "the session's record does not carry its wait")
+	require.True(t, record.limitWait.ResumeAt.Equal(waits.at[0]), "handed over a wait until %v, want %v", record.limitWait.ResumeAt, waits.at[0])
+	_, saved, _, err := LoadSession(id)
+	require.NoError(t, err)
+	require.Equal(t, 1, promptCountIn(saved, "summarize the build log"), "the handoff did not save the prompt")
+
+	// The successor exited, so this daemon serves the session again.
+	rig.server.handoff.Store(nil)
+	runner := rig.runner(t, id)
+	ls.keepLimitWait()
+	started := awaitUI[tui.TurnStartedMsg](t, runner)
+	shownInWindow := false
+	for ended := false; !ended; {
+		select {
+		case msg := <-started.Events:
+			if ev, ok := msg.(tui.AgentEvent); ok {
+				shownInWindow = shownInWindow || ev.GetType() == serverapi.EventUsageLimitWait && ev.GetContent() != ""
+				ended = ev.GetType() == "done" || ev.GetType() == "error"
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the window never saw the resumed turn end")
+		}
+	}
+	require.True(t, shownInWindow, "an open window did not show the resumed wait")
+	var resumed *serverapi.StreamEvent
+	testwait.Within(t, 10*time.Second, "the resumed turn to finish", func() bool {
+		resumed = endOfTurn(ls, "!"+sent.TurnId)
+		return resumed != nil
+	})
+	require.Equal(t, "done", resumed.Type, "the resumed turn ended with %q", resumed.Content)
+	require.Len(t, waits.at, 2)
+	require.True(t, waits.at[1].Equal(waits.at[0]), "the resumed turn waited until %v, want %v", waits.at[1], waits.at[0])
+	bodies := requests()
+	require.Len(t, bodies, 2, "the resumed turn sent nothing, or sent before the wait")
+	require.Contains(t, bodies[1], "summarize the build log")
+	shown, warned := 0, 0
+	for _, ev := range sessionEvents(ls) {
+		if ev.Type == serverapi.EventUsageLimitWait && ev.TurnId == resumed.TurnId && ev.ResumeAt != nil {
+			require.True(t, ev.ResumeAt.Equal(waits.at[0]))
+			shown++
+		}
+		if ev.Type == "warning" && strings.Contains(ev.Content, "Resuming at") {
+			warned++
+		}
+	}
+	require.Equal(t, 1, shown, "the resumed turn did not show its wait")
+	require.Equal(t, 1, warned, "the resumed wait warned of the limit again")
+	require.Equal(t, 1, promptCount(ls.agent, "summarize the build log"), "the move lost or repeated the prompt")
+	require.Nil(t, ls.agent.handedOffWait.Load(), "a turn that finished left a wait to hand over")
 }

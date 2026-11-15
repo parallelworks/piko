@@ -213,6 +213,8 @@ type unloadedSession struct {
 	selfWake *selfPacedWake
 	// addDirs holds what /add-dir opened, which no transcript records.
 	addDirs []string
+	// limitWait is the usage-limit wait the main turn handed over, which adoption resumes.
+	limitWait *handedOffLimitWait
 	// sessionEnded records that SessionEnd fired at unload (a panic drop, not an
 	// idle eviction), so re-adoption runs SessionStart again instead of
 	// suppressing it as an idle gap.
@@ -1189,6 +1191,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	// A goal the transcript left running restarts here: adoption is the only
 	// point a session with no turn behind it can owe one.
 	ls.armGoalCheck()
+	if unloaded && prev.limitWait != nil {
+		ls.resumeLimitWait(*prev.limitWait)
+	}
 	return ls, nil
 }
 
@@ -1515,6 +1520,8 @@ type turnPrompt struct {
 	// label names a prompt expanded before its turn, carried with it so no other queued turn takes it.
 	label      turnLabel
 	unattended bool
+	// resumeLimitAt starts a promptless turn by waiting out a usage limit until then, for a wait another daemon handed over.
+	resumeLimitAt time.Time
 }
 
 func newTurnId() string {
@@ -2021,7 +2028,7 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 		ls.emit(ev)
 	}
 	text, records := ls.agent.expandTurnPastes(p.value(ctx), pastes)
-	ch := ls.beginTurnStream(withUnattendedTurn(withTurnLabel(ctx, p.label), p.unattended), text, records, p.images)
+	ch := ls.beginTurnStream(withResumedLimitWait(withUnattendedTurn(withTurnLabel(ctx, p.label), p.unattended), p.resumeLimitAt), text, records, p.images)
 	if ch == nil {
 		settle()
 		// A goal turn cancelled before the agent ran still owes its loop the
@@ -2034,6 +2041,7 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	}
 	settle()
 	ls.finishTurn()
+	ls.keepLimitWait()
 	// The turn moved usage, iterations, and possibly the model or mode; one
 	// state event at the boundary keeps every watcher's status line current.
 	ls.maybeEmitState()
@@ -3379,7 +3387,44 @@ func (ls *liveSession) unloadRecord() unloadedSession {
 	if ls.schedules != nil {
 		_, record.selfWake = ls.schedules.list()
 	}
+	if at := ls.agent.handedOffWait.Load(); at != nil {
+		ls.mu.Lock()
+		record.limitWait = &handedOffLimitWait{ResumeAt: *at, Remote: ls.lastRemote}
+		ls.mu.Unlock()
+	}
 	return record
+}
+
+// handedOffLimitWait is a usage-limit wait the main turn ended so its daemon could hand the session over.
+type handedOffLimitWait struct {
+	ResumeAt time.Time `json:"resumeAt"`
+	// Remote is the origin of the turn that waited, whose ceiling the turn resuming it keeps.
+	Remote bool `json:"remote,omitempty"`
+}
+
+// resumeLimitWait starts the turn that waits on until the limit resets and then goes on with the task, unless the session is already busy.
+func (ls *liveSession) resumeLimitWait(wait handedOffLimitWait) {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if !ls.closed {
+		ls.startIfIdleLocked(turnPrompt{remote: wait.Remote, turnId: newTurnId(), resumeLimitAt: wait.ResumeAt})
+	}
+}
+
+// keepLimitWait resumes here a wait the main turn handed over for a handoff that no longer runs.
+func (ls *liveSession) keepLimitWait() {
+	if ls.server == nil || ls.server.handoff.Load() != nil {
+		return
+	}
+	ls.agent.limitWaitHandoff.Store(false)
+	at := ls.agent.handedOffWait.Swap(nil)
+	if at == nil {
+		return
+	}
+	ls.mu.Lock()
+	remote := ls.lastRemote
+	ls.mu.Unlock()
+	ls.resumeLimitWait(handedOffLimitWait{ResumeAt: *at, Remote: remote})
 }
 
 // teardown releases everything the session holds; the caller has already won
