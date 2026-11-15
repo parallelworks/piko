@@ -138,10 +138,10 @@ func (a *Agent) heldSettingTiming() string {
 	return " (applies after this turn)"
 }
 
-// turnSettingNotice says when a change made mid-turn takes effect, in the words the pickers use.
-func (a *Agent) turnSettingNotice(msg string, held bool) string {
+// turnSettingNotice says when a pick made mid-turn takes effect, in the words the pickers use; a pick of what the running turn already uses waits for nothing.
+func (a *Agent) turnSettingNotice(msg string, held bool, picked, running string) string {
 	switch {
-	case !held:
+	case !held, picked == running:
 		return msg
 	case a.waitingAtUsageLimit():
 		return msg + " (applies now)"
@@ -152,29 +152,15 @@ func (a *Agent) turnSettingNotice(msg string, held bool) string {
 // settingPicks is which of a settings patch's settings it picks.
 type settingPicks struct{ claudeAccount, model, effort, allocation, subagentModel bool }
 
-// pickedSettings reads, before p applies, what p picks: a setting it changes, or one it names alone without saving it, as a picker re-picking does.
+// pickedSettings reads, before p applies, which settings p changes for the next turn; a re-pick of the same value says nothing.
 func (a *Agent) pickedSettings(p serverapi.SessionSettingsPatch) settingPicks {
-	held := a.heldTurnSettings()
-	named := 0
-	for _, v := range []*string{p.ClaudeAccount, p.Model, p.Effort, p.Allocation, p.SubagentModel} {
-		if v != nil {
-			named++
-		}
-	}
-	picks := func(value *string, next string, persist bool) bool {
-		return value != nil && (*value != next || named == 1 && !persist)
-	}
-	account := a.ClaudeAccount()
-	if held.ClaudeAccount != nil {
-		account = *held.ClaudeAccount
-	}
+	changes := func(value *string, next string) bool { return value != nil && *value != next }
 	return settingPicks{
-		// The route persists every local account pick itself, so the flag is no save following a pick.
-		claudeAccount: picks(p.ClaudeAccount, account, false),
-		model:         picks(p.Model, a.nextModel(), p.PersistModel),
-		effort:        picks(p.Effort, a.nextEffort(), p.PersistEffort),
-		allocation:    picks(p.Allocation, a.nextAllocation(), p.PersistAllocation),
-		subagentModel: picks(p.SubagentModel, a.SubagentModel(), false),
+		claudeAccount: changes(p.ClaudeAccount, a.nextClaudeAccount()),
+		model:         changes(p.Model, a.nextModel()),
+		effort:        changes(p.Effort, a.nextEffort()),
+		allocation:    changes(p.Allocation, a.nextAllocation()),
+		subagentModel: changes(p.SubagentModel, a.SubagentModel()),
 	}
 }
 
@@ -199,14 +185,14 @@ func (a *Agent) settingNotices(p serverapi.SessionSettingsPatch, picked settingP
 		notices = append(notices, notice)
 	}
 	if picked.model {
-		notices = append(notices, a.turnSettingNotice("Model: "+a.modelName(*p.Model), held))
+		notices = append(notices, a.turnSettingNotice("Model: "+a.modelName(*p.Model), held, *p.Model, a.Model()))
 	}
 	if picked.effort {
 		// Said for the model the change lands on, which the same patch may have picked.
-		notices = append(notices, a.turnSettingNotice("Effort: "+*p.Effort+serverapi.EffortRunsAs(*p.Effort, a.effortsFor(a.nextModel())), held))
+		notices = append(notices, a.turnSettingNotice("Effort: "+*p.Effort+serverapi.EffortRunsAs(*p.Effort, a.effortsFor(a.nextModel())), held, *p.Effort, a.Effort()))
 	}
 	if picked.allocation && *p.Allocation != "" {
-		notices = append(notices, a.turnSettingNotice("Allocation: "+*p.Allocation, held))
+		notices = append(notices, a.turnSettingNotice("Allocation: "+*p.Allocation, held, *p.Allocation, a.Allocation()))
 	}
 	if picked.subagentModel && *p.SubagentModel != "" {
 		notices = append(notices, "Subagent model: "+a.modelName(*p.SubagentModel))

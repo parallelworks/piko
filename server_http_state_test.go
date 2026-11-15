@@ -191,7 +191,7 @@ func TestSettingsApplyAtOnceOutsideATurn(t *testing.T) {
 	}
 }
 
-// Each pick is said once in the picker's words, with when a mid-turn one applies; its save says nothing more.
+// Each pick is said once in the picker's words, with when a mid-turn one applies; its save and a re-pick say nothing more.
 func TestSettingsPicksAreAnnouncedInThePickersWords(t *testing.T) {
 	ls := newSettingsTestSession(t)
 	apply := func(patches ...serverapi.SessionSettingsPatch) {
@@ -207,22 +207,99 @@ func TestSettingsPicksAreAnnouncedInThePickersWords(t *testing.T) {
 	apply(model, saveModel, model, saveModel)
 	startTestTurn(ls)
 	apply(serverapi.SessionSettingsPatch{Model: new("o:p/third")}, serverapi.SessionSettingsPatch{Model: new("o:p/third"), PersistModel: true})
-	apply(serverapi.SessionSettingsPatch{Effort: new("max"), PersistEffort: true}, serverapi.SessionSettingsPatch{Effort: new("default")})
+	apply(serverapi.SessionSettingsPatch{Effort: new("max"), PersistEffort: true}, serverapi.SessionSettingsPatch{Effort: new("minimal")})
 	ls.emit(serverapi.StreamEvent{Type: serverapi.EventUsageLimitWait, Content: "waiting"})
 	apply(serverapi.SessionSettingsPatch{Allocation: new("research")}, serverapi.SessionSettingsPatch{Allocation: new("research"), PersistAllocation: true})
 	apply(serverapi.SessionSettingsPatch{SubagentModel: new("o:p/child")})
 	want := []string{
 		"Model: o:p/next",
-		"Model: o:p/next",
 		"Model: o:p/third (applies to the next turn)",
 		"Effort: max (applies to the next turn)",
 		// An earlier name for a level is said as the level it is.
-		"Effort: high (applies to the next turn)",
+		"Effort: low (applies to the next turn)",
 		"Allocation: research (applies now)",
 		"Subagent model: o:p/child",
 	}
 	if got := announced(ls.agent); !slices.Equal(got, want) {
 		t.Errorf("announced %q, want %q", got, want)
+	}
+}
+
+// A pick of what the next turn already runs on, such as the web's slider sending its own level, says nothing; one taking back a held change is said, waiting for nothing.
+func TestSettingPickedAgainUnchangedSaysNothing(t *testing.T) {
+	ls := newSettingsTestSession(t)
+	apply := func(patches ...serverapi.SessionSettingsPatch) {
+		t.Helper()
+		for _, p := range patches {
+			if err := ls.applySettings(t.Context(), p, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	apply(serverapi.SessionSettingsPatch{Model: new("org:p/m"), Allocation: new("research")}, serverapi.SessionSettingsPatch{SubagentModel: new("o:p/child")})
+	running := turnSettingsOf(ls)
+	require.Equal(t, turnSettings{model: "org:p/m", effort: "high", allocation: "research"}, running)
+	again := []serverapi.SessionSettingsPatch{
+		{Effort: new("high")},
+		{Model: new("org:p/m")},
+		{Model: new("org:p/m"), PersistModel: true},
+		{Allocation: new("research")},
+		{SubagentModel: new("o:p/child")},
+	}
+	apply(again...)
+	startTestTurn(ls)
+	apply(again...)
+	apply(
+		serverapi.SessionSettingsPatch{Effort: new("max")},
+		serverapi.SessionSettingsPatch{Effort: new("max")},
+		serverapi.SessionSettingsPatch{Effort: new("high")},
+		serverapi.SessionSettingsPatch{Model: new("org:p/other")},
+		serverapi.SessionSettingsPatch{Model: new("org:p/m")},
+	)
+	want := []string{
+		"Model: org:p/m",
+		"Allocation: research",
+		"Subagent model: o:p/child",
+		"Effort: max (applies to the next turn)",
+		"Effort: high",
+		"Model: org:p/other (applies to the next turn)",
+		"Model: org:p/m",
+	}
+	if got := announced(ls.agent); !slices.Equal(got, want) {
+		t.Errorf("announced %q, want %q", got, want)
+	}
+	ls.finishTurn()
+	if got := turnSettingsOf(ls); got != running {
+		t.Fatalf("after the turn = %+v, want %+v with the held changes taken back", got, running)
+	}
+}
+
+// A typed /effort, /allocation or /model of what the session runs on says so without a line, and /effort still saves the level for new sessions.
+func TestSlashSettingAlreadyInUseSaysSoWithoutALine(t *testing.T) {
+	ls := newSettingsTestSession(t)
+	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Model: new("org:p/m"), Allocation: new("research")}, false); err != nil {
+		t.Fatal(err)
+	}
+	require.NoError(t, SaveLastEffort("max"))
+	before := announced(ls.agent)
+	run := func() {
+		t.Helper()
+		for _, c := range []struct{ name, args, reply string }{
+			{"effort", "high", "Already using effort: high"},
+			{"allocation", "research", "Already using allocation: research"},
+			{"model", "org:p/m", "Already using model: org:p/m"},
+		} {
+			got, err := ls.agent.HandleSlashCommand(t.Context(), c.name, c.args)
+			require.NoError(t, err)
+			require.Equal(t, c.reply, got)
+		}
+	}
+	run()
+	require.Equal(t, "high", settings.LoadCode().Effort)
+	startTestTurn(ls)
+	run()
+	if got := announced(ls.agent); !slices.Equal(got, before) {
+		t.Errorf("announced %q, want nothing past %q", got, before)
 	}
 }
 
@@ -349,7 +426,7 @@ func TestHeldOrgModelCountsTheHeldAllocation(t *testing.T) {
 
 var heldSettingNotices = []string{
 	"Model changed to: org:p/next (applies to the next turn)",
-	"Effort set to high (applies to the next turn)",
+	"Effort set to low (applies to the next turn)",
 	"Allocation changed to: research (applies to the next turn)",
 }
 
@@ -362,7 +439,7 @@ func TestSlashCommandSettingsWaitForTheRunningTurnToEnd(t *testing.T) {
 
 	for _, c := range []struct{ name, args string }{
 		{"model", "org:p/next"},
-		{"effort", "high"},
+		{"effort", "low"},
 		{"allocation", "research"},
 	} {
 		if _, err := ls.agent.HandleSlashCommand(t.Context(), c.name, c.args); err != nil {
@@ -377,7 +454,7 @@ func TestSlashCommandSettingsWaitForTheRunningTurnToEnd(t *testing.T) {
 	}
 
 	ls.finishTurn()
-	want := turnSettings{model: "org:p/next", effort: "high", allocation: "research"}
+	want := turnSettings{model: "org:p/next", effort: "low", allocation: "research"}
 	if got := turnSettingsOf(ls); got != want {
 		t.Fatalf("after the turn = %+v, want %+v", got, want)
 	}
@@ -440,7 +517,7 @@ func TestSlashCommandSettingsWaitForTheAgentsOwnTurn(t *testing.T) {
 
 	for _, c := range []struct{ name, args string }{
 		{"model", "org:p/next"},
-		{"effort", "high"},
+		{"effort", "low"},
 		{"allocation", "research"},
 	} {
 		if _, err := ls.agent.HandleSlashCommand(t.Context(), c.name, c.args); err != nil {
@@ -455,7 +532,7 @@ func TestSlashCommandSettingsWaitForTheAgentsOwnTurn(t *testing.T) {
 	}
 
 	release()
-	want := turnSettings{model: "org:p/next", effort: "high", allocation: "research"}
+	want := turnSettings{model: "org:p/next", effort: "low", allocation: "research"}
 	if got := turnSettingsOf(ls); got != want {
 		t.Fatalf("after the slot freed = %+v, want %+v", got, want)
 	}

@@ -2225,6 +2225,19 @@ func TestDeferredLaunchPicksAreAnnouncedOnceTheSessionExists(t *testing.T) {
 	}
 }
 
+// A launch held back in the agents list already has its model, so picking that model again starts the session without a line.
+func TestDeferredLaunchRepickOfItsModelSaysNothing(t *testing.T) {
+	rig := newClientTestRig(t)
+	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "o:p/m"}, rig.ws, false)
+	t.Cleanup(runner.Close)
+	runner.SetModel("o:p/m")
+	runner.SaveModelPreference("o:p/m")
+
+	if got := announced(rig.server.get(runner.SessionId()).agent); len(got) != 0 {
+		t.Fatalf("announced %q, want nothing", got)
+	}
+}
+
 // webSessionIds lists the sessions the web app shows for the rig's daemon.
 func webSessionIds(t *testing.T, rig *clientTestRig) []string {
 	t.Helper()

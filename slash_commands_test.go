@@ -105,6 +105,7 @@ func TestHandleEffort(t *testing.T) {
 
 	// The names pw code took before it had its own scale still work.
 	for name, want := range map[string]string{"none": "low", "minimal": "low", "default": "high"} {
+		agent.SetEffort("max")
 		out, err = handleEffort(t.Context(), agent, name)
 		if err != nil {
 			t.Fatal(err)

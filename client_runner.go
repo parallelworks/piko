@@ -264,22 +264,26 @@ func (r *ClientRunner) deferredPatch(p serverapi.SessionSettingsPatch) bool {
 		return false
 	}
 	if p.Model != nil {
+		if *p.Model != r.pendingCreate.Model {
+			r.picked.Model = p.Model
+		}
 		r.pendingCreate.Model = *p.Model
 		r.pendingCreate.Backend = "native"
 		if serverapi.IsClaudeModel(*p.Model) {
 			r.pendingCreate.Backend = "claude-code"
 		}
 		r.state.Model = *p.Model
-		r.picked.Model = p.Model
 	}
 	if p.Effort != nil {
 		r.pendingCreate.Effort = *p.Effort
 		r.state.Effort = *p.Effort
 	}
 	if p.Allocation != nil {
+		if *p.Allocation != r.pendingCreate.Allocation {
+			r.picked.Allocation = p.Allocation
+		}
 		r.pendingCreate.Allocation = *p.Allocation
 		r.state.Allocation = *p.Allocation
-		r.picked.Allocation = p.Allocation
 	}
 	if p.PermissionMode != nil {
 		r.pendingCreate.PermissionMode = *p.PermissionMode

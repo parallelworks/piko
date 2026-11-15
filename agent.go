@@ -3480,6 +3480,14 @@ func (a *Agent) nextModel() string {
 	return a.Model()
 }
 
+// nextClaudeAccount is the Claude Code account the next turn runs on, counting one held for it.
+func (a *Agent) nextClaudeAccount() string {
+	if held := a.heldTurnSettings(); held.ClaudeAccount != nil {
+		return *held.ClaudeAccount
+	}
+	return a.ClaudeAccount()
+}
+
 // nextEffort is the effort the next turn runs at, counting one held for it.
 func (a *Agent) nextEffort() string {
 	if held := a.heldTurnSettings(); held.Effort != nil {

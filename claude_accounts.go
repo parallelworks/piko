@@ -148,7 +148,11 @@ func claudeAccountCommand(ctx context.Context, a *Agent, args string, persist bo
 		if err := root.prepareClaudeAccount(ctx, words[1]); err != nil {
 			return "", err
 		}
+		same := words[1] == root.ClaudeAccount() && words[1] == root.nextClaudeAccount()
 		held := root.changeTurnSettings(serverapi.SessionSettingsPatch{ClaudeAccount: new(words[1]), PersistClaudeAccount: persist})
+		if same {
+			return "Already using Claude Code account: " + words[1], nil
+		}
 		message := "Claude Code account: " + words[1]
 		if held {
 			message += root.heldSettingTiming()

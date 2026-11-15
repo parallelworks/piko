@@ -195,7 +195,7 @@ func TestClaudeTurnWaitsOutAUsageLimit(t *testing.T) {
 				waitForUsageLimit = func(ctx context.Context, at time.Time, keepWaiting func() bool) error {
 					message, err := handleClaudeCode(ctx, a, "use work")
 					require.NoError(t, err)
-					require.Contains(t, message, "applies after this turn")
+					require.Equal(t, "Already using Claude Code account: work", message)
 					require.True(t, keepWaiting(), "reselecting the limited account ended the wait")
 					require.Nil(t, a.heldTurnSettings().ClaudeAccount)
 					return stub(ctx, at, keepWaiting)
