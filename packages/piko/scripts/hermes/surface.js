@@ -564,6 +564,101 @@ async function callStopTurn(code) {
   run(owner, 'stopTurn', () => steps)
 }
 
+// A real openapi-fetch client over the Request, Response, Headers and FormData
+// a React Native host installs, with a fetch that answers here.
+async function callApiClient(code) {
+  const owner = '@parallelworks/code'
+  const base = 'https://pw.test'
+  const replies = [
+    {
+      status: 200,
+      body: {
+        path: '/home/ana/dev',
+        home: '/home/ana',
+        entries: [{ name: 'core', repository: true }, { name: 'notes' }],
+      },
+    },
+    { status: 200, body: { queued: false, turnId: 't1' } },
+    {
+      status: 409,
+      body: {
+        error: 'Conflict',
+        message: 'That question was answered already',
+        code: 'conflict',
+      },
+    },
+  ]
+  const offline = new TypeError('Network request failed')
+  const steps = []
+  try {
+    await import('react-native/Libraries/Core/setUpXHR')
+    const { default: createClient } = await import('openapi-fetch')
+    const fetch = async request => {
+      const [path, query = ''] = request.url.slice(base.length).split('?')
+      const text = await request.text()
+      steps.push({
+        method: request.method,
+        path,
+        query,
+        type: request.headers.get('Content-Type'),
+        body: text ? JSON.parse(text) : null,
+      })
+      const reply = replies.shift()
+      if (!reply) {
+        throw offline
+      }
+      return new Response(JSON.stringify(reply.body), {
+        status: reply.status,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    const api = code.createPwCodeApi(createClient({ baseUrl: base, fetch }))
+    const result = ({ data, error, response }) => ({
+      data,
+      error,
+      status: response.status,
+    })
+    // answerApproval resolves to what it caught, which prints alike on both
+    // engines: any error but the one fetch threw fails the call.
+    const answered = answer => {
+      if (answer === offline) {
+        return errorText(answer)
+      }
+      if (answer instanceof Error) {
+        throw answer
+      }
+      return answer
+    }
+    steps.push(result(await api.listDirectories('mac studio', '~/dev', 'co')))
+    steps.push(
+      result(
+        await api.sendMessage('mac studio', 's/1', { text: 'Öffnen 認証 🎉' })
+      )
+    )
+    steps.push(
+      answered(
+        await api.answerApproval('mac studio', 's1', 'a1', {
+          kind: 'confirm',
+          allowed: false,
+          denyMessage: 'Not yet',
+        })
+      )
+    )
+    steps.push(
+      answered(
+        await api.answerApproval('mac studio', 's1', 'a2', {
+          kind: 'confirm',
+          allowed: true,
+        })
+      )
+    )
+  } catch (error) {
+    emit({ call: 'createPwCodeApi', owner, error: errorText(error) })
+    return
+  }
+  run(owner, 'createPwCodeApi', () => steps)
+}
+
 const iso = ms => new Date(ms).toISOString()
 
 const HOOKS = {
@@ -736,7 +831,8 @@ async function renderHook(code, useIntl, locale, messages, name) {
 // a stream: these frames split two-, three- and four-byte characters.
 async function callSignInOutput(code, useIntl, messages) {
   // Following the sign-in takes React Native's AbortController, which comes
-  // with the rest of its network globals: so this call runs last.
+  // with the rest of its network globals: so this call and callApiClient,
+  // which needs them too, run last.
   await import('react-native/Libraries/Core/setUpXHR')
   const React = await import('react')
   const TestRenderer = await import('react-test-renderer')
@@ -851,6 +947,7 @@ async function main() {
     }
   }
   await callSignInOutput(code, useIntl, await code.loadPwCodeMessages('en'))
+  await callApiClient(code)
 }
 
 main().catch(error => {
