@@ -3,9 +3,7 @@ import { DateTime } from 'luxon'
 import { useCallback, useMemo } from 'react'
 import { usePwCodeTranslations } from './messages'
 
-/** "5m" since a time, for labels built into sentences. It counts days rather
- *  than turning into a date as a compact RelativeTime does, and re-reads every
- *  30 seconds. */
+/** "5m" since a time, counting days where a compact RelativeTime shows a date. */
 export function useCompactAgo() {
   const t = usePwCodeTranslations('agents')
   const tick = useClock(current => Math.floor(current / 30_000))

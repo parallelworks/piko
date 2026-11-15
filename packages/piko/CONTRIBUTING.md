@@ -27,8 +27,9 @@ moves here only when it runs the same in every host:
   it with something this package cannot import passes it in.
 - Nothing that needs a DOM. A native app imports this package, so from
   `@parallelworks/ui` it takes only `@parallelworks/ui/ai/headless` and
-  `@parallelworks/ui/headless`; the other entries reach React components. Lint
-  refuses them in the source, and `verify:pack` refuses them in the build.
+  `@parallelworks/ui/headless`, which draw nothing; the other entries are ui's
+  components, its stylesheets and what serves them. Lint refuses them in the
+  source, and `verify:pack` refuses them in the build.
   Of `@parallelworks/problem` it takes only the root, which imports nothing;
   `/react` stays the host's.
 - Nothing that Hermes in a React Native 0.88 host lacks once the README's host

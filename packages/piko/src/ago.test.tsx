@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { UIStringsProvider } from '@parallelworks/ui/headless'
 import { act, renderHook } from '@testing-library/react'
+import { DateTime } from 'luxon'
 import type { ReactNode } from 'react'
 import { IntlProvider } from 'use-intl'
 import en from './locales/en'
@@ -20,9 +21,9 @@ function under(locale: keyof typeof catalogs) {
   })
 }
 
-const start = Date.parse('2026-11-13T12:00:00Z')
+const start = DateTime.fromISO('2026-11-13T12:00:00Z').toMillis()
 const minutesBefore = (minutes: number) =>
-  new Date(start - minutes * 60_000).toISOString()
+  DateTime.fromMillis(start).minus({ minutes }).toUTC().toISO() ?? ''
 
 describe('useCompactAgo', () => {
   beforeEach(() => {
