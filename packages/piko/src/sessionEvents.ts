@@ -7,6 +7,7 @@ import {
   useSyncExternalStore,
 } from 'react'
 import type { Schemas } from './apiClient'
+import { PREVIEWS_BY_REF } from './images'
 import { isConnected } from './machine'
 
 type StreamEvent = Schemas['AgentStreamEvent']
@@ -27,13 +28,18 @@ const MAX_RETRY_MS = 30_000
 const SOCKET_OPEN = 1
 const SOCKET_CLOSED = 3
 
-/** The path a session's event feed is served at, resuming after frame `after`. */
+/** The path a session's event feed is served at, resuming after frame `after`.
+ *  With `previewsByRef` the images a tool read come without their previews,
+ *  which the host loads by URL: a preview is tens of kilobytes, and over a slow
+ *  connection what the session says next waits behind it. */
 export function sessionEventsPath(
   machine: string,
   id: string,
-  after: number
+  after: number,
+  previewsByRef = false
 ): string {
-  return `/ws/code/machines/${encodeURIComponent(machine)}/sessions/${encodeURIComponent(id)}/events?after=${after}`
+  const previews = previewsByRef ? `&previews=${PREVIEWS_BY_REF}` : ''
+  return `/ws/code/machines/${encodeURIComponent(machine)}/sessions/${encodeURIComponent(id)}/events?after=${after}${previews}`
 }
 
 /** Frames after which the list of subagents may read differently: one started
@@ -190,7 +196,11 @@ function useReconnectingSocket({
   return connected
 }
 
-export function sessionEvents({ openSocket, hidden }: PwCodeSocketOptions) {
+export function sessionEvents({
+  openSocket,
+  hidden,
+  previewsByRef = false,
+}: PwCodeSocketOptions & { previewsByRef?: boolean | undefined }) {
   const openFeeds = new Map<string, number>()
   const listeners = new Set<() => void>()
   let fedMachines: ReadonlySet<string> = new Set()
@@ -266,7 +276,8 @@ export function sessionEvents({ openSocket, hidden }: PwCodeSocketOptions) {
     )
     const connected = useReconnectingSocket({
       open: openSocket,
-      path: () => sessionEventsPath(machine, id, cursor?.() ?? 0),
+      path: () =>
+        sessionEventsPath(machine, id, cursor?.() ?? 0, previewsByRef),
       connectionKey: key,
       enabled: cursor !== undefined,
       onOpen: () => setFeed({ key, open: true }),

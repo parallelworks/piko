@@ -1260,6 +1260,20 @@ func (s *appServer) leavePreviewsToRefs(id string, history []serverapi.HistoryIt
 	s.previewsByRef.record(id, named)
 }
 
+// previewsLeftToRefs is an event's images without the preview of each whose ref serves it. A
+// copy: the event is every other watcher's, and the replay buffer's.
+func (s *appServer) previewsLeftToRefs(id string, images []serverapi.ImageContent) []serverapi.ImageContent {
+	left := slices.Clone(images)
+	for i := range left {
+		if left[i].Ref == "" {
+			continue
+		}
+		s.previewsByRef.add(id, serverapi.OriginalRefDigest(left[i].Ref))
+		left[i].Data = []byte{}
+	}
+	return left
+}
+
 // sessionImagePreview is the preview of the image a ref names, as the session's transcript
 // carries it when it is not left to the ref.
 func (s *appServer) sessionImagePreview(id, ref string) ([]byte, string, error) {
@@ -1468,6 +1482,10 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 		enabled, known := s.remoteControlEnabled(id)
 		return known && enabled
 	}
+	// A remote reader that loads previews by their refs is sent none with the images a tool
+	// read: a preview is tens of kilobytes, and over a slow connection everything the session
+	// says next waits behind it. A message's own images keep theirs, which its sender shows.
+	leavePreviews := remote && r.URL.Query().Get("previews") == serverapi.PreviewsByRef
 	// A reader that stops draining its socket would otherwise park this goroutine
 	// in WriteJSON forever, holding the watcher registration that keeps the
 	// session from being evicted.
@@ -1477,6 +1495,9 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 		}
 		if !canWatch() {
 			return false
+		}
+		if leavePreviews && ev.Type == serverapi.EventImages {
+			ev.Images = s.previewsLeftToRefs(id, ev.Images)
 		}
 		if conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout)) != nil {
 			return false

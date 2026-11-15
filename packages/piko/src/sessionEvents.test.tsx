@@ -55,6 +55,13 @@ describe('sessionEventsPath', () => {
       '/ws/code/machines/m%201/sessions/s%2F1/events?after=7'
     )
   })
+
+  // A preview is tens of kilobytes, and what the session says next waits behind it.
+  it("asks for a tool's images without their previews for a host that loads them by URL", () => {
+    expect(sessionEventsPath('m1', 's1', 7, true)).toBe(
+      '/ws/code/machines/m1/sessions/s1/events?after=7&previews=refs'
+    )
+  })
 })
 
 describe('useSessionEvents', () => {
@@ -69,6 +76,13 @@ describe('useSessionEvents', () => {
   it('opens the feed where the host opens sockets, from the start', () => {
     feed()
     expect(last().url).toBe('/ws/code/machines/m1/sessions/s1/events?after=0')
+  })
+
+  it('opens the feed of a host that loads previews by URL without them', () => {
+    feed({ openSocket: openFakeSocket, previewsByRef: true })
+    expect(last().url).toBe(
+      '/ws/code/machines/m1/sessions/s1/events?after=0&previews=refs'
+    )
   })
 
   it('reports the feed as connected only while it is open', () => {

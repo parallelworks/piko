@@ -1407,6 +1407,36 @@ describe('images', () => {
       ])
     })
 
+    // The feed leaves a tool's previews to their refs for a host that loads them by URL.
+    it('draws an image a tool read from its ref when the feed sent no preview, holding its place', () => {
+      const started = applyStreamEvent(
+        empty,
+        ev(11, 'user_message', { content: 'look', turnId: 't1' }),
+        { imageUrl }
+      ).state
+      const state = applyStreamEvent(
+        started,
+        ev(12, 'images', {
+          turnId: 't1',
+          images: [{ ...first, data: '', width: 640, height: 400 }],
+        }),
+        { imageUrl }
+      ).state
+      expect(state.streaming?.parts).toMatchObject([
+        {
+          kind: 'image',
+          images: [
+            {
+              ...full(first.ref),
+              previewUrl: `${imageUrl(first.ref)}?preview=true`,
+              previewWidth: 640,
+              previewHeight: 400,
+            },
+          ],
+        },
+      ])
+    })
+
     it('opens an image from its preview when nothing serves its original', () => {
       const [message] = historyToMessages([
         item('user', { text: '[Image #1] [Image #2]', images: [first, image] }),

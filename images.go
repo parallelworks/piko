@@ -123,6 +123,25 @@ func (p *previewsByRef) record(id string, digests map[string]struct{}) {
 	p.sessions[id] = digests
 }
 
+// add names one more image of the session, as an event on its feed that left the preview to its ref does.
+func (p *previewsByRef) add(id, digest string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.sessions == nil {
+		p.sessions = map[string]map[string]struct{}{}
+	}
+	if _, ok := p.sessions[id]; !ok {
+		if len(p.sessions) >= maxSessionsWithPreviewsByRef {
+			for other := range p.sessions {
+				delete(p.sessions, other)
+				break
+			}
+		}
+		p.sessions[id] = map[string]struct{}{}
+	}
+	p.sessions[id][digest] = struct{}{}
+}
+
 func (p *previewsByRef) names(id, digest string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()

@@ -4698,7 +4698,7 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 			},
 			onToolImages: func(images []ImageAttachment) {
 				if previews := imagePreviews(images); len(previews) > 0 {
-					send(AgentStreamEvent{Type: "images", Images: previews})
+					send(AgentStreamEvent{Type: serverapi.EventImages, Images: previews})
 				}
 			},
 			onToolEnd: func(name, _, callID, result string, isError bool) {
