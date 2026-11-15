@@ -510,7 +510,12 @@ func startsCommandOnGoalTurn(t *testing.T, command string) (*clientTestRig, *[]s
 		}
 		return respond(body)
 	}))
-	return rig, bodies, func() (*shellTask, func(int)) { return task, exit }
+	// Under the lock the handler sets them under: it runs on the model server's goroutine.
+	return rig, bodies, func() (*shellTask, func(int)) {
+		rig.server.mu.Lock()
+		defer rig.server.mu.Unlock()
+		return task, exit
+	}
 }
 
 // The goal's check waits on a background command, and a -p run has nobody to
