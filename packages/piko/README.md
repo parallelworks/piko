@@ -1,105 +1,307 @@
 # @parallelworks/code
 
 Shared client logic for pw code sessions on Parallel Works ACTIVATE: the calls
-and data hooks a session's pages read through, what a session's daemon sends,
-and the transcript its history and live event stream reduce to. Every app that
-shows a session uses the same code, so a session reads the same in each.
+and data hooks a session's screens read through, what a session's daemon sends,
+the transcript its history and live event stream reduce to, and what each
+screen around it shows. Every app that shows a session uses the same code, so
+a session reads the same in each.
 
 It draws nothing. The host hands it an API client, which carries the
 platform's address and signs each request, and a way to open its sockets; it
 renders the messages this package turns the session into, worded in the
-reader's language.
+reader's language, with its own components.
 
 ```bash
 pnpm add @parallelworks/code @parallelworks/ui @parallelworks/problem react openapi-fetch swr use-intl
 ```
 
-`@parallelworks/ui`, `@parallelworks/problem`, `react`, `openapi-fetch`, `swr`
-and `use-intl` are peer dependencies. Only the ui package's two entries without
-a DOM are imported: `@parallelworks/ui/ai/headless`, for the message and part
-types and the reducers that build them, and `@parallelworks/ui/headless`, for
-its duration format and its clock. Of `@parallelworks/problem`, only its root,
-to read an error's code as the host's own error messages do.
+`@parallelworks/ui` (0.136.0 or newer), `@parallelworks/problem`, `react`,
+`openapi-fetch`, `swr` and `use-intl` are peer dependencies. Only the ui
+package's two entries without a DOM are imported:
+`@parallelworks/ui/ai/headless`, for the message and part types, the reducers
+that build them and the chat's shared rules, such as its paste cards and the
+model it picks first, and `@parallelworks/ui/headless`, for its duration and
+byte formats and its clock. Of `@parallelworks/problem`, only its root, to
+read an error's code as the host's own error messages do.
 
 ## What is in it
 
+Most hooks take the API this package builds over the host's client, and
+callbacks for whatever the host does itself: navigating, asking the reader,
+showing a toast, wording an error. Types are exported beside each.
+
+### The API and the wire
+
 - `createPwCodeApi(client, options)`, the calls and SWR data hooks of pw code
   sessions over the host's `openapi-fetch` client: the sessions and machines
-  listed (`useSessions`, `useMachines`), a session's transcript
-  (`useSessionDetail`), its live event feed (`useSessionEvents`), what can be
-  done to it (`useSessionMutations`, `sendMessage`, `steer`, `answerApproval`,
-  `resolveTyped`, ...), its subagents, pull requests and worktree, and the
-  Claude Code models, accounts and sign-in of its machine.
+  listed (`useSessions`, `useMachines`, `useMachine`,
+  `useWaitingSessionCount`), a session's transcript (`useSessionDetail`), its
+  live event feed (`useSessionEvents`), what can be done to it
+  (`useSessionMutations`, `sendMessage`, `steer`, `withdrawQueued`,
+  `withdrawDirection`, `answerApproval`, `resolveTyped`, ...), its settings
+  (`useSessionSettings`), its commands (`usePalette`,
+  `useBackgroundCommands`, `requestRecap`, `runGoal`), its subagents, pull
+  requests, worktree, images and pastes, and the Claude Code models, accounts
+  and sign-in of its machine, and the machine's directories
+  (`useDirectories`, `usePathCompletion`). It also reads the platform's models
+  (`usePlatformModels`), the reader's allocations (`useAllocations`) and the
+  AI chat a new session is to carry on (`useChatHandoff(chatId)`), says
+  whether pw code is on for the reader (`usePwCodeEnabled`), and keeps the
+  reader's choices in their account (`usePreference`).
 - The wire types (`PwCodeSessionDetail`, `PwCodeStreamEvent`,
   `PwCodeApprovalRequest`, ...): a session's replayed history, its event
   frames and the answers it accepts. A host that generates its API types can
   assert they extend these.
-- The transcript reducers, which are pure functions: `initialTranscript` seeds
-  a `TranscriptState` from a fetched session, `applyStreamEvent` applies one
+- What the hooks build on, for a host that reads the same routes itself: the
+  feed's path (`sessionEventsPath`), the SWR key's prefix
+  (`QUERY_KEY_PREFIX`), how often lists are read again (`SESSIONS_REFRESH_MS`,
+  `pullRequestsRefreshMs`), the patches a listing takes
+  (`patchSessionNames`, `patchPullRequestStates`, `reachedByFeed`), which
+  frames change a session's subagents (`changesSubagents`), whether a cached
+  copy is still current (`cachedCopyCurrent`), when the session was last read
+  (`useLastReadAt`), and the part of a paste a message names it by
+  (`pasteRefs`).
+
+### The transcript
+
+- The reducers, which are pure functions: `initialTranscript` seeds a
+  `TranscriptState` from a fetched session, `applyStreamEvent` applies one
   event frame to it, and `historyToMessages` maps replayed history alone.
+  Beside them, what a transcript holds (`pendingMessages`,
+  `pendingApprovals`, `turnRunning`, `bashRunning`, `reviewingCount`,
+  `liveSessionStatus`), where its feed resumes (`resumeCursor`), a subagent's
+  share of it (`subagentFrame`, `subagentSessionDetail`), and the edits the
+  reader's own sends make to it (`appendOwnMessage`, `appendSteeredMessage`,
+  `dropMessage`, `resolveApprovalEverywhere`).
 - `usePwCodeTranscript`, the React state those reduce into, with sending,
-  steering a running turn, and taking back a queued message.
+  steering a running turn, and taking back a message the model has not been
+  handed yet, queued behind the turn or steered into it (`canRemoveQueued`,
+  `removeQueued`), or every one the machine still holds at once, each with
+  its pastes and images, and the first refusal, since one the model read
+  meanwhile stays sent (`takeBackPending`, each a `PwCodeTakenBack`).
+  The `typed` option of its `sendMessage` keeps what was typed when a command
+  resolved it to other text, so it comes back as typed.
 - `approvalToPart` and `approvalAnswerBody`, between a session's approval
   requests and the answer it accepts.
-- The paths a session's images are served from (`sessionImageUrl`,
-  `sessionGitHubImageUrl`).
-- What a list of sessions and machines means, as pure functions over the
-  structural `PwCodeSession` and `PwCodeMachine`: which sessions wait on the
-  reader and in what order they show (`triageSessions`, `newestFirst`,
-  `needsYou`, `isActiveSession`, `isMidTurn`), the tone a row takes
-  (`sessionVariant`), whether a machine can be reached or can start a session
-  (`isMachineDown`, `canStartHere`), the folders a machine's sessions suggest
-  (`recentDirectories`), and the command that picks a session up in a terminal
-  (`terminalHandoff`).
-- Starting a session, as hooks a host draws its own start screen over:
-  where it starts (`useStartLocation`, `startMachines`), the permission mode
-  it starts in (`useStartPermissionMode`, `startingMode`), its model,
-  allocation and Claude Code account (`useStartModel`), and the start itself
-  with its first prompt and images (`useStartSession`). The host passes in its
-  saved preferences and opens the session once it starts.
-- Choosing that directory: a machine's directories as it lists them
-  (`listDirectories`, `useDirectories`), and the rows a path field offers
-  under what is typed, the directory it names, the recent ones and the
-  directories inside it (`usePathCompletion`, `pathCompletions`), with the
-  helpers that read typed text as a path (`splitTypedPath`, `typedDirectory`,
-  `joinDirectory`, `parentDirectory`).
-- The models a session can run (`isClaudeModel`, `runsClaude`, `canRunModel`,
-  `modelLabel`), the picker a typed command opens (`pickerCommand`), and the
-  machine's Claude models a model picker offers (`useModelCatalog`).
-- A session's working directories: the path helpers that cut a long path to
-  fit (`pathSegments`, `shortestPath`, `cutToFit`, `cutSpacing`,
-  `lastSegmentAt`), where a directory is saved (`isSavedDirectory`,
-  `directoryScopes`), what an approval allowed in one (`allowedAccess`), and
-  closing one added for the session only (`useRemoveSessionDirectory`).
+- Where a session's images load from: by ref (`sessionImageUrl`,
+  `isSessionImageUrl`), and for a GitHub attachment in a pull request the
+  session opened, through its machine first (`markdownImageSources`,
+  `githubAttachmentAsset`, `sessionGitHubImageUrl`), and the link it becomes
+  once none of those loads (`markdownImageLink`).
+
+### An open session
+
+- `usePwCodeConversation`, the session's conversation: its live transcript,
+  sends routed to its machine and taking them back while they wait, one at a
+  time or all at once (`takeBackPending`), approvals, the notice above the
+  composer, and its subagents.
+- `usePwCodeComposer`, what the composer can do and how the session stands
+  for it: typed text goes out as a message, a direction to the running turn,
+  a command or a `!` shell run, and the composer locks while the machine is
+  unreachable, the session is archived or live elsewhere, or it waits on an
+  approval. Its `recall` takes back what waits into the composer, as ↑ or
+  Edit under the queue does on the web: `available` says whether anything
+  can come back, and `take` resolves to each message's text and pastes, in
+  the order they would have reached the model, having put their images back
+  through the `images` option's `restore`. It has the shape of the `recall`
+  that `@parallelworks/ui/ai`'s composer takes from 0.139.0. Its command
+  outputs (`useCommandOutputs`) and sent prompts (`promptHistory`, per
+  person) go with it.
+- `usePwCodeSessionScreen`, the screen around those two: the banner while
+  nothing new can reach the transcript (`sessionBanner`, whose `tone` is
+  `danger` for a machine that does not answer and `info` for a session live
+  elsewhere), the activity line (`sessionActivity`), the goal (`goalLabel`),
+  what shows when the transcript never loaded (`loadErrorMessage`), the
+  command menu and the settings row.
+  The goal itself is read, edited, paused, resumed and cleared from a panel
+  over `useSessionGoal`.
+  Its parts: how stale the transcript is (`useStaleFor`), the draft's key
+  (`sessionDraftKey`), which picker the composer opens (`useSessionPicker`),
+  the settings' options (`sessionSettingsOptions`), what the machine allows
+  of Claude Code (`claudeOnMachine`), and the account a Claude model runs as
+  (`claudeAccountChip`).
+- Images and pastes sent with a message. `useComposerImages` holds the images
+  until there is a session to save them with, through the host's encoder,
+  which throws `PwCodeImageTooLarge` for one it cannot fit; `fitImageWith`
+  works out the sizes an image is written at to fit `IMAGE_MAX_BYTES` and
+  `IMAGE_MAX_SIDE`, `IMAGE_TYPES` are the types a session takes, and
+  `nextImageSeq` numbers an image's placeholder. `useComposerImages`'
+  `restore` puts back the images of a message taken back, already saved with
+  the session, and `withoutAppendedImages` takes the placeholders its send
+  appended out of that message's text. `useComposerPastes` says where a
+  session's long pastes are saved and past what size, `usePasteCards` turns
+  each one past it into a card that goes as its placeholder, and
+  `pasteCardText` words a card.
+- A recap written while the reader is away (`useAwayRecap`), as pw code
+  writes one while its terminal is out of focus.
+- Subagents: one subagent's conversation in place of the main one
+  (`usePwCodeSubagent`), with what its screen shows: whether it is still
+  loading or never loaded (`loading`, and `failed` from its `subagent`
+  read's `error`), whether messages show their author (`showAuthor`), its
+  activity line (`activity`), where a queued message goes
+  (`queueDelivery`), and taking one back (`canRemoveQueued`,
+  `removeQueued`) or all of them into the composer (`recall`, as the main
+  composer's). Beside it, the switcher that lists them
+  (`usePwCodeAgentSwitcher`, `switcherAgent`, `usePwCodeAgentLine`,
+  `useAgentTypeLabel`), and the mark each agent shows for its state
+  (`agentMark`).
+- Where typed text goes (`slashAction`, `shellCommand`), the commands a
+  session offers (`paletteOptions`), read from the structural
+  `PwCodePalette`, whether a direction that got no answer may have landed
+  (`steerMayHaveLanded`), and which running tool calls carry the offer to
+  move a turn's commands to the background (`offersBackground`,
+  `BACKGROUND_TOOL`).
+- What a session's header offers: picking the session up in a terminal
+  (`terminalHandoffPanel`, `handoffCommandParts`), the line a turn shows while
+  it waits for a usage limit (`useUsageLimitWait`), the worktree the session
+  works in, read again when it moves (`useFollowedWorktree`), and how sessions
+  get listed (`howSessionsAppear`).
+- A session's working directories: how one is written on its machine
+  (`workingDirectoryText`, `PwCodeWorkingDirectoryText`), the path helpers
+  that cut a long path to fit (`pathSegments`, `shortestPath`, `cutToFit`,
+  `cutSpacing`, `lastSegmentAt`), where a directory is saved
+  (`isSavedDirectory`, `directoryScopes`), what an approval allowed in one
+  (`allowedAccess`), the added and allowed ones as they are listed
+  (`sessionDirectories`, `PwCodeSessionDirectories`,
+  `PwCodeAddedDirectoryRow`, `PwCodeAllowedDirectoryRow`), and closing one
+  added for the session only (`useRemoveSessionDirectory`).
 - The choice to keep or remove a session's worktree when the session is
   deleted (`useWorktreeChoice`), and what removing it would delete
   (`worktreeWork`).
-- Where typed text goes (`slashAction`, `shellCommand`) and the commands a
-  session offers (`paletteOptions`), read from the structural `PwCodePalette`.
 - The short label of a pull or merge request link (`pullRequestLabel`,
-  `pastedPullRequestLabel`), and how a session's pull requests are listed:
-  their order (`orderPullRequests`), which fold into a count and how the
-  counts read (`foldPullRequests`, `donePullRequestsToFold`,
-  `pullRequestGroupState`, `pullRequestWords`), and the row of directories
-  and pull requests under a session's title (`sessionContextRow`).
-- What a session's header offers: picking the session up in a terminal
-  (`terminalHandoffPanel`), the line a turn shows while it waits for a usage
-  limit (`useUsageLimitWait`), the worktree the session works in, read again
-  when it moves (`useFollowedWorktree`), and how sessions get listed
-  (`howSessionsAppear`).
+  `pastedPullRequestLabel`, `pullRequestShortLabel`, `pullRequestKind`), and
+  how a session's pull requests are listed: their order
+  (`orderPullRequests`), which fold into a count and how the counts read
+  (`foldPullRequests`, `pullRequestGroupState`, `pullRequestWords`), with
+  the merged and closed ones folding even when they fit once a row has
+  `FOLD_DONE_PULL_REQUESTS_FROM` of them (`donePullRequestsToFold`), and the
+  row of directories and pull requests under a session's title
+  (`sessionContextRow`).
+
+### The session list
+
+- What a list of sessions and machines means, as pure functions over the
+  structural `PwCodeSession` and `PwCodeMachine`: which row is which session
+  (`sessionKey`, `isSession`), which sessions wait on the reader and in what
+  order they show (`triageSessions`, `newestFirst`, `needsYou`,
+  `isActiveSession`, `isMidTurn`), the tone a row takes (`sessionVariant`),
+  whether a machine can be reached or can start a session (`isMachineDown`,
+  `isConnected`, `canStartHere`), computers apart from resources
+  (`isComputer`, `splitMachines`), the folders a machine's sessions suggest
+  (`recentDirectories`), and the command that picks a session up in a
+  terminal (`terminalHandoff`).
+- `useSessionList`, the list in sections: the pinned sessions, each of the
+  reader's groups, then the rest by whether they wait on the reader, are live,
+  rest or are archived (`sessionSections`), with folding, dropping a session
+  on a section, the menus and keys of a row, a group and the list, and the
+  error to show in the list's place while no listing has loaded
+  (`loadError`). Beside it, what a search lists (`searchedSessions`), what it
+  finds a session by (`sessionSearchText`) and how well
+  (`sessionSearchScore`, over the host's own fuzzy scorer, a
+  `PwCodeSearchScorer` such as cmdk's `defaultFilter`), the state a result
+  shows (`sessionSearchStatus`), each row's mark and second line
+  (`sessionMark`, `sessionRowState`), what a session's mark on a collapsed
+  list is called (`sessionRailLabel`), and the rows of a machine the listing
+  lost, kept so they can say why (`useRetainedSessions`).
+- `useSessionActions`, what can be done to a session from the list and the
+  flows behind each: renaming, pinning, grouping, forking, leaving its
+  worktree, stopping, archiving, restoring and deleting, asking the reader
+  first where it should.
+- The reader's groups (`useSessionGroups`), and the sessions in each
+  (`listGroups`, `inFlightFirst`, `groupOf`).
+
+### Starting a session
+
+- Hooks a host draws its own start screen over: where it starts
+  (`useStartLocation`, `startMachines`, `machineMenu`), the permission mode it
+  starts in (`useStartPermissionMode`, `startingMode`), its model, allocation
+  and Claude Code account (`useStartModel`), and the start itself with its
+  first prompt and images (`useStartSession`). The host passes in its saved
+  preferences and opens the session once it starts.
+- Choosing that directory: a machine's directories as it lists them
+  (`listDirectories` and `useDirectories` on the API), and the rows a path
+  field offers under what is typed, the directory it names, the recent ones
+  and the directories inside it (the API's `usePathCompletion`, over
+  `pathCompletions`), with the helpers that read typed text as a path
+  (`splitTypedPath`, `typedDirectory`, `joinDirectory`, `parentDirectory`,
+  `isPathText`, `listedText`), and the refusal of a path that is no
+  directory the machine can list (`isUnlistedDirectory`).
+- The screen around the composer (`useStartScreen`, `PwCodeStartScreen`):
+  whether the listing is still loading or never loaded (`loading`,
+  `failed`), whether the composer shows or the host says no machine can
+  start a session (`showComposer`), whether nothing is listed, so the host
+  explains how sessions appear (`explainEmpty`), and answering a listed
+  session's question (`answer`).
+- What a start screen offers besides: the sessions to pick back up
+  (`startShortlist`, `waitingSince`) and the questions they wait on
+  (`waitingQuestions`), the session or chat its address asks for
+  (`startSearch`, `useSessionLink`), and a chat handed to a new session, read
+  with the API's `useChatHandoff`: the composer's `placeholder`, the `notice`
+  above it naming the chat or why it did not load, and its first prompt
+  (`chatHandoffStart`, `chatHandoffPrompt`).
+- The models a session can run (`isClaudeModel`, `runsClaude`,
+  `canRunModel`, `modelLabel`), the picker a typed command opens
+  (`pickerCommand`), and the model picker: the platform's models by provider
+  and the machine's Claude ones (`useModelPicker`, `modelGroups`,
+  `platformModelStatus`, `providerIssueOf`, `useModelCatalog`). For a host
+  with no chat of its own to take them from, `usePlatformDefaults` gives the
+  platform model and allocation a chat would select.
+- The allocations a model bills (`useModelAllocations`, `billsAllocation`),
+  and the rules behind them (`aiAllocations`, `allocationsForType`,
+  `allocationProblem`, `allocationChoice`, `allocationUsage`).
+
+### Claude Code accounts
+
+- A machine's accounts as a panel lists them, with adding, signing in,
+  removing and choosing one (`useClaudeAccountPanel`, given the
+  `machineName` its words name the machine by). It words each view in the
+  reader's language: its title and description, why Claude Code can't run on
+  the machine, where signing in happens, the question a removal asks, and
+  the line under each account's name, its email or how to sign it in on the
+  machine (`detail`, a `ClaudeAccountDetail`). It also says which of the
+  list's controls show and the row the list starts on, and
+  `useClaudeAccountStartRow` moves the host's highlight there, and back
+  whenever the selected or first enabled row changes, such as when the
+  accounts' sign-in states arrive. Its setter must keep its identity, as a
+  `useState` setter does: a new one moves the highlight back too.
+- The sign-in itself, run in the host's terminal (`useClaudeSignIn`, also
+  given `machineName`), with the sign-in page to offer opening, what to do,
+  a note when earlier output was dropped, and the label that leaves it.
+  `canOpenSignInLink` says whether a link in its output may be opened: web
+  addresses only, never a script or a local file.
+- The steps of a removal and of naming a new account
+  (`useClaudeAccountRemoval`, `useClaudeAccountName`, `claudeAccountName`),
+  an account's usage limits (`useClaudeAccountUsage`), and the refusal that
+  asks for a sign-in first (`claudeSignInRequired`).
+
+### Preferences
+
+Each choice a client keeps for the reader, under the key and fallback every
+client uses (`startModePreference`, `startEffortPreference`,
+`startMachinePreference`, `startAccountPreference`, `lastModelPreference`,
+`chatModelPreference`, `foldedGroupsPreference`, `sessionGroupsPreference`),
+and the rules for keeping it (`useStartModePreference`,
+`useStartEffortPreference`, `useStartMachinePreference`,
+`useStartAccountPreference`, `useLastModelPreference`). Each rule takes the
+preference as a `[value, set]` pair, from `usePreference` or the host's own
+store.
+
+### Words
+
 - The messages a session is shown in, in English, Spanish, Japanese, Korean
-  and Chinese (`loadPwCodeMessages`), and the words built from them: a
-  session's label and status (`sessionLabel`, `sessionStateText`), why a
-  machine can't be reached (`machineHint`), what the composer says while it is
-  locked (`composerState`), and the transcript's own lines
-  (`useTranscriptWords`, `useGoalNotice`, `useCompactionNotice`,
-  `useRecapNotice`, `useToolStrings`).
-- Every word of `@parallelworks/ui/ai`'s chat a session's pages show, by
+  and Chinese (`loadPwCodeMessages`, `pwCodeLocales`, `isPwCodeLocale`), and
+  the words built from them: a session's label and status (`sessionLabel`,
+  `sessionStateText`, `sessionStatusText`), why a machine can't be reached
+  (`machineHint`), what the composer says while it is locked
+  (`composerState`), and the transcript's own lines (`useTranscriptWords`,
+  `useGoalNotice`, `useCompactionNotice`, `useRecapNotice`, `useResumeTime`,
+  `turnDuration`, `useToolStrings`).
+- Every word of `@parallelworks/ui/ai`'s chat a session's screens show, by
   `ChatStrings` section (`usePwCodeChatStrings`), for a host to pass as its
   chat config's `strings`.
 - How long ago something happened, as "5m", for labels passed as strings
-  (`useCompactAgo`). It reads the `agents` messages, not `@parallelworks/ui`'s
-  `time` strings, and re-reads every 30 seconds on the ui package's clock.
+  (`useCompactAgo`). It reads the `agents` messages and re-reads every 30
+  seconds on the ui package's clock.
 
 ## Messages
 
@@ -164,86 +366,299 @@ Create it once per client, at module level. Its hooks key SWR's cache as
 `@parallelworks/client/swr`'s hooks do (`['api', path, init]`, or `null` for a
 read they skip), and throw the client's error as those do, so a host that reads
 the same routes through those shares their cache entries, and revalidating one
-revalidates the other. `hidden`, when given, says the app is out of sight,
-where animation frames do not run and feed frames are applied as they arrive.
+revalidates the other. Only `usePwCodeEnabled` keys its read by the path alone,
+`'/api/previews'`, as a host reading previews with plain SWR keys it.
+`useSessionDetail` gives up a read still on its way once it no longer shows
+that session, so the connection goes to the one the reader moved on to.
+
+Its other options:
+
+- `hidden`, when given, says the app is out of sight, where animation frames
+  do not run, so feed frames are applied as they arrive.
+- `onPreferenceError` hears a preference that failed to save; it shows its
+  saved value again.
+- `previewsByRef` reads a transcript with each image's preview left to its
+  ref, to be loaded when it is drawn. Set it only where the host loads an
+  image from its URL on the platform's API signed in as the API client is, as
+  a browser on the platform's origin does.
 
 The package carries the types of the routes it calls (`PwCodePaths`), generated
 from the platform's OpenAPI spec. A client whose own API types lack one of
 those routes, or type one differently, is refused at compile time, naming the
 routes it lacks; regenerate the host's types from a newer spec.
 
-## Using the hook
+pw code is a preview (`PW_CODE_PREVIEW`). Its routes answer 404 for a reader
+without it, so check
+`pwCode.usePwCodeEnabled()`, undefined until the reader's previews load,
+before offering it; `pwCodeEnabled(previews)` answers the same from previews
+the host has already read.
+
+## An open session
 
 ```tsx
 import {
-  pasteRefs,
-  pendingMessages,
-  turnRunning,
-  usePwCodeTranscript,
+  isSession,
+  sessionSettingsOptions,
+  useGoalNotice,
+  usePwCodeComposer,
+  usePwCodeConversation,
+  usePwCodeSessionScreen,
+  useStaleFor,
 } from '@parallelworks/code'
 import { pwCode } from './pwCode'
 
-function useSession(machine: string, sessionId: string) {
-  // The session's status, history and last seq.
-  const { data: detail, mutate } = pwCode.useSessionDetail(
+function useOpenSession(machine: string, sessionId: string, host: Host) {
+  const sessions = pwCode.useSessions()
+  const listed = sessions.data?.sessions?.find(s =>
+    isSession(s, machine, sessionId)
+  )
+  const read = pwCode.useSessionDetail(machine, sessionId, listed)
+  const machineRead = pwCode.useMachine(machine)
+  const conversation = usePwCodeConversation({
+    api: pwCode,
     machine,
     sessionId,
-    undefined
-  )
-  const { transcript, onEvent, cursor, sendMessage } = usePwCodeTranscript({
-    sessionId,
-    detail,
-    // Resolves to { turnId, queued } once accepted, or { error } to show.
-    send: async (text, pastes, images) => {
-      const { data, error } = await pwCode.sendMessage(machine, sessionId, {
-        text,
-        ...pasteRefs(pastes),
-        ...(images ? { images } : {}),
-      })
-      return error ? { error: error.message } : data
-    },
-    onEffect: effect => {
-      // What a frame asks of the host: 'refetch', 'cleared', 'state' or 'notice'.
-      if (effect.type === 'refetch') {
-        void mutate()
-      }
-    },
+    sessions,
+    detail: read,
+    describeError: host.describeError,
+    notify: host.toast,
+    onCleared: id => host.openSession(machine, id),
+    onMoved: copy => host.openSession(copy.machineId, copy.id),
+    // Without it, a goal's progress takes no line in the transcript.
+    goalNotice: useGoalNotice(),
   })
-  // The feed reconnects from cursor(), the last seq applied.
-  pwCode.useSessionEvents(machine, sessionId, cursor, onEvent)
-
-  return {
-    messages: transcript?.messages ?? [],
-    streaming: transcript?.streaming ?? null,
-    queued: transcript ? pendingMessages(transcript) : [],
-    running: turnRunning(transcript),
-    sendMessage,
-  }
+  // Resumed from the cursor once this visit has read the session itself: a
+  // copy cached by an earlier visit trails the feed.
+  const feed = pwCode.useSessionEvents(
+    machine,
+    sessionId,
+    read.fresh ? conversation.cursor : undefined,
+    conversation.onEvent
+  )
+  const staleFor = useStaleFor(read.data, feed.connected)
+  const composer = usePwCodeComposer({
+    api: pwCode,
+    machine,
+    sessionId,
+    conversation,
+    machineInfo: machineRead.machine,
+    feed,
+    staleFor,
+    notify: host.toast,
+    onCleared: id => host.openSession(machine, id),
+    onArchived: host.showList,
+  })
+  const settings = pwCode.useSessionSettings({
+    ...sessionSettingsOptions(machine, conversation, composer),
+    onPatched: () => void read.mutate(),
+    onError: conversation.showError,
+  })
+  const screen = usePwCodeSessionScreen({
+    conversation,
+    composer,
+    read,
+    machine: machineRead,
+    staleFor,
+    settings,
+    images: [],
+    describeError: host.describeError,
+  })
+  return { conversation, composer, settings, screen }
 }
 ```
 
-`steer` hands text to the turn that is running and `withdraw` takes a queued
-message back; without them every message sent during a turn waits for it to
-end. `goalNotice`, `compactionNotice`, `recapNotice` and `words` supply the
-transcript's own lines in the reader's language: `useGoalNotice()`,
-`useCompactionNotice()`, `useRecapNotice()` and `useTranscriptWords()` give
-them from this package's messages. `imageUrl` turns an image's `ref` into the URL the host serves it
-from.
+Call it from a component mounted once per session, keyed by machine and
+session as the web's session page is. Its reads and its transcript keep what
+they learned of the session they first showed, so a screen that moves to
+another session in place shows that session's copy cached by an earlier
+visit, resumes its feed from that copy, and carries over messages still on
+their way to the old one.
+
+`conversation.all` is what the transcript draws: its messages, the one
+streaming, then those queued behind the turn. `composer.send` sends what was
+typed, and `screen` says what goes around them. A host that wants only the
+transcript runs `usePwCodeTranscript` over the same detail and feed, with its
+own `send` and `steer`, `withdraw` and `withdrawDirection` to take back a
+queued or a steered message by the `turnId` its `send` or the `id` its `steer`
+resolved to, and an `onEffect` that does what a frame asks:
+`refetch`, `cleared`, `state` or `notice`. `goalNotice`, `compactionNotice`,
+`recapNotice` and `words` supply the transcript's own lines in the reader's
+language, from `useGoalNotice()`, `useCompactionNotice()`, `useRecapNotice()`
+and `useTranscriptWords()`; without them those lines are missing or in
+English. `imageUrl` turns an
+image's `ref` into the URL it loads from, as
+`ref => sessionImageUrl(machine, sessionId, ref)` does; without it an image
+opens only at its preview's size, and one read with `previewsByRef` does not
+show.
 
 On the web, `SessionView` from `@parallelworks/ui/ai` draws these messages. A
 host with its own components renders `ChatMessage` and its parts itself.
+
+## On React Native
+
+The package runs on the Hermes that React Native 0.88 ships, once four
+FormatJS polyfills have loaded. Load them before anything imports
+`@parallelworks/ui` or `@parallelworks/code`, in this order: each needs the
+ones above it, and `@parallelworks/ui` builds formatters when it loads. The
+last three carry the data of the five languages the messages come in. In an
+Expo Router app, that is an entry file, named as `main` in the app's
+`package.json`, that imports them and then `expo-router/entry`:
+
+```js
+import '@formatjs/intl-locale/polyfill.js'
+import '@formatjs/intl-pluralrules/polyfill-force.js'
+import '@formatjs/intl-pluralrules/locale-data/en.js'
+import '@formatjs/intl-pluralrules/locale-data/es.js'
+import '@formatjs/intl-pluralrules/locale-data/ja.js'
+import '@formatjs/intl-pluralrules/locale-data/ko.js'
+import '@formatjs/intl-pluralrules/locale-data/zh.js'
+import '@formatjs/intl-numberformat/polyfill-force.js'
+import '@formatjs/intl-numberformat/locale-data/en.js'
+import '@formatjs/intl-numberformat/locale-data/es.js'
+import '@formatjs/intl-numberformat/locale-data/ja.js'
+import '@formatjs/intl-numberformat/locale-data/ko.js'
+import '@formatjs/intl-numberformat/locale-data/zh.js'
+import '@formatjs/intl-listformat/polyfill-force.js'
+import '@formatjs/intl-listformat/locale-data/en.js'
+import '@formatjs/intl-listformat/locale-data/es.js'
+import '@formatjs/intl-listformat/locale-data/ja.js'
+import '@formatjs/intl-listformat/locale-data/ko.js'
+import '@formatjs/intl-listformat/locale-data/zh.js'
+import 'expo-router/entry'
+```
+
+These versions were checked: `@formatjs/intl-locale` 5.4.3,
+`@formatjs/intl-pluralrules` 7.0.4, `@formatjs/intl-numberformat` 10.0.4 and
+`@formatjs/intl-listformat` 9.0.3. NumberFormat is forced because Hermes' own
+ignores compact notation and unit display: a token count reads "12,345" for
+"12.3K", and a reset "360 sec" for "6m".
+
+Dates follow the device's own formatter by design, with no polyfill, so they
+read as the phone writes them, which differs slightly from the web. On iOS,
+English puts a narrow no-break space before AM and PM and "at" between the
+date and the time ("Nov 14, 2026 at 3:30 PM" where the web writes "Nov 14,
+2026, 3:30 PM"), Japanese puts the weekday before the time, and Japanese and
+Chinese put a space beside the weekday. Android's formatter is not checked,
+and can differ in other ways.
+
+The package opens no socket, keeps nothing on the device, encodes no image
+and navigates nowhere. The host supplies each:
+
+- The event feed's socket, as `createPwCodeApi`'s `openSocket`. The platform
+  takes its credential only from an `Authorization` header or its session
+  cookie, never from a query parameter, so open it with the header React
+  Native's `WebSocket` takes in its third argument:
+
+  ```ts
+  openSocket: async path =>
+    new WebSocket(`wss://activate.example.com${path}`, undefined, {
+      headers: { Authorization: `Bearer ${await accessToken()}` },
+    }),
+  ```
+
+- Whether the app is out of sight, as `hidden`, and whether the reader is away
+  from a session, as `useAwayRecap`'s `presence` (`away`, and `watch`, which
+  calls `leave` and `back` as that changes), both read from the app's state.
+- Images: `useComposerImages`' `encode`, which writes a picked image as base64
+  within `IMAGE_MAX_BYTES` and `IMAGE_MAX_SIDE` and throws
+  `PwCodeImageTooLarge` for one it cannot fit (`fitImageWith` works out the
+  sizes over the host's own `write`), and its `preview` and `release`. A
+  transcript names a full-size image by its path on the platform's API
+  (`sessionImageUrl`, and `markdownImageSources` for a GitHub attachment),
+  which the host loads from the platform's address, signed in as its API
+  client is.
+- Preferences:
+  `pwCode.usePreference(startModePreference.key, startModePreference.fallback)`
+  keeps a choice in the reader's account, as every client does; a host that
+  keeps them itself passes its own `[value, set]` pair to the rules, to
+  `useSessionGroups`, and to `useSessionList` as `folded`, whose `set` takes
+  an update function.
+- Navigation, through callbacks: `useStartSession`'s `onStarted`,
+  `useSessionActions`' `showStart` and `showSession`,
+  `usePwCodeConversation`'s `onCleared` and `onMoved`, `usePwCodeComposer`'s
+  `onCleared` and `onArchived`, `useSessionLink`'s `open`, `useSessionList`'s
+  `newSession`, `useModelPicker`'s `onAccounts` and
+  `useClaudeAccountPanel`'s `onClose`.
+- What the reader is told and asked: `describeError`, `notify`, and
+  `useSessionActions`' `confirm`; Claude Code's sign-in runs in the host's
+  terminal, `useClaudeSignIn`'s `terminal`.
+
+The package is checked on the Hermes React Native 0.88.1 ships for iOS, with
+this setup: it loads before any polyfill does, and once they have loaded its
+functions, hooks and messages print what they print on the web, but for the
+date differences above.
 
 ## No DOM
 
 The build imports `react`, `luxon`, `swr`, `use-intl`, `gemoji` (for the
 emoji shortcodes in a session's name), `@parallelworks/ui/ai/headless`,
 `@parallelworks/ui/headless` and `@parallelworks/problem`, and its
-declarations `openapi-fetch` too, and
-nothing else, so it loads where there
-is no DOM: a React Native bundle, a server, a test. It opens sockets only
-through the host's `openSocket`. The reducers need no React at all.
+declarations `openapi-fetch` too, and nothing else, so it loads where there is
+no DOM: a React Native bundle, a server, a test. Nor does it use what Hermes
+lacks, such as `URL.canParse`, `structuredClone` or `Intl.Segmenter`. It opens
+sockets only through the host's `openSocket`. The reducers need no React at
+all.
 
 ## Versions
 
 The wire types follow the pw code daemon. Before 1.0 a minor release can
 change them.
+
+### Breaking changes since 0.3.0
+
+- `usePwCodeSubagent` takes `listed`, the subagent's switcher row
+  (`switcherAgent`), and `usage`, its tokens as the session's feed last
+  counted them, and no longer takes `name`: it names the subagent itself and
+  returns it as `agent`.
+- `useSessionList`'s `folded` setter is handed an update function,
+  `(previous) => string[]`, in place of the new keys, so a store that has not
+  loaded them yet applies it to them rather than to its fallback. A
+  `[value, set]` pair from `useState` or `usePreference` takes it as it is.
+- `useClaudeAccountPanel` and `useClaudeSignIn` require a `machineName`
+  option, the machine's name as the reader knows it, which their words name
+  the machine by.
+- `usePwCodeComposer`'s `images` option requires `restore` beside `take`
+  and `taking`, to put back the images of a message taken back.
+  `useComposerImages` returns it, so a host passing what that returns
+  changes nothing; one passing its own `{ take, taking }` adds it.
+- Peer dependencies: `@parallelworks/problem` (`>=0.6.1 <1`) is new, and
+  `@parallelworks/ui` needs 0.136.0 or newer, up from 0.132.0.
+- The host's API types must include eight more routes, which
+  `createPwCodeApi` now calls: `/api/allocations`, `/api/openai/v1/models`,
+  `/api/previews`, `/api/user/preferences`,
+  `/api/aichat/conversations/{id}`,
+  `/api/code/machines/{machine}/directories`,
+  `/api/code/machines/{machine}/sessions/{id}/direction/withdraw` and
+  `/api/code/machines/{machine}/sessions/{id}/subagents/{subId}/direction/withdraw`.
+- `sessionSections`, `listGroups` and `inFlightFirst` take sessions with an
+  `id`, and list live sessions newest begun first (`createdAt`) rather than
+  newest updated, so a row holds still while its session works.
+- `useCompactAgo` words its ages from the `agents` messages, not from
+  `@parallelworks/ui`'s `time` strings, and counts days past a year ("400d",
+  not "1y").
+- `answerApproval` resolves to what was thrown when the request failed,
+  rather than rejecting.
+- `useSessionMutations`' `pinSession`, `groupSession` and `restoreSession`
+  show the change in the list before the machine answers, and take it back if
+  it refuses.
+- The main conversation's author has `kind: 'agent'`, so it is drawn as an
+  agent rather than a person.
+- The approval messages in `agentTranscript` now read as ACTIVATE's AI chat
+  words them. In English and Spanish: `transcript.denyWithFeedback` ("No, and
+  tell the assistant why"), `transcript.feedbackPlaceholder`,
+  `transcript.feedbackLabel`, `transcript.allowedBy` ("{name} approved"),
+  `transcript.deniedBy` ("{name} denied"), `transcript.allowedByReviewer`
+  ("Auto-reviewer approved"), `transcript.deniedByReviewer`,
+  `transcript.reviewTimedOut` ("Auto-review timed out") and
+  `transcript.reviewFailed`. In Japanese, Korean and Chinese:
+  `transcript.denyWithFeedback`, `transcript.feedbackPlaceholder`,
+  `transcript.feedbackLabel`, `transcript.reviewTimedOut` and
+  `transcript.reviewFailed`, and also `transcript.allowCall`,
+  `transcript.denyCall`, `transcript.allowed`, `transcript.approvalLabel`,
+  `transcript.approvalAllowed`, `transcript.approvalDenied` and
+  `transcript.approvalWaitingOn` in Japanese, `transcript.allowCall`,
+  `transcript.denyCall`, `transcript.approvalDenied` and
+  `transcript.approvalWaitingOn` in Korean, and `transcript.approvalLabel` and
+  `transcript.approvalWaitingOn` in Chinese.
+- `start.otherPath` is gone from the `agents` messages in every language,
+  since the start screen's path field now lists a machine's directories.

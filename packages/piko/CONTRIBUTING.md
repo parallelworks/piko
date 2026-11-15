@@ -31,6 +31,10 @@ moves here only when it runs the same in every host:
   refuses them in the source, and `verify:pack` refuses them in the build.
   Of `@parallelworks/problem` it takes only the root, which imports nothing;
   `/react` stays the host's.
+- Nothing that Hermes in a React Native 0.88 host lacks once the README's host
+  setup has loaded. `scripts/hermesSupport.ts` lists it, each entry with its
+  evidence; `src/hermesSupport.test.ts` refuses it in the source, and
+  `verify:pack` in the build.
 - A host that generates its API types asserts that they extend the wire types
   here, as `packages/web/routes/_main/_ai/code/-agentsApi.test.ts` does, so a
   change to the daemon's wire fails type-checking in every host.
@@ -73,7 +77,28 @@ pnpm -F @parallelworks/code build
 ```
 
 The published artifact is built with Vite (`pnpm build`) and validated with
-`pnpm lint:package` and `pnpm verify:pack`.
+`pnpm lint:package` and `pnpm verify:pack`. On macOS, `pnpm verify:hermes`
+runs it on React Native's own Hermes after the polyfills in
+`scripts/hermes/hostSetup.js`, which the README's host setup copies; change
+the two together. A date the device writes differently from the web goes in
+`scripts/hermes/dateDifferences.json`.
+
+`verify:hermes` needs read access to the mobile app's repository. It packs the
+package, or takes a published version or a tarball, installs it into a fresh
+clone of the app, and bundles it for iOS with Metro as a release build does:
+calls of its functions and hooks, and every message with a formatted argument
+in each language. It runs the bundle on React Native 0.88.1's own Hermes and on
+Node, and ends with two lines, each passing (✓) or failing (✗):
+
+```
+✓ imports on Hermes with no polyfills
+✓ on Hermes with the host's polyfills, all <n> calls print what Node prints, but for <m> known date differences
+```
+
+The first says the package loads before any polyfill does. The second holds
+each call on Hermes, after the polyfills, to what it prints on Node, as the web
+formats: a call that prints anything else, or a known date difference that no
+longer shows, fails it and is listed under it.
 
 ## Releasing
 

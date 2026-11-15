@@ -34,6 +34,16 @@ it('finds nothing in the package that Hermes lacks', () => {
   expect(findings).toEqual([])
 })
 
+it("loads the polyfills in the README's host setup as verify:hermes does", () => {
+  const imports = (source: string) => source.match(/^import '[^']+'$/gm) ?? []
+  const setup = imports(
+    readFileSync(path.join(src, '../scripts/hermes/hostSetup.js'), 'utf8')
+  )
+  const readme = readFileSync(path.join(src, '../README.md'), 'utf8')
+  expect(setup.length).toBeGreaterThan(0)
+  expect(imports(readme)).toEqual([...setup, "import 'expo-router/entry'"])
+})
+
 it('gives every entry the evidence for it', () => {
   for (const why of [
     ...Object.values(UNSUPPORTED_GLOBALS),
