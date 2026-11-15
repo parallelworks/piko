@@ -150,7 +150,8 @@
   },
   "input": {
     "stopGenerating": "Detener generación (Escape)",
-    "loadingCommands": "Cargando comandos..."
+    "loadingCommands": "Cargando comandos...",
+    "emoji": "Emojis"
   },
   "thread": {
     "jumpToPrompt": "Ir al mensaje: {text}"

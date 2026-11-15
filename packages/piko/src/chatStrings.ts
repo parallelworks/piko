@@ -121,6 +121,7 @@ function chatStrings(
     input: {
       stopGenerating: t('input.stopGenerating'),
       loadingCommands: t('input.loadingCommands'),
+      emoji: t('input.emoji'),
     },
     thread: {
       jumpToPrompt: (text: string) => t('thread.jumpToPrompt', { text }),

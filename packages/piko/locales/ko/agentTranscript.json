@@ -150,7 +150,8 @@
   },
   "input": {
     "stopGenerating": "생성 중지 (Escape)",
-    "loadingCommands": "명령 불러오는 중..."
+    "loadingCommands": "명령 불러오는 중...",
+    "emoji": "이모지"
   },
   "thread": {
     "jumpToPrompt": "메시지로 이동: {text}"

@@ -150,7 +150,8 @@
   },
   "input": {
     "stopGenerating": "停止生成 (Escape)",
-    "loadingCommands": "正在加载命令..."
+    "loadingCommands": "正在加载命令...",
+    "emoji": "表情符号"
   },
   "thread": {
     "jumpToPrompt": "跳到消息：{text}"
