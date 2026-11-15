@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, waitFor } from '@testing-library/react'
+import { lastSocket } from '../test/fakeSocket'
 import {
   detail,
   frames,
@@ -158,6 +159,24 @@ describe('usePwCodeConversation', () => {
     expect(conversation(open).addDirs).toBeUndefined()
   })
 
+  // Frames applied together are not drawn between, so the second is judged against what the first made of the listing.
+  it('puts a name back when frames applied together rename the session and take that back', async () => {
+    const open = await opened(openSession(hostApi()))
+    frames(
+      {
+        seq: 1,
+        type: 'state',
+        state: { model: 'm', name: 'Renamed', autoName: '' },
+      },
+      {
+        seq: 2,
+        type: 'state',
+        state: { model: 'm', name: 'Fix the tests', autoName: '' },
+      }
+    )
+    expect(conversation(open).session?.name).toBe('Fix the tests')
+  })
+
   it('shows the session a clear elsewhere started, saying so', async () => {
     const open = await opened(openSession(hostApi()))
     frames({ seq: 1, type: 'cleared', newId: 's2' })
@@ -200,6 +219,48 @@ describe('usePwCodeConversation', () => {
         expect.objectContaining({ machineId: 'm2', id: 's1' })
       )
     )
+  })
+})
+
+// A change to the list discards a read of it still in flight, and a working session's state frames outpace the read.
+describe('usePwCodeConversation while its session works', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('keeps showing what the listing reads while state frames that rename nothing arrive', async () => {
+    const host = hostApi()
+    let reads = 0
+    host.state.routes['GET /api/code/sessions'] = () => {
+      reads += 1
+      const preview = `read ${reads}`
+      return new Promise(resolve => {
+        setTimeout(
+          () =>
+            resolve({
+              body: {
+                machines: [machine()],
+                sessions: [session({ preview })],
+              },
+            }),
+          300
+        )
+      })
+    }
+    const open = openSession(host)
+    await act(() => vi.advanceTimersByTimeAsync(500))
+    act(() => lastSocket().open())
+    expect(conversation(open).session?.preview).toBe('read 1')
+
+    for (let seq = 1; seq <= 120; seq++) {
+      frames({
+        seq,
+        type: 'state',
+        state: { model: 'm', name: 'Fix the tests', autoName: '' },
+      })
+      await act(() => vi.advanceTimersByTimeAsync(100))
+    }
+    expect(reads).toBeGreaterThan(1)
+    expect(conversation(open).session?.preview).toBe(`read ${reads}`)
   })
 })
 

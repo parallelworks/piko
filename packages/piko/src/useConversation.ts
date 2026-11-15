@@ -214,6 +214,9 @@ export function usePwCodeConversation({
 }) {
   const t = usePwCodeTranslations('agents')
   const { data: list, mutate: mutateSessions } = sessions
+  // The listing as drawn, or as a frame has renamed it since: frames applied together are not drawn between.
+  const listNow = useRef(list)
+  listNow.current = list
   const { data: detail, mutate, preview } = read
   const listed = list?.sessions?.find(s => isSession(s, machine, sessionId))
   // The listed row first: the detail is not revalidated, so it would keep a
@@ -273,10 +276,20 @@ export function usePwCodeConversation({
             name: effect.state.name ?? '',
             autoName: effect.state.autoName ?? '',
           }
-          void mutateSessions(
-            current => patchSessionNames(current, machine, sessionId, names),
-            { revalidate: false }
+          // Any mutation discards a listing read still in flight, so one that renames nothing is not made.
+          const renamed = patchSessionNames(
+            listNow.current,
+            machine,
+            sessionId,
+            names
           )
+          if (renamed !== listNow.current) {
+            listNow.current = renamed
+            void mutateSessions(
+              current => patchSessionNames(current, machine, sessionId, names),
+              { revalidate: false }
+            )
+          }
           break
         }
         case 'notice':
