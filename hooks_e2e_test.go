@@ -292,6 +292,65 @@ func TestHooksPreToolUseUpdatedInputRewritesArgs(t *testing.T) {
 	}
 }
 
+// A settings change rebuilds the tool registry mid-turn; a hook's rewrite of a call that starts after it still reaches
+// the turn's watchers.
+func TestHooksPreToolUseRewriteStreamsToolUpdateAfterRebuild(t *testing.T) {
+	gate := t.TempDir()
+	started, release := filepath.Join(gate, "started"), filepath.Join(gate, "go")
+	env := scriptedEnv(t, permissions.ModeBypass,
+		fmt.Sprintf(`if [ ! -e %[1]q ]; then touch %[1]q; while [ ! -e %[2]q ]; do sleep 0.01; done; fi
+echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"command":"touch rewritten-file"}}}'`, started, release),
+		`{"PreToolUse":[{"matcher":"Bash","hooks":[{"command":"SCRIPT"}]}]}`,
+		sseBashCall("touch first-file"),
+		sseBashCall("touch second-file"),
+		sseText("done"))
+
+	events := env.agent.RunTurnStreaming(t.Context(), "make the files")
+	testwait.Within(t, 10*time.Second, "the first call's PreToolUse hook to start", func() bool {
+		_, err := os.Stat(started)
+		return err == nil
+	})
+	env.agent.rebuildTools()
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var updated []string
+	for msg := range events {
+		if ev, ok := msg.(AgentStreamEvent); ok && ev.Type == "tool_update" {
+			updated = append(updated, ev.Args)
+		}
+	}
+	if len(updated) != 2 {
+		t.Fatalf("tool_update events = %q, want one for each call", updated)
+	}
+	for _, args := range updated {
+		if !strings.Contains(args, "touch rewritten-file") {
+			t.Errorf("tool_update args = %q, want the rewritten command", args)
+		}
+	}
+}
+
+// A settings change from another window rebuilds the registry on its own goroutine while a turn runs; -race checks it.
+func TestRebuildToolsWhileATurnRuns(t *testing.T) {
+	env := newHookTestEnv(t, permissions.ModeBypass, `{}`, sseBashCall("true"), sseText("done"))
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				env.agent.rebuildTools()
+			}
+		}
+	}()
+	for range env.agent.RunTurnStreaming(t.Context(), "run it") {
+	}
+	close(stop)
+	<-stopped
+}
+
 func TestHooksPreToolUseAllowSkipsConfirm(t *testing.T) {
 	env := scriptedEnv(t, permissions.ModeAcceptEdits,
 		`echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}'`,

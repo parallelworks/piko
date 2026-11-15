@@ -123,6 +123,7 @@ type ToolRegistryConfig struct {
 	AutoReview       reviewFunc // answers confirmations in auto mode
 	// RecordDecision keeps who answered an approval, the reviewer included.
 	RecordDecision    func(context.Context, serverapi.ToolDecision)
+	OnToolUpdate      func(name, args, callID string)
 	AskUser           AskUserFunc
 	ApprovePlan       PlanApprovalFunc
 	SavePlan          func(plan string) (path string, err error)
@@ -178,6 +179,8 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		review:    &autoReviewer{engine: cfg.Engine, review: cfg.AutoReview, record: cfg.RecordDecision},
 		subagent:  cfg.Subagent,
 		detach:    cfg.Detach,
+		// onToolUpdate is never written after this, so a turn's tool calls read it without a lock.
+		onToolUpdate: cfg.OnToolUpdate,
 	}
 	if len(cfg.OnlyTools) > 0 {
 		r.only = make(map[string]bool, len(cfg.OnlyTools))

@@ -307,6 +307,9 @@ type Agent struct {
 	decisions  toolDecisions
 	// decisionSink streams each decision to the running turn's watchers.
 	decisionSink atomic.Pointer[func(serverapi.ToolDecision)]
+	// toolUpdateSink streams a hook's rewrite of a call's args to the running turn's watchers. It lives here, not on the
+	// registry, because a settings change rebuilds the registry mid-turn.
+	toolUpdateSink atomic.Pointer[func(name, args, callID string)]
 	// instructionSnapshots holds each workspace's AGENTS.md files as this session first read them;
 	// instructionsRecorded names those its session file already holds.
 	instructionSnapshots map[string]string
@@ -558,6 +561,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		ConfirmDangerous:   cfg.ConfirmDangerous,
 		AutoReview:         a.autoReview,
 		RecordDecision:     a.recordDecision,
+		OnToolUpdate:       a.reportToolUpdate,
 		AskUser:            a.recordingAskUser(cfg.AskUser),
 		ApprovePlan:        approvePlan,
 		SavePlan:           savePlan,
@@ -3974,6 +3978,12 @@ func (a *Agent) currentTools() *ToolRegistry {
 	return a.tools
 }
 
+func (a *Agent) reportToolUpdate(name, args, callID string) {
+	if send := a.toolUpdateSink.Load(); send != nil {
+		(*send)(name, args, callID)
+	}
+}
+
 // mcpToolsSnapshot returns the MCP tools this agent should register. A child
 // reflects the session root's live set rather than a construction-time copy, so
 // a child revived before the root's servers connect (rehydrate runs ahead of
@@ -4005,6 +4015,7 @@ func (a *Agent) rebuildTools() {
 		ConfirmDangerous:   a.confirm,
 		AutoReview:         a.autoReview,
 		RecordDecision:     a.recordDecision,
+		OnToolUpdate:       a.reportToolUpdate,
 		AskUser:            a.recordingAskUser(a.askUser),
 		ApprovePlan:        approvePlan,
 		SavePlan:           savePlan,
@@ -4618,13 +4629,14 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 		// sendCtx has its own cancel so teardown can self-unwedge regardless of
 		// how the turn ctx is managed.
 		sendCtx, cancelSend := context.WithCancel(ctx)
-		a.tools.onToolUpdate = func(name, args, callID string) {
+		sendToolUpdate := func(name, args, callID string) {
 			select {
 			case ch <- AgentStreamEvent{Type: "tool_update", Name: name, Args: args, CallID: callID}:
 			case <-sendCtx.Done():
 			}
 		}
-		defer func() { a.tools.onToolUpdate = nil }()
+		a.toolUpdateSink.Store(&sendToolUpdate)
+		defer a.toolUpdateSink.Store(nil)
 		sendDecision := func(d serverapi.ToolDecision) {
 			select {
 			case ch <- AgentStreamEvent{Type: "decision", Decision: &d}:
