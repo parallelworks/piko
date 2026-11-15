@@ -232,10 +232,14 @@ showing a toast, wording an error. Types are exported beside each.
 
 - Hooks a host draws its own start screen over: where it starts
   (`useStartLocation`, `startMachines`, `machineMenu`), the permission mode it
-  starts in (`useStartPermissionMode`, `startingMode`), its model, allocation
-  and Claude Code account (`useStartModel`), and the start itself with its
-  first prompt and images (`useStartSession`). The host passes in its saved
-  preferences and opens the session once it starts.
+  starts in and the machine's bounds on its picker (`useStartPermissionMode`,
+  a `PwCodeStartPermission`, `startingMode`), its model, allocation and
+  Claude Code account (`useStartModel`), and the start itself with its first
+  prompt and images (`useStartSession`). The host passes in its saved
+  preferences and opens the session once it starts. `startControls`
+  (`PwCodeStartControls`) says which controls are locked while it starts or
+  until a machine is chosen, and whether the model picker reads the
+  machine's Claude models ahead (`canStart`).
 - Choosing that directory: a machine's directories as it lists them
   (`listDirectories` and `useDirectories` on the API), and the rows a path
   field offers under what is typed, the directory it names, the recent ones
@@ -261,11 +265,15 @@ showing a toast, wording an error. Types are exported beside each.
   explains how sessions appear (`explainEmpty`), and answering a listed
   session's question (`answer`).
 - What a start screen offers besides: the sessions to pick back up
-  (`startShortlist`, `waitingSince`) and the questions they wait on
-  (`waitingQuestions`), the session or chat its address asks for
-  (`startSearch`, `useSessionLink`), and a chat handed to a new session, read
-  with the API's `useChatHandoff`: the composer's `placeholder`, the `notice`
-  above it naming the chat or why it did not load, and its first prompt
+  (`startShortlist`, `waitingSince`) with the mark a live one shows
+  (`shortlistMark`) and the questions they wait on (`waitingQuestions`); the
+  session or chat its address asks for (`startSearch`, `useSessionLink`)
+  with the card shown while a linked session is looked for
+  (`sessionLinkNotice`, whose `tone` is `warning` once it is missing); the
+  composer's commands (`startCommands`) and draft key
+  (`newSessionDraftKey`); and a chat handed to a new session, read with the
+  API's `useChatHandoff`: the composer's `placeholder`, the `notice` above it
+  naming the chat or why it did not load, and its first prompt
   (`chatHandoffStart`, `chatHandoffPrompt`).
 - The models a session can run (`isClaudeModel`, `runsClaude`,
   `canRunModel`, `modelLabel`), the picker a typed command opens
@@ -314,6 +322,9 @@ client uses (`startModePreference`, `startEffortPreference`,
 `useStartMachinePreference`, `useStartAccountPreference`,
 `useLastModelPreference`). Each rule takes the preference as a `[value, set]`
 pair, from `usePreference` or the host's own store.
+`useStartDefaultsFromSession` takes the start mode, effort and account
+preferences and returns the callbacks for `useSessionSettings` that make a
+pick in an open session where new sessions start.
 
 ### Words
 
@@ -696,3 +707,6 @@ change them.
   `transcript.approvalWaitingOn` in Chinese.
 - `start.otherPath` is gone from the `agents` messages in every language,
   since the start screen's path field now lists a machine's directories.
+  So are `claude.current`, `claude.fiveHour`, `claude.week`,
+  `sidebar.groupRunning`, `sidebar.groupWaiting`, `sidebar.moreOptions` and
+  `detail.loading`, which nothing in the package said.

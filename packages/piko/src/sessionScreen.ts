@@ -134,6 +134,11 @@ export function sessionDraftKey(
   return `agents:${detail?.id ?? sessionId}`
 }
 
+/** The draft key of the composer that starts a session, one per reader. */
+export function newSessionDraftKey(username: string): string {
+  return `agents:new:${username}`
+}
+
 /** How long ago the transcript was last read, abbreviated, for the composer
  *  and banner to say how stale it is once the machine stops answering. */
 export function useStaleFor(

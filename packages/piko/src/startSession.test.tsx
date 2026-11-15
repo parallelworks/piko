@@ -8,6 +8,7 @@ import type { Schemas } from './apiClient'
 import { createPwCodeApi } from './createPwCodeApi'
 import type { PwCodeTranslator } from './messages'
 import {
+  startControls,
   startingMode,
   startMachines,
   useStartLocation,
@@ -258,6 +259,81 @@ describe('useStartPermissionMode', () => {
     expect(saved.kept.saved).toBe('read-only')
     act(() => result.current.pick('auto'))
     expect(saved.kept.saved).toBe('auto')
+  })
+
+  it("bounds the picker by the machine's ceiling and the modes its pw code takes", () => {
+    const { result, rerender } = renderHook(
+      ({ on }: { on: Machine | undefined }) =>
+        useStartPermissionMode(preference('auto'), on),
+      { initialProps: { on: open as Machine | undefined } }
+    )
+    expect(result.current).toMatchObject({
+      ceiling: 'bypass-permissions',
+      accepted: ['read-only', 'accept-edits', 'auto', 'bypass-permissions'],
+    })
+    rerender({ on: machine({ permissionModes: null }) })
+    expect(result.current).toMatchObject({
+      ceiling: 'accept-edits',
+      accepted: undefined,
+    })
+    rerender({ on: undefined })
+    expect(result.current).toMatchObject({
+      ceiling: undefined,
+      accepted: undefined,
+    })
+  })
+})
+
+describe('startControls', () => {
+  it('locks the model, effort, allocation, account and images while the session starts', () => {
+    expect(startControls(machine(), true)).toEqual({
+      disabled: {
+        model: true,
+        effort: true,
+        allocation: true,
+        account: true,
+        accountChip: false,
+        images: true,
+      },
+      canStart: true,
+    })
+  })
+
+  it('leaves them free once a machine is chosen', () => {
+    expect(startControls(machine(), false)).toEqual({
+      disabled: {
+        model: false,
+        effort: false,
+        allocation: false,
+        account: false,
+        accountChip: false,
+        images: false,
+      },
+      canStart: true,
+    })
+  })
+
+  it('holds the model, effort and account chip until a machine is chosen', () => {
+    expect(startControls(undefined, false)).toEqual({
+      disabled: {
+        model: true,
+        effort: true,
+        allocation: false,
+        account: false,
+        accountChip: true,
+        images: false,
+      },
+      canStart: false,
+    })
+  })
+
+  it('reads no Claude models ahead on a machine that cannot start one', () => {
+    expect(startControls(machine({ remoteStart: false }), false).canStart).toBe(
+      false
+    )
+    expect(
+      startControls(machine({ status: 'unreachable' }), false).canStart
+    ).toBe(false)
   })
 })
 

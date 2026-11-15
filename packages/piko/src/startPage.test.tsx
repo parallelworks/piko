@@ -11,6 +11,9 @@ import {
   chatHandoffStart,
   machineMenu,
   START_SHORTLIST,
+  sessionLinkNotice,
+  shortlistMark,
+  startCommands,
   startSearch,
   startShortlist,
   useSessionLink,
@@ -73,6 +76,31 @@ describe('startShortlist', () => {
       'idle-1',
       'idle-2',
     ])
+  })
+})
+
+describe('shortlistMark', () => {
+  it('marks a live session with its state, and leaves one at rest bare', () => {
+    expect(shortlistMark(session({ status: 'running' }), machine(), t)).toEqual(
+      { label: 'status.running:' }
+    )
+    expect(
+      shortlistMark(session({ liveHost: 'hpc-01' }), machine(), t)
+    ).toEqual({ label: 'status.idle:hpc-01' })
+    expect(shortlistMark(session(), machine(), t)).toBeNull()
+  })
+
+  it("names a live session's dropped machine in place of its state", () => {
+    expect(
+      shortlistMark(
+        session({ status: 'running' }),
+        machine({ status: 'no_daemon' }),
+        t
+      )
+    ).toEqual({ label: 'machine.no_daemon' })
+    expect(
+      shortlistMark(session(), machine({ status: 'no_daemon' }), t)
+    ).toBeNull()
   })
 })
 
@@ -140,6 +168,65 @@ describe('useSessionLink', () => {
     )
     expect(result.current).toBe('missing')
     expect(open).not.toHaveBeenCalled()
+  })
+})
+
+describe('sessionLinkNotice', () => {
+  it('says the session is being looked for, then warns once it is missing', () => {
+    expect(sessionLinkNotice('resolving', 'b', t)).toEqual({
+      text: 'start.linkResolving:b',
+      tone: 'neutral',
+    })
+    expect(sessionLinkNotice('missing', 'zzz', t)).toEqual({
+      text: 'start.linkMissing:zzz',
+      tone: 'warning',
+    })
+  })
+
+  it('shows nothing without a link', () => {
+    expect(sessionLinkNotice(null, undefined, t)).toBeNull()
+  })
+})
+
+describe('startCommands', () => {
+  const palette = {
+    commands: [
+      { name: 'review', description: 'Review a change', usage: '/review' },
+      { name: 'claude-code', description: 'old' },
+    ],
+    mcpPrompts: [{ name: 'mcp__docs__search', description: 'Search' }],
+  }
+
+  it('leads with the Claude Code account choice where Claude Code runs', () => {
+    expect(
+      startCommands(
+        palette,
+        machine({ claudeInstalled: true, claudeCodeAllowed: true }),
+        t
+      )
+    ).toEqual([
+      { name: 'claude-code', description: 'claude.choose' },
+      { name: 'review', description: 'Review a change', usage: '/review' },
+      {
+        name: 'mcp__docs__search',
+        description: 'Search',
+        usage: undefined,
+      },
+    ])
+  })
+
+  it('offers the palette alone, without archive, where it does not', () => {
+    for (const on of [
+      machine({ claudeInstalled: true, claudeCodeAllowed: false }),
+      machine({ claudeInstalled: false, claudeCodeAllowed: true }),
+      undefined,
+    ]) {
+      expect(startCommands(palette, on, t).map(c => c.name)).toEqual([
+        'review',
+        'mcp__docs__search',
+      ])
+    }
+    expect(startCommands(null, undefined, t)).toEqual([])
   })
 })
 

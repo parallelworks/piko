@@ -298,6 +298,26 @@ function callPackage(code, useIntl, urls) {
     run(owner, `sessionLabel ${locale}`, () =>
       code.sessionLabel({ machineId: 'm', id: 's' }, t)
     )
+    run(owner, `sessionLinkNotice ${locale}`, () => [
+      code.sessionLinkNotice('resolving', 's1', t),
+      code.sessionLinkNotice('missing', 's1', t),
+      code.sessionLinkNotice(null, undefined, t),
+    ])
+    run(owner, `shortlistMark ${locale}`, () =>
+      [
+        [{ status: 'running' }, { status: 'connected' }],
+        [{ status: 'idle', liveHost: 'hpc-01' }, { status: 'connected' }],
+        [{ status: 'idle' }, { status: 'connected' }],
+        [{ status: 'running' }, { status: 'no_daemon' }],
+      ].map(([session, machine]) => code.shortlistMark(session, machine, t))
+    )
+    run(owner, `startCommands ${locale}`, () =>
+      code.startCommands(
+        { commands: [{ name: 'review', description: 'Review' }] },
+        { claudeInstalled: true, claudeCodeAllowed: true },
+        t
+      )
+    )
     run(owner, `goalElapsed ${locale}`, () =>
       [0, 59_999, 60_000, 2_762_999, 3_725_000, 90_061_000].flatMap(ms => [
         code.goalElapsed(ms, 'chip', locale),
@@ -414,6 +434,11 @@ function callPackage(code, useIntl, urls) {
       })
     )
   }
+  run(owner, 'startControls', () => [
+    code.startControls({ status: 'connected', remoteStart: true }, true),
+    code.startControls(undefined, false),
+  ])
+  run(owner, 'newSessionDraftKey', () => code.newSessionDraftKey('carol'))
 
   const history = [
     { kind: 'user', text: 'Fix the build', turnId: 't1' },

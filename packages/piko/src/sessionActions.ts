@@ -367,7 +367,7 @@ export function useSessionActions<R = unknown>({
       rename,
       menuCommand(
         session.pinnedAt ? 'unpin' : 'pin',
-        t(session.pinnedAt ? 'sidebar.unpin' : 'sidebar.pin'),
+        session.pinnedAt ? t('sidebar.unpin') : t('sidebar.pin'),
         () => togglePin(session),
         machineDown
       ),

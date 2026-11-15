@@ -152,6 +152,15 @@ export function useStartLocation<M extends PwCodeStartMachine>(
   }
 }
 
+export interface PwCodeStartPermission {
+  mode: PermissionMode
+  pick: (mode: PermissionMode) => void
+  /** The widest mode the machine lets a picker offer, for `permissionModesUpTo`. */
+  ceiling: string | undefined
+  /** The modes the machine's pw code takes, for `permissionModesUpTo`. */
+  accepted: readonly string[] | undefined
+}
+
 /** The mode a session starts in: the one saved, or one picked on this visit,
  *  within what the machine allows. A pick holds until the visit ends, so one
  *  the host declines to save, such as bypass, still applies to this start. */
@@ -163,7 +172,7 @@ export function useStartPermissionMode(
   machine:
     | Pick<PwCodeStartMachine, 'remoteMaxPermissionMode' | 'permissionModes'>
     | undefined
-): { mode: PermissionMode; pick: (mode: PermissionMode) => void } {
+): PwCodeStartPermission {
   const [picked, setPicked] = useState<PermissionMode | null>(null)
   return {
     mode: startingMode(picked ?? preference.saved, machine),
@@ -171,6 +180,48 @@ export function useStartPermissionMode(
       setPicked(mode)
       preference.remember(mode)
     },
+    ceiling: machine?.remoteMaxPermissionMode,
+    accepted: machine?.permissionModes ?? undefined,
+  }
+}
+
+/** Which of a start's controls can change, each disabled while true. */
+export interface PwCodeStartControls {
+  disabled: {
+    model: boolean
+    effort: boolean
+    allocation: boolean
+    /** The account, as its panel and the model picker change it. */
+    account: boolean
+    /** The chip naming the account, which opens its panel. */
+    accountChip: boolean
+    /** Removing an image waiting to go with the first prompt. */
+    images: boolean
+  }
+  /** A session can start on the machine, so the model picker reads its Claude
+   *  models before it opens. */
+  canStart: boolean
+}
+
+/** The model, effort, allocation, account and images hold while a session
+ *  starts. The permission mode, machine and directory are not held, and a pick
+ *  there reaches only the next start. Until a machine is chosen, its model,
+ *  effort and account chip wait for one too. */
+export function startControls(
+  machine: Pick<PwCodeStartMachine, 'status' | 'remoteStart'> | undefined,
+  starting: boolean
+): PwCodeStartControls {
+  const none = !machine
+  return {
+    disabled: {
+      model: starting || none,
+      effort: starting || none,
+      allocation: starting,
+      account: starting,
+      accountChip: none,
+      images: starting,
+    },
+    canStart: !!machine && canStartHere(machine),
   }
 }
 

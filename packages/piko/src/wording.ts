@@ -169,10 +169,12 @@ export function composerState(args: {
   if (status === 'awaiting_approval') {
     const answer = waitsOnAnswer(approvals)
     return {
-      placeholder: t(
-        answer ? 'detail.composerAwaitingAnswer' : 'detail.composerAwaiting'
-      ),
-      hint: t(answer ? 'detail.footerAwaitingAnswer' : 'detail.footerAwaiting'),
+      placeholder: answer
+        ? t('detail.composerAwaitingAnswer')
+        : t('detail.composerAwaiting'),
+      hint: answer
+        ? t('detail.footerAwaitingAnswer')
+        : t('detail.footerAwaiting'),
       locked: true,
     }
   }

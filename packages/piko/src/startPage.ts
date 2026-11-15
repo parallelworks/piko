@@ -4,15 +4,21 @@ import type {
 } from '@parallelworks/ui/ai/headless'
 import { useCallback, useEffect, useRef } from 'react'
 import { type PwCodeHandoffChat, chatHandoffPrompt } from './chatHandoff'
+import {
+  type PwCodePalette,
+  type PwCodeSlashCommand,
+  paletteOptions,
+} from './command'
 import type { PwCodeApi } from './createPwCodeApi'
 import { loadErrorMessage } from './loadError'
-import { isComputer } from './machine'
+import { isComputer, type PwCodeMachine } from './machine'
 import type { PwCodeTranslator } from './messages'
-import type { PwCodeSession } from './session'
+import { runsClaude } from './models'
+import { isActiveSession, type PwCodeSession } from './session'
 import type { PwCodeStartLocation, PwCodeStartMachine } from './startSession'
 import { approvalToPart, type TranscriptWords } from './transcript'
 import type { PwCodeApprovalRequest } from './types'
-import { machineHint } from './wording'
+import { machineHint, sessionStateText } from './wording'
 
 type Translate = PwCodeTranslator<'agents'>
 
@@ -26,6 +32,18 @@ export function startShortlist<S>(
   size = START_SHORTLIST
 ): S[] {
   return [...triage.active, ...triage.idle].slice(0, size)
+}
+
+/** A shortlisted session that is live shows a mark named by its state, which
+ *  nothing else on its row spells out; one at rest shows none. */
+export function shortlistMark(
+  session: Parameters<typeof sessionStateText>[0],
+  machine: Pick<PwCodeMachine, 'status'> | undefined,
+  t: Translate
+): { label: string } | null {
+  return isActiveSession(session)
+    ? { label: sessionStateText(session, machine, t) }
+    : null
 }
 
 /** When a session began waiting on the reader: its first pending question,
@@ -166,6 +184,41 @@ export function useSessionLink<S extends Pick<PwCodeSession, 'id'>>(
   return found || listing.loading ? 'resolving' : 'missing'
 }
 
+/** The card over the composer while a link to a session is followed: news
+ *  while it is looked for, a warning once the listing lacks it. Null without
+ *  a link. */
+export function sessionLinkNotice(
+  state: PwCodeSessionLinkState,
+  session: string | undefined,
+  t: Translate
+): { text: string; tone: 'neutral' | 'warning' } | null {
+  if (state === null) {
+    return null
+  }
+  const missing = state === 'missing'
+  const values = { id: session ?? '' }
+  return {
+    text: missing
+      ? t('start.linkMissing', values)
+      : t('start.linkResolving', values),
+    tone: missing ? 'warning' : 'neutral',
+  }
+}
+
+/** The commands a new session's composer offers: the directory's palette,
+ *  led by the Claude Code account choice on a machine where Claude Code
+ *  runs. Archiving needs a session, so it is not offered. */
+export function startCommands(
+  palette: PwCodePalette | null,
+  machine: Parameters<typeof runsClaude>[0],
+  t: Translate
+): PwCodeSlashCommand[] {
+  return paletteOptions(
+    palette,
+    runsClaude(machine) ? t('claude.choose') : undefined
+  )
+}
+
 /** A machine as the start page's menu offers it. */
 export interface PwCodeMachineChoice {
   id: string
@@ -198,7 +251,7 @@ export function machineMenu<M extends PwCodeStartMachine>(
   const startable = location.startable.map(m => ({
     id: m.id,
     label: m.name,
-    description: t(isComputer(m) ? 'machine.computer' : 'machine.resource'),
+    description: isComputer(m) ? t('machine.computer') : t('machine.resource'),
     checked: m.id === picked,
     disabled: false,
   }))
@@ -254,9 +307,9 @@ export function chatHandoffStart(
     firstPrompt: conversation
       ? typed => chatHandoffPrompt(conversation, typed, t)
       : undefined,
-    placeholder: t(
-      conversation ? 'start.handoffPlaceholder' : 'start.composerPlaceholder'
-    ),
+    placeholder: conversation
+      ? t('start.handoffPlaceholder')
+      : t('start.composerPlaceholder'),
     notice: handoff ? handoffNotice(handoff, t, describeError) : null,
   }
 }

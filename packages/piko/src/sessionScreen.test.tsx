@@ -16,6 +16,7 @@ import {
   claudeAccountChip,
   claudeOnMachine,
   goalLabel,
+  newSessionDraftKey,
   sessionActivity,
   sessionBanner,
   sessionDraftKey,
@@ -135,6 +136,11 @@ describe('claudeAccountChip', () => {
 it('keeps the draft with the session wherever its machine moves it', () => {
   expect(sessionDraftKey('s1', undefined)).toBe('agents:s1')
   expect(sessionDraftKey('s1', { id: 's1-copy' })).toBe('agents:s1-copy')
+})
+
+it("keeps a new session's draft per reader", () => {
+  expect(newSessionDraftKey('carol')).toBe('agents:new:carol')
+  expect(newSessionDraftKey('ana')).toBe('agents:new:ana')
 })
 
 describe('sessionSettingsOptions', () => {

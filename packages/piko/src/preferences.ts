@@ -152,6 +152,33 @@ export function useStartAccountPreference(
   return { saved: typeof saved === 'string' ? saved : undefined, remember }
 }
 
+/** What an open session's settings report, so new sessions start where the
+ *  reader last set one: the mode and effort as they are picked, and the
+ *  account once the machine takes it, kept for that machine. Each follows
+ *  its start preference's own rule. */
+export function useStartDefaultsFromSession(
+  preferences: {
+    mode: PwCodePreferenceState<PermissionMode>
+    effort: PwCodePreferenceState<string>
+    account: PwCodePreferenceState<Record<string, string>>
+  },
+  machine: string
+): {
+  onModePicked: (mode: PermissionMode) => void
+  onEffortPicked: (effort: string) => void
+  onAccountSaved: (account: string) => void
+} {
+  const { remember: onModePicked } = useStartModePreference(preferences.mode)
+  const { remember: onEffortPicked } = useStartEffortPreference(
+    preferences.effort
+  )
+  const { remember: onAccountSaved } = useStartAccountPreference(
+    preferences.account,
+    machine
+  )
+  return { onModePicked, onEffortPicked, onAccountSaved }
+}
+
 /** The model last picked for a session, and the allocation it billed. Kept
  *  apart from the chat's model, which cannot be a Claude one; a Claude pick
  *  bills no allocation, so the platform one waits for the next pick. */

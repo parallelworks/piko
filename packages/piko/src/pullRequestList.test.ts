@@ -245,6 +245,12 @@ describe('pullRequestWords', () => {
     expect(words.title('hpc/mesh!7', 'draft')).toBe(
       'Merge request hpc/mesh!7 from this session is a draft'
     )
+    expect(words.title('parallelworks/core#2', 'open')).toBe(
+      'Pull request parallelworks/core#2 from this session is open'
+    )
+    expect(words.title('parallelworks/core#3', 'closed')).toBe(
+      'Pull request parallelworks/core#3 from this session is closed'
+    )
     expect(words.title('parallelworks/core#1', undefined)).toBe(
       'Pull request parallelworks/core#1, opened by this session'
     )
@@ -259,7 +265,11 @@ describe('pullRequestWords', () => {
     expect(words.groupTitle('done', 2)).toBe(
       '2 more merged or closed pull requests'
     )
+    expect(words.groupTitle('open', 3)).toBe('3 more open pull requests')
     expect(words.groupTitle('all', 1)).toBe('1 more pull request')
     expect(words.showGroup('open', 1)).toBe('Show 1 more open pull request')
+    expect(words.showGroup('done', 2)).toBe(
+      'Show 2 more merged or closed pull requests'
+    )
   })
 })

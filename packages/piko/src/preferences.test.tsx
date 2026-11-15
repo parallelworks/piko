@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
-import { act, renderHook } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { useState } from 'react'
+import { fakeApi, type Reply } from '../test/fakeApi'
+import { createPwCodeApi } from './createPwCodeApi'
 import {
   chatModelPreference,
   foldedGroupsPreference,
@@ -13,6 +15,7 @@ import {
   startModePreference,
   useLastModelPreference,
   useStartAccountPreference,
+  useStartDefaultsFromSession,
   useStartEffortPreference,
   useStartMachinePreference,
   useStartModePreference,
@@ -113,6 +116,55 @@ describe('useStartAccountPreference', () => {
       )
     )
     expect(result.current.saved).toBeUndefined()
+  })
+})
+
+describe('useStartDefaultsFromSession', () => {
+  function render(answer: () => Reply | Promise<Reply> = () => ({})) {
+    const fake = fakeApi(answer)
+    const api = createPwCodeApi(fake.client)
+    const view = renderHook(() => {
+      const mode = useState(startModePreference.fallback)
+      const effort = useState(startEffortPreference.fallback)
+      const account = useState<Record<string, string>>({ m2: 'home' })
+      const settings = api.useSessionSettings({
+        machine: 'm1',
+        sessionId: 's1',
+        model: 'claude-code/sonnet',
+        allocation: undefined,
+        locked: false,
+        live: true,
+        onPatched: () => {},
+        onError: () => {},
+        ...useStartDefaultsFromSession({ mode, effort, account }, 'm1'),
+      })
+      return { settings, mode: mode[0], effort: effort[0], account: account[0] }
+    })
+    return { ...fake, ...view }
+  }
+
+  it('makes a mode or effort picked in a session where new ones start, as it is picked', () => {
+    const { result } = render(() => new Promise<Reply>(() => {}))
+    act(() => result.current.settings.setMode('read-only'))
+    act(() => result.current.settings.effort.onChange('high'))
+    expect(result.current.mode).toBe('read-only')
+    expect(result.current.effort).toBe('high')
+    act(() => result.current.settings.setMode('bypass-permissions'))
+    expect(result.current.mode).toBe('read-only')
+  })
+
+  it("keeps an account for the session's machine once the machine takes it", async () => {
+    const { result, answer } = render()
+    act(() => result.current.settings.account.onChange('work'))
+    await waitFor(() =>
+      expect(result.current.account).toEqual({ m1: 'work', m2: 'home' })
+    )
+    answer(() => ({ status: 409, body: { code: 'conflict' } }))
+    act(() => result.current.settings.account.onChange('spare'))
+    await waitFor(() =>
+      expect(result.current.settings.account.value).toBeUndefined()
+    )
+    expect(result.current.account).toEqual({ m1: 'work', m2: 'home' })
   })
 })
 

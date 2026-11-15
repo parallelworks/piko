@@ -165,23 +165,47 @@ export function pullRequestTone(state: PullRequestState): PullRequestTone {
   return stateTones[state]
 }
 
-const stateTitles = {
-  open: 'detail.pullRequestOpen',
-  draft: 'detail.pullRequestDraft',
-  merged: 'detail.pullRequestMerged',
-  closed: 'detail.pullRequestClosed',
-} as const
+type Translate = PwCodeTranslator<'agents'>
 
-const groupTitles = {
-  open: 'detail.pullRequestsMoreOpenTitle',
-  done: 'detail.pullRequestsMoreDoneTitle',
-  all: 'detail.pullRequestsMoreAllTitle',
-} as const
+function stateTitle(t: Translate, pr: string, state: string | undefined) {
+  const values = { pr, kind: pullRequestKind(pr) }
+  switch (state) {
+    case 'open':
+      return t('detail.pullRequestOpen', values)
+    case 'draft':
+      return t('detail.pullRequestDraft', values)
+    case 'merged':
+      return t('detail.pullRequestMerged', values)
+    case 'closed':
+      return t('detail.pullRequestClosed', values)
+    default:
+      return t('detail.pullRequest', values)
+  }
+}
 
-const groupLabels = {
-  open: 'detail.pullRequestsShowMoreOpen',
-  done: 'detail.pullRequestsShowMoreDone',
-} as const
+function groupTitle(t: Translate, group: PullRequestFoldGroup, count: number) {
+  switch (group) {
+    case 'open':
+      return t('detail.pullRequestsMoreOpenTitle', { count })
+    case 'done':
+      return t('detail.pullRequestsMoreDoneTitle', { count })
+    case 'all':
+      return t('detail.pullRequestsMoreAllTitle', { count })
+  }
+}
+
+function groupLabel(
+  t: Translate,
+  group: Exclude<PullRequestFoldGroup, 'all'>,
+  count: number
+) {
+  switch (group) {
+    case 'open':
+      return t('detail.pullRequestsShowMoreOpen', { count })
+    case 'done':
+      return t('detail.pullRequestsShowMoreDone', { count })
+  }
+}
 
 export interface PullRequestWords {
   /** A pull request's tooltip, naming its state once it is known. */
@@ -199,18 +223,12 @@ export interface PullRequestWords {
   ) => string
 }
 
-export function pullRequestWords(
-  t: PwCodeTranslator<'agents'>
-): PullRequestWords {
+export function pullRequestWords(t: Translate): PullRequestWords {
   return {
-    title: (pr, state) =>
-      t(isPullRequestState(state) ? stateTitles[state] : 'detail.pullRequest', {
-        pr,
-        kind: pullRequestKind(pr),
-      }),
+    title: (pr, state) => stateTitle(t, pr, state),
     state: state => t(`detail.pullRequestState.${state}`),
     more: count => t('detail.pullRequestsMore', { count }),
-    groupTitle: (group, count) => t(groupTitles[group], { count }),
-    showGroup: (group, count) => t(groupLabels[group], { count }),
+    groupTitle: (group, count) => groupTitle(t, group, count),
+    showGroup: (group, count) => groupLabel(t, group, count),
   }
 }

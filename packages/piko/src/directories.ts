@@ -222,7 +222,7 @@ function pathRow(row: PathCompletion, t: Translate): PwCodePathRow {
       return {
         ...row,
         opens: false,
-        detail: t(row.listed ? 'start.useDirectory' : 'start.useTypedPath'),
+        detail: row.listed ? t('start.useDirectory') : t('start.useTypedPath'),
       }
     case 'recent':
       return {
@@ -259,11 +259,9 @@ export function pathSections(
       key: 'folders',
       label:
         recent.length > 0
-          ? t(
-              untouched || isPathText(typed)
-                ? 'start.inThisDirectory'
-                : 'start.inHomeDirectory'
-            )
+          ? untouched || isPathText(typed)
+            ? t('start.inThisDirectory')
+            : t('start.inHomeDirectory')
           : undefined,
       rows: shown.filter(row => row.kind === 'up' || row.kind === 'folder'),
     },
