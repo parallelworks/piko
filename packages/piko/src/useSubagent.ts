@@ -238,7 +238,9 @@ export function usePwCodeSubagent({
   )
   const dismissNotice = useCallback(() => setNotice(null), [])
 
-  const running = turnRunning(transcript)
+  const running = transcript
+    ? turnRunning(transcript)
+    : known?.status === 'running'
   // The list trails a turn sent from here.
   const agent: PwCodeSwitcherAgent | undefined =
     known && running && known.status !== 'running'
@@ -294,8 +296,14 @@ export function usePwCodeSubagent({
     failed: loadFailure(error, !!data, describeError),
     /** Whether a queued message goes into the running turn's next step or waits for its reply. */
     queueDelivery: nextStep,
-    /** The composer's activity line while the subagent's turn runs. */
-    activity: working ? workingActivity(transcript, usage) : null,
+    /** The composer's activity line while the subagent's turn runs; until its
+     *  read lands, timed from when its row in the list says it started. */
+    activity: working
+      ? workingActivity(
+          transcript ?? { turnStartedAt: known?.startedAt ?? null },
+          usage
+        )
+      : null,
     turn: { running: working, stop, stopping },
     answerApproval,
     composer: {

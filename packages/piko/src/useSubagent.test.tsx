@@ -92,6 +92,27 @@ describe('usePwCodeSubagent', () => {
     expect(view(open).composer.placeholder).toBe('Message Task')
   })
 
+  it('runs as its row in the list says while its own read is under way', async () => {
+    const host = hostApi()
+    host.state.routes[`GET ${sub}`] = () => new Promise(() => {})
+    const listed = switcherAgent({
+      id: 'task-1',
+      agentType: 'explore',
+      description: 'Map ingress routes',
+      status: 'running',
+      current: true,
+      startedAt: '2026-11-13T10:00:00Z',
+    })
+    const open = await opened(openSubagent(host, listed))
+    expect(view(open).transcript).toBeNull()
+    expect(view(open).running).toBe(true)
+    expect(view(open).activity?.startedAt).toBe('2026-11-13T10:00:00Z')
+    expect(view(open).composer).toMatchObject({
+      hint: en.switcher.steerHint,
+      disabled: true,
+    })
+  })
+
   it('hands a running subagent what is sent as direction', async () => {
     const host = hostApi()
     host.state.subagent = subagentDetail({
