@@ -25,6 +25,12 @@ export interface PwCodeSocketOptions {
 
 const INITIAL_RETRY_MS = 1000
 const MAX_RETRY_MS = 30_000
+/** The seconds between the heartbeats a feed asks the platform for. */
+const HEARTBEAT_S = 10
+/** How long a socket that has sent a heartbeat may say nothing: two are missed. */
+const SILENT_AFTER_MS = 25_000
+/** The platform gives a machine 15 seconds to answer before it refuses a socket. */
+const OPEN_WITHIN_MS = 20_000
 const SOCKET_OPEN = 1
 const SOCKET_CLOSED = 3
 
@@ -39,7 +45,19 @@ export function sessionEventsPath(
   previewsByRef = false
 ): string {
   const previews = previewsByRef ? `&previews=${PREVIEWS_BY_REF}` : ''
-  return `/ws/code/machines/${encodeURIComponent(machine)}/sessions/${encodeURIComponent(id)}/events?after=${after}${previews}`
+  return `/ws/code/machines/${encodeURIComponent(machine)}/sessions/${encodeURIComponent(id)}/events?after=${after}${previews}&heartbeat=${HEARTBEAT_S}`
+}
+
+/** Whether a frame is the heartbeat the platform sends a feed that asked for one. */
+function isHeartbeat(data: unknown): boolean {
+  if (typeof data !== 'string' || data.length > 64) {
+    return false
+  }
+  try {
+    return (JSON.parse(data) as { type?: unknown }).type === 'heartbeat'
+  } catch {
+    return false
+  }
 }
 
 /** Frames after which the list of subagents may read differently: one started
@@ -85,6 +103,7 @@ function useReconnectingSocket({
   onMessage,
   onClose,
   whenReachable,
+  heartbeat,
 }: {
   open: ((path: string) => WebSocket | Promise<WebSocket>) | undefined
   /** Read on every attempt, so a reconnect resumes where the last one left off. */
@@ -97,6 +116,9 @@ function useReconnectingSocket({
   /** Hands over what tries the socket at once if it is waiting to try again,
    *  for whoever learns its far end can be reached; returns what takes it back. */
   whenReachable?: (tryNow: () => void) => () => void
+  /** Whether a frame is the far end's heartbeat, which is no message. Once a
+   *  socket has sent one, it is left when it says nothing for too long. */
+  heartbeat?: (data: unknown) => boolean
 }): boolean {
   const [connected, setConnected] = useState(false)
   const latest = useRef({
@@ -106,8 +128,17 @@ function useReconnectingSocket({
     onMessage,
     onClose,
     whenReachable,
+    heartbeat,
   })
-  latest.current = { open, path, onOpen, onMessage, onClose, whenReachable }
+  latest.current = {
+    open,
+    path,
+    onOpen,
+    onMessage,
+    onClose,
+    whenReachable,
+    heartbeat,
+  }
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the key is what reopens the socket
   useEffect(() => {
@@ -116,9 +147,15 @@ function useReconnectingSocket({
     }
     let stopped = false
     let socket: WebSocket | null = null
+    // The socket that went silent, kept in case its link returns before
+    // another opens.
+    let silent: WebSocket | null = null
+    let attempt = 0
     let attempts = 0
     let hurried = false
     let timer: ReturnType<typeof setTimeout> | undefined
+    let opening: ReturnType<typeof setTimeout> | undefined
+    let silence: ReturnType<typeof setTimeout> | undefined
 
     const retry = () => {
       const delay = Math.min(INITIAL_RETRY_MS * 2 ** attempts, MAX_RETRY_MS)
@@ -127,6 +164,7 @@ function useReconnectingSocket({
     }
     // A socket the host could not open reads as one that closed before opening.
     const failed = () => {
+      clearTimeout(opening)
       if (stopped) {
         return
       }
@@ -139,21 +177,62 @@ function useReconnectingSocket({
         return
       }
       socket = ws
+      let beats = false
       const opened = () => {
         if (socket !== ws) {
           return
         }
+        clearTimeout(opening)
+        const left = silent
+        silent = null
+        left?.close()
         attempts = 0
         hurried = false
         setConnected(true)
         latest.current.onOpen()
       }
+      // Its link came back before another socket opened, and it still has its
+      // place in the feed.
+      const revived = () => {
+        silent = null
+        clearTimeout(timer)
+        timer = undefined
+        clearTimeout(opening)
+        attempt += 1
+        const tried = socket
+        socket = ws
+        tried?.close()
+        attempts = 0
+        hurried = false
+        setConnected(true)
+        latest.current.onOpen()
+      }
+      // On a link that went silent no close comes for minutes. Another socket
+      // is tried, and this one is kept: a browser opens one socket to a host
+      // at a time, so the new one can wait behind another's attempt for
+      // longer than this one's link takes to return.
+      const wentSilent = () => {
+        if (socket !== ws) {
+          return
+        }
+        silent = ws
+        socket = null
+        setConnected(false)
+        latest.current.onClose()
+        connect()
+      }
       const closed = () => {
+        if (silent === ws) {
+          silent = null
+          return
+        }
         // A superseded socket reports its close late; acting on it kills the live one.
         if (socket !== ws) {
           return
         }
         socket = null
+        clearTimeout(opening)
+        clearTimeout(silence)
         setConnected(false)
         latest.current.onClose()
         if (!stopped) {
@@ -161,8 +240,24 @@ function useReconnectingSocket({
         }
       }
       ws.addEventListener('open', opened)
+      // Timed from this socket's first heartbeat, which comes behind what it
+      // had to catch up on: a far end that sends none is never timed, and
+      // neither is a first frame a slow link takes long to carry, which a
+      // socket opened in its place would only be sent again.
+      const heartbeat = (data: unknown) => {
+        const beat = latest.current.heartbeat?.(data) === true
+        beats ||= beat
+        if (beats) {
+          clearTimeout(silence)
+          silence = setTimeout(wentSilent, SILENT_AFTER_MS)
+        }
+        return beat
+      }
       ws.addEventListener('message', event => {
-        if (socket === ws) {
+        if (silent === ws) {
+          revived()
+        }
+        if (socket === ws && !heartbeat(event.data)) {
           latest.current.onMessage(event.data)
         }
       })
@@ -181,6 +276,17 @@ function useReconnectingSocket({
       if (!opener) {
         return
       }
+      attempt += 1
+      const mine = attempt
+      // An attempt this old will not open, and on a silent link it holds up
+      // the one that would.
+      opening = setTimeout(() => {
+        const ws = socket
+        socket = null
+        latest.current.onClose()
+        ws?.close()
+        connect()
+      }, OPEN_WITHIN_MS)
       let made: WebSocket | Promise<WebSocket>
       try {
         made = opener(latest.current.path())
@@ -190,7 +296,14 @@ function useReconnectingSocket({
       }
       // Attached at once when opened at once, so no frame is missed.
       if ('then' in made) {
-        made.then(attach, failed)
+        made.then(
+          ws => (mine === attempt ? attach(ws) : ws.close()),
+          () => {
+            if (mine === attempt) {
+              failed()
+            }
+          }
+        )
       } else {
         attach(made)
       }
@@ -213,9 +326,14 @@ function useReconnectingSocket({
       stopped = true
       forget?.()
       clearTimeout(timer)
+      clearTimeout(opening)
+      clearTimeout(silence)
       const ws = socket
+      const left = silent
       socket = null
+      silent = null
       ws?.close()
+      left?.close()
       setConnected(false)
     }
   }, [enabled, connectionKey])
@@ -334,6 +452,7 @@ export function sessionEvents({
       connectionKey: key,
       enabled: cursor !== undefined,
       whenReachable: tryNow => whenListed(machine, tryNow),
+      heartbeat: isHeartbeat,
       onOpen: () => setFeed({ key, open: true }),
       // Applied before the reconnect reads the cursor, so it resumes after them.
       onClose: () => {

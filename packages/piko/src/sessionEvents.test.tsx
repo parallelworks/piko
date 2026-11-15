@@ -53,14 +53,14 @@ function feed(options: PwCodeApiOptions = { openSocket: openFakeSocket }) {
 describe('sessionEventsPath', () => {
   it('resumes after the frame given, with each name escaped', () => {
     expect(sessionEventsPath('m 1', 's/1', 7)).toBe(
-      '/ws/code/machines/m%201/sessions/s%2F1/events?after=7'
+      '/ws/code/machines/m%201/sessions/s%2F1/events?after=7&heartbeat=10'
     )
   })
 
   // A preview is tens of kilobytes, and what the session says next waits behind it.
   it("asks for a tool's images without their previews for a host that loads them by URL", () => {
     expect(sessionEventsPath('m1', 's1', 7, true)).toBe(
-      '/ws/code/machines/m1/sessions/s1/events?after=7&previews=refs'
+      '/ws/code/machines/m1/sessions/s1/events?after=7&previews=refs&heartbeat=10'
     )
   })
 })
@@ -76,13 +76,15 @@ describe('useSessionEvents', () => {
 
   it('opens the feed where the host opens sockets, from the start', () => {
     feed()
-    expect(last().url).toBe('/ws/code/machines/m1/sessions/s1/events?after=0')
+    expect(last().url).toBe(
+      '/ws/code/machines/m1/sessions/s1/events?after=0&heartbeat=10'
+    )
   })
 
   it('opens the feed of a host that loads previews by URL without them', () => {
     feed({ openSocket: openFakeSocket, previewsByRef: true })
     expect(last().url).toBe(
-      '/ws/code/machines/m1/sessions/s1/events?after=0&previews=refs'
+      '/ws/code/machines/m1/sessions/s1/events?after=0&previews=refs&heartbeat=10'
     )
   })
 
@@ -397,6 +399,186 @@ describe('changesSubagents', () => {
   })
 })
 
+// A link that goes silent closes nothing: the browser reports the socket open
+// for minutes, and a page is shown no ping. The platform's heartbeat is what a
+// feed can miss.
+describe('a feed on a link that went silent', () => {
+  beforeEach(() => {
+    FakeSocket.all = []
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const heartbeat = JSON.stringify({ type: 'heartbeat', seq: 0 })
+
+  it('takes a heartbeat as no event', () => {
+    const { hook, seen, renders } = feed()
+    act(() => last().open())
+    const rendered = renders()
+    act(() => last().message(heartbeat))
+    act(() => vi.advanceTimersByTime(100))
+    expect(seen).toEqual([])
+    expect(renders()).toBe(rendered)
+    expect(hook.result.current.connected).toBe(true)
+  })
+
+  /** A feed that opened, heard frame 3 and a heartbeat, and then nothing. */
+  function silentFeed() {
+    const fed = feed()
+    const silent = last()
+    act(() => silent.open())
+    act(() => silent.message(frame(3)))
+    act(() => vi.advanceTimersByTime(10_000))
+    act(() => silent.message(heartbeat))
+    act(() => vi.advanceTimersByTime(24_999))
+    expect(fed.hook.result.current.connected).toBe(true)
+    act(() => vi.advanceTimersByTime(1))
+    return { ...fed, silent }
+  }
+
+  it('reads a feed that says nothing after a heartbeat as disconnected, and resumes on another', () => {
+    const { hook, silent } = silentFeed()
+    expect(hook.result.current).toEqual({
+      connected: false,
+      disconnected: true,
+    })
+    expect(FakeSocket.all).toHaveLength(2)
+    expect(last().url).toBe(
+      '/ws/code/machines/m1/sessions/s1/events?after=3&heartbeat=10'
+    )
+
+    act(() => last().open())
+    expect(hook.result.current).toEqual({
+      connected: true,
+      disconnected: false,
+    })
+    expect(silent.closed).toBe(true)
+    act(() => silent.message(frame(4)))
+    expect(FakeSocket.all).toHaveLength(2)
+  })
+
+  // A browser opens one socket to a host at a time. Behind another's attempt
+  // that hangs, the new socket can wait for longer than the old one's link
+  // takes to return.
+  it('takes the silent feed back when it speaks before another opens', () => {
+    const { hook, seen, silent } = silentFeed()
+    const tried = last()
+    expect(silent.closed).toBe(false)
+
+    act(() => silent.message(frame(4)))
+    act(() => vi.advanceTimersByTime(100))
+    expect(hook.result.current).toEqual({
+      connected: true,
+      disconnected: false,
+    })
+    expect(seen).toEqual([3, 4])
+    expect(tried.closed).toBe(true)
+    act(() => tried.open())
+    act(() => vi.advanceTimersByTime(20_000))
+    expect(FakeSocket.all).toHaveLength(2)
+
+    act(() => vi.advanceTimersByTime(5000))
+    expect(hook.result.current.connected).toBe(false)
+    expect(FakeSocket.all).toHaveLength(3)
+  })
+
+  it('counts any frame as a sign of life', () => {
+    const { hook } = feed()
+    act(() => last().open())
+    act(() => last().message(heartbeat))
+    for (const seq of [1, 2, 3]) {
+      act(() => vi.advanceTimersByTime(20_000))
+      act(() => last().message(frame(seq)))
+    }
+    expect(hook.result.current.connected).toBe(true)
+    act(() => vi.advanceTimersByTime(25_000))
+    expect(hook.result.current.connected).toBe(false)
+  })
+
+  // A platform that predates the heartbeat sends none, and a quiet session's feed says nothing for hours.
+  it('never times a feed that has sent no heartbeat', () => {
+    const { hook } = feed()
+    act(() => last().open())
+    act(() => last().message(frame(1)))
+    act(() => vi.advanceTimersByTime(3_600_000))
+    expect(hook.result.current.connected).toBe(true)
+    expect(FakeSocket.all).toHaveLength(1)
+  })
+
+  // What a feed catches up on comes ahead of its first heartbeat. Timed from
+  // its opening, a frame a slow link takes long to carry would be cut off, and
+  // the socket opened in its place sent the same frame again.
+  it('does not time a feed before its own first heartbeat', () => {
+    const { hook } = feed()
+    act(() => last().open())
+    act(() => last().message(heartbeat))
+    act(() => vi.advanceTimersByTime(25_000))
+    act(() => vi.advanceTimersByTime(1000))
+    act(() => last().open())
+    act(() => last().message(frame(1)))
+    act(() => vi.advanceTimersByTime(600_000))
+    expect(hook.result.current.connected).toBe(true)
+    expect(FakeSocket.all).toHaveLength(2)
+  })
+
+  it('stops timing a feed that closed', () => {
+    const { hook } = feed()
+    act(() => last().open())
+    act(() => last().message(heartbeat))
+    act(() => last().close())
+    act(() => vi.advanceTimersByTime(1000))
+    act(() => last().open())
+    act(() => vi.advanceTimersByTime(25_000))
+    expect(hook.result.current.connected).toBe(true)
+    expect(FakeSocket.all).toHaveLength(2)
+  })
+
+  // On a silent link an attempt hangs for minutes too, and holds up the one
+  // that would open once the link is back.
+  it('gives up on an attempt that has not opened in twenty seconds, and tries again at once', () => {
+    const { hook } = feed()
+    const hung = last()
+    act(() => vi.advanceTimersByTime(19_999))
+    expect(FakeSocket.all).toHaveLength(1)
+    act(() => vi.advanceTimersByTime(1))
+    expect(hung.closed).toBe(true)
+    expect(FakeSocket.all).toHaveLength(2)
+    expect(hook.result.current).toEqual({
+      connected: false,
+      disconnected: true,
+    })
+
+    act(() => vi.advanceTimersByTime(20_000))
+    expect(FakeSocket.all).toHaveLength(3)
+    act(() => last().open())
+    act(() => vi.advanceTimersByTime(600_000))
+    expect(hook.result.current.connected).toBe(true)
+    expect(FakeSocket.all).toHaveLength(3)
+  })
+
+  it('closes a socket its host hands over after the attempt was given up', async () => {
+    const handed: ((ws: WebSocket) => void)[] = []
+    const { hook } = feed({
+      openSocket: () => new Promise<WebSocket>(resolve => handed.push(resolve)),
+    })
+    await act(() => vi.advanceTimersByTimeAsync(20_000))
+    expect(handed).toHaveLength(2)
+
+    const late = new FakeSocket('late')
+    await act(async () => handed[0]?.(late as unknown as WebSocket))
+    expect(late.closed).toBe(true)
+    act(() => late.open())
+    expect(hook.result.current.connected).toBe(false)
+
+    const current = new FakeSocket('current')
+    await act(async () => handed[1]?.(current as unknown as WebSocket))
+    act(() => current.open())
+    expect(hook.result.current.connected).toBe(true)
+  })
+})
+
 // The wait between tries reaches half a minute, which a reader whose
 // connection is back would otherwise sit through.
 describe('a feed waiting to try again', () => {
@@ -438,6 +620,7 @@ describe('a feed waiting to try again', () => {
     act(() => feeds.listed([listing('m1', 'connected')]))
     expect(FakeSocket.all).toHaveLength(tried + 1)
     // The wait it was in does not try a second time.
+    act(() => last().open())
     act(() => vi.advanceTimersByTime(30_000))
     expect(FakeSocket.all).toHaveLength(tried + 1)
 
