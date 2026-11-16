@@ -1164,9 +1164,8 @@ func (s *appServer) sessionDetailWith(id string, withHistory bool) (*serverapi.S
 	ls := s.get(id)
 	var summary SessionSummary
 	var claudeAccount string
-	var entries []SessionMessage
+	var saved savedTranscript
 	var compacted compactionLog
-	var decisions map[string]serverapi.ToolDecision
 	if ls != nil {
 		// A hosted session serves its history from memory, so parsing the
 		// transcript would buy only the summary — which the listing index
@@ -1184,18 +1183,14 @@ func (s *appServer) sessionDetailWith(id string, withHistory bool) (*serverapi.S
 			return nil, mapSessionErr(err)
 		}
 	} else {
-		// One parse serves both the summary and the history; transcripts hold
-		// full message bodies, so reading them twice per request is not free.
-		session, parsed, _, hasContent, err := readSessionEntries(id, &compacted)
-		if err != nil {
+		var err error
+		if saved, err = s.readSavedTranscript(id, withHistory); err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				return nil, mapSessionErr(err)
 			}
 			return nil, problem.Status(http.StatusNotFound, "session not found")
 		}
-		entries, decisions = parsed, session.decisions
-		claudeAccount = session.ClaudeAccount
-		summary, _ = summarizeEntries(session, parsed, hasContent)
+		summary, claudeAccount = saved.summary, saved.claudeAccount
 	}
 	var lease *SessionLease
 	if ls == nil {
@@ -1239,9 +1234,45 @@ func (s *appServer) sessionDetailWith(id string, withHistory bool) (*serverapi.S
 		return detail, nil
 	}
 	if withHistory {
-		detail.History = withStartLines(wireHistory(append(compactedHistory(compacted.spans, decisions), messagesToHistory(entriesToTranscriptMessages(entries[compacted.skip:]), decisions)...)), detail.Workspace)
+		detail.History = withStartLines(wireHistory(saved.history), detail.Workspace)
 	}
 	return detail, nil
+}
+
+// readSavedTranscript reads a session nobody hosts from its file, or from what was kept of the file as it still is.
+func (s *appServer) readSavedTranscript(id string, withHistory bool) (savedTranscript, error) {
+	path, err := sessionFilePath(id)
+	if err != nil {
+		return savedTranscript{}, err
+	}
+	info, statErr := os.Stat(path)
+	if statErr == nil {
+		if kept, ok := s.transcripts.find(path, info); ok {
+			// The file kept only names a plan, which is shown as it reads now.
+			for i := range kept.history {
+				if kept.history[i].Kind == "plan_view" {
+					kept.history[i].PlanBody = planBodyForRecord(kept.history[i].ToolName, kept.history[i].Text)
+				}
+			}
+			return kept, nil
+		}
+	}
+	// One parse serves both the summary and the history; transcripts hold
+	// full message bodies, so reading them twice per request is not free.
+	var compacted compactionLog
+	session, entries, _, hasContent, err := readSessionEntries(id, &compacted)
+	if err != nil {
+		return savedTranscript{}, err
+	}
+	read := savedTranscript{claudeAccount: session.ClaudeAccount}
+	read.summary, _ = summarizeEntries(session, entries, hasContent)
+	if withHistory {
+		read.history = append(compactedHistory(compacted.spans, session.decisions), messagesToHistory(entriesToTranscriptMessages(entries[compacted.skip:]), session.decisions)...)
+		if statErr == nil {
+			s.transcripts.keep(path, info, read)
+		}
+	}
+	return read, nil
 }
 
 // leavePreviewsToRefs takes the preview out of each image whose ref serves it. Previews are most
