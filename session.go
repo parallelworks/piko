@@ -1,6 +1,7 @@
 package code
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -904,6 +905,32 @@ var errNoSessionHeader = errors.New("session file has no header")
 // compaction marker.
 func loadSessionEntries(sessionId string) (*Session, []SessionMessage, []SessionSkillActivation, bool, error) {
 	return readSessionEntries(sessionId, nil)
+}
+
+// lastSessionHeader is the header the session's file ends with, read without decoding its
+// messages, which are nearly all of a long session's file. Nil for a file that holds none,
+// where loadSessionEntries makes one up or refuses the file.
+func lastSessionHeader(sessionId string) (*Session, error) {
+	path, err := sessionFilePath(sessionId)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read session file: %w", err)
+	}
+	var header *Session
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
+		// A header's type is the JSON string "session", so a line without it is none.
+		if !bytes.Contains(line, []byte(`"session"`)) {
+			continue
+		}
+		var entry SessionMessage
+		if json.Unmarshal(line, &entry) == nil && entry.Type == "session" {
+			header = entry.Session
+		}
+	}
+	return header, nil
 }
 
 // compactionLog keeps what each compaction took out of the live conversation, so a transcript still reads from the start.

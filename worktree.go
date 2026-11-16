@@ -869,7 +869,10 @@ func worktreeState(ctx context.Context, wt SessionWorktree) serverapi.SessionWor
 // savedWorktree is the worktree a session's header says it works in, with the directory it launched in, or nil when
 // that worktree is gone, as resuming the session would find.
 func savedWorktree(ctx context.Context, id string) (*SessionWorktree, string, error) {
-	header, _, _, _, err := loadSessionEntries(id)
+	header, err := lastSessionHeader(id)
+	if err == nil && header == nil {
+		header, _, _, _, err = loadSessionEntries(id)
+	}
 	if err != nil {
 		return nil, "", err
 	}
