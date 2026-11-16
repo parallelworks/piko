@@ -15,7 +15,12 @@ import {
 import { usePwCodeConversation } from '../src/useConversation'
 import { usePwCodeSubagent } from '../src/useSubagent'
 import { type Call, fakeApi, type Reply } from './fakeApi'
-import { FakeSocket, lastSocket, openFakeSocket } from './fakeSocket'
+import {
+  FakeSocket,
+  feedSockets,
+  lastSocket,
+  openFakeSocket,
+} from './fakeSocket'
 
 export type Session = Schemas['AgentSession']
 export type SessionDetail = Schemas['AgentSessionDetail']
@@ -281,7 +286,7 @@ export async function opened<O extends ReturnType<typeof openSession>>(
   await waitFor(() =>
     expect(open.hook.result.current.conversation.transcript).not.toBeNull()
   )
-  await waitFor(() => expect(FakeSocket.all.length).toBeGreaterThan(0))
+  await waitFor(() => expect(feedSockets().length).toBeGreaterThan(0))
   act(() => lastSocket().open())
   return open
 }

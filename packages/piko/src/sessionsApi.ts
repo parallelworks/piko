@@ -34,6 +34,7 @@ import { machinesById } from './machine'
 import { labeledPullRequests } from './pullRequestList'
 import { isSession, triageSessions } from './session'
 import { approvalAnswerBody } from './transcript'
+import type { SessionsFeed } from './sessionsFeed'
 import { createTranscriptReads } from './transcriptRead'
 
 type Session = Schemas['AgentSession']
@@ -279,21 +280,30 @@ export function sessionsApi(
     transcriptEndFirst = false,
   }: PwCodeSessionOptions = {},
   /** Told the machines of each listing that answers. */
-  listed?: (machines: Schemas['AgentMachine'][]) => void
+  listed?: (machines: Schemas['AgentMachine'][]) => void,
+  /** The listing as the platform sends it over a socket, for a host that opens them. */
+  feed?: SessionsFeed
 ) {
   const useQuery = createQuery(client)
   const transcripts = createTranscriptReads(client, previewsByRef)
+  const useFed = feed?.useFed ?? (() => false)
 
-  /** The listing, asked for again every `every` ms. */
+  /** The listing, asked for again every `every` ms while no socket sends it.
+   *  `live` holds that socket open. */
   function useListing(
     enabled: boolean,
-    every: number
+    every: number,
+    live = false
   ): PwCodeQuery<SessionsResponse> {
     const { onErrorRetry } = useSWRConfig()
+    const fed = useFed()
     const config = useMemo<SWRConfiguration<SessionsResponse, PwCodeApiError>>(
       () => ({
-        refreshInterval: every,
-        onSuccess: listing => listed?.(listing.machines ?? []),
+        refreshInterval: fed ? 0 : every,
+        onSuccess: listing => {
+          listed?.(listing.machines ?? [])
+          feed?.reachable()
+        },
         // A listing that got no answer failed on the connection, which is
         // back when it is back: SWR's own retries back off into minutes, and
         // stop the poll meanwhile, so a reader whose connection returned
@@ -306,14 +316,52 @@ export function sessionsApi(
           onErrorRetry(error, key, swr, revalidate, attempt)
         },
       }),
-      [every, onErrorRetry]
+      [every, fed, onErrorRetry]
     )
-    return useQuery('/api/code/sessions', enabled ? undefined : null, config)
+    const response = useQuery(
+      '/api/code/sessions',
+      enabled ? undefined : null,
+      config
+    )
+    const { mutate } = response
+    useEffect(() => {
+      if (!live || !enabled || !feed) {
+        return
+      }
+      return feed.read(listing => void mutate(listing, { revalidate: false }))
+    }, [live, enabled, mutate])
+    const write = useCallback(
+      async (...args: Parameters<typeof mutate>) => {
+        const landed = feed?.pause()
+        try {
+          return await mutate(...args)
+        } finally {
+          landed?.()
+        }
+      },
+      [mutate]
+    ) as typeof mutate
+    // Getters, as SWR's own: a hook re-renders only for the state it reads.
+    return {
+      get data() {
+        return response.data
+      },
+      get error() {
+        return response.error
+      },
+      get isValidating() {
+        return response.isValidating
+      },
+      get isLoading() {
+        return response.isLoading
+      },
+      mutate: write,
+    }
   }
 
   /** Every session on every machine the reader can reach, with each machine's reachability. */
   function useSessions(): PwCodeQuery<SessionsResponse> {
-    return useListing(true, SESSIONS_REFRESH_MS)
+    return useListing(true, SESSIONS_REFRESH_MS, true)
   }
 
   /** Every listing asks each machine, so an app-wide count polls slower; the list's own poll keeps it current beside the list. */

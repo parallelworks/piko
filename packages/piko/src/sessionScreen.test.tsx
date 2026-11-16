@@ -2,7 +2,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { createTranslator } from 'use-intl'
 import messages from '../locales/en'
-import { FakeSocket, lastSocket } from '../test/fakeSocket'
+import { FakeSocket, feedSockets, lastSocket } from '../test/fakeSocket'
 import {
   describeError,
   detail,
@@ -557,7 +557,7 @@ describe('usePwCodeSessionScreen', () => {
   it('says how the running turn stands', async () => {
     const host = hostApi()
     const screen = openScreen(host)
-    await waitFor(() => expect(FakeSocket.all.length).toBeGreaterThan(0))
+    await waitFor(() => expect(feedSockets().length).toBeGreaterThan(0))
     act(() => lastSocket().open())
 
     frames(
@@ -594,7 +594,7 @@ describe('usePwCodeSessionScreen', () => {
       claudeCodeAllowed: true,
     })
     const screen = openScreen(host, 'claude-code/sonnet')
-    await waitFor(() => expect(FakeSocket.all.length).toBeGreaterThan(0))
+    await waitFor(() => expect(feedSockets().length).toBeGreaterThan(0))
     act(() => lastSocket().open())
     frames(
       { seq: 1, type: 'turn_start', turnId: 't0' },

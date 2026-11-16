@@ -3,7 +3,12 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { SWRConfig } from 'swr'
 import { type Call, fakeApi, heldAnswers, type Reply } from '../test/fakeApi'
-import { FakeSocket, lastSocket, openFakeSocket } from '../test/fakeSocket'
+import {
+  FakeSocket,
+  feedSockets,
+  lastSocket,
+  openFakeSocket,
+} from '../test/fakeSocket'
 import type { Schemas } from './apiClient'
 import { createPwCodeApi } from './createPwCodeApi'
 import {
@@ -967,11 +972,11 @@ describe('a listing that answers', () => {
     await waitFor(() => expect(result.current.list.data).toBeDefined())
     act(() => lastSocket().open())
     act(() => lastSocket().close())
-    expect(FakeSocket.all).toHaveLength(1)
+    expect(feedSockets()).toHaveLength(1)
 
     await act(async () => {
       await result.current.list.mutate()
     })
-    expect(FakeSocket.all).toHaveLength(2)
+    expect(feedSockets()).toHaveLength(2)
   })
 })

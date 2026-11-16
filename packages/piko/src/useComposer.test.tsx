@@ -2,7 +2,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import en from '../locales/en/agents.json'
 import { heldAnswers } from '../test/fakeApi'
-import { FakeSocket, lastSocket } from '../test/fakeSocket'
+import { feedSockets, lastSocket } from '../test/fakeSocket'
 import {
   detail,
   frames,
@@ -205,7 +205,7 @@ describe('usePwCodeComposer sending what was typed', () => {
       act(() => lastSocket().close())
       expect(notice(open)).toBe(`refused: ${code}`)
 
-      await waitFor(() => expect(FakeSocket.all).toHaveLength(2), {
+      await waitFor(() => expect(feedSockets()).toHaveLength(2), {
         timeout: 2000,
       })
       act(() => lastSocket().open())

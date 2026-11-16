@@ -18,6 +18,7 @@ import {
   sessionEvents,
 } from './sessionEvents'
 import { type PwCodeSessionOptions, sessionsApi } from './sessionsApi'
+import { sessionsFeed } from './sessionsFeed'
 import { settingsApi } from './settingsApi'
 
 export type PwCodeApiOptions = PwCodeSocketOptions &
@@ -41,7 +42,8 @@ export function createPwCodeApi<P extends {}>(
   const routes = client as unknown as PwCodeClient
   const useQuery = createQuery(routes)
   const { useSessionEvents, useFedMachines, listed } = sessionEvents(options)
-  const sessions = sessionsApi(routes, options, listed)
+  const feed = sessionsFeed(options, listing => listed(listing.machines ?? []))
+  const sessions = sessionsApi(routes, options, listed, feed)
 
   /** The AI chat a new session is to carry on, for `chatHandoffStart`;
    *  undefined without one. */
