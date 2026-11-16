@@ -32,6 +32,7 @@ import {
 import { DateTime } from 'luxon'
 import { runsInBackgroundTool } from './commandsApi'
 import { sessionImagePreviewUrl } from './images'
+import { pinnedTodos, todosFromHistory } from './todos'
 import type {
   PwCodeAllowedDirectory,
   PwCodeApprovalAnswer,
@@ -93,6 +94,9 @@ export interface TranscriptState {
   // The feed position of the last frame this transcript saw end a main turn
   // with its line; a turn that ended before it was loaded leaves it unset.
   turnEndSeq?: number
+  // The task list pinned above the composer, as the terminal pins it in place
+  // of drawing it in the transcript; empty once every task is done.
+  todos?: TodoItem[]
 }
 
 export type StreamEffect =
@@ -526,13 +530,6 @@ export function historyToMessages(
           pending.push({ kind: 'hidden' })
           return
         }
-        const todos = name === 'TodoWrite' ? todosFromArgs(args) : null
-        if (todos?.length) {
-          open(index)
-          parts = applyPartDelta(parts, { type: 'todo_snapshot', todos })
-          pending.push({ kind: 'hidden' })
-          return
-        }
         if (hiddenTranscriptTool(name)) {
           pending.push({ kind: 'hidden' })
           return
@@ -774,6 +771,7 @@ export function initialTranscript(
         ? (detail.usageLimitResumeAt ?? null)
         : null,
     seededSeq: detail.lastSeq ?? 0,
+    todos: todosFromHistory(detail.history ?? []),
   }
 }
 
@@ -1065,48 +1063,6 @@ function interruptRunningCalls(parts: MessagePart[]): MessagePart[] {
   )
 }
 
-const TODO_STATUSES: ReadonlySet<string> = new Set([
-  'pending',
-  'in_progress',
-  'completed',
-])
-
-/** TodoWrite's whole list, which its arguments carry; null when they hold none. */
-export function todosFromArgs(argsJSON: string): TodoItem[] | null {
-  let args: unknown
-  try {
-    args = JSON.parse(argsJSON)
-  } catch {
-    return null
-  }
-  const raw =
-    args && typeof args === 'object'
-      ? (args as Record<string, unknown>)['todos']
-      : undefined
-  if (!Array.isArray(raw)) {
-    return null
-  }
-  return raw.flatMap((t: unknown): TodoItem[] => {
-    const todo =
-      t && typeof t === 'object' ? (t as Record<string, unknown>) : {}
-    const { content, status, activeForm } = todo
-    if (
-      typeof content !== 'string' ||
-      typeof status !== 'string' ||
-      !TODO_STATUSES.has(status)
-    ) {
-      return []
-    }
-    return [
-      {
-        content,
-        status: status as TodoItem['status'],
-        ...(typeof activeForm === 'string' ? { activeForm } : {}),
-      },
-    ]
-  })
-}
-
 function applyPartEvent(
   parts: MessagePart[],
   ev: PwCodeStreamEvent,
@@ -1125,11 +1081,6 @@ function applyPartEvent(
       // Mirrors the TUI: the in-flight text and thinking go.
       return applyPartDelta(parts, { type: 'retract' })
     case 'tool_start': {
-      const todos =
-        ev.name === 'TodoWrite' ? todosFromArgs(ev.args ?? '') : null
-      if (todos?.length) {
-        return applyPartDelta(parts, { type: 'todo_snapshot', todos })
-      }
       if (hiddenTranscriptTool(ev.name ?? '')) {
         return parts
       }
@@ -1824,6 +1775,7 @@ export function applyStreamEvent(
         waitingForUsageLimit: false,
         usageLimitResumeAt: null,
         cursor: ev.seq,
+        todos: [],
       },
       effects: [],
     }
@@ -1866,10 +1818,16 @@ export function applyStreamEvent(
   if (ev.id && !ev.type.startsWith('subagent_')) {
     return { state: { ...state, cursor: ev.seq }, effects: [] }
   }
+  // The args carry the whole list, so it need not wait for the call's result.
+  const todos =
+    ev.type === 'tool_start' && ev.name === 'TodoWrite'
+      ? pinnedTodos(ev.args ?? '')
+      : null
   let next: TranscriptState = {
     ...state,
     cursor: ev.seq,
     ...(ev.turnEnd ? { turnEndSeq: ev.seq } : {}),
+    ...(todos ? { todos } : {}),
   }
   if (next.notes.length > 0 && speaks(ev)) {
     next = placeNotes(next)

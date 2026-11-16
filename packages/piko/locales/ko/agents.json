@@ -316,6 +316,12 @@
     "commandsOnMain": "명령과 ! 는 메인 대화에서 실행됩니다. 사용하려면 메인으로 돌아가세요.",
     "transcriptLabel": "에이전트 기록"
   },
+  "tasks": {
+    "progress": "{total}개 중 {done}개 완료",
+    "more": "+{count}개 더",
+    "moreCompleted": "+{count}개 완료",
+    "fewer": "간단히 보기"
+  },
   "effort": {
     "label": "추론 강도",
     "named": "추론 강도: {level}",

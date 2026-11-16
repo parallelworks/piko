@@ -316,6 +316,12 @@
     "commandsOnMain": "命令和 ! 在主对话中运行。请返回主对话后使用。",
     "transcriptLabel": "代理记录"
   },
+  "tasks": {
+    "progress": "已完成 {done}/{total}",
+    "more": "另外 {count} 项",
+    "moreCompleted": "另外 {count} 项已完成",
+    "fewer": "收起"
+  },
   "effort": {
     "label": "推理强度",
     "named": "推理强度：{level}",

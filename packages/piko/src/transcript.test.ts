@@ -613,12 +613,6 @@ describe('historyToMessages', () => {
             result: 'Error: not found',
           },
           {
-            kind: 'todo_snapshot',
-            todos: [
-              { content: 'one', status: 'completed', activeForm: 'Doing one' },
-            ],
-          },
-          {
             kind: 'subagent',
             id: 'h-7',
             status: 'done',
@@ -2980,7 +2974,7 @@ describe('terminal parity', () => {
     })
   })
 
-  it('draws the todo list TodoWrite carries, live and replayed, and nothing for an empty one', () => {
+  it('pins the todo list TodoWrite carries, live and replayed, instead of drawing it, until every task is done', () => {
     const args = JSON.stringify({
       todos: [
         { content: 'Write the test', status: 'completed' },
@@ -3000,21 +2994,46 @@ describe('terminal parity', () => {
         activeForm: 'Fixing the bug',
       },
     ]
+    const allDone = JSON.stringify({
+      todos: [
+        { content: 'Write the test', status: 'completed' },
+        { content: 'Fix the bug', status: 'completed' },
+      ],
+    })
+    const write = (toolArgs: string) =>
+      item('tool_call', { toolName: 'TodoWrite', toolArgs })
+
     const live = run([ev(11, 'tool_start', { name: 'TodoWrite', args })])
-    expect(live.streaming?.parts).toEqual([
-      { kind: 'todo_snapshot', todos: expected },
-    ])
-    const [replayed] = historyToMessages([
-      item('tool_call', { toolName: 'TodoWrite', toolArgs: args }),
-      item('tool_result', { text: 'ok' }),
-    ])
-    expect(replayed?.parts).toEqual([
-      { kind: 'todo_snapshot', todos: expected },
+    expect(live.todos).toEqual(expected)
+    expect(live.streaming).toBeNull()
+    const next = (toolArgs: string) =>
+      run([ev(12, 'tool_start', { name: 'TodoWrite', args: toolArgs })], live)
+        .todos
+    expect(next('{')).toEqual(expected)
+    expect(next(allDone)).toEqual([])
+    expect(next('{"todos":[]}')).toEqual([])
+
+    const replayed = initialTranscript({
+      status: 'idle',
+      history: [
+        write(args),
+        item('tool_call', { toolName: 'Bash', toolArgs: '{"command":"ls"}' }),
+        item('tool_result', { text: 'Todos have been modified successfully.' }),
+        item('tool_result', { text: 'a b c' }),
+        write('{'),
+        item('tool_result', { text: 'Error: invalid arguments' }),
+      ],
+    })
+    expect(replayed.todos).toEqual(expected)
+    expect(replayed.messages.flatMap(m => m.parts ?? [])).toEqual([
+      expect.objectContaining({ name: 'Bash', result: 'a b c' }),
     ])
     expect(
-      run([ev(11, 'tool_start', { name: 'TodoWrite', args: '{"todos":[]}' })])
-        .streaming
-    ).toBeNull()
+      initialTranscript({
+        status: 'idle',
+        history: [write(args), write(allDone)],
+      }).todos
+    ).toEqual([])
   })
 
   it('trims the blank lines a notice comes wrapped in, live and replayed', () => {
@@ -3600,6 +3619,35 @@ describe('a subagent’s frames', () => {
         'refetch'
       )
     }
+  })
+
+  it('pins the list it writes in its own view, leaving the main conversation’s as it was', () => {
+    const plan = (content: string) => ({
+      toolName: 'TodoWrite',
+      toolArgs: JSON.stringify({ todos: [{ content, status: 'in_progress' }] }),
+    })
+    const main = initialTranscript({
+      status: 'running',
+      history: [item('tool_call', plan('Plan the change'))],
+    })
+    const { toolName: name, toolArgs: args } = plan('Map the routes')
+    const frame = ev(12, 'tool_start', {
+      id: 'task-1',
+      turnId: 'c1',
+      name,
+      args,
+    })
+    expect(applyStreamEvent(main, frame).state.todos).toEqual([
+      { content: 'Plan the change', status: 'in_progress' },
+    ])
+    const own = subagentFrame(frame, 'task-1')
+    if (!own || own === 'refetch') {
+      throw new Error('a turn prompted on the subagent is its own')
+    }
+    const sub = initialTranscript({ status: 'running', history: [] })
+    expect(applyStreamEvent(sub, own).state.todos).toEqual([
+      { content: 'Map the routes', status: 'in_progress' },
+    ])
   })
 
   it('leaves the main conversation’s and other subagents’ frames out', () => {

@@ -316,6 +316,12 @@
     "commandsOnMain": "Los comandos y ! se ejecutan en la conversación principal. Vuelve a ella para usarlos.",
     "transcriptLabel": "Transcripción del agente"
   },
+  "tasks": {
+    "progress": "{done} de {total} hechas",
+    "more": "+{count} más",
+    "moreCompleted": "+{count} completadas",
+    "fewer": "Mostrar menos"
+  },
   "effort": {
     "label": "Esfuerzo",
     "named": "Esfuerzo: {level}",

@@ -316,6 +316,12 @@
     "commandsOnMain": "Commands and ! run in the main conversation. Go back to main to use them.",
     "transcriptLabel": "Agent transcript"
   },
+  "tasks": {
+    "progress": "{done} of {total} done",
+    "more": "+{count} more",
+    "moreCompleted": "+{count} completed",
+    "fewer": "Show fewer"
+  },
   "effort": {
     "label": "Effort",
     "named": "Effort: {level}",
