@@ -114,12 +114,15 @@ export function claudeSignInRequired(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === signInRequiredCode
 }
 
+const ACCOUNT_NAME_MAX = 64
+
 /** The account name `input` gives once trimmed, or null when Claude Code
  *  can't take it. */
 export function claudeAccountName(input: string): string | null {
   const name = input.trim()
   if (
-    !/^[a-zA-Z0-9_.@-]{1,64}$/.test(name) ||
+    !/^[a-zA-Z0-9_.@-]+$/.test(name) ||
+    name.length > ACCOUNT_NAME_MAX ||
     name === '.' ||
     name === '..' ||
     name.endsWith('.lock')
@@ -560,6 +563,8 @@ export function useClaudeAccountRemoval(remove: () => Promise<void>): {
 export function useClaudeAccountName(onContinue: (name: string) => void): {
   name: string
   invalid: boolean
+  /** The longest name Claude Code takes, for the field to stop at. */
+  maxLength: number
   change: (value: string) => void
   submit: () => void
 } {
@@ -568,6 +573,7 @@ export function useClaudeAccountName(onContinue: (name: string) => void): {
   return {
     name,
     invalid,
+    maxLength: ACCOUNT_NAME_MAX,
     change: value => {
       setName(value)
       setInvalid(false)

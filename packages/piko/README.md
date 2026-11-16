@@ -137,6 +137,11 @@ showing a toast, wording an error. Types are exported beside each.
   (`sessionSettingsOptions`), what the machine allows
   of Claude Code (`claudeOnMachine`), and the account a Claude model runs as
   (`claudeAccountChip`).
+  The task list pinned above the composer (`useTodoPanel`, a
+  `PwCodeTodoPanel`) gives its title, how far along it is (`progress`), the
+  running task a folded panel names (`running`), up to six rows from the one
+  before the running task, each with its status in words (`rows`), and the
+  control that shows the rest or fewer again (`more`).
 - Images and pastes sent with a message. `useComposerImages` holds the images
   until there is a session to save them with, through the host's encoder,
   which throws `PwCodeImageTooLarge` for one it cannot fit; `fitImageWith`

@@ -434,7 +434,13 @@ export {
   turnRunning,
   type TurnVerb,
 } from './transcript'
-export { todoLabel, todoWindow } from './todos'
+export {
+  type PwCodeTodoPanel,
+  type PwCodeTodoRow,
+  todoLabel,
+  todoWindow,
+  useTodoPanel,
+} from './todos'
 export { useToolStrings } from './toolStrings'
 export {
   type PwCodeSendResult,

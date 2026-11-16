@@ -715,6 +715,7 @@ it('takes only the names Claude Code can use for an account', () => {
 it('continues from the name field only with a name Claude Code takes', () => {
   const onContinue = vi.fn()
   const { result } = renderHook(() => useClaudeAccountName(onContinue))
+  expect(result.current.maxLength).toBe(64)
   act(() => result.current.change('work.lock'))
   act(() => result.current.submit())
   expect(result.current.invalid).toBe(true)

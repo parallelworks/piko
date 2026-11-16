@@ -1,4 +1,6 @@
 import type { TodoItem } from '@parallelworks/ui/ai/headless'
+import { useState } from 'react'
+import { usePwCodeTranslations } from './messages'
 import type { PwCodeHistoryItem } from './types'
 
 const TODO_STATUSES: ReadonlySet<string> = new Set([
@@ -88,4 +90,67 @@ export function todoWindow(
   const hidden = [...todos.slice(0, start), ...todos.slice(start + size)]
   const hiddenDone = hidden.filter(t => t.status === 'completed').length
   return { visible, hiddenDone, hiddenOther: hidden.length - hiddenDone }
+}
+
+// As many rows as the terminal's panel at most, so a long list can't crowd out the transcript.
+const PANEL_ROWS = 6
+
+export interface PwCodeTodoRow {
+  todo: TodoItem
+  label: string
+  /** Its status in words, for a screen reader beside the status mark. */
+  statusWord: string
+}
+
+export interface PwCodeTodoPanel {
+  title: string
+  /** How far along the list is, such as "2 of 5 done". */
+  progress: string
+  /** What the running task is doing, which a folded panel names. */
+  running: string | null
+  rows: PwCodeTodoRow[]
+  /** The control that shows every task, or fewer again; null when every task fits. */
+  more: { label: string; all: boolean; toggle: () => void } | null
+}
+
+/** The pinned task list as the terminal's panel shows it: a few rows from the
+ *  one before the running task, and a control for the rest. */
+export function useTodoPanel(todos: TodoItem[]): PwCodeTodoPanel {
+  const t = usePwCodeTranslations('agents')
+  const words = usePwCodeTranslations('agentTranscript')
+  const [all, setAll] = useState(false)
+  const { visible, hiddenDone, hiddenOther } = all
+    ? { visible: todos, hiddenDone: 0, hiddenOther: 0 }
+    : todoWindow(todos, PANEL_ROWS)
+  const running = todos.find(todo => todo.status === 'in_progress')
+  const statusWord: Record<TodoItem['status'], string> = {
+    completed: words('transcript.todoCompleted'),
+    in_progress: words('transcript.todoInProgress'),
+    pending: words('transcript.todoPending'),
+  }
+  return {
+    title: words('transcript.tasks'),
+    progress: t('tasks.progress', {
+      done: todos.filter(todo => todo.status === 'completed').length,
+      total: todos.length,
+    }),
+    running: running ? todoLabel(running) : null,
+    rows: visible.map(todo => ({
+      todo,
+      label: todoLabel(todo),
+      statusWord: statusWord[todo.status],
+    })),
+    more:
+      todos.length > PANEL_ROWS
+        ? {
+            label: all
+              ? t('tasks.fewer')
+              : hiddenOther > 0
+                ? t('tasks.more', { count: hiddenDone + hiddenOther })
+                : t('tasks.moreCompleted', { count: hiddenDone }),
+            all,
+            toggle: () => setAll(shown => !shown),
+          }
+        : null,
+  }
 }
