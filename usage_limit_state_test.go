@@ -439,9 +439,11 @@ func TestUsageLimitWaitResumesWhereAnAbandonedHandoffLeftIt(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, promptCountIn(saved, "summarize the build log"), "the handoff did not save the prompt")
 
+	// The window opens first: once the handoff is let go, the turn that handed the wait over may
+	// resume it itself on its way out, before this test does.
+	runner := rig.runner(t, id)
 	// The successor exited, so this daemon serves the session again.
 	rig.server.handoff.Store(nil)
-	runner := rig.runner(t, id)
 	ls.keepLimitWait()
 	started := awaitUI[tui.TurnStartedMsg](t, runner)
 	shownInWindow := false
