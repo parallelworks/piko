@@ -503,6 +503,7 @@ export {
   type PwCodeSwitcherRow,
   switcherAgent,
   useAgentTypeLabel,
+  useDismissSubagent,
   usePwCodeAgentLine,
   usePwCodeAgentSwitcher,
 } from './agentSwitcher'

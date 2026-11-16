@@ -378,6 +378,16 @@ export function usePwCodeSessionScreen({
     }
     void refetch()
   }, [rechecks, recheck, refetch])
+  const activity = sessionActivity(
+    {
+      composer,
+      transcript,
+      liveState,
+      claudeModel: claude.available && isClaudeModel(settings.model.value),
+    },
+    t,
+    tTranscript
+  )
 
   return {
     /** The session's state in a sentence, for a screen reader. */
@@ -400,16 +410,11 @@ export function usePwCodeSessionScreen({
     retry,
     /** Why the workspace's own settings, skills and hooks did not load. */
     untrusted: detail?.workspaceUntrusted ? t('detail.untrusted') : null,
-    activity: sessionActivity(
-      {
-        composer,
-        transcript,
-        liveState,
-        claudeModel: claude.available && isClaudeModel(settings.model.value),
-      },
-      t,
-      tTranscript
-    ),
+    activity,
+    /** The turn waits at its account's usage limit, as the activity line
+     *  says; not while the feed reconnects, which that line says instead. For
+     *  `useClaudeAccountPanel`'s `waitingAtLimit`. */
+    waitingAtLimit: activity?.kind === 'usageLimit',
     goal: goalLabel(conversation.goal, t),
     commands: paletteOptions(
       composer.palette,

@@ -1,13 +1,16 @@
 import { sanitizeLabel } from '@parallelworks/ui/ai/headless'
 import { useClock } from '@parallelworks/ui/headless'
 import { DateTime } from 'luxon'
-import { useCallback, useMemo } from 'react'
+import { useCallback, useMemo, useRef } from 'react'
 import { useFormatter } from 'use-intl'
 import type { Schemas } from './apiClient'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import { turnDuration } from './notices'
 import type { PwCodeSubagentUsage } from './types'
-import type { PwCodeConversationState } from './useConversation'
+import type {
+  PwCodeConversation,
+  PwCodeConversationState,
+} from './useConversation'
 
 /** One subagent as the switcher lists it. */
 export interface PwCodeSwitcherAgent {
@@ -164,6 +167,36 @@ export function usePwCodeAgentLine(): (
       }
     },
     [t, typeLabel]
+  )
+}
+
+/** Takes an agent that is not running off the session's list, resolving to
+ *  whether it went. The main conversation comes back into view when the agent
+ *  that went is the one in view by then, since the reader may have opened
+ *  another meanwhile. */
+export function useDismissSubagent(
+  conversation: Pick<PwCodeConversation, 'dismissSubagent'>,
+  {
+    viewing,
+    showMain,
+  }: {
+    /** The subagent in view; null for the main conversation. */
+    viewing: string | null
+    showMain: () => void
+  }
+): (id: string) => Promise<boolean> {
+  const inView = useRef(viewing)
+  inView.current = viewing
+  const { dismissSubagent } = conversation
+  return useCallback(
+    async id => {
+      const taken = await dismissSubagent(id)
+      if (taken && id === inView.current) {
+        showMain()
+      }
+      return taken
+    },
+    [dismissSubagent, showMain]
   )
 }
 

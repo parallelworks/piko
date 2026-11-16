@@ -100,6 +100,9 @@ export interface ClaudeAccountPanelState {
   handoff: boolean
   /** The other sessions on the selected account a pick in a handoff can take along. */
   others: number
+  /** The label of the option to take them along, offered with the list while
+   *  the setting can change; null when it isn't. */
+  moveOthersLabel: string | null
   moveOthers: boolean
   setMoveOthers: (move: boolean) => void
 }
@@ -269,12 +272,16 @@ export function useClaudeAccountPanel(
     claudeLogin?: boolean | undefined
     /** The machine can remove accounts from here. */
     claudeAccountRemove?: boolean | undefined
-    /** The session's turn waits at its account's usage limit. */
+    /** The session's turn waits at its account's usage limit, as
+     *  `usePwCodeSessionScreen`'s `waitingAtLimit` says. */
     waitingAtLimit?: boolean | undefined
     account: BoundSetting
     onClose: () => void
-    /** Called once a pick has taken other sessions along, with how many. */
-    onMovedOthers?: ((moved: number, account: string) => void) | undefined
+    /** Called once a pick has taken other sessions along, with the words to
+     *  tell the reader, how many moved and the account they moved to. */
+    onMovedOthers?:
+      | ((message: string, moved: number, account: string) => void)
+      | undefined
     onMoveError?: ((error: unknown) => void) | undefined
   }
 ): ClaudeAccountPanelState {
@@ -396,6 +403,7 @@ export function useClaudeAccountPanel(
           : { kind: 'list' }
   const hint = signInHint(claudeLogin, t)
   const canAdd = claudeLogin && !account.disabled
+  const controls = listControls(view, available, canAdd)
 
   return {
     available,
@@ -410,7 +418,7 @@ export function useClaudeAccountPanel(
     empty: !catalog.loading && !catalog.error && catalog.accounts.length === 0,
     refreshing: catalog.refreshing || refreshingModels,
     canAdd,
-    ...listControls(view, available, canAdd),
+    ...controls,
     ...startRows(catalog.accounts, account.value, claudeLogin),
     isDisabled: a => !!account.disabled || (!!a.signInRequired && !claudeLogin),
     detail: a => accountDetail(a, hint),
@@ -457,6 +465,13 @@ export function useClaudeAccountPanel(
     },
     handoff: takeAlong.handoff,
     others: takeAlong.others,
+    moveOthersLabel:
+      controls.showRefresh && takeAlong.others > 0 && !account.disabled
+        ? t('claude.moveOthers', {
+            count: takeAlong.others,
+            account: takeAlong.from,
+          })
+        : null,
     moveOthers: takeAlong.moveOthers,
     setMoveOthers: takeAlong.setMoveOthers,
   }
@@ -480,10 +495,13 @@ function useTakeAlong(
     waitingAtLimit: boolean | undefined
     selected: string | undefined
     accounts: ClaudeAccount[]
-    onMovedOthers?: ((moved: number, account: string) => void) | undefined
+    onMovedOthers?:
+      | ((message: string, moved: number, account: string) => void)
+      | undefined
     onMoveError?: ((error: unknown) => void) | undefined
   }
 ) {
+  const t = usePwCodeTranslations('agents')
   const [moveOthers, setMoveOthers] = useState(true)
   const moveSessions = calls.useMoveClaudeAccountSessions(machine, sessionId)
   const handoff = !!sessionId && waitingAtLimit === true
@@ -495,13 +513,19 @@ function useTakeAlong(
     : 0
   return {
     handoff,
+    from,
     others,
     moveOthers,
     setMoveOthers,
     to: (name: string) => {
       if (moveOthers && others > 0 && name !== from) {
         moveSessions(from, name).then(
-          moved => onMovedOthers?.(moved.length, name),
+          moved =>
+            onMovedOthers?.(
+              t('claude.movedOthers', { count: moved.length, account: name }),
+              moved.length,
+              name
+            ),
           cause => onMoveError?.(cause)
         )
       }

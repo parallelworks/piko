@@ -279,6 +279,8 @@ export function usePwCodeSubagent({
     agent,
     /** The composer's draft key, under its session's and apart from the main conversation's. */
     draftKey: `${sessionDraftKey(sessionId, undefined)}:${subId}`,
+    /** The `id` its `promptHistory` takes, so ↑ in its composer recalls only what was sent to it. */
+    historyId: `${sessionId}:${subId}`,
     /** The model it runs on; empty until it is read, or when it names none. */
     model,
     /** That model's name as the session gives it, or its id without the provider. */

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { lastSocket } from '../test/fakeSocket'
 import {
   detail,
@@ -10,6 +10,7 @@ import {
   opened,
   session,
 } from '../test/sessionHost'
+import { useDismissSubagent } from './agentSwitcher'
 import { transcriptMessages } from './useConversation'
 import { initialTranscript } from './transcript'
 
@@ -17,6 +18,13 @@ type Open = ReturnType<typeof openSession>
 
 const conversation = (open: Open) => open.hook.result.current.conversation
 const subagents = '/api/code/machines/m1/sessions/s1/subagents'
+
+const dismissing = (open: Open, showMain: () => void) =>
+  renderHook(
+    ({ viewing }: { viewing: string | null }) =>
+      useDismissSubagent(conversation(open), { viewing, showMain }),
+    { initialProps: { viewing: 'task-1' as string | null } }
+  )
 
 describe('transcriptMessages', () => {
   it('draws the streaming message after those held, then those waiting', () => {
@@ -550,5 +558,53 @@ describe('usePwCodeConversation and its subagents', () => {
     expect(conversation(open).notice?.text).toBe(
       'refused: agents_subagent_dismiss_unsupported'
     )
+  })
+
+  it('shows the main conversation once the agent in view is taken off the list', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${subagents}/task-2/dismiss`] = {
+      status: 422,
+      body: { code: 'agents_subagent_dismiss_unsupported' },
+    }
+    const open = await opened(openSession(host))
+    const showMain = vi.fn()
+    const { result, rerender } = dismissing(open, showMain)
+
+    let taken = false
+    await act(async () => {
+      taken = await result.current('task-1')
+    })
+    expect(taken).toBe(true)
+    expect(showMain).toHaveBeenCalledTimes(1)
+
+    rerender({ viewing: 'task-2' })
+    await act(async () => {
+      taken = await result.current('task-2')
+    })
+    expect(taken).toBe(false)
+    expect(showMain).toHaveBeenCalledTimes(1)
+
+    rerender({ viewing: null })
+    await act(async () => {
+      await result.current('task-3')
+    })
+    expect(showMain).toHaveBeenCalledTimes(1)
+  })
+
+  it('stays on the agent the reader opened while a removal was on its way', async () => {
+    const open = await opened(openSession(hostApi()))
+    const showMain = vi.fn()
+    const { result, rerender } = dismissing(open, showMain)
+
+    let removal: Promise<boolean> = Promise.resolve(false)
+    act(() => {
+      removal = result.current('task-1')
+    })
+    rerender({ viewing: 'task-3' })
+    await act(async () => {
+      await removal
+    })
+    expect(await removal).toBe(true)
+    expect(showMain).not.toHaveBeenCalled()
   })
 })

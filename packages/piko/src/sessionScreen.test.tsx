@@ -611,5 +611,29 @@ describe('usePwCodeSessionScreen', () => {
       resumeAt: '2026-11-13T21:30:00Z',
       offersAccounts: true,
     })
+    expect(screen.current.waitingAtLimit).toBe(true)
+  })
+
+  it('stops saying the turn waits at its limit while the feed reconnects', async () => {
+    const host = hostApi()
+    const screen = openScreen(host, 'claude-code/sonnet')
+    await waitFor(() => expect(FakeSocket.all.length).toBeGreaterThan(0))
+    act(() => lastSocket().open())
+    expect(screen.current.waitingAtLimit).toBe(false)
+    frames(
+      { seq: 1, type: 'turn_start', turnId: 't0' },
+      {
+        seq: 2,
+        type: 'usage_limit_wait',
+        turnId: 't0',
+        content: 'Waiting for usage limit reset',
+        resumeAt: '2026-11-13T21:30:00Z',
+      }
+    )
+    expect(screen.current.waitingAtLimit).toBe(true)
+
+    act(() => lastSocket().close())
+    expect(screen.current.activity?.kind).toBe('reconnecting')
+    expect(screen.current.waitingAtLimit).toBe(false)
   })
 })

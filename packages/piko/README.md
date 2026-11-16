@@ -116,10 +116,13 @@ showing a toast, wording an error. Types are exported beside each.
 - `usePwCodeSessionScreen`, the screen around those two: the banner while
   nothing new can reach the transcript (`sessionBanner`, whose `tone` is
   `danger` for a machine that does not answer and `info` for a session live
-  elsewhere), the activity line (`sessionActivity`), the goal (`goalLabel`,
-  whose dot, a `PwCodeGoalMark`, has the `info` tone, unlit while paused and
-  pulsing while a check runs), what shows when the transcript never loaded
-  (`loadErrorMessage`), the command menu and the settings row.
+  elsewhere), the activity line (`sessionActivity`), whether the turn waits
+  at its account's usage limit as that line says, which it doesn't while the
+  feed reconnects (`waitingAtLimit`, for the Claude Code account panel), the
+  goal (`goalLabel`, whose dot, a `PwCodeGoalMark`, has the `info` tone,
+  unlit while paused and pulsing while a check runs), what shows when the
+  transcript never loaded (`loadErrorMessage`), the command menu and the
+  settings row.
   The goal itself is read, edited, paused, resumed and cleared from a panel
   over `useSessionGoal` (a `PwCodeSessionGoal`), which also gives the panel's
   `view` and `note`, the run's `state`, `lastCheck` and `pausedNote`, which
@@ -156,11 +159,14 @@ showing a toast, wording an error. Types are exported beside each.
   activity line (`activity`), where a queued message goes
   (`queueDelivery`), taking one back (`canRemoveQueued`, `removeQueued`) or
   all of them into the composer (`recall`, as the main composer's), its
-  composer's draft key (`draftKey`), and the model it runs on (`model`) and
+  composer's draft key (`draftKey`), the `id` its `promptHistory` takes
+  (`historyId`), and the model it runs on (`model`) and
   that model's name (`modelLabel`, from the `modelNames` option, the session
   state's). Beside it, the switcher that lists them
   (`usePwCodeAgentSwitcher`, `switcherAgent`, `usePwCodeAgentLine`,
-  `useAgentTypeLabel`), the mark each agent shows for its state
+  `useAgentTypeLabel`), taking one that is not running off the list, which
+  shows the main conversation again when it was the one in view
+  (`useDismissSubagent`), the mark each agent shows for its state
   (`agentMark`), and the tone of its state's word (`stateTone`, a
   `PwCodeStateTone` the host maps to its colors) and whether that word
   shows beside the mark (`flagged`), the main conversation's included.
@@ -312,6 +318,11 @@ showing a toast, wording an error. Types are exported beside each.
   whenever the selected or first enabled row changes, such as when the
   accounts' sign-in states arrive. Its setter must keep its identity, as a
   `useState` setter does: a new one moves the highlight back too.
+  Given `waitingAtLimit`, the session screen's, it asks for another account
+  to continue on (`handoff`) and offers to take the other sessions on the
+  spent one along (`others`, `moveOthers`, `setMoveOthers`), under the label
+  `moveOthersLabel`, null when the option doesn't show. `onMovedOthers` is
+  handed the words that say how many moved.
 - The sign-in itself, run in the host's terminal (`useClaudeSignIn`, also
   given `machineName`), with the sign-in page to offer opening, what to do,
   a note when earlier output was dropped, the label that leaves it, and,
@@ -635,9 +646,10 @@ and navigates nowhere. The host supplies each:
   `useSessionActions`' `showStart` and `showSession`,
   `usePwCodeConversation`'s `onCleared` and `onMoved`, `usePwCodeComposer`'s
   `onCleared` and `onArchived`, `useSessionLink`'s `open`, `useSessionList`'s
-  `newSession`, `useModelPicker`'s `onAccounts` and
-  `useClaudeAccountPanel`'s `onClose`.
-- What the reader is told and asked: `describeError`, `notify`, and
+  `newSession`, `useModelPicker`'s `onAccounts`,
+  `useClaudeAccountPanel`'s `onClose` and `useDismissSubagent`'s `showMain`.
+- What the reader is told and asked: `describeError`, `notify`,
+  `useClaudeAccountPanel`'s `onMovedOthers`, and
   `useSessionActions`' `confirm`; Claude Code's sign-in runs in the host's
   terminal, `useClaudeSignIn`'s `terminal`.
 

@@ -544,6 +544,7 @@ describe('a pick while the session waits at its usage limit', () => {
   const movePath = `/api/code/machines/${machine}/claude-code/accounts/work/move`
   const accounts: ClaudeAccount[] = [
     { name: 'work', sessions: ['other', 'self', 'third'] },
+    { name: 'default', sessions: ['self', 'fourth'] },
     { name: 'spare' },
   ]
 
@@ -563,21 +564,25 @@ describe('a pick while the session waits at its usage limit', () => {
     const onClose = vi.fn()
     const onMovedOthers = vi.fn()
     const onMoveError = vi.fn()
-    const hook = renderHook(
-      ({ waitingAtLimit }) =>
+    const hook = renderHook<
+      ReturnType<typeof useClaudeAccountPanel>,
+      { waitingAtLimit: boolean; value: string; disabled?: boolean }
+    >(
+      ({ waitingAtLimit, value, disabled }) =>
         useClaudeAccountPanel(createPwCodeApi(fake.client), {
           machine,
           machineName: 'My computer',
           sessionId,
           claudeInstalled: true,
           claudeAllowed: true,
+          claudeLogin: true,
           waitingAtLimit,
-          account: { value: 'work', onChange },
+          account: { value, onChange, disabled },
           onClose,
           onMovedOthers,
           onMoveError,
         }),
-      { wrapper, initialProps: { waitingAtLimit: true } }
+      { wrapper, initialProps: { waitingAtLimit: true, value: 'work' } }
     )
     return { ...fake, ...hook, onChange, onClose, onMovedOthers, onMoveError }
   }
@@ -594,10 +599,65 @@ describe('a pick while the session waits at its usage limit', () => {
     act(() => result.current.select('spare'))
     expect(onChange).toHaveBeenCalledWith('spare')
     expect(onClose).toHaveBeenCalled()
-    await waitFor(() => expect(onMovedOthers).toHaveBeenCalledWith(2, 'spare'))
+    await waitFor(() =>
+      expect(onMovedOthers).toHaveBeenCalledWith(
+        'Moved 2 other sessions to spare',
+        2,
+        'spare'
+      )
+    )
     expect(moves(calls).map(c => c.body)).toEqual([
       { to: 'spare', except: sessionId },
     ])
+  })
+
+  it('says when no other session moved after all', async () => {
+    const { result, onMovedOthers } = renderHandoff(() => ({
+      body: { moved: [] },
+    }))
+    await waitFor(() => expect(result.current.others).toBe(2))
+    act(() => result.current.select('spare'))
+    await waitFor(() =>
+      expect(onMovedOthers).toHaveBeenCalledWith(
+        'No other session moved to spare',
+        0,
+        'spare'
+      )
+    )
+  })
+
+  it('labels the option with the account they share, default when none is set', async () => {
+    const { result, rerender } = renderHandoff()
+    await waitFor(() => expect(result.current.others).toBe(2))
+    expect(result.current.moveOthersLabel).toBe(
+      'Also move 2 other sessions on work'
+    )
+
+    rerender({ waitingAtLimit: true, value: '' })
+    expect(result.current.others).toBe(1)
+    expect(result.current.moveOthersLabel).toBe(
+      'Also move 1 other session on default'
+    )
+  })
+
+  it('offers the option only on the list, while the setting can change', async () => {
+    const { result, rerender } = renderHandoff()
+    await waitFor(() => expect(result.current.others).toBe(2))
+
+    rerender({ waitingAtLimit: true, value: 'work', disabled: true })
+    expect(result.current.others).toBe(2)
+    expect(result.current.moveOthersLabel).toBeNull()
+
+    rerender({ waitingAtLimit: true, value: 'work' })
+    act(() => result.current.startSignIn('spare'))
+    expect(result.current.view.kind).toBe('signIn')
+    expect(result.current.moveOthersLabel).toBeNull()
+
+    act(() => result.current.back())
+    await waitFor(() => expect(result.current.refreshing).toBe(false))
+    expect(result.current.moveOthersLabel).toBe(
+      'Also move 2 other sessions on work'
+    )
   })
 
   it('moves only this session when asked to, or when it picks the account it is on', async () => {
@@ -613,10 +673,11 @@ describe('a pick while the session waits at its usage limit', () => {
   it('offers nothing to take along when the turn is not waiting', async () => {
     const { result, rerender } = renderHandoff()
     await waitFor(() => expect(result.current.others).toBe(2))
-    rerender({ waitingAtLimit: false })
+    rerender({ waitingAtLimit: false, value: 'work' })
     expect(result.current.handoff).toBe(false)
     expect(result.current.title).toBe(en.claude.accounts)
     expect(result.current.others).toBe(0)
+    expect(result.current.moveOthersLabel).toBeNull()
   })
 
   it('reports a move the machine refused', async () => {

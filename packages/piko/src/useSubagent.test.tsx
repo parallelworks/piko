@@ -3,6 +3,7 @@ import { act, waitFor } from '@testing-library/react'
 import en from '../locales/en/agents.json'
 import { lastSocket } from '../test/fakeSocket'
 import { switcherAgent } from './agentSwitcher'
+import { promptHistory } from './useComposer'
 import {
   frames,
   hostApi,
@@ -343,6 +344,18 @@ describe('usePwCodeSubagent', () => {
   it('keeps its draft under its own key, apart from the main conversation’s', async () => {
     const open = await shown(hostApi())
     expect(view(open).draftKey).toBe('agents:s1:task-1')
+  })
+
+  it('keeps its sent prompts under its own history, apart from the main conversation’s', async () => {
+    const open = await shown(hostApi())
+    const history = promptHistory('carol', {
+      id: view(open).historyId,
+      messages: [],
+    })
+    expect(history.name).toBe('agents:carol:s1:task-1')
+    expect(history.name).not.toBe(
+      promptHistory('carol', { id: 's1', messages: [] }).name
+    )
   })
 
   it('names the model it runs on as the session names it, or by its id until then', async () => {
