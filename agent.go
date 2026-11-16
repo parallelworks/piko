@@ -1709,6 +1709,15 @@ func waitsOutUsageLimit(wait time.Duration, state *streamRetryState) bool {
 	return wait > maxProviderRetryAfter && wait <= maxUsageLimitWait && state.limit == 0 && !state.failAtLimit && state.limitWaits < maxUsageLimitWaits
 }
 
+// refusedAtUsageLimit reports a request refused because its usage window is spent, which nothing in the prompt causes.
+func refusedAtUsageLimit(err error) bool {
+	if _, ok := errors.AsType[*claudeUsageLimitError](err); ok {
+		return true
+	}
+	wait, hinted := providerRetryAfter(err)
+	return hinted && wait > maxProviderRetryAfter
+}
+
 func isContextError(err error) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return true
@@ -2418,6 +2427,11 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 			}
 			if result.Err != nil {
 				if ctx.Err() == nil {
+					// Kept, so the next turn answers it on whichever model it runs: a read prompt, which clients no
+					// longer give back, and one a spent usage window refused.
+					if a.maxRetries == 0 && (read || refusedAtUsageLimit(result.Err)) {
+						acceptUserMessage()
+					}
 					a.fireStopFailure(result.Err)
 				} else {
 					// A read prompt stays, with the reply so far, unless the window that stopped the turn

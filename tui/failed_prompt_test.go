@@ -40,6 +40,33 @@ func TestRejectedSlashPromptPreservesDraftAttachments(t *testing.T) {
 	require.Empty(t, m.composer.value())
 }
 
+// A failed turn gives back a prompt the model never read; one it read, as a usage limit keeps one for the next turn,
+// is answered there, so giving it back too would send it twice.
+func TestFailedTurnGivesBackOnlyAPromptTheModelNeverRead(t *testing.T) {
+	for _, read := range []bool{false, true} {
+		m, _ := pasteModel(t)
+		m.composer.setValue("summarize the build log")
+		m = submit(t, m)
+		requirePhase(t, m, phaseTurn)
+		require.Empty(t, m.composer.value())
+		u, _ := m.Update(agentStartedMsg{events: make(chan any), session: rootSessionID})
+		m = u.(FSModel)
+		if read {
+			u, _ = m.Update(agentPromptReadMsg{Session: rootSessionID})
+			m = u.(FSModel)
+		}
+
+		u, _ = m.Update(agentErrorMsg{Session: rootSessionID, Err: errors.New("Claude Code: You've hit your weekly limit")})
+		m = u.(FSModel)
+
+		if read {
+			require.Empty(t, m.composer.value(), "a prompt the next turn answers came back to be sent again")
+		} else {
+			require.Equal(t, "summarize the build log", m.composer.value(), "a prompt the model never read was not given back")
+		}
+	}
+}
+
 func TestRejectedSlashPromptIsRecallableWithUp(t *testing.T) {
 	m, agent := pasteModel(t)
 	agent.slashPrompts = map[string]string{"review": ""}

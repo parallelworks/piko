@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -902,6 +903,41 @@ func TestRunTurnReplaysInterruptedResponse(t *testing.T) {
 	// The abandoned attempt still spent tokens, so it stays in the session total.
 	_, out := agent.usage.ownSnapshot()
 	assert.Positive(t, out)
+}
+
+// A client told the model read the prompt doesn't give it back when the turn fails, so the conversation has to keep it.
+func TestRunTurnKeepsAReadPromptWhenARetryFails(t *testing.T) {
+	setTestHome(t)
+	withoutRetryDelay(t)
+
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		if requests == 1 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"half an ans\"}}]}\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprint(w, `{"error":{"message":"the allocation ran out"}}`)
+	}))
+	defer srv.Close()
+
+	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "model", SessionId: NewSessionId(), DisableTools: true})
+	agent.modelMetadataLoaded = true
+	suppressAutoName(agent)
+
+	var events []string
+	for event := range agent.RunTurnStreaming(t.Context(), "hello") {
+		if e, ok := event.(AgentStreamEvent); ok && slices.Contains([]string{serverapi.EventPromptRead, "retract", "error"}, e.Type) {
+			events = append(events, e.Type)
+		}
+	}
+	agent.WaitForTurn()
+	require.Equal(t, []string{serverapi.EventPromptRead, "retract", "error"}, events)
+	assert.False(t, agent.promptDropped)
+	assert.Equal(t, 1, promptCount(agent, "hello"), "a prompt the client was told the model read was dropped")
 }
 
 // The upstream failure arrives inside a 200 as an SSE error event, so there is

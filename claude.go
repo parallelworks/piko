@@ -482,6 +482,10 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		}
 		if err != nil || !again {
 			if err != nil && ctx.Err() == nil {
+				// Kept, so the next turn answers it on whichever account or model it runs.
+				if a.maxRetries == 0 && a.promptDropped && userMessage != nil && refusedAtUsageLimit(err) {
+					a.keepClaudePrompt(*userMessage, emit)
+				}
 				a.fireStopFailure(err)
 			}
 			return output.String(), err
@@ -507,7 +511,7 @@ type claudeUsageLimitError struct {
 func (e *claudeUsageLimitError) Error() string { return e.err.Error() }
 func (e *claudeUsageLimitError) Unwrap() error { return e.err }
 
-// keepClaudePrompt adds a prompt Claude refused unread to the conversation, so a turn handed to a platform model answers it.
+// keepClaudePrompt adds a prompt Claude refused unread to the conversation, so the turn that takes over, or the next one, answers it.
 func (a *Agent) keepClaudePrompt(message parallelworks.ChatMessage, emit turnEmitter) {
 	a.promptDropped = false
 	a.messagesMu.Lock()

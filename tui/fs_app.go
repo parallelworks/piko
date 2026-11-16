@@ -1055,6 +1055,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		unread, stopping, pausedGoal := s.unread, s.stopping(), s.pausedGoal
+		// A prompt the model read, such as one a usage limit kept for the next turn, is answered there, so it isn't given back too.
+		neverRead := unread != nil
 		m.finalizeStreamingFor(s)
 		if msg.Interrupted {
 			// Every window ends a stopped turn here, the one that stopped it too, so each draws what the session recorded.
@@ -1095,7 +1097,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.isActive(msg.Session) {
 			return m, recap
 		}
-		if !returned && !msg.Interrupted && failedBeforeReply(s) {
+		if !returned && !msg.Interrupted && neverRead && failedBeforeReply(s) {
 			m.composer.restoreLastSent(s.lastSent)
 		}
 		m.rebuild()

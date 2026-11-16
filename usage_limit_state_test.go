@@ -210,7 +210,12 @@ func TestUnattendedMessageFailsAtAUsageLimit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var limited atomic.Bool
 			limited.Store(true)
+			var lastRequest atomic.Value
 			model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+					body, _ := io.ReadAll(r.Body)
+					lastRequest.Store(string(body))
+				}
 				if strings.HasSuffix(r.URL.Path, "/chat/completions") && limited.Load() {
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusTooManyRequests)
@@ -258,6 +263,23 @@ func TestUnattendedMessageFailsAtAUsageLimit(t *testing.T) {
 				require.Empty(t, waits.at, "the unattended turn waited out the limit")
 				require.Contains(t, ls.failure(), "usage limit")
 			}
+			require.Equal(t, 1, promptCount(ls.agent, "summarize the build log"), "the message the limit refused was dropped or repeated")
+			if tc.waits {
+				return
+			}
+
+			// Kept, so the next message, once the window resets, is answered with it.
+			limited.Store(false)
+			_, err = conn.sendMessage(t.Context(), detail.Id, serverapi.MessageRequest{Text: "and the test log", Unattended: true})
+			require.NoError(t, err)
+			testwait.Within(t, 10*time.Second, "the next turn to end", func() bool {
+				ls.mu.Lock()
+				defer ls.mu.Unlock()
+				return !ls.turnActive
+			})
+			sent, _ := lastRequest.Load().(string)
+			require.Contains(t, sent, "summarize the build log", "the next turn never sent the message the limit refused")
+			require.Contains(t, sent, "and the test log")
 		})
 	}
 }

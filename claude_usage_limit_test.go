@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -172,6 +173,8 @@ func TestClaudeTurnWaitsOutAUsageLimit(t *testing.T) {
 		reselect   bool
 		unattended bool
 		waits      bool
+		// keeps is a failed turn's prompt kept for the next turn, since the spent window refused it.
+		keeps bool
 	}{
 		{name: "resets within a day", resets: 3 * time.Hour, waits: true},
 		{name: "reselecting the same account keeps waiting", resets: 3 * time.Hour, reselect: true, waits: true},
@@ -179,7 +182,7 @@ func TestClaudeTurnWaitsOutAUsageLimit(t *testing.T) {
 		{name: "extra usage serves the requests", resets: 3 * time.Hour, overage: true},
 		{name: "already reset", resets: -time.Hour},
 		{name: "caller caps its retries", resets: 3 * time.Hour, maxRetries: 1},
-		{name: "unattended turn", resets: 3 * time.Hour, unattended: true},
+		{name: "unattended turn", resets: 3 * time.Hour, unattended: true, keeps: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			a, _ := claudeCompletionAgent(t)
@@ -215,6 +218,11 @@ func TestClaudeTurnWaitsOutAUsageLimit(t *testing.T) {
 				require.ErrorContains(t, err, "You've hit your limit")
 				require.Empty(t, waits.at)
 				require.Len(t, strings.Split(strings.TrimSpace(string(data)), "\n"), 1)
+				kept := 0
+				if test.keeps {
+					kept = 1
+				}
+				require.Equal(t, kept, promptCount(a, "keep working"))
 				return
 			}
 			require.NoError(t, err)
@@ -233,6 +241,76 @@ func TestClaudeTurnWaitsOutAUsageLimit(t *testing.T) {
 			require.Equal(t, 1, prompts, "the refused prompt was lost or repeated")
 		})
 	}
+}
+
+// A new session's first prompt, refused through every wait at a weekly limit, is kept when the turn fails, so the
+// next message, sent after switching accounts, is answered with it rather than in its place.
+func TestClaudeUsageLimitThatFailsTheTurnKeepsItsPromptForTheNext(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	for _, name := range []string{"work", "personal"} {
+		_, err := claudecode.AccountConfig(name, true)
+		require.NoError(t, err)
+	}
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/sonnet", ClaudeAccount: "work"}, false, false)
+	require.NoError(t, err)
+	a := ls.agent
+	suppressAutoName(a)
+	a.turnHold = nil
+	waits := stubUsageLimitWait(t)
+	t.Setenv("PW_CLAUDE_STREAM_EVENTS", fmt.Sprintf(`[{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":%d}}]`, time.Now().Add(6*24*time.Hour).Unix()))
+	t.Setenv("PW_CLAUDE_CONTEXT_ERROR", "You've hit your weekly limit")
+	exchanges := filepath.Join(t.TempDir(), "exchanges.jsonl")
+	profiles := filepath.Join(t.TempDir(), "profiles.jsonl")
+	t.Setenv("PW_CLAUDE_EXCHANGE_LOG", exchanges)
+	t.Setenv("PW_CLAUDE_PROFILE_LOG", profiles)
+
+	_, err = a.RunTurn(t.Context(), "first message marker")
+	require.ErrorContains(t, err, "You've hit your weekly limit")
+	require.Len(t, waits.at, maxUsageLimitWaits)
+	require.False(t, a.promptDropped)
+	require.Equal(t, 1, promptCount(a, "first message marker"), "the refused prompt was dropped")
+	_, saved, _, err := LoadSession(a.sessionId)
+	require.NoError(t, err)
+	require.Equal(t, 1, promptCountIn(saved, "first message marker"), "the refused prompt was not saved for a resume")
+
+	_, err = handleClaudeCode(t.Context(), a, "use personal")
+	require.NoError(t, err)
+	require.Equal(t, "personal", a.ClaudeAccount())
+	t.Setenv("PW_CLAUDE_STREAM_EVENTS", "")
+	t.Setenv("PW_CLAUDE_CONTEXT_ERROR", "")
+	_, err = a.RunTurn(t.Context(), "continue")
+	require.NoError(t, err)
+
+	data, err := os.ReadFile(exchanges)
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	var last struct {
+		Input  json.RawMessage `json:"input"`
+		Resume string          `json:"resume"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &last))
+	require.Contains(t, string(last.Input), "continue")
+	require.NotEmpty(t, last.Resume, "the next turn started with no transcript holding the kept prompt")
+	transcript, err := os.ReadFile(last.Resume)
+	require.NoError(t, err)
+	require.Contains(t, string(transcript), "first message marker", "the next turn never sent the kept prompt")
+	require.Equal(t, 1, promptCount(a, "first message marker"), "the kept prompt was repeated")
+
+	data, err = os.ReadFile(profiles)
+	require.NoError(t, err)
+	var used []string
+	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+		var entry struct {
+			Profile string   `json:"profile"`
+			Args    []string `json:"args"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &entry))
+		if slices.Contains(entry.Args, "--replay-user-messages") {
+			used = append(used, filepath.Base(entry.Profile))
+		}
+	}
+	require.Equal(t, "personal", used[len(used)-1], "the next turn did not run on the account switched to")
 }
 
 // terminalEvent drains a turn and returns the event that ended it.
