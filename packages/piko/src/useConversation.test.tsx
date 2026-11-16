@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { lastSocket } from '../test/fakeSocket'
 import {
   detail,
@@ -606,5 +607,37 @@ describe('usePwCodeConversation and its subagents', () => {
     })
     expect(await removal).toBe(true)
     expect(showMain).not.toHaveBeenCalled()
+  })
+
+  it('leaves the reader where they went once they have left the session before a removal finished', async () => {
+    const open = await opened(openSession(hostApi()))
+    const showMain = vi.fn()
+    const { result, unmount } = dismissing(open, showMain)
+
+    let removal: Promise<boolean> = Promise.resolve(false)
+    act(() => {
+      removal = result.current('task-1')
+    })
+    unmount()
+    await act(async () => {
+      await removal
+    })
+    expect(await removal).toBe(true)
+    expect(showMain).not.toHaveBeenCalled()
+  })
+
+  it('still shows the main conversation under StrictMode, which mounts twice', async () => {
+    const open = await opened(openSession(hostApi()))
+    const showMain = vi.fn()
+    const { result } = renderHook(
+      () =>
+        useDismissSubagent(conversation(open), { viewing: 'task-1', showMain }),
+      { wrapper: StrictMode }
+    )
+
+    await act(async () => {
+      await result.current('task-1')
+    })
+    expect(showMain).toHaveBeenCalledTimes(1)
   })
 })

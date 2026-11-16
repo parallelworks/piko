@@ -165,11 +165,12 @@ showing a toast, wording an error. Types are exported beside each.
   state's). Beside it, the switcher that lists them
   (`usePwCodeAgentSwitcher`, `switcherAgent`, `usePwCodeAgentLine`,
   `useAgentTypeLabel`), taking one that is not running off the list, which
-  shows the main conversation again when it was the one in view
-  (`useDismissSubagent`), the mark each agent shows for its state
-  (`agentMark`), and the tone of its state's word (`stateTone`, a
-  `PwCodeStateTone` the host maps to its colors) and whether that word
-  shows beside the mark (`flagged`), the main conversation's included.
+  shows the main conversation again when it was the one in view and the
+  screen that asked is still open (`useDismissSubagent`), the mark each
+  agent shows for its state (`agentMark`), and the tone of its state's word
+  (`stateTone`, a `PwCodeStateTone` the host maps to its colors) and whether
+  that word shows beside the mark (`flagged`), the main conversation's
+  included.
 - Where typed text goes (`slashAction`, `shellCommand`), the commands a
   session offers (`paletteOptions`), read from the structural
   `PwCodePalette`, whether a direction that got no answer may have landed

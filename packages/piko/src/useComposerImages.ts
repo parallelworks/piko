@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PwCodeApi } from './createPwCodeApi'
 import { usePwCodeTranslations } from './messages'
 import type { PwCodeImage, PwCodeImageRef } from './types'
+import { useMounted } from './useMounted'
 import { IMAGE_PLACEHOLDER } from './wording'
 
 export type PwCodeImageType = PwCodeImageRef['mime']
@@ -172,11 +173,9 @@ export function useComposerImages<F extends PwCodeImageFile>({
     []
   )
 
-  const mounted = useRef(false)
+  const mounted = useMounted()
   useEffect(() => {
-    mounted.current = true
     return () => {
-      mounted.current = false
       for (const image of imagesRef.current) {
         releasePreview(image.previewUrl)
       }
@@ -334,7 +333,7 @@ export function useComposerImages<F extends PwCodeImageFile>({
         }
       },
     }
-  }, [releasePreview])
+  }, [mounted, releasePreview])
 
   const restore = useCallback((saved: readonly PwCodeSavedImage[]) => {
     if (saved.length === 0) {

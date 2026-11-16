@@ -13,6 +13,7 @@ import type { Schemas } from './apiClient'
 import type { PwCodeChatStrings } from './chatStrings'
 import type { PwCodeApi } from './createPwCodeApi'
 import type { PwCodeSessionState } from './types'
+import { useMounted } from './useMounted'
 
 /** Where a session's large pastes are saved, and the size past which one is.
  *  A live session's own limit stands, and a live session that reports none
@@ -153,13 +154,7 @@ export function usePasteCards({
     }
   }, [inlineMax, controller])
 
-  const mounted = useRef(false)
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
+  const mounted = useMounted()
 
   const send = useCallback((): PwCodePasteSend | null => {
     const { input: sent, composer: from, cards: taken } = latest.current
@@ -184,7 +179,7 @@ export function usePasteCards({
         return true
       },
     }
-  }, [controller])
+  }, [controller, mounted])
 
   return {
     cards,

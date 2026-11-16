@@ -11,6 +11,7 @@ import type {
   PwCodeConversation,
   PwCodeConversationState,
 } from './useConversation'
+import { useMounted } from './useMounted'
 
 /** One subagent as the switcher lists it. */
 export interface PwCodeSwitcherAgent {
@@ -173,7 +174,7 @@ export function usePwCodeAgentLine(): (
 /** Takes an agent that is not running off the session's list, resolving to
  *  whether it went. The main conversation comes back into view when the agent
  *  that went is the one in view by then, since the reader may have opened
- *  another meanwhile. */
+ *  another meanwhile, and only while the screen that asked is still open. */
 export function useDismissSubagent(
   conversation: Pick<PwCodeConversation, 'dismissSubagent'>,
   {
@@ -187,16 +188,19 @@ export function useDismissSubagent(
 ): (id: string) => Promise<boolean> {
   const inView = useRef(viewing)
   inView.current = viewing
+  // A removal can finish after the reader has left, and showing the main
+  // conversation then would take them back.
+  const mounted = useMounted()
   const { dismissSubagent } = conversation
   return useCallback(
     async id => {
       const taken = await dismissSubagent(id)
-      if (taken && id === inView.current) {
+      if (taken && mounted.current && id === inView.current) {
         showMain()
       }
       return taken
     },
-    [dismissSubagent, showMain]
+    [dismissSubagent, mounted, showMain]
   )
 }
 
