@@ -649,6 +649,9 @@ and navigates nowhere. The host supplies each:
   `onCleared` and `onArchived`, `useSessionLink`'s `open`, `useSessionList`'s
   `newSession`, `useModelPicker`'s `onAccounts`,
   `useClaudeAccountPanel`'s `onClose` and `useDismissSubagent`'s `showMain`.
+  Of these, `usePwCodeComposer`'s `onCleared` and `onArchived` and
+  `useDismissSubagent`'s `showMain` are not called once the screen that asked
+  has closed, so an answer that comes late leaves the reader where they went.
 - What the reader is told and asked: `describeError`, `notify`,
   `useClaudeAccountPanel`'s `onMovedOthers`, and
   `useSessionActions`' `confirm`; Claude Code's sign-in runs in the host's

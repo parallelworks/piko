@@ -17,6 +17,7 @@ import {
   type PwCodeTakenImages,
   withoutAppendedImages,
 } from './useComposerImages'
+import { useMounted } from './useMounted'
 import { composerState, sessionLabel } from './wording'
 
 type Session = Schemas['AgentSession']
@@ -139,9 +140,9 @@ export function usePwCodeComposer({
   handleLocally?: ((typed: string) => boolean) | undefined
   /** Tells the reader something in passing, such as in a toast. */
   notify: (text: string) => void
-  /** Shows the session `/clear` started in place of this one. */
+  /** Shows the session `/clear` started in place of this one, while this screen is still open. */
   onCleared: (newId: string) => void
-  /** Leaves the session `/archive` archived. */
+  /** Leaves the session `/archive` archived, while this screen is still open. */
   onArchived: () => void
 }) {
   const t = usePwCodeTranslations('agents')
@@ -193,6 +194,9 @@ export function usePwCodeComposer({
 
   const { archiveSession, archiveAfterTurn, stopSession } =
     api.useSessionMutations()
+  // Archiving or clearing can finish after the reader has left, and following
+  // it then would take them away from where they went.
+  const mounted = useMounted()
   /** Resolves to the machine's refusal. A session archived once its turn ends stays open, and the machine says so in the transcript. */
   const archiveTyped = useCallback(
     async (s: Session, waits: boolean): Promise<unknown> => {
@@ -201,11 +205,13 @@ export function usePwCodeComposer({
         : { refusal: await archiveSession(s), deferred: false }
       if (!refusal && !deferred) {
         notify(t('detail.archived', { name: sessionLabel(s, t) }))
-        onArchived()
+        if (mounted.current) {
+          onArchived()
+        }
       }
       return refusal
     },
-    [archiveAfterTurn, archiveSession, notify, onArchived, t]
+    [archiveAfterTurn, archiveSession, mounted, notify, onArchived, t]
   )
 
   const takeImages = images?.take
@@ -239,7 +245,11 @@ export function usePwCodeComposer({
           onOutput: commandOutputs.add,
           onShellRun,
           onCompacted: () => void refetch(),
-          onCleared,
+          onCleared: newId => {
+            if (mounted.current) {
+              onCleared(newId)
+            }
+          },
           onArchive: async () => {
             // An older pw stops a running turn to archive, so this waits for the turn there, as the terminal does.
             const waits = machineInfo?.archiveAfterTurn === true
@@ -300,6 +310,7 @@ export function usePwCodeComposer({
       loadPalette,
       machine,
       machineInfo?.archiveAfterTurn,
+      mounted,
       onCleared,
       onShellRun,
       palette,

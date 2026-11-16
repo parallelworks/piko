@@ -403,6 +403,23 @@ describe('usePwCodeComposer sending what was typed', () => {
     expect(open.notify).not.toHaveBeenCalled()
   })
 
+  it('leaves the reader where they went once they have left before a /clear finished', async () => {
+    const host = hostApi()
+    const held = heldAnswers()
+    host.state.routes['POST /api/code/machines/m1/sessions/s1/clear'] =
+      held.answer
+    const open = await opened(openSession(host))
+    let sent: Promise<boolean> = Promise.resolve(false)
+    act(() => {
+      sent = composer(open).send('/clear')
+    })
+    await waitFor(() => expect(held.held).toHaveLength(1))
+    open.leave()
+    await act(async () => held.release({ body: { id: 's2' } }))
+    expect(await sent).toBe(true)
+    expect(open.onCleared).not.toHaveBeenCalled()
+  })
+
   it('hands back a command when the palette cannot load', async () => {
     const host = hostApi()
     host.state.routes['GET /api/code/machines/m1/sessions/s1/palette'] = () => {
@@ -425,6 +442,25 @@ describe('usePwCodeComposer /archive', () => {
       'Archived “Fix the tests”. Restore it from the Archived group to use it again.'
     )
     expect(open.onArchived).toHaveBeenCalled()
+  })
+
+  it('says it archived but leaves the reader where they went once they have left before it finished', async () => {
+    const host = hostApi()
+    const held = heldAnswers()
+    host.state.routes[`POST ${archive}`] = held.answer
+    const open = await opened(openSession(host))
+    let sent: Promise<boolean> = Promise.resolve(false)
+    act(() => {
+      sent = composer(open).send('/archive')
+    })
+    await waitFor(() => expect(held.held).toHaveLength(1))
+    open.leave()
+    await act(async () => held.release({ body: {} }))
+    expect(await sent).toBe(true)
+    expect(open.notify).toHaveBeenCalledWith(
+      'Archived “Fix the tests”. Restore it from the Archived group to use it again.'
+    )
+    expect(open.onArchived).not.toHaveBeenCalled()
   })
 
   it('waits for the running turn on a machine that can', async () => {

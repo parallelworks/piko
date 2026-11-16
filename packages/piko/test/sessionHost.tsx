@@ -234,15 +234,26 @@ export function openSession(
 ) {
   FakeSocket.all = []
   const callbacks = hostCallbacks()
+  let shown = true
+  const Provided = intlWrapper()
   const hook = renderHook(
     () => {
       const view = useHostSession(host.api, callbacks, options.handleLocally)
       options.onRender?.(view)
       return view
     },
-    { wrapper: intlWrapper() }
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <Provided>{shown ? children : null}</Provided>
+      ),
+    }
   )
-  return { hook, ...callbacks }
+  /** Closes the session's screen as leaving it does, while the app around it, and its cache, stay. */
+  const leave = () => {
+    shown = false
+    hook.rerender()
+  }
+  return { hook, leave, ...callbacks }
 }
 
 /** The session's view with subagent task-1's conversation shown in place of the main one. */
@@ -280,9 +291,9 @@ export function openSubagent(
 }
 
 /** Waits for the session's transcript, then opens its feed. */
-export async function opened<O extends ReturnType<typeof openSession>>(
-  open: O
-): Promise<O> {
+export async function opened<
+  O extends Pick<ReturnType<typeof openSession>, 'hook'>,
+>(open: O): Promise<O> {
   await waitFor(() =>
     expect(open.hook.result.current.conversation.transcript).not.toBeNull()
   )
