@@ -1464,6 +1464,8 @@ export interface components {
             claudeInstalled?: boolean;
             /** @description The daemon supports signing in to Claude Code from the web. */
             claudeLogin?: boolean;
+            /** @description Cloud provider of a cloud cluster or instance. */
+            csp?: string;
             /** @description Machine id the pw code daemon reported, when it answered. A local computer with the same id as a resource is the same host and is listed only as the resource. */
             daemonId?: string;
             /** @description The daemon lists the machine's folders, for choosing where a session starts. */
@@ -1473,12 +1475,16 @@ export interface components {
             hostname?: string;
             /** @description Hex ObjectID of the cluster, pool, or instance document; for a local computer, the id its pw code daemon registered. */
             id: string;
+            /** @description The icon uploaded for the resource. */
+            imageUrl?: string;
             /**
              * @description local is a computer whose pw code daemon connected itself; the others are resources reached through their pw agent.
              * @enum {string}
              */
             kind: "cloud" | "existing" | "instance" | "local";
             name: string;
+            /** @description Operating system as Go names it (darwin, linux, windows): the one the machine's pw code daemon reported when it answered, else the one an existing cluster's agent reported. */
+            os?: string;
             /** @description Platform username of the resource owner. */
             owner: string;
             /** @description Modes the machine's pw code daemon accepts. Absent when the daemon predates the list, in which case it accepts read-only, accept-edits, bypass-permissions and plan. */
@@ -1486,6 +1492,8 @@ export interface components {
             /** @enum {string} */
             remoteMaxPermissionMode?: "" | "read-only" | "accept-edits" | "auto" | "bypass-permissions" | "plan";
             remoteStart?: boolean;
+            /** @description Scheduler of an existing cluster. */
+            schedulerType?: string;
             /** @description The daemon stores which of the reader's groups a session is in. */
             sessionGroups?: boolean;
             /** @enum {string} */

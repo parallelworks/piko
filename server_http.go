@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -317,6 +318,7 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		Version:                 s.version,
 		Pid:                     os.Getpid(),
 		Hostname:                currentHostname(),
+		Os:                      runtime.GOOS,
 		Sessions:                count,
 		Health:                  s.daemonHealth(),
 		RemoteStart:             policy.remoteStart,
