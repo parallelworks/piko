@@ -13,7 +13,7 @@ import (
 func (m FSModel) activityView() string {
 	s := m.cur()
 	in, out := m.agent.UsageTokens()
-	word := s.turnWord
+	word := cmp.Or(firstTodoWithStatus(s.todos, "in_progress"), s.turnWord)
 	if m.hookStatus != "" {
 		word = m.hookStatus
 	}
@@ -39,7 +39,7 @@ func (m FSModel) activityView() string {
 			interruptKey = "ctrl+c"
 		}
 	}
-	return renderActivity(m.spinner.View(), m.reduceMotion, s.activityStart(), word, in, out, s.pendingCount(), interruptKey, s.waitingForUsageLimit && !s.stopping())
+	return renderActivity(m.spinner.View(), m.reduceMotion, s.activityStart(), word, in, out, s.pendingCount(), interruptKey, m.todoToggleHint(), s.waitingForUsageLimit && !s.stopping(), m.lineW())
 }
 
 // permissionLine is the mode row, which says what the keys do instead while the caret browses the agent rows.

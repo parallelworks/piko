@@ -8,7 +8,10 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
+
+const activityWordMinWidth = 16
 
 // activityStyle colors the animated status word so it reads as "working".
 var activityStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("13"))
@@ -46,16 +49,14 @@ var staticActivityGlyph = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).R
 // word, elapsed seconds, ↑/↓ token counts, and an interrupt hint. When
 // reduceMotion is set the spinner frame is a static glyph instead of the
 // animated one.
-func renderActivity(spinner string, reduceMotion bool, start time.Time, word string, in, out int64, queued int, interruptKey string, waitingForUsageLimit bool) string {
+func renderActivity(spinner string, reduceMotion bool, start time.Time, word string, in, out int64, queued int, interruptKey, todoHint string, waitingForUsageLimit bool, width int) string {
 	if word == "" {
 		word = activityWords[0]
 	}
 	if reduceMotion {
 		spinner = staticActivityGlyph
 	}
-	line := spinner + activityStyle.Render(word) + activityStyle.Render("…")
 	if waitingForUsageLimit {
-		line = warnStyle.Render("⏸ Waiting for usage limit reset")
 		start, in, out = time.Time{}, 0, 0
 	}
 	var meta []string
@@ -71,10 +72,18 @@ func renderActivity(spinner string, reduceMotion bool, start time.Time, word str
 	if interruptKey != "" {
 		meta = append(meta, interruptKey+" to interrupt")
 	}
-	if len(meta) == 0 {
-		return line
+	if todoHint != "" {
+		meta = append(meta, todoHint)
 	}
-	return line + dimStyle.Render("  ("+strings.Join(meta, " · ")+")")
+	var hints string
+	if len(meta) > 0 {
+		hints = dimStyle.Render("  (" + strings.Join(meta, " · ") + ")")
+	}
+	if waitingForUsageLimit {
+		return warnStyle.Render("⏸ Waiting for usage limit reset") + hints
+	}
+	room := max(width-lipgloss.Width(spinner)-lipgloss.Width("…")-lipgloss.Width(hints), activityWordMinWidth)
+	return spinner + activityStyle.Render(ansi.Truncate(word, room, "")) + activityStyle.Render("…") + hints
 }
 
 // shellHintLine is the shell-mode hint shown below the input while a `!`

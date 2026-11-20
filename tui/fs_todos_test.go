@@ -304,8 +304,10 @@ func TestTodoLifecycleThroughAgentEvents(t *testing.T) {
 		t.Errorf("TodoWrite added %d transcript items, want 0", len(m.cur().items)-before)
 	}
 	view := ansi.Strip(m.View().Content)
-	if !strings.Contains(view, "■ Reproducing the failing test") {
-		t.Errorf("plan not pinned in the view:\n%s", view)
+	for _, want := range []string{"■ Reproducing the failing test", "Reproducing the failing test…", "ctrl+t to hide tasks"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("view missing %q:\n%s", want, view)
+		}
 	}
 	if strings.Contains(view, "TodoWrite(") {
 		t.Errorf("TodoWrite leaked a tool block:\n%s", view)
@@ -313,8 +315,28 @@ func TestTodoLifecycleThroughAgentEvents(t *testing.T) {
 
 	k, _ := m.Update(tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
 	m = k.(FSModel)
-	if strings.Contains(ansi.Strip(m.View().Content), "Reproducing the failing test") {
-		t.Error("ctrl+t did not hide the panel")
+	view = ansi.Strip(m.View().Content)
+	if strings.Contains(view, "■ Reproducing the failing test") {
+		t.Errorf("ctrl+t did not hide the panel:\n%s", view)
+	}
+	for _, want := range []string{"Reproducing the failing test…", "⎿ Next: Open a PR", "ctrl+t to show tasks"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("hidden plan missing %q:\n%s", want, view)
+		}
+	}
+
+	next := `{"todos":[
+		{"content":"Inspect the failed job","status":"completed","activeForm":"Inspecting the failed job"},
+		{"content":"Reproduce the failing test","status":"completed","activeForm":"Reproducing the failing test"},
+		{"content":"Open a PR","status":"in_progress","activeForm":"Opening a PR"}]}`
+	s, _ = m.Update(agentToolStartMsg{Name: "TodoWrite", Args: next})
+	m = s.(FSModel)
+	view = ansi.Strip(m.View().Content)
+	if strings.Contains(view, "■ Opening a PR") || strings.Contains(view, "Next:") {
+		t.Errorf("an updated plan should stay hidden, with no next task left:\n%s", view)
+	}
+	if !strings.Contains(view, "Opening a PR…") {
+		t.Errorf("activity line should name the running task:\n%s", view)
 	}
 	k, _ = m.Update(tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
 	m = k.(FSModel)
@@ -327,6 +349,20 @@ func TestTodoLifecycleThroughAgentEvents(t *testing.T) {
 	m = s.(FSModel)
 	if got := ansi.Strip(m.View().Content); strings.Contains(got, "Open a PR") {
 		t.Errorf("panel should retire once every todo is completed:\n%s", got)
+	}
+}
+
+func TestLongRunningTodoKeepsInterruptHintOnScreen(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: make(chan any)})
+	m = started.(FSModel)
+	long := `{"todos":[{"content":"x","status":"in_progress","activeForm":"Reproducing the failing integration test against the staging cluster config"}]}`
+	s, _ := m.Update(agentToolStartMsg{Name: "TodoWrite", Args: long})
+	m = s.(FSModel)
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "esc to interrupt · ctrl+t to hide tasks)") || strings.Contains(view, "...…") {
+		t.Errorf("a long task should give way to the hints, with one ellipsis:\n%s", view)
 	}
 }
 

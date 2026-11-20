@@ -127,12 +127,43 @@ func renderTodoRow(r todoRow) string {
 	}
 }
 
+func firstTodoWithStatus(rows []todoRow, status string) string {
+	for _, r := range rows {
+		if r.status == status {
+			return r.label
+		}
+	}
+	return ""
+}
+
 func (m FSModel) todosVisible() bool {
 	return !m.todosHidden && len(m.cur().todos) > 0
 }
 
+func (m FSModel) todoToggleHint() string {
+	switch {
+	case len(m.cur().todos) == 0 || m.host.owner() != nil:
+		return ""
+	case m.todosHidden:
+		return "ctrl+t to show tasks"
+	default:
+		return "ctrl+t to hide tasks"
+	}
+}
+
+func (m FSModel) nextTodoLine() []string {
+	next := firstTodoWithStatus(m.cur().todos, "pending")
+	if next == "" || !m.activityVisible() {
+		return nil
+	}
+	return []string{ansi.Truncate(resultGutter()+dimStyle.Render("Next: "+next), m.lineW(), "…")}
+}
+
 // Capped at a fraction of the screen so a long plan cannot crowd out the transcript.
 func (m FSModel) todoPanelLines() []string {
+	if m.todosHidden {
+		return m.nextTodoLine()
+	}
 	if !m.todosVisible() {
 		return nil
 	}
@@ -141,7 +172,7 @@ func (m FSModel) todoPanelLines() []string {
 	// Only drawn when there is an activity line above for the plan to hang from.
 	lead := todoRowIndent
 	if m.activityVisible() {
-		lead = todoIndent + toolGutterStyle.Render("⎿") + " "
+		lead = resultGutter()
 	}
 
 	var out []string

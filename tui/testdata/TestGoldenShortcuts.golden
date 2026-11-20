@@ -16,7 +16,7 @@ pw code
 > Type a message (or /help for commands)...                                     
 ────────────────────────────────────────────────────────────────────────────────
 
-/ for commands            ← for agents              ctrl+t to toggle todos
+/ for commands            ← for agents              ctrl+t to toggle tasks
 @ for files and agents    shift+tab to cycle mode   ctrl+r to follow output
 ! for shell mode          shift+↑/↓ for effort      ctrl+f to search
 : for emoji               esc to clear input        ctrl+v to paste images

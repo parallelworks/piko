@@ -33,7 +33,7 @@ var fullscreenShortcuts = []shortcut{
 	{"esc", "to clear input"},
 	{"esc esc", "to rewind"},
 	{"ctrl+o", "for verbose mode"},
-	{"ctrl+t", "to toggle todos"},
+	{"ctrl+t", "to toggle tasks"},
 	{"ctrl+r", "to follow output"},
 	{"ctrl+f", "to search"},
 	{"ctrl+v", "to paste images"},
