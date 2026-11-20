@@ -76,7 +76,7 @@ func promptChild(t *testing.T, conn *daemonConn, ls *liveSession, started <-chan
 	return resp.TurnId
 }
 
-// awaitChildTurnEnd waits for the event that ends the turn prompted on task-1.
+// awaitChildTurnEnd waits for the event that ends the turn prompted on task-1, and for the turn to free its slot.
 func awaitChildTurnEnd(t *testing.T, ls *liveSession, turnId string) serverapi.StreamEvent {
 	t.Helper()
 	var end serverapi.StreamEvent
@@ -90,6 +90,12 @@ func awaitChildTurnEnd(t *testing.T, ls *liveSession, turnId string) serverapi.S
 			}
 		}
 		return false
+	})
+	// The pump frees the slot after it sends the last event, and a message in between is refused as mid-turn.
+	testwait.Within(t, 10*time.Second, "the prompted turn to free its slot", func() bool {
+		ls.mu.Lock()
+		defer ls.mu.Unlock()
+		return !ls.childTurns["task-1"]
 	})
 	return end
 }
