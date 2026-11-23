@@ -10,6 +10,7 @@ import type { PwCodeApi } from './createPwCodeApi'
 import {
   canStartHere,
   isMachineDown,
+  isStarting,
   isWorkspace,
   type PwCodeMachine,
   splitMachines,
@@ -83,6 +84,8 @@ export interface PwCodeStartLocation<M> {
   down: M[]
   /** The machine picked, else the one picked last time, else the workspace or the only one a session can start on. */
   machine: M | undefined
+  /** The workspace a start waits for while it starts, when it is the machine the start would be on. */
+  pending: M | undefined
   pickMachine: (id: string) => void
   /** The directories the machine's sessions worked in, newest first. */
   directories: RecentDirectory[]
@@ -111,11 +114,17 @@ export function useStartLocation<M extends PwCodeStartMachine>(
   const { startable, down } = useMemo(() => startMachines(machines), [machines])
   const [machineId, setMachineId] = useState('')
   const wanted = machineId || preference?.saved
+  const chosen = startable.find(m => m.id === wanted)
+  const starting = down.find(m => isWorkspace(m) && isStarting(m))
+  // A start waits for the workspace it would be on rather than falling to another machine.
+  const pending = chosen ? undefined : starting
   // The reader's own workspace needs no choosing, nor does a lone machine.
   const machine =
-    startable.find(m => m.id === wanted) ??
-    startable.find(isWorkspace) ??
-    (startable.length === 1 ? startable[0] : undefined)
+    chosen ??
+    (pending
+      ? undefined
+      : (startable.find(isWorkspace) ??
+        (startable.length === 1 ? startable[0] : undefined)))
   const directories = useMemo(
     () => recentDirectories(sessions, machine?.id),
     [sessions, machine]
@@ -145,6 +154,7 @@ export function useStartLocation<M extends PwCodeStartMachine>(
   return {
     startable,
     down,
+    pending,
     machine,
     pickMachine: id => {
       setMachineId(id)
@@ -416,6 +426,14 @@ export interface PwCodeStartSession {
   /** Starts the session with `prompt` as its first message. False hands the
    *  prompt back to the composer. */
   start: (prompt: string) => Promise<boolean>
+  /** A prompt can be held for the machine a start waits for. */
+  canHold: boolean
+  /** The prompt held until that machine answers, if one is. */
+  held: string | null
+  /** A held prompt whose start failed, which the composer takes back. */
+  heldFailed: boolean
+  /** Takes the held prompt back, so it is not sent. */
+  takeHeld: () => string | null
 }
 
 type StartChoices = {
@@ -480,6 +498,8 @@ export function useStartSession(
     firstPrompt?: ((typed: string) => string) | undefined
     /** Something the first message needs has not arrived yet. */
     waiting?: boolean | undefined
+    /** The machine the start waits for while it is on its way, so a prompt sent now is held until it answers. */
+    pending?: string | undefined
     /** The host opens the session. */
     onStarted: (machine: string, sessionId: string) => void
   }
@@ -597,15 +617,12 @@ export function useStartSession(
     )
   }
 
-  const start = async (prompt: string): Promise<boolean> => {
-    if (!ready || !machine) {
-      return false
-    }
+  const begin = async (on: Target, prompt: string) => {
     setStarting(true)
     setError(null)
     setBlocked(null)
     try {
-      return await attempt(machine, prompt)
+      return await attempt(on, prompt)
     } catch (thrown) {
       setError(thrown)
       return false
@@ -614,5 +631,60 @@ export function useStartSession(
     }
   }
 
-  return { ready, starting, error, blocked, start }
+  const [held, setHeld] = useState<{
+    text: string
+    on: string
+    state: 'waiting' | 'sending' | 'failed'
+  } | null>(null)
+  const canHold =
+    !machine && !!options.pending && !held && !starting && !options.waiting
+
+  const start = async (prompt: string): Promise<boolean> => {
+    if (ready && machine) {
+      return begin(machine, prompt)
+    }
+    if (canHold && options.pending) {
+      setHeld({ text: prompt, on: options.pending, state: 'waiting' })
+      return true
+    }
+    return false
+  }
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: begin is new each render; the hold and its machine are what call for a send
+  useEffect(() => {
+    if (held?.state !== 'waiting') {
+      return
+    }
+    // A workspace that stopped starting without answering won't take it, nor
+    // is it sent to another machine the start falls to or that was picked meanwhile.
+    if (machine ? machine.id !== held.on : !options.pending) {
+      setHeld({ ...held, state: 'failed' })
+      return
+    }
+    if (!ready || !machine) {
+      return
+    }
+    setHeld({ ...held, state: 'sending' })
+    void begin(machine, held.text).then(done =>
+      setHeld(done ? null : { ...held, state: 'failed' })
+    )
+  }, [held, ready, machine, options.pending])
+
+  return {
+    ready,
+    starting,
+    error,
+    blocked,
+    start,
+    canHold,
+    held: held && held.state !== 'failed' ? held.text : null,
+    heldFailed: held?.state === 'failed',
+    takeHeld: () => {
+      if (!held || held.state === 'sending') {
+        return null
+      }
+      setHeld(null)
+      return held.text
+    },
+  }
 }

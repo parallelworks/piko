@@ -78,6 +78,8 @@
     "startButton": "Iniciar sesión",
     "chooseMachine": "Elegir máquina",
     "findingMachines": "Buscando tus máquinas…",
+    "workspaceStarting": "Iniciando tu espacio de trabajo…",
+    "heldCard": "Tu mensaje se envía en cuanto tu espacio de trabajo esté listo.",
     "notAnswering": "Sin respuesta ({count})",
     "chooseDirectory": "Elegir directorio",
     "browse": "Explorar",
@@ -143,6 +145,7 @@
     "no_agent": "sin agente",
     "unreachable": "inaccesible",
     "unsupported_agent": "agente demasiado antiguo",
+    "starting": "iniciándose",
     "noDaemonHint": "pw code no está en ejecución en esta máquina. Para iniciarlo, ejecuta pw code en una terminal de esa máquina.",
     "noAgentHint": "No hay ningún agente pw conectado desde esta máquina.",
     "unreachableHint": "Sin respuesta. Sus sesiones no se pueden leer hasta que vuelva.",
@@ -152,6 +155,7 @@
     "resource": "Recurso",
     "workspace": "Tu espacio de trabajo",
     "workspaceDownHint": "Tu espacio de trabajo aún no está en ejecución. Se inicia mientras esta aplicación está abierta, lo que puede tardar un minuto.",
+    "workspaceStartingHint": "Tu espacio de trabajo se está iniciando, lo que puede tardar un minuto.",
     "workspaceOutdatedHint": "El pw de tu espacio de trabajo es demasiado antiguo para las sesiones de pw code. Reinicia tu espacio de trabajo para actualizarlo."
   },
   "detail": {

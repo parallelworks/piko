@@ -78,6 +78,8 @@
     "startButton": "Start session",
     "chooseMachine": "Choose a machine",
     "findingMachines": "Finding your machines…",
+    "workspaceStarting": "Starting your workspace…",
+    "heldCard": "Your message is sent as soon as your workspace is up.",
     "notAnswering": "Not answering ({count})",
     "chooseDirectory": "Choose a directory",
     "browse": "Browse",
@@ -143,6 +145,7 @@
     "no_agent": "no agent",
     "unreachable": "unreachable",
     "unsupported_agent": "agent too old",
+    "starting": "starting",
     "noDaemonHint": "pw code is not running on this machine. Run pw code in a terminal there to start it.",
     "noAgentHint": "No pw agent is connected from this machine.",
     "unreachableHint": "Not responding. Its sessions cannot be read until it is back.",
@@ -152,6 +155,7 @@
     "resource": "Resource",
     "workspace": "Your workspace",
     "workspaceDownHint": "Your workspace isn't running yet. It starts while this app is open, which can take a minute.",
+    "workspaceStartingHint": "Your workspace is starting, which can take a minute.",
     "workspaceOutdatedHint": "The pw in your workspace is too old for pw code sessions. Restart your workspace to update it."
   },
   "detail": {

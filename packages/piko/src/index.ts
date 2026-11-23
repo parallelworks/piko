@@ -266,6 +266,7 @@ export {
   isComputer,
   isConnected,
   isMachineDown,
+  isStarting,
   isUnreachableError,
   isWorkspace,
   machinesById,

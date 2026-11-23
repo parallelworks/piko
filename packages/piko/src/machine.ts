@@ -82,6 +82,14 @@ export function splitMachines<M extends Pick<PwCodeMachine, 'kind'>>(
   }
 }
 
+/** The reader's own workspace while it starts, which the web app's ping does
+ *  while the app is open. */
+export function isStarting(
+  machine: Pick<PwCodeMachine, 'status'> | undefined
+): boolean {
+  return machine?.status === 'starting'
+}
+
 export function isConnected(
   machine: Pick<PwCodeMachine, 'status'> | undefined
 ): boolean {

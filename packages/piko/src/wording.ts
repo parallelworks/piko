@@ -82,6 +82,7 @@ const DOWN_STATUSES = [
   'no_agent',
   'unreachable',
   'unsupported_agent',
+  'starting',
 ] as const
 
 function isDownStatus(
@@ -122,7 +123,9 @@ export function machineHint(
       text: t(
         machine.status === 'unsupported_agent'
           ? 'machine.workspaceOutdatedHint'
-          : 'machine.workspaceDownHint'
+          : machine.status === 'starting'
+            ? 'machine.workspaceStartingHint'
+            : 'machine.workspaceDownHint'
       ),
       ...detail,
     }

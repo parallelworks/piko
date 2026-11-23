@@ -78,6 +78,8 @@
     "startButton": "启动会话",
     "chooseMachine": "选择机器",
     "findingMachines": "正在查找你的机器…",
+    "workspaceStarting": "正在启动你的工作区…",
+    "heldCard": "你的工作区就绪后，消息会立即发送。",
     "notAnswering": "无响应（{count}）",
     "chooseDirectory": "选择目录",
     "browse": "浏览",
@@ -143,6 +145,7 @@
     "no_agent": "无代理",
     "unreachable": "无法连接",
     "unsupported_agent": "代理版本过旧",
+    "starting": "启动中",
     "noDaemonHint": "这台机器上没有运行 pw code。请在该机器的终端中运行 pw code 来启动它。",
     "noAgentHint": "这台机器没有连接 pw 代理。",
     "unreachableHint": "无响应。在恢复之前无法读取其会话。",
@@ -152,6 +155,7 @@
     "resource": "资源",
     "workspace": "你的工作区",
     "workspaceDownHint": "你的工作区尚未运行。它会在此应用打开期间启动，可能需要一分钟。",
+    "workspaceStartingHint": "你的工作区正在启动，可能需要一分钟。",
     "workspaceOutdatedHint": "你工作区中的 pw 版本过旧，无法运行 pw code 会话。请重启工作区以更新它。"
   },
   "detail": {

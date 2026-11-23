@@ -272,6 +272,15 @@ describe('machineHint', () => {
     )
   })
 
+  it('says a workspace that is starting is on its way', () => {
+    expect(
+      machineHint({ kind: 'workspace', status: 'starting' }, english)?.text
+    ).toBe('Your workspace is starting, which can take a minute.')
+    expect(
+      sessionStateText({ status: 'idle' }, { status: 'starting' }, english)
+    ).toBe('starting')
+  })
+
   it('says a running workspace whose daemon did not start is not running pw code', () => {
     expect(
       machineHint({ kind: 'workspace', status: 'no_daemon' }, english)?.text

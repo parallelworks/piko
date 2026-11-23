@@ -244,28 +244,38 @@ export function machineMenu<M extends PwCodeStartMachine>(
   location: Pick<
     PwCodeStartLocation<M>,
     'startable' | 'down' | 'machine' | 'pickMachine'
-  >,
+  > &
+    Partial<Pick<PwCodeStartLocation<M>, 'pending'>>,
   t: Translate
 ): PwCodeMachineMenu {
-  const picked = location.machine?.id
-  const startable = location.startable.map(m => ({
-    id: m.id,
-    label: m.name,
-    description: isWorkspace(m)
-      ? t('machine.workspace')
-      : isComputer(m)
-        ? t('machine.computer')
-        : t('machine.resource'),
-    checked: m.id === picked,
-    disabled: false,
-  }))
-  const down = location.down.map(m => ({
-    id: m.id,
-    label: m.name,
-    description: machineHint(m, t)?.text,
-    checked: false,
-    disabled: true,
-  }))
+  const { pending } = location
+  // The workspace a start waits for is the choice already made, saying it is on its way.
+  const picked = location.machine?.id ?? pending?.id
+  const startable = [...(pending ? [pending] : []), ...location.startable].map(
+    m => ({
+      id: m.id,
+      label: m.name,
+      description:
+        m === pending
+          ? machineHint(m, t)?.text
+          : isWorkspace(m)
+            ? t('machine.workspace')
+            : isComputer(m)
+              ? t('machine.computer')
+              : t('machine.resource'),
+      checked: m.id === picked,
+      disabled: false,
+    })
+  )
+  const down = location.down
+    .filter(m => m !== pending)
+    .map(m => ({
+      id: m.id,
+      label: m.name,
+      description: machineHint(m, t)?.text,
+      checked: false,
+      disabled: true,
+    }))
   return {
     startable,
     down,
@@ -285,20 +295,32 @@ export function machineMenu<M extends PwCodeStartMachine>(
  *  `machineMenu`: the machine's name after a dot in the `success` tone, since
  *  only a machine that answers can be chosen, or, until one is, a call to
  *  choose one and no dot. While the machines are still being listed
- *  (`finding`), it says so and opens nothing. `label` names the chip's action. */
+ *  (`finding`), it says so and opens nothing; while the workspace a start
+ *  waits for starts (`pending`), it says so and still opens the menu.
+ *  `label` names the chip's action. */
 export function machineChip(
   machine: Pick<PwCodeStartMachine, 'name'> | undefined,
   t: Translate,
-  finding = false
-): { text: string; label: string; dot: 'success' | null } {
+  finding = false,
+  pending = false
+): { text: string; label: string; dot: 'success' | null; waiting: boolean } {
   if (finding) {
     const text = t('start.findingMachines')
-    return { text, label: text, dot: null }
+    return { text, label: text, dot: null, waiting: true }
   }
   const choose = t('start.chooseMachine')
-  return machine
-    ? { text: machine.name, label: choose, dot: 'success' }
-    : { text: choose, label: choose, dot: null }
+  if (machine) {
+    return { text: machine.name, label: choose, dot: 'success', waiting: false }
+  }
+  if (pending) {
+    return {
+      text: t('start.workspaceStarting'),
+      label: choose,
+      dot: null,
+      waiting: true,
+    }
+  }
+  return { text: choose, label: choose, dot: null, waiting: false }
 }
 
 /** A chat handed to a new session, while it loads or once it failed to. */

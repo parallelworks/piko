@@ -1503,7 +1503,7 @@ export interface components {
             /** @description The daemon stores which of the reader's groups a session is in. */
             sessionGroups?: boolean;
             /** @enum {string} */
-            status: "connected" | "no_daemon" | "no_agent" | "unreachable" | "unsupported_agent";
+            status: "connected" | "no_daemon" | "no_agent" | "unreachable" | "unsupported_agent" | "starting";
             /** @description Session store the pw code daemon reported, when it answered. Machines with the same store list the same sessions, which are listed once. */
             storeId?: string;
         };

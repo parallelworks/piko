@@ -285,6 +285,29 @@ describe('machineMenu', () => {
     expect(menu([away]).downLabel).toBeUndefined()
   })
 
+  it('offers the workspace a start waits for as the choice made, saying it is starting', () => {
+    const starting = machine({
+      id: 'workspace',
+      name: 'workspace',
+      kind: 'workspace',
+      status: 'starting',
+      remoteStart: false,
+    })
+    const pickMachine = vi.fn()
+    const { startable, down } = startMachines([laptop, starting, away])
+    const shown = machineMenu(
+      { startable, down, machine: undefined, pending: starting, pickMachine },
+      t
+    )
+    expect(shown.startable.map(m => [m.id, m.checked, m.description])).toEqual([
+      ['workspace', true, 'machine.workspaceStartingHint'],
+      ['laptop', false, 'machine.computer'],
+    ])
+    expect(shown.down.map(m => m.id)).toEqual(['away'])
+    shown.pick('workspace')
+    expect(pickMachine).not.toHaveBeenCalled()
+  })
+
   it('names the workspace as the reader’s own, and says when it is starting', () => {
     const workspace = machine({
       id: 'workspace',
@@ -318,6 +341,7 @@ describe('machineChip', () => {
       text: 'laptop',
       label: 'start.chooseMachine',
       dot: 'success',
+      waiting: false,
     })
   })
 
@@ -326,6 +350,7 @@ describe('machineChip', () => {
       text: 'start.chooseMachine',
       label: 'start.chooseMachine',
       dot: null,
+      waiting: false,
     })
   })
 
@@ -334,6 +359,16 @@ describe('machineChip', () => {
       text: 'start.findingMachines',
       label: 'start.findingMachines',
       dot: null,
+      waiting: true,
+    })
+  })
+
+  it('says the workspace is starting while a start waits for it, and still offers the others', () => {
+    expect(machineChip(undefined, t, false, true)).toEqual({
+      text: 'start.workspaceStarting',
+      label: 'start.chooseMachine',
+      dot: null,
+      waiting: true,
     })
   })
 })

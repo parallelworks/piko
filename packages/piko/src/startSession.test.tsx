@@ -185,6 +185,67 @@ describe('useStartLocation', () => {
     expect(result.current.directory).toBe('/home/carol/core')
   })
 
+  it('waits for the workspace while it starts, rather than starting elsewhere', () => {
+    const starting = machine({
+      id: 'workspace',
+      kind: 'workspace',
+      status: 'starting',
+      remoteStart: false,
+    })
+    const { result, rerender } = renderLocation([m1, starting])
+    expect(result.current.machine).toBeUndefined()
+    expect(result.current.pending).toBe(starting)
+
+    rerender({
+      machines: [
+        m1,
+        {
+          ...starting,
+          status: 'connected',
+          remoteStart: true,
+          home: '/home/carol',
+        },
+      ],
+    })
+    expect(result.current.machine?.id).toBe('workspace')
+    expect(result.current.pending).toBeUndefined()
+    expect(result.current.directory).toBe('/home/carol')
+  })
+
+  it('waits for the workspace while it starts when the machine picked last time is not answering', () => {
+    const starting = machine({
+      id: 'workspace',
+      kind: 'workspace',
+      status: 'starting',
+      remoteStart: false,
+    })
+    const { result } = renderHook(() =>
+      useStartLocation([m1, starting], sessions, {
+        saved: 'away',
+        remember: vi.fn(),
+      })
+    )
+    expect(result.current.machine).toBeUndefined()
+    expect(result.current.pending).toBe(starting)
+  })
+
+  it('starts on another machine picked, even while the workspace starts', () => {
+    const starting = machine({
+      id: 'workspace',
+      kind: 'workspace',
+      status: 'starting',
+      remoteStart: false,
+    })
+    const { result } = renderHook(() =>
+      useStartLocation([m1, starting], sessions, {
+        saved: 'm1',
+        remember: vi.fn(),
+      })
+    )
+    expect(result.current.machine).toBe(m1)
+    expect(result.current.pending).toBeUndefined()
+  })
+
   it('starts on the machine picked last time, and remembers a new pick', () => {
     const remember = vi.fn()
     const { result } = renderHook(() =>
@@ -596,6 +657,90 @@ describe('useStartSession', () => {
       fake.calls.filter(c => c.path === '/api/code/sessions').length
     return { ...fake, ...hook, onStarted, posts, deleted, listings }
   }
+
+  it('holds a prompt while the workspace starts, and sends it once it answers', async () => {
+    const workspace = machine({ id: 'm1', kind: 'workspace' })
+    const { result, rerender, posts, listings, onStarted } = renderStart({
+      machine: undefined,
+      directory: '',
+      pending: 'm1',
+    })
+    await waitFor(() => expect(listings()).toBe(1))
+    expect(result.current.ready).toBe(false)
+    expect(result.current.canHold).toBe(true)
+    let held = false
+    await act(async () => {
+      held = await result.current.start('what clusters do I have')
+    })
+    expect(held).toBe(true)
+    expect(result.current.held).toBe('what clusters do I have')
+    expect(posts()).toEqual([])
+
+    rerender({
+      machine: workspace,
+      directory: '/home/carol',
+      pending: undefined,
+    })
+    await waitFor(() => expect(onStarted).toHaveBeenCalledWith('m1', 'new-id'))
+    expect(posts()[0]?.body).toMatchObject({
+      workspace: '/home/carol',
+      prompt: 'what clusters do I have',
+    })
+    expect(result.current.held).toBeNull()
+  })
+
+  it('gives a held prompt back when the workspace stops starting without answering', async () => {
+    const { result, rerender, posts } = renderStart({
+      machine: undefined,
+      directory: '',
+      pending: 'm1',
+    })
+    await act(() => result.current.start('hello'))
+    rerender({ machine: undefined, directory: '', pending: undefined })
+    await waitFor(() => expect(result.current.heldFailed).toBe(true))
+    let taken: string | null = null
+    act(() => {
+      taken = result.current.takeHeld()
+    })
+    expect(taken).toBe('hello')
+    expect(result.current.heldFailed).toBe(false)
+    expect(posts()).toEqual([])
+  })
+
+  it('gives a held prompt back rather than send it to a machine the start fell to', async () => {
+    const { result, rerender, posts } = renderStart({
+      machine: undefined,
+      directory: '',
+      pending: 'workspace',
+    })
+    await act(() => result.current.start('hello'))
+    rerender({
+      machine: machine(),
+      directory: '/home/carol',
+      pending: undefined,
+    })
+    await waitFor(() => expect(result.current.heldFailed).toBe(true))
+    expect(posts()).toEqual([])
+  })
+
+  it('takes a held prompt back before it is sent', async () => {
+    const { result, rerender, posts } = renderStart({
+      machine: undefined,
+      directory: '',
+      pending: 'm1',
+    })
+    await act(() => result.current.start('never mind'))
+    act(() => {
+      result.current.takeHeld()
+    })
+    rerender({
+      machine: machine(),
+      directory: '/home/carol',
+      pending: undefined,
+    })
+    await act(async () => {})
+    expect(posts()).toEqual([])
+  })
 
   it('creates the session with what was chosen and hands it to the host', async () => {
     const { result, posts, listings, onStarted } = renderStart({
