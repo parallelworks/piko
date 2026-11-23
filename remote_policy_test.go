@@ -3,6 +3,7 @@ package code
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
@@ -22,6 +23,50 @@ func TestLoadRemotePolicyDefaultsClosed(t *testing.T) {
 	noSaveErr(t, settings.SaveCodeRemoteMaxPermissionMode("bypass-permissions"))
 	if got := loadRemotePolicy(); !got.newSessionsOn || got.ceiling != permissions.ModeBypass {
 		t.Fatalf("saved policy = %+v, want always on at bypass", got)
+	}
+}
+
+func writeSystemCode(t *testing.T, body string, perm os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(settings.SystemCodePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings.SystemCodePath, []byte(body), perm); err != nil {
+		t.Fatal(err)
+	}
+	// WriteFile leaves an existing file's mode, and the umask trims a new one's.
+	if err := os.Chmod(settings.SystemCodePath, perm); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The machine's administrator sets what the owner's own file leaves unset, and
+// the owner's file still has the last word.
+func TestRemotePolicyTakesTheMachineDefaultsUnderTheOwners(t *testing.T) {
+	setTestHome(t)
+	writeSystemCode(t, `{"remoteControl":{"newSessions":true,"start":true,"maxPermissionMode":"auto","selfConnect":false}}`, 0o644)
+	got := loadRemotePolicy()
+	if !got.newSessionsOn || !got.remoteStart || got.ceiling != permissions.ModeAuto || got.selfConnect {
+		t.Fatalf("policy = %+v, want the machine defaults", got)
+	}
+	noSaveErr(t, settings.SaveCodeRemoteStart(false))
+	got = loadRemotePolicy()
+	if got.remoteStart {
+		t.Fatalf("the owner turned remote start off, policy = %+v", got)
+	}
+	if !got.newSessionsOn || got.ceiling != permissions.ModeAuto || got.selfConnect {
+		t.Fatalf("the owner's file set only remote start, policy = %+v", got)
+	}
+}
+
+func TestRemotePolicyIgnoresMachineDefaultsOthersCanWrite(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not keep Unix permission bits")
+	}
+	setTestHome(t)
+	writeSystemCode(t, `{"remoteControl":{"start":true}}`, 0o666)
+	if got := loadRemotePolicy(); got.remoteStart {
+		t.Fatalf("a world-writable machine file opened remote start: %+v", got)
 	}
 }
 

@@ -3,7 +3,8 @@
 export interface PwCodeMachine {
   id: string
   name: string
-  /** `local` for a computer; anything else is a resource. */
+  /** `local` for a computer, `workspace` for the reader's own workspace;
+   *  anything else is a resource. */
   kind: string
   /** `connected`, or why the machine cannot be reached. */
   status: string
@@ -20,6 +21,8 @@ export interface PwCodeMachine {
   /** The daemon lists the machine's folders, for choosing where a session starts. */
   directories?: boolean | undefined
   remoteStart?: boolean | undefined
+  /** Where a session starts when the machine has no recent directory. */
+  home?: string | undefined
 }
 
 /** A computer's daemon connected itself; every other machine is a resource
@@ -28,17 +31,27 @@ export function isComputer(machine: Pick<PwCodeMachine, 'kind'>): boolean {
   return machine.kind === 'local'
 }
 
+/** The reader's own workspace, which is always listed. */
+export function isWorkspace(machine: Pick<PwCodeMachine, 'kind'>): boolean {
+  return machine.kind === 'workspace'
+}
+
 export type TerminalHandoff =
   | { on: 'resource'; command: string; args: string[]; resource: string }
+  | { on: 'workspace'; command: string; args: string[] }
   | { on: 'computer'; command: string; host: string }
 
 /** The pw code command that picks a session up. A resource's daemon answers
- *  any terminal signed in to pw; a computer's only that computer. */
+ *  any terminal signed in to pw; a computer's or a workspace's only one on it. */
 export function terminalHandoff(
   machine: PwCodeMachine,
   sessionId: string,
   username: string | undefined
 ): TerminalHandoff {
+  if (isWorkspace(machine)) {
+    const args = ['code', '-r', sessionId]
+    return { on: 'workspace', command: `pw ${args.join(' ')}`, args }
+  }
   if (isComputer(machine)) {
     return {
       on: 'computer',

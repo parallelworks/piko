@@ -1,7 +1,6 @@
 package code
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -53,7 +52,7 @@ func newDaemonCmd() *cobra.Command {
 			pw code daemon stop
 		`),
 	}
-	cmd.AddCommand(newDaemonRunCmd(), newDaemonStartCmd(), newDaemonStopCmd(), newDaemonStatusCmd(), newDaemonProxyCmd())
+	cmd.AddCommand(newDaemonRunCmd(), newDaemonStartCmd(), newDaemonStopCmd(), newDaemonStatusCmd(), newDaemonProxyCmd(), newDaemonEnsureCmd())
 	return cmd
 }
 
@@ -94,6 +93,39 @@ func newDaemonProxyCmd() *cobra.Command {
 	return cmd
 }
 
+// newDaemonEnsureCmd is for a bridge on this machine that relays to the daemon's socket itself, such as the
+// workspace's API: pw starts the daemon and judges its protocol, and the bridge dials the socket it names.
+func newDaemonEnsureCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:         "ensure",
+		Short:       "Start the daemon if it is not running, and print the socket it listens on as JSON",
+		Hidden:      true,
+		Annotations: map[string]string{"skipUpdateCheck": "true"},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			socket, err := ensureDaemonSocket(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(socket)
+		},
+	}
+}
+
+func ensureDaemonSocket(ctx context.Context) (serverapi.DaemonSocket, error) {
+	if err := ensureDaemon(ctx); err != nil {
+		return serverapi.DaemonSocket{}, err
+	}
+	conn, err := dialDaemon(ctx)
+	if err != nil {
+		return serverapi.DaemonSocket{}, err
+	}
+	defer conn.Close()
+	if err := checkRemoteProxyProtocol(ctx, conn); err != nil {
+		return serverapi.DaemonSocket{}, err
+	}
+	return serverapi.DaemonSocket{Socket: conn.RemoteAddr().String(), ProtocolVersion: serverapi.ProtocolVersion}, nil
+}
+
 // Remote proxy status codes, relayed verbatim by the agent. Stable wire.
 const (
 	remoteProxyOK               = "OK"
@@ -123,31 +155,11 @@ func runTrustedBridge(ctx context.Context, in io.Reader, out io.Writer) error {
 
 // Probe the connection we will bridge so a daemon restart cannot invalidate the protocol check.
 func checkRemoteProxyProtocol(ctx context.Context, conn net.Conn) error {
-	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://daemon/v1/status", nil)
+	status, err := serverapi.ProbeStatus(ctx, conn)
 	if err != nil {
 		return err
 	}
-	if err := req.Write(conn); err != nil {
-		return err
-	}
-	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if _, err := readDaemonStatus(resp); err != nil {
-		return err
-	}
-	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
-		return err
-	}
-	if resp.Close {
-		return errors.New("daemon closed the status connection")
-	}
-	return conn.SetDeadline(time.Time{})
+	return checkDaemonProtocol(status.ProtocolVersion)
 }
 
 func writeRemoteProxyErr(out io.Writer, code, msg string) error {

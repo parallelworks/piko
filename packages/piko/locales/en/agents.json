@@ -148,7 +148,10 @@
     "unsupportedHint": "The agent on this machine is too old. Sessions cannot be read from it.",
     "unsupportedHintVersion": "Agent {version} is too old. Sessions cannot be read from it.",
     "computer": "Computer",
-    "resource": "Resource"
+    "resource": "Resource",
+    "workspace": "Your workspace",
+    "workspaceDownHint": "Your workspace isn't running yet. It starts while this app is open, which can take a minute.",
+    "workspaceOutdatedHint": "The pw in your workspace is too old for pw code sessions. Restart your workspace to update it."
   },
   "detail": {
     "commandsLabel": "Commands",
@@ -429,6 +432,7 @@
     "title": "Continue in a terminal",
     "resourceBody": "Picks up this conversation in pw code. It keeps running on {machine}, and this page follows along.",
     "computerBody": "This session runs on {host}. Run this in a terminal there to pick it up in pw code. This page follows along.",
+    "workspaceBody": "This session runs in your workspace. Run this in a terminal there to pick it up in pw code. This page follows along.",
     "anyTerminal": "Works in any terminal signed in to pw.",
     "archived": "Picking it up brings it back from Archived.",
     "open": "Open in terminal",

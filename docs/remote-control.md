@@ -44,6 +44,11 @@ The host owner's `/settings` controls three independent defaults:
 
 These settings come only from the host user's settings file, never workspace settings. They
 are changed through the host's local client, including an owner-authenticated SSH attachment.
+The machine's administrator can set defaults for any of them, `selfConnect` included, in the
+`remoteControl` object of `/etc/pw/code.json`; the user's own file overrides each one it sets, and
+a file that users other than its owner can write is ignored. The user workspace image turns on
+remote start and remote control for new sessions this way, and turns off self-connect, since the
+platform reaches the workspace's daemon through the workspace's API.
 In this contract, “local” means a direct owner client without the platform bridge's origin
 marker, not physical presence at the machine. An attached client's settings apply to the host
 running the daemon.
@@ -96,6 +101,11 @@ then emits `OK` followed by a newline and relays bytes unchanged. The bridge mus
 authenticated the owner and must stamp the headers described above; this command does not
 rewrite HTTP. A missing daemon returns `ERR no_daemon ...`; a failed protocol check returns
 `ERR daemon_outdated ...`. Both failures close the connection without forwarding client bytes.
+
+A bridge that relays to the socket itself, such as the user workspace's API, runs the hidden
+`pw code daemon ensure`, which starts the daemon if it is not running, checks its protocol, and
+prints `{"socket": ..., "protocolVersion": ...}`. The bridge then checks each connection's
+`GET /v1/status` against that protocol, and runs the command again when a connection fails the check.
 
 Older daemons must be restarted with the updated CLI. Local TUI and SSH clients continue to use
 the shared socket, subject to the existing protocol-version check.

@@ -267,6 +267,7 @@ export {
   isConnected,
   isMachineDown,
   isUnreachableError,
+  isWorkspace,
   machinesById,
   type PwCodeMachine,
   splitMachines,

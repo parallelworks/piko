@@ -10,6 +10,7 @@ import type { PwCodeApi } from './createPwCodeApi'
 import {
   canStartHere,
   isMachineDown,
+  isWorkspace,
   type PwCodeMachine,
   splitMachines,
 } from './machine'
@@ -34,14 +35,19 @@ export interface PwCodeStartMachine extends PwCodeMachine {
 }
 
 /** The machines a session can start on, then those listed but not answering,
- *  each with computers before resources. A resource with no agent on it is
- *  one the reader has not touched, so it is not counted as down. */
+ *  each with the workspace first, then computers, then resources. A resource
+ *  with no agent on it is one the reader has not touched, so it is not
+ *  counted as down. */
 export function startMachines<M extends PwCodeStartMachine>(
   machines: readonly M[]
 ): { startable: M[]; down: M[] } {
   const ordered = (list: M[]) => {
     const { computers, resources } = splitMachines(list)
-    return [...computers, ...resources]
+    return [
+      ...resources.filter(isWorkspace),
+      ...computers,
+      ...resources.filter(m => !isWorkspace(m)),
+    ]
   }
   return {
     startable: ordered(machines.filter(canStartHere)),
@@ -70,16 +76,16 @@ export function startingMode(
 
 /** Where a session starts: the machine, and the directory on it. */
 export interface PwCodeStartLocation<M> {
-  /** The machines a session can start on, computers first. */
+  /** The machines a session can start on, the workspace then computers first. */
   startable: M[]
-  /** The machines listed but not answering, computers first, so a missing one can be traced. */
+  /** The machines listed but not answering, the workspace then computers first, so a missing one can be traced. */
   down: M[]
-  /** The machine picked, else the one picked last time, or the only one a session can start on. */
+  /** The machine picked, else the one picked last time, else the workspace or the only one a session can start on. */
   machine: M | undefined
   pickMachine: (id: string) => void
   /** The directories the machine's sessions worked in, newest first. */
   directories: RecentDirectory[]
-  /** The directory picked or typed, or else the newest one. */
+  /** The directory picked or typed, else the newest one, else the machine's home. */
   directory: string
   /** The directory is typed rather than picked from the recent ones. */
   typing: boolean
@@ -104,9 +110,10 @@ export function useStartLocation<M extends PwCodeStartMachine>(
   const { startable, down } = useMemo(() => startMachines(machines), [machines])
   const [machineId, setMachineId] = useState('')
   const wanted = machineId || preference?.saved
-  // One machine that allows starting needs no choosing; several do.
+  // The reader's own workspace needs no choosing, nor does a lone machine.
   const machine =
     startable.find(m => m.id === wanted) ??
+    startable.find(isWorkspace) ??
     (startable.length === 1 ? startable[0] : undefined)
   const directories = useMemo(
     () => recentDirectories(sessions, machine?.id),
@@ -127,7 +134,9 @@ export function useStartLocation<M extends PwCodeStartMachine>(
     setDir('')
     setTyping(false)
   }, [machine?.id])
-  const directory = typing ? dir : dir || directories[0]?.path || ''
+  const directory = typing
+    ? dir
+    : dir || directories[0]?.path || machine?.home || ''
   const typeDirectory = (path: string) => {
     setTyping(true)
     setDir(path)

@@ -148,7 +148,10 @@
     "unsupportedHint": "该机器上的代理版本过旧。无法从中读取会话。",
     "unsupportedHintVersion": "代理 {version} 版本过旧。无法从中读取会话。",
     "computer": "电脑",
-    "resource": "资源"
+    "resource": "资源",
+    "workspace": "你的工作区",
+    "workspaceDownHint": "你的工作区尚未运行。它会在此应用打开期间启动，可能需要一分钟。",
+    "workspaceOutdatedHint": "你工作区中的 pw 版本过旧，无法运行 pw code 会话。请重启工作区以更新它。"
   },
   "detail": {
     "commandsLabel": "命令",
@@ -429,6 +432,7 @@
     "title": "在终端中继续",
     "resourceBody": "在 pw code 中接续此对话。会话继续在 {machine} 上运行，此页面会同步更新。",
     "computerBody": "此会话在 {host} 上运行。在那台机器的终端中运行此命令，即可在 pw code 中接续。此页面会同步更新。",
+    "workspaceBody": "此会话在你的工作区中运行。在那里的终端中运行此命令，即可在 pw code 中接续。此页面会同步更新。",
     "anyTerminal": "可在任何已登录 pw 的终端中运行。",
     "archived": "接续后，它会从已归档中恢复。",
     "open": "在终端中打开",

@@ -148,7 +148,10 @@
     "unsupportedHint": "El agente de esta máquina es demasiado antiguo. Sus sesiones no se pueden leer.",
     "unsupportedHintVersion": "El agente {version} es demasiado antiguo. Sus sesiones no se pueden leer.",
     "computer": "Equipo",
-    "resource": "Recurso"
+    "resource": "Recurso",
+    "workspace": "Tu espacio de trabajo",
+    "workspaceDownHint": "Tu espacio de trabajo aún no está en ejecución. Se inicia mientras esta aplicación está abierta, lo que puede tardar un minuto.",
+    "workspaceOutdatedHint": "El pw de tu espacio de trabajo es demasiado antiguo para las sesiones de pw code. Reinicia tu espacio de trabajo para actualizarlo."
   },
   "detail": {
     "commandsLabel": "Comandos",
@@ -429,6 +432,7 @@
     "title": "Continuar en una terminal",
     "resourceBody": "Retoma esta conversación en pw code. Sigue en ejecución en {machine} y esta página se mantiene al día.",
     "computerBody": "Esta sesión se ejecuta en {host}. Ejecuta esto en una terminal de ese equipo para retomarla en pw code. Esta página se mantiene al día.",
+    "workspaceBody": "Esta sesión se ejecuta en tu espacio de trabajo. Ejecuta esto en una terminal allí para retomarla en pw code. Esta página se mantiene al día.",
     "anyTerminal": "Funciona en cualquier terminal con sesión iniciada en pw.",
     "archived": "Al retomarla, sale de Archivadas.",
     "open": "Abrir en la terminal",

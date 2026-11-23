@@ -241,6 +241,36 @@ func listIds(t *testing.T, base string) []string {
 	return ids
 }
 
+// A bridge that dials the socket itself is told where the daemon listens and which protocol to hold it to.
+func TestEnsureDaemonSocketNamesTheSocketItChecked(t *testing.T) {
+	setTestHome(t)
+	setShortStateDir(t)
+	mainPath, err := DaemonSocketPath()
+	if err != nil {
+		t.Skipf("socket path unusable in this environment: %v", err)
+	}
+	if err := paths.EnsureParent(mainPath); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", mainPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(serverapi.Status{ProtocolVersion: serverapi.ProtocolVersion})
+	})}
+	go func() { _ = server.Serve(ln) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	got, err := ensureDaemonSocket(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (serverapi.DaemonSocket{Socket: mainPath, ProtocolVersion: serverapi.ProtocolVersion}); got != want {
+		t.Fatalf("ensureDaemonSocket = %+v, want %+v", got, want)
+	}
+}
+
 func TestRunTrustedBridgeStatusLines(t *testing.T) {
 	setTestHome(t)
 	setShortStateDir(t)

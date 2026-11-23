@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,6 +29,10 @@ func setTestHome(t testing.TB) string {
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+	// A test run inside a workspace would otherwise read the image's machine defaults.
+	system := settings.SystemCodePath
+	settings.SystemCodePath = filepath.Join(home, "etc", "pw", "code.json")
+	t.Cleanup(func() { settings.SystemCodePath = system })
 	resetOrgSettings(t)
 	return home
 }

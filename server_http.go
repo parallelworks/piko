@@ -307,6 +307,7 @@ func (s *appServer) daemonStatus() serverapi.Status {
 	count := len(s.sessions)
 	s.mu.Unlock()
 	policy := loadRemotePolicy()
+	home, _ := os.UserHomeDir()
 	return serverapi.Status{
 		ClaudeAccounts:          true,
 		ClaudeLogin:             claudecode.LoginTerminalSupported(),
@@ -334,6 +335,7 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		SessionGroups:           true,
 		Directories:             true,
 		SubagentDismiss:         true,
+		Home:                    home,
 	}
 }
 

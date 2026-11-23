@@ -87,6 +87,19 @@ describe('startMachines', () => {
     ])
     expect(ids(down)).toEqual(['laptop', 'cluster'])
   })
+
+  it('puts the workspace before every other machine', () => {
+    const workspace = machine({ id: 'workspace', kind: 'workspace' })
+    const { startable, down } = startMachines([
+      machine({ id: 'cluster', kind: 'cloud' }),
+      machine({ id: 'laptop' }),
+      workspace,
+      { ...workspace, id: 'starting', status: 'unreachable' },
+      machine({ id: 'away', status: 'unreachable' }),
+    ])
+    expect(ids(startable)).toEqual(['workspace', 'laptop', 'cluster'])
+    expect(ids(down)).toEqual(['starting', 'away'])
+  })
 })
 
 describe('startingMode', () => {
@@ -156,6 +169,20 @@ describe('useStartLocation', () => {
     act(() => result.current.pickMachine('m2'))
     expect(result.current.machine).toBe(m2)
     expect(result.current.directory).toBe('/srv/app')
+  })
+
+  it('starts in the workspace when nothing was picked, at its home', () => {
+    const workspace = machine({
+      id: 'workspace',
+      kind: 'workspace',
+      home: '/home/carol',
+    })
+    const { result } = renderLocation([m1, m2, workspace])
+    expect(result.current.machine).toBe(workspace)
+    expect(result.current.directories).toEqual([])
+    expect(result.current.directory).toBe('/home/carol')
+    act(() => result.current.pickMachine('m1'))
+    expect(result.current.directory).toBe('/home/carol/core')
   })
 
   it('starts on the machine picked last time, and remembers a new pick', () => {

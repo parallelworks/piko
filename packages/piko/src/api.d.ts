@@ -1473,17 +1473,19 @@ export interface components {
             /** @description The daemon lists the machine's folders, for choosing where a session starts. */
             directories?: boolean;
             error?: string;
+            /** @description Home directory of the daemon's user, when it answered, where a session starts on a machine with no recent directory. */
+            home?: string;
             /** @description Hostname the daemon reported, when it answered. */
             hostname?: string;
-            /** @description Hex ObjectID of the cluster, pool, or instance document; for a local computer, the id its pw code daemon registered. */
+            /** @description Hex ObjectID of the cluster, pool, or instance document; for a local computer, the id its pw code daemon registered; workspace for the caller's own workspace. */
             id: string;
             /** @description The icon uploaded for the resource. */
             imageUrl?: string;
             /**
-             * @description local is a computer whose pw code daemon connected itself; the others are resources reached through their pw agent.
+             * @description local is a computer whose pw code daemon connected itself; workspace is the caller's own workspace, which is always listed; the others are resources reached through their pw agent.
              * @enum {string}
              */
-            kind: "cloud" | "existing" | "instance" | "local";
+            kind: "cloud" | "existing" | "instance" | "local" | "workspace";
             name: string;
             /** @description Operating system as Go names it (darwin, linux, windows): the one the machine's pw code daemon reported when it answered, else the one an existing cluster's agent reported. */
             os?: string;

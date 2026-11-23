@@ -107,10 +107,26 @@ export function sessionStateText(
 }
 
 export function machineHint(
-  machine: Pick<PwCodeMachine, 'status' | 'error' | 'agentVersion'>,
+  machine: Pick<PwCodeMachine, 'status' | 'error' | 'agentVersion'> &
+    Partial<Pick<PwCodeMachine, 'kind'>>,
   t: Translate
 ): { text: string; detail?: string } | null {
   const detail = machine.error ? { detail: machine.error } : {}
+  // A workspace whose pw could not start its daemon is running, and says why.
+  if (
+    machine.kind === 'workspace' &&
+    machine.status !== 'connected' &&
+    machine.status !== 'no_daemon'
+  ) {
+    return {
+      text: t(
+        machine.status === 'unsupported_agent'
+          ? 'machine.workspaceOutdatedHint'
+          : 'machine.workspaceDownHint'
+      ),
+      ...detail,
+    }
+  }
   switch (machine.status) {
     case 'connected':
       return null

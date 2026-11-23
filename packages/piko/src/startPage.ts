@@ -11,7 +11,7 @@ import {
 } from './command'
 import type { PwCodeApi } from './createPwCodeApi'
 import { loadErrorMessage } from './loadError'
-import { isComputer, type PwCodeMachine } from './machine'
+import { isComputer, isWorkspace, type PwCodeMachine } from './machine'
 import type { PwCodeTranslator } from './messages'
 import { runsClaude } from './models'
 import { isActiveSession, type PwCodeSession } from './session'
@@ -251,7 +251,11 @@ export function machineMenu<M extends PwCodeStartMachine>(
   const startable = location.startable.map(m => ({
     id: m.id,
     label: m.name,
-    description: isComputer(m) ? t('machine.computer') : t('machine.resource'),
+    description: isWorkspace(m)
+      ? t('machine.workspace')
+      : isComputer(m)
+        ? t('machine.computer')
+        : t('machine.resource'),
     checked: m.id === picked,
     disabled: false,
   }))

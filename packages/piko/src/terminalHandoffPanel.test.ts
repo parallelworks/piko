@@ -73,6 +73,25 @@ describe('terminalHandoffPanel', () => {
     })
   })
 
+  it('sends a workspace’s session back to the workspace', () => {
+    const panel = terminalHandoffPanel(
+      {
+        machines: [machine({ id: 'workspace', kind: 'workspace' })],
+        sessions: [session()],
+      },
+      'workspace',
+      id,
+      'carol',
+      t
+    )
+    expect(panel).toMatchObject({
+      status: 'ready',
+      handoff: { on: 'workspace', args: ['code', '-r', id] },
+      body: 'This session runs in your workspace. Run this in a terminal there to pick it up in pw code. This page follows along.',
+      anyTerminal: undefined,
+    })
+  })
+
   it('warns that picking up an archived session restores it', () => {
     const panel = terminalHandoffPanel(
       {

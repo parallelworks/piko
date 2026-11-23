@@ -285,6 +285,24 @@ describe('machineMenu', () => {
     expect(menu([away]).downLabel).toBeUndefined()
   })
 
+  it('names the workspace as the reader’s own, and says when it is starting', () => {
+    const workspace = machine({
+      id: 'workspace',
+      name: 'workspace',
+      kind: 'workspace',
+    })
+    expect(menu([laptop, workspace]).startable[0]).toMatchObject({
+      id: 'workspace',
+      description: 'machine.workspace',
+    })
+    expect(
+      menu([laptop, { ...workspace, status: 'unreachable' }]).down[0]
+    ).toMatchObject({
+      id: 'workspace',
+      description: 'machine.workspaceDownHint',
+    })
+  })
+
   it('picks another machine, and leaves the picked one as it is', () => {
     const { pick, pickMachine } = menu([laptop, cluster], laptop)
     pick('laptop')

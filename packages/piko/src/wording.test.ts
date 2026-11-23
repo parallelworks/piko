@@ -255,4 +255,28 @@ describe('machineHint', () => {
       'Not responding. Its sessions cannot be read until it is back.'
     )
   })
+
+  it('says a workspace not answering is starting, or how to update its pw', () => {
+    expect(
+      machineHint({ kind: 'workspace', status: 'unreachable' }, english)?.text
+    ).toBe(
+      "Your workspace isn't running yet. It starts while this app is open, which can take a minute."
+    )
+    expect(
+      machineHint(
+        { kind: 'workspace', status: 'unsupported_agent', agentVersion: '1.2' },
+        english
+      )?.text
+    ).toBe(
+      'The pw in your workspace is too old for pw code sessions. Restart your workspace to update it.'
+    )
+  })
+
+  it('says a running workspace whose daemon did not start is not running pw code', () => {
+    expect(
+      machineHint({ kind: 'workspace', status: 'no_daemon' }, english)?.text
+    ).toBe(
+      'pw code is not running on this machine. Run pw code in a terminal there to start it.'
+    )
+  })
 })

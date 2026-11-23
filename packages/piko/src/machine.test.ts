@@ -57,4 +57,18 @@ describe('terminalHandoff', () => {
       host: 'mac-studio',
     })
   })
+
+  it('resumes in the workspace, where its own terminal can run it', () => {
+    expect(
+      terminalHandoff(
+        machine({ id: 'workspace', kind: 'workspace', name: 'workspace' }),
+        id,
+        'carol'
+      )
+    ).toEqual({
+      on: 'workspace',
+      command: `pw code -r ${id}`,
+      args: ['code', '-r', id],
+    })
+  })
 })

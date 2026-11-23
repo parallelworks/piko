@@ -12,8 +12,9 @@ import (
 )
 
 // remotePolicy is the owner's word on what a remote origin may do on this
-// machine. It is read from the user-level settings file alone: a workspace file
-// is repository-controlled and must never open a machine to remote drive.
+// machine. It is read from the user-level settings file, over the machine
+// administrator's defaults: a workspace file is repository-controlled and must
+// never open a machine to remote drive.
 type remotePolicy struct {
 	// newSessionsOn starts new sessions with remote control on; a resumed
 	// session keeps the reach its owner gave it.
@@ -30,23 +31,27 @@ type remotePolicy struct {
 // the next request without restarting the daemon.
 func loadRemotePolicy() remotePolicy {
 	policy := remotePolicy{ceiling: permissions.DefaultRemoteCeiling, selfConnect: true}
-	cfg := settings.LoadCode().RemoteControl
+	policy.apply(settings.LoadSystemRemoteControl())
+	policy.apply(settings.LoadCode().RemoteControl)
+	return policy
+}
+
+func (p *remotePolicy) apply(cfg *settings.RemoteControlSettings) {
 	if cfg == nil {
-		return policy
+		return
 	}
 	if cfg.NewSessions != nil {
-		policy.newSessionsOn = *cfg.NewSessions
+		p.newSessionsOn = *cfg.NewSessions
 	}
 	if cfg.Start != nil {
-		policy.remoteStart = *cfg.Start
+		p.remoteStart = *cfg.Start
 	}
 	if mode, ok := permissions.ParseMode(cfg.MaxPermissionMode); ok {
-		policy.ceiling = mode
+		p.ceiling = mode
 	}
 	if cfg.SelfConnect != nil {
-		policy.selfConnect = *cfg.SelfConnect
+		p.selfConnect = *cfg.SelfConnect
 	}
-	return policy
 }
 
 func remoteCeiling() permissions.Mode { return loadRemotePolicy().ceiling }

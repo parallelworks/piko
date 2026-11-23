@@ -49,15 +49,27 @@ export function terminalHandoffPanel(
   return {
     status: 'ready',
     handoff,
-    body:
-      handoff.on === 'resource'
-        ? t('terminal.resourceBody', { machine: found.name })
-        : t('terminal.computerBody', { host: handoff.host }),
+    body: handoffBody(handoff, found, t),
     commandLabel: t('terminal.commandLabel'),
     anyTerminal:
       handoff.on === 'resource' ? t('terminal.anyTerminal') : undefined,
     archived:
       session && isArchived(session) ? t('terminal.archived') : undefined,
+  }
+}
+
+function handoffBody(
+  handoff: TerminalHandoff,
+  machine: PwCodeMachine,
+  t: PwCodeTranslator<'agents'>
+): string {
+  switch (handoff.on) {
+    case 'resource':
+      return t('terminal.resourceBody', { machine: machine.name })
+    case 'workspace':
+      return t('terminal.workspaceBody')
+    case 'computer':
+      return t('terminal.computerBody', { host: handoff.host })
   }
 }
 
