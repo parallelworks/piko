@@ -58,7 +58,10 @@ func TestMain(m *testing.M) {
 		serveWhere()
 	}
 	testrace.NoExitSleep()
-	os.Exit(m.Run())
+	removeFakeClaude := prepareFakeClaude()
+	code := m.Run()
+	removeFakeClaude()
+	os.Exit(code)
 }
 
 func nativeClaudeAgent(t *testing.T, handler http.HandlerFunc, configure ...func(*AgentConfig)) *Agent {

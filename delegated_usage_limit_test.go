@@ -22,28 +22,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestDelegatedUsageLimitSubprocess(t *testing.T) {
-	if os.Getenv("PW_DELEGATED_USAGE_HELPER") != "1" {
-		return
-	}
-	for i, arg := range os.Args {
-		if arg != "--system-prompt-file" || i+1 >= len(os.Args) {
-			continue
-		}
-		prompt, err := os.ReadFile(os.Args[i+1])
-		require.NoError(t, err)
-		if strings.Contains(string(prompt), "You are a subagent handling one delegated task.") {
-			t.Setenv("PW_CLAUDE_SHARED_CALLS", "")
-			if filepath.Base(os.Getenv("CLAUDE_CONFIG_DIR")) == "work" {
-				t.Setenv("PW_CLAUDE_STREAM_EVENTS", fmt.Sprintf(`[{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":%d}}]`, time.Now().Add(3*time.Hour).Unix()))
-				t.Setenv("PW_CLAUDE_CONTEXT_ERROR", "You've hit your limit")
-			}
-		}
-		break
-	}
-	TestClaudeAgentSubprocess(t)
-}
-
 func TestDelegatedClaudeAccountSwitchSerializesPendingSelections(t *testing.T) {
 	setTestHome(t)
 	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Model: "o:p/model", ClaudeAccount: "work"})
@@ -184,11 +162,6 @@ func TestDelegatedClaudeUsageLimitUsesTheRootsQueuedAccount(t *testing.T) {
 			t.Run(fmt.Sprintf("hosted=%t/children=%d", hosted, children), func(t *testing.T) {
 				rig := newClientTestRig(t)
 				installClaudeTestBinary(t)
-				executable, err := os.Executable()
-				require.NoError(t, err)
-				bin := t.TempDir()
-				require.NoError(t, os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\nexec '"+strings.ReplaceAll(executable, "'", "'\\''")+"' -test.run=TestDelegatedUsageLimitSubprocess -- \"$@\"\n"), 0700))
-				t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 				t.Setenv("PW_DELEGATED_USAGE_HELPER", "1")
 				for _, account := range []string{"work", "personal"} {
 					_, err := claudecode.AccountConfig(account, true)

@@ -1,23 +1,21 @@
 package code
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
-	"os/signal"
+	"os/exec"
 	"path/filepath"
-	"slices"
+	"runtime/debug"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/fakeclaude"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/testwait"
 	"github.com/stretchr/testify/require"
 )
 
@@ -181,406 +179,6 @@ func TestClaudeCapabilityGuards(t *testing.T) {
 	}
 }
 
-func TestClaudeAgentSubprocess(t *testing.T) {
-	if os.Getenv("PW_CLAUDE_AGENT_HELPER") != "1" {
-		return
-	}
-	args := os.Args
-	for len(args) > 0 && args[0] != "--" {
-		args = args[1:]
-	}
-	args = args[1:]
-	if path := os.Getenv("PW_CLAUDE_PROFILE_LOG"); path != "" {
-		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
-		if err != nil {
-			os.Exit(9)
-		}
-		_ = json.NewEncoder(f).Encode(map[string]any{"profile": os.Getenv("CLAUDE_CONFIG_DIR"), "args": args})
-		_ = f.Close()
-	}
-	if args[0] == "auth" {
-		signedOut := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "signed-out")
-		if slices.Equal(args, []string{"auth", "logout"}) {
-			// A gated logout holds the removal open until the test releases it.
-			if gate := os.Getenv("PW_CLAUDE_TEST_LOGOUT_GATE"); gate != "" {
-				_ = os.WriteFile(filepath.Join(gate, "started"), nil, 0600)
-				for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) { //nolint:forbidigo // a separate process polling for the test's release
-					if _, err := os.Stat(filepath.Join(gate, "release")); err == nil {
-						break
-					}
-				}
-			}
-			_ = os.WriteFile(signedOut, nil, 0600)
-			os.Exit(0)
-		}
-		if _, err := os.Stat(signedOut); err == nil || os.Getenv("PW_CLAUDE_AUTH_SIGNED_OUT") == "1" {
-			fmt.Println(`{"loggedIn":false,"authMethod":"none"}`)
-			os.Exit(1)
-		}
-		fmt.Println(`{"loggedIn":true,"authMethod":"claude.ai"}`)
-		os.Exit(0)
-	}
-	flag := func(name string) string {
-		for i, arg := range args {
-			if arg == name {
-				return args[i+1]
-			}
-		}
-		return ""
-	}
-	metadata := flag("--input-format") == "stream-json" && slices.Contains(args, "--no-session-persistence")
-	if path := os.Getenv("PW_CLAUDE_POLICY_LOG"); path != "" && !metadata {
-		settings := []byte(flag("--settings"))
-		if !json.Valid(settings) {
-			settings, _ = os.ReadFile(string(settings))
-		}
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-		if err != nil {
-			os.Exit(25)
-		}
-		_ = json.NewEncoder(file).Encode(json.RawMessage(settings))
-		_ = file.Close()
-	}
-	for _, arg := range args {
-		if arg != "--no-session-persistence" || flag("--input-format") == "stream-json" {
-			continue
-		}
-		if flag("--tools") != "" || flag("--mcp-config") != `{"mcpServers":{}}` || flag("--resume") != "" || flag("--session-id") != "" || !strings.Contains(flag("--settings"), `"disableAllHooks":true`) {
-			os.Exit(10)
-		}
-		prompt, err := io.ReadAll(os.Stdin)
-		if err != nil {
-			os.Exit(11)
-		}
-		if path := os.Getenv("PW_CLAUDE_COMPLETION_LOG"); path != "" {
-			system, _ := os.ReadFile(flag("--system-prompt-file"))
-			f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
-			if err != nil {
-				os.Exit(12)
-			}
-			_ = json.NewEncoder(f).Encode(map[string]string{"profile": os.Getenv("CLAUDE_CONFIG_DIR"), "prompt": string(prompt), "system": string(system), "model": flag("--model"), "effort": flag("--effort")})
-			_ = f.Close()
-		}
-		if events := os.Getenv("PW_CLAUDE_COMPLETION_EVENTS"); events != "" {
-			fmt.Println(events)
-		}
-		text := os.Getenv("PW_CLAUDE_COMPLETION_REPLY")
-		if text == "" {
-			text = "helper reply"
-		}
-		fmt.Printf("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":%q}]}}\n", text)
-		fmt.Printf("{\"type\":\"result\",\"result\":%q,\"usage\":{\"input_tokens\":4,\"cache_read_input_tokens\":3,\"cache_creation_input_tokens\":2,\"output_tokens\":2}}\n", text)
-		os.Exit(0)
-	}
-	if metadata {
-		var request struct {
-			RequestID string `json:"request_id"`
-			Request   struct {
-				Subtype string `json:"subtype"`
-				Skip    bool   `json:"skip_behaviors"`
-			} `json:"request"`
-		}
-		if json.NewDecoder(os.Stdin).Decode(&request) != nil {
-			os.Exit(3)
-		}
-		if path := os.Getenv("PW_CLAUDE_MODELS_COUNT"); path != "" {
-			f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
-			if err != nil {
-				os.Exit(4)
-			}
-			_, _ = f.WriteString("fetch\n")
-			_ = f.Close()
-		}
-		if os.Getenv("PW_CLAUDE_MODELS_ERROR") == "1" {
-			fmt.Printf("{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":%q,\"error\":\"catalog unavailable\"}}\n", request.RequestID)
-			os.Exit(0)
-		}
-		models := os.Getenv("PW_CLAUDE_MODELS_JSON")
-		if models == "" {
-			models = `[{"value":"default","displayName":"Default (recommended)","resolvedModel":"claude-opus-test"},{"value":"claude-sonnet-test","displayName":"Sonnet test","supportsEffort":true,"supportedEffortLevels":["low","high"]}]`
-		}
-		fmt.Printf("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":%q,\"response\":{\"models\":%s}}}\n", request.RequestID, models)
-		if usage := os.Getenv("PW_CLAUDE_USAGE_JSON"); usage != "" {
-			if json.NewDecoder(os.Stdin).Decode(&request) != nil || request.Request.Subtype != "get_usage" || !request.Request.Skip {
-				os.Exit(5)
-			}
-			fmt.Printf("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":%q,\"response\":%s}}\n", request.RequestID, usage)
-		}
-		if window := os.Getenv("PW_CLAUDE_CONTEXT_WINDOW"); window != "" {
-			// Discovery stops the process after initialize; only a context lookup asks again.
-			if json.NewDecoder(os.Stdin).Decode(&request) != nil {
-				os.Exit(0)
-			}
-			if request.Request.Subtype != "get_context_usage" {
-				os.Exit(6)
-			}
-			if path := os.Getenv("PW_CLAUDE_CONTEXT_LOG"); path != "" {
-				f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
-				if err != nil {
-					os.Exit(7)
-				}
-				_, _ = fmt.Fprintf(f, "%s %s\n", os.Getenv("CLAUDE_CONFIG_DIR"), flag("--model"))
-				_ = f.Close()
-			}
-			fmt.Printf("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":%q,\"response\":{\"maxTokens\":%s}}}\n", request.RequestID, window)
-		}
-		os.Exit(0)
-	}
-
-	streamed := make(chan json.RawMessage, 16)
-	if flag("--input-format") == "stream-json" {
-		var input struct {
-			Type    string `json:"type"`
-			Message struct {
-				Content json.RawMessage `json:"content"`
-			} `json:"message"`
-		}
-		frames := json.NewDecoder(os.Stdin)
-		if frames.Decode(&input) != nil || input.Type != "user" {
-			os.Exit(13)
-		}
-		go readClaudeInput(frames, streamed)
-		if path := os.Getenv("PW_CLAUDE_INPUT_LOG"); path != "" {
-			if os.WriteFile(path, input.Message.Content, 0600) != nil {
-				os.Exit(14)
-			}
-		}
-		if path := os.Getenv("PW_CLAUDE_EXCHANGE_LOG"); path != "" {
-			f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-			if err != nil {
-				os.Exit(16)
-			}
-			_ = json.NewEncoder(f).Encode(map[string]any{"input": input.Message.Content, "resume": flag("--resume")})
-			_ = f.Close()
-		}
-	}
-	if path := os.Getenv("PW_CLAUDE_SYSTEM_LOG"); path != "" {
-		data, err := os.ReadFile(flag("--system-prompt-file"))
-		if err != nil || os.WriteFile(path, data, 0600) != nil {
-			os.Exit(18)
-		}
-	}
-	id := flag("--session-id")
-	resumed := false
-	transcript := ""
-	if id == "" {
-		id = flag("--resume")
-		resumed = true
-		if filepath.IsAbs(id) {
-			transcript = id
-			id = strings.TrimSuffix(filepath.Base(id), ".jsonl")
-		}
-	}
-	if transcript == "" {
-		root := os.Getenv("CLAUDE_CONFIG_DIR")
-		if root == "" {
-			home, _ := os.UserHomeDir()
-			root = filepath.Join(home, ".claude")
-		}
-		transcript = filepath.Join(root, "projects", "test", id+".jsonl")
-	}
-	if os.MkdirAll(filepath.Dir(transcript), 0700) != nil {
-		os.Exit(7)
-	}
-	file, err := os.OpenFile(transcript, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		os.Exit(7)
-	}
-	_, _ = file.WriteString("fixture\n")
-	_ = file.Close()
-	hook, _ := json.Marshal(map[string]any{"hook_event_name": "SessionStart", "session_id": id, "transcript_path": transcript})
-	if err := claudecode.ForwardHook(t.Context(), bytes.NewReader(hook), io.Discard); err != nil {
-		os.Exit(2)
-	}
-
-	fmt.Printf("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":%q}\n", id)
-	if events := os.Getenv("PW_CLAUDE_STREAM_EVENTS"); events != "" && claimClaudeFixture(os.Getenv("PW_CLAUDE_STREAM_ONCE")) {
-		var frames []json.RawMessage
-		if json.Unmarshal([]byte(events), &frames) != nil {
-			os.Exit(21)
-		}
-		for _, frame := range frames {
-			fmt.Println(string(frame))
-		}
-	}
-	if message := os.Getenv("PW_CLAUDE_CONTEXT_ERROR"); message != "" && claimClaudeFixture(os.Getenv("PW_CLAUDE_CONTEXT_ONCE")) {
-		fmt.Printf("{\"type\":\"assistant\",\"error\":\"invalid_request\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":%q}]}}\n", message)
-		fmt.Printf("{\"type\":\"result\",\"is_error\":true,\"errors\":[%q]}\n", message)
-		os.Exit(1)
-	}
-	if os.Getenv("PW_CLAUDE_INPUT_PARTIAL") == "1" && claimClaudeFixture(os.Getenv("PW_CLAUDE_PARTIAL_ONCE")) {
-		ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt)
-		defer stop()
-		fmt.Printf("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"partial-%d\"}}}\n", os.Getpid())
-		if started := os.Getenv("PW_CLAUDE_PARTIAL_STARTED"); started != "" {
-			if os.WriteFile(started, nil, 0600) != nil {
-				os.Exit(18)
-			}
-		} else {
-			fmt.Println(`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"partial answer"}}}`)
-		}
-		<-ctx.Done()
-		if gate := os.Getenv("PW_CLAUDE_CANCEL_GATE"); gate != "" {
-			testwait.For(t, "the interrupted fixture release", func() bool { _, err := os.Stat(gate); return err == nil })
-		}
-		fmt.Println(`{"type":"result","is_error":true,"usage":{"input_tokens":4,"output_tokens":2}}`)
-		os.Exit(0)
-	}
-	if os.Getenv("PW_CLAUDE_INPUT_ERROR") == "1" {
-		fmt.Println(`{"type":"assistant","error":"invalid_request","message":{"content":[{"type":"text","text":"image rejected"}]}}`)
-		fmt.Println(`{"type":"result","is_error":true,"errors":["image rejected"]}`)
-		os.Exit(1)
-	}
-	policy, _ := os.ReadFile(flag("--system-prompt-file"))
-	finalizing := strings.Contains(string(policy), limitSummaryInstruction)
-	if scenario := os.Getenv("PW_CLAUDE_FINAL_SCENARIO"); finalizing && scenario != "" {
-		if scenario == "tools" {
-			input := `{"command":"touch forbidden-finalizer-action"}`
-			fmt.Printf("{\"type\":\"assistant\",\"message\":{\"id\":\"final-%d\",\"content\":[{\"type\":\"tool_use\",\"id\":\"forbidden\",\"name\":\"mcp__pw__Bash\",\"input\":%s}]}}\n", os.Getpid(), input)
-			hook, _ := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "tool_use_id": "forbidden", "tool_name": "mcp__pw__Bash", "tool_input": json.RawMessage(input)})
-			var approval bytes.Buffer
-			if err := claudecode.ForwardHook(t.Context(), bytes.NewReader(hook), &approval); err != nil || !strings.Contains(approval.String(), `"permissionDecision":"deny"`) {
-				os.Exit(24)
-			}
-			fmt.Println(`{"type":"result","subtype":"error_max_turns","is_error":true,"errors":["maximum turns reached"]}`)
-		} else {
-			fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["finalizer authentication failed"]}`)
-		}
-		os.Exit(1)
-	}
-	if calls := os.Getenv("PW_CLAUDE_SHARED_CALLS"); calls != "" && !finalizing && claimClaudeFixture(os.Getenv("PW_CLAUDE_SHARED_ONCE")) {
-		stopped, err := runClaudeSharedToolsFixture(t.Context(), calls, streamed)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(8)
-		}
-		if stopped {
-			fmt.Println(`{"type":"result","usage":{"input_tokens":4,"output_tokens":2}}`)
-			os.Exit(0)
-		}
-	}
-	if os.Getenv("PW_CLAUDE_TOOL_HISTORY_TEST") == "1" {
-		fmt.Println(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"claude_call","name":"Read","input":{"file_path":"historical.txt"}}]}}`)
-		fmt.Println(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"claude_call","content":"claude-tool-result-marker"}]}}`)
-	}
-	text := "first"
-	if resumed {
-		text = "resumed"
-	}
-	if scenario := os.Getenv("PW_CLAUDE_REVIEW_TEST"); scenario != "" {
-		policy, err := os.ReadFile(flag("--system-prompt-file"))
-		if err != nil || !strings.Contains(string(policy), "automatic approval reviewer for pw code") || flag("--tools") != "" || flag("--max-turns") != "9" || flag("--permission-mode") != "default" || flag("--system-prompt-snapshot") != "off" {
-			fmt.Fprintln(os.Stderr, "reviewer policy, tools or limits were not preserved")
-			os.Exit(3)
-		}
-		text = `{"outcome":"` + scenario + `","risk_level":"low","user_authorization":"high","rationale":"subscription review"}`
-	}
-	fmt.Printf("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"answer-%d\"}}}\n", os.Getpid())
-	fmt.Printf("{\"type\":\"assistant\",\"message\":{\"id\":\"answer-%d\",\"usage\":{\"input_tokens\":4,\"output_tokens\":2},\"content\":[{\"type\":\"text\",\"text\":%q}]}}\n", os.Getpid(), text)
-	fmt.Println(`{"type":"stream_event","event":{"type":"message_stop"}}`)
-	stop, _ := json.Marshal(map[string]string{"hook_event_name": "Stop", "last_assistant_message": text})
-	if err := claudecode.ForwardHook(t.Context(), bytes.NewReader(stop), io.Discard); err != nil {
-		os.Exit(15)
-	}
-	if os.Getenv("PW_CLAUDE_REPEAT_STOP") == "1" {
-		if err := claudecode.ForwardHook(t.Context(), bytes.NewReader(stop), io.Discard); err != nil {
-			os.Exit(19)
-		}
-	}
-	fmt.Printf("{\"type\":\"result\",\"result\":%q,\"usage\":{\"input_tokens\":4,\"output_tokens\":2}}\n", text)
-	if os.Getenv("PW_CLAUDE_IGNORE_STREAMED") != "" {
-		// Claude Code answers a message it still holds once its input ends.
-		held := 0
-		for range streamed {
-			held++
-		}
-		if held > 0 {
-			fmt.Println(`{"type":"assistant","message":{"id":"late-answer","content":[{"type":"text","text":"late answer"}]}}`)
-			fmt.Println(`{"type":"result","result":"late answer"}`)
-		}
-	}
-	os.Exit(0)
-}
-
-// readClaudeInput plays Claude Code's stdin reader: it answers control requests at once and holds user messages for the next request.
-func readClaudeInput(frames *json.Decoder, streamed chan<- json.RawMessage) {
-	defer close(streamed)
-	for {
-		var frame json.RawMessage
-		if frames.Decode(&frame) != nil {
-			return
-		}
-		var head struct {
-			Type      string `json:"type"`
-			RequestID string `json:"request_id"`
-		}
-		if json.Unmarshal(frame, &head) != nil {
-			return
-		}
-		switch head.Type {
-		case "control_request":
-			fmt.Printf("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":%q,\"response\":{}}}\n", head.RequestID)
-		case "user":
-			streamed <- frame
-		}
-	}
-}
-
-// replayClaudeInput echoes the messages that arrived during a batch, as Claude Code does when its next request carries them.
-func replayClaudeInput(streamed <-chan json.RawMessage) error {
-	if os.Getenv("PW_CLAUDE_IGNORE_STREAMED") != "" {
-		return nil
-	}
-	for {
-		select {
-		case frame, ok := <-streamed:
-			if !ok {
-				return nil
-			}
-			var message struct {
-				UUID    string          `json:"uuid"`
-				Message json.RawMessage `json:"message"`
-			}
-			if err := json.Unmarshal(frame, &message); err != nil {
-				return err
-			}
-			if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "user", "isReplay": true, "uuid": message.UUID, "parent_tool_use_id": nil, "message": message.Message}); err != nil {
-				return err
-			}
-			if path := os.Getenv("PW_CLAUDE_STREAMED_LOG"); path != "" {
-				f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-				if err != nil {
-					return err
-				}
-				err = json.NewEncoder(f).Encode(message.Message)
-				if closeErr := f.Close(); err == nil {
-					err = closeErr
-				}
-				if err != nil {
-					return err
-				}
-			}
-		default:
-			return nil
-		}
-	}
-}
-
-func claimClaudeFixture(path string) bool {
-	if path == "" {
-		return true
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if os.IsExist(err) {
-		return false
-	}
-	if err != nil {
-		os.Exit(17)
-	}
-	_ = f.Close()
-	return true
-}
-
 func TestClaudeDaemonResume(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)
@@ -642,14 +240,59 @@ func TestClaudeDaemonTurnsResumeTheNativeSession(t *testing.T) {
 
 func installClaudeTestBinary(t *testing.T) {
 	t.Helper()
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte("#!/bin/sh\nexec '"+strings.ReplaceAll(executable, "'", "'\\''")+"' -test.run=TestClaudeAgentSubprocess -- \"$@\"\n"), 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte("#!/bin/sh\nexec '"+strings.ReplaceAll(fakeClaudeBinary(t), "'", "'\\''")+"' \"$@\"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("PW_CLAUDE_AGENT_HELPER", "1")
+	t.Setenv(fakeclaude.LimitSummaryEnv, limitSummaryInstruction)
+}
+
+// fakeClaudeBuild builds the fake claude CLI once, as prepareFakeClaude set it up.
+var fakeClaudeBuild struct {
+	once                      sync.Once
+	goTool, workdir, dir, bin string
+	env                       []string
+	err                       error
+}
+
+// prepareFakeClaude records what building the fake claude CLI needs before any test moves HOME, TMPDIR or the working directory.
+func prepareFakeClaude() (remove func()) {
+	b := &fakeClaudeBuild
+	b.workdir, _ = os.Getwd()
+	b.env = os.Environ()
+	if b.goTool, _ = exec.LookPath("go"); b.goTool == "" {
+		b.goTool = "go"
+	}
+	b.dir, b.err = os.MkdirTemp("", "pw-fake-claude-")
+	return func() { _ = os.RemoveAll(b.dir) }
+}
+
+func fakeClaudeBinary(t *testing.T) string {
+	t.Helper()
+	b := &fakeClaudeBuild
+	b.once.Do(func() {
+		if b.err != nil {
+			return
+		}
+		b.bin = filepath.Join(b.dir, "claude")
+		args := []string{"build", "-o", b.bin}
+		// The test binary's own flags let the build reuse the packages compiled for it.
+		if info, ok := debug.ReadBuildInfo(); ok {
+			for _, setting := range info.Settings {
+				if (setting.Key == "-race" || setting.Key == "-trimpath") && setting.Value == "true" {
+					args = append(args, setting.Key)
+				}
+			}
+		}
+		cmd := exec.CommandContext(t.Context(), b.goTool, append(args, "./internal/fakeclaude/claude")...)
+		cmd.Dir, cmd.Env = b.workdir, b.env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			b.err = fmt.Errorf("build the fake claude CLI: %w\n%s", err, out)
+		}
+	})
+	if b.err != nil {
+		t.Fatal(b.err)
+	}
+	return b.bin
 }

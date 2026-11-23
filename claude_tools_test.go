@@ -1,11 +1,9 @@
 package code
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,21 +11,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/fakeclaude"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/testwait"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/require"
 )
-
-type claudeFixtureCall struct {
-	Name      string          `json:"name"`
-	Input     json.RawMessage `json:"input"`
-	Replay    bool            `json:"replay,omitempty"`
-	HookInput json.RawMessage `json:"hook_input,omitempty"`
-}
 
 func TestClaudeTaskPanicReportsItsCompletedOutcome(t *testing.T) {
 	a := dispatchTestAgent(t, ToolRegistryConfig{SpawnSubagent: func(context.Context, SubagentRequest) (string, bool, error) {
@@ -50,160 +41,6 @@ func TestClaudeTaskPanicReportsItsCompletedOutcome(t *testing.T) {
 		return
 	}
 	t.Fatal("Task is absent from the scoped adapter")
-}
-
-func runClaudeSharedToolsFixture(ctx context.Context, encoded string, streamed <-chan json.RawMessage) (bool, error) {
-	var calls []claudeFixtureCall
-	if err := json.Unmarshal([]byte(encoded), &calls); err != nil {
-		return false, err
-	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: streamRoundTripperFunc(func(request *http.Request) (*http.Response, error) {
-		request.Header.Set("Authorization", "Bearer "+os.Getenv("PW_CODE_CLAUDE_HOOK_TOKEN"))
-		return transport.RoundTrip(request)
-	})}
-	server := strings.TrimSuffix(os.Getenv("PW_CODE_CLAUDE_HOOK_URL"), "/hook")
-	session, err := mcp.NewClient(&mcp.Implementation{Name: "claude-protocol-fixture", Version: "1"}, nil).Connect(ctx, &mcp.StreamableClientTransport{Endpoint: server + "/mcp", HTTPClient: client, DisableStandaloneSSE: true, MaxRetries: -1}, nil)
-	if err != nil {
-		return false, err
-	}
-	defer session.Close()
-	var blocks []map[string]any
-	for i, call := range calls {
-		blocks = append(blocks, map[string]any{"type": "tool_use", "id": fmt.Sprintf("shared-%d-%d", os.Getpid(), i), "name": claudecode.ToolName(call.Name), "input": call.Input})
-	}
-	messageID := fmt.Sprintf("tools-%d", os.Getpid())
-	if os.Getenv("PW_CLAUDE_MISSING_RESPONSE_ID") == "1" {
-		messageID = ""
-	} else {
-		message := map[string]any{"id": messageID}
-		if usage := os.Getenv("PW_CLAUDE_TOOL_USAGE"); usage != "" {
-			message["usage"] = json.RawMessage(usage)
-		}
-		if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "stream_event", "event": map[string]any{"type": "message_start", "message": message}}); err != nil {
-			return false, err
-		}
-	}
-	for i, block := range blocks {
-		if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "stream_event", "event": map[string]any{"type": "content_block_start", "index": i, "content_block": block}}); err != nil {
-			return false, err
-		}
-		if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "stream_event", "event": map[string]any{"type": "content_block_delta", "index": i, "delta": map[string]any{"type": "input_json_delta", "partial_json": string(calls[i].Input)}}}); err != nil {
-			return false, err
-		}
-	}
-	parts := [][]map[string]any{blocks}
-	if os.Getenv("PW_CLAUDE_SPLIT_BLOCKS") == "1" {
-		parts = nil
-		for _, block := range blocks {
-			parts = append(parts, []map[string]any{block})
-		}
-	}
-	for _, part := range parts {
-		if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "assistant", "message": map[string]any{"id": messageID, "content": part}}); err != nil {
-			return false, err
-		}
-	}
-	if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "stream_event", "event": map[string]any{"type": "message_stop"}}); err != nil {
-		return false, err
-	}
-	for i, call := range calls {
-		id := blocks[i]["id"].(string)
-		name := claudecode.ToolName(call.Name)
-		hookInput := call.Input
-		if len(call.HookInput) > 0 {
-			hookInput = call.HookInput
-		}
-		input, _ := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "tool_use_id": id, "tool_name": name, "tool_input": hookInput})
-		var approval bytes.Buffer
-		if err := claudecode.ForwardHook(ctx, bytes.NewReader(input), &approval); err != nil {
-			return false, err
-		}
-		var decision struct {
-			Output struct {
-				Permission string          `json:"permissionDecision"`
-				Input      json.RawMessage `json:"updatedInput"`
-			} `json:"hookSpecificOutput"`
-		}
-		if err := json.Unmarshal(approval.Bytes(), &decision); err != nil {
-			return false, err
-		}
-		result := &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "tool refused"}}}
-		if decision.Output.Permission == "allow" {
-			args := call.Input
-			if len(decision.Output.Input) > 0 {
-				args = decision.Output.Input
-			}
-			attempts := 1
-			if call.Replay {
-				attempts++
-			}
-			for range attempts {
-				result, err = session.CallTool(ctx, &mcp.CallToolParams{Name: strings.TrimPrefix(claudecode.ToolName(call.Name), claudecode.ToolPrefix), Arguments: args, Meta: mcp.Meta{"claudecode/toolUseId": id}})
-				if err != nil {
-					return false, err
-				}
-			}
-		}
-		var content []map[string]any
-		for _, block := range result.Content {
-			switch block := block.(type) {
-			case *mcp.TextContent:
-				content = append(content, map[string]any{"type": "text", "text": block.Text})
-			case *mcp.ImageContent:
-				content = append(content, map[string]any{"type": "image", "source": map[string]string{"type": "base64", "media_type": block.MIMEType, "data": base64.StdEncoding.EncodeToString(block.Data)}})
-			}
-		}
-		if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "user", "message": map[string]any{"content": []any{map[string]any{"type": "tool_result", "tool_use_id": id, "content": content, "is_error": result.IsError}}}}); err != nil {
-			return false, err
-		}
-		var completed bytes.Buffer
-		input, _ = json.Marshal(map[string]string{"hook_event_name": "PostToolUse", "tool_use_id": id, "tool_name": name})
-		if err := claudecode.ForwardHook(ctx, bytes.NewReader(input), &completed); err != nil {
-			return false, err
-		}
-		var stop struct {
-			Continue *bool `json:"continue"`
-		}
-		if err := json.Unmarshal(completed.Bytes(), &stop); err != nil {
-			return false, err
-		}
-		if stop.Continue != nil && !*stop.Continue {
-			return true, nil
-		}
-	}
-	var batch []map[string]any
-	for i, call := range calls {
-		batch = append(batch, map[string]any{"tool_name": claudecode.ToolName(call.Name), "tool_use_id": blocks[i]["id"], "tool_input": call.Input})
-	}
-	input, err := json.Marshal(map[string]any{"hook_event_name": "PostToolBatch", "tool_calls": batch})
-	if err != nil {
-		return false, err
-	}
-	var completed bytes.Buffer
-	if err := claudecode.ForwardHook(ctx, bytes.NewReader(input), &completed); err != nil {
-		return false, err
-	}
-	var stop struct {
-		Continue *bool `json:"continue"`
-		Output   struct {
-			AdditionalContext string `json:"additionalContext"`
-		} `json:"hookSpecificOutput"`
-	}
-	if err := json.Unmarshal(completed.Bytes(), &stop); err != nil {
-		return false, err
-	}
-	if path := os.Getenv("PW_CLAUDE_BATCH_CONTEXT_LOG"); path != "" {
-		if err := os.WriteFile(path, []byte(stop.Output.AdditionalContext), 0600); err != nil {
-			return false, err
-		}
-	}
-	if stop.Continue != nil && !*stop.Continue {
-		return true, nil
-	}
-	return false, replayClaudeInput(streamed)
 }
 
 // Claude Code reports a whole batch's calls before any of them finishes, so a
@@ -416,7 +253,7 @@ func TestClaudeBackgroundResultContinuesWithoutAnotherUserPrompt(t *testing.T) {
 	command := "while [ ! -f '" + strings.ReplaceAll(gate, "'", "'\\''") + "' ]; do sleep 0.01; done; printf background-ready"
 	input, err := json.Marshal(map[string]any{"command": command, "run_in_background": true})
 	require.NoError(t, err)
-	calls, err := json.Marshal([]claudeFixtureCall{{Name: "Bash", Input: input}})
+	calls, err := json.Marshal([]fakeclaude.Call{{Name: "Bash", Input: input}})
 	require.NoError(t, err)
 	t.Setenv("PW_CLAUDE_SHARED_CALLS", string(calls))
 	a.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{Allowed: true} }, nil, nil)

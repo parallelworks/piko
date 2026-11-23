@@ -912,6 +912,18 @@ func awaitGoalReported(t *testing.T, ls *liveSession) []serverapi.GoalProgress {
 	return events
 }
 
+// awaitGoalReportedPastALimit is awaitGoalReported for a loop that first waits out an hour's
+// usage limit, looking once a second of synctest's clock: every 5ms costs seconds of real time.
+func awaitGoalReportedPastALimit(t *testing.T, ls *liveSession) []serverapi.GoalProgress {
+	t.Helper()
+	var events []serverapi.GoalProgress
+	testwait.Every(t, time.Second, 2*time.Hour, "the loop to report an outcome", func() bool {
+		events = goalEvents(ls)
+		return len(events) > 0 && events[len(events)-1].Outcome != ""
+	})
+	return events
+}
+
 // goalEvents collects the loop's progress payloads off the replay buffer.
 func goalEvents(ls *liveSession) []serverapi.GoalProgress {
 	ls.mu.Lock()
@@ -1209,11 +1221,7 @@ func TestDaemonGoalCheckResumesAfterAUsageLimit(t *testing.T) {
 		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
 			t.Fatal(err)
 		}
-		var events []serverapi.GoalProgress
-		testwait.Within(t, 2*time.Hour, "the loop to report an outcome", func() bool {
-			events = goalEvents(ls)
-			return len(events) > 0 && events[len(events)-1].Outcome != ""
-		})
+		events := awaitGoalReportedPastALimit(t, ls)
 
 		if len(events) != 2 || events[0].ResumeAt == nil || events[0].Err != "" {
 			t.Fatalf("events = %+v, want a usage-limit pause then the verdict", events)
@@ -1252,11 +1260,7 @@ func TestDaemonGoalWaitingOutAUsageLimitIsNotSwept(t *testing.T) {
 		if got := ls.status(); got != serverapi.SessionStatusRunning {
 			t.Fatalf("status while the goal waits out the limit = %q, want running", got)
 		}
-		var events []serverapi.GoalProgress
-		testwait.Within(t, 2*time.Hour, "the loop to report an outcome", func() bool {
-			events = goalEvents(ls)
-			return len(events) > 0 && events[len(events)-1].Outcome != ""
-		})
+		events := awaitGoalReportedPastALimit(t, ls)
 		if got := events[len(events)-1].Outcome; got != serverapi.GoalOutcomeAchieved {
 			t.Fatalf("outcome after the limit = %q, want achieved", got)
 		}

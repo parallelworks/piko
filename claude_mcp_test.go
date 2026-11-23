@@ -20,6 +20,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/fakeclaude"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
@@ -98,7 +99,7 @@ func TestExternalMCPThroughNativeAndClaudeSessions(t *testing.T) {
 			if backend == "claude" {
 				installClaudeTestBinary(t)
 				modelName = "claude-code/sonnet"
-				fixtureCalls, err := json.Marshal([]claudeFixtureCall{{Name: canonical[0], Input: json.RawMessage(`{"id":9007199254740993}`), Replay: true}, {Name: canonical[1], Input: json.RawMessage(`{"id":9007199254740993}`)}})
+				fixtureCalls, err := json.Marshal([]fakeclaude.Call{{Name: canonical[0], Input: json.RawMessage(`{"id":9007199254740993}`), Replay: true}, {Name: canonical[1], Input: json.RawMessage(`{"id":9007199254740993}`)}})
 				require.NoError(t, err)
 				t.Setenv("PW_CLAUDE_SHARED_CALLS", string(fixtureCalls))
 			}

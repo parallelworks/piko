@@ -1704,6 +1704,10 @@ func TestOpeningASessionMidTurnShowsTheTurnBeforeItsNextEvent(t *testing.T) {
 	asked := make(chan struct{}, 1)
 	reply := make(chan struct{})
 	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			http.NotFound(w, r)
+			return
+		}
 		select {
 		case asked <- struct{}{}:
 		default:
@@ -2648,6 +2652,10 @@ func TestResumingBeforeAModelIsChosenDrivesTheResumedSession(t *testing.T) {
 func TestSwitchingSessionsLeavesTheOutgoingTurnRunning(t *testing.T) {
 	release := make(chan struct{})
 	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		select {
 		case <-release:

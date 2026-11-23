@@ -3,12 +3,14 @@ package code
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"math/rand/v2"
 	"net/http"
+	"sync"
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
@@ -20,14 +22,37 @@ import (
 // the length of words, as a page of an app is. seed tells one from another.
 func screenshot(tb testing.TB, seed uint64) []byte {
 	tb.Helper()
+	return screenshots(tb, seed)[0]
+}
+
+// screenshots draws each seed's screenshot at once, since encoding one takes a second under -race.
+func screenshots(tb testing.TB, seeds ...uint64) [][]byte {
+	tb.Helper()
+	shots := make([][]byte, len(seeds))
+	errs := make([]error, len(seeds))
+	var drawing sync.WaitGroup
+	for i, seed := range seeds {
+		drawing.Go(func() { shots[i], errs[i] = drawScreenshot(seed) })
+	}
+	drawing.Wait()
+	if err := errors.Join(errs...); err != nil {
+		tb.Fatal(err)
+	}
+	return shots
+}
+
+func drawScreenshot(seed uint64) ([]byte, error) {
 	const width, height = 2880, 1800
 	rng := rand.New(rand.NewPCG(seed, 1))
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	// One row set pixel by pixel and copied down: per-pixel writes cost seconds under -race.
 	fill := func(r image.Rectangle, c color.RGBA) {
-		for y := r.Min.Y; y < r.Max.Y; y++ {
-			for x := r.Min.X; x < r.Max.X; x++ {
-				img.SetRGBA(x, y, c)
-			}
+		row := img.Pix[img.PixOffset(r.Min.X, r.Min.Y):img.PixOffset(r.Max.X, r.Min.Y)]
+		for i := 0; i < len(row); i += 4 {
+			row[i], row[i+1], row[i+2], row[i+3] = c.R, c.G, c.B, c.A
+		}
+		for y := r.Min.Y + 1; y < r.Max.Y; y++ {
+			copy(img.Pix[img.PixOffset(r.Min.X, y):], row)
 		}
 	}
 	fill(img.Bounds(), color.RGBA{R: 20, G: 24, B: 33, A: 255})
@@ -42,9 +67,9 @@ func screenshot(tb testing.TB, seed uint64) []byte {
 	}
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
-		tb.Fatal(err)
+		return nil, err
 	}
-	return buf.Bytes()
+	return buf.Bytes(), nil
 }
 
 // sessionWithScreenshots hosts a session that read count screenshots, each a tool's result.
@@ -56,6 +81,11 @@ func sessionWithScreenshots(tb testing.TB, s *appServer, count int) string {
 		tb.Fatal(err)
 	}
 	ls.agent.appendMessage(parallelworks.ChatMessage{Role: "user", Content: "Check each page at both widths."})
+	seeds := make([]uint64, count)
+	for i := range seeds {
+		seeds[i] = uint64(i)
+	}
+	shots := screenshots(tb, seeds...)
 	for i := range count {
 		call := fmt.Sprintf("call_%d", i)
 		ls.agent.appendMessage(parallelworks.ChatMessage{
@@ -67,7 +97,7 @@ func sessionWithScreenshots(tb testing.TB, s *appServer, count int) string {
 		})
 		ls.agent.appendMessage(parallelworks.ChatMessage{Role: "tool", ToolCallID: &call, Content: []contentPart{
 			{Type: "text", Text: "Read image"},
-			{Type: "image_url", ImageURL: &imageURLPart{URL: "data:image/png;base64," + base64.StdEncoding.EncodeToString(screenshot(tb, uint64(i)))}},
+			{Type: "image_url", ImageURL: &imageURLPart{URL: "data:image/png;base64," + base64.StdEncoding.EncodeToString(shots[i])}},
 		}})
 	}
 	return id
@@ -110,14 +140,19 @@ func TestAPreviewSaysHowLargeItIs(t *testing.T) {
 }
 
 func TestFittedPreviewsDropTheOldestPastTheirBudget(t *testing.T) {
-	shots := [][]byte{screenshot(t, 201), screenshot(t, 202), screenshot(t, 203)}
+	shots := screenshots(t, 201, 202, 203)
 	whole := previewCache{budget: maxPreviewCacheBytes}
 	sizes := make([]int, len(shots))
+	errs := make([]error, len(shots))
+	var fitting sync.WaitGroup
 	for i, shot := range shots {
-		preview, err := whole.fit(serverapi.ImageDigest(shot), shot)
-		require.NoError(t, err)
-		sizes[i] = len(preview)
+		fitting.Go(func() {
+			preview, err := whole.fit(serverapi.ImageDigest(shot), shot)
+			sizes[i], errs[i] = len(preview), err
+		})
 	}
+	fitting.Wait()
+	require.NoError(t, errors.Join(errs...))
 
 	// Room for the last two, not for all three.
 	cache := previewCache{budget: sizes[1] + sizes[2]}
