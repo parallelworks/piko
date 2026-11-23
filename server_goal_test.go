@@ -366,6 +366,53 @@ func TestDaemonGoalListsAsRunningUntilItsLoopEnds(t *testing.T) {
 	})
 }
 
+// The daemon says it is busy while any session works or waits between turns, which is what keeps the machine up.
+func TestDaemonStatusIsBusyWhileASessionWorks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		handler, _, held := holdFirstCheck(release, `{"ok": true, "reason": "done"}`)
+		rig := newGoalRigWithHandler(t, handler)
+		ls := rig.server.get(rig.newSession(t))
+		if rig.server.daemonStatus().Busy {
+			t.Fatal("an idle session made the daemon busy")
+		}
+
+		ls.agent.subagentsMu.Lock()
+		ls.agent.backgroundRuns = map[string]bool{"agent-1": true}
+		ls.agent.subagentsMu.Unlock()
+		if !rig.server.daemonStatus().Busy {
+			t.Fatal("a background agent left the daemon idle")
+		}
+		ls.agent.subagentsMu.Lock()
+		ls.agent.backgroundRuns = nil
+		ls.agent.subagentsMu.Unlock()
+
+		ls.mu.Lock()
+		ls.queued = append(ls.queued, turnPrompt{text: "next"})
+		ls.mu.Unlock()
+		if !rig.server.daemonStatus().Busy {
+			t.Fatal("a queued message left the daemon idle")
+		}
+		ls.mu.Lock()
+		ls.queued = nil
+		ls.mu.Unlock()
+
+		if _, _, err := ls.agent.setGoal("the tests pass"); err != nil {
+			t.Fatal(err)
+		}
+		ls.armGoalCheck()
+		testwait.Within(t, 20*time.Second, "the goal check to reach the model", held)
+		if !rig.server.daemonStatus().Busy {
+			t.Fatal("a goal between turns left the daemon idle")
+		}
+		close(release)
+		awaitGoalReported(t, ls)
+		if rig.server.daemonStatus().Busy {
+			t.Fatal("the daemon stayed busy once the goal was met")
+		}
+	})
+}
+
 // Two turns proves only that the loop can continue once. A goal bounded by turns
 // has to keep going until the condition says stop.
 // The loop belongs to the session, so it runs to completion with no client

@@ -166,3 +166,18 @@ func TestAShellChangeBuildsOnTheStateLastRead(t *testing.T) {
 		return
 	}
 }
+
+// A background command keeps the machine up only until the session has been quiet as long as idle eviction waits.
+func TestDaemonStopsCountingABackgroundCommandOnceTheSessionIsQuiet(t *testing.T) {
+	ls, _ := newShellsTestSession(t)
+	startBackgroundShell(t, ls, "sleep 30")
+	if !ls.server.daemonStatus().Busy {
+		t.Fatal("a background command left the daemon idle")
+	}
+	ls.mu.Lock()
+	ls.lastActive = time.Now().Add(-sessionIdleTimeout)
+	ls.mu.Unlock()
+	if ls.server.daemonStatus().Busy {
+		t.Fatal("a background command in a quiet session kept the daemon busy")
+	}
+}

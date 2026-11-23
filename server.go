@@ -1926,6 +1926,27 @@ func (ls *liveSession) workingLocked() bool {
 	return busy
 }
 
+// working is workingLocked, and also counts a subagent at work and a background agent, command or call.
+func (ls *liveSession) working() bool {
+	var background []backgroundTask
+	// Agent locks are never taken under ls.mu.
+	if ls.agent != nil {
+		if ls.agent.busy() {
+			return true
+		}
+		background = ls.agent.runningBackgroundWork()
+	}
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if ls.closed || ls.workingLocked() {
+		return !ls.closed
+	}
+	// A background command such as a dev server never ends on its own, so like idle eviction it stops counting once
+	// the session has been quiet that long; a watcher only holds off the eviction.
+	quiet := time.Since(ls.lastActive) >= sessionIdleTimeout
+	return slices.ContainsFunc(background, func(t backgroundTask) bool { return t.kind != "command" || !quiet })
+}
+
 // worktreeInUse reports whether an agent this daemon hosts works under root, other than skip and, when skipChildren
 // is set, skip's subagents. This is a conservative check, not a claim: another session or a handoff peer can enter
 // after it.

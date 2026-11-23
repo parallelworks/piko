@@ -106,6 +106,8 @@ A bridge that relays to the socket itself, such as the user workspace's API, run
 `pw code daemon ensure`, which starts the daemon if it is not running, checks its protocol, and
 prints `{"socket": ..., "protocolVersion": ...}`. The bridge then checks each connection's
 `GET /v1/status` against that protocol, and runs the command again when a connection fails the check.
+What decides whether the machine may stop runs the hidden `pw code daemon busy`, which prints
+`{"busy": ...}` from a running daemon's status and never starts one.
 
 Older daemons must be restarted with the updated CLI. Local TUI and SSH clients continue to use
 the shared socket, subject to the existing protocol-version check.

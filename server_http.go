@@ -304,7 +304,7 @@ type interruptInput struct {
 
 func (s *appServer) daemonStatus() serverapi.Status {
 	s.mu.Lock()
-	count := len(s.sessions)
+	sessions := slices.Collect(maps.Values(s.sessions))
 	s.mu.Unlock()
 	policy := loadRemotePolicy()
 	home, _ := os.UserHomeDir()
@@ -320,7 +320,8 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		Pid:                     os.Getpid(),
 		Hostname:                currentHostname(),
 		Os:                      runtime.GOOS,
-		Sessions:                count,
+		Sessions:                len(sessions),
+		Busy:                    slices.ContainsFunc(sessions, (*liveSession).working),
 		Health:                  s.daemonHealth(),
 		RemoteStart:             policy.remoteStart,
 		RemoteMaxPermissionMode: policy.ceiling.String(),

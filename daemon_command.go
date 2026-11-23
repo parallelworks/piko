@@ -52,7 +52,7 @@ func newDaemonCmd() *cobra.Command {
 			pw code daemon stop
 		`),
 	}
-	cmd.AddCommand(newDaemonRunCmd(), newDaemonStartCmd(), newDaemonStopCmd(), newDaemonStatusCmd(), newDaemonProxyCmd(), newDaemonEnsureCmd())
+	cmd.AddCommand(newDaemonRunCmd(), newDaemonStartCmd(), newDaemonStopCmd(), newDaemonStatusCmd(), newDaemonProxyCmd(), newDaemonEnsureCmd(), newDaemonBusyCmd())
 	return cmd
 }
 
@@ -91,6 +91,24 @@ func newDaemonProxyCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&ensure, "ensure", false, "Start the daemon first if it is not running")
 	cmd.Flags().BoolVar(&trustedBridge, "trusted-bridge", false, "Bridge with a status line; the authenticated caller must overwrite X-PW-User on every HTTP and WebSocket request")
 	return cmd
+}
+
+// newDaemonBusyCmd is for whatever decides whether this machine may be stopped, such as the workspace's API.
+func newDaemonBusyCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:         "busy",
+		Short:       "Print whether the daemon is still working, as JSON, without starting it",
+		Hidden:      true,
+		Annotations: map[string]string{"skipUpdateCheck": "true"},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			status, err := DaemonStatus(cmd.Context())
+			// A daemon on another protocol still answers what it is doing.
+			if err != nil && status == nil && !daemonUnreachable(err) {
+				return err
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(serverapi.DaemonBusy{Busy: status != nil && status.Busy})
+		},
+	}
 }
 
 // newDaemonEnsureCmd is for a bridge on this machine that relays to the daemon's socket itself, such as the

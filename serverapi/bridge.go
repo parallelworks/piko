@@ -19,6 +19,12 @@ type DaemonSocket struct {
 	ProtocolVersion int    `json:"protocolVersion"`
 }
 
+// DaemonBusy is what `pw code daemon busy` prints: whether a daemon on the machine is still working. A machine whose
+// daemon is not running is not busy.
+type DaemonBusy struct {
+	Busy bool `json:"busy"`
+}
+
 // ProbeStatus asks the daemon on conn for its status, and leaves conn ready for the requests after it, so a bridge
 // checks the connection it relays rather than one a daemon restart could have replaced.
 func ProbeStatus(ctx context.Context, conn net.Conn) (Status, error) {

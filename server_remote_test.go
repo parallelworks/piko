@@ -271,6 +271,50 @@ func TestEnsureDaemonSocketNamesTheSocketItChecked(t *testing.T) {
 	}
 }
 
+// What decides whether a machine may stop asks a running daemon, and never starts one to ask.
+func TestDaemonBusyAsksARunningDaemonOnly(t *testing.T) {
+	setTestHome(t)
+	setShortStateDir(t)
+	mainPath, err := DaemonSocketPath()
+	if err != nil {
+		t.Skipf("socket path unusable in this environment: %v", err)
+	}
+	if err := paths.EnsureParent(mainPath); err != nil {
+		t.Fatal(err)
+	}
+	busy := func(t *testing.T) string {
+		t.Helper()
+		var out bytes.Buffer
+		cmd := newDaemonBusyCmd()
+		cmd.SetOut(&out)
+		cmd.SetArgs(nil)
+		if err := cmd.ExecuteContext(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(out.String())
+	}
+
+	if got := busy(t); got != `{"busy":false}` {
+		t.Fatalf("with no daemon: %s", got)
+	}
+	if _, err := os.Stat(mainPath); err == nil {
+		t.Fatal("asking started a daemon")
+	}
+
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", mainPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(serverapi.Status{ProtocolVersion: serverapi.ProtocolVersion, Busy: true})
+	})}
+	go func() { _ = server.Serve(ln) }()
+	t.Cleanup(func() { _ = server.Close() })
+	if got := busy(t); got != `{"busy":true}` {
+		t.Fatalf("with a busy daemon: %s", got)
+	}
+}
+
 func TestRunTrustedBridgeStatusLines(t *testing.T) {
 	setTestHome(t)
 	setShortStateDir(t)
