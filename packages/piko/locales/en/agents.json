@@ -105,6 +105,7 @@
     "showHidden": "Show hidden directories",
     "browseCancel": "Cancel",
     "composerPlaceholder": "Describe a task or ask a question",
+    "commandAlone": "{command} can't bring images or a chat into a new session. Remove them, or start the session first and run {command} there.",
     "choosePermission": "Choose what the agent may do",
     "howTitle": "Sessions you open show up here",
     "howLabel": "How sessions show up here",

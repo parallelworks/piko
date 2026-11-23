@@ -5,6 +5,7 @@ import {
 } from '@parallelworks/ui/ai/headless'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Schemas } from './apiClient'
+import { type SlashAction, slashAction } from './command'
 import type { PwCodeApi } from './createPwCodeApi'
 import {
   canStartHere,
@@ -12,6 +13,7 @@ import {
   type PwCodeMachine,
   splitMachines,
 } from './machine'
+import { usePwCodeTranslations } from './messages'
 import { canRunModel, isClaudeModel, runsClaude } from './models'
 import {
   type PwCodeSession,
@@ -236,7 +238,9 @@ type StartApi = Pick<
   | 'useClaudeAccountNames'
   | 'createSession'
   | 'sendMessage'
+  | 'runSlashAction'
   | 'useSessions'
+  | 'useSessionMutations'
 >
 
 /** A model last picked for a session, and the allocation that billed it. */
@@ -397,6 +401,8 @@ export interface PwCodeStartSession {
   starting: boolean
   /** Why the last start failed: the machine's refusal, or what was thrown. */
   error: unknown
+  /** Why the last start was not tried, worded for the reader. */
+  blocked: string | null
   /** Starts the session with `prompt` as its first message. False hands the
    *  prompt back to the composer. */
   start: (prompt: string) => Promise<boolean>
@@ -439,12 +445,29 @@ function withPlaceholders(prompt: string, images: PwCodeImageRef[]): string {
     .join(' ')
 }
 
+type StartCommand = Extract<SlashAction, { kind: 'goal' | 'plan' }>
+
+/** `/goal` or `/plan` typed as the first prompt. The machine refuses either as
+ *  a message, since each has a route of its own, as typed in an open session. */
+function startCommand(typed: string): StartCommand | null {
+  const action = slashAction(typed, {})
+  return action.kind === 'goal' || action.kind === 'plan' ? action : null
+}
+
 /** Starts a session, reads the listing again so it shows there, and hands it
- *  to `onStarted` once its first prompt is sent. With images, the session is
- *  created first and they are saved with it; a retry after they fail reuses
- *  that session while nothing it started with has changed. */
+ *  to `onStarted` once its first prompt is sent. With images, or for a typed
+ *  `/goal` or `/plan`, the session is created empty first, then the images go
+ *  with the prompt or the command runs; a session whose start fails after that
+ *  is deleted, so nothing is left behind and a retry starts afresh. */
 export function useStartSession(
-  api: Pick<StartApi, 'createSession' | 'sendMessage' | 'useSessions'>,
+  api: Pick<
+    StartApi,
+    | 'createSession'
+    | 'sendMessage'
+    | 'runSlashAction'
+    | 'useSessions'
+    | 'useSessionMutations'
+  >,
   options: {
     machine: Pick<PwCodeStartMachine, 'id' | 'claudeCodeAllowed'> | undefined
     directory: string
@@ -464,19 +487,12 @@ export function useStartSession(
   }
 ): PwCodeStartSession {
   const { machine, directory, images, firstPrompt, onStarted } = options
+  const t = usePwCodeTranslations('agents')
   const { mutate } = api.useSessions()
+  const { deleteSession } = api.useSessionMutations()
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<unknown>(null)
-  const pendingSession = useRef<{ id: string; config: string } | null>(null)
-  const config = JSON.stringify([
-    machine?.id,
-    directory,
-    options.mode,
-    options.model,
-    options.effort,
-    options.allocation,
-    options.account,
-  ])
+  const [blocked, setBlocked] = useState<string | null>(null)
   // A relative path would root the agent wherever the daemon was started.
   const ready =
     !!machine && directory.startsWith('/') && !starting && !options.waiting
@@ -520,27 +536,67 @@ export function useStartSession(
     return true
   }
 
+  /** Runs the command, as typed in an open session, and sends the task `/plan`
+   *  hands back as the first message. False once its refusal is kept. */
+  const run = async (
+    on: Target,
+    id: string,
+    typed: string,
+    command: StartCommand
+  ) => {
+    const outcome = await api.runSlashAction(on.id, id, command, path =>
+      t('detail.planOnMachine', { path })
+    )
+    if (outcome.kind === 'refused') {
+      setError(outcome.error)
+      return false
+    }
+    if (outcome.kind === 'send') {
+      return send(on, id, outcome.text)
+    }
+    // The machine files /goal as the session's first record, which the list names it by.
+    started(on.id, id, command.kind === 'goal' ? typed : '')
+    return true
+  }
+
+  // A session left after a failed start would sit on the machine with nothing
+  // naming it, and the machine keeps it for good unless retention is set.
+  const filled = async (
+    on: Target,
+    id: string,
+    fill: () => Promise<boolean>
+  ) => {
+    let done = false
+    try {
+      done = await fill()
+    } finally {
+      if (!done) {
+        await deleteSession({ machineId: on.id, id }).catch(() => {})
+      }
+    }
+    return done
+  }
+
   const attempt = async (on: Target, prompt: string) => {
-    const pending =
-      pendingSession.current?.config === config ? pendingSession.current.id : ''
+    const command = startCommand(prompt)
+    // Neither command's route takes images or a chat, so this is said before any session exists.
+    if (command && (images?.count || firstPrompt)) {
+      setBlocked(t('start.commandAlone', { command: `/${command.kind}` }))
+      return false
+    }
     const first = firstPrompt ? firstPrompt(prompt) : prompt
-    const withImages = !!images?.count
-    if (withImages) {
-      pendingSession.current = { id: pending, config }
-    }
-    if (pending) {
-      return send(on, pending, first)
-    }
-    const id = await create(on, withImages ? '' : first)
+    const createsEmpty = !!images?.count || command !== null
+    const id = await create(on, createsEmpty ? '' : first)
     if (!id) {
       return false
     }
-    if (!withImages) {
+    if (!createsEmpty) {
       started(on.id, id, first)
       return true
     }
-    pendingSession.current = { id, config }
-    return send(on, id, first)
+    return filled(on, id, () =>
+      command ? run(on, id, prompt, command) : send(on, id, first)
+    )
   }
 
   const start = async (prompt: string): Promise<boolean> => {
@@ -549,6 +605,7 @@ export function useStartSession(
     }
     setStarting(true)
     setError(null)
+    setBlocked(null)
     try {
       return await attempt(machine, prompt)
     } catch (thrown) {
@@ -559,5 +616,5 @@ export function useStartSession(
     }
   }
 
-  return { ready, starting, error, start }
+  return { ready, starting, error, blocked, start }
 }

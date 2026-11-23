@@ -5,7 +5,9 @@ import type { ReactNode } from 'react'
 import { SWRConfig } from 'swr'
 import { type Call, fakeApi, type Reply } from '../test/fakeApi'
 import type { Schemas } from './apiClient'
+import { IntlProvider } from 'use-intl'
 import { createPwCodeApi } from './createPwCodeApi'
+import en from './locales/en'
 import type { PwCodeTranslator } from './messages'
 import {
   startControls,
@@ -551,12 +553,21 @@ describe('useStartSession', () => {
           ...props,
           ...over,
         }),
-      { wrapper, initialProps: {} }
+      {
+        wrapper: ({ children }) => (
+          <IntlProvider locale='en' timeZone='UTC' messages={en}>
+            {wrapper({ children })}
+          </IntlProvider>
+        ),
+        initialProps: {},
+      }
     )
     const posts = () => fake.calls.filter(c => c.method === 'POST')
+    const deleted = () =>
+      fake.calls.filter(c => c.method === 'DELETE').map(c => c.path)
     const listings = () =>
       fake.calls.filter(c => c.path === '/api/code/sessions').length
-    return { ...fake, ...hook, onStarted, posts, listings }
+    return { ...fake, ...hook, onStarted, posts, deleted, listings }
   }
 
   it('creates the session with what was chosen and hands it to the host', async () => {
@@ -655,7 +666,181 @@ describe('useStartSession', () => {
     expect(onStarted).not.toHaveBeenCalled()
   })
 
+  describe('with a typed /goal or /plan', () => {
+    const empty = {
+      workspace: '/home/carol/core',
+      permissionMode: 'accept-edits',
+    }
+    const session = '/api/code/machines/m1/sessions/new-id'
+    const goal = `${session}/goal`
+    const plan = `${session}/plan`
+    const refused = {
+      status: 422,
+      body: { error: true, code: 'invalid', message: 'too long' },
+    }
+
+    it('sets the goal once the session exists, which starts its first turn', async () => {
+      const { result, posts, deleted, onStarted } = renderStart()
+      await act(async () => {
+        expect(await result.current.start('/goal the tests pass')).toBe(true)
+      })
+      expect(posts().map(c => [c.path, c.body])).toEqual([
+        [created, empty],
+        [goal, { args: 'the tests pass' }],
+      ])
+      expect(deleted()).toEqual([])
+      expect(onStarted).toHaveBeenCalledWith('m1', 'new-id')
+      expect(sessionLabel({ machineId: 'm1', id: 'new-id' }, t)).toBe(
+        '/goal the tests pass'
+      )
+    })
+
+    it('deletes the session when the goal is refused, and starts afresh on a retry', async () => {
+      let refusals = 1
+      const { result, posts, deleted, onStarted } = renderStart({}, call =>
+        call.path === goal && refusals-- > 0 ? refused : {}
+      )
+      await act(async () => {
+        expect(await result.current.start('/goal the tests pass')).toBe(false)
+      })
+      expect(result.current.error).toMatchObject({ code: 'invalid' })
+      expect(deleted()).toEqual([session])
+      expect(onStarted).not.toHaveBeenCalled()
+      await act(async () => {
+        expect(await result.current.start('/goal the build is green')).toBe(
+          true
+        )
+      })
+      expect(posts().map(c => [c.path, c.body])).toEqual([
+        [created, empty],
+        [goal, { args: 'the tests pass' }],
+        [created, empty],
+        [goal, { args: 'the build is green' }],
+      ])
+      expect(deleted()).toEqual([session])
+      expect(onStarted).toHaveBeenCalledWith('m1', 'new-id')
+    })
+
+    it('deletes the session when the goal never answers', async () => {
+      const { result, deleted, onStarted } = renderStart({}, call => {
+        if (call.path === goal) {
+          throw new TypeError('Failed to fetch')
+        }
+        return {}
+      })
+      await act(async () => {
+        expect(await result.current.start('/goal the tests pass')).toBe(false)
+      })
+      expect(result.current.error).toBeInstanceOf(TypeError)
+      expect(deleted()).toEqual([session])
+      expect(onStarted).not.toHaveBeenCalled()
+    })
+
+    it('starts the next session afresh once the goal is set', async () => {
+      const { result, posts } = renderStart()
+      await act(() => result.current.start('/goal the tests pass'))
+      await act(() => result.current.start('run the tests'))
+      expect(posts().map(c => c.path)).toEqual([created, goal, created])
+    })
+
+    it('plans in the new session, then sends the task as its first message', async () => {
+      const { result, posts, deleted, onStarted } = renderStart({}, call =>
+        call.path === plan ? { body: { action: 'turn' } } : {}
+      )
+      await act(async () => {
+        expect(await result.current.start('/plan add a cache')).toBe(true)
+      })
+      expect(posts().map(c => [c.path, c.body])).toEqual([
+        [created, empty],
+        [plan, { args: 'add a cache' }],
+        [messages, { text: 'add a cache', images: [] }],
+      ])
+      expect(deleted()).toEqual([])
+      expect(onStarted).toHaveBeenCalledWith('m1', 'new-id')
+      expect(sessionLabel({ machineId: 'm1', id: 'new-id' }, t)).toBe(
+        'add a cache'
+      )
+    })
+
+    it('opens the session in plan mode for a bare /plan', async () => {
+      const { result, posts, onStarted } = renderStart({}, call =>
+        call.path === plan ? { body: { action: 'quiet' } } : {}
+      )
+      await act(async () => {
+        expect(await result.current.start('/plan')).toBe(true)
+      })
+      expect(posts().map(c => [c.path, c.body])).toEqual([
+        [created, empty],
+        [plan, { args: '' }],
+      ])
+      expect(onStarted).toHaveBeenCalledWith('m1', 'new-id')
+    })
+
+    it('deletes the session when the task /plan hands back is refused', async () => {
+      const { result, deleted, onStarted } = renderStart({}, call => {
+        if (call.path === plan) {
+          return { body: { action: 'turn' } }
+        }
+        return call.path === messages ? refused : {}
+      })
+      await act(async () => {
+        expect(await result.current.start('/plan add a cache')).toBe(false)
+      })
+      expect(result.current.error).toMatchObject({ code: 'invalid' })
+      expect(deleted()).toEqual([session])
+      expect(onStarted).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      [
+        '/goal with images',
+        '/goal the page matches [Image #1]',
+        { images: { count: 1, saveTo: async () => [] } },
+      ],
+      [
+        '/plan with a chat',
+        '/plan apply it',
+        { firstPrompt: (typed: string) => `${typed}\n\nthe chat so far` },
+      ],
+    ])(
+      'says why %s cannot start, before making a session',
+      async (_, typed, over) => {
+        const { result, posts } = renderStart(over)
+        await act(async () => {
+          expect(await result.current.start(typed)).toBe(false)
+        })
+        const command = typed.split(' ')[0]
+        expect(result.current.blocked).toBe(
+          `${command} can't bring images or a chat into a new session. Remove them, or start the session first and run ${command} there.`
+        )
+        expect(result.current.error).toBeNull()
+        expect(posts()).toEqual([])
+      }
+    )
+
+    it('clears what it said once a start is tried again', async () => {
+      const { result, rerender } = renderStart({
+        images: { count: 1, saveTo: async () => [] },
+      })
+      await act(() => result.current.start('/goal the tests pass'))
+      expect(result.current.blocked).not.toBeNull()
+      rerender({ images: undefined })
+      await act(() => result.current.start('/goal the tests pass'))
+      expect(result.current.blocked).toBeNull()
+    })
+
+    it('leaves any other built-in to the machine, which refuses it before keeping a session', async () => {
+      const { result, posts, deleted } = renderStart()
+      await act(() => result.current.start('/status'))
+      expect(posts().map(c => [c.path, c.body])).toEqual([
+        [created, { ...empty, prompt: '/status' }],
+      ])
+      expect(deleted()).toEqual([])
+    })
+  })
+
   describe('with images', () => {
+    const session = '/api/code/machines/m1/sessions/new-id'
     const ref = (n: number): PwCodeImageRef => ({
       placeholder: `[Image #${n}]`,
       path: `/cache/new-id/image-${n}.png`,
@@ -664,7 +849,7 @@ describe('useStartSession', () => {
 
     it('creates the session, saves them with it, then sends the prompt naming them', async () => {
       const saveTo = vi.fn(async () => [ref(1), ref(2)])
-      const { result, posts, onStarted } = renderStart({
+      const { result, posts, deleted, onStarted } = renderStart({
         images: { count: 2, saveTo },
       })
       await act(() => result.current.start('Compare [Image #2] with this'))
@@ -682,32 +867,53 @@ describe('useStartSession', () => {
           },
         ],
       ])
+      expect(deleted()).toEqual([])
       expect(onStarted).toHaveBeenCalledWith('m1', 'new-id')
     })
 
-    it('retries in the session it created while nothing it starts with changed', async () => {
+    it('deletes the session when they cannot be saved, and starts afresh on a retry', async () => {
       const saveTo = vi
         .fn<() => Promise<PwCodeImageRef[] | null>>()
         .mockResolvedValueOnce(null)
         .mockResolvedValue([ref(1)])
-      const { result, posts, onStarted } = renderStart({
+      const { result, posts, deleted, onStarted } = renderStart({
         images: { count: 1, saveTo },
       })
       await act(async () => {
         expect(await result.current.start('look')).toBe(false)
       })
+      expect(deleted()).toEqual([session])
       expect(onStarted).not.toHaveBeenCalled()
       await act(async () => {
         expect(await result.current.start('look again')).toBe(true)
       })
-      expect(posts().map(c => c.path)).toEqual([created, messages])
-      expect(posts()[1]?.body).toMatchObject({ text: 'look again [Image #1]' })
+      expect(posts().map(c => c.path)).toEqual([created, created, messages])
+      expect(posts()[2]?.body).toMatchObject({ text: 'look again [Image #1]' })
+      expect(deleted()).toEqual([session])
     })
 
-    it('sends the prompt alone in that session once the images are gone', async () => {
-      const saveTo = vi.fn(async () => null)
+    it('deletes the session when the prompt they go with is refused', async () => {
+      const { result, deleted, onStarted } = renderStart(
+        { images: { count: 1, saveTo: async () => [ref(1)] } },
+        call =>
+          call.path === messages
+            ? {
+                status: 422,
+                body: { error: true, code: 'invalid', message: 'no' },
+              }
+            : {}
+      )
+      await act(async () => {
+        expect(await result.current.start('look')).toBe(false)
+      })
+      expect(result.current.error).toMatchObject({ code: 'invalid' })
+      expect(deleted()).toEqual([session])
+      expect(onStarted).not.toHaveBeenCalled()
+    })
+
+    it('sends the prompt in one step once the images are gone', async () => {
       const { result, posts, rerender, onStarted } = renderStart({
-        images: { count: 1, saveTo },
+        images: { count: 1, saveTo: async () => null },
       })
       await act(() => result.current.start('look'))
       rerender({ images: undefined })
@@ -719,23 +925,16 @@ describe('useStartSession', () => {
           created,
           { workspace: '/home/carol/core', permissionMode: 'accept-edits' },
         ],
-        [messages, { text: 'look again', images: [] }],
+        [
+          created,
+          {
+            workspace: '/home/carol/core',
+            permissionMode: 'accept-edits',
+            prompt: 'look again',
+          },
+        ],
       ])
       expect(onStarted).toHaveBeenCalledWith('m1', 'new-id')
-    })
-
-    it('starts another session once what it starts with changed', async () => {
-      const saveTo = vi
-        .fn<() => Promise<PwCodeImageRef[] | null>>()
-        .mockResolvedValueOnce(null)
-        .mockResolvedValue([ref(1)])
-      const { result, posts, rerender } = renderStart({
-        images: { count: 1, saveTo },
-      })
-      await act(() => result.current.start('look'))
-      rerender({ directory: '/home/carol/docs' })
-      await act(() => result.current.start('look'))
-      expect(posts().map(c => c.path)).toEqual([created, created, messages])
     })
   })
 })

@@ -257,7 +257,8 @@ showing a toast, wording an error. Types are exported beside each.
   starts in and the machine's bounds on its picker (`useStartPermissionMode`,
   a `PwCodeStartPermission`, `startingMode`), its model, allocation and
   Claude Code account (`useStartModel`), and the start itself with its first
-  prompt and images (`useStartSession`). The host passes in its saved
+  prompt and images, or a `/goal` or `/plan` typed first (`useStartSession`,
+  whose `blocked` says why a start was not tried). The host passes in its saved
   preferences and opens the session once it starts. `startControls`
   (`PwCodeStartControls`) says which controls are locked while it starts or
   until a machine is chosen, and whether the model picker reads the
@@ -685,6 +686,11 @@ change them.
 
 ### Breaking changes since 0.3.0
 
+- `useStartSession` takes `runSlashAction` and `useSessionMutations` from the
+  API as well, reads pw code's messages as the composer does, and returns
+  `blocked`, why a start was not tried, such as a `/goal` sent with images,
+  for the host to show where it shows `error`. A start that fails once its
+  session exists deletes that session, rather than keeping it for a retry.
 - `usePwCodeSubagent` takes `listed`, the subagent's switcher row
   (`switcherAgent`), and `usage`, its tokens as the session's feed last
   counted them, and no longer takes `name`: it names the subagent itself and

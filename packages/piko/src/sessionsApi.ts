@@ -249,11 +249,13 @@ function utf8ToBase64(text: string): string {
   return bytesToBase64(new TextEncoder().encode(text))
 }
 
-function sameSession(a: Session, b: Session): boolean {
+type SessionRef = Pick<Session, 'machineId' | 'id'>
+
+function sameSession(a: Session, b: SessionRef): boolean {
   return isSession(a, b.machineId, b.id)
 }
 
-function sessionPath(s: Session) {
+function sessionPath(s: SessionRef) {
   return { params: { path: { machine: s.machineId, id: s.id } } }
 }
 
@@ -660,7 +662,7 @@ export function sessionsApi(
    *  pin, a group and a restore show before the machine answers. */
   function useSessionMutations(): {
     /** Given the root of the worktree the session works in, removes that worktree too. */
-    deleteSession: (s: Session, removeWorktree?: string) => Promise<unknown>
+    deleteSession: (s: SessionRef, removeWorktree?: string) => Promise<unknown>
     renameSession: (s: Session, name: string) => Promise<unknown>
     archiveSession: (s: Session) => Promise<unknown>
     archiveAfterTurn: (
@@ -745,7 +747,7 @@ export function sessionsApi(
       [mutate]
     )
     const deleteSession = useCallback(
-      async (s: Session, removeWorktree?: string) => {
+      async (s: SessionRef, removeWorktree?: string) => {
         const { error } = await client.DELETE(
           '/api/code/machines/{machine}/sessions/{id}',
           removeWorktree

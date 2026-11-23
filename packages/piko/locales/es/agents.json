@@ -105,6 +105,7 @@
     "showHidden": "Mostrar directorios ocultos",
     "browseCancel": "Cancelar",
     "composerPlaceholder": "Describe una tarea o haz una pregunta",
+    "commandAlone": "{command} no puede llevar imágenes ni un chat a una sesión nueva. Quítalos, o inicia la sesión primero y ejecuta {command} en ella.",
     "choosePermission": "Elige lo que el agente puede hacer",
     "howTitle": "Las sesiones que abras aparecen aquí",
     "howLabel": "Cómo aparecen aquí las sesiones",
