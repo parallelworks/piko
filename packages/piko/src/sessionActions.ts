@@ -172,6 +172,16 @@ function sessionActionBlocked(
   return undefined
 }
 
+function forkBlocked(
+  session: Session,
+  machine: PwCodeMachine | undefined,
+  t: Translate
+): string | undefined {
+  return isMidTurn(session) && !machine?.forkMidTurn
+    ? t('sidebar.forkMidTurn')
+    : undefined
+}
+
 export function menuCommand(
   action: SessionMenuAction,
   label: string,
@@ -362,7 +372,9 @@ export function useSessionActions<R = unknown>({
         remove,
       ]
     }
-    const midTurn = isMidTurn(session) ? t('sidebar.forkMidTurn') : undefined
+    const midTurn = isMidTurn(session)
+      ? t('sidebar.leaveWorktreeMidTurn')
+      : undefined
     return [
       rename,
       menuCommand(
@@ -375,7 +387,7 @@ export function useSessionActions<R = unknown>({
         'fork',
         t('sidebar.fork'),
         () => fork(session),
-        disabledReason ?? midTurn
+        disabledReason ?? forkBlocked(session, machine, t)
       ),
       ...(worktree
         ? [

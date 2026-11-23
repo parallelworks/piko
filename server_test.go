@@ -159,9 +159,9 @@ func TestForkCopiesSubagentTranscripts(t *testing.T) {
 		t.Fatalf("fork's child transcript has %d message(s), want 1", len(msgs))
 	}
 
-	// The tree is copied wholesale, and os.CopyFS creates 0666/0777 before
-	// umask; a fork whose children land group- and world-readable would be the
-	// one place the store stops keeping conversations to their owner.
+	// The tree is copied wholesale; a fork whose children land group- and
+	// world-readable would be the one place the store stops keeping
+	// conversations to their owner.
 	dir, err := SessionDir()
 	if err != nil {
 		t.Fatal(err)
@@ -1476,22 +1476,173 @@ func TestRenameLiveSessionUpdatesHostedAgent(t *testing.T) {
 	}
 }
 
-// A turn writes the transcript message by message, so a copy taken mid-turn would be torn.
-func TestServerForkRefusesASessionMidTurn(t *testing.T) {
-	prev := quietWindowWait
-	quietWindowWait = 50 * time.Millisecond
-	t.Cleanup(func() { quietWindowWait = prev })
-	s, srv := newTestServer(t)
+// appendLinesAt writes entries to a session file as if written at at.
+func appendLinesAt(t *testing.T, session string, at time.Time, entries ...SessionMessage) {
+	t.Helper()
+	path, err := sessionFilePath(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		e.Timestamp = at
+		if err := appendJSONL(path, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func messageLine(role, text string) SessionMessage {
+	return SessionMessage{Type: "message", Message: &parallelworks.ChatMessage{Role: role, Content: text}}
+}
+
+// midTurnSession is a hosted session whose turn began at began.
+func midTurnSession(t *testing.T, s *appServer, began time.Time) *liveSession {
+	t.Helper()
 	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := ls.agent.saveHeader(); err != nil {
+		t.Fatal(err)
+	}
 	ls.mu.Lock()
-	ls.turnActive = true
+	ls.turnActive, ls.turnStartedAt = true, began
 	ls.mu.Unlock()
+	return ls
+}
 
-	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+ls.currentId()+"/fork", nil); status != http.StatusConflict {
-		t.Fatalf("fork mid-turn: status %d, body %s; want 409", status, body)
+// A fork mid-turn copies the session as it stood when the turn began, so it ends with the last reply: what the turn
+// wrote since, in the conversation, the reviewer's records, its subagents and its checkpoints, stays out, while the
+// copy takes the settings the session has now.
+func TestServerForkMidTurnEndsWithTheLastReply(t *testing.T) {
+	s, srv := newTestServer(t)
+	began := time.Now().Add(-time.Minute)
+	before, after := began.Add(-time.Second), began.Add(time.Second)
+	ls := midTurnSession(t, s, began)
+	id := ls.currentId()
+	retained := func(order int, text string) SessionMessage {
+		return SessionMessage{Type: "retained_context", Retained: &SessionRetained{Order: order, Text: text}}
+	}
+	appendLinesAt(t, id, before, messageLine("user", "first question"), retained(1, "first question"), messageLine("assistant", "first answer"))
+	appendLinesAt(t, id, after, messageLine("user", "second question"), retained(2, "second question"), messageLine("assistant", "half an answer"))
+	childHeader := func(child string) SessionMessage {
+		return SessionMessage{Type: "session", Session: &Session{Id: child, Model: "m", Workspace: "/w"}}
+	}
+	earlier, started := SubagentSessionId(id, "task-1"), SubagentSessionId(id, "task-2")
+	appendLinesAt(t, earlier, before, childHeader(earlier), messageLine("user", "child task"))
+	appendLinesAt(t, earlier, after, messageLine("assistant", "child work since the turn began"))
+	appendLinesAt(t, started, after, childHeader(started), messageLine("user", "a task the running turn started"))
+	earlierPath, err := sessionFilePath(earlier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	torn, err := os.OpenFile(earlierPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := torn.WriteString(`{"type":"message","message":{"role":"assi`); err != nil {
+		t.Fatal(err)
+	}
+	if err := torn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := newCheckpointStore(id, "").save([]sessionCheckpoint{{ID: "earlier", CreatedAt: before}, {ID: "running", CreatedAt: after}}); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := SessionDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scratch := ".index.json" + writeTempMarker + "123"
+	if err := os.WriteFile(filepath.Join(dir, id, "checkpoints", scratch), []byte(`[{"id":"half-writ`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.rename("renamed mid-turn"); err != nil {
+		t.Fatal(err)
+	}
+
+	status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/fork", nil)
+	if status != http.StatusOK {
+		t.Fatalf("fork mid-turn: status %d, body %s; want 200", status, body)
+	}
+	var forked serverapi.ForkResponse
+	if err := json.Unmarshal(body, &forked); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(forked.Output, "without the turn still running here") {
+		t.Errorf("fork line = %q, want it to say the running turn stays out", forked.Output)
+	}
+
+	header, msgs, _, err := LoadSession(forked.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var said []string
+	for _, m := range msgs {
+		said = append(said, contentText(m.Content))
+	}
+	if want := []string{"first question", "first answer"}; !slices.Equal(said, want) {
+		t.Errorf("fork's conversation = %q, want %q", said, want)
+	}
+	if header.Name != "renamed mid-turn (fork)" {
+		t.Errorf("fork's name = %q, want the one the session has now", header.Name)
+	}
+	if records, _, err := LoadRetained(forked.Id); err != nil || len(records) != 1 || records[0].Text != "first question" {
+		t.Errorf("fork's retained records = %+v (%v), want only the first question", records, err)
+	}
+	if got := ListSubagentSessionIds(forked.Id); !slices.Equal(got, []string{"task-1"}) {
+		t.Errorf("fork's subagents = %v, want only the one started before the turn", got)
+	}
+	_, childMsgs, _, err := LoadSession(SubagentSessionId(forked.Id, "task-1"))
+	if err != nil || len(childMsgs) != 1 {
+		t.Errorf("fork's subagent transcript holds %d message(s) (%v), want its task alone", len(childMsgs), err)
+	}
+	copied, err := sessionFilePath(SubagentSessionId(forked.Id, "task-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+		if !json.Valid([]byte(line)) {
+			t.Errorf("fork's subagent transcript kept a torn line %q, which its next write would run into", line)
+		}
+	}
+	if checkpoints, err := newCheckpointStore(forked.Id, "").load(); err != nil || len(checkpoints) != 1 || checkpoints[0].ID != "earlier" {
+		t.Errorf("fork's checkpoints = %+v (%v), want only the one from before the turn", checkpoints, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, forked.Id, "checkpoints", scratch)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("fork copied a scratch file the turn was still writing: %v", err)
+	}
+	if _, parent, _, err := LoadSession(id); err != nil || len(parent) != 4 {
+		t.Errorf("session's own conversation holds %d message(s) (%v) after the fork, want all 4", len(parent), err)
+	}
+}
+
+// A fork in the first turn would copy nothing, so it is refused, leaving no empty copy behind.
+func TestServerForkInTheFirstTurnHasNothingToCopy(t *testing.T) {
+	s, srv := newTestServer(t)
+	began := time.Now().Add(-time.Minute)
+	ls := midTurnSession(t, s, began)
+	appendLinesAt(t, ls.currentId(), began.Add(time.Second), messageLine("user", "first question"))
+
+	status, body := postJSON(t, srv.URL+"/v1/sessions/"+ls.currentId()+"/fork", nil)
+	if status != http.StatusConflict || !strings.Contains(string(body), "session_busy") {
+		t.Fatalf("fork in the first turn: status %d, body %s; want 409 session_busy", status, body)
+	}
+	dir, err := SessionDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transcripts := slices.DeleteFunc(entries, func(e fs.DirEntry) bool { return filepath.Ext(e.Name()) != ".jsonl" })
+	if len(transcripts) != 1 {
+		t.Errorf("session store holds %d transcripts after the refused fork, want the session's alone", len(transcripts))
 	}
 }
 

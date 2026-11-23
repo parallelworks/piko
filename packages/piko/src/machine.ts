@@ -20,6 +20,8 @@ export interface PwCodeMachine {
   sessionGroups?: boolean | undefined
   /** The daemon lists the machine's folders, for choosing where a session starts. */
   directories?: boolean | undefined
+  /** The daemon forks a session while a turn runs; an older one refuses. */
+  forkMidTurn?: boolean | undefined
   remoteStart?: boolean | undefined
   /** Where a session starts when the machine has no recent directory. */
   home?: string | undefined

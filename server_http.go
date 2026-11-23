@@ -38,8 +38,8 @@ import (
 // bytes on macOS (108 on Linux) and must include the terminating NUL.
 const maxUnixSocketPath = 103
 
-// quietWindowWait bounds how long clear and fork wait for an in-flight turn to settle
-// before reporting the session busy.
+// quietWindowWait bounds how long clear, and a fork with no turn running, wait for the
+// session to settle before reporting it busy.
 var quietWindowWait = 2 * time.Second
 
 // DaemonSocketPath returns the app-server's Unix socket path. Binding past the
@@ -332,6 +332,7 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		SessionWorktreeRemove:   true,
 		SessionWorktreeLeave:    true,
 		ArchiveAfterTurn:        true,
+		ForkMidTurn:             true,
 		SessionGroups:           true,
 		Directories:             true,
 		SubagentDismiss:         true,

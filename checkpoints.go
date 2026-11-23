@@ -575,3 +575,17 @@ func (s *checkpointStore) rewind(id string, mode serverapi.RewindMode, messages 
 	}
 	return messages, append([]SessionSkillActivation(nil), cp.Activations...), cp.Prompt, restored, nil
 }
+
+// keepCheckpointsBefore drops a session's checkpoints of turns begun at or after asOf, for a copy that ends before them.
+func keepCheckpointsBefore(sessionID string, asOf time.Time) error {
+	s := newCheckpointStore(sessionID, "")
+	checkpoints, err := s.load()
+	if err != nil {
+		return err
+	}
+	kept := slices.DeleteFunc(slices.Clone(checkpoints), func(cp sessionCheckpoint) bool { return !cp.CreatedAt.Before(asOf) })
+	if len(kept) == len(checkpoints) {
+		return nil
+	}
+	return s.save(kept)
+}

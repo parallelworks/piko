@@ -85,14 +85,36 @@ func TestForkWithNothingSaidStays(t *testing.T) {
 	}
 }
 
-// The copy is read from the transcript the turn is still writing.
-func TestForkMidTurnQueues(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits"}
+// The daemon copies the conversation up to the last reply, so the fork need not wait for the turn.
+func TestForkMidTurnRunsAtOnce(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", forkResult: ForkResult{Id: "20261008-fork"}}
 	m := beginTurn(t, sizedFS(t, NewFullscreenModel(forkConfig(t, stub)), 100, 30), "refactor the parser")
 
-	m = submitFS(t, m, "/fork write the changelog")
-	if len(stub.forks) != 0 || !slices.Equal(m.cur().queued, []string{"/fork write the changelog"}) {
-		t.Fatalf("forks %v, queued %v; want the fork to wait for the turn", stub.forks, m.cur().queued)
+	m = runFork(t, m, "/fork write the changelog")
+	if !slices.Equal(stub.forks, []string{"write the changelog"}) || len(m.cur().queued) != 0 {
+		t.Fatalf("forks %v, queued %v; want the fork to run while the turn does", stub.forks, m.cur().queued)
+	}
+	if !m.cur().turnInFlight() {
+		t.Error("forking ended the turn it ran beside")
+	}
+}
+
+// A `!` command or compaction holds main's turn slot, so the daemon would refuse the copy rather than wait for it.
+func TestForkQueuesBehindAShellCommandOrCompaction(t *testing.T) {
+	for name, hold := range map[string]func(s *agentSession){
+		"a ! command":  func(s *agentSession) { s.shell = &shellRun{command: "sleep 10"} },
+		"a compaction": func(s *agentSession) { s.compaction = &compactItem{} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub := &stubAgent{mode: "accept-edits", forkResult: ForkResult{Id: "20261008-fork"}}
+			m := forkFS(t, stub)
+			hold(m.cur())
+
+			m = submitFS(t, m, "/fork write the changelog")
+			if len(stub.forks) != 0 || !slices.Equal(m.cur().queued, []string{"/fork write the changelog"}) {
+				t.Fatalf("forks %v, queued %v; want the fork to wait its turn", stub.forks, m.cur().queued)
+			}
+		})
 	}
 }
 
@@ -110,31 +132,25 @@ func TestForkFromAChildWindowCopiesMain(t *testing.T) {
 	}
 }
 
-func TestForkFromAChildWindowWaitsForMain(t *testing.T) {
-	root := &stubAgent{mode: "accept-edits"}
-	m, _ := childWindowFS(t, forkConfig(t, root), func(m FSModel) FSModel { return beginTurn(t, m, "refactor the parser") })
+func TestForkFromAChildWindowWhileMainWorks(t *testing.T) {
+	root := &stubAgent{mode: "accept-edits", forkResult: ForkResult{Id: "20261008-fork"}}
+	m, child := childWindowFS(t, forkConfig(t, root), func(m FSModel) FSModel { return beginTurn(t, m, "refactor the parser") })
 
-	m = submitFS(t, m, "/fork write the changelog")
-	if len(root.forks) != 0 || m.host.owner() != nil {
-		t.Fatalf("/fork copied main mid-turn: forks %v, owner %T", root.forks, m.host.owner())
-	}
-	if !transcriptHas(m.cur().items, "main is still working") {
-		t.Error("the transcript does not say main is still working")
+	runFork(t, m, "/fork write the changelog")
+	if len(root.forks) != 1 || len(child.forks) != 0 {
+		t.Fatalf("main forks %v, child forks %v; want main copied while it works", root.forks, child.forks)
 	}
 }
 
-// The copy walks the children's transcripts too, which a running task is still writing.
-func TestForkWaitsForARunningSubagent(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
+// The daemon copies a working subagent as far as it had got, so the fork need not wait for it.
+func TestForkWhileASubagentWorks(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", forkResult: ForkResult{Id: "20261008-fork"}, subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
 	m := forkFS(t, stub)
 	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan", Background: true})
 
-	m = submitFS(t, next.(FSModel), "/fork write the changelog")
-	if len(stub.forks) != 0 || m.host.owner() != nil {
-		t.Fatalf("/fork copied a session whose subagent is working: forks %v, owner %T", stub.forks, m.host.owner())
-	}
-	if !transcriptHas(m.cur().items, "scan is still working") {
-		t.Error("the transcript does not say a subagent is still working")
+	runFork(t, next.(FSModel), "/fork write the changelog")
+	if !slices.Equal(stub.forks, []string{"write the changelog"}) {
+		t.Fatalf("forks = %v, want the fork to run while the subagent works", stub.forks)
 	}
 }
 

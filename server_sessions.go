@@ -22,7 +22,7 @@ import (
 // fork runs /fork for every client; a copy whose prompt is refused is kept, and Output says why.
 func (s *appServer) fork(ctx context.Context, id string, req serverapi.ForkRequest, remote bool) (serverapi.ForkResponse, error) {
 	req.Prompt = strings.TrimSpace(req.Prompt)
-	copied, err := s.copySession(id, req.Prompt)
+	copied, midTurn, err := s.copySession(id, req.Prompt)
 	if err != nil {
 		return serverapi.ForkResponse{}, err
 	}
@@ -39,8 +39,12 @@ func (s *appServer) fork(ctx context.Context, id string, req serverapi.ForkReque
 	// Announced once placed, so nothing opens the copy before it knows where it works.
 	s.lists.notify(copied.Id)
 	out := serverapi.ForkResponse{Id: copied.Id}
+	note := place.note()
+	if midTurn {
+		note += " The copy ends with the last reply, without the turn still running here."
+	}
 	if req.Prompt == "" {
-		out.Output = "⑂ Forked this conversation into a new session " + place.where() + "." + place.note()
+		out.Output = "⑂ Forked this conversation into a new session " + place.where() + "." + note
 		return out, nil
 	}
 	// The copy holds the parent's pastes under the same ids.
@@ -53,17 +57,18 @@ func (s *appServer) fork(ctx context.Context, id string, req serverapi.ForkReque
 	// The remote gate let this request through on the parent's id, and the copy
 	// carries the parent's remote control, so the copy may take the same origin's prompt.
 	if _, err := s.sendMessage(ctx, copied.Id, serverapi.MessageRequest{Text: req.Prompt, Pastes: pastes, TerminalEnv: req.TerminalEnv}, remote); err != nil {
-		out.Output = "⑂ Forked this conversation into a new session " + place.where() + "." + place.note() + " Your prompt could not be sent to the copy: " + mapSessionErr(err).Error()
+		out.Output = "⑂ Forked this conversation into a new session " + place.where() + "." + note + " Your prompt could not be sent to the copy: " + mapSessionErr(err).Error()
 		return out, nil
 	}
-	out.Output = fmt.Sprintf("⑂ Forked this conversation into %q, which is working on your prompt %s.", copied.Name, place.where()) + place.note()
+	out.Output = fmt.Sprintf("⑂ Forked this conversation into %q, which is working on your prompt %s.", copied.Name, place.where()) + note
 	return out, nil
 }
 
-// copySession copies session id once nothing is writing to it.
-func (s *appServer) copySession(id, prompt string) (*Session, error) {
+// copySession copies session id as it stood at one moment; midTurn reports that a turn was running, so the copy ends
+// with the reply before it.
+func (s *appServer) copySession(id, prompt string) (copied *Session, midTurn bool, err error) {
 	if err := checkSessionId(id); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	// Held like rename and delete: a delete or eviction finishing mid-fork
 	// would otherwise interleave with the multi-step copy, producing a fork
@@ -71,40 +76,39 @@ func (s *appServer) copySession(id, prompt string) (*Session, error) {
 	release := s.beginCreate(id)
 	defer release()
 	// A live holder elsewhere is still appending to the transcript and
-	// subagent tree the copy walks, so the fork would tear against it.
+	// subagent tree the copy walks, and its clock isn't this host's.
 	if err := requireNotLiveElsewhere(id); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	// A session hosted here can be mid-turn for the same reason. Waiting the
-	// agent out is only a sample — the turn slot frees before the next queued
-	// message starts, and a fresh message can land mid-copy — so beginFork
-	// takes the verdict under the session lock and holds new turns off (they
-	// queue) until the copy is done.
+	var asOf time.Time
 	if ls := s.get(id); ls != nil && ls.agent != nil {
-		switch err := ls.beginFork(); {
+		switch point, err := ls.beginFork(); {
 		case errors.Is(err, errSessionClosed):
 			// A closed session has no writers left, and the create claim keeps
 			// re-adoption out for the copy's duration. Its header is left as saved:
 			// a session dropped for a lost lease must never write again.
 		case errors.Is(err, ErrTurnBusy):
-			return nil, problems.SessionBusy.New("session is mid-turn; retry once it settles")
+			return nil, false, problems.SessionBusy.New("session is being compacted, cleared or forked; retry once it settles")
 		case err != nil:
-			return nil, err
+			return nil, false, err
 		default:
-			defer ls.endFork()
+			if point.claimed {
+				defer ls.endFork()
+			}
+			asOf, midTurn = point.at, point.midTurn
 			// The copy takes its settings from the header, which must not lag a
 			// /permissions or /rc since the last turn: a copy left at an older,
 			// lower mode is one a remote origin refused on the parent could drive.
 			if err := ls.agent.syncHeader(); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
 	}
-	copied, err := forkSavedSession(id, prompt)
-	if err != nil {
-		return nil, err
+	copied, err = forkSavedSessionAsOf(id, prompt, asOf)
+	if errors.Is(err, errNoReplyYet) {
+		return nil, false, problems.SessionBusy.New("the session's first turn is still running, so it has no reply to fork yet; retry once it ends").WithCause(err)
 	}
-	return copied, nil
+	return copied, midTurn, err
 }
 
 // forkPlace is where a copy of a session works: in worktree, one of its own, or in the session's checkout, for the
@@ -197,6 +201,14 @@ func followFork(copied *Session, root string) error {
 // forkSavedSession copies a session's surviving history into a fresh session
 // so the fork can diverge without touching the original transcript.
 func forkSavedSession(id, prompt string) (*Session, error) {
+	return forkSavedSessionAsOf(id, prompt, time.Time{})
+}
+
+// errNoReplyYet is a session copied as of its first turn's start, which holds nothing yet.
+var errNoReplyYet = errors.New("the session has no reply yet")
+
+// forkSavedSessionAsOf is forkSavedSession for the session as it stood at asOf, when set.
+func forkSavedSessionAsOf(id, prompt string, asOf time.Time) (*Session, error) {
 	if err := checkSessionId(id); err != nil {
 		return nil, err
 	}
@@ -205,7 +217,7 @@ func forkSavedSession(id, prompt string) (*Session, error) {
 	} else if !exists {
 		return nil, errSessionNotFound
 	}
-	session, messages, activations, err := LoadSession(id)
+	session, messages, activations, err := loadSessionAsOf(id, asOf)
 	if err != nil {
 		// A transcript that vanished since the existence check is a gone
 		// session, not a store failure answering 500.
@@ -213,6 +225,11 @@ func forkSavedSession(id, prompt string) (*Session, error) {
 			return nil, errSessionNotFound
 		}
 		return nil, err
+	}
+	if len(messages) == 0 && !asOf.IsZero() {
+		if _, all, _, err := LoadSession(id); err == nil && len(all) > 0 {
+			return nil, errNoReplyYet
+		}
 	}
 
 	messages = mergeDisplayHistory(messages, session.displayHistory, 0)
@@ -276,7 +293,7 @@ func forkSavedSession(id, prompt string) (*Session, error) {
 	// lives under its parent's directory. Without them the fork revives no
 	// children, so a later spawn re-mints an id the conversation already refers
 	// to and a task_id follow-up resolves to an unrelated child.
-	if err := copySubagentTranscripts(id, fork.Id); err != nil {
+	if err := copySessionTree(id, fork.Id, asOf); err != nil {
 		discardForkedSession(fork.Id)
 		return nil, err
 	}
@@ -288,7 +305,7 @@ func forkSavedSession(id, prompt string) (*Session, error) {
 		appendSkillActivation(fork.Id, act)
 	}
 	// Without them a resumed fork rebuilds from what compaction left and loses what the user said before it.
-	if records, found, err := LoadRetained(id); err == nil && found {
+	if records, found, err := loadRetainedAsOf(id, asOf); err == nil && found {
 		if err := AppendRetained(fork.Id, append([]SessionRetained{{Reset: true}}, records...)...); err != nil {
 			discardForkedSession(fork.Id)
 			return nil, err
@@ -355,9 +372,9 @@ func forkName(title, prompt string) string {
 	return name
 }
 
-// copySubagentTranscripts duplicates a session's subagent transcript tree onto
-// a fork; a session that spawned nothing has no tree and is not an error.
-func copySubagentTranscripts(from, to string) error {
+// copySessionTree duplicates the tree under a session's directory, its subagents' transcripts and its checkpoints, onto
+// a fork, as it stood at asOf when that is set; a session that spawned nothing has no tree and is not an error.
+func copySessionTree(from, to string, asOf time.Time) error {
 	dir, err := SessionDir()
 	if err != nil {
 		return err
@@ -369,9 +386,13 @@ func copySubagentTranscripts(from, to string) error {
 		}
 		return err
 	}
-	dst := filepath.Join(dir, to)
-	if err := os.CopyFS(dst, os.DirFS(src)); err != nil {
+	if err := copyPrivateTree(filepath.Join(dir, to), src); err != nil {
 		return err
+	}
+	if !asOf.IsZero() {
+		if err := cutSessionTree(to, asOf); err != nil {
+			return err
+		}
 	}
 	for _, taskID := range ListSubagentSessionIds(to) {
 		id := SubagentSessionId(to, taskID)
@@ -387,23 +408,66 @@ func copySubagentTranscripts(from, to string) error {
 			return err
 		}
 	}
-	// CopyFS creates 0666/0777 before umask, so the copies land group- and
-	// world-readable while every other writer in the store keeps transcripts
-	// 0600 under 0700 directories. A chmod that a network home rejects outright
-	// is not worth losing the fork over, as in appendJSONL.
-	_ = filepath.WalkDir(dst, func(path string, e fs.DirEntry, err error) error {
+	return nil
+}
+
+// copyPrivateTree copies src's directories and regular files to dst, kept 0700 and 0600 like the rest of the store. A
+// file gone before it is read, such as a temp file a running turn renamed into place, is left out, as is one still
+// being written.
+func copyPrivateTree(dst, src string) error {
+	return filepath.WalkDir(src, func(path string, e fs.DirEntry, err error) error {
 		if err != nil {
-			//nolint:nilerr // A directory that cannot be walked keeps its mode; the copy still stands.
+			if path != src && errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if e.IsDir() {
+			return os.MkdirAll(target, 0o700)
+		}
+		if !e.Type().IsRegular() || isWriteTempName(e.Name()) {
 			return nil
 		}
-		if e.IsDir() {
-			_ = os.Chmod(path, 0o700)
-		} else {
-			_ = os.Chmod(path, 0o600)
+		data, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
 		}
-		return nil
+		if err != nil {
+			return err
+		}
+		return writeNewFile(target, data)
 	})
-	return nil
+}
+
+// cutSessionTree leaves a fork's copied tree as the session's stood at asOf: each subagent's transcript cut there, one
+// started since then dropped, and the checkpoints of turns begun since then dropped.
+func cutSessionTree(forkId string, asOf time.Time) error {
+	for _, task := range ListSubagentSessionIds(forkId) {
+		path, err := sessionFilePath(SubagentSessionId(forkId, task))
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		kept, existed := linesBefore(data, asOf)
+		if !existed {
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.WriteFile(path, kept, 0o600); err != nil {
+			return err
+		}
+	}
+	return keepCheckpointsBefore(forkId, asOf)
 }
 
 // rebaseSubagentPastes points a fork's copied child transcripts at its own attachments.

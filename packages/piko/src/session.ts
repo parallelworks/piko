@@ -147,7 +147,7 @@ export function waitsOnUsageLimit(
   return s.status === 'running' && !!s.waitingForUsageLimit
 }
 
-/** A turn is in flight: there is work to stop, and the daemon refuses a fork. */
+/** A turn is in flight: there is work to stop, and the session can't leave its worktree. */
 export function isMidTurn(s: Pick<PwCodeSession, 'status'>): boolean {
   return s.status === 'running' || s.status === 'awaiting_approval'
 }

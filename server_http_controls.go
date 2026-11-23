@@ -382,6 +382,9 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 				return &commandOutput{Body: serverapi.CommandResponse{Output: "Nothing to fork yet. Send a message first."}}, nil
 			}
 			out, err := s.fork(ctx, input.Id, serverapi.ForkRequest{Prompt: input.Body.Args}, remote)
+			if errors.Is(err, errNoReplyYet) {
+				return &commandOutput{Body: serverapi.CommandResponse{Output: "Nothing to fork yet: the first turn is still running. Fork once it ends."}}, nil
+			}
 			if err != nil {
 				return nil, mapSessionErr(err)
 			}

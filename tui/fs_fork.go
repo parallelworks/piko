@@ -13,15 +13,9 @@ type forkedMsg struct {
 	err    error
 }
 
-// fork copies main's conversation into a new session while this window keeps working.
+// fork copies main's conversation into a new session while this window keeps working; mid-turn, the daemon's copy ends
+// with the last reply.
 func (m FSModel) fork(prompt string) (tea.Model, tea.Cmd) {
-	// The copy is taken from the saved transcripts, main's and its children's,
-	// which a running turn or task is still writing.
-	if i := slices.IndexFunc(m.sessions, (*agentSession).turnInFlight); i >= 0 {
-		m.addNotice(stillWorking(m.sessions[i]), dimStyle)
-		m.rebuild()
-		return m, nil
-	}
 	if !m.hasConversation() {
 		m.addNotice("Nothing to fork yet. Send a message first.", dimStyle)
 		m.rebuild()

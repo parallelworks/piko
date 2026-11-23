@@ -56,6 +56,7 @@
     "pinned": "Fijada",
     "fork": "Bifurcar",
     "forkMidTurn": "Disponible cuando termine el turno",
+    "leaveWorktreeMidTurn": "Disponible cuando termine el turno",
     "leaveWorktree": "Salir del worktree",
     "leaveWorktreeTitle": "¿Salir del worktree?",
     "leaveWorktreeBody": "La sesión vuelve a trabajar en {workspace}. Su conversación queda como está.",

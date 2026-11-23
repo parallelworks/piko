@@ -354,10 +354,12 @@ type liveSession struct {
 	// stance; clients print the notice from it.
 	untrustedDefs bool
 
-	mu                   sync.Mutex
-	turnCancel           context.CancelCauseFunc
-	turnActive           bool
-	turnStartedAt        time.Time
+	mu            sync.Mutex
+	turnCancel    context.CancelCauseFunc
+	turnActive    bool
+	turnStartedAt time.Time
+	// turnEnded is set once the running turn's last event is out, while finishTurn has yet to free the slot.
+	turnEnded            bool
 	waitingForUsageLimit bool
 	usageLimitResumeAt   *time.Time
 	timing               turnTiming
@@ -1847,12 +1849,44 @@ func (ls *liveSession) claimQuietWindow() error {
 	}
 }
 
-// beginFork claims the quiet window once main and every child settle, since the copy reads the children's transcripts too.
-func (ls *liveSession) beginFork() error {
-	if !ls.agent.WaitTurnsSettled(quietWindowWait) {
-		return ErrTurnBusy
+// forkPoint is the moment a copy of a session is taken as of.
+type forkPoint struct {
+	at time.Time
+	// claimed holds the quiet window until endFork; midTurn leaves out the turn still running.
+	claimed, midTurn bool
+}
+
+// beginFork picks the moment a copy of the session is taken as of: while a turn runs, the moment it began, so the copy
+// ends with the reply before it; otherwise now, claiming the quiet window until endFork. A subagent still working is
+// copied as far as it had got then, so neither waits for one.
+func (ls *liveSession) beginFork() (forkPoint, error) {
+	if p, ok := ls.turnForkPoint(); ok {
+		return p, nil
 	}
-	return ls.claimQuietWindow()
+	err := ls.claimQuietWindow()
+	if err == nil {
+		return forkPoint{at: time.Now(), claimed: true}, nil
+	}
+	// A queued message can start while the window is awaited.
+	if p, ok := ls.turnForkPoint(); ok && errors.Is(err, ErrTurnBusy) {
+		return p, nil
+	}
+	return forkPoint{}, err
+}
+
+// turnForkPoint is the moment a copy is taken as of while a turn holds the slot: when it began, or now once its last
+// event is out, since a client that saw it end and forked expects the copy to hold it. An archive holding the slot
+// after its turn takes the quiet window's verdict instead.
+func (ls *liveSession) turnForkPoint() (forkPoint, bool) {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	switch {
+	case !ls.turnActive || ls.turnStartedAt.IsZero() || ls.archiving:
+		return forkPoint{}, false
+	case ls.turnEnded:
+		return forkPoint{at: time.Now()}, true
+	}
+	return forkPoint{at: ls.turnStartedAt, midTurn: true}, true
 }
 
 func (ls *liveSession) exitIdleWorktree(ctx context.Context, id string, req serverapi.ExitWorktreeRequest) (worktreeExit, error) {
@@ -1965,7 +1999,7 @@ func (ls *liveSession) startTurnLocked(p turnPrompt) {
 	ls.lastRemote = p.remote
 	turnCtx, cancel := context.WithCancelCause(ls.ctx)
 	ls.turnCancel = cancel
-	ls.turnActive = true
+	ls.turnActive, ls.turnEnded = true, false
 	ls.turnStartedAt = time.Now()
 	ls.waitingForUsageLimit, ls.usageLimitResumeAt = false, nil
 	ls.timing.begin(ls.turnStartedAt, ls.agent.pendingBackgroundAgents(), p.wake)
@@ -2215,6 +2249,11 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 		if m.Type == "error" && m.ID == "" && !m.Interrupted {
 			ls.mu.Lock()
 			ls.lastError = m.Content
+			ls.mu.Unlock()
+		}
+		if (m.Type == "done" || m.Type == "error") && m.ID == "" {
+			ls.mu.Lock()
+			ls.turnEnded = true
 			ls.mu.Unlock()
 		}
 		if m.Type == "chunk" {

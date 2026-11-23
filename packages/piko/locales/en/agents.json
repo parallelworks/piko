@@ -56,6 +56,7 @@
     "pinned": "Pinned",
     "fork": "Fork",
     "forkMidTurn": "Available once the turn ends",
+    "leaveWorktreeMidTurn": "Available once the turn ends",
     "leaveWorktree": "Leave worktree",
     "leaveWorktreeTitle": "Leave the worktree?",
     "leaveWorktreeBody": "The session goes back to working in {workspace}. Its conversation stays as it is.",

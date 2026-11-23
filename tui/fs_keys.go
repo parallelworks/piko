@@ -347,6 +347,7 @@ func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
 		// /goal is how the user stops a loop, so it must not queue behind that loop's turn.
 		// /remote-control only flips a session-wide switch, so it need not wait either.
 		// /approve answers a denial from the turn in flight, whose retry it is meant for.
+		// /fork copies the conversation up to the last reply, which the turn no longer changes.
 		if cmdName, cmdArgs, ok := serverapi.SplitSlashInvocation(text); ok {
 			cmdName = m.composer.canonicalCommand(cmdName)
 			switch cmdName {
@@ -356,6 +357,11 @@ func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
 				return m.handleGoalCommand(cmdArgs)
 			case "remote-control":
 				return m.handleRemoteCommand(cmdArgs)
+			case "fork":
+				// A `!` command or compaction holds main's turn slot, which the daemon's copy still waits for.
+				if root := m.sessions[0]; root.shell == nil && root.compaction == nil {
+					return m.fork(cmdArgs)
+				}
 			}
 			// /rewind replaces the conversation, so it waits for the turn.
 			if model, cmd, ok := m.openOverlay(cmdName, cmdArgs); ok {

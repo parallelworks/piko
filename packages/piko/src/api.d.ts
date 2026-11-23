@@ -631,7 +631,7 @@ export interface paths {
          * Copy a pw code session
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
-         *     Copies the session and its subagent transcripts into a new one on the same machine, leaving the original untouched. Refused while the session is mid-turn, and while another host holds it live.
+         *     Copies the session and its subagent transcripts into a new one on the same machine, leaving the original untouched. While a turn runs, the copy ends with the reply before it, and a machine whose pw predates forkMidTurn refuses it. Refused while another host holds the session live.
          */
         post: operations["fork-agent-session"];
         delete?: never;
@@ -1473,6 +1473,8 @@ export interface components {
             /** @description The daemon lists the machine's folders, for choosing where a session starts. */
             directories?: boolean;
             error?: string;
+            /** @description The daemon can fork a session while a turn runs, copying it up to its last reply. */
+            forkMidTurn?: boolean;
             /** @description Home directory of the daemon's user, when it answered, where a session starts on a machine with no recent directory. */
             home?: string;
             /** @description Hostname the daemon reported, when it answered. */

@@ -2506,6 +2506,73 @@ func TestForkSessionWithoutAPromptLeavesTheCopyIdle(t *testing.T) {
 	}
 }
 
+// A fork while a turn runs copies the conversation up to the last reply at once, and leaves the turn running.
+func TestForkMidTurnCopiesUpToTheLastReply(t *testing.T) {
+	release := make(chan struct{})
+	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		body, _ := io.ReadAll(r.Body)
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			return
+		}
+		if !bytes.Contains(body, []byte("second question")) {
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"first answer\"}}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-release:
+			fmt.Fprint(w, "data: [DONE]\n\n")
+		}
+	}))
+	t.Cleanup(modelSrv.Close)
+	rig := newClientTestRigWithModel(t, modelSrv.URL)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	if err := runner.RenameSavedSession(id, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	drainTurn(t, runner.RunTurnStreaming(t.Context(), "first question", nil))
+	lastReply := savedMessages(t, id)
+	var once sync.Once
+	finish := func() { once.Do(func() { close(release) }) }
+	// Ahead of the daemon's shutdown, which would wait out a model call still parked here.
+	t.Cleanup(finish)
+
+	turn := runner.RunTurnStreaming(t.Context(), "second question", nil)
+	deadline := time.After(15 * time.Second)
+	for streaming := false; !streaming; {
+		select {
+		case evt, ok := <-turn:
+			if !ok {
+				t.Fatal("the second turn ended before the fork")
+			}
+			ev, _ := evt.(wireEvent)
+			streaming = ev.ev.Type == "chunk"
+		case <-deadline:
+			t.Fatal("the second turn never streamed")
+		}
+	}
+
+	res, err := runner.ForkSession("", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Output, "without the turn still running here") {
+		t.Errorf("output = %q, want it to say the running turn stays out", res.Output)
+	}
+	if got := savedMessages(t, res.Id); !slices.Equal(got, lastReply) {
+		t.Errorf("the copy holds %q, want the conversation up to the last reply, %q", got, lastReply)
+	}
+	finish()
+	if _, done := drainTurn(t, turn); done == nil {
+		t.Fatal("the turn the fork left running did not finish")
+	}
+}
+
 // A session dropped for a lost lease may already be another holder's, so the
 // fork copies its header as saved rather than writing it first.
 func TestForkLeavesAClosedSessionsHeaderAlone(t *testing.T) {

@@ -230,11 +230,16 @@ func AppendInstructions(sessionId string, snapshots ...SessionInstructions) erro
 
 // LoadRetained replays a session's retained records since its last reset; found is false for a transcript that never wrote one.
 func LoadRetained(sessionId string) (records []SessionRetained, found bool, err error) {
+	return loadRetainedAsOf(sessionId, time.Time{})
+}
+
+// loadRetainedAsOf is LoadRetained for the session as it stood at asOf, when set.
+func loadRetainedAsOf(sessionId string, asOf time.Time) (records []SessionRetained, found bool, err error) {
 	path, err := sessionFilePath(sessionId)
 	if err != nil {
 		return nil, false, err
 	}
-	data, err := os.ReadFile(path)
+	data, err := readSessionFile(path, asOf)
 	if err != nil {
 		return nil, false, err
 	}
@@ -947,12 +952,17 @@ type compactedSpan struct {
 
 // readSessionEntries is loadSessionEntries that, given compacted, also fills it in.
 func readSessionEntries(sessionId string, compacted *compactionLog) (*Session, []SessionMessage, []SessionSkillActivation, bool, error) {
+	return readSessionEntriesAsOf(sessionId, compacted, time.Time{})
+}
+
+// readSessionEntriesAsOf is readSessionEntries for the session as it stood at asOf, when set.
+func readSessionEntriesAsOf(sessionId string, compacted *compactionLog, asOf time.Time) (*Session, []SessionMessage, []SessionSkillActivation, bool, error) {
 	path, err := sessionFilePath(sessionId)
 	if err != nil {
 		return nil, nil, nil, false, err
 	}
 
-	data, err := os.ReadFile(path)
+	data, err := readSessionFile(path, asOf)
 	if err != nil {
 		return nil, nil, nil, false, fmt.Errorf("read session file: %w", err)
 	}
@@ -1192,11 +1202,47 @@ func latestActivationsPerName(activations []SessionSkillActivation) []SessionSki
 
 // LoadSession reads all messages and skill activation records from a session file.
 func LoadSession(sessionId string) (*Session, []parallelworks.ChatMessage, []SessionSkillActivation, error) {
-	session, entries, activations, _, err := loadSessionEntries(sessionId)
+	return loadSessionAsOf(sessionId, time.Time{})
+}
+
+// loadSessionAsOf is LoadSession for the session as it stood at asOf, when set, under its current header.
+func loadSessionAsOf(sessionId string, asOf time.Time) (*Session, []parallelworks.ChatMessage, []SessionSkillActivation, error) {
+	session, entries, activations, _, err := readSessionEntriesAsOf(sessionId, nil, asOf)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	return session, entriesToMessages(entries), activations, nil
+}
+
+// readSessionFile reads a session file; with asOf set, only its headers and the lines written before asOf, so a
+// reader racing a writer also leaves out the line it hasn't finished.
+func readSessionFile(path string, asOf time.Time) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil || asOf.IsZero() {
+		return data, err
+	}
+	kept, _ := linesBefore(data, asOf)
+	return kept, nil
+}
+
+// linesBefore keeps a session file's headers, which hold its current settings, and the lines written before asOf;
+// existed reports whether any line was.
+func linesBefore(data []byte, asOf time.Time) (kept []byte, existed bool) {
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
+		var entry struct {
+			Type      string    `json:"type"`
+			Timestamp time.Time `json:"timestamp"`
+		}
+		if json.Unmarshal(line, &entry) != nil {
+			continue
+		}
+		before := entry.Timestamp.Before(asOf)
+		existed = existed || before
+		if before || entry.Type == "session" {
+			kept = append(append(kept, line...), '\n')
+		}
+	}
+	return kept, existed
 }
 
 // entriesToMessages restores the skill markers onto already-parsed entries and

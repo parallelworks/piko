@@ -138,10 +138,26 @@ describe('useSessionActions menu', () => {
     })
   })
 
-  it('offers stop mid-turn and says why fork waits', () => {
+  it('offers stop and fork mid-turn, and says why leaving the worktree waits', () => {
+    const { result } = setup({ machines: [machine({ forkMidTurn: true })] })
+    const items = result.current.menu(
+      session({ status: 'running' }),
+      undefined,
+      {
+        root: '/wt',
+        refresh: () => {},
+      }
+    )
+    expect(actionsOf(items)).toContain('stop')
+    expect(entry(items, 'fork').disabledReason).toBeUndefined()
+    expect(entry(items, 'leaveWorktree').disabledReason).toBe(
+      'Available once the turn ends'
+    )
+  })
+
+  it('says why fork waits mid-turn on a machine whose pw refuses it', () => {
     const { result } = setup()
     const items = result.current.menu(session({ status: 'running' }))
-    expect(actionsOf(items)).toContain('stop')
     expect(entry(items, 'fork').disabledReason).toBe(
       'Available once the turn ends'
     )
