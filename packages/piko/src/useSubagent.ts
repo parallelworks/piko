@@ -26,7 +26,7 @@ import {
   transcriptMessages,
   withdrawalOutcome,
 } from './useConversation'
-import { usePwCodeTranscript } from './useTranscript'
+import { canTakeBack, usePwCodeTranscript } from './useTranscript'
 import { modelLabel } from './models'
 import { sessionDraftKey, workingActivity } from './sessionScreen'
 import { pasteRefs } from './sessionsApi'
@@ -163,6 +163,9 @@ export function usePwCodeSubagent({
     canRemoveQueued,
     removeQueued: removeFromTranscript,
     takeBackPending,
+    handedBack,
+    handedBackShown,
+    dropShownHandedBack,
   } = usePwCodeTranscript({
     subagent: subId,
     detail,
@@ -190,7 +193,7 @@ export function usePwCodeSubagent({
     if (refusal) {
       setNotice(refusal)
     }
-    return taken.map(({ text, pastes }) => ({ text, pastes }))
+    return taken.map(({ text, pastes, shown }) => ({ text, pastes, shown }))
   }, [takeBackPending])
 
   const send = useCallback(
@@ -298,9 +301,20 @@ export function usePwCodeSubagent({
     removeQueued,
     /** The composer's `recall`: ↑ in it, or Edit under the queue, takes back what waits. */
     recall: {
-      available: messages.queued.some(m => canRemoveQueued(m.id)),
+      available: canTakeBack(handedBack, messages.queued, canRemoveQueued),
       take: takeBack,
     },
+    /** Grows as a turn gives back a message the model never read; the host
+     *  takes it into its composer then, as `recall` does on ↑. */
+    handedBack,
+    /** A message waiting to come back is one a failed turn left drawn where
+     *  it was sent: take back only into an empty composer
+     *  (`recall({ ifEmpty: true })` on the session view's handle), and call
+     *  `dropShownHandedBack` when nothing came back; the rest then comes back
+     *  as `handedBack` drops. */
+    handedBackShown,
+    /** Lets go of what failed turns gave back, which stays in the transcript and in the composer's history. */
+    dropShownHandedBack,
     showAuthor: messages.all.some(m => m.author),
     /** The subagent has yet to load for the first time. */
     loading: !data && !error,

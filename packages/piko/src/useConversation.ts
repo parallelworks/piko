@@ -384,6 +384,9 @@ export function usePwCodeConversation({
     canRemoveQueued,
     removeQueued: removeFromTranscript,
     takeBackPending,
+    handedBack,
+    handedBackShown,
+    dropShownHandedBack,
     cursor,
   } = usePwCodeTranscript({
     sessionId,
@@ -580,6 +583,12 @@ export function usePwCodeConversation({
     removeQueued,
     /** Takes back every message the machine still holds, with the first refusal. */
     takeBackPending,
+    /** Messages a turn failed or stopped on before the model read them, which go back to the composer. */
+    handedBack,
+    /** A message waiting to come back is one a failed turn left drawn where it was sent. */
+    handedBackShown,
+    /** Lets go of what failed turns gave back, which stays in the transcript. */
+    dropShownHandedBack,
     /** Whether a queued message goes into the running turn's next step or waits for its reply. */
     queueDelivery: (id: string): 'nextStep' | 'afterReply' =>
       steered.has(id) ? 'nextStep' : 'afterReply',

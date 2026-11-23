@@ -1063,7 +1063,7 @@ export function bashRunning(state: TranscriptState | null): boolean {
 
 /** Daemons before the interrupted flag close a stopped turn with the
  *  cancelled context's error. */
-function stoppedTurn(ev: PwCodeStreamEvent): boolean {
+export function stoppedTurn(ev: PwCodeStreamEvent): boolean {
   return !!ev.interrupted || /context canceled$/.test(ev.content ?? '')
 }
 

@@ -15,7 +15,7 @@ reader's language, with its own components.
 pnpm add @parallelworks/code @parallelworks/ui @parallelworks/problem react openapi-fetch swr use-intl
 ```
 
-`@parallelworks/ui` (0.136.0 or newer), `@parallelworks/problem`, `react`,
+`@parallelworks/ui` (0.148.0 or newer), `@parallelworks/problem`, `react`,
 `openapi-fetch`, `swr` and `use-intl` are peer dependencies. Only the ui
 package's two entries without a DOM are imported:
 `@parallelworks/ui/ai/headless`, for the message and part types, the reducers
@@ -80,6 +80,13 @@ showing a toast, wording an error. Types are exported beside each.
   `removeQueued`), or every one the machine still holds at once, each with
   its pastes and images, and the first refusal, since one the model read
   meanwhile stays sent (`takeBackPending`, each a `PwCodeTakenBack`).
+  A message this window sent comes back too when its turn fails or stops
+  before the model reads it, which leaves it out of the conversation:
+  `handedBack` counts what is waiting to come back, and `takeBackPending`
+  returns it first. One its turn failed on stays drawn where it was sent,
+  as the machine records it; one a stop gave back leaves the transcript.
+  Another window's message a stop gave back leaves the transcript too, as
+  the machine keeps nothing of it, but only its own window gets it back.
   The `typed` option of its `sendMessage` keeps what was typed when a command
   resolved it to other text, so it comes back as typed.
 - `approvalToPart` and `approvalAnswerBody`, between a session's approval
@@ -105,12 +112,27 @@ showing a toast, wording an error. Types are exported beside each.
   can come back, and `take` resolves to each message's text and pastes, in
   the order they would have reached the model (to none while another `take`
   runs), having put their images back
-  through the `images` option's `restore`. It has the shape of the `recall`
+  through the `images` option's `restore`. A message still drawn where it was
+  sent, as a failed turn leaves it, is marked `shown`, and its images wait
+  for `placed`, which the composer calls with the messages it put in its box
+  (from `@parallelworks/ui` 0.148.0): it may let that message go for what was
+  typed meanwhile. A host drawing its own composer calls `placed` too. It has
+  the shape of the `recall`
   that `@parallelworks/ui/ai`'s composer takes from 0.139.0. A host drawing
   its own composer stops a turn with `stopTurn`, as that composer's stop
   does: while anything can come back, the composer's own take-back runs
   first, then the turn stops, even when the take-back threw, which
-  `stopTurn` resolves to. Its command
+  `stopTurn` resolves to. Its `handedBack` grows as a turn gives back a
+  message the model never read: a host takes it into the composer then, such
+  as with `recall()` on the session view's handle, as the terminal puts it
+  back in its box. While `handedBackShown` says something waiting is still
+  drawn where it was sent, as a failed turn leaves it, it goes back only into
+  an empty composer (`recall({ ifEmpty: true })`, from `@parallelworks/ui`
+  0.147.0), and `dropShownHandedBack` lets it go when the composer held
+  something: it stays in the transcript and its history, as the terminal
+  refills only an empty line, and what a stop gave back then comes back as
+  `handedBack` drops. `recall`'s `take` marks such a message `shown`, so a
+  composer typed into while it comes back lets it go too. Its command
   outputs (`useCommandOutputs`) and sent prompts (`promptHistory`, per
   person) go with it.
 - `usePwCodeSessionScreen`, the screen around those two: the banner while
@@ -163,7 +185,8 @@ showing a toast, wording an error. Types are exported beside each.
   read's `error`), whether messages show their author (`showAuthor`), its
   activity line (`activity`), where a queued message goes
   (`queueDelivery`), taking one back (`canRemoveQueued`, `removeQueued`) or
-  all of them into the composer (`recall`, as the main composer's), its
+  all of them into the composer (`recall` and `handedBack`, as the main
+  composer's), its
   composer's draft key (`draftKey`), the `id` its `promptHistory` takes
   (`historyId`), and the model it runs on (`model`) and
   that model's name (`modelLabel`, from the `modelNames` option, the session
@@ -712,7 +735,9 @@ change them.
   `useComposerImages` returns it, so a host passing what that returns
   changes nothing; one passing its own `{ take, taking }` adds it.
 - Peer dependencies: `@parallelworks/problem` (`>=0.6.1 <1`) is new, and
-  `@parallelworks/ui` needs 0.136.0 or newer, up from 0.132.0.
+  `@parallelworks/ui` needs 0.148.0 or newer, up from 0.132.0, so its
+  composer calls `recall.placed`. A host drawing its own composer calls
+  `placed` too, or a failed message it takes back comes without its images.
 - The host's API types must include eight more routes, which
   `createPwCodeApi` now calls: `/api/allocations`, `/api/openai/v1/models`,
   `/api/previews`, `/api/user/preferences`,

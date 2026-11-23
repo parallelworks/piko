@@ -276,6 +276,45 @@ describe('usePwCodeComposer sending what was typed', () => {
     expect(composer(open).recall.available).toBe(false)
   })
 
+  it("holds a failed message's images until the composer says it took the message", async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${messages}`] = { body: { turnId: 't1' } }
+    host.state.routes['POST /api/code/machines/m1/sessions/s1/images'] = {
+      body: { path: '/cache/s1/image-1.png' },
+    }
+    const open = await opened(openSession(host))
+    act(() => open.hook.result.current.images.add([png()]))
+    await waitFor(() =>
+      expect(open.hook.result.current.images.images[0]?.saved).toBe(true)
+    )
+    expect(await send(open, 'compare these')).toBe(true)
+    frames(
+      {
+        seq: 1,
+        type: 'user_message',
+        content: 'compare these [Image #1]',
+        turnId: 't1',
+      },
+      { seq: 2, type: 'error', content: 'the allocation ran out', turnId: 't1' }
+    )
+    await waitFor(() => expect(composer(open).handedBackShown).toBe(true))
+
+    let taken: { text: string; shown?: boolean | undefined }[] = []
+    await act(async () => {
+      taken = await composer(open).recall.take()
+    })
+    expect(taken).toMatchObject([{ text: 'compare these', shown: true }])
+    // Typed into meanwhile, the box can still let the message go.
+    expect(open.hook.result.current.images.images).toEqual([])
+
+    act(() => composer(open).recall.placed([]))
+    expect(open.hook.result.current.images.images).toEqual([])
+    act(() => composer(open).recall.placed(taken))
+    expect(open.hook.result.current.images.images).toMatchObject([
+      { placeholder: '[Image #1]', saved: true },
+    ])
+  })
+
   it('takes back a /plan sent mid-turn as it was typed, so it runs as its own turn again', async () => {
     const host = hostApi()
     host.state.routes['POST /api/code/machines/m1/sessions/s1/plan'] = {

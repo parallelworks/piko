@@ -13,6 +13,7 @@ import {
   turnRunning,
 } from './transcript'
 import type { PwCodeConversation } from './useConversation'
+import { canTakeBack, type PwCodeTakenBack } from './useTranscript'
 import {
   type PwCodeSavedImage,
   type PwCodeTakenImages,
@@ -184,6 +185,9 @@ export function usePwCodeComposer({
     queued,
     canRemoveQueued,
     takeBackPending,
+    handedBack,
+    handedBackShown,
+    dropShownHandedBack,
   } = conversation
   const [shellRun, setShellRun] = useState<string | null>(null)
   const [runningCommands, setRunningCommands] = useState<
@@ -414,25 +418,36 @@ export function usePwCodeComposer({
   }, [showError, session, stopSession])
 
   const restoreImages = images?.restore
+  // The images of a message still drawn where it was sent, until the composer
+  // says it took the message: it can let it go for what was typed meanwhile.
+  const heldImages = useRef(new WeakMap<object, PwCodeSavedImage[]>())
   /** Takes back what waits into the composer, as ↑ does in the terminal; one the model read meanwhile stays sent. */
   const takeBack = useCallback(async () => {
     const { taken, refusal } = await takeBackPending()
     if (refusal) {
       warn(refusal)
     }
-    restoreImages?.(
-      taken.flatMap(({ images = [], previews = [] }) =>
-        images.flatMap((ref, i) => {
-          const preview = previews[i]
-          return preview ? [{ ref, preview }] : []
-        })
-      )
-    )
-    return taken.map(m => ({
-      text: withoutAppendedImages(m.text, m.images),
-      pastes: m.pastes,
-    }))
+    const back = taken.map(m => {
+      const message = {
+        text: withoutAppendedImages(m.text, m.images),
+        pastes: m.pastes,
+        shown: m.shown,
+      }
+      if (m.shown) {
+        heldImages.current.set(message, savedImages(m))
+      }
+      return message
+    })
+    restoreImages?.(taken.filter(m => !m.shown).flatMap(savedImages))
+    return back
   }, [restoreImages, takeBackPending, warn])
+  /** The composer's word on which taken messages went into its box: those
+   *  still drawn where they were sent get their images back only now. */
+  const placed = useCallback(
+    (messages: readonly object[]) =>
+      restoreImages?.(messages.flatMap(m => heldImages.current.get(m) ?? [])),
+    [restoreImages]
+  )
 
   const status = detail
     ? liveSessionStatus(detail.status, transcript, goal)
@@ -489,9 +504,21 @@ export function usePwCodeComposer({
     },
     /** The composer's `recall`: ↑ in it, or Edit under the queue, takes back what waits. */
     recall: {
-      available: queued.some(m => canRemoveQueued(m.id)),
+      available: canTakeBack(handedBack, queued, canRemoveQueued),
       take: takeBack,
+      placed,
     },
+    /** Grows as a turn gives back a message the model never read; the host
+     *  takes it into its composer then, as `recall` does on ↑. */
+    handedBack,
+    /** A message waiting to come back is one a failed turn left drawn where
+     *  it was sent: take back only into an empty composer
+     *  (`recall({ ifEmpty: true })` on the session view's handle), and call
+     *  `dropShownHandedBack` when nothing came back; the rest then comes back
+     *  as `handedBack` drops. */
+    handedBackShown,
+    /** Lets go of what failed turns gave back, which stays in the transcript and in the composer's history. */
+    dropShownHandedBack,
     /** Why nothing can be sent to the session at all, which a subagent's composer shows too. */
     sessionLock: unreachable || archived || liveElsewhere ? state : null,
     shellRun,
@@ -525,6 +552,16 @@ export function usePwCodeComposer({
 }
 
 export type PwCodeComposer = ReturnType<typeof usePwCodeComposer>
+
+function savedImages({
+  images = [],
+  previews = [],
+}: PwCodeTakenBack): PwCodeSavedImage[] {
+  return images.flatMap((ref, i) => {
+    const preview = previews[i]
+    return preview ? [{ ref, preview }] : []
+  })
+}
 
 /** Stops a composer's turn as `@parallelworks/ui/ai`'s session view does,
  *  for a host that draws its own composer: while what waits can come back

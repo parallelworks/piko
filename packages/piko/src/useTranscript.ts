@@ -12,6 +12,7 @@ import {
   pendingMessages,
   queueOwnMessage,
   resolveApprovalEverywhere,
+  stoppedTurn,
   type CompactionNotice,
   type GoalNotice,
   type ImageUrl,
@@ -49,6 +50,9 @@ export interface PwCodeTakenBack {
   pastes?: MessagePaste[] | undefined
   images?: PwCodeImageRef[] | undefined
   previews?: PwCodeImage[] | undefined
+  /** Still drawn where it was sent, as a failed turn leaves it: a composer
+   *  that filled meanwhile can let it go, as the terminal does. */
+  shown?: boolean | undefined
 }
 
 interface Unechoed {
@@ -69,6 +73,120 @@ interface Unechoed {
 // Bounds the frames kept for re-applying over a refetch; a turn's frames
 // between two snapshots stay far below it.
 const MAX_REPLAY_FRAMES = 5000
+
+/** A turn this window sent, until the model reads its prompt or the turn ends. */
+interface UnreadTurn {
+  /** The id its message is drawn under. */
+  localId: string
+  sent: Unechoed
+}
+
+/** What a turn left of the prompt it was sent: settled once the model read
+ *  it, or once it came back; failed or stopped when the turn ended first,
+ *  which leaves it out of the conversation. */
+type TurnOutcome = 'settled' | 'failed' | 'stopped'
+
+// A turn can end before the response that names it, so outcomes are kept for
+// turns not named yet; a window has only a few sends in flight.
+const MAX_TURN_OUTCOMES = 50
+
+function noteOutcome(
+  outcomes: Map<string, TurnOutcome>,
+  turnId: string,
+  outcome: TurnOutcome
+) {
+  if (outcomes.get(turnId) === 'settled') {
+    return
+  }
+  outcomes.delete(turnId)
+  outcomes.set(turnId, outcome)
+  const oldest = outcomes.keys().next().value
+  if (outcomes.size > MAX_TURN_OUTCOMES && oldest !== undefined) {
+    outcomes.delete(oldest)
+  }
+}
+
+/** What a frame says of its turn's prompt, given the turn as drawn before it.
+ *  As in the terminal, a turn that replied before it failed, as a skill does
+ *  before its prompt counts as read, gives nothing back. `readsReported` says
+ *  the machine sends prompt_read at all. */
+function turnOutcome(
+  ev: PwCodeStreamEvent,
+  before: TranscriptState,
+  readsReported: boolean
+): TurnOutcome | null {
+  switch (ev.type) {
+    case 'prompt_read':
+    case 'done':
+      return 'settled'
+    case 'error': {
+      const replied = !(before.streaming?.parts ?? []).every(
+        p => p.kind === 'notice' || p.kind === 'warning' || p.kind === 'error'
+      )
+      if (stoppedTurn(ev)) {
+        // A pw that predates prompt_read keeps a prompt its turn replied to.
+        return replied && !readsReported ? 'settled' : 'stopped'
+      }
+      return replied ? 'settled' : 'failed'
+    }
+    default:
+      return null
+  }
+}
+
+/** The message a stop closed the turn with, when it says only that: the
+ *  machine records no stop for a prompt it hands back. */
+function stopLineOf(
+  before: TranscriptState,
+  after: TranscriptState
+): string | undefined {
+  const closing = after.messages.at(-1)
+  const placed =
+    !!closing &&
+    closing.role === 'assistant' &&
+    !before.messages.some(m => m.id === closing.id)
+  return placed && (closing.parts ?? []).every(p => p.kind === 'notice')
+    ? closing.id
+    : undefined
+}
+
+/** Takes a prompt its turn left out of the conversation off the transcript,
+ *  with the stop line that closed it. */
+function withoutPrompt(
+  state: TranscriptState,
+  messageId: string,
+  stopLine: string | undefined
+): TranscriptState {
+  const dropped = dropMessage(state, messageId)
+  return stopLine ? dropMessage(dropped, stopLine) : dropped
+}
+
+/** The message a user_message from another window drew for the turn it opened. */
+function othersPrompt(
+  ev: PwCodeStreamEvent,
+  before: TranscriptState,
+  after: TranscriptState,
+  own: {
+    echoOf: string | undefined
+    turnIds: ReadonlySet<string>
+    texts: ReadonlySet<string>
+  }
+): string | undefined {
+  if (
+    ev.type !== 'user_message' ||
+    !ev.turnId ||
+    own.echoOf ||
+    own.turnIds.has(ev.turnId) ||
+    (!!ev.content && own.texts.has(ev.content))
+  ) {
+    return undefined
+  }
+  const placed = after.messages.at(-1)
+  return placed?.role === 'user' &&
+    !before.messages.some(m => m.id === placed.id)
+    ? placed.id
+    : undefined
+}
 
 function keepForSeed(frames: PwCodeStreamEvent[], ev: PwCodeStreamEvent) {
   frames.push(ev)
@@ -148,6 +266,16 @@ interface SendOptions {
   previews?: PwCodeImage[] | undefined
 }
 
+/** Whether a composer's ↑ has anything to take back: a message a turn gave
+ *  back, or one still waiting that the machine would give up. */
+export function canTakeBack(
+  handedBack: number,
+  queued: readonly { id: string }[],
+  canRemoveQueued: (id: string) => boolean
+): boolean {
+  return handedBack > 0 || queued.some(m => canRemoveQueued(m.id))
+}
+
 /** Holds the live transcript for one session. The host still owns the socket
  *  and the fetch: it feeds events to `onEvent` and posts through `send`. */
 export function usePwCodeTranscript({
@@ -210,11 +338,25 @@ export function usePwCodeTranscript({
   /** Resolves to the refusal, or null once the message is gone. */
   removeQueued: (id: string) => Promise<string | null>
   /** Takes back every pending message the machine still holds, with the first
-   *  refusal; one the model read meanwhile stays sent. */
+   *  refusal; one the model read meanwhile stays sent. What a turn gave back
+   *  comes first. */
   takeBackPending: () => Promise<{
     taken: PwCodeTakenBack[]
     refusal: string | null
   }>
+  /** Messages this window sent that a turn failed or stopped on before the
+   *  model read them, so the conversation left them out: as the terminal
+   *  does, they go back to the composer. `takeBackPending` returns them; the
+   *  host takes them into its composer as this grows. */
+  handedBack: number
+  /** A message waiting to come back is still drawn where it was sent, as a
+   *  failed turn leaves it: as the terminal refills only an empty line, it
+   *  goes back only into an empty composer. */
+  handedBackShown: boolean
+  /** Lets go of the messages still drawn where they were sent, for a
+   *  composer that held something: they stay in the transcript, and in its
+   *  history. A take running meanwhile collects them instead. */
+  dropShownHandedBack: () => void
   /** Where a reconnect resumes from: the last seq applied, read outside render. */
   cursor: () => number
 } {
@@ -239,6 +381,25 @@ export function usePwCodeTranscript({
   // feed asks for then would show the record beside the copy still shown.
   const heldRefetch = useRef(false)
   const appliedSinceSeed = useRef<PwCodeStreamEvent[]>([])
+  // This window's turns whose prompt the model has not read, by the turn the
+  // machine named, and how turns not named to this window yet ended.
+  const unreadTurns = useRef<Map<string, UnreadTurn>>(new Map())
+  const turnOutcomes = useRef<Map<string, TurnOutcome>>(new Map())
+  // Another window's unread turns, by the message they are drawn as: a stop leaves nothing of it on the machine.
+  const othersUnread = useRef<Map<string, string>>(new Map())
+  const readsReported = useRef(false)
+  // Counts gaps in the feed, so a send answered after one is not followed: the gap may hold its read.
+  const feedGaps = useRef(0)
+  const handedBackRef = useRef<PwCodeTakenBack[]>([])
+  const [handedBack, setHandedBack] = useState({ count: 0, shown: false })
+  const publishHandedBack = useCallback(() => {
+    const waiting = handedBackRef.current
+    setHandedBack({
+      count: waiting.length,
+      shown: waiting.some(m => m.shown),
+    })
+  }, [])
+  const takingBack = useRef(false)
   const sendRef = useRef(send)
   const steerRef = useRef(steer)
   const withdrawRef = useRef(withdraw)
@@ -339,8 +500,89 @@ export function usePwCodeTranscript({
     []
   )
 
+  /** Gives back a message its turn left out of the conversation. The machine
+   *  still shows one its turn failed on where it was sent, as the terminal
+   *  does; it keeps nothing of one a stop handed back, or never echoed. */
+  const handBack = useCallback(
+    (
+      turnId: string,
+      { localId, sent }: UnreadTurn,
+      outcome: TurnOutcome,
+      stopLine?: string
+    ) => {
+      noteOutcome(turnOutcomes.current, turnId, 'settled')
+      const { text, typed, pastes, images, previews } = sent
+      const shown =
+        outcome === 'failed' && (!!subagent || !unechoed.current.has(localId))
+      handedBackRef.current.push({
+        text: typed ?? text,
+        pastes,
+        images,
+        previews,
+        shown,
+      })
+      publishHandedBack()
+      if (!shown) {
+        unechoed.current.delete(localId)
+        apply(state => withoutPrompt(state, localId, stopLine))
+      }
+    },
+    [apply, subagent, publishHandedBack]
+  )
+
+  const dropShownHandedBack = useCallback(() => {
+    // A take running now reads what came back once its withdrawals end, and the composer that began it decides.
+    if (takingBack.current) {
+      return
+    }
+    handedBackRef.current = handedBackRef.current.filter(m => !m.shown)
+    publishHandedBack()
+  }, [publishHandedBack])
+
+  /** Follows a turn this window sent until the model reads its prompt, or
+   *  gives its message back at once when the turn already ended without. */
+  const trackUnread = useCallback(
+    (turnId: string, unread: UnreadTurn) => {
+      if (unread.sent.steered || unreadTurns.current.has(turnId)) {
+        return
+      }
+      const outcome = turnOutcomes.current.get(turnId)
+      if (outcome === 'settled') {
+        return
+      }
+      if (outcome) {
+        handBack(turnId, unread, outcome)
+        return
+      }
+      unreadTurns.current.set(turnId, unread)
+    },
+    [handBack]
+  )
+
+  const settleTurn = useCallback(
+    (turnId: string, outcome: TurnOutcome, stopLine?: string) => {
+      const unread = unreadTurns.current.get(turnId)
+      unreadTurns.current.delete(turnId)
+      const othersMessage = othersUnread.current.get(turnId)
+      othersUnread.current.delete(turnId)
+      if (unread && outcome !== 'settled') {
+        handBack(turnId, unread, outcome, stopLine)
+      } else {
+        noteOutcome(turnOutcomes.current, turnId, outcome)
+      }
+      // Its own window gets it back, as this one does its own.
+      if (othersMessage && outcome === 'stopped') {
+        apply(state => withoutPrompt(state, othersMessage, stopLine))
+      }
+    },
+    [apply, handBack]
+  )
+
   const onEvent = useCallback(
     (frame: PwCodeStreamEvent) => {
+      if (frame.type === 'prompt_read') {
+        readsReported.current = true
+      }
       const ev = subagent ? subagentFrame(frame, subagent) : frame
       if (ev === 'refetch') {
         onEffectRef.current({ type: 'refetch' })
@@ -377,6 +619,10 @@ export function usePwCodeTranscript({
       })
       if (ev.type === 'replay_truncated') {
         appliedSinceSeed.current = []
+        // The gap may hold the read, and a message given back that was read would be sent twice.
+        unreadTurns.current.clear()
+        othersUnread.current.clear()
+        feedGaps.current += 1
       } else if (state.cursor > current.cursor) {
         keepForSeed(appliedSinceSeed.current, ev)
         if (echoOf) {
@@ -385,6 +631,27 @@ export function usePwCodeTranscript({
         forgetSettled(unechoed.current, current, state)
       }
       apply(() => state)
+      const othersMessage = subagent
+        ? undefined
+        : othersPrompt(ev, current, state, {
+            echoOf,
+            turnIds: ownTurnIds.current,
+            texts: ownTexts.current,
+          })
+      if (ev.turnId && othersMessage) {
+        othersUnread.current.set(ev.turnId, othersMessage)
+      }
+      const outcome =
+        ev.turnId && state.cursor > current.cursor
+          ? turnOutcome(ev, current, readsReported.current)
+          : null
+      if (ev.turnId && outcome) {
+        settleTurn(
+          ev.turnId,
+          outcome,
+          outcome === 'stopped' ? stopLineOf(current, state) : undefined
+        )
+      }
       for (const effect of effects) {
         if (effect.type === 'refetch' && commands.current.size > 0) {
           heldRefetch.current = true
@@ -397,7 +664,7 @@ export function usePwCodeTranscript({
         onEffectRef.current({ type: 'refetch' })
       }
     },
-    [apply, sessionId, subagent]
+    [apply, sessionId, subagent, settleTurn]
   )
 
   /** True once the running turn took the text, or the refusal if it may have.
@@ -464,6 +731,7 @@ export function usePwCodeTranscript({
           ? queueOwnMessage
           : appendOwnMessage
       apply(state => append(state, text, localId, pastes, previews))
+      const gapsBefore = feedGaps.current
       const result = await sendRef.current(text, pastes, images)
       setSending(false)
       if ('error' in result) {
@@ -489,10 +757,16 @@ export function usePwCodeTranscript({
         if (pending) {
           pending.turnId = result.turnId
         }
+        if (feedGaps.current === gapsBefore) {
+          trackUnread(result.turnId, {
+            localId,
+            sent: pending ?? { text, typed, pastes, images, previews },
+          })
+        }
       }
       return null
     },
-    [apply, trySteer, subagent]
+    [apply, trySteer, subagent, trackUnread]
   )
 
   const resolveApproval = useCallback(
@@ -568,6 +842,7 @@ export function usePwCodeTranscript({
       unechoed.current.delete(id)
       if (sent.turnId) {
         ownTurnIds.current.delete(sent.turnId)
+        unreadTurns.current.delete(sent.turnId)
       }
       apply(state => dropMessage(state, id))
       return { sent }
@@ -583,7 +858,6 @@ export function usePwCodeTranscript({
     [withdrawMessage]
   )
 
-  const takingBack = useRef(false)
   /** Takes back every pending message the machine still holds, as ↑ does in the
    *  terminal: steered ones first, then turns of their own, each oldest first.
    *  One runs at a time: another meanwhile takes nothing. */
@@ -604,7 +878,13 @@ export function usePwCodeTranscript({
       for (const id of ids.toReversed()) {
         outcomes.unshift(await withdrawMessage(id))
       }
-      const taken: PwCodeTakenBack[] = []
+      // What a turn gave back, before this began or while it waited, is older than anything
+      // still waiting, and the machine holds none of it.
+      const taken = handedBackRef.current
+      handedBackRef.current = []
+      if (taken.length > 0) {
+        publishHandedBack()
+      }
       let refusal: string | null = null
       for (const outcome of outcomes) {
         if (outcome && 'sent' in outcome) {
@@ -618,7 +898,7 @@ export function usePwCodeTranscript({
     } finally {
       takingBack.current = false
     }
-  }, [withdrawMessage])
+  }, [withdrawMessage, publishHandedBack])
 
   const cursor = useCallback(() => transcriptRef.current?.cursor ?? 0, [])
 
@@ -633,6 +913,9 @@ export function usePwCodeTranscript({
     canRemoveQueued,
     removeQueued,
     takeBackPending,
+    handedBack: handedBack.count,
+    handedBackShown: handedBack.shown,
+    dropShownHandedBack,
     cursor,
   }
 }

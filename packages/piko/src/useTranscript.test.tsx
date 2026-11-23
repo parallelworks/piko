@@ -1076,6 +1076,452 @@ describe('usePwCodeTranscript taking back everything pending', () => {
   })
 })
 
+describe('usePwCodeTranscript giving back a message its turn left unread', () => {
+  const prompt = 'rerun the flaky checkout test'
+  const failure = 'The model provider rejected the request'
+
+  async function sent(turnId = 't1') {
+    const { hook } = setup(async () => ({ turnId }))
+    await act(async () => {
+      await hook.result.current.sendMessage(prompt)
+    })
+    return hook
+  }
+
+  type Hook = Awaited<ReturnType<typeof sent>>
+  const feed = (
+    hook: Hook,
+    ...events: Parameters<Hook['result']['current']['onEvent']>[0][]
+  ) =>
+    act(() => {
+      for (const ev of events) {
+        hook.result.current.onEvent(ev)
+      }
+    })
+  const takeBack = async (hook: Hook) => {
+    let taken: string[] = []
+    await act(async () => {
+      const { taken: back } = await hook.result.current.takeBackPending()
+      taken = back.map(m => m.text)
+    })
+    return taken
+  }
+  const shown = (hook: Hook) =>
+    hook.result.current.transcript?.messages.map(m =>
+      m.role === 'user' ? m.content : m.parts?.map(p => p.kind)
+    )
+
+  it('gives back one its turn failed on, leaving it where it was sent with the error', async () => {
+    const hook = await sent()
+    feed(
+      hook,
+      { seq: 1, type: 'user_message', content: prompt, turnId: 't1' },
+      { seq: 2, type: 'error', content: failure, turnId: 't1' }
+    )
+    expect(hook.result.current.handedBack).toBe(1)
+    expect(shown(hook)).toEqual([prompt, ['error']])
+    expect(await takeBack(hook)).toEqual([prompt])
+    expect(hook.result.current.handedBack).toBe(0)
+    expect(await takeBack(hook)).toEqual([])
+  })
+
+  it('says when only failures wait to come back, and lets them go, leaving them drawn', async () => {
+    const hook = await sent()
+    feed(
+      hook,
+      { seq: 1, type: 'user_message', content: prompt, turnId: 't1' },
+      { seq: 2, type: 'error', content: failure, turnId: 't1' }
+    )
+    expect(hook.result.current.handedBackShown).toBe(true)
+    act(() => hook.result.current.dropShownHandedBack())
+    expect(hook.result.current.handedBack).toBe(0)
+    expect(hook.result.current.handedBackShown).toBe(false)
+    expect(shown(hook)).toEqual([prompt, ['error']])
+    expect(await takeBack(hook)).toEqual([])
+  })
+
+  it('marks a failed one taken back as still shown, and a stopped one not', async () => {
+    let next = 1
+    const { hook } = setup(async () => ({ turnId: `t${next++}` }))
+    await act(async () => {
+      await hook.result.current.sendMessage(prompt)
+    })
+    feed(
+      hook,
+      { seq: 1, type: 'user_message', content: prompt, turnId: 't1' },
+      { seq: 2, type: 'error', content: failure, turnId: 't1' }
+    )
+    await act(async () => {
+      await hook.result.current.sendMessage('and then the docs')
+    })
+    feed(
+      hook,
+      {
+        seq: 3,
+        type: 'user_message',
+        content: 'and then the docs',
+        turnId: 't2',
+      },
+      {
+        seq: 4,
+        type: 'error',
+        content: 'context canceled',
+        turnId: 't2',
+        interrupted: true,
+      }
+    )
+    let taken: { text: string; shown?: boolean | undefined }[] = []
+    await act(async () => {
+      taken = (await hook.result.current.takeBackPending()).taken
+    })
+    expect(taken.map(m => [m.text, !!m.shown])).toEqual([
+      [prompt, true],
+      ['and then the docs', false],
+    ])
+  })
+
+  it('lets go only of failures, keeping a message a stop gave back', async () => {
+    let next = 1
+    const { hook } = setup(async () => ({ turnId: `t${next++}` }))
+    await act(async () => {
+      await hook.result.current.sendMessage(prompt)
+    })
+    feed(
+      hook,
+      { seq: 1, type: 'user_message', content: prompt, turnId: 't1' },
+      { seq: 2, type: 'error', content: failure, turnId: 't1' }
+    )
+    await act(async () => {
+      await hook.result.current.sendMessage('and then the docs')
+    })
+    feed(
+      hook,
+      {
+        seq: 3,
+        type: 'user_message',
+        content: 'and then the docs',
+        turnId: 't2',
+      },
+      {
+        seq: 4,
+        type: 'error',
+        content: 'context canceled',
+        turnId: 't2',
+        interrupted: true,
+      }
+    )
+    expect(hook.result.current.handedBack).toBe(2)
+    // One failure among them keeps them all out of a composer that holds something.
+    expect(hook.result.current.handedBackShown).toBe(true)
+    act(() => hook.result.current.dropShownHandedBack())
+    expect(hook.result.current.handedBack).toBe(1)
+    expect(hook.result.current.handedBackShown).toBe(false)
+    expect(await takeBack(hook)).toEqual(['and then the docs'])
+  })
+
+  it('gives back one a stop handed back, taking it and its stop out of the transcript', async () => {
+    const hook = await sent()
+    feed(
+      hook,
+      { seq: 1, type: 'user_message', content: prompt, turnId: 't1' },
+      {
+        seq: 2,
+        type: 'error',
+        content: 'context canceled',
+        turnId: 't1',
+        interrupted: true,
+      }
+    )
+    expect(hook.result.current.handedBack).toBe(1)
+    expect(shown(hook)).toEqual([])
+    expect(await takeBack(hook)).toEqual([prompt])
+  })
+
+  it.each([
+    ['failed', { content: failure }],
+    ['was stopped', { content: 'context canceled', interrupted: true }],
+  ])('keeps one the model read when its turn %s', async (_how, end) => {
+    const hook = await sent()
+    feed(
+      hook,
+      { seq: 1, type: 'user_message', content: prompt, turnId: 't1' },
+      { seq: 2, type: 'prompt_read', turnId: 't1' },
+      { seq: 3, type: 'error', turnId: 't1', ...end }
+    )
+    expect(hook.result.current.handedBack).toBe(0)
+    expect(shown(hook)?.[0]).toBe(prompt)
+    expect(await takeBack(hook)).toEqual([])
+  })
+
+  it('keeps one whose turn replied before it failed, as a skill does before its prompt counts as read', async () => {
+    const hook = await sent()
+    feed(
+      hook,
+      { seq: 1, type: 'user_message', content: prompt, turnId: 't1' },
+      { seq: 2, type: 'chunk', content: 'Running the skill', turnId: 't1' },
+      { seq: 3, type: 'error', content: failure, turnId: 't1' }
+    )
+    expect(hook.result.current.handedBack).toBe(0)
+  })
+
+  it('gives back one whose turn failed before the machine named it, with no echo to keep it drawn', async () => {
+    let accept: (result: PwCodeSendResult) => void = () => {}
+    const { hook } = setup(
+      () =>
+        new Promise(resolve => {
+          accept = resolve
+        })
+    )
+    let sending: Promise<string | null> | undefined
+    await act(async () => {
+      sending = hook.result.current.sendMessage(prompt)
+    })
+    feed(hook, {
+      seq: 1,
+      type: 'error',
+      content: 'paste 3 was deleted',
+      turnId: 't1',
+    })
+    expect(hook.result.current.handedBack).toBe(0)
+    await act(async () => {
+      accept({ turnId: 't1', queued: false })
+      await sending
+    })
+    expect(hook.result.current.handedBack).toBe(1)
+    expect(shown(hook)).toEqual([['error']])
+    expect(await takeBack(hook)).toEqual([prompt])
+  })
+
+  it('gives back nothing over a gap in the feed, which may hold the read', async () => {
+    const hook = await sent()
+    feed(
+      hook,
+      { seq: 1, type: 'user_message', content: prompt, turnId: 't1' },
+      { seq: 5, type: 'replay_truncated' },
+      { seq: 6, type: 'error', content: failure, turnId: 't1' }
+    )
+    expect(hook.result.current.handedBack).toBe(0)
+  })
+
+  it('gives back nothing of a turn another window sent', async () => {
+    const hook = await sent()
+    feed(
+      hook,
+      { seq: 1, type: 'user_message', content: prompt, turnId: 't1' },
+      { seq: 2, type: 'done', turnId: 't1' },
+      {
+        seq: 3,
+        type: 'user_message',
+        content: 'from the terminal',
+        turnId: 't2',
+      },
+      { seq: 4, type: 'error', content: failure, turnId: 't2' }
+    )
+    expect(hook.result.current.handedBack).toBe(0)
+  })
+
+  it('gives back what was handed back ahead of what still waits', async () => {
+    const effects: StreamEffect[] = []
+    let next = 1
+    const hook = renderHook(() =>
+      usePwCodeTranscript({
+        detail: idle,
+        send: async () => ({ turnId: `t${next++}`, queued: next > 2 }),
+        withdraw: async () => ({}),
+        onEffect: e => effects.push(e),
+      })
+    )
+    await act(async () => {
+      await hook.result.current.sendMessage(prompt, { steer: false })
+    })
+    feed(hook, { seq: 1, type: 'user_message', content: prompt, turnId: 't1' })
+    await act(async () => {
+      await hook.result.current.sendMessage('and then the docs', {
+        steer: false,
+      })
+    })
+    feed(hook, { seq: 2, type: 'error', content: failure, turnId: 't1' })
+    expect(await takeBack(hook)).toEqual([prompt, 'and then the docs'])
+  })
+
+  it('gives back one a turn handed back while a take-back waited, ahead of what it withdrew', async () => {
+    let withdrawn: (result: PwCodeWithdrawResult) => void = () => {}
+    let next = 1
+    const hook = renderHook(() =>
+      usePwCodeTranscript({
+        detail: idle,
+        send: async () => ({ turnId: `t${next++}`, queued: next > 2 }),
+        withdraw: () =>
+          new Promise(resolve => {
+            withdrawn = resolve
+          }),
+        onEffect: () => {},
+      })
+    )
+    await act(async () => {
+      await hook.result.current.sendMessage(prompt, { steer: false })
+    })
+    feed(hook, { seq: 1, type: 'user_message', content: prompt, turnId: 't1' })
+    await act(async () => {
+      await hook.result.current.sendMessage('and then the docs', {
+        steer: false,
+      })
+    })
+    let taking: Promise<{ taken: { text: string }[] }> | undefined
+    act(() => {
+      taking = hook.result.current.takeBackPending()
+    })
+    feed(hook, { seq: 2, type: 'error', content: failure, turnId: 't1' })
+    let taken: string[] = []
+    await act(async () => {
+      withdrawn({})
+      taken = (await taking)?.taken.map(m => m.text) ?? []
+    })
+    expect(taken).toEqual([prompt, 'and then the docs'])
+    expect(hook.result.current.handedBack).toBe(0)
+  })
+
+  it('leaves a failure to a take-back already running, though asked to let it go', async () => {
+    let withdrawn: (result: PwCodeWithdrawResult) => void = () => {}
+    let next = 1
+    const hook = renderHook(() =>
+      usePwCodeTranscript({
+        detail: idle,
+        send: async () => ({ turnId: `t${next++}`, queued: next > 2 }),
+        withdraw: () =>
+          new Promise(resolve => {
+            withdrawn = resolve
+          }),
+        onEffect: () => {},
+      })
+    )
+    await act(async () => {
+      await hook.result.current.sendMessage(prompt, { steer: false })
+    })
+    feed(hook, { seq: 1, type: 'user_message', content: prompt, turnId: 't1' })
+    await act(async () => {
+      await hook.result.current.sendMessage('and then the docs', {
+        steer: false,
+      })
+    })
+    let taking: Promise<{ taken: { text: string }[] }> | undefined
+    act(() => {
+      taking = hook.result.current.takeBackPending()
+    })
+    feed(hook, { seq: 2, type: 'error', content: failure, turnId: 't1' })
+    // As a composer whose take is busy answers a second one with nothing.
+    act(() => hook.result.current.dropShownHandedBack())
+    expect(hook.result.current.handedBack).toBe(1)
+    let taken: string[] = []
+    await act(async () => {
+      withdrawn({})
+      taken = (await taking)?.taken.map(m => m.text) ?? []
+    })
+    expect(taken).toEqual([prompt, 'and then the docs'])
+  })
+
+  it('keeps one its turn replied to when a stop ends it on a machine that never reports a read', async () => {
+    const hook = await sent()
+    feed(
+      hook,
+      { seq: 1, type: 'user_message', content: prompt, turnId: 't1' },
+      { seq: 2, type: 'chunk', content: 'Running the tests', turnId: 't1' },
+      {
+        seq: 3,
+        type: 'error',
+        content: 'context canceled',
+        turnId: 't1',
+        interrupted: true,
+      }
+    )
+    expect(hook.result.current.handedBack).toBe(0)
+    expect(shown(hook)?.[0]).toBe(prompt)
+  })
+
+  it('gives back a skill a stop ended before its read, on a machine that reports reads', async () => {
+    const hook = await sent('t2')
+    feed(
+      hook,
+      { seq: 1, type: 'prompt_read', turnId: 't1' },
+      { seq: 2, type: 'done', turnId: 't1' },
+      { seq: 3, type: 'user_message', content: prompt, turnId: 't2' },
+      { seq: 4, type: 'chunk', content: 'Running the skill', turnId: 't2' },
+      {
+        seq: 5,
+        type: 'error',
+        content: 'context canceled',
+        turnId: 't2',
+        interrupted: true,
+      }
+    )
+    expect(hook.result.current.handedBack).toBe(1)
+  })
+
+  it("takes another window's message and its stop out of the transcript when a stop hands it back there", async () => {
+    const hook = await sent()
+    const stop = (seq: number) => ({
+      seq,
+      type: 'error' as const,
+      content: 'context canceled',
+      turnId: 't2',
+      interrupted: true,
+    })
+    const theirs = {
+      seq: 3,
+      type: 'user_message' as const,
+      content: 'from the terminal',
+      turnId: 't2',
+    }
+    feed(
+      hook,
+      { seq: 1, type: 'user_message', content: prompt, turnId: 't1' },
+      { seq: 2, type: 'done', turnId: 't1' },
+      theirs,
+      stop(4)
+    )
+    expect(hook.result.current.handedBack).toBe(0)
+    expect(shown(hook)).toEqual([prompt])
+
+    const read = await sent()
+    feed(
+      read,
+      { seq: 1, type: 'user_message', content: prompt, turnId: 't1' },
+      { seq: 2, type: 'done', turnId: 't1' },
+      theirs,
+      { seq: 4, type: 'prompt_read', turnId: 't2' },
+      stop(5)
+    )
+    expect(shown(read)?.[1]).toBe('from the terminal')
+  })
+
+  it('follows no send the machine answers after a gap in the feed, which may hold its read', async () => {
+    let accept: (result: PwCodeSendResult) => void = () => {}
+    const { hook } = setup(
+      () =>
+        new Promise(resolve => {
+          accept = resolve
+        })
+    )
+    let sending: Promise<string | null> | undefined
+    await act(async () => {
+      sending = hook.result.current.sendMessage(prompt)
+    })
+    feed(hook, { seq: 5, type: 'replay_truncated' })
+    await act(async () => {
+      accept({ turnId: 't1', queued: false })
+      await sending
+    })
+    feed(hook, {
+      seq: 6,
+      type: 'error',
+      content: 'context canceled',
+      turnId: 't1',
+      interrupted: true,
+    })
+    expect(hook.result.current.handedBack).toBe(0)
+  })
+})
+
 describe('usePwCodeTranscript showing a subagent', () => {
   const child = (
     history: PwCodeHistoryItem[],
