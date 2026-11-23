@@ -20,6 +20,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/internal/logger"
 	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/spf13/cobra"
@@ -498,6 +499,8 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 }
 
 var errClaudeStepLimit = errors.New("Claude exceeded the PW agentic step limit")
+
+const claudeHookURLRefusedNotice = "Claude Code's allowedHttpHookUrls setting refused pw code's permission hook, so this turn ended. Send your message again; pw code checks tool calls through a command hook from now on."
 
 // errResumedLimitWait stands for the refusal behind a usage-limit wait another daemon handed over.
 var errResumedLimitWait = errors.New("Claude's usage limit is still reached")
@@ -1259,6 +1262,12 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 	exchangeUsage.finish(ctx, a, requestModel, cfg)
 	work.inflightIn, work.inflightOut = 0, 0
 	work.mu.Unlock()
+	if errors.Is(err, claudecode.ErrHookURLRefused) {
+		if a.logCtx != nil {
+			logger.Ctx(a.logCtx).Warn().Err(err).Msg("Claude Code refused pw code's HTTP permission hook; later turns use command hooks")
+		}
+		emit.notice("\n*" + claudeHookURLRefusedNotice + "*\n")
+	}
 	if resultErr, ok := errors.AsType[*claudecode.ResultError](err); finalizing && ok && resultErr.Subtype == "error_max_turns" && ctx.Err() == nil {
 		if err == resultErr { //nolint:errorlint // Preserve errors joined with a boundary failure.
 			err = nil

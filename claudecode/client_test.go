@@ -56,6 +56,29 @@ func TestClaudeSubprocess(t *testing.T) {
 	}
 	args = args[1:]
 	scenario := os.Getenv("PW_CLAUDE_TEST_SCENARIO")
+	if len(args) == 1 && args[0] == "--version" {
+		version := os.Getenv("PW_CLAUDE_TEST_VERSION")
+		if path := os.Getenv("PW_CLAUDE_TEST_VERSION_FILE"); path != "" {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				os.Exit(3)
+			}
+			version = string(data)
+		}
+		if log := os.Getenv("PW_CLAUDE_TEST_VERSION_LOG"); log != "" {
+			f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+			if err != nil {
+				os.Exit(3)
+			}
+			_, _ = f.WriteString("version\n")
+			_ = f.Close()
+		}
+		if version == "" {
+			os.Exit(1)
+		}
+		fmt.Println(version + " (Claude Code)")
+		os.Exit(0)
+	}
 	if len(args) > 0 && args[0] == "auth" {
 		if log := os.Getenv("PW_CLAUDE_TEST_AUTH_LOG"); log != "" {
 			f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
@@ -147,6 +170,12 @@ func TestClaudeSubprocess(t *testing.T) {
 		if err != nil || !strings.Contains(string(data), `"DISABLE_COMPACT":"1"`) {
 			os.Exit(22)
 		}
+		if log := os.Getenv("PW_CLAUDE_TEST_SETTINGS_LOG"); log != "" {
+			recorded, _ := json.Marshal(map[string]any{"settings": json.RawMessage(data), "NO_PROXY": os.Getenv("NO_PROXY"), "no_proxy": os.Getenv("no_proxy")})
+			if os.WriteFile(log, recorded, 0600) != nil {
+				os.Exit(23)
+			}
+		}
 		var mcpConfig struct {
 			MCPServers map[string]struct {
 				Timeout int `json:"timeout"`
@@ -169,12 +198,21 @@ func TestClaudeSubprocess(t *testing.T) {
 	if id == "" {
 		id = flag("--resume")
 	}
-	fmt.Printf("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":%q}\n", id)
+	version, _, _ := strings.Cut(os.Getenv("PW_CLAUDE_TEST_VERSION"), " ")
+	if reported, set := os.LookupEnv("PW_CLAUDE_TEST_INIT_VERSION"); set {
+		version = reported
+	}
+	fmt.Printf("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":%q,\"claude_code_version\":%q}\n", id, version)
 	if scenario == "cancel" {
 		ctx, cancel := signal.NotifyContext(t.Context(), os.Interrupt)
 		defer cancel()
 		<-ctx.Done()
 		os.Exit(0)
+	}
+	if scenario == "hook-url-refused" {
+		url := os.Getenv("PW_CODE_CLAUDE_HOOK_URL")
+		refusal, _ := json.Marshal("PreToolUse:Bash hook error: [" + url + "]: failed; blocking because onFailure is \"block\"\nHTTP hook blocked: " + url + " does not match any pattern in allowedHttpHookUrls")
+		fmt.Printf("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"refused\",\"is_error\":true,\"content\":%s}]}}\n", refusal)
 	}
 	if scenario == "malformed" {
 		fmt.Println("not json")

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -144,6 +145,7 @@ type Event struct {
 	Type            string  `json:"type"`
 	Subtype         string  `json:"subtype"`
 	SessionID       string  `json:"session_id"`
+	Version         string  `json:"claude_code_version"`
 	UUID            string  `json:"uuid"`
 	IsReplay        bool    `json:"isReplay"`
 	ParentToolUseID *string `json:"parent_tool_use_id"`
@@ -519,6 +521,7 @@ func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error
 		}
 	}
 
+	identity, overHTTP := httpHooks(ctx, cfg)
 	live, stdin := newLiveInput(cfg.SessionID, append(input, '\n'))
 	defer live.close()
 	host, err := newSessionPermissionHost(ctx, cfg.Authorize, cfg.SessionStarted, cfg.Boundary, live, cfg.MCPTools...)
@@ -532,19 +535,10 @@ func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error
 	}
 	defer os.RemoveAll(dir)
 	settingsPath := filepath.Join(dir, "settings.json")
-	hook := map[string]any{"type": "command", "command": cfg.HookCommand, "timeout": 86400}
+	endpoint := host.url + "/hook"
 	settings := runtimeSettings(cfg)
 	settings["disableAllHooks"] = false
-	settings["hooks"] = map[string]any{
-		"SessionStart":       []any{map[string]any{"hooks": []any{hook}}},
-		"PreToolUse":         []any{map[string]any{"hooks": []any{hook}}},
-		"PostToolUse":        []any{map[string]any{"hooks": []any{hook}}},
-		"PostToolUseFailure": []any{map[string]any{"hooks": []any{hook}}},
-	}
-	if cfg.Boundary != nil {
-		settings["hooks"].(map[string]any)["PostToolBatch"] = []any{map[string]any{"hooks": []any{hook}}}
-		settings["hooks"].(map[string]any)["Stop"] = []any{map[string]any{"hooks": []any{hook}}}
-	}
+	maps.Copy(settings, hookSettings(cfg, endpoint, host.token, overHTTP))
 	data, err := json.Marshal(settings)
 	if err != nil {
 		return err
@@ -599,12 +593,26 @@ func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error
 	for _, dir := range cfg.AddDirs {
 		args = append(args, "--add-dir", dir)
 	}
-	cfg.Env = append(environment(cfg), "PW_CODE_CLAUDE_HOOK_URL="+host.url+"/hook", "PW_CODE_CLAUDE_HOOK_TOKEN="+host.token, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "ENABLE_TOOL_SEARCH=false", "MCP_TOOL_TIMEOUT="+strconv.Itoa(toolCallTimeoutMs))
+	cfg.Env = bypassProxy(append(environment(cfg), "PW_CODE_CLAUDE_HOOK_URL="+endpoint, "PW_CODE_CLAUDE_HOOK_TOKEN="+host.token, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "ENABLE_TOOL_SEARCH=false", "MCP_TOOL_TIMEOUT="+strconv.Itoa(toolCallTimeoutMs)), "127.0.0.1")
 	err = streamCLI(host.ctx, cfg, args, stdin, live, func(event Event) error {
-		if event.Type == "system" && event.Subtype == "init" && !host.ready.Load() {
-			return errors.New("Claude Code did not activate the required permission hook")
+		if event.Type == "system" && event.Subtype == "init" {
+			if !host.ready.Load() {
+				return errors.New("Claude Code did not activate the required permission hook")
+			}
+			// Without onFailure, a hook that can't reach PW lets the tool run, so a Claude Code replaced since its check must not start.
+			if overHTTP && !supportsHTTPHooks(event.Version) {
+				forgetHookCheck(identity)
+				return fmt.Errorf("Claude Code reports version %q, not the one pw code checked before starting it; send the message again", event.Version)
+			}
 		}
-		return emit(event)
+		if err := emit(event); err != nil {
+			return err
+		}
+		if overHTTP && refusesHookURL(event, endpoint) {
+			refuseHTTPHooks(identity)
+			return ErrHookURLRefused
+		}
+		return nil
 	})
 	host.mu.Lock()
 	defer host.mu.Unlock()

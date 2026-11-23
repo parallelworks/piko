@@ -104,13 +104,12 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 			http.Error(w, "invalid hook input", http.StatusBadRequest)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
 		if input.Event == "SessionStart" {
 			if started != nil {
 				started(input.SessionID, input.TranscriptPath)
 			}
 			h.ready.Store(true)
-			_ = json.NewEncoder(w).Encode(map[string]any{})
+			writeHookResponse(w, map[string]any{})
 			return
 		}
 		if !h.ready.Load() {
@@ -152,7 +151,7 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 			if decision.Context != "" {
 				response["hookSpecificOutput"] = map[string]string{"hookEventName": input.Event, "additionalContext": decision.Context}
 			}
-			_ = json.NewEncoder(w).Encode(response)
+			writeHookResponse(w, response)
 			return
 		}
 		if input.Event == "PostToolUse" || input.Event == "PostToolUseFailure" {
@@ -172,7 +171,7 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 				default:
 				}
 			}
-			_ = json.NewEncoder(w).Encode(response)
+			writeHookResponse(w, response)
 			return
 		}
 		if input.Event != "PreToolUse" {
@@ -212,7 +211,7 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 		if decision.Stop {
 			response["continue"], response["stopReason"] = false, decision.Message
 		}
-		_ = json.NewEncoder(w).Encode(response)
+		writeHookResponse(w, response)
 	})
 	srv := mcp.NewServer(&mcp.Implementation{Name: "pw-code-permissions", Version: "1"}, nil)
 	for _, tool := range tools {
@@ -272,6 +271,17 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 	})}
 	go func() { _ = h.server.Serve(listener) }()
 	return h, nil
+}
+
+// writeHookResponse answers once the whole response encodes, since an empty 2xx leaves Claude Code without PW's decision.
+func writeHookResponse(w http.ResponseWriter, response any) {
+	data, err := json.Marshal(response)
+	if err != nil {
+		http.Error(w, "encode hook response", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(data)
 }
 
 func addBridgeTool(server *mcp.Server, tool *mcp.Tool, handler mcp.ToolHandler) (err error) {

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -264,4 +266,116 @@ func TestPostToolHookForwardsALargeToolResponse(t *testing.T) {
 	var result map[string]any
 	require.NoError(t, json.Unmarshal(output.Bytes(), &result))
 	require.Equal(t, false, result["continue"])
+}
+
+func postHook(t *testing.T, host *permissionHost, token string, body []byte) (int, []byte) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, host.url+"/hook", bytes.NewReader(body))
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Transport: &http.Transport{Proxy: nil}}).Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, data
+}
+
+func TestHookHostAnswersEveryFailureWithAnErrorStatus(t *testing.T) {
+	authorized := 0
+	host, err := newSessionPermissionHost(t.Context(), func(_ context.Context, request ToolRequest) (Decision, error) {
+		authorized++
+		switch request.ID {
+		case "unencodable":
+			return Decision{Behavior: "allow", UpdatedInput: json.RawMessage(`{"command":`), Context: "mode changed"}, nil
+		case "failed":
+			return Decision{}, errors.New("approval failed")
+		}
+		return Decision{Behavior: "ask"}, nil
+	}, nil, func(context.Context, BoundaryRequest) (Decision, error) { return Decision{}, nil }, nil)
+	require.NoError(t, err)
+	defer host.close()
+	for _, event := range []string{"PreToolUse", "PostToolUse", "PostToolUseFailure", "PostToolBatch", "Stop"} {
+		status, _ := postHook(t, host, host.token, []byte(`{"hook_event_name":"`+event+`","tool_name":"Bash","tool_use_id":"early","tool_input":{}}`))
+		require.Equal(t, http.StatusConflict, status, "%s before SessionStart", event)
+	}
+	require.Zero(t, authorized)
+	status, _ := postHook(t, host, host.token, []byte(`{"hook_event_name":"SessionStart"}`))
+	require.Equal(t, http.StatusOK, status)
+	for name, failure := range map[string]struct {
+		token, body string
+		status      int
+	}{
+		"wrong token":   {"wrong", `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"call","tool_input":{}}`, http.StatusUnauthorized},
+		"malformed":     {host.token, `{"hook_event_name":"PreToolUse",`, http.StatusBadRequest},
+		"unknown event": {host.token, `{"hook_event_name":"UserPromptSubmit","prompt":"hi"}`, http.StatusBadRequest},
+		"unencodable":   {host.token, `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"unencodable","tool_input":{"command":"true"}}`, http.StatusInternalServerError},
+	} {
+		status, body := postHook(t, host, failure.token, []byte(failure.body))
+		require.Equal(t, failure.status, status, "%s answered %s", name, body)
+	}
+	for _, id := range []string{"failed", "ask"} {
+		status, body := postHook(t, host, host.token, []byte(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"`+id+`","tool_input":{}}`))
+		require.Equal(t, http.StatusOK, status)
+		var decision struct {
+			Output struct {
+				Decision string `json:"permissionDecision"`
+			} `json:"hookSpecificOutput"`
+		}
+		require.NoError(t, json.Unmarshal(body, &decision))
+		require.Equal(t, "deny", decision.Output.Decision, id)
+	}
+}
+
+func TestHookHostTakesFullToolResponses(t *testing.T) {
+	image := []map[string]any{{"type": "image", "source": map[string]string{"type": "base64", "media_type": "image/png", "data": strings.Repeat("A", 32<<20)}}}
+	hook := func(event string, fields map[string]any) []byte {
+		body := map[string]any{"hook_event_name": event, "session_id": "session", "transcript_path": "/transcript.jsonl", "cwd": "/workspace", "permission_mode": "default"}
+		maps.Copy(body, fields)
+		data, err := json.Marshal(body)
+		require.NoError(t, err)
+		return data
+	}
+	for _, event := range []string{"PostToolUse", "PostToolBatch"} {
+		t.Run(event, func(t *testing.T) {
+			tool := Tool{Name: "Image", Parameters: map[string]any{"type": "object"}, Execute: func(context.Context, ToolRequest) (ToolResult, error) {
+				return ToolResult{EndTurn: true, EndReason: "stopped"}, nil
+			}}
+			var batch BoundaryRequest
+			var boundary func(context.Context, BoundaryRequest) (Decision, error)
+			if event == "PostToolBatch" {
+				boundary = func(_ context.Context, request BoundaryRequest) (Decision, error) {
+					batch = request
+					return Decision{}, nil
+				}
+			}
+			host, err := newSessionPermissionHost(t.Context(), func(_ context.Context, request ToolRequest) (Decision, error) {
+				return Decision{Behavior: "allow", UpdatedInput: request.Input}, nil
+			}, nil, boundary, nil, tool)
+			require.NoError(t, err)
+			defer host.close()
+			status, _ := postHook(t, host, host.token, hook("SessionStart", nil))
+			require.Equal(t, http.StatusOK, status)
+			status, _ = postHook(t, host, host.token, hook("PreToolUse", map[string]any{"tool_name": "mcp__pw__Image", "tool_use_id": "image", "tool_input": map[string]any{}}))
+			require.Equal(t, http.StatusOK, status)
+			_, err = host.executeTool(tool, "image", json.RawMessage(`{}`))
+			require.NoError(t, err)
+			call := map[string]any{"tool_name": "mcp__pw__Image", "tool_use_id": "image", "tool_input": map[string]any{}, "tool_response": image}
+			body := hook(event, call)
+			if event == "PostToolBatch" {
+				body = hook(event, map[string]any{"tool_calls": []map[string]any{call}})
+			}
+			status, response := postHook(t, host, host.token, body)
+			require.Equal(t, http.StatusOK, status, "%s", response)
+			if event == "PostToolBatch" {
+				require.Len(t, batch.Calls, 1)
+				require.Equal(t, ToolRequest{Name: "mcp__pw__Image", ID: "image", Input: json.RawMessage(`{}`)}, batch.Calls[0])
+				return
+			}
+			var result map[string]any
+			require.NoError(t, json.Unmarshal(response, &result))
+			require.Equal(t, false, result["continue"])
+		})
+	}
 }

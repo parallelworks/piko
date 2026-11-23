@@ -2,7 +2,6 @@
 package fakeclaude
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -35,6 +34,10 @@ type Call struct {
 func Main(ctx context.Context) {
 	args := os.Args[1:]
 	env := environ()
+	if len(args) == 1 && args[0] == "--version" {
+		fmt.Println(version(env) + " (Claude Code)")
+		os.Exit(0)
+	}
 	limitSummary := env[LimitSummaryEnv]
 	if limitSummary == "" {
 		fmt.Fprintln(os.Stderr, LimitSummaryEnv+" is not set")
@@ -241,12 +244,17 @@ func Main(ctx context.Context) {
 	}
 	_, _ = file.WriteString("fixture\n")
 	_ = file.Close()
+	hooks, err := newHookRunner(env, flag("--settings"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(28)
+	}
 	hook, _ := json.Marshal(map[string]any{"hook_event_name": "SessionStart", "session_id": id, "transcript_path": transcript})
-	if err := claudecode.ForwardHook(ctx, bytes.NewReader(hook), io.Discard); err != nil {
+	if _, err := hooks.run(ctx, "SessionStart", hook); err != nil {
 		os.Exit(2)
 	}
 
-	fmt.Printf("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":%q}\n", id)
+	fmt.Printf("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":%q,\"claude_code_version\":%q}\n", id, version(env))
 	if events := env["PW_CLAUDE_STREAM_EVENTS"]; events != "" && claim(env["PW_CLAUDE_STREAM_ONCE"]) {
 		var frames []json.RawMessage
 		if json.Unmarshal([]byte(events), &frames) != nil {
@@ -291,8 +299,8 @@ func Main(ctx context.Context) {
 			input := `{"command":"touch forbidden-finalizer-action"}`
 			fmt.Printf("{\"type\":\"assistant\",\"message\":{\"id\":\"final-%d\",\"content\":[{\"type\":\"tool_use\",\"id\":\"forbidden\",\"name\":\"mcp__pw__Bash\",\"input\":%s}]}}\n", os.Getpid(), input)
 			hook, _ := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "tool_use_id": "forbidden", "tool_name": "mcp__pw__Bash", "tool_input": json.RawMessage(input)})
-			var approval bytes.Buffer
-			if err := claudecode.ForwardHook(ctx, bytes.NewReader(hook), &approval); err != nil || !strings.Contains(approval.String(), `"permissionDecision":"deny"`) {
+			approval, err := hooks.run(ctx, "PreToolUse", hook)
+			if err != nil || !strings.Contains(string(approval), `"permissionDecision":"deny"`) {
 				os.Exit(24)
 			}
 			fmt.Println(`{"type":"result","subtype":"error_max_turns","is_error":true,"errors":["maximum turns reached"]}`)
@@ -302,7 +310,7 @@ func Main(ctx context.Context) {
 		os.Exit(1)
 	}
 	if calls := env["PW_CLAUDE_SHARED_CALLS"]; calls != "" && !finalizing && claim(env["PW_CLAUDE_SHARED_ONCE"]) {
-		stopped, err := runSharedTools(ctx, env, calls, streamed)
+		stopped, err := runSharedTools(ctx, env, hooks, calls, streamed)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(8)
@@ -332,11 +340,11 @@ func Main(ctx context.Context) {
 	fmt.Printf("{\"type\":\"assistant\",\"message\":{\"id\":\"answer-%d\",\"usage\":{\"input_tokens\":4,\"output_tokens\":2},\"content\":[{\"type\":\"text\",\"text\":%q}]}}\n", os.Getpid(), text)
 	fmt.Println(`{"type":"stream_event","event":{"type":"message_stop"}}`)
 	stop, _ := json.Marshal(map[string]string{"hook_event_name": "Stop", "last_assistant_message": text})
-	if err := claudecode.ForwardHook(ctx, bytes.NewReader(stop), io.Discard); err != nil {
+	if _, err := hooks.run(ctx, "Stop", stop); err != nil {
 		os.Exit(15)
 	}
 	if env["PW_CLAUDE_REPEAT_STOP"] == "1" {
-		if err := claudecode.ForwardHook(ctx, bytes.NewReader(stop), io.Discard); err != nil {
+		if _, err := hooks.run(ctx, "Stop", stop); err != nil {
 			os.Exit(19)
 		}
 	}
@@ -483,7 +491,7 @@ func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
-func runSharedTools(ctx context.Context, env map[string]string, encoded string, streamed <-chan json.RawMessage) (bool, error) {
+func runSharedTools(ctx context.Context, env map[string]string, hooks *hookRunner, encoded string, streamed <-chan json.RawMessage) (bool, error) {
 	var calls []Call
 	if err := json.Unmarshal([]byte(encoded), &calls); err != nil {
 		return false, err
@@ -540,6 +548,7 @@ func runSharedTools(ctx context.Context, env map[string]string, encoded string, 
 	if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "stream_event", "event": map[string]any{"type": "message_stop"}}); err != nil {
 		return false, err
 	}
+	var batch []map[string]any
 	for i, call := range calls {
 		id := blocks[i]["id"].(string)
 		name := claudecode.ToolName(call.Name)
@@ -548,25 +557,31 @@ func runSharedTools(ctx context.Context, env map[string]string, encoded string, 
 			hookInput = call.HookInput
 		}
 		input, _ := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "tool_use_id": id, "tool_name": name, "tool_input": hookInput})
-		var approval bytes.Buffer
-		if err := claudecode.ForwardHook(ctx, bytes.NewReader(input), &approval); err != nil {
-			return false, err
-		}
-		var decision struct {
-			Output struct {
-				Permission string          `json:"permissionDecision"`
-				Input      json.RawMessage `json:"updatedInput"`
-			} `json:"hookSpecificOutput"`
-		}
-		if err := json.Unmarshal(approval.Bytes(), &decision); err != nil {
-			return false, err
-		}
 		result := &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "tool refused"}}}
-		if decision.Output.Permission == "allow" {
-			args := call.Input
+		approval, err := hooks.run(ctx, "PreToolUse", input)
+		allowed, args := false, call.Input
+		switch {
+		case err != nil:
+			result.Content = []mcp.Content{&mcp.TextContent{Text: err.Error()}}
+		case len(approval) == 0:
+			// No verdict leaves the call to Claude Code's own permission flow, which the fixture lets through.
+			allowed = true
+		default:
+			var decision struct {
+				Output struct {
+					Permission string          `json:"permissionDecision"`
+					Input      json.RawMessage `json:"updatedInput"`
+				} `json:"hookSpecificOutput"`
+			}
+			if err := json.Unmarshal(approval, &decision); err != nil {
+				return false, err
+			}
+			allowed = decision.Output.Permission == "allow"
 			if len(decision.Output.Input) > 0 {
 				args = decision.Output.Input
 			}
+		}
+		if allowed {
 			attempts := 1
 			if call.Replay {
 				attempts++
@@ -590,32 +605,31 @@ func runSharedTools(ctx context.Context, env map[string]string, encoded string, 
 		if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "user", "message": map[string]any{"content": []any{map[string]any{"type": "tool_result", "tool_use_id": id, "content": content, "is_error": result.IsError}}}}); err != nil {
 			return false, err
 		}
-		var completed bytes.Buffer
-		input, _ = json.Marshal(map[string]string{"hook_event_name": "PostToolUse", "tool_use_id": id, "tool_name": name})
-		if err := claudecode.ForwardHook(ctx, bytes.NewReader(input), &completed); err != nil {
-			return false, err
+		batch = append(batch, map[string]any{"tool_name": name, "tool_use_id": id, "tool_input": call.Input, "tool_response": content})
+		input, _ = json.Marshal(map[string]any{"hook_event_name": "PostToolUse", "tool_use_id": id, "tool_name": name, "tool_input": call.Input, "tool_response": content})
+		// A failed PostToolUse hook only tells Claude; the tool already ran.
+		completed, err := hooks.run(ctx, "PostToolUse", input)
+		if err != nil || len(completed) == 0 {
+			continue
 		}
 		var stop struct {
 			Continue *bool `json:"continue"`
 		}
-		if err := json.Unmarshal(completed.Bytes(), &stop); err != nil {
+		if err := json.Unmarshal(completed, &stop); err != nil {
 			return false, err
 		}
 		if stop.Continue != nil && !*stop.Continue {
 			return true, nil
 		}
 	}
-	var batch []map[string]any
-	for i, call := range calls {
-		batch = append(batch, map[string]any{"tool_name": claudecode.ToolName(call.Name), "tool_use_id": blocks[i]["id"], "tool_input": call.Input})
-	}
 	input, err := json.Marshal(map[string]any{"hook_event_name": "PostToolBatch", "tool_calls": batch})
 	if err != nil {
 		return false, err
 	}
-	var completed bytes.Buffer
-	if err := claudecode.ForwardHook(ctx, bytes.NewReader(input), &completed); err != nil {
-		return false, err
+	completed, err := hooks.run(ctx, "PostToolBatch", input)
+	if err != nil {
+		// A failed PostToolBatch hook stops the loop before the next model request.
+		return true, nil
 	}
 	var stop struct {
 		Continue *bool `json:"continue"`
@@ -623,8 +637,10 @@ func runSharedTools(ctx context.Context, env map[string]string, encoded string, 
 			AdditionalContext string `json:"additionalContext"`
 		} `json:"hookSpecificOutput"`
 	}
-	if err := json.Unmarshal(completed.Bytes(), &stop); err != nil {
-		return false, err
+	if len(completed) > 0 {
+		if err := json.Unmarshal(completed, &stop); err != nil {
+			return false, err
+		}
 	}
 	if path := env["PW_CLAUDE_BATCH_CONTEXT_LOG"]; path != "" {
 		if err := os.WriteFile(path, []byte(stop.Output.AdditionalContext), 0600); err != nil {
