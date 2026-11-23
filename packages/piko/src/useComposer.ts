@@ -13,11 +13,11 @@ import {
   turnRunning,
 } from './transcript'
 import type { PwCodeConversation } from './useConversation'
-import { canTakeBack, type PwCodeTakenBack } from './useTranscript'
+import { canTakeBack } from './useTranscript'
 import {
-  type PwCodeSavedImage,
-  type PwCodeTakenImages,
-  withoutAppendedImages,
+  type PwCodeMessageImages,
+  takeMessageImages,
+  useTakeBackImages,
 } from './useComposerImages'
 import { useMounted } from './useMounted'
 import { composerState, sessionLabel } from './wording'
@@ -150,13 +150,7 @@ export function usePwCodeComposer({
   /** How long ago the transcript was last read, already abbreviated: see `useLastReadAt`. */
   staleFor: string
   /** The images waiting to go with the next message, as `useComposerImages` holds them. */
-  images?:
-    | {
-        take: () => Promise<PwCodeTakenImages>
-        restore: (saved: readonly PwCodeSavedImage[]) => void
-        taking: boolean
-      }
-    | undefined
+  images?: PwCodeMessageImages | undefined
   /** Typed text the host acts on itself, such as a command that opens one of
    *  its own panels; true takes it, sending nothing. */
   handleLocally?: ((typed: string) => boolean) | undefined
@@ -350,21 +344,19 @@ export function usePwCodeComposer({
         return !refused
       }
       commandOutputs.clear()
-      const { saved, settle } = takeImages
-        ? await takeImages()
-        : { saved: [], settle: () => {} }
-      const refs = saved.map(i => i.ref)
-      const unnamed = refs
-        .map(i => i.placeholder)
-        .filter(p => !text.includes(p))
-      const message = [text, ...unnamed].filter(Boolean).join(' ')
+      const {
+        text: message,
+        images: refs,
+        previews,
+        settle,
+      } = await takeMessageImages(text, takeImages)
       // A command that resolved to a prompt (/plan's turn) runs as a turn of
       // its own, as it does when typed into a busy terminal.
       const delivery = deliver(message, {
         ...resolvedDelivery(text, typed),
         pastes,
         images: refs,
-        previews: saved.map(i => i.preview),
+        previews,
       })
       delivering.current = delivery
       const refusal = await delivery
@@ -417,37 +409,19 @@ export function usePwCodeComposer({
     }
   }, [showError, session, stopSession])
 
-  const restoreImages = images?.restore
-  // The images of a message still drawn where it was sent, until the composer
-  // says it took the message: it can let it go for what was typed meanwhile.
-  const heldImages = useRef(new WeakMap<object, PwCodeSavedImage[]>())
+  const takenBack = useTakeBackImages(images?.restore)
+  const backWithImages = takenBack.back
   /** Takes back what waits into the composer, as ↑ does in the terminal; one the model read meanwhile stays sent. */
   const takeBack = useCallback(async () => {
     const { taken, refusal } = await takeBackPending()
     if (refusal) {
       warn(refusal)
     }
-    const back = taken.map(m => {
-      const message = {
-        text: withoutAppendedImages(m.text, m.images),
-        pastes: m.pastes,
-        shown: m.shown,
-      }
-      if (m.shown) {
-        heldImages.current.set(message, savedImages(m))
-      }
-      return message
-    })
-    restoreImages?.(taken.filter(m => !m.shown).flatMap(savedImages))
-    return back
-  }, [restoreImages, takeBackPending, warn])
+    return backWithImages(taken)
+  }, [backWithImages, takeBackPending, warn])
   /** The composer's word on which taken messages went into its box: those
    *  still drawn where they were sent get their images back only now. */
-  const placed = useCallback(
-    (messages: readonly object[]) =>
-      restoreImages?.(messages.flatMap(m => heldImages.current.get(m) ?? [])),
-    [restoreImages]
-  )
+  const placed = takenBack.placed
 
   const status = detail
     ? liveSessionStatus(detail.status, transcript, goal)
@@ -552,16 +526,6 @@ export function usePwCodeComposer({
 }
 
 export type PwCodeComposer = ReturnType<typeof usePwCodeComposer>
-
-function savedImages({
-  images = [],
-  previews = [],
-}: PwCodeTakenBack): PwCodeSavedImage[] {
-  return images.flatMap((ref, i) => {
-    const preview = previews[i]
-    return preview ? [{ ref, preview }] : []
-  })
-}
 
 /** Stops a composer's turn as `@parallelworks/ui/ai`'s session view does,
  *  for a host that draws its own composer: while what waits can come back

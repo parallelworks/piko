@@ -15,7 +15,9 @@ import {
   PwCodeImageTooLarge,
   type PwCodeImageType,
   type PwCodeTakenImages,
+  takenBackImages,
   useComposerImages,
+  withImagePlaceholders,
   withoutAppendedImages,
 } from './useComposerImages'
 import type { PwCodeImageRef } from './types'
@@ -111,6 +113,102 @@ describe('withoutAppendedImages', () => {
     expect(
       withoutAppendedImages('[Image #1] is newer [Image #2]', images)
     ).toBe('[Image #1] is newer')
+  })
+})
+
+describe('withImagePlaceholders', () => {
+  const images: PwCodeImageRef[] = [
+    { placeholder: '[Image #1]', path: '/c/image-1.png', mime: 'image/png' },
+    { placeholder: '[Image #2]', path: '/c/image-2.png', mime: 'image/png' },
+  ]
+
+  it('names every image the text leaves out, after it', () => {
+    expect(withImagePlaceholders('[Image #2] is newer', images)).toBe(
+      '[Image #2] is newer [Image #1]'
+    )
+    expect(withImagePlaceholders('', images)).toBe('[Image #1] [Image #2]')
+    expect(withImagePlaceholders('no images', [])).toBe('no images')
+  })
+
+  it('is undone by withoutAppendedImages', () => {
+    const text = 'compare these'
+    expect(
+      withoutAppendedImages(withImagePlaceholders(text, images), images)
+    ).toBe(text)
+  })
+})
+
+describe('takenBackImages', () => {
+  const ref = (n: number): PwCodeImageRef => ({
+    placeholder: `[Image #${n}]`,
+    path: `/c/image-${n}.png`,
+    mime: 'image/png',
+  })
+  const preview = (n: number) => ({ mime: 'image/png' as const, data: `p${n}` })
+
+  it('pairs each image with its preview, across messages', () => {
+    expect(
+      takenBackImages([
+        { images: [ref(1)], previews: [preview(1)] },
+        {},
+        { images: [ref(2), ref(3)], previews: [preview(2), preview(3)] },
+      ])
+    ).toEqual([
+      { ref: ref(1), preview: preview(1) },
+      { ref: ref(2), preview: preview(2) },
+      { ref: ref(3), preview: preview(3) },
+    ])
+  })
+
+  it('leaves out an image with no preview to draw it from', () => {
+    expect(
+      takenBackImages([{ images: [ref(1), ref(2)], previews: [preview(1)] }])
+    ).toEqual([{ ref: ref(1), preview: preview(1) }])
+  })
+})
+
+describe('useComposerImages numbering', () => {
+  it('never gives two composers sharing a counter the same number, so neither overwrites the other’s unsent image', async () => {
+    const fake = fakeApi(call => ({
+      body: {
+        path: `/cache/s1/image-${(call.body as { seq: number }).seq}.png`,
+      },
+    }))
+    const api = createPwCodeApi(fake.client)
+    const numbering = { current: 0 }
+    const composer = (sent: { content: string }[]) =>
+      renderHook(
+        () =>
+          useComposerImages<TestImage>({
+            api,
+            machine: 'm1',
+            sessionId: 's1',
+            messages: sent,
+            numbering,
+            onError: () => {},
+            describeError,
+            encode: defaultEncode,
+            preview: file => `preview:${file.name}`,
+          }),
+        { wrapper: intlWrapper() }
+      )
+    const main = composer([{ content: 'see [Image #3]' }])
+    const subagent = composer([])
+    act(() => main.result.current.add([png()]))
+    act(() => subagent.result.current.add([png()]))
+    act(() => main.result.current.add([png()]))
+    expect(main.result.current.images.map(i => i.placeholder)).toEqual([
+      '[Image #4]',
+      '[Image #6]',
+    ])
+    expect(subagent.result.current.images.map(i => i.placeholder)).toEqual([
+      '[Image #5]',
+    ])
+    await waitFor(() =>
+      expect(fake.calls.map(c => (c.body as { seq: number }).seq)).toEqual([
+        4, 5, 6,
+      ])
+    )
   })
 })
 

@@ -22,6 +22,7 @@ import {
   recentDirectories,
 } from './session'
 import type { PwCodeImageRef } from './types'
+import { withImagePlaceholders } from './useComposerImages'
 import { rememberSentPrompt } from './wording'
 
 /** A machine as far as starting a session on it reads it. */
@@ -442,18 +443,6 @@ function sessionBody(
   }
 }
 
-/** The prompt, then each image it does not name already. */
-function withPlaceholders(prompt: string, images: PwCodeImageRef[]): string {
-  return [
-    prompt,
-    ...images
-      .map(image => image.placeholder)
-      .filter(placeholder => !prompt.includes(placeholder)),
-  ]
-    .filter(Boolean)
-    .join(' ')
-}
-
 type StartCommand = Extract<SlashAction, { kind: 'goal' | 'plan' }>
 
 /** `/goal` or `/plan` typed as the first prompt. The machine refuses either as
@@ -532,7 +521,7 @@ export function useStartSession(
     if (saved === null) {
       return false
     }
-    const text = withPlaceholders(first, saved)
+    const text = withImagePlaceholders(first, saved)
     const { error: failed } = await api.sendMessage(on.id, id, {
       text,
       images: saved,

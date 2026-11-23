@@ -526,6 +526,7 @@ export {
   type PwCodeImageFile,
   PwCodeImageTooLarge,
   type PwCodeImageType,
+  type PwCodeMessageImages,
   type PwCodeSavedImage,
   type PwCodeTakenImages,
   useComposerImages,

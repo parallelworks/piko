@@ -169,7 +169,10 @@ showing a toast, wording an error. Types are exported beside each.
   which throws `PwCodeImageTooLarge` for one it cannot fit; `fitImageWith`
   works out the sizes an image is written at to fit `IMAGE_MAX_BYTES` and
   `IMAGE_MAX_SIDE`, `IMAGE_TYPES` are the types a session takes, and
-  `nextImageSeq` numbers an image's placeholder. `useComposerImages`'
+  `nextImageSeq` numbers an image's placeholder. Each image is saved under its
+  number, so every composer on one session's screen passes `useComposerImages`
+  the same `numbering` counter, and none gives a number another's unsent image
+  holds. `useComposerImages`'
   `restore` puts back the images of a message taken back, already saved with
   the session, and `withoutAppendedImages` takes the placeholders its send
   appended out of that message's text. `useComposerPastes` says where a
@@ -190,7 +193,9 @@ showing a toast, wording an error. Types are exported beside each.
   composer's draft key (`draftKey`), the `id` its `promptHistory` takes
   (`historyId`), and the model it runs on (`model`) and
   that model's name (`modelLabel`, from the `modelNames` option, the session
-  state's). Beside it, the switcher that lists them
+  state's). Its `images` option, which `useComposerImages` returns for the
+  subagent's own composer, sends images with what is typed, as the main
+  composer's does. Beside it, the switcher that lists them
   (`usePwCodeAgentSwitcher`, `switcherAgent`, `usePwCodeAgentLine`,
   `useAgentTypeLabel`), taking one that is not running off the list, which
   shows the main conversation again when it was the one in view and the

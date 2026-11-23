@@ -30,7 +30,12 @@ import { canTakeBack, usePwCodeTranscript } from './useTranscript'
 import { modelLabel } from './models'
 import { sessionDraftKey, workingActivity } from './sessionScreen'
 import { pasteRefs } from './sessionsApi'
-import type { PwCodeSubagentUsage } from './types'
+import type { PwCodeImageRef, PwCodeSubagentUsage } from './types'
+import {
+  type PwCodeMessageImages,
+  takeMessageImages,
+  useTakeBackImages,
+} from './useComposerImages'
 import { composerState } from './wording'
 
 // What a running subagent is sent goes into its next step: none of it waits for a reply.
@@ -53,6 +58,7 @@ export function usePwCodeSubagent({
   describeError,
   sessionLock,
   modelNames,
+  images,
   onSent,
 }: {
   api: PwCodeApi
@@ -79,6 +85,10 @@ export function usePwCodeSubagent({
   sessionLock: { placeholder: string; hint: string } | null
   /** Names the session gives its models, as its state frames carry them. */
   modelNames?: Readonly<Record<string, string>> | undefined
+  /** The images waiting to go with the next message, as `useComposerImages`
+   *  holds them for this composer, numbered with the session's other
+   *  composers through its `numbering`. */
+  images?: PwCodeMessageImages | undefined
   /** The subagent took a message, so the session's list of them reads differently. */
   onSent: () => void
 }) {
@@ -94,7 +104,7 @@ export function usePwCodeSubagent({
   const [notice, setNotice] = useState<string | null>(null)
 
   const postMessage = useCallback(
-    async (text: string, sent?: MessagePaste[]) => {
+    async (text: string, sent?: MessagePaste[], images?: PwCodeImageRef[]) => {
       try {
         const { data: accepted, error: refusal } = await api.messageSubagent(
           machine,
@@ -103,6 +113,7 @@ export function usePwCodeSubagent({
           {
             text,
             ...pasteRefs(sent),
+            ...(images?.length ? { images } : {}),
           }
         )
         return refusal
@@ -116,12 +127,13 @@ export function usePwCodeSubagent({
   )
 
   const postDirection = useCallback(
-    (text: string, sent?: MessagePaste[]) =>
+    (text: string, sent?: MessagePaste[], images?: PwCodeImageRef[]) =>
       directionOutcome(
         () =>
           api.steerSubagent(machine, sessionId, subId, {
             text,
             ...pasteRefs(sent),
+            ...(images?.length ? { images } : {}),
           }),
         t('detail.steerUncertain'),
         describeError
@@ -188,14 +200,18 @@ export function usePwCodeSubagent({
     [removeFromTranscript]
   )
 
+  // A message a failed turn left drawn keeps its images until the composer places it.
+  const takenBack = useTakeBackImages(images?.restore)
+  const backWithImages = takenBack.back
   const takeBack = useCallback(async () => {
     const { taken, refusal } = await takeBackPending()
     if (refusal) {
       setNotice(refusal)
     }
-    return taken.map(({ text, pastes, shown }) => ({ text, pastes, shown }))
-  }, [takeBackPending])
+    return backWithImages(taken)
+  }, [backWithImages, takeBackPending])
 
+  const takeImages = images?.take
   const send = useCallback(
     async (typed: string, sent?: MessagePaste[]): Promise<boolean> => {
       // Commands and `!` act on the session, which the main conversation's composer runs.
@@ -208,14 +224,25 @@ export function usePwCodeSubagent({
         setNotice(t('switcher.commandsOnMain'))
         return false
       }
-      const refusal = await sendToTranscript(typed, { pastes: sent })
+      const {
+        text,
+        images: refs,
+        previews,
+        settle,
+      } = await takeMessageImages(typed, takeImages)
+      const refusal = await sendToTranscript(text, {
+        pastes: sent,
+        images: refs,
+        previews,
+      })
+      settle(!refusal)
       setNotice(refusal)
       if (!refusal) {
         onSent()
       }
       return !refusal
     },
-    [loadPalette, onSent, sendToTranscript, t]
+    [loadPalette, onSent, sendToTranscript, t, takeImages]
   )
 
   const [stopping, setStopping] = useState(false)
@@ -303,6 +330,7 @@ export function usePwCodeSubagent({
     recall: {
       available: canTakeBack(handedBack, messages.queued, canRemoveQueued),
       take: takeBack,
+      placed: takenBack.placed,
     },
     /** Grows as a turn gives back a message the model never read; the host
      *  takes it into its composer then, as `recall` does on ↑. */
@@ -335,7 +363,7 @@ export function usePwCodeSubagent({
     answerApproval,
     composer: {
       ...composer,
-      disabled: sending || composer.locked || !data,
+      disabled: sending || !!images?.taking || composer.locked || !data,
     },
   }
 }

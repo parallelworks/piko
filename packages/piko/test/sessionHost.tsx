@@ -7,6 +7,7 @@ import type { PwCodeSwitcherAgent } from '../src/agentSwitcher'
 import type { Schemas } from '../src/apiClient'
 import { createPwCodeApi } from '../src/createPwCodeApi'
 import { isSession } from '../src/session'
+import type { PwCodeImageRef } from '../src/types'
 import { usePwCodeComposer } from '../src/useComposer'
 import {
   type PwCodeImageFile,
@@ -168,12 +169,19 @@ function hostCallbacks() {
   }
 }
 
+const testEncode = async (file: TestImage, mime: PwCodeImageRef['mime']) => ({
+  data: btoa(file.name),
+  mime,
+})
+const testPreview = (file: TestImage) => `preview:${file.name}`
+
 /** A session's view as a host lays it out: its reads, the conversation, the
  *  feed, the composer's images and the composer. */
 function useHostSession(
   api: Api,
   callbacks: ReturnType<typeof hostCallbacks>,
-  handleLocally: ((typed: string) => boolean) | undefined
+  handleLocally: ((typed: string) => boolean) | undefined,
+  numbering?: { current: number }
 ) {
   const { notify, onCleared, onArchived, onMoved } = callbacks
   const sessions = api.useSessions()
@@ -202,10 +210,11 @@ function useHostSession(
     machine: 'm1',
     sessionId: 's1',
     messages: conversation.transcript?.messages,
+    numbering,
     onError: conversation.warn,
     describeError,
-    encode: async (file, mime) => ({ data: btoa(file.name), mime }),
-    preview: file => `preview:${file.name}`,
+    encode: testEncode,
+    preview: testPreview,
   })
   const composer = usePwCodeComposer({
     api,
@@ -264,10 +273,23 @@ export function openSubagent(
   FakeSocket.all = []
   const callbacks = hostCallbacks()
   const { api } = host
+  // One counter for both composers, as the session page shares it.
+  const numbering = { current: 0 }
   const hook = renderHook(
     () => {
-      const main = useHostSession(api, callbacks, undefined)
+      const main = useHostSession(api, callbacks, undefined, numbering)
       const read = api.useSubagentDetail('m1', 's1', 'task-1')
+      const subagentImages = useComposerImages<TestImage>({
+        api,
+        machine: 'm1',
+        sessionId: 's1',
+        messages: read.data?.history?.map(item => ({ content: item.text })),
+        numbering,
+        onError: callbacks.notify,
+        describeError,
+        encode: testEncode,
+        preview: testPreview,
+      })
       const subagent = usePwCodeSubagent({
         api,
         machine: 'm1',
@@ -281,9 +303,10 @@ export function openSubagent(
         describeError,
         sessionLock: main.composer.sessionLock,
         modelNames: main.conversation.liveState?.modelNames,
+        images: subagentImages,
         onSent: callbacks.onSent,
       })
-      return { ...main, subagent }
+      return { ...main, subagent, subagentImages }
     },
     { wrapper: intlWrapper() }
   )

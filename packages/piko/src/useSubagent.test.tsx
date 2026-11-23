@@ -10,6 +10,7 @@ import {
   machine,
   openSubagent,
   opened,
+  png,
   subagentDetail,
 } from '../test/sessionHost'
 
@@ -200,6 +201,216 @@ describe('usePwCodeSubagent', () => {
     expect(await send(open, '!ls')).toBe(false)
     expect(host.calls.filter(c => c.method === 'POST')).toHaveLength(before)
     expect(view(open).notice).toBe(en.switcher.commandsOnMain)
+  })
+
+  describe('with images', () => {
+    const uploads = '/api/code/machines/m1/sessions/s1/images'
+    const imageRef = (n: number) => ({
+      placeholder: `[Image #${n}]`,
+      path: `/cache/s1/image-${n}.png`,
+      mime: 'image/png',
+    })
+    const images = (open: Open) => open.hook.result.current.subagentImages
+
+    function withUploads(host: ReturnType<typeof hostApi>) {
+      host.state.routes[`POST ${uploads}`] = call => ({
+        body: {
+          path: `/cache/s1/image-${(call.body as { seq: number }).seq}.png`,
+        },
+      })
+      return host
+    }
+
+    async function pasted(open: Open, count = 1) {
+      for (let i = 0; i < count; i++) {
+        act(() => images(open).add([png()]))
+      }
+      await waitFor(() =>
+        expect(images(open).images.every(i => i.saved)).toBe(true)
+      )
+    }
+
+    it('sends a subagent a message with the images waiting to go with it', async () => {
+      const host = withUploads(hostApi())
+      host.state.routes[`POST ${sub}/messages`] = { body: { turnId: 'c1' } }
+      const open = await shown(host)
+      await pasted(open)
+      expect(await send(open, 'compare these')).toBe(true)
+      expect(host.posts(`${sub}/messages`)[0]?.body).toEqual({
+        text: 'compare these [Image #1]',
+        images: [imageRef(1)],
+      })
+      expect(host.posts('/api/code/machines/m1/sessions/s1/messages')).toEqual(
+        []
+      )
+      expect(images(open).images).toEqual([])
+      expect(view(open).messages.map(m => m.content)).toContain(
+        'compare these [Image #1]'
+      )
+    })
+
+    it('sends an image with nothing typed', async () => {
+      const host = withUploads(hostApi())
+      host.state.routes[`POST ${sub}/messages`] = { body: { turnId: 'c1' } }
+      const open = await shown(host)
+      await pasted(open)
+      expect(await send(open, '')).toBe(true)
+      expect(host.posts(`${sub}/messages`)[0]?.body).toEqual({
+        text: '[Image #1]',
+        images: [imageRef(1)],
+      })
+    })
+
+    it('hands a running subagent its images with the direction', async () => {
+      const host = withUploads(hostApi())
+      host.state.subagent = subagentDetail({
+        status: 'running',
+        startedAt: '2026-11-13T10:00:00Z',
+      })
+      host.state.routes[`POST ${sub}/direction`] = { body: { delivered: true } }
+      const open = await shown(host)
+      await pasted(open)
+      expect(await send(open, 'match this')).toBe(true)
+      expect(host.posts(`${sub}/direction`)[0]?.body).toEqual({
+        text: 'match this [Image #1]',
+        images: [imageRef(1)],
+      })
+    })
+
+    it('hands back the images of a message the subagent refused', async () => {
+      const host = withUploads(hostApi())
+      host.state.routes[`POST ${sub}/messages`] = {
+        status: 409,
+        body: { code: 'agents_subagent_gone' },
+      }
+      const open = await shown(host)
+      await pasted(open)
+      expect(await send(open, 'compare these')).toBe(false)
+      expect(host.posts(`${sub}/messages`)[0]?.body).toMatchObject({
+        images: [imageRef(1)],
+      })
+      expect(view(open).notice).toBe('refused: agents_subagent_gone')
+      expect(images(open).images).toMatchObject([
+        { placeholder: '[Image #1]', saved: true },
+      ])
+      expect(host.posts(uploads)).toHaveLength(1)
+    })
+
+    it('keeps its images for a command it leaves to the main conversation', async () => {
+      const host = withUploads(hostApi())
+      const open = await shown(host)
+      await pasted(open)
+      expect(await send(open, '/clear')).toBe(false)
+      expect(images(open).images.map(i => i.placeholder)).toEqual([
+        '[Image #1]',
+      ])
+    })
+
+    it('takes back a direction with its images as chips again', async () => {
+      const host = withUploads(hostApi())
+      host.state.subagent = subagentDetail({
+        status: 'running',
+        startedAt: '2026-11-13T10:00:00Z',
+      })
+      host.state.routes[`POST ${sub}/direction`] = {
+        body: { delivered: true, id: 'note-1' },
+      }
+      host.state.routes[`POST ${sub}/direction/withdraw`] = {
+        body: { withdrawn: ['note-1'] },
+      }
+      const open = await shown(host)
+      await pasted(open)
+      await send(open, 'match this')
+      expect(host.posts(`${sub}/direction`)[0]?.body).toMatchObject({
+        images: [imageRef(1)],
+      })
+      expect(images(open).images).toEqual([])
+      let taken: { text: string }[] = []
+      await act(async () => {
+        taken = await view(open).recall.take()
+      })
+      expect(taken).toEqual([{ text: 'match this', pastes: undefined }])
+      expect(images(open).images).toMatchObject([
+        { placeholder: '[Image #1]', saved: true },
+      ])
+    })
+
+    it('numbers its images past those it was sent before and the main conversation’s still waiting', async () => {
+      const host = withUploads(hostApi())
+      host.state.subagent = subagentDetail({
+        history: [
+          { kind: 'user', text: 'Map the routes' },
+          { kind: 'user', text: 'and this [Image #2]' },
+        ],
+      })
+      const open = await shown(host)
+      act(() => open.hook.result.current.images.add([png()]))
+      await pasted(open)
+      expect(
+        open.hook.result.current.images.images.map(i => i.placeholder)
+      ).toEqual(['[Image #1]'])
+      expect(images(open).images.map(i => i.placeholder)).toEqual([
+        '[Image #3]',
+      ])
+      expect(
+        host.posts(uploads).map(c => (c.body as { seq: number }).seq)
+      ).toEqual([1, 3])
+    })
+
+    it("holds a failed message's images until the composer says it took the message", async () => {
+      const host = withUploads(hostApi())
+      host.state.routes[`POST ${sub}/messages`] = { body: { turnId: 'c1' } }
+      const open = await shown(host)
+      await pasted(open)
+      expect(await send(open, 'compare these')).toBe(true)
+      frames({
+        seq: 6,
+        type: 'error',
+        id: 'task-1',
+        content: 'the allocation ran out',
+        turnId: 'c1',
+      })
+      await waitFor(() => expect(view(open).handedBackShown).toBe(true))
+
+      let taken: { text: string; shown?: boolean | undefined }[] = []
+      await act(async () => {
+        taken = await view(open).recall.take()
+      })
+      expect(taken).toMatchObject([{ text: 'compare these', shown: true }])
+      // Typed into meanwhile, the box can still let the message go.
+      expect(images(open).images).toEqual([])
+
+      act(() => view(open).recall.placed([]))
+      expect(images(open).images).toEqual([])
+      act(() => view(open).recall.placed(taken))
+      expect(images(open).images).toMatchObject([
+        { placeholder: '[Image #1]', saved: true },
+      ])
+    })
+
+    it('waits for its images to save before it can send', async () => {
+      const host = hostApi()
+      let give: (reply: { body: unknown }) => void = () => {}
+      host.state.routes[`POST ${uploads}`] = () =>
+        new Promise(resolve => {
+          give = resolve
+        })
+      host.state.routes[`POST ${sub}/messages`] = { body: { turnId: 'c1' } }
+      const open = await shown(host)
+      act(() => images(open).add([png()]))
+      let sent: Promise<boolean> = Promise.resolve(false)
+      act(() => {
+        sent = view(open).send('compare these')
+      })
+      await waitFor(() => expect(view(open).composer.disabled).toBe(true))
+      await act(async () => {
+        give({ body: { path: '/cache/s1/image-1.png' } })
+        await sent
+      })
+      expect(host.posts(`${sub}/messages`)[0]?.body).toMatchObject({
+        images: [imageRef(1)],
+      })
+    })
   })
 
   it('stops the subagent in view, not the session, and lets go when the machine gives no answer', async () => {

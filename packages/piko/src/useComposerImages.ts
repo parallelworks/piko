@@ -3,6 +3,7 @@ import type { PwCodeApi } from './createPwCodeApi'
 import { usePwCodeTranslations } from './messages'
 import type { PwCodeImage, PwCodeImageRef } from './types'
 import { useMounted } from './useMounted'
+import type { PwCodeTakenBack } from './useTranscript'
 import { IMAGE_PLACEHOLDER } from './wording'
 
 export type PwCodeImageType = PwCodeImageRef['mime']
@@ -65,6 +66,22 @@ export function nextImageSeq(
   return seq + 1
 }
 
+/** The text, then each image's placeholder it does not name already, so the
+ *  model is told about every image sent. */
+export function withImagePlaceholders(
+  text: string,
+  images: readonly PwCodeImageRef[]
+): string {
+  return [
+    text,
+    ...images
+      .map(image => image.placeholder)
+      .filter(placeholder => !text.includes(placeholder)),
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+
 /** The send appends the placeholders of images its text left out; a message
  *  taken back gives them back as images, so they leave its text. */
 export function withoutAppendedImages(
@@ -82,12 +99,97 @@ export function withoutAppendedImages(
   return rest
 }
 
+/** The images messages taken back were sent with, each with its preview, to put back in the composer. */
+export function takenBackImages(
+  taken: readonly {
+    images?: readonly PwCodeImageRef[] | undefined
+    previews?: readonly PwCodeImage[] | undefined
+  }[]
+): PwCodeSavedImage[] {
+  return taken.flatMap(({ images = [], previews = [] }) =>
+    images.flatMap((ref, i) => {
+      const preview = previews[i]
+      return preview ? [{ ref, preview }] : []
+    })
+  )
+}
+
+/** The part of `useComposerImages` a composer's send and take-back use. */
+export interface PwCodeMessageImages {
+  take: () => Promise<PwCodeTakenImages>
+  restore: (saved: readonly PwCodeSavedImage[]) => void
+  taking: boolean
+}
+
+/** Takes the images waiting for a message, and its text naming each. */
+export async function takeMessageImages(
+  text: string,
+  take: PwCodeMessageImages['take'] | undefined
+): Promise<{
+  text: string
+  images: PwCodeImageRef[]
+  previews: PwCodeImage[]
+  settle: (sent: boolean) => void
+}> {
+  const { saved, settle } = take
+    ? await take()
+    : { saved: [], settle: () => {} }
+  const images = saved.map(i => i.ref)
+  return {
+    text: withImagePlaceholders(text, images),
+    images,
+    previews: saved.map(i => i.preview),
+    settle,
+  }
+}
+
+/** A composer's take-back with images: each message's text loses the
+ *  placeholders its send appended, and its images go back in the composer,
+ *  except those of a message still drawn where it was sent, which wait until
+ *  the composer says it placed that message (`placed`), since it can let the
+ *  message go for what was typed meanwhile. */
+export function useTakeBackImages(
+  restore: PwCodeMessageImages['restore'] | undefined
+): {
+  back: (
+    taken: readonly PwCodeTakenBack[]
+  ) => Pick<PwCodeTakenBack, 'text' | 'pastes' | 'shown'>[]
+  placed: (messages: readonly object[]) => void
+} {
+  const held = useRef(new WeakMap<object, PwCodeSavedImage[]>())
+  const back = useCallback(
+    (taken: readonly PwCodeTakenBack[]) => {
+      const messages = taken.map(m => {
+        const message = {
+          text: withoutAppendedImages(m.text, m.images),
+          pastes: m.pastes,
+          shown: m.shown,
+        }
+        if (m.shown) {
+          held.current.set(message, takenBackImages([m]))
+        }
+        return message
+      })
+      restore?.(takenBackImages(taken.filter(m => !m.shown)))
+      return messages
+    },
+    [restore]
+  )
+  const placed = useCallback(
+    (messages: readonly object[]) =>
+      restore?.(messages.flatMap(m => held.current.get(m) ?? [])),
+    [restore]
+  )
+  return { back, placed }
+}
+
 /** Images stay with the reader until there is a session to save them with. */
 export function useComposerImages<F extends PwCodeImageFile>({
   api,
   machine,
   sessionId,
   messages,
+  numbering,
   onError,
   describeError,
   encode,
@@ -99,6 +201,10 @@ export function useComposerImages<F extends PwCodeImageFile>({
   sessionId?: string | undefined
   /** The live transcript: the fetched history misses what the terminal sent since. */
   messages: readonly { content?: string | null | undefined }[] | undefined
+  /** The last number given, shared by every composer on one session: each
+   *  image is saved as its number, so two composers giving the same one would
+   *  overwrite an image the other has yet to send. */
+  numbering?: { current: number } | undefined
   onError: (text: string) => void
   /** Words a refusal or failure for the reader. */
   describeError: (error: unknown) => string
@@ -137,7 +243,8 @@ export function useComposerImages<F extends PwCodeImageFile>({
   messagesRef.current = messages
   const host = useRef({ api, describeError, encode, preview, release })
   host.current = { api, describeError, encode, preview, release }
-  const lastSeq = useRef(0)
+  const ownSeq = useRef(0)
+  const lastSeq = numbering ?? ownSeq
   const uploads = useRef(new Map<string, Promise<PwCodeSavedImage | null>>())
   const staged = useRef(
     new Map<string, { file: F; seq: number; mime: PwCodeImageType }>()
@@ -253,7 +360,7 @@ export function useComposerImages<F extends PwCodeImageFile>({
         )
       }
     },
-    [discard, machine, onError, reportError, sessionId, t, upload]
+    [discard, lastSeq, machine, onError, reportError, sessionId, t, upload]
   )
 
   const saveTo = useCallback(
@@ -335,27 +442,30 @@ export function useComposerImages<F extends PwCodeImageFile>({
     }
   }, [mounted, releasePreview])
 
-  const restore = useCallback((saved: readonly PwCodeSavedImage[]) => {
-    if (saved.length === 0) {
-      return
-    }
-    lastSeq.current =
-      nextImageSeq(
-        saved.map(s => s.ref.placeholder),
-        lastSeq.current
-      ) - 1
-    const restored = saved.map(image => {
-      const { placeholder } = image.ref
-      uploads.current.set(placeholder, Promise.resolve(image))
-      return {
-        key: placeholder,
-        placeholder,
-        previewUrl: `data:${image.preview.mime};base64,${image.preview.data}`,
-        saved: true,
+  const restore = useCallback(
+    (saved: readonly PwCodeSavedImage[]) => {
+      if (saved.length === 0) {
+        return
       }
-    })
-    setImages(current => [...restored, ...current])
-  }, [])
+      lastSeq.current =
+        nextImageSeq(
+          saved.map(s => s.ref.placeholder),
+          lastSeq.current
+        ) - 1
+      const restored = saved.map(image => {
+        const { placeholder } = image.ref
+        uploads.current.set(placeholder, Promise.resolve(image))
+        return {
+          key: placeholder,
+          placeholder,
+          previewUrl: `data:${image.preview.mime};base64,${image.preview.data}`,
+          saved: true,
+        }
+      })
+      setImages(current => [...restored, ...current])
+    },
+    [lastSeq]
+  )
 
   return { images, taking, add, remove, take, restore, saveTo }
 }
