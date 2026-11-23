@@ -14,7 +14,11 @@ const session = {
   status: 'idle',
   lastSeq: 7,
 }
-const tail = { ...session, history: [item('near the end'), item('the end')] }
+const tail = {
+  ...session,
+  history: [item('near the end'), item('the end')],
+  historyStart: 2,
+}
 const older = [item('the start'), item('the middle')]
 const written = JSON.stringify({ tail, older })
 const whole = { ...session, history: [...older, ...tail.history] }
@@ -142,7 +146,10 @@ describe('a transcript read tail first', () => {
   it('is the session with its history whole, older first', async () => {
     const { client } = platform(() => json({ tail, older }))
     const reads = createTranscriptReads(client, false)
-    expect(await reads.read('m1', 's1', 'k', undefined)).toEqual(whole)
+    const read = await reads.read('m1', 's1', 'k', undefined)
+    expect(read).toEqual(whole)
+    // Whole, its history starts where the session's does.
+    expect(read).not.toHaveProperty('historyStart')
     expect(reads.tail('k')).toBeUndefined()
   })
 

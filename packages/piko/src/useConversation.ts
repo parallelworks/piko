@@ -56,17 +56,15 @@ export function transcriptMessages(transcript: TranscriptState | null): {
   messages: ChatMessage[]
   queued: ChatMessage[]
   all: ChatMessage[]
+  streaming: ChatMessage | null
 } {
   const messages = transcript?.messages ?? []
   const queued = transcript ? pendingMessages(transcript) : []
+  const streaming = transcript?.streaming ?? null
   const all = transcript
-    ? [
-        ...messages,
-        ...(transcript.streaming ? [transcript.streaming] : []),
-        ...queued,
-      ]
+    ? [...messages, ...(streaming ? [streaming] : []), ...queued]
     : messages
-  return { messages, queued, all }
+  return { messages, queued, all, streaming }
 }
 
 /** A direction that got no answer may have landed, so it reads as lost, never as refused. */
@@ -154,20 +152,18 @@ function useConversationEnd(
     // Nothing in it can be answered yet, so what waits on the reader is left
     // to the whole conversation: an answer given here would settle nothing
     // on the page, and could be given twice.
-    const state = initialTranscript(
-      { ...end, approvals: [] },
-      {
-        ...(goalNotice ? { goalNotice } : {}),
-        compactionNotice,
-        recapNotice,
-        words,
-        imageUrl,
-      }
+    return transcriptMessages(
+      initialTranscript(
+        { ...end, approvals: [] },
+        {
+          ...(goalNotice ? { goalNotice } : {}),
+          compactionNotice,
+          recapNotice,
+          words,
+          imageUrl,
+        }
+      )
     )
-    const messages = state.streaming
-      ? [...state.messages, state.streaming]
-      : state.messages
-    return { messages, queued: [], all: messages }
   }, [end, goalNotice, compactionNotice, recapNotice, words, imageUrl])
 }
 

@@ -60,6 +60,7 @@ func TestARemoteTranscriptIsReadTailFirst(t *testing.T) {
 	var whole serverapi.SessionDetail
 	require.NoError(t, json.Unmarshal(body, &whole))
 	require.Len(t, whole.History, 9)
+	assert.NotContains(t, string(body), `"historyStart"`, "a whole history starts at the start")
 	tag := header.Get("ETag")
 	require.NotEmpty(t, tag)
 
@@ -73,8 +74,14 @@ func TestARemoteTranscriptIsReadTailFirst(t *testing.T) {
 	require.Positive(t, at)
 	assert.Equal(t, whole.History[:at], split.Older)
 	assert.Equal(t, whole.History[at:], split.Tail.History)
-	split.Tail.History = whole.History
+	assert.Equal(t, at, split.Tail.HistoryStart, "the tail says where in the history it starts")
+	split.Tail.History, split.Tail.HistoryStart = whole.History, 0
 	assert.Equal(t, whole, split.Tail)
+
+	_, _, body = readRemotely(t, remote.URL+"/v1/sessions/"+id+"/transcript?tail=100", "")
+	require.NoError(t, json.Unmarshal(body, &split))
+	assert.Len(t, split.Tail.History, 9)
+	assert.NotContains(t, string(body), `"historyStart"`, "a tail that is the whole history starts at the start")
 
 	status, header, body = readRemotely(t, remote.URL+"/v1/sessions/"+id+"/transcript?tail=3", tag)
 	assert.Equal(t, http.StatusNotModified, status)
@@ -90,6 +97,7 @@ func TestARemoteTranscriptIsReadTailFirst(t *testing.T) {
 	assert.Empty(t, header.Values("ETag"))
 	require.NoError(t, json.Unmarshal(body, &split))
 	assert.Len(t, split.Older, at)
+	assert.Equal(t, at, split.Tail.HistoryStart)
 }
 
 // The transcript in two parts is the transcript: whoever may not read the one may not read the other.

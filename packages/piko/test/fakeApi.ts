@@ -29,7 +29,11 @@ function tailFirst(session: unknown, items: number): unknown {
   const history = (session as { history?: unknown[] | null }).history ?? []
   const at = Math.max(0, history.length - items)
   return {
-    tail: { ...session, history: history.slice(at) },
+    tail: {
+      ...session,
+      history: history.slice(at),
+      ...(at > 0 ? { historyStart: at } : {}),
+    },
     older: history.slice(0, at),
   }
 }

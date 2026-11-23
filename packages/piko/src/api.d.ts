@@ -1633,6 +1633,11 @@ export interface components {
             goal?: components["schemas"]["GoalStatus"];
             group?: string;
             history: components["schemas"]["HistoryItem"][] | null;
+            /**
+             * Format: int64
+             * @description Where history begins in the session's whole history: on the tail of a transcript, how many items older holds. Absent when history is the whole of it.
+             */
+            historyStart?: number;
             id: string;
             /** Format: int64 */
             inputTokens?: number;

@@ -354,12 +354,14 @@ export function toolDecision(d: PwCodeToolDecision): ToolDecision | null {
   }
 }
 
-/** Ids come from the item's position, so a refetch keeps message identity and
- *  React does not remount (and collapse) the whole transcript. */
+/** Ids come from each item's position in the session's whole history, which
+ *  `historyStart` says this part of it begins at: the end of a transcript drawn
+ *  early and every read after it name a message alike, so React keeps its row. */
 export function historyToMessages(
   history: PwCodeHistoryItem[],
   options: {
     finalizeOpen?: boolean
+    historyStart?: number | undefined
     goalNotice?: GoalNotice | undefined
     compactionNotice?: CompactionNotice | undefined
     recapNotice?: RecapNotice | undefined
@@ -368,6 +370,7 @@ export function historyToMessages(
   } = {}
 ): ChatMessage[] {
   const finalizeOpen = options.finalizeOpen ?? true
+  const start = options.historyStart ?? 0
   const { words } = options
   // A turn left background agents running reads as waiting on them until a later turn ends with none.
   const lastSettledTurnEnd = history.findLastIndex(
@@ -433,8 +436,8 @@ export function historyToMessages(
   // still takes a slot, or the next result would land on the wrong block.
   const pending: PendingCall[] = []
   // The daemon pairs results to calls positionally; the wire carries no ids.
-  const settle = (call: PendingCall, result: string) => {
-    open(-1)
+  const settle = (call: PendingCall, result: string, index: number) => {
+    open(index)
     const at =
       call.kind === 'tool'
         ? running.shift()
@@ -456,7 +459,8 @@ export function historyToMessages(
     }
   }
 
-  history.forEach((item, index) => {
+  history.forEach((item, at) => {
+    const index = start + at
     switch (item.kind) {
       case 'user': {
         flush(true)
@@ -557,7 +561,7 @@ export function historyToMessages(
       case 'tool_result': {
         const call = pending.shift()
         if (call) {
-          settle(call, item.text ?? '')
+          settle(call, item.text ?? '', index)
         }
         const images = imageAttachments(item.images, options.imageUrl)
         if (images.length) {
@@ -626,8 +630,7 @@ export function historyToMessages(
       case 'turn_end': {
         const te = item.turnEnd
         if (te && words) {
-          const waiting =
-            index > lastSettledTurnEnd && (te.pendingAgents ?? 0) > 0
+          const waiting = at > lastSettledTurnEnd && (te.pendingAgents ?? 0) > 0
           append(
             {
               kind: 'notice',
@@ -730,6 +733,7 @@ export function initialTranscript(
   const running = detail.status === 'awaiting_approval' || !!detail.turnId
   const messages = historyToMessages(detail.history ?? [], {
     ...options,
+    historyStart: detail.historyStart,
     finalizeOpen: !running,
   })
   let streaming: ChatMessage | null = null

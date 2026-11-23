@@ -47,10 +47,14 @@ describe('transcriptMessages', () => {
     expect(messages.map(m => m.content)).toEqual(['hello'])
     expect(waiting).toEqual([queued])
     expect(all.map(m => m.id)).toEqual([messages[0]?.id, 'live', 'q1'])
+    expect(
+      transcriptMessages({ ...state, streaming, queued: [queued] }).streaming
+    ).toBe(streaming)
     expect(transcriptMessages(null)).toEqual({
       messages: [],
       queued: [],
       all: [],
+      streaming: null,
     })
   })
 })
@@ -98,6 +102,81 @@ describe('usePwCodeConversation', () => {
     expect(conversation(open).messages).toHaveLength(204)
     expect(conversation(open).messages[0]?.content).toBe('ask 0')
     expect(conversation(open).detail?.history).toHaveLength(204)
+  })
+
+  // A message named anew is a row drawn anew, and the reader loses what they opened in it.
+  it('names each message of the end it drew as the whole conversation names it', async () => {
+    const host = hostApi({ transcriptEndFirst: true })
+    host.state.detail = detail({
+      history: Array.from({ length: 204 }, (_, i) =>
+        i % 2
+          ? { kind: 'assistant' as const, text: `answer ${i}` }
+          : { kind: 'user' as const, text: `ask ${i}` }
+      ),
+    })
+    let arrive = () => {}
+    const rest = new Promise<void>(resolve => {
+      arrive = resolve
+    })
+    host.state.routes['GET /api/code/machines/m1/sessions/s1'] = () => ({
+      body: host.state.detail,
+      rest,
+    })
+    const open = openSession(host)
+    await waitFor(() => expect(conversation(open).endOnly).toBe(true))
+    const end = conversation(open).all.map(m => m.id)
+    expect(end).toHaveLength(200)
+
+    arrive()
+    await waitFor(() => expect(conversation(open).endOnly).toBe(false))
+    expect(
+      conversation(open)
+        .all.slice(4)
+        .map(m => m.id)
+    ).toEqual(end)
+  })
+
+  // A host draws the reply in flight apart from the messages before it, and one moved between the two is drawn anew.
+  it('keeps the reply in flight apart in the end it draws, as in the whole conversation', async () => {
+    const host = hostApi({ transcriptEndFirst: true })
+    host.state.detail = detail({
+      status: 'running',
+      turnId: 't1',
+      history: [
+        ...Array.from({ length: 203 }, (_, i) => ({
+          kind: 'user' as const,
+          text: `ask ${i}`,
+        })),
+        { kind: 'assistant', text: 'Checking.' },
+        {
+          kind: 'tool_call',
+          toolName: 'Bash',
+          toolArgs: '{"command":"df -h"}',
+          callId: 'c1',
+        },
+      ],
+    })
+    let arrive = () => {}
+    const rest = new Promise<void>(resolve => {
+      arrive = resolve
+    })
+    host.state.routes['GET /api/code/machines/m1/sessions/s1'] = () => ({
+      body: host.state.detail,
+      rest,
+    })
+    const open = openSession(host)
+    await waitFor(() => expect(conversation(open).endOnly).toBe(true))
+    const early = conversation(open).streaming
+    expect(early?.parts?.[0]).toMatchObject({ text: 'Checking.' })
+    expect(conversation(open).messages).not.toContain(early)
+    expect(conversation(open).all.at(-1)).toBe(early)
+
+    arrive()
+    await waitFor(() => expect(conversation(open).endOnly).toBe(false))
+    expect(conversation(open).streaming?.id).toBe(early?.id)
+    expect(conversation(open).streaming).toBe(
+      conversation(open).transcript?.streaming
+    )
   })
 
   // An answer given to the end drawn early would settle nothing on the page,

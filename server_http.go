@@ -983,6 +983,7 @@ func (s *appServer) readTranscript(id, previews string, remote bool) (*serverapi
 func writeTailFirst(w io.Writer, detail *serverapi.SessionDetail, at int) {
 	tail := *detail
 	tail.History = detail.History[at:]
+	tail.HistoryStart = at
 	transcript := serverapi.NewTranscriptWriter(w, false)
 	if transcript.Tail(&tail) != nil {
 		return

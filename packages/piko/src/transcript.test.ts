@@ -1,9 +1,12 @@
+import type { ChatMessage, SubagentNotice } from '@parallelworks/ui/ai/headless'
 import { describe, expect, it } from 'vitest'
 import type {
   PwCodeAllowedDirectory,
   PwCodeApprovalRequest,
   PwCodeHistoryItem,
+  PwCodeSessionDetail,
   PwCodeStreamEvent,
+  PwCodeTurnEnd,
 } from './types'
 import {
   appendOwnMessage,
@@ -683,7 +686,7 @@ describe('historyToMessages', () => {
         commandAnswer: { text: 'Goal: ship' },
       },
       {
-        id: 'h-a--1',
+        id: 'h-a-24',
         role: 'assistant',
         parts: [{ kind: 'text', text: 'done' }],
       },
@@ -725,6 +728,156 @@ describe('historyToMessages', () => {
     const long = fastest(reply(20_000))
     // Twenty times the calls: about twenty times as long, where copying the parts for each took four hundred.
     expect(long / short).toBeLessThan(100)
+  })
+})
+
+describe('the names a transcript gives its history', () => {
+  const options = {
+    goalNotice,
+    recapNotice,
+    compactionNotice: { command: 'Compacted', automatic: 'Compacted it' },
+    words: {
+      goalDetail: () => null,
+      turnEnd: (te: PwCodeTurnEnd) => `worked for ${te.durationMs}ms`,
+      planAnswer: (path: string) => path,
+      deliveryLine: (n: SubagentNotice) => n.description,
+      allowDirectory: (d: PwCodeAllowedDirectory) => d.path,
+      mainConversation: 'Main',
+    },
+  }
+  // A turn as the session records it, with a command typed while a call ran:
+  // the call's result comes after the command's answer, with no reply open.
+  const turn = (n: number): PwCodeHistoryItem[] => [
+    item('user', { text: `ask ${n}` }),
+    item('thinking', { text: 'plan', durationMs: 900 }),
+    item('tool_call', {
+      toolName: 'Bash',
+      toolArgs: '{"command":"ls"}',
+      callId: `c${n}`,
+    }),
+    item('tool_call', { toolName: 'ReadFile', toolArgs: '{"path":"a"}' }),
+    item('tool_result', { text: 'a b c' }),
+    item('tool_result', { text: 'Error: not found' }),
+    item('tool_call', {
+      toolName: 'Task',
+      toolArgs: '{"description":"Map routes","prompt":"p"}',
+    }),
+    item('tool_call', {
+      toolName: 'AskUserQuestion',
+      toolArgs: '{"questions":[{"question":"Ship it?"}]}',
+    }),
+    item('tool_result', { text: 'Bottom line: 21 routes.' }),
+    item('goal_view', { toolName: '/goal', text: 'Goal: ship' }),
+    item('tool_result', { text: 'Yes' }),
+    item('notice', { text: 'Context is 80% full' }),
+    item('assistant', { text: `answer ${n}` }),
+    item('turn_end', {
+      turnEnd: { durationMs: 1000 + n, endedAt: '2026-11-23T10:00:00Z' },
+    }),
+    item('user', {
+      text: '<shell-input>ls</shell-input><shell-stdout>a</shell-stdout>',
+    }),
+    item('compaction', { toolName: '/compact', text: '# Summary' }),
+    item('recap', { text: 'Mapping routes.' }),
+  ]
+  const history = Array.from({ length: 5 }, (_, n) => turn(n)).flat()
+  const turnLength = turn(0).length
+  const partIds = (m: ChatMessage) =>
+    (m.parts ?? []).flatMap(p => ('id' in p && p.id ? [p.id] : []))
+
+  it('names the end of a history as the whole of it does, but for the message the end starts partway through', () => {
+    const whole = historyToMessages(history, options)
+    const lastTurn = 4 * turnLength
+    // Where the machine starts a tail: no call before it waits on a result.
+    const starts = [0, 1, 11, 12, 13, 14, 15, 16].map(
+      i => lastTurn - turnLength + i
+    )
+    for (const at of starts) {
+      const tail = historyToMessages(history.slice(at), {
+        ...options,
+        historyStart: at,
+      })
+      expect(tail.slice(1)).toEqual(whole.slice(1 - tail.length))
+    }
+    const fromATurn = historyToMessages(history.slice(lastTurn), {
+      ...options,
+      historyStart: lastTurn,
+    })
+    expect(fromATurn).toEqual(whole.slice(-fromATurn.length))
+  })
+
+  it('keeps the names it gave as the history grows', () => {
+    for (let end = 1; end < history.length; end++) {
+      const before = historyToMessages(history.slice(0, end), options)
+      const after = historyToMessages(history, options)
+      expect(after.slice(0, before.length).map(m => m.id)).toEqual(
+        before.map(m => m.id)
+      )
+      expect(after.slice(0, before.length - 1)).toEqual(before.slice(0, -1))
+    }
+  })
+
+  it('gives each message and block a name of its own, which nothing live takes', () => {
+    let state = initialTranscript(
+      {
+        status: 'idle',
+        history: history.slice(turnLength),
+        historyStart: turnLength,
+        lastSeq: 10,
+      },
+      options
+    )
+    state = appendOwnMessage(state, 'from this page', 'own-1')
+    state = applyStreamEvent(
+      state,
+      ev(11, 'user_message', { content: 'from this page', turnId: 't1' }),
+      { ...options, echoOf: 'own-1' }
+    ).state
+    for (const e of [
+      ev(12, 'tool_start', { name: 'Bash', args: '{}', turnId: 't1' }),
+      ev(13, 'tool_start', {
+        name: 'Bash',
+        args: '{}',
+        callId: 'c9',
+        turnId: 't1',
+      }),
+      ev(14, 'subagent_start', { id: 'task-1', name: 'Map', turnId: 't1' }),
+      ev(15, 'approval_request', {
+        approval: {
+          id: 'ap-1',
+          kind: 'confirm',
+          createdAt: '2026-11-23T10:00:00Z',
+        },
+      }),
+      ev(16, 'done', { turnId: 't1' }),
+      ev(17, 'user_message', { content: 'from the terminal', turnId: 't2' }),
+      ev(18, 'chunk', { content: 'On it.', turnId: 't2' }),
+      ev(19, 'done', { turnId: 't2' }),
+      ev(20, 'recap', { content: 'Mapped routes.' }),
+    ]) {
+      state = applyStreamEvent(state, e, options).state
+    }
+    state = appendSteeredMessage(state, 'and the tests', 'own-2')
+    const all = [
+      ...state.messages,
+      ...(state.streaming ? [state.streaming] : []),
+      ...pendingMessages(state),
+    ]
+    expect(all.length).toBeGreaterThan(30)
+    const ids = all.map(m => m.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    const parts = all.flatMap(partIds)
+    expect(new Set(parts).size).toBe(parts.length)
+  })
+
+  it('seeds a session from where its history starts', () => {
+    const at = 3 * turnLength
+    const read = (detail: Partial<PwCodeSessionDetail>) =>
+      initialTranscript({ status: 'running', turnId: 't1', ...detail }, options)
+    const whole = read({ history })
+    const tail = read({ history: history.slice(at), historyStart: at })
+    expect(tail.messages).toEqual(whole.messages.slice(-tail.messages.length))
+    expect(tail.streaming?.id).toBe(whole.streaming?.id)
   })
 })
 

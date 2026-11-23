@@ -255,6 +255,8 @@ export interface PwCodeStreamEvent {
 export interface PwCodeSessionDetail {
   status: PwCodeSessionStatus
   history?: PwCodeHistoryItem[] | null
+  /** Where history begins in the session's whole history, when it is only the end of it. */
+  historyStart?: number
   approvals?: PwCodeApprovalRequest[] | null
   lastSeq?: number
   /** The turn in flight as of lastSeq, cleared with that turn's last frame. */

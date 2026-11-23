@@ -150,7 +150,11 @@ export function createTranscriptReads(
           tell()
         })
         const { tail, older } = JSON.parse(text) as Transcript
-        return { ...tail, history: [...(older ?? []), ...(tail.history ?? [])] }
+        const { historyStart: _, ...session } = tail
+        return {
+          ...session,
+          history: [...(older ?? []), ...(tail.history ?? [])],
+        }
       } finally {
         // Once whoever reads the session has taken what this resolves to.
         setTimeout(() => {
