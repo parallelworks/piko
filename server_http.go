@@ -473,24 +473,35 @@ func (s *appServer) registerRoutes(api huma.API) {
 	})
 
 	huma.Get(api, "/v1/sessions/{id}", func(ctx context.Context, input *sessionDetailInput) (*sessionReadOutput, error) {
-		detail, err := s.sessionDetail(input.Id)
+		detail, tag, err := s.readTranscript(input.Id, input.Previews, input.RemoteUser != "")
 		if err != nil {
 			return nil, err
 		}
-		if input.Previews == serverapi.PreviewsByRef {
-			s.leavePreviewsToRefs(input.Id, detail.History)
-		}
-		read := &sessionReadOutput{Status: http.StatusOK, Body: *detail}
-		// A page reads a session's transcript again each time the session is opened, and a
-		// session nobody is driving has not changed since.
-		if input.RemoteUser != "" {
-			tag := serverapi.TranscriptTag(detail)
-			read.ETag = serverapi.QuoteTag(tag)
-			if serverapi.TagHeld(input.IfNoneMatch, tag) {
-				read.Status = http.StatusNotModified
-			}
+		read := &sessionReadOutput{Status: http.StatusOK, ETag: serverapi.QuoteTag(tag), Body: *detail}
+		if serverapi.TagHeld(input.IfNoneMatch, tag) {
+			read.Status = http.StatusNotModified
 		}
 		return read, nil
+	})
+
+	// The platform reads a transcript across the machine's tunnel, where the end of a long one can
+	// be shown well before the rest has crossed.
+	huma.Get(api, "/v1/sessions/{id}/transcript", func(ctx context.Context, input *transcriptInput) (*transcriptOutput, error) {
+		detail, tag, err := s.readTranscript(input.Id, input.Previews, input.RemoteUser != "")
+		if err != nil {
+			return nil, err
+		}
+		out := &transcriptOutput{ETag: serverapi.QuoteTag(tag)}
+		if serverapi.TagHeld(input.IfNoneMatch, tag) {
+			out.Body = func(hctx huma.Context) { hctx.SetStatus(http.StatusNotModified) }
+			return out, nil
+		}
+		out.Body = func(hctx huma.Context) {
+			hctx.SetHeader("Content-Type", "application/json")
+			hctx.SetStatus(http.StatusOK)
+			writeTailFirst(hctx.BodyWriter(), detail, serverapi.TailStart(detail.History, input.Tail))
+		}
+		return out, nil
 	})
 
 	// The remote gate covers this as it covers the transcript it is part of.
@@ -927,6 +938,57 @@ type sessionReadOutput struct {
 	// ETag is the transcript's serverapi.ListTag, sent to a remote reader.
 	ETag string `header:"ETag"`
 	Body serverapi.SessionDetail
+}
+
+type transcriptInput struct {
+	Id       string `path:"id"`
+	Previews string `query:"previews"`
+	// Tail is about how many history items the tail holds; serverapi.TailStart says where it starts.
+	Tail        int    `query:"tail" minimum:"1" default:"200"`
+	RemoteUser  string `header:"X-PW-User"`
+	IfNoneMatch string `header:"If-None-Match"`
+}
+
+type transcriptOutput struct {
+	ETag string `header:"ETag"`
+	Body func(huma.Context)
+}
+
+// readTranscript is a session's transcript as a reader reads it, and for a remote reader the tag
+// that names it: a page reads a session's transcript again each time the session is opened, and a
+// session nobody is driving has not changed since.
+func (s *appServer) readTranscript(id, previews string, remote bool) (*serverapi.SessionDetail, string, error) {
+	detail, err := s.sessionDetail(id)
+	if err != nil {
+		return nil, "", err
+	}
+	if previews == serverapi.PreviewsByRef {
+		s.leavePreviewsToRefs(id, detail.History)
+	}
+	if !remote {
+		return detail, "", nil
+	}
+	return detail, serverapi.TranscriptTag(detail), nil
+}
+
+// writeTailFirst writes detail with its history from at, flushed so compression does not hold it
+// back with the rest, then the history before at.
+func writeTailFirst(w io.Writer, detail *serverapi.SessionDetail, at int) {
+	tail := *detail
+	tail.History = detail.History[at:]
+	transcript := serverapi.NewTranscriptWriter(w, false)
+	if transcript.Tail(&tail) != nil {
+		return
+	}
+	if rw, ok := w.(http.ResponseWriter); ok {
+		_ = http.NewResponseController(rw).Flush()
+	}
+	for i := range detail.History[:at] {
+		if transcript.Older(&detail.History[i]) != nil {
+			return
+		}
+	}
+	_ = transcript.End()
 }
 
 type githubImageInput struct {
