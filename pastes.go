@@ -85,13 +85,16 @@ func (a *Agent) pasteSession() string {
 	return a.sessionId
 }
 
-// ownsSavedPaste reports whether path is one of the root session's saved pastes, which any origin may read.
-func (a *Agent) ownsSavedPaste(path string) bool {
-	dir, err := paths.CachePath("code-pastes", a.subagentRoot().pasteSession())
-	if err != nil {
-		return false
+// ownsSessionFile reports whether path is a saved paste or image of the root session, which any origin may read.
+func (a *Agent) ownsSessionFile(path string) bool {
+	session := a.subagentRoot().pasteSession()
+	for _, cache := range []string{"code-pastes", "code-images"} {
+		dir, err := paths.CachePath(cache, session)
+		if err == nil && pathWithin(canonicalizePath(dir), canonicalizePath(path)) {
+			return true
+		}
 	}
-	return pathWithin(canonicalizePath(dir), canonicalizePath(path))
+	return false
 }
 
 // SaveTextAttachment saves a collapsed paste under the session's next paste number.

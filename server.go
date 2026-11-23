@@ -1642,13 +1642,16 @@ func (ls *liveSession) imageAttachments(refs []serverapi.ImageRef) ([]ImageAttac
 			return nil, invalid(problems.ImageInvalid, "image %q is not an attachment of this session", ref.Path)
 		}
 		data, err := os.ReadFile(ref.Path)
+		if err == nil {
+			data, err = fitModelImage(data)
+		}
 		if err != nil {
 			return nil, problems.ImageInvalid.Newf("image %q could not be read", filepath.Base(ref.Path)).WithCause(errors.Join(errInvalidRequest, err))
 		}
 		out = append(out, ImageAttachment{
 			Placeholder: ref.Placeholder,
 			Path:        ref.Path,
-			Mime:        ref.Mime,
+			Mime:        http.DetectContentType(data),
 			Data:        data,
 		})
 	}

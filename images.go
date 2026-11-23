@@ -2,6 +2,8 @@ package code
 
 import (
 	"encoding/base64"
+	"errors"
+	"io/fs"
 	"net/http"
 	"os"
 	"strings"
@@ -10,8 +12,19 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/internal/clipimage"
+	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
+
+// Claude Code's default image limit: the Anthropic API's 5MiB of base64, and the 2000px a side it requires past 20 images.
+const (
+	maxModelImageBytes = 5 << 20 / 4 * 3
+	maxModelImageDim   = 2000
+)
+
+func fitModelImage(data []byte) ([]byte, error) {
+	return clipimage.Fit(data, maxModelImageBytes, maxModelImageDim)
+}
 
 // imagePreviews keeps each image's position in images in its ref, so a message's
 // previews and the parts of its content line up.
@@ -185,15 +198,83 @@ func contentImages(content any) []ImageAttachment {
 	}
 	images := make([]ImageAttachment, len(urls))
 	for i, url := range urls {
-		header, encoded, ok := strings.Cut(url, ",")
-		if !ok || !strings.HasPrefix(header, "data:image/") || !strings.HasSuffix(header, ";base64") || len(encoded) > base64.StdEncoding.EncodedLen(maxRefImageReadBytes) {
-			continue
-		}
-		if data, err := base64.StdEncoding.DecodeString(encoded); err == nil {
-			images[i] = ImageAttachment{Mime: strings.TrimSuffix(strings.TrimPrefix(header, "data:"), ";base64"), Data: data}
-		}
+		images[i], _ = imageFromURL(url)
 	}
 	return images
+}
+
+// imageFromURL decodes an embedded image within the size cap.
+func imageFromURL(url string) (ImageAttachment, bool) {
+	header, encoded, ok := strings.Cut(url, ",")
+	if !ok || !strings.HasPrefix(header, "data:image/") || !strings.HasSuffix(header, ";base64") || len(encoded) > base64.StdEncoding.EncodedLen(maxRefImageReadBytes) {
+		return ImageAttachment{}, false
+	}
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return ImageAttachment{}, false
+	}
+	return ImageAttachment{Mime: strings.TrimSuffix(strings.TrimPrefix(header, "data:"), ";base64"), Data: data}, true
+}
+
+// withImageNotes replaces each image in content with its note, keeping a tool result a parts array.
+func withImageNotes(content any, note func(url string) string) any {
+	if !hasImagePart(content) {
+		return content
+	}
+	var parts []contentPart
+	forEachChatContentPart(content,
+		func(text string) {
+			if text != "" {
+				parts = append(parts, contentPart{Type: "text", Text: text})
+			}
+		},
+		func(url string) {
+			parts = append(parts, contentPart{Type: "text", Text: note(url)})
+		},
+	)
+	// An empty parts array is a message the provider rejects.
+	if len(parts) == 0 {
+		return content
+	}
+	return parts
+}
+
+// withEarlierImagesAsNotes notes the images of messages[:end] when the model can ReadFile them back.
+func (a *Agent) withEarlierImagesAsNotes(messages []parallelworks.ChatMessage, end int) []parallelworks.ChatMessage {
+	if a.toolsDisabled() || a.currentTools().tool("ReadFile") == nil {
+		return messages
+	}
+	for i := range messages[:min(end, len(messages))] {
+		messages[i].Content = withImageNotes(messages[i].Content, a.imageNote)
+	}
+	return messages
+}
+
+// imageNote names a copy of the image by its bytes, so every request names the same file.
+func (a *Agent) imageNote(url string) string {
+	img, ok := imageFromURL(url)
+	if !ok {
+		return "[Image not shown]"
+	}
+	path, err := paths.CacheFile("code-images", a.subagentRoot().pasteSession(), "image-"+serverapi.ImageDigest(img.Data)+"."+imageExt(http.DetectContentType(img.Data)))
+	if err == nil {
+		err = writeNewFile(path, img.Data)
+	}
+	if err != nil && !errors.Is(err, fs.ErrExist) {
+		return "[Image not shown]"
+	}
+	return "[Image not shown, read it from " + path + "]"
+}
+
+func imageExt(mime string) string {
+	ext, ok := strings.CutPrefix(mime, "image/")
+	switch {
+	case !ok || ext == "":
+		return "png"
+	case ext == "jpeg":
+		return "jpg"
+	}
+	return ext
 }
 
 func findImage(messages []parallelworks.ChatMessage, digest string) ([]byte, bool) {

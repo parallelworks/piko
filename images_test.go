@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +39,7 @@ func TestImagePreviewsSurviveHistoryReload(t *testing.T) {
 			require.Len(t, history, 1)
 			require.Len(t, history[0].Images, 1)
 			preview := history[0].Images[0]
-			require.Equal(t, "image/png", preview.Mime)
+			require.Equal(t, "image/jpeg", preview.Mime)
 			require.LessOrEqual(t, len(preview.Data), 256<<10)
 			cfg, _, err := image.DecodeConfig(bytes.NewReader(preview.Data))
 			require.NoError(t, err)
@@ -294,4 +295,147 @@ func TestSessionImageMissDoesNotReadAnUnchangedFileAgain(t *testing.T) {
 	reply := getImage(t, srv.URL, id, laterRef)
 	require.Equal(t, http.StatusOK, reply.status, "a changed file is read again: %s", reply.body)
 	require.Equal(t, later, reply.body)
+}
+
+var imageNotePattern = regexp.MustCompile(`\[Image not shown, read it from ([^\]]+)\]`)
+
+// requestImages returns the images a chat request sends whole and the files its notes name.
+func requestImages(t *testing.T, body string) (sent [][]byte, notes []string) {
+	t.Helper()
+	var request struct {
+		Messages []parallelworks.ChatMessage `json:"messages"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &request))
+	for _, message := range request.Messages {
+		for _, image := range contentImages(message.Content) {
+			sent = append(sent, image.Data)
+		}
+		for _, note := range imageNotePattern.FindAllStringSubmatch(contentText(message.Content), -1) {
+			notes = append(notes, note[1])
+		}
+	}
+	return sent, notes
+}
+
+func imageTurnAgent(t *testing.T) (*Agent, *[]string) {
+	t.Helper()
+	setTestHome(t)
+	var requests []string
+	srv := httptest.NewServer(sseHandler(func(body string) (int, string) {
+		if strings.Contains(body, `"messages"`) {
+			requests = append(requests, body)
+		}
+		return http.StatusOK, "data: {\"choices\":[{\"delta\":{\"content\":\"seen\"}}]}\n\ndata: [DONE]\n\n"
+	}))
+	t.Cleanup(srv.Close)
+	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "m", Workspace: t.TempDir(), SessionId: NewSessionId()})
+	suppressAutoName(agent)
+	return agent, &requests
+}
+
+// Every later request names an image by the same file, so a prompt cache holds.
+func TestEarlierTurnsImagesGoOutAsNotes(t *testing.T) {
+	agent, requests := imageTurnAgent(t)
+	first, second := encodedPNG(t, 4, 4), encodedPNG(t, 6, 6)
+	_, err := agent.RunTurn(t.Context(), "look at [Image #1]", ImageAttachment{Placeholder: "[Image #1]", Mime: "image/png", Data: first})
+	require.NoError(t, err)
+	_, err = agent.RunTurn(t.Context(), "and [Image #2]", ImageAttachment{Placeholder: "[Image #2]", Mime: "image/png", Data: second})
+	require.NoError(t, err)
+	_, err = agent.RunTurn(t.Context(), "compare them")
+	require.NoError(t, err)
+	require.Len(t, *requests, 3)
+
+	sent, notes := requestImages(t, (*requests)[0])
+	require.Equal(t, [][]byte{first}, sent)
+	require.Empty(t, notes)
+
+	sent, notes = requestImages(t, (*requests)[1])
+	require.Equal(t, [][]byte{second}, sent)
+	require.Len(t, notes, 1)
+	saved, err := os.ReadFile(notes[0])
+	require.NoError(t, err)
+	require.Equal(t, first, saved)
+	require.True(t, agent.ownsSessionFile(notes[0]), "reading a saved image back would ask first")
+
+	sent, later := requestImages(t, (*requests)[2])
+	require.Empty(t, sent)
+	require.Len(t, later, 2)
+	require.Equal(t, notes[0], later[0])
+	saved, err = os.ReadFile(later[1])
+	require.NoError(t, err)
+	require.Equal(t, second, saved)
+
+	var kept int64
+	for _, message := range agent.snapshotMessages() {
+		kept += countImageParts(message.Content)
+	}
+	require.EqualValues(t, 2, kept, "the transcript lost an image the requests left out")
+}
+
+// A note held for the next turn leads it, so its image is that turn's own.
+func TestHeldNoteImageGoesOutWithTheTurnItLeads(t *testing.T) {
+	agent, requests := imageTurnAgent(t)
+	image := encodedPNG(t, 4, 4)
+	agent.queueUserNote(userNote{text: "see [Image #1]", images: []ImageAttachment{{Placeholder: "[Image #1]", Mime: "image/png", Data: image}}})
+	_, err := agent.RunTurn(t.Context(), "go on")
+	require.NoError(t, err)
+	require.Len(t, *requests, 1)
+	sent, _ := requestImages(t, (*requests)[0])
+	require.Equal(t, [][]byte{image}, sent)
+}
+
+// Without ReadFile the model could not follow a note.
+func TestEarlierImagesStayWholeWithoutTools(t *testing.T) {
+	agent, requests := imageTurnAgent(t)
+	agent.setToolsDisabled(true)
+	image := encodedPNG(t, 4, 4)
+	_, err := agent.RunTurn(t.Context(), "look at [Image #1]", ImageAttachment{Placeholder: "[Image #1]", Mime: "image/png", Data: image})
+	require.NoError(t, err)
+	_, err = agent.RunTurn(t.Context(), "and again")
+	require.NoError(t, err)
+	require.Len(t, *requests, 2)
+	sent, notes := requestImages(t, (*requests)[1])
+	require.Equal(t, [][]byte{image}, sent)
+	require.Empty(t, notes)
+}
+
+// A handoff keeps its prompt unanswered, so the next model still needs its images.
+func TestResumedTurnSendsItsKeptPromptImages(t *testing.T) {
+	agent, requests := imageTurnAgent(t)
+	image := encodedPNG(t, 4, 4)
+	agent.appendMessage(parallelworks.ChatMessage{Role: "user", Content: multimodalContent("look at [Image #1]", []ImageAttachment{{Mime: "image/png", Data: image}})})
+	agent.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(switchedModelReminder)})
+	_, err := agent.RunTurn(context.WithValue(t.Context(), resumedTurnKey{}, true), "")
+	require.NoError(t, err)
+	require.Len(t, *requests, 1)
+	sent, notes := requestImages(t, (*requests)[0])
+	require.Equal(t, [][]byte{image}, sent)
+	require.Empty(t, notes)
+}
+
+// A note's file is named by the image's bytes, since a transcript image's declared type is not checked.
+func TestImageNoteNamesItsFileByTheBytes(t *testing.T) {
+	agent, _ := imageTurnAgent(t)
+	note := agent.imageNote("data:image/x/../../../escape;base64," + base64.StdEncoding.EncodeToString(encodedPNG(t, 4, 4)))
+	path := imageNotePattern.FindStringSubmatch(note)
+	require.Len(t, path, 2, note)
+	require.True(t, agent.ownsSessionFile(path[1]), "the copy left the session's images: %s", path[1])
+	require.True(t, strings.HasSuffix(path[1], ".png"), path[1])
+}
+
+// The mime comes from the fitted bytes, not from what the client sent.
+func TestUploadedImagesAreFittedForTheModel(t *testing.T) {
+	s, _ := newTestServer(t)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	require.NoError(t, err)
+	path, err := ls.agent.SaveImageAttachment(1, encodedPNG(t, 3000, 100), "image/png")
+	require.NoError(t, err)
+
+	images, err := ls.imageAttachments([]serverapi.ImageRef{{Placeholder: "[Image #1]", Path: path, Mime: "image/jpeg"}})
+	require.NoError(t, err)
+	require.Len(t, images, 1)
+	require.Equal(t, "image/png", images[0].Mime)
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(images[0].Data))
+	require.NoError(t, err)
+	require.Equal(t, maxModelImageDim, cfg.Width)
 }

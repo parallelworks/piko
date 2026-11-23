@@ -57,6 +57,22 @@ func withOriginalRefs(images []serverapi.ImageContent) []serverapi.ImageContent 
 	return want
 }
 
+// assertImagesSentAsNotes checks a request sends no image, only notes on files holding each one's bytes.
+func assertImagesSentAsNotes(t *testing.T, body string, images []serverapi.ImageContent) {
+	t.Helper()
+	sent, notes := requestImages(t, body)
+	require.Empty(t, sent, "an earlier turn's image was sent again")
+	var saved [][]byte
+	for _, path := range notes {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		saved = append(saved, data)
+	}
+	for _, image := range images {
+		assert.Contains(t, saved, image.Data)
+	}
+}
+
 func historyToolImagePreviews(items []serverapi.HistoryItem) []serverapi.ImageContent {
 	var images []serverapi.ImageContent
 	for _, item := range items {
@@ -81,15 +97,22 @@ func TestWorkflowToolImagePreviewsAndHistorySurviveRestart(t *testing.T) {
 				}
 				rig, ls := workflowRig(t, backend, func(request workflowRequest) workflowReply {
 					assert.Equal(t, backend, request.Backend)
-					if requests.Add(1) == 1 {
+					n := requests.Add(1)
+					if n == 1 {
 						if source == "mcp" {
 							return workflowReply{Tool: "mcp__pictures__render", Arguments: `{}`}
 						}
 						return workflowReply{Tool: "ReadFile", Arguments: `{"path":"diagram.png"}`}
 					}
-					assert.Contains(t, request.Body, "image/png")
+					if backend == "native" && n > 2 {
+						assertImagesSentAsNotes(t, request.Body, expected)
+					} else {
+						assert.Contains(t, request.Body, "image/png")
+						if source == "mcp" {
+							assert.Contains(t, request.Body, "image/jpeg")
+						}
+					}
 					if source == "mcp" {
-						assert.Contains(t, request.Body, "image/jpeg")
 						assert.Contains(t, request.Body, "rendered-preview-evidence")
 						assert.Contains(t, request.Body, "preview-count")
 					}
@@ -168,8 +191,12 @@ func TestWorkflowToolImagesSurviveAccountAndBackendHandoff(t *testing.T) {
 				if n == 1 {
 					return workflowReply{Tool: "mcp__pictures__render", Arguments: `{}`}
 				}
-				assert.Contains(t, request.Body, "image/png")
-				assert.Contains(t, request.Body, "image/jpeg")
+				if wanted == "native" && n > 2 {
+					assertImagesSentAsNotes(t, request.Body, images)
+				} else {
+					assert.Contains(t, request.Body, "image/png")
+					assert.Contains(t, request.Body, "image/jpeg")
+				}
 				assert.Contains(t, request.Body, "rendered-preview-evidence")
 				if n >= 3 {
 					assert.Contains(t, request.Body, "retained-handoff-image-evidence")

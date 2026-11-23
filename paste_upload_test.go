@@ -98,20 +98,21 @@ func TestUnsavedAttachmentsAgeOut(t *testing.T) {
 	require.NoError(t, err, "fresh unsaved images were removed")
 }
 
-// A paste saved by an earlier process stays readable without a prompt when its
-// session is resumed by a new one, and only by that session.
-func TestResumedSessionCanReadItsSavedPastes(t *testing.T) {
+// A saved paste or image stays readable without a prompt by its resumed session, and only by it.
+func TestResumedSessionCanReadItsSavedAttachments(t *testing.T) {
 	setTestHome(t)
 	session := &Session{Id: NewSessionId(), CreatedAt: time.Now()}
-	path, _ := saveAttachments(t, session.Id)
+	paste, image := saveAttachments(t, session.Id)
 
-	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
-	assert.False(t, a.ownsSavedPaste(path), "a fresh agent already trusts another session's pastes")
-	a.ResumeLoadedSession(t.Context(), session, []parallelworks.ChatMessage{{Role: "user", Content: "hi"}}, nil)
-	assert.True(t, a.ownsSavedPaste(path), "resumed session cannot read its own paste without a prompt")
+	for _, path := range []string{paste, image} {
+		a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+		assert.False(t, a.ownsSessionFile(path), "a fresh agent already trusts another session's %s", path)
+		a.ResumeLoadedSession(t.Context(), session, []parallelworks.ChatMessage{{Role: "user", Content: "hi"}}, nil)
+		assert.True(t, a.ownsSessionFile(path), "resumed session cannot read its own %s without a prompt", path)
 
-	started := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, SessionId: session.Id})
-	assert.True(t, started.ownsSavedPaste(path), "agent started on the session cannot read its paste without a prompt")
+		started := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, SessionId: session.Id})
+		assert.True(t, started.ownsSessionFile(path), "agent started on the session cannot read its %s without a prompt", path)
+	}
 }
 
 func TestRemoveSessionAttachmentsRefusesDotIds(t *testing.T) {
@@ -151,7 +152,7 @@ func TestSavedPasteIsPrivateAndReadableWithoutPrompt(t *testing.T) {
 		},
 		read:         newApprovedDirectories(nil),
 		write:        newApprovedDirectories(nil),
-		sessionFiles: a.ownsSavedPaste,
+		sessionFiles: a.ownsSessionFile,
 	}
 	workspace := t.TempDir()
 

@@ -2234,7 +2234,7 @@ func TestRunTurnCompactsBeforeToolFollowUpWouldExceedThreshold(t *testing.T) {
 		{Role: "assistant", Content: "recent answer"},
 	}, nil)
 
-	content, err := agent.RunTurn(t.Context(), "continue")
+	content, err := agent.RunTurn(t.Context(), "continue [Image #1]", ImageAttachment{Placeholder: "[Image #1]", Mime: "image/png", Data: []byte("fakepng")})
 	require.NoError(t, err)
 	assert.Equal(t, "continued safely", content)
 	require.Len(t, requests, 3)
@@ -2242,6 +2242,7 @@ func TestRunTurnCompactsBeforeToolFollowUpWouldExceedThreshold(t *testing.T) {
 	assert.Contains(t, requests[2], compactSummaryMarker)
 	assert.Contains(t, requests[2], "tool-output-start")
 	assert.Contains(t, requests[2], "tool-output-end")
+	assert.Contains(t, requests[2], "image_url", "the turn's own image became a note when compaction moved it")
 	assert.Equal(t, "\n✻ Conversation compacted\n", notices.String())
 }
 

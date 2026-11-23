@@ -580,7 +580,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		Client:             a.currentClient,
 		ApprovedReadDirs:   a.approvedReadDirs,
 		ApprovedWriteDirs:  a.approvedWriteDirs,
-		SessionFiles:       a.ownsSavedPaste,
+		SessionFiles:       a.ownsSessionFile,
 		RepositoryBaseline: a.repositoryBaseline,
 		DisableTask:        a.disableTask,
 		ChildrenNestable:   a.childrenCanNest(),
@@ -2187,6 +2187,21 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 	a.prewarmReviewer(ctx)
 	a.refreshUnknownContextWindow(ctx)
 
+	// Taken before the held notes are delivered, since their images are this turn's own.
+	earlier := a.MessageCount()
+	if resumedTurn(ctx) {
+		// A handoff kept its prompt unanswered.
+		earlier = latestUserTurnStart(a.snapshotMessages())
+	}
+	// Compaction keeps the newest messages, so the turn's own stay last.
+	compact := func() (bool, error) {
+		own := a.MessageCount() - earlier
+		_, compacted, err := a.compactConversation(ctx, "auto", "")
+		if compacted {
+			earlier = max(a.MessageCount()-own, 0)
+		}
+		return compacted, err
+	}
 	delivered := a.deliverTurnNotices(emit)
 
 	prepared, err := a.prepareTurnPrompt(ctx, userPrompt, pastes, images, emit)
@@ -2305,7 +2320,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 		// Cloned, not aliased: the TUI goroutine can rewrite element fields
 		// mid-stream (SetModel's clearResponsesOutput, rebuildSystemPrompt),
 		// and the stream goroutine reads outgoing without the lock.
-		outgoing := a.snapshotMessages()
+		outgoing := a.withEarlierImagesAsNotes(a.snapshotMessages(), earlier)
 		if finalizing {
 			outgoing = withLimitSummaryInstruction(outgoing)
 		}
@@ -2378,7 +2393,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 				// failed retry cannot leave either one persisted or active.
 				rollbackUnaccepted()
 				a.noteContextOverflow(requestModel, estimateMessagesTokens(outgoing))
-				_, compacted, compactErr := a.compactConversation(ctx, "auto", "")
+				compacted, compactErr := compact()
 				if compactErr == nil && compacted {
 					contextLimitRetried = true
 					if isSkillInvocation {
@@ -2554,7 +2569,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 			return endReason, nil
 		}
 		if !compactFailed && a.needsCompaction(pendingTokens) {
-			_, compacted, compactErr := a.compactConversation(ctx, "auto", "")
+			compacted, compactErr := compact()
 			switch {
 			case compactErr == nil && compacted:
 				userMsgSaved = true
@@ -2955,6 +2970,7 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 			ActiveSkills:  a.skillRuntime.ActiveRecords(),
 			Focus:         focus,
 			ContextWindow: a.compactionWindow(),
+			ImageNote:     a.imageNote,
 			OnResult: func(result StreamResult, messages []parallelworks.ChatMessage) {
 				recorder.record(model, result, messages, nil)
 			},
@@ -3006,18 +3022,11 @@ func (a *Agent) SessionId() string {
 // SaveImageAttachment writes a pasted image into the session's cache folder so
 // the transcript placeholder can link to it.
 func (a *Agent) SaveImageAttachment(seq int, data []byte, mime string) (string, error) {
-	ext := "png"
-	if s, ok := strings.CutPrefix(mime, "image/"); ok && s != "" {
-		if s == "jpeg" {
-			s = "jpg"
-		}
-		ext = s
-	}
 	session := a.sessionId
 	if session == "" {
 		session = "unsaved"
 	}
-	path, err := paths.CacheFile("code-images", session, fmt.Sprintf("image-%d.%s", seq, ext))
+	path, err := paths.CacheFile("code-images", session, fmt.Sprintf("image-%d.%s", seq, imageExt(mime)))
 	if err != nil {
 		return "", err
 	}
@@ -4132,7 +4141,7 @@ func (a *Agent) rebuildTools() {
 		Client:             a.currentClient,
 		ApprovedReadDirs:   a.approvedReadDirs,
 		ApprovedWriteDirs:  a.approvedWriteDirs,
-		SessionFiles:       a.ownsSavedPaste,
+		SessionFiles:       a.ownsSessionFile,
 		RepositoryBaseline: a.repositoryBaseline,
 		DisableTask:        a.taskDisabled(),
 		ChildrenNestable:   a.childrenCanNest(),
@@ -6137,11 +6146,7 @@ func textParts(c any) []string {
 	return nil
 }
 
-const (
-	maxRefImageReadBytes = serverapi.MaxOriginalImageBytes // refuse to slurp an absurd file for an @image ref
-	maxRefImageBytes     = 5 << 20                         // per-image budget sent to the model (mirrors the paste path)
-	maxRefImageDim       = 8000
-)
+const maxRefImageReadBytes = serverapi.MaxOriginalImageBytes // refuse to slurp an absurd file for an @image ref
 
 var quotedPathRe = regexp.MustCompile(`'[^']+'|"[^"]+"`)
 
@@ -6239,8 +6244,6 @@ func (a *Agent) resolveTurnFileRefs(prompt, typed string, activation SessionSkil
 }
 
 // loadImageRef reads an @path image reference and fits it to the model's budget.
-// The mime is taken from the fitted bytes since FitImage re-encodes oversized
-// images to PNG.
 func (a *Agent) loadImageRef(ref string) (ImageAttachment, bool) {
 	img, ok := readFittedImage(resolveWorkspacePath(a.cwd(), ref))
 	if !ok {
@@ -6252,7 +6255,7 @@ func (a *Agent) loadImageRef(ref string) (ImageAttachment, bool) {
 
 // readFittedImage reads an image file at an absolute path and fits it to the
 // model's budget, returning ok=false if it is not a readable image. The mime is
-// taken from the fitted bytes since FitImage re-encodes oversized images to PNG.
+// taken from the fitted bytes since fitting can re-encode them.
 func readFittedImage(path string) (ImageAttachment, bool) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -6277,7 +6280,7 @@ func readFittedImageFile(f *os.File, path string) (ImageAttachment, bool) {
 	if err != nil || !strings.HasPrefix(http.DetectContentType(data), "image/") {
 		return ImageAttachment{}, false
 	}
-	fitted, err := clipimage.Fit(data, maxRefImageBytes, maxRefImageDim)
+	fitted, err := fitModelImage(data)
 	if err != nil {
 		return ImageAttachment{}, false
 	}

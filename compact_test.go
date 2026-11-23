@@ -759,6 +759,10 @@ func imageDataURL() string {
 	return "data:image/png;base64," + strings.Repeat("A", 20_000)
 }
 
+func earlierImageNote(url string) string {
+	return fmt.Sprintf("[earlier image, %d bytes]", len(url))
+}
+
 // Compaction replaces the images of earlier turns with a text placeholder while
 // the latest turn keeps its own, so the freed context is real and the model can
 // still see what the user just sent.
@@ -784,7 +788,7 @@ func TestCompactMessagesReplacesHistoricalUserImages(t *testing.T) {
 	windowStart := len(messages) - DefaultPreserveMessages
 
 	compacted, _, _, _, err := CompactMessages(
-		t.Context(), parallelworks.NewClient(summarizingServer(t).URL), "m", messages, CompactOptions{})
+		t.Context(), parallelworks.NewClient(summarizingServer(t).URL), "m", messages, CompactOptions{ImageNote: earlierImageNote})
 	if err != nil {
 		t.Fatalf("CompactMessages: %v", err)
 	}
@@ -800,7 +804,7 @@ func TestCompactMessagesReplacesHistoricalUserImages(t *testing.T) {
 	if !strings.Contains(text, "what is in this diagram?") {
 		t.Errorf("historical text was dropped: %q", text)
 	}
-	if !strings.Contains(text, "[User-supplied image (image/png) omitted from the compacted context.]") {
+	if !strings.Contains(text, earlierImageNote(url)) {
 		t.Errorf("historical image placeholder missing: %q", text)
 	}
 	if !hasImagePart(latest.Content) {
@@ -816,6 +820,15 @@ func TestCompactMessagesReplacesHistoricalUserImages(t *testing.T) {
 
 	if !hasImagePart(messages[windowStart].Content) {
 		t.Error("CompactMessages mutated the caller's messages")
+	}
+}
+
+// A reminder after the prompt, such as a runtime switch's, does not open a turn of its own.
+func TestCompactionKeepsTheLatestPromptsImagesPastAReminder(t *testing.T) {
+	prompt := parallelworks.ChatMessage{Role: "user", Content: []contentPart{{Type: "image_url", ImageURL: &imageURLPart{URL: imageDataURL()}}}}
+	recent := preservedRecentMessages([]parallelworks.ChatMessage{prompt, {Role: "user", Content: systemReminder(switchedModelReminder)}}, 0, earlierImageNote)
+	if !hasImagePart(recent[0].Content) {
+		t.Errorf("the latest prompt lost its image to a later reminder: %v", recent[0].Content)
 	}
 }
 
@@ -842,7 +855,7 @@ func TestCompactMessagesReplacesHistoricalToolResultImage(t *testing.T) {
 	}
 
 	compacted, _, _, _, err := CompactMessages(
-		t.Context(), parallelworks.NewClient(summarizingServer(t).URL), "m", messages, CompactOptions{})
+		t.Context(), parallelworks.NewClient(summarizingServer(t).URL), "m", messages, CompactOptions{ImageNote: earlierImageNote})
 	if err != nil {
 		t.Fatalf("CompactMessages: %v", err)
 	}
@@ -863,7 +876,7 @@ func TestCompactMessagesReplacesHistoricalToolResultImage(t *testing.T) {
 	if !strings.Contains(text, "Read image shot.png") {
 		t.Errorf("tool result text was dropped: %q", text)
 	}
-	if !strings.Contains(text, "[Tool result image (image/png) omitted from the compacted context.]") {
+	if !strings.Contains(text, earlierImageNote(url)) {
 		t.Errorf("tool result placeholder missing: %q", text)
 	}
 

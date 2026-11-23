@@ -61,7 +61,7 @@ func TestForkKeepsItsPastes(t *testing.T) {
 	assert.NotContains(t, promptText(msgs[0]), parent.sessionId)
 
 	fork := &Agent{sessionId: forkId, approvedReadDirs: newApprovedDirectories(nil)}
-	assert.True(t, fork.ownsSavedPaste(forkPaste))
+	assert.True(t, fork.ownsSessionFile(forkPaste))
 	data, err := os.ReadFile(forkPaste)
 	require.NoError(t, err)
 	assert.Equal(t, content, string(data))
