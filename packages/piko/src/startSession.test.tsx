@@ -838,6 +838,61 @@ describe('useStartSession', () => {
     expect(onStarted).not.toHaveBeenCalled()
   })
 
+  describe('in a group', () => {
+    const grouped = '/api/code/machines/m1/sessions/new-id/group'
+
+    it('puts the session in the group before handing it to the host', async () => {
+      const { result, calls, onStarted } = renderStart({ group: 'g-1' })
+      let groupedFirst = false
+      onStarted.mockImplementation(() => {
+        groupedFirst = calls.some(c => c.path === grouped)
+      })
+      await act(async () => {
+        expect(await result.current.start('run the tests')).toBe(true)
+      })
+      expect(
+        calls.filter(c => c.method !== 'GET').map(c => [c.method, c.path])
+      ).toEqual([
+        ['POST', created],
+        ['PUT', grouped],
+      ])
+      expect(calls.find(c => c.path === grouped)?.body).toEqual({
+        group: 'g-1',
+      })
+      expect(onStarted).toHaveBeenCalledWith('m1', 'new-id')
+      expect(groupedFirst).toBe(true)
+    })
+
+    it('opens the session even when its machine refuses the group, and says so', async () => {
+      const onGroupRefused = vi.fn()
+      const { result, onStarted, deleted } = renderStart(
+        { group: 'g-1', onGroupRefused },
+        call =>
+          call.path === grouped
+            ? {
+                status: 404,
+                body: { error: true, code: 'not_found', message: 'no' },
+              }
+            : {}
+      )
+      await act(async () => {
+        expect(await result.current.start('run the tests')).toBe(true)
+      })
+      expect(onGroupRefused).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'not_found' })
+      )
+      expect(onStarted).toHaveBeenCalledWith('m1', 'new-id')
+      expect(result.current.error).toBeNull()
+      expect(deleted()).toEqual([])
+    })
+
+    it('puts in no group without one', async () => {
+      const { result, calls } = renderStart()
+      await act(() => result.current.start('run the tests'))
+      expect(calls.some(c => c.path === grouped)).toBe(false)
+    })
+  })
+
   describe('with a typed /goal or /plan', () => {
     const empty = {
       workspace: '/home/carol/core',

@@ -110,6 +110,8 @@
     "composerPlaceholder": "Describe a task or ask a question",
     "commandAlone": "{command} can't bring images or a chat into a new session. Remove them, or start the session first and run {command} there.",
     "choosePermission": "Choose what the agent may do",
+    "chooseGroup": "Choose a group",
+    "noGroup": "No group",
     "howTitle": "Sessions you open show up here",
     "howLabel": "How sessions show up here",
     "howRemoteBefore": "In a running pw code session, run",

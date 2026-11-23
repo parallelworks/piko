@@ -110,6 +110,8 @@
     "composerPlaceholder": "タスクを説明するか質問してください",
     "commandAlone": "{command} では画像やチャットを新しいセッションに持ち込めません。それらを削除するか、先にセッションを開始してからそこで {command} を実行してください。",
     "choosePermission": "エージェントに許可する操作を選択",
+    "chooseGroup": "グループを選択",
+    "noGroup": "グループなし",
     "howTitle": "開いたセッションがここに表示されます",
     "howLabel": "セッションがここに表示されるしくみ",
     "howRemoteBefore": "実行中の pw code セッションで",

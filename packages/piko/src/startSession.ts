@@ -500,6 +500,10 @@ export function useStartSession(
     waiting?: boolean | undefined
     /** The machine the start waits for while it is on its way, so a prompt sent now is held until it answers. */
     pending?: string | undefined
+    /** One of the reader's groups to put the session in. */
+    group?: string | undefined
+    /** The session started, but its machine refused to put it in the group. */
+    onGroupRefused?: ((refusal: unknown) => void) | undefined
     /** The host opens the session. */
     onStarted: (machine: string, sessionId: string) => void
   }
@@ -507,7 +511,7 @@ export function useStartSession(
   const { machine, directory, images, firstPrompt, onStarted } = options
   const t = usePwCodeTranslations('agents')
   const { mutate } = api.useSessions()
-  const { deleteSession } = api.useSessionMutations()
+  const { deleteSession, groupSession } = api.useSessionMutations()
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const [blocked, setBlocked] = useState<string | null>(null)
@@ -515,8 +519,19 @@ export function useStartSession(
   const ready =
     !!machine && directory.startsWith('/') && !starting && !options.waiting
 
-  const started = (machineId: string, id: string, text: string) => {
+  // Grouped before the host opens it, so the list never shows it outside the
+  // group. A refusal leaves the session started: its first turn may be running.
+  const started = async (machineId: string, id: string, text: string) => {
     rememberSentPrompt(machineId, id, text)
+    const { group, onGroupRefused } = options
+    if (group) {
+      const refusal = await groupSession({ machineId, id }, group).catch(
+        (thrown: unknown) => thrown
+      )
+      if (refusal) {
+        onGroupRefused?.(refusal)
+      }
+    }
     void mutate()
     onStarted(machineId, id)
   }
@@ -550,7 +565,7 @@ export function useStartSession(
       setError(failed)
       return false
     }
-    started(on.id, id, text)
+    await started(on.id, id, text)
     return true
   }
 
@@ -573,7 +588,7 @@ export function useStartSession(
       return send(on, id, outcome.text)
     }
     // The machine files /goal as the session's first record, which the list names it by.
-    started(on.id, id, command.kind === 'goal' ? typed : '')
+    await started(on.id, id, command.kind === 'goal' ? typed : '')
     return true
   }
 
@@ -609,7 +624,7 @@ export function useStartSession(
       return false
     }
     if (!createsEmpty) {
-      started(on.id, id, first)
+      await started(on.id, id, first)
       return true
     }
     return filled(on, id, () =>

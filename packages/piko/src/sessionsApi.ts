@@ -671,7 +671,7 @@ export function sessionsApi(
     restoreSession: (s: Session) => Promise<unknown>
     pinSession: (s: Session, pinned: boolean) => Promise<unknown>
     /** `group` is the id of one of the reader's groups, or null for none. */
-    groupSession: (s: Session, group: string | null) => Promise<unknown>
+    groupSession: (s: SessionRef, group: string | null) => Promise<unknown>
     stopSession: (s: Session) => Promise<unknown>
     forkSession: (
       s: Session
@@ -707,7 +707,7 @@ export function sessionsApi(
     // answer; the read that follows either says how the list really stands.
     const patchedAtOnce = useCallback(
       async (
-        s: Session,
+        s: SessionRef,
         request: Promise<{ error?: unknown }>,
         change: (session: Session) => Session
       ) => {
@@ -849,7 +849,7 @@ export function sessionsApi(
       [patchedAtOnce]
     )
     const groupSession = useCallback(
-      (s: Session, group: string | null) =>
+      (s: SessionRef, group: string | null) =>
         group
           ? patchedAtOnce(
               s,

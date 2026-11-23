@@ -110,6 +110,8 @@
     "composerPlaceholder": "描述任务或提出问题",
     "commandAlone": "{command} 无法将图片或聊天带入新会话。请移除它们，或先启动会话，再在其中运行 {command}。",
     "choosePermission": "选择代理可以执行的操作",
+    "chooseGroup": "选择分组",
+    "noGroup": "无分组",
     "howTitle": "你打开的会话会显示在这里",
     "howLabel": "会话如何显示在这里",
     "howRemoteBefore": "在运行中的 pw code 会话里执行",
