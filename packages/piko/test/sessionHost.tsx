@@ -23,6 +23,8 @@ import {
   openFakeSocket,
 } from './fakeSocket'
 
+const shown = new Set<() => void>()
+
 export type Session = Schemas['AgentSession']
 export type SessionDetail = Schemas['AgentSessionDetail']
 export type Machine = Schemas['AgentMachine']
@@ -139,6 +141,10 @@ export function hostApi(options: { transcriptEndFirst?: boolean } = {}) {
   const api = createPwCodeApi(fake.client, {
     openSocket: openFakeSocket,
     hidden: () => true,
+    whenShown: show => {
+      shown.add(show)
+      return () => shown.delete(show)
+    },
     ...options,
   })
   const posts = (path: string) =>
@@ -325,11 +331,15 @@ export async function opened<
   return open
 }
 
-/** Hands frames to the session's feed. */
+/** Hands frames to the session's feed, then brings the host into sight so a
+ *  reply it streamed is drawn at once. */
 export function frames(...events: Record<string, unknown>[]) {
   act(() => {
     for (const ev of events) {
       lastSocket().message(JSON.stringify(ev))
+    }
+    for (const show of shown) {
+      show()
     }
   })
 }

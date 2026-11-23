@@ -18,9 +18,13 @@ export interface PwCodeSocketOptions {
    *  client is. Resolving asynchronously lets a host fetch a token first. Each
    *  reconnect calls it again, with the path resuming after the last frame. */
   openSocket?: ((path: string) => WebSocket | Promise<WebSocket>) | undefined
-  /** Whether the app is out of sight, where animation frames do not run, so
-   *  frames are applied as they arrive. */
+  /** Whether the app is out of sight, where animation frames do not run. A
+   *  reply streaming there is applied about once a second, and every other
+   *  frame as it arrives. */
   hidden?: (() => boolean) | undefined
+  /** Calls `shown` each time the app comes back into sight, until the returned
+   *  call, so what streamed while it was hidden is drawn at once. */
+  whenShown?: ((shown: () => void) => () => void) | undefined
 }
 
 const INITIAL_RETRY_MS = 1000
@@ -33,6 +37,16 @@ const SILENT_AFTER_MS = 25_000
 const OPEN_WITHIN_MS = 20_000
 const SOCKET_OPEN = 1
 const SOCKET_CLOSED = 3
+/** How long a hidden app holds a streaming reply's frames: each one applied
+ *  re-renders the transcript and reads its layout. */
+export const HIDDEN_STREAM_MS = 1000
+
+/** Frames a reply sends many times a second while it streams. */
+function streams(ev: StreamEvent): boolean {
+  return (
+    ev.type === 'chunk' || ev.type === 'reasoning' || ev.type === 'tool_update'
+  )
+}
 
 /** The path a session's event feed is served at, resuming after frame `after`.
  *  With `previewsByRef` the images a tool read come without their previews,
@@ -357,6 +371,7 @@ function useReconnectingSocket({
 export function sessionEvents({
   openSocket,
   hidden,
+  whenShown,
   previewsByRef = false,
 }: PwCodeSocketOptions & { previewsByRef?: boolean | undefined }) {
   const openFeeds = new Map<string, number>()
@@ -419,7 +434,9 @@ export function sessionEvents({
 
   /** The transcript owns the cursor; this only reconnects from it. Frames are
    *  applied once per animation frame: the backlog a reconnect catches up on
-   *  arrives in a burst, and rendering each frame of it plays the turn back. */
+   *  arrives in a burst, and rendering each frame of it plays the turn back.
+   *  Out of sight, where none run, a streaming reply is applied about once a
+   *  second and anything else at once, after it. */
   function useSessionEvents(
     machine: string,
     id: string,
@@ -433,31 +450,37 @@ export function sessionEvents({
     )
     const pending = useRef<StreamEvent[]>([])
     const frame = useRef<number | null>(null)
+    const held = useRef<ReturnType<typeof setTimeout> | null>(null)
     const onEventRef = useRef(onEvent)
     onEventRef.current = onEvent
-    const flush = useCallback(() => {
+    const unschedule = useCallback(() => {
       if (frame.current !== null) {
         cancelAnimationFrame(frame.current)
         frame.current = null
       }
+      if (held.current !== null) {
+        clearTimeout(held.current)
+        held.current = null
+      }
+    }, [])
+    const flush = useCallback(() => {
+      unschedule()
       const frames = pending.current
       pending.current = []
       for (const ev of frames) {
         onEventRef.current(ev)
       }
-    }, [])
+    }, [unschedule])
     // Frames still held for a session the reader has left are not the next one's.
     // biome-ignore lint/correctness/useExhaustiveDependencies: the key is what drops them
     useEffect(
       () => () => {
-        if (frame.current !== null) {
-          cancelAnimationFrame(frame.current)
-          frame.current = null
-        }
+        unschedule()
         pending.current = []
       },
       [key]
     )
+    useEffect(() => whenShown?.(flush), [flush])
     const connected = useReconnectingSocket({
       open: openSocket,
       path: () =>
@@ -480,10 +503,12 @@ export function sessionEvents({
           return
         }
         pending.current.push(parsed)
-        if (hidden?.()) {
+        if (!hidden?.()) {
+          frame.current ??= requestAnimationFrame(flush)
+        } else if (streams(parsed)) {
+          held.current ??= setTimeout(flush, HIDDEN_STREAM_MS)
+        } else {
           flush()
-        } else if (frame.current === null) {
-          frame.current = requestAnimationFrame(flush)
         }
       },
     })

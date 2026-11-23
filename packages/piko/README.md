@@ -472,7 +472,11 @@ that session, so the connection goes to the one the reader moved on to.
 Its other options:
 
 - `hidden`, when given, says the app is out of sight, where animation frames
-  do not run, so feed frames are applied as they arrive.
+  do not run. There a reply streaming into a session is applied about once a
+  second, and every other feed frame as it arrives.
+- `whenShown` calls the function it is given each time the app comes back
+  into sight, until the call it returns, so what streamed while the app was
+  hidden is drawn at once.
 - `onPreferenceError` hears a preference that failed to save; it shows its
   saved value again.
 - `previewsByRef` reads a transcript with each image's preview left to its
@@ -660,9 +664,10 @@ and navigates nowhere. The host supplies each:
     }),
   ```
 
-- Whether the app is out of sight, as `hidden`, and whether the reader is away
-  from a session, as `useAwayRecap`'s `presence` (`away`, and `watch`, which
-  calls `leave` and `back` as that changes), both read from the app's state.
+- Whether the app is out of sight, as `hidden` and `whenShown`, and whether
+  the reader is away from a session, as `useAwayRecap`'s `presence` (`away`,
+  and `watch`, which calls `leave` and `back` as that changes), all read from
+  the app's state.
 - Images: `useComposerImages`' `encode`, which writes a picked image as base64
   within `IMAGE_MAX_BYTES` and `IMAGE_MAX_SIDE` and throws
   `PwCodeImageTooLarge` for one it cannot fit (`fitImageWith` works out the

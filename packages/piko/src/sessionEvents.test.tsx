@@ -12,6 +12,7 @@ import type { Schemas } from './apiClient'
 import { createPwCodeApi, type PwCodeApiOptions } from './createPwCodeApi'
 import {
   changesSubagents,
+  HIDDEN_STREAM_MS,
   reachedByFeed,
   sessionEvents,
   sessionEventsPath,
@@ -19,8 +20,8 @@ import {
 
 type Machine = Schemas['AgentMachine']
 
-const frame = (seq: number) =>
-  JSON.stringify({ seq, type: 'chunk', content: 'x' })
+const frame = (seq: number, type = 'chunk') =>
+  JSON.stringify({ seq, type, content: 'x' })
 
 function feed(options: PwCodeApiOptions = { openSocket: openFakeSocket }) {
   const api = createPwCodeApi(fakeApi().client, options)
@@ -183,13 +184,99 @@ describe('useSessionEvents', () => {
     expect(last().url).toContain('after=5')
   })
 
-  it('applies frames at once while the host is hidden, where no animation frames run', () => {
+  it('applies a frame that is not a streaming reply at once while the host is hidden, where no animation frames run', () => {
     const { seen } = feed({ openSocket: openFakeSocket, hidden: () => true })
     act(() => {
       last().open()
-      last().message(frame(1))
+      last().message(frame(1, 'tool_start'))
     })
     expect(seen).toEqual([1])
+  })
+
+  it('applies a reply streaming while the host is hidden about once a second, in one render', () => {
+    const { seen, renders } = feed({
+      openSocket: openFakeSocket,
+      hidden: () => true,
+    })
+    act(() => {
+      last().open()
+      last().message(frame(1))
+      last().message(frame(2, 'reasoning'))
+    })
+    act(() => vi.advanceTimersByTime(HIDDEN_STREAM_MS / 2))
+    act(() => last().message(frame(3, 'tool_update')))
+    act(() => vi.advanceTimersByTime(HIDDEN_STREAM_MS / 2 - 1))
+    expect(seen).toEqual([])
+
+    const before = renders()
+    act(() => vi.advanceTimersByTime(1))
+    expect(seen).toEqual([1, 2, 3])
+    expect(renders() - before).toBe(1)
+
+    act(() => last().message(frame(4)))
+    act(() => vi.advanceTimersByTime(HIDDEN_STREAM_MS - 1))
+    expect(seen).toEqual([1, 2, 3])
+    act(() => vi.advanceTimersByTime(1))
+    expect(seen).toEqual([1, 2, 3, 4])
+  })
+
+  it.each(['done', 'error', 'approval_request', 'state', 'notice'])(
+    'applies the %s frame at once while the host is hidden, after the streamed frames it held',
+    type => {
+      const { seen } = feed({ openSocket: openFakeSocket, hidden: () => true })
+      act(() => {
+        last().open()
+        last().message(frame(1))
+        last().message(frame(2))
+        last().message(frame(3, type))
+      })
+      expect(seen).toEqual([1, 2, 3])
+
+      act(() => vi.advanceTimersByTime(HIDDEN_STREAM_MS))
+      expect(seen).toEqual([1, 2, 3])
+    }
+  )
+
+  it('applies what streamed while the host was hidden as soon as it is shown', () => {
+    let hidden = true
+    const shown = new Set<() => void>()
+    const { hook, seen } = feed({
+      openSocket: openFakeSocket,
+      hidden: () => hidden,
+      whenShown: show => {
+        shown.add(show)
+        return () => shown.delete(show)
+      },
+    })
+    act(() => {
+      last().open()
+      last().message(frame(1))
+      last().message(frame(2))
+    })
+    hidden = false
+    act(() => {
+      for (const show of shown) {
+        show()
+      }
+    })
+    expect(seen).toEqual([1, 2])
+
+    hook.unmount()
+    expect(shown.size).toBe(0)
+  })
+
+  it('applies a reply held while the host is hidden before a dropped feed resumes', () => {
+    const { seen } = feed({ openSocket: openFakeSocket, hidden: () => true })
+    act(() => {
+      last().open()
+      last().message(frame(4))
+      last().message(frame(5))
+    })
+    act(() => last().close())
+    expect(seen).toEqual([4, 5])
+
+    act(() => vi.advanceTimersByTime(1000))
+    expect(last().url).toContain('after=5')
   })
 
   it('drops frames held for a session the reader has left', () => {
@@ -208,7 +295,7 @@ describe('useSessionEvents', () => {
     act(() => {
       last().open()
       last().message('not json')
-      last().message(frame(2))
+      last().message(frame(2, 'done'))
     })
     expect(seen).toEqual([2])
   })
@@ -272,7 +359,7 @@ describe('useSessionEvents', () => {
     })
     await act(async () => {})
     expect(hook.result.current.connected).toBe(true)
-    act(() => last().message(frame(1)))
+    act(() => last().message(frame(1, 'done')))
     expect(seen).toEqual([1])
   })
 
