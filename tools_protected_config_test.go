@@ -579,7 +579,8 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 }
 
 // Everything but the user's settings stays with the reviewer on a web turn,
-// and a command the guard can't read goes to a person, since it may name them.
+// a command the guard can't read included: the reviewer is told which paths
+// are the user's settings and resolves what the command writes.
 func TestRemoteConfigWritesAreReviewed(t *testing.T) {
 	home := setTestHome(t)
 	ws := t.TempDir()
@@ -595,10 +596,9 @@ func TestRemoteConfigWritesAreReviewed(t *testing.T) {
 	for _, c := range []struct {
 		name, command string
 		remote        bool
-		byPerson      bool
 		reason        string
 	}{
-		{name: "unreadable word", command: "echo x > notes${x@Q}.txt", remote: true, byPerson: true, reason: uncheckedPathsReason},
+		{name: "unreadable word", command: "echo x > notes${x@Q}.txt", remote: true, reason: uncheckedPathsReason},
 		{name: "claude tool output", command: `python3 -c 'print(open("` + filepath.Join(projects, "p", "tool-results", "x.json") + `").read())'`, remote: true, reason: protectedConfigCodeReason},
 		{name: "workspace settings", command: "echo x > .agents/settings.json", remote: true, reason: protectedConfigReason},
 		{name: "workspace mcp", command: "echo x > .mcp.json", remote: true, reason: protectedConfigReason},
@@ -610,13 +610,8 @@ func TestRemoteConfigWritesAreReviewed(t *testing.T) {
 			engine.SetRemoteCeiling(permissions.ModeAuto)
 			engine.SetRemoteTurn(c.remote)
 			reviewed, prompted := bashAnswers(t, ws, engine, c.command)
-
-			answered, other := reviewed, prompted
-			if c.byPerson {
-				answered, other = prompted, reviewed
-			}
-			if len(other) != 0 || len(answered) != 1 || answered[0] != c.reason {
-				t.Fatalf("reviewer %q, person %q; want only one, for %q", reviewed, prompted, c.reason)
+			if len(prompted) != 0 || len(reviewed) != 1 || reviewed[0] != c.reason {
+				t.Fatalf("reviewer %q, person %q; want only the reviewer, for %q", reviewed, prompted, c.reason)
 			}
 		})
 	}

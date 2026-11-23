@@ -519,7 +519,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 	// confirms here unless a PreToolUse hook already approved the call.
 	if d.NeedsConfirm && permissions.CapabilityFor(name) != permissions.CapBash && !hooks.PreApproved(ctx) {
 		// The reviewer answers first: PermissionRequest fires only for a dialog a person would see.
-		if r.review.applies(d.Reason) {
+		if r.review.applies() {
 			if err := r.review.settle(ctx, name, args, d.Reason); err != nil {
 				rej, _ := errors.AsType[*rejection](err)
 				return attachNotices(r.reviewDenied(name, useID, args, rej.review)), nil

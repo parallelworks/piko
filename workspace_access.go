@@ -126,7 +126,7 @@ func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs js
 		}
 	}
 	outside := kind.verb() + " outside the workspace"
-	if w.review.applies(outsideFileConfirmReason) {
+	if w.review.applies() {
 		return "", w.review.settle(ctx, tool, rawArgs, outsideFileConfirmReason)
 	}
 	if deny, settled := w.hookDecision(ctx, tool, rawArgs, outsideFileConfirmReason, outside); settled {
@@ -211,7 +211,7 @@ func (w *workspaceAccess) authorizeProtected(ctx context.Context, tool string, r
 		}
 		reason, denied = denyRulesFileReason, denyRulesFileDenied
 	}
-	if w.review.applies(reason) {
+	if w.review.applies() {
 		return "", w.review.settle(ctx, tool, rawArgs, reason)
 	}
 	if deny, settled := w.hookDecision(ctx, tool, rawArgs, reason, denied); settled {
@@ -329,8 +329,12 @@ func protectedConfigRoots(workspace string) []string {
 	return append(roots, rootsAroundWorkspace(workspace, user)...)
 }
 
-// userSettingsRoots are pw's directory, with code.json and the credentials beside it, and the file the user's hooks load from.
 func userSettingsRoots(workspace string) []string {
+	return rootsAroundWorkspace(canonicalizePath(workspace), userSettingsPaths())
+}
+
+// userSettingsPaths are pw's directory, with code.json and the credentials beside it, and the file the user's hooks load from, as the shell names them.
+func userSettingsPaths() []string {
 	var user []string
 	if p, err := settings.ReadPath(); err == nil {
 		user = append(user, filepath.Dir(p))
@@ -338,7 +342,7 @@ func userSettingsRoots(workspace string) []string {
 	if p, err := configdirs.UserSettings(); err == nil {
 		user = append(user, p)
 	}
-	return rootsAroundWorkspace(canonicalizePath(workspace), user)
+	return user
 }
 
 // userSettingsExempt is the session data Claude accounts keep in pw's directory, such as the tool output a session parses back; a refusal there would have no way past it.

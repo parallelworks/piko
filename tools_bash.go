@@ -273,13 +273,13 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 			needConfirm, reason = false, ""
 		}
 	}
-	// Neither bypass nor a hook's allow lifts it: what the deny rules can't read could be what they refuse. It goes after any other reason, whose prefix decides whether the reviewer may answer.
+	// Neither bypass nor a hook's allow lifts it: what the deny rules can't read could be what they refuse. It goes after any other reason, whose prefix the reviewer's policy reads.
 	if unchecked != "" {
 		needConfirm, reason = true, strings.TrimPrefix(reason+"; "+unchecked, "; ")
 	}
 
 	// The reviewer answers first: PermissionRequest fires only for a dialog a person would see.
-	if needConfirm && t.review.applies(reason) {
+	if needConfirm && t.review.applies() {
 		if err := t.review.settle(ctx, tool, rawArgs, reason); err != nil {
 			return "", nil, "", err
 		}
