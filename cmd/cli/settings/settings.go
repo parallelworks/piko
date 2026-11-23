@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -135,6 +136,9 @@ type CodeSettings struct {
 	MouseClicks *bool `json:"mouseClicks,omitempty"`
 	// AwaySummaryEnabled recaps the session while the terminal is out of focus. nil defaults to on.
 	AwaySummaryEnabled *bool `json:"awaySummaryEnabled,omitempty"`
+	// AutoUpdate lets the pw code daemon install the platform's newer pw over its own binary. nil defaults to on for
+	// macOS and Windows, which laptops and desktops run, and off elsewhere, which includes every cluster.
+	AutoUpdate *bool `json:"autoUpdate,omitempty"`
 	// AgentsGrouping is how the agents list groups sessions: "project" (the
 	// default), "status" or "model".
 	AgentsGrouping string `json:"agentsGrouping,omitempty"`
@@ -285,6 +289,18 @@ func (c CodeSettings) RecapEnabled() bool {
 // AutoModeDuringPlan reports whether the auto reviewer answers plan mode's prompts. It defaults to true when unset.
 func (c CodeSettings) AutoModeDuringPlan() bool {
 	return c.UseAutoModeDuringPlan == nil || *c.UseAutoModeDuringPlan
+}
+
+// AutoUpdateEnabled reports whether the daemon may update pw itself; unset, it follows autoUpdateDefaultFor.
+func (c CodeSettings) AutoUpdateEnabled() bool {
+	if c.AutoUpdate == nil {
+		return autoUpdateDefaultFor(runtime.GOOS)
+	}
+	return *c.AutoUpdate
+}
+
+func autoUpdateDefaultFor(goos string) bool {
+	return goos == "darwin" || goos == "windows"
 }
 
 // ReduceMotionEnabled reports whether spinner animation should be suppressed. It
@@ -680,6 +696,10 @@ func LoadCode() CodeSettings {
 	c, _ := loadCode()
 	return c
 }
+
+// LoadCodeStrict is LoadCode reporting a file pw could not read or decode, for a
+// setting whose default must not stand in for the user's own choice.
+func LoadCodeStrict() (CodeSettings, error) { return loadCode() }
 
 // loadCode is LoadCode reporting a file it could not read, which a save must not write over.
 func loadCode() (CodeSettings, error) {
@@ -1126,6 +1146,10 @@ func SaveCodeMouseClicks(enabled bool) error {
 // SaveCodeRecap persists whether the session is recapped while the user is away.
 func SaveCodeRecap(enabled bool) error {
 	return updateCode(func(c *CodeSettings) { c.AwaySummaryEnabled = &enabled })
+}
+
+func SaveCodeAutoUpdate(enabled bool) error {
+	return updateCode(func(c *CodeSettings) { c.AutoUpdate = &enabled })
 }
 
 func SaveCodeAgentsGrouping(grouping string) error {

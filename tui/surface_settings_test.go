@@ -266,7 +266,7 @@ func valueColumns(s *settingsListTab) map[string]int {
 func TestSettingsValuesLineUpWhileFiltering(t *testing.T) {
 	s := loadedSettings(t, &stubSettings{mode: "accept-edits", remote: RemoteControlStatus{Ceiling: "accept-edits"}}, 80, 40)
 	all := valueColumns(s)
-	settingsType(s, "auto")
+	settingsType(s, "auto-")
 	filtered := valueColumns(s)
 	// The stub has no model or allocation, so those two rows draw no value.
 	if len(all) != len(s.items())-2 || len(filtered) != 2 {

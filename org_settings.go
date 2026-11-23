@@ -52,8 +52,8 @@ func (o *orgSettings) read(ctx context.Context, client *parallelworks.Client, do
 	o.mu.Unlock()
 }
 
-// fetch reads the organization's settings; when the read fails, the ones read before stay.
-func (o *orgSettings) fetch(ctx context.Context, client *parallelworks.Client) {
+// fetch reads the organization's settings and reports whether it could; when the read fails, the ones read before stay.
+func (o *orgSettings) fetch(ctx context.Context, client *parallelworks.Client) bool {
 	name, keys, ok := readOrgSettings(ctx, client)
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -61,6 +61,7 @@ func (o *orgSettings) fetch(ctx context.Context, client *parallelworks.Client) {
 	if ok {
 		o.name, o.keys = name, keys
 	}
+	return ok
 }
 
 func readOrgSettings(ctx context.Context, client *parallelworks.Client) (string, map[string]json.RawMessage, bool) {

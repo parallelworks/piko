@@ -24,6 +24,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/gorilla/websocket"
+	"github.com/parallelworks/core/cmd/cli/build"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
@@ -317,6 +318,7 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		ClaudeCodeAllowed:       !claudeCodeLocallyDisabled(),
 		ProtocolVersion:         serverapi.ProtocolVersion,
 		Version:                 s.version,
+		BuildVersion:            build.BuildVersion,
 		Pid:                     os.Getpid(),
 		Hostname:                currentHostname(),
 		Os:                      runtime.GOOS,
@@ -338,6 +340,7 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		Directories:             true,
 		SubagentDismiss:         true,
 		Home:                    home,
+		Update:                  s.updates.current(),
 	}
 }
 
@@ -1861,6 +1864,9 @@ func (s *appServer) serve(ctx context.Context) error {
 	// it keeps serving the socket after the daemon that was asked to stop exits.
 	watchDone := make(chan struct{})
 	go func() { defer close(watchDone); s.watchForUpdate(shutdownCtx, server, main) }()
+	if releaseBuild() {
+		go s.updates.run(shutdownCtx)
+	}
 
 	// Closing the listener unlinks the socket it created, and it happens first in
 	// both paths below. An os.Remove after that would race a successor daemon

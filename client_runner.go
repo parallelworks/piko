@@ -835,6 +835,16 @@ func (r *ClientRunner) RecapEnabled() bool {
 
 func (r *ClientRunner) SetRecap(enabled bool) { r.warnUnsaved(settings.SaveCodeRecap(enabled)) }
 
+func (r *ClientRunner) AutoUpdateEnabled() bool { return userLevelSettings().AutoUpdateEnabled() }
+
+func (r *ClientRunner) SetAutoUpdate(enabled bool) {
+	if orgLayer.sets("autoUpdate") {
+		r.sendUI(tui.AmbientNoticeMsg{Text: "Your organization sets whether pw updates automatically.", Warn: true})
+		return
+	}
+	r.warnUnsaved(settings.SaveCodeAutoUpdate(enabled))
+}
+
 // warnUnsaved shows a failed save in the TUI; a log line would write over the full-screen display.
 func (r *ClientRunner) warnUnsaved(err error) {
 	if err != nil {
@@ -897,7 +907,13 @@ func (r *ClientRunner) SlashCommandAnswer(ctx context.Context, name, args string
 		output, _, err := r.CompactConversation(ctx, args)
 		return serverapi.CommandResponse{Output: output}, err
 	}
-	return r.conn.command(ctx, r.currentSession(), name, args)
+	out, err := r.conn.command(ctx, r.currentSession(), name, args)
+	if err == nil && name == "status" && !r.remote {
+		if status, statusErr := r.conn.status(ctx); statusErr == nil {
+			out.Output = withStatusUpdate(out.Output, windowPw(), status)
+		}
+	}
+	return out, err
 }
 
 func (r *ClientRunner) CompactConversation(ctx context.Context, args string) (string, bool, error) {

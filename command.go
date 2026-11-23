@@ -1234,6 +1234,7 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 			runner.sendUI(msg)
 		}
 	}()
+	go runner.watchPwUpdates(ctx)
 	// A session that starts in bypass, by flag, setting, or resume, keeps it reachable.
 	inBypass := runner.PermissionModeString() == permissions.ModeBypass.String()
 	runner.mu.Lock()

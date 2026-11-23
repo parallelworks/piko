@@ -212,6 +212,8 @@ func newDaemonRunCmd() *cobra.Command {
 		Use:    "run",
 		Short:  "Run the daemon in the foreground",
 		Hidden: true,
+		// The daemon checks for updates itself, for as long as it runs.
+		Annotations: map[string]string{"skipUpdateCheck": "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// Taken before anything here can start a subprocess, which would
 			// inherit the key a daemon handing over passed this one.

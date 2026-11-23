@@ -271,6 +271,9 @@ type SettingsService interface {
 	SetMouseClicks(enabled bool)
 	RecapEnabled() bool
 	SetRecap(enabled bool)
+	// AutoUpdateEnabled is whether the daemon installs a newer pw the platform serves.
+	AutoUpdateEnabled() bool
+	SetAutoUpdate(enabled bool)
 	// The subagent setters apply at the session root and persist the choice.
 	SubagentsDisabled() bool
 	SetSubagentsDisabled(disabled bool)

@@ -1087,3 +1087,15 @@ func TestAMalformedServerInTheOlderFilesBlocksNothing(t *testing.T) {
 		t.Errorf("code.json after the fold = %s, want the malformed servers kept as written", data)
 	}
 }
+
+func TestAutoUpdateDefaultsOnOnlyWhereLaptopsRun(t *testing.T) {
+	for goos, want := range map[string]bool{"darwin": true, "windows": true, "linux": false, "freebsd": false} {
+		if got := autoUpdateDefaultFor(goos); got != want {
+			t.Errorf("autoUpdateDefaultFor(%q) = %v, want %v", goos, got, want)
+		}
+	}
+	on, off := true, false
+	if !(CodeSettings{AutoUpdate: &on}).AutoUpdateEnabled() || (CodeSettings{AutoUpdate: &off}).AutoUpdateEnabled() {
+		t.Error("a saved autoUpdate should win over the platform's default")
+	}
+}

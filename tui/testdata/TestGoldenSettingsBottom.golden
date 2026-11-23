@@ -13,12 +13,12 @@ pw code
   ╰──────────────────────────────────────────────────────────────────────────╯
 
     ↑ 6 more
+    Update pw automatically         on
     Subagents                       on
     Subagent concurrency            10
     Subagent nesting depth          1
-    Subagent model                  inherit session  →
-  ❯ Session retention               off
-    ↓ 6 more
+  ❯ Subagent model                  inherit session  →
+    ↓ 7 more
 
   type to filter · ↑/↓ move · enter change · esc close
   me:test/model

@@ -118,6 +118,7 @@ type appServer struct {
 	// health self-check.
 	execPath string
 	execInfo os.FileInfo
+	updates  *pwUpdater
 
 	// requestShutdown is set by serve; POST /v1/shutdown triggers it.
 	requestShutdown context.CancelFunc
@@ -277,6 +278,7 @@ func newAppServer(ctx context.Context, client *parallelworks.Client, version str
 			s.execInfo = info
 		}
 	}
+	s.updates = newPwUpdater(s)
 	return s
 }
 
