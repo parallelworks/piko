@@ -267,6 +267,7 @@
     "checkingGoal": "Comprobando el objetivo",
     "compacted": "Compactada",
     "compactedAutomatically": "✻ Conversación compactada",
+    "compacting": "Compactando la conversación",
     "recap": "Resumen: {recap}",
     "goalDetail": "Objetivo: {condition}\n\nMotivo: {reason}",
     "turnEnd": "✻ {verb, select, baked {Horneó} brewed {Preparó} churned {Batió} cogitated {Caviló} cooked {Cocinó} crunched {Trituró} sauteed {Salteó} other {Trabajó}} durante {duration} · terminó {time}",

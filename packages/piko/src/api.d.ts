@@ -1358,6 +1358,8 @@ export interface components {
             output: string;
         };
         AgentCompactBody: {
+            /** @description Names this request on the session's event feed, whose command_started event carries it once the compaction begins. */
+            client?: string;
             /** @description What the summary should keep. */
             focus?: string;
         };

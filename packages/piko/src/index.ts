@@ -461,6 +461,7 @@ export {
   type PwCodeCommandOutput,
   type PwCodeComposer,
   type PwCodeComposerHistory,
+  type PwCodeRunningCommand,
   stopTurn,
   useCommandOutputs,
   usePwCodeComposer,

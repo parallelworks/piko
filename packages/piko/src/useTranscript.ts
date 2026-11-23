@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  appendCommand,
   appendOwnMessage,
   appendShellRun,
   appendSteeredMessage,
@@ -9,6 +10,7 @@ import {
   initialTranscript,
   markQueued,
   pendingMessages,
+  queueOwnMessage,
   resolveApprovalEverywhere,
   type CompactionNotice,
   type GoalNotice,
@@ -198,6 +200,10 @@ export function usePwCodeTranscript({
   sendMessage: (text: string, options?: SendOptions) => Promise<string | null>
   resolveApproval: (approvalId: string) => void
   noteShellRun: (command: string, output: string) => void
+  /** Shows a command as typed while the machine runs it, until the call it
+   *  returns: then, `filed`, the record the machine filed of it takes its
+   *  place at the next read; otherwise it goes at once. */
+  showCommand: (command: string) => (filed: boolean) => void
   /** Pending messages the daemon named a turn or note for can be taken back
    *  until they reach the model. */
   canRemoveQueued: (id: string) => boolean
@@ -225,6 +231,13 @@ export function usePwCodeTranscript({
   // snapshot: a refetch answered mid-turn predates both, so seeding from it
   // alone would erase the message just sent and whatever streamed after it.
   const unechoed = useRef<Map<string, Unechoed>>(new Map())
+  // Commands still running, which a read taken meanwhile has no record of. As
+  // in the terminal, a message sent meanwhile waits for a turn of its own: no
+  // model reads a command, so nothing can steer into one.
+  const commands = useRef<Map<string, string>>(new Map())
+  // The machine says it filed a command before it answers it, so a read the
+  // feed asks for then would show the record beside the copy still shown.
+  const heldRefetch = useRef(false)
   const appliedSinceSeed = useRef<PwCodeStreamEvent[]>([])
   const sendRef = useRef(send)
   const steerRef = useRef(steer)
@@ -297,8 +310,13 @@ export function usePwCodeTranscript({
       if (steered) {
         next = appendSteeredMessage(next, text, localId, pastes, previews)
       } else if (!subagent) {
-        next = appendOwnMessage(next, text, localId, pastes, previews)
+        const append =
+          commands.current.size > 0 ? queueOwnMessage : appendOwnMessage
+        next = append(next, text, localId, pastes, previews)
       }
+    }
+    for (const [localId, command] of commands.current) {
+      next = appendCommand(next, command, localId)
     }
     // A refetch can report a lastSeq behind frames already applied; resuming
     // from it would replay them.
@@ -368,7 +386,11 @@ export function usePwCodeTranscript({
       }
       apply(() => state)
       for (const effect of effects) {
-        onEffectRef.current(effect)
+        if (effect.type === 'refetch' && commands.current.size > 0) {
+          heldRefetch.current = true
+        } else {
+          onEffectRef.current(effect)
+        }
       }
       // As in the terminal, its history draws a note it read: one from the main session is marked there, not here.
       if (subagent && frame.type === 'subagent_user_note') {
@@ -386,6 +408,7 @@ export function usePwCodeTranscript({
       if (
         !steerTo ||
         !turnRunning(transcriptRef.current) ||
+        commands.current.size > 0 ||
         /^[/!]/.test(text.trimStart())
       ) {
         return false
@@ -435,7 +458,11 @@ export function usePwCodeTranscript({
       ownSeq.current += 1
       const localId = `own-${ownSeq.current}`
       unechoed.current.set(localId, { text, typed, pastes, images, previews })
-      const append = subagent ? appendTurnMessage : appendOwnMessage
+      const append = subagent
+        ? appendTurnMessage
+        : commands.current.size > 0
+          ? queueOwnMessage
+          : appendOwnMessage
       apply(state => append(state, text, localId, pastes, previews))
       const result = await sendRef.current(text, pastes, images)
       setSending(false)
@@ -477,6 +504,26 @@ export function usePwCodeTranscript({
   const noteShellRun = useCallback(
     (command: string, output: string) =>
       apply(state => appendShellRun(state, command, output)),
+    [apply]
+  )
+
+  const showCommand = useCallback(
+    (command: string) => {
+      ownSeq.current += 1
+      const localId = `own-${ownSeq.current}`
+      commands.current.set(localId, command)
+      apply(state => appendCommand(state, command, localId))
+      return (filed: boolean) => {
+        commands.current.delete(localId)
+        if (!filed) {
+          apply(state => dropMessage(state, localId))
+        }
+        if (heldRefetch.current && commands.current.size === 0) {
+          heldRefetch.current = false
+          onEffectRef.current({ type: 'refetch' })
+        }
+      }
+    },
     [apply]
   )
 
@@ -582,6 +629,7 @@ export function usePwCodeTranscript({
     sendMessage,
     resolveApproval,
     noteShellRun,
+    showCommand,
     canRemoveQueued,
     removeQueued,
     takeBackPending,

@@ -236,7 +236,7 @@ describe('sessionActivity', () => {
   const state = { model: 'm', inputTokens: 1200, outputTokens: 300 }
   const busy = { reconnecting: false, working: true, checkingGoal: false }
   const activity = (
-    composer: Partial<typeof busy>,
+    composer: Partial<Parameters<typeof sessionActivity>[0]['composer']>,
     transcript = running,
     claudeModel = false
   ) =>
@@ -276,6 +276,27 @@ describe('sessionActivity', () => {
     expect(activity({ checkingGoal: true })).toMatchObject({
       word: en.detail.checkingGoal,
     })
+  })
+
+  it('names the oldest command running between turns, timed from its start', () => {
+    const compacting = {
+      word: en.detail.compacting,
+      startedAt: '2026-11-13T12:05:00Z',
+    }
+    const runningCommands = [
+      compacting,
+      { ...compacting, startedAt: '2026-11-13T12:06:00Z' },
+    ]
+    expect(activity({ working: false, runningCommands })).toEqual({
+      kind: 'working',
+      startedAt: '2026-11-13T12:05:00Z',
+      inputTokens: undefined,
+      outputTokens: undefined,
+      word: en.detail.compacting,
+    })
+    expect(
+      activity({ reconnecting: true, working: false, runningCommands })
+    ).toMatchObject({ kind: 'reconnecting' })
   })
 
   it('says the turn waits for a usage limit, offering accounts only on Claude Code', () => {

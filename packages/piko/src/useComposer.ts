@@ -1,10 +1,11 @@
 import type { ChatMessage, MessagePaste } from '@parallelworks/ui/ai/headless'
+import { DateTime } from 'luxon'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Schemas } from './apiClient'
-import { shellCommand } from './command'
+import { type SlashAction, shellCommand } from './command'
 import type { PwCodeApi } from './createPwCodeApi'
 import { isMachineDown } from './machine'
-import { usePwCodeTranslations } from './messages'
+import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import {
   bashRunning,
   liveSessionStatus,
@@ -67,6 +68,26 @@ export interface PwCodeCommandOutput {
   id: number
   command: string
   text: string
+}
+
+/** A command running on the machine, which the activity line names until it settles. */
+export interface PwCodeRunningCommand {
+  word: string
+  startedAt: string
+}
+
+/** What the activity line says while a command runs on the machine; the
+ *  commands it says nothing for settle too soon to show. */
+function runningWord(
+  kind: SlashAction['kind'],
+  t: PwCodeTranslator<'agents'>
+): string | undefined {
+  switch (kind) {
+    case 'compact':
+      return t('detail.compacting')
+    default:
+      return undefined
+  }
 }
 
 /** Typed text steers a running turn; what a command resolved to runs as a turn of its own, and comes back as typed. */
@@ -158,11 +179,29 @@ export function usePwCodeComposer({
     reached,
     deliver,
     noteShellRun,
+    showCommand,
+    subscribe,
     queued,
     canRemoveQueued,
     takeBackPending,
   } = conversation
   const [shellRun, setShellRun] = useState<string | null>(null)
+  const [runningCommands, setRunningCommands] = useState<
+    PwCodeRunningCommand[]
+  >([])
+  // Commands sent that have not answered yet, shown or not.
+  const commandsInFlight = useRef(0)
+  // Shows each command waiting on the feed to say it started, by its request id.
+  const awaitingStart = useRef(new Map<string, () => void>())
+  useEffect(
+    () =>
+      subscribe(ev => {
+        if (ev.type === 'command_started' && ev.client) {
+          awaitingStart.current.get(ev.client)?.()
+        }
+      }),
+    [subscribe]
+  )
   // A stop the machine gets before the message it would stop finds nothing running, and the message's turn runs anyway.
   const delivering = useRef<Promise<unknown> | null>(null)
 
@@ -245,6 +284,39 @@ export function usePwCodeComposer({
           onOutput: commandOutputs.add,
           onShellRun,
           onCompacted: () => void refetch(),
+          onRunning: (command, kind, requestId) => {
+            const word = runningWord(kind, t)
+            if (!word) {
+              return undefined
+            }
+            const started = () => {
+              const shown = { word, startedAt: DateTime.now().toISO() }
+              const hide = showCommand(command)
+              setRunningCommands(current => [...current, shown])
+              return (filed: boolean) => {
+                hide(filed)
+                setRunningCommands(current => current.filter(c => c !== shown))
+              }
+            }
+            // Behind a turn or another command the machine waits for the
+            // session before it answers, then runs the command or refuses it.
+            const waits = running || commandsInFlight.current > 0
+            commandsInFlight.current += 1
+            let end: ((filed: boolean) => void) | undefined
+            if (waits) {
+              awaitingStart.current.set(requestId, () => {
+                awaitingStart.current.delete(requestId)
+                end = started()
+              })
+            } else {
+              end = started()
+            }
+            return filed => {
+              commandsInFlight.current -= 1
+              awaitingStart.current.delete(requestId)
+              end?.(filed)
+            }
+          },
           onCleared: newId => {
             if (mounted.current) {
               onCleared(newId)
@@ -319,6 +391,7 @@ export function usePwCodeComposer({
       running,
       session,
       sessionId,
+      showCommand,
       showError,
       t,
       takeImages,
@@ -422,6 +495,8 @@ export function usePwCodeComposer({
     /** Why nothing can be sent to the session at all, which a subagent's composer shows too. */
     sessionLock: unreachable || archived || liveElsewhere ? state : null,
     shellRun,
+    /** The commands the activity line can name, oldest first. */
+    runningCommands,
     outputs: commandOutputs.outputs,
     dismissOutput: commandOutputs.dismiss,
     palette,

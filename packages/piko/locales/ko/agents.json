@@ -267,6 +267,7 @@
     "checkingGoal": "목표 확인 중",
     "compacted": "압축됨",
     "compactedAutomatically": "✻ 대화를 압축했습니다",
+    "compacting": "대화 압축 중",
     "recap": "요약: {recap}",
     "goalDetail": "목표: {condition}\n\n이유: {reason}",
     "turnEnd": "✻ {duration} 동안 {verb, select, baked {구웠습니다} brewed {우려냈습니다} churned {휘저었습니다} cogitated {숙고했습니다} cooked {요리했습니다} crunched {으깼습니다} sauteed {볶았습니다} other {작업했습니다}} · {time}에 완료",

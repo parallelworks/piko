@@ -267,6 +267,7 @@
     "checkingGoal": "目標を確認中",
     "compacted": "圧縮しました",
     "compactedAutomatically": "✻ 会話を圧縮しました",
+    "compacting": "会話を圧縮中",
     "recap": "要約: {recap}",
     "goalDetail": "目標: {condition}\n\n理由: {reason}",
     "turnEnd": "✻ {duration}{verb, select, baked {焼き上げました} brewed {醸しました} churned {かき混ぜました} cogitated {熟考しました} cooked {調理しました} crunched {噛み砕きました} sauteed {炒めました} other {作業しました}} · {time} に完了",

@@ -263,7 +263,8 @@ export function workingActivity(
 }
 
 /** What the composer's activity line says: the feed reconnecting outranks a
- *  turn, and a turn waiting on a usage limit says so in place of working. */
+ *  turn or a command running, and a turn waiting on a usage limit says so in
+ *  place of working. Of the commands running, it names the oldest. */
 export function sessionActivity(
   {
     composer,
@@ -271,7 +272,11 @@ export function sessionActivity(
     liveState,
     claudeModel,
   }: {
-    composer: Pick<PwCodeComposer, 'reconnecting' | 'working' | 'checkingGoal'>
+    composer: Pick<
+      PwCodeComposer,
+      'reconnecting' | 'working' | 'checkingGoal'
+    > &
+      Partial<Pick<PwCodeComposer, 'runningCommands'>>
     transcript: TranscriptState | null
     liveState: PwCodeSessionState | null
     /** The session runs a Claude Code model on a machine where Claude Code runs. */
@@ -282,6 +287,14 @@ export function sessionActivity(
 ): PwCodeSessionActivity | null {
   if (composer.reconnecting) {
     return { kind: 'reconnecting', text: t('detail.reconnecting') }
+  }
+  const command = composer.runningCommands?.[0]
+  if (command) {
+    return workingActivity(
+      { turnStartedAt: command.startedAt },
+      null,
+      command.word
+    )
   }
   if (!composer.working) {
     return null

@@ -380,6 +380,7 @@ export function usePwCodeConversation({
     sendMessage: sendToTranscript,
     resolveApproval,
     noteShellRun,
+    showCommand,
     canRemoveQueued,
     removeQueued: removeFromTranscript,
     takeBackPending,
@@ -574,6 +575,7 @@ export function usePwCodeConversation({
     reached,
     deliver,
     noteShellRun,
+    showCommand,
     canRemoveQueued,
     removeQueued,
     /** Takes back every message the machine still holds, with the first refusal. */

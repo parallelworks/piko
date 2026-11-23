@@ -248,6 +248,8 @@ export interface PwCodeStreamEvent {
   resumeAt?: string
   /** On subagent_delivered: the line the main conversation was handed. */
   notice?: string
+  /** On command_started: the request id the command was sent with. */
+  client?: string
 }
 
 export interface PwCodeSessionDetail {

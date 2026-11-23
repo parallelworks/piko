@@ -347,6 +347,93 @@ describe('usePwCodeTranscript', () => {
   })
 })
 
+describe('usePwCodeTranscript showing a command the machine runs', () => {
+  it('keeps it through a read taken while it runs, opening no turn', () => {
+    const earlier: PwCodeHistoryItem[] = [
+      { kind: 'assistant', text: 'earlier reply' },
+    ]
+    const hook = renderHook(
+      ({ detail }) =>
+        usePwCodeTranscript({
+          detail,
+          send: async () => ({}),
+          onEffect: () => {},
+        }),
+      {
+        initialProps: {
+          detail: { ...idle, history: earlier } as PwCodeSessionDetail,
+        },
+      }
+    )
+    act(() => {
+      hook.result.current.showCommand('/compact')
+    })
+    hook.rerender({ detail: { ...idle, history: earlier, lastSeq: 4 } })
+    expect(
+      hook.result.current.transcript?.messages
+        .filter(m => m.role === 'user')
+        .map(m => m.content)
+    ).toEqual(['/compact'])
+    expect(turnRunning(hook.result.current.transcript)).toBe(false)
+  })
+
+  function commandRunning(send: () => Promise<PwCodeSendResult>) {
+    const hook = renderHook(
+      ({ detail }) => usePwCodeTranscript({ detail, send, onEffect: () => {} }),
+      { initialProps: { detail: idle } }
+    )
+    act(() => {
+      hook.result.current.showCommand('/compact')
+    })
+    const shown = () => {
+      const state = hook.result.current.transcript
+      return {
+        thread: state?.messages.map(m => m.content),
+        queued: state?.queued.map(m => m.content),
+        running: turnRunning(state ?? null),
+      }
+    }
+    return { hook, shown }
+  }
+
+  it('queues a message sent while it runs for a turn of its own, through a read', async () => {
+    const { hook, shown } = commandRunning(async () => ({
+      turnId: 't1',
+      queued: true,
+    }))
+    await act(async () => {
+      await hook.result.current.sendMessage('next')
+    })
+    hook.rerender({ detail: { ...idle, lastSeq: 4 } })
+    expect(shown()).toEqual({
+      thread: ['/compact'],
+      queued: ['next'],
+      running: false,
+    })
+  })
+
+  it('places a message the machine starts at once when its echo arrives', async () => {
+    const { hook, shown } = commandRunning(async () => ({ turnId: 't1' }))
+    await act(async () => {
+      await hook.result.current.sendMessage('next')
+    })
+    act(() => {
+      hook.result.current.onEvent({ seq: 1, type: 'turn_start', turnId: 't1' })
+      hook.result.current.onEvent({
+        seq: 2,
+        type: 'user_message',
+        content: 'next',
+        turnId: 't1',
+      })
+    })
+    expect(shown()).toEqual({
+      thread: ['/compact', 'next'],
+      queued: [],
+      running: true,
+    })
+  })
+})
+
 describe('usePwCodeTranscript while a turn runs', () => {
   function running(steer: (text: string) => Promise<PwCodeSteerResult>) {
     const send = vi.fn(

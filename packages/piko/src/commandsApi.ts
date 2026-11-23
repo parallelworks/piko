@@ -7,6 +7,8 @@ import { type SlashAction, shellCommand, slashAction } from './command'
 
 type Palette = Schemas['AgentPalette']
 
+type RoutedAction = Exclude<SlashAction, { kind: 'message' | 'archive' }>
+
 export type CommandOutcome =
   | { kind: 'output'; text: string }
   | { kind: 'compacted' }
@@ -29,6 +31,14 @@ export interface SlashDeps {
     stop: string | undefined
   ) => Promise<void> | void
   onCompacted: () => void
+  /** A command starts on the machine. The call it may return ends it once the
+   *  command settles: `filed`, the machine filed its record for the next read.
+   *  The feed's `command_started` names the request by `requestId`. */
+  onRunning?: (
+    command: string,
+    kind: RoutedAction['kind'],
+    requestId: string
+  ) => ((filed: boolean) => void) | undefined
   onCleared: (newId: string) => void
   /** Archives the open session the way the host's own archive action does, keeping its lists in step. */
   onArchive: () => Promise<void> | void
@@ -75,6 +85,23 @@ function planOutcome(
   }
 }
 
+/** Unique across windows, which may each run commands on one session. `crypto` is not on Hermes. */
+function newRequestId(): string {
+  return `${Date.now()}-${Math.random()}`
+}
+
+/** The daemon files the command into the transcript itself: /compact with its
+ *  summary, /goal with its answer. */
+function filedByMachine(
+  outcome: CommandOutcome,
+  kind: SlashAction['kind']
+): boolean {
+  return (
+    outcome.kind === 'compacted' ||
+    (outcome.kind === 'output' && kind === 'goal')
+  )
+}
+
 function settle(
   outcome: CommandOutcome,
   command: string,
@@ -85,8 +112,7 @@ function settle(
     case 'send':
       return outcome.text
     case 'output':
-      // The daemon files /goal's answer into the transcript itself.
-      if (outcome.text && kind !== 'goal') {
+      if (outcome.text && !filedByMachine(outcome, kind)) {
         deps.onOutput(command, outcome.text)
       }
       return null
@@ -129,8 +155,9 @@ export function commandsApi(client: PwCodeClient) {
   async function runSlashAction(
     machine: string,
     id: string,
-    action: Exclude<SlashAction, { kind: 'message' | 'archive' }>,
-    planOnMachine: (path: string) => string
+    action: RoutedAction,
+    planOnMachine: (path: string) => string,
+    requestId?: string
   ): Promise<CommandOutcome> {
     const path = { params: { path: { machine, id } } }
     switch (action.kind) {
@@ -146,7 +173,13 @@ export function commandsApi(client: PwCodeClient) {
       case 'compact': {
         const { data, error } = await client.POST(
           '/api/code/machines/{machine}/sessions/{id}/compact',
-          { ...path, body: { focus: action.focus } }
+          {
+            ...path,
+            body: {
+              focus: action.focus,
+              ...(requestId ? { client: requestId } : {}),
+            },
+          }
         )
         if (error) {
           return { kind: 'refused', error }
@@ -224,13 +257,22 @@ export function commandsApi(client: PwCodeClient) {
       await deps.onArchive()
       return null
     }
-    const outcome = await runSlashAction(
-      deps.machine,
-      deps.sessionId,
-      action,
-      deps.planOnMachine
-    )
-    return settle(outcome, text.trim(), action.kind, deps)
+    const typed = text.trim()
+    const requestId = newRequestId()
+    const end = deps.onRunning?.(typed, action.kind, requestId)
+    let outcome: CommandOutcome = { kind: 'none' }
+    try {
+      outcome = await runSlashAction(
+        deps.machine,
+        deps.sessionId,
+        action,
+        deps.planOnMachine,
+        requestId
+      )
+    } finally {
+      end?.(filedByMachine(outcome, action.kind))
+    }
+    return settle(outcome, typed, action.kind, deps)
   }
 
   /** The session's palette, loaded the first time the composer reads as a

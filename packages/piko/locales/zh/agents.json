@@ -267,6 +267,7 @@
     "checkingGoal": "正在检查目标",
     "compacted": "已压缩",
     "compactedAutomatically": "✻ 已压缩对话",
+    "compacting": "正在压缩对话",
     "recap": "回顾：{recap}",
     "goalDetail": "目标：{condition}\n\n原因：{reason}",
     "turnEnd": "✻ {verb, select, baked {烘焙了} brewed {酝酿了} churned {搅拌了} cogitated {思考了} cooked {烹饪了} crunched {嚼碎了} sauteed {翻炒了} other {工作了}} {duration} · {time} 完成",

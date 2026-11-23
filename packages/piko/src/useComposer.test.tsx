@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { ChatMessage } from '@parallelworks/ui/ai/headless'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import en from '../locales/en/agents.json'
 import { heldAnswers } from '../test/fakeApi'
@@ -31,6 +32,7 @@ const messages = '/api/code/machines/m1/sessions/s1/messages'
 const direction = '/api/code/machines/m1/sessions/s1/direction'
 const shell = '/api/code/machines/m1/sessions/s1/shell'
 const commands = '/api/code/machines/m1/sessions/s1/commands'
+const compact = '/api/code/machines/m1/sessions/s1/compact'
 const archive = '/api/code/machines/m1/sessions/s1/archive'
 const stop = '/api/code/machines/m1/sessions/s1/stop'
 
@@ -344,6 +346,327 @@ describe('usePwCodeComposer sending what was typed', () => {
     expect(await send(open, '!ls')).toBe(false)
     expect(host.posts(shell)).toHaveLength(0)
     expect(notice(open)).toBe(en.detail.shellWhileRunning)
+  })
+
+  describe('a /compact while it runs', () => {
+    const typed = '/compact keep the API'
+    const echoes = (view: { conversation: { messages: ChatMessage[] } }) =>
+      view.conversation.messages.filter(m => m.content === typed)
+    /** The feed saying the machine began the nth /compact sent. */
+    const begins = (
+      host: ReturnType<typeof hostApi>,
+      nth: number,
+      seq: number
+    ) => {
+      const body = host.posts(compact)[nth]?.body as { client?: string }
+      expect(body.client).toBeTruthy()
+      frames({
+        seq,
+        type: 'command_started',
+        name: 'compact',
+        client: body.client,
+      })
+    }
+
+    async function compacting(host: ReturnType<typeof hostApi>) {
+      const held = heldAnswers()
+      host.state.routes[`POST ${compact}`] = held.answer
+      let sending = false
+      const counts: number[] = []
+      const open = await opened(
+        openSession(host, {
+          onRender: view => {
+            if (sending) {
+              counts.push(echoes(view).length)
+            }
+          },
+        })
+      )
+      let sent: Promise<boolean> = Promise.resolve(false)
+      act(() => {
+        sending = true
+        sent = composer(open).send(typed)
+      })
+      await waitFor(() => expect(held.held).toHaveLength(1))
+      return { open, held, counts, sent: () => sent }
+    }
+
+    it('shows it as typed and names it in the activity line, leaving the composer open', async () => {
+      const host = hostApi()
+      const { open } = await compacting(host)
+      expect(echoes(open.hook.result.current)).toMatchObject([
+        { role: 'user', content: typed },
+      ])
+      expect(composer(open).runningCommands).toMatchObject([
+        { word: en.detail.compacting },
+      ])
+      expect(composer(open).composer.locked).toBe(false)
+      expect(composer(open).turn.running).toBe(false)
+      begins(host, 0, 1)
+      expect(echoes(open.hook.result.current)).toHaveLength(1)
+      expect(composer(open).runningCommands).toHaveLength(1)
+    })
+
+    it('gives way to the compaction the machine filed, without a render that loses it', async () => {
+      const host = hostApi()
+      const { open, held, counts, sent } = await compacting(host)
+      host.state.detail = detail({
+        history: [{ kind: 'compaction', toolName: typed, text: '# Summary' }],
+        lastSeq: 1,
+      })
+      await act(async () => {
+        held.release({ body: { output: '# Summary', compacted: true } })
+        await sent()
+      })
+      await waitFor(() =>
+        expect(echoes(open.hook.result.current)).toMatchObject([
+          { commandAnswer: { text: en.detail.compacted, detail: '# Summary' } },
+        ])
+      )
+      expect(composer(open).runningCommands).toEqual([])
+      expect(new Set(counts.slice(counts.indexOf(1)))).toEqual(new Set([1]))
+    })
+
+    it.each([
+      [
+        'announces the compaction',
+        { seq: 1, type: 'history_changed', content: 'compact' },
+      ],
+      ["cuts the feed's replay short", { seq: 1, type: 'replay_truncated' }],
+    ])(
+      'shows it once when the machine %s before answering',
+      async (_, frame) => {
+        const host = hostApi()
+        const { open, held, counts, sent } = await compacting(host)
+        const reads = () =>
+          host.calls.filter(c => c.path === '/api/code/machines/m1/sessions/s1')
+            .length
+        const before = reads()
+        host.state.detail = detail({
+          history: [{ kind: 'compaction', toolName: typed, text: '# Summary' }],
+          lastSeq: 1,
+        })
+        frames(frame)
+        await act(() => new Promise(resolve => setTimeout(resolve)))
+        expect(reads()).toBe(before)
+        await act(async () => {
+          held.release({ body: { output: '# Summary', compacted: true } })
+          await sent()
+        })
+        await waitFor(() =>
+          expect(echoes(open.hook.result.current)).toMatchObject([
+            {
+              commandAnswer: { text: en.detail.compacted, detail: '# Summary' },
+            },
+          ])
+        )
+        expect(Math.max(...counts)).toBe(1)
+      }
+    )
+
+    it('keeps naming the first while a second sent meanwhile is refused', async () => {
+      const { open, held, sent } = await compacting(hostApi())
+      const [first] = composer(open).runningCommands
+      let again: Promise<boolean> = Promise.resolve(false)
+      act(() => {
+        again = composer(open).send(typed)
+      })
+      await waitFor(() => expect(held.held).toHaveLength(2))
+      // The machine waits for the first before it refuses the second.
+      expect(echoes(open.hook.result.current)).toHaveLength(1)
+      expect(composer(open).runningCommands).toEqual([first])
+      await act(async () => {
+        held.held[1]?.({ status: 409, body: { code: 'conflict' } })
+        await again
+      })
+      expect(notice(open)).toBe('refused: conflict')
+      expect(composer(open).runningCommands).toHaveLength(1)
+      expect(composer(open).runningCommands[0]).toBe(first)
+      expect(echoes(open.hook.result.current)).toHaveLength(1)
+      await act(async () => {
+        held.release({
+          body: { output: 'Not enough messages to compact.', compacted: false },
+        })
+        await sent()
+      })
+      expect(composer(open).runningCommands).toEqual([])
+    })
+
+    it('queues what is sent meanwhile, each for a turn of its own, as the terminal does', async () => {
+      const host = hostApi()
+      let turns = 0
+      host.state.routes[`POST ${messages}`] = () => ({
+        body: { queued: true, turnId: `t${++turns}` },
+      })
+      host.state.routes[`POST ${direction}`] = {
+        body: { delivered: true, id: 'note-1' },
+      }
+      const { open, held, sent } = await compacting(host)
+      await send(open, 'one')
+      await send(open, 'two')
+      const queued = () =>
+        open.hook.result.current.conversation.queued.map(m => m.content)
+      expect(host.posts(direction)).toEqual([])
+      expect(queued()).toEqual(['one', 'two'])
+      expect(composer(open).turn.running).toBe(false)
+      expect(composer(open).runningCommands).toMatchObject([
+        { word: en.detail.compacting },
+      ])
+      expect(composer(open).recall.available).toBe(true)
+      await act(async () => {
+        held.release({
+          body: { output: 'Not enough messages to compact.', compacted: false },
+        })
+        await sent()
+      })
+      frames(
+        { seq: 1, type: 'turn_start', turnId: 't1' },
+        { seq: 2, type: 'user_message', content: 'one', turnId: 't1' }
+      )
+      expect(queued()).toEqual(['two'])
+      expect(
+        open.hook.result.current.conversation.messages.at(-1)?.content
+      ).toBe('one')
+      expect(composer(open).turn.running).toBe(true)
+    })
+
+    it('queues behind it until it answers, though a queued turn starts as it ends', async () => {
+      const host = hostApi()
+      let turns = 0
+      host.state.routes[`POST ${messages}`] = () => ({
+        body: { queued: true, turnId: `t${++turns}` },
+      })
+      const { open, held, sent } = await compacting(host)
+      await send(open, 'one')
+      frames(
+        { seq: 1, type: 'turn_start', turnId: 't1' },
+        { seq: 2, type: 'user_message', content: 'one', turnId: 't1' }
+      )
+      await send(open, 'two')
+      expect(host.posts(direction)).toEqual([])
+      expect(
+        open.hook.result.current.conversation.queued.map(m => m.content)
+      ).toEqual(['two'])
+      await act(async () => {
+        held.release({
+          body: { output: 'Not enough messages to compact.', compacted: false },
+        })
+        await sent()
+      })
+    })
+
+    it('goes when nothing was compacted, leaving the reason under the command', async () => {
+      const { open, held, sent } = await compacting(hostApi())
+      await act(async () => {
+        held.release({
+          body: { output: 'Not enough messages to compact.', compacted: false },
+        })
+        await sent()
+      })
+      expect(echoes(open.hook.result.current)).toEqual([])
+      expect(composer(open).runningCommands).toEqual([])
+      expect(composer(open).outputs).toMatchObject([
+        { command: typed, text: 'Not enough messages to compact.' },
+      ])
+    })
+
+    it('shows a second sent meanwhile once the machine begins it after the first', async () => {
+      const host = hostApi()
+      const { open, held, sent } = await compacting(host)
+      let again: Promise<boolean> = Promise.resolve(false)
+      act(() => {
+        again = composer(open).send(typed)
+      })
+      await waitFor(() => expect(held.held).toHaveLength(2))
+      await act(async () => {
+        held.held[0]?.({
+          body: { output: 'Not enough messages to compact.', compacted: false },
+        })
+        await sent()
+      })
+      expect(echoes(open.hook.result.current)).toEqual([])
+      expect(composer(open).runningCommands).toEqual([])
+
+      begins(host, 1, 1)
+      expect(echoes(open.hook.result.current)).toHaveLength(1)
+      expect(composer(open).runningCommands).toMatchObject([
+        { word: en.detail.compacting },
+      ])
+      await act(async () => {
+        held.held[1]?.({
+          body: { output: 'Not enough messages to compact.', compacted: false },
+        })
+        await again
+      })
+      expect(echoes(open.hook.result.current)).toEqual([])
+      expect(composer(open).runningCommands).toEqual([])
+    })
+
+    describe('sent while a turn runs', () => {
+      async function behindATurn(host: ReturnType<typeof hostApi>) {
+        const held = heldAnswers()
+        host.state.routes[`POST ${compact}`] = held.answer
+        const open = await opened(openSession(host))
+        turnRuns()
+        let sent: Promise<boolean> = Promise.resolve(false)
+        act(() => {
+          sent = composer(open).send(typed)
+        })
+        await waitFor(() => expect(held.held).toHaveLength(1))
+        expect(echoes(open.hook.result.current)).toEqual([])
+        expect(composer(open).runningCommands).toEqual([])
+        return { open, held, sent: () => sent }
+      }
+
+      it('shows nothing when the machine refuses it', async () => {
+        const { open, held, sent } = await behindATurn(hostApi())
+        await act(async () => {
+          held.release({ status: 409, body: { code: 'conflict' } })
+          await sent()
+        })
+        expect(echoes(open.hook.result.current)).toEqual([])
+        expect(notice(open)).toBe('refused: conflict')
+      })
+
+      it('shows it once the turn ends and the machine begins it', async () => {
+        const host = hostApi()
+        host.state.routes[`POST ${messages}`] = {
+          body: { queued: true, turnId: 't1' },
+        }
+        const { open, held, sent } = await behindATurn(host)
+        frames({ seq: 2, type: 'done', turnId: 't0' })
+        begins(host, 0, 3)
+        expect(echoes(open.hook.result.current)).toHaveLength(1)
+        expect(composer(open).runningCommands).toMatchObject([
+          { word: en.detail.compacting },
+        ])
+        await send(open, 'next')
+        expect(
+          open.hook.result.current.conversation.queued.map(m => m.content)
+        ).toEqual(['next'])
+        await act(async () => {
+          held.release({
+            body: {
+              output: 'Not enough messages to compact.',
+              compacted: false,
+            },
+          })
+          await sent()
+        })
+        expect(composer(open).runningCommands).toEqual([])
+      })
+    })
+
+    it('goes when the machine refuses it, saying why', async () => {
+      const { open, held, sent } = await compacting(hostApi())
+      await act(async () => {
+        held.release({ status: 409, body: { code: 'conflict' } })
+        await sent()
+      })
+      expect(echoes(open.hook.result.current)).toEqual([])
+      expect(composer(open).runningCommands).toEqual([])
+      expect(notice(open)).toBe('refused: conflict')
+    })
   })
 
   it('shows what a command printed until the conversation moves on', async () => {

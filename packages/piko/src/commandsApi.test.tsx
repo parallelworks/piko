@@ -138,6 +138,35 @@ describe('resolveTyped', () => {
     ])
   })
 
+  it('reports a command running until it settles, and whether the machine filed it', async () => {
+    const { api, answer, calls } = answering(
+      { body: { output: '# Summary', compacted: true } },
+      { body: { output: 'Not enough messages to compact.', compacted: false } },
+      { status: 409, body: { code: 'conflict' } }
+    )
+    const ended: boolean[] = []
+    const d = {
+      ...deps(),
+      onRunning: vi.fn(() => (filed: boolean) => void ended.push(filed)),
+    }
+    await api.resolveTyped(' /compact keep the API ', d)
+    await api.resolveTyped('/compact', d)
+    await api.resolveTyped('/compact', d)
+    answer(() => Promise.reject(new TypeError('Failed to fetch')))
+    await expect(api.resolveTyped('/compact', d)).rejects.toThrow()
+    expect(d.onRunning).toHaveBeenNthCalledWith(
+      1,
+      '/compact keep the API',
+      'compact',
+      expect.any(String)
+    )
+    expect(ended).toEqual([true, false, false, false])
+    // The feed names each request by the id it was sent with.
+    const ids = d.onRunning.mock.calls.map(c => (c as unknown[])[2])
+    expect(calls.map(c => (c.body as { client?: string }).client)).toEqual(ids)
+    expect(new Set(ids).size).toBe(ids.length)
+  })
+
   it('hands /archive to the host instead of the command route', async () => {
     const { api, calls } = answering()
     const d = deps()

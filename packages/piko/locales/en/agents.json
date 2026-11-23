@@ -267,6 +267,7 @@
     "checkingGoal": "Checking the goal",
     "compacted": "Compacted",
     "compactedAutomatically": "✻ Conversation compacted",
+    "compacting": "Compacting conversation",
     "recap": "Recap: {recap}",
     "goalDetail": "Goal: {condition}\n\nReason: {reason}",
     "turnEnd": "✻ {verb, select, baked {Baked} brewed {Brewed} churned {Churned} cogitated {Cogitated} cooked {Cooked} crunched {Crunched} sauteed {Sautéed} other {Worked}} for {duration} · done {time}",

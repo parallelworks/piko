@@ -540,3 +540,40 @@ func TestSlashCommandSettingsWaitForTheAgentsOwnTurn(t *testing.T) {
 		t.Errorf("held after release = %+v, want nothing", got)
 	}
 }
+
+// A window that sends /compact while the session is busy waits for the
+// machine's answer; the feed tells it once the compaction has the session, and
+// says nothing of one the machine refused.
+func TestCompactTellsTheAskingWindowWhenItStarts(t *testing.T) {
+	ls := newSettingsTestSession(t)
+	started := func() []serverapi.StreamEvent {
+		t.Helper()
+		_, replay, unwatch := ls.watch(0, false)
+		unwatch()
+		var out []serverapi.StreamEvent
+		for _, ev := range replay {
+			if ev.Type == serverapi.EventCommandStarted {
+				out = append(out, ev)
+			}
+		}
+		return out
+	}
+
+	startTestTurn(ls)
+	ls.mu.Lock()
+	ls.queued = append(ls.queued, turnPrompt{text: "next", turnId: newTurnId()})
+	ls.mu.Unlock()
+	_, _, err := ls.compact(t.Context(), "", "refused")
+	require.ErrorIs(t, err, ErrTurnBusy)
+	assert.Empty(t, started(), "a refused /compact must not say it started")
+
+	ls.mu.Lock()
+	ls.turnActive, ls.queued = false, nil
+	ls.mu.Unlock()
+	_, _, err = ls.compact(t.Context(), "", "web-1")
+	require.NoError(t, err)
+	got := started()
+	require.Len(t, got, 1)
+	assert.Equal(t, "compact", got[0].Name)
+	assert.Equal(t, "web-1", got[0].Client)
+}

@@ -960,6 +960,8 @@ func (ls *liveSession) compact(ctx context.Context, focus, client string) (strin
 		return "", false, err
 	}
 	defer ls.endFork()
+	// A window that sent this while the session was busy cannot tell from its pending request whether it runs or is refused.
+	ls.emit(serverapi.StreamEvent{Type: serverapi.EventCommandStarted, Name: "compact", Client: client})
 
 	output, compacted, err := ls.agent.CompactConversation(ctx, focus)
 	if err != nil {

@@ -912,10 +912,10 @@ export function appendOwnMessage(
   pastes?: MessagePaste[],
   previews?: PwCodeImage[]
 ): TranscriptState {
-  const message = userMessage(text, undefined, id, pastes, previews)
   if (turnRunning(state)) {
-    return { ...state, queued: [...state.queued, message] }
+    return queueOwnMessage(state, text, id, pastes, previews)
   }
+  const message = userMessage(text, undefined, id, pastes, previews)
   // Running before the machine echoes it, so the turn can be stopped from the send on, as in the terminal.
   return {
     ...state,
@@ -925,6 +925,18 @@ export function appendOwnMessage(
     turnStartedAt: nowIso(),
     opening: message.id,
   }
+}
+
+/** Waits for its own turn, which its echo begins. */
+export function queueOwnMessage(
+  state: TranscriptState,
+  text: string,
+  id?: string,
+  pastes?: MessagePaste[],
+  previews?: PwCodeImage[]
+): TranscriptState {
+  const message = userMessage(text, undefined, id, pastes, previews)
+  return { ...state, queued: [...state.queued, message] }
 }
 
 /** A subagent runs one turn at a time, so a message sent to it starts its next:
@@ -977,6 +989,18 @@ export function appendSteeredMessage(
       ...state.steered,
       userMessage(text, undefined, id, pastes, previews),
     ],
+  }
+}
+
+/** A command the machine is running, as it was typed; it opens no turn. */
+export function appendCommand(
+  state: TranscriptState,
+  command: string,
+  id: string
+): TranscriptState {
+  return {
+    ...state,
+    messages: [...state.messages, userMessage(command, undefined, id)],
   }
 }
 
