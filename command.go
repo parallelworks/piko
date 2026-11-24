@@ -627,6 +627,27 @@ type sessionSpec struct {
 	create      serverapi.CreateSessionRequest
 }
 
+// resumeArgs are resumeCommand's arguments, with the platform and context this process was given.
+func (s sessionSpec) resumeArgs(id string) []string {
+	args := []string{"code", "--resume=" + id}
+	if s.resource != "" {
+		args = []string{"code", "attach"}
+	} else if s.bypassCycle {
+		// On a resume it only keeps bypass in the shift+tab cycle; the session keeps its mode.
+		args = append(args, "--dangerously-skip-permissions")
+	}
+	if auth.ContextOverride != "" {
+		args = append(args, "--context", auth.ContextOverride)
+	}
+	if auth.PlatformHostOverride != "" {
+		args = append(args, "--platform-host", auth.PlatformHostOverride)
+	}
+	if s.resource != "" {
+		args = append(args, s.resource+"/"+id)
+	}
+	return args
+}
+
 // resumeCommand attaches a new TUI to session id where this one ran.
 func (s sessionSpec) resumeCommand(id string) string {
 	if s.resource != "" {
@@ -1220,10 +1241,19 @@ func (spec sessionSpec) connect(ctx context.Context, dial DaemonDialer, sdkClien
 }
 
 func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelworks.Client, spec sessionSpec) error {
+	reopen, err := runWindow(ctx, dial, sdkClient, spec)
+	if err != nil || reopen == nil {
+		return err
+	}
+	return reopen.run(ctx)
+}
+
+// runWindow runs the window, and returns how to reopen it when /upgrade left it to reopen on a newer pw.
+func runWindow(ctx context.Context, dial DaemonDialer, sdkClient *parallelworks.Client, spec sessionSpec) (*windowReopen, error) {
 	cfgSettings := LoadSettings(spec.workspace)
 	runner, detail, err := spec.connect(ctx, dial, sdkClient, cfgSettings)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer runner.Close()
 	go func() {
@@ -1317,12 +1347,12 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 
 	final, err := prog.Run()
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	stopped, moved := false, ""
+	stopped, moved, reopen := false, "", ""
 	if fm, ok := final.(tui.FSModel); ok {
-		stopped, moved = fm.ExitStoppedTurn(), fm.ExitMovedShell()
+		stopped, moved, reopen = fm.ExitStoppedTurn(), fm.ExitMovedShell(), fm.ExitReopen()
 		if err := fm.ExitWorktreeError(); err != nil {
 			fmt.Fprintf(os.Stderr, "Could not check the worktree: %v. No worktree was removed.\n", err)
 		}
@@ -1347,8 +1377,38 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 
 	hintCtx, cancelHint := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancelHint()
+	if reopen != "" {
+		return &windowReopen{version: reopen, args: reopenArgs(hintCtx, conn, runner.SessionId(), spec)}, nil
+	}
 	fmt.Print(exitHint(hintCtx, conn, runner.SessionId(), spec, stopped, moved))
-	return nil
+	return nil, nil
+}
+
+// windowReopen is a window to start again on the pw /upgrade installed.
+type windowReopen struct {
+	version string
+	// args follow the program name.
+	args []string
+}
+
+func (w *windowReopen) run(ctx context.Context) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("could not find pw to reopen this window on %s: %w", w.version, err)
+	}
+	fmt.Printf("Reopening on pw %s.\n", w.version)
+	return reopenProcess(ctx, exe, append([]string{os.Args[0]}, w.args...))
+}
+
+// reopenArgs resume the session the window leaves, or repeat its command line when that session is gone.
+func reopenArgs(ctx context.Context, conn *daemonConn, id string, spec sessionSpec) []string {
+	if id != "" {
+		// Only a 404 means it's gone: a daemon handing over to the new pw answers again from it.
+		if _, err := conn.sessionDetail(ctx, id); !daemonErrStatus(err, http.StatusNotFound) {
+			return spec.resumeArgs(id)
+		}
+	}
+	return os.Args[1:]
 }
 
 func leaveWorktreeOnExit(ctx context.Context, conn *daemonConn, decision *tui.WorktreeExitDecision) {

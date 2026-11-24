@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/build"
@@ -17,6 +20,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/internal/agentsocket"
 	"github.com/parallelworks/core/cmd/cli/internal/updatecheck"
 	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/cliupgrade"
 	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/core/internal/pwagentservice"
@@ -31,23 +35,40 @@ var pwUpdateInterval = updatecheck.Interval
 type pwUpdater struct {
 	mu     sync.Mutex
 	update *serverapi.PwUpdate
+	// busy is held by the one install running, the hourly check's or /upgrade's.
+	busy atomic.Bool
+	// life bounds an install /upgrade starts, which outlives the request that asked.
+	life context.Context
 
 	path    string
 	check   func(ctx context.Context) updatecheck.Result
 	install func(ctx context.Context, path string) error
+	// prepare reads the pw at path and resolves the platform's, nil when that is no newer.
+	prepare func(ctx context.Context) (onDisk pwVersion, newer *pwInstall, err error)
 	enabled func(ctx context.Context) bool
 	// paused is true while the binary at path is already being replaced.
 	paused func() bool
 }
 
+// pwInstall is the platform's pw, resolved and ready to download over the daemon's binary.
+type pwInstall struct {
+	version, host string
+	canary        bool
+	download      func(ctx context.Context, progress func(percent int)) error
+}
+
 func newPwUpdater(s *appServer) *pwUpdater {
 	return &pwUpdater{
+		life: s.ctx,
 		path: s.execPath,
 		check: func(ctx context.Context) updatecheck.Result {
 			return updatecheck.Check(ctx, s.sdkClient(), build.ReleaseVersion, build.BuildVersion)
 		},
 		install: func(ctx context.Context, path string) error {
 			return installPw(ctx, s.sdkClient(), path)
+		},
+		prepare: func(ctx context.Context) (pwVersion, *pwInstall, error) {
+			return preparePw(ctx, s.sdkClient(), s.execPath)
 		},
 		enabled: func(ctx context.Context) bool {
 			if cliupgrade.AgentUpgradesDisabled() || pwAgentHere(ctx) {
@@ -128,6 +149,59 @@ func installPw(ctx context.Context, client *parallelworks.Client, path string) e
 	return updatecheck.InstallNewer(ctx, host, buildVersion, path, build.ReleaseVersion, build.BuildVersion)
 }
 
+// platformCheckTimeout bounds /upgrade's version lookup, which the SDK's retries stretch to about two minutes on a platform it can't reach, as pw upgrade does.
+const platformCheckTimeout = 15 * time.Second
+
+// preparePw resolves the platform's pw for this machine if it is newer than the pw at path.
+func preparePw(ctx context.Context, client *parallelworks.Client, path string) (pwVersion, *pwInstall, error) {
+	onDisk, err := pwAt(ctx, path)
+	if err != nil {
+		onDisk = runningPw()
+	}
+	host := client.PlatformHost()
+	checkCtx, cancel := context.WithTimeout(ctx, platformCheckTimeout)
+	defer cancel()
+	buildVersion, err := updatecheck.PlatformBuild(checkCtx, client, host)
+	if err != nil {
+		return onDisk, nil, err
+	}
+	resolved, err := updatecheck.ResolveNewer(ctx, host, buildVersion, onDisk.release, onDisk.build)
+	if errors.Is(err, updatecheck.ErrNotNewer) {
+		return onDisk, nil, nil
+	}
+	if err != nil {
+		return onDisk, nil, err
+	}
+	return onDisk, &pwInstall{
+		version: updatecheck.Shown(resolved, host),
+		host:    host,
+		canary:  auth.IsCanaryPlatformHost(host),
+		download: func(ctx context.Context, progress func(int)) error {
+			return updatecheck.Replace(ctx, resolved, path, cliupgrade.WithProgress(func(total int64) io.Writer {
+				return &percentWriter{total: total, report: progress}
+			}))
+		},
+	}, nil
+}
+
+// percentWriter counts the bytes of a download of total and reports each new whole percent.
+type percentWriter struct {
+	total, done int64
+	last        int
+	report      func(int)
+}
+
+func (w *percentWriter) Write(p []byte) (int, error) {
+	w.done += int64(len(p))
+	if w.total > 0 {
+		if percent := int(min(w.done*100/w.total, 100)); percent != w.last {
+			w.last = percent
+			w.report(percent)
+		}
+	}
+	return len(p), nil
+}
+
 // releaseBuild reports a pw built for release, the only kind the platform has a newer one of.
 func releaseBuild() bool {
 	return build.BuildVersion != "" && build.BuildVersion != "development"
@@ -178,6 +252,15 @@ func (u *pwUpdater) tick(ctx context.Context) {
 		return
 	}
 	result := u.check(ctx)
+	install := result.Available && u.path != "" && u.enabled(ctx)
+	// An /upgrade that started while this checked owns the update; one that has since installed paused the check.
+	if !u.busy.CompareAndSwap(false, true) {
+		return
+	}
+	defer u.busy.Store(false)
+	if u.paused() {
+		return
+	}
 	if !result.Available {
 		u.set(nil)
 		return
@@ -187,7 +270,7 @@ func (u *pwUpdater) tick(ctx context.Context) {
 		version = result.Build
 	}
 	update := serverapi.PwUpdate{Version: version, Canary: result.Canary, Path: u.path, Host: result.Host, State: serverapi.PwUpdateAvailable}
-	if u.path == "" || !u.enabled(ctx) {
+	if !install {
 		u.set(&update)
 		return
 	}
@@ -200,13 +283,101 @@ func (u *pwUpdater) tick(ctx context.Context) {
 	case errors.Is(err, updatecheck.ErrNotNewer):
 		u.set(nil)
 		return
-	case errors.Is(err, fs.ErrPermission) && !canWriteBeside(u.path):
+	case needsAdmin(err, u.path):
 		update.State = serverapi.PwUpdateNeedsAdmin
 	default:
 		fmt.Fprintf(os.Stderr, "pw code daemon: could not update pw to %s: %v\n", result.Latest, err)
-		update.State = serverapi.PwUpdateAvailable
+		update.State, update.Error = serverapi.PwUpdateAvailable, err.Error()
 	}
 	u.set(&update)
+}
+
+// upgradeNow is /upgrade: it installs the platform's newer pw whatever the
+// automatic update settings say, as pw upgrade does. It answers once it knows
+// which pw that is, and tell, when there is one, gets the outcome once the
+// download ends.
+func (u *pwUpdater) upgradeNow(ctx context.Context, tell func(string)) (serverapi.UpgradeResponse, error) {
+	answer := func(text string) (serverapi.UpgradeResponse, error) {
+		return serverapi.UpgradeResponse{Output: text}, nil
+	}
+	if !releaseBuild() {
+		return answer(fmt.Sprintf("This pw is a development build, so /upgrade leaves it as it is. Run `%s upgrade` to replace it with the platform's.", auth.ProgramName()))
+	}
+	if u.path == "" {
+		return serverapi.UpgradeResponse{}, errors.New("pw code could not find the pw it runs from")
+	}
+	if !u.busy.CompareAndSwap(false, true) {
+		if current := u.current(); current != nil && current.State == serverapi.PwUpdateInstalling {
+			return serverapi.UpgradeResponse{Output: fmt.Sprintf("pw %s is already being installed (%d%%).", current.Version, current.Progress), Installing: current.Version}, nil
+		}
+		return answer("pw is already being installed.")
+	}
+	// A window that stops following before the install starts has been told it goes on.
+	onDisk, newer, err := u.prepare(context.WithoutCancel(ctx))
+	if err != nil || newer == nil {
+		u.busy.Store(false)
+		if err != nil {
+			return serverapi.UpgradeResponse{}, err
+		}
+		return answer(upToDate(runningPw(), onDisk))
+	}
+	update := serverapi.PwUpdate{Version: newer.version, Canary: newer.canary, Host: newer.host, Path: u.path, State: serverapi.PwUpdateInstalling}
+	u.set(&update)
+	go func() {
+		defer u.busy.Store(false)
+		defer recoverDaemonGoroutine("installing pw")
+		ctx, cancel := context.WithTimeout(u.life, pwInstallTimeout)
+		defer cancel()
+		err := newer.download(ctx, func(percent int) {
+			update.Progress = percent
+			u.set(&update)
+		})
+		update.Progress = 0
+		switch {
+		case err == nil:
+			update.State = serverapi.PwUpdateInstalled
+		case needsAdmin(err, u.path):
+			update.State = serverapi.PwUpdateNeedsAdmin
+		default:
+			update.State, update.Error = serverapi.PwUpdateAvailable, err.Error()
+		}
+		u.set(&update)
+		if tell != nil {
+			tell(installOutcome(update, runtime.GOOS))
+		}
+	}()
+	return serverapi.UpgradeResponse{Output: fmt.Sprintf("Installing pw %s.", newer.version), Installing: newer.version}, nil
+}
+
+// upToDate answers /upgrade when the platform has no pw newer than the one on disk.
+func upToDate(running, onDisk pwVersion) string {
+	if running.olderThan(onDisk) {
+		return fmt.Sprintf("pw %s is already installed. %s", onDisk.beside(running), movesOnto(runtime.GOOS))
+	}
+	return fmt.Sprintf("pw %s is the newest; there's nothing to install.", running.beside(running))
+}
+
+// movesOnto says when a daemon on daemonOS starts running a pw installed over it.
+func movesOnto(daemonOS string) string {
+	if daemonOS != "windows" {
+		return "pw code moves this computer's sessions onto it as each finishes what it's doing."
+	}
+	return "pw code switches to it once no session on this computer is open."
+}
+
+// installOutcome says how an install the update records ended, on a daemon running on daemonOS.
+func installOutcome(update serverapi.PwUpdate, daemonOS string) string {
+	switch update.State {
+	case serverapi.PwUpdateInstalled:
+		return fmt.Sprintf("Installed pw %s. %s", update.Version, movesOnto(daemonOS))
+	case serverapi.PwUpdateNeedsAdmin:
+		return fmt.Sprintf("Could not install pw %s: only an administrator can replace %s. %s", update.Version, update.Path, adminUpgradeHint(auth.ProgramName(), update.Canary, update.Host))
+	}
+	return fmt.Sprintf("Could not install pw %s: %s", update.Version, update.Error)
+}
+
+func needsAdmin(err error, path string) bool {
+	return errors.Is(err, fs.ErrPermission) && !canWriteBeside(path)
 }
 
 // canWriteBeside reports whether this user can create a file beside path. Windows

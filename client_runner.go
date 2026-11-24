@@ -910,7 +910,7 @@ func (r *ClientRunner) SlashCommandAnswer(ctx context.Context, name, args string
 	out, err := r.conn.command(ctx, r.currentSession(), name, args)
 	if err == nil && name == "status" && !r.remote {
 		if status, statusErr := r.conn.status(ctx); statusErr == nil {
-			out.Output = withStatusUpdate(out.Output, windowPw(), status)
+			out.Output = withStatusUpdate(out.Output, runningPw(), status)
 		}
 	}
 	return out, err

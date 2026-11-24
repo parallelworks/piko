@@ -345,6 +345,20 @@ func (s *appServer) daemonStatus() serverapi.Status {
 }
 
 func (s *appServer) registerRoutes(api huma.API) {
+	// A window runs /upgrade here, so one with no session yet can; a remote origin runs it on a session it drives.
+	huma.Post(api, "/v1/upgrade", func(ctx context.Context, input *struct {
+		RemoteUser string `header:"X-PW-User"`
+	}) (*struct{ Body serverapi.UpgradeResponse }, error) {
+		if input.RemoteUser != "" {
+			return nil, problems.HostOnly.New("/upgrade from the web runs in a session on this computer")
+		}
+		out, err := s.updates.upgradeNow(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		return &struct{ Body serverapi.UpgradeResponse }{out}, nil
+	})
+
 	huma.Get(api, "/v1/status", func(ctx context.Context, _ *struct{}) (*statusOutput, error) {
 		return &statusOutput{Body: s.daemonStatus()}, nil
 	})

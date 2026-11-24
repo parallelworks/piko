@@ -1032,6 +1032,16 @@ func (s *appServer) steeredSession(id string, remote bool) (*liveSession, error)
 }
 
 func (ls *liveSession) runCommand(ctx context.Context, agent *Agent, name, args string, remote bool) (string, error) {
+	if name == "upgrade" {
+		// It replaces this computer's pw, so a remote origin needs the session to be the signed-in owner's.
+		if remote {
+			if err := ls.refuseForeignOwner(); err != nil {
+				return "", mapSessionErr(err)
+			}
+		}
+		out, err := ls.server.updates.upgradeNow(ctx, ls.tell)
+		return out.Output, err
+	}
 	if remote && name == "claude-code" {
 		if err := ls.refuseForeignOwner(); err != nil {
 			return "", mapSessionErr(err)
@@ -1039,4 +1049,13 @@ func (ls *liveSession) runCommand(ctx context.Context, agent *Agent, name, args 
 		return claudeAccountCommand(ctx, agent, args, false)
 	}
 	return agent.HandleSlashCommand(withSkillCommandOrigin(ctx, remote), name, args)
+}
+
+// tell shows text to every window on the session as a notice its history doesn't keep.
+func (ls *liveSession) tell(text string) {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if !ls.closed {
+		ls.emitEventLocked(serverapi.StreamEvent{Type: "notice", Content: text}, false)
+	}
 }

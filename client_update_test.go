@@ -20,7 +20,7 @@ func TestPwUpdateNotice(t *testing.T) {
 		{
 			"daemon moved to a newer pw",
 			serverapi.Status{Version: "v7.64.0"},
-			"installed:v7.64.0", "pw v7.64.0 is installed. Reopen pw code to use it in this window",
+			"installed:v7.64.0", "pw v7.64.0 is installed. Type /upgrade to reopen this window on it",
 		},
 		{
 			"installed but the daemon has not moved yet",
@@ -35,12 +35,12 @@ func TestPwUpdateNotice(t *testing.T) {
 		{
 			"available",
 			serverapi.Status{Version: "v7.62.0", Update: &serverapi.PwUpdate{Version: "v7.64.0", State: serverapi.PwUpdateAvailable}},
-			"available:v7.64.0", "pw v7.64.0 is available. Run `pw upgrade` to install it.",
+			"available:v7.64.0", "pw v7.64.0 is available. Type /upgrade to install it.",
 		},
 		{
 			"canary build available",
 			serverapi.Status{Version: "v7.62.0", Update: &serverapi.PwUpdate{Version: "v7.62.0", Canary: true, State: serverapi.PwUpdateAvailable}},
-			"available:v7.62.0", "Run `pw upgrade --canary`",
+			"available:v7.62.0", "A newer canary build of pw is available. Type /upgrade to install it.",
 		},
 		{
 			"needs an administrator",
@@ -82,8 +82,8 @@ func TestWithStatusUpdatePutsTheWindowUnderTheVersion(t *testing.T) {
 	status := &serverapi.Status{Version: "v7.64.0", Update: &serverapi.PwUpdate{Version: "v7.65.0", State: serverapi.PwUpdateAvailable}}
 	lines := strings.Split(withStatusUpdate(output, pwVersion{"v7.62.0", "v7.62.0-build.3"}, status), "\n")
 	if !strings.HasPrefix(lines[0], "Version:") ||
-		lines[1] != "Window:      v7.62.0 (reopen pw code to use v7.64.0)" ||
-		lines[2] != "Update:      v7.65.0 available; run `pw upgrade`" {
+		lines[1] != "Window:      v7.62.0 (type /upgrade to use v7.64.0)" ||
+		lines[2] != "Update:      v7.65.0 available; type /upgrade" {
 		t.Fatalf("status lines = %q", lines[:3])
 	}
 }
@@ -102,7 +102,7 @@ func TestPwUpdateNoticeTellsCanaryBuildsApart(t *testing.T) {
 	if key, text := pwUpdateNotice(window, moved); key != "installed:v7.142.0-build.4" || !strings.Contains(text, "pw v7.142.0-build.4 is installed") {
 		t.Fatalf("after the daemon moved to a newer build: %q, %q", key, text)
 	}
-	if lines := statusUpdateLines(window, moved); len(lines) != 1 || lines[0] != "Window:      v7.142.0-build.3 (reopen pw code to use v7.142.0-build.4)" {
+	if lines := statusUpdateLines(window, moved); len(lines) != 1 || lines[0] != "Window:      v7.142.0-build.3 (type /upgrade to use v7.142.0-build.4)" {
 		t.Fatalf("status lines = %q", lines)
 	}
 

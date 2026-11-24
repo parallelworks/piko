@@ -107,7 +107,9 @@ type FSModel struct {
 	// exitStoppedTurn records that the user left by stopping main's turn, which the exit message says.
 	exitStoppedTurn bool
 	// exitMovedShell is the `!` command the user left running in the background, which the exit message names.
-	exitMovedShell  string
+	exitMovedShell string
+	// reopenOn is the pw /upgrade left for this window to reopen on.
+	reopenOn        string
 	worktreeExit    func(context.Context, string, bool) (serverapi.SessionWorktree, bool, error)
 	exitWorktree    *WorktreeExitDecision
 	exitWorktreeErr error
@@ -201,6 +203,9 @@ func (m FSModel) ExitStoppedTurn() bool { return m.exitStoppedTurn }
 
 // ExitMovedShell is the `!` command the user left running in the background, if any.
 func (m FSModel) ExitMovedShell() string { return m.exitMovedShell }
+
+// ExitReopen is the pw the window left to reopen on, after /upgrade installed it; "" for any other exit.
+func (m FSModel) ExitReopen() string { return m.reopenOn }
 
 func (m FSModel) ExitWorktree() *WorktreeExitDecision { return m.exitWorktree }
 
@@ -1257,6 +1262,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		notice := msg.res.Output + "\nOpen it: " + m.resumeCommand(msg.res.Id)
 		m.agent.RecordCommandOutput("fork", msg.prompt, notice)
 		return m.update(noticeMsg{text: notice, style: dimStyle})
+
+	case pwUpgradeDoneMsg:
+		return m.landUpgrade(msg)
 
 	case skillsCommandResultMsg:
 		if !m.host.close(msg.from) {
@@ -2706,6 +2714,11 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		}
 		if cmdName == "archive" {
 			return m.archiveCurrent()
+		}
+		if cmdName == "upgrade" {
+			if model, cmd, ok := m.runUpgrade(); ok {
+				return model, cmd
+			}
 		}
 		if offLoopSlashCommands[cmdName] {
 			return m.runOffLoopCommand(cmdName, cmdArgs)

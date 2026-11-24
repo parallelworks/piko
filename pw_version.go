@@ -1,0 +1,73 @@
+package code
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/build"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/internal/updatecheck"
+)
+
+// pwVersion is one pw's release and build. Canary builds share a release, so
+// only their builds tell two of them apart.
+type pwVersion struct{ release, build string }
+
+// runningPw is the pw this process started as, which may since have been replaced on disk.
+func runningPw() pwVersion { return pwVersion{build.ReleaseVersion, build.BuildVersion} }
+
+func daemonPw(status *serverapi.Status) pwVersion {
+	return pwVersion{status.Version, status.BuildVersion}
+}
+
+func (v pwVersion) sameRelease(o pwVersion) bool {
+	return v.release == o.release && v.build != "" && o.build != ""
+}
+
+func (v pwVersion) olderThan(o pwVersion) bool {
+	if v.sameRelease(o) {
+		return updatecheck.IsOlder(v.build, o.build)
+	}
+	return updatecheck.IsOlder(v.release, o.release)
+}
+
+// behind reports v older than the pw update names: by build on canary, whose builds share a release.
+func (v pwVersion) behind(update *serverapi.PwUpdate) bool {
+	if update.Canary {
+		return updatecheck.IsOlder(v.build, update.Version)
+	}
+	return updatecheck.IsOlder(v.release, update.Version)
+}
+
+// beside is how a line names v next to o: by its build where its release alone wouldn't tell them apart.
+func (v pwVersion) beside(o pwVersion) string {
+	if v.sameRelease(o) {
+		return v.build
+	}
+	return v.release
+}
+
+// pwAtTimeout covers a first run that antivirus software or Gatekeeper holds up to scan.
+const pwAtTimeout = 60 * time.Second
+
+// pwAt asks the pw binary at path which version it is, so a pw replaced on disk
+// can be told apart from the one this process started as.
+func pwAt(ctx context.Context, path string) (pwVersion, error) {
+	ctx, cancel := context.WithTimeout(ctx, pwAtTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "--version=json").Output()
+	if err != nil {
+		return pwVersion{}, fmt.Errorf("could not read the version of %s: %w", path, err)
+	}
+	var v struct {
+		Release string `json:"releaseVersion"`
+		Build   string `json:"buildVersion"`
+	}
+	if err := json.Unmarshal(out, &v); err != nil || v.Release == "" {
+		return pwVersion{}, fmt.Errorf("could not read the version of %s: it printed %q", path, out)
+	}
+	return pwVersion{v.Release, v.Build}, nil
+}

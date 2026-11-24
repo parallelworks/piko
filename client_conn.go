@@ -439,6 +439,13 @@ func (c *daemonConn) command(ctx context.Context, id, name, args string) (server
 	return out, err
 }
 
+// upgrade runs /upgrade on the daemon itself, which needs no session.
+func (c *daemonConn) upgrade(ctx context.Context) (serverapi.UpgradeResponse, error) {
+	var out serverapi.UpgradeResponse
+	err := c.call(ctx, http.MethodPost, "/v1/upgrade", nil, &out)
+	return out, err
+}
+
 func (c *daemonConn) recordCommandOutput(ctx context.Context, id, name, args, output, client string) error {
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/command-output", serverapi.CommandOutputRequest{Name: name, Args: args, Output: output, Client: client}, nil)
 }
