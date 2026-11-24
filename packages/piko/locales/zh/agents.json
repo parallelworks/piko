@@ -196,7 +196,7 @@
     "unreachableBody": "会话是从机器实时读取的，在恢复连接前无法显示新内容。",
     "checkAgain": "再次检查",
     "transcriptEnds": "记录结束。这是从 {machine} 读取的最后状态。",
-    "untrusted": "此工作区尚未受信任，因此未加载设置、技能和钩子。请在机器上通过 pw code 信任它，然后继续。",
+    "untrusted": "此工作区尚未受信任，因此未加载设置、技能和钩子。要信任它，请在 {machine} 上打开终端，在 {workspace} 中运行 pw code，并在询问是否应用时回答 y。之后在那里启动的会话会加载它们。",
     "reconnecting": "实时更新已断开，正在重新连接…",
     "waitingForUsageLimit": "正在等待用量上限重置",
     "waitingForUsageLimitUntil": "正在等待用量上限于 {time} 重置",

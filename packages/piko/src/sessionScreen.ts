@@ -422,7 +422,12 @@ export function usePwCodeSessionScreen({
     failed: loadFailure(read.error, !!detail, describeError),
     retry,
     /** Why the workspace's own settings, skills and hooks did not load. */
-    untrusted: detail?.workspaceUntrusted ? t('detail.untrusted') : null,
+    untrusted: detail?.workspaceUntrusted
+      ? t('detail.untrusted', {
+          workspace: detail.workspace,
+          machine: composer.machineName,
+        })
+      : null,
     activity,
     /** The turn waits at its account's usage limit, as the activity line
      *  says; not while the feed reconnects, which that line says instead. For

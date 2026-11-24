@@ -463,7 +463,10 @@ describe('usePwCodeSessionScreen', () => {
       banner: null,
       loading: false,
       failed: null,
-      untrusted: en.detail.untrusted,
+      untrusted: t('detail.untrusted', {
+        workspace: '/home/carol/core',
+        machine: 'Workstation',
+      }),
       activity: null,
       goal: { active: true, text: en.detail.goalActive },
       showAuthor: false,
