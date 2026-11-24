@@ -429,6 +429,7 @@ export {
   resolveApprovalEverywhere,
   reviewingCount,
   resumeCursor,
+  type SkillActivation,
   type StreamEffect,
   subagentFrame,
   subagentSessionDetail,

@@ -35,11 +35,18 @@ export interface PwCodeComposerHistory {
   skip?: ((text: string) => boolean) | undefined
 }
 
+// The built-ins history records in place of a message; a skill's /name hangs its answer too, but was sent as one.
+const RECORDED_COMMAND = /^\/(?:compact|goal|plan)(?:\s|$)/
+
 /** What the reader typed into a conversation, oldest first: not the recorded
  *  commands and `!` runs, nor what the main session told a subagent. */
 export function typedPrompts(messages: readonly ChatMessage[]): string[] {
   return messages.flatMap(m =>
-    m.role === 'user' && m.content && !m.pseudo && !m.commandAnswer && !m.author
+    m.role === 'user' &&
+    m.content &&
+    !m.pseudo &&
+    !(m.commandAnswer && RECORDED_COMMAND.test(m.content)) &&
+    !m.author
       ? [m.content]
       : []
   )

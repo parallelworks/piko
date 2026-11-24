@@ -99,6 +99,26 @@ describe('useTranscriptWords', () => {
     )
   })
 
+  it('answers a skill’s /name with where it came from, and what waits for trust', () => {
+    const { skillActivated } = wordsIn('en')
+    const skill = { name: 'deploy', untrusted: false, line: '' }
+    expect(skillActivated({ ...skill, source: 'user' })).toBe(
+      'Activated user skill'
+    )
+    expect(skillActivated({ ...skill, source: 'built-in' })).toBe(
+      'Activated built-in skill'
+    )
+    expect(skillActivated({ ...skill, source: null })).toBe('Activated skill')
+    expect(
+      skillActivated({ ...skill, source: 'project', untrusted: true })
+    ).toBe(
+      'Activated project skill · its shell commands and allowed tools stay off until you run /skills trust deploy'
+    )
+    expect(wordsIn('ja').skillActivated({ ...skill, source: 'user' })).toBe(
+      'ユーザースキルを有効にしました'
+    )
+  })
+
   it('words a monitor in the reader’s language', () => {
     const { deliveryLine } = wordsIn('ja')
     expect(

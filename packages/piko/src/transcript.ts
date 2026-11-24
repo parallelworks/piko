@@ -30,6 +30,7 @@ import {
   type ToolDecision,
 } from '@parallelworks/ui/ai/headless'
 import { DateTime } from 'luxon'
+import { invocationName } from './command'
 import { runsInBackgroundTool } from './commandsApi'
 import { sessionImagePreviewUrl } from './images'
 import { pinnedTodos, todosFromHistory } from './todos'
@@ -590,6 +591,11 @@ export function historyToMessages(
       }
       case 'notice': {
         const text = item.text ?? ''
+        const answered = answeredSkillPrompt(messages.at(-1), text, words)
+        if (answered) {
+          messages[messages.length - 1] = answered
+          return
+        }
         const delivery = readDelivery(text)
         if (delivery?.silent) {
           return
@@ -1300,8 +1306,62 @@ export interface TranscriptWords {
   allowDirectory: (dir: PwCodeAllowedDirectory) => string
   /** Who wrote a subagent's prompt: the conversation that started it. */
   mainConversation: string
+  /** What a skill's /name answers, under the person's message. */
+  skillActivated: (activation: SkillActivation) => string
   /** The line a turn a scheduled task started opens with, in place of the person's message. */
   scheduledRun: (run: PwCodeScheduledRun) => string
+}
+
+/** A skill the person started with /name, as the session announces it. */
+export interface SkillActivation {
+  name: string
+  /** Where the skill was found; null when the session couldn't say. */
+  source: 'project' | 'user' | 'built-in' | null
+  /** Its shell commands and allowed tools stay off until /skills trust. */
+  untrusted: boolean
+  /** The line as the session wrote it. */
+  line: string
+}
+
+// The line skillActivationFeedback in cmd/cli/cmd/code/skills.go writes.
+const SKILL_ACTIVATION =
+  /^⚡ activated skill \/(\S+) · (?:(project|user|built-in) skill|unknown source)( · shell and grants disabled until trusted \(\/skills trust \S+\))?$/
+
+function parseSkillActivation(text: string): SkillActivation | null {
+  const line = text.trim()
+  const match = SKILL_ACTIVATION.exec(line)
+  if (!match?.[1]) {
+    return null
+  }
+  return {
+    name: match[1],
+    source: (match[2] as SkillActivation['source'] | undefined) ?? null,
+    untrusted: !!match[3],
+    line,
+  }
+}
+
+/** The /name message a skill's line answers, with the line hung under it; null for any other line. */
+function answeredSkillPrompt(
+  prompt: ChatMessage | undefined,
+  notice: string,
+  words: TranscriptWords | undefined
+): ChatMessage | null {
+  const skill = parseSkillActivation(notice)
+  if (
+    !skill ||
+    prompt?.role !== 'user' ||
+    prompt.commandAnswer ||
+    invocationName(prompt.content ?? '') !== skill.name
+  ) {
+    return null
+  }
+  return {
+    ...prompt,
+    commandAnswer: {
+      text: words ? words.skillActivated(skill) : skill.line,
+    },
+  }
 }
 
 /** A scheduled task's turn opens with a line naming the task, its prompt behind it, not as the person's message. */
@@ -1944,6 +2004,24 @@ export function applyStreamEvent(
     return { state: settled, effects: [] }
   }
   next = timeThought(next, ev, now)
+
+  // A skill's line can follow its turn's first reply, which streams apart from the prompt it answers.
+  if (ev.type === 'notice') {
+    const answered = answeredSkillPrompt(
+      next.messages.at(-1),
+      ev.content ?? '',
+      options.words
+    )
+    if (answered) {
+      return {
+        state: {
+          ...next,
+          messages: [...next.messages.slice(0, -1), answered],
+        },
+        effects: [],
+      }
+    }
+  }
 
   const parts = applyPartEvent(
     next.streaming?.parts ?? [],

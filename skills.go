@@ -1723,6 +1723,7 @@ func skillPreloadPrompt(ctx context.Context, engine *permissions.Engine, workspa
 	return prompt
 }
 
+// skillActivationFeedback's line is parsed by packages/code (SKILL_ACTIVATION in transcript.ts) to hang it under the /name message; change both together.
 func skillActivationFeedback(skill Skill, trusted bool) string {
 	source := string(skill.Source)
 	if source == "" {

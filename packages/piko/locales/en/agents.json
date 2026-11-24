@@ -286,6 +286,8 @@
     "turnMinutes": "{minutes}m {seconds}s",
     "turnHours": "{hours}h {minutes}m",
     "planOpened": "Opened plan in editor: {path}",
+    "skillActivated": "{source, select, user {Activated user skill} project {Activated project skill} builtin {Activated built-in skill} other {Activated skill}}",
+    "skillUntrusted": "{activated} · its shell commands and allowed tools stay off until you run /skills trust {name}",
     "subagentMessage": "Message from {name}",
     "commandCompleted": "Background command \"{name}\" completed (exit code 0)",
     "commandFailed": "Background command \"{name}\" failed with exit code {code}",

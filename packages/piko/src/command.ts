@@ -30,6 +30,11 @@ export type SlashAction =
 // A command name, as the daemon reads one; a path such as /etc/hosts is prose.
 const INVOCATION = /^\/([A-Za-z0-9_:-]+)(?:\s+([\s\S]*))?$/
 
+/** The command typed text runs, without its slash; undefined for prose. */
+export function invocationName(text: string): string | undefined {
+  return INVOCATION.exec(text.trim())?.[1]
+}
+
 /** Where typed text goes, in the order the terminal dispatches it: skills,
  *  custom commands, and MCP prompts expand into a turn, so they are messages;
  *  built-ins run as commands, five of them on routes of their own. */

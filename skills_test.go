@@ -1234,6 +1234,24 @@ func TestSkillRuntimeCommitActivationReturnsFeedbackOnce(t *testing.T) {
 	}
 }
 
+// packages/code's SKILL_ACTIVATION reads these lines; its transcript tests hold the same ones.
+func TestSkillActivationFeedbackIsTheLineTheWebReads(t *testing.T) {
+	for _, tc := range []struct {
+		skill   Skill
+		trusted bool
+		want    string
+	}{
+		{Skill{Name: "deploy", Source: SkillSourceUser}, true, "⚡ activated skill /deploy · user skill"},
+		{Skill{Name: "deploy", Source: SkillSourceBuiltin}, true, "⚡ activated skill /deploy · built-in skill"},
+		{Skill{Name: "deploy"}, true, "⚡ activated skill /deploy · unknown source"},
+		{Skill{Name: "deploy", Source: SkillSourceProject, AllowedTools: []string{"Bash"}}, false, "⚡ activated skill /deploy · project skill · shell and grants disabled until trusted (/skills trust deploy)"},
+	} {
+		if got := skillActivationFeedback(tc.skill, tc.trusted); got != tc.want {
+			t.Errorf("skillActivationFeedback(%+v, %v) = %q, want %q", tc.skill.Source, tc.trusted, got, tc.want)
+		}
+	}
+}
+
 func TestSkillRuntimeRejectsActivationOverflow(t *testing.T) {
 	runtime := NewSkillRuntime("/repo", "", nil)
 	for i := range maxActiveSkillPrompts {

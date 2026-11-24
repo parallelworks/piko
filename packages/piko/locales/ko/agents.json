@@ -286,6 +286,8 @@
     "turnMinutes": "{minutes}분 {seconds}초",
     "turnHours": "{hours}시간 {minutes}분",
     "planOpened": "편집기에서 계획을 열었습니다: {path}",
+    "skillActivated": "{source, select, user {사용자 스킬 활성화됨} project {프로젝트 스킬 활성화됨} builtin {기본 제공 스킬 활성화됨} other {스킬 활성화됨}}",
+    "skillUntrusted": "{activated} · /skills trust {name}을(를) 실행할 때까지 셸 명령과 허용된 도구는 꺼져 있습니다",
     "subagentMessage": "{name}의 메시지",
     "commandCompleted": "백그라운드 명령 \"{name}\" 완료됨 (종료 코드 0)",
     "commandFailed": "백그라운드 명령 \"{name}\" 실패 (종료 코드 {code})",

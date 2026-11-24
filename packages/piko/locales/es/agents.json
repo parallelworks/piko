@@ -286,6 +286,8 @@
     "turnMinutes": "{minutes} min {seconds} s",
     "turnHours": "{hours} h {minutes} min",
     "planOpened": "Plan abierto en el editor: {path}",
+    "skillActivated": "{source, select, user {Habilidad de usuario activada} project {Habilidad del proyecto activada} builtin {Habilidad integrada activada} other {Habilidad activada}}",
+    "skillUntrusted": "{activated} · sus comandos de shell y herramientas permitidas siguen desactivados hasta que ejecutes /skills trust {name}",
     "subagentMessage": "Mensaje de {name}",
     "commandCompleted": "El comando en segundo plano «{name}» terminó (código de salida 0)",
     "commandFailed": "El comando en segundo plano «{name}» falló con el código de salida {code}",

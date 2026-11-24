@@ -120,6 +120,7 @@ describe('historyToMessages', () => {
           deliveryLine: () => '',
           allowDirectory: d => d.path,
           mainConversation: 'Conversación principal',
+          skillActivated: () => '',
           scheduledRun: () => '',
         },
       }
@@ -744,6 +745,7 @@ describe('the names a transcript gives its history', () => {
       deliveryLine: (n: SubagentNotice) => n.description,
       allowDirectory: (d: PwCodeAllowedDirectory) => d.path,
       mainConversation: 'Main',
+      skillActivated: () => '',
       scheduledRun: () => '',
     },
   }
@@ -2337,6 +2339,7 @@ describe('approval mapping', () => {
       deliveryLine: () => '',
       allowDirectory: ({ path }: PwCodeAllowedDirectory) => `allow ${path}`,
       mainConversation: 'Main',
+      skillActivated: () => '',
       scheduledRun: () => '',
     }
     const fetched = initialTranscript(
@@ -2907,6 +2910,7 @@ describe('terminal parity', () => {
       `${n.interim ? 'message' : n.failed ? 'failed' : 'done'}: ${n.description}`,
     allowDirectory: d => `allow ${d.path}`,
     mainConversation: 'Main',
+    skillActivated: s => `Activated ${s.source} skill`,
     scheduledRun: run => (run.taskId ? `task ${run.taskId}` : 'loop'),
   }
   const notice = (state: TranscriptState) =>
@@ -3427,6 +3431,7 @@ describe('what the transcript UI draws', () => {
     deliveryLine: n => `${n.failed ? 'failed' : 'done'}: ${n.description}`,
     allowDirectory: d => `allow ${d.path}`,
     mainConversation: 'Main',
+    skillActivated: s => `Activated ${s.source} skill`,
     scheduledRun: () => '',
   }
   const png = { mime: 'image/png', data: 'AAAA' }
@@ -3735,6 +3740,105 @@ describe('session notices', () => {
         item('warning', { text: 'hooks: bad matcher' }),
       ]).at(-1)?.parts
     ).toEqual([{ kind: 'warning', text: 'hooks: bad matcher' }])
+  })
+})
+
+describe('a skill started with /name', () => {
+  const words: TranscriptWords = {
+    goalDetail: () => null,
+    turnEnd: () => '',
+    planAnswer: path => path,
+    deliveryLine: () => '',
+    allowDirectory: d => `allow ${d.path}`,
+    mainConversation: 'Main',
+    skillActivated: s =>
+      `Activated ${s.source ?? 'unknown'} skill ${s.name}${s.untrusted ? ', untrusted' : ''}`,
+    scheduledRun: () => '',
+  }
+  const activated = '⚡ activated skill /deploy · project skill'
+
+  it('hangs its activation under the message that started it, as /compact’s answer hangs', () => {
+    const [prompt, reply] = historyToMessages(
+      [
+        item('user', { text: '/deploy staging' }),
+        item('notice', { text: activated }),
+        item('assistant', { text: 'Deploying.' }),
+      ],
+      { words }
+    )
+    expect(prompt).toMatchObject({
+      role: 'user',
+      content: '/deploy staging',
+      commandAnswer: { text: 'Activated project skill deploy' },
+    })
+    expect(reply?.parts).toEqual([{ kind: 'text', text: 'Deploying.' }])
+  })
+
+  it('hangs it under the message when it arrives after the reply began streaming', () => {
+    const state = [
+      ev(1, 'user_message', { content: '/deploy', turnId: 't1' }),
+      ev(2, 'chunk', { content: 'Deploying.', turnId: 't1' }),
+      ev(3, 'notice', {
+        content: `${activated} · shell and grants disabled until trusted (/skills trust deploy)`,
+        recorded: true,
+        turnId: 't1',
+      }),
+    ].reduce(
+      (s, e) => applyStreamEvent(s, e, { words }).state,
+      initialTranscript({ status: 'idle', history: [], lastSeq: 0 })
+    )
+    expect(state.messages.at(-1)?.commandAnswer).toEqual({
+      text: 'Activated project skill deploy, untrusted',
+    })
+    expect(state.streaming?.parts?.map(p => p.kind)).toEqual(['text'])
+  })
+
+  // skillActivationFeedback's test in cmd/cli/cmd/code/skills_test.go holds the same lines.
+  it('reads every line the session writes for one', () => {
+    for (const [line, said] of [
+      [
+        '⚡ activated skill /deploy · user skill',
+        'Activated user skill deploy',
+      ],
+      [
+        '⚡ activated skill /deploy · built-in skill',
+        'Activated built-in skill deploy',
+      ],
+      [
+        '⚡ activated skill /deploy · unknown source',
+        'Activated unknown skill deploy',
+      ],
+      [
+        '⚡ activated skill /deploy · project skill · shell and grants disabled until trusted (/skills trust deploy)',
+        'Activated project skill deploy, untrusted',
+      ],
+    ] as const) {
+      const [prompt] = historyToMessages(
+        [item('user', { text: '/deploy' }), item('notice', { text: line })],
+        { words }
+      )
+      expect(prompt?.commandAnswer).toEqual({ text: said })
+    }
+  })
+
+  it('shows the session’s own line with no words to say it in', () => {
+    const line = '⚡ activated skill /deploy · unknown source'
+    const [prompt] = historyToMessages([
+      item('user', { text: '/deploy' }),
+      item('notice', { text: line }),
+    ])
+    expect(prompt?.commandAnswer).toEqual({ text: line })
+  })
+
+  it('leaves the line in the reply when no /name message started the skill', () => {
+    for (const text of ['ship it', '/deploy-all', '/deployer now']) {
+      const messages = historyToMessages(
+        [item('user', { text }), item('notice', { text: activated })],
+        { words }
+      )
+      expect(messages[0]?.commandAnswer).toBeUndefined()
+      expect(messages[1]?.parts).toEqual([{ kind: 'notice', text: activated }])
+    }
   })
 })
 

@@ -286,6 +286,8 @@
     "turnMinutes": "{minutes} 分 {seconds} 秒",
     "turnHours": "{hours} 小时 {minutes} 分",
     "planOpened": "已在编辑器中打开计划：{path}",
+    "skillActivated": "{source, select, user {已激活用户技能} project {已激活项目技能} builtin {已激活内置技能} other {已激活技能}}",
+    "skillUntrusted": "{activated} · 运行 /skills trust {name} 之前，其 shell 命令和允许的工具保持关闭",
     "subagentMessage": "来自 {name} 的消息",
     "commandCompleted": "后台命令“{name}”已完成（退出码 0）",
     "commandFailed": "后台命令“{name}”失败，退出码 {code}",

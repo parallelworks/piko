@@ -210,6 +210,15 @@ export function useTranscriptWords(): TranscriptWords {
           ? tTranscript('transcript.allowDirectoryTree', { path })
           : tTranscript('transcript.allowDirectoryOnly', { path }),
       mainConversation: t('switcher.main'),
+      skillActivated: skill => {
+        const activated = t('detail.skillActivated', {
+          source:
+            skill.source === 'built-in' ? 'builtin' : (skill.source ?? 'other'),
+        })
+        return skill.untrusted
+          ? t('detail.skillUntrusted', { activated, name: skill.name })
+          : activated
+      },
       scheduledRun: ({ taskId }) =>
         taskId
           ? t('detail.scheduledTask', { id: taskId })

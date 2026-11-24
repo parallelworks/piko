@@ -286,6 +286,8 @@
     "turnMinutes": "{minutes}分{seconds}秒",
     "turnHours": "{hours}時間{minutes}分",
     "planOpened": "エディターでプランを開きました: {path}",
+    "skillActivated": "{source, select, user {ユーザースキルを有効にしました} project {プロジェクトスキルを有効にしました} builtin {組み込みスキルを有効にしました} other {スキルを有効にしました}}",
+    "skillUntrusted": "{activated} · /skills trust {name} を実行するまで、シェルコマンドと許可されたツールは無効のままです",
     "subagentMessage": "{name} からのメッセージ",
     "commandCompleted": "バックグラウンドコマンド「{name}」が完了しました（終了コード 0）",
     "commandFailed": "バックグラウンドコマンド「{name}」が終了コード {code} で失敗しました",

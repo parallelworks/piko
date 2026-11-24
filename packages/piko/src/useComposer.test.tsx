@@ -103,8 +103,15 @@ describe('typedPrompts', () => {
       item('goal_view', { toolName: '/goal pause', text: 'Goal paused' }),
       item('user', { text: 'from the main session', fromMain: true }),
       item('user', { text: 'second prompt' }),
+      item('user', { text: '/deploy staging' }),
+      item('notice', { text: '⚡ activated skill /deploy · user skill' }),
     ])
-    expect(typedPrompts(messages)).toEqual(['first prompt', 'second prompt'])
+    expect(messages.at(-1)?.commandAnswer).toBeDefined()
+    expect(typedPrompts(messages)).toEqual([
+      'first prompt',
+      'second prompt',
+      '/deploy staging',
+    ])
   })
 })
 
