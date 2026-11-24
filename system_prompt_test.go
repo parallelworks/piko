@@ -3,7 +3,6 @@ package code
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -519,12 +518,6 @@ func TestCollectInstructionsSpendsBudgetOnSharedFilesFirst(t *testing.T) {
 
 func TestCollectInstructionsReadsAnIsolatedSubagentsLocalFilesFromTheDelegatingCheckout(t *testing.T) {
 	root, sub := gitRepoWithSubdir(t)
-	git := func(args ...string) {
-		t.Helper()
-		if out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", root}, args...)...).CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v %s", args, err, out)
-		}
-	}
 	isolate := func(t *testing.T, workspace string) string {
 		t.Helper()
 		wt, err := addSubagentWorktree(t.Context(), workspace, settings.WorktreeBaseHead)
@@ -534,15 +527,15 @@ func TestCollectInstructionsReadsAnIsolatedSubagentsLocalFilesFromTheDelegatingC
 		t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(wt.dir)) })
 		return wt.workspace
 	}
-	writeInstructionFiles(t, root, map[string]string{"AGENTS.md": "root shared", "sub/AGENTS.md": "sub shared"})
-	git("add", "-A")
-	git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "rules")
-	linked, err := filepath.EvalSymlinks(t.TempDir())
+	commitSharedInstructionFiles(t, root)
+	parent, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	linked = filepath.Join(linked, "linked")
-	git("worktree", "add", "-q", "--detach", linked)
+	linked, plain := filepath.Join(parent, "linked"), filepath.Join(parent, "plain")
+	for _, wt := range []string{linked, plain} {
+		runGit(t, root, "worktree", "add", "-q", "--detach", wt)
+	}
 	for _, checkout := range []string{root, linked} {
 		writeInstructionFiles(t, checkout, map[string]string{"AGENTS.local.md": checkout + " local", "sub/AGENTS.local.md": checkout + " sub local"})
 	}
@@ -554,6 +547,7 @@ func TestCollectInstructionsReadsAnIsolatedSubagentsLocalFilesFromTheDelegatingC
 	}{
 		{"main checkout", sub, root},
 		{"linked worktree", filepath.Join(linked, "sub"), linked},
+		{"linked worktree without local files", filepath.Join(plain, "sub"), root},
 		{"isolated subagent", isolate(t, sub), root},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -564,4 +558,32 @@ func TestCollectInstructionsReadsAnIsolatedSubagentsLocalFilesFromTheDelegatingC
 			}
 		})
 	}
+}
+
+func TestCollectInstructionsReadsTheMainCheckoutsLocalFileWhereALinkedWorktreeHasNone(t *testing.T) {
+	root, _ := gitRepoWithSubdir(t)
+	commitSharedInstructionFiles(t, root)
+	wt := filepath.Join(root, ".agents", "worktrees", "wt")
+	runGit(t, root, "worktree", "add", "-q", "--detach", wt)
+	writeInstructionFiles(t, root, map[string]string{"AGENTS.local.md": "main local", "sub/AGENTS.local.md": "main sub local"})
+	writeInstructionFiles(t, wt, map[string]string{"AGENTS.local.md": "worktree local"})
+
+	sub := filepath.Join(wt, "sub")
+	mainSubLocal := filepath.Join(root, "sub", "AGENTS.local.md")
+	want := "## ../AGENTS.md\n\nroot shared\n\n## ../AGENTS.local.md\n\nworktree local\n\n## AGENTS.md\n\nsub shared\n\n## " + mainSubLocal + "\n\nmain sub local"
+	if got := collectInstructionFiles(t.Context(), sub); got != want {
+		t.Errorf("instructions = %q, want %q", got, want)
+	}
+	wantPaths := []string{filepath.Join(wt, "AGENTS.md"), filepath.Join(wt, "AGENTS.local.md"), filepath.Join(sub, "AGENTS.md"), mainSubLocal}
+	if got := CollectInstructionPaths(t.Context(), sub); !slices.Equal(got, wantPaths) {
+		t.Errorf("InstructionsLoaded paths = %q, want %q", got, wantPaths)
+	}
+}
+
+// commitSharedInstructionFiles commits an AGENTS.md at root and in sub, so the worktrees linked to root check them out.
+func commitSharedInstructionFiles(t *testing.T, root string) {
+	t.Helper()
+	writeInstructionFiles(t, root, map[string]string{"AGENTS.md": "root shared", "sub/AGENTS.md": "sub shared"})
+	runGit(t, root, "add", "-A")
+	runGit(t, root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "rules")
 }
