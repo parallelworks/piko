@@ -198,14 +198,13 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		return "", nil, remoteSettingsRefused(t.hooks, tool, rawArgs), nil
 	}
 
-	// A remote turn keeps its checks under a bypass ceiling: the configuration guard runs in there.
-	skipValidation := args.DangerouslyDisableSandbox != nil && *args.DangerouslyDisableSandbox && mode == permissions.ModeBypass && !t.engine.RemoteTurn()
+	skipValidation := args.DangerouslyDisableSandbox != nil && *args.DangerouslyDisableSandbox && mode == permissions.ModeBypass
 	// A child of a bypass session still validates in its own mode, so its refusals stand, but it asks no one.
 	bypass := mode == permissions.ModeBypass || t.engine.SessionBypass()
-	// make or a script runs git too, so every command is checked, whatever it names; a local bypass is the user's standing yes, as for the repository guard.
+	// make or a script runs git too, so every command is checked, whatever it names; bypass is the user's standing yes, as for the repository guard.
 	baseline := baselineOf(t.baseline)
 	baselineReason, baselineCurrent := "", []repositoryProgram(nil)
-	if t.engine.Mode() != permissions.ModeBypass || t.engine.RemoteTurn() {
+	if mode != permissions.ModeBypass {
 		baselineReason, baselineCurrent = baseline.check(t.workspace)
 	}
 
@@ -229,9 +228,9 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 			// Inspections included: git log runs what its repository's config names.
 			repositoryReason = unprotectedRepositoryUse(t.engine, args.Command, args.Env, t.workspace, workdir)
 		}
-		// The switch-off rides in the environment, so a command that clears it would undo it for every git it runs; a local bypass keeps the programs anyway.
+		// The switch-off rides in the environment, so a command that clears it would undo it for every git it runs; bypass keeps the programs anyway.
 		switchOffReason := ""
-		if !destructive && (t.engine.Mode() != permissions.ModeBypass || t.engine.RemoteTurn()) {
+		if !destructive && mode != permissions.ModeBypass {
 			switchOffReason = dropsGitSwitchOff(args.Command)
 		}
 		switch {
@@ -323,7 +322,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	}
 
 	// The user's standing yes, or an approved prompt that named the programs a repository's config or hooks hold, lets them run.
-	keepPrograms := t.engine.Mode() == permissions.ModeBypass && !t.engine.RemoteTurn() || strings.HasPrefix(reason, programmedRepositoryReason)
+	keepPrograms := mode == permissions.ModeBypass || strings.HasPrefix(reason, programmedRepositoryReason)
 	return workdir, agentShellEnv(ctx, t.workspace, args.Env, keepPrograms), "", nil
 }
 

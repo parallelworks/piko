@@ -488,6 +488,10 @@ func TestAuthorizeProtectedLadder(t *testing.T) {
 		if _, ok := protect(testAccess(e, count)); !ok || prompts != 1 {
 			t.Fatalf("remote bypass: ok=%v prompts=%d", ok, prompts)
 		}
+		e.SetRemoteCeiling(permissions.ModeBypass)
+		if _, ok := protect(testAccess(e, count)); !ok || prompts != 1 {
+			t.Fatalf("remote bypass under a bypass ceiling: ok=%v prompts=%d", ok, prompts)
+		}
 	})
 
 	t.Run("an allow rule, a write grant and --add-dir do not lift it", func(t *testing.T) {

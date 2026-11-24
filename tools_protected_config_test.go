@@ -153,13 +153,16 @@ func TestBashConfigFileWritesConfirm(t *testing.T) {
 	if len(reasons) != 1 || reasons[0] != protectedConfigReason {
 		t.Fatalf("a remote bypass turn did not confirm: %v", reasons)
 	}
-	reasons = nil
-	tool.engine.SetRemoteCeiling(permissions.ModeBypass)
-	raw, _ := json.Marshal(bashArgs{Command: "echo x > .agents/settings.json", DangerouslyDisableSandbox: new(true)})
-	_, err = tool.Execute(t.Context(), raw)
+	_, err = run("echo x > notes${x@Q}.txt", "")
 	declined(t, err)
-	if len(reasons) != 1 || reasons[0] != protectedConfigReason {
-		t.Fatalf("the sandbox flag skipped a remote bypass turn's confirm: %v", reasons)
+	if len(reasons) != 1 || reasons[0] != uncheckedPathsReason {
+		t.Fatalf("a remote bypass turn did not confirm a command the guard can't read: %v", reasons)
+	}
+	tool.engine.SetRemoteCeiling(permissions.ModeBypass)
+	for _, command := range []string{"echo x > .agents/settings.json", "echo x > notes${x@Q}.txt"} {
+		if _, err := run(command, ""); err != nil || len(reasons) != 0 {
+			t.Fatalf("a remote bypass turn under a bypass ceiling prompted for %s: %v %v", command, reasons, err)
+		}
 	}
 }
 

@@ -247,11 +247,14 @@ func TestBashConfirmsGitOnAnUnprotectedRepository(t *testing.T) {
 	if got := unprotectedRepositoryUse(bypass, "git status", nil, ws, filepath.Join(ws, "bare")); got == "" {
 		t.Error("a remote bypass turn didn't confirm")
 	}
+	bypass.SetRemoteCeiling(permissions.ModeBypass)
+	if got := unprotectedRepositoryUse(bypass, "git status", nil, ws, filepath.Join(ws, "bare")); got != "" {
+		t.Errorf("a remote bypass turn under a bypass ceiling confirmed %q", got)
+	}
 
-	// The Bash tool's env reaches the guard: a remote turn under a bypass ceiling asks no one about overrides otherwise.
+	// The Bash tool's env reaches the guard.
 	remote := permissions.NewEngine(permissions.ModeBypass, nil)
 	remote.SetRemoteTurn(true)
-	remote.SetRemoteCeiling(permissions.ModeBypass)
 	var reasons []string
 	tool := &BashTool{
 		workspace: ws,

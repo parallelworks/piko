@@ -93,9 +93,9 @@ func movesOrFills(word string) bool {
 
 var gitWord = regexp.MustCompile(`(^|[^A-Za-z0-9_.-])git([^A-Za-z0-9_.-]|$)`)
 
-// unprotectedRepositoryUse is unprotectedRepository except in a local bypass, the user's own standing yes, as the configuration guard is.
+// unprotectedRepositoryUse is unprotectedRepository except in bypass, which a remote turn has only under a bypass ceiling, as the configuration guard is.
 func unprotectedRepositoryUse(engine *permissions.Engine, command string, env map[string]string, workspace, workdir string) string {
-	if engine.Mode() == permissions.ModeBypass && !engine.RemoteTurn() {
+	if engine.TurnMode() == permissions.ModeBypass {
 		return ""
 	}
 	return unprotectedRepository(command, env, workspace, workdir)

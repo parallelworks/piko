@@ -145,6 +145,13 @@ func (e *Engine) SetRemoteTurn(v bool) { e.remoteTurn.Store(v) }
 // RemoteTurn reports whether decisions are currently made for a remote origin.
 func (e *Engine) RemoteTurn() bool { return e.remoteTurn.Load() }
 
+func (e *Engine) TurnMode() Mode {
+	if e.remoteTurn.Load() {
+		return Clamp(e.Mode(), e.RemoteCeiling())
+	}
+	return e.Mode()
+}
+
 // Follow makes this engine resolve its mode from parent at decision time,
 // never exceeding ceiling. A followed engine's own SetMode adjusts the
 // ceiling, so cycling the mode inside a subagent window narrows or widens

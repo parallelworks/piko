@@ -203,8 +203,7 @@ func (w *workspaceAccess) authorizeProtected(ctx context.Context, tool string, r
 	if reason == userSettingsReason && w.engine != nil && w.engine.RemoteTurn() {
 		return remoteSettingsRefused(w.hooks, tool, rawArgs), nil
 	}
-	// Unlike authorize, no remote ceiling lifts this: a person or, in auto mode, the reviewer answers a remote origin's config write.
-	if w.engine != nil && !w.engine.RemoteTurn() && w.engine.Mode() == permissions.ModeBypass {
+	if w.engine != nil && w.engine.TurnMode() == permissions.ModeBypass {
 		// Except in a file deny rules load from while one is set, since the write could drop it.
 		if len(w.engine.Denylist().Rules()) == 0 || !underAnyRoot(target, ruleFiles(workspace)) {
 			return "", nil
@@ -380,9 +379,9 @@ func underRoot(path, root string) bool {
 	return len(path) == len(root) || path[len(root)] == filepath.Separator
 }
 
-// Inspections keep the ordinary shell confirm; other commands naming pw code's config confirm ahead of any rule or local bypass.
+// Inspections keep the ordinary shell confirm; other commands naming pw code's config confirm ahead of any rule, except in bypass, which a remote turn has only under a bypass ceiling.
 func protectedConfigWrite(engine *permissions.Engine, v permissions.BashValidationResult, command, workspace, workdir string) string {
-	if engine.Mode() == permissions.ModeBypass && !engine.RemoteTurn() {
+	if engine.TurnMode() == permissions.ModeBypass {
 		return ""
 	}
 	return changesProtectedConfig(v, command, workspace, workdir)
