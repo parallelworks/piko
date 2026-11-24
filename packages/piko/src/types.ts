@@ -52,7 +52,7 @@ export interface PwCodeToolDecision {
   answers?: PwCodeAskAnswer[] | null
 }
 
-/** One question's answer: the options picked, the user's own words, and their notes on a question with previews. */
+/** One question's answer: the options picked, the user's own words, and their notes on a single-select question. */
 export interface PwCodeAskAnswer {
   question?: string
   picked?: string[] | null

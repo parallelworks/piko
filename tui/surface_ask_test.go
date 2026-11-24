@@ -278,6 +278,60 @@ func TestAskPromptMouseCountsTheRowsItDraws(t *testing.T) {
 	requireAnswer(t, resp, askPicked("Which auth method?", "ZEBRA"))
 }
 
+// A single-select question without previews takes notes under its own answer, where n is still text; a multi-select one takes none.
+func TestAskPromptNotesOnAPlainQuestion(t *testing.T) {
+	a, resp := testAsk(AskUserRequestMsg{Questions: oneQuestion("Which auth method?", authOptions...)})
+	if view := ansi.Strip(a.view(80, 22)); !strings.Contains(view, "  Notes: press n to add notes") || !strings.Contains(view, "n add notes ·") {
+		t.Fatalf("a plain question offers no notes:\n%s", view)
+	}
+	q := a.questions[0]
+	pressAsk(a, askDown, askDown, askN)
+	if q.editingNotes || q.answer.value() != "n" {
+		t.Fatalf("n on the own-answer row opened the notes %v, typed %q", q.editingNotes, q.answer.value())
+	}
+	pressAsk(a, askUp, askN)
+	a.paste("with refresh tokens")
+	res := pressAsk(a, askEnter)
+	requireAnswer(t, resp, AskAnswer{Answers: []serverapi.AskQuestionAnswer{{Question: "Which auth method?", Picked: []string{"JWT"}, Notes: "with refresh tokens"}}})
+	if l := res.intent.(askAnsweredMsg).lines[0]; l.answer != "JWT" || l.notes != "with refresh tokens" {
+		t.Errorf("the transcript shows %q with notes %q", l.answer, l.notes)
+	}
+
+	multi, _ := testAsk(multiSelectQuestion())
+	pressAsk(multi, askN)
+	if view := ansi.Strip(multi.view(80, 22)); multi.questions[0].editingNotes || strings.Contains(view, "Notes:") {
+		t.Errorf("a multi-select question took notes:\n%s", view)
+	}
+}
+
+// A click on a plain question's notes opens them, and the rows under them follow their height while they are open.
+func TestAskPromptNotesMouse(t *testing.T) {
+	for _, tc := range []struct {
+		name, click string
+		want        AskAnswer
+	}{
+		{"an option picks it with the notes", "OAuth", AskAnswer{Answers: []serverapi.AskQuestionAnswer{{Question: "Which auth method?", Picked: []string{"OAuth"}, Notes: "one\ntwo\nthree"}}}},
+		{"chat sends the notes too", askChatLabel, AskAnswer{Answers: []serverapi.AskQuestionAnswer{{Question: "Which auth method?", Notes: "one\ntwo\nthree"}}, Chat: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, resp := testAsk(AskUserRequestMsg{Questions: oneQuestion("Which auth method?", authOptions...)})
+			q := a.questions[0]
+			pressAsk(a, askDown, askDown, askDown)
+			a.mouse(tea.MouseClickMsg{Button: tea.MouseLeft}, askLine(t, a, "Notes:"))
+			if !q.editingNotes || q.picker.cursor != len(q.Options)-1 {
+				t.Fatalf("a click on the notes from the chat row left them open %v with the cursor on %d", q.editingNotes, q.picker.cursor)
+			}
+			a.paste("one\ntwo\nthree")
+			a.mouse(tea.MouseMotionMsg{}, askLine(t, a, "OAuth"))
+			if q.picker.cursor != len(q.Options)-1 {
+				t.Fatalf("a hover while the notes are open moved the cursor to %d", q.picker.cursor)
+			}
+			a.mouse(tea.MouseClickMsg{Button: tea.MouseLeft}, askLine(t, a, tc.click))
+			requireAnswer(t, resp, tc.want)
+		})
+	}
+}
+
 // Questions and permission requests wait in one queue, first in, first out.
 func TestFSQuestionsQueueWithPermissionRequests(t *testing.T) {
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)

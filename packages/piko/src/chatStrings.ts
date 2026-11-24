@@ -82,6 +82,7 @@ function chatStrings(
       previewOf: (label: string) => t('transcript.previewOf', { label }),
       notesLabel: t('transcript.notesLabel'),
       notesPlaceholder: t('transcript.notesPlaceholder'),
+      addNotes: t('transcript.addNotes'),
       notesOnly: t('transcript.notesOnly'),
       todoPending: t('transcript.todoPending'),
       todoInProgress: t('transcript.todoInProgress'),

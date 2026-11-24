@@ -59,6 +59,7 @@ describe('usePwCodeChatStrings', () => {
     expect(s.agentTranscript.denyWithFeedback).toBe(
       'No, y decirle al asistente por qué'
     )
+    expect(s.agentTranscript.addNotes).toBe('Añadir notas')
     expect(s.thinking.ellipsis).toBe('Pensando...')
     expect(s.find.label).toBe('Buscar en la conversación')
     expect(s.find.count(2, 1200)).toBe('2 de 1200')

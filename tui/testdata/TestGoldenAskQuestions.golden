@@ -1,5 +1,4 @@
 > add error handling to the config loader                                     
-● Update(config.go)                                                             
   ⎿ Added 4 lines, removed 1 line                                               
     - return cfg                                                                
     + if err != nil {                                                           
@@ -17,8 +16,9 @@
     2. JWT
        Self-issued tokens
     3. Write my own answer…
+    Notes: press n to add notes
   ────────────────────────────────────────────────────────────────────────────
     4. Chat about this
 
-  ↑/↓ move · enter select · esc interrupt
+  ↑/↓ move · enter select · n add notes · esc interrupt
   me:test/model

@@ -29,7 +29,7 @@ func TestAskUserChatAsksTheModelToClarify(t *testing.T) {
 
 func TestAskAnswersKeepOnlyWhatWasAsked(t *testing.T) {
 	questions := []serverapi.AskQuestion{
-		{Question: "Which auth method?", Options: []serverapi.AskOption{{Label: "OAuth", Preview: "redirect, consent, token"}, {Label: "JWT"}}},
+		{Question: "Which auth method?", Options: []serverapi.AskOption{{Label: "OAuth"}, {Label: "JWT"}}},
 		{Question: "Which regions?", MultiSelect: true, Options: []serverapi.AskOption{{Label: "us", Preview: "us-east-1"}, {Label: "eu"}}},
 	}
 	for _, tc := range []struct {
@@ -41,7 +41,7 @@ func TestAskAnswersKeepOnlyWhatWasAsked(t *testing.T) {
 			[]serverapi.AskQuestionAnswer{{Question: "Which auth method?", Picked: []string{"JWT"}}, {Question: "Which regions?", Picked: []string{"us", "eu"}, Text: "apac too"}}},
 		{"only offered options are picked, once each, in their order, one on single-select", serverapi.ApprovalAnswer{Answers: []serverapi.AskQuestionAnswer{{Picked: []string{"JWT", "OAuth"}}, {Picked: []string{"mars", "eu", "us", "eu"}}, {Text: "a third answer"}}},
 			[]serverapi.AskQuestionAnswer{{Question: "Which auth method?", Picked: []string{"OAuth"}}, {Question: "Which regions?", Picked: []string{"us", "eu"}}}},
-		{"notes stay only on a question that shows previews", serverapi.ApprovalAnswer{Answers: []serverapi.AskQuestionAnswer{{Picked: []string{"JWT"}, Notes: " shorter tokens\n"}, {Picked: []string{"us"}, Notes: "multi-select shows no previews"}}},
+		{"notes stay only on a single-select question, previews or not", serverapi.ApprovalAnswer{Answers: []serverapi.AskQuestionAnswer{{Picked: []string{"JWT"}, Notes: " shorter tokens\n"}, {Picked: []string{"us"}, Notes: "multi-select takes no notes"}}},
 			[]serverapi.AskQuestionAnswer{{Question: "Which auth method?", Picked: []string{"JWT"}, Notes: "shorter tokens"}, {Question: "Which regions?", Picked: []string{"us"}}}},
 		{"a question left out is blank", serverapi.ApprovalAnswer{Answers: []serverapi.AskQuestionAnswer{{Picked: []string{"OAuth"}}}},
 			[]serverapi.AskQuestionAnswer{{Question: "Which auth method?", Picked: []string{"OAuth"}}, {Question: "Which regions?"}}},

@@ -185,9 +185,15 @@ func (a *askPrompt) answerWithNotes(q *askQuestion) (surfaceResult, tea.Cmd) {
 	return a.next()
 }
 
-// openNotes opens a preview question's notes from an option, never from the chat row.
+// openNotes opens a single-select question's notes from an option, never from the own-answer or chat row.
 func (q *askQuestion) openNotes() {
-	q.editingNotes = q.ShowsPreviews() && q.picker.cursor < len(q.Options)
+	q.editingNotes = q.TakesNotes() && q.picker.cursor < len(q.Options)
+}
+
+// clickNotes opens the notes on the option under the cursor, or on the last option from a row past them.
+func (q *askQuestion) clickNotes() {
+	q.moveTo(min(q.picker.cursor, len(q.Options)-1))
+	q.openNotes()
 }
 
 func (a *askPrompt) reviewKey(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
@@ -244,18 +250,23 @@ func (a *askPrompt) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, bo
 	if q.ShowsPreviews() {
 		return a.previewMouse(q, msg, row-a.titleRows())
 	}
-	i, hit := q.rowAt(row-a.titleRows(), a.width)
+	i, onNotes, hit := q.rowAt(row-a.titleRows(), a.width)
 	switch e := msg.(type) {
 	case tea.MouseMotionMsg:
 		// Keys on a typed row are text, so a drifting pointer never moves the cursor onto it or off it.
-		if hit && q.typedRow() == nil && i != len(q.Options) {
-			q.picker.cursor = i
+		if hit && !onNotes && q.typedRow() == nil && i != len(q.Options) {
+			q.moveTo(i)
 		}
 	case tea.MouseClickMsg:
 		if !hit || e.Mouse().Button != tea.MouseLeft {
 			break
 		}
-		q.picker.cursor = i
+		if onNotes {
+			q.clickNotes()
+			break
+		}
+		q.editingNotes = false
+		q.moveTo(i)
 		// A typed row sends on Enter only, so clicking into a half-written answer keeps it.
 		if q.typedRow() == nil {
 			res, cmd := a.choose()
@@ -279,9 +290,7 @@ func (a *askPrompt) previewMouse(q *askQuestion, msg tea.MouseMsg, y int) (surfa
 			break
 		}
 		if onNotes {
-			// From the chat row the box shows the last option's preview, so the notes open on that option.
-			q.moveTo(min(q.picker.cursor, len(q.Options)-1))
-			q.openNotes()
+			q.clickNotes()
 			break
 		}
 		q.editingNotes = false
@@ -367,7 +376,7 @@ func (q *askQuestion) reply() serverapi.AskQuestionAnswer {
 		return serverapi.AskQuestionAnswer{Picked: q.ticked(), Text: q.answer.value()}
 	}
 	reply := q.given
-	if q.ShowsPreviews() {
+	if q.TakesNotes() {
 		reply.Notes = q.notes.value()
 	}
 	return reply
@@ -441,7 +450,7 @@ func (q *askQuestion) hint() string {
 	switch {
 	case q.editingNotes:
 		return "enter select · esc done"
-	case q.ShowsPreviews():
+	case q.TakesNotes():
 		return "↑/↓ move · enter select · n add notes · esc interrupt"
 	case len(q.Options) == 0:
 		return "enter select · esc interrupt"
@@ -521,6 +530,9 @@ func (q *askQuestion) body(width, height int) string {
 		b.WriteString(askOptionRow(i, cursor == i, opt.Label, opt.Description, q.MultiSelect, q.selected[i], width))
 	}
 	b.WriteString(q.answer.view(cursor == len(q.Options), width))
+	if q.TakesNotes() {
+		b.WriteString(q.listNotes(width))
+	}
 	if c := q.confirmRow(); c >= 0 {
 		b.WriteString(q.confirmLine(cursor == c))
 	}
@@ -571,38 +583,54 @@ func (a *askPrompt) reviewBody(width int) (string, int) {
 	return b.String(), first
 }
 
-// rowAt finds the row at y, counted from the body's top; it must mirror body's layout.
-func (q *askQuestion) rowAt(y, width int) (int, bool) {
+// listNotes is the notes line under a single-select question's own answer, lined up with the rows' numbers.
+func (q *askQuestion) listNotes(width int) string {
+	var b strings.Builder
+	for _, line := range q.notesLines(width - len(pickerNoPointer)) {
+		b.WriteString(pickerNoPointer + line + "\n")
+	}
+	return b.String()
+}
+
+// rowAt finds the row at y, counted from the body's top, or reports the notes; it must mirror body's layout.
+func (q *askQuestion) rowAt(y, width int) (row int, notes, hit bool) {
 	// Above the options: a blank line, the question and a blank line after it.
 	line := 2 + lipgloss.Height(wrapPanelText(q.shown.Question, width, 0))
-	hit := func(h int) bool { return y >= line && y < line+h }
+	in := func(h int) bool { return y >= line && y < line+h }
 	for i, opt := range q.shown.Options {
 		h := askOptionHeight(opt.Label, opt.Description, width, askIndent(i, q.MultiSelect))
-		if hit(h) {
-			return i, true
+		if in(h) {
+			return i, false, true
 		}
 		line += h
 	}
 	own := len(q.Options)
 	h := q.answer.height(q.picker.cursor == own)
-	if hit(h) {
-		return own, true
+	if in(h) {
+		return own, false, true
 	}
 	if own == 0 {
-		return 0, false // a question with no options has no chat row
+		return 0, false, false // a question with no options has no chat row
 	}
 	line += h
+	if q.TakesNotes() {
+		h := q.notes.height(q.editingNotes)
+		if in(h) {
+			return 0, true, true
+		}
+		line += h
+	}
 	if c := q.confirmRow(); c >= 0 {
-		if hit(1) {
-			return c, true
+		if in(1) {
+			return c, false, true
 		}
 		line++
 	}
 	line++ // the rule before the chat option
-	if hit(askOptionHeight(askChatLabel, "", width, askIndent(own+1, false))) {
-		return q.chatRow(), true
+	if in(askOptionHeight(askChatLabel, "", width, askIndent(own+1, false))) {
+		return q.chatRow(), false, true
 	}
-	return 0, false
+	return 0, false, false
 }
 
 // shownQuestion is what the model wrote, stripped of what could move the cursor or redraw other rows.

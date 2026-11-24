@@ -98,12 +98,12 @@ func (q *askQuestion) previewBody(width, height int) string {
 func notesLabel() string { return accentStyle.Render("Notes:") + " " }
 
 func newNotesRow() typedRow {
-	r := newTypedRow("", "Add notes on this design…")
+	r := newTypedRow("", "Add notes…")
 	r.promptWith(lipgloss.Width(notesLabel()), notesLabel)
 	return r
 }
 
-// notesLines is the notes line under the preview: one clipped line until they are opened, then the typed row.
+// notesLines is the notes line: one clipped line until they are opened, then the typed row.
 func (q *askQuestion) notesLines(width int) []string {
 	if q.editingNotes {
 		return strings.Split(strings.TrimSuffix(q.notes.view(true, width), "\n"), "\n")
