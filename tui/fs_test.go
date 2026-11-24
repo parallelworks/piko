@@ -7755,6 +7755,53 @@ func TestForeignMessageAppendsUserItem(t *testing.T) {
 	}
 }
 
+// A scheduled task's prompt isn't the person's message: live and replayed, it is
+// a ✻ line naming the task with the prompt behind it, as Claude Code draws it,
+// a stop doesn't hand it back, and up-arrow doesn't offer it.
+func TestScheduledPromptDrawsAsALineNotAMessage(t *testing.T) {
+	for _, tc := range []struct {
+		run  *serverapi.ScheduledRun
+		line string
+	}{
+		{run: &serverapi.ScheduledRun{TaskId: "a82adb24"}, line: "Started by scheduled task a82adb24"},
+		{run: &serverapi.ScheduledRun{}, line: "Started by a /loop wakeup"},
+	} {
+		t.Run(tc.line, func(t *testing.T) {
+			m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+			u, _ := m.Update(ForeignMessageMsg{Session: RootSessionID, Text: "check the open PRs", Scheduled: tc.run})
+			m = u.(FSModel)
+			items := m.sessions[0].items
+			live, ok := items[len(items)-1].(*noticeItem)
+			if !ok {
+				t.Fatalf("last item = %#v, want the schedule's line", items[len(items)-1])
+			}
+			if m.sessions[0].unread != nil {
+				t.Error("a scheduled prompt was kept to hand back to this window's composer")
+			}
+			replayed := buildTranscriptItems([]HistoryItem{{Kind: "user", Text: "check the open PRs", Scheduled: tc.run}}, 80, "", nil)
+			if len(replayed) != 1 {
+				t.Fatalf("replayed %d items, want the one line", len(replayed))
+			}
+			for name, item := range map[string]transcriptItem{"live": live, "replayed": replayed[0]} {
+				n, ok := item.(*noticeItem)
+				if !ok {
+					t.Fatalf("%s item = %#v, want a notice", name, item)
+				}
+				if n.mark != "✻" || n.text != tc.line || n.detail != "check the open PRs" {
+					t.Errorf("%s = %q %q behind %q, want ✻ %q behind the prompt", name, n.mark, n.text, n.detail, tc.line)
+				}
+				if got := ansi.Strip(strings.Join(n.render(80), "\n")); !strings.Contains(got, "✻ "+tc.line) || strings.Contains(got, "check the open PRs") {
+					t.Errorf("%s draws %q, want the line with the prompt folded", name, got)
+				}
+			}
+			recalled := seedFromConversation(nil, []HistoryItem{{Kind: "user", Text: "mine"}, {Kind: "user", Text: "check the open PRs", Scheduled: tc.run}}, "s")
+			if len(recalled) != 1 || recalled[0].Text != "mine" {
+				t.Errorf("up-arrow offers %v, want only what the person typed", recalled)
+			}
+		})
+	}
+}
+
 // The main conversation is not always the window on screen. Seeding through the
 // view wiped the main transcript whenever a subagent was open over it, and
 // appended the child's own history to itself a second time.

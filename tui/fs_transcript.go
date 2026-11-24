@@ -75,6 +75,18 @@ func newNotice(text string, warn bool) *noticeItem {
 	return n
 }
 
+// scheduledRunMark leads the line a scheduled task's turn opens with, as Claude Code's does.
+const scheduledRunMark = "✻"
+
+// newScheduledRun draws the prompt a scheduled task sent as a line naming the task, not as the user's message, with the prompt behind it.
+func newScheduledRun(run *serverapi.ScheduledRun, prompt string) *noticeItem {
+	text := "Started by a /loop wakeup"
+	if run.TaskId != "" {
+		text = "Started by scheduled task " + run.TaskId
+	}
+	return &noticeItem{mark: scheduledRunMark, text: text, style: dimStyle, detail: strings.TrimSpace(prompt)}
+}
+
 func (n *noticeItem) setCollapsed(v bool)  { n.opened = !v }
 func (n *noticeItem) isCollapsed() bool    { return !n.opened }
 func (n *noticeItem) canCollapse(int) bool { return n.detail != "" }

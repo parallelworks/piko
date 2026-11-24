@@ -120,6 +120,7 @@ describe('historyToMessages', () => {
           deliveryLine: () => '',
           allowDirectory: d => d.path,
           mainConversation: 'Conversación principal',
+          scheduledRun: () => '',
         },
       }
     )
@@ -743,6 +744,7 @@ describe('the names a transcript gives its history', () => {
       deliveryLine: (n: SubagentNotice) => n.description,
       allowDirectory: (d: PwCodeAllowedDirectory) => d.path,
       mainConversation: 'Main',
+      scheduledRun: () => '',
     },
   }
   // A turn as the session records it, with a command typed while a call ran:
@@ -2335,6 +2337,7 @@ describe('approval mapping', () => {
       deliveryLine: () => '',
       allowDirectory: ({ path }: PwCodeAllowedDirectory) => `allow ${path}`,
       mainConversation: 'Main',
+      scheduledRun: () => '',
     }
     const fetched = initialTranscript(
       { status: 'awaiting_approval', history: [], approvals: [req] },
@@ -2904,11 +2907,86 @@ describe('terminal parity', () => {
       `${n.interim ? 'message' : n.failed ? 'failed' : 'done'}: ${n.description}`,
     allowDirectory: d => `allow ${d.path}`,
     mainConversation: 'Main',
+    scheduledRun: run => (run.taskId ? `task ${run.taskId}` : 'loop'),
   }
   const notice = (state: TranscriptState) =>
     [...state.messages, ...(state.streaming ? [state.streaming] : [])]
       .flatMap(m => m.parts ?? [])
       .filter(p => p.kind === 'notice')
+
+  it('opens a scheduled task’s turn with a line naming the task, not the person’s message, live and replayed', () => {
+    const prompt = 'Queue auto-merge for stacked PRs once they target canary.'
+    const scheduled = { taskId: 'a82adb24' }
+    const shape = (messages: TranscriptState['messages']) =>
+      messages.map(m => ({
+        role: m.role,
+        ...(m.role === 'user' ? { content: m.content } : {}),
+        parts: (m.parts ?? []).map(p =>
+          p.kind === 'notice' || p.kind === 'text'
+            ? {
+                kind: p.kind,
+                text: p.text,
+                ...(p.kind === 'notice' && p.detail
+                  ? { detail: p.detail }
+                  : {}),
+              }
+            : { kind: p.kind }
+        ),
+      }))
+    const live = run(
+      [
+        ev(11, 'user_message', { turnId: 't1', content: 'check the PRs' }),
+        ev(12, 'chunk', { turnId: 't1', content: 'Both are queued.' }),
+        ev(13, 'done', { turnId: 't1' }),
+        ev(14, 'user_message', { turnId: 't2', content: prompt, scheduled }),
+        ev(15, 'chunk', { turnId: 't2', content: 'Nothing changed.' }),
+        ev(16, 'done', { turnId: 't2' }),
+      ],
+      empty,
+      // The person's own text can't make the schedule's prompt read as their echo.
+      { words, ownTexts: new Set([prompt]) }
+    )
+    const replayed = historyToMessages(
+      [
+        item('user', { text: 'check the PRs' }),
+        item('assistant', { text: 'Both are queued.' }),
+        item('user', { text: prompt, scheduled }),
+        item('assistant', { text: 'Nothing changed.' }),
+      ],
+      { words }
+    )
+    const expected = [
+      { role: 'user', content: 'check the PRs', parts: [] },
+      {
+        role: 'assistant',
+        parts: [{ kind: 'text', text: 'Both are queued.' }],
+      },
+      {
+        role: 'assistant',
+        parts: [
+          { kind: 'notice', text: 'task a82adb24', detail: prompt },
+          { kind: 'text', text: 'Nothing changed.' },
+        ],
+      },
+    ]
+    expect(shape(live.messages)).toEqual(expected)
+    expect(shape(replayed)).toEqual(expected)
+
+    const wakeup = run(
+      [
+        ev(11, 'user_message', {
+          turnId: 't1',
+          content: '/loop',
+          scheduled: {},
+        }),
+      ],
+      empty,
+      { words }
+    )
+    expect(wakeup.messages).toEqual([])
+    expect(wakeup.turnEnded).toBe(false)
+    expect(notice(wakeup)).toMatchObject([{ text: 'loop', detail: '/loop' }])
+  })
 
   it('keeps a subagent running through a message it sends, and shows the message', () => {
     const state = run([
@@ -3349,6 +3427,7 @@ describe('what the transcript UI draws', () => {
     deliveryLine: n => `${n.failed ? 'failed' : 'done'}: ${n.description}`,
     allowDirectory: d => `allow ${d.path}`,
     mainConversation: 'Main',
+    scheduledRun: () => '',
   }
   const png = { mime: 'image/png', data: 'AAAA' }
 

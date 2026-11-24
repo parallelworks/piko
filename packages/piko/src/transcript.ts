@@ -45,6 +45,7 @@ import type {
   PwCodeSessionState,
   PwCodeSessionStatus,
   PwCodeGoalProgress,
+  PwCodeScheduledRun,
   PwCodeStreamEvent,
   PwCodeSubagentDetail,
   PwCodeToolDecision,
@@ -464,6 +465,13 @@ export function historyToMessages(
     switch (item.kind) {
       case 'user': {
         flush(true)
+        if (item.scheduled) {
+          append(
+            scheduledRunPart(item.scheduled, item.text ?? '', words),
+            index
+          )
+          return
+        }
         const shell = parseShellRecord(item.text ?? '')
         if (shell) {
           append(shellRunPart(shell.command, shell.output), index)
@@ -1292,6 +1300,26 @@ export interface TranscriptWords {
   allowDirectory: (dir: PwCodeAllowedDirectory) => string
   /** Who wrote a subagent's prompt: the conversation that started it. */
   mainConversation: string
+  /** The line a turn a scheduled task started opens with, in place of the person's message. */
+  scheduledRun: (run: PwCodeScheduledRun) => string
+}
+
+/** A scheduled task's turn opens with a line naming the task, its prompt behind it, not as the person's message. */
+function scheduledRunPart(
+  run: PwCodeScheduledRun,
+  prompt: string,
+  words: TranscriptWords | undefined
+): MessagePart {
+  const detail = prompt.trim()
+  return {
+    kind: 'notice',
+    text:
+      words?.scheduledRun(run) ??
+      (run.taskId
+        ? `✻ Started by scheduled task ${run.taskId}`
+        : '✻ Started by a /loop wakeup'),
+    ...(detail ? { detail } : {}),
+  }
 }
 
 function deliveryLine(
@@ -1944,6 +1972,17 @@ export function applyStreamEvent(
 
   switch (ev.type) {
     case 'user_message': {
+      if (ev.scheduled) {
+        next = {
+          ...finishTurn(next),
+          streaming: assistantMessage([
+            scheduledRunPart(ev.scheduled, ev.content ?? '', options.words),
+          ]),
+          turnEnded: false,
+          turnStartedAt: now(),
+        }
+        break
+      }
       // The daemon echoes messages to every watcher, and the echo can beat the
       // response that names the turn, so our own text stands in for the id.
       const ownEcho =

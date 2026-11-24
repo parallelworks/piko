@@ -251,11 +251,32 @@ func (a *Agent) releaseNotices(promptFiled bool) {
 	}
 }
 
+// recordDroppedPrompt keeps a prompt the model never read in the transcript, out of the conversation.
+func (a *Agent) recordDroppedPrompt(ctx context.Context, prompt string, pastes []pasteRecord, images []ImageAttachment) {
+	if prompt == "" && len(images) == 0 {
+		return
+	}
+	message := parallelworks.ChatMessage{Role: "user", Content: multimodalContent(prompt, images)}
+	markPasteRecords(&message, pastes)
+	a.markScheduledPrompt(ctx, &message)
+	a.appendDisplayMessage(message, "user")
+}
+
+// recordStoppedSchedule keeps a scheduled prompt stopped before the model read it, with the stop, out of the conversation: no window takes it back.
+func (a *Agent) recordStoppedSchedule(ctx context.Context, prompt string, pastes []pasteRecord, images []ImageAttachment) {
+	if a.scheduledPrompt(ctx).id == "" {
+		return
+	}
+	a.recordDroppedPrompt(ctx, prompt, pastes, images)
+	a.releaseNotices(true)
+	stop := parallelworks.ChatMessage{Role: "assistant", Content: interruptionMarker(ctx)}
+	markTerminalTurn(&stop, terminalTurnId(ctx))
+	a.appendDisplayMessage(stop, "interrupted")
+}
+
 func (a *Agent) recordTurnError(ctx context.Context, prompt string, pastes []pasteRecord, images []ImageAttachment, err error) {
-	if a.promptDropped && (prompt != "" || len(images) > 0) {
-		message := parallelworks.ChatMessage{Role: "user", Content: multimodalContent(prompt, images)}
-		markPasteRecords(&message, pastes)
-		a.appendDisplayMessage(message, "user")
+	if a.promptDropped {
+		a.recordDroppedPrompt(ctx, prompt, pastes, images)
 	}
 	if a.logCtx != nil {
 		log := logger.Ctx(a.logCtx)

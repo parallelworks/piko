@@ -296,6 +296,8 @@
     "monitorFlooded": "El monitor «{name}» se detuvo tras {elapsed} de demasiada salida",
     "agentEnded": "El agente «{name}» {outcome, select, failed {falló} other {terminó}}",
     "agentEndedAfter": "El agente «{name}» {outcome, select, failed {falló} other {terminó}} · {elapsed}",
+    "scheduledTask": "✻ Iniciado por la tarea programada {id}",
+    "loopWakeup": "✻ Iniciado por una reactivación de /loop",
     "expandAll": "Expandir todo",
     "collapseAll": "Contraer todo"
   },

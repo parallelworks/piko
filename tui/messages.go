@@ -233,6 +233,8 @@ type ForeignMessageMsg struct {
 	Images  []serverapi.ImageContent
 	Session string
 	Text    string
+	// Scheduled is set when a scheduled task sent the message, not a person.
+	Scheduled *serverapi.ScheduledRun
 }
 
 // StateRefreshMsg reports the session's control surface (mode, model, effort,

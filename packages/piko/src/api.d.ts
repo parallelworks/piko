@@ -1774,6 +1774,7 @@ export interface components {
             result?: string;
             /** Format: date-time */
             resumeAt?: string;
+            scheduled?: components["schemas"]["ScheduledRun"];
             /** Format: int64 */
             seq: number;
             shellProgress?: components["schemas"]["ShellProgress"];
@@ -2161,6 +2162,7 @@ export interface components {
             kind: "user" | "assistant" | "thinking" | "tool_call" | "tool_result" | "notice" | "warning" | "error" | "plan_view" | "goal_view" | "goal_progress" | "turn_end" | "recap" | "compaction";
             pastes?: components["schemas"]["PasteView"][] | null;
             planBody?: string;
+            scheduled?: components["schemas"]["ScheduledRun"];
             /** Format: int64 */
             startLine?: number;
             text?: string;
@@ -2372,6 +2374,9 @@ export interface components {
             detail?: string;
             /** @enum {string} */
             state: "connected" | "connecting" | "off";
+        };
+        ScheduledRun: {
+            taskId?: string;
         };
         SendMessageBody: {
             /** @description Images uploaded to the session with upload-agent-session-image, each named in the text by its placeholder. */

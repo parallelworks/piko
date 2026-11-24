@@ -296,6 +296,8 @@
     "monitorFlooded": "Monitor \"{name}\" stopped after {elapsed} of too much output",
     "agentEnded": "Agent \"{name}\" {outcome, select, failed {failed} other {finished}}",
     "agentEndedAfter": "Agent \"{name}\" {outcome, select, failed {failed} other {finished}} · {elapsed}",
+    "scheduledTask": "✻ Started by scheduled task {id}",
+    "loopWakeup": "✻ Started by a /loop wakeup",
     "expandAll": "Expand all",
     "collapseAll": "Collapse all"
   },

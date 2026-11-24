@@ -296,6 +296,8 @@
     "monitorFlooded": "모니터 \"{name}\" 출력이 너무 많은 상태가 {elapsed} 동안 이어져 중지됨",
     "agentEnded": "에이전트 \"{name}\" {outcome, select, failed {실패함} other {완료됨}}",
     "agentEndedAfter": "에이전트 \"{name}\" {outcome, select, failed {실패함} other {완료됨}} · {elapsed}",
+    "scheduledTask": "✻ 예약 작업 {id}에서 시작됨",
+    "loopWakeup": "✻ /loop 깨우기에서 시작됨",
     "expandAll": "모두 펼치기",
     "collapseAll": "모두 접기"
   },

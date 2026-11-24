@@ -1615,7 +1615,7 @@ func (ls *liveSession) cancelScheduled(id string) {
 }
 
 func (ls *liveSession) enqueueScheduled(id, text string, remote bool) bool {
-	p := turnPrompt{text: text, remote: remote, scheduleID: id}
+	p := turnPrompt{text: text, remote: remote, scheduleID: id, turnId: newTurnId()}
 	if slashName, slashArgs, ok := serverapi.SplitSlashInvocation(text); ok && ls.agent != nil {
 		// Scheduled text may be the model's, so it labels the turn without counting as the user's words.
 		p.label = turnLabel{text: text}
@@ -2082,14 +2082,14 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 		if p.label.typed {
 			shown = p.label.text
 		}
-		ev := serverapi.StreamEvent{Type: serverapi.EventUserMessage, TurnId: p.turnId, Content: shown, Pastes: resolvedPasteViews(pastes), Images: ls.agent.echoedImages.previews(p.images)}
+		ev := serverapi.StreamEvent{Type: serverapi.EventUserMessage, TurnId: p.turnId, Content: shown, Pastes: resolvedPasteViews(pastes), Images: ls.agent.echoedImages.previews(p.images), Scheduled: scheduledRun(p.scheduleID)}
 		// Announced before the event is numbered: a detail read in between
 		// replays the event as a duplicate rather than missing the prompt.
-		settle = ls.agent.announcePrompt(serverapi.HistoryItem{Kind: "user", Text: shown, Pastes: ev.Pastes, Images: ev.Images})
+		settle = ls.agent.announcePrompt(serverapi.HistoryItem{Kind: "user", Text: shown, Pastes: ev.Pastes, Images: ev.Images, Scheduled: ev.Scheduled})
 		ls.emit(ev)
 	}
 	text, records := ls.agent.expandTurnPastes(p.value(ctx), pastes)
-	ch := ls.beginTurnStream(withResumedLimitWait(withUnattendedTurn(withTurnLabel(ctx, p.label), p.unattended), p.resumeLimitAt), text, records, p.images)
+	ch := ls.beginTurnStream(withScheduledTurn(withResumedLimitWait(withUnattendedTurn(withTurnLabel(ctx, p.label), p.unattended), p.resumeLimitAt), p.scheduleID, p.label.text), text, records, p.images)
 	if ch == nil {
 		settle()
 		// A goal turn cancelled before the agent ran still owes its loop the
@@ -2127,6 +2127,10 @@ func (ls *liveSession) beginTurnStream(ctx context.Context, text string, pastes 
 	if ls.closed || ctx.Err() != nil {
 		// Before the next turn starts, so its prompt does not inherit this one's slash invocation.
 		ls.agent.discardUnpreparedPrompt(text)
+		// No window takes a scheduled prompt back, so it stays where they drew it, ahead of the next turn's.
+		if !ls.closed && ls.agent.scheduledPrompt(ctx).id != "" {
+			ls.agent.recordDroppedPrompt(ctx, text, pastes, images)
+		}
 		ls.turnCancel = nil
 		// Watchers saw the turn start and must see it end before the next one opens,
 		// as one reading the feed without turn ids ends whichever turn is open.

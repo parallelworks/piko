@@ -196,12 +196,12 @@ function keepForSeed(frames: PwCodeStreamEvent[], ev: PwCodeStreamEvent) {
 }
 
 /** Matches the way the echo is recognised: by turn once the send has named it,
- *  by text before then. */
+ *  by text before then. A schedule's prompt is no send's echo, whatever its words. */
 function echoedSend(
   unechoed: Map<string, Unechoed>,
   ev: PwCodeStreamEvent
 ): string | undefined {
-  if (ev.type !== 'user_message' && ev.type !== 'user_note') {
+  if ((ev.type !== 'user_message' && ev.type !== 'user_note') || ev.scheduled) {
     return undefined
   }
   const steered = ev.type === 'user_note'

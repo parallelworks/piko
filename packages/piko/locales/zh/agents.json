@@ -296,6 +296,8 @@
     "monitorFlooded": "监视器“{name}”因输出过多持续 {elapsed} 而停止",
     "agentEnded": "代理“{name}”{outcome, select, failed {失败} other {已完成}}",
     "agentEndedAfter": "代理“{name}”{outcome, select, failed {失败} other {已完成}} · {elapsed}",
+    "scheduledTask": "✻ 由计划任务 {id} 启动",
+    "loopWakeup": "✻ 由 /loop 唤醒启动",
     "expandAll": "全部展开",
     "collapseAll": "全部折叠"
   },

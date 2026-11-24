@@ -528,7 +528,7 @@ func seedFromConversation(hist []InputEntry, items []HistoryItem, session string
 		at[h.Text] = i
 	}
 	for _, it := range items {
-		if it.Kind != "user" || isRecordedBlock(it.Text) {
+		if it.Kind != "user" || it.Scheduled != nil || isRecordedBlock(it.Text) {
 			continue
 		}
 		var pastes []serverapi.PasteRef

@@ -296,6 +296,8 @@
     "monitorFlooded": "モニター「{name}」は出力が多すぎる状態が {elapsed} 続いたため停止しました",
     "agentEnded": "エージェント「{name}」が{outcome, select, failed {失敗しました} other {完了しました}}",
     "agentEndedAfter": "エージェント「{name}」が{outcome, select, failed {失敗しました} other {完了しました}} · {elapsed}",
+    "scheduledTask": "✻ スケジュールタスク {id} により開始",
+    "loopWakeup": "✻ /loop のウェイクアップにより開始",
     "expandAll": "すべて展開",
     "collapseAll": "すべて折りたたむ"
   },

@@ -10,6 +10,7 @@ export type {
   PwCodeImage,
   PwCodeImageRef,
   PwCodePasteView,
+  PwCodeScheduledRun,
   PwCodeSessionDetail,
   PwCodeSessionState,
   PwCodeSessionStatus,

@@ -4906,10 +4906,12 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 		if err != nil {
 			// Record an interruption marker so the next prompt starts fresh; a prompt handed back left nothing to mark.
 			interrupted := ctx.Err() != nil
-			if interrupted && !a.promptDropped {
+			switch {
+			case interrupted && a.promptDropped:
+				a.recordStoppedSchedule(ctx, userPrompt, pastes, images)
+			case interrupted:
 				a.recordInterruptionForTurn(ctx, terminalTurnId(ctx))
-			}
-			if !interrupted {
+			default:
 				a.recordTurnError(ctx, userPrompt, pastes, images, err)
 			}
 			a.releaseNotices(!a.promptDropped)
@@ -4938,7 +4940,17 @@ func (a *Agent) recordInterruptionForTurn(ctx context.Context, turnId string) {
 
 // recordInterruptionReason records a stop the user did not make, such as a task's expired deadline.
 func (a *Agent) recordInterruptionReason(reason, turnId string) {
-	a.recordStop(func(string) string { return interruptedBecause(reason) }, "[Request interrupted "+reason+".]", turnId)
+	a.recordStop(func(string) string { return interruptedBecause(reason) }, reasonMarker(reason), turnId)
+}
+
+func reasonMarker(reason string) string { return "[Request interrupted " + reason + ".]" }
+
+// interruptionMarker is the marker recordInterruptionForTurn files for ctx's stop.
+func interruptionMarker(ctx context.Context) string {
+	if reason, ok := stoppedBecause(ctx); ok {
+		return reasonMarker(reason)
+	}
+	return serverapi.InterruptedMarker
 }
 
 // stopReason is the cancel cause of a turn no person stopped; it completes "interrupted …".
@@ -5599,6 +5611,9 @@ func messageHistory(msg parallelworks.ChatMessage, decisions map[string]serverap
 		}
 		text := skillInvocationMessageText(msg)
 		if text == "" {
+			text = messageScheduledText(msg)
+		}
+		if text == "" {
 			text = stripFileRefContents(userVisibleText(msg))
 		}
 		if isSubagentNotice(text) {
@@ -5616,7 +5631,7 @@ func messageHistory(msg parallelworks.ChatMessage, decisions map[string]serverap
 			return []serverapi.HistoryItem{item}
 		}
 		text, fromMain := splitMainMarker(text)
-		return []serverapi.HistoryItem{{Kind: "user", Text: text, FromMain: fromMain, Pastes: userMessagePastes(msg), Images: contentImagePreviews(msg.Content)}}
+		return []serverapi.HistoryItem{{Kind: "user", Text: text, FromMain: fromMain, Pastes: userMessagePastes(msg), Images: contentImagePreviews(msg.Content), Scheduled: messageScheduledRun(msg)}}
 	case "assistant":
 		var items []serverapi.HistoryItem
 		if msg.ReasoningContent != nil && strings.TrimSpace(*msg.ReasoningContent) != "" {

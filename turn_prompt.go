@@ -102,6 +102,7 @@ func (a *Agent) prepareTurnPrompt(ctx context.Context, userPrompt string, pastes
 	if a.parentRoot == nil {
 		markMessageId(&prepared.message)
 	}
+	a.markScheduledPrompt(ctx, &prepared.message)
 	if command {
 		prepared.invocation = slashInvocationText(pc.name, pc.args)
 	}

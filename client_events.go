@@ -516,7 +516,7 @@ func (p *eventPump) echoForeignMessage(ev serverapi.StreamEvent) {
 	p.mu.Unlock()
 	// Message before TurnStartedMsg, so the user block lands above the
 	// activity it started.
-	r.sendUI(tui.ForeignMessageMsg{Session: tui.RootSessionID, Text: ev.Content, Images: ev.Images})
+	r.sendUI(tui.ForeignMessageMsg{Session: tui.RootSessionID, Text: ev.Content, Images: ev.Images, Scheduled: ev.Scheduled})
 	r.sendUI(r.watchedTurnStarted(ev.TurnId, turn.ch))
 }
 

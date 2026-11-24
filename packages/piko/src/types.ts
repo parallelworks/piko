@@ -77,6 +77,13 @@ export interface PwCodeHistoryItem {
   startLine?: number
   /** On a thinking item: how long the thought took, when the session recorded it. */
   durationMs?: number
+  /** On a user item a scheduled task sent rather than a person. */
+  scheduled?: PwCodeScheduledRun
+}
+
+/** The scheduled task that started a turn; a self-paced loop's wakeup has no taskId. */
+export interface PwCodeScheduledRun {
+  taskId?: string
 }
 
 /** A preview of an image a message carried, base64-encoded; ref names the
@@ -244,6 +251,8 @@ export interface PwCodeStreamEvent {
   turnId?: string
   pastes?: PwCodePasteView[] | null
   images?: PwCodeImage[] | null
+  /** On a user_message a scheduled task sent rather than a person. */
+  scheduled?: PwCodeScheduledRun
   /** On a usage_limit_wait that starts a wait: when the limit resets. */
   resumeAt?: string
   /** On subagent_delivered: the line the main conversation was handed. */

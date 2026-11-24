@@ -779,6 +779,50 @@ describe('usePwCodeTranscript before the page sees a turn start', () => {
       hook.result.current.transcript?.messages.map(m => m.content)
     ).toEqual(['second'])
   })
+
+  it('queues a message behind a scheduled turn that opened with the same words before the reply', async () => {
+    let reply: (result: PwCodeSendResult) => void = () => {}
+    const withdraw = vi.fn(async () => ({}))
+    const hook = renderHook(() =>
+      usePwCodeTranscript({
+        detail: idle,
+        send: () =>
+          new Promise<PwCodeSendResult>(resolve => {
+            reply = resolve
+          }),
+        withdraw,
+        onEffect: () => {},
+      })
+    )
+    let sent: Promise<string | null> = Promise.resolve(null)
+    await act(async () => {
+      sent = hook.result.current.sendMessage('check the open PRs')
+    })
+    act(() => {
+      hook.result.current.onEvent({
+        seq: 1,
+        type: 'user_message',
+        content: 'check the open PRs',
+        turnId: 'ts',
+        scheduled: { taskId: 'a82adb24' },
+      })
+    })
+    await act(async () => {
+      reply({ turnId: 't2', queued: true })
+      await sent
+    })
+    const queued = hook.result.current.transcript?.queued ?? []
+    expect(queued.map(m => m.content)).toEqual(['check the open PRs'])
+    expect(
+      hook.result.current.transcript?.messages.some(m => m.role === 'user')
+    ).toBe(false)
+    const id = queued[0]?.id ?? ''
+    expect(hook.result.current.canRemoveQueued(id)).toBe(true)
+    await act(async () => {
+      await hook.result.current.removeQueued(id)
+    })
+    expect(withdraw).toHaveBeenCalledWith('t2')
+  })
 })
 
 describe('usePwCodeTranscript taking back a queued message', () => {

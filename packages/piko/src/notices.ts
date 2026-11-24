@@ -210,6 +210,10 @@ export function useTranscriptWords(): TranscriptWords {
           ? tTranscript('transcript.allowDirectoryTree', { path })
           : tTranscript('transcript.allowDirectoryOnly', { path }),
       mainConversation: t('switcher.main'),
+      scheduledRun: ({ taskId }) =>
+        taskId
+          ? t('detail.scheduledTask', { id: taskId })
+          : t('detail.loopWakeup'),
     }),
     [t, tTranscript, format]
   )

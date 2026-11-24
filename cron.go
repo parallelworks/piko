@@ -15,11 +15,75 @@ import (
 	"sync"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/internal/env"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
 const maxCronJobs = 50
 const cronExpiry = 7 * 24 * time.Hour
+
+// selfPacedID is the schedule id of a self-paced loop's wakeup, which no fixed task's 8-hex id can be.
+const selfPacedID = "self-paced"
+
+const scheduledRunProperty = "pw_scheduled_run"
+
+// scheduledTextProperty keeps what a schedule sent when its turn expanded it, as a skill or /loop: the stored prompt no longer reads that way.
+const scheduledTextProperty = "pw_scheduled_text"
+
+type scheduledTurnKey struct{}
+
+// scheduledTurn is the schedule a turn runs for; sent is what it sent, set only when the turn expands it.
+type scheduledTurn struct{ id, sent string }
+
+func withScheduledTurn(ctx context.Context, id, sent string) context.Context {
+	if id == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, scheduledTurnKey{}, scheduledTurn{id: id, sent: sent})
+}
+
+// scheduledPrompt is the schedule that sent the main session's prompt for ctx's turn; zero for a person's.
+func (a *Agent) scheduledPrompt(ctx context.Context) scheduledTurn {
+	if a.parentRoot != nil {
+		return scheduledTurn{}
+	}
+	t, _ := ctx.Value(scheduledTurnKey{}).(scheduledTurn)
+	return t
+}
+
+// markScheduledPrompt records which schedule sent the main session's prompt, and what it sent, so a reload draws it as the windows did.
+func (a *Agent) markScheduledPrompt(ctx context.Context, message *parallelworks.ChatMessage) {
+	t := a.scheduledPrompt(ctx)
+	if t.id == "" {
+		return
+	}
+	setMessageProperty(message, scheduledRunProperty, t.id)
+	if t.sent != "" {
+		setMessageProperty(message, scheduledTextProperty, t.sent)
+	}
+}
+
+func messageScheduledRun(message parallelworks.ChatMessage) *serverapi.ScheduledRun {
+	id, _ := message.AdditionalProperties[scheduledRunProperty].(string)
+	return scheduledRun(id)
+}
+
+func messageScheduledText(message parallelworks.ChatMessage) string {
+	text, _ := message.AdditionalProperties[scheduledTextProperty].(string)
+	return text
+}
+
+// scheduledRun is how the wire names a schedule id; nil for a prompt a person sent.
+func scheduledRun(id string) *serverapi.ScheduledRun {
+	switch id {
+	case "":
+		return nil
+	case selfPacedID:
+		return &serverapi.ScheduledRun{}
+	}
+	return &serverapi.ScheduledRun{TaskId: id}
+}
 
 func cronDisabled() bool { return env.CronDisabled() }
 
@@ -267,12 +331,12 @@ func (m *scheduleManager) tick() {
 			delete(m.pending, id)
 		}
 	}
-	if m.self != nil && !m.self.Next.IsZero() && !m.self.Next.After(now) && !m.pending["self-paced"] && m.owner != nil {
-		m.pending["self-paced"] = true
-		if m.owner.enqueueScheduled("self-paced", m.self.Prompt, m.self.Remote) {
+	if m.self != nil && !m.self.Next.IsZero() && !m.self.Next.After(now) && !m.pending[selfPacedID] && m.owner != nil {
+		m.pending[selfPacedID] = true
+		if m.owner.enqueueScheduled(selfPacedID, m.self.Prompt, m.self.Remote) {
 			m.self.Next = time.Time{}
 		} else {
-			delete(m.pending, "self-paced")
+			delete(m.pending, selfPacedID)
 		}
 	}
 }
@@ -366,7 +430,7 @@ func (m *scheduleManager) complete(id string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.pending, id)
-	if id == "self-paced" {
+	if id == selfPacedID {
 		if m.self != nil && m.self.Next.IsZero() {
 			if m.self.Omitted == 0 {
 				m.self.Omitted = 1
@@ -435,7 +499,7 @@ func (m *scheduleManager) cancelSelf() bool {
 		return false
 	}
 	m.self = nil
-	delete(m.pending, "self-paced")
+	delete(m.pending, selfPacedID)
 	return true
 }
 
@@ -491,7 +555,7 @@ func (m *scheduleManager) wakeup(prompt string, delay time.Duration, stop bool) 
 			return "No self-paced loop is running.", nil
 		}
 		m.self = nil
-		delete(m.pending, "self-paced")
+		delete(m.pending, selfPacedID)
 		return "Self-paced loop stopped.", nil
 	}
 	if delay < time.Minute || delay > time.Hour {

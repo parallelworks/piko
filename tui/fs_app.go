@@ -773,6 +773,12 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		root := m.sessions[0]
+		if msg.Scheduled != nil {
+			// Not a peer's send, so nothing goes back to a composer and no draft was sent.
+			root.items = append(root.items, newScheduledRun(msg.Scheduled, msg.Text))
+			m.rebuild()
+			return m, nil
+		}
 		prompt := &userItem{text: msg.Text}
 		root.items = appendImageItems(append(root.items, prompt), msg.Images)
 		// While this window holds its own turn it won't adopt the peer's, so this isn't its turn's prompt.
@@ -2979,6 +2985,10 @@ func buildTranscriptItems(items []HistoryItem, width int, workspace string, isPl
 				continue
 			}
 			if isRecordedBlock(it.Text) {
+				continue
+			}
+			if it.Scheduled != nil {
+				out = append(out, newScheduledRun(it.Scheduled, it.Text))
 				continue
 			}
 			out = appendImageItems(append(out, &userItem{text: it.Text, fromMain: it.FromMain}), it.Images)
