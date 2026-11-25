@@ -108,7 +108,7 @@ func addSubagentWorktree(ctx context.Context, workspace, baseRef string) (subage
 	// created 0700 and never deleted while in use — deleting it and letting
 	// git re-create the path would let another local user plant it in between.
 	dir := filepath.Join(parent, "wt")
-	if out, err := exec.CommandContext(ctx, "git", owngit.Args("-C", workspace, "worktree", "add", "--detach", dir, base)...).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(ctx, owngit.Path(), owngit.Args("-C", workspace, "worktree", "add", "--detach", dir, base)...).CombinedOutput(); err != nil {
 		_ = os.RemoveAll(parent)
 		return subagentWorktree{}, fmt.Errorf("git worktree add: %s", strings.TrimSpace(string(out)))
 	}
@@ -141,7 +141,7 @@ func subagentWorktreeSource(root string) string {
 // and falls back to the checkout root whenever the subpath can't be resolved or
 // doesn't exist there, so isolation never points a child at a missing directory.
 func worktreeChildDir(ctx context.Context, workspace, worktreeRoot string) string {
-	prefix, err := exec.CommandContext(ctx, "git", owngit.ReadArgs("-C", workspace, "rev-parse", "--show-prefix")...).Output()
+	prefix, err := exec.CommandContext(ctx, owngit.Path(), owngit.ReadArgs("-C", workspace, "rev-parse", "--show-prefix")...).Output()
 	if err != nil {
 		return worktreeRoot
 	}
@@ -174,11 +174,11 @@ func removeSubagentWorktreeIfClean(ctx context.Context, workspace string, wt sub
 	// to keep would leave every such worktree unreapable — leaking the temp
 	// checkout and its git-worktree registration in the user's repo forever.
 	// Tracked edits and new commits are still preserved.
-	status, err := exec.CommandContext(ctx, "git", owngit.ReadArgs("-C", wt.dir, "status", "--porcelain", "--untracked-files=normal")...).Output()
+	status, err := exec.CommandContext(ctx, owngit.Path(), owngit.ReadArgs("-C", wt.dir, "status", "--porcelain", "--untracked-files=normal")...).Output()
 	if err != nil || len(bytes.TrimSpace(status)) > 0 {
 		return false
 	}
-	head, err := exec.CommandContext(ctx, "git", owngit.ReadArgs("-C", wt.dir, "rev-parse", "HEAD")...).Output()
+	head, err := exec.CommandContext(ctx, owngit.Path(), owngit.ReadArgs("-C", wt.dir, "rev-parse", "HEAD")...).Output()
 	if err != nil || strings.TrimSpace(string(head)) != wt.startHead {
 		return false
 	}
@@ -187,7 +187,7 @@ func removeSubagentWorktreeIfClean(ctx context.Context, workspace string, wt sub
 
 // forceRemoveSubagentWorktree deletes the worktree checkout at dir, work and all, with its temp parent.
 func forceRemoveSubagentWorktree(ctx context.Context, workspace, dir string) error {
-	if out, err := exec.CommandContext(ctx, "git", owngit.Args("-C", workspace, "worktree", "remove", "--force", dir)...).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(ctx, owngit.Path(), owngit.Args("-C", workspace, "worktree", "remove", "--force", dir)...).CombinedOutput(); err != nil {
 		return fmt.Errorf("git worktree remove: %w: %s", err, bytes.TrimSpace(out))
 	}
 	_ = os.Remove(filepath.Join(filepath.Dir(dir), subagentSourceLink))
@@ -216,7 +216,7 @@ func (a *Agent) untrackSubagentWorktree(id string) {
 
 // gitHead returns the repository HEAD for dir, or "" outside a repo.
 func gitHead(ctx context.Context, dir string) string {
-	out, err := exec.CommandContext(ctx, "git", owngit.ReadArgs("-C", dir, "rev-parse", "HEAD")...).Output()
+	out, err := exec.CommandContext(ctx, owngit.Path(), owngit.ReadArgs("-C", dir, "rev-parse", "HEAD")...).Output()
 	if err != nil {
 		return ""
 	}

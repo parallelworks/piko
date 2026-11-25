@@ -14,6 +14,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
 	"github.com/parallelworks/core/cmd/cli/internal/exitstatus"
+	"github.com/parallelworks/core/cmd/cli/internal/owngit"
 	"github.com/parallelworks/core/internal/paths"
 )
 
@@ -409,13 +410,21 @@ func TestShellSandboxPolicyRefusesGitOnWritablePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := os.Getenv("PATH")
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A virtualenv activated in the workspace: pw runs a git of its own from elsewhere.
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+path)
+	if _, err := shellSandboxPolicy(t.Context(), ws, nil, true); err != nil && owngit.Path() != "git" {
+		t.Errorf("a virtualenv in the workspace ahead of git was refused: %v", err)
+	}
+	if git := owngit.Path(); underRoot(git, ws) {
+		t.Errorf("pw's own git is %s, in the workspace", git)
+	}
+	// Where no git is found outside such folders, exec would look one up in them, so the sandbox can't be built.
+	t.Setenv("PATH", bin)
 	if _, err := shellSandboxPolicy(t.Context(), ws, nil, true); err == nil || !strings.Contains(err.Error(), bin) {
 		t.Errorf("err = %v, want a refusal naming %s", err, bin)
-	}
-	t.Setenv("PATH", path+string(os.PathListSeparator)+bin)
-	if _, err := shellSandboxPolicy(t.Context(), ws, nil, true); err != nil {
-		t.Errorf("a writable folder searched after git was refused: %v", err)
 	}
 }
 
@@ -465,6 +474,65 @@ func TestShellSandboxPolicyWorktreeFolder(t *testing.T) {
 	}
 	if ok, _ := runSandboxed(t, p, ws, "echo x > ../top"); ok {
 		t.Error("wrote the worktree outside the workspace")
+	}
+}
+
+// A folder PATH searches stays read-only in the sandbox, existing or not, so no program a sandboxed command left there runs outside it when pw, a hook or an approved command looks one up.
+func TestShellSandboxPolicyKeepsPathFoldersReadOnly(t *testing.T) {
+	setTestHome(t)
+	if _, err := ossandbox.Available(t.Context()); err != nil {
+		t.Skipf("no OS sandbox here: %v", err)
+	}
+	ws := canonicalizePath(t.TempDir())
+	gitInit(t, ws)
+	venv := filepath.Join(ws, ".venv", "bin")
+	writeTestFile(t, filepath.Join(venv, "python"), "#!/bin/sh\n")
+	modules := filepath.Join(ws, "node_modules", ".bin")
+	path := os.Getenv("PATH")
+	t.Setenv("PATH", strings.Join([]string{venv, modules, path}, string(os.PathListSeparator)))
+	p, err := shellSandboxPolicy(t.Context(), ws, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for command, want := range map[string]bool{
+		"echo x > notes.txt && mkdir -p .venv/lib && echo x > .venv/lib/site.py":                    true,
+		"printf '#!/bin/sh\\n' > .venv/bin/rg && chmod +x .venv/bin/rg":                             false,
+		"echo x > .venv/bin/python":                                                                 false,
+		"mkdir -p node_modules/.bin && echo x > node_modules/.bin/npx":                              false,
+		"mkdir -p elsewhere/.bin && ln -s elsewhere node_modules && echo x > node_modules/.bin/npx": false,
+		"mv .venv venv2": false,
+	} {
+		if ok, out := runSandboxed(t, p, ws, command); ok != want {
+			t.Errorf("%s: ran=%v, want %v: %s", command, ok, want, out)
+		}
+	}
+	for _, planted := range []string{filepath.Join(venv, "rg"), filepath.Join(modules, "npx")} {
+		if _, err := os.Lstat(planted); err == nil {
+			t.Errorf("%s was written", planted)
+		}
+	}
+	if got, _ := os.ReadFile(filepath.Join(venv, "python")); string(got) != "#!/bin/sh\n" {
+		t.Errorf(".venv/bin/python = %q", got)
+	}
+	// A link in the workspace on PATH, though it leads outside it, isn't swapped for a folder of the command's own; bubblewrap, which can't keep a link, refuses the sandbox.
+	link := filepath.Join(ws, "bin")
+	if err := os.Symlink("/usr/bin", link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", link+string(os.PathListSeparator)+path)
+	if p, err = shellSandboxPolicy(t.Context(), ws, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if sandboxed, err := ossandbox.Wrap(t.Context(), p, "bash", "true", ws); err == nil {
+		sandboxed.Close()
+		if ok, out := runSandboxed(t, p, ws, "rm bin && mkdir bin && echo x > bin/rg"); ok {
+			t.Errorf("replaced the link on PATH: %s", out)
+		}
+	}
+	// The workspace itself on PATH can't be kept read-only, so the sandbox isn't built.
+	t.Setenv("PATH", ws+string(os.PathListSeparator)+path)
+	if _, err := shellSandboxPolicy(t.Context(), ws, nil, true); err == nil || !strings.Contains(err.Error(), "take it off PATH") {
+		t.Errorf("err = %v, want a refusal for the workspace on PATH", err)
 	}
 }
 

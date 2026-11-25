@@ -212,6 +212,7 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		review:           r.review,
 		isolation:        cfg.Isolation,
 		shells:           cfg.ShellTasks,
+		writable:         writeDirs,
 		mainShells:       cfg.MainShellTasks,
 	}
 	r.register(bash)

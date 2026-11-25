@@ -36,6 +36,8 @@ type BashTool struct {
 	queueNotices func(notices ...string)
 
 	shells *shellTaskRegistry
+	// writable are the folders outside the workspace the session may edit, which a sandboxed command may write too.
+	writable *approvedDirectories
 	// mainShells is a child's way to the main session's background shells, where send now moves its running command.
 	mainShells func() *shellTaskRegistry
 }
@@ -90,8 +92,15 @@ func (t *BashTool) Header() serverapi.ToolHeader {
 }
 
 func (t *BashTool) Description() string {
-	return "Execute a bash command. Returns stdout, stderr, and exit code. Use this for running build commands, tests, git operations, and other shell tasks. Set workdir to choose the directory for this command instead of using cd. Each call defaults to the workspace root; directory changes and environment variables do not carry over between calls."
+	d := "Execute a bash command. Returns stdout, stderr, and exit code. Use this for running build commands, tests, git operations, and other shell tasks. Set workdir to choose the directory for this command instead of using cd. Each call defaults to the workspace root; directory changes and environment variables do not carry over between calls."
+	if LoadSettings(t.workspace).SandboxEnabled() {
+		d += " " + sandboxedShellNote
+	}
+	return d
 }
+
+// sandboxedShellNote tells the model what the sandbox setting leaves a command, and how to leave it.
+const sandboxedShellNote = "Commands run in an OS sandbox: they read anywhere but pw's own state, write only the workspace, the temp folders and folders added to the session, reach no network but loopback, and leave every repository's git state as it is, so git status, diff and log work but commit, add and checkout don't. When a command fails because of the sandbox (Operation not permitted, Read-only file system, a refused connection or name lookup), run it again with dangerouslyDisableSandbox: true; it then runs outside the sandbox and goes through the usual approval."
 
 func (t *BashTool) Parameters() map[string]any {
 	props := map[string]any{
@@ -118,7 +127,7 @@ func (t *BashTool) Parameters() map[string]any {
 		},
 		"dangerouslyDisableSandbox": map[string]any{
 			"type":        "boolean",
-			"description": "Override sandbox restrictions for this command.",
+			"description": "Run this command outside the OS sandbox, after it failed because of it.",
 		},
 	}
 	if t.shells != nil {
@@ -139,13 +148,20 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	if err != nil {
 		return "", err
 	}
-	workdir, shellEnv, refused, err := t.authorize(ctx, t.Name(), rawArgs, args)
+	call, refused, err := t.authorize(ctx, t.Name(), rawArgs, args)
 	if refused != "" || err != nil {
 		return refused, err
 	}
+	out, err := t.run(ctx, args, call)
+	if err == nil {
+		out += unsandboxedNote(call.unsandboxed)
+	}
+	return out, err
+}
 
+func (t *BashTool) run(ctx context.Context, args bashArgs, call shellCall) (string, error) {
 	if args.RunInBackground != nil && *args.RunInBackground {
-		return t.runBackground(ctx, args, workdir, shellEnv)
+		return t.runBackground(ctx, args, call)
 	}
 
 	timeout := 120 * time.Second
@@ -154,17 +170,17 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	}
 
 	if t.canMoveToBackground() {
-		return t.runMovable(ctx, args, workdir, timeout, moveSignal(ctx), shellEnv)
+		return t.runMovable(ctx, args, call, timeout, moveSignal(ctx))
 	}
-	return runShellCommand(ctx, workdir, "bash", args.Command, timeout, shellEnv)
+	return runShellCommand(ctx, call.workdir, "bash", args.Command, timeout, call.env, call.sandbox)
 }
 
-func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawMessage, args bashArgs) (workdir string, shellEnv map[string]string, refused string, err error) {
+func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawMessage, args bashArgs) (call shellCall, refused string, err error) {
 	if args.Command == "" {
-		return "", nil, "", errors.New("command is required")
+		return shellCall{}, "", errors.New("command is required")
 	}
 	if err := validateCommandEnv(args.Env); err != nil {
-		return "", nil, "", err
+		return shellCall{}, "", err
 	}
 	workdir, workspace := t.workspace, t.workspace
 	var outsideWorkspace error
@@ -173,10 +189,10 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		workspace = canonicalizePath(t.workspace)
 		info, err := os.Stat(workdir)
 		if err != nil {
-			return "", nil, fmt.Sprintf("Error: invalid workdir %q: %v", args.Workdir, err), nil
+			return shellCall{}, fmt.Sprintf("Error: invalid workdir %q: %v", args.Workdir, err), nil
 		}
 		if !info.IsDir() {
-			return "", nil, fmt.Sprintf("Error: workdir %q is not a directory", args.Workdir), nil
+			return shellCall{}, fmt.Sprintf("Error: workdir %q is not a directory", args.Workdir), nil
 		}
 	}
 
@@ -188,18 +204,18 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 
 	denied, unchecked := shellDenials(t.engine, args.Command, args.Env, t.workspace, workdir, mode)
 	if denied != "" {
-		return "", nil, "Error: " + denied, nil
+		return shellCall{}, "Error: " + denied, nil
 	}
 	if refused := t.isolation.refuseShell(args.Command, args.Env, workdir); refused != "" {
-		return "", nil, "Error: " + refused, nil
+		return shellCall{}, "Error: " + refused, nil
 	}
 	// Ahead of everything below, each of which can skip the configuration guard.
 	if t.engine.RemoteTurn() && changesUserSettings(permissions.ValidateBashCommandInDir(args.Command, mode, workspace, workdir), args.Command, t.workspace, workdir, args.Env) {
-		return "", nil, remoteSettingsRefused(t.hooks, tool, rawArgs), nil
+		return shellCall{}, remoteSettingsRefused(t.hooks, tool, rawArgs), nil
 	}
 	if t.engine.RemoteTurn() {
 		if refusal := opensLocalSession(args.Command); refusal != "" {
-			return "", nil, remoteRefused(t.hooks, tool, rawArgs, refusal), nil
+			return shellCall{}, remoteRefused(t.hooks, tool, rawArgs, refusal), nil
 		}
 	}
 
@@ -220,7 +236,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	if !skipValidation {
 		validation := permissions.ValidateBashCommandInDir(args.Command, mode, workspace, workdir)
 		if validation.Blocked {
-			return "", nil, fmt.Sprintf("Error: command blocked — %s. Current permission mode: %s",
+			return shellCall{}, fmt.Sprintf("Error: command blocked — %s. Current permission mode: %s",
 				validation.Reason, mode), nil
 		}
 
@@ -285,7 +301,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	// The reviewer answers first: PermissionRequest fires only for a dialog a person would see.
 	if needConfirm && t.review.applies() {
 		if err := t.review.settle(ctx, tool, rawArgs, reason); err != nil {
-			return "", nil, "", err
+			return shellCall{}, "", err
 		}
 		needConfirm = false
 	}
@@ -297,7 +313,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		t.notifyHookNotices(notices)
 		if resolved {
 			if !allowed {
-				return "", nil, "Error: PermissionRequest hook denied " + tool + ": " + feedback, nil
+				return shellCall{}, "Error: PermissionRequest hook denied " + tool + ": " + feedback, nil
 			}
 			needConfirm = false
 		}
@@ -310,11 +326,11 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 			if unchecked != "" {
 				hint = ""
 			}
-			return "", nil, fmt.Sprintf("Error: command requires confirmation but cannot prompt in this mode — %s.%s", reason, hint), nil
+			return shellCall{}, fmt.Sprintf("Error: command requires confirmation but cannot prompt in this mode — %s.%s", reason, hint), nil
 		}
 		notifyPermissionPrompt(t.hooks, tool, reason)
 		if rej := refusal(t.ConfirmDangerous(ctx, tool, args.Command, reason), args.Command, reason); rej != nil {
-			return "", nil, "", rej
+			return shellCall{}, "", rej
 		}
 	}
 
@@ -328,10 +344,21 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 
 	// The user's standing yes, or an approved prompt that named the programs a repository's config or hooks hold, lets them run.
 	keepPrograms := mode == permissions.ModeBypass || strings.HasPrefix(reason, programmedRepositoryReason)
-	return workdir, agentShellEnv(ctx, t.workspace, args.Env, keepPrograms), "", nil
+	env := agentShellEnv(ctx, t.workspace, args.Env, keepPrograms)
+	leave := args.DangerouslyDisableSandbox != nil && *args.DangerouslyDisableSandbox
+	sb, unsandboxed := shellSandboxFor(ctx, t.workspace, t.writable.roots(), leave)
+	return shellCall{workdir: workdir, env: env, sandbox: sb, unsandboxed: unsandboxed}, "", nil
 }
 
-func (t *BashTool) runBackground(ctx context.Context, args bashArgs, workdir string, shellEnv map[string]string) (string, error) {
+// shellCall is how an authorized shell command runs: where, with which variables, and in which sandbox, with why it runs outside the one the sandbox setting asked for.
+type shellCall struct {
+	workdir     string
+	env         map[string]string
+	sandbox     *shellSandbox
+	unsandboxed string
+}
+
+func (t *BashTool) runBackground(ctx context.Context, args bashArgs, call shellCall) (string, error) {
 	if t.shells == nil {
 		return "Error: background execution is only available in the main session; run the command in the foreground instead.", nil
 	}
@@ -339,7 +366,7 @@ func (t *BashTool) runBackground(ctx context.Context, args bashArgs, workdir str
 	if args.Description != nil {
 		description = *args.Description
 	}
-	task, err := t.shells.Start(ctx, workdir, args.Command, description, shellEnv)
+	task, err := t.shells.Start(ctx, call.workdir, args.Command, description, call.env, call.sandbox)
 	if err != nil {
 		//nolint:nilerr // A failed start is serialized into the tool result for the model.
 		return "Error: failed to start background command: " + err.Error(), nil
@@ -351,13 +378,18 @@ func (t *BashTool) runBackground(ctx context.Context, args bashArgs, workdir str
 // user's $SHELL) in workspace, folding stdout, stderr, and the exit code into
 // one formatted string; the returned error is always nil (failures are in the
 // string).
-func runShellCommand(ctx context.Context, workspace, shell, command string, timeout time.Duration, env map[string]string) (string, error) {
+func runShellCommand(ctx context.Context, workspace, shell, command string, timeout time.Duration, env map[string]string, sb *shellSandbox) (string, error) {
 	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(cmdCtx, shell, "-c", command)
+	cmd, sandboxed, err := shellProcess(cmdCtx, sb, workspace, shell, command)
+	if err != nil {
+		//nolint:nilerr // A command that can't start is serialized into the tool result for the model.
+		return "Error: " + err.Error(), nil
+	}
+	defer sandboxed.Close()
 	cmd.Dir = workspace
-	cmd.Env = commandEnv(env)
+	cmd.Env = commandEnv(sb.environ(env))
 	procgroup.Set(cmd)
 	// Kill the whole process group on cancel so backgrounded children don't outlive the timeout.
 	cmd.Cancel = func() error { return procgroup.Kill(cmd) }

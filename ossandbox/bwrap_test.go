@@ -54,6 +54,7 @@ func TestBwrapArgsMountOrder(t *testing.T) {
 		argIndex(t, joined, "--bind /ws/.agents/worktrees /ws/.agents/worktrees"),
 		argIndex(t, joined, "--ro-bind /ws/.git /ws/.git"),
 		argIndex(t, joined, "--ro-bind /ws/.agents/worktrees/w/.git /ws/.agents/worktrees/w/.git"),
+		argIndex(t, joined, "--ro-bind /ws/.agents/worktrees/w/.venv/bin /ws/.agents/worktrees/w/.venv/bin"),
 		argIndex(t, joined, "--seccomp 3 --chdir /ws -- /bin/bash -c"),
 	}
 	if !slices.IsSorted(order) {

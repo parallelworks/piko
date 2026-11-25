@@ -249,7 +249,7 @@ func TestUsersOwnShellCommandJoinsTheBaseline(t *testing.T) {
 	b.check(ws)
 	a.repoBaseline = b
 	t.Cleanup(func() { a.shellTasks.KillAllAndWait(t.Context()) })
-	task, err := a.shellTasks.Start(t.Context(), ws, "sleep 30", "", nil)
+	task, err := a.shellTasks.Start(t.Context(), ws, "sleep 30", "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

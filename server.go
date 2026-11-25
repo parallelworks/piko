@@ -1398,6 +1398,7 @@ func (ls *liveSession) runRemoteShell(command string) (serverapi.ShellResponse, 
 	}
 	var stop string
 	run := shortcutRun{shell: "bash", by: deadline, stopped: remoteShellStopped}
+	run.sandbox, run.unsandboxed = shellSandboxFor(hookCtx, ls.agent.cwd(), ls.agent.approvedWriteDirs.roots(), false)
 	if ls.agent.Hooks().HasHooks(hooks.PostToolUse) {
 		run.by = run.by.Add(-remoteShellPostHookTime)
 	}

@@ -308,7 +308,7 @@ func gitBlobs(ctx context.Context, root, base string, paths []string) (map[strin
 	for _, path := range paths {
 		in.WriteString(base + ":" + path + "\n")
 	}
-	cmd := exec.CommandContext(ctx, "git", owngit.ReadArgs("cat-file", "--batch")...)
+	cmd := exec.CommandContext(ctx, owngit.Path(), owngit.ReadArgs("cat-file", "--batch")...)
 	cmd.Dir, cmd.Env, cmd.Stdin = root, childEnv(), strings.NewReader(in.String())
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

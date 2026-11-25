@@ -1892,8 +1892,11 @@ func runShellInjection(ctx context.Context, workspace, command string, gate shel
 	if allowed, notice := gate(command); !allowed {
 		return notice
 	}
-	out, _ := runShellCommand(ctx, workspace, "bash", command, skillShellTimeout, agentShellEnv(ctx, workspace, nil, false))
-	return strings.TrimRight(out, "\n")
+	env := agentShellEnv(ctx, workspace, nil, false)
+	// Only the workspace and the temp folders are writable: a placeholder gathers context, and runs without asking.
+	sb, unsandboxed := shellSandboxFor(ctx, workspace, nil, false)
+	out, _ := runShellCommand(ctx, workspace, "bash", command, skillShellTimeout, env, sb)
+	return strings.TrimRight(out, "\n") + unsandboxedNote(unsandboxed)
 }
 
 // sanitizeMetadataText strips terminal control characters from skill/command

@@ -74,6 +74,7 @@ func bwrapArgs(p Policy, shell, command, dir string, seccompFD int, stat func(st
 	bind(false, p.Protected)
 	bind(true, p.Unprotected)
 	bind(false, p.Git)
+	bind(false, p.Programs)
 
 	// A mount lands on where a link leads, so the link itself stays as writable as its folder.
 	for _, link := range p.Links {
@@ -81,7 +82,7 @@ func bwrapArgs(p Policy, shell, command, dir string, seccompFD int, stat func(st
 			return nil, fmt.Errorf("bubblewrap can't keep %s, a symbolic link on the way to what pw protects, from being replaced", link)
 		}
 	}
-	for _, m := range holdFolders(mounts, slices.Concat(p.Locked, state, p.Protected, p.Git), exists) {
+	for _, m := range holdFolders(mounts, slices.Concat(p.Locked, state, p.Protected, p.Git, p.Programs), exists) {
 		args = append(args, m.args...)
 	}
 	return append(args, "--seccomp", strconv.Itoa(seccompFD), "--chdir", dir, "--", shell, "-c", command), nil

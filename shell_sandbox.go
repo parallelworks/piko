@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
 	"github.com/parallelworks/core/cmd/cli/internal/env"
+	"github.com/parallelworks/core/cmd/cli/internal/owngit"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/paths"
 )
@@ -71,7 +74,41 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 		add(&p.Writable, canonicalizeAncestor(abs))
 		add(&p.NoGit, canonicalizeAncestor(abs))
 	}
-	if dir := writableGitSearch(p.Writable); dir != "" {
+	// A program a sandboxed command put in a folder PATH searches, such as an activated virtualenv's bin, would run outside the sandbox the next time pw, a hook, an MCP server or an approved command looks one up.
+	for _, dir := range filepath.SplitList(env.Path()) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		// A link on the way in a writable folder could be replaced by a folder of the command's own, wherever it leads now.
+		if slices.ContainsFunc(symlinksAlong(dir), func(link string) bool { return underAnyRoot(link, p.Writable) }) {
+			spell = append(spell, dir)
+		}
+		resolved := canonicalizeAncestor(dir)
+		if !underAnyRoot(resolved, p.Writable) {
+			continue
+		}
+		if slices.ContainsFunc(p.Writable, func(root string) bool { return underRoot(root, resolved) }) {
+			return ossandbox.Policy{}, fmt.Errorf("PATH searches %s, which holds a folder sandboxed commands write, so a program one put there would run outside the sandbox; take it off PATH", dir)
+		}
+		if _, err := os.Stat(resolved); err != nil {
+			// Held from the first folder missing on the way, as a link a command made there would lead the search somewhere it writes.
+			for parent := filepath.Dir(resolved); parent != resolved; parent = filepath.Dir(resolved) {
+				if _, err := os.Lstat(parent); err == nil {
+					break
+				}
+				resolved = parent
+			}
+			add(&p.Dirs, resolved)
+		}
+		add(&p.Programs, resolved)
+		spell = append(spell, dir)
+	}
+	// pw runs git outside the sandbox: a git a sandboxed command put where pw finds it would run there too.
+	if git := owngit.Path(); git != "git" {
+		if underAnyRoot(git, p.Writable) {
+			return ossandbox.Policy{}, fmt.Errorf("pw runs %s, outside the sandbox, from a folder sandboxed commands can write", git)
+		}
+	} else if dir := writableGitSearch(p.Writable); dir != "" {
 		return ossandbox.Policy{}, fmt.Errorf("pw looks for git, which it runs outside the sandbox, in %s, a folder sandboxed commands can write", dir)
 	}
 	// A commit, a hook or a submodule written in a repository's git state would run a program in the user's own git.
@@ -183,7 +220,7 @@ func symlinksAlong(path string) []string {
 	return links
 }
 
-// writableGitSearch is a folder in writable that PATH searches for git up to the git it finds, or "": a git a sandboxed command put there would run outside the sandbox the next time pw reads a repository.
+// writableGitSearch is a folder in writable that PATH searches for git up to the git it finds, or "", where pw pinned no git of its own: a git a sandboxed command put there would run outside the sandbox the next time pw reads a repository.
 func writableGitSearch(writable []string) string {
 	for _, dir := range filepath.SplitList(env.Path()) {
 		// exec refuses a git found through a relative folder.
@@ -293,4 +330,67 @@ func repositoryGitPaths(ctx context.Context, dir string) []string {
 		}
 	}
 	return out
+}
+
+// shellSandbox is the OS sandbox a shell command pw code runs for the agent is confined in. err is why it couldn't be built, and the command then doesn't run.
+type shellSandbox struct {
+	policy ossandbox.Policy
+	method ossandbox.Method
+	err    error
+}
+
+// shellSandboxAvailable is how this machine confines a command, or why it can't; tests stand in for a machine that can't.
+var shellSandboxAvailable = ossandbox.Available
+
+// shellSandboxFor is the sandbox a command run in workspace gets, or nil: when the sandbox setting is on and the command didn't ask to leave it. Where the setting is on but this machine can't sandbox, it runs as before, and unsandboxed says why.
+func shellSandboxFor(ctx context.Context, workspace string, writable []string, leave bool) (sb *shellSandbox, unsandboxed string) {
+	s := LoadSettings(workspace)
+	if !s.SandboxEnabled() || leave {
+		return nil, ""
+	}
+	method, err := shellSandboxAvailable(ctx)
+	if err != nil {
+		return nil, err.Error()
+	}
+	// A sandboxed command can break what the policy is built from, such as its own build cache, so a failure here refuses the next command rather than run it outside.
+	p, err := shellSandboxPolicy(ctx, workspace, writable, s.SandboxLocalhost())
+	if err != nil {
+		return &shellSandbox{err: err}, ""
+	}
+	return &shellSandbox{policy: p, method: method}, ""
+}
+
+// environ is env with what the sandbox gives a command under it, env winning.
+func (sb *shellSandbox) environ(env map[string]string) map[string]string {
+	if sb == nil {
+		return env
+	}
+	out := sb.policy.Environ(sb.method)
+	maps.Copy(out, env)
+	return out
+}
+
+// shellProcess is the process running shell -c command in dir, under sb when it is set, and the sandboxed command, which the caller closes once it started.
+func shellProcess(ctx context.Context, sb *shellSandbox, dir, shell, command string) (*exec.Cmd, ossandbox.Command, error) {
+	if sb == nil {
+		return exec.CommandContext(ctx, shell, "-c", command), ossandbox.Command{}, nil
+	}
+	if sb.err != nil {
+		return nil, ossandbox.Command{}, fmt.Errorf("couldn't sandbox the command: %w", sb.err)
+	}
+	c, err := ossandbox.Wrap(ctx, sb.policy, shell, command, dir)
+	if err != nil {
+		return nil, ossandbox.Command{}, fmt.Errorf("couldn't sandbox the command: %w", err)
+	}
+	cmd := exec.CommandContext(ctx, c.Argv[0], c.Argv[1:]...)
+	cmd.ExtraFiles = c.Files
+	return cmd, c, nil
+}
+
+// unsandboxedNote tells the model, and the user reading along, that a command ran outside the sandbox the setting asked for.
+func unsandboxedNote(reason string) string {
+	if reason == "" {
+		return ""
+	}
+	return "\n(The sandbox setting is on, but this command ran outside the sandbox: " + reason + ")"
 }

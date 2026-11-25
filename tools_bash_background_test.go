@@ -52,7 +52,7 @@ func TestShellBufferKeepsTail(t *testing.T) {
 func TestBackgroundShellRoundtrip(t *testing.T) {
 	exited := make(chan *shellTask, 1)
 	reg := newShellTaskRegistry(func() int { return 0 }, func(task *shellTask) { exited <- task }, nil)
-	task, err := reg.Start(t.Context(), t.TempDir(), "printf out; printf err 1>&2; exit 3", "probe", nil)
+	task, err := reg.Start(t.Context(), t.TempDir(), "printf out; printf err 1>&2; exit 3", "probe", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestBackgroundShellKillStaysSilent(t *testing.T) {
 		agent.queueShellExit(task)
 		exited <- task
 	}, nil)
-	task, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil)
+	task, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestBashRunInBackgroundUnavailableToSubagents(t *testing.T) {
 func TestBashOutputFilterAndUnknownID(t *testing.T) {
 	exited := make(chan *shellTask, 1)
 	reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task }, nil)
-	if _, err := reg.Start(t.Context(), t.TempDir(), "printf 'keep 1\\nskip 2\\nkeep 3\\n'", "emit lines", nil); err != nil {
+	if _, err := reg.Start(t.Context(), t.TempDir(), "printf 'keep 1\\nskip 2\\nkeep 3\\n'", "emit lines", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitShellExit(t, exited)
@@ -205,10 +205,10 @@ func TestBashOutputFilterAndUnknownID(t *testing.T) {
 func TestKillShellTool(t *testing.T) {
 	exited := make(chan *shellTask, 2)
 	reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task }, nil)
-	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "server", nil); err != nil {
+	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "server", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reg.Start(t.Context(), t.TempDir(), "true", "", nil); err != nil {
+	if _, err := reg.Start(t.Context(), t.TempDir(), "true", "", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	waitShellExit(t, exited)
@@ -244,7 +244,7 @@ func TestKillAllAndWaitReturnsAfterEachExitIsHandled(t *testing.T) {
 	reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task }, nil)
 	var tasks []*shellTask
 	for range 2 {
-		task, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil)
+		task, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -267,14 +267,14 @@ func TestKillAllAndWaitReturnsAfterEachExitIsHandled(t *testing.T) {
 func TestClosedRegistryRefusesNewCommands(t *testing.T) {
 	reg := newShellTaskRegistry(nil, nil, nil)
 	moving := reg.newTask("sleep 30", "")
-	if err := moving.launch(t.Context(), t.TempDir(), "bash", nil, io.Discard, io.Discard); err != nil {
+	if err := moving.launch(t.Context(), t.TempDir(), "bash", nil, nil, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	exited := make(chan error, 1)
 	go reg.reapForeground(moving, exited)
 	reg.KillAllAndWait(t.Context())
 
-	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil); !errors.Is(err, errShellsClosed) {
+	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil, nil); !errors.Is(err, errShellsClosed) {
 		t.Errorf("Start after close = %v, want %v", err, errShellsClosed)
 	}
 	if err := reg.adopt(moving); !errors.Is(err, errShellsClosed) {
@@ -293,10 +293,10 @@ func TestClosedRegistryRefusesNewCommands(t *testing.T) {
 func TestShellRegistryListAndKillAll(t *testing.T) {
 	exited := make(chan *shellTask, 2)
 	reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task }, nil)
-	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil); err != nil {
+	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil); err != nil {
+	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := reg.Running(); got != 2 {
@@ -325,7 +325,7 @@ func TestClearSubagentsKillsShells(t *testing.T) {
 		exited <- task
 	}, nil)
 	agent.shellTasks = reg
-	task, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil)
+	task, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,13 +366,13 @@ func TestRegistryReportsEveryChangeToTheRunningSet(t *testing.T) {
 		}
 	}
 
-	started, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil)
+	started, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	changed("a start")
 	moved := reg.newTask("sleep 30", "")
-	if err := moved.launch(t.Context(), t.TempDir(), "bash", nil, io.Discard, io.Discard); err != nil {
+	if err := moved.launch(t.Context(), t.TempDir(), "bash", nil, nil, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	go reg.reapForeground(moved, make(chan error, 1))
@@ -388,7 +388,7 @@ func TestRegistryReportsEveryChangeToTheRunningSet(t *testing.T) {
 	for len(changes) > 0 {
 		<-changes
 	}
-	if _, err := reg.Start(t.Context(), t.TempDir(), "true", "", nil); err != nil {
+	if _, err := reg.Start(t.Context(), t.TempDir(), "true", "", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, what := range []string{"the start", "the exit"} {
@@ -404,7 +404,7 @@ func TestRegistryReportsEveryChangeToTheRunningSet(t *testing.T) {
 func TestAdoptRefusesACommandThatAlreadyExited(t *testing.T) {
 	reg := newShellTaskRegistry(nil, nil, nil)
 	task := reg.newTask("true", "")
-	if err := task.launch(t.Context(), t.TempDir(), "bash", nil, io.Discard, io.Discard); err != nil {
+	if err := task.launch(t.Context(), t.TempDir(), "bash", nil, nil, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	exited := make(chan error, 1)
@@ -425,7 +425,7 @@ func TestLaunchRefusesACommandAlreadyStopped(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	task := newShellTaskRegistry(nil, nil, nil).newTask("true", "")
-	if err := task.launch(ctx, t.TempDir(), "bash", nil, io.Discard, io.Discard); !errors.Is(err, context.Canceled) {
+	if err := task.launch(ctx, t.TempDir(), "bash", nil, nil, io.Discard, io.Discard); !errors.Is(err, context.Canceled) {
 		t.Errorf("launch = %v, want the stop", err)
 	}
 }
@@ -441,7 +441,7 @@ func TestClosingTheRegistryStopsAForegroundCommand(t *testing.T) {
 	done := make(chan result, 1)
 	task := reg.newTask("touch started; sleep 30", "")
 	go func() {
-		out, _, err := reg.foreground(t.Context(), task, dir, "bash", nil, foregroundHooks{})
+		out, _, err := reg.foreground(t.Context(), task, dir, "bash", nil, nil, foregroundHooks{})
 		done <- result{out, err}
 	}()
 	testwait.Within(t, 10*time.Second, "the command to start", func() bool {
@@ -466,7 +466,7 @@ func TestAClosedRegistryRunsNoForegroundCommand(t *testing.T) {
 	reg := newShellTaskRegistry(nil, nil, nil)
 	reg.KillAllAndWait(t.Context())
 	dir := t.TempDir()
-	_, cause, err := reg.foreground(t.Context(), reg.newTask("touch ran", ""), dir, "bash", nil, foregroundHooks{})
+	_, cause, err := reg.foreground(t.Context(), reg.newTask("touch ran", ""), dir, "bash", nil, nil, foregroundHooks{})
 	if !errors.Is(err, errShellsClosed) || cause != notMoved {
 		t.Errorf("foreground on a closed registry = %v, %v; want %v", cause, err, errShellsClosed)
 	}
@@ -483,7 +483,7 @@ func TestStartKillsACommandLaunchedAsTheRegistryCloses(t *testing.T) {
 		launched = task
 		reg.KillAllAndWait(t.Context())
 	}
-	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil); !errors.Is(err, errShellsClosed) {
+	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil, nil); !errors.Is(err, errShellsClosed) {
 		t.Fatalf("Start = %v, want %v", err, errShellsClosed)
 	}
 	if launched == nil {
@@ -505,7 +505,7 @@ func TestStartKillsACommandLaunchedAsTheRegistryCloses(t *testing.T) {
 func TestAClosedRegistryReportsNoChange(t *testing.T) {
 	changes := make(chan struct{}, 8)
 	reg := newShellTaskRegistry(nil, nil, func() { changes <- struct{}{} })
-	task, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil)
+	task, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -529,7 +529,7 @@ func TestARegistryClosingBeforeLaunchRunsNoForegroundCommand(t *testing.T) {
 		testwait.Within(t, 10*time.Second, "the registry to close", reg.isClosed)
 	}
 	task := reg.newTask("sleep 30", "")
-	_, cause, err := reg.foreground(t.Context(), task, t.TempDir(), "bash", nil, foregroundHooks{})
+	_, cause, err := reg.foreground(t.Context(), task, t.TempDir(), "bash", nil, nil, foregroundHooks{})
 	if !errors.Is(err, errShellsClosed) || cause != notMoved {
 		t.Errorf("foreground = %v, %v; want %v", cause, err, errShellsClosed)
 	}

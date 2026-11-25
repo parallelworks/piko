@@ -31,6 +31,8 @@ type Policy struct {
 	Protected, Unprotected []string
 	// Git are repositories' git directories and the .git of their worktrees and submodules: read-only past every carve-out, as a commit, a hook or a submodule written there would run a program in the user's own git.
 	Git []string
+	// Programs are folders PATH searches inside Writable: read-only past every carve-out, as a program a command put there would run outside the sandbox the next time pw, a hook or an approved command looks one up.
+	Programs []string
 	// NoGit are folders in which no path named .git, or under one, is written, whether it exists yet or not. Only Seatbelt can match a name; bubblewrap protects the repositories in Git.
 	NoGit []string
 	// Links are symlinks as spelled on the way to a protected path, which a command could otherwise replace to send pw somewhere else. Seatbelt keeps each as it is; bubblewrap can't, so it refuses a policy with one it could write.

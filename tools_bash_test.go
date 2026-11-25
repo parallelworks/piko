@@ -376,7 +376,7 @@ func TestRunShellCommandBoundsCapturedOutput(t *testing.T) {
 	out, err := runShellCommand(
 		t.Context(), t.TempDir(), "bash",
 		`yes 0123456789 | head -c 204800`,
-		5*time.Second, nil,
+		5*time.Second, nil, nil,
 	)
 	if err != nil {
 		t.Fatal(err)

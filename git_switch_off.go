@@ -293,7 +293,7 @@ func writeGitSwitchOff(ctx context.Context) (string, error) {
 
 // userGitConfigFiles are the config files git reads outside any repository, in order, as git config reports them: the system and global ones, and one a build of git adds, such as Apple's, whose credential.helper is osxkeychain and which git var doesn't name.
 func userGitConfigFiles(ctx context.Context) []string {
-	cmd := exec.CommandContext(ctx, "git", owngit.ReadArgs("config", "--list", "--show-origin", "--no-includes", "-z")...)
+	cmd := exec.CommandContext(ctx, owngit.Path(), owngit.ReadArgs("config", "--list", "--show-origin", "--no-includes", "-z")...)
 	cmd.Dir = string(filepath.Separator)
 	out, err := cmd.Output()
 	if err != nil {

@@ -28,7 +28,7 @@ func newShellsTestSession(t *testing.T) (ls *liveSession, base string) {
 
 func startBackgroundShell(t *testing.T, ls *liveSession, command string) *shellTask {
 	t.Helper()
-	task, err := ls.agent.shellTasks.Start(t.Context(), ls.agent.workspace, command, "", nil)
+	task, err := ls.agent.shellTasks.Start(t.Context(), ls.agent.workspace, command, "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -130,6 +130,11 @@ func loadSettings(user settings.CodeSettings, workspace string, trusted bool) se
 	if globalDisableShell != nil && *globalDisableShell {
 		base.DisableSkillShellExecution = globalDisableShell
 	}
+	// So is the sandbox: a workspace file may turn it on or close loopback, but not the reverse.
+	if user.Sandbox != nil {
+		enabled, localhost := user.SandboxEnabled() || base.SandboxEnabled(), user.SandboxLocalhost() && base.SandboxLocalhost()
+		base.Sandbox = &settings.SandboxSettings{Enabled: &enabled, AllowLocalhost: &localhost}
+	}
 	base.ClaudeModel = user.ClaudeModel
 	if !workspaceModel {
 		base.Backend = user.Backend
@@ -686,6 +691,19 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	}
 	if override.PromptBackgroundWaitMinutes != 0 {
 		base.PromptBackgroundWaitMinutes = override.PromptBackgroundWaitMinutes
+	}
+	if override.Sandbox != nil {
+		merged := settings.SandboxSettings{}
+		if base.Sandbox != nil {
+			merged = *base.Sandbox
+		}
+		if override.Sandbox.Enabled != nil {
+			merged.Enabled = override.Sandbox.Enabled
+		}
+		if override.Sandbox.AllowLocalhost != nil {
+			merged.AllowLocalhost = override.Sandbox.AllowLocalhost
+		}
+		base.Sandbox = &merged
 	}
 	if override.Worktree != nil && override.Worktree.BaseRef != "" {
 		base.Worktree = &settings.WorktreeSettings{BaseRef: override.Worktree.BaseRef}

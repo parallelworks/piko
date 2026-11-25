@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/parallelworks/core/cmd/cli/internal/owngit"
 )
 
 // branchPattern keeps a branch name an argument git can't take for an option.
@@ -91,7 +93,7 @@ func Clone(ctx context.Context, root, url, dir, branch, newBranch string) error 
 
 // git runs git in dir without prompting, and returns its output, or its error with what it said.
 func git(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := exec.CommandContext(ctx, owngit.Path(), args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	var stdout, stderr bytes.Buffer

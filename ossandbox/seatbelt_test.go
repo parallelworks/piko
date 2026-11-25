@@ -17,6 +17,7 @@ func testPolicy() Policy {
 		Git:           []string{"/ws/.git", "/ws/.agents/worktrees/w/.git"},
 		Dirs:          []string{"/home/u/.agents"},
 		NoGit:         []string{"/ws"},
+		Programs:      []string{"/ws/.agents/worktrees/w/.venv/bin"},
 		Links:         []string{"/var"},
 		Unprotected:   []string{"/ws/.agents/worktrees"},
 		StateDir:      "/state",
@@ -52,7 +53,7 @@ var paramRef = regexp.MustCompile(`\(param "([^"]+)"\)`)
 func TestSeatbeltPathsRideInParameters(t *testing.T) {
 	p := testPolicy()
 	profile, params := profileOf(t, seatbeltArgs(p))
-	for _, path := range slices.Concat(p.Writable, p.Locked, p.Unlocked, p.Protected, p.Unprotected, p.Git, p.NoGit, p.Links, p.StateReadable, p.Sockets, []string{p.StateDir}) {
+	for _, path := range slices.Concat(p.Writable, p.Locked, p.Unlocked, p.Protected, p.Unprotected, p.Git, p.Programs, p.NoGit, p.Links, p.StateReadable, p.Sockets, []string{p.StateDir}) {
 		if strings.Contains(profile, `"`+path) {
 			t.Errorf("%s is in the profile's text", path)
 		}
@@ -94,6 +95,7 @@ func TestSeatbeltCarveOutsFollowTheirRules(t *testing.T) {
 		line("deny", "/ws/.agents"),
 		line("allow", "/ws/.agents/worktrees"),
 		line("deny", "/ws/.agents/worktrees/w/.git"),
+		line("deny", "/ws/.agents/worktrees/w/.venv/bin"),
 	}
 	if !slices.IsSorted(order) || order[1] != order[2] {
 		t.Errorf("rule lines %v aren't in carve-out order", order)
@@ -105,7 +107,7 @@ func TestSeatbeltCarveOutsFollowTheirRules(t *testing.T) {
 			t.Errorf("%q follows the git state's denial", l)
 		}
 	}
-	for _, folder := range []string{"/ws/.agents/worktrees/w", "/ws"} {
+	for _, folder := range []string{"/ws/.agents/worktrees/w", "/ws", "/ws/.agents/worktrees/w/.venv"} {
 		if !slices.ContainsFunc(lines, func(l string) bool {
 			m := paramRef.FindStringSubmatch(l)
 			return strings.HasPrefix(l, "(deny file-write-unlink") && m != nil && params[m[1]] == folder

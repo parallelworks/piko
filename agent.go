@@ -6068,6 +6068,9 @@ type shortcutRun struct {
 	after   func(output string) string
 	client  string // the window that may move it to the background; none for ""
 	watch   func(tail []string, lines int)
+	// sandbox confines a `!` from the web while the sandbox setting is on; the terminal's is the user's own, as Claude Code's is. unsandboxed says why one ran outside it.
+	sandbox     *shellSandbox
+	unsandboxed string
 }
 
 // terminalShortcut is a `!` typed in client's terminal, which skips the permission engine: typing it is the approval.
@@ -6167,7 +6170,7 @@ func (a *Agent) runShortcut(ctx context.Context, command string, run shortcutRun
 	}
 	task := a.shellTasks.newTask(command, "")
 	moved, stopMoving := a.shortcutMover(run.client)
-	output, cause, err := a.shellTasks.foreground(runCtx, task, a.cwd(), run.shell, nil, foregroundHooks{byUser: moved, watch: run.watch})
+	output, cause, err := a.shellTasks.foreground(runCtx, task, a.cwd(), run.shell, nil, run.sandbox, foregroundHooks{byUser: moved, watch: run.watch})
 	stopMoving()
 	if owned && !a.agentWorkRunning() {
 		a.repositoryBaseline().adoptMade(a.cwd(), before)
@@ -6188,6 +6191,7 @@ func (a *Agent) runShortcut(ctx context.Context, command string, run shortcutRun
 	case runCtx.Err() != nil && run.stopped != "":
 		res.output += "\n" + run.stopped
 	}
+	res.output += unsandboxedNote(run.unsandboxed)
 	if run.after != nil {
 		res.output = run.after(res.output)
 	}

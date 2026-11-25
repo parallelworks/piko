@@ -131,6 +131,9 @@ type CodeSettings struct {
 	// placeholders and from merging their allowed-tools grants; a workspace file
 	// may turn it on but not off a global opt-out. nil = off.
 	DisableSkillShellExecution *bool `json:"disableSkillShellExecution,omitempty"`
+	// Sandbox runs the agent's shell commands under the operating system's sandbox; a workspace file may turn it on or
+	// close loopback, never the reverse.
+	Sandbox *SandboxSettings `json:"sandbox,omitempty"`
 	// MouseClicks lets clicks act on the full-screen UI (select picker rows,
 	// toggle blocks, drag-select); the wheel always scrolls. nil defaults to on.
 	MouseClicks *bool `json:"mouseClicks,omitempty"`
@@ -905,6 +908,25 @@ func SaveCodeAllocation(allocation string) error {
 // SaveCodeEffort persists the last-chosen reasoning effort for pw code.
 func SaveCodeEffort(effort string) error {
 	return updateCode(func(c *CodeSettings) { c.Effort = effort })
+}
+
+// SandboxSettings run the agent's shell commands under the operating system's sandbox, as pw code sandbox does.
+type SandboxSettings struct {
+	// Enabled runs them sandboxed. nil = off.
+	Enabled *bool `json:"enabled,omitempty"`
+	// AllowLocalhost lets a sandboxed command reach loopback, as a test's own server needs; on macOS that is the Mac's.
+	// nil = on.
+	AllowLocalhost *bool `json:"allowLocalhost,omitempty"`
+}
+
+// SandboxEnabled reports whether the agent's shell commands run sandboxed.
+func (c CodeSettings) SandboxEnabled() bool {
+	return c.Sandbox != nil && c.Sandbox.Enabled != nil && *c.Sandbox.Enabled
+}
+
+// SandboxLocalhost reports whether a sandboxed command reaches loopback. It defaults to true when unset.
+func (c CodeSettings) SandboxLocalhost() bool {
+	return c.Sandbox == nil || c.Sandbox.AllowLocalhost == nil || *c.Sandbox.AllowLocalhost
 }
 
 // WorktreeSettings configure the git worktrees pw code creates.

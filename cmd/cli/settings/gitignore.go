@@ -28,7 +28,7 @@ func keepLocalSettingsOutOfGit(ctx context.Context, local string) {
 func ignoreLocalSettings(ctx context.Context, root string) {
 	// check-ignore exits 1 only for a path a repository does not ignore.
 	var exit *exec.ExitError
-	err := exec.CommandContext(ctx, "git", owngit.ReadArgs("-C", root, "check-ignore", "-q", "--", ".agents/"+localSettingsFileName)...).Run()
+	err := exec.CommandContext(ctx, owngit.Path(), owngit.ReadArgs("-C", root, "check-ignore", "-q", "--", ".agents/"+localSettingsFileName)...).Run()
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
 		return
 	}
@@ -54,7 +54,7 @@ func ignoreLocalSettings(ctx context.Context, root string) {
 
 // globalExcludesFile resolves core.excludesfile the way git does, down to its default.
 func globalExcludesFile(ctx context.Context) (string, error) {
-	out, err := exec.CommandContext(ctx, "git", "config", "--global", "--type=path", "--get", "core.excludesfile").Output()
+	out, err := exec.CommandContext(ctx, owngit.Path(), "config", "--global", "--type=path", "--get", "core.excludesfile").Output()
 	if path := strings.TrimSpace(string(out)); err == nil && filepath.IsAbs(path) {
 		return path, nil
 	}
