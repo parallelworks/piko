@@ -273,10 +273,12 @@ func skillFacts(sk SkillInfo) []string {
 		facts = append(facts, "over the model's limit")
 	}
 	facts = append(facts, skillSourceLabel(sk))
-	switch sk.Trust {
-	case serverapi.SkillTrustRequired:
+	switch {
+	case sk.Trust == serverapi.SkillTrustRequired:
 		facts = append(facts, "needs trust")
-	case serverapi.SkillTrustSaved, serverapi.SkillTrustImplicit:
+	case sk.Source == "built-in":
+		// Always trusted, so "built-in" already says it.
+	case sk.Trust == serverapi.SkillTrustSaved || sk.Trust == serverapi.SkillTrustImplicit:
 		facts = append(facts, "trusted")
 	}
 	if !sk.Command {

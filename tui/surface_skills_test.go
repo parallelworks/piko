@@ -272,6 +272,22 @@ func TestSkillsBrowserNamesWhoCanRunASkill(t *testing.T) {
 	}
 }
 
+func TestSkillsBrowserRowLeavesABuiltInsTrustToItsSource(t *testing.T) {
+	for _, tc := range []struct {
+		skill SkillInfo
+		want  string
+	}{
+		{SkillInfo{Source: "built-in", UserInvocable: true, ModelInvocable: true, Trust: serverapi.SkillTrustImplicit, Tokens: 300}, "built-in · ~300 tok"},
+		{SkillInfo{Source: "user", UserInvocable: true, ModelInvocable: true, Trust: serverapi.SkillTrustImplicit, Tokens: 300}, "user · trusted · ~300 tok"},
+		{SkillInfo{Source: "project", UserInvocable: true, ModelInvocable: true, Trust: serverapi.SkillTrustSaved, Tokens: 300}, "project · trusted · ~300 tok"},
+		{SkillInfo{Source: "project", UserInvocable: true, ModelInvocable: true, Trust: serverapi.SkillTrustRequired, Tokens: 300}, "project · needs trust · ~300 tok"},
+	} {
+		if got := strings.Join(skillFacts(tc.skill), " · "); got != tc.want {
+			t.Errorf("%s skill reads %q, want %q", tc.skill.Source, got, tc.want)
+		}
+	}
+}
+
 func TestSkillsBrowserSaysWhyItCouldNotLoad(t *testing.T) {
 	s := skillsBrowser(t, &stubAgent{skillsErr: errors.New("they load once a model is chosen")})
 	if v := ansi.Strip(s.view(80, 30)); !strings.Contains(v, "Couldn't load skills: they load once a model is chosen") || strings.Contains(v, "No skills found") {

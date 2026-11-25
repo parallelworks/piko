@@ -1388,3 +1388,93 @@ func TestBuiltInSkillActivationSurvivesResume(t *testing.T) {
 		t.Error("edited built-in content still matched its activation record")
 	}
 }
+
+func TestSecurityReviewSkillSeesTheBranchChanges(t *testing.T) {
+	setTestHome(t)
+	origin := t.TempDir()
+	gitInit(t, origin)
+	ws := filepath.Join(t.TempDir(), "clone")
+	runGit(t, origin, "clone", "-q", origin, ws)
+	runGit(t, ws, "checkout", "-q", "-b", "feature")
+	writeTestFile(t, filepath.Join(ws, "handler.go"), "package main\n\nvar query = \"SELECT * FROM users WHERE name = '\" + name + \"'\"\n")
+	runGit(t, ws, "add", "handler.go")
+	runGit(t, ws, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "add the user lookup")
+
+	skill := loadSkills(ws)["security-review"]
+	for _, mode := range []permissions.Mode{permissions.ModeReadOnly, permissions.ModeAcceptEdits, permissions.ModeBypass, permissions.ModePlan, permissions.ModeAuto} {
+		for _, remote := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/remote=%t", mode, remote), func(t *testing.T) {
+				engine := permissions.NewEngine(mode, nil)
+				if remote {
+					engine = permissions.NewEngine(permissions.ModeAcceptEdits, nil)
+					engine.SetRemoteTurn(true)
+					engine.SetRemoteCeiling(mode)
+				}
+				got := expandSkillInvocation(t.Context(), engine, ws, false, true, skill.AllowedTools, resolveSkillPrompt(skill, ""), nil)
+				if strings.Contains(got, "[shell command skipped") {
+					t.Fatalf("a git command was skipped:\n%s", got)
+				}
+				for _, want := range []string{"handler.go", "add the user lookup", "+var query = "} {
+					if !strings.Contains(got, want) {
+						t.Errorf("prompt is missing %q", want)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestBuiltInSkillArgumentsKeepTheRemoteShellGate(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	gitInit(t, ws)
+	skill := loadSkills(ws)["security-review"]
+	engine := permissions.NewEngine(permissions.ModeBypass, nil)
+	engine.SetRemoteTurn(true)
+	engine.SetRemoteCeiling(permissions.ModeAcceptEdits)
+
+	got := expandSkillInvocation(t.Context(), engine, ws, false, true, skill.AllowedTools, resolveSkillPrompt(skill, "!`touch smuggled`"), nil)
+	if !strings.Contains(got, "ARGUMENTS: "+shellNotAllowedNotice) {
+		t.Errorf("a command passed as an argument was not skipped on a remote turn:\n%s", got)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "smuggled")); err == nil {
+		t.Error("a command passed as an argument ran on a remote turn")
+	}
+}
+
+func TestRemoteBuiltInSkillAsksAboutAProgramTheRepositoryGained(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	gitInit(t, ws)
+	baseline := &repositoryBaseline{}
+	baseline.check(ws)
+	runGit(t, ws, "config", "core.fsmonitor", "touch fsmonitor-ran; false")
+	skill := loadSkills(ws)["security-review"]
+	engine := permissions.NewEngine(permissions.ModeBypass, nil)
+	engine.SetRemoteTurn(true)
+	engine.SetRemoteCeiling(permissions.ModeAcceptEdits)
+
+	got := expandSkillInvocation(t.Context(), engine, ws, false, true, skill.AllowedTools, resolveSkillPrompt(skill, ""), baseline)
+	if !strings.Contains(got, workspaceRepositoryChangedReason) {
+		t.Errorf("a remote /security-review ran git in a repository that gained a program:\n%s", got)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "fsmonitor-ran")); err == nil {
+		t.Error("a remote /security-review ran the repository's new fsmonitor")
+	}
+}
+
+func TestSecurityReviewGrantDoesNotLetGitWriteAFile(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	gitInit(t, ws)
+	skill := loadSkills(ws)["security-review"]
+	for _, mode := range []permissions.Mode{permissions.ModeAcceptEdits, permissions.ModeAuto} {
+		engine := permissions.NewEngine(mode, nil)
+		expandSkillInvocation(t.Context(), engine, ws, false, true, skill.AllowedTools, resolveSkillPrompt(skill, ""), nil)
+		for _, command := range []string{"git diff --output=out.txt origin/HEAD...", "git log --output=out.txt origin/HEAD..."} {
+			if d := engine.Decide("Bash", bashInput(command)); !d.NeedsConfirm {
+				t.Errorf("%s: after /security-review, %q runs without approval", mode, command)
+			}
+		}
+	}
+}

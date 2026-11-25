@@ -1780,7 +1780,10 @@ func newShellInjectionGateForOrigin(engine *permissions.Engine, workspace string
 				return false, fmt.Sprintf("[shell command skipped: requires confirmation for %s]", reason)
 			}
 		}
-		verdict, reason := checkShellCommand(engine, command, workspace, remote, ceiling, false, baseline)
+		// A built-in skill's commands are compiled into pw, so a remote origin chose
+		// none of them: they stand approved, as a `!` command typed on the web does.
+		approved := remote && builtInSkillCommands()[command]
+		verdict, reason := checkShellCommand(engine, command, workspace, remote, ceiling, approved, baseline)
 		switch verdict {
 		case shellBlocked:
 			return false, fmt.Sprintf("[shell command skipped: %s]", reason)
@@ -1792,6 +1795,17 @@ func newShellInjectionGateForOrigin(engine *permissions.Engine, workspace string
 		return true, ""
 	}
 }
+
+var builtInSkillCommands = sync.OnceValue(func() map[string]bool {
+	commands := map[string]bool{}
+	for _, content := range builtinskills.Skills() {
+		mapShellInjections(content, func(command string) string {
+			commands[command] = true
+			return ""
+		})
+	}
+	return commands
+})
 
 // expandSkillInvocation merges a skill or custom command's allowed-tools into
 // the engine's skill-grant list, then renders the body's shell placeholders;

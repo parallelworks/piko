@@ -6510,14 +6510,14 @@ func (a *Agent) HasSlashPrompt(name string) bool {
 
 // slashPromptDeclaresShell reports whether /name's skill or custom command body
 // carries dynamic-context shell placeholders, so a caller can refuse the
-// expansion before it runs anything.
+// expansion before it runs anything. A compiled-in body never counts.
 func (a *Agent) slashPromptDeclaresShell(name string) bool {
 	if _, ok := promptSlashCommand(name); ok {
 		return false
 	}
 	skills, commands, _ := a.skillStateSnapshot()
 	if s, ok := skills[name]; ok {
-		return declaresShellInjections(s.Body)
+		return s.Source != SkillSourceBuiltin && declaresShellInjections(s.Body)
 	}
 	if c, ok := commands[name]; ok {
 		return declaresShellInjections(c.Body)

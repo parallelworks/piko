@@ -13,11 +13,15 @@ var codeReview string
 //go:embed diagnose-run/SKILL.md
 var diagnoseRun string
 
+//go:embed security-review/SKILL.md
+var securityReview string
+
 // Skills returns each built-in skill's SKILL.md content keyed by skill name.
 func Skills() map[string]string {
 	return map[string]string{
-		"activate":     activate,
-		"code-review":  codeReview,
-		"diagnose-run": diagnoseRun,
+		"activate":        activate,
+		"code-review":     codeReview,
+		"diagnose-run":    diagnoseRun,
+		"security-review": securityReview,
 	}
 }

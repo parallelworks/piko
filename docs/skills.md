@@ -106,9 +106,11 @@ silently replace a skill you installed; a shadowed skill is surfaced by `/skills
    subdirectory. The nearest directory wins a name collision.
 4. **Built-in** — first-party skills compiled into the `pw` binary: `activate`, which
    carries ACTIVATE product and `pw` CLI knowledge, `diagnose-run`, which traces a
-   failed workflow run or a dead session to its cause, and `code-review`, which
+   failed workflow run or a dead session to its cause, `code-review`, which
    reviews the current diff, a pull request, a branch or a path for bugs at an
-   effort level (`/code-review high 123 --fix`). Leaving the level out reuses the
+   effort level (`/code-review high 123 --fix`), and `security-review`, which
+   reviews the branch's changes against `origin/HEAD` for exploitable
+   vulnerabilities. Leaving the `code-review` level out reuses the
    one you typed last, and a `--max-findings` choice stays until
    `--max-findings default`. They load at the
    lowest precedence, so a skill of the same name in either directory above overrides

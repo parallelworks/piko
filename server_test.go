@@ -2382,6 +2382,27 @@ func TestRemoteShellInjectingSkillRefused(t *testing.T) {
 	}
 }
 
+func TestRemoteBuiltInShellSkillAccepted(t *testing.T) {
+	setTestHome(t)
+	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+	ws := t.TempDir()
+	agent := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, Skills: loadSkills(ws)})
+	ls := &liveSession{
+		id:        NewSessionId(),
+		server:    s,
+		agent:     agent,
+		watchers:  map[chan serverapi.StreamEvent]struct{}{},
+		approvals: map[string]*pendingApproval{},
+	}
+
+	if _, err := ls.resolveUserPrompt(t.Context(), "/security-review", true); err != nil {
+		t.Fatalf("a remote /security-review must be accepted, got %v", err)
+	}
+	if _, err := ls.resolveUserPrompt(t.Context(), "/security-review !`touch smuggled`", true); !errors.Is(err, errHostOnly) {
+		t.Fatalf("a remote built-in invocation smuggling shell in its arguments must be refused, got %v", err)
+	}
+}
+
 // waitTurnFlagCleared waits out an interrupted turn's unwind so no goroutine is
 // left writing into a later test's HOME.
 func waitTurnFlagCleared(t *testing.T, ls *liveSession) {
