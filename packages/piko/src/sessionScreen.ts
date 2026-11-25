@@ -355,7 +355,11 @@ export function usePwCodeSessionScreen({
   conversation: PwCodeConversation
   composer: PwCodeComposer
   /** The session, as `api.useSessionDetail` reads it. */
-  read: { error?: unknown; isLoading: boolean }
+  read: {
+    error?: unknown
+    isLoading: boolean
+    preview?: { permissionMode?: string } | undefined
+  }
   /** The session's machine, as `api.useMachine` reads it. */
   machine: { machine: Machine | undefined; recheck: () => void }
   /** What `useStaleFor` says, as the composer was given it. */
@@ -372,6 +376,7 @@ export function usePwCodeSessionScreen({
   const { detail, liveState, transcript, refetch } = conversation
   const { machine: info, recheck } = machine
   const claude = claudeOnMachine(info)
+  const known = detail ?? read.preview ?? conversation.session
 
   const retry = useCallback(() => void refetch(), [refetch])
   const banner = sessionBanner(
@@ -443,7 +448,10 @@ export function usePwCodeSessionScreen({
     /** A message may go without text while images go with it. */
     allowEmpty: images.length > 0,
     permission: {
-      mode: liveState?.permissionMode ?? detail?.permissionMode,
+      /** Nothing has said the session's mode yet; an unset `mode` means the
+       *  machine's default only once this is false. */
+      loading: !liveState && !known,
+      mode: liveState?.permissionMode ?? known?.permissionMode,
       ceiling: info?.remoteMaxPermissionMode,
       accepted: info?.permissionModes ?? undefined,
       disabled: composer.composer.locked || settings.saving,

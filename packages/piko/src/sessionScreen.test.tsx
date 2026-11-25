@@ -2,6 +2,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { createTranslator } from 'use-intl'
 import messages from '../locales/en'
+import type { Reply } from '../test/fakeApi'
 import { FakeSocket, feedSockets, lastSocket } from '../test/fakeSocket'
 import {
   describeError,
@@ -10,6 +11,7 @@ import {
   hostApi,
   intlWrapper,
   machine,
+  session as sessionRow,
 } from '../test/sessionHost'
 import { isSession } from './session'
 import {
@@ -472,12 +474,71 @@ describe('usePwCodeSessionScreen', () => {
       showAuthor: false,
       allowEmpty: false,
       permission: {
+        loading: false,
         mode: 'accept-edits',
         ceiling: 'auto',
         accepted: ['read-only', 'accept-edits', 'auto'],
         disabled: false,
       },
     })
+  })
+
+  it('names no permission mode until the session is read, and takes the listed one before its own read answers', async () => {
+    const host = hostApi()
+    const listed = Promise.withResolvers<Reply>()
+    const read = Promise.withResolvers<Reply>()
+    host.state.routes[`GET ${listing}`] = () => listed.promise
+    host.state.routes[`GET ${session}`] = () => read.promise
+    const screen = openScreen(host)
+    expect(screen.current.permission).toMatchObject({
+      loading: true,
+      mode: undefined,
+    })
+
+    listed.resolve({
+      body: {
+        machines: [machine()],
+        sessions: [sessionRow({ permissionMode: 'auto' })],
+      },
+    })
+    await waitFor(() =>
+      expect(screen.current.permission).toMatchObject({
+        loading: false,
+        mode: 'auto',
+      })
+    )
+
+    read.resolve({ body: detail({ permissionMode: 'read-only' }) })
+    await waitFor(() =>
+      expect(screen.current.permission.mode).toBe('read-only')
+    )
+  })
+
+  it('takes the mode from the end of a transcript while the rest of it arrives', async () => {
+    const host = hostApi({ transcriptEndFirst: true })
+    const listed = Promise.withResolvers<Reply>()
+    const rest = Promise.withResolvers<void>()
+    host.state.routes[`GET ${listing}`] = () => listed.promise
+    host.state.detail = detail({
+      permissionMode: 'read-only',
+      history: Array.from({ length: 204 }, (_, i) => ({
+        kind: 'user' as const,
+        text: `ask ${i}`,
+      })),
+    })
+    host.state.routes[`GET ${session}`] = () => ({
+      body: host.state.detail,
+      rest: rest.promise,
+    })
+    const screen = openScreen(host)
+    await waitFor(() =>
+      expect(screen.current.permission).toMatchObject({
+        loading: false,
+        mode: 'read-only',
+      })
+    )
+    rest.resolve()
+    listed.resolve({ body: { machines: [machine()], sessions: [] } })
   })
 
   it('has the command menu offer archive, and the Claude Code accounts only where Claude Code runs', async () => {
