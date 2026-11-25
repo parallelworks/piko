@@ -48,6 +48,9 @@ const (
 	userSettingsCodeReason   = "runs inline code naming the user's pw code settings"
 	userSettingsScriptReason = "runs a script from the user's pw code settings"
 	remoteSettingsRefusal    = "a remote turn can't change the user's pw code settings; make this change on the machine hosting the session"
+	// Every pw code client reaches the daemon over its socket as a local caller, so the session one opens may change what a remote turn can't.
+	remoteSessionRefusal   = "a remote turn can't run pw code, pw agents or pw ai chats new, which open a session the daemon takes as local; run it on the machine hosting the session"
+	remoteUncheckedRefusal = "a remote turn can't run a command too long for pw code to check for one that opens a pw code session; split it up"
 )
 
 type accessKind uint8
@@ -224,8 +227,97 @@ func (w *workspaceAccess) authorizeProtected(ctx context.Context, tool string, r
 
 // remoteSettingsRefused answers a remote turn changing the user's settings, as PATCH /v1/remote-policy and a remote ! command are; no person, reviewer, hook or mode lifts it.
 func remoteSettingsRefused(engine *hooks.Engine, tool string, args json.RawMessage) string {
-	engine.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(tool, "", args, remoteSettingsRefusal, "mode"))
-	return "Error: " + remoteSettingsRefusal + "."
+	return remoteRefused(engine, tool, args, remoteSettingsRefusal)
+}
+
+func remoteRefused(engine *hooks.Engine, tool string, args json.RawMessage, refusal string) string {
+	engine.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(tool, "", args, refusal, "mode"))
+	return "Error: " + refusal + "."
+}
+
+// opensLocalSession is why a remote turn may not run command, which runs pw code, pw agents or pw ai chats new however it is wrapped or spelled; "" when it doesn't.
+func opensLocalSession(command string) string {
+	calls, complete := permissions.CommandCalls(command)
+	if !complete {
+		return remoteUncheckedRefusal
+	}
+	if slices.ContainsFunc(calls, runsPwSession) {
+		return remoteSessionRefusal
+	}
+	return ""
+}
+
+// runsPwSession reports a call running pw's session commands as its program or after one, since a program such as caffeinate or srun runs the words after it; one the read-only check takes as an inspection, such as grep or echo, runs none of them.
+func runsPwSession(words []string) bool {
+	for i, word := range words {
+		if name := strings.ToLower(filepath.Base(word)); name != "pw" && name != "pw.exe" {
+			continue
+		}
+		// xargs adds the words it reads after pw's, and find puts each path it finds in place of {}.
+		after := func(program string) bool {
+			return slices.ContainsFunc(words[:i], func(w string) bool { return strings.EqualFold(filepath.Base(w), program) })
+		}
+		xargs := after("xargs")
+		if pwSessionCommand(words[i+1:], i == 0 || xargs || after("find"), xargs) {
+			return !callInspects(words)
+		}
+	}
+	return false
+}
+
+// callInspects reports a call the read-only check takes as an inspection, its words quoted back as bash reads them; a word that can't be quoted counts as running something.
+func callInspects(words []string) bool {
+	quoted := make([]string, len(words))
+	for i, word := range words {
+		q, err := syntax.Quote(word, syntax.LangBash)
+		if err != nil {
+			return false
+		}
+		quoted[i] = q
+	}
+	_, ok := permissions.InspectsOnly(strings.Join(quoted, " "))
+	return ok
+}
+
+// pwSwitches are pw's flags cobra knows take no value while it looks for a subcommand.
+var pwSwitches = []string{"-v", "--verbose", "--version"}
+
+// pwSessionCommand reports pw's arguments naming a command that opens a session, read past flags as cobra finds a subcommand: a flag without = takes the word after it unless it is a switch. When open, a word only known as it runs may name one, and when more, so may words added after args.
+func pwSessionCommand(args []string, open, more bool) bool {
+	var named []string
+	for i := 0; i < len(args) && pwSessionPrefix(named); i++ {
+		switch word := args[i]; {
+		case word == "" || word == "--" || strings.HasPrefix(word, "-") && strings.Contains(word, "="):
+		case open && strings.ContainsAny(word, "$`*?[{("):
+			return true
+		case strings.HasPrefix(word, "--") || len(word) == 2 && word[0] == '-':
+			if !slices.Contains(pwSwitches, word) {
+				i++
+			}
+		case !strings.HasPrefix(word, "-"):
+			named = append(named, word)
+		}
+	}
+	switch {
+	case len(named) > 0 && (named[0] == "code" || named[0] == "agents"):
+		return true
+	case len(named) == 3:
+		return named[0] == "ai" && (named[1] == "chats" || named[1] == "conversations") && named[2] == "new"
+	}
+	return more && pwSessionPrefix(named)
+}
+
+// pwSessionPrefix reports pw's subcommand words so far as the start of one that opens a session.
+func pwSessionPrefix(named []string) bool {
+	switch len(named) {
+	case 0:
+		return true
+	case 1:
+		return named[0] == "ai"
+	case 2:
+		return named[0] == "ai" && (named[1] == "chats" || named[1] == "conversations")
+	}
+	return false
 }
 
 func failClosedProtected(target, reason string) string {
@@ -332,7 +424,7 @@ func userSettingsRoots(workspace string) []string {
 	return rootsAroundWorkspace(canonicalizePath(workspace), userSettingsPaths())
 }
 
-// userSettingsPaths are pw's directory, with code.json and the credentials beside it, and the file the user's hooks load from, as the shell names them.
+// userSettingsPaths are pw's directory, with code.json and the credentials beside it, the file the user's hooks load from, and what of pw's state directory widens a turn's reach, as the shell names them.
 func userSettingsPaths() []string {
 	var user []string
 	if p, err := settings.ReadPath(); err == nil {
@@ -341,7 +433,67 @@ func userSettingsPaths() []string {
 	if p, err := configdirs.UserSettings(); err == nil {
 		user = append(user, p)
 	}
-	return user
+	return append(user, userStatePaths()...)
+}
+
+// userStatePaths are the daemon's sockets, whose API changes the user's settings, the hooks the user trusted, the git config that keeps nested repositories' programs switched off, and the session store, whose transcripts and records the reviewer trusts.
+func userStatePaths() []string {
+	out := stateDirSockets()
+	if p, err := hooksTrustPath(); err == nil {
+		out = append(out, p)
+	}
+	if p, err := paths.StatePath(gitSwitchOffDir); err == nil {
+		out = append(out, p)
+	}
+	if p, err := sessionDirPath(); err == nil {
+		out = append(out, p)
+	}
+	return out
+}
+
+// userSettingsHolders are pw's state and config directories, the folder of the user's hooks file, and their parents below the home directory, which hold the user's settings: a move, copy or extraction into one reaches them, and moving one moves them. One holding the workspace is left out, as rootsAroundWorkspace leaves out a root, or every command naming it would be refused.
+func userSettingsHolders(workspace string) []string {
+	var homes []string
+	if home, err := os.UserHomeDir(); err == nil {
+		homes = []string{home, canonicalizeAncestor(home)}
+	}
+	workspace = canonicalizePath(workspace)
+	// pw code's own worktrees are in its state directory, so the exception would open it to every session started in one.
+	if dir, err := sessionWorktreesDir(); err == nil && underRoot(workspace, canonicalizeAncestor(dir)) {
+		workspace = ""
+	}
+	var out []string
+	add := func(dir string) {
+		for ; filepath.IsAbs(dir); dir = filepath.Dir(dir) {
+			resolved := canonicalizeAncestor(dir)
+			if underRoot(workspace, resolved) {
+				return
+			}
+			if !slices.Contains(out, resolved) {
+				out = append(out, resolved)
+			}
+			parent := filepath.Dir(dir)
+			if !slices.ContainsFunc(homes, func(home string) bool { return !strings.EqualFold(parent, home) && underRoot(parent, home) }) {
+				return
+			}
+		}
+	}
+	var dirs []string
+	if dir, err := paths.StatePath(); err == nil {
+		dirs = append(dirs, dir)
+	}
+	if p, err := settings.ReadPath(); err == nil {
+		dirs = append(dirs, filepath.Dir(p))
+	}
+	if p, err := configdirs.UserSettings(); err == nil {
+		dirs = append(dirs, filepath.Dir(p))
+	}
+	// Walked as spelled and as resolved: a link on either path moves what it holds when it is moved.
+	for _, dir := range dirs {
+		add(dir)
+		add(canonicalizeAncestor(dir))
+	}
+	return out
 }
 
 // userSettingsExempt is the session data Claude accounts keep in pw's directory, such as the tool output a session parses back; a refusal there would have no way past it.
@@ -404,7 +556,8 @@ func changesUserSettings(v permissions.BashValidationResult, command, workspace,
 		return false
 	}
 	read := shellPaths(command, workdir, env)
-	return namesRoot(read.without(read.programs), workdir, userSettingsRoots(workspace), userSettingsExempt()...)
+	words := read.without(read.programs)
+	return namesRoot(words, workdir, userSettingsRoots(workspace), userSettingsExempt()...) || namesDir(words, workdir, userSettingsHolders(workspace))
 }
 
 func onlyInspects(v permissions.BashValidationResult, command string) bool {
@@ -489,7 +642,24 @@ func namesRoot(read shellReading, workdir string, roots []string, exempt ...stri
 	}
 	return slices.ContainsFunc(read.globs, func(p string) bool {
 		return slices.ContainsFunc(read.dirs, func(dir string) bool {
-			return patternNamesRoot(dir, p, roots, read.dotGlob) && !globWithin(dir, p, exempt)
+			return patternNamesRoot(dir, p, roots, read.dotGlob, false) && !globWithin(dir, p, exempt)
+		})
+	})
+}
+
+// namesDir reports a command naming one of dirs itself, or a glob that can match one.
+func namesDir(read shellReading, workdir string, dirs []string) bool {
+	if len(dirs) == 0 {
+		return false
+	}
+	for resolved := range namedPaths(read, workdir) {
+		if slices.ContainsFunc(dirs, func(dir string) bool { return strings.EqualFold(resolved, dir) }) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(read.globs, func(p string) bool {
+		return slices.ContainsFunc(read.dirs, func(dir string) bool {
+			return patternNamesRoot(dir, p, dirs, read.dotGlob, true)
 		})
 	})
 }
@@ -556,11 +726,22 @@ func namedPaths(read shellReading, workdir string) iter.Seq[string] {
 	}
 }
 
-// optionValues adds the path an option carries, as in `--output=.mcp.json`, `cp -t.agents` or `curl -sSo.mcp.json`.
+// optionValues adds the path an option or an address carries, as in `--output=.mcp.json`, `cp -t.agents`, `curl -sSo.mcp.json` or socat's `UNIX-CONNECT:/path`.
 func optionValues(field string) []string {
 	values := []string{field}
 	if _, value, ok := strings.Cut(field, "="); ok {
 		values = append(values, value)
+	}
+	// UNIX-CONNECT://path and file:///path name the path they say, and another URL's //host reads as a path under /host, where no protected root lies; an address's options follow a comma, as in UNIX-CONNECT:/path,retry=3.
+	if kind, value, ok := strings.Cut(field, ":"); ok && (strings.HasPrefix(value, "/") || socatFileAddress(kind)) {
+		value, _, _ = strings.Cut(value, ",")
+		values = append(values, value)
+		// curl reads file://localhost/path as the local path.
+		if rest, ok := strings.CutPrefix(value, "//"); ok && strings.EqualFold(kind, "file") {
+			if _, path, ok := strings.Cut(rest, "/"); ok {
+				values = append(values, "/"+path)
+			}
+		}
 	}
 	if len(field) > 2 && field[0] == '-' && field[1] != '-' {
 		for i := 2; i < len(field) && i <= maxOptionCluster+1; i++ {
@@ -571,6 +752,17 @@ func optionValues(field string) []string {
 		}
 	}
 	return values
+}
+
+// socatFileAddress reports a socat address type whose value is a file name, which a relative one names under the working directory, as in UNIX-CONNECT:code.sock.
+func socatFileAddress(kind string) bool {
+	kind = strings.ToLower(kind)
+	for _, family := range []string{"unix", "local"} {
+		if kind == family || strings.HasPrefix(kind, family+"-") {
+			return true
+		}
+	}
+	return slices.Contains([]string{"create", "gopen", "open", "pipe"}, kind)
 }
 
 // shellEnv is the environment a command starts with and what it assigns on the way, in order, as bash runs straight-line code.
@@ -1390,14 +1582,15 @@ func printWord(word *syntax.Word) string {
 }
 
 // patternNamesRoot matches a glob by name against the roots, so a file it would create, or one globbing left unread, still counts.
-func patternNamesRoot(workdir, glob string, roots []string, dotGlob bool) bool {
+func patternNamesRoot(workdir, glob string, roots []string, dotGlob, whole bool) bool {
 	if !strings.HasPrefix(glob, "/") {
 		glob = pattern.QuoteMeta(workdir, 0) + "/" + glob
 	}
-	comps := globComponents(glob)
+	comps := globComponents(strings.TrimRight(glob, "/"))
 	return slices.ContainsFunc(roots, func(root string) bool {
 		names := strings.Split(strings.TrimPrefix(root, "/"), "/")
-		return len(comps) >= len(names) && componentsMatch(comps[:len(names)], names, dotGlob)
+		// whole matches the root itself, not a path under it.
+		return (len(comps) == len(names) || !whole && len(comps) > len(names)) && componentsMatch(comps[:len(names)], names, dotGlob)
 	})
 }
 

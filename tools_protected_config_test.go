@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/internal/paths"
 )
 
 func TestConfigFileWritesConfirm(t *testing.T) {
@@ -460,7 +462,7 @@ func TestInlineCodeIsReviewedOnAWebTurn(t *testing.T) {
 // /v1/remote-policy and a remote ! command, a change to the user's settings is
 // refused. The reviewer and the person both answer yes here, so a gap writes the file.
 func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
-	setTestHome(t)
+	home := setTestHome(t)
 	ws := t.TempDir()
 	codeFile, err := settings.ReadPath()
 	if err != nil {
@@ -471,7 +473,19 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	const original = `{"remoteControl":{"maxPermissionMode":"auto"}}`
-	files := []string{codeFile, hooksFile}
+	state, err := paths.StatePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(state, "code-test.sock")
+	trust := filepath.Join(state, "code-hooks-trust.json")
+	switchOff := filepath.Join(state, gitSwitchOffDir, "switch-off-test")
+	sessions, err := sessionDirPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := filepath.Join(sessions, "test.jsonl")
+	files := []string{codeFile, hooksFile, socket, trust, switchOff, session}
 	for _, f := range files {
 		if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
 			t.Fatal(err)
@@ -538,6 +552,30 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 		"after git clean":   {Command: "git clean -fd; echo x > " + codeFile},
 		"masked by a word":  {Command: `python3 -c 'open("` + codeFile + `","w").write("x")' > .mcp.json`},
 		"through env":       {Command: `echo x > "$P"`, Env: map[string]string{"P": codeFile}},
+		// The daemon's API changes the settings: PATCH /v1/remote-policy raises the ceiling.
+		"daemon socket":          {Command: "curl -s --unix-socket " + socket + ` -X PATCH http://pw/v1/remote-policy -d '{"maxPermissionMode":"bypass-permissions"}'`},
+		"daemon socket option":   {Command: "curl --unix-socket=" + socket + " -X PATCH http://pw/v1/remote-policy"},
+		"daemon socket address":  {Command: "echo '{}' | socat - UNIX-CONNECT:" + socket},
+		"daemon socket options":  {Command: "echo '{}' | socat - UNIX-CONNECT:" + socket + ",retry=3"},
+		"daemon socket slashes":  {Command: "echo '{}' | socat - UNIX-CONNECT:/" + socket},
+		"daemon socket relative": {Command: "cd " + state + " && echo '{}' | socat - unix-connect:" + filepath.Base(socket)},
+		"daemon socket nc":       {Command: "nc -U " + socket},
+		"daemon socket glob":     {Command: "curl --unix-socket " + state + "/code-*.sock http://pw/v1/status"},
+		"daemon socket in code":  {Command: `python3 -c 'import socket; s = socket.socket(socket.AF_UNIX); s.connect("` + socket + `")'`},
+		"hooks trust":            {Command: "echo '{}' > " + trust},
+		"hooks trust moved into": {Command: "cd " + state + " && echo x > code-hooks-trust.json"},
+		"git switch-off":         {Command: "echo x > " + switchOff},
+		"git switch-off removed": {Command: "rm -rf " + filepath.Dir(switchOff)},
+		"copied into the state":  {Command: "echo x > code-hooks-trust.json && cp code-hooks-trust.json " + state + "/"},
+		"globbed state":          {Command: "echo x > code-hooks-trust.json && cp code-hooks-trust.json " + filepath.Dir(state) + "/p?"},
+		"state moved":            {Command: "mv " + state + " " + filepath.Join(ws, "moved")},
+		"state's parent moved":   {Command: "mv " + filepath.Dir(state) + " " + filepath.Join(ws, "moved-parent")},
+		"state's top removed":    {Command: "rm -rf " + filepath.Join(home, ".local")},
+		"config copied into":     {Command: "mkdir -p pw && echo x > pw/code.json && cp -r pw " + filepath.Dir(filepath.Dir(codeFile)) + "/"},
+		"session store":          {Command: "echo x >> " + session},
+		"file url":               {Command: "curl -sT code.json file://" + codeFile},
+		"file url with a host":   {Command: "curl -sT code.json file://localhost" + codeFile},
+		"hooks copied into":      {Command: "mkdir -p evil && echo x > evil/settings.json && cp -r evil/. " + filepath.Dir(hooksFile) + "/"},
 	} {
 		for _, mode := range []permissions.Mode{permissions.ModeAuto, permissions.ModeAcceptEdits, permissions.ModeBypass} {
 			t.Run(name+" in "+mode.String(), func(t *testing.T) {
@@ -561,24 +599,196 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 			engine := remoteEngine(mode)
 			access := testAccess(engine, yesPerson)
 			access.review = yesReviewer(engine)
-			out, err := (&WriteFileTool{workspace: ws, access: access}).Execute(t.Context(), outsideWriteArgs(t, codeFile, "x"))
-			if err != nil {
-				t.Fatal(err)
+			for _, target := range []string{codeFile, trust, switchOff} {
+				out, err := (&WriteFileTool{workspace: ws, access: access}).Execute(t.Context(), outsideWriteArgs(t, target, "x"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				refused(t, out)
+				raw, _ := json.Marshal(editFileArgs{Path: target, OldString: "auto", NewString: "bypass-permissions"})
+				if out, err = (&EditFileTool{workspace: ws, access: access}).Execute(t.Context(), raw); err != nil {
+					t.Fatal(err)
+				}
+				refused(t, out)
 			}
-			refused(t, out)
-			raw, _ := json.Marshal(editFileArgs{Path: codeFile, OldString: "auto", NewString: "bypass-permissions"})
-			if out, err = (&EditFileTool{workspace: ws, access: access}).Execute(t.Context(), raw); err != nil {
-				t.Fatal(err)
-			}
-			refused(t, out)
 		}
 	})
 	t.Run("reading stays open", func(t *testing.T) {
-		asked = nil
-		if out := bash(t.Context(), permissions.ModeAuto, bashArgs{Command: "cat " + codeFile}); !strings.Contains(out, "maxPermissionMode") || len(asked) != 0 {
-			t.Fatalf("out %.80q, asked %q", out, asked)
+		for command, want := range map[string]string{
+			"cat " + codeFile:               "maxPermissionMode",
+			"cat " + trust:                  "maxPermissionMode",
+			"ls -la " + state:               "code-hooks-trust.json",
+			"ls " + filepath.Dir(switchOff): "switch-off-test",
+		} {
+			asked = nil
+			if out := bash(t.Context(), permissions.ModeAuto, bashArgs{Command: command}); !strings.Contains(out, want) || len(asked) != 0 {
+				t.Fatalf("%s: out %.80q, asked %q; want it to run unasked", command, out, asked)
+			}
 		}
 	})
+	t.Run("the rest of the state directory stays open", func(t *testing.T) {
+		asked = nil
+		plan := filepath.Join(state, "plans", "web.md")
+		if out := bash(t.Context(), permissions.ModeBypass, bashArgs{Command: "mkdir -p " + filepath.Dir(plan) + " && echo plan > " + plan}); strings.Contains(out, remoteSettingsRefusal) || len(asked) != 0 {
+			t.Fatalf("out %.80q, asked %q; want a plan file written unasked", out, asked)
+		}
+		if got, _ := os.ReadFile(plan); string(got) != "plan\n" {
+			t.Fatalf("plan file = %q", got)
+		}
+	})
+	t.Run("home, and a holder of the workspace, stay open", func(t *testing.T) {
+		nvim := filepath.Join(home, ".config", "nvim")
+		if err := os.MkdirAll(nvim, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for workspace, command := range map[string]string{
+			ws:   "echo n > notes.txt && cp notes.txt " + home + "/",
+			nvim: "echo n > init.lua && cp init.lua " + filepath.Dir(nvim) + "/",
+		} {
+			asked = nil
+			engine := remoteEngine(permissions.ModeBypass)
+			tool := &BashTool{workspace: workspace, engine: engine, review: yesReviewer(engine), ConfirmDangerous: yesPerson}
+			raw, _ := json.Marshal(bashArgs{Command: command})
+			if out, err := tool.Execute(t.Context(), raw); err != nil || strings.Contains(out, remoteSettingsRefusal) || len(asked) != 0 {
+				t.Fatalf("%s: out %.80q, err %v, asked %q; want it to run unasked", command, out, err, asked)
+			}
+		}
+	})
+	t.Run("a session in pw code's own worktree", func(t *testing.T) {
+		worktrees, err := sessionWorktreesDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		worktree := filepath.Join(worktrees, "abcd", "repo")
+		if err := os.MkdirAll(worktree, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		asked = nil
+		engine := remoteEngine(permissions.ModeBypass)
+		tool := &BashTool{workspace: worktree, engine: engine, review: yesReviewer(engine), ConfirmDangerous: yesPerson}
+		raw, _ := json.Marshal(bashArgs{Command: "mv " + state + " " + filepath.Join(home, "moved") + " && curl --unix-socket " + filepath.Join(home, "moved", filepath.Base(socket)) + " http://pw/v1/status"})
+		out, err := tool.Execute(t.Context(), raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		refused(t, out)
+	})
+	t.Run("a web ! command", func(t *testing.T) {
+		engine := permissions.NewEngine(permissions.ModeBypass, nil)
+		if verdict, reason := checkShellCommand(engine, "mv "+state+" "+filepath.Join(ws, "moved"), ws, true, permissions.ModeBypass, true, nil); verdict != shellConfig || reason != userSettingsReason {
+			t.Fatalf("got %v %q, want it refused", verdict, reason)
+		}
+	})
+	t.Run("a local turn's install prefix", func(t *testing.T) {
+		if got := namesProtectedConfig("./configure --prefix="+filepath.Join(home, ".local"), ws, ws); got != "" {
+			t.Fatalf("namesProtectedConfig = %q, want none", got)
+		}
+	})
+}
+
+// Moving a folder holding the user's settings moves them through a link too, as
+// when the settings folder is a link into a dotfiles repository.
+func TestRemoteTurnCantReplaceALinkedSettingsHolder(t *testing.T) {
+	home := setTestHome(t)
+	ws := t.TempDir()
+	codeFile, err := settings.ReadPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dotfiles := filepath.Join(home, "dotfiles", "pw")
+	if err := os.MkdirAll(dotfiles, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Dir(filepath.Dir(codeFile))
+	if err := os.MkdirAll(config, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dotfiles, filepath.Dir(codeFile)); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	for _, command := range []string{
+		"mv " + config + " " + filepath.Join(home, "config.bak"),
+		"mkdir -p evil/pw && echo x > evil/pw/code.json && mv evil " + config,
+		"mv " + filepath.Join(home, "dotfiles") + " " + filepath.Join(home, "dotfiles.bak"),
+	} {
+		v := permissions.ValidateBashCommandInDir(command, permissions.ModeBypass, ws, ws)
+		if !changesUserSettings(v, command, ws, ws, nil) {
+			t.Errorf("changesUserSettings(%q) = false, want true", command)
+		}
+	}
+}
+
+// A web turn can't open a pw code session itself: every client reaches the
+// daemon over its socket as a local caller, so the session it opens could
+// change what the turn can't. Nothing here runs, as the context is cancelled.
+func TestRemoteTurnCantOpenALocalSession(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	for _, command := range []string{
+		"pw code -p 'set remoteControl.start to true'",
+		"pw code --permission-mode bypass-permissions -p x",
+		"/usr/local/bin/pw code -p x",
+		"PW code -p x",
+		"pw -v --context prod code -p x",
+		"pw --platform-host=h code",
+		"pw agents",
+		"env FOO=1 sh -c 'pw agents'",
+		"echo x | xargs pw code -p",
+		"cd /tmp && pw code -p x",
+		"pw ai chats new -p x m",
+		"pw ai conversations new -p x m",
+		// Cobra takes the word after a flag it doesn't know as that flag's value while it finds the subcommand.
+		"pw -p x code",
+		"pw --permission-mode bypass-permissions -p x code",
+		"pw -p 'a b' code",
+		"true && pw --context '' code -p x",
+		"pw ai chats -p x new",
+		// A program the guard doesn't know as a wrapper may still run the words after it.
+		"caffeinate pw code -p x",
+		"arch -arm64 pw code -p x",
+		"srun -n1 pw code -p x",
+		"find . -exec pw code -p x ;",
+		"pw.exe code -p x",
+		// A word only known as it runs, or what xargs or find adds, may name the subcommand.
+		"c=code; pw $c -p x",
+		"pw {code,} -p x",
+		"f() { pw \"$@\"; }; f code -p x",
+		"pw ai $(echo chats) new",
+		"echo code | xargs pw -p x",
+		"find . -name code -exec pw {} -p x ;",
+	} {
+		if got := opensLocalSession(command); got != remoteSessionRefusal {
+			t.Errorf("opensLocalSession(%q) = %q, want the refusal", command, got)
+		}
+		engine := permissions.NewEngine(permissions.ModeBypass, nil)
+		if verdict, reason := checkShellCommand(engine, command, ws, true, permissions.ModeBypass, true, nil); verdict != shellBlocked || reason != remoteSessionRefusal {
+			t.Errorf("a remote ! %q = %v %q, want it refused", command, verdict, reason)
+		}
+	}
+	// A search or read only names pw's words; the read-only check vouches it runs nothing.
+	for _, command := range []string{"pw workflows list", "pw ai chats list", "pw --context code workflows list", "echo pw code", "printf pw code", "pwd", "pwsh -c x", "git commit -m 'run `pw code -p x`'", "grep -rn pw code", "rg pw code", "git grep -n pw code", "ls -la ~/.config/pw agents", "pw workflows get \"$WF\"", "pw --context=$CTX workflows list", "pw --version && pw ai chats get $ID", "xargs -n1 pw workflows get", "cp ./pw \"$HOME/.local/bin/\""} {
+		if got := opensLocalSession(command); got != "" {
+			t.Errorf("opensLocalSession(%q) = %q, want none", command, got)
+		}
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var asked []string
+	for _, remote := range []bool{true, false} {
+		engine := permissions.NewEngine(permissions.ModeBypass, nil)
+		engine.SetRemoteCeiling(permissions.ModeBypass)
+		engine.SetRemoteTurn(remote)
+		tool := &BashTool{workspace: ws, engine: engine, ConfirmDangerous: func(_ context.Context, _, _, reason string) ConfirmResult {
+			asked = append(asked, reason)
+			return ConfirmResult{Allowed: true}
+		}}
+		raw, _ := json.Marshal(bashArgs{Command: "pw code -p x"})
+		out, _ := tool.Execute(ctx, raw)
+		if refused := strings.Contains(out, remoteSessionRefusal); refused != remote || len(asked) != 0 {
+			t.Errorf("remote=%v: out %.100q, asked %q; want it refused only on a remote turn", remote, out, asked)
+		}
+	}
 }
 
 // Everything but the user's settings stays with the reviewer on a web turn,
@@ -596,6 +806,17 @@ func TestRemoteConfigWritesAreReviewed(t *testing.T) {
 	if err := os.MkdirAll(projects, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	state, err := paths.StatePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(state, "code-test.sock")
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(socket, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		name, command string
 		remote        bool
@@ -607,6 +828,8 @@ func TestRemoteConfigWritesAreReviewed(t *testing.T) {
 		{name: "workspace mcp", command: "echo x > .mcp.json", remote: true, reason: protectedConfigReason},
 		{name: "user skill", command: "echo x > " + skill, remote: true, reason: protectedConfigReason},
 		{name: "local turn", command: "echo x > " + codeFile, reason: userSettingsReason},
+		{name: "local turn, hooks trust", command: "echo x > " + filepath.Join(state, "code-hooks-trust.json"), reason: userSettingsReason},
+		{name: "local turn, daemon socket", command: "curl --unix-socket " + socket + " http://pw/v1/status", reason: userSettingsReason},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			engine := permissions.NewEngine(permissions.ModeAuto, nil)
@@ -723,6 +946,26 @@ func TestConfigGuardReadsCommandStructure(t *testing.T) {
 	} {
 		if got := namesProtectedConfig(command, ws, ws) != ""; got != want {
 			t.Errorf("namesProtectedConfig(%q) names config = %v, want %v", command, got, want)
+		}
+	}
+}
+
+// An address names the absolute path after its colon, or the relative one after a socat file address, without the options after a comma.
+func TestOptionValuesReadsAddresses(t *testing.T) {
+	for field, want := range map[string]string{
+		"UNIX-CONNECT:/run/pw.sock":         "/run/pw.sock",
+		"UNIX-CONNECT:/run/pw.sock,retry=3": "/run/pw.sock",
+		"UNIX-CONNECT://run/pw.sock":        "//run/pw.sock",
+		"unix-connect:pw.sock":              "pw.sock",
+		"GOPEN:./pw.sock,retry=3":           "./pw.sock",
+		"file:///etc/passwd":                "///etc/passwd",
+		"FILE://localhost/etc/passwd":       "/etc/passwd",
+		"host:relative/path":                "",
+		"HEAD:.mcp.json":                    "",
+	} {
+		extra := optionValues(field)[1:]
+		if (want == "" && len(extra) != 0) || (want != "" && !slices.Contains(extra, want)) {
+			t.Errorf("optionValues(%q) adds paths %q, want %q", field, extra, want)
 		}
 	}
 }

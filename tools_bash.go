@@ -197,6 +197,11 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	if t.engine.RemoteTurn() && changesUserSettings(permissions.ValidateBashCommandInDir(args.Command, mode, workspace, workdir), args.Command, t.workspace, workdir, args.Env) {
 		return "", nil, remoteSettingsRefused(t.hooks, tool, rawArgs), nil
 	}
+	if t.engine.RemoteTurn() {
+		if refusal := opensLocalSession(args.Command); refusal != "" {
+			return "", nil, remoteRefused(t.hooks, tool, rawArgs, refusal), nil
+		}
+	}
 
 	skipValidation := args.DangerouslyDisableSandbox != nil && *args.DangerouslyDisableSandbox && mode == permissions.ModeBypass
 	// A child of a bypass session still validates in its own mode, so its refusals stand, but it asks no one.

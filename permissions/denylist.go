@@ -200,8 +200,7 @@ func (d *Denylist) PathRules() []PathRule {
 // callValues is what a content rule on tool is matched against: a command's readings, the agent type, the skill or the fetched host. complete is false when a command holds more than the caps let it read.
 func callValues(tool string, args json.RawMessage) (values []string, complete bool) {
 	if tool == "Bash" {
-		read := readCommand(extractCommand(args), nil)
-		return read.candidates, read.complete
+		return CommandReadings(extractCommand(args))
 	}
 	var fields struct {
 		SubagentType string `json:"subagent_type"`
@@ -227,6 +226,18 @@ func callValues(tool string, args json.RawMessage) (values []string, complete bo
 		return nil, true
 	}
 	return []string{value}, true
+}
+
+// CommandReadings are the texts of a command a Bash rule is matched against, as normalizeCommand writes them: the whole command, each simple command, its name as a basename, and what follows a wrapper. complete is false when a cap stopped the reading.
+func CommandReadings(command string) (readings []string, complete bool) {
+	read := readCommand(command, nil)
+	return read.candidates, read.complete
+}
+
+// CommandCalls are the words, quotes removed, of each simple command a command runs, those in a script, alias or line it hands a shell included. complete is false when a cap stopped the reading.
+func CommandCalls(command string) (calls [][]string, complete bool) {
+	read := readCommand(command, nil)
+	return read.runs, read.complete
 }
 
 // commandRegexp compiles a Bash rule: X:* and a lone trailing " *" also match the bare X, and any other * matches any text.
@@ -277,6 +288,8 @@ type commandReading struct {
 	asks []string
 	// calls are the simple commands' words, so a rule's command written after a program that may run it asks first.
 	calls [][]string
+	// runs are the calls outside quoted text that only runs if something evaluates it.
+	runs [][]string
 	// unread names each reading holding a part only known when it runs, "" when that part is its name.
 	unread []string
 	// quotedCode is the text of each source that runs only if something evaluates it.
@@ -353,6 +366,9 @@ func readCommand(command string, env map[string]string) commandReading {
 		for _, c := range calls {
 			words := c.words
 			read.calls = append(read.calls, words)
+			if !src.maybe {
+				read.runs = append(read.runs, words)
+			}
 			for _, script := range ShellScripts(words) {
 				sources = append(sources, readSource{text: script, maybe: src.maybe})
 			}

@@ -29,6 +29,11 @@ func checkShellCommand(engine *permissions.Engine, command, workspace string, re
 	if reason, ok := engine.Denylist().Denies("Bash", bashInput(command)); ok {
 		return shellBlocked, reason
 	}
+	if remote {
+		if refusal := opensLocalSession(command); refusal != "" {
+			return shellBlocked, refusal
+		}
+	}
 	mode := engine.Mode()
 	if remote {
 		mode = permissions.Clamp(mode, ceiling)
@@ -44,6 +49,9 @@ func checkShellCommand(engine *permissions.Engine, command, workspace string, re
 	validation := permissions.ValidateBashCommand(command, mode, workspace)
 	if validation.Blocked {
 		return shellBlocked, validation.Reason
+	}
+	if remote && changesUserSettings(validation, command, workspace, workspace, nil) {
+		return shellConfig, userSettingsReason
 	}
 	// A local bypass is the user's own standing yes; a remote origin never has one.
 	if remote || mode != permissions.ModeBypass {
