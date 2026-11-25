@@ -627,6 +627,7 @@ describe('usePwCodeSessionScreen', () => {
           namespace: 'team-a',
           size: 'small',
           state,
+          sources: [],
         },
       })
     const refused = {

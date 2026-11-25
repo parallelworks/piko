@@ -270,6 +270,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/sandboxes/{machine}/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add repositories and buckets to a pw code session sandbox
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Adds repositories and buckets to a running sandbox's work directory, and answers once they're in. A repository is cloned onto the branch pw-code/<sandbox id>; for a GitHub one, the sandbox gets the user's own GitHub token, limited by GitHub to the sandbox's repositories, so the session can push and open pull requests as the user. A bucket's credential, as the user's access allows, lets pw buckets in the sandbox reach it. A repository that doesn't clone, or a bucket the user can't reach, is listed with why.
+         */
+        post: operations["add-agent-sandbox-sources"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/sandboxes/{machine}/sources/{source}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove a source from a pw code session sandbox
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Takes a source off the sandbox and its credential out of the pod. Its files stay in the work directory; a shared volume stays mounted until the sandbox next starts.
+         */
+        delete: operations["remove-agent-sandbox-source"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/directories": {
         parameters: {
             query?: never;
@@ -684,6 +728,28 @@ export interface paths {
          *     Runs /compact, optionally focused on what to keep. Refused while a turn runs.
          */
         post: operations["compact-agent-session"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/sessions/{id}/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the changes a pw code session made
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Returns what /diff shows in the session: the files its turns changed, each turn's changes, newest first, and git's uncommitted changes in its workspace. Opens the session first when the machine isn't running it, as a command does.
+         */
+        get: operations["get-agent-session-diff"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1387,6 +1453,9 @@ export interface webhooks {
 }
 export interface components {
     schemas: {
+        AddSourcesInputBody: {
+            sources: components["schemas"]["SandboxSourceBody"][] | null;
+        };
         AddedDirectory: {
             path: string;
             scopes?: string[] | null;
@@ -1483,6 +1552,47 @@ export interface components {
             /** @description False when there was nothing to summarize. */
             compacted: boolean;
             output: string;
+        };
+        AgentDiffFile: {
+            /** Format: int64 */
+            added: number;
+            /** @description A binary file, shown without hunks or line counts. */
+            binary?: boolean;
+            hunks?: components["schemas"]["AgentDiffHunk"][] | null;
+            /** @description A file too large to show, without hunks or line counts. */
+            large?: boolean;
+            path: string;
+            /** Format: int64 */
+            removed: number;
+            /** @enum {string} */
+            status: "added" | "modified" | "deleted";
+        };
+        AgentDiffHunk: {
+            /** @description The changes with up to three lines of context, each starting with ' ', '-' or '+'. */
+            lines: string[] | null;
+            /** Format: int64 */
+            newStart: number;
+            /** Format: int64 */
+            oldStart: number;
+        };
+        AgentDiffSource: {
+            error?: string;
+            /** @description Changed files, sorted by path. */
+            files: components["schemas"]["AgentDiffFile"][] | null;
+            /**
+             * Format: int64
+             * @description How many changed files are past the list's cap.
+             */
+            more?: number;
+        };
+        AgentDiffTurn: {
+            diff: components["schemas"]["AgentDiffSource"];
+            /**
+             * Format: int64
+             * @description The turn's place among the turns rewinding keeps, from 1.
+             */
+            number: number;
+            prompt: string;
         };
         AgentDirectionBody: {
             /** @description Images uploaded to the session with upload-agent-session-image, each named in the text by its placeholder, as a message's images are. */
@@ -1714,6 +1824,8 @@ export interface components {
             sessionId?: string;
             /** @description The namespace's size the sandbox runs at. */
             size: string;
+            /** @description What was added to the sandbox's work directory. */
+            sources: components["schemas"]["AgentSandboxSource"][] | null;
             /** @enum {string} */
             state: "starting" | "running" | "stopped" | "failed";
             /** Format: date-time */
@@ -1762,6 +1874,29 @@ export interface components {
             /** @description Memory, as a Kubernetes quantity. */
             memory: string;
             name: string;
+        };
+        AgentSandboxSource: {
+            /** @description The branch a repository was cloned from; its default when empty. The session works on pw-code/<sandbox id>. */
+            branch?: string;
+            /** @description A bucket's address, pw://owner/name. */
+            bucket?: string;
+            /** @description Why the source isn't usable, as when a repository didn't clone or a bucket can no longer be reached. */
+            error?: string;
+            /** @description The source's folder of the work directory, /home/agent/work. A bucket's names it only: pw buckets reaches the bucket by its address. */
+            folder: string;
+            id: string;
+            /** @enum {string} */
+            kind: "repository" | "bucket" | "volume";
+            /**
+             * @description Why a source isn't writable: the user hasn't connected GitHub; connected it with a personal access token, which GitHub can't limit to some repositories; GitHub refused to limit their token to the sandbox's repositories, as when the platform's GitHub App isn't installed where they live; the repository isn't on GitHub; the user may only read the bucket; or the namespace shares the volume read-only.
+             * @enum {string}
+             */
+            readOnlyReason?: "" | "github_not_connected" | "github_personal_token" | "github_unreachable" | "not_github" | "bucket_read_only" | "volume_read_only";
+            /** @description A repository's clone URL. */
+            url?: string;
+            /** @description A shared volume's claim. */
+            volume?: string;
+            writable: boolean;
         };
         AgentSandboxStatus: {
             /** @description Why the cluster didn't answer, when it didn't. */
@@ -2000,6 +2135,14 @@ export interface components {
             older: components["schemas"]["HistoryItem"][] | null;
             /** @description The session, with the end of its history: what a reader sees first. */
             tail: components["schemas"]["AgentSessionDetail"];
+        };
+        AgentWorkspaceDiff: {
+            /** @description The files the session's turns changed. */
+            session: components["schemas"]["AgentDiffSource"];
+            /** @description Each turn's changes, newest first. */
+            turns: components["schemas"]["AgentDiffTurn"][] | null;
+            /** @description git's uncommitted changes in the session's workspace; absent outside a git repository. */
+            uncommitted?: components["schemas"]["AgentDiffSource"];
         };
         AgentWorktreeLeft: {
             /**
@@ -2611,6 +2754,24 @@ export interface components {
             /** @enum {string} */
             state: "connected" | "connecting" | "off";
         };
+        SandboxSourceBody: {
+            /** @description The branch a repository is cloned from; its default when empty. */
+            branch?: string;
+            /** @description The source's folder of the work directory; the repository's or bucket's name when empty. A volume goes in its claim's. */
+            folder?: string;
+            /** @enum {string} */
+            kind: "repository" | "bucket" | "volume";
+            /** @description A bucket's name. */
+            name?: string;
+            /** @description A bucket's owner, as in pw://owner/name. */
+            owner?: string;
+            /** @description A repository's https URL, or a GitHub one's owner/name. The session gets the user's own GitHub token, limited to the sandbox's GitHub repositories, so it can push and open pull requests as the user; all of a sandbox's GitHub repositories belong to one account or organization. */
+            url?: string;
+            /** @description One of the namespace's shared volume claims; only when the sandbox starts. */
+            volume?: string;
+            /** @description Write to a bucket or volume, when the user and the namespace allow it. */
+            writable?: boolean;
+        };
         ScheduledRun: {
             taskId?: string;
         };
@@ -2704,6 +2865,8 @@ export interface components {
             prompt?: string;
             /** @description One of the namespace's sizes; its first when empty. */
             size?: string;
+            /** @description Repositories, buckets and shared volumes to put in the work directory before the session starts. With one repository and nothing else, the session works in its folder. */
+            sources?: components["schemas"]["SandboxSourceBody"][] | null;
         };
         Subagent: {
             agentType?: string;
@@ -3310,6 +3473,76 @@ export interface operations {
             path: {
                 /** @description The session sandbox's machine id. */
                 machine: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentMachine"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "add-agent-sandbox-sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The session sandbox's machine id. */
+                machine: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddSourcesInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentMachine"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "remove-agent-sandbox-source": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The session sandbox's machine id. */
+                machine: string;
+                /** @description The source's id. */
+                source: string;
             };
             cookie?: never;
         };
@@ -4102,6 +4335,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentCompacted"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-agent-session-diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentWorkspaceDiff"];
                 };
             };
             /** @description Error */

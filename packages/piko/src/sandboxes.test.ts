@@ -205,6 +205,7 @@ describe('sandboxPage', () => {
         namespace: 'team-a',
         size: 'small',
         state: 'starting',
+        sources: [],
         ...sandbox,
       },
     },
