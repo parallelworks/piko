@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"runtime"
 	"slices"
@@ -354,7 +355,8 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	var output strings.Builder
 	forceRebuild := false
 	limitWaits := 0
-	resumeLimitAt := resumedLimitWait(ctx)
+	resumedWait := resumedLimitWait(ctx)
+	var outages outageWait
 	for {
 		if reason := a.stopAtTokenBudget(work, emit); reason != "" {
 			return reason, ctx.Err()
@@ -368,11 +370,16 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		var text string
 		var again bool
 		var err error
-		resumed := !resumeLimitAt.IsZero()
+		steps := work.stepCount()
+		resumed := !resumedWait.resumeAt.IsZero()
 		if resumed {
 			// The wait another daemon handed over goes on before anything is sent.
-			err = &claudeUsageLimitError{resetsAt: resumeLimitAt, err: errResumedLimitWait}
-			resumeLimitAt = time.Time{}
+			if resumedWait.outage {
+				err = &claudeOutageError{resumeAt: resumedWait.resumeAt, err: errResumedOutageWait}
+			} else {
+				err = &claudeUsageLimitError{resetsAt: resumedWait.resumeAt, err: errResumedLimitWait}
+			}
+			resumedWait = waitHandoff{}
 		} else {
 			text, again, err = a.runClaudeExchange(ctx, userMessage, emit, forceRebuild, compaction)
 		}
@@ -403,53 +410,50 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 			userMessage, forceRebuild = nil, true
 			continue
 		}
-		// As natively, a caller that caps its retries fails at a usage limit rather than waiting it out, as does an unattended turn.
-		if limited, ok := errors.AsType[*claudeUsageLimitError](err); ok && ctx.Err() == nil && a.maxRetries == 0 && !unattendedTurn(ctx) {
-			switched, modelSwitched, handedOff := false, false, false
-			keepWaiting := func() bool {
-				a.applyHeldAtUsageLimit()
-				modelSwitched = a.Model() != requestModel
-				switched = modelSwitched || !sameClaudeAccount(requestAccount, a.syncClaudeAccount())
-				handedOff = !switched && a.handingOffLimitWait()
-				return !switched && !handedOff
-			}
-			keepWaiting()
+		// As natively, a caller that caps its retries fails at a usage limit or an outage rather than waiting it out, as does an unattended turn.
+		waits := ctx.Err() == nil && a.maxRetries == 0 && !unattendedTurn(ctx)
+		if limited, ok := errors.AsType[*claudeUsageLimitError](err); ok && waits {
+			watch := a.watchClaudeWait(requestAccount, requestModel)
 			// Claude does not retry a spent window itself, so even a short wait is waited out here. Unlike a
 			// platform limit, a weekly one days off is too; the turn continues on an account picked during the wait.
-			if switched || handedOff || limitWaits < maxUsageLimitWaits {
-				if !switched && !handedOff {
+			if watch.ended() || limitWaits < maxUsageLimitWaits {
+				if !watch.ended() {
 					limitWaits++
 					cause := limited.err
 					if resumed {
 						cause = nil
 					}
-					if waitErr := waitOutUsageLimit(ctx, emit, cause, limited.resetsAt, time.Until(limited.resetsAt), keepWaiting); waitErr != nil {
+					if waitErr := waitOutUsageLimit(ctx, emit, cause, limited.resetsAt, time.Until(limited.resetsAt), watch.keepWaiting); waitErr != nil {
 						return output.String(), waitErr
 					}
 				}
-				if handedOff {
-					// Kept, so the turn the session's next daemon resumes answers it.
-					if a.promptDropped && userMessage != nil {
-						a.keepClaudePrompt(*userMessage, emit)
-					}
-					return output.String(), &usageLimitHandoff{resumeAt: limited.resetsAt}
+				if waitErr := a.goOnAfterClaudeWait(watch, waitHandoff{resumeAt: limited.resetsAt}, "PW waited for the Claude usage limit to reset. Continue the existing task.", &userMessage, emit); waitErr != nil {
+					return output.String(), waitErr
 				}
-				if modelSwitched && !serverapi.IsClaudeModel(a.Model()) {
-					if a.promptDropped && userMessage != nil {
-						a.keepClaudePrompt(*userMessage, emit)
+				forceRebuild = true
+				continue
+			}
+		}
+		// An exchange that got a response saw Claude recover, so an outage after it starts a wait of its own.
+		if err == nil || work.stepCount() > steps {
+			outages = outageWait{}
+		}
+		// Claude Code stops retrying an outage within minutes, so the turn waits it out.
+		if failed, ok := errors.AsType[*claudeOutageError](err); ok && waits {
+			resumeAt, failure, waiting := failed.resumeAt, "", true
+			if resumeAt.IsZero() {
+				resumeAt, waiting = outages.next()
+				failure = claudeRequestFailure(failed.status) + ", and Claude Code stopped retrying"
+			}
+			if waiting {
+				watch := a.watchClaudeWait(requestAccount, requestModel)
+				if !watch.ended() {
+					if waitErr := waitOutOutage(ctx, emit, failure, resumeAt, a.outageFlag(), watch.keepWaiting); waitErr != nil {
+						return output.String(), waitErr
 					}
-					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(switchedModelReminder)})
-					return output.String(), errSwitchedRuntime
 				}
-				if !a.promptDropped {
-					reminder := "PW waited for the Claude usage limit to reset. Continue the existing task."
-					if modelSwitched {
-						reminder = switchedModelReminder
-					} else if switched {
-						reminder = "The user switched Claude accounts while the turn waited. Continue the existing task."
-					}
-					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(reminder)})
-					userMessage = nil
+				if waitErr := a.goOnAfterClaudeWait(watch, waitHandoff{resumeAt: resumeAt, outage: true}, "PW waited for Claude's API to recover. Continue the existing task.", &userMessage, emit); waitErr != nil {
+					return output.String(), waitErr
 				}
 				forceRebuild = true
 				continue
@@ -513,6 +517,89 @@ type claudeUsageLimitError struct {
 
 func (e *claudeUsageLimitError) Error() string { return e.err.Error() }
 func (e *claudeUsageLimitError) Unwrap() error { return e.err }
+
+// errResumedOutageWait stands for the failure behind an outage wait another daemon handed over.
+var errResumedOutageWait = errors.New("Claude's API was still unavailable")
+
+// claudeOutageError is a request Claude Code stopped retrying while Claude's API was overloaded, failing or out of reach.
+type claudeOutageError struct {
+	status int
+	// resumeAt, set for a wait another daemon handed over, is when the turn tries again.
+	resumeAt time.Time
+	err      error
+}
+
+func (e *claudeOutageError) Error() string { return e.err.Error() }
+func (e *claudeOutageError) Unwrap() error { return e.err }
+
+// claudeOutageStatus reports a retried failure that is Claude's API's, not the request's; zero is a dropped connection.
+func claudeOutageStatus(status int) bool {
+	return status == 0 || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
+}
+
+func claudeRequestFailure(status int) string {
+	if status == 0 {
+		return "Claude connection failed"
+	}
+	return fmt.Sprintf("Claude request failed (HTTP %d)", status)
+}
+
+const switchedAccountReminder = "The user switched Claude accounts while the turn waited. Continue the existing task."
+
+// claudeWaitWatch, polled through a wait with nothing in flight, applies what is held and ends the wait once the turn
+// moves to another model or Claude account, or the daemon hands the session over.
+type claudeWaitWatch struct {
+	a                                  *Agent
+	account, model                     string
+	switched, modelSwitched, handedOff bool
+}
+
+func (a *Agent) watchClaudeWait(account, model string) *claudeWaitWatch {
+	w := &claudeWaitWatch{a: a, account: account, model: model}
+	w.keepWaiting()
+	return w
+}
+
+func (w *claudeWaitWatch) keepWaiting() bool {
+	w.a.applyHeldAtUsageLimit()
+	w.modelSwitched = w.a.Model() != w.model
+	w.switched = w.modelSwitched || !sameClaudeAccount(w.account, w.a.syncClaudeAccount())
+	w.handedOff = !w.switched && w.a.handingOffLimitWait()
+	return !w.ended()
+}
+
+func (w *claudeWaitWatch) ended() bool { return w.switched || w.handedOff }
+
+// goOnAfterClaudeWait carries a turn on from a wait it sat out: to the session's next daemon, to the platform model
+// switched to, or on with a reminder of why it paused. A nil error continues the turn here.
+func (a *Agent) goOnAfterClaudeWait(w *claudeWaitWatch, handoff waitHandoff, waited string, userMessage **parallelworks.ChatMessage, emit turnEmitter) error {
+	keepPrompt := func() {
+		if a.promptDropped && *userMessage != nil {
+			a.keepClaudePrompt(**userMessage, emit)
+		}
+	}
+	if w.handedOff {
+		// Kept, so the turn the session's next daemon resumes answers it.
+		keepPrompt()
+		return &handoff
+	}
+	if w.modelSwitched && !serverapi.IsClaudeModel(a.Model()) {
+		keepPrompt()
+		a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(switchedModelReminder)})
+		return errSwitchedRuntime
+	}
+	if !a.promptDropped {
+		reminder := waited
+		if w.modelSwitched {
+			reminder = switchedModelReminder
+		} else if w.switched {
+			reminder = switchedAccountReminder
+		}
+		a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(reminder)})
+		*userMessage = nil
+	}
+	return nil
+}
 
 // keepClaudePrompt adds a prompt Claude refused unread to the conversation, so the turn that takes over, or the next one, answers it.
 func (a *Agent) keepClaudePrompt(message parallelworks.ChatMessage, emit turnEmitter) {
@@ -1033,6 +1120,8 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 	requestModel := a.Model()
 	exchangeUsage := claudeExchangeUsage{account: requestAccount}
 	var limit claudecode.RateLimitInfo
+	// The outage Claude Code was retrying through, until a response started.
+	var outage *claudeOutageError
 	err = claudecode.Run(runCtx, cfg, input, func(event claudecode.Event) error {
 		if emit.onProgress != nil {
 			emit.onProgress()
@@ -1061,12 +1150,14 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		default:
 		}
 		if event.APIRetry() {
-			failure := "Claude connection failed"
-			if event.ErrorStatus > 0 {
-				failure = fmt.Sprintf("Claude request failed (HTTP %d)", event.ErrorStatus)
+			outage = nil
+			// A failure after an earlier retry, which Claude Code didn't retry in turn, is the request's own.
+			last := event.Attempt >= cmp.Or(event.MaxRetries, *cfg.MaxRetries)
+			if last && claudeOutageStatus(event.ErrorStatus) {
+				outage = &claudeOutageError{status: event.ErrorStatus}
 			}
 			delay := max(time.Second, (time.Duration(event.RetryDelayMS) * time.Millisecond).Round(time.Second))
-			emit.notice(fmt.Sprintf("\n%s. Retrying in about %s (attempt %d/%d).\n", failure, delay, event.Attempt, cmp.Or(event.MaxRetries, *cfg.MaxRetries)))
+			emit.notice(fmt.Sprintf("\n%s. Retrying in about %s (attempt %d/%d).\n", claudeRequestFailure(event.ErrorStatus), delay, event.Attempt, cmp.Or(event.MaxRetries, *cfg.MaxRetries)))
 		}
 		if event.Type == "system" && event.Subtype == "init" {
 			if event.SessionID != claudeID {
@@ -1109,6 +1200,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		case "stream_event":
 			switch event.Event.Type {
 			case "message_start":
+				outage = nil
 				clear(streamedBlocks)
 				mu.Lock()
 				assistantDone = false
@@ -1276,6 +1368,9 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 	// A window spent while extra usage serves the requests, or one already reset, refused nothing.
 	if err != nil && limit.Status == "rejected" && !limit.IsUsingOverage && limit.ResetsAt > time.Now().Unix() {
 		err = &claudeUsageLimitError{resetsAt: time.Unix(limit.ResetsAt, 0), err: err}
+	} else if _, failed := errors.AsType[*claudecode.ResultError](err); failed && outage != nil && !isContextLengthError(err) {
+		outage.err = err
+		err = outage
 	}
 	unparkReply()
 	sentNow := errors.Is(context.Cause(runCtx), errSentNow) && ctx.Err() == nil

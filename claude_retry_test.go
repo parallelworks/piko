@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/require"
 )
@@ -174,6 +175,225 @@ func TestNativeClaudeAgentRetryPolicy(t *testing.T) {
 				require.Zero(t, output)
 				require.Empty(t, a.snapshotMessages())
 			}
+		})
+	}
+}
+
+func claudeRetried(status int) string {
+	return fmt.Sprintf(`{"type":"system","subtype":"api_retry","attempt":1,"max_retries":1,"retry_delay_ms":1,"error_status":%d}`, status)
+}
+
+// failClaudeOnce makes the next Claude Code run send frames and then fail, and returns its exchange log.
+func failClaudeOnce(t *testing.T, frames ...string) string {
+	t.Helper()
+	t.Setenv("PW_CLAUDE_STREAM_EVENTS", "["+strings.Join(frames, ",")+"]")
+	t.Setenv("PW_CLAUDE_STREAM_ONCE", filepath.Join(t.TempDir(), "retry-once"))
+	t.Setenv("PW_CLAUDE_CONTEXT_ERROR", "API Error: the request failed")
+	t.Setenv("PW_CLAUDE_CONTEXT_ONCE", filepath.Join(t.TempDir(), "error-once"))
+	exchanges := filepath.Join(t.TempDir(), "exchanges.jsonl")
+	t.Setenv("PW_CLAUDE_EXCHANGE_LOG", exchanges)
+	return exchanges
+}
+
+func exchangeLog(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+// stubOutageWait records each outage wait's end and runs during, if set, as the wait starts.
+func stubOutageWait(t *testing.T, during func(n int, keepWaiting func() bool)) *[]time.Time {
+	t.Helper()
+	var waits []time.Time
+	stub := waitForOutage
+	waitForOutage = func(_ context.Context, at time.Time, keepWaiting func() bool) error {
+		waits = append(waits, at)
+		if during != nil {
+			during(len(waits), keepWaiting)
+		}
+		return nil
+	}
+	t.Cleanup(func() { waitForOutage = stub })
+	return &waits
+}
+
+func TestClaudeTurnWaitsOutAnOutage(t *testing.T) {
+	retried := claudeRetried
+	for _, test := range []struct {
+		name       string
+		frames     []string
+		maxRetries int
+		unattended bool
+		// failure is the outage the turn waits out; empty fails the turn.
+		failure string
+	}{
+		{name: "overloaded", frames: []string{retried(529)}, failure: "Claude request failed (HTTP 529)"},
+		{name: "server error", frames: []string{retried(http.StatusInternalServerError)}, failure: "Claude request failed (HTTP 500)"},
+		{name: "dropped connection", frames: []string{retried(0)}, failure: "Claude connection failed"},
+		{name: "authentication retried", frames: []string{retried(http.StatusUnauthorized)}},
+		{name: "retried, then refused", frames: []string{`{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10,"retry_delay_ms":1,"error_status":529}`}},
+		{name: "not retried", frames: nil},
+		{name: "retried request answered", frames: []string{retried(529), `{"type":"stream_event","event":{"type":"message_start","message":{"id":"answered"}}}`}},
+		{name: "caller caps its retries", frames: []string{retried(529)}, maxRetries: 1},
+		{name: "unattended turn", frames: []string{retried(529)}, unattended: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a, _ := claudeCompletionAgent(t)
+			a.maxRetries = test.maxRetries
+			var notices []string
+			a.onNotice = func(text string) { notices = append(notices, text) }
+			progressed := 0
+			a.onStreamProgress = func() { progressed++ }
+			started := time.Now()
+			waits := stubOutageWait(t, func(_ int, keepWaiting func() bool) {
+				before := progressed
+				require.True(t, keepWaiting())
+				require.Equal(t, before+1, progressed, "the wait does not feed a delegated turn's stall watchdog")
+			})
+			exchanges := failClaudeOnce(t, test.frames...)
+
+			_, err := a.RunTurn(withUnattendedTurn(t.Context(), test.unattended), "keep working")
+			runs := len(exchangeLog(t, exchanges))
+			if test.failure == "" {
+				require.ErrorContains(t, err, "API Error: the request failed")
+				require.Empty(t, *waits)
+				require.Equal(t, 1, runs)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, *waits, 1)
+			require.InDelta(t, firstOutageRetryDelay, (*waits)[0].Sub(started), float64(firstOutageRetryDelay)/4)
+			require.Equal(t, 2, runs, "the turn did not run Claude Code again after the wait")
+			require.Contains(t, strings.Join(notices, ""), test.failure+", and Claude Code stopped retrying.\nTrying again in about 1m.")
+			require.Equal(t, 1, promptCount(a, "keep working"), "the refused prompt was lost or repeated")
+		})
+	}
+}
+
+// An outage after Claude answered again is a new one: its first try comes after the shortest wait, and the hours the
+// turn spent working since the last one don't count against how long it waits.
+func TestClaudeOutageAfterARecoveryStartsItsOwnWait(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	var started []time.Time
+	var exchanges string
+	waits := stubOutageWait(t, func(n int, _ func() bool) {
+		started = append(started, time.Now())
+		if n == 1 {
+			exchanges = failClaudeOnce(t, `{"type":"stream_event","event":{"type":"message_start","message":{"id":"recovered"}}}`, claudeRetried(529))
+		}
+	})
+	failClaudeOnce(t, claudeRetried(529))
+
+	_, err := a.RunTurn(t.Context(), "keep working")
+	require.NoError(t, err)
+	require.Len(t, *waits, 2)
+	for i, at := range *waits {
+		require.InDelta(t, firstOutageRetryDelay, at.Sub(started[i]), float64(firstOutageRetryDelay)/4, "wait %d did not start from the shortest delay", i+1)
+	}
+	require.Len(t, exchangeLog(t, exchanges), 2, "the turn did not run Claude Code again after the second wait")
+}
+
+func TestClaudeOutageWaitTakesAModelPickedDuringIt(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	_, finish := a.beginTurn()
+	defer finish()
+	waits := stubOutageWait(t, func(_ int, keepWaiting func() bool) {
+		require.True(t, keepWaiting(), "the wait ended with no switch")
+		require.Equal(t, " (applies now)", a.heldSettingTiming(), "a pick during the outage wait says it waits for the turn")
+		require.True(t, a.changeTurnSettings(serverapi.SessionSettingsPatch{Model: new("claude-code/opus")}), "the pick did not wait on the running turn")
+		require.False(t, keepWaiting(), "picking another model did not end the wait")
+	})
+	exchanges := failClaudeOnce(t, claudeRetried(529))
+
+	_, err := a.RunTurn(t.Context(), "keep working marker")
+	require.NoError(t, err)
+	require.Len(t, *waits, 1)
+	require.Equal(t, "claude-code/opus", a.Model())
+	require.Equal(t, serverapi.SessionSettingsPatch{}, a.heldTurnSettings())
+	require.Len(t, exchangeLog(t, exchanges), 2, "the turn did not go on on the model picked")
+	require.Equal(t, 1, promptCount(a, "keep working marker"), "the switch lost or repeated the prompt")
+	require.False(t, a.outageWaiting.Load(), "the turn still reads as waiting after the wait")
+	require.Equal(t, " (applies after this turn)", a.heldSettingTiming())
+}
+
+// A daemon handing its sessions over ends a turn waiting out an outage with its prompt kept, and the turn the successor
+// starts waits on until the same next try, as an outage rather than a usage limit, then goes on with the task.
+func TestClaudeOutageWaitMovesToTheNextDaemon(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	usageWaits := stubUsageLimitWait(t)
+	waits := stubOutageWait(t, func(n int, keepWaiting func() bool) {
+		if n > 1 {
+			return
+		}
+		require.True(t, a.outageWaiting.Load(), "the daemon cannot tell the main turn waits out an outage")
+		require.True(t, keepWaiting(), "the wait ended with no handoff")
+		a.limitWaitHandoff.Store(true)
+		require.False(t, keepWaiting(), "the handoff did not end the wait")
+	})
+	exchanges := failClaudeOnce(t, claudeRetried(529))
+
+	end := terminalEvent(a.runTurnStreaming(t.Context(), "keep working marker", nil, nil))
+	require.Equal(t, "done", end.Type, "the handed-over turn ended with %q", end.Content)
+	handedOff := a.handedOffWait.Load()
+	require.NotNil(t, handedOff, "the turn did not say when its wait resumes")
+	require.True(t, handedOff.outage, "the outage wait was handed over as a usage limit")
+	require.True(t, handedOff.resumeAt.Equal((*waits)[0]), "handed over a wait until %v, want %v", handedOff.resumeAt, (*waits)[0])
+	require.Len(t, exchangeLog(t, exchanges), 1)
+	_, saved, _, err := LoadSession(a.sessionId)
+	require.NoError(t, err)
+	require.Equal(t, 1, promptCountIn(saved, "keep working marker"), "the handoff did not save the prompt for the next daemon")
+
+	a.limitWaitHandoff.Store(false)
+	end = terminalEvent(a.runTurnStreaming(withResumedLimitWait(t.Context(), handedOff.resumeAt, true), "", nil, nil))
+	require.Equal(t, "done", end.Type, "the resumed turn ended with %q", end.Content)
+	require.Len(t, *waits, 2)
+	require.True(t, (*waits)[1].Equal(handedOff.resumeAt), "the resumed turn waited until %v, want %v", (*waits)[1], handedOff.resumeAt)
+	require.Empty(t, usageWaits.at, "the resumed outage waited as a usage limit")
+	lines := exchangeLog(t, exchanges)
+	require.Len(t, lines, 2, "the resumed turn did not go on after the wait")
+	require.Contains(t, lines[1], "PW waited for Claude's API to recover")
+	require.Equal(t, 1, promptCount(a, "keep working marker"), "the move lost or repeated the prompt")
+	require.Nil(t, a.handedOffWait.Load(), "a turn that finished left a wait to hand over")
+}
+
+// Through the installed Claude Code, a request it gave up on after retrying an overload waits, and one it retried after
+// an overload and then had refused for another reason fails at once.
+func TestNativeClaudeOutageWait(t *testing.T) {
+	for _, refused := range []bool{false, true} {
+		t.Run(map[bool]string{false: "overloaded throughout", true: "overloaded, then refused"}[refused], func(t *testing.T) {
+			var requests atomic.Int32
+			a := nativeClaudeAgent(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/messages" {
+					_, _ = fmt.Fprint(w, `{"input_tokens":10}`)
+					return
+				}
+				status, kind := 529, "overloaded_error"
+				if n := requests.Add(1); refused && n > 1 {
+					status, kind = http.StatusBadRequest, "invalid_request_error"
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = fmt.Fprintf(w, `{"type":"error","error":{"type":%q,"message":"synthetic failure"}}`, kind)
+			})
+			// Claude Code backs off from a 529 on its own schedule, whatever Retry-After says, so using up its retries takes about three minutes.
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+			defer cancel()
+			var notices []string
+			a.onNotice = func(text string) { notices = append(notices, text) }
+			waits := stubOutageWait(t, func(int, func() bool) { cancel() })
+
+			_, err := a.RunTurn(ctx, "inspect")
+			t.Logf("%d requests, ended with %v:%s", requests.Load(), err, strings.Join(notices, ""))
+			require.Error(t, err)
+			if refused {
+				require.Empty(t, *waits, "a refusal after an overload was waited out as an outage")
+				require.ErrorContains(t, err, "API Error: 400")
+				return
+			}
+			require.Len(t, *waits, 1, "the overload was not waited out")
+			require.Greater(t, requests.Load(), int32(1), "Claude Code did not retry the overload")
+			require.Contains(t, strings.Join(notices, ""), "Claude request failed (HTTP 529), and Claude Code stopped retrying.")
 		})
 	}
 }

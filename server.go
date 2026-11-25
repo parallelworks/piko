@@ -218,7 +218,7 @@ type unloadedSession struct {
 	selfWake *selfPacedWake
 	// addDirs holds what /add-dir opened, which no transcript records.
 	addDirs []string
-	// limitWait is the usage-limit wait the main turn handed over, which adoption resumes.
+	// limitWait is the usage-limit or outage wait the main turn handed over, which adoption resumes.
 	limitWait *handedOffLimitWait
 	// sessionEnded records that SessionEnd fired at unload (a panic drop, not an
 	// idle eviction), so re-adoption runs SessionStart again instead of
@@ -1542,8 +1542,9 @@ type turnPrompt struct {
 	// label names a prompt expanded before its turn, carried with it so no other queued turn takes it.
 	label      turnLabel
 	unattended bool
-	// resumeLimitAt starts a promptless turn by waiting out a usage limit until then, for a wait another daemon handed over.
+	// resumeLimitAt starts a promptless turn by waiting out a usage limit, or an outage when resumeOutage is set, until then, for a wait another daemon handed over.
 	resumeLimitAt time.Time
+	resumeOutage  bool
 }
 
 func newTurnId() string {
@@ -2157,7 +2158,7 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 		ls.emit(ev)
 	}
 	text, records := ls.agent.expandTurnPastes(p.value(ctx), pastes)
-	ch := ls.beginTurnStream(withScheduledTurn(withResumedLimitWait(withUnattendedTurn(withTurnLabel(ctx, p.label), p.unattended), p.resumeLimitAt), p.scheduleID, p.label.text), text, records, p.images)
+	ch := ls.beginTurnStream(withScheduledTurn(withResumedLimitWait(withUnattendedTurn(withTurnLabel(ctx, p.label), p.unattended), p.resumeLimitAt, p.resumeOutage), p.scheduleID, p.label.text), text, records, p.images)
 	if ch == nil {
 		settle()
 		// A goal turn cancelled before the agent ran still owes its loop the
@@ -3532,27 +3533,29 @@ func (ls *liveSession) unloadRecord() unloadedSession {
 	if ls.schedules != nil {
 		_, record.selfWake = ls.schedules.list()
 	}
-	if at := ls.agent.handedOffWait.Load(); at != nil {
+	if wait := ls.agent.handedOffWait.Load(); wait != nil {
 		ls.mu.Lock()
-		record.limitWait = &handedOffLimitWait{ResumeAt: *at, Remote: ls.lastRemote}
+		record.limitWait = &handedOffLimitWait{ResumeAt: wait.resumeAt, Outage: wait.outage, Remote: ls.lastRemote}
 		ls.mu.Unlock()
 	}
 	return record
 }
 
-// handedOffLimitWait is a usage-limit wait the main turn ended so its daemon could hand the session over.
+// handedOffLimitWait is a usage-limit or outage wait the main turn ended so its daemon could hand the session over.
 type handedOffLimitWait struct {
 	ResumeAt time.Time `json:"resumeAt"`
+	// Outage marks a wait for the provider to recover rather than for a usage limit to reset.
+	Outage bool `json:"outage,omitempty"`
 	// Remote is the origin of the turn that waited, whose ceiling the turn resuming it keeps.
 	Remote bool `json:"remote,omitempty"`
 }
 
-// resumeLimitWait starts the turn that waits on until the limit resets and then goes on with the task, unless the session is already busy.
+// resumeLimitWait starts the turn that waits on until the limit resets, or the outage's next try, and then goes on with the task, unless the session is already busy.
 func (ls *liveSession) resumeLimitWait(wait handedOffLimitWait) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 	if !ls.closed {
-		ls.startIfIdleLocked(turnPrompt{remote: wait.Remote, turnId: newTurnId(), resumeLimitAt: wait.ResumeAt})
+		ls.startIfIdleLocked(turnPrompt{remote: wait.Remote, turnId: newTurnId(), resumeLimitAt: wait.ResumeAt, resumeOutage: wait.Outage})
 	}
 }
 
@@ -3562,14 +3565,14 @@ func (ls *liveSession) keepLimitWait() {
 		return
 	}
 	ls.agent.limitWaitHandoff.Store(false)
-	at := ls.agent.handedOffWait.Swap(nil)
-	if at == nil {
+	wait := ls.agent.handedOffWait.Swap(nil)
+	if wait == nil {
 		return
 	}
 	ls.mu.Lock()
 	remote := ls.lastRemote
 	ls.mu.Unlock()
-	ls.resumeLimitWait(handedOffLimitWait{ResumeAt: *at, Remote: remote})
+	ls.resumeLimitWait(handedOffLimitWait{ResumeAt: wait.resumeAt, Outage: wait.outage, Remote: remote})
 }
 
 // teardown releases everything the session holds; the caller has already won

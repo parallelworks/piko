@@ -342,14 +342,15 @@ func (ls *liveSession) handoffMovable() bool {
 	return !ls.agent.busy() && ls.agent.shellTasks.Running() == 0 && !ls.agent.GoalStatus().Active
 }
 
-// handOffLimitWait ends the main turn's usage-limit wait when that wait is all the session is doing, so the
-// session can move and its successor waits on; anything else at work keeps it here until it settles.
+// handOffLimitWait ends the main turn's usage-limit or outage wait when that wait is all the session is doing, so
+// the session can move and its successor waits on; anything else at work keeps it here until it settles.
 func (ls *liveSession) handOffLimitWait() {
 	if ls.agent.GoalStatus().Active || !ls.agent.onlyMainTurn() {
 		return
 	}
+	outage := ls.agent.outageWaiting.Load()
 	ls.mu.Lock()
-	waiting := ls.turnActive && ls.waitingForUsageLimit && ls.quietBesidesTurnLocked()
+	waiting := ls.turnActive && (ls.waitingForUsageLimit || outage) && ls.quietBesidesTurnLocked()
 	ls.mu.Unlock()
 	if waiting {
 		ls.agent.limitWaitHandoff.Store(true)
@@ -463,7 +464,7 @@ type handedOverSession struct {
 	TerminalEnv   map[string]string `json:"terminalEnv,omitempty"`
 	SelfWake      *selfPacedWake    `json:"selfWake,omitempty"`
 	AddDirs       []string          `json:"addDirs,omitempty"`
-	// LimitWait is the usage-limit wait the main turn ended to move, which the successor resumes.
+	// LimitWait is the usage-limit or outage wait the main turn ended to move, which the successor resumes.
 	LimitWait *handedOffLimitWait `json:"limitWait,omitempty"`
 }
 

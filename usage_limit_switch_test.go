@@ -123,7 +123,7 @@ func TestUsageLimitModelSwitchHandsAPlatformTurnToClaude(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	require.Len(t, lines, 1, "Claude did not take the turn over")
 	require.Contains(t, lines[0], "keep working marker")
-	require.Contains(t, lines[0], "PW switched models after a usage limit")
+	require.Contains(t, lines[0], switchedModelReminder)
 }
 
 func TestUsageLimitModelSwitchHandsAClaudeTurnToThePlatform(t *testing.T) {
@@ -140,5 +140,5 @@ func TestUsageLimitModelSwitchHandsAClaudeTurnToThePlatform(t *testing.T) {
 	require.Equal(t, []string{"me:openai/other"}, requested())
 	require.Equal(t, "me:openai/other", a.Model())
 	require.Equal(t, 1, promptCount(a, "keep working marker"), "the handoff lost or repeated the prompt")
-	require.Equal(t, 1, promptCount(a, "PW switched models after a usage limit"))
+	require.Equal(t, 1, promptCount(a, switchedModelReminder))
 }

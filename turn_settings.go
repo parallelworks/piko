@@ -86,7 +86,7 @@ func takeHeldSettings(mu *sync.Mutex, held **serverapi.SessionSettingsPatch) (*s
 }
 
 // applyHeldAtUsageLimit applies everything held for the turn's end, since a
-// turn waiting out a usage limit has no request in flight. A subagent's model
+// turn waiting out a usage limit or an outage has no request in flight. A subagent's model
 // is its own, so it takes only the Claude account it shares with its root.
 func (a *Agent) applyHeldAtUsageLimit() {
 	if a.parentRoot != nil {
@@ -122,16 +122,19 @@ func (ls *liveSession) waitingAtUsageLimit() bool {
 	return waiting
 }
 
-// waitingAtUsageLimit reports the running turn waits out a usage limit, which applies what is held at once.
-func (a *Agent) waitingAtUsageLimit() bool {
+// waitingToRetry reports the running turn waits out a usage limit or an outage, which applies what is held at once.
+func (a *Agent) waitingToRetry() bool {
+	if a.outageWaiting.Load() {
+		return true
+	}
 	hold, ok := a.turnHold.(interface{ waitingAtUsageLimit() bool })
 	return ok && hold.waitingAtUsageLimit()
 }
 
 // heldSettingTiming says when a setting held for the running turn takes effect:
-// at once while that turn waits at a usage limit, since the wait applies what is held.
+// at once while that turn waits at a usage limit or out an outage, since the wait applies what is held.
 func (a *Agent) heldSettingTiming() string {
-	if a.waitingAtUsageLimit() {
+	if a.waitingToRetry() {
 		return " (applies now)"
 	}
 	return " (applies after this turn)"
@@ -142,7 +145,7 @@ func (a *Agent) turnSettingNotice(msg string, held bool, picked, running string)
 	switch {
 	case !held, picked == running:
 		return msg
-	case a.waitingAtUsageLimit():
+	case a.waitingToRetry():
 		return msg + " (applies now)"
 	}
 	return msg + " (applies to the next turn)"
