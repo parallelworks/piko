@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/internal/paths"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -60,6 +61,7 @@ func stubGlab(t *testing.T, defaultHost, api string) (callsPath string) {
 	for _, name := range append([]string{"GITLAB_HOST"}, glabDefaultHostEnv...) {
 		t.Setenv(name, "")
 	}
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	callsPath = filepath.Join(t.TempDir(), "calls")
 	stubCLI(t, "glab", `echo "$* host=$GITLAB_HOST token=$GITLAB_TOKEN" >> `+callsPath+`
 if [ "$1" = config ]; then `+defaultHost+`; exit; fi
@@ -224,13 +226,18 @@ if [ -f "$dir/glab-cli/config.yml" ]; then echo "$1 read $dir" >> ` + seen + `; 
 			require.True(t, empty, got[0])
 			assert.Equal(t, []string{"config in " + dir + ":", "api in " + dir + ":", "api in " + dir + ":"}, got, "one empty directory for the lookup")
 			assert.NoDirExists(t, dir)
+			state, err := paths.StatePath("code-glab")
+			require.NoError(t, err)
+			assert.True(t, underRoot(canonicalizeAncestor(dir), canonicalizeAncestor(state)), "%s isn't in pw's state, out of a sandboxed command's reach", dir)
 		})
 	}
 }
 
 func TestGlabMergeRequestStateWithoutADirectoryRunsNothing(t *testing.T) {
 	calls := stubGlab(t, "exit 1", glabOpened)
-	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "gone"))
+	file := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(file, "state"))
 	assert.Empty(t, cliPullRequestState(t.Context(), openMR))
 	assert.Empty(t, glabCalls(t, calls))
 }

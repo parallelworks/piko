@@ -504,8 +504,12 @@ func runSharedTools(ctx context.Context, env map[string]string, hooks *hookRunne
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	defer transport.CloseIdleConnections()
+	token, err := os.ReadFile(env["PW_CODE_CLAUDE_HOOK_TOKEN_FILE"])
+	if err != nil {
+		return false, err
+	}
 	client := &http.Client{Transport: roundTripperFunc(func(request *http.Request) (*http.Response, error) {
-		request.Header.Set("Authorization", "Bearer "+env["PW_CODE_CLAUDE_HOOK_TOKEN"])
+		request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
 		return transport.RoundTrip(request)
 	})}
 	server := strings.TrimSuffix(env["PW_CODE_CLAUDE_HOOK_URL"], "/hook")

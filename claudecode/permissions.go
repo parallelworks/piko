@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -424,9 +425,21 @@ func (h *permissionHost) close() {
 	h.deferred.Wait()
 }
 
+// hookToken is the token the session's host takes, from its file or, for a Claude Code an older pw started, the environment.
+func hookToken() string {
+	if path := env.ClaudeHookTokenFile(); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(string(data))
+	}
+	return env.ClaudeHookToken()
+}
+
 // ForwardHook fails with exit code 2 at its caller so a lost host blocks the tool.
 func ForwardHook(ctx context.Context, input io.Reader, output io.Writer) error {
-	endpoint, token := env.ClaudeHookURL(), env.ClaudeHookToken()
+	endpoint, token := env.ClaudeHookURL(), hookToken()
 	if endpoint == "" || token == "" {
 		return errors.New("Claude permission host is unavailable")
 	}

@@ -33,7 +33,7 @@ func runCompletion(ctx context.Context, cfg Config, prompt string, emit func(Eve
 		args = append(args, "--effort", cfg.Effort)
 	}
 	if cfg.SystemPrompt != "" {
-		dir, err := os.MkdirTemp("", "pw-claude-completion-")
+		dir, err := privateDir("completion-")
 		if err != nil {
 			return err
 		}

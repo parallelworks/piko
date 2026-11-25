@@ -19,8 +19,14 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
+	"github.com/parallelworks/core/internal/paths"
 	"golang.org/x/sync/singleflight"
 )
+
+// privateDir is a new folder for a Claude Code process's own files, such as the settings naming its hooks and the token reaching pw's server, under pw's state directory: a sandboxed command can write the temp folder, and on macOS read it.
+func privateDir(prefix string) (string, error) {
+	return paths.MkdirStateTemp("code-claude", prefix)
+}
 
 type Decision struct {
 	Behavior       string          `json:"behavior"`
@@ -529,7 +535,7 @@ func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error
 		return err
 	}
 	defer host.close()
-	dir, err := os.MkdirTemp("", "pw-claude-")
+	dir, err := privateDir("session-")
 	if err != nil {
 		return err
 	}
@@ -552,6 +558,11 @@ func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error
 	}
 	mcpPath := filepath.Join(dir, "mcp.json")
 	if err := os.WriteFile(mcpPath, mcpConfig, 0600); err != nil {
+		return err
+	}
+	// The hook forwarder reads the token from a file in pw's state, not the environment, which on macOS any process of the user's, a sandboxed one included, reads through sysctl; it opens the session's MCP tools.
+	tokenPath := filepath.Join(dir, "hook-token")
+	if err := os.WriteFile(tokenPath, []byte(host.token), 0600); err != nil {
 		return err
 	}
 	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages", "--setting-sources", "", "--settings", settingsPath,
@@ -593,7 +604,7 @@ func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error
 	for _, dir := range cfg.AddDirs {
 		args = append(args, "--add-dir", dir)
 	}
-	cfg.Env = bypassProxy(append(environment(cfg), "PW_CODE_CLAUDE_HOOK_URL="+endpoint, "PW_CODE_CLAUDE_HOOK_TOKEN="+host.token, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "ENABLE_TOOL_SEARCH=false", "MCP_TOOL_TIMEOUT="+strconv.Itoa(toolCallTimeoutMs)), "127.0.0.1")
+	cfg.Env = bypassProxy(append(environment(cfg), "PW_CODE_CLAUDE_HOOK_URL="+endpoint, "PW_CODE_CLAUDE_HOOK_TOKEN_FILE="+tokenPath, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "ENABLE_TOOL_SEARCH=false", "MCP_TOOL_TIMEOUT="+strconv.Itoa(toolCallTimeoutMs)), "127.0.0.1")
 	err = streamCLI(host.ctx, cfg, args, stdin, live, func(event Event) error {
 		if event.Type == "system" && event.Subtype == "init" {
 			if !host.ready.Load() {

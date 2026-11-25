@@ -24,7 +24,7 @@ func metadataRequest(ctx context.Context, cfg Config, query map[string]any) (jso
 	if err := CheckSubscription(ctx, cfg); err != nil {
 		return nil, err
 	}
-	workspace, err := os.MkdirTemp("", "pw-claude-metadata-")
+	workspace, err := privateDir("metadata-")
 	if err != nil {
 		return nil, err
 	}

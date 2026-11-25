@@ -58,9 +58,17 @@ func TestMain(m *testing.M) {
 		serveWhere()
 	}
 	testrace.NoExitSleep()
+	// No test writes the developer's own pw state, such as an isolated subagent's worktree; setTestHome moves it again per test.
+	state, err := os.MkdirTemp("", "pw-code-test-state-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	_ = os.Setenv("XDG_STATE_HOME", state) //nolint:forbidigo // TestMain has no t; set once before any test runs, so every order sees it, and t.Setenv restores to it
 	removeFakeClaude := prepareFakeClaude()
 	code := m.Run()
 	removeFakeClaude()
+	_ = os.RemoveAll(state)
 	os.Exit(code)
 }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/internal/owngit"
+	"github.com/parallelworks/core/internal/paths"
 )
 
 // subagentWorktree is a temporary git worktree an isolated child runs in.
@@ -31,14 +32,17 @@ type subagentWorktree struct {
 // rather than a real checkout, so both removal and revival key on it.
 const subagentWorktreeTempPrefix = "pw-subagent-"
 
+// subagentWorktreesDir is the folder in pw's state holding them.
+const subagentWorktreesDir = "code-subagents"
+
 // isSubagentWorktreePath reports whether dir sits inside a throwaway worktree
-// addSubagentWorktree produced: <tmpdir>/pw-subagent-*/wt (or a subpath of it,
+// addSubagentWorktree produced: <state>/code-subagents/pw-subagent-*/wt (or a subpath of it,
 // when the child runs in a repo subdirectory).
 func isSubagentWorktreePath(dir string) bool {
 	return subagentWorktreeRoot(dir) != ""
 }
 
-// subagentWorktreeRoot returns the worktree checkout root (<tmpdir>/pw-subagent-*/wt)
+// subagentWorktreeRoot returns the worktree checkout root (<state>/code-subagents/pw-subagent-*/wt)
 // containing dir, or "" when dir is not inside one of our temp worktrees. It
 // walks up so a child workspace nested below the checkout root still resolves,
 // and requires the exact <pw-subagent-*>/wt layout addSubagentWorktree produces
@@ -95,7 +99,8 @@ func addSubagentWorktree(ctx context.Context, workspace, baseRef string) (subage
 	if err != nil {
 		return subagentWorktree{}, fmt.Errorf("not a git repository (or no commits): %s", workspace)
 	}
-	parent, err := os.MkdirTemp("", "pw-subagent-*")
+	// In pw's state, not the temp folder, where a sandboxed command could rewrite the worktree's .git to point git at hooks it wrote.
+	parent, err := paths.MkdirStateTemp(subagentWorktreesDir, subagentWorktreeTempPrefix+"*")
 	if err != nil {
 		return subagentWorktree{}, err
 	}

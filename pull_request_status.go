@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/internal/paths"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -202,7 +203,8 @@ func (l *glabLookup) isDefaultHost(target string) bool {
 
 // glabMergeRequestState reads GitLab's API through glab, since only a recent glab takes a merge request's URL.
 func glabMergeRequestState(ctx context.Context, ref serverapi.PullRequestRef) string {
-	dir, err := os.MkdirTemp("", "pw-glab-")
+	// Not in the temp folder, where a sandboxed command could plant the .git/glab-cli/config.yml glab reads here.
+	dir, err := paths.MkdirStateTemp("code-glab", "")
 	if err != nil {
 		return ""
 	}

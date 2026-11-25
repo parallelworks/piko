@@ -190,6 +190,10 @@ func TestClaudeSubprocess(t *testing.T) {
 		os.Exit(14)
 	}
 	if scenario != "no-hook" && !completion {
+		// macOS shows a process's environment to any other of the user's, a sandboxed one included, and the token opens the session's tools.
+		if _, set := os.LookupEnv("PW_CODE_CLAUDE_HOOK_TOKEN"); set {
+			os.Exit(32)
+		}
 		if err := ForwardHook(t.Context(), strings.NewReader(`{"hook_event_name":"SessionStart"}`), io.Discard); err != nil {
 			os.Exit(15)
 		}
@@ -529,6 +533,26 @@ func TestPermissionHook(t *testing.T) {
 	t.Setenv("PW_CODE_CLAUDE_HOOK_TOKEN", "wrong")
 	if err := ForwardHook(t.Context(), strings.NewReader(`{}`), io.Discard); err == nil {
 		t.Fatal("accepted wrong token")
+	}
+	// The token's file, which pw passes now, wins over a variable an older pw passed.
+	tokenFile := filepath.Join(t.TempDir(), "hook-token")
+	if err := os.WriteFile(tokenFile, []byte(host.token), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PW_CODE_CLAUDE_HOOK_TOKEN_FILE", tokenFile)
+	if err := ForwardHook(t.Context(), strings.NewReader(`{"hook_event_name":"SessionStart"}`), io.Discard); err != nil {
+		t.Fatalf("the token's file: %v", err)
+	}
+	if err := os.WriteFile(tokenFile, []byte("wrong"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ForwardHook(t.Context(), strings.NewReader(`{}`), io.Discard); err == nil {
+		t.Fatal("accepted a wrong token from its file")
+	}
+	t.Setenv("PW_CODE_CLAUDE_HOOK_TOKEN", host.token)
+	t.Setenv("PW_CODE_CLAUDE_HOOK_TOKEN_FILE", filepath.Join(t.TempDir(), "missing"))
+	if err := ForwardHook(t.Context(), strings.NewReader(`{}`), io.Discard); err == nil {
+		t.Fatal("a missing token file fell back to the environment")
 	}
 	host.close()
 	if err := ForwardHook(t.Context(), strings.NewReader(`{}`), io.Discard); err == nil {

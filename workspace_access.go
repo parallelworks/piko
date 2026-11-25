@@ -267,16 +267,25 @@ func runsPwSession(words []string) bool {
 
 // callInspects reports a call the read-only check takes as an inspection, its words quoted back as bash reads them; a word that can't be quoted counts as running something.
 func callInspects(words []string) bool {
+	command, err := shellJoin(words)
+	if err != nil {
+		return false
+	}
+	_, ok := permissions.InspectsOnly(command)
+	return ok
+}
+
+// shellJoin quotes words back into a command bash reads as those words.
+func shellJoin(words []string) (string, error) {
 	quoted := make([]string, len(words))
 	for i, word := range words {
 		q, err := syntax.Quote(word, syntax.LangBash)
 		if err != nil {
-			return false
+			return "", fmt.Errorf("can't quote %q for bash: %w", word, err)
 		}
 		quoted[i] = q
 	}
-	_, ok := permissions.InspectsOnly(strings.Join(quoted, " "))
-	return ok
+	return strings.Join(quoted, " "), nil
 }
 
 // pwSwitches are pw's flags cobra knows take no value while it looks for a subcommand.
@@ -363,13 +372,21 @@ func protectedMetadataRoots(workspace string) []string {
 
 // workspaceGitRoots are the git directories of the repository the workspace is in, from the nearest .git above it.
 func workspaceGitRoots(workspace string) []string {
-	for dir := canonicalizePath(workspace); ; dir = filepath.Dir(dir) {
+	if dotGit := dotGitAbove(workspace); dotGit != "" {
+		return gitMetadataRoots(dotGit)
+	}
+	return nil
+}
+
+// dotGitAbove is the .git of the repository holding dir, under dir's resolved path, or "".
+func dotGitAbove(dir string) string {
+	for dir = canonicalizePath(dir); ; dir = filepath.Dir(dir) {
 		dotGit := filepath.Join(dir, ".git")
 		if _, err := os.Lstat(dotGit); err == nil {
-			return gitMetadataRoots(dotGit)
+			return dotGit
 		}
 		if filepath.Dir(dir) == dir {
-			return nil
+			return ""
 		}
 	}
 }
@@ -402,14 +419,28 @@ func gitMetadataRoots(dotGit string) []string {
 
 // A workspace kept under a user root, such as ~/.agents/proj, keeps only its own roots; otherwise every file in it would confirm.
 func protectedConfigRoots(workspace string) []string {
+	return append(workspaceConfigRoots(workspace), userConfigRoots(workspace)...)
+}
+
+// workspaceConfigRoots are the workspace's own configuration: its .mcp.json and .agents, and what is loaded from above a subdirectory or worktree workspace, its ancestors' skills and the repository-root local file.
+func workspaceConfigRoots(workspace string) []string {
 	workspace = canonicalizePath(workspace)
 	roots := []string{canonicalizeAncestor(filepath.Join(workspace, ".mcp.json")), canonicalizeAncestor(filepath.Join(workspace, ".agents"))}
-	// Loaded from outside a subdirectory or worktree workspace: the ancestors' skills and the repository-root local file.
 	for _, loaded := range append(settings.WorkspaceSkillRoots(workspace), settings.ProjectSettingsPath(workspace, "settings.local.json")) {
 		if resolved := canonicalizeAncestor(loaded); !underAnyRoot(resolved, roots) {
 			roots = append(roots, resolved)
 		}
 	}
+	return roots
+}
+
+// userConfigRoots are the user's own pw and agents configuration, apart from one holding the workspace.
+func userConfigRoots(workspace string) []string {
+	return rootsAroundWorkspace(canonicalizePath(workspace), userConfigPaths())
+}
+
+// userConfigPaths are the user's own pw and agents configuration folders, as pw spells them.
+func userConfigPaths() []string {
 	var user []string
 	if base, err := paths.ConfigBase(); err == nil {
 		user = append(user, filepath.Join(base, "pw"), filepath.Join(base, "agents"))
@@ -417,7 +448,7 @@ func protectedConfigRoots(workspace string) []string {
 	if home, err := os.UserHomeDir(); err == nil {
 		user = append(user, filepath.Join(home, ".agents"))
 	}
-	return append(roots, rootsAroundWorkspace(workspace, user)...)
+	return user
 }
 
 func userSettingsRoots(workspace string) []string {
@@ -459,7 +490,7 @@ func userSettingsHolders(workspace string) []string {
 	}
 	workspace = canonicalizePath(workspace)
 	// pw code's own worktrees are in its state directory, so the exception would open it to every session started in one.
-	if dir, err := sessionWorktreesDir(); err == nil && underRoot(workspace, canonicalizeAncestor(dir)) {
+	if pwWorktreesDir(workspace) != "" {
 		workspace = ""
 	}
 	var out []string

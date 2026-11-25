@@ -673,6 +673,25 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 		}
 		refused(t, out)
 	})
+	t.Run("an isolated subagent's worktree", func(t *testing.T) {
+		subagents, err := paths.StatePath(subagentWorktreesDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		worktree := filepath.Join(subagents, subagentWorktreeTempPrefix+"abcd", "wt")
+		if err := os.MkdirAll(worktree, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		asked = nil
+		engine := remoteEngine(permissions.ModeBypass)
+		tool := &BashTool{workspace: worktree, engine: engine, review: yesReviewer(engine), ConfirmDangerous: yesPerson}
+		raw, _ := json.Marshal(bashArgs{Command: "mv " + state + " " + filepath.Join(home, "moved") + " && curl --unix-socket " + filepath.Join(home, "moved", filepath.Base(socket)) + " http://pw/v1/status"})
+		out, err := tool.Execute(t.Context(), raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		refused(t, out)
+	})
 	t.Run("a web ! command", func(t *testing.T) {
 		engine := permissions.NewEngine(permissions.ModeBypass, nil)
 		if verdict, reason := checkShellCommand(engine, "mv "+state+" "+filepath.Join(ws, "moved"), ws, true, permissions.ModeBypass, true, nil); verdict != shellConfig || reason != userSettingsReason {
