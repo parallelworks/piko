@@ -146,7 +146,7 @@ version`).
 
 **2. The user's own platform is truth for deployment-specific detail.** Fetch
 `<platform-host>/workflow.schema.json` for the workflow YAML grammar that host
-enforces, and `<platform-host>/api/openapi.json` for the REST surface it
+enforces, and `<platform-host>/openapi.json` for the REST surface it
 actually exposes. Get the host from `pw auth identify-platform`.
 
 **3. Web docs cover what has no local equivalent**: product concepts, workflow
@@ -170,7 +170,7 @@ the whole document.
 | `pw` commands, flags, arguments, output formats | `pw <group> <cmd> --help`. Never the web. |
 | A run, cluster, instance, bucket, session, worker, or user of the user's | The `pw` command for that group, with `-o json`; `pw api` when no verb exists |
 | Workflow YAML fields this platform accepts | `<platform-host>/workflow.schema.json` |
-| REST endpoints this platform exposes | `<platform-host>/api/openapi.json` |
+| REST endpoints this platform exposes | `<platform-host>/openapi.json` |
 | What ACTIVATE is, platform tour | `/docs/about-activate.md`, `/docs/navigating-activate.md`. Extract: the concept and its vocabulary. |
 | Choosing between cloud, managed, and existing clusters | `/docs/compute.md`. Extract: which resource type fits and what ACTIVATE manages for each. |
 | Creating and configuring cloud clusters | `/docs/compute/creating-clusters.md`, `/docs/compute/configuring-cloud-clusters.md`. Extract: required fields, defaults, and their meaning. |
