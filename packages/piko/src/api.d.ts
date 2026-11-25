@@ -1479,15 +1479,15 @@ export interface components {
             home?: string;
             /** @description Hostname the daemon reported, when it answered. */
             hostname?: string;
-            /** @description Hex ObjectID of the cluster, pool, or instance document; for a local computer, the id its pw code daemon registered; workspace for the caller's own workspace. */
+            /** @description Hex ObjectID of the cluster, pool, instance or session sandbox document; for a local computer, the id its pw code daemon registered; workspace for the caller's own workspace. */
             id: string;
             /** @description The icon uploaded for the resource. */
             imageUrl?: string;
             /**
-             * @description local is a computer whose pw code daemon connected itself; workspace is the caller's own workspace, which is always listed; the others are resources reached through their pw agent.
+             * @description local is a computer whose pw code daemon connected itself; workspace is the caller's own workspace, which is always listed; pod is a session sandbox on a Kubernetes cluster, reached through the cluster's API server; the others are resources reached through their pw agent.
              * @enum {string}
              */
-            kind: "cloud" | "existing" | "instance" | "local" | "workspace";
+            kind: "cloud" | "existing" | "instance" | "local" | "pod" | "workspace";
             name: string;
             /** @description Operating system as Go names it (darwin, linux, windows): the one the machine's pw code daemon reported when it answered, else the one an existing cluster's agent reported. */
             os?: string;
@@ -1506,12 +1506,17 @@ export interface components {
             /** @enum {string} */
             remoteMaxPermissionMode?: "" | "read-only" | "accept-edits" | "auto" | "bypass-permissions" | "plan";
             remoteStart?: boolean;
+            /** @description Where a session sandbox runs; set only for kind pod. */
+            sandbox?: components["schemas"]["AgentSandbox"];
             /** @description Scheduler of an existing cluster. */
             schedulerType?: string;
             /** @description The daemon stores which of the reader's groups a session is in. */
             sessionGroups?: boolean;
-            /** @enum {string} */
-            status: "connected" | "no_daemon" | "no_agent" | "unreachable" | "unsupported_agent" | "starting";
+            /**
+             * @description starting, stopped and failed are a session sandbox's, which then lists the sessions it had when it last stopped.
+             * @enum {string}
+             */
+            status: "connected" | "no_daemon" | "no_agent" | "unreachable" | "unsupported_agent" | "starting" | "stopped" | "failed";
             /** @description Session store the pw code daemon reported, when it answered. Machines with the same store list the same sessions, which are listed once. */
             storeId?: string;
         };
@@ -1577,6 +1582,26 @@ export interface components {
         AgentRenameBody: {
             /** @description What to call the session in the list. */
             name: string;
+        };
+        AgentSandbox: {
+            /** @description Name of the Kubernetes cluster. */
+            cluster: string;
+            /**
+             * Format: date-time
+             * @description When a stopped sandbox, its volume and its sessions are deleted, unless it starts again first.
+             */
+            deleteAt?: string;
+            /** @description Why the sandbox failed to start, when its state is failed, or why its first session couldn't be created, when it runs. */
+            error?: string;
+            namespace: string;
+            /** @description The session the sandbox started with, once its daemon created it. */
+            sessionId?: string;
+            /** @description The namespace's size the sandbox runs at. */
+            size: string;
+            /** @enum {string} */
+            state: "starting" | "running" | "stopped" | "failed";
+            /** Format: date-time */
+            stoppedAt?: string;
         };
         AgentSession: {
             allocation?: string;
