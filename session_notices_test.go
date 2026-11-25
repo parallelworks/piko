@@ -3,9 +3,11 @@ package code
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,11 +22,12 @@ func noticeTurnAgent(t *testing.T, respond func(w http.ResponseWriter, r *http.R
 	t.Helper()
 	setTestHome(t)
 	withoutRetryDelay(t)
-	requests := 0
+	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
+		// Until the body is read, r.Context() can't see the client hang up, and srv.Close waits on the handler.
+		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "text/event-stream")
-		if requests == 1 {
+		if requests.Add(1) == 1 {
 			_, _ = fmt.Fprint(w, upstreamServerErrorSSE)
 			return
 		}
@@ -80,7 +83,13 @@ func TestTurnNoticeFilesUnderThePromptItCameAfter(t *testing.T) {
 
 // A prompt handed back takes the turn's notices with it, but not a session's line raised meanwhile.
 func TestTurnNoticeLeavesWithAPromptHandedBack(t *testing.T) {
-	a := noticeTurnAgent(t, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	a := noticeTurnAgent(t, func(_ http.ResponseWriter, r *http.Request) {
+		// t.Context ends before the cleanups run, so a request still open then can't hold srv.Close.
+		select {
+		case <-r.Context().Done():
+		case <-t.Context().Done():
+		}
+	})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	notices := runNoticeTurn(ctx, a, "hello", func() {
