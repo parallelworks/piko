@@ -2114,6 +2114,72 @@ func TestRunTurnCompactsAndRetriesContextLengthErrorWithImage(t *testing.T) {
 	assert.Equal(t, 1, promptCopies)
 }
 
+func TestRunTurnCompactsRequestTheProviderKeepsRateLimiting(t *testing.T) {
+	setTestHome(t)
+	oldWait := waitForStreamRetry
+	waitForStreamRetry = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { waitForStreamRetry = oldWait })
+
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, string(body))
+		if len(requests) <= rateWindowOverflowStreak {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			fmt.Fprint(w, `{"error":{"message":"The AI provider is rate limiting requests","code":"rate_limit_exceeded","retry_after_seconds":60}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch len(requests) {
+		case rateWindowOverflowStreak + 1:
+			fmt.Fprint(w, `data: {"type":"response.output_text.delta","output_index":0,"delta":"Earlier work summarized."}`+"\n\n")
+			fmt.Fprint(w, `data: {"type":"response.completed","response":{"id":"resp_summary","status":"completed","usage":{"input_tokens":20,"output_tokens":3,"total_tokens":23}}}`+"\n\n")
+		case rateWindowOverflowStreak + 2:
+			fmt.Fprint(w, `data: {"type":"response.output_text.delta","output_index":0,"delta":"recovered"}`+"\n\n")
+			fmt.Fprint(w, `data: {"type":"response.completed","response":{"id":"resp_done","status":"completed","usage":{"input_tokens":30,"output_tokens":1,"total_tokens":31}}}`+"\n\n")
+		default:
+			t.Fatalf("unexpected request %d", len(requests))
+		}
+	}))
+	defer srv.Close()
+
+	var notices strings.Builder
+	agent := NewAgent(AgentConfig{
+		Client:       parallelworks.NewClient(srv.URL),
+		Model:        "me:test/model",
+		DisableTools: true,
+		MaxTurns:     1,
+		OnNotice:     func(s string) { notices.WriteString(s) },
+		SessionId:    NewSessionId(),
+	})
+	suppressAutoName(agent)
+	supportsResponses := true
+	window := int64(1_048_576)
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{
+		ID: "me:test/model", SupportsResponses: &supportsResponses, ToolCallingMode: "native", ContextWindow: &window,
+	}})
+	agent.SetMessages([]parallelworks.ChatMessage{
+		{Role: "system", Content: "system"},
+		{Role: "user", Content: "old question 1"},
+		{Role: "assistant", Content: strings.Repeat("old answer ", 100_000)},
+		{Role: "user", Content: "old question 2"},
+		{Role: "assistant", Content: "old answer 2"},
+		{Role: "user", Content: "recent question"},
+		{Role: "assistant", Content: "recent answer"},
+	}, nil)
+
+	content, err := agent.RunTurn(t.Context(), "continue")
+	require.NoError(t, err)
+	assert.Equal(t, "recovered", content)
+	require.Len(t, requests, rateWindowOverflowStreak+2)
+	assert.Contains(t, requests[rateWindowOverflowStreak], "Summarize the following conversation")
+	assert.Contains(t, requests[rateWindowOverflowStreak+1], compactSummaryMarker)
+	assert.Contains(t, notices.String(), "kept rate limiting a request")
+	assert.Contains(t, notices.String(), "/autocompact ")
+	assert.Less(t, agent.platformContextWindow(), window)
+}
+
 func TestContextLengthRetryDoesNotCommitFailedSkillActivation(t *testing.T) {
 	setTestHome(t)
 	var requests []string

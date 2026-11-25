@@ -358,6 +358,7 @@ type Agent struct {
 	reasoningEfforts    map[string][]string // effort levels the platform reports per model; absent = unknown
 	contextWindows      map[string]int64    // context window in tokens the platform reports per model; absent = unknown
 	learnedWindows      map[string]int64    // per-model window bound observed from an overflow rejection
+	acceptedTokens      map[string]int64    // per-model estimate of the largest request the provider accepted
 	apiContextWindow    int64               // active model's context window from the platform (0 = unknown)
 	autoCompactWindow   int64               // user cap on the window auto-compaction sizes against (0 = model window)
 	contextRefreshAfter time.Time           // retry point when cold provider discovery returned an unknown active window
@@ -1479,6 +1480,7 @@ func (a *Agent) finishReauthentication(ctx context.Context, subject string, err 
 		ag.reasoningEfforts = nil
 		ag.contextWindows = nil
 		ag.learnedWindows = nil
+		ag.acceptedTokens = nil
 		ag.apiContextWindow = 0
 		ag.contextRefreshAfter = time.Time{}
 		ag.contextRefreshModel = ""
@@ -1563,10 +1565,13 @@ func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoi
 		model := a.Model()
 		recorder := a.usageRecorder(ctx, "conversation")
 		retryState.onResult = func(result StreamResult) { recorder.record(model, result, at.msgs, at.tools) }
+		// The caller handles an oversized request before downgrading, so it can't act on one here.
+		retryState.oversized = nil
 		retry := collectStreamWithRetry(ctx, func() <-chan streamEvent {
 			return startTurnStream(ctx, a.currentClient(), model, at.msgs, at.tools, a.Allocation(), at.effort, turnTransport{responses: transport.responses, summary: at.summary})
 		}, emit, retryState)
 		if retry.Err == nil {
+			a.noteAcceptedRequest(model, estimateMessagesTokens(at.msgs))
 			at.latch()
 			return retry
 		}
@@ -1620,11 +1625,22 @@ const (
 	usageLimitPollPeriod = 2 * time.Second
 	// Zoned because a remote daemon's clock zone is rarely the reader's.
 	usageLimitTimeLayout = "Jan 2 15:04 MST"
+	// A gateway with a per-minute token limit queues a request over it and
+	// rejects it at the next window, so one bigger than the whole window is
+	// rate limited on every attempt, while one that fits gets in once the
+	// window resets. This many in a row over at least this long, on a request
+	// at least this big and bigger than any the model accepted, ends its retries.
+	rateWindowOverflowStreak    = 3
+	rateWindowOverflowSpan      = time.Minute
+	rateWindowOverflowMinTokens = int64(200_000)
 )
 
 type streamRetryState struct {
 	retries    int
 	limitWaits int
+	rateLimits int
+	// rateLimitSpan is how long the current run of rate limits has lasted, waits included.
+	rateLimitSpan time.Duration
 	// limit overrides maxStreamRetries when set, and a caller that sets it
 	// fails at a usage limit rather than waiting it out.
 	limit int
@@ -1638,6 +1654,26 @@ type streamRetryState struct {
 	handedOff func() bool
 	// resumeAt resumes a usage-limit wait the turn took over from another daemon before the first request.
 	resumeAt time.Time
+	// oversized reports whether the request may be too big for the provider's
+	// per-minute window; nil keeps retrying rate limits to the end.
+	oversized func() bool
+}
+
+type rateWindowOverflowError struct{ err error }
+
+func (e *rateWindowOverflowError) Error() string { return e.err.Error() }
+func (e *rateWindowOverflowError) Unwrap() error { return e.err }
+
+func isRateWindowOverflow(err error) bool {
+	_, ok := errors.AsType[*rateWindowOverflowError](err)
+	return ok
+}
+
+func isRateLimitError(err error) bool {
+	if apiErr, ok := errors.AsType[*parallelworks.APIError](err); ok {
+		return apiErr.StatusCode == http.StatusTooManyRequests
+	}
+	return providerErrorCode(err) == "rate_limit_exceeded"
 }
 
 // errMovedAtUsageLimit ends a request whose usage-limit wait the user cut short by switching models.
@@ -1828,6 +1864,7 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 		}
 	}
 	for {
+		attemptStart := time.Now()
 		result := collectStream(start(), emit.onChunk, emit.onReasoning, emit.onProgress)
 		if retryState.onResult != nil {
 			retryState.onResult(result)
@@ -1837,6 +1874,7 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 			return result
 		}
 		if result.Err == nil || !shouldRetryStreamError(result.Err) {
+			retryState.rateLimits, retryState.rateLimitSpan = 0, 0
 			return result
 		}
 		retryAfter, hinted := providerRetryAfter(result.Err)
@@ -1844,10 +1882,21 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 		if hinted && retryAfter > maxProviderRetryAfter && !waitOutLimit {
 			return result
 		}
+		partial := streamResultHasOutput(result)
+		if !waitOutLimit && !partial && isRateLimitError(result.Err) {
+			retryState.rateLimits++
+			retryState.rateLimitSpan += time.Since(attemptStart)
+		} else {
+			retryState.rateLimits, retryState.rateLimitSpan = 0, 0
+		}
+		if retryState.rateLimits >= rateWindowOverflowStreak && retryState.rateLimitSpan >= rateWindowOverflowSpan &&
+			retryState.oversized != nil && retryState.oversized() {
+			result.Err = &rateWindowOverflowError{err: result.Err}
+			return result
+		}
 		if !waitOutLimit && retryState.retries >= cmp.Or(retryState.limit, maxStreamRetries) {
 			return result
 		}
-		partial := streamResultHasOutput(result)
 		if partial || result.Thinking {
 			if !emit.retract(result.Content) && partial {
 				return result
@@ -1862,6 +1911,9 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 		delay := streamRetryDelay(retryState.retries, rand.Float64())
 		if hinted {
 			delay = retryAfter
+		}
+		if retryState.rateLimits > 0 {
+			retryState.rateLimitSpan += delay
 		}
 		retryState.retries++
 		countdown := max(time.Second, delay.Round(time.Second))
@@ -2335,8 +2387,11 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 		effort := a.requestEffort()
 		requestModel := a.Model()
 		recorder := a.usageRecorder(ctx, "conversation")
+		outgoingTokens := estimateMessagesTokens(outgoing)
 		retryState := streamRetryState{limit: a.maxRetries, failAtLimit: unattendedTurn(ctx), resumeAt: resumeLimitAt, onResult: func(result StreamResult) {
 			recorder.record(requestModel, result, outgoing, toolDefs)
+		}, oversized: func() bool {
+			return !contextLimitRetried && a.outgrewAcceptedRequests(requestModel, outgoingTokens)
 		}}
 		resumeLimitAt = time.Time{}
 		if a.parentRoot == nil {
@@ -2378,7 +2433,9 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 			continue
 		}
 
-		if result.Err != nil {
+		if result.Err == nil {
+			a.noteAcceptedRequest(requestModel, outgoingTokens)
+		} else {
 			if ctx.Err() == nil && shouldRetryStreamError(result.Err) && (result.Content != "" || len(result.ToolCalls) > 0) {
 				acceptUserMessage()
 				partial := interruptedAssistantContent(result)
@@ -2389,12 +2446,13 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 				a.compactAndSave(ctx, emit)
 				return contentText(assistantMsg.Content), fmt.Errorf("stream error after partial output: %w", result.Err)
 			}
-			if ctx.Err() == nil && result.Content == "" && len(result.ToolCalls) == 0 && !contextLimitRetried && isContextLengthError(result.Err) {
+			rateWindowOverflow := isRateWindowOverflow(result.Err)
+			if ctx.Err() == nil && result.Content == "" && len(result.ToolCalls) == 0 && !contextLimitRetried && (rateWindowOverflow || isContextLengthError(result.Err)) {
 				// Compact only the accepted history. The rejected prompt and its
 				// pending skill authority are staged again for the retry so a
 				// failed retry cannot leave either one persisted or active.
 				rollbackUnaccepted()
-				a.noteContextOverflow(requestModel, estimateMessagesTokens(outgoing))
+				a.noteContextOverflow(requestModel, outgoingTokens)
 				compacted, compactErr := compact()
 				if compactErr == nil && compacted {
 					contextLimitRetried = true
@@ -2406,8 +2464,14 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 					}
 					stageUserMessage()
 					a.iterations = work.retryStep()
+					if rateWindowOverflow {
+						emit.notice(a.rateWindowOverflowNotice(outgoingTokens))
+					}
 					emit.notice(autoCompactNotice)
 					continue
+				}
+				if rateWindowOverflow && ctx.Err() == nil {
+					emit.notice(rateWindowOverflowUncompactedNotice(outgoingTokens, compactErr))
 				}
 			}
 			// A model that got images and rejected the request almost always
@@ -3114,6 +3178,43 @@ func (a *Agent) noteContextOverflow(model string, rejectedTokens int64) {
 	if active {
 		a.usage.SetContextLimit(ContextWindowFor(window), window == 0)
 	}
+}
+
+func rateWindowOverflowCause(rejectedTokens int64) string {
+	return fmt.Sprintf("The provider kept rate limiting a request of about %s tokens, bigger than any it accepted in this session, so it is likely over the provider's per-minute token limit.", formatTokens(rejectedTokens))
+}
+
+// rateWindowOverflowNotice gives the /autocompact value that keeps a rate-window compaction in later sessions.
+func (a *Agent) rateWindowOverflowNotice(rejectedTokens int64) string {
+	window := a.compactionWindow()
+	return fmt.Sprintf("\n%s This session now compacts at about %s tokens; to do the same in later sessions, run /autocompact %dk (it applies to every model).\n",
+		rateWindowOverflowCause(rejectedTokens), formatTokens(CompactThreshold(a.compactAt, window)), window/10_000*10)
+}
+
+func rateWindowOverflowUncompactedNotice(rejectedTokens int64, compactErr error) string {
+	reason := "the conversation could not be compacted"
+	if compactErr != nil {
+		reason = fmt.Sprintf("compacting the conversation failed (%v)", compactErr)
+	}
+	return fmt.Sprintf("\n%s It was not retried because %s. Run /compact, then try again.\n", rateWindowOverflowCause(rejectedTokens), reason)
+}
+
+func (a *Agent) noteAcceptedRequest(model string, tokens int64) {
+	a.modelMetadataMu.Lock()
+	defer a.modelMetadataMu.Unlock()
+	if tokens <= a.acceptedTokens[model] {
+		return
+	}
+	if a.acceptedTokens == nil {
+		a.acceptedTokens = map[string]int64{}
+	}
+	a.acceptedTokens[model] = tokens
+}
+
+func (a *Agent) outgrewAcceptedRequests(model string, tokens int64) bool {
+	a.modelMetadataMu.RLock()
+	defer a.modelMetadataMu.RUnlock()
+	return tokens >= rateWindowOverflowMinTokens && tokens > a.acceptedTokens[model]
 }
 
 // platformContextWindow returns the active model's platform-reported context window (0 = unknown).

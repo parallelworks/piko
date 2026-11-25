@@ -331,6 +331,54 @@ func TestCollectStreamWithRetryWaitsForProviderRetryAfter(t *testing.T) {
 	assert.Equal(t, []time.Duration{42 * time.Second}, waits)
 }
 
+func TestCollectStreamWithRetryEndsRateLimitsOfOversizedRequest(t *testing.T) {
+	oldWait := waitForStreamRetry
+	waitForStreamRetry = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { waitForStreamRetry = oldWait })
+
+	for _, tt := range []struct {
+		name       string
+		oversized  bool
+		retryAfter int
+		overflow   bool
+		attempts   int
+	}{
+		{name: "oversized request stops after the streak", oversized: true, retryAfter: 60, overflow: true, attempts: rateWindowOverflowStreak},
+		{name: "other requests keep retrying", oversized: false, retryAfter: 60, attempts: rateWindowOverflowStreak + 2},
+		{name: "a streak shorter than the window keeps retrying", oversized: true, retryAfter: 1, attempts: rateWindowOverflowStreak + 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			attempts := 0
+			result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+				attempts++
+				ch := make(chan streamEvent, 2)
+				if attempts <= rateWindowOverflowStreak+1 {
+					ch <- streamEvent{Err: rateLimited(tt.retryAfter)}
+				} else {
+					ch <- streamEvent{Content: "done"}
+					ch <- streamEvent{Done: true}
+				}
+				close(ch)
+				return ch
+			}, turnEmitter{onNotice: func(string) {}}, &streamRetryState{oversized: func() bool { return tt.oversized }})
+
+			assert.Equal(t, tt.attempts, attempts)
+			assert.Equal(t, tt.overflow, isRateWindowOverflow(result.Err))
+		})
+	}
+}
+
+func TestOutgrewAcceptedRequests(t *testing.T) {
+	a := &Agent{}
+	assert.False(t, a.outgrewAcceptedRequests("m", rateWindowOverflowMinTokens-1))
+	assert.True(t, a.outgrewAcceptedRequests("m", rateWindowOverflowMinTokens))
+
+	a.noteAcceptedRequest("m", 300_000)
+	assert.False(t, a.outgrewAcceptedRequests("m", 300_000))
+	assert.True(t, a.outgrewAcceptedRequests("m", 300_001))
+	assert.True(t, a.outgrewAcceptedRequests("other", 250_000))
+}
+
 func TestProviderRetryAfter(t *testing.T) {
 	tests := []struct {
 		name   string
