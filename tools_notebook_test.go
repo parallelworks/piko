@@ -1,6 +1,7 @@
 package code
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -79,6 +81,79 @@ func TestNotebookEditReplaceInsertDelete(t *testing.T) {
 	if _, ok := loaded["metadata"].(map[string]any)["pw_comments"]; !ok {
 		t.Error("replacing a cell dropped its metadata")
 	}
+}
+
+func TestNotebookEditConfirmsProtectedPaths(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	codeFile, err := settings.ReadPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	userNotebook := filepath.Join(filepath.Dir(codeFile), "nb.ipynb")
+	targets := map[string]string{
+		filepath.Join(ws, ".agents", "skills", "a", "nb.ipynb"): protectedConfigReason,
+		filepath.Join(ws, "sub", ".git", "nb.ipynb"):            protectedMetadataReason,
+		userNotebook:                  userSettingsReason,
+		filepath.Join(ws, "nb.ipynb"): "",
+	}
+	for path := range targets {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(testNotebook), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var prompts []string
+	access := testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, _, _, reason string) ConfirmResult {
+		prompts = append(prompts, reason)
+		return ConfirmResult{DenyMessage: "hands off"}
+	})
+	// A standing grant over the user's settings lets the read through but must not lift the edit's confirmation.
+	access.grant(accessWrite, canonicalizePath(filepath.Dir(filepath.Dir(codeFile)))+string(filepath.Separator))
+	edit := &NotebookEditTool{workspace: ws, access: access}
+	read := &NotebookReadTool{workspace: ws, access: access}
+	for path, reason := range targets {
+		t.Run(cmp.Or(reason, "ordinary notebook"), func(t *testing.T) {
+			prompts = nil
+			raw, _ := json.Marshal(map[string]any{"notebook_path": path, "cell_id": "load", "new_source": "changed()"})
+			out, err := edit.Execute(t.Context(), raw)
+			data, _ := os.ReadFile(path)
+			if reason == "" {
+				if err != nil || len(prompts) != 0 || !strings.Contains(string(data), "changed()") {
+					t.Fatalf("out %.80q, err %v, prompts %q; want the edit made unasked", out, err, prompts)
+				}
+				return
+			}
+			if declined(t, err) != "hands off" || len(prompts) != 1 || prompts[0] != reason || strings.Contains(string(data), "changed()") {
+				t.Fatalf("prompts %q, file changed %v; want one declined prompt for %q", prompts, strings.Contains(string(data), "changed()"), reason)
+			}
+			prompts = nil
+			raw, _ = json.Marshal(map[string]any{"notebook_path": path})
+			if out, err := read.Execute(t.Context(), raw); err != nil || len(prompts) != 0 || !strings.Contains(out, "2 cells") {
+				t.Fatalf("read out %.80q, err %v, prompts %q; want it read unasked", out, err, prompts)
+			}
+		})
+	}
+
+	t.Run("web turn", func(t *testing.T) {
+		engine := permissions.NewEngine(permissions.ModeBypass, nil)
+		engine.SetRemoteCeiling(permissions.ModeBypass)
+		engine.SetRemoteTurn(true)
+		prompts = nil
+		remote := &NotebookEditTool{workspace: ws, access: testAccess(engine, func(_ context.Context, _, _, reason string) ConfirmResult {
+			prompts = append(prompts, reason)
+			return ConfirmResult{Allowed: true}
+		})}
+		raw, _ := json.Marshal(map[string]any{"notebook_path": userNotebook, "cell_id": "load", "new_source": "changed()"})
+		if out, err := remote.Execute(t.Context(), raw); err != nil || !strings.Contains(out, remoteSettingsRefusal) || len(prompts) != 0 {
+			t.Fatalf("out %.80q, err %v, prompts %q; want a refusal nobody was asked about", out, err, prompts)
+		}
+		if data, _ := os.ReadFile(userNotebook); strings.Contains(string(data), "changed()") {
+			t.Fatal("a web turn changed the user's settings")
+		}
+	})
 }
 
 func TestNotebookEditRejectsUnknownCellAndMissingType(t *testing.T) {

@@ -53,7 +53,11 @@ func openNotebookFile(ctx context.Context, tool string, rawArgs json.RawMessage,
 	if deny := access.denyPath(workspace, kind, path, resolved); deny != "" {
 		return notebookFile{}, deny, nil
 	}
-	if err != nil {
+	if kind == accessWrite {
+		if deny, err := access.authorizeFileWrite(ctx, tool, rawArgs, workspace, resolved, err); deny != "" || err != nil {
+			return notebookFile{}, deny, err
+		}
+	} else if err != nil {
 		if deny, err := access.authorize(ctx, tool, rawArgs, resolved, kind); deny != "" || err != nil {
 			return notebookFile{}, deny, err
 		}
