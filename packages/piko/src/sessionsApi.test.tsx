@@ -990,3 +990,99 @@ describe('a listing that answers', () => {
     expect(feedSockets()).toHaveLength(2)
   })
 })
+
+describe('a session its machine no longer has loaded', () => {
+  const running: Schemas['Subagent'] = {
+    id: 'task-380',
+    description: '/code-review',
+    status: 'running',
+    startedAt: '2026-11-23T19:44:44Z',
+  }
+  const notLoaded: Reply = {
+    status: 404,
+    body: {
+      type: 'about:blank',
+      title: 'Not Found',
+      status: 404,
+      detail: 'session is not live; attach it first',
+    },
+  }
+
+  // An earlier visit, while the subagent ran, cached what the machine said then.
+  async function revisit<T>(
+    earlier: Reply,
+    read: (api: ReturnType<typeof createPwCodeApi>) => T,
+    cached: (result: T) => boolean
+  ) {
+    const { client, answer } = fakeApi(() => earlier)
+    const api = createPwCodeApi(client)
+    const wrap = wrapper()
+    const first = renderHook(() => read(api), { wrapper: wrap })
+    await waitFor(() => expect(cached(first.result.current)).toBe(true))
+    first.unmount()
+
+    answer(() => notLoaded)
+    const rendered: T[] = []
+    const second = renderHook(
+      () => {
+        const result = read(api)
+        rendered.push(result)
+        return result
+      },
+      { wrapper: wrap }
+    )
+    return { second, rendered, answer }
+  }
+
+  it('lists none of the subagents an earlier visit cached as running', async () => {
+    const { second } = await revisit(
+      { body: { subagents: [running] } },
+      api => api.useSubagents('m1', 's1', true),
+      result => result.subagents.length === 1
+    )
+    await waitFor(() => expect(second.result.current.subagents).toEqual([]))
+  })
+
+  it('lists them again once the machine has the session loaded', async () => {
+    const { second, answer } = await revisit(
+      { body: { subagents: [running] } },
+      api => api.useSubagents('m1', 's1', true),
+      result => result.subagents.length === 1
+    )
+    await waitFor(() => expect(second.result.current.subagents).toEqual([]))
+
+    const done = { ...running, status: 'done', endedAt: '2026-11-23T19:55:25Z' }
+    answer(() => ({ body: { subagents: [done] } }))
+    act(() => second.result.current.refresh())
+    await waitFor(() => expect(second.result.current.subagents).toEqual([done]))
+  })
+
+  it('never shows the transcript an earlier visit cached, only why it could not be read', async () => {
+    const { second, rendered } = await revisit(
+      { body: { ...running, history: [], approvals: [], lastSeq: 3 } },
+      api => api.useSubagentDetail('m1', 's1', 'task-380'),
+      result => result.data !== undefined
+    )
+    await waitFor(() => expect(second.result.current.error).toBeDefined())
+    expect(second.result.current.data).toBeUndefined()
+    expect(rendered.map(r => r.data)).not.toContainEqual(
+      expect.objectContaining({ status: 'running' })
+    )
+  })
+
+  it('keeps the transcript read on this visit when a later read is refused', async () => {
+    const done = { ...running, status: 'done', history: [], approvals: [] }
+    const { client, answer } = fakeApi(() => ({ body: done }))
+    const api = createPwCodeApi(client)
+    const { result } = renderHook(
+      () => api.useSubagentDetail('m1', 's1', 'task-380'),
+      { wrapper: wrapper() }
+    )
+    await waitFor(() => expect(result.current.data).toEqual(done))
+
+    answer(() => notLoaded)
+    act(() => result.current.refresh())
+    await waitFor(() => expect(result.current.error).toBeDefined())
+    expect(result.current.data).toEqual(done)
+  })
+})

@@ -48,6 +48,11 @@ const PULL_REQUESTS_REFRESH_MS = 60_000
 const CLOSED_PULL_REQUESTS_REFRESH_MS = 60 * 60_000
 const SUBAGENTS_REFRESH_MS = 1000
 
+// A machine answers 404 for a session it no longer has loaded, whose subagents an earlier visit may still hold as running.
+function notLoaded(error: unknown): boolean {
+  return !!error && toApiError(error).status === 404
+}
+
 /** Whether a copy cached by an earlier visit still holds everything the
  *  session's listed row reports. A running session's copy trails its turn. */
 export function cachedCopyCurrent(
@@ -540,15 +545,16 @@ export function sessionsApi(
     id: string,
     enabled: boolean
   ): { subagents: Schemas['Subagent'][]; refresh: () => void } {
-    const { data, mutate } = useQuery(
+    const { data, error, mutate } = useQuery(
       '/api/code/machines/{machine}/sessions/{id}/subagents',
       enabled ? { params: { path: { machine, id } } } : null,
       { revalidateOnFocus: false, shouldRetryOnError: false }
     )
+    const gone = notLoaded(error)
     const subagents = useMemo(() => {
-      const listed = data?.subagents ?? []
+      const listed = gone ? [] : (data?.subagents ?? [])
       return listed.every(s => s.status) ? listed : []
-    }, [data])
+    }, [data, gone])
     const refresh = useThrottled(() => mutate(), SUBAGENTS_REFRESH_MS)
     return { subagents, refresh }
   }
@@ -565,6 +571,7 @@ export function sessionsApi(
     error: unknown
     refresh: () => void
   } {
+    const [readHere, setReadHere] = useState(false)
     const { data, error, isValidating, mutate } = useQuery(
       '/api/code/machines/{machine}/sessions/{id}/subagents/{subId}',
       { params: { path: { machine, id, subId } } },
@@ -573,12 +580,13 @@ export function sessionsApi(
         revalidateOnFocus: false,
         revalidateOnReconnect: false,
         shouldRetryOnError: false,
+        onSuccess: () => setReadHere(true),
       }
     )
     const answered = useReadThisVisit(data, isValidating, mutate)
     const refresh = useThrottled(() => mutate(), SUBAGENTS_REFRESH_MS)
     return {
-      data: answered ? data : undefined,
+      data: answered && (readHere || !notLoaded(error)) ? data : undefined,
       error: answered ? error : undefined,
       refresh,
     }
