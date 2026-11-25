@@ -417,11 +417,29 @@ describe('useGoalElapsed', () => {
     expect(result.current).toBe('1m 30s')
 
     rerender({ status: { active: true, elapsedMs: 90_000 }, clock: 'panel' })
-    expect(result.current).toBe('1m 35s')
+    expect(result.current).toBe('1m 30s')
+    act(() => vi.advanceTimersByTime(2000))
+    expect(result.current).toBe('1m 32s')
     rerender({ status: { active: true, elapsedMs: 200_000 }, clock: 'panel' })
     expect(result.current).toBe('3m 20s')
     act(() => vi.advanceTimersByTime(1000))
     expect(result.current).toBe('3m 21s')
+  })
+
+  it('leaves out a pause the machine reports with the time it paused at', () => {
+    const { result, rerender } = renderElapsed(
+      { active: true, elapsedMs: 60_000 },
+      'panel'
+    )
+    act(() => vi.advanceTimersByTime(3000))
+    rerender({ status: { paused: true, elapsedMs: 63_000 }, clock: 'panel' })
+    act(() => vi.advanceTimersByTime(120_000))
+    expect(result.current).toBe('1m 3s')
+
+    rerender({ status: { active: true, elapsedMs: 63_000 }, clock: 'panel' })
+    expect(result.current).toBe('1m 3s')
+    act(() => vi.advanceTimersByTime(4000))
+    expect(result.current).toBe('1m 7s')
   })
 
   it('counts from when the caller mounted', () => {

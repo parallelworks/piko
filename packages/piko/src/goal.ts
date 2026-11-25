@@ -43,21 +43,24 @@ export function goalElapsed(
 
 /** The goal's working time as `clock` shows it, kept running between the
  *  machine's snapshots while the goal is active: from the snapshot as of when
- *  the caller mounted, or when a new one came. */
+ *  the caller mounted, when a new one came, or when the goal resumed. */
 export function useGoalElapsed(
   status: PwCodeGoalStatus,
   clock: 'chip' | 'panel'
 ): string {
   const locale = useLocale()
   const ms = status.elapsedMs ?? 0
+  const active = !!status.active
   const [base, setBase] = useState(() => ({
     ms,
+    active,
     at: DateTime.now().toMillis(),
   }))
-  if (base.ms !== ms) {
-    setBase({ ms, at: DateTime.now().toMillis() })
+  // A resumed goal usually reports the time it paused at, and counting from
+  // that snapshot's arrival would add the pause.
+  if (base.ms !== ms || base.active !== active) {
+    setBase({ ms, active, at: DateTime.now().toMillis() })
   }
-  const active = !!status.active
   return useClock(
     now =>
       goalElapsed(
