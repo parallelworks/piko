@@ -284,10 +284,13 @@ showing a toast, wording an error. Types are exported beside each.
   `finding`), the permission mode it
   starts in and the machine's bounds on its picker (`useStartPermissionMode`,
   a `PwCodeStartPermission`, `startingMode`), its model, allocation and
-  Claude Code account (`useStartModel`), and the start itself with its first
-  prompt and images, or a `/goal` or `/plan` typed first (`useStartSession`,
-  whose `blocked` says why a start was not tried). The host passes in its saved
-  preferences and opens the session once it starts. `startControls`
+  Claude Code account (`useStartModel`), the group it starts in, of the
+  reader's groups, or none on a machine whose pw predates groups, which its
+  `blocked` says (`useStartGroup`, a `PwCodeStartGroup`), and the start itself
+  with its first prompt and images, or a `/goal` or `/plan` typed first
+  (`useStartSession`, whose `blocked` says why a start was not tried). The host
+  passes in its saved preferences and groups, and opens the session once it
+  starts. `startControls`
   (`PwCodeStartControls`) says which controls are locked while it starts or
   until a machine is chosen, and whether the model picker reads the
   machine's Claude models ahead (`canStart`).

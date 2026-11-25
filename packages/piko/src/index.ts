@@ -56,6 +56,7 @@ export {
   useStartPermissionMode,
   useStartSession,
 } from './startSession'
+export { type PwCodeStartGroup, useStartGroup } from './startGroup'
 export {
   type PwCodePlatformDefaults,
   usePlatformDefaults,

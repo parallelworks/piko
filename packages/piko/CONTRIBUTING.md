@@ -11,8 +11,19 @@ keep anything about how the platform is run out of them.
 ## What belongs here
 
 The web app's `/code` pages use this package, and it lives outside
-`packages/web` so the mobile app and ACTIVATE Studio take the same code. Code
-moves here only when it runs the same in every host:
+`packages/web` so the mobile app and ACTIVATE Studio take the same code.
+
+pw code's rules start here, not in the web app: what a screen shows and when,
+the words it says, what input it accepts, and state derived from the data,
+such as which group a new session starts in. The web host
+(`packages/web/routes/_main/_ai/code/`) only draws them and wires in what is
+the web's own: the DOM, the router, its stores and its API client. Lint
+(`packages/web/lint/pw-code-host.grit`) refuses a hook declared there, and
+an import of the web's API client, which pw code reads through `pwCode`; a
+hook that is the web's own stays with the reason on the line above it:
+`// biome-ignore lint/plugin/pw-code-host: web-only: <why>`.
+
+Code moves here only when it runs the same in every host:
 
 - The host owns its API client and its sockets. Requests go through the
   `openapi-fetch` client it passes to `createPwCodeApi`, and the event feed
