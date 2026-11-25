@@ -5586,8 +5586,13 @@ func (a *Agent) conversationLocked() []parallelworks.ChatMessage {
 // no case and is dropped.
 func messagesToHistory(messages []parallelworks.ChatMessage, decisions map[string]serverapi.ToolDecision) []serverapi.HistoryItem {
 	var items []serverapi.HistoryItem
+	// A tool message names only its call, so its tool comes from the call before it.
+	toolNames := map[string]string{}
 	for _, msg := range messages {
-		items = append(items, messageHistory(msg, decisions)...)
+		for _, tc := range msg.ToolCalls {
+			toolNames[toolUseID(tc)] = tc.Function.Name
+		}
+		items = append(items, messageHistory(msg, decisions, toolNames)...)
 		if te := messageTurnEnd(msg); te != nil {
 			items = append(items, serverapi.HistoryItem{Kind: "turn_end", TurnEnd: te})
 		}
@@ -5598,7 +5603,7 @@ func messagesToHistory(messages []parallelworks.ChatMessage, decisions map[strin
 	return items
 }
 
-func messageHistory(msg parallelworks.ChatMessage, decisions map[string]serverapi.ToolDecision) []serverapi.HistoryItem {
+func messageHistory(msg parallelworks.ChatMessage, decisions map[string]serverapi.ToolDecision, toolNames map[string]string) []serverapi.HistoryItem {
 	switch kind := messageDisplayKind(msg); kind {
 	case "error":
 		return []serverapi.HistoryItem{{Kind: "error", Text: contentText(msg.Content), TurnId: messageTerminalTurnId(msg)}}
@@ -5621,7 +5626,7 @@ func messageHistory(msg parallelworks.ChatMessage, decisions map[string]serverap
 		}
 		if isSubagentNotice(text) {
 			// Delivered subagent results and interim messages aren't the person's words; recorded ! blocks are skipped later.
-			return []serverapi.HistoryItem{{Kind: "notice", Text: text}}
+			return []serverapi.HistoryItem{{Kind: "notice", Text: shownDetachedResult(text)}}
 		}
 		if item, ok := planViewRecord(text); ok {
 			item.PlanBody = planBodyForRecord(item.ToolName, item.Text)
@@ -5652,7 +5657,11 @@ func messageHistory(msg parallelworks.ChatMessage, decisions map[string]serverap
 		}
 		return items
 	case "tool":
-		return []serverapi.HistoryItem{{Kind: "tool_result", Text: contentText(msg.Content), Images: contentImagePreviews(msg.Content)}}
+		text := contentText(msg.Content)
+		if msg.ToolCallID != nil {
+			text = shownToolResult(toolNames[*msg.ToolCallID], text)
+		}
+		return []serverapi.HistoryItem{{Kind: "tool_result", Text: text, Images: contentImagePreviews(msg.Content)}}
 	}
 	return nil
 }

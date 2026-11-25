@@ -314,7 +314,7 @@ func (a *Agent) deliverPendingSubagentResults() int {
 		}
 		if r.detached {
 			// Untrusted tool output in a user-role message: escape its notice and tag imitations as a child's report's are.
-			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: fmt.Sprintf("[Result of detached call %s (%s), which kept running after the user's message]\n%s", r.id, desc, scanSubagentReport(r.content))})
+			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: fmt.Sprintf(detachedResultPrefix+"%s (%s), which kept running after the user's message]\n%s", r.id, desc, scanSubagentReport(r.content))})
 			continue
 		}
 		if errors.Is(r.err, context.Canceled) {
@@ -371,10 +371,23 @@ func previewLine(text string) string {
 	return ""
 }
 
+const detachedResultPrefix = "[Result of detached call "
+
 // subagentNoticePrefixes open the user-role messages deliverPendingSubagentResults
 // writes: a child's queued report or interim message entering the conversation.
 // A monitor's carries its id, so a log line such as "[Monitor] ok" isn't read as one.
-var subagentNoticePrefixes = []string{"[Background subagent ", "[Message from subagent ", "[Background command ", "[Result of detached call ", "[Monitor monitor-"}
+var subagentNoticePrefixes = []string{"[Background subagent ", "[Message from subagent ", "[Background command ", detachedResultPrefix, "[Monitor monitor-"}
+
+// shownDetachedResult is a detached call's result notice as people read it: shownToolResult of the tool its header names.
+func shownDetachedResult(notice string) string {
+	rest, ok := strings.CutPrefix(notice, detachedResultPrefix)
+	if !ok {
+		return notice
+	}
+	_, tool, _ := strings.Cut(rest, " (")
+	tool, _, _ = strings.Cut(tool, ")")
+	return shownToolResult(tool, notice)
+}
 
 // isSubagentNotice reports whether a user-role message is a delivered subagent
 // result rather than something a person typed.

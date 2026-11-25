@@ -41,6 +41,26 @@ func TestBuildSystemPromptIncludesAttributionByDefault(t *testing.T) {
 	}
 }
 
+// The per-fetch boundary id only holds if the model knows the rule, so the
+// contract is stated in the prompt rather than left to inference.
+func TestBuildSystemPromptStatesUntrustedContentContract(t *testing.T) {
+	setTestHome(t)
+
+	ws := t.TempDir()
+	prompt := buildSystemPrompt(t.Context(), collectInstructionFiles(t.Context(), ws), ws, permissions.ModeReadOnly, "", newTestRegistry(ws), nil, false)
+	if !strings.Contains(prompt, "<"+untrustedContentTag+` id="..."`) {
+		t.Errorf("system prompt does not name the %s boundary", untrustedContentTag)
+	}
+	if !strings.Contains(prompt, "</"+untrustedContentTag+` id="..."> carrying that same id`) {
+		t.Error("system prompt does not state that only an id-matching closing marker ends the block")
+	}
+
+	chatOnly := buildSystemPrompt(t.Context(), collectInstructionFiles(t.Context(), ws), ws, permissions.ModeReadOnly, "", newTestRegistry(ws), nil, true)
+	if strings.Contains(chatOnly, untrustedContentTag) {
+		t.Error("chat-only prompt states a boundary contract for a fence only WebFetch can produce")
+	}
+}
+
 func TestBuildSystemPromptSkillsSection(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

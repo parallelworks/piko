@@ -101,7 +101,7 @@ func (e turnEmitter) toolStart(name, args, id string) {
 }
 func (e turnEmitter) toolEnd(name, args, id, result string, failed bool, images []ImageAttachment) {
 	if e.onToolEnd != nil {
-		e.onToolEnd(name, args, id, result, failed)
+		e.onToolEnd(name, args, id, shownToolResult(name, result), failed)
 	}
 	if e.onToolImages != nil && len(images) > 0 {
 		e.onToolImages(images)
