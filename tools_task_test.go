@@ -7,11 +7,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -135,6 +138,101 @@ func TestDispatchSequentialNonTask(t *testing.T) {
 	}
 	if contentText(a.messages[0].Content) != "echoed" {
 		t.Errorf("content = %q, want echoed", contentText(a.messages[0].Content))
+	}
+}
+
+type gateTool struct{ started, release chan struct{} }
+
+func (gateTool) Name() string               { return "Gate" }
+func (gateTool) Description() string        { return "gate" }
+func (gateTool) Parameters() map[string]any { return map[string]any{"type": "object"} }
+func (g gateTool) Execute(ctx context.Context, _ json.RawMessage) (string, error) {
+	close(g.started)
+	select {
+	case <-g.release:
+	case <-ctx.Done():
+	}
+	return "opened", nil
+}
+
+func historyRows(items []serverapi.HistoryItem) []string {
+	rows := make([]string, len(items))
+	for i, it := range items {
+		rows[i] = it.Kind + ":" + it.ToolName + it.Text
+	}
+	return rows
+}
+
+func TestHistoryShowsABatchsFinishedCallsWhileItStillRuns(t *testing.T) {
+	gate := gateTool{started: make(chan struct{}), release: make(chan struct{})}
+	a := dispatchTestAgent(t, ToolRegistryConfig{ExtraTools: []ToolImpl{echoTool{}, gate}})
+	calls := []parallelworks.ToolCall{
+		{ID: new("call_echo"), Function: parallelworks.FunctionCall{Name: "Echo", Arguments: `{}`}},
+		{ID: new("call_gate"), Function: parallelworks.FunctionCall{Name: "Gate", Arguments: `{}`}},
+	}
+	a.appendMessage(parallelworks.ChatMessage{Role: "assistant", ToolCalls: calls})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.dispatchToolCalls(t.Context(), calls, turnEmitter{})
+	}()
+	<-gate.started
+
+	want := []string{"tool_call:Echo", "tool_call:Gate", "tool_result:echoed"}
+	if got := historyRows(a.ConversationHistory()); !slices.Equal(got, want) {
+		t.Errorf("history while Gate runs = %q, want %q", got, want)
+	}
+
+	close(gate.release)
+	<-done
+	want = append(want, "tool_result:opened")
+	if got := historyRows(a.ConversationHistory()); !slices.Equal(got, want) {
+		t.Errorf("history once the batch ends = %q, want %q", got, want)
+	}
+	if a.settledCalls != nil {
+		t.Errorf("settled calls left after the batch = %v", a.settledCalls)
+	}
+}
+
+func TestHistoryShowsAFinishedTaskWhileItsBatchStillRuns(t *testing.T) {
+	gate := gateTool{started: make(chan struct{}), release: make(chan struct{})}
+	a := dispatchTestAgent(t, ToolRegistryConfig{
+		ExtraTools: []ToolImpl{echoTool{}, gate},
+		SpawnSubagent: func(context.Context, SubagentRequest) (string, bool, error) {
+			return "delegated", false, nil
+		},
+	})
+	calls := []parallelworks.ToolCall{
+		{ID: new("call_task"), Function: parallelworks.FunctionCall{Name: "Task", Arguments: `{"description":"d","prompt":"p"}`}},
+		{ID: new("call_echo"), Function: parallelworks.FunctionCall{Name: "Echo", Arguments: `{}`}},
+		{ID: new("call_gate"), Function: parallelworks.FunctionCall{Name: "Gate", Arguments: `{}`}},
+	}
+	a.appendMessage(parallelworks.ChatMessage{Role: "assistant", ToolCalls: calls})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.dispatchToolCalls(t.Context(), calls, turnEmitter{})
+	}()
+	defer func() { <-done }()
+	defer close(gate.release)
+	<-gate.started
+
+	waitFor(t, 5*time.Second, func() bool {
+		rows := historyRows(a.ConversationHistory())
+		return len(rows) == 5 && strings.HasPrefix(rows[3], "tool_result:delegated") && rows[4] == "tool_result:echoed"
+	}, "the finished Task and the Echo after it answered while Gate runs")
+}
+
+func TestASettledCallWaitsForTheRunningCallsBeforeIt(t *testing.T) {
+	calls := []parallelworks.ToolCall{
+		{ID: new("call_task"), Function: parallelworks.FunctionCall{Name: "Task", Arguments: `{}`}},
+		{ID: new("call_echo"), Function: parallelworks.FunctionCall{Name: "Echo", Arguments: `{}`}},
+	}
+	msgs := []parallelworks.ChatMessage{{Role: "assistant", ToolCalls: calls}}
+	settled := map[string]parallelworks.ChatMessage{"call_echo": {Role: "tool", ToolCallID: new("call_echo")}}
+	// A history pairs a result with the first call that has none, so Echo's would read as Task's.
+	if got := withSettledCalls(msgs, settled); len(got) != 1 {
+		t.Errorf("history = %d messages, want the batch's call alone", len(got))
 	}
 }
 

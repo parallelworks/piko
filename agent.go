@@ -256,7 +256,9 @@ type Agent struct {
 	// ConversationHistory while a subagent's turn goroutine appends to it.
 	messagesMu     sync.Mutex
 	displayHistory []displayHistoryMessage
-	announced      *announcedPrompt
+	// settledCalls holds the running batch's finished results by call id, which history reads show before the batch appends them.
+	settledCalls map[string]parallelworks.ChatMessage
+	announced    *announcedPrompt
 	// replies counts the assistant messages appended to the conversation, raised under messagesMu, so a read of the
 	// history can tell whether the reply a chunk streamed is in it yet.
 	replies atomic.Int64
@@ -2812,6 +2814,7 @@ func (a *Agent) executeToolCall(ctx context.Context, tc parallelworks.ToolCall) 
 // ends the turn, plus the estimated pending-token count for the compaction check.
 func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.ToolCall, emit turnEmitter) (string, bool, int64) {
 	outcomes := make([]toolCallOutcome, len(calls))
+	results := make([]parallelworks.ChatMessage, len(calls))
 	// Subagent progress is always emitted on the session root, so a child's own
 	// Task calls render nowhere in its window, and a root with no surface at all
 	// (one-shot RunTurn) renders them nowhere either; both fall back to the
@@ -2827,12 +2830,14 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 			}
 			if skipped, skip := a.skipCall(stop); skip {
 				outcomes[i] = skipped
+				results[i] = a.settleCall(tc, skipped)
 				continue
 			}
 			wg.Add(1)
 			go func(i int, tc parallelworks.ToolCall) {
 				defer wg.Done()
 				outcomes[i] = a.executeTaskCall(withSendNowSlot(ctx, a), tc)
+				results[i] = a.settleCall(tc, outcomes[i])
 			}(i, tc)
 			continue
 		}
@@ -2845,6 +2850,8 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 				stop = &outcomes[i]
 			}
 		}
+		// Kept before its end goes out, so a history read after that end has it.
+		results[i] = a.settleCall(tc, outcomes[i])
 		emit.toolEnd(tc.Function.Name, tc.Function.Arguments, toolUseID(tc), outcomes[i].text, outcomes[i].isError, outcomes[i].images)
 	}
 	wg.Wait()
@@ -2859,21 +2866,83 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 		for _, w := range outcomes[i].warnings {
 			emit.warning(w)
 		}
-		message := parallelworks.ChatMessage{
-			Role:       "tool",
-			Content:    multimodalContent(outcomes[i].text, outcomes[i].images),
-			ToolCallID: tc.ID,
-		}
-		if outcomes[i].isError {
-			setMessageProperty(&message, "claude_tool_error", true)
-		}
-		if rec := outcomes[i].skillActivation; rec != nil {
-			markSkillActivationMessage(&message, rec.Marker)
-			markSkillActivationName(&message, rec.Name)
-		}
-		a.appendMessage(message)
+		a.appendMessage(results[i])
 	}
+	a.dropSettledCalls()
 	return a.finishToolBatch(ctx, calls, outcomes, emit)
+}
+
+func toolResultMessage(tc parallelworks.ToolCall, outcome toolCallOutcome) parallelworks.ChatMessage {
+	message := parallelworks.ChatMessage{
+		Role:       "tool",
+		Content:    multimodalContent(outcome.text, outcome.images),
+		ToolCallID: tc.ID,
+	}
+	if outcome.isError {
+		setMessageProperty(&message, "claude_tool_error", true)
+	}
+	if rec := outcome.skillActivation; rec != nil {
+		markSkillActivationMessage(&message, rec.Marker)
+		markSkillActivationName(&message, rec.Name)
+	}
+	return message
+}
+
+// settleCall returns a finished call's result and keeps it until its batch joins the conversation, so a history read
+// meanwhile shows it; a call with no id couldn't be told from another one, so it waits for the batch.
+func (a *Agent) settleCall(tc parallelworks.ToolCall, outcome toolCallOutcome) parallelworks.ChatMessage {
+	message := toolResultMessage(tc, outcome)
+	id := toolUseID(tc)
+	if id == "" {
+		return message
+	}
+	a.messagesMu.Lock()
+	defer a.messagesMu.Unlock()
+	if a.settledCalls == nil {
+		a.settledCalls = map[string]parallelworks.ChatMessage{}
+	}
+	a.settledCalls[id] = message
+	return message
+}
+
+func (a *Agent) dropSettledCalls() {
+	a.messagesMu.Lock()
+	a.settledCalls = nil
+	a.messagesMu.Unlock()
+}
+
+// withSettledCalls answers the last batch's calls that finished from settled, in the batch's order and stopping at
+// the first call still running, since a history pairs each result with the next call that has none.
+func withSettledCalls(msgs []parallelworks.ChatMessage, settled map[string]parallelworks.ChatMessage) []parallelworks.ChatMessage {
+	if len(settled) == 0 {
+		return msgs
+	}
+	batch := len(msgs) - 1
+	for batch >= 0 && (msgs[batch].Role != "assistant" || len(msgs[batch].ToolCalls) == 0) {
+		batch--
+	}
+	if batch < 0 {
+		return msgs
+	}
+	answered := map[string]bool{}
+	for _, msg := range msgs[batch+1:] {
+		if msg.Role == "tool" && msg.ToolCallID != nil {
+			answered[*msg.ToolCallID] = true
+		}
+	}
+	out := slices.Clip(msgs)
+	for _, tc := range msgs[batch].ToolCalls {
+		id := toolUseID(tc)
+		if answered[id] {
+			continue
+		}
+		result, ok := settled[id]
+		if !ok {
+			break
+		}
+		out = append(out, result)
+	}
+	return out
 }
 
 func (a *Agent) executeTaskCall(ctx context.Context, call parallelworks.ToolCall) (outcome toolCallOutcome) {
@@ -5776,7 +5845,7 @@ func (a *Agent) ConversationHistory() []serverapi.HistoryItem {
 func (a *Agent) historyAfter(skip int) ([]serverapi.HistoryItem, int64) {
 	a.messagesMu.Lock()
 	defer a.messagesMu.Unlock()
-	msgs := mergeDisplayHistory(a.conversationLocked(), a.displayHistory, skip)
+	msgs := withSettledCalls(mergeDisplayHistory(a.conversationLocked(), a.displayHistory, skip), a.settledCalls)
 	items := messagesToHistory(msgs, a.decisions.snapshot())
 	if p := a.announced; p != nil && !p.held {
 		items = append(items, p.item)
