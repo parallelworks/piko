@@ -15,7 +15,7 @@ reader's language, with its own components.
 pnpm add @parallelworks/code @parallelworks/ui @parallelworks/problem react openapi-fetch swr use-intl
 ```
 
-`@parallelworks/ui` (0.148.0 or newer), `@parallelworks/problem`, `react`,
+`@parallelworks/ui` (0.152.0 or newer), `@parallelworks/problem`, `react`,
 `openapi-fetch`, `swr` and `use-intl` are peer dependencies. Only the ui
 package's two entries without a DOM are imported:
 `@parallelworks/ui/ai/headless`, for the message and part types, the reducers
@@ -119,20 +119,29 @@ showing a toast, wording an error. Types are exported beside each.
   typed meanwhile. A host drawing its own composer calls `placed` too. It has
   the shape of the `recall`
   that `@parallelworks/ui/ai`'s composer takes from 0.139.0. A host drawing
-  its own composer stops a turn with `stopTurn`, as that composer's stop
-  does: while anything can come back, the composer's own take-back runs
-  first, then the turn stops, even when the take-back threw, which
-  `stopTurn` resolves to. Its `handedBack` grows as a turn gives back a
-  message the model never read: a host takes it into the composer then, such
-  as with `recall()` on the session view's handle, as the terminal puts it
-  back in its box. While `handedBackShown` says something waiting is still
-  drawn where it was sent, as a failed turn leaves it, it goes back only into
-  an empty composer (`recall({ ifEmpty: true })`, from `@parallelworks/ui`
-  0.147.0), and `dropShownHandedBack` lets it go when the composer held
-  something: it stays in the transcript and its history, as the terminal
-  refills only an empty line, and what a stop gave back then comes back as
-  `handedBack` drops. `recall`'s `take` marks such a message `shown`, so a
-  composer typed into while it comes back lets it go too. Its command
+  its own composer takes back as that composer does with
+  `usePwCodeTakeBack(recall, box)`, which returns `@parallelworks/ui`'s
+  `createTakeBack` for the composer's life, reading the latest `recall` and
+  box (a `TakeBackBox`, whose `holds` and `put` read the box as it is once a
+  take answers) as each take starts: its `handleKey` takes back on ↑ in an
+  empty box, and its `take` is the take-back the rest of this section names.
+  It stops a turn with `stopTurn(composer, take)`, as that composer's stop
+  does: while anything can come back, the take-back runs first, then the turn
+  stops, even when the take-back threw, which `stopTurn` resolves to. Its
+  `handedBack` grows as a turn gives back a message the model never read, and
+  `usePwCodeTakeHandedBack(take, composer, { shown, holdsImages })` takes it
+  into the composer then, as the terminal puts it back in its box; `take` is
+  `usePwCodeTakeBack`'s, or on the web `recall` on the session view's handle.
+  While `handedBackShown` says something waiting is still drawn where it was
+  sent, as a failed turn leaves it, the hook takes back only into an empty
+  composer (`take({ ifEmpty: true })`), and calls `dropShownHandedBack` when
+  nothing came back: it stays in the transcript and its history, as the
+  terminal refills only an empty line, and what a stop gave back then comes
+  back as `handedBack` drops. `holdsImages` lets it go at once while the host
+  holds images its box's `holds` cannot see, and nothing comes back while
+  `shown` is false, such as while another conversation is in view.
+  `recall`'s `take` marks such a message `shown`, so a composer typed into
+  while it comes back lets it go too. Its command
   outputs (`useCommandOutputs`) and sent prompts (`promptHistory`, per
   person) go with it.
 - `usePwCodeSessionScreen`, the screen around those two: the banner while
@@ -754,6 +763,8 @@ change them.
   `@parallelworks/ui` needs 0.148.0 or newer, up from 0.132.0, so its
   composer calls `recall.placed`. A host drawing its own composer calls
   `placed` too, or a failed message it takes back comes without its images.
+- `@parallelworks/ui` needs 0.152.0 or newer, up from 0.148.0, for the
+  `createTakeBack` that `usePwCodeTakeBack` returns.
 - The host's API types must include eight more routes, which
   `createPwCodeApi` now calls: `/api/allocations`, `/api/openai/v1/models`,
   `/api/previews`, `/api/user/preferences`,

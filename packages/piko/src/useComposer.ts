@@ -489,13 +489,13 @@ export function usePwCodeComposer({
       take: takeBack,
       placed,
     },
-    /** Grows as a turn gives back a message the model never read; the host
-     *  takes it into its composer then, as `recall` does on ↑. */
+    /** Grows as a turn gives back a message the model never read;
+     *  `usePwCodeTakeHandedBack` takes it into the composer then, as `recall`
+     *  does on ↑. */
     handedBack,
     /** A message waiting to come back is one a failed turn left drawn where
-     *  it was sent: take back only into an empty composer
-     *  (`recall({ ifEmpty: true })` on the session view's handle), and call
-     *  `dropShownHandedBack` when nothing came back; the rest then comes back
+     *  it was sent: it goes back only into an empty composer, and
+     *  `dropShownHandedBack` lets it go otherwise; the rest then comes back
      *  as `handedBack` drops. */
     handedBackShown,
     /** Lets go of what failed turns gave back, which stays in the transcript and in the composer's history. */

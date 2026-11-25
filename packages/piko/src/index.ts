@@ -471,6 +471,7 @@ export {
   useCommandOutputs,
   usePwCodeComposer,
 } from './useComposer'
+export { usePwCodeTakeBack, usePwCodeTakeHandedBack } from './useTakeBack'
 export {
   pasteCardText,
   type PwCodePasteCards,
