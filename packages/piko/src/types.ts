@@ -259,6 +259,8 @@ export interface PwCodeStreamEvent {
   notice?: string
   /** On command_started: the request id the command was sent with. */
   client?: string
+  /** On tool_start and approval_resolved: when the machine sent it, which a replayed frame keeps. */
+  at?: string
 }
 
 export interface PwCodeSessionDetail {

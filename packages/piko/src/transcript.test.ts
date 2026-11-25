@@ -2106,6 +2106,91 @@ describe('turn timing', () => {
     ).state
     expect(next.turnStartedAt).toBe(at(50))
   })
+
+  it('dates a call from its start, and from its answer while a person’s answer holds it', () => {
+    const confirm = (id: string, callId: string) =>
+      ev(0, 'approval_request', {
+        approval: {
+          id,
+          kind: 'confirm',
+          createdAt: at(0),
+          tool: 'Bash',
+          callId,
+        },
+      })
+    let state = initialTranscript({ status: 'idle', history: [] })
+    for (const [e, n] of [
+      [ev(1, 'tool_start', { name: 'Bash', args: '{}', callId: 'c1' }), 10],
+      [ev(2, 'tool_start', { name: 'Bash', args: '{}', callId: 'c2' }), 11],
+      [{ ...confirm('ap1', 'c2'), seq: 3 }, 12],
+    ] as const) {
+      state = applyStreamEvent(state, e, clock(n)).state
+    }
+    const [first, held] = toolCalls(state)
+    expect(first).toMatchObject({ id: 'c1', startedAt: at(10) })
+    expect(held).toMatchObject({ id: 'c2', status: 'running' })
+    expect(held).not.toHaveProperty('startedAt')
+
+    state = applyStreamEvent(
+      state,
+      ev(4, 'approval_resolved', { approvalId: 'ap1' }),
+      clock(40)
+    ).state
+    expect(toolCalls(state)).toEqual([
+      expect.objectContaining({ id: 'c1', startedAt: at(10) }),
+      expect.objectContaining({ id: 'c2', startedAt: at(40) }),
+    ])
+  })
+
+  it('times a replayed call from when the machine sent its frames, not from the replay', () => {
+    let state = initialTranscript({ status: 'idle', history: [] })
+    for (const e of [
+      ev(1, 'tool_start', {
+        name: 'Bash',
+        args: '{}',
+        callId: 'c1',
+        at: at(3),
+      }),
+      ev(2, 'approval_request', {
+        approval: {
+          id: 'ap1',
+          kind: 'confirm',
+          createdAt: at(4),
+          tool: 'Bash',
+          callId: 'c1',
+        },
+      }),
+      ev(3, 'approval_resolved', { approvalId: 'ap1', at: at(9) }),
+    ]) {
+      state = applyStreamEvent(state, e, clock(59)).state
+    }
+    expect(toolCalls(state)[0]).toMatchObject({ id: 'c1', startedAt: at(9) })
+    const started = applyStreamEvent(
+      initialTranscript({ status: 'idle', history: [] }),
+      ev(1, 'tool_start', {
+        name: 'Bash',
+        args: '{}',
+        callId: 'c2',
+        at: at(3),
+      }),
+      clock(59)
+    ).state
+    expect(toolCalls(started)[0]).toMatchObject({ id: 'c2', startedAt: at(3) })
+  })
+
+  it('leaves a call history drew undated, as nobody saw it start', () => {
+    const state = initialTranscript({
+      status: 'running',
+      history: [
+        item('user', { text: 'go' }),
+        item('tool_call', { toolName: 'Bash', toolArgs: '{}', callId: 'c1' }),
+      ],
+      turnId: 't0',
+    })
+    const [call] = toolCalls(state)
+    expect(call).toMatchObject({ id: 'c1', status: 'running' })
+    expect(call).not.toHaveProperty('startedAt')
+  })
 })
 
 describe('a turn waiting for a usage limit to reset', () => {

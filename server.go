@@ -2970,6 +2970,10 @@ func (ls *liveSession) emitEventLocked(ev serverapi.StreamEvent, touch bool) {
 		ls.lastActive = time.Now()
 	}
 	ev.Seq = ls.seq
+	if ev.At == nil && (ev.Type == "tool_start" || ev.Type == serverapi.EventApprovalResolved) {
+		at := time.Now()
+		ev.At = &at
+	}
 	if ev.Type == serverapi.EventUsageLimitWait && ev.Id == "" && ev.TurnId == ls.turnId {
 		ls.waitingForUsageLimit, ls.usageLimitResumeAt = ev.Content != "", ev.ResumeAt
 	}

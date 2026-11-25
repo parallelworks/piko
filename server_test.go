@@ -3206,3 +3206,35 @@ func TestSubagentOfABackgroundAgentClaimsNoTurn(t *testing.T) {
 		t.Errorf("turn ids by subagent = %v, want %v", got, want)
 	}
 }
+
+func TestReplayedCallFramesKeepWhenTheyWereSent(t *testing.T) {
+	s, _ := newTestServer(t)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now()
+	ls.handleTurnMessage(AgentStreamEvent{Type: "tool_start", Name: "Bash", Args: "{}", CallID: "c1"}, "t1")
+	ls.emitEvent(serverapi.StreamEvent{Type: serverapi.EventApprovalResolved, ApprovalId: "ap1"}, true)
+	ls.handleTurnMessage(AgentStreamEvent{Type: "tool_end", Name: "Bash", CallID: "c1"}, "t1")
+
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	first := ls.replayFromLocked(0)
+	stamped := map[string]bool{}
+	for _, ev := range first {
+		if ev.At != nil && ev.At.Before(before) {
+			t.Errorf("%s stamped %v, before it was sent", ev.Type, ev.At)
+		}
+		stamped[ev.Type] = ev.At != nil
+	}
+	want := map[string]bool{"tool_start": true, serverapi.EventApprovalResolved: true, "tool_end": false}
+	for typ, w := range want {
+		if stamped[typ] != w {
+			t.Errorf("%s stamped = %v, want %v", typ, stamped[typ], w)
+		}
+	}
+	if again := ls.replayFromLocked(0); !reflect.DeepEqual(again, first) {
+		t.Errorf("a second replay = %v, want the frames as first sent, %v", again, first)
+	}
+}

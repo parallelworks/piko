@@ -1109,7 +1109,8 @@ function applyPartEvent(
   parts: MessagePart[],
   ev: PwCodeStreamEvent,
   imageUrl?: ImageUrl,
-  words?: TranscriptWords
+  words?: TranscriptWords,
+  now: () => string = nowIso
 ): MessagePart[] | null {
   switch (ev.type) {
     case 'chunk':
@@ -1133,6 +1134,7 @@ function applyPartEvent(
         name: ev.name ?? '',
         args: ev.args ?? '',
         ...(ev.startLine !== undefined ? { startLine: ev.startLine } : {}),
+        startedAt: ev.at ?? now(),
       })
       return planFileEdit(ev.name ?? '', ev.args ?? '')
         ? started.map(p =>
@@ -1234,10 +1236,13 @@ function applyPartEvent(
     }
     case 'approval_request':
       return ev.approval
-        ? applyPartDelta(parts, {
-            type: 'approval_request',
-            approval: approvalToPart(ev.approval, words),
-          })
+        ? holdCall(
+            applyPartDelta(parts, {
+              type: 'approval_request',
+              approval: approvalToPart(ev.approval, words),
+            }),
+            ev.approval.callId
+          )
         : parts
     default:
       return null
@@ -1762,6 +1767,46 @@ function placeNotes(state: TranscriptState): TranscriptState {
   }
 }
 
+/** A call a person's answer holds hasn't begun to run, so its run's line shows no time for it, as the terminal's doesn't. */
+function holdCall(
+  parts: MessagePart[],
+  callId: string | undefined
+): MessagePart[] {
+  return parts.map(p => {
+    if (p.kind !== 'tool_call' || !callId || p.id !== callId) {
+      return p
+    }
+    const { startedAt: _held, ...call } = p
+    return call
+  })
+}
+
+/** Answered, the call it held runs from when the answer came. */
+function restartHeldCall(
+  state: TranscriptState,
+  approvalId: string,
+  at: string
+): TranscriptState {
+  const parts = state.streaming?.parts ?? []
+  const callId = parts.find(
+    (p): p is ApprovalPart => p.kind === 'approval' && p.id === approvalId
+  )?.toolCallId
+  if (!state.streaming || !callId) {
+    return state
+  }
+  return {
+    ...state,
+    streaming: {
+      ...state.streaming,
+      parts: parts.map(p =>
+        p.kind === 'tool_call' && p.id === callId && p.status === 'running'
+          ? { ...p, startedAt: at }
+          : p
+      ),
+    },
+  }
+}
+
 function onlyAnsweredApprovals(message: ChatMessage | null): boolean {
   const parts = message?.parts ?? []
   return (
@@ -2027,7 +2072,8 @@ export function applyStreamEvent(
     next.streaming?.parts ?? [],
     ev,
     options.imageUrl,
-    options.words
+    options.words,
+    now
   )
   // A frame with nothing to pair to (a tool_end whose call is already closed, a
   // retract with nothing in flight) leaves the parts untouched; opening a turn
@@ -2095,7 +2141,11 @@ export function applyStreamEvent(
       break
     case 'approval_resolved':
       if (ev.approvalId) {
-        next = resolveApprovalEverywhere(next, ev.approvalId)
+        next = restartHeldCall(
+          resolveApprovalEverywhere(next, ev.approvalId),
+          ev.approvalId,
+          ev.at ?? now()
+        )
       }
       // A subagent's approval opens a message after this conversation's turn ended; answered, nothing here runs.
       if (next.turnEnded && onlyAnsweredApprovals(next.streaming)) {

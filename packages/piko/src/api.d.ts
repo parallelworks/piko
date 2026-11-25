@@ -1784,6 +1784,8 @@ export interface components {
             approvalId?: string;
             archive?: components["schemas"]["ArchiveChange"];
             args?: string;
+            /** Format: date-time */
+            at?: string;
             background?: boolean;
             callId?: string;
             client?: string;
