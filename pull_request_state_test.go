@@ -60,6 +60,8 @@ func TestPullRequestWatcherKeepsTheStateGhReports(t *testing.T) {
 	testwait.For(t, "the state to be kept", func() bool {
 		return readSessionView(id).PullRequestStates[url] == serverapi.PullRequestOpen
 	})
+	// The state is written before the list is notified, so the count is read once the watcher is done.
+	testwait.For(t, "the watcher to settle", func() bool { return idle(w) })
 	if notified.Load() != 1 {
 		t.Errorf("list notified %d times, want 1", notified.Load())
 	}

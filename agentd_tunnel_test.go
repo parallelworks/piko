@@ -369,7 +369,8 @@ func TestAgentdTunnelRedialsAtOnceAfterSigningInAgain(t *testing.T) {
 	t.Setenv("PW_API_KEY", "")
 	t.Setenv("PW_CONTEXT", "")
 	prevDelay := agentdRetryDelay
-	agentdRetryDelay = 2 * time.Second
+	// Longer than the test can run, so a second dial can only be one that skipped the delay; no stopwatch to outrun.
+	agentdRetryDelay = time.Hour
 	t.Cleanup(func() { agentdRetryDelay = prevDelay })
 
 	var dials atomic.Int32
@@ -421,13 +422,9 @@ func TestAgentdTunnelRedialsAtOnceAfterSigningInAgain(t *testing.T) {
 	s.tunnel.nudge(false)
 	testwait.Never(t, 200*time.Millisecond, "a renewed token to skip the retry delay", func() bool { return dials.Load() > 1 })
 
-	signedInAgain := time.Now()
 	saveSignIn("second", "pwoa_again", time.Now().Add(time.Hour))
 	s.tunnel.nudge(false)
-	testwait.For(t, "the new sign-in to dial", func() bool { return dials.Load() == 2 })
-	if waited := time.Since(signedInAgain); waited >= agentdRetryDelay/2 {
-		t.Fatalf("signing in again waited %s, as if it were the sign-in refused", waited)
-	}
+	testwait.For(t, "the new sign-in to dial without waiting out the refused one's delay", func() bool { return dials.Load() == 2 })
 }
 
 func expireSignIn(t *testing.T) {
