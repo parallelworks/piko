@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 )
 
@@ -230,4 +231,43 @@ func (t *TaskTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 
 func subagentFollowUpNote(id string) string {
 	return fmt.Sprintf("\n\n(subagent_id: %s — pass it as task_id for follow-up work in the same context)", id)
+}
+
+type TaskStopTool struct {
+	stop func(id string) string
+}
+
+type taskStopArgs struct {
+	TaskID string `json:"task_id"`
+}
+
+func (t *TaskStopTool) Name() string { return "TaskStop" }
+
+func (t *TaskStopTool) Header() serverapi.ToolHeader {
+	return serverapi.ToolHeader{Label: "TaskStop", Arg: "task_id"}
+}
+
+func (t *TaskStopTool) Description() string {
+	return "Stop a background subagent started with Task while it is still running. A stopped subagent delivers no result. To stop several, issue one TaskStop call per task_id in the same response."
+}
+
+func (t *TaskStopTool) Parameters() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"task_id": map[string]any{
+				"type":        "string",
+				"description": "The id of the running subagent to stop (e.g. task-1), from the Task call that started it",
+			},
+		},
+		"required": []string{"task_id"},
+	}
+}
+
+func (t *TaskStopTool) Execute(_ context.Context, rawArgs json.RawMessage) (string, error) {
+	args, err := parseArgs[taskStopArgs](rawArgs)
+	if err != nil {
+		return "", err
+	}
+	return t.stop(args.TaskID), nil
 }

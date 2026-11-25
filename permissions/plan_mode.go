@@ -28,6 +28,7 @@ var planAllowedTools = map[string]bool{
 	"ToolSearch":      true,
 	"ExitPlanMode":    true,
 	"Task":            true,
+	"TaskStop":        true,
 	"BashOutput":      true,
 	"KillShell":       true,
 }

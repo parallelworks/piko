@@ -289,7 +289,7 @@ type Agent struct {
 	// maxRetries caps a failed request's retries; zero keeps maxStreamRetries.
 	maxRetries int
 
-	subagentsMu       sync.Mutex                    // guards subagents, subagentCancels, promptedCancels, subagentRuns, subagentDismissed, subagentsSpawned, pendingResults, backgroundRuns, detachedCalls
+	subagentsMu       sync.Mutex                    // guards subagents, subagentCancels, promptedCancels, subagentRuns, subagentDismissed, subagentsSpawned, pendingResults, backgroundRuns, stoppedRuns, detachedCalls
 	dismissMu         sync.Mutex                    // orders a dismissal and a rerun's undoing of it, each with its header write
 	skillMutationMu   sync.Mutex                    // serializes session-wide skill mutations with child registration
 	skillMutations    atomic.Uint64                 // finished skill mutations; a child framed before one re-renders its preloads when it registers
@@ -303,6 +303,7 @@ type Agent struct {
 	subagentSlots     chan struct{}                 // semaphore bounding concurrent subagent tasks
 	pendingResults    []subagentOutcome             // finished background tasks awaiting delivery to the model
 	backgroundRuns    map[string]bool               // background tasks whose outcome is still to queue
+	stoppedRuns       map[string]bool               // background tasks TaskStop stopped, whose cancellation queues no notice: the tool's result told the model
 	detachedCalls     map[string]string             // the root's calls send now left running (id → tool), until they end: they hold a goal's check and could change the workspace's repository while a `!` runs
 	subagentWorktrees map[string]subagentWorktree   // isolated children's worktrees, reaped when clean on /clear
 	subagentEpoch     int                           // bumped by ClearSubagents; a stale spawn may not register into the new conversation
@@ -601,6 +602,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
 			return a.runSubagent(ctx, req)
 		},
+		StopTask:         a.stopTaskFunc(),
 		ApplySkillEffort: a.applySkillEffort,
 		RunForkedSkill:   a.runForkedSkill,
 	})
@@ -4162,6 +4164,7 @@ func (a *Agent) rebuildTools() {
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
 			return a.runSubagent(ctx, req)
 		},
+		StopTask:         a.stopTaskFunc(),
 		ApplySkillEffort: a.applySkillEffort,
 		RunForkedSkill:   a.runForkedSkill,
 	})

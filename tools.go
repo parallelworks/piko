@@ -146,6 +146,7 @@ type ToolRegistryConfig struct {
 	// RepositoryBaseline is the session's baseline of what the workspace's repository names for git to run.
 	RepositoryBaseline func() *repositoryBaseline
 	SpawnSubagent      SpawnSubagentFunc
+	StopTask           func(id string) string // root-only: TaskStop stops a background task Task started
 	// ApplySkillEffort sets an inline skill's effort for the rest of the turn.
 	ApplySkillEffort func(Skill, bool)
 	// RunForkedSkill runs a context: fork skill as a fresh subagent.
@@ -276,6 +277,9 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 	}
 	if !cfg.DisableTask {
 		r.register(&TaskTool{spawn: cfg.SpawnSubagent, types: cfg.AgentTypes, nestable: cfg.ChildrenNestable})
+		if cfg.StopTask != nil {
+			r.register(&TaskStopTool{stop: cfg.StopTask})
+		}
 	}
 	if cfg.SendToMain != nil {
 		r.register(&SendMessageTool{send: cfg.SendToMain})

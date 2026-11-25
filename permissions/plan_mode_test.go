@@ -40,8 +40,8 @@ func TestDecidePlanGoalToolsAllowed(t *testing.T) {
 	}
 }
 
-func TestDecidePlanBackgroundShellToolsAllowed(t *testing.T) {
-	for _, tool := range []string{"BashOutput", "KillShell"} {
+func TestDecidePlanBackgroundWorkToolsAllowed(t *testing.T) {
+	for _, tool := range []string{"BashOutput", "KillShell", "TaskStop"} {
 		if d := decidePlan(tool, json.RawMessage(`{}`)); !d.Allow {
 			t.Errorf("%s should be allowed in plan mode, got %+v", tool, d)
 		}

@@ -341,6 +341,7 @@ func TestUnenforceable(t *testing.T) {
 		"Bash":                    "",
 		"Bash(rm *)":              "",
 		"Task(Explore)":           "",
+		"TaskStop":                "",
 		"Skill(deploy)":           "",
 		"WebFetch(domain:x.com)":  "",
 		"TodoWrite":               "",

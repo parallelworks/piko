@@ -202,10 +202,16 @@ func (a *Agent) queueSubagentOutcome(r subagentOutcome, epoch int) bool {
 		a.subagentsMu.Unlock()
 		return false
 	}
-	a.pendingResults = append(a.pendingResults, r)
 	if !r.interim {
 		delete(a.backgroundRuns, r.id)
+		stopped := a.stoppedRuns[r.id]
+		delete(a.stoppedRuns, r.id)
+		if stopped && errors.Is(r.err, context.Canceled) {
+			a.subagentsMu.Unlock()
+			return true
+		}
 	}
+	a.pendingResults = append(a.pendingResults, r)
 	uiSend := a.uiSend
 	a.subagentsMu.Unlock()
 	// Nudge the daemon so an idle session can continue on this result instead of
@@ -258,11 +264,7 @@ func (a *Agent) runningBackgroundWork() []backgroundTask {
 	ids := slices.SortedFunc(maps.Keys(a.backgroundRuns), compareTaskIds)
 	work := make([]backgroundTask, 0, len(ids)+len(a.detachedCalls))
 	for _, id := range ids {
-		label := id
-		if child := a.subagents[id]; child != nil && child.session != nil && child.session.Description != "" {
-			label = child.session.Description
-		}
-		work = append(work, backgroundTask{id: id, kind: "agent", label: label})
+		work = append(work, backgroundTask{id: id, kind: "agent", label: cmp.Or(a.taskDescriptionLocked(id), id)})
 	}
 	for _, id := range slices.Sorted(maps.Keys(a.detachedCalls)) {
 		work = append(work, backgroundTask{id: id, kind: "call", label: a.detachedCalls[id]})
@@ -1968,6 +1970,55 @@ func (a *Agent) StopSubagent(id string) {
 	}
 }
 
+// stopTaskFunc is the root's: only it launches background tasks.
+func (a *Agent) stopTaskFunc() func(string) string {
+	if a.depth > 0 {
+		return nil
+	}
+	return a.stopTaskForModel
+}
+
+func (a *Agent) stopTaskForModel(id string) string {
+	a.subagentsMu.Lock()
+	if !a.backgroundRuns[id] {
+		var running []string
+		for _, rid := range slices.SortedFunc(maps.Keys(a.backgroundRuns), compareTaskIds) {
+			running = append(running, a.taskLabelLocked(rid))
+		}
+		a.subagentsMu.Unlock()
+		if len(running) == 0 {
+			return fmt.Sprintf("Error: no running subagent with id %s. No subagents are running.", id)
+		}
+		return fmt.Sprintf("Error: no running subagent with id %s. Running subagents: %s", id, strings.Join(running, ", "))
+	}
+	if a.stoppedRuns == nil {
+		a.stoppedRuns = map[string]bool{}
+	}
+	a.stoppedRuns[id] = true
+	label, started := a.taskLabelLocked(id), a.subagents[id] != nil
+	a.subagentsMu.Unlock()
+	a.StopSubagent(id)
+	if !started {
+		return fmt.Sprintf("Stopped %s before it started, so it delivers no result; start the work again with Task if it is still needed.", label)
+	}
+	return fmt.Sprintf("Stopped %s; it delivers no result. Pass %s as task_id to resume it.", label, id)
+}
+
+func (a *Agent) taskLabelLocked(id string) string {
+	if desc := a.taskDescriptionLocked(id); desc != "" {
+		return id + " (" + desc + ")"
+	}
+	return id
+}
+
+// taskDescriptionLocked is the task's description, empty while it waits for a slot.
+func (a *Agent) taskDescriptionLocked(id string) string {
+	if child := a.subagents[id]; child != nil && child.session != nil {
+		return child.session.Description
+	}
+	return ""
+}
+
 // StopAllSubagents cancels every registered child's in-flight turn.
 func (a *Agent) StopAllSubagents() {
 	a = a.subagentRoot()
@@ -1998,6 +2049,7 @@ func (a *Agent) ClearSubagents(ctx context.Context) {
 	a.subagentsSpawned = 0
 	a.pendingResults = nil
 	a.backgroundRuns = nil
+	a.stoppedRuns = nil
 	a.subagentWorktrees = nil
 	a.subagentEpoch++
 	a.subagentsMu.Unlock()

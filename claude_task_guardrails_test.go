@@ -329,6 +329,73 @@ func TestWorkflowNestedTasksKeepScopeDepthAndOwnershipWithOneSlot(t *testing.T) 
 	}
 }
 
+func TestWorkflowTaskStopEndsABackgroundTaskWithoutANotice(t *testing.T) {
+	for _, backend := range []string{"native", "claude"} {
+		t.Run(backend, func(t *testing.T) {
+			var parents, children atomic.Int32
+			started, cancelled := make(chan struct{}), make(chan struct{})
+			var childID string
+			idPattern := regexp.MustCompile(`background subagent (task-\d+)`)
+			rig, ls := workflowRig(t, backend, func(request workflowRequest) workflowReply {
+				if strings.Contains(request.Body, "You are a subagent handling one delegated task.") {
+					if children.Add(1) == 1 {
+						close(started)
+						<-request.Context.Done()
+						close(cancelled)
+					}
+					return workflowReply{Text: "cancelled"}
+				}
+				switch parents.Add(1) {
+				case 1:
+					return workflowReply{Tool: "Task", Arguments: `{"description":"Stoppable check","prompt":"stoppable-child-work","background":true}`}
+				case 2:
+					ids := idPattern.FindStringSubmatch(request.Body)
+					if !assert.Len(t, ids, 2) {
+						return workflowReply{Text: "missing task identity"}
+					}
+					childID = ids[1]
+					select {
+					case <-started:
+					case <-time.After(10 * time.Second):
+						t.Error("the child never reached its request")
+					}
+					return workflowReply{Tool: "TaskStop", Arguments: fmt.Sprintf(`{"task_id":%q}`, childID)}
+				case 3:
+					assert.Contains(t, request.Body, "Stopped "+childID+" (Stoppable check); it delivers no result.")
+					return workflowReply{Text: "the child is stopped"}
+				default:
+					assert.NotContains(t, request.Body, "interrupted by the user")
+					return workflowReply{Text: "nothing else is running"}
+				}
+			})
+			runner := rig.runner(t, ls.id)
+			drainTurn(t, runner.RunTurnStreaming(t.Context(), "Delegate a check, then stop it", nil))
+			awaitTurnsSettled(t, ls)
+			testwait.Within(t, 5*time.Second, "the child request to cancel", func() bool {
+				select {
+				case <-cancelled:
+					return true
+				default:
+					return false
+				}
+			})
+			testwait.Within(t, 5*time.Second, "the stopped task to settle", func() bool { return ls.agent.pendingBackgroundAgents() == 0 && !ls.goalBusy() })
+			require.False(t, ls.agent.PendingSubagentWork())
+			testwait.Never(t, 300*time.Millisecond, "a stopped task starts an automatic reply", func() bool { return parents.Load() > 3 || ls.goalBusy() })
+			ls.mu.Lock()
+			end := slices.IndexFunc(ls.events, func(ev serverapi.StreamEvent) bool {
+				return ev.Type == "subagent_end" && ev.Id == childID && ev.Interrupted
+			})
+			ls.mu.Unlock()
+			require.GreaterOrEqual(t, end, 0, "watchers must see the task end as stopped")
+			drainTurn(t, runner.RunTurnStreaming(t.Context(), "Is anything still running?", nil))
+			awaitTurnsSettled(t, ls)
+			require.EqualValues(t, 4, parents.Load())
+			require.EqualValues(t, 1, children.Load())
+		})
+	}
+}
+
 func TestWorkflowBackgroundTaskStopDoesNotWakeAndCanResume(t *testing.T) {
 	for _, backend := range []string{"native", "claude"} {
 		t.Run(backend, func(t *testing.T) {

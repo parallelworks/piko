@@ -809,7 +809,7 @@ func unescapeLit(s string, quoted bool) string {
 var toolNames = []string{
 	"ArchiveSession", "AskUserQuestion", "Bash", "BashOutput", "CronCreate", "CronDelete", "CronList", "EditFile",
 	"ExitPlanMode", "GlobSearch", "GrepSearch", "KillShell", "Monitor", "NotebookEdit", "NotebookRead",
-	"NotebookRun", "ReadFile", "ScheduleWakeup", "SendMessage", "Skill", "Task", "TodoWrite",
+	"NotebookRun", "ReadFile", "ScheduleWakeup", "SendMessage", "Skill", "Task", "TaskStop", "TodoWrite",
 	"WebFetch", "WriteFile", "create_goal", "get_goal", "update_goal",
 }
 

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
@@ -404,6 +405,61 @@ func TestRunSubagentBackgroundReturnsImmediately(t *testing.T) {
 	_, _, err = a2.runSubagent(t.Context(), SubagentRequest{ID: "task-2", Description: "bg", Prompt: "p", Background: true})
 	if err == nil || !strings.Contains(err.Error(), "subagent limit") {
 		t.Errorf("one-shot background spawn should run inline and surface the cap error, got %v", err)
+	}
+}
+
+func TestTaskStopStopsABackgroundTaskWithoutANotice(t *testing.T) {
+	setTestHome(t)
+	root := NewAgent(AgentConfig{Model: "m", Workspace: t.TempDir(), MaxSubagentDepth: 2})
+	epoch := root.currentSubagentEpoch()
+	var cancelled atomic.Bool
+	root.registerBackgroundRun("task-1", func() { cancelled.Store(true) }, epoch)
+	child := root.newChildAgent(root, childSpec{taskId: "task-1", model: "m", workspace: root.workspace})
+	child.session = &Session{Description: "probe"}
+	if !root.registerSubagent(t.Context(), "task-1", child, func() {}, epoch) {
+		t.Fatal("child not registered")
+	}
+	root.registerBackgroundRun("task-2", func() {}, epoch)
+	if !child.hasTool("Task") || child.hasTool("TaskStop") {
+		t.Error("a nesting subagent got TaskStop or lost Task, but only the root launches background tasks")
+	}
+	tool := root.currentTools().tool("TaskStop")
+	if tool == nil {
+		t.Fatal("the root has no TaskStop")
+	}
+	stop := func(id string) string {
+		out, err := tool.Execute(t.Context(), json.RawMessage(`{"task_id":"`+id+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	queue := func(r subagentOutcome) []subagentOutcome {
+		root.queueSubagentOutcome(r, epoch)
+		return root.takePendingSubagentResults()
+	}
+
+	if got, want := stop("task-9"), "Error: no running subagent with id task-9. Running subagents: task-1 (probe), task-2"; got != want {
+		t.Errorf("unknown id = %q, want %q", got, want)
+	}
+	if got, want := stop("task-2"), "Stopped task-2 before it started, so it delivers no result; start the work again with Task if it is still needed."; got != want {
+		t.Errorf("stop of a task waiting for a slot = %q, want %q", got, want)
+	}
+	if pending := queue(subagentOutcome{id: "task-2", err: context.Canceled}); len(pending) != 0 {
+		t.Errorf("the stopped task queued %+v, want no notice", pending)
+	}
+	if got, want := stop("task-1"), "Stopped task-1 (probe); it delivers no result. Pass task-1 as task_id to resume it."; got != want || !cancelled.Load() {
+		t.Errorf("stop = %q (cancelled %v), want %q and the task cancelled", got, cancelled.Load(), want)
+	}
+	if pending := queue(subagentOutcome{id: "task-1", content: "done anyway"}); len(pending) != 1 || pending[0].content != "done anyway" {
+		t.Errorf("a task that finished as it was stopped queued %+v, want its result", pending)
+	}
+	root.registerBackgroundRun("task-1", func() {}, epoch)
+	if pending := queue(subagentOutcome{id: "task-1", err: context.Canceled}); len(pending) != 1 {
+		t.Errorf("the user stopping a resumed task queued %+v, want its notice", pending)
+	}
+	if got, want := stop("task-1"), "Error: no running subagent with id task-1. No subagents are running."; got != want {
+		t.Errorf("stop with none running = %q, want %q", got, want)
 	}
 }
 
