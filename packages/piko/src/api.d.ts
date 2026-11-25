@@ -2062,6 +2062,8 @@ export interface components {
              * @description Creation timestamp
              */
             createdAt: string;
+            /** @description The reply still being written, when one is */
+            generating?: components["schemas"]["GeneratingReply"];
             /** @description Conversation ID */
             id: string;
             /** @description Whether the current user owns this conversation */
@@ -2134,6 +2136,23 @@ export interface components {
             name: string;
         } & {
             [key: string]: unknown;
+        };
+        GeneratingReply: {
+            /** @description Text written so far */
+            content: string;
+            /** @description ID the reply's message will have */
+            messageId: string;
+            /** @description Model writing the reply */
+            model: string;
+            /** @description Message the reply answers */
+            parentId: string | null;
+            /** @description Reasoning written so far */
+            reasoning: string;
+            /**
+             * Format: date-time
+             * @description When the reply started
+             */
+            startedAt: string;
         };
         GoalProgress: {
             condition?: string;
