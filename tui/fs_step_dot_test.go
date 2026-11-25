@@ -22,26 +22,30 @@ func transcriptRow(t *testing.T, m FSModel, text string) string {
 	return m.transcript.plainFull[contentRow(t, m, text)]
 }
 
+// A closed run's line draws its running calls, so it blinks their dot, and rests without one once they end.
 func TestRunningCallDotBlinksUntilTheCallEnds(t *testing.T) {
 	m := tailFS(t, &stubAgent{mode: "accept-edits"})
 	next, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"go test ./..."}`})
 	m = stepOut(next.(FSModel))
 
-	if got := transcriptRow(t, m, "Bash(go test"); !strings.HasPrefix(got, "● Bash(") {
-		t.Fatalf("a call just started = %q, want its dot lit", got)
+	if got := transcriptRow(t, m, "Running 1 shell command"); !strings.HasPrefix(got, "● Running") {
+		t.Fatalf("a call just started = %q, want its run's dot lit", got)
 	}
 	m = tickSpinner(t, m, dotBlinkTicks)
-	if got := transcriptRow(t, m, "Bash(go test"); !strings.HasPrefix(got, "  Bash(") {
+	if got := transcriptRow(t, m, "Running 1 shell command"); !strings.HasPrefix(got, "  Running") {
 		t.Errorf("a running call's dot did not go dark: %q", got)
 	}
 	m = tickSpinner(t, m, dotBlinkTicks)
-	if got := transcriptRow(t, m, "Bash(go test"); !strings.HasPrefix(got, "● Bash(") {
+	if got := transcriptRow(t, m, "Running 1 shell command"); !strings.HasPrefix(got, "● Running") {
 		t.Errorf("a running call's dot did not light again: %q", got)
 	}
 
 	m = tickSpinner(t, m, dotBlinkTicks)
 	next, _ = m.Update(agentToolEndMsg{Name: "Bash", Result: "ok\n"})
 	m = next.(FSModel)
+	if got := transcriptRow(t, m, "Ran 1 shell command"); got != "  Ran 1 shell command" {
+		t.Errorf("a finished run's line = %q, want it without a dot", got)
+	}
 	openRun(m, 0)
 	m.rebuild()
 	if got := transcriptRow(t, m, "Bash(go test"); !strings.HasPrefix(got, "● Bash(") {
@@ -56,6 +60,7 @@ func TestEveryRunningCallDotBlinks(t *testing.T) {
 		next, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"echo ` + c + `"}`, CallID: c})
 		m = next.(FSModel)
 	}
+	openRun(m, 0)
 	m = stepOut(m)
 
 	m = tickSpinner(t, m, dotBlinkTicks)
@@ -71,13 +76,13 @@ func TestHeldCallStepsOutOnTheBlink(t *testing.T) {
 	m := tailFS(t, &stubAgent{mode: "accept-edits"})
 	next, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"go test ./..."}`})
 	m = next.(FSModel)
-	if strings.Contains(strings.Join(m.transcript.plainFull, "\n"), "Bash(go test") {
-		t.Fatal("a call just started shows its block")
+	if strings.Contains(strings.Join(m.transcript.plainFull, "\n"), "$ go test") {
+		t.Fatal("a call just started shows under its run's line")
 	}
 	m.cur().running[0].arrived = time.Now().Add(-holdRunningCall)
 	m = tickSpinner(t, m, dotBlinkTicks)
-	if got := transcriptRow(t, m, "Bash(go test"); !strings.Contains(got, "Bash(go test") {
-		t.Errorf("a call past its hold = %q, want its block", got)
+	if got := transcriptRow(t, m, "$ go test"); got != "  ⎿ $ go test ./..." {
+		t.Errorf("a call past its hold = %q, want its command under the line", got)
 	}
 }
 
@@ -105,7 +110,7 @@ func TestReduceMotionHoldsTheRunningDotLit(t *testing.T) {
 	m = stepOut(next.(FSModel))
 
 	m = tickSpinner(t, m, dotBlinkTicks)
-	if got := transcriptRow(t, m, "Bash(go test"); !strings.HasPrefix(got, "● Bash(") {
+	if got := transcriptRow(t, m, "Running 1 shell command"); !strings.HasPrefix(got, "● Running") {
 		t.Errorf("reduce motion blinked the dot: %q", got)
 	}
 }

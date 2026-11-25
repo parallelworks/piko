@@ -154,7 +154,7 @@ func TestAppendToolBlockGrouping(t *testing.T) {
 
 	t.Run("an approval folds into its call's run", func(t *testing.T) {
 		items := appendToolBlock(nil, read())
-		items = appendDecision(items, serverapi.ToolDecision{By: serverapi.DecisionByAutoReviewer, Status: serverapi.DecisionApproved, Action: "cat a.go"}, false)
+		items = appendDecision(items, nil, serverapi.ToolDecision{By: serverapi.DecisionByAutoReviewer, Status: serverapi.DecisionApproved, Action: "cat a.go"}, false)
 		items = appendToolBlock(items, grep())
 		if want := []string{"group+"}; !equalStrings(itemTypes(items), want) {
 			t.Fatalf("items = %v, want %v", itemTypes(items), want)
@@ -166,7 +166,7 @@ func TestAppendToolBlockGrouping(t *testing.T) {
 
 	t.Run("an approval that arrives before its call stays in view", func(t *testing.T) {
 		items := appendToolBlock(nil, &toolItem{name: "ReadFile", done: true})
-		items = appendDecision(items, serverapi.ToolDecision{By: serverapi.DecisionByAutoReviewer, Status: serverapi.DecisionApproved, Action: "cat b.go"}, false)
+		items = appendDecision(items, nil, serverapi.ToolDecision{By: serverapi.DecisionByAutoReviewer, Status: serverapi.DecisionApproved, Action: "cat b.go"}, false)
 		if want := []string{"group", "notice"}; !equalStrings(itemTypes(items), want) {
 			t.Errorf("items = %v, want %v", itemTypes(items), want)
 		}
@@ -174,7 +174,7 @@ func TestAppendToolBlockGrouping(t *testing.T) {
 
 	t.Run("an approval that saved rules stays in view", func(t *testing.T) {
 		items := appendToolBlock(nil, read())
-		items = appendDecision(items, serverapi.ToolDecision{By: serverapi.DecisionByUser, Status: serverapi.DecisionApproved, Note: "rules saved for this repository", Action: "cat a.go"}, true)
+		items = appendDecision(items, nil, serverapi.ToolDecision{By: serverapi.DecisionByUser, Status: serverapi.DecisionApproved, Note: "rules saved for this repository", Action: "cat a.go"}, true)
 		if want := []string{"group", "notice"}; !equalStrings(itemTypes(items), want) {
 			t.Errorf("items = %v, want %v", itemTypes(items), want)
 		}
@@ -182,7 +182,7 @@ func TestAppendToolBlockGrouping(t *testing.T) {
 
 	t.Run("a denial stays in view and ends the run", func(t *testing.T) {
 		items := appendToolBlock(nil, read())
-		items = appendDecision(items, serverapi.ToolDecision{By: serverapi.DecisionByAutoReviewer, Status: serverapi.DecisionDenied, Action: "cat a.go"}, false)
+		items = appendDecision(items, nil, serverapi.ToolDecision{By: serverapi.DecisionByAutoReviewer, Status: serverapi.DecisionDenied, Action: "cat a.go"}, false)
 		items = appendToolBlock(items, grep())
 		if want := []string{"group", "notice", "group"}; !equalStrings(itemTypes(items), want) {
 			t.Errorf("items = %v, want %v", itemTypes(items), want)
@@ -254,7 +254,7 @@ func TestRollupCollapsedRendersOneLine(t *testing.T) {
 	}
 }
 
-// stepOut runs the viewed session's calls past holdRunningCall, after which each shows as its own block.
+// stepOut runs the viewed session's calls past holdRunningCall, after which each shows under its run's line.
 func stepOut(m FSModel) FSModel {
 	for _, t := range m.cur().running {
 		t.arrived = time.Now().Add(-holdRunningCall)
@@ -263,7 +263,7 @@ func stepOut(m FSModel) FSModel {
 	return m
 }
 
-// A quick call counts in the run's line from its start with no block of its own, so finishing only changes the tense.
+// A quick call counts in the run's line from its start with nothing under it, so finishing only changes the line.
 func TestRollupHoldsAQuickCallInItsLine(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 100, 24)
@@ -273,7 +273,7 @@ func TestRollupHoldsAQuickCallInItsLine(t *testing.T) {
 
 	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
 	running := ansi.Strip(strings.Join(g.render(m.contentWidth()), "\n"))
-	if running != "  Searching for 1 pattern, reading 1 file…" {
+	if running != "● Searching for 1 pattern, reading 1 file…" {
 		t.Errorf("a call just started left the run's line:\n%s", running)
 	}
 
@@ -284,7 +284,7 @@ func TestRollupHoldsAQuickCallInItsLine(t *testing.T) {
 	}
 }
 
-// A call waiting on a prompt shows its block at once, so the prompt's command is in view.
+// A call waiting on a prompt shows under the line at once, so the prompt's command is in view.
 func TestRollupShowsACallWaitingOnAPrompt(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 100, 24)
@@ -295,7 +295,7 @@ func TestRollupShowsACallWaitingOnAPrompt(t *testing.T) {
 
 	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
 	lines := g.render(m.contentWidth())
-	if got := ansi.Strip(lines[0]); got != "  Reading 1 file, running 1 shell command…" {
+	if got := ansi.Strip(lines[0]); got != "● Reading 1 file, running 1 shell command…" {
 		t.Errorf("rollup line = %q, want the call waiting on the prompt counted as running", got)
 	}
 	if body := ansi.Strip(strings.Join(lines, "\n")); !strings.Contains(body, "rm -rf build") {
@@ -336,14 +336,14 @@ func TestPromptReleasesTheAskingSessionsCall(t *testing.T) {
 	m = s.(FSModel)
 
 	if asked.held() {
-		t.Error("the child's call waiting on the prompt still holds back its block")
+		t.Error("the child's call waiting on the prompt is still held back")
 	}
 	if !m.cur().running[0].held() {
 		t.Error("the root's call lost its hold to the child's prompt")
 	}
 }
 
-// A call still in flight keeps its own block under the run, whose line reads as running until it finishes.
+// A call still in flight hangs under the run's line, which reads as running until it finishes.
 func TestRollupShowsTheRunningCall(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 100, 24)
@@ -353,16 +353,13 @@ func TestRollupShowsTheRunningCall(t *testing.T) {
 
 	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
 	lines := g.render(m.contentWidth())
-	if got := ansi.Strip(lines[0]); got != "  Searching for 1 pattern, reading 1 file…" {
-		t.Errorf("rollup line = %q, want every call counted as running, aligned with the blocks", got)
+	if got := ansi.Strip(lines[0]); got != "● Searching for 1 pattern, reading 1 file…" {
+		t.Errorf("rollup line = %q, want every call counted as running behind the dot", got)
 	}
-	if lines[1] != "" {
-		t.Errorf("the running call is not set apart from the line: %q", lines[1])
+	if got := ansi.Strip(lines[1]); got != "  ⎿ Grep(slow)" {
+		t.Errorf("the running call does not hang off the line: %q", got)
 	}
 	body := ansi.Strip(strings.Join(lines, "\n"))
-	if !strings.Contains(body, `Grep(slow)`) {
-		t.Errorf("running call not shown under the rollup:\n%s", body)
-	}
 	if strings.Contains(body, "a.go") {
 		t.Errorf("the finished call kept its block under the rollup:\n%s", body)
 	}
@@ -387,7 +384,7 @@ func TestRunningCallShowsUnclippedArgs(t *testing.T) {
 
 	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
 	body := ansi.Strip(strings.Join(g.render(m.contentWidth()), "\n"))
-	// The header wraps, so compare the command with its wrapping removed.
+	// The command wraps, so compare it with its wrapping removed.
 	flat := strings.Join(strings.Fields(body), " ")
 	if !strings.Contains(flat, strings.Join(strings.Fields(command), " ")) {
 		t.Errorf("the running command was not shown in full:\n%s", body)
@@ -439,15 +436,15 @@ func TestRollupSummaryStaysNeutralAfterFailure(t *testing.T) {
 				if visible {
 					m = stepOut(m)
 				}
-				if line := g.render(m.contentWidth())[0]; line != "  "+toolResultStyle.Render("Reading 2 files, running 1 shell command…") {
+				if line := g.render(m.contentWidth())[0]; line != stepDotStyle.Render("●")+" Reading 2 files, running 1 shell command…" {
 					t.Errorf("a failed member colored the working summary (visible call: %t):\n%q", visible, line)
 				}
 			}
 
 			e, _ = m.Update(agentToolEndMsg{Name: "ReadFile", Result: "     1\ty\n"})
 			m = e.(FSModel)
-			if line := g.render(m.contentWidth())[0]; line != "  "+toolResultStyle.Render("Read 2 files, ran 1 shell command") {
-				t.Errorf("a failed member colored the finished summary:\n%q", line)
+			if line := g.render(m.contentWidth())[0]; line != "  "+toolResultStyle.Render("Read 2 files, ran 1 shell command")+toolResultStyle.Render(" · ")+errorStyle.Render("1 failed") {
+				t.Errorf("finished summary = %q, want it neutral with the failure counted in red after it", line)
 			}
 
 			m = fsKey(t, m, tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
@@ -468,6 +465,25 @@ func TestRollupSummaryStaysNeutralAfterFailure(t *testing.T) {
 				t.Errorf("live failure styling changed after replay:\n%q\nwant:\n%q", got, want)
 			}
 		})
+	}
+}
+
+// Only a call that ran and failed counts on its run's line: not one the user turned down or stopped, nobody could approve, or whose turn ended first.
+func TestRunLineCountsOnlyFailedCalls(t *testing.T) {
+	g := &toolGroupItem{collapsed: true}
+	for _, result := range []string{
+		"boom\nExit code: 1",
+		serverapi.RejectedToolUse(""),
+		serverapi.UnattendedToolUse("rm -rf build"),
+		serverapi.UserInterruptedTool("Bash"),
+		orphanedCallResult,
+	} {
+		g.add(&toolItem{name: "Bash", done: true, result: result, isError: true})
+	}
+	g.add(&toolItem{name: "Bash", done: true, result: "ok"})
+
+	if line := g.render(80)[0]; line != "  "+toolResultStyle.Render("Ran 6 shell commands")+toolResultStyle.Render(" · ")+errorStyle.Render("1 failed") {
+		t.Errorf("line = %q, want only the exit counted as failed", line)
 	}
 }
 
@@ -1662,7 +1678,7 @@ func TestDoubleClickOnALinkOpensItOnceAndSelectsIt(t *testing.T) {
 	}
 }
 
-// A run's line shows from its first call on, so nothing appears and then steps aside; a slow call adds its block below.
+// A run's line shows from its first call on, so nothing appears and then steps aside; a slow call adds its command under it.
 func TestRollupLineStaysFromTheFirstCall(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = runTools(t, sizedFS(t, m, 100, 24))
@@ -1677,12 +1693,12 @@ func TestRollupLineStaysFromTheFirstCall(t *testing.T) {
 		}
 		return strings.Join(rows, "\n")
 	}
-	if held := view(); held != "  Running 1 shell command…" {
+	if held := view(); held != "● Running 1 shell command…" {
 		t.Errorf("a held first call should show only the line:\n%s", held)
 	}
 	m = stepOut(m)
-	if slow := view(); !strings.HasPrefix(slow, "  Running 1 shell command…\n") || !strings.Contains(slow, "Bash(sleep 5)") {
-		t.Errorf("a slow first call should keep the line and add its block:\n%s", slow)
+	if slow := view(); slow != "● Running 1 shell command…\n  ⎿ $ sleep 5" {
+		t.Errorf("a slow first call should keep the line and add its command under it:\n%s", slow)
 	}
 	e, _ := m.Update(agentToolEndMsg{Name: "Bash", Result: ""})
 	m = e.(FSModel)

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -773,8 +774,10 @@ type toolItem struct {
 	collapsed bool
 	started   time.Time // restarts while a prompt shows, which may be the one holding the call
 	arrived   time.Time // when a live call started, holding it in the run's line for a moment; zero shows it at once
-	// offerBackground is set by the spinner tick once a running Bash call is worth moving.
-	offerBackground bool
+	// longRunning is set by the spinner tick once the call has run backgroundHintAfter with no prompt holding it.
+	longRunning bool
+	elapsed     time.Duration // stamped by the spinner tick, so a render never reads the clock
+	approved    bool          // by the auto-reviewer; a person's answer stays a line of its own
 	// hookModified flags args a PreToolUse hook rewrote, visibly not what the model sent.
 	hookModified bool
 	// planFile marks a write to the harness's plan file, whose diff the plan block below repeats.
@@ -811,7 +814,7 @@ func (t *toolItem) render(width int) []string {
 	if t.done && edited {
 		out = append(out, resultRows(t.editOutcome(), width)...)
 	}
-	if _, rejected := parseRejection(t.result); rejected || serverapi.IsUnattendedToolUse(t.result) || serverapi.IsUserInterruptedTool(t.result) {
+	if t.declined() {
 		// Dimmed, so an edit that was never written doesn't read as applied.
 		for i, line := range diff {
 			diff[i] = dimStyle.Render(ansi.Strip(line))
@@ -827,10 +830,41 @@ func (t *toolItem) render(width int) []string {
 			out = append(out, t.resultBody()...)
 		}
 	}
-	if !t.done && t.offerBackground {
+	return append(out, t.trailer()...)
+}
+
+// declined reports a call the user turned down or stopped, or that nobody could approve: an answer, not a failure.
+func (t *toolItem) declined() bool {
+	_, rejected := parseRejection(t.result)
+	return rejected || serverapi.IsUnattendedToolUse(t.result) || serverapi.IsUserInterruptedTool(t.result)
+}
+
+// trailer hangs under a call alike in its block and in its run's gutter.
+func (t *toolItem) trailer() []string {
+	var out []string
+	if t.approved {
+		out = append(out, resultGutter()+dimStyle.Render("Auto-reviewer approved"))
+	}
+	if !t.done && t.longRunning && t.name == "Bash" {
 		out = append(out, backgroundHint())
 	}
 	return out
+}
+
+func (t *toolItem) gutterText() string {
+	if t.name == "Bash" {
+		var a struct {
+			Command string `json:"command"`
+		}
+		if json.Unmarshal([]byte(t.args), &a) == nil && a.Command != "" {
+			return "$ " + displayArg(a.Command, argStyle{multiline: true})
+		}
+	}
+	h := toolHeaderFor(t.name)
+	if args := headerArgs(t.name, h.Arg, t.args); args != "" {
+		return h.Label + "(" + args + ")"
+	}
+	return h.Label
 }
 
 // stepDot leads a reply or a tool call; off is the blink's dark phase while it runs.
@@ -1011,6 +1045,7 @@ type toolGroupItem struct {
 	// shown and owners, set by render, map a row to its member so a click finds one call.
 	shown  []transcriptItem
 	owners []int
+	lifted *toolItem // the running call under the pointer, drawn plain; only transcriptView.hover writes it
 }
 
 func (g *toolGroupItem) add(t *toolItem) {
@@ -1034,14 +1069,14 @@ func (g *toolGroupItem) setCollapsed(v bool)  { g.collapsed = v }
 func (g *toolGroupItem) isCollapsed() bool    { return g.collapsed }
 func (g *toolGroupItem) canCollapse(int) bool { return len(g.tools) > 0 }
 
-// holdRunningCall keeps a closed run's new call to its line for a moment, so a quick one never flashes a block.
+// holdRunningCall keeps a closed run's new call off its line's gutter for a moment, so a quick one never flashes there.
 const holdRunningCall = time.Second
 
 func (t *toolItem) held() bool {
 	return !t.done && !t.arrived.IsZero() && time.Since(t.arrived) < holdRunningCall
 }
 
-// partition splits off the calls in flight that show their own block below the run until they finish.
+// partition splits off the calls in flight, which show apart from the finished ones until they finish.
 func (g *toolGroupItem) partition() (settled, live []transcriptItem) {
 	for _, it := range g.allMembers() {
 		if t, ok := it.(*toolItem); ok && !t.done {
@@ -1055,14 +1090,7 @@ func (g *toolGroupItem) partition() (settled, live []transcriptItem) {
 	return settled, live
 }
 
-func (g *toolGroupItem) active() bool {
-	for _, t := range g.tools {
-		if !t.done {
-			return true
-		}
-	}
-	return false
-}
+func (g *toolGroupItem) active() bool { return g.newestRunning() != nil }
 
 func (g *toolGroupItem) render(width int) []string {
 	settled, live := g.partition()
@@ -1076,38 +1104,61 @@ func (g *toolGroupItem) render(width int) []string {
 	for i, t := range g.tools {
 		names[i] = t.name
 	}
-	active := g.active()
+	newest := g.newestRunning()
 
 	var out []string
 	g.owners = nil
 	// The line shows in both states and from the first call on: it is the click target, and it never steps aside.
-	if s := rollupSentence(names, active); s != "" {
-		for _, line := range styledLines(toolResultStyle, "  ", ansi.Wrap(s, max(width-2, 1), "")) {
-			out = append(out, line)
+	if text := rollupSentence(names, newest != nil); text != "" {
+		line, lead := toolResultStyle.Render(text), strings.Repeat(" ", stepIndent)
+		// Working, the line reads plain, as Claude Code's does; closed, it takes the dot the running calls' blocks would blink.
+		if newest != nil {
+			line = text
+			if newest.longRunning {
+				line += dimStyle.Render(" · " + formatAgentDuration(newest.elapsed))
+			}
+			if g.collapsed {
+				lead = stepDot(stepDotStyle, g.dotOff()) + " "
+			}
+		} else if n := g.failed(); n > 0 {
+			line += toolResultStyle.Render(" · ") + errorStyle.Render(strconv.Itoa(n)+" failed")
+		}
+		for _, row := range hangLines(lead, strings.Split(lipgloss.Wrap(line, max(width-stepIndent, 1), ""), "\n")) {
+			out = append(out, row)
 			g.owners = append(g.owners, -1)
 		}
 	}
 
-	// Top-level separators, so an open run matches the ungrouped blocks it replaced.
-	body, owners := renderItemLines(settled, width)
-	out = append(out, body...)
-	g.owners = append(g.owners, owners...)
+	if g.collapsed {
+		// Closed, the calls in flight hang under the line, where a block of their own would read as outside the run.
+		for i, it := range live {
+			rows := g.gutterRows(it.(*toolItem), width)
+			out = append(out, rows...)
+			g.owners = append(g.owners, slices.Repeat([]int{i}, len(rows))...)
+		}
+	} else {
+		// Top-level separators, so an open run matches the ungrouped blocks it replaced.
+		body, owners := renderItemLines(settled, width)
+		out = append(out, body...)
+		g.owners = append(g.owners, owners...)
+	}
 
 	if len(out) == 0 && len(live) == 0 {
 		// Hold a row so the separators bracket something and the line accounting holds.
 		out = append(out, "  "+dimStyle.Render("(no tool calls)"))
 		g.owners = append(g.owners, -1)
 	}
-
-	// The band shows an open run's extent; clicking the shading, not a call, closes it.
-	if !g.collapsed {
-		bg := bandSGR()
-		for i, l := range out {
-			out[i] = paintBackground(l, bg, max(width, 1))
-		}
+	if g.collapsed {
+		return out
 	}
 
-	body, owners = renderItemLines(live, width)
+	// The band shows an open run's extent; clicking the shading, not a call, closes it.
+	bg := bandSGR()
+	for i, l := range out {
+		out[i] = paintBackground(l, bg, max(width, 1))
+	}
+
+	body, owners := renderItemLines(live, width)
 	if len(out) > 0 && len(body) > 0 {
 		out = append(out, "")
 		g.owners = append(g.owners, -1)
@@ -1121,6 +1172,54 @@ func (g *toolGroupItem) render(width int) []string {
 	}
 
 	return out
+}
+
+// newestRunning counts a call still held off the gutter, so a new call drops the last one's time at once.
+func (g *toolGroupItem) newestRunning() *toolItem {
+	for _, t := range slices.Backward(g.tools) {
+		if !t.done {
+			return t
+		}
+	}
+	return nil
+}
+
+func (g *toolGroupItem) dotOff() bool {
+	return slices.ContainsFunc(g.tools, func(t *toolItem) bool { return !t.done && t.dotOff })
+}
+
+func (g *toolGroupItem) failed() int {
+	n := 0
+	for _, t := range g.tools {
+		if t.isError && !t.declined() && t.result != orphanedCallResult {
+			n++
+		}
+	}
+	return n
+}
+
+func (g *toolGroupItem) gutterRows(t *toolItem, width int) []string {
+	style := dimStyle
+	if t == g.lifted {
+		style = plainStyle
+	}
+	rows := strings.Split(lipgloss.Wrap(t.gutterText(), max(width-len(resultIndent), 1), ""), "\n")
+	more := 0
+	if t.collapsed && len(rows) > fsToolArgLines {
+		more = len(rows) - fsToolArgLines
+		rows = rows[:fsToolArgLines]
+	}
+	var out []string
+	for i, row := range rows {
+		out = append(out, resultLead(i)+style.Render(row))
+	}
+	if more > 0 {
+		out = append(out, moreLinesNote(resultIndent, more, " (ctrl+o)"))
+	}
+	if t.hookModified {
+		out = append(out, resultIndent+dimStyle.Render("(args rewritten by hook)"))
+	}
+	return append(out, t.trailer()...)
 }
 
 // memberStart is the offset of the first row drawn by the member at offset.

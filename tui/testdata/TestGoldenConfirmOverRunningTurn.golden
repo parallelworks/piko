@@ -1,13 +1,13 @@
 > add error handling to the config loader                                     
+    + }                                                                         
     + return cfg, nil                                                           
                                                                                 
 > clean the build output                                                        
                                                                                 
 ● Removing the build directory.                                                 
                                                                                 
-  Running 1 shell command…                                                      
-                                                                                
-● Bash(rm -rf build)                                                            
+● Running 1 shell command…                                                      
+  ⎿ $ rm -rf build                                                              
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   Permission approval required

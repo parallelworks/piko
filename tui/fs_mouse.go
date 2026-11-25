@@ -312,6 +312,8 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.composer.dragSelection(c)
 		} else if m.transcript.sel.dragging {
 			return m, m.transcript.drag(e.Mouse().X, e.Mouse().Y)
+		} else if m.mouseClicks {
+			m.hoverTranscript(e.Mouse().Y)
 		}
 		return m, nil
 
@@ -333,6 +335,15 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	return m, nil
+}
+
+func (m *FSModel) hoverTranscript(y int) {
+	for _, it := range m.transcript.hover(y, m.cur().items) {
+		if !m.repaintItem(it) {
+			m.rebuild()
+			return
+		}
+	}
 }
 
 // actOnTranscriptClick reports whether a bare click moved the rows: a pinned-header jump or a toggled block.

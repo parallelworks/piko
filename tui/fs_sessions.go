@@ -291,9 +291,12 @@ func (s *agentSession) endTurn() {
 	s.reviewing = nil
 	// With the stream gone no end event can reach a call still running, which would otherwise run forever inside its rollup.
 	for len(s.running) > 0 {
-		s.endCall(s.running[0], "(interrupted)", true)
+		s.endCall(s.running[0], orphanedCallResult, true)
 	}
 }
+
+// orphanedCallResult settles a call whose turn ended before its end event, so nothing says how it went.
+const orphanedCallResult = "(interrupted)"
 
 func (s *agentSession) beginShell(command string, cancel context.CancelFunc) *shellRun {
 	s.shell = &shellRun{command: command, cancel: cancel, start: time.Now()}
@@ -758,21 +761,23 @@ func (m *FSModel) stampRunningShell() *shellEchoItem {
 	return run.echo
 }
 
-// offerBackgroundForRunningCalls reports whether any of the viewed session's Bash calls just became worth moving to the background.
-func (m *FSModel) offerBackgroundForRunningCalls() bool {
+// ageRunningCalls stamps the viewed session's running calls, reporting whether one just began running long.
+func (m *FSModel) ageRunningCalls() bool {
 	prompted := m.host.shownPrompt() != nil
-	offered := false
+	now := time.Now()
+	began := false
 	for _, t := range m.cur().running {
 		switch {
-		case t.name != "Bash" || t.offerBackground:
+		case t.longRunning:
 		case prompted:
-			t.started = time.Now()
-		case time.Since(t.started) >= backgroundHintAfter:
-			t.offerBackground = true
-			offered = true
+			t.started = now
+		case now.Sub(t.started) >= backgroundHintAfter:
+			t.longRunning = true
+			began = true
 		}
+		t.elapsed = now.Sub(t.started)
 	}
-	return offered
+	return began
 }
 
 // dotBlinkTicks spinner ticks, at the spinner's 10 frames a second, hold each phase of a running step's dot.

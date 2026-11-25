@@ -442,23 +442,30 @@ func (t transcriptView) stickyHeader(items []transcriptItem, width int) (line st
 	return "", -1
 }
 
-func (t transcriptView) collapsibleAt(row int, items []transcriptItem, width int) (collapsibleBlock, blockRef, bool) {
+func (t transcriptView) itemAt(row int, items []transcriptItem) (idx, offset int, ok bool) {
 	if row < 0 || row >= len(t.lineOwner) {
-		return nil, blockRef{}, false
+		return 0, 0, false
 	}
-	idx := t.lineOwner[row]
+	idx = t.lineOwner[row]
 	if idx < 0 || idx >= len(items) {
-		return nil, blockRef{}, false
+		return 0, 0, false
 	}
-	base := callsBefore(items, idx)
 	start := row
 	for start > 0 && t.lineOwner[start-1] == idx {
 		start--
 	}
-	// A run draws sub-blocks, so resolve the member under the row.
+	return idx, row - start, true
+}
+
+func (t transcriptView) collapsibleAt(row int, items []transcriptItem, width int) (collapsibleBlock, blockRef, bool) {
+	idx, offset, ok := t.itemAt(row, items)
+	if !ok {
+		return nil, blockRef{}, false
+	}
+	base := callsBefore(items, idx)
+	// A run draws sub-blocks, so resolve the member under the row; a closed run's gutter belongs to its line.
 	if g, ok := items[idx].(*toolGroupItem); ok {
-		offset := row - start
-		if k := g.memberAt(offset); k >= 0 {
+		if k := g.memberAt(offset); k >= 0 && !g.collapsed {
 			if !onToggle(g.tools[k], offset-g.memberStart(offset), width) {
 				return nil, blockRef{}, false
 			}
@@ -467,10 +474,35 @@ func (t transcriptView) collapsibleAt(row int, items []transcriptItem, width int
 		return g, blockRef{ordinal: base, run: true}, true
 	}
 	// A block with nothing behind it, like a notice with no report, lets the click fall through.
-	if b, ok := items[idx].(collapsibleBlock); ok && b.canCollapse(width) && onToggle(b, row-start, width) {
+	if b, ok := items[idx].(collapsibleBlock); ok && b.canCollapse(width) && onToggle(b, offset, width) {
 		return b, blockRef{ordinal: base}, true
 	}
 	return nil, blockRef{}, false
+}
+
+// hover lifts the running call under screen row y in a closed run's gutter, returning the runs to repaint.
+func (t transcriptView) hover(y int, items []transcriptItem) []transcriptItem {
+	var run *toolGroupItem
+	var call *toolItem
+	if idx, offset, ok := t.itemAt(t.vp.YOffset()+y, items); ok && y >= 0 && y < t.vp.Height() {
+		if g, isRun := items[idx].(*toolGroupItem); isRun && g.collapsed {
+			if k := g.memberAt(offset); k >= 0 {
+				run, call = g, g.tools[k]
+			}
+		}
+	}
+	var changed []transcriptItem
+	for _, it := range items {
+		if g, ok := it.(*toolGroupItem); ok && g.lifted != nil && g != run {
+			g.lifted = nil
+			changed = append(changed, g)
+		}
+	}
+	if run != nil && run.lifted != call {
+		run.lifted = call
+		changed = append(changed, run)
+	}
+	return changed
 }
 
 // headerRower reports how many rows a block's header wraps over; a block without it has one.

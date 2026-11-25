@@ -643,7 +643,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if echo := m.stampRunningShell(); echo != nil && !m.repaintItem(echo) {
 				m.rebuild()
 			}
-			if m.offerBackgroundForRunningCalls() {
+			if m.ageRunningCalls() {
 				m.rebuild()
 			}
 			if item := m.cur().compaction; item != nil {
@@ -1684,7 +1684,7 @@ func (m *FSModel) showPrompt() tea.Cmd {
 	if fm, ok := next.(FSModel); ok {
 		*m = fm
 	}
-	// The asker's calls show their blocks at once, so the prompt's command is in view; a prompt names no call.
+	// The asker's calls show at once, so the prompt's command is in view; a prompt names no call.
 	if s := m.sessionByID[p.session()]; s != nil {
 		for _, t := range s.running {
 			t.arrived = time.Time{}
@@ -3080,7 +3080,7 @@ func buildTranscriptItems(items []HistoryItem, width int, workspace string, isPl
 			out = appendToolBlock(out, t)
 			pending = append(pending, t)
 			if it.Decision != nil {
-				out = appendDecision(out, *it.Decision, true)
+				out = appendDecision(out, t, *it.Decision, true)
 			}
 		case "tool_result":
 			if len(pending) == 0 {
