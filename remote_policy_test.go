@@ -1,14 +1,101 @@
 package code
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/internal/httpheaders"
 )
+
+// useSystemCode writes body as the machine-wide settings file, where setTestHome pointed it, owned by the user the
+// test runs as, who stands in for the machine's administrator.
+func useSystemCode(t *testing.T, body string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the machine-wide settings file is Unix only")
+	}
+	writeSystemCode(t, body, 0o644)
+}
+
+const managedMachine = `{"managed":true,"remoteControl":{"newSessions":true,"start":true,"selfConnect":false,"maxPermissionMode":"auto"}}`
+
+// A command the agent runs can edit the user's file, so a managed machine reads its policy from the system file alone.
+func TestManagedMachineTakesItsRemotePolicyFromItsOwnFile(t *testing.T) {
+	setTestHome(t)
+	noSaveErr(t, settings.SaveCodeRemoteControl(func(rc *settings.RemoteControlSettings) {
+		rc.NewSessions, rc.Start, rc.MaxPermissionMode = new(false), new(false), "bypass-permissions"
+	}))
+	useSystemCode(t, managedMachine)
+	got := loadRemotePolicy()
+	if !got.managed || !got.newSessionsOn || !got.remoteStart || got.selfConnect || got.ceiling != permissions.ModeAuto {
+		t.Fatalf("policy = %+v, want the machine's file alone", got)
+	}
+	if !got.wire().Managed {
+		t.Fatal("clients learn the policy is managed, to stop offering changes to it")
+	}
+}
+
+func TestMachineFileSetsDefaultsTheUsersFileOverrides(t *testing.T) {
+	setTestHome(t)
+	useSystemCode(t, `{"remoteControl":{"start":true,"maxPermissionMode":"auto"}}`)
+	noSaveErr(t, settings.SaveCodeRemoteMaxPermissionMode("read-only"))
+	got := loadRemotePolicy()
+	if got.managed || !got.remoteStart || got.ceiling != permissions.ModeReadOnly {
+		t.Fatalf("policy = %+v, want the machine's start under the user's ceiling", got)
+	}
+}
+
+func TestManagedMachineRefusesRemotePolicyChanges(t *testing.T) {
+	_, srv := newTestServer(t)
+	useSystemCode(t, managedMachine)
+	status, body := do(t, http.MethodPatch, srv.URL+"/v1/remote-policy", strings.NewReader(`{"maxPermissionMode":"bypass-permissions"}`))
+	if status != http.StatusForbidden || !strings.Contains(string(body), "machine_managed") {
+		t.Fatalf("PATCH = %d %s, want machine_managed", status, body)
+	}
+	if rc := settings.LoadCode().RemoteControl; rc != nil {
+		t.Fatalf("the user's file changed: %+v", rc)
+	}
+	agent := &Agent{}
+	agent.SetRemoteStart(false)
+	if got := agent.CycleRemoteCeiling(); got != permissions.ModeAuto.String() {
+		t.Fatalf("the ceiling cycled to %s on a managed machine", got)
+	}
+	if rc := settings.LoadCode().RemoteControl; rc != nil {
+		t.Fatalf("the in-process setters changed the user's file: %+v", rc)
+	}
+}
+
+// Anything that reaches the socket on a managed machine runs as the daemon's user, as the agent's own commands do, so
+// none of it is the owner.
+func TestManagedMachineHoldsEveryRequestToTheRemoteGate(t *testing.T) {
+	setTestHome(t)
+	var user string
+	handler := managedRemote(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		user = r.Header.Get(httpheaders.UserHeader)
+	}))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/status", nil))
+	if user != "" {
+		t.Fatalf("an unmanaged machine's own request was marked remote as %q", user)
+	}
+	useSystemCode(t, managedMachine)
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/status", nil))
+	if user == "" {
+		t.Fatal("a managed machine's request without X-PW-User was served as the owner's")
+	}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/status", nil)
+	req.Header.Set(httpheaders.UserHeader, "ana")
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+	if user != "ana" {
+		t.Fatalf("the bridge's user became %q", user)
+	}
+}
 
 func TestLoadRemotePolicyDefaultsClosed(t *testing.T) {
 	setTestHome(t)

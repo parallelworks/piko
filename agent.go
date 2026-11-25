@@ -3657,17 +3657,27 @@ func (a *Agent) RemoteControlStatus() permissions.RemoteControlStatus {
 }
 
 func (a *Agent) SetRemoteControlNewSessions(enabled bool) {
-	a.persistGlobal(func() error { return settings.SaveCodeRemoteNewSessions(enabled) })
+	a.persistRemotePolicy(func() error { return settings.SaveCodeRemoteNewSessions(enabled) })
 }
 
 func (a *Agent) SetRemoteStart(enabled bool) {
-	a.persistGlobal(func() error { return settings.SaveCodeRemoteStart(enabled) })
+	a.persistRemotePolicy(func() error { return settings.SaveCodeRemoteStart(enabled) })
 }
 
 func (a *Agent) CycleRemoteCeiling() string {
 	next := remoteCeiling().Cycle(true).String()
-	a.persistGlobal(func() error { return settings.SaveCodeRemoteMaxPermissionMode(next) })
-	return next
+	a.persistRemotePolicy(func() error { return settings.SaveCodeRemoteMaxPermissionMode(next) })
+	return remoteCeiling().String()
+}
+
+// persistRemotePolicy saves a remote control setting to the user's file, which a managed machine doesn't read.
+func (a *Agent) persistRemotePolicy(save func() error) {
+	a.persistGlobal(func() error {
+		if loadRemotePolicy().managed {
+			return errMachineManaged
+		}
+		return save()
+	})
 }
 
 // CyclePermissionMode advances to the next permission mode, persists it as the

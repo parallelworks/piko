@@ -308,8 +308,11 @@ func (s *appServer) daemonStatus() serverapi.Status {
 	sessions := slices.Collect(maps.Values(s.sessions))
 	s.mu.Unlock()
 	policy := loadRemotePolicy()
+	busy, lastActivity := s.activity(time.Now())
 	home, _ := os.UserHomeDir()
 	return serverapi.Status{
+		Busy:                    busy,
+		LastActivityAt:          lastActivity,
 		ClaudeAccounts:          true,
 		ClaudeLogin:             claudecode.LoginTerminalSupported(),
 		ClaudeAccountRemove:     true,
@@ -323,7 +326,6 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		Hostname:                currentHostname(),
 		Os:                      runtime.GOOS,
 		Sessions:                len(sessions),
-		Busy:                    slices.ContainsFunc(sessions, (*liveSession).working),
 		Health:                  s.daemonHealth(),
 		RemoteStart:             policy.remoteStart,
 		RemoteMaxPermissionMode: policy.ceiling.String(),
@@ -1831,7 +1833,7 @@ func (s *appServer) serve(ctx context.Context) error {
 	s.requestShutdown = requestShutdown
 	handler := s.handler()
 	server := &http.Server{
-		Handler: handler,
+		Handler: managedRemote(handler),
 		// A connection that opens and never finishes its headers otherwise holds
 		// a goroutine for the daemon's life; the platform tunnel makes that
 		// reachable by something other than the owning user's own socket.

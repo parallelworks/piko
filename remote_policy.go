@@ -2,6 +2,7 @@ package code
 
 import (
 	"context"
+	"net/http"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -12,9 +13,9 @@ import (
 )
 
 // remotePolicy is the owner's word on what a remote origin may do on this
-// machine. It is read from the user-level settings file, over the machine
-// administrator's defaults: a workspace file is repository-controlled and must
-// never open a machine to remote drive.
+// machine. It is read from the machine's and the user's settings files alone: a
+// workspace file is repository-controlled and must never open a machine to
+// remote drive.
 type remotePolicy struct {
 	// newSessionsOn starts new sessions with remote control on; a resumed
 	// session keeps the reach its owner gave it.
@@ -25,14 +26,21 @@ type remotePolicy struct {
 	ceiling permissions.Mode
 	// selfConnect lets the daemon dial the platform itself.
 	selfConnect bool
+	// managed is the machine's administrator taking the policy out of the user's hands; see settings.SystemCode.
+	managed bool
 }
 
-// loadRemotePolicy reads the settings file each time, so a change applies to
-// the next request without restarting the daemon.
+// loadRemotePolicy reads the settings files each time, so a change applies to
+// the next request without restarting the daemon. The machine's file sets
+// defaults the user's file overrides, unless it manages the policy.
 func loadRemotePolicy() remotePolicy {
 	policy := remotePolicy{ceiling: permissions.DefaultRemoteCeiling, selfConnect: true}
-	policy.apply(settings.LoadSystemRemoteControl())
-	policy.apply(settings.LoadCode().RemoteControl)
+	system := settings.LoadSystemCode()
+	policy.apply(system.RemoteControl)
+	policy.managed = system.Managed
+	if !policy.managed {
+		policy.apply(settings.LoadCode().RemoteControl)
+	}
 	return policy
 }
 
@@ -52,6 +60,20 @@ func (p *remotePolicy) apply(cfg *settings.RemoteControlSettings) {
 	if cfg.SelfConnect != nil {
 		p.selfConnect = *cfg.SelfConnect
 	}
+}
+
+// managedRemote holds every request on a managed machine to the remote gate: there the platform is the daemon's
+// only rightful client, and anything else that reaches the socket runs as the daemon's user, as the agent's own
+// commands do.
+func managedRemote(next http.Handler) http.Handler {
+	remote := forceRemote(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if settings.LoadSystemCode().Managed {
+			remote.ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func remoteCeiling() permissions.Mode { return loadRemotePolicy().ceiling }
@@ -109,7 +131,7 @@ func exceedsCeiling(mode, ceiling permissions.Mode) bool {
 }
 
 func (p remotePolicy) wire() serverapi.RemotePolicy {
-	return serverapi.RemotePolicy{NewSessions: p.newSessionsOn, Start: p.remoteStart, MaxPermissionMode: p.ceiling.String()}
+	return serverapi.RemotePolicy{NewSessions: p.newSessionsOn, Start: p.remoteStart, MaxPermissionMode: p.ceiling.String(), Managed: p.managed}
 }
 
 func (s *appServer) refreshRemotePolicy() serverapi.RemotePolicy {
@@ -141,6 +163,9 @@ func (s *appServer) registerRemotePolicyRoutes(api huma.API) {
 		return &remotePolicyOutput{Body: s.refreshRemotePolicy()}, nil
 	})
 	huma.Patch(api, "/v1/remote-policy", func(ctx context.Context, input *remotePolicyInput) (*remotePolicyOutput, error) {
+		if loadRemotePolicy().managed {
+			return nil, problems.MachineManaged.New(msgMachineManaged)
+		}
 		if input.RemoteUser != "" {
 			return nil, mapSessionErr(errRemoteControlLocal)
 		}

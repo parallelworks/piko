@@ -2404,6 +2404,7 @@ export interface components {
             version: string;
         };
         RemotePolicy: {
+            managed?: boolean;
             maxPermissionMode: string;
             newSessions: boolean;
             start: boolean;

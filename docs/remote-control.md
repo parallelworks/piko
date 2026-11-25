@@ -42,16 +42,42 @@ The host owner's `/settings` controls three independent defaults:
 | Allow remote session start | Off | Allows the owner to create sessions remotely. Those sessions start with remote control enabled unless explicitly disabled in the create request. |
 | Remote permission ceiling | `accept-edits` | Caps the permission mode remote clients may use. |
 
-These settings come only from the host user's settings file, never workspace settings. They
-are changed through the host's local client, including an owner-authenticated SSH attachment.
-The machine's administrator can set defaults for any of them, `selfConnect` included, in the
-`remoteControl` object of `/etc/pw/code.json`; the user's own file overrides each one it sets, and
-a file that users other than its owner can write is ignored. The user workspace image turns on
-remote start and remote control for new sessions this way, and turns off self-connect, since the
-platform reaches the workspace's daemon through the workspace's API.
-In this contract, “local” means a direct owner client without the platform bridge's origin
-marker, not physical presence at the machine. An attached client's settings apply to the host
-running the daemon.
+These settings come only from the host user's settings file and the machine's own (below),
+never workspace settings. They are changed through the host's local client, including an
+owner-authenticated SSH attachment. In this contract, “local” means a direct owner client
+without the platform bridge's origin marker, not physical presence at the machine. An attached
+client's settings apply to the host running the daemon.
+
+### The machine's settings
+
+`/etc/pw/code.json` sets the same settings, and `selfConnect`, for every user of the machine:
+
+```json
+{"remoteControl": {"start": true, "newSessions": true, "selfConnect": false, "maxPermissionMode": "accept-edits"}}
+```
+
+pw reads it only when root owns it and nobody else can write it; one anyone else could write
+counts as absent. Its values are defaults: the user's own settings file overrides each one it
+sets.
+
+The user workspace image turns on remote start and remote control for new sessions this way,
+and turns off self-connect, since the platform reaches the workspace's daemon through the
+workspace's API.
+
+With `"managed": true` beside `remoteControl`, the machine's administrator decides remote control
+alone. This is for a machine whose only rightful client is the platform, such as the pod a pw code
+session runs in on Kubernetes:
+
+- The user's settings file can't change remote control, and `/settings` and
+  `PATCH /v1/remote-policy` refuse with `machine_managed`. A root-owned file that pw can't
+  read or parse, or a managed one whose `remoteControl` doesn't parse, counts as managed at
+  the defaults, so a mistake in it closes the machine rather than opening it.
+- Every request to the daemon counts as remote, whether or not it carries `X-PW-User`. Anything
+  that reaches the socket runs as the daemon's user, as the agent's own commands do, so the
+  remote permission ceiling and the other remote limits apply to all of them. For the same
+  reason a daemon started from an updated pw can't take running sessions over from its
+  predecessor; each reopens from its transcript when next used. A pod never updates pw in
+  place: it gets the new one when it is recreated.
 
 The remote API cannot change these settings, toggle a session's opt-in, or add standing grants.
 In `accept-edits` mode, remote shell and MCP actions require individual approval. Remote turns

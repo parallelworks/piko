@@ -977,30 +977,6 @@ type RemoteControlSettings struct {
 	SelfConnect *bool `json:"selfConnect,omitempty"`
 }
 
-// SystemCodePath holds the machine administrator's defaults for the remote control settings a user's own file
-// leaves unset; it is a variable so tests can point it elsewhere.
-var SystemCodePath = "/etc/pw/code.json"
-
-// LoadSystemRemoteControl is the remote control defaults at SystemCodePath, or nil. A file others can write is
-// ignored, since it would no longer be the administrator's word.
-func LoadSystemRemoteControl() *RemoteControlSettings {
-	info, err := os.Stat(SystemCodePath)
-	if err != nil || info.Mode().Perm()&0o022 != 0 {
-		return nil
-	}
-	data, err := readCodeFile(SystemCodePath)
-	if err != nil {
-		return nil
-	}
-	var system struct {
-		RemoteControl *RemoteControlSettings `json:"remoteControl"`
-	}
-	if json.Unmarshal(data, &system) != nil {
-		return nil
-	}
-	return system.RemoteControl
-}
-
 func (c *CodeSettings) remoteControl() *RemoteControlSettings {
 	if c.RemoteControl == nil {
 		c.RemoteControl = &RemoteControlSettings{}

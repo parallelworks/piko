@@ -103,6 +103,9 @@ type appServer struct {
 	client            *parallelworks.Client
 	version           string
 	remotePolicyState atomic.Pointer[serverapi.RemotePolicy]
+	// lastActivity is when a session no longer hosted last did or took anything, in Unix nanoseconds, or when the
+	// daemon started; guarded by mu.
+	lastActivity int64
 	// tunnel is the daemon's own link to the platform.
 	tunnel         *agentdTunnel
 	machineIdMu    sync.Mutex
@@ -262,6 +265,7 @@ func newAppServer(ctx context.Context, client *parallelworks.Client, version str
 		creating:  map[string]chan struct{}{},
 		unloaded:  map[string]unloadedSession{},
 	}
+	s.lastActivity = time.Now().UnixNano()
 	s.refreshRemotePolicy()
 	s.pullRequestStatus = newPullRequestStatusCache(lookupPullRequestState)
 	s.githubImages = newGitHubImages(ghPullRequestBody, fetchSignedAttachment)
@@ -483,6 +487,17 @@ func (s *appServer) unregisterLocked(ls *liveSession) {
 		if held == ls {
 			delete(s.clearedTo, old)
 		}
+	}
+	ls.mu.Lock()
+	s.noteActivityLocked(ls.lastActive)
+	ls.mu.Unlock()
+}
+
+// noteActivityLocked keeps the latest activity of a session leaving the registry, which lastActivityAt can no
+// longer ask it for.
+func (s *appServer) noteActivityLocked(at time.Time) {
+	if at.UnixNano() > s.lastActivity {
+		s.lastActivity = at.UnixNano()
 	}
 }
 
@@ -1256,6 +1271,7 @@ const (
 	msgClaudeSignInRequired = "Claude Code is not signed in; open /claude-code and press l to sign in"
 	msgRemoteStartOff       = "starting sessions remotely is off on this machine; turn on \"Allow remote session start\" under /settings in pw code there"
 	msgRemoteControlLocal   = "remote control can only be changed from the machine hosting the session"
+	msgMachineManaged       = "this machine's administrator sets remote control in /etc/pw/code.json, so it can't be changed here"
 	msgInvalidSessionId     = "invalid session id"
 	msgQueueFull            = "too many messages queued on this session"
 	msgApprovalResolved     = "approval not found or already answered"
@@ -1269,6 +1285,7 @@ var (
 	errRemoteControlOff   = errors.New(msgRemoteControlOff)
 	errRemoteStartOff     = errors.New(msgRemoteStartOff)
 	errRemoteControlLocal = errors.New(msgRemoteControlLocal)
+	errMachineManaged     = errors.New(msgMachineManaged)
 	errInvalidSessionId   = errors.New(msgInvalidSessionId)
 	errInvalidRequest     = errors.New("invalid request")
 	errQueueFull          = errors.New(msgQueueFull)
@@ -1921,32 +1938,83 @@ func (ls *liveSession) exitIdleWorktree(ctx context.Context, id string, req serv
 // workingLocked reports whether anything runs or waits in the session: a turn, a queued message, a fork, a goal, a
 // subagent's turn, a `!` command or an unanswered approval.
 func (ls *liveSession) workingLocked() bool {
-	busy := ls.turnActive || ls.forking || ls.goalPending || len(ls.queued) > 0 || len(ls.childTurns) > 0 || ls.localShells > 0
-	for _, approval := range ls.approvals {
-		busy = busy || !approval.answered
-	}
-	return busy
+	return ls.runningLocked() || ls.awaitingAnswerLocked(time.Time{})
 }
 
-// working is workingLocked, and also counts a subagent at work and a background agent, command or call.
-func (ls *liveSession) working() bool {
+// runningLocked is workingLocked without the approvals.
+func (ls *liveSession) runningLocked() bool {
+	return ls.turnActive || ls.forking || ls.goalPending || len(ls.queued) > 0 || len(ls.childTurns) > 0 || ls.localShells > 0
+}
+
+// awaitingAnswerLocked reports an approval or question asked after since that nobody has answered; one with no time
+// counts as recent.
+func (ls *liveSession) awaitingAnswerLocked(since time.Time) bool {
+	for _, approval := range ls.approvals {
+		asked := approval.req.CreatedAt
+		if !approval.answered && (asked.IsZero() || asked.After(since)) {
+			return true
+		}
+	}
+	return false
+}
+
+// unansweredKeepsBusy is how long an unanswered approval or question counts as work, so someone who steps away can
+// still answer it, while a prompt nobody will answer doesn't hold a machine up for good.
+const unansweredKeepsBusy = 24 * time.Hour
+
+// busy reports work that stopping the machine would cut off: anything runningLocked counts (a goal's pending check
+// among it), a schedule, a subagent or detached call, a background command in a session active within
+// sessionIdleTimeout, or an approval asked within unansweredKeepsBusy.
+func (ls *liveSession) busy(now time.Time) bool {
+	// Every approval and question is asked from inside a turn, which runs for as long as it waits, so a session held
+	// only by ones nobody answered within unansweredKeepsBusy is idle.
+	ls.mu.Lock()
+	abandoned := ls.awaitingAnswerLocked(time.Time{}) && !ls.awaitingAnswerLocked(now.Add(-unansweredKeepsBusy))
+	ls.mu.Unlock()
+	if abandoned {
+		return false
+	}
 	var background []backgroundTask
-	// Agent locks are never taken under ls.mu.
+	// The agent is asked before the session lock, as in status: its locks are never taken under ls.mu.
 	if ls.agent != nil {
 		if ls.agent.busy() {
 			return true
 		}
 		background = ls.agent.runningBackgroundWork()
 	}
+	if ls.schedules != nil && ls.schedules.active() {
+		return true
+	}
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	if ls.closed || ls.workingLocked() {
-		return !ls.closed
+	if ls.closed {
+		return false
+	}
+	if ls.runningLocked() || ls.awaitingAnswerLocked(now.Add(-unansweredKeepsBusy)) {
+		return true
 	}
 	// A background command such as a dev server never ends on its own, so like idle eviction it stops counting once
 	// the session has been quiet that long; a watcher only holds off the eviction.
-	quiet := time.Since(ls.lastActive) >= sessionIdleTimeout
+	quiet := now.Sub(ls.lastActive) >= sessionIdleTimeout
 	return slices.ContainsFunc(background, func(t backgroundTask) bool { return t.kind != "command" || !quiet })
+}
+
+// activity reports whether any session the daemon hosts is busy, and when one last did or took anything: what keeps a
+// session from idle eviction counts, a message, a turn's events or a window opening it among them.
+func (s *appServer) activity(now time.Time) (busy bool, last time.Time) {
+	s.mu.Lock()
+	sessions := slices.Collect(maps.Values(s.sessions))
+	last = time.Unix(0, s.lastActivity)
+	s.mu.Unlock()
+	for _, ls := range sessions {
+		busy = busy || ls.busy(now)
+		ls.mu.Lock()
+		if ls.lastActive.After(last) {
+			last = ls.lastActive
+		}
+		ls.mu.Unlock()
+	}
+	return busy, last
 }
 
 // worktreeInUse reports whether an agent this daemon hosts works under root, other than skip and, when skipChildren

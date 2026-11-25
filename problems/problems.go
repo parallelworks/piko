@@ -40,6 +40,8 @@ var (
 		"Starting sessions remotely is off on this machine. Turn on Allow remote session start under /settings in pw code there.")
 	HostOnly = define("host_only", http.StatusForbidden, "Only on the hosting machine",
 		"Changing remote control, reauthenticating and stopping the daemon are only available on the machine hosting the session.")
+	MachineManaged = define("machine_managed", http.StatusForbidden, "Set by the machine's administrator",
+		"The machine's administrator sets remote control for it in /etc/pw/code.json, so it can't be changed in pw code.")
 	ShellRefused = define("shell_refused", http.StatusForbidden, "Shell command refused",
 		"A ! command sent remotely is held to the same limits as a Bash call approved remotely. This one was refused by the session's permission mode, by pw code's protection of its own configuration, or by the owner's hooks. Run it on the machine hosting the session.", "reason")
 	StandingGrant = define("standing_grant", http.StatusForbidden, "Changes standing permissions",

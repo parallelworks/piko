@@ -156,6 +156,7 @@ func init() {
 	Cmd.AddCommand(inference.Command())
 	Cmd.AddCommand(newClaudeHookCommand())
 	Cmd.AddCommand(newDaemonCmd())
+	Cmd.AddCommand(newPodCmd())
 	Cmd.AddCommand(newAttachCmd())
 	Cmd.Flags().StringVarP(&flagModel, "model", "m", "", "Model ID, e.g. alice:openai/gpt-5.2 or org:openai/gpt-5.2 (run 'pw ai models ls' to list)")
 	Cmd.Flags().StringVar(&flagAccount, "account", "", "Local Claude Code account profile for a new session")
