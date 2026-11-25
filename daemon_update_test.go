@@ -14,6 +14,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/internal/updatecheck"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/paths"
+	"github.com/stretchr/testify/require"
 )
 
 type fakePwUpdates struct {
@@ -231,4 +232,31 @@ func TestPwUpdaterOnAServerWithoutOne(t *testing.T) {
 	if got := u.current(); got != nil {
 		t.Fatalf("current() = %+v, want nil", got)
 	}
+}
+
+// The web hears each change of state, and a download's progress once per 5% step.
+func TestPwUpdaterTellsThePlatformWhatTheWebShows(t *testing.T) {
+	told := 0
+	u := &pwUpdater{changed: func() { told++ }}
+	update := serverapi.PwUpdate{Version: "v7.64.0", State: serverapi.PwUpdateAvailable}
+	u.set(&update)
+	require.Equal(t, 1, told, "a new update")
+
+	update.State = serverapi.PwUpdateInstalling
+	u.set(&update)
+	require.Equal(t, 2, told, "installing")
+
+	for percent := 1; percent <= 100; percent++ {
+		update.Progress = percent
+		u.set(&update)
+	}
+	require.Equal(t, 2+20, told, "each 5%% step of the download")
+
+	update.State, update.Progress = serverapi.PwUpdateInstalled, 0
+	u.set(&update)
+	u.set(&update)
+	require.Equal(t, 23, told, "installed, once")
+
+	u.set(nil)
+	require.Equal(t, 24, told, "the update gone")
 }

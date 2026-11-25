@@ -158,7 +158,11 @@
     "workspace": "你的工作区",
     "workspaceDownHint": "你的工作区尚未运行。它会在此应用打开期间启动，可能需要一分钟。",
     "workspaceStartingHint": "你的工作区正在启动，可能需要一分钟。",
-    "workspaceOutdatedHint": "你工作区中的 pw 版本过旧，无法运行 pw code 会话。请重启工作区以更新它。"
+    "workspaceOutdatedHint": "你工作区中的 pw 版本过旧，无法运行 pw code 会话。请重启工作区以更新它。",
+    "withVersion": "{kind} · pw {version}",
+    "withUpdate": "{kind} · pw 有可用更新",
+    "unsupportedComputerHint": "此电脑上的 pw 版本过旧，无法在网页上使用会话。请在该电脑上运行 pw upgrade 进行更新。",
+    "unsupportedComputerHintVersion": "此电脑上的 pw {version} 版本过旧，无法在网页上使用会话。请在该电脑上运行 pw upgrade 进行更新。"
   },
   "detail": {
     "commandsLabel": "命令",
@@ -451,5 +455,14 @@
     "commandLabel": "终端命令",
     "machineLoading": "正在查找此会话所在的机器…",
     "machineMissing": "此会话所在的机器目前未列出，因此暂时无法提供命令。"
+  },
+  "pwUpdate": {
+    "available": "{machine} 可以使用 pw {version}，当前运行的是 {running}。",
+    "availableElsewhere": "{machine} 可以使用 pw {version}，当前运行的是 {running}。请在该机器上运行 pw upgrade 进行安装。",
+    "failed": "未能在 {machine} 上安装 pw {version}：{error}",
+    "installing": "正在 {machine} 上安装 pw {version}",
+    "installed": "pw {version} 已安装到 {machine}。{os, select, windows {当该机器上没有打开的会话时，pw code 会切换到新版本。} other {每个会话完成当前操作后会转到新版本。}}",
+    "needsAdmin": "{machine} 可以使用 pw {version}，但只有管理员才能替换该机器上的 {path}。",
+    "update": "更新 pw"
   }
 }

@@ -35,6 +35,9 @@ var pwUpdateInterval = updatecheck.Interval
 type pwUpdater struct {
 	mu     sync.Mutex
 	update *serverapi.PwUpdate
+	// told is the update changed last heard of, and changed tells the platform, which shows it on the web.
+	told    *serverapi.PwUpdate
+	changed func()
 	// busy is held by the one install running, the hourly check's or /upgrade's.
 	busy atomic.Bool
 	// life bounds an install /upgrade starts, which outlives the request that asked.
@@ -59,8 +62,9 @@ type pwInstall struct {
 
 func newPwUpdater(s *appServer) *pwUpdater {
 	return &pwUpdater{
-		life: s.ctx,
-		path: s.execPath,
+		life:    s.ctx,
+		path:    s.execPath,
+		changed: s.lists.notifyStatus,
 		check: func(ctx context.Context) updatecheck.Result {
 			return updatecheck.Check(ctx, s.sdkClient(), build.ReleaseVersion, build.BuildVersion)
 		},
@@ -228,8 +232,26 @@ func (u *pwUpdater) set(update *serverapi.PwUpdate) {
 		update = new(*update)
 	}
 	u.mu.Lock()
-	defer u.mu.Unlock()
 	u.update = update
+	tell := u.changed != nil && worthTelling(u.told, update)
+	if tell {
+		u.told = update
+	}
+	u.mu.Unlock()
+	if tell {
+		u.changed()
+	}
+}
+
+// worthTelling reports a change the web shows: anything but a download moving within one 5% step.
+func worthTelling(was, now *serverapi.PwUpdate) bool {
+	if was == nil || now == nil {
+		return was != now
+	}
+	if was.State != now.State || was.Version != now.Version || was.Error != now.Error || was.Path != now.Path {
+		return true
+	}
+	return was.Progress/5 != now.Progress/5
 }
 
 func (u *pwUpdater) run(ctx context.Context) {

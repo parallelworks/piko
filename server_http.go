@@ -341,6 +341,7 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		SubagentDismiss:         true,
 		Home:                    home,
 		Update:                  s.updates.current(),
+		Upgrade:                 true,
 	}
 }
 

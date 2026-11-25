@@ -256,13 +256,7 @@ export function machineMenu<M extends PwCodeStartMachine>(
       id: m.id,
       label: m.name,
       description:
-        m === pending
-          ? machineHint(m, t)?.text
-          : isWorkspace(m)
-            ? t('machine.workspace')
-            : isComputer(m)
-              ? t('machine.computer')
-              : t('machine.resource'),
+        m === pending ? machineHint(m, t)?.text : machineDescription(m, t),
       checked: m.id === picked,
       disabled: false,
     })
@@ -289,6 +283,24 @@ export function machineMenu<M extends PwCodeStartMachine>(
       }
     },
   }
+}
+
+/** What a machine is, and the pw it runs when its daemon said. */
+function machineDescription(
+  m: Pick<PwCodeStartMachine, 'kind' | 'pwVersion' | 'pwUpdate'>,
+  t: Translate
+): string {
+  const kind = isWorkspace(m)
+    ? t('machine.workspace')
+    : isComputer(m)
+      ? t('machine.computer')
+      : t('machine.resource')
+  if (m.pwUpdate) {
+    return t('machine.withUpdate', { kind })
+  }
+  return m.pwVersion
+    ? t('machine.withVersion', { kind, version: m.pwVersion })
+    : kind
 }
 
 /** The chip naming the machine a session starts on, which opens the

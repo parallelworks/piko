@@ -1495,6 +1495,14 @@ export interface components {
             owner: string;
             /** @description Modes the machine's pw code daemon accepts. Absent when the daemon predates the list, in which case it accepts read-only, accept-edits, bypass-permissions and plan. */
             permissionModes?: ("read-only" | "accept-edits" | "auto" | "bypass-permissions" | "plan")[] | null;
+            /** @description The pw build the machine's pw code daemon runs, when it answered. Canary builds share a release, so only the build tells two of them apart. */
+            pwBuild?: string;
+            /** @description A newer pw than the machine's pw code daemon runs, and how far installing it got. Absent when its pw is the newest, or the daemon predates reporting one. */
+            pwUpdate?: components["schemas"]["PwUpdate"];
+            /** @description The daemon installs the platform's newest pw when a session on it runs /upgrade. */
+            pwUpgrade?: boolean;
+            /** @description The pw release the machine's pw code daemon runs, when it answered. */
+            pwVersion?: string;
             /** @enum {string} */
             remoteMaxPermissionMode?: "" | "read-only" | "accept-edits" | "auto" | "bypass-permissions" | "plan";
             remoteStart?: boolean;
@@ -2364,6 +2372,17 @@ export interface components {
              * @enum {string}
              */
             status: "unauthorized" | "unreachable";
+        };
+        PwUpdate: {
+            canary?: boolean;
+            error?: string;
+            host?: string;
+            path?: string;
+            /** Format: int64 */
+            progress?: number;
+            /** @enum {string} */
+            state: "available" | "installing" | "installed" | "needs_admin";
+            version: string;
         };
         RemotePolicy: {
             maxPermissionMode: string;

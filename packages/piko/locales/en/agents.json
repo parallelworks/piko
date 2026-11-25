@@ -158,7 +158,11 @@
     "workspace": "Your workspace",
     "workspaceDownHint": "Your workspace isn't running yet. It starts while this app is open, which can take a minute.",
     "workspaceStartingHint": "Your workspace is starting, which can take a minute.",
-    "workspaceOutdatedHint": "The pw in your workspace is too old for pw code sessions. Restart your workspace to update it."
+    "workspaceOutdatedHint": "The pw in your workspace is too old for pw code sessions. Restart your workspace to update it.",
+    "withVersion": "{kind} · pw {version}",
+    "withUpdate": "{kind} · pw update available",
+    "unsupportedComputerHint": "pw on this computer is too old for sessions on the web. Run pw upgrade there to update it.",
+    "unsupportedComputerHintVersion": "pw {version} on this computer is too old for sessions on the web. Run pw upgrade there to update it."
   },
   "detail": {
     "commandsLabel": "Commands",
@@ -451,5 +455,14 @@
     "commandLabel": "terminal command",
     "machineLoading": "Looking up this session’s machine…",
     "machineMissing": "This session’s machine is not listed right now, so there is no command for it yet."
+  },
+  "pwUpdate": {
+    "available": "pw {version} is available for {machine}, which runs {running}.",
+    "availableElsewhere": "pw {version} is available for {machine}, which runs {running}. Run pw upgrade there to install it.",
+    "failed": "pw {version} didn't install on {machine}: {error}",
+    "installing": "Installing pw {version} on {machine}",
+    "installed": "pw {version} is installed on {machine}. {os, select, windows {pw code switches to it once no session there is open.} other {Its sessions move onto it as each finishes what it's doing.}}",
+    "needsAdmin": "pw {version} is available for {machine}, but only an administrator can replace {path} there.",
+    "update": "Update pw"
   }
 }

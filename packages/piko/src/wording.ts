@@ -107,6 +107,24 @@ export function sessionStateText(
   )
 }
 
+/** Why a machine's pw is too old to read sessions from. A computer's own pw
+ *  dials in, with no pw agent between. */
+function tooOldHint(
+  machine: Pick<PwCodeMachine, 'agentVersion'> &
+    Partial<Pick<PwCodeMachine, 'kind'>>,
+  t: Translate
+): string {
+  const version = machine.agentVersion
+  if (machine.kind === 'local') {
+    return version
+      ? t('machine.unsupportedComputerHintVersion', { version })
+      : t('machine.unsupportedComputerHint')
+  }
+  return version
+    ? t('machine.unsupportedHintVersion', { version })
+    : t('machine.unsupportedHint')
+}
+
 export function machineHint(
   machine: Pick<PwCodeMachine, 'status' | 'error' | 'agentVersion'> &
     Partial<Pick<PwCodeMachine, 'kind'>>,
@@ -138,14 +156,7 @@ export function machineHint(
     case 'no_agent':
       return { text: t('machine.noAgentHint'), ...detail }
     case 'unsupported_agent':
-      return {
-        text: machine.agentVersion
-          ? t('machine.unsupportedHintVersion', {
-              version: machine.agentVersion,
-            })
-          : t('machine.unsupportedHint'),
-        ...detail,
-      }
+      return { text: tooOldHint(machine, t), ...detail }
     default:
       return { text: t('machine.unreachableHint'), ...detail }
   }

@@ -415,7 +415,7 @@ func TestServerPullRequestStatusesKeepTheListingInStep(t *testing.T) {
 		}
 		return ""
 	})
-	sub, unsubscribe := app.lists.subscribe(false)
+	sub, unsubscribe := app.lists.subscribe(false, false)
 	t.Cleanup(unsubscribe)
 
 	getJSON[serverapi.SessionPullRequests](t, srv.URL+"/v1/sessions/"+id+"/pull-requests")
@@ -447,7 +447,7 @@ func TestServerPullRequestStatusesReachEverySessionLinkingThem(t *testing.T) {
 		{URL: openPR, State: serverapi.PullRequestOpen},
 	}))
 	app.pullRequestStatus = newPullRequestStatusCache(func(context.Context, string) string { return serverapi.PullRequestMerged })
-	sub, unsubscribe := app.lists.subscribe(false)
+	sub, unsubscribe := app.lists.subscribe(false, false)
 	t.Cleanup(unsubscribe)
 
 	getJSON[serverapi.SessionPullRequests](t, srv.URL+"/v1/sessions/"+viewed+"/pull-requests")

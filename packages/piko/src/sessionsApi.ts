@@ -1053,6 +1053,26 @@ export function sessionsApi(
     return error ?? null
   }
 
+  /** Runs /upgrade on the session, which installs the newest pw on its machine
+   *  in the background; resolves to what the daemon answered, or its refusal. */
+  async function upgradePw(
+    machine: string,
+    sessionId: string
+  ): Promise<{ answer: string } | { error: unknown }> {
+    try {
+      const { data, error } = await client.POST(
+        '/api/code/machines/{machine}/sessions/{id}/commands',
+        {
+          params: { path: { machine, id: sessionId } },
+          body: { name: 'upgrade' },
+        }
+      )
+      return error ? { error } : { answer: data.output }
+    } catch (thrown) {
+      return { error: thrown }
+    }
+  }
+
   /** Saves a paste with the session on its machine. A machine whose pw code
    *  predates paste uploads answers 404, and the paste stays text. */
   async function uploadPaste(
@@ -1103,6 +1123,7 @@ export function sessionsApi(
     saveImage,
     answerApproval,
     removeSessionDirectory,
+    upgradePw,
     uploadPaste,
   }
 }

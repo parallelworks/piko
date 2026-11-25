@@ -250,6 +250,22 @@ describe('machineHint', () => {
     })
   })
 
+  it("says a computer's own pw is too old, with no agent to blame", () => {
+    expect(
+      machineHint(
+        { kind: 'local', status: 'unsupported_agent', agentVersion: 'v7.90.0' },
+        english
+      )?.text
+    ).toBe(
+      'pw v7.90.0 on this computer is too old for sessions on the web. Run pw upgrade there to update it.'
+    )
+    expect(
+      machineHint({ kind: 'local', status: 'unsupported_agent' }, english)?.text
+    ).toBe(
+      'pw on this computer is too old for sessions on the web. Run pw upgrade there to update it.'
+    )
+  })
+
   it('reads any other status as not responding', () => {
     expect(machineHint({ status: 'rebooting' }, english)?.text).toBe(
       'Not responding. Its sessions cannot be read until it is back.'

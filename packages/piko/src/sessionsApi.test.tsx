@@ -286,6 +286,16 @@ describe('calls', () => {
     ).resolves.toBe(lost)
   })
 
+  it('upgradePw resolves to what was thrown when the machine never answers', async () => {
+    const lost = new TypeError('Failed to fetch')
+    const { client } = fakeApi(() => {
+      throw lost
+    })
+    await expect(
+      createPwCodeApi(client).upgradePw('m1', 's1')
+    ).resolves.toEqual({ error: lost })
+  })
+
   it('answerApproval resolves to null once the answer is accepted', async () => {
     const { client } = fakeApi(() => ({ status: 204 }))
     const api = createPwCodeApi(client)

@@ -29,11 +29,15 @@ type listSub struct {
 	wake chan struct{}
 	// peer marks another daemon following this one, which closeLocal keeps.
 	peer bool
-	gone chan struct{}
+	// remote marks the platform following this daemon, which reads the daemon's status with every listing.
+	remote bool
+	// status is a change to that status since the feed last wrote.
+	status bool
+	gone   chan struct{}
 }
 
-func (h *listHub) subscribe(peer bool) (*listSub, func()) {
-	sub := &listSub{ids: map[string]bool{}, wake: make(chan struct{}, 1), peer: peer, gone: make(chan struct{})}
+func (h *listHub) subscribe(peer, remote bool) (*listSub, func()) {
+	sub := &listSub{ids: map[string]bool{}, wake: make(chan struct{}, 1), peer: peer, remote: remote, gone: make(chan struct{})}
 	h.mu.Lock()
 	if h.subs == nil {
 		h.subs = map[*listSub]struct{}{}
@@ -60,6 +64,25 @@ func (h *listHub) closeLocal() {
 }
 
 func (h *listHub) notify(ids ...string) { h.tell(true, ids) }
+
+// notifyStatus tells the platform the daemon's own status changed, which it
+// reads with the listing it asks for on hearing any change.
+func (h *listHub) notifyStatus() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for sub := range h.subs {
+		if !sub.remote {
+			continue
+		}
+		sub.mu.Lock()
+		sub.status = true
+		sub.mu.Unlock()
+		select {
+		case sub.wake <- struct{}{}:
+		default:
+		}
+	}
+}
 
 // relay passes on a change another daemon reported to every feed but a
 // daemon's: those hear that daemon themselves, and two daemons following each
@@ -95,6 +118,15 @@ func (sub *listSub) take() []string {
 	clear(sub.ids)
 	slices.Sort(ids)
 	return ids
+}
+
+// takeStatus reports whether the daemon's status changed since the last take.
+func (sub *listSub) takeStatus() bool {
+	sub.mu.Lock()
+	defer sub.mu.Unlock()
+	status := sub.status
+	sub.status = false
+	return status
 }
 
 // listChangingEvent reports whether a session event can change how the
@@ -167,7 +199,7 @@ func (s *appServer) handleListEventsWS(w http.ResponseWriter, r *http.Request) {
 	remote := r.Header.Get(httpheaders.UserHeader) != ""
 	// A peer daemon reads only the ids; it renders its rows from its own listing.
 	peer := !remote && r.Header.Get(daemonForwardedHeader) != ""
-	sub, unsubscribe := s.lists.subscribe(peer)
+	sub, unsubscribe := s.lists.subscribe(peer, remote)
 	defer unsubscribe()
 
 	conn.SetReadLimit(wsReadLimit)
@@ -197,9 +229,10 @@ func (s *appServer) handleListEventsWS(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			ev := serverapi.SessionsChangedEvent{Ids: sub.take()}
+			status := sub.takeStatus()
 			// A notify landing during the wait re-arms wake after its ids were
 			// already taken with this batch.
-			if len(ev.Ids) == 0 {
+			if len(ev.Ids) == 0 && !status {
 				continue
 			}
 			switch {

@@ -1,6 +1,7 @@
 package code
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/httpheaders"
+	"github.com/parallelworks/core/internal/testwait"
 )
 
 func dialListFeed(t *testing.T, url string, header http.Header) *websocket.Conn {
@@ -90,7 +92,7 @@ func TestListFeedNamesNoSessionsToARemoteOrigin(t *testing.T) {
 
 func TestListHubCoalescesAndNeverBlocks(t *testing.T) {
 	var h listHub
-	sub, unsubscribe := h.subscribe(false)
+	sub, unsubscribe := h.subscribe(false, false)
 	defer unsubscribe()
 	for range 1000 {
 		h.notify("a", "b")
@@ -104,4 +106,58 @@ func TestListHubCoalescesAndNeverBlocks(t *testing.T) {
 		t.Fatal("a drained subscriber should not be woken again")
 	default:
 	}
+}
+
+// The platform reads the daemon's status with every listing, so a change to it is news only there.
+func TestListFeedTellsThePlatformTheDaemonsStatusChanged(t *testing.T) {
+	s, srv := newTestServer(t)
+	platform := dialListFeed(t, srv.URL, http.Header{httpheaders.UserHeader: {"someone"}})
+	window := dialListFeed(t, srv.URL, nil)
+	// Both feeds subscribe before the change, which the dials above don't wait for.
+	waitForListSubs(t, s, 2)
+
+	s.lists.notifyStatus()
+
+	if ev := nextListEvent(t, platform); len(ev.Ids) != 0 || len(ev.Sessions) != 0 {
+		t.Fatalf("the platform was told %v, %v", ev.Ids, ev.Sessions)
+	}
+	if err := window.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	var ev serverapi.SessionsChangedEvent
+	if err := window.ReadJSON(&ev); err == nil {
+		t.Fatalf("a window, which reads the daemon's status itself, was told %+v", ev)
+	}
+}
+
+func TestListHubTellsOnlyThePlatformOfAStatusChange(t *testing.T) {
+	var h listHub
+	window, unsubscribeWindow := h.subscribe(false, false)
+	defer unsubscribeWindow()
+	platform, unsubscribePlatform := h.subscribe(false, true)
+	defer unsubscribePlatform()
+
+	h.notifyStatus()
+
+	<-platform.wake
+	if !platform.takeStatus() || platform.takeStatus() {
+		t.Fatal("the platform's feed should take the change once")
+	}
+	if len(platform.take()) != 0 {
+		t.Fatal("a status change named sessions")
+	}
+	select {
+	case <-window.wake:
+		t.Fatal("a window's feed was woken for the daemon's status")
+	default:
+	}
+}
+
+func waitForListSubs(t *testing.T, s *appServer, n int) {
+	t.Helper()
+	testwait.For(t, fmt.Sprintf("%d list feeds to subscribe", n), func() bool {
+		s.lists.mu.Lock()
+		defer s.lists.mu.Unlock()
+		return len(s.lists.subs) >= n
+	})
 }

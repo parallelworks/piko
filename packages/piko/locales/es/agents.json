@@ -158,7 +158,11 @@
     "workspace": "Tu espacio de trabajo",
     "workspaceDownHint": "Tu espacio de trabajo aún no está en ejecución. Se inicia mientras esta aplicación está abierta, lo que puede tardar un minuto.",
     "workspaceStartingHint": "Tu espacio de trabajo se está iniciando, lo que puede tardar un minuto.",
-    "workspaceOutdatedHint": "El pw de tu espacio de trabajo es demasiado antiguo para las sesiones de pw code. Reinicia tu espacio de trabajo para actualizarlo."
+    "workspaceOutdatedHint": "El pw de tu espacio de trabajo es demasiado antiguo para las sesiones de pw code. Reinicia tu espacio de trabajo para actualizarlo.",
+    "withVersion": "{kind} · pw {version}",
+    "withUpdate": "{kind} · actualización de pw disponible",
+    "unsupportedComputerHint": "El pw de este equipo es demasiado antiguo para las sesiones en la web. Ejecuta pw upgrade en el equipo para actualizarlo.",
+    "unsupportedComputerHintVersion": "pw {version} en este equipo es demasiado antiguo para las sesiones en la web. Ejecuta pw upgrade en el equipo para actualizarlo."
   },
   "detail": {
     "commandsLabel": "Comandos",
@@ -451,5 +455,14 @@
     "commandLabel": "comando de terminal",
     "machineLoading": "Buscando la máquina de esta sesión…",
     "machineMissing": "La máquina de esta sesión no aparece ahora mismo, así que todavía no hay un comando para ella."
+  },
+  "pwUpdate": {
+    "available": "pw {version} está disponible para {machine}, que ejecuta {running}.",
+    "availableElsewhere": "pw {version} está disponible para {machine}, que ejecuta {running}. Ejecuta pw upgrade en esa máquina para instalarlo.",
+    "failed": "No se pudo instalar pw {version} en {machine}: {error}",
+    "installing": "Instalando pw {version} en {machine}",
+    "installed": "pw {version} está instalado en {machine}. {os, select, windows {pw code pasará a usarlo cuando no quede ninguna sesión abierta en esa máquina.} other {Sus sesiones pasan a usarlo a medida que cada una termina lo que está haciendo.}}",
+    "needsAdmin": "pw {version} está disponible para {machine}, pero solo un administrador puede reemplazar {path} en esa máquina.",
+    "update": "Actualizar pw"
   }
 }

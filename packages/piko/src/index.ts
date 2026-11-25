@@ -496,6 +496,11 @@ export {
   useSessionPicker,
   useStaleFor,
 } from './sessionScreen'
+export {
+  type PwCodeUpdateNotice,
+  pwUpdateNotice,
+  usePwUpdate,
+} from './pwUpdate'
 export { fitImageWith, type PwCodeImageFit } from './imageFit'
 export { loadErrorMessage } from './loadError'
 export {

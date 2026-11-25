@@ -1,3 +1,5 @@
+import type { Schemas } from './apiClient'
+
 /** A machine as the sessions listing has it, as far as the shared logic reads
  *  it. A host that types its API from a spec asserts its type extends this. */
 export interface PwCodeMachine {
@@ -25,6 +27,16 @@ export interface PwCodeMachine {
   remoteStart?: boolean | undefined
   /** Where a session starts when the machine has no recent directory. */
   home?: string | undefined
+  /** The operating system its daemon reported, as Go names it. */
+  os?: string | undefined
+  /** The pw release its daemon runs. */
+  pwVersion?: string | undefined
+  /** The pw build its daemon runs, which alone tells canary builds apart. */
+  pwBuild?: string | undefined
+  /** A newer pw than its daemon runs, and how far installing it got. */
+  pwUpdate?: Schemas['PwUpdate'] | undefined
+  /** A session's /upgrade installs the newest pw on it. */
+  pwUpgrade?: boolean | undefined
 }
 
 /** A computer's daemon connected itself; every other machine is a resource

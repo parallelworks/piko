@@ -267,6 +267,22 @@ describe('machineMenu', () => {
     expect(downLabel).toBeUndefined()
   })
 
+  it('says which pw a machine runs, or that a newer one is out', () => {
+    const current = machine({ id: 'a', name: 'a', pwVersion: 'v7.142.0' })
+    const behind = machine({
+      id: 'b',
+      name: 'b',
+      kind: 'cloud',
+      pwVersion: 'v7.140.0',
+      pwUpdate: { version: 'v7.142.0', state: 'available' },
+    })
+    const { startable } = menu([current, behind])
+    expect(startable.map(m => [m.id, m.description])).toEqual([
+      ['a', 'machine.withVersion:machine.computer,v7.142.0'],
+      ['b', 'machine.withUpdate:machine.resource'],
+    ])
+  })
+
   it('puts the ones not answering under a heading, each saying why', () => {
     const { down, downLabel } = menu([laptop, away])
     expect(down).toEqual([
