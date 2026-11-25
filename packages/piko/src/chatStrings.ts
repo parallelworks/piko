@@ -123,6 +123,8 @@ function chatStrings(
       stopGenerating: t('input.stopGenerating'),
       loadingCommands: t('input.loadingCommands'),
       emoji: t('input.emoji'),
+      shellMode: t('input.shellMode'),
+      shellHint: t('input.shellHint'),
     },
     thread: {
       jumpToPrompt: (text: string) => t('thread.jumpToPrompt', { text }),

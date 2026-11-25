@@ -152,7 +152,9 @@
   "input": {
     "stopGenerating": "Stop generating (Escape)",
     "loadingCommands": "Loading commands…",
-    "emoji": "Emoji"
+    "emoji": "Emoji",
+    "shellMode": "shell mode",
+    "shellHint": "Enter runs it on the session's machine, and its output is added to the conversation"
   },
   "thread": {
     "jumpToPrompt": "Go to message: {text}"
