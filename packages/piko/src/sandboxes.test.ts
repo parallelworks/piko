@@ -5,6 +5,7 @@ import agents from '../locales/en/agents.json'
 import { isSandbox, isUnreachableError } from './machine'
 import {
   type PwCodeSandboxStatus,
+  sandboxFilesPath,
   sandboxActions,
   sandboxClustersDown,
   sandboxGone,
@@ -14,6 +15,8 @@ import {
   sandboxTargetKey,
   sandboxComposerLock,
   sandboxTargets,
+  sandboxUploadPath,
+  sourceReadOnly,
   useSandboxStep,
 } from './sandboxes'
 import { sessionBanner } from './sessionScreen'
@@ -91,7 +94,7 @@ describe('sessionBanner for a sandbox', () => {
 })
 
 describe('sandbox targets', () => {
-  it('lists one per cluster and namespace, with its sizes', () => {
+  it('lists one per cluster and namespace, with its sizes, shared volumes and who else reaches it', () => {
     const targets = sandboxTargets([
       {
         name: 'kind-dev',
@@ -102,6 +105,9 @@ describe('sandbox targets', () => {
             permissionCeiling: 'auto',
             idleMinutes: 30,
             retentionDays: 7,
+            sharedVolumes: [{ claimName: 'datasets', writable: false }],
+            groups: ['ml', 'ops'],
+            others: true,
           },
           {
             name: 'ml',
@@ -109,6 +115,9 @@ describe('sandbox targets', () => {
             permissionCeiling: 'auto',
             idleMinutes: 30,
             retentionDays: 7,
+            sharedVolumes: null,
+            groups: null,
+            others: false,
           },
         ],
       },
@@ -124,12 +133,18 @@ describe('sandbox targets', () => {
         namespace: 'team-a',
         sizes: [{ name: 'small', cpu: '500m', memory: '512Mi' }],
         permissionCeiling: 'auto',
+        sharedVolumes: [{ claimName: 'datasets', writable: false }],
+        groups: ['ml', 'ops'],
+        others: true,
       },
       {
         cluster: 'kind-dev',
         namespace: 'ml',
         sizes: [],
         permissionCeiling: 'auto',
+        sharedVolumes: [],
+        groups: undefined,
+        others: false,
       },
     ])
     expect(sandboxTargetKey(targets[0]!)).toBe('sandbox:kind-dev/team-a')
@@ -349,6 +364,45 @@ describe('sandbox machines', () => {
   it("counts a sandbox that isn't running as not answering", () => {
     expect(isUnreachableError({ code: 'agents_sandbox_stopped' })).toBe(true)
     expect(isUnreachableError({ code: 'agents_sandbox_starting' })).toBe(true)
+  })
+})
+
+describe('sandbox files', () => {
+  it('addresses a path of the work directory, the whole of it when empty', () => {
+    expect(sandboxFilesPath('6b04', 'app/src/main.go')).toBe(
+      '/api/code/sandboxes/6b04/files?path=app%2Fsrc%2Fmain.go'
+    )
+    expect(sandboxFilesPath('6b04', '/notes')).toBe(
+      '/api/code/sandboxes/6b04/files?path=notes'
+    )
+    expect(sandboxFilesPath('6b04', '')).toBe(
+      '/api/code/sandboxes/6b04/files?path='
+    )
+  })
+
+  it('puts an upload in its folder, or at the top of the work directory', () => {
+    expect(sandboxUploadPath('data/', 'input.csv')).toBe('data/input.csv')
+    expect(sandboxUploadPath(' /data/in ', 'a.txt')).toBe('data/in/a.txt')
+    expect(sandboxUploadPath('', 'a.txt')).toBe('a.txt')
+  })
+
+  it('calls a source read-only only when there is a reason', () => {
+    const repo = {
+      id: 'r1',
+      kind: 'repository' as const,
+      folder: 'app',
+      writable: false,
+    }
+    expect(sourceReadOnly(repo)).toBe(false)
+    expect(
+      sourceReadOnly({ ...repo, readOnlyReason: 'github_not_connected' })
+    ).toBe(true)
+    expect(
+      sourceReadOnly({
+        ...repo,
+        writable: true,
+      })
+    ).toBe(false)
   })
 })
 

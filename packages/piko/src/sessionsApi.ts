@@ -238,6 +238,23 @@ export function patchSessionNames(
   }
 }
 
+/** The listing with the listed machine's sandbox as `changed` has it; its reachability stays the listing's. */
+export function patchSandbox(
+  current: SessionsResponse | undefined,
+  changed: Schemas['AgentMachine']
+): SessionsResponse | undefined {
+  const { sandbox } = changed
+  if (!sandbox || !current?.machines?.some(m => m.id === changed.id)) {
+    return current
+  }
+  return {
+    ...current,
+    machines: current.machines.map(m =>
+      m.id === changed.id ? { ...m, sandbox } : m
+    ),
+  }
+}
+
 /** The part of a paste a message names it by. */
 export function pasteRefs(pastes: MessagePaste[] | undefined) {
   return pastes?.length
@@ -527,6 +544,8 @@ export function sessionsApi(
   function useMachine(machine: string): {
     machine: Schemas['AgentMachine'] | undefined
     recheck: () => void
+    /** Lists the sandbox a change to it answered with at once, then rechecks. */
+    update: (changed: Schemas['AgentMachine']) => void
   } {
     const { data, mutate } = useSessions()
     const found = useMemo(
@@ -534,7 +553,12 @@ export function sessionsApi(
       [data, machine]
     )
     const recheck = useCallback(() => void mutate(), [mutate])
-    return { machine: found, recheck }
+    const update = useCallback(
+      (changed: Schemas['AgentMachine']) =>
+        void mutate(current => patchSandbox(current, changed)),
+      [mutate]
+    )
+    return { machine: found, recheck, update }
   }
 
   /** The session's subagents as its machine lists them: none for a session its

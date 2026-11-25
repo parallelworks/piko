@@ -104,6 +104,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/storage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List storages
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Returns storages the user can access, across every category.
+         */
+        get: operations["get-storages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/user/preferences": {
         parameters: {
             query?: never;
@@ -1839,12 +1861,16 @@ export interface components {
             namespaces: components["schemas"]["AgentSandboxNamespace"][] | null;
         };
         AgentSandboxNamespace: {
+            /** @description The platform groups bound to the namespace with more than view, whose members can reach a session's pod there, with its files and the credentials of what's added to it. Empty when there are none, and null when the platform couldn't list them. */
+            groups: string[] | null;
             /**
              * Format: int64
              * @description How long a session sits idle before it's stopped.
              */
             idleMinutes: number;
             name: string;
+            /** @description Someone besides the platform's groups and you is bound to the namespace with more than view, such as a user, a service account or a group the platform doesn't manage. False when groups is null, since the platform couldn't check. */
+            others: boolean;
             /**
              * @description The widest authority a session runs with here.
              * @enum {string}
@@ -1855,6 +1881,8 @@ export interface components {
              * @description How long a stopped session is kept before it's deleted.
              */
             retentionDays: number;
+            /** @description The namespace's volume claims a sandbox may mount when it starts. */
+            sharedVolumes: components["schemas"]["AgentSandboxSharedVolume"][] | null;
             /** @description The sizes a session may run at here; the first is the default. */
             sizes: components["schemas"]["AgentSandboxSize"][] | null;
         };
@@ -1867,6 +1895,11 @@ export interface components {
             phase: "scheduling" | "pulling" | "starting" | "running" | "stopped" | "failed" | "gone";
             /** @description Kubernetes' reason, such as Unschedulable or ImagePullBackOff, when it has one. */
             reason?: string;
+        };
+        AgentSandboxSharedVolume: {
+            claimName: string;
+            /** @description A session may write to it; otherwise it's mounted read-only. */
+            writable: boolean;
         };
         AgentSandboxSize: {
             /** @description CPU, as a Kubernetes quantity. */
@@ -2868,6 +2901,97 @@ export interface components {
             /** @description Repositories, buckets and shared volumes to put in the work directory before the session starts. With one repository and nothing else, the session works in its folder. */
             sources?: components["schemas"]["SandboxSourceBody"][] | null;
         };
+        StorageListItem: {
+            /** @description Whether the storage is currently attached to a cluster. */
+            attached: boolean;
+            /** @description Azure storage account that holds the bucket. Only Azure buckets have one. */
+            bucketAccountName?: string;
+            /** @description Name of the bucket in the cloud provider. Only buckets have one. */
+            bucketName?: string;
+            /**
+             * @description Category of the storage.
+             * @enum {string}
+             */
+            category: "buckets" | "disks" | "lustre" | "nfs";
+            /**
+             * @description Cloud service provider of the storage.
+             * @enum {string}
+             */
+            csp: "aws" | "azure" | "google" | "oracle";
+            /** @description Description of the storage. */
+            description?: string;
+            /** @description Display name of the storage. */
+            displayName: string;
+            /** @description Whether the storage is ephemeral. */
+            ephemeral?: boolean;
+            /**
+             * Format: date-time
+             * @description When the platform purges this record, an hour after the storage is deleted or its provision fails, so it stays visible as deleted or failed until then. Absent while the storage is live.
+             */
+            expiresAt?: string;
+            /** @description Whether the storage is favorited by the requesting user. */
+            favorite: boolean;
+            /** @description Name of the group the storage bills to. */
+            group?: string;
+            /** @description Unique identifier of the storage. */
+            id: string;
+            /** @description URL of the storage's icon. */
+            imageUrl: string;
+            /**
+             * Format: int64
+             * @description The number of the storage's most recent deployment. Absent when the storage has never been deployed.
+             */
+            latestDeploymentNumber?: number;
+            /** @description Google multi-region (US) or dual-region (us-east1, us-west1) the bucket is in, in place of a region. Google buckets only. */
+            location?: string;
+            /** @description Platform name of the storage. */
+            name: string;
+            /**
+             * @deprecated
+             * @description Deprecated: use 'user' instead. Username of the storage owner.
+             */
+            namespace: string;
+            /** @description Name of the network the storage provisions into. Buckets have no network. */
+            network?: string;
+            /** @description What the requesting user may do with this storage. */
+            permissions?: components["schemas"]["StoragePermissions"];
+            /** @description Region the storage is in. */
+            region?: string;
+            /** @description Name of the resource group the storage bills against. */
+            resourceGroup?: string;
+            /** @description Username of the owner of the resource group the storage bills against. */
+            readonly resourceGroupOwner?: string;
+            /** @description Whether the storage is sessionless. */
+            sessionless: boolean;
+            /**
+             * Format: int64
+             * @description Size of the storage in GiB.
+             */
+            sizeGb?: number;
+            /** @description Current status of the storage. */
+            status: string;
+            /** @description User-facing message describing the current status. */
+            statusDescription?: string;
+            /** @description Tags associated with the storage. */
+            tags: string[] | null;
+            /**
+             * @description CSP-qualified type of the storage.
+             * @enum {string}
+             */
+            type: "aws-bucket" | "azure-bucket" | "google-bucket" | "oracle-bucket" | "aws-disk" | "azure-disk" | "google-disk" | "aws-lustre" | "azure-managedlustre" | "google-managedlustre" | "aws-efs" | "azure-azfiles" | "azure-netappfiles" | "google-filestore" | "oracle-oraclefs";
+            /** @description Parallel Works URI for the storage (pw://user/name). */
+            uri: string;
+            /** @description Username of the storage owner. */
+            user: string;
+            /** @description Zone the storage is in, when it is zonal. */
+            zone?: string;
+        };
+        StoragePermissions: {
+            /** @description Whether the requesting user can obtain access credentials for this storage. Only buckets and Azure Files shares issue credentials. */
+            canGetCredentials: boolean;
+            /** @description Whether the requesting user may write to this storage, which is also what decides whether it can be mounted. */
+            canWrite: boolean;
+        };
         Subagent: {
             agentType?: string;
             awaitingApproval?: boolean;
@@ -3201,6 +3325,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Preview"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-storages": {
+        parameters: {
+            query?: {
+                /** @description Only return storages in this category. */
+                category?: "buckets" | "disks" | "lustre" | "nfs";
+                /** @description Only return storages of these CSP-qualified types, e.g. aws-bucket. Repeatable. */
+                type?: string[] | null;
+                /** @description Only return storages the requesting user holds at least this access on. Defaults to read. */
+                permission?: "read" | "mount" | "edit";
+                /** @description Only return provisioned storages. */
+                provisioned?: boolean;
+                /** @description Whose storages to list: mine (default) or user:<username>. Naming another user requires administrator access. */
+                scope?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageListItem"][] | null;
                 };
             };
             /** @description Error */

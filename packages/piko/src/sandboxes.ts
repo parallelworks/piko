@@ -17,6 +17,11 @@ type Translate = PwCodeTranslator<'agents'>
 /** A cluster with pw code on, and the namespaces in it the reader may start a sandbox in. */
 export type PwCodeSandboxCluster = Schemas['AgentSandboxCluster']
 export type PwCodeSandboxStatus = Schemas['AgentSandboxStatus']
+/** A repository, bucket or shared volume in a folder of a sandbox's work directory. */
+export type PwCodeSandboxSource = Schemas['AgentSandboxSource']
+/** A source to add to a sandbox, when it starts or while it runs. */
+export type PwCodeSandboxSourceBody = Schemas['SandboxSourceBody']
+export type PwCodeSharedVolume = Schemas['AgentSandboxSharedVolume']
 
 /** A namespace a new sandbox can start in, with the sizes it offers, the first the default. */
 export interface PwCodeSandboxTarget {
@@ -25,6 +30,13 @@ export interface PwCodeSandboxTarget {
   sizes: Schemas['AgentSandboxSize'][]
   /** The widest mode a session runs in there. */
   permissionCeiling: string
+  /** The volume claims a sandbox there may mount when it starts. */
+  sharedVolumes: PwCodeSharedVolume[]
+  /** The groups whose members can reach a sandbox there, with its files and credentials; undefined when the
+   *  platform couldn't check. */
+  groups: string[] | undefined
+  /** Someone besides the platform's groups and the reader can reach it too, such as a service account. */
+  others: boolean
 }
 
 /** How often a starting sandbox is asked how far it is. */
@@ -49,6 +61,9 @@ export function sandboxTargets(
       namespace: n.name,
       sizes: n.sizes ?? [],
       permissionCeiling: n.permissionCeiling,
+      sharedVolumes: n.sharedVolumes ?? [],
+      groups: n.groups ?? undefined,
+      others: n.others,
     }))
   )
 }
@@ -233,8 +248,33 @@ export function sandboxSettled(
   }
 }
 
+/** Where a file or folder of a sandbox's work directory downloads from, as itself or a tar of the folder, and
+ *  where a file uploads to with PUT; an empty path is the whole work directory. */
+export function sandboxFilesPath(machine: string, path: string): string {
+  const query = new URLSearchParams({ path: path.replace(/^\/+/, '') })
+  return `/api/code/sandboxes/${encodeURIComponent(machine)}/files?${query}`
+}
+
+/** Where an uploaded file lands: its name in `folder` of the work directory, or at its top. */
+export function sandboxUploadPath(folder: string, name: string): string {
+  const base = folder.trim().replace(/^\/+|\/+$/g, '')
+  return base ? `${base}/${name}` : name
+}
+
+/** A source added for writing that the session can't write to, or a repository it can't push to. */
+export function sourceReadOnly(source: PwCodeSandboxSource): boolean {
+  return !source.writable && !!source.readOnlyReason
+}
+
 export function sandboxesApi(client: PwCodeClient) {
   const useQuery = createQuery(client)
+
+  /** The buckets the reader can reach, to add to a sandbox. */
+  function useBuckets() {
+    return useQuery('/api/storage', {
+      params: { query: { category: 'buckets' } },
+    })
+  }
 
   /** The clusters and namespaces a sandbox can start in. */
   function useSandboxTargets(enabled = true) {
@@ -293,13 +333,47 @@ export function sandboxesApi(client: PwCodeClient) {
     })
   }
 
+  /** Adds repositories and buckets to a running sandbox, answering once they're in. */
+  function addSandboxSources(
+    machine: string,
+    sources: PwCodeSandboxSourceBody[]
+  ): Promise<PwCodeResult<Schemas['AgentMachine']>> {
+    return client.POST('/api/code/sandboxes/{machine}/sources', {
+      params: { path: { machine } },
+      body: { sources },
+    })
+  }
+
+  /** Takes a source off a sandbox and its credential out of the pod; its files stay. */
+  function removeSandboxSource(
+    machine: string,
+    source: string
+  ): Promise<PwCodeResult<Schemas['AgentMachine']>> {
+    return client.DELETE('/api/code/sandboxes/{machine}/sources/{source}', {
+      params: { path: { machine, source } },
+    })
+  }
+
+  /** What /diff shows in the session, read when `enabled`. */
+  function useSessionDiff(machine: string, id: string, enabled: boolean) {
+    return useQuery(
+      '/api/code/machines/{machine}/sessions/{id}/diff',
+      enabled ? { params: { path: { machine, id } } } : null,
+      { revalidateOnFocus: false }
+    )
+  }
+
   return {
+    useBuckets,
     useSandboxTargets,
     useSandbox,
     startSandbox,
     stopSandbox,
     resumeSandbox,
     deleteSandbox,
+    addSandboxSources,
+    removeSandboxSource,
+    useSessionDiff,
   }
 }
 

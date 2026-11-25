@@ -19,6 +19,7 @@ export const ROUTES = [
   '/api/allocations',
   '/api/openai/v1/models',
   '/api/previews',
+  '/api/storage',
   '/api/user/preferences',
   '/api/code/sessions',
   '/api/code/sandbox-targets',

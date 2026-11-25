@@ -13,6 +13,7 @@ import type { Schemas } from './apiClient'
 import { createPwCodeApi } from './createPwCodeApi'
 import {
   patchPullRequestStates,
+  patchSandbox,
   patchSessionNames,
   pullRequestsRefreshMs,
   useLastReadAt,
@@ -164,6 +165,47 @@ describe('patchPullRequestStates', () => {
 
   it('keeps a state when the read has none', () => {
     expect(patchPullRequestStates(list, 'm1', [{ url: pr }])).toBe(list)
+  })
+})
+
+describe('patchSandbox', () => {
+  const sandbox = (folders: string[]) => ({
+    cluster: 'kind-dev',
+    namespace: 'team',
+    size: 'small',
+    state: 'running' as const,
+    sources: folders.map(folder => ({
+      id: folder,
+      kind: 'repository' as const,
+      folder,
+      writable: false,
+    })),
+  })
+  const listed: Schemas['AgentMachine'] = {
+    id: 'm1',
+    name: 'team',
+    kind: 'pod',
+    owner: 'carol',
+    status: 'connected',
+    claudeCodeAllowed: false,
+    sandbox: sandbox([]),
+  }
+  const list: SessionsResponse = { machines: [listed], sessions: [] }
+
+  it('lists the sandbox as a change answered, keeping its reachability', () => {
+    const changed = {
+      ...listed,
+      status: 'unreachable' as const,
+      sandbox: sandbox(['app']),
+    }
+    expect(patchSandbox(list, changed)?.machines).toEqual([
+      { ...listed, sandbox: sandbox(['app']) },
+    ])
+  })
+
+  it('keeps a listing without the machine as it is', () => {
+    expect(patchSandbox(list, { ...listed, id: 'm2' })).toBe(list)
+    expect(patchSandbox(undefined, listed)).toBeUndefined()
   })
 })
 
