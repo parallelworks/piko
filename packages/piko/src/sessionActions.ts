@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { Schemas } from './apiClient'
 import type { PwCodeApi } from './createPwCodeApi'
 import { isMachineDown, type PwCodeMachine } from './machine'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import { isArchived, isMidTurn, isSession } from './session'
 import type { PwCodeWorktreeRef } from './sessionHeader'
+import { useMounted } from './useMounted'
 import { machineHint, sessionLabel, sessionStatusText } from './wording'
 
 type Session = Schemas['AgentSession']
@@ -117,9 +118,9 @@ export interface SessionActionsOptions<R> {
   /** A refusal of an action taken without asking, or what was thrown when the request failed. */
   onRefusal: (refusal: unknown) => void
   onWarning: (message: string) => void
-  /** Leaves the open session once it is deleted or archived. */
+  /** Leaves the open session once it is deleted or archived, if this screen still shows it. */
   showStart: () => void
-  /** Opens a session, as forking does with the copy. */
+  /** Opens a session, as forking does with the copy if this screen still shows where it was forked. */
   showSession: (session: Pick<Session, 'machineId' | 'id'>) => void
 }
 
@@ -222,6 +223,11 @@ export function useSessionActions<R = unknown>({
     restoreSession,
     stopSession,
   } = api.useSessionMutations()
+  // An answer can come after the reader has opened another session or left,
+  // and showing the start or the copy then would take them away from it.
+  const inView = useRef(open)
+  inView.current = open
+  const mounted = useMounted()
   const [toRename, setToRename] = useState<Session | null>(null)
   const [name, setName] = useState('')
   const closeRename = () => {
@@ -242,7 +248,8 @@ export function useSessionActions<R = unknown>({
     }
     closeRename()
   }
-  const isOpen = (s: Session) => isSession(s, open.machine, open.sessionId)
+  const isOpen = (s: Session) =>
+    isSession(s, inView.current.machine, inView.current.sessionId)
   const report = (refusal: unknown) => {
     if (refusal) {
       onRefusal(refusal)
@@ -274,7 +281,7 @@ export function useSessionActions<R = unknown>({
         if (refusal) {
           throw refusal
         }
-        if (isOpen(s)) {
+        if (mounted.current && isOpen(s)) {
           showStart()
         }
       },
@@ -294,7 +301,7 @@ export function useSessionActions<R = unknown>({
         if (refusal) {
           throw refusal
         }
-        if (isOpen(s)) {
+        if (mounted.current && isOpen(s)) {
           showStart()
         }
       },
@@ -324,15 +331,20 @@ export function useSessionActions<R = unknown>({
   const togglePin = (s: Session) => settle(pinSession(s, !s.pinnedAt))
   const moveToGroup = (s: Session, group: string | null) =>
     settle(groupSession(s, group))
-  const fork = (s: Session) =>
+  const fork = (s: Session) => {
+    const from = inView.current
     settle(
       forkSession(s).then(({ forked, refusal }) => {
-        if (forked) {
+        const stayed =
+          inView.current.machine === from.machine &&
+          inView.current.sessionId === from.sessionId
+        if (forked && mounted.current && stayed) {
           showSession(forked)
         }
         return refusal
       })
     )
+  }
 
   const menu = (
     session: Session,

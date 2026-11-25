@@ -24,6 +24,7 @@ import {
 } from './session'
 import type { PwCodeImageRef } from './types'
 import { withImagePlaceholders } from './useComposerImages'
+import { useMounted } from './useMounted'
 import { rememberSentPrompt } from './wording'
 
 /** A machine as far as starting a session on it reads it. */
@@ -504,7 +505,7 @@ export function useStartSession(
     group?: string | undefined
     /** The session started, but its machine refused to put it in the group. */
     onGroupRefused?: ((refusal: unknown) => void) | undefined
-    /** The host opens the session. */
+    /** The host opens the session, while the screen that started it is still open. */
     onStarted: (machine: string, sessionId: string) => void
   }
 ): PwCodeStartSession {
@@ -512,6 +513,9 @@ export function useStartSession(
   const t = usePwCodeTranslations('agents')
   const { mutate } = api.useSessions()
   const { deleteSession, groupSession } = api.useSessionMutations()
+  // A start can finish after the reader has left, and opening the session then
+  // would take them back.
+  const mounted = useMounted()
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const [blocked, setBlocked] = useState<string | null>(null)
@@ -533,7 +537,9 @@ export function useStartSession(
       }
     }
     void mutate()
-    onStarted(machineId, id)
+    if (mounted.current) {
+      onStarted(machineId, id)
+    }
   }
 
   type Target = NonNullable<typeof machine>

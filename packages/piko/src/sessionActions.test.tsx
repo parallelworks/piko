@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { SWRConfig } from 'swr'
 import { IntlProvider } from 'use-intl'
 import agents from '../locales/en/agents.json'
-import { type Call, fakeApi, type Reply } from '../test/fakeApi'
+import { type Call, fakeApi, heldAnswers, type Reply } from '../test/fakeApi'
 import type { Schemas } from './apiClient'
 import { createPwCodeApi } from './createPwCodeApi'
 import { machinesById, type PwCodeMachine } from './machine'
@@ -48,7 +48,7 @@ function setup({
 }: {
   machines?: PwCodeMachine[]
   open?: OpenSessionRef
-  reply?: (call: Call) => Reply
+  reply?: (call: Call) => Reply | Promise<Reply>
 } = {}) {
   const api = fakeApi(call =>
     call.method === 'GET' ? { body: { machines, sessions: [] } } : reply(call)
@@ -64,6 +64,7 @@ function setup({
     showSession: vi.fn(),
   }
   const cache = new Map()
+  let shown = true
   const wrapper = ({ children }: { children: ReactNode }) => (
     <SWRConfig
       value={{
@@ -73,25 +74,40 @@ function setup({
       }}
     >
       <IntlProvider locale='en' messages={{ agents }} timeZone='UTC'>
-        {children}
+        {shown ? children : null}
       </IntlProvider>
     </SWRConfig>
   )
-  const { result } = renderHook(
-    () =>
+  const { result, rerender } = renderHook(
+    (props: { open: OpenSessionRef }) =>
       useSessionActions<string>({
         api: createPwCodeApi(api.client),
         machineById: machinesById(machines),
-        open,
+        open: props.open,
         ...host,
       }),
-    { wrapper }
+    { wrapper, initialProps: { open } }
   )
+  const view = (next: OpenSessionRef) => rerender({ open: next })
+  /** Closes the screen that asked as leaving it does, while the app around it, and its cache, stay. */
+  const leave = () => {
+    shown = false
+    rerender({ open })
+  }
   const sent = (method: string) =>
     api.calls.filter(
       c => c.method === method && c.path !== '/api/code/sessions'
     )
-  return { result, host, asked, calls: api.calls, sent, answer: api.answer }
+  return {
+    result,
+    host,
+    asked,
+    calls: api.calls,
+    sent,
+    answer: api.answer,
+    view,
+    leave,
+  }
 }
 
 const actionsOf = (items: SessionMenuItem[]) =>
@@ -301,6 +317,68 @@ describe('useSessionActions flows', () => {
     expect(host.showStart).not.toHaveBeenCalled()
   })
 
+  const requests = ['requestDelete', 'requestArchive'] as const
+
+  it.each(requests)(
+    '%s leaves the reader on another session they opened before it was answered',
+    async request => {
+      const held = heldAnswers()
+      const { result, asked, host, view } = setup({
+        open: { machine: 'm1', sessionId: 's1' },
+        reply: held.answer,
+      })
+      result.current[request](session())
+      const confirmed = asked[0]?.onConfirm()
+      await waitFor(() => expect(held.held).toHaveLength(1))
+      view({ machine: 'm1', sessionId: 's2' })
+      await act(async () => {
+        held.release({})
+        await confirmed
+      })
+      expect(host.showStart).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(requests)(
+    '%s still shows the start when the reader stays on the session until it is answered',
+    async request => {
+      const held = heldAnswers()
+      const { result, asked, host, view } = setup({
+        open: { machine: 'm1', sessionId: 's1' },
+        reply: held.answer,
+      })
+      result.current[request](session())
+      const confirmed = asked[0]?.onConfirm()
+      await waitFor(() => expect(held.held).toHaveLength(1))
+      view({ machine: 'm1', sessionId: 's1' })
+      await act(async () => {
+        held.release({})
+        await confirmed
+      })
+      expect(host.showStart).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it.each(requests)(
+    '%s leaves the reader where they went once the screen that asked has closed',
+    async request => {
+      const held = heldAnswers()
+      const { result, asked, host, leave } = setup({
+        open: { machine: 'm1', sessionId: 's1' },
+        reply: held.answer,
+      })
+      result.current[request](session())
+      const confirmed = asked[0]?.onConfirm()
+      await waitFor(() => expect(held.held).toHaveLength(1))
+      leave()
+      await act(async () => {
+        held.release({})
+        await confirmed
+      })
+      expect(host.showStart).not.toHaveBeenCalled()
+    }
+  )
+
   it('opens the copy once a session is forked', async () => {
     const { result, host } = setup({
       reply: () => ({ body: { machineId: 'm1', id: 's2' } }),
@@ -313,6 +391,64 @@ describe('useSessionActions flows', () => {
       })
     )
     expect(host.onRefusal).not.toHaveBeenCalled()
+  })
+
+  const forkAnswered = () =>
+    act(() => new Promise<void>(resolve => setTimeout(resolve)))
+  const copy = { body: { machineId: 'm1', id: 's2' } }
+
+  it.each([
+    [
+      'another session',
+      { machine: 'm1', sessionId: 's1' },
+      { machine: 'm1', sessionId: 's3' },
+    ],
+    ['the start', { machine: 'm1', sessionId: 's1' }, {}],
+    ['a session, from the start', {}, { machine: 'm1', sessionId: 's3' }],
+  ])(
+    'leaves the reader where they went before a fork was answered: %s',
+    async (_, from: OpenSessionRef, to: OpenSessionRef) => {
+      const held = heldAnswers()
+      const { result, host, view } = setup({ open: from, reply: held.answer })
+      act(() => result.current.fork(session()))
+      await waitFor(() => expect(held.held).toHaveLength(1))
+      view(to)
+      await act(async () => held.release(copy))
+      await forkAnswered()
+      expect(host.showSession).not.toHaveBeenCalled()
+      expect(host.onRefusal).not.toHaveBeenCalled()
+    }
+  )
+
+  it('opens the copy once when the reader stays where they forked another session', async () => {
+    const held = heldAnswers()
+    const { result, host, view } = setup({
+      open: { machine: 'm1', sessionId: 's9' },
+      reply: held.answer,
+    })
+    act(() => result.current.fork(session()))
+    await waitFor(() => expect(held.held).toHaveLength(1))
+    view({ machine: 'm1', sessionId: 's9' })
+    await act(async () => held.release(copy))
+    await waitFor(() =>
+      expect(host.showSession).toHaveBeenCalledWith({
+        machineId: 'm1',
+        id: 's2',
+      })
+    )
+    await forkAnswered()
+    expect(host.showSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves the reader where they went once the screen that forked has closed', async () => {
+    const held = heldAnswers()
+    const { result, host, leave } = setup({ reply: held.answer })
+    act(() => result.current.fork(session()))
+    await waitFor(() => expect(held.held).toHaveLength(1))
+    leave()
+    await act(async () => held.release(copy))
+    await forkAnswered()
+    expect(host.showSession).not.toHaveBeenCalled()
   })
 
   it('reports a request that never reaches the server', async () => {

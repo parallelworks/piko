@@ -3,7 +3,7 @@ import type { PermissionMode } from '@parallelworks/ui/ai/headless'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { SWRConfig } from 'swr'
-import { type Call, fakeApi, type Reply } from '../test/fakeApi'
+import { type Call, fakeApi, heldAnswers, type Reply } from '../test/fakeApi'
 import type { Schemas } from './apiClient'
 import { IntlProvider } from 'use-intl'
 import { createPwCodeApi } from './createPwCodeApi'
@@ -610,7 +610,8 @@ describe('useStartSession', () => {
 
   function renderStart(
     props: Partial<Parameters<typeof useStartSession>[1]> = {},
-    answer: (call: Call) => Reply = () => ({})
+    answer: (call: Call) => Reply = () => ({}),
+    { reactStrictMode = false } = {}
   ) {
     const onStarted = vi.fn()
     const fake = fakeApi(call => {
@@ -627,6 +628,7 @@ describe('useStartSession', () => {
       return { body: { queued: false, turnId: 't1' } }
     })
     const api = createPwCodeApi(fake.client)
+    let shown = true
     const hook = renderHook(
       (over: Partial<Parameters<typeof useStartSession>[1]>) =>
         useStartSession(api, {
@@ -644,18 +646,24 @@ describe('useStartSession', () => {
       {
         wrapper: ({ children }) => (
           <IntlProvider locale='en' timeZone='UTC' messages={en}>
-            {wrapper({ children })}
+            {wrapper({ children: shown ? children : null })}
           </IntlProvider>
         ),
         initialProps: {},
+        reactStrictMode,
       }
     )
+    /** Closes the start as leaving it does, while the app around it, and its cache, stay. */
+    const leave = () => {
+      shown = false
+      hook.rerender({})
+    }
     const posts = () => fake.calls.filter(c => c.method === 'POST')
     const deleted = () =>
       fake.calls.filter(c => c.method === 'DELETE').map(c => c.path)
     const listings = () =>
       fake.calls.filter(c => c.path === '/api/code/sessions').length
-    return { ...fake, ...hook, onStarted, posts, deleted, listings }
+    return { ...fake, ...hook, onStarted, posts, deleted, listings, leave }
   }
 
   it('holds a prompt while the workspace starts, and sends it once it answers', async () => {
@@ -836,6 +844,37 @@ describe('useStartSession', () => {
     expect(result.current.error).toMatchObject({ code: 'forbidden' })
     expect(result.current.starting).toBe(false)
     expect(onStarted).not.toHaveBeenCalled()
+  })
+
+  it('leaves the reader where they went once they have left before the session started', async () => {
+    const held = heldAnswers()
+    const { result, leave, onStarted, answer, listings } = renderStart()
+    await waitFor(() => expect(listings()).toBe(1))
+    answer(call =>
+      call.method === 'POST'
+        ? held.answer()
+        : { body: { machines: [], sessions: [] } }
+    )
+    let started: Promise<boolean> = Promise.resolve(false)
+    act(() => {
+      started = result.current.start('run the tests')
+    })
+    await waitFor(() => expect(held.held).toHaveLength(1))
+    leave()
+    await act(async () => held.release({ body: { id: 'new-id' } }))
+    expect(await started).toBe(true)
+    expect(onStarted).not.toHaveBeenCalled()
+  })
+
+  it('still hands the session to the host under StrictMode, which mounts twice', async () => {
+    const { result, onStarted } = renderStart({}, undefined, {
+      reactStrictMode: true,
+    })
+    await act(async () => {
+      expect(await result.current.start('run the tests')).toBe(true)
+    })
+    expect(onStarted).toHaveBeenCalledTimes(1)
+    expect(onStarted).toHaveBeenCalledWith('m1', 'new-id')
   })
 
   describe('in a group', () => {
