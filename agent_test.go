@@ -2312,6 +2312,89 @@ func TestRunTurnCompactsBeforeToolFollowUpWouldExceedThreshold(t *testing.T) {
 	assert.Equal(t, "\n✻ Conversation compacted\n", notices.String())
 }
 
+// A compaction an outage failed is tried again after the next response, while one the provider refused stays off for
+// the rest of the turn.
+func TestRunTurnTriesCompactionAgainAfterAnOutage(t *testing.T) {
+	for _, tt := range []struct {
+		status int
+		outage bool
+	}{
+		{status: http.StatusServiceUnavailable, outage: true},
+		{status: http.StatusBadRequest},
+	} {
+		t.Run(http.StatusText(tt.status), func(t *testing.T) {
+			setTestHome(t)
+			var mu sync.Mutex
+			requests, summaries := 0, 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				mu.Lock()
+				defer mu.Unlock()
+				if strings.Contains(string(body), "Summarize the following conversation") {
+					summaries++
+					if summaries == 1 {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(tt.status)
+						fmt.Fprint(w, `{"error":{"message":"summary refused"}}`)
+						return
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprint(w, `data: {"type":"response.output_text.delta","output_index":0,"delta":"Earlier work summarized."}`+"\n\n")
+					fmt.Fprint(w, `data: {"type":"response.completed","response":{"id":"resp_summary","status":"completed","usage":{"input_tokens":20,"output_tokens":3,"total_tokens":23}}}`+"\n\n")
+					return
+				}
+				requests++
+				w.Header().Set("Content-Type", "text/event-stream")
+				if requests <= 2 {
+					call := fmt.Sprintf(`{"type":"function_call","id":"fc_%d","call_id":"call_%d","name":"ContextHeavy","arguments":"{}"}`, requests, requests)
+					fmt.Fprint(w, `data: {"type":"response.output_item.added","output_index":0,"item":`+call+`}`+"\n\n")
+					fmt.Fprint(w, `data: {"type":"response.completed","response":{"id":"resp_tools","status":"completed","output":[`+call+`],"usage":{"input_tokens":95000,"output_tokens":1000,"total_tokens":96000}}}`+"\n\n")
+					return
+				}
+				fmt.Fprint(w, `data: {"type":"response.output_text.delta","output_index":0,"delta":"continued safely"}`+"\n\n")
+				fmt.Fprint(w, `data: {"type":"response.completed","response":{"id":"resp_done","status":"completed","usage":{"input_tokens":5000,"output_tokens":2,"total_tokens":5002}}}`+"\n\n")
+			}))
+			defer srv.Close()
+
+			var notices strings.Builder
+			agent := NewAgent(AgentConfig{
+				Client:    parallelworks.NewClient(srv.URL),
+				Model:     "me:test/model",
+				CompactAt: 100_000,
+				OnNotice:  func(s string) { notices.WriteString(s) },
+				SessionId: NewSessionId(),
+			})
+			suppressAutoName(agent)
+			supportsResponses := true
+			agent.SetModelCatalog([]parallelworks.ModelEntry{{
+				ID: "me:test/model", SupportsResponses: &supportsResponses, ToolCallingMode: "native",
+			}})
+			agent.tools.AddTools([]ToolImpl{contextHeavyTool{}})
+			agent.SetMessages([]parallelworks.ChatMessage{
+				{Role: "system", Content: "system"},
+				{Role: "user", Content: "old question 1"},
+				{Role: "assistant", Content: "old answer 1"},
+				{Role: "user", Content: "old question 2"},
+				{Role: "assistant", Content: "old answer 2"},
+				{Role: "user", Content: "recent question"},
+				{Role: "assistant", Content: "recent answer"},
+			}, nil)
+
+			content, err := agent.RunTurn(t.Context(), "continue")
+			require.NoError(t, err)
+			assert.Equal(t, "continued safely", content)
+			if tt.outage {
+				assert.Equal(t, 2, summaries, "the compaction the outage failed was not tried again")
+				assert.Contains(t, notices.String(), "Continuing with the full history, and trying again after the next response.")
+				assert.Contains(t, notices.String(), "Conversation compacted")
+				return
+			}
+			assert.Equal(t, 1, summaries, "a compaction the provider refused was tried again in the same turn")
+			assert.Contains(t, notices.String(), "Continuing with the full history.\n")
+		})
+	}
+}
+
 func TestAutoCompactWindowCapsTheCompactionThreshold(t *testing.T) {
 	setTestHome(t)
 	if line := NewAgent(AgentConfig{Model: "m", AutoCompactWindow: 10_000}).UsageStatusLine(); !strings.Contains(line, "/28.0K ctx") {

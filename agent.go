@@ -1865,6 +1865,14 @@ func shouldRetryStreamError(err error) bool {
 	return isRetryableProviderError(err)
 }
 
+// outageFailure reports a failure that is the provider's, not the request's, so the same request can succeed once the provider recovers.
+func outageFailure(err error) bool {
+	if _, ok := errors.AsType[*claudeOutageError](err); ok {
+		return true
+	}
+	return shouldRetryStreamError(err)
+}
+
 func streamResultHasOutput(result StreamResult) bool {
 	return result.Content != "" || len(result.ToolCalls) > 0 || len(result.ResponsesOutput) > 0
 }
@@ -2756,9 +2764,13 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 			case compactErr != nil:
 				// One attempt per turn: the condition re-fires every iteration
 				// while the history stays oversized, and each retry pays a
-				// failed summarization request.
-				compactFailed = true
-				emit.notice(fmt.Sprintf("\n⚠️ Auto-compaction failed: %v. Continuing with the full history.\n", compactErr))
+				// failed summarization request. An outage passes, so it alone is tried again.
+				compactFailed = !outageFailure(compactErr)
+				next := "."
+				if !compactFailed {
+					next = ", and trying again after the next response."
+				}
+				emit.notice(fmt.Sprintf("\n⚠️ Auto-compaction failed: %v. Continuing with the full history%s\n", compactErr, next))
 			}
 		}
 		if reminder := a.todoReminder(); reminder != "" {

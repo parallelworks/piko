@@ -1,6 +1,7 @@
 package code
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -70,6 +71,8 @@ func claudeCompletion(ctx context.Context, settings completionSettings, effort s
 	cfg.SystemPrompt = strings.Join(system, "\n\n")
 	var text strings.Builder
 	var result StreamResult
+	// Claude Code used up its retries of a lost connection.
+	connectionLost := false
 	result.Err = claudecode.Complete(ctx, cfg, strings.Join(prompt, "\n\n"), func(event claudecode.Event) error {
 		if onProgress != nil {
 			onProgress()
@@ -77,10 +80,18 @@ func claudeCompletion(ctx context.Context, settings completionSettings, effort s
 		if event.APIFailure() {
 			return nil
 		}
-		if event.APIRetry() && event.ErrorStatus > 0 {
-			return fmt.Errorf("Claude helper request failed (HTTP %d)", event.ErrorStatus)
+		if event.APIRetry() {
+			connectionLost = event.ErrorStatus == 0 && event.Attempt >= cmp.Or(event.MaxRetries, connectionRetries)
+			if event.ErrorStatus > 0 {
+				err := fmt.Errorf("Claude helper request failed (HTTP %d)", event.ErrorStatus)
+				if claudeOutageStatus(event.ErrorStatus) {
+					return &claudeOutageError{status: event.ErrorStatus, err: err}
+				}
+				return err
+			}
 		}
 		if event.Type == "assistant" {
+			connectionLost = false
 			for _, block := range event.Message.Content {
 				if block.Type == "tool_use" {
 					return errors.New("Claude helper inference attempted a tool call")
@@ -100,6 +111,9 @@ func claudeCompletion(ctx context.Context, settings completionSettings, effort s
 		}
 		return nil
 	})
+	if _, failed := errors.AsType[*claudecode.ResultError](result.Err); failed && connectionLost {
+		result.Err = &claudeOutageError{err: result.Err}
+	}
 	result.Content = text.String()
 	return result
 }

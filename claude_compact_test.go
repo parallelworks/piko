@@ -171,6 +171,49 @@ func TestClaudeCompactionFailureAndBlockPreserveHistory(t *testing.T) {
 	}
 }
 
+// A compaction an outage failed is tried again at the next chance, while one that failed for any other reason stays off
+// for the rest of the turn rather than paying for a failed summary at every step.
+func TestClaudeCompactionTriesAgainAfterAnOutage(t *testing.T) {
+	for _, test := range []struct {
+		name, events, failure string
+		outage                bool
+	}{
+		{name: "overloaded", events: claudeRetried(529), outage: true},
+		{name: "connection lost", events: claudeRetried(0), failure: "API Error: Can't reach the API server", outage: true},
+		{name: "connection retried, then refused", events: fmt.Sprintf(`{"type":"system","subtype":"api_retry","attempt":1,"max_retries":%d,"retry_delay_ms":1,"error_status":0}`, helperConnectionRetries), failure: "API Error: invalid request"},
+		{name: "unauthorized", events: claudeRetried(http.StatusUnauthorized)},
+		{name: "failed without retrying", failure: "API Error: Can't reach the API server"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a, log := claudeCompletionAgent(t)
+			seedClaudeCompactionHistory(a)
+			t.Setenv("PW_CLAUDE_COMPLETION_EVENTS", test.events)
+			t.Setenv("PW_CLAUDE_COMPLETION_ERROR", test.failure)
+			var notices strings.Builder
+			emit := turnEmitter{onNotice: func(s string) { notices.WriteString(s) }}
+			compaction := new(claudeCompaction)
+
+			_, compacted := compaction.maybe(t.Context(), a, 0, true, emit)
+			require.False(t, compacted)
+			require.Equal(t, !test.outage, compaction.failed)
+			next := "use /compact to retry"
+			if test.outage {
+				next = "trying again after the next response"
+			}
+			require.Contains(t, notices.String(), "Context was not reduced; "+next+".")
+
+			t.Setenv("PW_CLAUDE_COMPLETION_EVENTS", "")
+			t.Setenv("PW_CLAUDE_COMPLETION_ERROR", "")
+			_, compacted = compaction.maybe(t.Context(), a, 0, true, emit)
+			require.Equal(t, test.outage, compacted, "whether the compaction was tried again")
+			data, err := os.ReadFile(log)
+			require.NoError(t, err)
+			requests := map[bool]int{false: 1, true: 2}[test.outage]
+			require.Len(t, strings.Split(strings.TrimSpace(string(data)), "\n"), requests)
+		})
+	}
+}
+
 func TestClaudeContextOverflowRetriesUnreadSkillOnce(t *testing.T) {
 	for _, retryFails := range []bool{false, true} {
 		t.Run(map[bool]string{false: "retry accepted", true: "retry rejected"}[retryFails], func(t *testing.T) {

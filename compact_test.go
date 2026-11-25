@@ -14,6 +14,7 @@ import (
 
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestContextWindowFor(t *testing.T) {
@@ -159,6 +160,30 @@ func TestCompactMessagesRejectsEmptySummary(t *testing.T) {
 	_, _, _, _, err := CompactMessages(t.Context(), parallelworks.NewClient(srv.URL), "m", messages, CompactOptions{})
 	if err == nil || !strings.Contains(err.Error(), "empty summary") {
 		t.Fatalf("want empty-summary error, got %v", err)
+	}
+}
+
+// A summarization request the provider fails keeps the failure under its message, so a caller can tell an outage,
+// which passes, from a request that can never succeed.
+func TestCompactMessagesKeepsWhyTheProviderFailed(t *testing.T) {
+	for _, tt := range []struct {
+		status int
+		outage bool
+	}{
+		{status: http.StatusServiceUnavailable, outage: true},
+		{status: http.StatusTooManyRequests, outage: true},
+		{status: http.StatusBadRequest},
+	} {
+		t.Run(http.StatusText(tt.status), func(t *testing.T) {
+			srv := httptest.NewServer(sseHandler(func(string) (int, string) {
+				return tt.status, `{"error":{"message":"summary refused"}}`
+			}))
+			defer srv.Close()
+
+			_, _, _, _, err := CompactMessages(t.Context(), parallelworks.NewClient(srv.URL), "m", compactTestMessages(strings.Repeat("x", 400), 6), CompactOptions{})
+			require.EqualError(t, err, "compaction failed: summary refused")
+			require.Equal(t, tt.outage, outageFailure(err))
+		})
 	}
 }
 

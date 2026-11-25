@@ -38,9 +38,14 @@ func (s *claudeCompaction) maybe(ctx context.Context, a *Agent, pending int64, f
 	reason, compacted, err := a.compactConversation(ctx, "auto", "")
 	switch {
 	case err != nil:
-		s.failed = true
+		// An outage passes, so a compaction it failed is tried again at the next chance rather than off for the turn.
+		s.failed = !outageFailure(err)
 		if ctx.Err() == nil {
-			emit.notice(fmt.Sprintf("\n*Auto-compaction failed: %v. Context was not reduced; use /compact to retry.*\n", err))
+			next := "use /compact to retry"
+			if !s.failed {
+				next = "trying again after the next response"
+			}
+			emit.notice(fmt.Sprintf("\n*Auto-compaction failed: %v. Context was not reduced; %s.*\n", err, next))
 		}
 	case compacted:
 		emit.notice(autoCompactNotice)

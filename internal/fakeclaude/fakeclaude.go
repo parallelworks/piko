@@ -120,6 +120,11 @@ func Main(ctx context.Context) {
 		if events := env["PW_CLAUDE_COMPLETION_EVENTS"]; events != "" {
 			fmt.Println(events)
 		}
+		if message := env["PW_CLAUDE_COMPLETION_ERROR"]; message != "" {
+			fmt.Printf("{\"type\":\"assistant\",\"error\":\"unknown\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":%q}]}}\n", message)
+			fmt.Printf("{\"type\":\"result\",\"is_error\":true,\"errors\":[%q]}\n", message)
+			os.Exit(1)
+		}
 		text := env["PW_CLAUDE_COMPLETION_REPLY"]
 		if text == "" {
 			text = "helper reply"
