@@ -130,7 +130,17 @@
     "handoffIntro": "AI 채팅 “{title}”에서 이어지는 작업입니다. 지금까지의 대화:",
     "handoffOmitted": "간결하게 하기 위해 처음 {count}개의 메시지는 생략했습니다.",
     "handoffUser": "사용자",
-    "handoffAssistant": "어시스턴트"
+    "handoffAssistant": "어시스턴트",
+    "newSandbox": "새 샌드박스",
+    "sandboxTarget": "{cluster}의 {namespace}",
+    "sandboxTargetDescription": "새 Kubernetes 샌드박스",
+    "sizeLabel": "크기",
+    "sizeOption": "{name} · {cpu} CPU · {memory}",
+    "sandboxNeedsPrompt": "샌드박스에서 할 작업을 입력하세요.",
+    "sandboxNeedsModel": "샌드박스를 시작하려면 조직의 AI 공급자 모델을 선택하세요.",
+    "sandboxNoImages": "샌드박스는 이미지와 함께 시작할 수 없습니다. 이미지를 제거한 뒤 시작하세요.",
+    "sandboxNoCommand": "{command}로는 샌드박스를 시작할 수 없습니다. 작업으로 시작한 뒤 그 세션에서 {command}를 실행하세요.",
+    "sandboxClusterDown": "클러스터가 응답하지 않아 네임스페이스를 나열할 수 없습니다."
   },
   "status": {
     "idle": "대기",
@@ -155,6 +165,12 @@
     "unsupportedHintVersion": "에이전트 {version}은(는) 너무 오래되었습니다. 세션을 읽을 수 없습니다.",
     "computer": "컴퓨터",
     "resource": "리소스",
+    "stopped": "중지됨",
+    "failed": "시작 실패",
+    "startingHint": "샌드박스가 시작 중입니다. 실행 중이 되면 세션을 읽을 수 있습니다.",
+    "stoppedHint": "샌드박스가 중지되었습니다. 세션을 계속하려면 다시 시작하세요.",
+    "failedHint": "샌드박스를 시작하지 못했습니다. 다시 시작해 재시도하세요.",
+    "sandbox": "샌드박스",
     "workspace": "내 워크스페이스",
     "workspaceDownHint": "워크스페이스가 아직 실행 중이 아닙니다. 이 앱이 열려 있는 동안 시작되며, 1분 정도 걸릴 수 있습니다.",
     "workspaceStartingHint": "워크스페이스가 시작되는 중입니다. 1분 정도 걸릴 수 있습니다.",
@@ -162,7 +178,8 @@
     "withVersion": "{kind} · pw {version}",
     "withUpdate": "{kind} · pw 업데이트 있음",
     "unsupportedComputerHint": "이 컴퓨터의 pw가 너무 오래되어 웹에서 세션을 사용할 수 없습니다. 해당 컴퓨터에서 pw upgrade를 실행하여 업데이트하세요.",
-    "unsupportedComputerHintVersion": "이 컴퓨터의 pw {version}이(가) 너무 오래되어 웹에서 세션을 사용할 수 없습니다. 해당 컴퓨터에서 pw upgrade를 실행하여 업데이트하세요."
+    "unsupportedComputerHintVersion": "이 컴퓨터의 pw {version}이(가) 너무 오래되어 웹에서 세션을 사용할 수 없습니다. 해당 컴퓨터에서 pw upgrade를 실행하여 업데이트하세요.",
+    "withState": "{kind} · {state}"
   },
   "detail": {
     "commandsLabel": "명령",
@@ -305,7 +322,17 @@
     "scheduledTask": "✻ 예약 작업 {id}에서 시작됨",
     "loopWakeup": "✻ /loop 깨우기에서 시작됨",
     "expandAll": "모두 펼치기",
-    "collapseAll": "모두 접기"
+    "collapseAll": "모두 접기",
+    "sandboxStoppedTitle": "이 세션의 샌드박스가 중지되었습니다",
+    "sandboxStoppedBody": "파일과 세션은 유지되며, 다시 시작하지 않으면 {when}에 삭제됩니다.",
+    "sandboxStartingTitle": "이 세션의 샌드박스가 시작 중입니다",
+    "sandboxStartingBody": "Pod가 실행되면 세션을 계속할 수 있습니다.",
+    "sandboxFailedTitle": "이 세션의 샌드박스를 시작하지 못했습니다",
+    "sandboxFailedBody": "다시 시작해 재시도하거나, 세션 메뉴에서 삭제하세요.",
+    "startAgain": "다시 시작",
+    "composerSandboxStarting": "{machine}이(가) 시작 중이라 아직 메시지를 전달할 수 없습니다",
+    "composerSandboxStopped": "{machine}이(가) 중지되었습니다. 메시지를 보내려면 다시 시작하세요",
+    "composerSandboxFailed": "{machine}을(를) 시작하지 못해 메시지를 전달할 수 없습니다"
   },
   "switcher": {
     "title": "에이전트",
@@ -455,6 +482,31 @@
     "commandLabel": "터미널 명령",
     "machineLoading": "이 세션의 머신을 찾는 중…",
     "machineMissing": "이 세션의 머신이 지금 목록에 없어 아직 명령을 표시할 수 없습니다."
+  },
+  "sandbox": {
+    "title": "샌드박스 시작 중",
+    "where": "{cluster}의 {namespace} · {size}",
+    "phaseScheduling": "노드 대기 중",
+    "phasePulling": "이미지 가져오는 중",
+    "phaseStarting": "pw code 시작 중",
+    "phaseSession": "세션 시작 중",
+    "failedTitle": "샌드박스를 시작하지 못했습니다",
+    "sessionFailedTitle": "샌드박스는 실행 중이지만 세션을 시작하지 못했습니다",
+    "readyTitle": "샌드박스가 실행 중입니다",
+    "readyBody": "pw code 시작 페이지에서 이 샌드박스의 세션을 시작하세요.",
+    "stoppedTitle": "이 샌드박스가 중지되었습니다",
+    "goneTitle": "이 샌드박스는 더 이상 없습니다",
+    "backToStart": "pw code로 돌아가기",
+    "stop": "샌드박스 중지",
+    "delete": "샌드박스 삭제",
+    "stopTitle": "{name}을(를) 중지할까요?",
+    "stopDescription": "Pod가 중지되고 실행 중인 턴이 종료됩니다. 파일과 세션은 유지되며, 네임스페이스의 보존 기간이 끝날 때까지 다시 시작할 수 있습니다.",
+    "deleteTitle": "{name}을(를) 삭제할까요?",
+    "deleteDescription": "Pod, 볼륨, 그 안의 모든 세션이 삭제됩니다. 되돌릴 수 없습니다.",
+    "stopped": "{name}을(를) 중지했습니다",
+    "deleted": "{name}을(를) 삭제했습니다",
+    "clusterUnanswered": "클러스터가 응답하지 않아 이 정보는 최신이 아닐 수 있습니다.",
+    "stepDone": "완료"
   },
   "pwUpdate": {
     "available": "{machine}에서 pw {version}을(를) 사용할 수 있습니다. 현재 버전은 {running}입니다.",

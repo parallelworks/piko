@@ -13,6 +13,7 @@ import {
   turnRunning,
 } from './transcript'
 import type { PwCodeConversation } from './useConversation'
+import { sandboxComposerLock } from './sandboxes'
 import { canTakeBack } from './useTranscript'
 import {
   type PwCodeMessageImages,
@@ -457,6 +458,9 @@ export function usePwCodeComposer({
     onError: showError,
   })
 
+  const sandboxLock = unreachable
+    ? sandboxComposerLock(machineInfo?.sandbox?.state, machineName, t)
+    : null
   const state = composerState({
     unreachable,
     archived,
@@ -479,6 +483,7 @@ export function usePwCodeComposer({
     },
     composer: {
       ...state,
+      ...(sandboxLock ? { placeholder: sandboxLock } : {}),
       // The end of a conversation still arriving is drawn, but nothing is live yet.
       disabled:
         sending || !!images?.taking || state.locked || conversation.endOnly,

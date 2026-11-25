@@ -130,7 +130,17 @@
     "handoffIntro": "这是 AI 聊天“{title}”的延续。目前的对话：",
     "handoffOmitted": "为保持简短，省略了前 {count} 条消息。",
     "handoffUser": "用户",
-    "handoffAssistant": "助手"
+    "handoffAssistant": "助手",
+    "newSandbox": "新建沙箱",
+    "sandboxTarget": "{cluster} 上的 {namespace}",
+    "sandboxTargetDescription": "新的 Kubernetes 沙箱",
+    "sizeLabel": "规格",
+    "sizeOption": "{name} · {cpu} CPU · {memory}",
+    "sandboxNeedsPrompt": "请描述要在沙箱中执行的任务。",
+    "sandboxNeedsModel": "要启动沙箱，请从你组织的 AI 提供商中选择模型。",
+    "sandboxNoImages": "沙箱无法带着图片启动。请先移除图片再启动。",
+    "sandboxNoCommand": "{command} 无法启动沙箱。请先用一个任务启动沙箱，再在其会话中运行 {command}。",
+    "sandboxClusterDown": "集群没有响应，因此无法列出其命名空间。"
   },
   "status": {
     "idle": "空闲",
@@ -155,6 +165,12 @@
     "unsupportedHintVersion": "代理 {version} 版本过旧。无法从中读取会话。",
     "computer": "电脑",
     "resource": "资源",
+    "stopped": "已停止",
+    "failed": "启动失败",
+    "startingHint": "沙箱正在启动。运行后即可读取其会话。",
+    "stoppedHint": "沙箱已停止。请重新启动以继续其会话。",
+    "failedHint": "沙箱未能启动。请重新启动以重试。",
+    "sandbox": "沙箱",
     "workspace": "你的工作区",
     "workspaceDownHint": "你的工作区尚未运行。它会在此应用打开期间启动，可能需要一分钟。",
     "workspaceStartingHint": "你的工作区正在启动，可能需要一分钟。",
@@ -162,7 +178,8 @@
     "withVersion": "{kind} · pw {version}",
     "withUpdate": "{kind} · pw 有可用更新",
     "unsupportedComputerHint": "此电脑上的 pw 版本过旧，无法在网页上使用会话。请在该电脑上运行 pw upgrade 进行更新。",
-    "unsupportedComputerHintVersion": "此电脑上的 pw {version} 版本过旧，无法在网页上使用会话。请在该电脑上运行 pw upgrade 进行更新。"
+    "unsupportedComputerHintVersion": "此电脑上的 pw {version} 版本过旧，无法在网页上使用会话。请在该电脑上运行 pw upgrade 进行更新。",
+    "withState": "{kind} · {state}"
   },
   "detail": {
     "commandsLabel": "命令",
@@ -305,7 +322,17 @@
     "scheduledTask": "✻ 由计划任务 {id} 启动",
     "loopWakeup": "✻ 由 /loop 唤醒启动",
     "expandAll": "全部展开",
-    "collapseAll": "全部折叠"
+    "collapseAll": "全部折叠",
+    "sandboxStoppedTitle": "此会话的沙箱已停止",
+    "sandboxStoppedBody": "它会保留文件和会话，除非重新启动，否则将于{when}删除。",
+    "sandboxStartingTitle": "此会话的沙箱正在启动",
+    "sandboxStartingBody": "Pod 运行后，会话即可继续。",
+    "sandboxFailedTitle": "此会话的沙箱未能启动",
+    "sandboxFailedBody": "请重新启动以重试，或从会话菜单中将其删除。",
+    "startAgain": "重新启动",
+    "composerSandboxStarting": "{machine} 正在启动，暂时无法送达消息",
+    "composerSandboxStopped": "{machine} 已停止。请重新启动后再发送消息",
+    "composerSandboxFailed": "{machine} 未能启动，消息无法送达"
   },
   "switcher": {
     "title": "代理",
@@ -455,6 +482,31 @@
     "commandLabel": "终端命令",
     "machineLoading": "正在查找此会话所在的机器…",
     "machineMissing": "此会话所在的机器目前未列出，因此暂时无法提供命令。"
+  },
+  "sandbox": {
+    "title": "正在启动沙箱",
+    "where": "{cluster} 上的 {namespace} · {size}",
+    "phaseScheduling": "等待节点",
+    "phasePulling": "正在拉取镜像",
+    "phaseStarting": "正在启动 pw code",
+    "phaseSession": "正在启动会话",
+    "failedTitle": "沙箱未能启动",
+    "sessionFailedTitle": "沙箱正在运行，但其会话未能启动",
+    "readyTitle": "沙箱正在运行",
+    "readyBody": "请从 pw code 的开始页面在其中启动会话。",
+    "stoppedTitle": "此沙箱已停止",
+    "goneTitle": "此沙箱已不存在",
+    "backToStart": "返回 pw code",
+    "stop": "停止沙箱",
+    "delete": "删除沙箱",
+    "stopTitle": "要停止 {name} 吗？",
+    "stopDescription": "其 Pod 会停止，正在运行的轮次随之结束。文件和会话会保留，在命名空间的保留期结束前可以重新启动。",
+    "deleteTitle": "要删除 {name} 吗？",
+    "deleteDescription": "其 Pod、卷及其中的所有会话都会被删除。此操作无法撤消。",
+    "stopped": "已停止 {name}",
+    "deleted": "已删除 {name}",
+    "clusterUnanswered": "集群没有响应，因此此信息可能不是最新的。",
+    "stepDone": "已完成"
   },
   "pwUpdate": {
     "available": "{machine} 可以使用 pw {version}，当前运行的是 {running}。",

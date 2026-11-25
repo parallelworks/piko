@@ -17,6 +17,7 @@ import {
 } from './machine'
 import { usePwCodeTranslations } from './messages'
 import { canRunModel, isClaudeModel, runsClaude } from './models'
+import { type PwCodeSandboxTarget, sandboxTargetKey } from './sandboxes'
 import {
   type PwCodeSession,
   type RecentDirectory,
@@ -331,7 +332,22 @@ export interface PwCodeStartModel {
   pickAccount: (account: string) => void
 }
 
-/** Picks hold for the machine they were made on. Until then a session starts
+/** What a start's picks hold for: a new sandbox's namespace, else the machine
+ *  chosen or the workspace the start waits for, which keeps a pick made while
+ *  it starts once it answers. */
+export function startTarget(
+  location: {
+    machine?: Pick<PwCodeMachine, 'id'> | undefined
+    pending?: Pick<PwCodeMachine, 'id'> | undefined
+  },
+  sandbox?: Pick<PwCodeSandboxTarget, 'cluster' | 'namespace'> | null
+): string | undefined {
+  return sandbox
+    ? sandboxTargetKey(sandbox)
+    : (location.machine?.id ?? location.pending?.id)
+}
+
+/** Picks hold for the target they were made for. Until then a session starts
  *  on the model last picked where the machine and the platform still offer
  *  it, else on the host's selected one, and on the account saved for the
  *  machine where the machine still lists it. */
@@ -339,12 +355,15 @@ export function useStartModel(
   api: Pick<StartApi, 'useClaudeModels' | 'useClaudeAccountNames'>,
   {
     machine,
+    target = machine?.id,
     platform,
     last,
     account: accountPreference,
     handedOff,
   }: {
     machine: ClaudeMachine | undefined
+    /** What picks hold for, as `startTarget` names it; the machine's id by default. */
+    target?: string | undefined
     /** The platform's models and the host's selected model and allocation,
      *  such as its chat's; `usePlatformDefaults` gives all three to a host
      *  without one. */
@@ -365,12 +384,12 @@ export function useStartModel(
   }
 ): PwCodeStartModel {
   const [picked, setPicked] = useState<{
-    machine: string
+    target: string | undefined
     model?: string
     allocation?: string
     account?: string
   } | null>(null)
-  const choice = picked?.machine === machine?.id ? picked : null
+  const choice = picked?.target === target ? picked : null
   const remembered = useRememberedAccount(api, machine, accountPreference.saved)
   const account = choice?.account ?? remembered
   const lastModel = useRememberedModel(
@@ -385,11 +404,7 @@ export function useStartModel(
     model?: string
     allocation?: string
     account?: string
-  }) => {
-    if (machine) {
-      setPicked({ ...choice, ...change, machine: machine.id })
-    }
-  }
+  }) => setPicked({ ...choice, ...change, target })
   return {
     model: choice?.model ?? lastModel?.model ?? platform.model,
     allocation:

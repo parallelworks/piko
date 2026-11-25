@@ -304,4 +304,40 @@ describe('machineHint', () => {
       'pw code is not running on this machine. Run pw code in a terminal there to start it.'
     )
   })
+
+  // The platform's own words for a sandbox's state are English only.
+  it('says what a sandbox is doing, and why one failed', () => {
+    expect(
+      machineHint({ status: 'stopped', error: 'stopped (en)' }, english)
+    ).toEqual({
+      text: 'The sandbox is stopped. Start it again to continue its sessions.',
+    })
+    expect(machineHint({ status: 'starting' }, english)?.text).toBe(
+      'The sandbox is starting. Its sessions can be read once it runs.'
+    )
+    expect(
+      machineHint({ status: 'failed', error: 'ImagePullBackOff' }, english)
+    ).toEqual({
+      text: "The sandbox didn't start. Start it again to retry.",
+      detail: 'ImagePullBackOff',
+    })
+  })
+})
+
+describe('sessionStateText for a sandbox', () => {
+  const english = createTranslator({
+    locale: 'en',
+    messages,
+    namespace: 'agents',
+  })
+
+  it("names a sandbox's state rather than calling it unreachable", () => {
+    const session = { status: 'idle' as const }
+    expect(sessionStateText(session, { status: 'stopped' }, english)).toBe(
+      'stopped'
+    )
+    expect(sessionStateText(session, { status: 'starting' }, english)).toBe(
+      'starting'
+    )
+  })
 })

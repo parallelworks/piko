@@ -5,6 +5,7 @@ import { SWRConfig } from 'swr'
 import { type Call, fakeApi, type Reply } from '../test/fakeApi'
 import type { Schemas } from './apiClient'
 import { createPwCodeApi } from './createPwCodeApi'
+import { startMachineMenu } from './sandboxes'
 import type { PwCodeTranslator } from './messages'
 import { triageSessions } from './session'
 import {
@@ -299,6 +300,44 @@ describe('machineMenu', () => {
 
   it('lists the ones not answering alone when none can start', () => {
     expect(menu([away]).downLabel).toBeUndefined()
+  })
+
+  // Its own page is the only place a sandbox that failed before any session can be reached.
+  it('offers a sandbox that starts, stopped or failed, saying which, apart from the ones not answering', () => {
+    const sandbox = (id: string, status: Machine['status']) =>
+      machine({ id, name: id, kind: 'pod', status, remoteStart: false })
+    const lost = sandbox('lost', 'unreachable')
+    const startMenu = (machines: Machine[]) =>
+      startMachineMenu(
+        {
+          ...startMachines(machines),
+          machine: undefined,
+          pickMachine: vi.fn(),
+        },
+        t
+      )
+    const { startable, sandboxes, down, downLabel } = startMenu([
+      laptop,
+      sandbox('failed', 'failed'),
+      sandbox('stopped', 'stopped'),
+      sandbox('starting', 'starting'),
+      lost,
+    ])
+    expect(startable.map(m => m.id)).toEqual(['laptop'])
+    expect(sandboxes).toEqual(
+      ['failed', 'stopped', 'starting'].map(state => ({
+        id: state,
+        label: state,
+        description: `machine.withState:machine.sandbox,machine.${state}`,
+        checked: false,
+        disabled: false,
+      }))
+    )
+    expect(down.map(m => [m.id, m.disabled])).toEqual([['lost', true]])
+    expect(downLabel).toBe('start.notAnswering:1')
+    expect(startMenu([sandbox('stopped', 'stopped'), lost]).downLabel).toBe(
+      'start.notAnswering:1'
+    )
   })
 
   it('offers the workspace a start waits for as the choice made, saying it is starting', () => {

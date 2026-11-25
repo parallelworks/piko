@@ -13,6 +13,7 @@ import {
   startControls,
   startingMode,
   startMachines,
+  startTarget,
   useStartLocation,
   useStartModel,
   useStartPermissionMode,
@@ -600,6 +601,43 @@ describe('useStartModel', () => {
       account: undefined,
       pickedAccount: undefined,
     })
+  })
+
+  it('holds a pick made for a new sandbox, until another target is picked', () => {
+    const teamA = startTarget({}, { cluster: 'kind-dev', namespace: 'team-a' })
+    const { result, rerender } = renderModel({
+      machine: undefined,
+      target: teamA,
+      handedOff: true,
+    })
+    act(() => result.current.pickModel(gpt.id))
+    act(() => result.current.pickAllocation('research'))
+    expect(result.current).toMatchObject({
+      model: gpt.id,
+      allocation: 'research',
+    })
+    rerender({ machine: undefined, target: teamA })
+    expect(result.current.allocation).toBe('research')
+    rerender({
+      machine: undefined,
+      target: startTarget({}, { cluster: 'kind-dev', namespace: 'ml' }),
+    })
+    expect(result.current).toMatchObject({ model: glm.id, allocation: null })
+  })
+
+  // A prompt held for the workspace starts once it answers, billed as picked.
+  it('keeps a pick made while the workspace starts once it answers', () => {
+    const workspace = machine({ id: 'ws' })
+    const { result, rerender } = renderModel({
+      machine: undefined,
+      target: startTarget({ pending: workspace }),
+    })
+    act(() => result.current.pickAllocation('research'))
+    rerender({
+      machine: workspace,
+      target: startTarget({ machine: workspace }),
+    })
+    expect(result.current.allocation).toBe('research')
   })
 })
 

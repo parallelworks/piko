@@ -5,8 +5,8 @@ import type { Schemas } from './apiClient'
 export interface PwCodeMachine {
   id: string
   name: string
-  /** `local` for a computer, `workspace` for the reader's own workspace;
-   *  anything else is a resource. */
+  /** `local` for a computer, `workspace` for the reader's own workspace,
+   *  `pod` for a session sandbox; anything else is a resource. */
   kind: string
   /** `connected`, or why the machine cannot be reached. */
   status: string
@@ -37,12 +37,35 @@ export interface PwCodeMachine {
   pwUpdate?: Schemas['PwUpdate'] | undefined
   /** A session's /upgrade installs the newest pw on it. */
   pwUpgrade?: boolean | undefined
+  /** Where a session sandbox runs, for kind `pod`. */
+  sandbox?: PwCodeSandbox | undefined
+}
+
+/** A pw code session's sandbox on a Kubernetes cluster. */
+export interface PwCodeSandbox {
+  cluster: string
+  namespace: string
+  size: string
+  /** `starting`, `running`, `stopped` or `failed`. */
+  state: string
+  /** Why it failed to start, or why its first session didn't. */
+  error?: string | undefined
+  /** The session it started with, once its daemon created it. */
+  sessionId?: string | undefined
+  /** When a stopped sandbox is deleted, unless it starts again first. */
+  deleteAt?: string | undefined
 }
 
 /** A computer's daemon connected itself; every other machine is a resource
  *  reached through its pw agent. */
 export function isComputer(machine: Pick<PwCodeMachine, 'kind'>): boolean {
   return machine.kind === 'local'
+}
+
+/** A session sandbox on one of the organization's Kubernetes clusters, which
+ *  the platform starts and stops. */
+export function isSandbox(machine: Pick<PwCodeMachine, 'kind'>): boolean {
+  return machine.kind === 'pod'
 }
 
 /** The reader's own workspace, which is always listed. */
@@ -120,6 +143,8 @@ const unreachableCodes = new Set([
   'agents_unreachable',
   'agents_no_daemon',
   'agents_no_agent',
+  'agents_sandbox_starting',
+  'agents_sandbox_stopped',
 ])
 
 /** A request that failed because pw code on the machine could not be reached. */

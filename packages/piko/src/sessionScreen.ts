@@ -1,9 +1,13 @@
+import { DateTime } from 'luxon'
 import {
   type Dispatch,
   type SetStateAction,
   useCallback,
+  useEffect,
+  useRef,
   useState,
 } from 'react'
+import { useFormatter } from 'use-intl'
 import { useCompactAgo } from './ago'
 import type { Schemas } from './apiClient'
 import { paletteOptions } from './command'
@@ -31,9 +35,11 @@ type SessionDetail = Schemas['AgentSessionDetail']
 
 /** The bar above an open session's transcript while nothing new can reach it. */
 export interface PwCodeSessionBanner {
-  /** `unreachable` asks for the machine again and reads the session again;
-   *  `liveElsewhere` only reads the session again. */
-  kind: 'unreachable' | 'liveElsewhere'
+  /** `unreachable` and `sandboxStarting` ask for the machine again and read the
+   *  session again; `sandboxStopped` starts the sandbox again where the host
+   *  can, and otherwise asks again too; `liveElsewhere` only reads the session
+   *  again. */
+  kind: 'unreachable' | 'liveElsewhere' | 'sandboxStarting' | 'sandboxStopped'
   /** A machine that does not answer is a fault; a session live elsewhere is news. */
   tone: 'danger' | 'info'
   title: string
@@ -41,7 +47,8 @@ export interface PwCodeSessionBanner {
   action: string
 }
 
-/** A machine that does not answer outranks a session running in pw code elsewhere. */
+/** A sandbox that isn't running says why, which outranks a machine that does
+ *  not answer, which outranks a session running in pw code elsewhere. */
 export function sessionBanner(
   {
     unreachable,
@@ -49,6 +56,7 @@ export function sessionBanner(
     machineName,
     staleFor,
     liveHost,
+    sandbox,
   }: {
     unreachable: boolean
     liveElsewhere: boolean
@@ -56,9 +64,52 @@ export function sessionBanner(
     /** How long ago the transcript was last read, already abbreviated. */
     staleFor: string
     liveHost: string | undefined
+    /** The session's sandbox, when it runs in one, with when it is deleted
+     *  already formatted, and whether the host can start it again. */
+    sandbox?:
+      | {
+          state: string
+          deleteWhen?: string | undefined
+          resumable?: boolean | undefined
+        }
+      | undefined
   },
   t: Translate
 ): PwCodeSessionBanner | null {
+  const startAgain = sandbox?.resumable
+    ? t('detail.startAgain')
+    : t('detail.checkAgain')
+  switch (sandbox?.state) {
+    case undefined:
+    case 'running':
+      break
+    case 'stopped':
+      return {
+        kind: 'sandboxStopped',
+        tone: 'info',
+        title: t('detail.sandboxStoppedTitle'),
+        body: sandbox.deleteWhen
+          ? t('detail.sandboxStoppedBody', { when: sandbox.deleteWhen })
+          : '',
+        action: startAgain,
+      }
+    case 'failed':
+      return {
+        kind: 'sandboxStopped',
+        tone: 'danger',
+        title: t('detail.sandboxFailedTitle'),
+        body: t('detail.sandboxFailedBody'),
+        action: startAgain,
+      }
+    default:
+      return {
+        kind: 'sandboxStarting',
+        tone: 'info',
+        title: t('detail.sandboxStartingTitle'),
+        body: t('detail.sandboxStartingBody'),
+        action: t('detail.checkAgain'),
+      }
+  }
   if (unreachable) {
     return {
       kind: 'unreachable',
@@ -360,8 +411,14 @@ export function usePwCodeSessionScreen({
     isLoading: boolean
     preview?: { permissionMode?: string } | undefined
   }
-  /** The session's machine, as `api.useMachine` reads it. */
-  machine: { machine: Machine | undefined; recheck: () => void }
+  /** The session's machine, as `api.useMachine` reads it, and for a sandbox,
+   *  a way to start it again, which says itself why it didn't; what it
+   *  throws, the screen says. Without one, the banner offers to check again. */
+  machine: {
+    machine: Machine | undefined
+    recheck: () => void
+    resume?: (() => Promise<unknown>) | undefined
+  }
   /** What `useStaleFor` says, as the composer was given it. */
   staleFor: string
   /** The session's own model, and whether a change to its settings is saving. */
@@ -373,12 +430,14 @@ export function usePwCodeSessionScreen({
 }) {
   const t = usePwCodeTranslations('agents')
   const tTranscript = usePwCodeTranslations('agentTranscript')
-  const { detail, liveState, transcript, refetch } = conversation
-  const { machine: info, recheck } = machine
+  const { detail, liveState, transcript, refetch, warn } = conversation
+  const { machine: info, recheck, resume } = machine
   const claude = claudeOnMachine(info)
+  const format = useFormatter()
   const known = detail ?? read.preview ?? conversation.session
 
   const retry = useCallback(() => void refetch(), [refetch])
+  const deleteAt = info?.sandbox?.deleteAt
   const banner = sessionBanner(
     {
       unreachable: composer.unreachable,
@@ -386,16 +445,57 @@ export function usePwCodeSessionScreen({
       machineName: composer.machineName,
       staleFor,
       liveHost: detail?.liveHost,
+      sandbox: info?.sandbox && {
+        state: info.sandbox.state,
+        deleteWhen: deleteAt
+          ? format.dateTime(DateTime.fromISO(deleteAt).toJSDate(), {
+              dateStyle: 'medium',
+            })
+          : undefined,
+        resumable: !!resume,
+      },
     },
     t
   )
-  const rechecks = banner?.kind === 'unreachable'
+  const kind = banner?.kind
+  const sandboxDown = kind === 'sandboxStopped' || kind === 'sandboxStarting'
+  // The session was refused while its sandbox was down, so it is read again once it is back.
+  const wasDown = useRef(sandboxDown)
+  useEffect(() => {
+    if (wasDown.current && !sandboxDown) {
+      void refetch()
+    }
+    wasDown.current = sandboxDown
+  }, [sandboxDown, refetch])
+  const [resuming, setResuming] = useState(false)
   const act = useCallback(() => {
-    if (rechecks) {
+    if (kind === 'sandboxStopped' && resume) {
+      if (resuming) {
+        return
+      }
+      setResuming(true)
+      void resume()
+        .catch((thrown: unknown) => warn(describeError(thrown)))
+        .finally(() => {
+          setResuming(false)
+          recheck()
+        })
+      return
+    }
+    if (kind === 'unreachable' || sandboxDown) {
       recheck()
     }
     void refetch()
-  }, [rechecks, recheck, refetch])
+  }, [
+    kind,
+    sandboxDown,
+    resume,
+    resuming,
+    recheck,
+    refetch,
+    warn,
+    describeError,
+  ])
   const activity = sessionActivity(
     {
       composer,
@@ -419,12 +519,19 @@ export function usePwCodeSessionScreen({
           t
         )
       : '',
-    banner: banner && { ...banner, act },
+    /** `busy` while its action runs, which takes no second press meanwhile. */
+    banner: banner && {
+      ...banner,
+      act,
+      busy: resuming && kind === 'sandboxStopped',
+    },
     /** The transcript has yet to load for the first time. */
     loading: read.isLoading && !detail && !conversation.endOnly,
     /** Shown in place of a transcript that never loaded: why, or undefined
-     *  for the host's own line. */
-    failed: loadFailure(read.error, !!detail, describeError),
+     *  for the host's own line. None while a sandbox's banner says why. */
+    failed: sandboxDown
+      ? null
+      : loadFailure(read.error, !!detail, describeError),
     retry,
     /** Why the workspace's own settings, skills and hooks did not load. */
     untrusted: detail?.workspaceUntrusted

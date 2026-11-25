@@ -130,7 +130,17 @@
     "handoffIntro": "This continues the AI chat “{title}”. The conversation so far:",
     "handoffOmitted": "{count, plural, one {The first message is left out} other {The first # messages are left out}} to keep this short.",
     "handoffUser": "User",
-    "handoffAssistant": "Assistant"
+    "handoffAssistant": "Assistant",
+    "newSandbox": "New sandbox",
+    "sandboxTarget": "{namespace} on {cluster}",
+    "sandboxTargetDescription": "A new Kubernetes sandbox",
+    "sizeLabel": "Size",
+    "sizeOption": "{name} · {cpu} CPU · {memory}",
+    "sandboxNeedsPrompt": "Describe the task to start a sandbox with.",
+    "sandboxNeedsModel": "Pick a model from your organization's AI providers to start a sandbox.",
+    "sandboxNoImages": "A sandbox can't start with images. Remove them to start it.",
+    "sandboxNoCommand": "{command} can't start a sandbox. Start it with a task, then run {command} in its session.",
+    "sandboxClusterDown": "The cluster didn't answer, so its namespaces can't be listed."
   },
   "status": {
     "idle": "idle",
@@ -155,6 +165,12 @@
     "unsupportedHintVersion": "Agent {version} is too old. Sessions cannot be read from it.",
     "computer": "Computer",
     "resource": "Resource",
+    "stopped": "stopped",
+    "failed": "didn't start",
+    "startingHint": "The sandbox is starting. Its sessions can be read once it runs.",
+    "stoppedHint": "The sandbox is stopped. Start it again to continue its sessions.",
+    "failedHint": "The sandbox didn't start. Start it again to retry.",
+    "sandbox": "Sandbox",
     "workspace": "Your workspace",
     "workspaceDownHint": "Your workspace isn't running yet. It starts while this app is open, which can take a minute.",
     "workspaceStartingHint": "Your workspace is starting, which can take a minute.",
@@ -162,7 +178,8 @@
     "withVersion": "{kind} · pw {version}",
     "withUpdate": "{kind} · pw update available",
     "unsupportedComputerHint": "pw on this computer is too old for sessions on the web. Run pw upgrade there to update it.",
-    "unsupportedComputerHintVersion": "pw {version} on this computer is too old for sessions on the web. Run pw upgrade there to update it."
+    "unsupportedComputerHintVersion": "pw {version} on this computer is too old for sessions on the web. Run pw upgrade there to update it.",
+    "withState": "{kind} · {state}"
   },
   "detail": {
     "commandsLabel": "Commands",
@@ -305,7 +322,17 @@
     "scheduledTask": "✻ Started by scheduled task {id}",
     "loopWakeup": "✻ Started by a /loop wakeup",
     "expandAll": "Expand all",
-    "collapseAll": "Collapse all"
+    "collapseAll": "Collapse all",
+    "sandboxStoppedTitle": "This session's sandbox is stopped",
+    "sandboxStoppedBody": "It keeps its files and sessions, and is deleted on {when} unless it starts again.",
+    "sandboxStartingTitle": "This session's sandbox is starting",
+    "sandboxStartingBody": "The session continues once its pod runs.",
+    "sandboxFailedTitle": "This session's sandbox didn't start",
+    "sandboxFailedBody": "Start it again to retry, or delete it from the session's menu.",
+    "startAgain": "Start again",
+    "composerSandboxStarting": "{machine} is starting, so messages can't be delivered yet",
+    "composerSandboxStopped": "{machine} is stopped. Start it again to send messages",
+    "composerSandboxFailed": "{machine} didn't start, so messages can't be delivered"
   },
   "switcher": {
     "title": "Agents",
@@ -455,6 +482,31 @@
     "commandLabel": "terminal command",
     "machineLoading": "Looking up this session’s machine…",
     "machineMissing": "This session’s machine is not listed right now, so there is no command for it yet."
+  },
+  "sandbox": {
+    "title": "Starting a sandbox",
+    "where": "{namespace} on {cluster} · {size}",
+    "phaseScheduling": "Waiting for a node",
+    "phasePulling": "Pulling images",
+    "phaseStarting": "Starting pw code",
+    "phaseSession": "Starting the session",
+    "failedTitle": "The sandbox didn't start",
+    "sessionFailedTitle": "The sandbox runs, but its session didn't start",
+    "readyTitle": "The sandbox is running",
+    "readyBody": "Start a session in it from pw code's start page.",
+    "stoppedTitle": "This sandbox is stopped",
+    "goneTitle": "This sandbox no longer exists",
+    "backToStart": "Back to pw code",
+    "stop": "Stop sandbox",
+    "delete": "Delete sandbox",
+    "stopTitle": "Stop {name}?",
+    "stopDescription": "Its pod stops, ending any running turn. Its files and sessions are kept, and it can start again until its namespace's retention ends.",
+    "deleteTitle": "Delete {name}?",
+    "deleteDescription": "Its pod, its volume and every session in it are deleted. This can't be undone.",
+    "stopped": "Stopped {name}",
+    "deleted": "Deleted {name}",
+    "clusterUnanswered": "The cluster didn't answer, so this may be out of date.",
+    "stepDone": "done"
   },
   "pwUpdate": {
     "available": "pw {version} is available for {machine}, which runs {running}.",

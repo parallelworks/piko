@@ -154,6 +154,122 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/sandbox-targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List where you can start a pw code session in a sandbox
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Lists your organization's Kubernetes clusters with pw code on, each with the namespaces it lets you run sessions in: the ones an organization admin added to pw code where the cluster's own access control lets you create Sandboxes.
+         */
+        get: operations["list-agent-sandbox-targets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/sandboxes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start a pw code session in a sandbox
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Creates a sandbox for a new session in a namespace of one of your organization's Kubernetes clusters, as you, and answers with it as a machine once the cluster takes it. The sandbox then starts in the background: get-agent-sandbox shows how far it is, and once its daemon answers, the session is created with the prompt and the machine lists it.
+         */
+        post: operations["start-agent-sandbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/sandboxes/{machine}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a pw code session sandbox and how far it is from running
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Returns the sandbox as a machine, with how far its pod is from running its daemon as the cluster reports it: being scheduled, with the scheduler's reason when no node fits, pulling images, starting, running, or failed, with Kubernetes' reason.
+         */
+        get: operations["get-agent-sandbox"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a pw code session sandbox
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Deletes the sandbox with its pod, its volume and every session in it.
+         */
+        delete: operations["delete-agent-sandbox"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/sandboxes/{machine}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop a pw code session sandbox
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Deletes the sandbox's pod and keeps its volume, ending any running turn. The machine lists the sessions it had while it's stopped. It's deleted, with its volume and sessions, when the namespace's retention ends, unless it starts again first.
+         */
+        post: operations["stop-agent-sandbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/sandboxes/{machine}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start a stopped pw code session sandbox again
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Runs the sandbox's pod again on its volume, with the namespace's current settings, so its sessions continue where they left off. It also retries a start that failed.
+         */
+        post: operations["resume-agent-sandbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/directories": {
         parameters: {
             query?: never;
@@ -1603,6 +1719,60 @@ export interface components {
             /** Format: date-time */
             stoppedAt?: string;
         };
+        AgentSandboxCluster: {
+            /** @description Why the cluster didn't say which namespaces you may use. It lists none then. */
+            error?: string;
+            name: string;
+            /** @description The namespaces pw code runs in that the cluster lets you run sessions in. */
+            namespaces: components["schemas"]["AgentSandboxNamespace"][] | null;
+        };
+        AgentSandboxNamespace: {
+            /**
+             * Format: int64
+             * @description How long a session sits idle before it's stopped.
+             */
+            idleMinutes: number;
+            name: string;
+            /**
+             * @description The widest authority a session runs with here.
+             * @enum {string}
+             */
+            permissionCeiling: "read-only" | "accept-edits" | "auto" | "bypass-permissions" | "plan";
+            /**
+             * Format: int64
+             * @description How long a stopped session is kept before it's deleted.
+             */
+            retentionDays: number;
+            /** @description The sizes a session may run at here; the first is the default. */
+            sizes: components["schemas"]["AgentSandboxSize"][] | null;
+        };
+        AgentSandboxProgress: {
+            message?: string;
+            /**
+             * @description How far the sandbox is from running its daemon.
+             * @enum {string}
+             */
+            phase: "scheduling" | "pulling" | "starting" | "running" | "stopped" | "failed" | "gone";
+            /** @description Kubernetes' reason, such as Unschedulable or ImagePullBackOff, when it has one. */
+            reason?: string;
+        };
+        AgentSandboxSize: {
+            /** @description CPU, as a Kubernetes quantity. */
+            cpu: string;
+            /** @description Memory, as a Kubernetes quantity. */
+            memory: string;
+            name: string;
+        };
+        AgentSandboxStatus: {
+            /** @description Why the cluster didn't answer, when it didn't. */
+            error?: string;
+            machine: components["schemas"]["AgentMachine"];
+            /** @description Absent when the cluster didn't answer. */
+            progress?: components["schemas"]["AgentSandboxProgress"];
+        };
+        AgentSandboxTargets: {
+            clusters: components["schemas"]["AgentSandboxCluster"][] | null;
+        };
         AgentSession: {
             allocation?: string;
             approvals?: components["schemas"]["ApprovalRequest"][] | null;
@@ -2509,6 +2679,32 @@ export interface components {
             lines: number;
             tail: string[] | null;
         };
+        StartSandboxBody: {
+            /** @description Allocation to bill the session to. Required for org provider models. */
+            allocation?: string;
+            /** @description Name of a Kubernetes cluster of your organization with pw code on. */
+            cluster: string;
+            /**
+             * @description Reasoning effort; the sandbox's default is used when empty.
+             * @enum {string}
+             */
+            effort?: "" | "low" | "medium" | "high" | "xhigh" | "max";
+            /** @description Model id from your organization's AI providers, as owner:provider/model-name. A prompt needs one: a sandbox has no default model, and no Claude Code subscription sign-in for a Claude Code model. */
+            model?: string;
+            /** @description What to call the sandbox; the namespace's name when empty. */
+            name?: string;
+            /** @description One of the namespaces list-agent-sandbox-targets lists for the cluster. */
+            namespace: string;
+            /**
+             * @description Authority the session runs with, clamped to the namespace's permission ceiling.
+             * @enum {string}
+             */
+            permissionMode?: "" | "read-only" | "accept-edits" | "auto" | "bypass-permissions";
+            /** @description Starts a session with this first turn as soon as the sandbox runs. Without one the sandbox runs with no session, and one is started in it as on any machine. */
+            prompt?: string;
+            /** @description One of the namespace's sizes; its first when empty. */
+            size?: string;
+        };
         Subagent: {
             agentType?: string;
             awaitingApproval?: boolean;
@@ -2938,6 +3134,194 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentSessionsResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-agent-sandbox-targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSandboxTargets"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "start-agent-sandbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartSandboxBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentMachine"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-agent-sandbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The session sandbox's machine id. */
+                machine: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSandboxStatus"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "delete-agent-sandbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The session sandbox's machine id. */
+                machine: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "stop-agent-sandbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The session sandbox's machine id. */
+                machine: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentMachine"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "resume-agent-sandbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The session sandbox's machine id. */
+                machine: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentMachine"];
                 };
             };
             /** @description Error */

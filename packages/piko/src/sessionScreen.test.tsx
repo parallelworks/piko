@@ -10,6 +10,7 @@ import {
   frames,
   hostApi,
   intlWrapper,
+  type Machine,
   machine,
   session as sessionRow,
 } from '../test/sessionHost'
@@ -373,7 +374,11 @@ describe('useSessionPicker', () => {
 })
 
 /** An open session's screen as a host lays it out, over a real API client. */
-function openScreen(host: ReturnType<typeof hostApi>, model?: string) {
+function openScreen(
+  host: ReturnType<typeof hostApi>,
+  model?: string,
+  resume?: () => Promise<unknown>
+) {
   FakeSocket.all = []
   const { api } = host
   return renderHook(
@@ -425,7 +430,7 @@ function openScreen(host: ReturnType<typeof hostApi>, model?: string) {
         conversation,
         composer,
         read,
-        machine: machineRead,
+        machine: { ...machineRead, resume },
         staleFor,
         settings: model
           ? { ...settings, model: { ...settings.model, value: model } }
@@ -433,7 +438,12 @@ function openScreen(host: ReturnType<typeof hostApi>, model?: string) {
         images: [],
         describeError,
       })
-      return { ...screen, openPalette: composer.openPalette }
+      return {
+        ...screen,
+        openPalette: composer.openPalette,
+        notice: conversation.notice,
+        detail: conversation.detail,
+      }
     },
     { wrapper: intlWrapper() }
   ).result
@@ -602,6 +612,100 @@ describe('usePwCodeSessionScreen', () => {
     act(() => screen.current.banner?.act())
     await waitFor(() => expect(reads(host, session)).toBe(read + 1))
     expect(reads(host, listing)).toBe(listed)
+  })
+
+  describe('a session in a sandbox', () => {
+    const sandbox = (
+      state: NonNullable<Machine['sandbox']>['state'],
+      status: Machine['status']
+    ) =>
+      machine({
+        kind: 'pod',
+        status,
+        sandbox: {
+          cluster: 'kind-dev',
+          namespace: 'team-a',
+          size: 'small',
+          state,
+        },
+      })
+    const refused = {
+      status: 409,
+      body: { status: 409, code: 'agents_sandbox_stopped', message: '' },
+    }
+    function held() {
+      let settle: (value: unknown) => void = () => {}
+      const promise = new Promise(resolve => {
+        settle = resolve
+      })
+      return { promise, settle }
+    }
+
+    it('starts a stopped sandbox again once, and reads the session once it runs', async () => {
+      const host = hostApi()
+      host.state.machine = sandbox('stopped', 'stopped')
+      host.state.routes[`GET ${session}`] = refused
+      const resumed = held()
+      const resume = vi.fn(() => resumed.promise)
+      const screen = openScreen(host, undefined, resume)
+      await waitFor(() =>
+        expect(screen.current.banner).toMatchObject({
+          kind: 'sandboxStopped',
+          action: en.detail.startAgain,
+          busy: false,
+        })
+      )
+      expect(screen.current.failed).toBeNull()
+      act(() => screen.current.banner?.act())
+      expect(screen.current.banner?.busy).toBe(true)
+      act(() => screen.current.banner?.act())
+      expect(resume).toHaveBeenCalledOnce()
+
+      host.state.machine = sandbox('running', 'connected')
+      delete host.state.routes[`GET ${session}`]
+      const read = reads(host, session)
+      await act(async () => resumed.settle(undefined))
+      await waitFor(() => expect(screen.current.banner).toBeNull())
+      await waitFor(() => expect(reads(host, session)).toBe(read + 1))
+      await waitFor(() => expect(screen.current.detail?.id).toBe('s1'))
+      expect(screen.current.failed).toBeNull()
+    })
+
+    it('says why starting it again threw', async () => {
+      const host = hostApi()
+      host.state.machine = sandbox('failed', 'failed')
+      host.state.routes[`GET ${session}`] = refused
+      const screen = openScreen(host, undefined, () =>
+        Promise.reject(new TypeError('Failed to fetch'))
+      )
+      await waitFor(() =>
+        expect(screen.current.banner?.kind).toBe('sandboxStopped')
+      )
+      act(() => screen.current.banner?.act())
+      await waitFor(() =>
+        expect(screen.current.notice?.text).toBe(
+          'refused: TypeError: Failed to fetch'
+        )
+      )
+      expect(screen.current.banner?.busy).toBe(false)
+    })
+
+    it('checks again, rather than offering to start it, where the host cannot', async () => {
+      const host = hostApi()
+      host.state.machine = sandbox('stopped', 'stopped')
+      host.state.routes[`GET ${session}`] = refused
+      const screen = openScreen(host)
+      await waitFor(() =>
+        expect(screen.current.banner).toMatchObject({
+          kind: 'sandboxStopped',
+          action: en.detail.checkAgain,
+        })
+      )
+      const [listed, read] = [reads(host, listing), reads(host, session)]
+      act(() => screen.current.banner?.act())
+      await waitFor(() => expect(reads(host, listing)).toBe(listed + 1))
+      await waitFor(() => expect(reads(host, session)).toBe(read + 1))
+    })
   })
 
   it('says why a transcript never loaded by its code alone', async () => {

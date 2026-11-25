@@ -11,7 +11,12 @@ import {
 } from './command'
 import type { PwCodeApi } from './createPwCodeApi'
 import { loadErrorMessage } from './loadError'
-import { isComputer, isWorkspace, type PwCodeMachine } from './machine'
+import {
+  isComputer,
+  isSandbox,
+  isWorkspace,
+  type PwCodeMachine,
+} from './machine'
 import type { PwCodeTranslator } from './messages'
 import { runsClaude } from './models'
 import { isActiveSession, type PwCodeSession } from './session'
@@ -294,7 +299,9 @@ function machineDescription(
     ? t('machine.workspace')
     : isComputer(m)
       ? t('machine.computer')
-      : t('machine.resource')
+      : isSandbox(m)
+        ? t('machine.sandbox')
+        : t('machine.resource')
   if (m.pwUpdate) {
     return t('machine.withUpdate', { kind })
   }

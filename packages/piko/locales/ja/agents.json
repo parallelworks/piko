@@ -130,7 +130,17 @@
     "handoffIntro": "これは AI チャット「{title}」の続きです。これまでの会話:",
     "handoffOmitted": "短くするため、最初の {count} 件のメッセージを省略しています。",
     "handoffUser": "ユーザー",
-    "handoffAssistant": "アシスタント"
+    "handoffAssistant": "アシスタント",
+    "newSandbox": "新しいサンドボックス",
+    "sandboxTarget": "{cluster} の {namespace}",
+    "sandboxTargetDescription": "新しい Kubernetes サンドボックス",
+    "sizeLabel": "サイズ",
+    "sizeOption": "{name} · {cpu} CPU · {memory}",
+    "sandboxNeedsPrompt": "サンドボックスで行うタスクを入力してください。",
+    "sandboxNeedsModel": "サンドボックスを起動するには、組織の AI プロバイダーのモデルを選んでください。",
+    "sandboxNoImages": "サンドボックスは画像付きでは起動できません。画像を削除してから起動してください。",
+    "sandboxNoCommand": "{command} ではサンドボックスを起動できません。タスクを指定して起動してから、そのセッションで {command} を実行してください。",
+    "sandboxClusterDown": "クラスターが応答しなかったため、namespace を一覧表示できません。"
   },
   "status": {
     "idle": "アイドル",
@@ -155,6 +165,12 @@
     "unsupportedHintVersion": "エージェント {version} は古すぎます。セッションを読み取れません。",
     "computer": "コンピューター",
     "resource": "リソース",
+    "stopped": "停止中",
+    "failed": "起動失敗",
+    "startingHint": "サンドボックスを起動中です。実行中になるとセッションを読めるようになります。",
+    "stoppedHint": "サンドボックスは停止しています。セッションを続けるには、もう一度起動してください。",
+    "failedHint": "サンドボックスを起動できませんでした。もう一度起動して再試行してください。",
+    "sandbox": "サンドボックス",
     "workspace": "あなたのワークスペース",
     "workspaceDownHint": "ワークスペースはまだ起動していません。このアプリを開いている間に起動し、1 分ほどかかることがあります。",
     "workspaceStartingHint": "ワークスペースを起動しています。1 分ほどかかることがあります。",
@@ -162,7 +178,8 @@
     "withVersion": "{kind} · pw {version}",
     "withUpdate": "{kind} · pw の更新があります",
     "unsupportedComputerHint": "このコンピューターの pw は古いため、Web でセッションを使えません。そのコンピューターで pw upgrade を実行して更新してください。",
-    "unsupportedComputerHintVersion": "このコンピューターの pw {version} は古いため、Web でセッションを使えません。そのコンピューターで pw upgrade を実行して更新してください。"
+    "unsupportedComputerHintVersion": "このコンピューターの pw {version} は古いため、Web でセッションを使えません。そのコンピューターで pw upgrade を実行して更新してください。",
+    "withState": "{kind} · {state}"
   },
   "detail": {
     "commandsLabel": "コマンド",
@@ -305,7 +322,17 @@
     "scheduledTask": "✻ スケジュールタスク {id} により開始",
     "loopWakeup": "✻ /loop のウェイクアップにより開始",
     "expandAll": "すべて展開",
-    "collapseAll": "すべて折りたたむ"
+    "collapseAll": "すべて折りたたむ",
+    "sandboxStoppedTitle": "このセッションのサンドボックスは停止しています",
+    "sandboxStoppedBody": "ファイルとセッションは保持され、再び起動しない限り{when}に削除されます。",
+    "sandboxStartingTitle": "このセッションのサンドボックスを起動中です",
+    "sandboxStartingBody": "Pod が実行中になると、セッションを続けられます。",
+    "sandboxFailedTitle": "このセッションのサンドボックスを起動できませんでした",
+    "sandboxFailedBody": "もう一度起動して再試行するか、セッションのメニューから削除してください。",
+    "startAgain": "もう一度起動",
+    "composerSandboxStarting": "{machine} は起動中のため、まだメッセージを送信できません",
+    "composerSandboxStopped": "{machine} は停止しています。メッセージを送信するにはもう一度起動してください",
+    "composerSandboxFailed": "{machine} を起動できなかったため、メッセージを送信できません"
   },
   "switcher": {
     "title": "エージェント",
@@ -455,6 +482,31 @@
     "commandLabel": "ターミナルコマンド",
     "machineLoading": "このセッションのマシンを確認しています…",
     "machineMissing": "このセッションのマシンが現在一覧にないため、まだコマンドを表示できません。"
+  },
+  "sandbox": {
+    "title": "サンドボックスを起動中",
+    "where": "{cluster} の {namespace} · {size}",
+    "phaseScheduling": "ノードを待機中",
+    "phasePulling": "イメージを取得中",
+    "phaseStarting": "pw code を起動中",
+    "phaseSession": "セッションを開始中",
+    "failedTitle": "サンドボックスを起動できませんでした",
+    "sessionFailedTitle": "サンドボックスは実行中ですが、セッションを開始できませんでした",
+    "readyTitle": "サンドボックスは実行中です",
+    "readyBody": "pw code の開始ページから、このサンドボックスでセッションを開始してください。",
+    "stoppedTitle": "このサンドボックスは停止しています",
+    "goneTitle": "このサンドボックスはもう存在しません",
+    "backToStart": "pw code に戻る",
+    "stop": "サンドボックスを停止",
+    "delete": "サンドボックスを削除",
+    "stopTitle": "{name} を停止しますか?",
+    "stopDescription": "Pod が停止し、実行中のターンは終了します。ファイルとセッションは保持され、namespace の保持期間が終わるまで再び起動できます。",
+    "deleteTitle": "{name} を削除しますか?",
+    "deleteDescription": "Pod、ボリューム、すべてのセッションが削除されます。元に戻せません。",
+    "stopped": "{name} を停止しました",
+    "deleted": "{name} を削除しました",
+    "clusterUnanswered": "クラスターが応答しなかったため、この表示は最新でない可能性があります。",
+    "stepDone": "完了"
   },
   "pwUpdate": {
     "available": "{machine} 用の pw {version} があります（現在は {running}）。",

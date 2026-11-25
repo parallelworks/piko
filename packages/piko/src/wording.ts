@@ -83,6 +83,8 @@ const DOWN_STATUSES = [
   'unreachable',
   'unsupported_agent',
   'starting',
+  'stopped',
+  'failed',
 ] as const
 
 function isDownStatus(
@@ -157,6 +159,13 @@ export function machineHint(
       return { text: t('machine.noAgentHint'), ...detail }
     case 'unsupported_agent':
       return { text: tooOldHint(machine, t), ...detail }
+    // A sandbox's own state says it all; the platform's words for it are English only.
+    case 'starting':
+      return { text: t('machine.startingHint') }
+    case 'stopped':
+      return { text: t('machine.stoppedHint') }
+    case 'failed':
+      return { text: t('machine.failedHint'), ...detail }
     default:
       return { text: t('machine.unreachableHint'), ...detail }
   }

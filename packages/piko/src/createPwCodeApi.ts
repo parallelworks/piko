@@ -12,6 +12,7 @@ import { claudeApi } from './claudeApi'
 import { commandsApi } from './commandsApi'
 import { directoriesApi } from './directories'
 import { createQuery } from './query'
+import { sandboxesApi } from './sandboxes'
 import {
   type PwCodeSocketOptions,
   reachedByFeed,
@@ -76,6 +77,7 @@ export function createPwCodeApi<P extends {}>(
     ...claudeApi(routes),
     ...settingsApi(routes),
     ...accountApi(routes, options),
+    ...sandboxesApi(routes),
     useMachines,
     useSessionEvents,
     useChatHandoff,

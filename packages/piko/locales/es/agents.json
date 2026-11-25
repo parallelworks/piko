@@ -130,7 +130,17 @@
     "handoffIntro": "Esto continúa el chat de IA «{title}». La conversación hasta ahora:",
     "handoffOmitted": "{count, plural, one {Se omite el primer mensaje} other {Se omiten los primeros # mensajes}} para abreviar.",
     "handoffUser": "Usuario",
-    "handoffAssistant": "Asistente"
+    "handoffAssistant": "Asistente",
+    "newSandbox": "Nuevo sandbox",
+    "sandboxTarget": "{namespace} en {cluster}",
+    "sandboxTargetDescription": "Un sandbox nuevo en Kubernetes",
+    "sizeLabel": "Tamaño",
+    "sizeOption": "{name} · {cpu} CPU · {memory}",
+    "sandboxNeedsPrompt": "Describe la tarea con la que iniciar el sandbox.",
+    "sandboxNeedsModel": "Elige un modelo de los proveedores de IA de tu organización para iniciar un sandbox.",
+    "sandboxNoImages": "Un sandbox no puede iniciarse con imágenes. Quítalas para iniciarlo.",
+    "sandboxNoCommand": "{command} no puede iniciar un sandbox. Inícialo con una tarea y luego ejecuta {command} en su sesión.",
+    "sandboxClusterDown": "El clúster no respondió, así que no se pueden listar sus namespaces."
   },
   "status": {
     "idle": "inactiva",
@@ -155,6 +165,12 @@
     "unsupportedHintVersion": "El agente {version} es demasiado antiguo. Sus sesiones no se pueden leer.",
     "computer": "Equipo",
     "resource": "Recurso",
+    "stopped": "detenido",
+    "failed": "no se inició",
+    "startingHint": "El sandbox se está iniciando. Sus sesiones se podrán leer cuando esté en ejecución.",
+    "stoppedHint": "El sandbox está detenido. Vuelve a iniciarlo para continuar sus sesiones.",
+    "failedHint": "El sandbox no se inició. Vuelve a iniciarlo para reintentar.",
+    "sandbox": "Sandbox",
     "workspace": "Tu espacio de trabajo",
     "workspaceDownHint": "Tu espacio de trabajo aún no está en ejecución. Se inicia mientras esta aplicación está abierta, lo que puede tardar un minuto.",
     "workspaceStartingHint": "Tu espacio de trabajo se está iniciando, lo que puede tardar un minuto.",
@@ -162,7 +178,8 @@
     "withVersion": "{kind} · pw {version}",
     "withUpdate": "{kind} · actualización de pw disponible",
     "unsupportedComputerHint": "El pw de este equipo es demasiado antiguo para las sesiones en la web. Ejecuta pw upgrade en el equipo para actualizarlo.",
-    "unsupportedComputerHintVersion": "pw {version} en este equipo es demasiado antiguo para las sesiones en la web. Ejecuta pw upgrade en el equipo para actualizarlo."
+    "unsupportedComputerHintVersion": "pw {version} en este equipo es demasiado antiguo para las sesiones en la web. Ejecuta pw upgrade en el equipo para actualizarlo.",
+    "withState": "{kind} · {state}"
   },
   "detail": {
     "commandsLabel": "Comandos",
@@ -305,7 +322,17 @@
     "scheduledTask": "✻ Iniciado por la tarea programada {id}",
     "loopWakeup": "✻ Iniciado por una reactivación de /loop",
     "expandAll": "Expandir todo",
-    "collapseAll": "Contraer todo"
+    "collapseAll": "Contraer todo",
+    "sandboxStoppedTitle": "El sandbox de esta sesión está detenido",
+    "sandboxStoppedBody": "Conserva sus archivos y sesiones, y se elimina el {when} a menos que se vuelva a iniciar.",
+    "sandboxStartingTitle": "El sandbox de esta sesión se está iniciando",
+    "sandboxStartingBody": "La sesión continúa cuando su pod esté en ejecución.",
+    "sandboxFailedTitle": "El sandbox de esta sesión no se inició",
+    "sandboxFailedBody": "Vuelve a iniciarlo para reintentar, o elimínalo desde el menú de la sesión.",
+    "startAgain": "Volver a iniciar",
+    "composerSandboxStarting": "{machine} se está iniciando: aún no se pueden entregar mensajes",
+    "composerSandboxStopped": "{machine} está detenido. Vuelve a iniciarlo para enviar mensajes",
+    "composerSandboxFailed": "{machine} no se inició: no se pueden entregar mensajes"
   },
   "switcher": {
     "title": "Agentes",
@@ -455,6 +482,31 @@
     "commandLabel": "comando de terminal",
     "machineLoading": "Buscando la máquina de esta sesión…",
     "machineMissing": "La máquina de esta sesión no aparece ahora mismo, así que todavía no hay un comando para ella."
+  },
+  "sandbox": {
+    "title": "Iniciando un sandbox",
+    "where": "{namespace} en {cluster} · {size}",
+    "phaseScheduling": "Esperando un nodo",
+    "phasePulling": "Descargando imágenes",
+    "phaseStarting": "Iniciando pw code",
+    "phaseSession": "Iniciando la sesión",
+    "failedTitle": "El sandbox no se inició",
+    "sessionFailedTitle": "El sandbox está en ejecución, pero su sesión no se inició",
+    "readyTitle": "El sandbox está en ejecución",
+    "readyBody": "Inicia una sesión en él desde la página de inicio de pw code.",
+    "stoppedTitle": "Este sandbox está detenido",
+    "goneTitle": "Este sandbox ya no existe",
+    "backToStart": "Volver a pw code",
+    "stop": "Detener sandbox",
+    "delete": "Eliminar sandbox",
+    "stopTitle": "¿Detener {name}?",
+    "stopDescription": "Su pod se detiene y termina cualquier turno en curso. Sus archivos y sesiones se conservan, y puede volver a iniciarse hasta que termine la retención de su namespace.",
+    "deleteTitle": "¿Eliminar {name}?",
+    "deleteDescription": "Se eliminan su pod, su volumen y todas sus sesiones. No se puede deshacer.",
+    "stopped": "Se detuvo {name}",
+    "deleted": "Se eliminó {name}",
+    "clusterUnanswered": "El clúster no respondió, así que esto puede estar desactualizado.",
+    "stepDone": "hecho"
   },
   "pwUpdate": {
     "available": "pw {version} está disponible para {machine}, que ejecuta {running}.",
