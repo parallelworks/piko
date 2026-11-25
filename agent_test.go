@@ -3668,8 +3668,9 @@ func TestAgentCallbacksKeepNoticesOutOfModelContent(t *testing.T) {
 }
 
 func TestPartialOutputSurvivesProviderCut(t *testing.T) {
-	// The cut repeats on every attempt, so this walks the whole retry budget
-	// down to the preserved-partial fallback.
+	// The cut repeats on every attempt, so an unattended turn, which doesn't
+	// wait the outage out, walks the whole retry budget down to the
+	// preserved-partial fallback.
 	withoutRetryDelay(t)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -3690,7 +3691,7 @@ func TestPartialOutputSurvivesProviderCut(t *testing.T) {
 		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits,
 	})
 	parent.modelMetadataLoaded = true
-	out, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "d", Prompt: "p"})
+	out, _, err := parent.runSubagent(withUnattendedTurn(t.Context(), true), SubagentRequest{ID: "task-1", Description: "d", Prompt: "p"})
 	if err != nil {
 		t.Fatalf("provider cut should yield a partial result, got error: %v", err)
 	}

@@ -1644,18 +1644,24 @@ type streamRetryState struct {
 	// rateLimitSpan is how long the current run of rate limits has lasted, waits included.
 	rateLimitSpan time.Duration
 	// limit overrides maxStreamRetries when set, and a caller that sets it
-	// fails at a usage limit rather than waiting it out.
+	// fails at a usage limit or an outage rather than waiting it out.
 	limit int
-	// failAtLimit fails at a usage limit too, for an unattended turn.
-	failAtLimit bool
-	onResult    func(StreamResult)
-	// moved, polled through a usage-limit wait, reports that the turn now runs
-	// on another model, which ends the wait with errMovedAtUsageLimit.
+	// unattended, for a turn nobody watches, fails at a usage limit or an outage too.
+	unattended bool
+	onResult   func(StreamResult)
+	// moved, polled through a usage-limit or outage wait, reports that the turn
+	// now runs on another model, which ends the wait with errMovedDuringWait.
 	moved func() bool
-	// handedOff, polled through a usage-limit wait, ends it with a waitHandoff.
+	// handedOff, polled through a usage-limit or outage wait, ends it with a waitHandoff.
 	handedOff func() bool
-	// resumeAt resumes a usage-limit wait the turn took over from another daemon before the first request.
-	resumeAt time.Time
+	// resumeAt resumes a usage-limit wait, or an outage wait when resumeOutage is set, that the turn took over from
+	// another daemon before the first request.
+	resumeAt     time.Time
+	resumeOutage bool
+	// outage spaces out the tries once the retries run out on an outage.
+	outage outageWait
+	// waitingOut, when set, marks the main turn as waiting out an outage.
+	waitingOut *atomic.Bool
 	// oversized reports whether the request may be too big for the provider's
 	// per-minute window; nil keeps retrying rate limits to the end.
 	oversized func() bool
@@ -1678,8 +1684,8 @@ func isRateLimitError(err error) bool {
 	return providerErrorCode(err) == "rate_limit_exceeded"
 }
 
-// errMovedAtUsageLimit ends a request whose usage-limit wait the user cut short by switching models.
-var errMovedAtUsageLimit = errors.New("the model changed while waiting for a usage limit to reset")
+// errMovedDuringWait ends a request whose usage-limit or outage wait the user cut short by switching models.
+var errMovedDuringWait = errors.New("the model changed while the request waited to retry")
 
 // waitHandoff ends a main turn waiting out a usage limit, or an outage, so the daemon can hand its session to its successor, which waits on until resumeAt.
 type waitHandoff struct {
@@ -1754,7 +1760,7 @@ var waitForUsageLimit = sleepUntil
 // waitsOutUsageLimit reports whether a provider's requested wait is a usage
 // limit, longer than any retry waits, that this retry state sleeps through.
 func waitsOutUsageLimit(wait time.Duration, state *streamRetryState) bool {
-	return wait > maxProviderRetryAfter && wait <= maxUsageLimitWait && state.limit == 0 && !state.failAtLimit && state.limitWaits < maxUsageLimitWaits
+	return wait > maxProviderRetryAfter && wait <= maxUsageLimitWait && state.limit == 0 && !state.unattended && state.limitWaits < maxUsageLimitWaits
 }
 
 // refusedAtUsageLimit reports a request refused because its usage window is spent, which nothing in the prompt causes.
@@ -1869,7 +1875,13 @@ func streamResultHasOutput(result StreamResult) bool {
 func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent, emit turnEmitter, retryState *streamRetryState) StreamResult {
 	if resumeAt := retryState.resumeAt; !resumeAt.IsZero() {
 		retryState.resumeAt = time.Time{}
-		if err := waitOutStreamLimit(ctx, emit, nil, resumeAt, retryState); err != nil {
+		var err error
+		if retryState.resumeOutage {
+			err = waitOutStreamOutage(ctx, emit, "", resumeAt, retryState)
+		} else {
+			err = waitOutStreamLimit(ctx, emit, nil, resumeAt, retryState)
+		}
+		if err != nil {
 			return StreamResult{Err: err}
 		}
 	}
@@ -1904,8 +1916,19 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 			result.Err = &rateWindowOverflowError{err: result.Err}
 			return result
 		}
+		var outageResumeAt time.Time
 		if !waitOutLimit && retryState.retries >= cmp.Or(retryState.limit, maxStreamRetries) {
-			return result
+			// As at a usage limit, a caller that caps its retries, or an unattended turn, fails rather than waiting out an outage.
+			waits := false
+			if retryState.limit == 0 && !retryState.unattended {
+				outageResumeAt, waits = retryState.outage.next()
+			}
+			if !waits {
+				return result
+			}
+			if hinted && time.Until(outageResumeAt) < retryAfter {
+				outageResumeAt = time.Now().Add(retryAfter)
+			}
 		}
 		if partial || result.Thinking {
 			if !emit.retract(result.Content) && partial {
@@ -1914,6 +1937,18 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 		}
 		if waitOutLimit {
 			if err := waitOutStreamLimit(ctx, emit, result.Err, time.Now().Add(retryAfter), retryState); err != nil {
+				return StreamResult{Err: err}
+			}
+			continue
+		}
+		if !outageResumeAt.IsZero() {
+			after := fmt.Sprintf(", even after %d retries", maxStreamRetries)
+			if retryState.outage.tries > 1 {
+				after = " again"
+			}
+			failure := fmt.Sprintf("%s (%s)%s", streamFailureHeadline(result.Err), streamFailureDetail(result.Err), after)
+			if err := waitOutStreamOutage(ctx, emit, failure, outageResumeAt, retryState); err != nil {
+				// The partial was taken off the screen for the retry, so none of it stands.
 				return StreamResult{Err: err}
 			}
 			continue
@@ -1962,8 +1997,25 @@ func waitOutUsageLimit(ctx context.Context, emit turnEmitter, cause error, resum
 	})
 }
 
-// waitOutStreamLimit waits out a platform request's usage limit, returning errMovedAtUsageLimit or a waitHandoff for a wait cut short.
+// waitOutStreamLimit waits out a platform request's usage limit, returning errMovedDuringWait or a waitHandoff for a wait cut short.
 func waitOutStreamLimit(ctx context.Context, emit turnEmitter, cause error, resumeAt time.Time, retryState *streamRetryState) error {
+	return waitOutStreamPause(retryState, waitHandoff{resumeAt: resumeAt}, func(keepWaiting func() bool) error {
+		retryState.limitWaits++
+		return waitOutUsageLimit(ctx, emit, cause, resumeAt, time.Until(resumeAt), keepWaiting)
+	})
+}
+
+// waitOutStreamOutage waits out a platform request's outage until its next try, returning errMovedDuringWait or a
+// waitHandoff for a wait cut short. An empty failure resumes a wait another daemon already announced.
+func waitOutStreamOutage(ctx context.Context, emit turnEmitter, failure string, resumeAt time.Time, retryState *streamRetryState) error {
+	return waitOutStreamPause(retryState, waitHandoff{resumeAt: resumeAt, outage: true}, func(keepWaiting func() bool) error {
+		return waitOutOutage(ctx, emit, failure, resumeAt, retryState.waitingOut, keepWaiting)
+	})
+}
+
+// waitOutStreamPause runs a wait, unless the turn has already moved on, and ends it once the turn moves to another
+// model or the daemon hands the session over.
+func waitOutStreamPause(retryState *streamRetryState, handoff waitHandoff, wait func(keepWaiting func() bool) error) error {
 	moved, handedOff := false, false
 	keepWaiting := func() bool {
 		moved = retryState.moved != nil && retryState.moved()
@@ -1971,16 +2023,15 @@ func waitOutStreamLimit(ctx context.Context, emit turnEmitter, cause error, resu
 		return !moved && !handedOff
 	}
 	if keepWaiting() {
-		retryState.limitWaits++
-		if err := waitOutUsageLimit(ctx, emit, cause, resumeAt, time.Until(resumeAt), keepWaiting); err != nil {
+		if err := wait(keepWaiting); err != nil {
 			return err
 		}
 	}
 	switch {
 	case moved:
-		return errMovedAtUsageLimit
+		return errMovedDuringWait
 	case handedOff:
-		return &waitHandoff{resumeAt: resumeAt}
+		return &handoff
 	}
 	return nil
 }
@@ -2410,7 +2461,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 	}
 
 	limitNoticeSent := false
-	resumeLimitAt := resumedLimitWait(ctx).resumeAt
+	resumedWait := resumedLimitWait(ctx)
 	emptyNudgeSent := false
 	for {
 		if reason := a.stopAtTokenBudget(work, emit); reason != "" {
@@ -2448,12 +2499,12 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 		requestModel := a.Model()
 		recorder := a.usageRecorder(ctx, "conversation")
 		outgoingTokens := estimateMessagesTokens(outgoing)
-		retryState := streamRetryState{limit: a.maxRetries, failAtLimit: unattendedTurn(ctx), resumeAt: resumeLimitAt, onResult: func(result StreamResult) {
+		retryState := streamRetryState{limit: a.maxRetries, unattended: unattendedTurn(ctx), resumeAt: resumedWait.resumeAt, resumeOutage: resumedWait.outage, waitingOut: a.outageFlag(), onResult: func(result StreamResult) {
 			recorder.record(requestModel, result, outgoing, toolDefs)
 		}, oversized: func() bool {
 			return !contextLimitRetried && a.outgrewAcceptedRequests(requestModel, outgoingTokens)
 		}}
-		resumeLimitAt = time.Time{}
+		resumedWait = waitHandoff{}
 		if a.parentRoot == nil {
 			retryState.moved = func() bool {
 				a.applyHeldAtUsageLimit()
@@ -2552,7 +2603,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 				acceptUserMessage()
 				return "", handoff
 			}
-			if errors.Is(result.Err, errMovedAtUsageLimit) {
+			if errors.Is(result.Err, errMovedDuringWait) {
 				a.iterations = work.retryStep()
 				if serverapi.IsClaudeModel(a.Model()) {
 					acceptUserMessage()

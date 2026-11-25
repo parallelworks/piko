@@ -3,7 +3,9 @@ package code
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,11 +14,13 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/assert"
@@ -555,7 +559,7 @@ func TestCollectStreamWithRetryStopsAtAUsageLimitItCannotWaitOut(t *testing.T) {
 		{name: "longer than a day", err: rateLimited(48 * 3600)},
 		{name: "caller caps its retries", err: rateLimited(3600), state: streamRetryState{limit: 1}},
 		{name: "waited out too often", err: rateLimited(3600), state: streamRetryState{limitWaits: maxUsageLimitWaits}},
-		{name: "unattended turn", err: rateLimited(3600), state: streamRetryState{failAtLimit: true}},
+		{name: "unattended turn", err: rateLimited(3600), state: streamRetryState{unattended: true}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -575,6 +579,183 @@ func TestCollectStreamWithRetryStopsAtAUsageLimitItCannotWaitOut(t *testing.T) {
 			assert.Equal(t, 1, attempts)
 			assert.Empty(t, waits.at)
 		})
+	}
+}
+
+var providerOverloaded = &parallelworks.APIError{StatusCode: http.StatusServiceUnavailable, Status: "503 Service Unavailable", Body: []byte(`{"error":{"message":"upstream overloaded"}}`)}
+
+// failingStream fails its first failures attempts with err and answers the rest.
+func failingStream(attempts *int, failures int, err error) func() <-chan streamEvent {
+	return func() <-chan streamEvent {
+		*attempts++
+		ch := make(chan streamEvent, 2)
+		if *attempts <= failures {
+			ch <- streamEvent{Err: err}
+		} else {
+			ch <- streamEvent{Content: "done"}
+			ch <- streamEvent{Done: true}
+		}
+		close(ch)
+		return ch
+	}
+}
+
+func TestCollectStreamWithRetryWaitsOutAnOutage(t *testing.T) {
+	withoutRetryDelay(t)
+	waits := stubOutageWait(t, nil)
+	started := time.Now()
+	retryState := streamRetryState{}
+	attempts := 0
+	var warnings []string
+	result := collectStreamWithRetry(t.Context(), failingStream(&attempts, maxStreamRetries+2, providerOverloaded), turnEmitter{
+		onWarning: func(s string) { warnings = append(warnings, s) },
+	}, &retryState)
+
+	require.NoError(t, result.Err)
+	assert.Equal(t, maxStreamRetries+3, attempts)
+	require.Len(t, *waits, 2, "the request did not keep waiting while the outage lasted")
+	assert.InDelta(t, firstOutageRetryDelay, (*waits)[0].Sub(started), float64(firstOutageRetryDelay)/4)
+	assert.InDelta(t, 2*firstOutageRetryDelay, (*waits)[1].Sub(started), float64(2*firstOutageRetryDelay)/4, "the waits do not widen")
+	require.Len(t, warnings, 2)
+	assert.Contains(t, warnings[0], "The request failed (503 Service Unavailable: upstream overloaded), even after 10 retries.\nTrying again in about 1m. Stop the turn to cancel.")
+	assert.Contains(t, warnings[1], "The request failed (503 Service Unavailable: upstream overloaded) again.\nTrying again in about 2m.")
+}
+
+func TestCollectStreamWithRetryGivesUpOnAnOutageItCannotWaitOut(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		state streamRetryState
+	}{
+		{name: "caller caps its retries", state: streamRetryState{limit: 1}},
+		{name: "unattended turn", state: streamRetryState{unattended: true}},
+		{name: "waited out for too long", state: streamRetryState{outage: outageWait{since: time.Now().Add(-maxOutageWait)}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			withoutRetryDelay(t)
+			waits := stubOutageWait(t, nil)
+			attempts := 0
+			result := collectStreamWithRetry(t.Context(), failingStream(&attempts, 1000, providerOverloaded), turnEmitter{}, &tt.state)
+
+			require.ErrorIs(t, result.Err, providerOverloaded)
+			assert.Equal(t, cmp.Or(tt.state.limit, maxStreamRetries)+1, attempts)
+			assert.Empty(t, *waits)
+		})
+	}
+}
+
+func TestCollectStreamWithRetryOutageWaitEndsOnAMoveOrHandoff(t *testing.T) {
+	for _, moved := range []bool{true, false} {
+		t.Run(fmt.Sprintf("moved=%t", moved), func(t *testing.T) {
+			waiting := new(atomic.Bool)
+			ended := false
+			retryState := streamRetryState{retries: maxStreamRetries, waitingOut: waiting,
+				moved:     func() bool { return moved && ended },
+				handedOff: func() bool { return !moved && ended },
+			}
+			waits := stubOutageWait(t, func(_ int, keepWaiting func() bool) {
+				require.True(t, waiting.Load(), "the main turn does not read as waiting out an outage")
+				require.True(t, keepWaiting())
+				ended = true
+				require.False(t, keepWaiting(), "the move did not end the wait")
+			})
+			attempts := 0
+			result := collectStreamWithRetry(t.Context(), failingStream(&attempts, 1000, providerOverloaded), turnEmitter{}, &retryState)
+
+			assert.Equal(t, 1, attempts)
+			assert.False(t, waiting.Load(), "the turn still reads as waiting after the wait")
+			if moved {
+				require.ErrorIs(t, result.Err, errMovedDuringWait)
+				return
+			}
+			handoff, ok := errors.AsType[*waitHandoff](result.Err)
+			require.True(t, ok, "the handoff ended the request with %v", result.Err)
+			assert.True(t, handoff.outage, "the outage wait was handed over as a usage limit")
+			assert.True(t, handoff.resumeAt.Equal((*waits)[0]))
+		})
+	}
+}
+
+func TestCollectStreamWithRetryResumesAnOutageWait(t *testing.T) {
+	usageWaits := stubUsageLimitWait(t)
+	waits := stubOutageWait(t, nil)
+	resumeAt := time.Now().Add(3 * time.Minute)
+	retryState := streamRetryState{resumeAt: resumeAt, resumeOutage: true}
+	attempts := 0
+	var warnings []string
+	result := collectStreamWithRetry(t.Context(), failingStream(&attempts, 0, nil), turnEmitter{
+		onWarning: func(s string) { warnings = append(warnings, s) },
+	}, &retryState)
+
+	require.NoError(t, result.Err)
+	assert.Equal(t, 1, attempts)
+	require.Len(t, *waits, 1)
+	assert.True(t, (*waits)[0].Equal(resumeAt))
+	assert.Empty(t, usageWaits.at, "the resumed outage waited as a usage limit")
+	assert.Empty(t, warnings, "the resumed wait announced the outage again")
+}
+
+// A platform model picked while the turn waits out an outage applies at once, and the turn goes on with it.
+func TestOutageWaitModelSwitchContinuesOnAnotherPlatformModel(t *testing.T) {
+	withoutRetryDelay(t)
+	a, requested := outageSwitchAgent(t, "me:openai/down")
+	waits := stubOutageWait(t, func(_ int, keepWaiting func() bool) {
+		require.True(t, keepWaiting(), "the wait ended with no switch")
+		require.Equal(t, " (applies now)", a.heldSettingTiming(), "a pick during the outage wait says it waits for the turn")
+		require.True(t, a.changeTurnSettings(serverapi.SessionSettingsPatch{Model: new("me:openai/other")}), "the pick did not wait on the running turn")
+		require.False(t, keepWaiting(), "picking another model did not end the wait")
+	})
+
+	content, err := a.RunTurn(t.Context(), "keep working marker")
+	require.NoError(t, err)
+	assert.Equal(t, "platform answer", content)
+	require.Len(t, *waits, 1)
+	assert.Equal(t, append(slices.Repeat([]string{"me:openai/down"}, maxStreamRetries+1), "me:openai/other"), requested())
+	assert.Equal(t, "me:openai/other", a.Model())
+	assert.Equal(t, 1, promptCount(a, "keep working marker"), "the switch lost or repeated the prompt")
+	assert.False(t, a.outageWaiting.Load())
+}
+
+// outageSwitchAgent runs on model against a gateway that answers "me:openai/down" with an overloaded provider and any other model with a reply.
+func outageSwitchAgent(t *testing.T, model string) (*Agent, func() []string) {
+	t.Helper()
+	setTestHome(t)
+	var mu sync.Mutex
+	var requested []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model string `json:"model"`
+		}
+		if r.Method != http.MethodPost || json.NewDecoder(r.Body).Decode(&body) != nil {
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		requested = append(requested, body.Model)
+		mu.Unlock()
+		if body.Model == "me:openai/down" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write(providerOverloaded.Body)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"platform answer\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	a := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: model,
+		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, SessionId: NewSessionId(), DisableTools: true,
+	})
+	suppressAutoName(a)
+	a.modelMetadataLoaded = true
+	a.responsesModels = map[string]bool{"me:openai/down": true, "me:openai/other": true}
+	t.Cleanup(func() { a.Close(t.Context()) })
+	_, finish := a.beginTurn()
+	t.Cleanup(finish)
+	return a, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), requested...)
 	}
 }
 
@@ -627,7 +808,7 @@ func TestCollectStreamWithRetryDoesNotRetryNonTransientError(t *testing.T) {
 func TestCollectStreamWithRetryExhaustsRetries(t *testing.T) {
 	withoutRetryDelay(t)
 
-	retryState := streamRetryState{}
+	retryState := streamRetryState{unattended: true}
 	attempts := 0
 	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
 		attempts++
@@ -644,7 +825,7 @@ func TestCollectStreamWithRetryExhaustsRetries(t *testing.T) {
 func TestCollectStreamWithRetrySharesBudget(t *testing.T) {
 	withoutRetryDelay(t)
 
-	retryState := streamRetryState{}
+	retryState := streamRetryState{unattended: true}
 	firstAttempts := 0
 	first := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
 		firstAttempts++
@@ -692,7 +873,7 @@ func TestCollectStreamWithRetryBoundsPhysicalRequests(t *testing.T) {
 		})}),
 		parallelworks.WithRetry(parallelworks.RetryConfig{MaxRetries: 3, BaseDelay: time.Millisecond, MaxDelay: time.Millisecond, Multiplier: 2}),
 	)
-	retryState := streamRetryState{}
+	retryState := streamRetryState{unattended: true}
 	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
 		return startStream(t.Context(), client, "model", nil, nil, "", "")
 	}, turnEmitter{}, &retryState)
@@ -1086,7 +1267,7 @@ func TestRunTurnPreservesPartialAfterExhaustingUpstreamRetries(t *testing.T) {
 	agent.modelMetadataLoaded = true
 	agent.responsesModels = map[string]bool{"model": true}
 
-	content, err := agent.RunTurn(t.Context(), "hello")
+	content, err := agent.RunTurn(withUnattendedTurn(t.Context(), true), "hello")
 	require.Error(t, err)
 	assert.Equal(t, maxStreamRetries+1, requests)
 	assert.Contains(t, content, "as far as I got")

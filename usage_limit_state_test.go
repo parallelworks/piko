@@ -362,9 +362,14 @@ func TestUsageLimitWaitEventPump(t *testing.T) {
 
 // usageLimitedModel answers chat requests with a spent usage limit while limited is set and with "answer" after, recording each request's body.
 func usageLimitedModel(t *testing.T) (url string, limited *atomic.Bool, requests func() []string) {
+	return failingModel(t, http.StatusTooManyRequests, codexUsageLimit.Body)
+}
+
+// failingModel answers chat requests with status and body while failing is set and with "answer" after, recording each request's body.
+func failingModel(t *testing.T, status int, failure []byte) (url string, failing *atomic.Bool, requests func() []string) {
 	t.Helper()
-	limited = &atomic.Bool{}
-	limited.Store(true)
+	failing = &atomic.Bool{}
+	failing.Store(true)
 	var mu sync.Mutex
 	var bodies []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -373,10 +378,10 @@ func usageLimitedModel(t *testing.T) (url string, limited *atomic.Bool, requests
 			mu.Lock()
 			bodies = append(bodies, string(body))
 			mu.Unlock()
-			if limited.Load() {
+			if failing.Load() {
 				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusTooManyRequests)
-				_, _ = w.Write(codexUsageLimit.Body)
+				w.WriteHeader(status)
+				_, _ = w.Write(failure)
 				return
 			}
 		}
@@ -384,7 +389,7 @@ func usageLimitedModel(t *testing.T) (url string, limited *atomic.Bool, requests
 		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n")
 	}))
 	t.Cleanup(srv.Close)
-	return srv.URL, limited, func() []string {
+	return srv.URL, failing, func() []string {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(bodies)
