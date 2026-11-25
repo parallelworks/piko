@@ -1,16 +1,23 @@
 package code
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/podinit"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/podsources"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/internal/exitstatus"
 	"github.com/spf13/cobra"
 )
+
+// maxPodCredentials bounds the credentials the platform hands a sandbox at once.
+const maxPodCredentials = 1 << 20
 
 // newPodCmd runs pw code in a Kubernetes pod: an init container installs pw into a volume the agent's container
 // shares, and that container runs it as its first process.
@@ -51,5 +58,93 @@ func newPodCmd() *cobra.Command {
 			return nil
 		},
 	})
+	cmd.AddCommand(newPodSourcesCmds(noUpdateCheck)...)
 	return cmd
+}
+
+// newPodSourcesCmds are what the platform runs in a session's sandbox, over exec, to add to its work directory and
+// take files out of it.
+func newPodSourcesCmds(noUpdateCheck map[string]string) []*cobra.Command {
+	credentials := &cobra.Command{
+		Use:         "credentials",
+		Short:       "Replace the sandbox's GitHub and bucket credentials with the JSON read from stdin",
+		Args:        cobra.NoArgs,
+		Annotations: noUpdateCheck,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			var creds serverapi.PodCredentials
+			if err := json.NewDecoder(io.LimitReader(cmd.InOrStdin(), maxPodCredentials)).Decode(&creds); err != nil {
+				return fmt.Errorf("reading the credentials: %w", err)
+			}
+			self, err := os.Executable()
+			if err != nil {
+				return err
+			}
+			return podsources.Write(cmd.Context(), creds, self)
+		},
+	}
+	gitCredential := &cobra.Command{
+		Use:         "git-credential ACTION",
+		Short:       "Answer git's credential helper protocol with the sandbox's GitHub token",
+		Args:        cobra.ExactArgs(1),
+		Annotations: noUpdateCheck,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return podsources.GitCredential(args[0], cmd.InOrStdin(), cmd.OutOrStdout())
+		},
+	}
+	var branch, newBranch string
+	clone := &cobra.Command{
+		Use:         "clone [--branch BRANCH] [--new-branch BRANCH] URL DIR",
+		Short:       "Clone a repository into DIR, a folder of the work directory",
+		Args:        cobra.ExactArgs(2),
+		Annotations: noUpdateCheck,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			root, err := workDir()
+			if err != nil {
+				return err
+			}
+			return podsources.Clone(cmd.Context(), root, args[0], args[1], branch, newBranch)
+		},
+	}
+	clone.Flags().StringVar(&branch, "branch", "", "Branch to clone; the repository's default when empty")
+	clone.Flags().StringVar(&newBranch, "new-branch", "", "Branch to create for the session's work")
+	pack := &cobra.Command{
+		Use:         "pack PATH",
+		Short:       "Write PATH, in the work directory, to stdout as a tar archive",
+		Args:        cobra.ExactArgs(1),
+		Annotations: noUpdateCheck,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			root, err := workDir()
+			if err != nil {
+				return err
+			}
+			return podsources.Pack(root, args[0], cmd.OutOrStdout())
+		},
+	}
+	var maxBytes int64
+	unpack := &cobra.Command{
+		Use:         "unpack [--max-bytes N] DIR",
+		Short:       "Write the tar archive on stdin into DIR, in the work directory",
+		Args:        cobra.ExactArgs(1),
+		Annotations: noUpdateCheck,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			root, err := workDir()
+			if err != nil {
+				return err
+			}
+			return podsources.Unpack(root, args[0], cmd.InOrStdin(), maxBytes)
+		},
+	}
+	unpack.Flags().Int64Var(&maxBytes, "max-bytes", 1<<30, "Largest total size of the files")
+	return []*cobra.Command{credentials, gitCredential, clone, pack, unpack}
+}
+
+// workDir is where a sandbox's session works and its sources go. It's made here, since a source can arrive before
+// the first session.
+func workDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(home, "work")
+	return dir, os.MkdirAll(dir, 0o755)
 }
