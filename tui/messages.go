@@ -307,7 +307,7 @@ type GoalProgressMsg struct {
 	// slot the loop wanted.
 	Stopped bool
 	Err     string
-	// ResumeAt is when a usage limit lets the loop check the goal again.
+	// ResumeAt is when a usage limit, or with Err an outage, lets the loop check the goal again.
 	ResumeAt time.Time
 	// Waited is set on a check-in: how long the check has waited on background work.
 	Waited  time.Duration

@@ -1365,8 +1365,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			err = nil
 		}
 	}
-	// A window spent while extra usage serves the requests, or one already reset, refused nothing.
-	if err != nil && limit.Status == "rejected" && !limit.IsUsingOverage && limit.ResetsAt > time.Now().Unix() {
+	if err != nil && usageLimitReached(limit) {
 		err = &claudeUsageLimitError{resetsAt: time.Unix(limit.ResetsAt, 0), err: err}
 	} else if _, failed := errors.AsType[*claudecode.ResultError](err); failed && outage != nil && !isContextLengthError(err) {
 		outage.err = err

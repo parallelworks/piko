@@ -64,6 +64,12 @@ export function useGoalNotice(): GoalNotice {
   const resumeTime = useResumeTime()
   return useCallback(
     p => {
+      if (p.resumeAt && p.err) {
+        return t('detail.goalCheckRetrying', {
+          error: p.err,
+          time: resumeTime(p.resumeAt),
+        })
+      }
       if (p.resumeAt) {
         return t('detail.goalUsageLimit', { time: resumeTime(p.resumeAt) })
       }

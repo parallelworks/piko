@@ -295,6 +295,25 @@ func TestFSGoalProgressFoldsOnlyWhatItHides(t *testing.T) {
 	}
 }
 
+// A check held back says why and when it runs again: a usage limit names the limit, and an outage names the failure.
+func TestFSGoalHeldBackCheckSaysWhy(t *testing.T) {
+	at := time.Date(2026, 10, 12, 15, 42, 0, 0, time.Local)
+	for _, tc := range []struct {
+		name string
+		msg  GoalProgressMsg
+		want string
+	}{
+		{"usage limit", GoalProgressMsg{ResumeAt: at}, "◎ Usage limit reached. The goal is checked again at Oct 12 15:42."},
+		{"outage", GoalProgressMsg{ResumeAt: at, Err: "API Error: 529 Overloaded"}, "◎ Goal check failed: API Error: 529 Overloaded\n   The goal is checked again at Oct 12 15:42."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ansi.Strip(strings.Join((&goalProgressItem{msg: tc.msg}).render(120), "\n")); got != tc.want {
+				t.Errorf("render = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // A check-in comes on the minute, so its wait reads in whole minutes, as the web's does.
 func TestFSGoalCheckinReadsInMinutes(t *testing.T) {
 	for waited, want := range map[time.Duration]string{

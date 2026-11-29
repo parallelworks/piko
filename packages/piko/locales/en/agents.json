@@ -254,6 +254,7 @@
     "goalAchieved": "✓ Goal achieved ({elapsed} · {turns, plural, one {# turn} other {# turns}} · {tokens} tokens)",
     "goalContinuing": "○ Goal not yet met… continuing",
     "goalCheckFailed": "Goal check failed: {error}. The goal is still set and is checked again after the next turn.",
+    "goalCheckRetrying": "Goal check failed: {error}. The goal is checked again at {time}.",
     "goalCheckin": "○ Goal check-in: background work still running ({waited})",
     "goalUsageLimit": "Usage limit reached. The goal is checked again at {time}.",
     "goalActive": "goal active",

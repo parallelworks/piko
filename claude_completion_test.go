@@ -244,3 +244,29 @@ func TestClaudeHelpersRetryConnectionsLikeNativeHelpers(t *testing.T) {
 		})
 	}
 }
+
+// A helper that asks Claude Code for no retries, like the goal check, still tells an outage from a request that can
+// never succeed, by the class Claude Code gives the failure rather than its message.
+func TestClaudeHelperFailureClassNamesAnOutage(t *testing.T) {
+	spent := fmt.Sprintf(`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":%d}}`, time.Now().Add(time.Hour).Unix())
+	for _, tc := range []struct {
+		name, class, events string
+		outage              bool
+	}{
+		{name: "server error", class: "server_error", outage: true},
+		{name: "rate limited", class: "rate_limit", outage: true},
+		{name: "usage window spent", class: "rate_limit", events: spent},
+		{name: "invalid request", class: "unknown"},
+		{name: "not signed in", class: "authentication_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := claudeCompletionAgent(t)
+			t.Setenv("PW_CLAUDE_COMPLETION_EVENTS", tc.events)
+			t.Setenv("PW_CLAUDE_COMPLETION_ERROR", "API Error: synthetic failure")
+			t.Setenv("PW_CLAUDE_COMPLETION_ERROR_CLASS", tc.class)
+			_, err := promptCompleter{agent: a}.complete(t.Context(), "", "check the work", nil)
+			require.ErrorContains(t, err, "API Error: synthetic failure")
+			require.Equal(t, tc.outage, outageFailure(err))
+		})
+	}
+}

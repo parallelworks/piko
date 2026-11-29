@@ -2,6 +2,7 @@
 package fakeclaude
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -121,7 +122,8 @@ func Main(ctx context.Context) {
 			fmt.Println(events)
 		}
 		if message := env["PW_CLAUDE_COMPLETION_ERROR"]; message != "" {
-			fmt.Printf("{\"type\":\"assistant\",\"error\":\"unknown\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":%q}]}}\n", message)
+			class := cmp.Or(env["PW_CLAUDE_COMPLETION_ERROR_CLASS"], "unknown")
+			fmt.Printf("{\"type\":\"assistant\",\"error\":%q,\"message\":{\"content\":[{\"type\":\"text\",\"text\":%q}]}}\n", class, message)
 			fmt.Printf("{\"type\":\"result\",\"is_error\":true,\"errors\":[%q]}\n", message)
 			os.Exit(1)
 		}

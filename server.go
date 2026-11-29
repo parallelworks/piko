@@ -418,6 +418,8 @@ type liveSession struct {
 	goalPending bool
 	// goalWait is the check's wait on background work, which a check-in turn breaks up when it runs long.
 	goalWait goalWait
+	// goalOutage spaces out the checks a provider outage fails.
+	goalOutage outageWait
 	// wakeGen invalidates earlier pending auto-wakes so a burst of background
 	// completions arms one continuation rather than one per result.
 	wakeGen int64

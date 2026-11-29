@@ -207,7 +207,7 @@ export interface PwCodeGoalProgress {
   reason?: string
   outcome?: string
   err?: string
-  /** Set when a usage limit stopped the check; the goal is checked again then. */
+  /** Set when the goal is checked again then: once a usage limit resets, or, with err, after an outage failed the check. */
   resumeAt?: string
   /** Set on a check-in: how long the check has waited on background work still running. */
   waitedMs?: number

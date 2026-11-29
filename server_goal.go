@@ -50,6 +50,7 @@ func (w goalWait) checkinDue(now time.Time) bool {
 }
 
 func (ls *liveSession) armGoalCheck() {
+	ls.resetGoalOutage()
 	if !ls.agent.GoalStatus().Active {
 		// A goal the turn paused must not stay listed as working behind a check waiting out a usage limit.
 		ls.abandonGoalCheck()
@@ -131,9 +132,17 @@ func (ls *liveSession) runGoalCheck(gen int64) {
 		// Released rather than slept on, so the session takes messages while it waits.
 		resumeAt := time.Now().Add(wait)
 		ls.emitGoal(serverapi.GoalProgress{ResumeAt: &resumeAt})
-		go ls.resumeGoalCheckAt(gen, resumeAt)
+		go ls.resumeGoalCheckAt(gen, resumeAt, waitForUsageLimit)
 		return
 	}
+	if err != nil && outageFailure(err) && ls.goalCheckArmed(gen) {
+		if resumeAt, waits := ls.nextGoalOutageTry(); waits {
+			ls.emitGoal(serverapi.GoalProgress{Err: err.Error(), ResumeAt: &resumeAt})
+			go ls.resumeGoalCheckAt(gen, resumeAt, waitForOutage)
+			return
+		}
+	}
+	ls.resetGoalOutage()
 	if err != nil {
 		// A failed check leaves the goal set and simply stops continuing, so a
 		// broken evaluator can never spin the session. The next turn's end arms
@@ -261,7 +270,7 @@ func (ls *liveSession) evaluateGoal(gen int64) (goalVerdict, error) {
 			return verdict, nil
 		case stalled:
 			err = errGoalCheckStalled
-		case !shouldRetryStreamError(err):
+		case !outageFailure(err):
 			return goalVerdict{}, err
 		}
 		wait, rateLimited := providerRetryAfter(err)
@@ -277,14 +286,29 @@ func (ls *liveSession) evaluateGoal(gen int64) (goalVerdict, error) {
 	}
 }
 
-// resumeGoalCheckAt runs the check a usage limit held back, unless a turn or a
+// resumeGoalCheckAt runs the check a usage limit or an outage held back, unless a turn or a
 // goal change armed another meanwhile.
-func (ls *liveSession) resumeGoalCheckAt(gen int64, at time.Time) {
+func (ls *liveSession) resumeGoalCheckAt(gen int64, at time.Time, wait func(context.Context, time.Time, func() bool) error) {
 	defer ls.guardSession("the goal check")
-	if waitForUsageLimit(ls.ctx, at, func() bool { return ls.goalCheckArmed(gen) }) != nil {
+	if wait(ls.ctx, at, func() bool { return ls.goalCheckArmed(gen) }) != nil {
 		return
 	}
 	ls.runGoalCheck(gen)
+}
+
+// nextGoalOutageTry is when to check the goal again through an outage, or false once the checks have waited it out
+// for maxOutageWait.
+func (ls *liveSession) nextGoalOutageTry() (time.Time, bool) {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	return ls.goalOutage.next()
+}
+
+// resetGoalOutage starts the next outage's waits afresh, once the model has answered or a turn has run.
+func (ls *liveSession) resetGoalOutage() {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	ls.goalOutage = outageWait{}
 }
 
 // emitGoal records as well as sends, and from one place so the two cannot

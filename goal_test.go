@@ -913,6 +913,10 @@ func TestGoalProgressLine(t *testing.T) {
 		{"check failed", &serverapi.GoalProgress{
 			Outcome: serverapi.GoalOutcomeStopped, Err: "gateway timeout",
 		}, "Goal check failed: gateway timeout\nThe goal is still set and is checked again after the next turn."},
+		// An outage holds the check back rather than ending the loop, so the line says when it runs again.
+		{"outage", &serverapi.GoalProgress{
+			Err: "API Error: 529 Overloaded", ResumeAt: new(time.Date(2026, 10, 12, 15, 42, 0, 0, time.Local)),
+		}, "Goal check failed: API Error: 529 Overloaded\nThe goal is checked again at Oct 12 15:42 " + time.Date(2026, 10, 12, 15, 42, 0, 0, time.Local).Format("MST") + "."},
 		// A check-in ran no check, so it must not read as the goal found unmet.
 		{"check-in", &serverapi.GoalProgress{WaitedMs: (90*time.Minute + 200*time.Millisecond).Milliseconds()},
 			"Goal check-in: background work still running after 1h30m"},
@@ -1077,6 +1081,44 @@ func TestGoalSilentStopIsNotRecorded(t *testing.T) {
 	}
 	if step.Err != "gateway timeout" {
 		t.Errorf("failed check = %+v", step)
+	}
+}
+
+// A pause an outage puts on the goal check shows in the transcript, live and resumed, but stays out of the
+// conversation the model reads: an outage can pause the check every few minutes for hours.
+func TestGoalOutagePauseIsShownButNotSentToTheModel(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), SessionId: NewSessionId()})
+	before := len(a.snapshotMessages())
+	resumeAt := time.Now().Add(time.Minute).UTC().Truncate(time.Second)
+
+	a.recordGoalProgress(serverapi.GoalProgress{Err: "API Error: 529 Overloaded", ResumeAt: &resumeAt})
+	if got := len(a.snapshotMessages()); got != before {
+		t.Fatalf("an outage pause added %d messages to the conversation, want none", got-before)
+	}
+	pause := func(items []serverapi.HistoryItem) bool {
+		for _, it := range items {
+			if step, ok := serverapi.DecodeGoalProgress(it.Text); it.Kind == "goal_progress" && ok && step.ResumeAt != nil && step.ResumeAt.Equal(resumeAt) {
+				return true
+			}
+		}
+		return false
+	}
+	if !pause(a.ConversationHistory()) {
+		t.Fatalf("the live transcript does not show the pause: %+v", a.ConversationHistory())
+	}
+
+	session, saved, _, err := LoadSession(a.SessionId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range saved {
+		if strings.Contains(contentText(m.Content), goalProgressTag) {
+			t.Fatalf("a resumed conversation sends the pause to the model: %q", contentText(m.Content))
+		}
+	}
+	if !pause(messagesToHistory(mergeDisplayHistory(saved, session.displayHistory, 0), nil)) {
+		t.Fatal("a resumed transcript lost the pause")
 	}
 }
 

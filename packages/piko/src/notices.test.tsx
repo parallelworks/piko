@@ -223,6 +223,17 @@ describe('useGoalNotice', () => {
     )
   })
 
+  it('names why a check failed and when an outage lets the loop check again', () => {
+    expect(
+      notice()({
+        err: 'API Error: 529 Overloaded',
+        resumeAt: '2026-10-12T15:42:00Z',
+      })
+    ).toBe(
+      'Goal check failed: API Error: 529 Overloaded. The goal is checked again at Oct 12, 2026, 3:42 PM.'
+    )
+  })
+
   it('names why a check failed, even for a stopped loop', () => {
     expect(notice()({ err: 'model unavailable', outcome: 'stopped' })).toBe(
       'Goal check failed: model unavailable. The goal is still set and is checked again after the next turn.'

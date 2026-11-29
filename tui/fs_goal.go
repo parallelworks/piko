@@ -99,6 +99,10 @@ func (g *goalProgressItem) render(width int) []string {
 	w := max(width, 1)
 	if !g.msg.ResumeAt.IsZero() {
 		text := "◎ Usage limit reached. The goal is checked again at " + g.msg.ResumeAt.Local().Format("Jan 2 15:04") + "."
+		if g.msg.Err != "" {
+			text = "◎ Goal check failed: " + g.msg.Err +
+				"\n   The goal is checked again at " + g.msg.ResumeAt.Local().Format("Jan 2 15:04") + "."
+		}
 		return styledLines(warnStyle, "", ansi.Wrap(text, w, ""))
 	}
 	if g.msg.Err != "" {

@@ -3,9 +3,11 @@ package code
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
@@ -73,11 +75,18 @@ func claudeCompletion(ctx context.Context, settings completionSettings, effort s
 	var result StreamResult
 	// Claude Code used up its retries of a lost connection.
 	connectionLost := false
+	// failure is the class Claude Code gave a failed request, which names an outage more reliably than its message.
+	var failure string
+	var limit claudecode.RateLimitInfo
 	result.Err = claudecode.Complete(ctx, cfg, strings.Join(prompt, "\n\n"), func(event claudecode.Event) error {
 		if onProgress != nil {
 			onProgress()
 		}
+		if event.Type == "rate_limit_event" && event.RateLimitInfo != nil {
+			limit = *event.RateLimitInfo
+		}
 		if event.APIFailure() {
+			_ = json.Unmarshal(event.Error, &failure)
 			return nil
 		}
 		if event.APIRetry() {
@@ -111,9 +120,21 @@ func claudeCompletion(ctx context.Context, settings completionSettings, effort s
 		}
 		return nil
 	})
-	if _, failed := errors.AsType[*claudecode.ResultError](result.Err); failed && connectionLost {
+	if _, failed := errors.AsType[*claudecode.ResultError](result.Err); failed && (connectionLost || claudeOutageClass(failure, limit)) {
 		result.Err = &claudeOutageError{err: result.Err}
 	}
 	result.Content = text.String()
 	return result
+}
+
+// claudeOutageClass reports a failure class Claude Code gives a server error, an overload or a lost connection, or a
+// rate limit that isn't a spent usage window.
+func claudeOutageClass(class string, limit claudecode.RateLimitInfo) bool {
+	return class == "server_error" || class == "rate_limit" && !usageLimitReached(limit)
+}
+
+// usageLimitReached reports a usage window that refuses requests until it resets: not one extra usage serves, nor one
+// already reset.
+func usageLimitReached(limit claudecode.RateLimitInfo) bool {
+	return limit.Status == "rejected" && !limit.IsUsingOverage && limit.ResetsAt > time.Now().Unix()
 }

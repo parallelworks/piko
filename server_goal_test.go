@@ -1285,6 +1285,72 @@ func TestDaemonGoalCheckResumesAfterAUsageLimit(t *testing.T) {
 	})
 }
 
+// overloadChecksUntil answers completion checks with an overloaded gateway until the clock passes until, and every
+// request as verdictHandler does after that.
+func overloadChecksUntil(until time.Time, verdicts ...string) http.Handler {
+	respond, _ := verdictResponder(verdicts...)
+	return sseHandler(func(body string) (int, string) {
+		if strings.Contains(body, "completion checker") && time.Now().Before(until) {
+			return http.StatusServiceUnavailable, `{"error": {"message": "upstream overloaded"}}`
+		}
+		return respond(body)
+	})
+}
+
+// An outage that outlasts the check's own quick retries releases the session and checks again after a widening wait,
+// so a /goal run outlasts the outage; one that outlasts maxOutageWait still stops the loop.
+func TestDaemonGoalCheckWaitsOutAnOutage(t *testing.T) {
+	t.Run("recovers", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			rig := newGoalRigWithHandler(t, overloadChecksUntil(start.Add(2*time.Minute), `{"ok": true, "reason": "done"}`))
+			ls := rig.server.get(rig.newSession(t))
+			if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+				t.Fatal(err)
+			}
+			events := awaitGoalReportedPastALimit(t, ls)
+
+			pauses, last := events[:len(events)-1], events[len(events)-1]
+			if last.Outcome != serverapi.GoalOutcomeAchieved {
+				t.Fatalf("events = %+v, want pauses through the outage, then achieved", events)
+			}
+			if len(pauses) != 2 {
+				t.Fatalf("events = %+v, want two pauses before the outage ends", events)
+			}
+			for _, p := range pauses {
+				if p.ResumeAt == nil || !strings.Contains(p.Err, "upstream overloaded") || p.Outcome != "" {
+					t.Fatalf("pause = %+v, want why the check failed, when it runs again, and no outcome", p)
+				}
+			}
+			first, second := pauses[0].ResumeAt.Sub(start), pauses[1].ResumeAt.Sub(*pauses[0].ResumeAt)
+			if first < 48*time.Second || first > 75*time.Second || second < 96*time.Second || second > 150*time.Second {
+				t.Fatalf("waited %s then %s, want about 1m then 2m", first, second)
+			}
+		})
+	})
+	t.Run("outlasts the wait", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			rig := newGoalRigWithHandler(t, overloadChecksUntil(time.Now().Add(24*time.Hour), `{"ok": true, "reason": "done"}`))
+			ls := rig.server.get(rig.newSession(t))
+			if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Every(t, time.Second, time.Hour, "the first pause", func() bool {
+				events := goalEvents(ls)
+				return len(events) > 0 && events[len(events)-1].ResumeAt != nil
+			})
+			ls.mu.Lock()
+			ls.goalOutage.since = time.Now().Add(-maxOutageWait)
+			ls.mu.Unlock()
+			events := awaitGoalReportedPastALimit(t, ls)
+
+			if last := events[len(events)-1]; last.Outcome != serverapi.GoalOutcomeStopped || last.Err == "" || last.ResumeAt != nil {
+				t.Fatalf("events = %+v, want the loop stopped with why", events)
+			}
+		})
+	})
+}
+
 // A goal waiting out a usage limit is still working, so the idle sweep leaves
 // it hosted with no window open, and the loop carries on once the limit lifts.
 func TestDaemonGoalWaitingOutAUsageLimitIsNotSwept(t *testing.T) {
