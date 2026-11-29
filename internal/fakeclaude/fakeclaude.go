@@ -118,7 +118,7 @@ func Main(ctx context.Context) {
 			_ = json.NewEncoder(f).Encode(map[string]string{"profile": env["CLAUDE_CONFIG_DIR"], "prompt": string(prompt), "system": string(system), "model": flag("--model"), "effort": flag("--effort")})
 			_ = f.Close()
 		}
-		if events := env["PW_CLAUDE_COMPLETION_EVENTS"]; events != "" {
+		if events := env["PW_CLAUDE_COMPLETION_EVENTS"]; events != "" && claim(env["PW_CLAUDE_COMPLETION_ONCE"]) {
 			fmt.Println(events)
 		}
 		if message := env["PW_CLAUDE_COMPLETION_ERROR"]; message != "" {

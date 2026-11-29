@@ -172,7 +172,8 @@ func TestClaudeCompactionFailureAndBlockPreserveHistory(t *testing.T) {
 }
 
 // A compaction an outage failed is tried again at the next chance, while one that failed for any other reason stays off
-// for the rest of the turn rather than paying for a failed summary at every step.
+// for the rest of the turn rather than paying for a failed summary at every step. One a context overflow forced leaves
+// an outage for the turn to wait out and report, rather than reporting it here.
 func TestClaudeCompactionTriesAgainAfterAnOutage(t *testing.T) {
 	for _, test := range []struct {
 		name, events, failure string
@@ -184,32 +185,81 @@ func TestClaudeCompactionTriesAgainAfterAnOutage(t *testing.T) {
 		{name: "unauthorized", events: claudeRetried(http.StatusUnauthorized)},
 		{name: "failed without retrying", failure: "API Error: Can't reach the API server"},
 	} {
-		t.Run(test.name, func(t *testing.T) {
+		for _, force := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/force=%t", test.name, force), func(t *testing.T) {
+				a, log := claudeCompletionAgent(t)
+				seedClaudeCompactionHistory(a)
+				t.Setenv("PW_CLAUDE_COMPLETION_EVENTS", test.events)
+				t.Setenv("PW_CLAUDE_COMPLETION_ERROR", test.failure)
+				var notices strings.Builder
+				emit := turnEmitter{onNotice: func(s string) { notices.WriteString(s) }}
+				compaction := new(claudeCompaction)
+				// Past any threshold, so an unforced compaction runs too.
+				const pending = 10_000_000
+
+				_, compacted := compaction.maybe(t.Context(), a, pending, force, emit)
+				require.False(t, compacted)
+				require.Equal(t, !test.outage, compaction.failed)
+				if force && test.outage {
+					require.Empty(t, notices.String(), "the failure was reported before the turn chose to wait it out")
+					require.True(t, outageFailure(compaction.outage), "the turn was not handed the outage: %v", compaction.outage)
+				} else {
+					next := "use /compact to retry"
+					if test.outage {
+						next = "trying again after the next response"
+					}
+					require.Contains(t, notices.String(), "Context was not reduced; "+next+".")
+					require.NoError(t, compaction.outage)
+				}
+
+				t.Setenv("PW_CLAUDE_COMPLETION_EVENTS", "")
+				t.Setenv("PW_CLAUDE_COMPLETION_ERROR", "")
+				_, compacted = compaction.maybe(t.Context(), a, pending, force, emit)
+				require.Equal(t, test.outage, compacted, "whether the compaction was tried again")
+				require.NoError(t, compaction.outage)
+				data, err := os.ReadFile(log)
+				require.NoError(t, err)
+				requests := map[bool]int{false: 1, true: 2}[test.outage]
+				require.Len(t, strings.Split(strings.TrimSpace(string(data)), "\n"), requests)
+			})
+		}
+	}
+}
+
+// A compaction a context overflow forces, which Claude's outage fails, waits the outage out and sends the request again,
+// which overflows again and compacts then, rather than ending the turn on the overflow. An unattended turn ends at once.
+func TestClaudeOverflowCompactionWaitsOutAnOutage(t *testing.T) {
+	for _, unattended := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unattended=%t", unattended), func(t *testing.T) {
 			a, log := claudeCompletionAgent(t)
 			seedClaudeCompactionHistory(a)
-			t.Setenv("PW_CLAUDE_COMPLETION_EVENTS", test.events)
-			t.Setenv("PW_CLAUDE_COMPLETION_ERROR", test.failure)
+			t.Setenv("PW_CLAUDE_CONTEXT_ERROR", "prompt is too long")
+			t.Setenv("PW_CLAUDE_COMPLETION_EVENTS", claudeRetried(529))
+			t.Setenv("PW_CLAUDE_COMPLETION_ONCE", filepath.Join(t.TempDir(), "outage-once"))
+			t.Setenv("PW_CLAUDE_COMPLETION_REPLY", "overflow summary marker")
 			var notices strings.Builder
-			emit := turnEmitter{onNotice: func(s string) { notices.WriteString(s) }}
-			compaction := new(claudeCompaction)
+			a.onNotice = func(s string) { notices.WriteString(s) }
+			waits := stubOutageWait(t, nil)
 
-			_, compacted := compaction.maybe(t.Context(), a, 0, true, emit)
-			require.False(t, compacted)
-			require.Equal(t, !test.outage, compaction.failed)
-			next := "use /compact to retry"
-			if test.outage {
-				next = "trying again after the next response"
+			_, err := a.RunTurn(withUnattendedTurn(t.Context(), unattended), "keep working marker")
+			// Every request overflows, so once a compaction got through, the next overflow ends the turn.
+			require.ErrorContains(t, err, "prompt is too long")
+			data, readErr := os.ReadFile(log)
+			require.NoError(t, readErr)
+			helpers := len(strings.Split(strings.TrimSpace(string(data)), "\n"))
+			if unattended {
+				require.Empty(t, *waits)
+				require.Equal(t, 1, helpers)
+				require.False(t, a.Compacted())
+				require.Contains(t, notices.String(), "Context was not reduced; use /compact to retry.")
+				return
 			}
-			require.Contains(t, notices.String(), "Context was not reduced; "+next+".")
-
-			t.Setenv("PW_CLAUDE_COMPLETION_EVENTS", "")
-			t.Setenv("PW_CLAUDE_COMPLETION_ERROR", "")
-			_, compacted = compaction.maybe(t.Context(), a, 0, true, emit)
-			require.Equal(t, test.outage, compacted, "whether the compaction was tried again")
-			data, err := os.ReadFile(log)
-			require.NoError(t, err)
-			requests := map[bool]int{false: 1, true: 2}[test.outage]
-			require.Len(t, strings.Split(strings.TrimSpace(string(data)), "\n"), requests)
+			require.Len(t, *waits, 1)
+			require.Equal(t, 2, helpers, "the compaction was not tried again after the wait")
+			require.True(t, a.Compacted())
+			require.Contains(t, notices.String(), "The conversation is too long to send, and compacting it failed (")
+			require.Contains(t, notices.String(), "Trying again in about 1m. Stop the turn to cancel.")
+			require.NotContains(t, notices.String(), "Context was not reduced", "the failure was reported twice")
 		})
 	}
 }

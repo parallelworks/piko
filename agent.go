@@ -2403,6 +2403,8 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 	userMsgSaved := true
 	contextLimitRetried := false
 	compactFailed := false
+	// compactOutages spaces out the tries at a compaction a context overflow needs while the provider is down.
+	var compactOutages outageWait
 	userMsg := prepared.message
 	activation, isSkillInvocation := prepared.activation, prepared.skill
 	userMsgIndex := -1
@@ -2604,7 +2606,28 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 					emit.notice(autoCompactNotice)
 					continue
 				}
-				if rateWindowOverflow && ctx.Err() == nil {
+				// An outage passes, so the turn waits it out and sends the request again: it overflows again, and
+				// compacts then. A caller that caps its retries, and an unattended turn, end here instead.
+				resumeAt, waits := time.Time{}, false
+				if compactErr != nil && ctx.Err() == nil && outageFailure(compactErr) && a.maxRetries == 0 && !unattendedTurn(ctx) {
+					resumeAt, waits = compactOutages.next()
+				}
+				if waits {
+					if isSkillInvocation {
+						var readmitErr error
+						if activation, readmitErr = a.skillRuntime.readmitPending(activation); readmitErr != nil {
+							return "", readmitErr
+						}
+					}
+					stageUserMessage()
+					waitErr := waitOutStreamOutage(ctx, emit, overflowCompactionFailure(compactErr), resumeAt, &retryState)
+					if waitErr == nil {
+						a.iterations = work.retryStep()
+						continue
+					}
+					// A move or a handoff ends the turn's request as a wait cut short does, below.
+					result.Err = waitErr
+				} else if rateWindowOverflow && ctx.Err() == nil {
 					emit.notice(rateWindowOverflowUncompactedNotice(outgoingTokens, compactErr))
 				}
 			}

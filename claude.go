@@ -478,6 +478,29 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 				forceRebuild = true
 				continue
 			}
+			if failure := compaction.outage; failure != nil {
+				resumeAt, waiting := time.Time{}, false
+				if waits {
+					resumeAt, waiting = outages.next()
+				}
+				if !waiting {
+					emit.notice(compactionFailedNotice(failure, "use /compact to retry"))
+				} else {
+					// The request goes again after the wait: it overflows again, and compacts then.
+					compaction.overflowRetried = false
+					watch := a.watchClaudeWait(requestAccount, requestModel)
+					if !watch.ended() {
+						if waitErr := waitOutOutage(ctx, emit, overflowCompactionFailure(failure), resumeAt, a.outageFlag(), watch.keepWaiting); waitErr != nil {
+							return output.String(), waitErr
+						}
+					}
+					if waitErr := a.goOnAfterClaudeWait(watch, waitHandoff{resumeAt: resumeAt, outage: true}, "PW waited for Claude's API to recover. Continue the existing task.", &userMessage, emit); waitErr != nil {
+						return output.String(), waitErr
+					}
+					forceRebuild = true
+					continue
+				}
+			}
 		}
 		if err != nil || !again {
 			if err != nil && ctx.Err() == nil {

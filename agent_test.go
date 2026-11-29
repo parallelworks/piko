@@ -2114,6 +2114,115 @@ func TestRunTurnCompactsAndRetriesContextLengthErrorWithImage(t *testing.T) {
 	assert.Equal(t, 1, promptCopies)
 }
 
+// A compaction a context overflow needs, which the provider's outage fails, waits the outage out and sends the request
+// again: it overflows again and compacts then, rather than ending the turn on the overflow. A compaction the provider
+// refused, and an unattended turn, end the turn at once.
+func TestRunTurnOverflowCompactionWaitsOutAnOutage(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     int
+		unattended bool
+		waits      bool
+		handoff    bool
+	}{
+		{name: "overloaded", status: http.StatusServiceUnavailable, waits: true},
+		{name: "pw updates during the wait", status: http.StatusServiceUnavailable, waits: true, handoff: true},
+		{name: "refused", status: http.StatusBadRequest},
+		{name: "unattended turn", status: http.StatusServiceUnavailable, unattended: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setTestHome(t)
+			var mu sync.Mutex
+			var turns, summaries int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				mu.Lock()
+				defer mu.Unlock()
+				if strings.Contains(string(body), "Summarize the following conversation") {
+					if summaries++; summaries == 1 {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(tc.status)
+						fmt.Fprint(w, `{"error":{"message":"summary refused"}}`)
+						return
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprint(w, `data: {"type":"response.output_text.delta","output_index":0,"delta":"Earlier work summarized."}`+"\n\n")
+					fmt.Fprint(w, `data: {"type":"response.completed","response":{"id":"resp_summary","status":"completed","usage":{"input_tokens":20,"output_tokens":3,"total_tokens":23}}}`+"\n\n")
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				// The conversation overflows until it is compacted.
+				if turns++; summaries < 2 {
+					fmt.Fprint(w, `data: {"type":"error","error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"Your input exceeds the context window of this model.","param":"input"}}`+"\n\n")
+					return
+				}
+				fmt.Fprint(w, `data: {"type":"response.output_text.delta","output_index":0,"delta":"recovered"}`+"\n\n")
+				fmt.Fprint(w, `data: {"type":"response.completed","response":{"id":"resp_done","status":"completed","usage":{"input_tokens":30,"output_tokens":1,"total_tokens":31}}}`+"\n\n")
+			}))
+			defer srv.Close()
+
+			var notices strings.Builder
+			sessionID := NewSessionId()
+			agent := NewAgent(AgentConfig{
+				Client:       parallelworks.NewClient(srv.URL),
+				Model:        "me:test/model",
+				DisableTools: true,
+				MaxTurns:     1,
+				OnNotice:     func(s string) { notices.WriteString(s) },
+				SessionId:    sessionID,
+			})
+			suppressAutoName(agent)
+			supportsResponses := true
+			agent.SetModelCatalog([]parallelworks.ModelEntry{{
+				ID: "me:test/model", SupportsResponses: &supportsResponses, ToolCallingMode: "native",
+			}})
+			agent.SetMessages([]parallelworks.ChatMessage{
+				{Role: "system", Content: "system"},
+				{Role: "user", Content: "old question 1"},
+				{Role: "assistant", Content: "old answer 1"},
+				{Role: "user", Content: "old question 2"},
+				{Role: "assistant", Content: "old answer 2"},
+				{Role: "user", Content: "recent question"},
+				{Role: "assistant", Content: "recent answer"},
+			}, nil)
+			waits := stubOutageWait(t, func(_ int, keepWaiting func() bool) {
+				if tc.handoff {
+					require.True(t, agent.outageWaiting.Load(), "the daemon cannot tell the turn waits out an outage")
+					agent.limitWaitHandoff.Store(true)
+					require.False(t, keepWaiting(), "the handoff did not end the wait")
+				}
+			})
+
+			content, err := agent.RunTurn(withUnattendedTurn(t.Context(), tc.unattended), "keep working marker")
+			if tc.handoff {
+				handoff, ok := errors.AsType[*waitHandoff](err)
+				require.True(t, ok, "the turn ended with %v, want a handoff", err)
+				require.True(t, handoff.outage, "the wait was handed over as a usage limit")
+				require.Equal(t, 1, turns)
+				_, saved, _, loadErr := LoadSession(sessionID)
+				require.NoError(t, loadErr)
+				require.Equal(t, 1, promptCountIn(saved, "keep working marker"), "the handoff did not save the prompt for the next daemon")
+				return
+			}
+			if !tc.waits {
+				require.Error(t, err)
+				require.Empty(t, *waits)
+				require.Equal(t, 1, turns)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "recovered", content)
+			require.Len(t, *waits, 1)
+			assert.Equal(t, 3, turns, "want the overflow, the request again after the wait, then the compacted one")
+			assert.Equal(t, 2, summaries)
+			assert.Contains(t, notices.String(), "The conversation is too long to send, and compacting it failed (compaction failed: summary refused).\nTrying again in about 1m. Stop the turn to cancel.")
+			_, saved, _, err := LoadSession(sessionID)
+			require.NoError(t, err)
+			assert.Equal(t, 1, promptCountIn(saved, "keep working marker"), "the prompt was lost or repeated")
+		})
+	}
+}
+
 func TestRunTurnCompactsRequestTheProviderKeepsRateLimiting(t *testing.T) {
 	setTestHome(t)
 	oldWait := waitForStreamRetry
