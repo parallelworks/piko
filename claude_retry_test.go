@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/require"
@@ -396,6 +398,60 @@ func TestNativeClaudeOutageWait(t *testing.T) {
 			require.Contains(t, strings.Join(notices, ""), "Claude request failed (HTTP 529), and Claude Code stopped retrying.")
 		})
 	}
+}
+
+// Through the installed Claude Code, a review Claude's overload fails refuses the call, the exchange ends after that
+// batch, and the turn waits before the next one, where the model asks for the call again and it runs once reviewed.
+func TestNativeClaudeReviewerOutageIsWaitedOutBetweenExchanges(t *testing.T) {
+	var turns, reviews atomic.Int32
+	var ws atomic.Pointer[string]
+	ran := func() bool {
+		dir := ws.Load()
+		if dir == nil {
+			return false
+		}
+		_, err := os.Stat(filepath.Join(*dir, "actions"))
+		return err == nil
+	}
+	a := nativeClaudeAgent(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/messages" {
+			_, _ = fmt.Fprint(w, `{"input_tokens":10}`)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "automatic approval reviewer for pw code") {
+			// The reviewer retries a failed request once, so two failures fail one review.
+			if n := reviews.Add(1); n <= 2 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(529)
+				_, _ = fmt.Fprint(w, `{"type":"error","error":{"type":"overloaded_error","message":"synthetic overload"}}`)
+				return
+			}
+			writeClaudeModelResponse(t, w, map[string]any{"type": "text", "text": `{"outcome":"allow"}`}, "end_turn", 100+reviews.Load(), nil)
+			return
+		}
+		n := turns.Add(1)
+		if !ran() {
+			writeClaudeModelResponse(t, w, map[string]any{"type": "tool_use", "id": fmt.Sprintf("held_action_%d", n), "name": "mcp__pw__Bash", "input": map[string]any{"command": "printf x >> actions"}}, "tool_use", n, nil)
+			return
+		}
+		writeClaudeModelResponse(t, w, map[string]any{"type": "text", "text": "done"}, "end_turn", n, nil)
+	}, func(cfg *AgentConfig) { cfg.Mode = permissions.ModeAuto })
+	ws.Store(&a.workspace)
+	waits := stubOutageWait(t, func(int, func() bool) {
+		require.EqualValues(t, 1, turns.Load(), "Claude Code sent another request before the turn waited")
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+
+	reply, err := a.RunTurn(ctx, "append x to actions")
+	require.NoError(t, err)
+	require.Equal(t, "done", reply)
+	require.Len(t, *waits, 1, "the turn did not wait out the reviewer's overload")
+	require.EqualValues(t, 3, reviews.Load())
+	data, err := os.ReadFile(filepath.Join(a.workspace, "actions"))
+	require.NoError(t, err, "the call did not run once the model asked again and a review got through")
+	require.Equal(t, "x", string(data))
 }
 
 func TestNativeClaudeNamingRetriesOnlyConnections(t *testing.T) {

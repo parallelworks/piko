@@ -130,6 +130,11 @@ type Agent struct {
 	handedOffWait atomic.Pointer[waitHandoff]
 	// outageWaiting is set while the main turn waits out an outage, which, like a usage-limit wait, applies held settings at once and can move to the next daemon.
 	outageWaiting atomic.Bool
+	// reviewOutage is an approval review the model's outage failed in the running turn, waited out before its next
+	// request; reviewOutages spaces those waits out.
+	reviewOutageMu sync.Mutex
+	reviewOutage   *reviewOutage
+	reviewOutages  outageWait
 	// onTurnEnd, which the daemon installs on the main conversation, records the line a turn ends with.
 	onTurnEnd func(end AgentStreamEvent) *serverapi.TurnEnd
 	// onPullRequest, which the daemon installs on the main conversation, hears which session linked a pull request.
@@ -1658,10 +1663,11 @@ type streamRetryState struct {
 	moved func() bool
 	// handedOff, polled through a usage-limit or outage wait, ends it with a waitHandoff.
 	handedOff func() bool
-	// resumeAt resumes a usage-limit wait, or an outage wait when resumeOutage is set, that the turn took over from
-	// another daemon before the first request.
-	resumeAt     time.Time
-	resumeOutage bool
+	// resumeAt resumes a usage-limit wait, or an outage wait when resumeOutage is set, before the first request: one the
+	// turn took over from another daemon, or one an approval review left it. resumeFailure, when set, says why.
+	resumeAt      time.Time
+	resumeOutage  bool
+	resumeFailure string
 	// outage spaces out the tries once the retries run out on an outage.
 	outage outageWait
 	// waitingOut, when set, marks the main turn as waiting out an outage.
@@ -1890,7 +1896,7 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 		retryState.resumeAt = time.Time{}
 		var err error
 		if retryState.resumeOutage {
-			err = waitOutStreamOutage(ctx, emit, "", resumeAt, retryState)
+			err = waitOutStreamOutage(ctx, emit, retryState.resumeFailure, resumeAt, retryState)
 		} else {
 			err = waitOutStreamLimit(ctx, emit, nil, resumeAt, retryState)
 		}
@@ -2314,6 +2320,9 @@ const switchedModelReminder = "PW switched models while the turn waited. Continu
 // can show the message as typed.
 func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
 	ctx, _ = a.withTurnWork(ctx)
+	// A review an outage failed in an earlier turn has nothing left to wait for, and the next outage's waits start afresh.
+	a.takeReviewOutage()
+	a.resetReviewOutages()
 	defer a.clearSkillEffort()
 	// Here rather than with the checkpoint's start, so a turn handed to the other runtime keeps recording into it.
 	if a.depth == 0 {
@@ -2475,6 +2484,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 
 	limitNoticeSent := false
 	resumedWait := resumedLimitWait(ctx)
+	resumeFailure := ""
 	emptyNudgeSent := false
 	for {
 		if reason := a.stopAtTokenBudget(work, emit); reason != "" {
@@ -2512,12 +2522,12 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 		requestModel := a.Model()
 		recorder := a.usageRecorder(ctx, "conversation")
 		outgoingTokens := estimateMessagesTokens(outgoing)
-		retryState := streamRetryState{limit: a.maxRetries, unattended: unattendedTurn(ctx), resumeAt: resumedWait.resumeAt, resumeOutage: resumedWait.outage, waitingOut: a.outageFlag(), onResult: func(result StreamResult) {
+		retryState := streamRetryState{limit: a.maxRetries, unattended: unattendedTurn(ctx), resumeAt: resumedWait.resumeAt, resumeOutage: resumedWait.outage, resumeFailure: resumeFailure, waitingOut: a.outageFlag(), onResult: func(result StreamResult) {
 			recorder.record(requestModel, result, outgoing, toolDefs)
 		}, oversized: func() bool {
 			return !contextLimitRetried && a.outgrewAcceptedRequests(requestModel, outgoingTokens)
 		}}
-		resumedWait = waitHandoff{}
+		resumedWait, resumeFailure = waitHandoff{}, ""
 		if a.parentRoot == nil {
 			retryState.moved = func() bool {
 				a.applyHeldAtUsageLimit()
@@ -2676,9 +2686,9 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 				if msg := ApiErrorMessage(result.Err); msg != "" {
 					// The connection, not the request, is broken; /model is the way out.
 					if ctx.Err() == nil && isConnectionProblem(result.Err) {
-						return "", errors.New(msg + ". Fix the connection, or pick another model with `/model`")
+						return "", &providerMessageError{msg: msg + ". Fix the connection, or pick another model with `/model`", err: result.Err}
 					}
-					return "", errors.New(msg)
+					return "", &providerMessageError{msg: msg, err: result.Err}
 				}
 				if signInErr, ok := errors.AsType[*auth.SignInError](result.Err); ok {
 					return "", signInErr.Err
@@ -2778,6 +2788,11 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 		}
 		if reminder := a.todoReminder(); reminder != "" {
 			a.appendMessage(todoReminderMessage(reminder))
+		}
+		// A review the model's outage failed waits it out before the next request, where the model asks for the call
+		// again: between requests, so a model picked meanwhile takes over and a pw update moves the wait.
+		if pending := a.takeReviewOutage(); pending != nil {
+			resumedWait, resumeFailure = waitHandoff{resumeAt: pending.resumeAt, outage: true}, reviewOutageFailure(pending.err)
 		}
 	}
 }

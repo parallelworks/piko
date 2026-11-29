@@ -229,15 +229,15 @@ func estimateTextTokens(text string) int64 {
 	return (ascii+3)/4 + nonASCII
 }
 
-// compactionError names a failed summarization request by the provider's message, keeping the failure underneath for a
-// caller deciding whether to try again.
-type compactionError struct {
+// providerMessageError names a failed request by the provider's message, keeping the failure underneath for a caller
+// deciding whether to try again.
+type providerMessageError struct {
 	msg string
 	err error
 }
 
-func (e *compactionError) Error() string { return e.msg }
-func (e *compactionError) Unwrap() error { return e.err }
+func (e *providerMessageError) Error() string { return e.msg }
+func (e *providerMessageError) Unwrap() error { return e.err }
 
 // CompactMessages asks the LLM to summarize old messages, keeping recent ones.
 // An optional focus (e.g. /compact args or a PreCompact hook's instructions)
@@ -321,7 +321,7 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 	}
 	if result.Err != nil {
 		if msg := ApiErrorMessage(result.Err); msg != "" {
-			return messages, "", nil, result.Usage, &compactionError{msg: "compaction failed: " + msg, err: result.Err}
+			return messages, "", nil, result.Usage, &providerMessageError{msg: "compaction failed: " + msg, err: result.Err}
 		}
 		return messages, "", nil, result.Usage, fmt.Errorf("compaction stream error: %w", result.Err)
 	}

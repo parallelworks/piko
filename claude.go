@@ -446,13 +446,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 				failure = claudeRequestFailure(failed.status) + ", and Claude Code stopped retrying"
 			}
 			if waiting {
-				watch := a.watchClaudeWait(requestAccount, requestModel)
-				if !watch.ended() {
-					if waitErr := waitOutOutage(ctx, emit, failure, resumeAt, a.outageFlag(), watch.keepWaiting); waitErr != nil {
-						return output.String(), waitErr
-					}
-				}
-				if waitErr := a.goOnAfterClaudeWait(watch, waitHandoff{resumeAt: resumeAt, outage: true}, "PW waited for Claude's API to recover. Continue the existing task.", &userMessage, emit); waitErr != nil {
+				if waitErr := a.waitOutClaudeOutage(ctx, emit, requestAccount, requestModel, failure, resumeAt, "PW waited for Claude's API to recover. Continue the existing task.", &userMessage); waitErr != nil {
 					return output.String(), waitErr
 				}
 				forceRebuild = true
@@ -494,6 +488,14 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 				a.fireStopFailure(err)
 			}
 			return output.String(), err
+		}
+		// A review the model's outage failed is waited out before the next exchange, where the model asks for the call again.
+		if pending := a.takeReviewOutage(); pending != nil {
+			if waitErr := a.waitOutClaudeOutage(ctx, emit, requestAccount, requestModel, reviewOutageFailure(pending.err), pending.resumeAt, "PW waited for the approval reviewer's model to recover. Make the call it couldn't review again.", &userMessage); waitErr != nil {
+				return output.String(), waitErr
+			}
+			forceRebuild = true
+			continue
 		}
 		if !a.promptDropped {
 			userMessage = nil
@@ -599,6 +601,17 @@ func (a *Agent) goOnAfterClaudeWait(w *claudeWaitWatch, handoff waitHandoff, wai
 		*userMessage = nil
 	}
 	return nil
+}
+
+// waitOutClaudeOutage sits out an outage until resumeAt, then carries the turn on as goOnAfterClaudeWait does.
+func (a *Agent) waitOutClaudeOutage(ctx context.Context, emit turnEmitter, account, model, failure string, resumeAt time.Time, waited string, userMessage **parallelworks.ChatMessage) error {
+	watch := a.watchClaudeWait(account, model)
+	if !watch.ended() {
+		if err := waitOutOutage(ctx, emit, failure, resumeAt, a.outageFlag(), watch.keepWaiting); err != nil {
+			return err
+		}
+	}
+	return a.goOnAfterClaudeWait(watch, waitHandoff{resumeAt: resumeAt, outage: true}, waited, userMessage, emit)
 }
 
 // keepClaudePrompt adds a prompt Claude refused unread to the conversation, so the turn that takes over, or the next one, answers it.
@@ -1053,6 +1066,10 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 				if !stop && !reminded {
 					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(claudeTaskBatchReminder)})
 				}
+			}
+			// A review the model's outage failed is waited out between exchanges, so this one ends after the batch.
+			if a.pendingReviewOutage() != nil {
+				again, contextChanged = !stop, true
 			}
 			defer func() { batches[key] = claudecode.Decision{Stop: stop || again} }()
 		} else {
