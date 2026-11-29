@@ -1620,8 +1620,10 @@ const (
 	maxStreamRetries    = 10
 	maxStreamRetryDelay = 30 * time.Second
 	// A provider asking for a longer wait has run out of a budget that resets
-	// on its own schedule, such as a daily credit allowance. The turn sleeps
-	// until then, apart from the retry budget, and gives up past a day.
+	// on its own schedule, such as a daily credit allowance or a subscription's
+	// weekly window. The turn sleeps until then however far off it is, apart
+	// from the retry budget, since switching models during the wait continues it.
+	// A wait no switch can take over, a subagent's or a goal check's, gives up past a day.
 	maxProviderRetryAfter = 2 * time.Minute
 	maxUsageLimitWait     = 25 * time.Hour
 	maxUsageLimitWaits    = 3
@@ -1762,7 +1764,8 @@ var waitForUsageLimit = sleepUntil
 // waitsOutUsageLimit reports whether a provider's requested wait is a usage
 // limit, longer than any retry waits, that this retry state sleeps through.
 func waitsOutUsageLimit(wait time.Duration, state *streamRetryState) bool {
-	return wait > maxProviderRetryAfter && wait <= maxUsageLimitWait && state.limit == 0 && !state.unattended && state.limitWaits < maxUsageLimitWaits
+	return wait > maxProviderRetryAfter && (state.moved != nil || wait <= maxUsageLimitWait) &&
+		state.limit == 0 && !state.unattended && state.limitWaits < maxUsageLimitWaits
 }
 
 // refusedAtUsageLimit reports a request refused because its usage window is spent, which nothing in the prompt causes.

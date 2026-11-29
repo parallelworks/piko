@@ -23,7 +23,8 @@ import (
 const limitedModel = "me:codex/limited"
 
 // usageLimitSwitchAgent runs on limitedModel against a gateway that answers it
-// with a spent Codex usage limit and any other platform model with a reply.
+// with a Codex weekly limit more than a day from resetting and any other
+// platform model with a reply.
 func usageLimitSwitchAgent(t *testing.T, model string) (*Agent, func() []string) {
 	t.Helper()
 	setTestHome(t)
@@ -51,7 +52,7 @@ func usageLimitSwitchAgent(t *testing.T, model string) (*Agent, func() []string)
 		if body.Model == limitedModel {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = w.Write(codexUsageLimit.Body)
+			_, _ = w.Write(codexUsageLimitResetsIn(104037).Body)
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")

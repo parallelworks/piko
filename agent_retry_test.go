@@ -415,10 +415,14 @@ func TestProviderRetryAfter(t *testing.T) {
 	}
 }
 
-var codexUsageLimit = &parallelworks.APIError{
-	StatusCode: http.StatusTooManyRequests,
-	Status:     "429 Too Many Requests",
-	Body:       []byte(`{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"pro","resets_at":1794015893,"eligible_promo":null,"limit_window_minutes":10080,"resets_in_seconds":10013}}`),
+var codexUsageLimit = codexUsageLimitResetsIn(10013)
+
+func codexUsageLimitResetsIn(seconds int) *parallelworks.APIError {
+	return &parallelworks.APIError{
+		StatusCode: http.StatusTooManyRequests,
+		Status:     "429 Too Many Requests",
+		Body:       fmt.Appendf(nil, `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached","plan_type":"pro","resets_at":1794015893,"eligible_promo":null,"limit_window_minutes":10080,"resets_in_seconds":%d}}`, seconds),
+	}
 }
 
 func TestStreamFailureDetail(t *testing.T) {
@@ -444,35 +448,47 @@ func TestStreamFailureDetail(t *testing.T) {
 }
 
 func TestCollectStreamWithRetryWaitsOutACodexUsageLimit(t *testing.T) {
-	withoutRetryDelay(t)
-	waits := stubUsageLimitWait(t)
+	for _, tt := range []struct {
+		name     string
+		resetsIn int
+		about    string
+	}{
+		{name: "resets within hours", resetsIn: 10013, about: "2h47m"},
+		{name: "weekly window resets more than a day later", resetsIn: 104037, about: "1d5h"},
+		{name: "weekly window resets days later", resetsIn: 6*24*3600 + 7200, about: "6d2h"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			withoutRetryDelay(t)
+			waits := stubUsageLimitWait(t)
 
-	attempts := 0
-	var warnings, notices []string
-	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
-		attempts++
-		ch := make(chan streamEvent, 2)
-		if attempts == 1 {
-			ch <- streamEvent{Err: codexUsageLimit}
-		} else {
-			ch <- streamEvent{Content: "done"}
-			ch <- streamEvent{Done: true}
-		}
-		close(ch)
-		return ch
-	}, turnEmitter{
-		onWarning: func(s string) { warnings = append(warnings, s) },
-		onNotice:  func(s string) { notices = append(notices, s) },
-	}, &streamRetryState{})
+			attempts := 0
+			var warnings, notices []string
+			result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+				attempts++
+				ch := make(chan streamEvent, 2)
+				if attempts == 1 {
+					ch <- streamEvent{Err: codexUsageLimitResetsIn(tt.resetsIn)}
+				} else {
+					ch <- streamEvent{Content: "done"}
+					ch <- streamEvent{Done: true}
+				}
+				close(ch)
+				return ch
+			}, turnEmitter{
+				onWarning: func(s string) { warnings = append(warnings, s) },
+				onNotice:  func(s string) { notices = append(notices, s) },
+			}, &streamRetryState{moved: func() bool { return false }})
 
-	require.NoError(t, result.Err)
-	assert.Equal(t, 2, attempts)
-	assert.Empty(t, notices, "a usage limit is waited out, not retried")
-	require.Len(t, waits.at, 1)
-	assert.WithinDuration(t, time.Now().Add(10013*time.Second), waits.at[0], time.Minute)
-	require.Len(t, warnings, 1)
-	assert.True(t, strings.HasPrefix(warnings[0], "\nThe usage limit has been reached.\nResuming at "), warnings[0])
-	assert.Contains(t, warnings[0], "(in about 2h47m)")
+			require.NoError(t, result.Err)
+			assert.Equal(t, 2, attempts)
+			assert.Empty(t, notices, "a usage limit is waited out, not retried")
+			require.Len(t, waits.at, 1)
+			assert.WithinDuration(t, time.Now().Add(time.Duration(tt.resetsIn)*time.Second), waits.at[0], time.Minute)
+			require.Len(t, warnings, 1)
+			assert.True(t, strings.HasPrefix(warnings[0], "\nThe usage limit has been reached.\nResuming at "), warnings[0])
+			assert.Contains(t, warnings[0], "(in about "+tt.about+")")
+		})
+	}
 }
 
 type usageLimitWaits struct {
@@ -556,7 +572,7 @@ func TestCollectStreamWithRetryStopsAtAUsageLimitItCannotWaitOut(t *testing.T) {
 		err   error
 		state streamRetryState
 	}{
-		{name: "longer than a day", err: rateLimited(48 * 3600)},
+		{name: "longer than a day with no model switch to take the wait over", err: codexUsageLimitResetsIn(104037)},
 		{name: "caller caps its retries", err: rateLimited(3600), state: streamRetryState{limit: 1}},
 		{name: "waited out too often", err: rateLimited(3600), state: streamRetryState{limitWaits: maxUsageLimitWaits}},
 		{name: "unattended turn", err: rateLimited(3600), state: streamRetryState{unattended: true}},
