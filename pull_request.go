@@ -8,6 +8,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // openedPullRequests are the URLs successful Bash `gh pr create`, `glab mr create` or pushes with GitLab's merge_request.create option printed, nil for any other call.
@@ -35,8 +36,14 @@ func openedPullRequests(tool string, rawArgs json.RawMessage, output string) []s
 		left[forge]++
 	}
 	lines := slices.Collect(strings.Lines(stdout))
+	labeled, captured := labeledGitHubCreates(args.Command, lines, left[serverapi.ForgeGitHub])
+	left[serverapi.ForgeGitHub] -= captured
 	var urls []string
 	for i, line := range slices.Backward(lines) {
+		if url := labeled[i]; url != "" {
+			urls = append(urls, url)
+			continue
+		}
 		line = strings.TrimSpace(line)
 		if ref, ok := serverapi.ParsePullRequestURL(line); ok && left[ref.Forge] > 0 {
 			left[ref.Forge]--
@@ -53,6 +60,119 @@ func openedPullRequests(tool string, rawArgs json.RawMessage, output string) []s
 		}
 	}
 	return urls
+}
+
+// A captured gh create does not print a bare URL. Only accept its label from an adjacent `echo "label $var"` of that same variable.
+func labeledGitHubCreates(command string, lines []string, creates int) (linked map[int]string, captured int) {
+	if creates == 0 || !strings.Contains(command, "$(") || !strings.Contains(command, "echo") {
+		return nil, 0
+	}
+	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	if err != nil {
+		return nil, 0
+	}
+	labels := make(map[string]int)
+	pair := func(create, echo *syntax.Stmt) {
+		if label, variable := echoedLabel(echo); variable != "" && capturesGitHubCreate(create, variable) {
+			labels[label]++
+			captured++
+		}
+	}
+	for i := 1; i < len(file.Stmts); i++ {
+		pair(file.Stmts[i-1], file.Stmts[i])
+	}
+	// A failed create skips an echo chained to it with &&, which only fails the call in its last statement.
+	if len(file.Stmts) > 0 {
+		steps := andSteps(file.Stmts[len(file.Stmts)-1])
+		for i := 1; i < len(steps); i++ {
+			pair(steps[i-1], steps[i])
+		}
+	}
+	if captured == 0 {
+		return nil, 0
+	}
+	linked = make(map[int]string)
+	seen := make(map[string]int)
+	for i, line := range lines {
+		label, url, ok := strings.CutLast(strings.TrimRight(line, "\r\n"), " ")
+		if !ok || labels[label] != 1 {
+			continue
+		}
+		// Even an empty echo counts: a later log line with the same label is not evidence of what was created.
+		if earlier, exists := seen[label]; exists {
+			delete(linked, earlier)
+			continue
+		}
+		seen[label] = i
+		if ref, ok := serverapi.ParsePullRequestURL(url); ok && ref.Forge == serverapi.ForgeGitHub {
+			linked[i] = url
+		}
+	}
+	return linked, captured
+}
+
+func andSteps(stmt *syntax.Stmt) []*syntax.Stmt {
+	if and, ok := stmt.Cmd.(*syntax.BinaryCmd); ok && and.Op == syntax.AndStmt && !stmt.Background && !stmt.Negated && !stmt.Coprocess && len(stmt.Redirs) == 0 {
+		return append(andSteps(and.X), andSteps(and.Y)...)
+	}
+	return []*syntax.Stmt{stmt}
+}
+
+func plainPullRequestCall(stmt *syntax.Stmt) *syntax.CallExpr {
+	if stmt.Background || stmt.Negated || stmt.Coprocess || len(stmt.Redirs) != 0 {
+		return nil
+	}
+	call, _ := stmt.Cmd.(*syntax.CallExpr)
+	return call
+}
+
+func echoedLabel(stmt *syntax.Stmt) (label, variable string) {
+	call := plainPullRequestCall(stmt)
+	if call == nil || len(call.Args) != 2 || call.Args[0].Lit() != "echo" || len(call.Assigns) != 0 || len(call.Args[1].Parts) != 1 {
+		return "", ""
+	}
+	quoted, ok := call.Args[1].Parts[0].(*syntax.DblQuoted)
+	if !ok || len(quoted.Parts) != 2 {
+		return "", ""
+	}
+	prefix, ok := quoted.Parts[0].(*syntax.Lit)
+	param := wholeParam(&syntax.Word{Parts: quoted.Parts[1:]})
+	if !ok || param == nil {
+		return "", ""
+	}
+	label, ok = strings.CutSuffix(prefix.Value, " ")
+	if !ok || strings.TrimSpace(label) == "" || strings.ContainsAny(label, "\r\n\\") || strings.HasPrefix(label, "-") {
+		return "", ""
+	}
+	return label, param.Param.Value
+}
+
+func capturesGitHubCreate(stmt *syntax.Stmt, variable string) bool {
+	call := plainPullRequestCall(stmt)
+	if call == nil || len(call.Args) != 0 || len(call.Assigns) != 1 {
+		return false
+	}
+	a := call.Assigns[0]
+	if a.Name == nil || a.Name.Value != variable || a.Append || a.Index != nil || a.Value == nil || len(a.Value.Parts) != 1 {
+		return false
+	}
+	part := a.Value.Parts[0]
+	if quoted, ok := part.(*syntax.DblQuoted); ok && len(quoted.Parts) == 1 {
+		part = quoted.Parts[0]
+	}
+	sub, ok := part.(*syntax.CmdSubst)
+	if !ok || len(sub.Stmts) != 1 {
+		return false
+	}
+	create := plainPullRequestCall(sub.Stmts[0])
+	if create == nil || len(create.Args) < 3 || filepath.Base(create.Args[0].Lit()) != "gh" {
+		return false
+	}
+	var args []string
+	for _, arg := range create.Args[1:] {
+		args = append(args, arg.Lit())
+	}
+	return namesCreate(args, "pr")
 }
 
 // pushedMergeRequest is the merge request GitLab names for a pushed branch: the one the create option opened, or the one the branch had. git relays the server's lines after "remote:", on stderr.

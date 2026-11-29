@@ -33,6 +33,21 @@ func TestOpenedPullRequests(t *testing.T) {
 		{"repo flag before pr", "Bash", "gh -R parallelworks/core pr create --fill", url, url},
 		{"compound command takes the last URL", "Bash", "gh pr view 1 --json url -q .url && gh pr create", "https://github.com/parallelworks/core/pull/1\n" + url, url},
 		{"two creates", "Bash", "gh pr create --head a 2>&1 | tail -1\ngh pr create --head b 2>&1 | tail -1", url + "\n" + next + "\n", url + "\n" + next},
+		{"captured create followed by a direct create", "Bash", `pr=$(gh pr create); echo "first ${pr}"; gh pr create`, url + "\nfirst " + next + "\n" + url, next + "\n" + url},
+		{"captured create printed with a different variable", "Bash", `pr=$(gh pr create); echo "first $other"`, "first " + url, ""},
+		{"captured create fails but echo succeeds", "Bash", `gh pr view --json url -q .url; pr=$(gh pr create); echo "first $pr"`, next + "\nfirst \nSTDERR:\na pull request already exists:\n" + url, ""},
+		{"ambiguous output label", "Bash", `pr=$(gh pr create); echo "first $pr"; cat notes`, "first " + url + "\nfirst " + next, ""},
+		{"two creates reuse a label", "Bash", `a=$(gh pr create); echo "new $a"; b=$(gh pr create); echo "new $b"`, "new " + url + "\nnew " + next, ""},
+		{"quoted command substitution", "Bash", `pr="$(gh pr create --fill)"; echo "review $pr"`, "review " + url, url},
+		{"label from a reassigned variable", "Bash", `pr=$(gh pr create); pr=other; echo "first $pr"`, "first " + next, ""},
+		{"transformed create variable", "Bash", `pr=$(gh pr create); echo "first ${pr:-other}"`, "first " + next, ""},
+		{"URL from a different forge under the label", "Bash", `pr=$(gh pr create); echo "first $pr"`, "first " + mr, ""},
+		{"unrelated labeled URL after a direct create", "Bash", `gh pr create; cat notes`, url + "\nfirst " + next, url},
+		{"failed labeled create folded into stdout", "Bash", `pr=$(gh pr create 2>&1); echo "first $pr"`, "first a pull request already exists:\n" + url, ""},
+		{"empty echo before a labeled log line", "Bash", `pr=$(gh pr create); echo "first $pr"; cat log`, "first \nfirst " + next, ""},
+		{"label of several words", "Bash", `pr=$(gh pr create --fill); echo "Opened PR: $pr"`, "Opened PR: " + url, url},
+		{"echo chained to its create", "Bash", `cd repo && pr=$(gh pr create --fill) && echo "review $pr"`, "review " + url, url},
+		{"echo chained to a create before another statement", "Bash", `pr=$(gh pr create) && echo "first $pr"; cat notes`, "first " + next, ""},
 		{"two creates after another step's URL", "Bash", "gh pr view 1 --json url -q .url && gh pr create --head a && gh pr create --head b", "https://github.com/parallelworks/core/pull/1\n" + url + "\n" + next, url + "\n" + next},
 		{"creates on both forges", "Bash", "glab mr create --fill --yes; gh pr view 1 --json url -q .url; gh pr create --fill", mr + "\nhttps://github.com/parallelworks/core/pull/1\n" + url, mr + "\n" + url},
 		{"failed create", "Bash", "gh pr view 1 --json url -q .url; gh pr create", "https://github.com/parallelworks/core/pull/1\nSTDERR:\nGraphQL: something went wrong\nExit code: 1", ""},
@@ -153,8 +168,19 @@ func TestBashLinksOnlyThePullRequestACreateOpened(t *testing.T) {
 	}
 	both := []string{"https://github.com/parallelworks/core/pull/23377", "https://github.com/parallelworks/core/pull/23378"}
 	twice := `n=6; gh() { n=$((n+1)); echo https://github.com/parallelworks/core/pull/2337$n; }; `
-	if got := bash(twice + "gh pr create --head a; gh pr create --head b"); !slices.Equal(got, append([]string{created, second, merge, pushedMR}, both...)) {
+	previous := append([]string{created, second, merge, pushedMR}, both...)
+	if got := bash(twice + "gh pr create --head a; gh pr create --head b"); !slices.Equal(got, previous) {
 		t.Fatalf("one command's two creates linked %q, want it to add %q", got, both)
+	}
+	batch := `set -e
+	gh() { echo "https://github.com/parallelworks/core/pull/$4"; }
+	goal=$(gh pr create --head 24355); echo "goal $goal"
+	review=$(gh pr create --head 24356); echo "review $review"
+	comp=$(gh pr create --head 24357); echo "compaction $comp"
+	printf '%s\n' "${goal##*/}" "${review##*/}" "${comp##*/}"`
+	want := append(previous, "https://github.com/parallelworks/core/pull/24355", "https://github.com/parallelworks/core/pull/24356", "https://github.com/parallelworks/core/pull/24357")
+	if got := bash(batch); !slices.Equal(got, want) {
+		t.Fatalf("labeled creates linked %q, want %q", got, want)
 	}
 }
 
