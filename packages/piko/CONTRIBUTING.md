@@ -23,6 +23,16 @@ an import of the web's API client, which pw code reads through `pwCode`; a
 hook that is the web's own stays with the reason on the line above it:
 `// biome-ignore lint/plugin/pw-code-host: web-only: <why>`.
 
+A flow is pw code's too: calling the API, checking what is sent first, and
+what follows the answer, such as starting a sandbox or removing one of its
+sources. It lives here, and the host passes in what is its own: navigation,
+its confirm dialog and its toasts, as `useSessionActions` and
+`useSandboxActions` take them. Lint refuses a call to one of `pwCode`'s
+requests in the host, and a plain function there handed pw code's
+translator, since that function decides what pw code says. A web-only reason
+covers the one line under it, so a hook that navigates still can't hold the
+checks and the request beside the navigation.
+
 Code moves here only when it runs the same in every host:
 
 - The host owns its API client and its sockets. Requests go through the

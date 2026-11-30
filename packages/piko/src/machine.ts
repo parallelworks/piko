@@ -54,6 +54,8 @@ export interface PwCodeSandbox {
   sessionId?: string | undefined
   /** When a stopped sandbox is deleted, unless it starts again first. */
   deleteAt?: string | undefined
+  /** What's in its work directory's folders. */
+  sources?: Schemas['AgentSandboxSource'][] | null | undefined
 }
 
 /** A computer's daemon connected itself; every other machine is a resource
