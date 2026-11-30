@@ -114,6 +114,12 @@ func reviewAction(tool string, args json.RawMessage) string {
 	if permissions.CapabilityFor(tool) == permissions.CapBash || tool == "Monitor" {
 		return target.Command
 	}
+	if tool == "NotebookEdit" {
+		if target.NotebookPath == "" {
+			return tool
+		}
+		return tool + " " + target.NotebookPath
+	}
 	for _, path := range []string{target.FilePath, target.NotebookPath, target.Path} {
 		if path != "" {
 			return tool + " " + path

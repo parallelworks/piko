@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/url"
@@ -54,6 +56,13 @@ func openNotebookFile(ctx context.Context, tool string, rawArgs json.RawMessage,
 		return notebookFile{}, deny, nil
 	}
 	if kind == accessWrite {
+		if arg == "" {
+			withPath, err := pairedNotebookInput(rawArgs, path)
+			if err != nil {
+				return notebookFile{}, "", err
+			}
+			rawArgs = withPath
+		}
 		if deny, err := access.authorizeFileWrite(ctx, tool, rawArgs, workspace, resolved, err); deny != "" || err != nil {
 			return notebookFile{}, deny, err
 		}
@@ -63,6 +72,44 @@ func openNotebookFile(ctx context.Context, tool string, rawArgs json.RawMessage,
 		}
 	}
 	return notebookFile{path: path, local: resolved}, "", nil
+}
+
+// A PreToolUse hook can ask for confirmation before the notebook tool runs.
+func notebookApprovalInput(tool ToolImpl, raw json.RawMessage) json.RawMessage {
+	t, ok := tool.(*NotebookEditTool)
+	if !ok || t.pairing == nil || t.pairing.Path == "" || strings.HasPrefix(t.pairing.Path, workspaceNotebookPrefix) {
+		return raw
+	}
+	args, err := parseNotebookEditArgs(raw)
+	if err != nil || args.NotebookPath != "" {
+		return raw
+	}
+	withPath, err := pairedNotebookInput(raw, t.pairing.Path)
+	if err != nil {
+		return raw
+	}
+	return withPath
+}
+
+// Approval hooks and the reviewer see tool inputs, not the session's notebook pairing.
+func pairedNotebookInput(raw json.RawMessage, path string) (json.RawMessage, error) {
+	args, err := parseArgs[map[string]json.RawMessage](raw)
+	if err != nil {
+		return nil, err
+	}
+	if args == nil {
+		args = make(map[string]json.RawMessage)
+	}
+	for key := range args {
+		if strings.EqualFold(key, "notebook_path") {
+			delete(args, key)
+		}
+	}
+	args["notebook_path"], err = json.Marshal(path)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(args)
 }
 
 func workspaceFileURL(rel string) string {
@@ -327,8 +374,17 @@ func (t *NotebookEditTool) Parameters() map[string]any {
 	}
 }
 
+// Approval re-encodes the arguments, so a field's meaning must not depend on member order.
+func parseNotebookEditArgs(raw json.RawMessage) (notebookEditArgs, error) {
+	var args notebookEditArgs
+	if err := jsonv2.Unmarshal(raw, &args, json.DefaultOptionsV1(), jsontext.AllowDuplicateNames(false)); err != nil {
+		return args, fmt.Errorf("parse arguments: %w", err)
+	}
+	return args, nil
+}
+
 func (t *NotebookEditTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string, error) {
-	args, err := parseArgs[notebookEditArgs](rawArgs)
+	args, err := parseNotebookEditArgs(rawArgs)
 	if err != nil {
 		return "", err
 	}

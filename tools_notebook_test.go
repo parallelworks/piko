@@ -5,15 +5,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/stretchr/testify/require"
 )
 
 const testNotebook = `{
@@ -83,6 +89,112 @@ func TestNotebookEditReplaceInsertDelete(t *testing.T) {
 	}
 }
 
+func TestNotebookEditApprovalNamesTarget(t *testing.T) {
+	_, paired := writeTestNotebook(t)
+	ws := t.TempDir()
+	for _, name := range []string{"omitted", "explicit"} {
+		t.Run(name, func(t *testing.T) {
+			args := map[string]any{"cell_id": "load", "new_source": "1 + 1", "file_path": "notes.txt", "extra": json.Number("9007199254740993")}
+			pairing := paired
+			if name == "explicit" {
+				_, pairing = writeTestNotebook(t)
+				args["notebook_path"] = paired.Path
+			}
+			engine := permissions.NewEngine(permissions.ModeAuto, nil)
+			access := testAccess(engine, nil)
+			var reviews []reviewRequest
+			access.review = &autoReviewer{engine: engine, review: func(_ context.Context, req reviewRequest) reviewVerdict {
+				reviews = append(reviews, req)
+				return reviewVerdict{allowed: true}
+			}}
+			out := runNotebookTool(t, &NotebookEditTool{workspace: ws, access: access, pairing: pairing}, args)
+			require.Contains(t, out, "Replaced cell load in "+paired.Path)
+			require.Len(t, reviews, 1)
+			require.Equal(t, "NotebookEdit", reviews[0].Tool)
+			var got map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(reviews[0].Args, &got))
+			require.Equal(t, "NotebookEdit "+paired.Path, reviewAction(reviews[0].Tool, reviews[0].Args))
+			require.Equal(t, `"load"`, string(got["cell_id"]))
+			require.Equal(t, `"1 + 1"`, string(got["new_source"]))
+			require.Equal(t, "9007199254740993", string(got["extra"]))
+			var rendered struct {
+				Arguments map[string]json.RawMessage `json:"arguments"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(reviewActionJSON(reviews[0])), &rendered))
+			require.Equal(t, got, rendered.Arguments)
+		})
+	}
+}
+
+func TestNotebookEditRejectsAmbiguousArguments(t *testing.T) {
+	dir, paired := writeTestNotebook(t)
+	edit := &NotebookEditTool{workspace: dir, pairing: paired}
+	for _, raw := range []string{
+		`{"cell_id":"load","new_source":"first","new_source":"second"}`,
+		`{"cell_id":"load","new_source":"first","NEW_SOURCE":"second"}`,
+	} {
+		_, err := edit.Execute(t.Context(), json.RawMessage(raw))
+		require.Error(t, err)
+		data, err := os.ReadFile(paired.Path)
+		require.NoError(t, err)
+		if string(data) != testNotebook {
+			t.Fatal("ambiguous arguments changed the notebook bytes")
+		}
+	}
+}
+
+func TestNotebookEditHookApprovalNamesTarget(t *testing.T) {
+	dir, pairing := writeTestNotebook(t)
+	_, other := writeTestNotebook(t)
+	for _, tc := range []struct{ name, initial, wantHookPath string }{
+		{"omitted", "", pairing.Path},
+		{"rewrite switches from explicit to paired", other.Path, other.Path},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hookPath := make(chan string, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var p struct {
+					Input notebookPathArgs `json:"tool_input"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+					t.Error(err)
+				}
+				hookPath <- p.Input.NotebookPath
+				_, _ = io.WriteString(w, `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","updatedInput":{"cell_id":"load","new_source":"1 + 1"}}}`)
+			}))
+			t.Cleanup(srv.Close)
+			cfg, warnings := hooks.ParseConfig([]hooks.Layer{{Source: "test", UserLevel: true, Hooks: map[string][]json.RawMessage{
+				"PreToolUse": {json.RawMessage(fmt.Sprintf(`{"matcher":"NotebookEdit","hooks":[{"type":"http","url":%q}]}`, srv.URL))},
+			}}})
+			require.Empty(t, warnings)
+			var preview string
+			r := NewToolRegistry(ToolRegistryConfig{Workspace: dir, Notebook: pairing, Engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+				ConfirmDangerous: func(_ context.Context, _, command, _ string) ConfirmResult {
+					preview = command
+					return ConfirmResult{DenyMessage: "leave it alone"}
+				},
+			})
+			r.hooks = hooks.NewEngine(t.Context(), cfg, hooks.Deps{Workspace: dir})
+			t.Cleanup(func() { r.hooks.Shutdown(0) })
+			raw, err := json.Marshal(notebookEditArgs{NotebookPath: tc.initial, CellID: "load", NewSource: "draft"})
+			require.NoError(t, err)
+			_, err = r.Execute(t.Context(), parallelworks.ToolCall{Function: parallelworks.FunctionCall{Name: "NotebookEdit", Arguments: string(raw)}})
+			require.NoError(t, err)
+			require.Len(t, hookPath, 1)
+			require.Equal(t, tc.wantHookPath, <-hookPath)
+			var shown notebookEditArgs
+			require.NoError(t, json.Unmarshal([]byte(strings.TrimPrefix(preview, "NotebookEdit ")), &shown))
+			require.Equal(t, pairing.Path, shown.NotebookPath)
+			require.Equal(t, "1 + 1", shown.NewSource)
+			data, err := os.ReadFile(pairing.Path)
+			require.NoError(t, err)
+			if string(data) != testNotebook {
+				t.Fatal("declining the hook's prompt changed the notebook bytes")
+			}
+		})
+	}
+}
+
 func TestNotebookEditConfirmsProtectedPaths(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
@@ -119,15 +231,18 @@ func TestNotebookEditConfirmsProtectedPaths(t *testing.T) {
 			prompts = nil
 			raw, _ := json.Marshal(map[string]any{"notebook_path": path, "cell_id": "load", "new_source": "changed()"})
 			out, err := edit.Execute(t.Context(), raw)
-			data, _ := os.ReadFile(path)
+			data, readErr := os.ReadFile(path)
+			require.NoError(t, readErr)
 			if reason == "" {
 				if err != nil || len(prompts) != 0 || !strings.Contains(string(data), "changed()") {
 					t.Fatalf("out %.80q, err %v, prompts %q; want the edit made unasked", out, err, prompts)
 				}
 				return
 			}
-			if declined(t, err) != "hands off" || len(prompts) != 1 || prompts[0] != reason || strings.Contains(string(data), "changed()") {
-				t.Fatalf("prompts %q, file changed %v; want one declined prompt for %q", prompts, strings.Contains(string(data), "changed()"), reason)
+			require.Equal(t, "hands off", declined(t, err))
+			require.Equal(t, []string{reason}, prompts)
+			if string(data) != testNotebook {
+				t.Fatal("declining the edit changed the notebook bytes")
 			}
 			prompts = nil
 			raw, _ = json.Marshal(map[string]any{"notebook_path": path})
@@ -150,8 +265,10 @@ func TestNotebookEditConfirmsProtectedPaths(t *testing.T) {
 		if out, err := remote.Execute(t.Context(), raw); err != nil || !strings.Contains(out, remoteSettingsRefusal) || len(prompts) != 0 {
 			t.Fatalf("out %.80q, err %v, prompts %q; want a refusal nobody was asked about", out, err, prompts)
 		}
-		if data, _ := os.ReadFile(userNotebook); strings.Contains(string(data), "changed()") {
-			t.Fatal("a web turn changed the user's settings")
+		data, err := os.ReadFile(userNotebook)
+		require.NoError(t, err)
+		if string(data) != testNotebook {
+			t.Fatal("refusing the web edit changed the notebook bytes")
 		}
 	})
 }

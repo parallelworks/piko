@@ -467,7 +467,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 	var hookPermission hooks.PermissionDecision
 	var hookReason string
 	if r.hooks.HasHooks(hooks.PreToolUse) {
-		out, err := r.hooks.Dispatch(ctx, hooks.PreToolUse, hooks.PreToolUseInput(name, useID, args))
+		out, err := r.hooks.Dispatch(ctx, hooks.PreToolUse, hooks.PreToolUseInput(name, useID, notebookApprovalInput(t, args)))
 		if err != nil {
 			preNotices = append(preNotices, "hook error: PreToolUse dispatch failed: "+err.Error())
 		}
@@ -506,8 +506,9 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		// Skip interactive confirmation only; engine denials still stand.
 		ctx = hooks.WithPreApproved(ctx)
 	case hooks.PermissionAsk:
-		if rej := r.askConfirm(ctx, t, name, args, hookReason); rej != nil {
-			return attachNotices(r.rejected(ctx, name, useID, args, rej)), nil
+		approvalArgs := notebookApprovalInput(t, args)
+		if rej := r.askConfirm(ctx, t, name, approvalArgs, hookReason); rej != nil {
+			return attachNotices(r.rejected(ctx, name, useID, approvalArgs, rej)), nil
 		}
 		ctx = hooks.WithPreApproved(ctx)
 	}
