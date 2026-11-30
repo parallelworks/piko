@@ -1,22 +1,31 @@
 package code
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/registrybroker"
 	"github.com/parallelworks/core/cmd/cli/internal/exitstatus"
 	"github.com/parallelworks/core/cmd/cli/internal/templates"
 	"github.com/spf13/cobra"
 )
 
 func newSandboxCmd() *cobra.Command {
+	return newSandboxCmdWithBroker(func(p registrybroker.Policy) sandboxBrokerHandler { return registrybroker.New(p) })
+}
+
+func newSandboxCmdWithBroker(newBroker func(registrybroker.Policy) sandboxBrokerHandler) *cobra.Command {
 	var (
 		writable  []string
 		printOnly bool
+		access    registrybroker.Policy
 	)
 	cmd := &cobra.Command{
 		Use:   "sandbox [flags] -- <command> [args...]",
@@ -36,6 +45,13 @@ func newSandboxCmd() *cobra.Command {
 			Set sandbox.required to refuse anything less than full protection, or
 			sandbox.requireFullForWeb to enforce that on web turns only.
 
+			On macOS, --registry-access and --github-read expose selected public reads
+			through PW_SANDBOX_BROKER_SOCKET for this command only. Use curl's
+			--unix-socket option, or pw code sandbox-npm-ci to install a pinned npm
+			project; these flags don't configure go, npm or gh themselves. They
+			disable host loopback even if sandbox.allowLocalhost is on. Neither flag
+			works with --print or on Linux.
+
 			Auto mode uses this sandbox by default. Set sandbox.enabled to false
 			to opt out, or to true to use it in accept-edits too. On macOS, while
 			the sandbox closes network, loopback and Unix sockets, ordinary builds
@@ -52,13 +68,25 @@ func newSandboxCmd() *cobra.Command {
 			# Let the command write another folder too
 			pw code sandbox --writable ~/scratch -- make build
 
+			# Read public npm metadata through the command's broker (macOS)
+			pw code sandbox --registry-access -- sh -c '/usr/bin/curl -qfsS --noproxy "*" --unix-socket "$PW_SANDBOX_BROKER_SOCKET" http://broker/npm/react'
+
 			# Print the sandboxed command line instead of running it
 			pw code sandbox --print -- ls
 		`),
 		Args:        cobra.MinimumNArgs(1),
 		Annotations: map[string]string{"skipUpdateCheck": "true"},
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (runErr error) {
 			ctx := cmd.Context()
+			brokered := access.Registries || access.GitHub
+			if brokered {
+				if printOnly {
+					return errors.New("--print can't show a broker socket: it exists only for a running command")
+				}
+				var stop context.CancelFunc
+				ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+				defer stop()
+			}
 			method, err := ossandbox.Available(ctx)
 			if err != nil {
 				return err
@@ -80,9 +108,27 @@ func newSandboxCmd() *cobra.Command {
 			if required && !method.Full() {
 				return fmt.Errorf("full sandbox protection is required; %s provides only partial protection", method)
 			}
-			policy, err := shellSandboxPolicy(ctx, dir, writable, s.SandboxLocalhost() && !required)
+			policy, err := shellSandboxPolicy(ctx, dir, writable, !brokered && !required && s.SandboxLocalhost())
 			if err != nil {
 				return err
+			}
+			if brokered {
+				var closeBroker func() error
+				ctx, closeBroker, err = startSandboxBroker(ctx, method, &policy, newBroker(access))
+				if err != nil {
+					return fmt.Errorf("can't start sandbox broker: %w", err)
+				}
+				defer func() {
+					err := closeBroker()
+					switch {
+					case err == nil:
+					case runErr == nil:
+						runErr = err
+					default:
+						// The command's exit status is silent, and joined to it this would be too.
+						fmt.Fprintln(cmd.ErrOrStderr(), err)
+					}
+				}()
 			}
 			// Before Wrap: the git config this writes in pw's state is shown to the command only if it exists then.
 			env := agentShellEnv(ctx, dir, policy.Environ(method), false)
@@ -97,6 +143,10 @@ func newSandboxCmd() *cobra.Command {
 				return nil
 			}
 			run := exec.CommandContext(ctx, sandboxed.Argv[0], sandboxed.Argv[1:]...)
+			if brokered {
+				// A descendant holding the command's output pipe mustn't keep its broker alive.
+				run.WaitDelay = time.Second
+			}
 			run.Dir = dir
 			run.Env = commandEnv(env)
 			run.ExtraFiles = sandboxed.Files
@@ -117,6 +167,10 @@ func newSandboxCmd() *cobra.Command {
 			return nil
 		},
 	}
+	// A child program's flags must not grant it broker access, even without --.
+	cmd.Flags().SetInterspersed(false)
+	cmd.Flags().BoolVar(&access.Registries, "registry-access", false, "Allow public Go and npm registry reads through a command-scoped Unix socket (macOS only)")
+	cmd.Flags().BoolVar(&access.GitHub, "github-read", false, "Allow public GitHub repository and release metadata reads through a command-scoped Unix socket (macOS only)")
 	cmd.Flags().StringArrayVar(&writable, "writable", nil, "Another folder the command may write in; repeat for more")
 	cmd.Flags().BoolVar(&printOnly, "print", false, "Show the selected sandbox and target command without running it")
 	return cmd
