@@ -54,6 +54,11 @@ type Deps struct {
 // Engine dispatches lifecycle events to configured hooks. Config changes take
 // effect only via ReplaceConfig (/hooks trust, /hooks reload) or the next run.
 type Engine struct {
+	*engineState
+	agentAtDispatch func() AgentRunner
+}
+
+type engineState struct {
 	deps  Deps
 	async sync.WaitGroup
 	// asyncCtx bounds background hooks so Shutdown can kill stragglers instead
@@ -84,7 +89,15 @@ func NewEngine(ctx context.Context, cfg Config, deps Deps) *Engine {
 	// detach from the request ctx's cancellation while keeping its values;
 	// Shutdown cancels them explicitly.
 	asyncCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	return &Engine{cfg: cfg, deps: deps, asyncCtx: asyncCtx, asyncCancel: cancel}
+	return &Engine{engineState: &engineState{cfg: cfg, deps: deps, asyncCtx: asyncCtx, asyncCancel: cancel}}
+}
+
+// WithAgentAtDispatch shares hook state but captures the dispatching agent's restrictions before async work is scheduled.
+func (e *Engine) WithAgentAtDispatch(f func() AgentRunner) *Engine {
+	if e == nil || e.depsSnapshot().Agent == nil {
+		return e
+	}
+	return &Engine{engineState: e.engineState, agentAtDispatch: f}
 }
 
 // config reads the config under the lock so ReplaceConfig can't race readers.
@@ -236,8 +249,12 @@ func (e *Engine) dispatch(ctx context.Context, ev Event, in Input, deps Deps) (O
 // depsSnapshot copies deps under the lock so SetSession can't race dispatches.
 func (e *Engine) depsSnapshot() Deps {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.deps
+	d := e.deps
+	e.mu.Unlock()
+	if e.agentAtDispatch != nil {
+		d.Agent = e.agentAtDispatch()
+	}
+	return d
 }
 
 func (e *Engine) runOne(ctx context.Context, deps Deps, cfg Config, spec EventSpec, def HookDef, payload []byte) (result hookResult) {

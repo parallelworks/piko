@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -94,7 +95,7 @@ func TestSandboxModeBuildApproval(t *testing.T) {
 func TestSandboxModeUnavailableBuildReview(t *testing.T) {
 	setTestHome(t)
 	writeUserCode(t, `{"sandbox":{"enabled":true}}`)
-	probes := stubSandboxProbe(t, "", errors.New("unavailable"))
+	probes := stubSandboxProbe(t, "", fmt.Errorf("test sandbox unavailable: %w", ossandbox.ErrUnavailable))
 	engine := permissions.NewEngine(permissions.ModeAcceptEdits, nil)
 	asks := 0
 	bash := &BashTool{
@@ -130,8 +131,8 @@ func TestSandboxModeUnavailableNotesOnlyARequestedSandbox(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			setTestHome(t)
 			writeUserCode(t, `{"sandbox":`+tc.owner+`}`)
-			probes := stubSandboxProbe(t, "", errors.New("test sandbox unavailable"))
-			sb, note := shellSandboxFor(t.Context(), t.TempDir(), nil, permissions.ModeAuto, false)
+			probes := stubSandboxProbe(t, "", fmt.Errorf("test sandbox unavailable: %w", ossandbox.ErrUnavailable))
+			sb, note := shellSandboxFor(t.Context(), t.TempDir(), nil, shellOrigin{mode: permissions.ModeAuto}, false)
 			if sb != nil || *probes != 1 || (note != "") != tc.note {
 				t.Errorf("sandbox=%v probes=%d note=%q, want a note %t", sb, *probes, note, tc.note)
 			}
@@ -209,7 +210,7 @@ func TestSandboxModeDescriptionsFollowSessionAndChild(t *testing.T) {
 
 func TestSandboxModePreloadUsesExplicitOrigin(t *testing.T) {
 	setTestHome(t)
-	probes := stubSandboxProbe(t, "", errors.New("test sandbox unavailable"))
+	probes := stubSandboxProbe(t, "", fmt.Errorf("test sandbox unavailable: %w", ossandbox.ErrUnavailable))
 	ws := t.TempDir()
 	engine := permissions.NewEngine(permissions.ModeAuto, nil)
 	engine.SetRemoteTurn(true)
@@ -235,7 +236,7 @@ func TestSandboxModePreloadUsesExplicitOrigin(t *testing.T) {
 func TestSandboxModeWebShortcutUsesOwnerCeiling(t *testing.T) {
 	s, _ := newTestServer(t)
 	writeUserCode(t, `{"remoteControl":{"maxPermissionMode":"auto"}}`)
-	probes := stubSandboxProbe(t, "", errors.New("test sandbox unavailable"))
+	probes := stubSandboxProbe(t, "", fmt.Errorf("test sandbox unavailable: %w", ossandbox.ErrUnavailable))
 	ls := newRemoteShellSession(t, s, t.TempDir())
 	ls.agent.engine.SetMode(permissions.ModeAuto)
 	ls.agent.engine.SetRemoteTurn(true)

@@ -1413,7 +1413,10 @@ func (ls *liveSession) runRemoteShell(command string) (serverapi.ShellResponse, 
 	}
 	var stop string
 	run := shortcutRun{shell: "bash", by: deadline, stopped: remoteShellStopped}
-	run.sandbox, run.unsandboxed = shellSandboxFor(hookCtx, ls.agent.cwd(), ls.agent.approvedWriteDirs.roots(), mode, false)
+	run.sandbox, run.unsandboxed = shellSandboxFor(hookCtx, ls.agent.cwd(), ls.agent.approvedWriteDirs.roots(), shellOrigin{mode: mode, remote: true, engine: ls.agent.engine}, false)
+	if sb := run.sandbox; sb != nil && sb.err != nil {
+		return serverapi.ShellResponse{}, false, shellRefused("couldn't sandbox the command: %s", sb.err)
+	}
 	if ls.agent.Hooks().HasHooks(hooks.PostToolUse) {
 		run.by = run.by.Add(-remoteShellPostHookTime)
 	}
@@ -2239,6 +2242,8 @@ func (ls *liveSession) beginTurnStream(ctx context.Context, text string, pastes 
 func (ls *liveSession) finishTurn() {
 	ls.lockSettled()
 	defer ls.mu.Unlock()
+	// A promptless continuation inherits any remote direction this turn actually received.
+	ls.lastRemote = ls.lastRemote || ls.agent.engine.RemoteTurn()
 	ls.turnCancel = nil
 	ls.turnId = ""
 	archive := ls.archiveAfterTurn
@@ -2666,17 +2671,14 @@ func (ls *liveSession) submitChildTurn(subId, text string, refs []serverapi.Past
 	ls.lastActive = time.Now()
 	ls.mu.Unlock()
 	turnId := newTurnId()
-	// The child pins its spawn origin, but a wire prompt is a new instruction
-	// whose own origin governs, exactly as the root's per-turn flag does.
-	child.engine.SetRemoteTurn(remote)
 	ctx, cancel := context.WithCancel(ls.ctx)
 	// Before the pump starts, so a stop sent as soon as the caller has its answer reaches the turn.
 	ls.agent.beginPromptedTurn(subId, cancel)
-	go ls.pumpChildTurn(ctx, cancel, child, subId, turnId, text, pastes, images)
+	go ls.pumpChildTurn(ctx, cancel, child, subId, turnId, text, pastes, images, remote)
 	return turnId, nil
 }
 
-func (ls *liveSession) pumpChildTurn(ctx context.Context, cancel context.CancelFunc, child *Agent, subId, turnId, text string, pastes []sessionPaste, images []ImageAttachment) {
+func (ls *liveSession) pumpChildTurn(ctx context.Context, cancel context.CancelFunc, child *Agent, subId, turnId, text string, pastes []sessionPaste, images []ImageAttachment, remote bool) {
 	defer ls.guardSession("a subagent turn pump")
 	ended := false
 	// Called before the turn's last event is numbered, so a list read on that event finds the turn over.
@@ -2706,7 +2708,7 @@ func (ls *liveSession) pumpChildTurn(ctx context.Context, cancel context.CancelF
 		return
 	}
 	text, records := expandPastes(text, resolved)
-	for msg := range child.runTurnStreaming(ctx, text, records, images) {
+	for msg := range child.runTurnStreamingForOrigin(ctx, text, records, images, &remote) {
 		// The child's own events carry no subagent id (it is the root of its own
 		// stream); stamping it here is what lets watchers route them to the
 		// right transcript.

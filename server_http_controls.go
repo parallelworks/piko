@@ -729,13 +729,6 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
-		// The turn steered may be one the terminal started; remote-authored
-		// direction must not ride its standing grants, even for the moment
-		// between delivery and the next decision. Restrict, never widen: a
-		// direction left undelivered leaves the next turn to set its own origin.
-		if remote {
-			ls.agent.engine.SetRemoteTurn(true)
-		}
 		note, err := ls.agent.pasteNote(ls.agent, input.Body.Text, input.Body.Pastes, images, remote)
 		if err != nil {
 			return nil, mapSessionErr(err)
@@ -779,9 +772,6 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		child := ls.agent.subagentById(input.SubId)
 		if child == nil {
 			return nil, problem.Status(http.StatusNotFound, "no such subagent")
-		}
-		if remote {
-			child.engine.SetRemoteTurn(true)
 		}
 		images, err := ls.imageAttachments(input.Body.Images)
 		if err != nil {

@@ -300,7 +300,7 @@ func (a *Agent) pasteNote(target *Agent, text string, refs []serverapi.PasteRef,
 		return userNote{}, err
 	}
 	expanded, records := expandPastes(text, resolved)
-	return userNote{text: expanded, pastes: records, images: images}, nil
+	return userNote{text: expanded, pastes: records, images: images, remote: remote}, nil
 }
 
 // userNoteEvent shows watchers direction as it was typed, pastes collapsed.

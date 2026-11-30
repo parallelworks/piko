@@ -21,6 +21,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/internal/testrace"
 	"github.com/stretchr/testify/assert"
@@ -28,6 +29,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	ossandbox.DispatchHelper()
 	if os.Getenv("PW_CLAUDE_PROTOCOL_HOOK") == "1" && len(os.Args) == 3 && os.Args[1] == "code" && os.Args[2] == "claude-hook" {
 		ctx, cancel := context.WithTimeout(context.TODO(), 30*time.Second)
 		defer cancel()

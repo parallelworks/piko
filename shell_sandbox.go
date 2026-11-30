@@ -2,6 +2,7 @@ package code
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -339,48 +340,101 @@ type shellSandbox struct {
 	method              ossandbox.Method
 	err                 error
 	ownerAllowsApproval bool
+	fullRequired        bool
 }
 
 // shellSandboxAvailable is how this machine confines a command, or why it can't; tests stand in for a machine that can't.
 var shellSandboxAvailable = ossandbox.Available
 
-func sandboxEnabledFor(s settings.CodeSettings, mode permissions.Mode) bool {
-	return mode != permissions.ModeBypass && s.SandboxEnabled(mode == permissions.ModeAuto)
+func (a *Agent) pinWorkspaceSandbox() {
+	r := LoadSettings(a.cwd()).WorkspaceSandboxRequirements()
+	a.engine.TightenSandbox(r.Required, r.RequireFullForWeb)
+}
+
+type shellOrigin struct {
+	mode   permissions.Mode
+	remote bool
+	engine *permissions.Engine
+}
+
+func (o shellOrigin) fullRequired(s settings.CodeSettings) bool {
+	return s.SandboxFullRequired(o.remote) || o.engine.SandboxRequired(o.remote)
+}
+
+func turnShellOrigin(engine *permissions.Engine) shellOrigin {
+	remote := engine.RemoteTurn()
+	return shellOrigin{mode: engine.TurnModeForOrigin(remote, engine.RemoteCeiling()), remote: remote, engine: engine}
+}
+
+func sandboxEnabledFor(s settings.CodeSettings, origin shellOrigin) bool {
+	return origin.mode != permissions.ModeBypass && (s.SandboxEnabled(origin.mode == permissions.ModeAuto) || origin.fullRequired(s))
 }
 
 // shellSandboxFor selects once: approval and execution must use the same sandbox.
-func shellSandboxFor(ctx context.Context, workspace string, writable []string, mode permissions.Mode, leave bool) (sb *shellSandbox, unsandboxed string) {
-	if leave || mode == permissions.ModeBypass {
-		return nil, ""
-	}
+func shellSandboxFor(ctx context.Context, workspace string, writable []string, origin shellOrigin, leave bool) (sb *shellSandbox, unsandboxed string) {
 	s := LoadSettings(workspace)
-	if !sandboxEnabledFor(s, mode) {
+	sb, unsandboxed = selectShellSandbox(ctx, s, origin, leave)
+	if sb != nil && sb.err == nil {
+		sb.buildPolicy(ctx, workspace, writable, s.SandboxLocalhost())
+	}
+	// Only a sandbox the user or a workspace asked for is worth a note on every command; /status still says why.
+	if !s.SandboxEnabled(false) {
+		unsandboxed = ""
+	}
+	return sb, unsandboxed
+}
+
+func selectShellSandbox(ctx context.Context, s settings.CodeSettings, origin shellOrigin, leave bool) (sb *shellSandbox, unsandboxed string) {
+	required := origin.fullRequired(s)
+	sb = &shellSandbox{fullRequired: required, ownerAllowsApproval: s.SandboxAllowsApproval(origin.mode == permissions.ModeAuto)}
+	switch {
+	case required && leave:
+		sb.err = errors.New("full sandbox protection is required; leaving the sandbox is not permitted")
+	case required && origin.mode == permissions.ModeBypass:
+		sb.err = errors.New("full sandbox protection is required but the permission mode bypasses the sandbox")
+	case required && s.Sandbox != nil && s.Sandbox.Enabled != nil && !*s.Sandbox.Enabled:
+		sb.err = errors.New("full sandbox protection is required but sandbox.enabled is false")
+	case leave || !sandboxEnabledFor(s, origin):
 		return nil, ""
-	}
-	method, err := shellSandboxAvailable(ctx)
-	if err != nil {
-		// Only a sandbox the user or workspace asked for is worth a note on every command; auto's default just runs as before.
-		if !s.SandboxEnabled(false) {
-			return nil, ""
+	default:
+		sb.method, sb.err = shellSandboxAvailable(ctx)
+		switch {
+		case ctx.Err() != nil:
+			sb.err = ctx.Err()
+		case sb.err != nil:
+			if required {
+				sb.err = fmt.Errorf("full sandbox protection is required: %w", sb.err)
+			} else if errors.Is(sb.err, ossandbox.ErrUnavailable) {
+				return nil, sb.err.Error()
+			}
+		case required && !sb.method.Full():
+			sb.err = fmt.Errorf("full sandbox protection is required; %s provides only partial protection", sb.method)
+		default:
+			sb.policy.Localhost = s.SandboxLocalhost() && !required
 		}
-		return nil, err.Error()
 	}
-	// A failure constructing the policy refuses the command rather than retrying outside.
-	p, err := shellSandboxPolicy(ctx, workspace, writable, s.SandboxLocalhost())
-	return &shellSandbox{policy: p, method: method, err: err, ownerAllowsApproval: s.SandboxAllowsApproval(mode == permissions.ModeAuto)}, ""
+	return sb, ""
+}
+
+func (sb *shellSandbox) buildPolicy(ctx context.Context, workspace string, writable []string, localhost bool) {
+	sb.policy, sb.err = shellSandboxPolicy(ctx, workspace, writable, localhost && !sb.fullRequired)
+	if sb.err == nil && sb.fullRequired && !sb.policy.AllowsApproval(sb.method) {
+		sb.err = errors.New("full sandbox protection is required but the policy would grant host network or socket access")
+	}
 }
 
 func (sb *shellSandbox) allowsApproval() bool {
 	return sb != nil && sb.err == nil && sb.ownerAllowsApproval && sb.policy.AllowsApproval(sb.method)
 }
 
-// environ is env with what the sandbox gives a command under it, env winning.
 func (sb *shellSandbox) environ(env map[string]string) map[string]string {
 	if sb == nil {
 		return env
 	}
-	out := sb.policy.Environ(sb.method)
+	out := make(map[string]string, len(env)+len(sb.policy.Env)+2)
 	maps.Copy(out, env)
+	// The result and child must agree about the sandbox and its separate caches.
+	maps.Copy(out, sb.policy.Environ(sb.method))
 	return out
 }
 
@@ -392,19 +446,11 @@ func shellProcess(ctx context.Context, sb *shellSandbox, dir, shell, command str
 	if sb.err != nil {
 		return nil, ossandbox.Command{}, fmt.Errorf("couldn't sandbox the command: %w", sb.err)
 	}
-	c, err := ossandbox.Wrap(ctx, sb.policy, shell, command, dir)
+	c, err := ossandbox.WrapMethod(ctx, sb.method, sb.policy, shell, command, dir)
 	if err != nil {
 		return nil, ossandbox.Command{}, fmt.Errorf("couldn't sandbox the command: %w", err)
 	}
 	cmd := exec.CommandContext(ctx, c.Argv[0], c.Argv[1:]...)
 	cmd.ExtraFiles = c.Files
 	return cmd, c, nil
-}
-
-// unsandboxedNote tells the model, and the user reading along, that a command ran outside the sandbox the setting asked for.
-func unsandboxedNote(reason string) string {
-	if reason == "" {
-		return ""
-	}
-	return "\n(This command ran outside the sandbox: " + reason + ")"
 }

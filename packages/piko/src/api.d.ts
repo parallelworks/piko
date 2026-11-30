@@ -1563,6 +1563,8 @@ export interface components {
             note?: string;
             /** @description What the command printed. */
             output: string;
+            /** @description The shell sandbox /status reports for this caller by default, not the sandbox a particular command ran under. */
+            shellSandboxDefault?: string;
         };
         AgentCompactBody: {
             /** @description Names this request on the session's event feed, whose command_started event carries it once the compaction begins. */

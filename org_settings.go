@@ -19,7 +19,7 @@ const orgSettingsTimeout = 10 * time.Second
 var orgLayer orgSettings
 
 // orgExcludedKeys are never taken from the organization: each runs code, grants approval, deletes the member's data, or is read per settings file.
-var orgExcludedKeys = []string{"permissions", "allowedTools", "permissionMode", "useAutoModeDuringPlan", "remoteControl", "mcpServers", "hooks", "disableAllHooks", "disableSkillShellExecution", "sandbox", "allowedEnvVars", "webFetchAllowedPrivateNetworks", "trustedSkills", "disabledSkills", "workspaceSettingsTrust", "sessionRetentionDays"}
+var orgExcludedKeys = []string{"permissions", "allowedTools", "permissionMode", "useAutoModeDuringPlan", "remoteControl", "mcpServers", "hooks", "disableAllHooks", "disableSkillShellExecution", "allowedEnvVars", "webFetchAllowedPrivateNetworks", "trustedSkills", "disabledSkills", "workspaceSettingsTrust", "sessionRetentionDays"}
 
 type orgSettings struct {
 	mu      sync.Mutex
@@ -110,7 +110,17 @@ func (o *orgSettings) apply(s *settings.CodeSettings) {
 	fields := reflect.ValueOf(s).Elem()
 	for i, key := range codeSettingsKeys() {
 		raw, ok := keys[key]
-		if !ok || slices.Contains(orgExcludedKeys, key) {
+		if !ok {
+			continue
+		}
+		if key == "sandbox" {
+			var r settings.SandboxRequirements
+			if json.Unmarshal(raw, &r) == nil {
+				s.TightenSandbox(r)
+			}
+			continue
+		}
+		if slices.Contains(orgExcludedKeys, key) {
 			continue
 		}
 		value := reflect.New(fields.Field(i).Type())

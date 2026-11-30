@@ -38,7 +38,7 @@ func newHookEngine(ctx context.Context, workspace string, agent *Agent) (*hooks.
 		TranscriptPath: transcript,
 		PermissionMode: func() string { return agent.engine.Mode().HookString() },
 		Completer:      promptCompleter{agent},
-		Agent:          agentHookRunner{agent},
+		Agent:          agentHookRunner{agent: agent},
 		MCP:            mcpHookCaller{agent},
 		Env:            agent.terminalEnv.apply,
 		OnHookStart: func(event string, displays []string) func() {
@@ -54,7 +54,7 @@ func newHookEngine(ctx context.Context, workspace string, agent *Agent) (*hooks.
 			return status.start(agent.uiSend, label)
 		},
 	})
-	return engine, warns
+	return agent.checkerHooks(engine), warns
 }
 
 // hookStatusDelay is how long a hook runs before the status line names it, so a quick one doesn't flash.

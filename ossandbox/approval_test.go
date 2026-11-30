@@ -11,6 +11,8 @@ func TestPolicyAllowsApproval(t *testing.T) {
 	}{
 		{"seatbelt", MethodSeatbelt, Policy{}, true},
 		{"bubblewrap", MethodBwrap, Policy{}, false},
+		{"landlock", MethodLandlock, Policy{}, false},
+		{"seccomp", MethodSeccomp, Policy{}, false},
 		{"unknown backend", Method("unrecognized"), Policy{}, false},
 		{"open network", MethodSeatbelt, Policy{Network: true}, false},
 		{"host loopback", MethodSeatbelt, Policy{Localhost: true}, false},

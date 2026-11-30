@@ -7,9 +7,9 @@ import (
 	"testing"
 )
 
-// useSystemCode points SystemCodePath at a file holding body at perm, owned by the user the test runs as, who stands
-// in for the machine's administrator.
-func useSystemCode(t *testing.T, body string, perm os.FileMode) {
+// useSystemCode points the machine-wide file at one holding body at perm, owned by the user the test runs as, who stands
+// in for the machine's administrator, and returns its path.
+func useSystemCode(t *testing.T, body string, perm os.FileMode) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the machine-wide settings file is Unix only")
@@ -21,9 +21,28 @@ func useSystemCode(t *testing.T, body string, perm os.FileMode) {
 	if err := os.Chmod(path, perm); err != nil {
 		t.Fatal(err)
 	}
-	prevPath, prevOwner := SystemCodePath, SystemCodeOwner
-	SystemCodePath, SystemCodeOwner = path, uint32(os.Getuid())
-	t.Cleanup(func() { SystemCodePath, SystemCodeOwner = prevPath, prevOwner })
+	t.Cleanup(UseSystemCode(path, uint32(os.Getuid())))
+	return path
+}
+
+func TestSystemSandboxRequirements(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		perm       os.FileMode
+		want       SandboxRequirements
+	}{
+		{"administrator", `{"sandbox":{"requireFullForWeb":true,"enabled":true}}`, 0o644, SandboxRequirements{RequireFullForWeb: true}},
+		{"workspace writable", `{"sandbox":{"required":true}}`, 0o666, SandboxRequirements{}},
+		{"bad requirement", `{"sandbox":{"required":"no"}}`, 0o644, SandboxRequirements{Required: true}},
+		{"bad file", `{`, 0o644, SandboxRequirements{Required: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			useSystemCode(t, tc.body, tc.perm)
+			if got := LoadSystemCode().Sandbox; got != tc.want {
+				t.Errorf("sandbox=%+v, want %+v", got, tc.want)
+			}
+		})
+	}
 }
 
 func TestSystemCodeReadsRemoteControlAndManaged(t *testing.T) {
@@ -47,8 +66,8 @@ func TestSystemCodeAnotherUserCanWriteCountsAsAbsent(t *testing.T) {
 }
 
 func TestSystemCodeNotOwnedByTheAdministratorCountsAsAbsent(t *testing.T) {
-	useSystemCode(t, `{"managed":true}`, 0o644)
-	SystemCodeOwner++
+	path := useSystemCode(t, `{"managed":true}`, 0o644)
+	t.Cleanup(UseSystemCode(path, uint32(os.Getuid())+1))
 	if got := LoadSystemCode(); got.Managed {
 		t.Fatalf("a file another user owns was read: %+v", got)
 	}
@@ -63,7 +82,7 @@ func TestSystemCodeManagedStaysManagedWhenItsRemoteControlDoesNotParse(t *testin
 
 func TestSystemCodeMissingCountsAsAbsent(t *testing.T) {
 	useSystemCode(t, `{"managed":true}`, 0o644)
-	SystemCodePath = filepath.Join(t.TempDir(), "missing.json")
+	t.Cleanup(UseSystemCode(filepath.Join(t.TempDir(), "missing.json"), uint32(os.Getuid())))
 	if got := LoadSystemCode(); got.Managed || got.RemoteControl != nil {
 		t.Fatalf("a missing file was read: %+v", got)
 	}
@@ -71,7 +90,7 @@ func TestSystemCodeMissingCountsAsAbsent(t *testing.T) {
 
 func TestSystemCodeADirectoryCountsAsManaged(t *testing.T) {
 	useSystemCode(t, `{}`, 0o644)
-	SystemCodePath = t.TempDir()
+	t.Cleanup(UseSystemCode(t.TempDir(), uint32(os.Getuid())))
 	if got := LoadSystemCode(); !got.Managed {
 		t.Fatalf("a directory at the path was read as absent: %+v", got)
 	}

@@ -94,23 +94,28 @@ func sandboxedAgent(t *testing.T) (a *Agent, ws, home string) {
 
 func TestBashRunsSandboxed(t *testing.T) {
 	a, ws, home := sandboxedAgent(t)
-	settingsFile := filepath.Join(home, ".config", "pw", "code.json")
-	before, _ := os.ReadFile(settingsFile)
-
 	if got := callTool(t, a, "Bash", map[string]any{"command": `echo "[$PW_SANDBOX]"; echo x > notes.txt`}); strings.Contains(got, "[]") || !strings.Contains(got, "[") {
 		t.Errorf("a command ran outside the sandbox: %q", got)
 	}
 	if got, _ := os.ReadFile(filepath.Join(ws, "notes.txt")); string(got) != "x\n" {
 		t.Errorf("the workspace wasn't writable: %q", got)
 	}
-	for _, command := range []string{"echo x >> " + settingsFile, "git -c user.name=t -c user.email=t@t commit -q --allow-empty -m sandboxed"} {
-		if got := callTool(t, a, "Bash", map[string]any{"command": command}); !strings.Contains(got, "Exit code") {
-			t.Errorf("%s ran in the sandbox: %q", command, got)
+	t.Run("protected paths", func(t *testing.T) {
+		requireProtectedPaths(t)
+		settingsFile := filepath.Join(home, ".config", "pw", "code.json")
+		before, err := os.ReadFile(settingsFile)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if after, _ := os.ReadFile(settingsFile); !bytes.Equal(after, before) {
-		t.Errorf("the user's settings changed: %q", after)
-	}
+		for _, command := range []string{"echo x >> " + settingsFile, "git -c user.name=t -c user.email=t@t commit -q --allow-empty -m sandboxed"} {
+			if got := callTool(t, a, "Bash", map[string]any{"command": command}); !strings.Contains(got, "Exit code") {
+				t.Errorf("%s ran in the sandbox: %q", command, got)
+			}
+		}
+		if after, _ := os.ReadFile(settingsFile); !bytes.Equal(after, before) {
+			t.Errorf("the user's settings changed: %q", after)
+		}
+	})
 
 	// A command that asks to leave the sandbox runs outside it.
 	if got := callTool(t, a, "Bash", map[string]any{"command": `echo "[$PW_SANDBOX]"; git -c user.name=t -c user.email=t@t commit -q --allow-empty -m outside`, "dangerouslyDisableSandbox": true}); !strings.Contains(got, "[]") {
@@ -144,7 +149,7 @@ func TestBashOutsideAnUnavailableSandbox(t *testing.T) {
 	writeUserCode(t, `{"sandbox":{"enabled":true}}`)
 	available := shellSandboxAvailable
 	shellSandboxAvailable = func(ctx context.Context) (ossandbox.Method, error) {
-		return "", errors.New("no sandbox on this test machine")
+		return "", fmt.Errorf("no sandbox on this test machine: %w", ossandbox.ErrUnavailable)
 	}
 	t.Cleanup(func() { shellSandboxAvailable = available })
 	ws := canonicalizePath(t.TempDir())
@@ -188,7 +193,7 @@ func TestBashRefusedWhenTheSandboxCantBeBuilt(t *testing.T) {
 
 func TestSkillShellInjectionRunsSandboxed(t *testing.T) {
 	_, ws, _ := sandboxedAgent(t)
-	allow := func(string) (permissions.Mode, string) { return permissions.ModeAcceptEdits, "" }
+	allow := func(string) (shellOrigin, string) { return shellOrigin{mode: permissions.ModeAcceptEdits}, "" }
 	if got := runShellInjection(t.Context(), ws, `echo "[$PW_SANDBOX]"`, allow); got == "[]" || !strings.HasPrefix(got, "[") {
 		t.Errorf("a skill's ! ran outside the sandbox: %q", got)
 	}
@@ -400,10 +405,14 @@ func TestBashSandboxDenialHint(t *testing.T) {
 	} {
 		var stdout, stderr boundedCommandOutput
 		_, _ = stdout.Write([]byte(tc.out))
-		got := shellResult(&stdout, &stderr, tc.err, tc.sandboxed)
+		var sb *shellSandbox
+		if tc.sandboxed {
+			sb = &shellSandbox{}
+		}
+		got := shellResult(&stdout, &stderr, tc.err, sb.deniedHint())
 		want := tc.out
 		if tc.hint {
-			want += "\n(" + sandboxDeniedNote + ")"
+			want += "\n(" + sb.deniedHint() + ")"
 		}
 		if errors.Is(tc.err, failure) {
 			want += "\nExit code: 3"

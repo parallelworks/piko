@@ -1,6 +1,7 @@
 package ossandbox
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"path/filepath"
@@ -19,13 +20,17 @@ type mount struct {
 }
 
 // bwrapArgs are bubblewrap's arguments running shell -c command in dir under p, with the seccomp filter read from file descriptor seccompFD. A path that doesn't exist is left out, as bubblewrap would make it on the host to mount over, but for p.Dirs.
-func bwrapArgs(p Policy, shell, command, dir string, seccompFD int, stat func(string) (fs.FileInfo, error)) ([]string, error) {
+func bwrapArgs(p Policy, dir string, seccompFD int, stat func(string) (fs.FileInfo, error), command ...string) ([]string, error) {
 	args := []string{"--new-session", "--die-with-parent", "--unshare-user", "--unshare-pid", "--unshare-ipc", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"}
 	if !p.Network {
 		args = append(args, "--unshare-net")
 	}
+	var statErr error
 	exists := func(path string) bool {
 		_, err := stat(path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) && statErr == nil {
+			statErr = fmt.Errorf("stat policy path %q: %w", path, err)
+		}
 		return err == nil
 	}
 	// Later mounts cover earlier ones, so each carve-out follows the mount it carves.
@@ -85,7 +90,11 @@ func bwrapArgs(p Policy, shell, command, dir string, seccompFD int, stat func(st
 	for _, m := range holdFolders(mounts, slices.Concat(p.Locked, state, p.Protected, p.Git, p.Programs), exists) {
 		args = append(args, m.args...)
 	}
-	return append(args, "--seccomp", strconv.Itoa(seccompFD), "--chdir", dir, "--", shell, "-c", command), nil
+	if statErr != nil {
+		return nil, statErr
+	}
+	args = append(args, "--seccomp", strconv.Itoa(seccompFD), "--chdir", dir, "--")
+	return append(args, command...), nil
 }
 
 // holdFolders adds to mounts a mount of each existing folder above a protected path on itself, right after the mount that makes it writable, so renaming it fails as renaming a mount point does: renamed, it would carry the path's mount away and leave a writable folder in its place.

@@ -93,17 +93,29 @@ func (t *BashTool) Header() serverapi.ToolHeader {
 
 func (t *BashTool) Description() string {
 	d := "Execute a bash command. Returns stdout, stderr, and exit code. Use this for running build commands, tests, git operations, and other shell tasks. Set workdir to choose the directory for this command instead of using cd. Each call defaults to the workspace root; directory changes and environment variables do not carry over between calls."
-	if t.sandboxRequested() {
-		d += " " + sandboxedShellNote
+	return d + t.sandboxDescription()
+}
+
+func (t *BashTool) sandboxDescription() string {
+	s, origin := LoadSettings(t.workspace), turnShellOrigin(t.engine)
+	if origin.fullRequired(s) {
+		return " Full OS sandbox protection is required for this command. It cannot run with partial protection or outside the sandbox."
 	}
-	return d
+	if sandboxEnabledFor(s, origin) {
+		return " " + sandboxedShellNote + " If a command needs to leave the sandbox, " + leaveSandboxHint + "."
+	}
+	return ""
 }
 
-func (t *BashTool) sandboxRequested() bool {
-	return sandboxEnabledFor(LoadSettings(t.workspace), t.engine.TurnMode())
+func (t *BashTool) addLeaveSandboxParameter(props map[string]any) {
+	if !turnShellOrigin(t.engine).fullRequired(LoadSettings(t.workspace)) {
+		props["dangerouslyDisableSandbox"] = map[string]any{
+			"type": "boolean", "description": "Run this command outside the OS sandbox, after it failed because of it.",
+		}
+	}
 }
 
-const sandboxedShellNote = "When this machine supports it, commands run in an OS sandbox: they read anywhere but pw's own state, write only the workspace, the temp folders and folders added to the session, reach no network (on Linux each command has a loopback of its own; on macOS loopback too is closed unless the sandbox.allowLocalhost setting opens it), and keep known repositories' git state read-only, so git status, diff and log work there but commit, add and checkout don't. On Linux, sandboxed commands still go through the usual approval checks. When a command fails because of the sandbox (Operation not permitted, Read-only file system, a refused connection or name lookup), run it again with dangerouslyDisableSandbox: true; it then runs outside the sandbox and goes through the usual approval."
+const sandboxedShellNote = "The OS sandbox varies by host. Seatbelt and bubblewrap restrict writes and protect repository configuration; Linux fallbacks may limit only file content writes and new sockets, or only new sockets. The command result names the selected sandbox. Linux keeps the usual approval checks."
 
 func (t *BashTool) Parameters() map[string]any {
 	props := map[string]any{
@@ -128,11 +140,8 @@ func (t *BashTool) Parameters() map[string]any {
 			"type":        "string",
 			"description": "Brief description of what this command does",
 		},
-		"dangerouslyDisableSandbox": map[string]any{
-			"type":        "boolean",
-			"description": "Run this command outside the OS sandbox, after it failed because of it.",
-		},
 	}
+	t.addLeaveSandboxParameter(props)
 	if t.shells != nil {
 		props["run_in_background"] = map[string]any{
 			"type":        "boolean",
@@ -157,19 +166,20 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	}
 	out, err := t.run(ctx, args, call)
 	if err == nil {
-		out += unsandboxedNote(call.unsandboxed)
+		out = call.sandbox.report(out, call.unsandboxed)
 	}
 	return out, err
 }
 
-// sandboxDeniedNote names the limits a sandboxed command that failed may have met, and how to leave them.
-const sandboxDeniedNote = "pw code's OS sandbox may have refused this: sandboxed commands write only the workspace, the temp folders and folders added to the session, keep known repositories' git state read-only and reach no network. If the command needs more, " + leaveSandboxHint
-
 // leaveSandboxHint is how a command that needs more than the sandbox allows gets it.
 const leaveSandboxHint = "run it again with dangerouslyDisableSandbox: true, which runs it outside the sandbox through the usual approval"
 
-func sandboxBuildRefusal(err error) string {
-	return "Error: couldn't sandbox the command: " + err.Error() + ". " + leaveSandboxHint
+func sandboxBuildRefusal(sb *shellSandbox) string {
+	refused := "Error: couldn't sandbox the command: " + sb.err.Error()
+	if !sb.fullRequired {
+		refused += ". " + leaveSandboxHint
+	}
+	return refused
 }
 
 // sandboxDeniedKeywords are what a refusal by the sandbox prints, as Codex reads one, and a lookup or connection the sandbox's lack of network makes fail. Not Codex's "sandbox": neither sandbox prints it refusing, while a path such as ~/sandbox/app.py in a traceback would.
@@ -194,7 +204,7 @@ func (t *BashTool) run(ctx context.Context, args bashArgs, call shellCall) (stri
 	if t.canMoveToBackground() {
 		return t.runMovable(ctx, args, call, timeout, moveSignal(ctx))
 	}
-	return call.runForeground(ctx, "bash", args.Command, timeout, call.sandbox != nil)
+	return call.runForeground(ctx, "bash", args.Command, timeout, call.sandbox.deniedHint())
 }
 
 func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawMessage, args bashArgs) (call shellCall, refused string, err error) {
@@ -218,7 +228,8 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		}
 	}
 
-	mode := t.engine.TurnMode()
+	origin := turnShellOrigin(t.engine)
+	mode := origin.mode
 
 	denied, unchecked := shellDenials(t.engine, args.Command, args.Env, t.workspace, workdir, mode)
 	if denied != "" {
@@ -228,20 +239,20 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		return shellCall{}, "Error: " + refused, nil
 	}
 	// Ahead of everything below, each of which can skip the configuration guard.
-	if t.engine.RemoteTurn() && changesUserSettings(permissions.ValidateBashCommandInDir(args.Command, mode, workspace, workdir), args.Command, t.workspace, workdir, args.Env) {
+	if origin.remote && changesUserSettings(permissions.ValidateBashCommandInDir(args.Command, mode, workspace, workdir), args.Command, t.workspace, workdir, args.Env) {
 		return shellCall{}, remoteSettingsRefused(t.hooks, tool, rawArgs), nil
 	}
-	if t.engine.RemoteTurn() {
+	if origin.remote {
 		if refusal := opensLocalSession(args.Command); refusal != "" {
 			return shellCall{}, remoteRefused(t.hooks, tool, rawArgs, refusal), nil
 		}
 	}
 
 	leave := args.DangerouslyDisableSandbox != nil && *args.DangerouslyDisableSandbox
-	sb, unsandboxed := shellSandboxFor(ctx, t.workspace, t.writable.roots(), mode, leave)
+	sb, unsandboxed := shellSandboxFor(ctx, t.workspace, t.writable.roots(), origin, leave)
 	if sb != nil && sb.err != nil {
 		//nolint:nilerr // A command the sandbox can't hold is refused in the tool result, for the model to leave the sandbox.
-		return shellCall{}, sandboxBuildRefusal(sb.err), nil
+		return shellCall{}, sandboxBuildRefusal(sb), nil
 	}
 	// A sandbox can confine the command without enforcing enough of the policy to replace a prompt or review.
 	allowsApproval := sb.allowsApproval()
@@ -359,7 +370,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		// Fail closed when there's no way to ask (e.g. one-shot mode).
 		if t.ConfirmDangerous == nil {
 			hint := " Re-run with --permission-mode bypass-permissions to allow."
-			if unchecked != "" {
+			if unchecked != "" || sb != nil && sb.fullRequired {
 				hint = ""
 			}
 			return shellCall{}, fmt.Sprintf("Error: command requires confirmation but cannot prompt in this mode — %s.%s", reason, hint), nil
@@ -369,12 +380,21 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 			return shellCall{}, "", rej
 		}
 	}
-	// Built again once answered: a repository that appeared while someone took their time needs protecting too.
-	if asked && sb != nil {
-		sb.policy, sb.err = shellSandboxPolicy(ctx, t.workspace, t.writable.roots(), sb.policy.Localhost && LoadSettings(t.workspace).SandboxLocalhost())
-		if sb.err != nil {
-			//nolint:nilerr // A command the sandbox can't hold is refused in the tool result, for the model to leave the sandbox.
-			return shellCall{}, sandboxBuildRefusal(sb.err), nil
+	// A person or reviewer may have answered after remote direction or a tighter policy arrived.
+	if asked {
+		s := LoadSettings(t.workspace)
+		switch {
+		case !origin.remote && t.engine.RemoteTurn():
+			return shellCall{}, "Error: the turn received remote direction during approval; retry under its current permissions", nil
+		case origin.fullRequired(s) && (sb == nil || !sb.fullRequired || s.Sandbox != nil && s.Sandbox.Enabled != nil && !*s.Sandbox.Enabled):
+			return shellCall{}, "Error: full sandbox protection is required and its settings changed during approval; retry under the current policy", nil
+		}
+		if sb != nil {
+			sb.buildPolicy(ctx, t.workspace, t.writable.roots(), sb.policy.Localhost && s.SandboxLocalhost())
+			if sb.err != nil {
+				//nolint:nilerr // A policy failure is a tool refusal, not an approval rejection.
+				return shellCall{}, sandboxBuildRefusal(sb), nil
+			}
 		}
 	}
 
@@ -389,11 +409,12 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	// The user's standing yes, or an approved prompt that named the programs a repository's config or hooks hold, lets them run.
 	keepPrograms := mode == permissions.ModeBypass || strings.HasPrefix(reason, programmedRepositoryReason)
 	env := agentShellEnv(ctx, t.workspace, args.Env, keepPrograms)
-	return shellCall{workdir: workdir, env: env, sandbox: sb, unsandboxed: unsandboxed}, "", nil
+	return shellCall{workdir: workdir, env: env, sandbox: sb, unsandboxed: unsandboxed, remote: origin.remote}, "", nil
 }
 
 // shellCall is how an authorized shell command runs: where, with which variables, and in which sandbox, with why it runs outside the one the sandbox setting asked for.
 type shellCall struct {
+	remote      bool
 	workdir     string
 	env         map[string]string
 	sandbox     *shellSandbox
@@ -421,10 +442,10 @@ func (t *BashTool) runBackground(ctx context.Context, args bashArgs, call shellC
 // one formatted string; the returned error is always nil (failures are in the
 // string).
 func runShellCommand(ctx context.Context, workspace, shell, command string, timeout time.Duration, env map[string]string, sb *shellSandbox) (string, error) {
-	return (shellCall{workdir: workspace, env: env, sandbox: sb}).runForeground(ctx, shell, command, timeout, false)
+	return (shellCall{workdir: workspace, env: env, sandbox: sb}).runForeground(ctx, shell, command, timeout, "")
 }
 
-func (call shellCall) runForeground(ctx context.Context, shell, command string, timeout time.Duration, sandboxHints bool) (string, error) {
+func (call shellCall) runForeground(ctx context.Context, shell, command string, timeout time.Duration, deniedHint string) (string, error) {
 	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -444,11 +465,14 @@ func (call shellCall) runForeground(ctx context.Context, shell, command string, 
 	var stdout, stderr boundedCommandOutput
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	if err := sandboxed.Prepare(cmd); err != nil {
+		return "", fmt.Errorf("prepare sandbox: %w", err)
+	}
 
-	return shellResult(&stdout, &stderr, cmd.Run(), sandboxHints), nil
+	return shellResult(&stdout, &stderr, cmd.Run(), deniedHint), nil
 }
 
-func shellResult(stdout, stderr *boundedCommandOutput, err error, sandboxHints bool) string {
+func shellResult(stdout, stderr *boundedCommandOutput, err error, deniedHint string) string {
 	// ErrWaitDelay: foreground process succeeded but a background child held the pipe open; not a failure.
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil
@@ -479,8 +503,8 @@ func shellResult(stdout, stderr *boundedCommandOutput, err error, sandboxHints b
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			exitCode = exitErr.ExitCode()
 		}
-		if sandboxHints && likelySandboxDenied(result.String()) {
-			fmt.Fprintf(&result, "\n(%s)", sandboxDeniedNote)
+		if deniedHint != "" && likelySandboxDenied(result.String()) {
+			fmt.Fprintf(&result, "\n(%s)", deniedHint)
 		}
 		if result.Len() > 0 {
 			result.WriteString("\n")

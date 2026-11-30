@@ -126,9 +126,17 @@ type SubagentRequest struct {
 	// goroutine: a detached spawn reading it later would race /clear's id swap
 	// and could persist its transcript under the fresh conversation.
 	rootSessionId string
+	// The spawning request can outlive its turn while waiting for a slot.
+	remote bool
+	// Written before the child returns, so a completion carries any direction received mid-turn.
+	resultRemote *bool
 	// epoch is snapshotted with rootSessionId: /clear advances it before
 	// cancelling, so a detached spawn reading it later could adopt the new one.
 	epoch int
+}
+
+func (req SubagentRequest) remoteOutcome() bool {
+	return req.remote || req.resultRemote != nil && *req.resultRemote
 }
 
 // Markers prefixed to model-authored prompts sent to a child, so the child (and
@@ -173,13 +181,14 @@ func agentColorOrAuto(defColor, id string) string {
 // subagentOutcome is a finished background task's result — or a running
 // child's interim message — awaiting delivery to the model.
 type subagentOutcome struct {
-	id            string
-	description   string
-	content       string
-	err           error
-	interim       bool // a SendMessage from a still-running child, not a completion
-	shellExit     *int
-	sandboxDenied bool
+	remote      bool
+	id          string
+	description string
+	content     string
+	err         error
+	interim     bool // a SendMessage from a still-running child, not a completion
+	shellExit   *int
+	sandboxHint string
 	// shellStopped: the user stopped this background command; err is context.Canceled, so it wakes nothing.
 	shellStopped bool
 	detached     bool // the result of a tool call send now left running; id is the call's
@@ -281,6 +290,9 @@ func (a *Agent) takePendingSubagentResults() []subagentOutcome {
 	a.subagentsMu.Lock()
 	defer a.subagentsMu.Unlock()
 	pending := a.pendingResults
+	if slices.ContainsFunc(pending, func(r subagentOutcome) bool { return r.remote }) {
+		a.engine.SetRemoteTurn(true)
+	}
 	a.pendingResults = nil
 	return pending
 }
@@ -309,8 +321,8 @@ func (a *Agent) deliverPendingSubagentResults() int {
 		}
 		if r.shellExit != nil {
 			content := fmt.Sprintf("[Background command %s (%s) exited with code %d]\n(use BashOutput with bash_id %s to read its output)", r.id, desc, *r.shellExit, r.id)
-			if r.sandboxDenied {
-				content += "\n(" + sandboxDeniedNote + ")"
+			if r.sandboxHint != "" {
+				content += "\n(" + r.sandboxHint + ")"
 			}
 			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: content})
 			a.emitSubagent(AgentStreamEvent{Type: "subagent_delivered", ID: r.id, Result: fmt.Sprintf("exited with code %d", *r.shellExit), Notice: content})
@@ -436,8 +448,8 @@ func isSyntheticUserMessage(text string) bool {
 // root model's next request boundary, and surfaces it on the child's live
 // block so the user sees the child spoke up. It reports false when the session
 // is no longer listening (cleared), so the child isn't told a message landed.
-func (a *Agent) queueSubagentMessage(id, description, message string, epoch int) bool {
-	if !a.queueSubagentOutcome(subagentOutcome{id: id, description: description, content: scanSubagentReport(message), interim: true}, epoch) {
+func (a *Agent) queueSubagentMessage(id, description, message string, epoch int, remote bool) bool {
+	if !a.queueSubagentOutcome(subagentOutcome{id: id, description: description, content: scanSubagentReport(message), interim: true, remote: remote}, epoch) {
 		return false
 	}
 	a.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: id, Content: "sent a message to the session"})
@@ -545,6 +557,8 @@ func (a *Agent) runSubagent(ctx context.Context, req SubagentRequest) (string, b
 	root := a.subagentRoot()
 	req.rootSessionId = root.sessionId
 	req.epoch = root.currentSubagentEpoch()
+	req.remote, _ = a.preloadOrigin(ctx)
+	req.resultRemote = new(bool)
 	run := a.runSubagentBlocking
 	if req.Resume {
 		run = a.resumeSubagentBlocking
@@ -571,6 +585,9 @@ func (a *Agent) runSubagent(ctx context.Context, req SubagentRequest) (string, b
 		return a.runMovableSubagent(ctx, req, run, moved)
 	}
 	out, err := run(ctx, req)
+	if req.remoteOutcome() {
+		a.engine.SetRemoteTurn(true)
+	}
 	return out, false, err
 }
 
@@ -589,13 +606,16 @@ func (a *Agent) runMovableSubagent(ctx context.Context, req SubagentRequest, run
 	}, func(p any) outcome { return outcome{err: fmt.Errorf("subagent panicked: %v", p)} })
 	o, letGo := task.wait(moved)
 	if !letGo {
+		if req.remoteOutcome() {
+			a.engine.SetRemoteTurn(true)
+		}
 		return o.content, false, o.err
 	}
 	root.registerBackgroundRun(req.ID, func() { task.cancel(context.Canceled) }, epoch)
 	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, Name: req.Description, Background: true})
 	task.finish(func(o outcome) {
 		root.dropCancelIfUnregistered(req.ID)
-		a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, content: o.content, err: o.err, elapsed: time.Since(start)}, epoch)
+		a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, remote: req.remoteOutcome(), content: o.content, err: o.err, elapsed: time.Since(start)}, epoch)
 	})
 	return fmt.Sprintf("The user sent a message while subagent %s (%s) ran, so it moved to the background and keeps working. Its result will be delivered to you when it completes; answer the message now, and do not wait or poll. Pass %s as task_id to send it follow-up work.", req.ID, req.Description, req.ID), true, nil
 }
@@ -749,11 +769,11 @@ func (a *Agent) startBackgroundSubagent(parentCtx context.Context, req SubagentR
 		// A panic in a detached child must not take down the whole session.
 		defer func() {
 			if r := recover(); r != nil {
-				a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, err: fmt.Errorf("subagent panicked: %v", r), elapsed: time.Since(start)}, epoch)
+				a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, remote: req.remoteOutcome(), err: fmt.Errorf("subagent panicked: %v", r), elapsed: time.Since(start)}, epoch)
 			}
 		}()
 		content, err := run(ctx, req)
-		a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, content: content, err: err, elapsed: time.Since(start)}, epoch)
+		a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, remote: req.remoteOutcome(), content: content, err: err, elapsed: time.Since(start)}, epoch)
 	}()
 	return fmt.Sprintf("%s %s (%s). Its result will be delivered to you when it completes; continue with other work or end your turn — do not wait or poll. Pass %s as task_id to send it follow-up work.", backgroundStartedPrefix, req.ID, req.Description, req.ID)
 }
@@ -787,7 +807,7 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 	// A follow-up to a child that is mid-task is course correction, not a new
 	// turn: it injects at the child's next model-call boundary and this call
 	// returns immediately, so the sender isn't serialized behind the whole task.
-	if _, delivered := root.directSubagent(child, req.ID, userNote{text: mainAuthoredPrompt(directionFromMainMarker, req)}); delivered {
+	if _, delivered := root.directSubagent(child, req.ID, userNote{text: mainAuthoredPrompt(directionFromMainMarker, req), remote: req.remote}); delivered {
 		return fmt.Sprintf("Subagent %s is mid-task; your message was delivered as course correction at its next step (if its turn finishes first, it leads off the follow-up turn instead). Its result still arrives via the original call (or as a background completion).", req.ID), nil
 	}
 
@@ -822,12 +842,6 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 	// running turn's cancel and Stop would miss the turn actually in flight.
 	content, err := runChildTurn(root, child, childCtx, req, followUpFromMainMarker, func(turnCtx context.Context) {
 		root.replaceSubagentCancel(req.ID, cancel)
-		// A child spawned by a local turn pins remoteTurn=false; if a remote turn
-		// now resumes it, that follow-up is remote-driven and must not let the
-		// child's standing grants pre-approve. Restrict for good — never widen.
-		if a.engine.RemoteTurn() {
-			child.engine.SetRemoteTurn(true)
-		}
 		child.SetInteractiveCallbacks(a.subagentConfirmFunc(turnCtx, req, child), nil, nil)
 		if req.Model != "" {
 			// A per-invocation model sticks: the child stays on it for later turns.
@@ -863,6 +877,7 @@ type childSpec struct {
 	model        string
 	effort       string
 	forkedSkill  string
+	remote       bool
 	workspace    string
 	mode         permissions.Mode
 	ceiling      permissions.Mode // most authority this child may reach; it tracks the parent below that
@@ -898,7 +913,8 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		// Its inline servers only serve tools it can never call.
 		spec.mcpServers = nil
 	}
-	child := NewAgent(AgentConfig{
+	var child *Agent
+	child = NewAgent(AgentConfig{
 		Client:                 a.currentClient(),
 		Model:                  spec.model,
 		ClaudeAccount:          a.ClaudeAccount(),
@@ -936,7 +952,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		MCPServers:             spec.mcpServers,
 		MCPConfigPaths:         spec.mcpConfigPaths(),
 		SendToMain: func(msg string) bool {
-			return root.queueSubagentMessage(spec.taskId, spec.description, msg, spec.epoch)
+			return root.queueSubagentMessage(spec.taskId, spec.description, msg, spec.epoch, child.engine.RemoteTurn())
 		},
 	})
 	// The child resolves its mode from this agent at decision time, so a
@@ -945,9 +961,8 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 	child.engine.Follow(a.engine, spec.ceiling)
 	// A child of a remote turn pins the remote ceiling for its own lifetime: a
 	// detached one outlives the turn, and the parent's flag moves with the next.
-	if a.engine.RemoteTurn() {
-		child.engine.SetRemoteTurn(true)
-	}
+	child.spawnedRemotely = spec.remote
+	child.engine.SetRemoteTurn(spec.remote)
 	child.parentRoot = root
 	child.skillMutationSeen = mutationsSeen
 	// A detached child's turn runs on its own goroutine; uncontained, its
@@ -957,7 +972,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 	child.agentType = spec.agentType
 	// Children share the session's hook engine: their tool calls fire
 	// Pre/PostToolUse and their turn ends fire SubagentStop, never Stop.
-	child.AttachHooks(root.hooks)
+	child.AttachHooks(child.checkerHooks(root.hooks))
 	// The spawner owns this child: only it may resume the child by task_id, so a
 	// restricted sibling cannot drive a more-privileged one through the flat root
 	// registry.
@@ -1005,6 +1020,13 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 	}
 	defer release()
 	defer child.hibernate()
+	child.engine.SetRemoteTurn(child.spawnedRemotely || req.remote)
+	defer func() {
+		if req.resultRemote != nil {
+			*req.resultRemote = child.engine.RemoteTurn()
+		}
+		child.engine.SetRemoteTurn(child.spawnedRemotely)
+	}()
 	childCtx, _ = child.withTurnWork(childCtx)
 	touch := func() {}
 	if child.stallTimeout > 0 {
@@ -1277,6 +1299,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		model:        model,
 		effort:       effort,
 		forkedSkill:  forkedSkillName(req),
+		remote:       req.remote,
 		workspace:    workspace,
 		mode:         mode,
 		ceiling:      ceiling,
@@ -1348,7 +1371,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	root.beginSubagentRun(req.ID)
 	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, Name: req.Description, Args: req.Prompt, Background: req.Background, Color: child.agentColor, AgentType: req.Type})
 	// SubagentStart is non-blocking: it cannot stop the spawn.
-	root.hooks.DispatchAsync(hooks.SubagentStart, hooks.SubagentStartInput(req.ID, req.Type, req.Description))
+	child.hooks.DispatchAsync(hooks.SubagentStart, hooks.SubagentStartInput(req.ID, req.Type, req.Description))
 	for _, note := range []string{clampNote, isolationNote, preloadNote, mcpSkipNote, mcpNote} {
 		if note != "" {
 			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, Content: note})
@@ -1512,6 +1535,7 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 			taskId:       taskId,
 			description:  hdr.Description,
 			agentType:    hdr.AgentType,
+			remote:       a.engine.RemoteTurn(),
 			model:        model,
 			workspace:    workspace,
 			mode:         mode,

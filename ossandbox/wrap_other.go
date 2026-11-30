@@ -4,10 +4,13 @@ package ossandbox
 
 import "context"
 
-// Available reports how this machine confines a command, or why it can't.
-func Available(context.Context) (Method, error) { return "", ErrUnsupported }
+func Available(ctx context.Context) (Method, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return "", ErrUnsupported
+}
 
-// Wrap is the command running shell -c command in dir under p.
-func Wrap(context.Context, Policy, string, string, string) (Command, error) {
+func WrapMethod(context.Context, Method, Policy, string, string, string) (Command, error) {
 	return Command{}, ErrUnsupported
 }

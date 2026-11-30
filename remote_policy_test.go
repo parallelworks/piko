@@ -115,14 +115,15 @@ func TestLoadRemotePolicyDefaultsClosed(t *testing.T) {
 
 func writeSystemCode(t *testing.T, body string, perm os.FileMode) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(settings.SystemCodePath), 0o755); err != nil {
+	path := settings.SystemCodePath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(settings.SystemCodePath, []byte(body), perm); err != nil {
+	if err := os.WriteFile(path, []byte(body), perm); err != nil {
 		t.Fatal(err)
 	}
 	// WriteFile leaves an existing file's mode, and the umask trims a new one's.
-	if err := os.Chmod(settings.SystemCodePath, perm); err != nil {
+	if err := os.Chmod(path, perm); err != nil {
 		t.Fatal(err)
 	}
 }

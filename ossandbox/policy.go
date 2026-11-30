@@ -1,10 +1,13 @@
-// Package ossandbox runs a shell command under the operating system's sandbox: Seatbelt on macOS, bubblewrap on Linux. It reads no settings or environment of its own; the caller decides the policy.
+// Package ossandbox selects an OS sandbox and runs a shell command under its supported restrictions.
 package ossandbox
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,10 +19,23 @@ type Method string
 const (
 	MethodSeatbelt Method = "seatbelt"
 	MethodBwrap    Method = "bwrap"
+	MethodLandlock Method = "landlock"
+	MethodSeccomp  Method = "seccomp"
 )
 
-// ErrUnsupported is returned where this package has no sandbox.
-var ErrUnsupported = errors.New("pw code has no OS sandbox on this platform")
+// ErrUnavailable denotes known host unavailability, never an unexpected probe or launch error.
+var ErrUnavailable = errors.New("OS sandbox unavailable")
+
+var ErrUnsupported = fmt.Errorf("%w: pw code has no OS sandbox on this platform", ErrUnavailable)
+
+// Wrap selects a backend for callers that have not selected one during authorization.
+func Wrap(ctx context.Context, p Policy, shell, command, dir string) (Command, error) {
+	method, err := Available(ctx)
+	if err != nil {
+		return Command{}, err
+	}
+	return WrapMethod(ctx, method, p, shell, command, dir)
+}
 
 // Policy is what a sandboxed command may do. Paths are absolute and resolved through symlinks, as the kernel sees them.
 type Policy struct {
@@ -54,12 +70,21 @@ type Policy struct {
 type Command struct {
 	Argv []string
 	// Files are the command's file descriptors from 3 on, in order, as exec.Cmd's ExtraFiles takes them. The caller closes them once the command started.
-	Files  []*os.File
-	Method Method
+	Files   []*os.File
+	Method  Method
+	prepare func(*Command, *exec.Cmd) error
+}
+
+// Prepare sets the launcher's env, directory and descriptors after the caller sets those for the target. Call before Start; defer Close on the original Command.
+func (c *Command) Prepare(cmd *exec.Cmd) error {
+	if c.prepare == nil {
+		return nil
+	}
+	return c.prepare(c, cmd)
 }
 
 // Close closes the files the command was to start with.
-func (c Command) Close() {
+func (c *Command) Close() {
 	for _, f := range c.Files {
 		_ = f.Close()
 	}
@@ -98,5 +123,5 @@ func within(path, dir string) bool {
 
 // AllowsApproval excludes bubblewrap: it cannot protect missing workspace config or new .git directories by name.
 func (p Policy) AllowsApproval(method Method) bool {
-	return method == MethodSeatbelt && !p.Network && !p.Localhost && len(p.Sockets) == 0
+	return method.Full() && !p.Network && !p.Localhost && len(p.Sockets) == 0
 }

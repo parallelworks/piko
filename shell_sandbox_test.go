@@ -304,13 +304,25 @@ func TestShellSandboxPolicy(t *testing.T) {
 	})
 }
 
+func requireProtectedPaths(t *testing.T) ossandbox.Method {
+	t.Helper()
+	method, err := ossandbox.Available(t.Context())
+	if errors.Is(err, ossandbox.ErrUnavailable) {
+		t.Skip(err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if method != ossandbox.MethodSeatbelt && method != ossandbox.MethodBwrap {
+		t.Skipf("%s doesn't protect paths within writable roots", method)
+	}
+	return method
+}
+
 // The policy pw's real paths make keeps a sandboxed command off the settings and the repository's git state, while git still reads it.
 func TestShellSandboxPolicyConfines(t *testing.T) {
 	home := canonicalizePath(setTestHome(t))
-	method, err := ossandbox.Available(t.Context())
-	if err != nil {
-		t.Skipf("no OS sandbox here: %v", err)
-	}
+	method := requireProtectedPaths(t)
 	ws := canonicalizePath(t.TempDir())
 	gitInit(t, ws)
 	codeFile := filepath.Join(home, ".config", "pw", "code.json")
@@ -440,6 +452,9 @@ func runSandboxed(t *testing.T, p ossandbox.Policy, ws, command string) (bool, s
 	cmd.Dir = ws
 	cmd.ExtraFiles = sandboxed.Files
 	cmd.Env = commandEnv(agentShellEnv(t.Context(), ws, p.Environ(sandboxed.Method), false))
+	if err := sandboxed.Prepare(cmd); err != nil {
+		t.Fatal(err)
+	}
 	out, err := cmd.CombinedOutput()
 	return err == nil, string(out)
 }
@@ -447,8 +462,12 @@ func runSandboxed(t *testing.T, p ossandbox.Policy, ws, command string) (bool, s
 // git still reads a pw code worktree from a workspace in one of its folders, as a session started in a repository's subfolder runs.
 func TestShellSandboxPolicyWorktreeFolder(t *testing.T) {
 	setTestHome(t)
-	if _, err := ossandbox.Available(t.Context()); err != nil {
+	method, err := ossandbox.Available(t.Context())
+	if errors.Is(err, ossandbox.ErrUnavailable) {
 		t.Skipf("no OS sandbox here: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 	main := canonicalizePath(t.TempDir())
 	gitInit(t, main)
@@ -472,17 +491,18 @@ func TestShellSandboxPolicyWorktreeFolder(t *testing.T) {
 	if ok, out := runSandboxed(t, p, ws, "git status --short && git log -1 --oneline >/dev/null && echo x > g"); !ok {
 		t.Fatalf("git in a folder of the worktree: %s", out)
 	}
-	if ok, _ := runSandboxed(t, p, ws, "echo x > ../top"); ok {
-		t.Error("wrote the worktree outside the workspace")
+	// Landlock doesn't lock pw's state, which a test home in a writable temp folder holds.
+	if method == ossandbox.MethodSeatbelt || method == ossandbox.MethodBwrap {
+		if ok, _ := runSandboxed(t, p, ws, "echo x > ../top"); ok {
+			t.Error("wrote the worktree outside the workspace")
+		}
 	}
 }
 
 // A folder PATH searches stays read-only in the sandbox, existing or not, so no program a sandboxed command left there runs outside it when pw, a hook or an approved command looks one up.
 func TestShellSandboxPolicyKeepsPathFoldersReadOnly(t *testing.T) {
 	setTestHome(t)
-	if _, err := ossandbox.Available(t.Context()); err != nil {
-		t.Skipf("no OS sandbox here: %v", err)
-	}
+	requireProtectedPaths(t)
 	ws := canonicalizePath(t.TempDir())
 	gitInit(t, ws)
 	venv := filepath.Join(ws, ".venv", "bin")
@@ -539,9 +559,7 @@ func TestShellSandboxPolicyKeepsPathFoldersReadOnly(t *testing.T) {
 // A submodule whose folder is missing, as after a sparse checkout, can't be given a .git whose config the user's next git status runs.
 func TestShellSandboxPolicyMissingSubmodule(t *testing.T) {
 	setTestHome(t)
-	if _, err := ossandbox.Available(t.Context()); err != nil {
-		t.Skipf("no OS sandbox here: %v", err)
-	}
+	requireProtectedPaths(t)
 	inner, super := canonicalizePath(t.TempDir()), canonicalizePath(t.TempDir())
 	gitInit(t, inner)
 	gitInit(t, super)
@@ -586,9 +604,7 @@ func TestShellSandboxPolicyMissingSubmodule(t *testing.T) {
 // A .git file one sandboxed command writes names any folder as its git directory; the next command's sandbox mustn't mount the host's there, such as pw's state, which holds tokens, or /proc.
 func TestShellSandboxPolicyIgnoresPlantedGitDirs(t *testing.T) {
 	home := canonicalizePath(setTestHome(t))
-	if _, err := ossandbox.Available(t.Context()); err != nil {
-		t.Skipf("no OS sandbox here: %v", err)
-	}
+	requireProtectedPaths(t)
 	ws := canonicalizePath(t.TempDir())
 	gitInit(t, ws)
 	codeFile := filepath.Join(home, ".config", "pw", "code.json")
@@ -621,36 +637,43 @@ func TestShellSandboxPolicyIgnoresPlantedGitDirs(t *testing.T) {
 
 func TestSandboxCommand(t *testing.T) {
 	setTestHome(t)
-	if _, err := ossandbox.Available(t.Context()); err != nil {
+	method, err := ossandbox.Available(t.Context())
+	if errors.Is(err, ossandbox.ErrUnavailable) {
 		t.Skipf("no OS sandbox here: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash isn't installed")
 	}
 	t.Chdir(t.TempDir())
-	execute := func(args ...string) (string, error) {
+	execute := func(args ...string) (stdout, stderr string, err error) {
 		cmd := newSandboxCmd()
-		var out bytes.Buffer
+		var out, diagnostic bytes.Buffer
 		cmd.SetOut(&out)
-		cmd.SetErr(&out)
+		cmd.SetErr(&diagnostic)
 		cmd.SetArgs(args)
-		err := cmd.ExecuteContext(t.Context())
-		return out.String(), err
+		err = cmd.ExecuteContext(t.Context())
+		return out.String(), diagnostic.String(), err
 	}
-	_, err := execute("--", "bash", "-c", "exit 3")
+	_, _, err = execute("--", "bash", "-c", "exit 3")
 	if status, ok := errors.AsType[*exitstatus.Error](err); !ok || status.Code != 3 || !status.Silent {
 		t.Fatalf("err = %v, want the command's status 3, silently", err)
 	}
-	_, err = execute("--", "bash", "-c", "kill -KILL $$")
+	_, _, err = execute("--", "bash", "-c", "kill -KILL $$")
 	if status, ok := errors.AsType[*exitstatus.Error](err); !ok || status.Code != 128+9 {
 		t.Fatalf("err = %v, want 137 for a command killed by SIGKILL, as a shell reports it", err)
 	}
-	if out, err := execute("--", "bash", "-c", `echo "$PW_SANDBOX"`); err != nil || strings.TrimSpace(out) == "" {
-		t.Fatalf("out %q, err %v; want the sandbox's name", out, err)
+	if out, diag, err := execute("--", "bash", "-c", `echo "$PW_SANDBOX"`); err != nil || strings.TrimSpace(out) != string(method) {
+		t.Fatalf("out %q, stderr %q, err %v; want %s", out, diag, err, method)
 	}
-	out, err := execute("--print", "--", "echo", "a b")
-	if err != nil || !strings.Contains(out, "PW_SANDBOX=") || !strings.Contains(out, "GIT_CONFIG_COUNT=") || !strings.Contains(out, "a b") {
-		t.Fatalf("print = %q, err %v", out, err)
+	out, diag, err := execute("--print", "--", "touch", "not created")
+	if err != nil || !strings.Contains(diag, "OS sandbox selected: "+string(method)) || !strings.Contains(out, "not created") || strings.Contains(out, "unprepared-sandbox") {
+		t.Fatalf("print = %q, stderr = %q, err %v", out, diag, err)
+	}
+	if _, err := os.Stat("not created"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("--print ran its payload: stat = %v", err)
 	}
 }
 

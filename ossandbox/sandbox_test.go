@@ -20,6 +20,7 @@ import (
 
 // TestMain runs the test binary as a helper inside the sandbox when asked to, so the checks need no python or nc.
 func TestMain(m *testing.M) {
+	DispatchHelper()
 	if len(os.Args) > 2 && os.Args[1] == "ossandbox-helper" {
 		os.Exit(helper(os.Args[2], os.Args[3:]))
 	}
@@ -152,6 +153,9 @@ func command(t *testing.T, p Policy, dir, command string) *exec.Cmd {
 	for k, v := range p.Environ(sandboxed.Method) {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
+	if err := sandboxed.Prepare(cmd); err != nil {
+		t.Fatal(err)
+	}
 	return cmd
 }
 
@@ -165,14 +169,26 @@ func run(t *testing.T, p Policy, dir, cmd string) (bool, string) {
 func requireSandbox(t *testing.T) Method {
 	t.Helper()
 	m, err := Available(t.Context())
-	if err != nil {
+	if errors.Is(err, ErrUnavailable) {
 		t.Skipf("no OS sandbox here: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func requireMountOrSeatbelt(t *testing.T) Method {
+	t.Helper()
+	m := requireSandbox(t)
+	if m != MethodSeatbelt && m != MethodBwrap {
+		t.Skipf("%s does not enforce the policy tested here", m)
 	}
 	return m
 }
 
 func TestSandboxConfinesWrites(t *testing.T) {
-	requireSandbox(t)
+	requireMountOrSeatbelt(t)
 	tr := newSandboxTree(t)
 	p := tr.policy()
 	for _, c := range []struct {
@@ -261,7 +277,7 @@ func TestSandboxConfinesWrites(t *testing.T) {
 
 // The sign-in names the server every later pw sends its token to, and pw upgrade downloads from, so no sandboxed command replaces it, nor the locks pw takes renewing it.
 func TestSandboxCredentials(t *testing.T) {
-	requireSandbox(t)
+	requireMountOrSeatbelt(t)
 	tr := newSandboxTree(t)
 	cred := tr.config + "/credentials"
 	for _, command := range []string{
@@ -294,7 +310,7 @@ func serve(t *testing.T, l net.Listener) {
 }
 
 func TestSandboxNetwork(t *testing.T) {
-	requireSandbox(t)
+	method := requireSandbox(t)
 	tr := newSandboxTree(t)
 	self, err := os.Executable()
 	if err != nil {
@@ -306,8 +322,8 @@ func TestSandboxNetwork(t *testing.T) {
 	}
 	serve(t, l)
 	p := tr.policy()
-	if ok, out := run(t, p, tr.ws, self+" ossandbox-helper loopback"); !ok {
-		t.Errorf("a server and client inside the sandbox couldn't talk over loopback: %s", out)
+	if ok, out := run(t, p, tr.ws, self+" ossandbox-helper loopback"); ok != (method == MethodBwrap || method == MethodSeatbelt) {
+		t.Errorf("unexpected loopback result for %s: %v: %s", method, ok, out)
 	}
 	p.Localhost = false
 	if ok, _ := run(t, p, tr.ws, self+" ossandbox-helper dial-tcp "+l.Addr().String()); ok {
@@ -316,7 +332,7 @@ func TestSandboxNetwork(t *testing.T) {
 }
 
 func TestSandboxHidesStateSockets(t *testing.T) {
-	method := requireSandbox(t)
+	method := requireMountOrSeatbelt(t)
 	tr := newSandboxTreeIn(t, shortTempDir(t))
 	self, err := os.Executable()
 	if err != nil {
@@ -357,7 +373,7 @@ func TestSandboxUnixSockets(t *testing.T) {
 		t.Error("reached a Unix socket outside the sandbox")
 	}
 	if ok, out := run(t, p, tr.ws, self+" ossandbox-helper socketpair"); !ok {
-		t.Errorf("a socket pair, whose sockets reach only each other, was refused: %s", out)
+		t.Errorf("a stream socket pair was refused under %s: %s", method, out)
 	}
 	if method == MethodSeatbelt {
 		p.Sockets = []string{socket}
@@ -406,7 +422,7 @@ func TestSandboxEnvironment(t *testing.T) {
 
 // Seatbelt keeps every .git in a NoGit folder read-only by name, existing or not, and a link on the way to a protected path as it is; bubblewrap refuses a link it would leave writable.
 func TestSandboxGitNamesAndLinks(t *testing.T) {
-	method := requireSandbox(t)
+	method := requireMountOrSeatbelt(t)
 	tr := newSandboxTree(t)
 	mcp := tr.outside + "/mcp.json"
 	if err := os.WriteFile(mcp, []byte("{}"), 0o644); err != nil {

@@ -436,7 +436,10 @@ func (c *daemonConn) command(ctx context.Context, id, name, args string) (server
 	}
 	var out serverapi.CommandResponse
 	err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/commands", serverapi.CommandRequest{Name: name, Args: args}, &out)
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	return out.WithSandboxStatus(name), nil
 }
 
 // upgrade runs /upgrade on the daemon itself, which needs no session.
@@ -668,7 +671,10 @@ func (c *daemonConn) subagentCommand(ctx context.Context, id, subId, name, args 
 	}
 	var out serverapi.CommandResponse
 	err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/commands", serverapi.CommandRequest{Name: name, Args: args}, &out)
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	return out.WithSandboxStatus(name), nil
 }
 
 func (c *daemonConn) subagentStop(ctx context.Context, id, subId string) error {

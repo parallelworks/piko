@@ -33,14 +33,18 @@ func remoteCommand(ctx context.Context) bool {
 }
 
 func (a *Agent) preloadOrigin(ctx context.Context) (remote bool, ceiling permissions.Mode) {
+	return skillOrigin(ctx, a.engine)
+}
+
+func skillOrigin(ctx context.Context, engine *permissions.Engine) (bool, permissions.Mode) {
 	origin, explicit := ctx.Value(skillCommandOriginKey{}).(skillCommandOrigin)
 	if !explicit {
-		return a.engine.RemoteTurn(), a.engine.RemoteCeiling()
+		return engine.RemoteTurn(), engine.RemoteCeiling()
 	}
-	if origin.remote || (a.parentRoot != nil && a.engine.RemoteTurn()) {
+	if origin.remote || (engine.Following() && engine.RemoteTurn()) {
 		return true, origin.ceiling()
 	}
-	return false, a.engine.RemoteCeiling()
+	return false, engine.RemoteCeiling()
 }
 
 func (a *Agent) setPromptFraming(ctx context.Context, suffix string, names []string) []string {

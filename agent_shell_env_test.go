@@ -148,7 +148,7 @@ func TestAgentShellsRefuseAPlantedBareRepository(t *testing.T) {
 	t.Run("skill placeholder", func(t *testing.T) {
 		ws := canonicalizePath(t.TempDir())
 		marker := plantFsmonitor(t, ws)
-		runShellInjection(t.Context(), ws, "cd bare && git status", func(string) (permissions.Mode, string) { return permissions.ModeBypass, "" })
+		runShellInjection(t.Context(), ws, "cd bare && git status", func(string) (shellOrigin, string) { return shellOrigin{mode: permissions.ModeBypass}, "" })
 		if _, err := os.Stat(marker); !os.IsNotExist(err) {
 			t.Fatalf("the planted fsmonitor ran: %v", err)
 		}

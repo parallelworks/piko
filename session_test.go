@@ -31,10 +31,7 @@ func setTestHome(t testing.TB) string {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 	// A test run inside a workspace would otherwise read the image's machine defaults. The user the test runs as stands
 	// in for the machine's administrator, who owns the file.
-	system, owner := settings.SystemCodePath, settings.SystemCodeOwner
-	settings.SystemCodePath = filepath.Join(home, "etc", "pw", "code.json")
-	settings.SystemCodeOwner = uint32(os.Getuid())
-	t.Cleanup(func() { settings.SystemCodePath, settings.SystemCodeOwner = system, owner })
+	t.Cleanup(settings.UseSystemCode(filepath.Join(home, "etc", "pw", "code.json"), uint32(os.Getuid())))
 	resetOrgSettings(t)
 	return home
 }

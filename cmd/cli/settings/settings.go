@@ -910,8 +910,15 @@ func SaveCodeEffort(effort string) error {
 	return updateCode(func(c *CodeSettings) { c.Effort = effort })
 }
 
+// SandboxRequirements can only restrict execution, never replace approval.
+type SandboxRequirements struct {
+	Required          bool `json:"required,omitempty"`
+	RequireFullForWeb bool `json:"requireFullForWeb,omitempty"`
+}
+
 // SandboxSettings run the agent's shell commands under the operating system's sandbox, as pw code sandbox does.
 type SandboxSettings struct {
+	SandboxRequirements
 	// Enabled runs them sandboxed. When unset, the effective permission mode supplies the default.
 	Enabled *bool `json:"enabled,omitempty"`
 	// AllowLocalhost lets a sandboxed command on macOS reach loopback, the Mac's own, as a test's own server needs; it
@@ -919,7 +926,8 @@ type SandboxSettings struct {
 	// loopback of its own whatever this says. nil = off.
 	AllowLocalhost *bool `json:"allowLocalhost,omitempty"`
 	// A workspace can require containment, but that choice can't confer approval.
-	workspaceEnabled bool
+	workspaceEnabled      bool
+	workspaceRequirements SandboxRequirements
 }
 
 // WithWorkspace applies one trusted workspace layer without changing the user's sandbox preference.
@@ -931,6 +939,8 @@ func (s *SandboxSettings) WithWorkspace(layer *SandboxSettings) *SandboxSettings
 	if s != nil {
 		merged = *s
 	}
+	merged.workspaceRequirements = merged.workspaceRequirements.with(layer.SandboxRequirements)
+	merged.SandboxRequirements = merged.SandboxRequirements.with(layer.SandboxRequirements)
 	if layer.Enabled != nil && *layer.Enabled {
 		merged.workspaceEnabled = true
 	}
@@ -938,6 +948,33 @@ func (s *SandboxSettings) WithWorkspace(layer *SandboxSettings) *SandboxSettings
 		merged.AllowLocalhost = layer.AllowLocalhost
 	}
 	return &merged
+}
+
+func (r SandboxRequirements) with(other SandboxRequirements) SandboxRequirements {
+	return SandboxRequirements{Required: r.Required || other.Required, RequireFullForWeb: r.RequireFullForWeb || other.RequireFullForWeb}
+}
+
+func (c *CodeSettings) TightenSandbox(r SandboxRequirements) {
+	if r == (SandboxRequirements{}) {
+		return
+	}
+	var merged SandboxSettings
+	if c.Sandbox != nil {
+		merged = *c.Sandbox
+	}
+	merged.SandboxRequirements = merged.SandboxRequirements.with(r)
+	c.Sandbox = &merged
+}
+
+func (c CodeSettings) WorkspaceSandboxRequirements() SandboxRequirements {
+	if c.Sandbox == nil {
+		return SandboxRequirements{}
+	}
+	return c.Sandbox.workspaceRequirements
+}
+
+func (c CodeSettings) SandboxFullRequired(remote bool) bool {
+	return c.Sandbox != nil && (c.Sandbox.Required || remote && c.Sandbox.RequireFullForWeb)
 }
 
 // SandboxEnabled includes containment required by a trusted workspace.

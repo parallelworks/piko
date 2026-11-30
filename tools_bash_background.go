@@ -72,6 +72,7 @@ func (b *shellBuffer) tail(n int) (content string, written int) {
 }
 
 type shellTask struct {
+	remote      bool
 	id          string
 	command     string
 	description string
@@ -79,7 +80,7 @@ type shellTask struct {
 	started     time.Time
 	out         shellBuffer
 
-	sandboxedBash    bool
+	sandboxHint      string
 	deniedBeforeMove bool // A promoted command's earlier output isn't in out.
 
 	mu       sync.Mutex
@@ -154,6 +155,7 @@ type shellTaskRegistry struct {
 	drain sync.Once
 
 	epoch    func() int
+	remote   func() bool
 	onExit   func(*shellTask)
 	onEvents func(*shellTask, monitorBatch)
 	// monitorRate is a test's to shorten.
@@ -211,7 +213,7 @@ func (r *shellTaskRegistry) Start(ctx context.Context, workspace, command, descr
 		return nil, errShellsClosed
 	}
 	t := r.newTask(command, description)
-	t.sandboxedBash = sb != nil
+	t.sandboxHint = sb.deniedHint()
 	if err := t.launch(ctx, workspace, "bash", env, sb, &t.out, &t.out); err != nil {
 		return nil, err
 	}
@@ -239,6 +241,9 @@ func (r *shellTaskRegistry) newTask(command, description string) *shellTask {
 	if r.epoch != nil {
 		t.epoch = r.epoch()
 	}
+	if r.remote != nil {
+		t.remote = r.remote()
+	}
 	return t
 }
 
@@ -264,6 +269,10 @@ func (t *shellTask) launch(ctx context.Context, workspace, shell string, env map
 	cmd.WaitDelay = shellWaitDelay
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
+	if err := sandboxed.Prepare(cmd); err != nil {
+		cancel()
+		return err
+	}
 	if err := cmd.Start(); err != nil {
 		cancel()
 		return err
@@ -540,7 +549,7 @@ func (a *Agent) StopShell(id string) (found, stopped bool) {
 	if !a.shellTasks.Kill(t) {
 		return true, false
 	}
-	a.queueSubagentOutcome(subagentOutcome{id: t.id, description: t.label(), shellStopped: true, err: context.Canceled}, t.epoch)
+	a.queueSubagentOutcome(subagentOutcome{id: t.id, description: t.label(), remote: t.remote, shellStopped: true, err: context.Canceled}, t.epoch)
 	return true, true
 }
 
@@ -553,12 +562,13 @@ func (a *Agent) queueShellExit(t *shellTask) {
 	if status == shellKilled {
 		return
 	}
-	denied := false
-	if t.sandboxedBash && exitCode != 0 {
-		out, _ := t.out.tail(maxShellBufferBytes)
-		denied = t.deniedBeforeMove || likelySandboxDenied(out)
+	var hint string
+	if t.sandboxHint != "" && exitCode != 0 {
+		if out, _ := t.out.tail(maxShellBufferBytes); t.deniedBeforeMove || likelySandboxDenied(out) {
+			hint = t.sandboxHint
+		}
 	}
-	a.queueSubagentOutcome(subagentOutcome{id: t.id, description: t.label(), shellExit: &exitCode, sandboxDenied: denied}, t.epoch)
+	a.queueSubagentOutcome(subagentOutcome{id: t.id, description: t.label(), remote: t.remote, shellExit: &exitCode, sandboxHint: hint}, t.epoch)
 }
 
 type moveSignalKey struct{}
@@ -686,7 +696,8 @@ func (t *BashTool) runMovable(ctx context.Context, args bashArgs, call shellCall
 	}
 	shells := t.movableShells()
 	task := shells.newTask(args.Command, description)
-	task.sandboxedBash = call.sandbox != nil
+	task.remote = call.remote // A moved child's Bash reports to the root, not the child's next turn.
+	task.sandboxHint = call.sandbox.deniedHint()
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	before, cause, err := shells.foreground(runCtx, task, call.workdir, "bash", call.env, call.sandbox, foregroundHooks{sendNow: sendNow, byUser: shells.backgroundAsked()})
@@ -754,7 +765,7 @@ func (r *shellTaskRegistry) foreground(ctx context.Context, t *shellTask, workdi
 	for cause == notMoved {
 		select {
 		case err := <-exited:
-			return shellResult(&stdout.fg, &stderr.fg, err, t.sandboxedBash), notMoved, nil
+			return shellResult(&stdout.fg, &stderr.fg, err, t.sandboxHint), notMoved, nil
 		case <-watching:
 			hooks.watch(tail.newest())
 		case <-hooks.sendNow:
@@ -763,21 +774,21 @@ func (r *shellTaskRegistry) foreground(ctx context.Context, t *shellTask, workdi
 			cause = movedByUser
 		case <-ctx.Done():
 			t.cancel()
-			return shellResult(&stdout.fg, &stderr.fg, <-exited, t.sandboxedBash), notMoved, nil
+			return shellResult(&stdout.fg, &stderr.fg, <-exited, t.sandboxHint), notMoved, nil
 		case <-r.closing:
 			t.cancel()
-			return shellResult(&stdout.fg, &stderr.fg, <-exited, t.sandboxedBash), notMoved, errShellsClosed
+			return shellResult(&stdout.fg, &stderr.fg, <-exited, t.sandboxHint), notMoved, errShellsClosed
 		}
 	}
 	var before string
 	if err := r.adopt(t, func() {
-		before = shellResult(stdout.moveTo(&t.out), stderr.moveTo(&t.out), nil, false)
-		t.deniedBeforeMove = t.sandboxedBash && likelySandboxDenied(before)
+		before = shellResult(stdout.moveTo(&t.out), stderr.moveTo(&t.out), nil, "")
+		t.deniedBeforeMove = t.sandboxHint != "" && likelySandboxDenied(before)
 	}); err != nil {
 		if errors.Is(err, errShellExited) {
 			err = nil
 		}
-		return shellResult(&stdout.fg, &stderr.fg, <-exited, t.sandboxedBash), notMoved, err
+		return shellResult(&stdout.fg, &stderr.fg, <-exited, t.sandboxHint), notMoved, err
 	}
 	return before, cause, nil
 }

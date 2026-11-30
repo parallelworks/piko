@@ -3,10 +3,8 @@ package code
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"os/exec"
-	"slices"
 	"syscall"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
@@ -26,18 +24,17 @@ func newSandboxCmd() *cobra.Command {
 		Long: templates.LongDesc(`
 			Run a command in this directory under the operating system's sandbox, as
 			pw code can run the agent's shell commands: Seatbelt on macOS, and
-			bubblewrap on Linux where unprivileged user namespaces are allowed.
+			the strongest available Linux backend: installed bubblewrap, Landlock with
+			seccomp, or seccomp alone. pw prints its selection and limits to stderr.
 
-			The command can read anywhere but pw's state, and write in this directory
-			and the temp folders, with its own Go and npm build caches. It can't write
-			pw's or the user's configuration, this directory's .agents and .mcp.json,
-			or a repository's git state, as Codex keeps it: git status, diff and log
-			work, but commit, add and checkout don't. It reaches no Unix socket and
-			no network: on Linux it has a loopback of its own, and on macOS it
-			reaches the Mac's loopback only while the sandbox.allowLocalhost setting
-			is on. A pw command inside uses the sign-in it finds and renews nothing.
-			On Linux, bubblewrap protects existing repositories and configuration
-			paths, not ones created during the command. Normal approvals still apply.
+			Seatbelt and bubblewrap restrict writes to the workspace and allowed folders,
+			including separate build caches. Bubblewrap protects known repository and
+			configuration paths, but cannot protect newly created paths by name.
+			Landlock restricts content writes but cannot lock configuration under a
+			writable folder or hide pw's state. Seccomp alone does not restrict files.
+			Both Linux fallbacks block new sockets; neither provides a private loopback.
+			Set sandbox.required to refuse anything less than full protection, or
+			sandbox.requireFullForWeb to enforce that on web turns only.
 
 			Auto mode uses this sandbox by default. Set sandbox.enabled to false
 			to opt out, or to true to use it in accept-edits too. On macOS, while
@@ -45,7 +42,8 @@ func newSandboxCmd() *cobra.Command {
 			and tests then run without a prompt or review, unless only a workspace's
 			settings turned the sandbox on. Destructive commands and leaving the
 			sandbox still need approval, and on Linux commands are reviewed as
-			before. Bypass mode and your terminal's ! commands run outside it.
+			before. Bypass mode and your terminal's ! commands run outside it; a
+			sandbox requirement refuses bypass and leaving the sandbox instead.
 		`),
 		Example: templates.Examples(`
 			# Run the tests the way a sandboxed agent would
@@ -77,30 +75,25 @@ func newSandboxCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			policy, err := shellSandboxPolicy(ctx, dir, writable, LoadSettings(dir).SandboxLocalhost())
+			s := LoadSettings(dir)
+			required := s.SandboxFullRequired(false)
+			if required && !method.Full() {
+				return fmt.Errorf("full sandbox protection is required; %s provides only partial protection", method)
+			}
+			policy, err := shellSandboxPolicy(ctx, dir, writable, s.SandboxLocalhost() && !required)
 			if err != nil {
 				return err
 			}
 			// Before Wrap: the git config this writes in pw's state is shown to the command only if it exists then.
 			env := agentShellEnv(ctx, dir, policy.Environ(method), false)
-			sandboxed, err := ossandbox.Wrap(ctx, policy, bash, command, dir)
+			sandboxed, err := ossandbox.WrapMethod(ctx, method, policy, bash, command, dir)
 			if err != nil {
 				return err
 			}
 			defer sandboxed.Close()
+			fmt.Fprintln(cmd.ErrOrStderr(), "OS sandbox selected: "+sandboxDescription(method, policy))
 			if printOnly {
-				line, err := shellJoin(sandboxed.Argv)
-				if err != nil {
-					return err
-				}
-				for _, name := range slices.Sorted(maps.Keys(env)) {
-					value, err := shellJoin([]string{env[name]})
-					if err != nil {
-						return err
-					}
-					fmt.Fprintf(cmd.OutOrStdout(), "%s=%s ", name, value)
-				}
-				fmt.Fprintln(cmd.OutOrStdout(), line)
+				fmt.Fprintln(cmd.OutOrStdout(), command)
 				return nil
 			}
 			run := exec.CommandContext(ctx, sandboxed.Argv[0], sandboxed.Argv[1:]...)
@@ -108,6 +101,9 @@ func newSandboxCmd() *cobra.Command {
 			run.Env = commandEnv(env)
 			run.ExtraFiles = sandboxed.Files
 			run.Stdin, run.Stdout, run.Stderr = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
+			if err := sandboxed.Prepare(run); err != nil {
+				return err
+			}
 			if err := run.Run(); err != nil {
 				if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 					code := exit.ExitCode()
@@ -122,6 +118,6 @@ func newSandboxCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringArrayVar(&writable, "writable", nil, "Another folder the command may write in; repeat for more")
-	cmd.Flags().BoolVar(&printOnly, "print", false, "Print the sandboxed command line instead of running it; on Linux it reads its seccomp filter from descriptor 3, which pw passes")
+	cmd.Flags().BoolVar(&printOnly, "print", false, "Show the selected sandbox and target command without running it")
 	return cmd
 }

@@ -157,6 +157,7 @@ type Agent struct {
 	subagentTimeoutMinutes int    // delegated no-progress budget; 0 = ecosystem default, negative = unlimited
 	parentRoot             *Agent // session root for depth > 0; owns the child registry and budget
 	rootSessionId          string // a child's root session id at spawn; the root's own changes on /clear
+	spawnedRemotely        bool
 	spawnedBy              *Agent // the agent that spawned this child; only it may resume this child by task_id
 	forkedSkill            string // the context: fork skill this child was started to run; "" otherwise
 	taskId                 string // a child's task id (agent_id in subagent hook payloads); "" on the root
@@ -539,12 +540,14 @@ func NewAgent(cfg AgentConfig) *Agent {
 			a.approvedWriteDirs.add(canon, true)
 		}
 	}
+	a.pinWorkspaceSandbox()
 	a.engine.SetRules(cfg.Rules)
 	a.usage.SetContextLimit(defaultContextWindow, true)
 	a.usage.SetContextCap(a.autoCompactWindow)
 	a.seedClaudeContextWindow()
 	if cfg.SubagentDepth == 0 {
 		a.shellTasks = newShellTaskRegistry(a.currentSubagentEpoch, a.queueShellExit, a.shellsChanged)
+		a.shellTasks.remote = a.engine.RemoteTurn
 		a.shellTasks.onEvents = a.queueMonitorEvents
 	}
 
@@ -4936,6 +4939,7 @@ func (a *Agent) steer(note userNote) (id string, delivered bool) {
 // messageId is the id its message will carry, which the retained record of it points at.
 // pastes locate the saved pastes already expanded into text.
 type userNote struct {
+	remote              bool
 	id, text, messageId string
 	pastes              []pasteRecord
 	images              []ImageAttachment
@@ -4960,6 +4964,10 @@ func (a *Agent) queueUserNote(note userNote) userNote {
 	}
 	a.notesMu.Lock()
 	defer a.notesMu.Unlock()
+	// Direction can inform an approval review before the model claims it.
+	if note.remote {
+		a.engine.SetRemoteTurn(true)
+	}
 	a.noteSeq++
 	note.id = "note-" + strconv.Itoa(a.noteSeq)
 	a.pendingNotes = append(a.pendingNotes, note)
@@ -5019,6 +5027,10 @@ func (a *Agent) takePendingNotes() []userNote {
 	a.notesMu.Lock()
 	defer a.notesMu.Unlock()
 	notes := a.pendingNotes
+	// Direction that outlived its original turn still runs at its sender's ceiling.
+	if slices.ContainsFunc(notes, func(note userNote) bool { return note.remote }) {
+		a.engine.SetRemoteTurn(true)
+	}
 	a.pendingNotes = nil
 	a.sendNowAsked = false
 	return notes
@@ -5077,6 +5089,10 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 // runTurnStreaming is RunTurnStreaming for a prompt with saved pastes
 // expanded into it.
 func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes []pasteRecord, images []ImageAttachment) <-chan any {
+	return a.runTurnStreamingForOrigin(ctx, userPrompt, pastes, images, nil)
+}
+
+func (a *Agent) runTurnStreamingForOrigin(ctx context.Context, userPrompt string, pastes []pasteRecord, images []ImageAttachment, remote *bool) <-chan any {
 	ch := make(chan any, 64)
 
 	prevDone, release := a.beginTurn()
@@ -5105,6 +5121,11 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 		}
 		if prevDone != nil {
 			<-prevDone
+		}
+		// A queued wire prompt must not change the running child's origin.
+		if remote != nil {
+			defer a.engine.SetRemoteTurn(a.spawnedRemotely)
+			a.engine.SetRemoteTurn(*remote)
 		}
 		if a.parentRoot == nil {
 			a.handedOffWait.Store(nil)
@@ -6219,6 +6240,7 @@ func (a *Agent) runShortcut(ctx context.Context, command string, run shortcutRun
 		_, before = a.repositoryBaseline().check(a.cwd())
 	}
 	task := a.shellTasks.newTask(command, "")
+	task.remote = !run.owner
 	moved, stopMoving := a.shortcutMover(run.client)
 	output, cause, err := a.shellTasks.foreground(runCtx, task, a.cwd(), run.shell, nil, run.sandbox, foregroundHooks{byUser: moved, watch: run.watch})
 	stopMoving()
@@ -6241,7 +6263,7 @@ func (a *Agent) runShortcut(ctx context.Context, command string, run shortcutRun
 	case runCtx.Err() != nil && run.stopped != "":
 		res.output += "\n" + run.stopped
 	}
-	res.output += unsandboxedNote(run.unsandboxed)
+	res.output = run.sandbox.report(res.output, run.unsandboxed)
 	if run.after != nil {
 		res.output = run.after(res.output)
 	}

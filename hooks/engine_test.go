@@ -473,6 +473,21 @@ func TestAgentHookVerdict(t *testing.T) {
 	}
 }
 
+func TestAsyncAgentHookCapturesDispatch(t *testing.T) {
+	cfg := Config{Events: map[Event][]MatcherGroup{Stop: {{m: matcher{matchAll: true}, Hooks: []HookDef{{Type: "agent", Prompt: "verify"}}}}}}
+	local := &fakeAgent{ok: true}
+	e := NewEngine(t.Context(), cfg, Deps{Workspace: t.TempDir(), Agent: local})
+	source := &fakeAgent{reason: "remote"}
+	view := e.WithAgentAtDispatch(func() AgentRunner { return source })
+	done := make(chan Outcome, 1)
+	view.DispatchAsyncOutcome(Stop, StopInput(false, ""), func(out Outcome) { done <- out })
+	source = local
+	e.Shutdown(time.Second)
+	if out := <-done; !out.Block || out.BlockReason != "remote" {
+		t.Fatalf("async event used the next turn's runner: %+v", out)
+	}
+}
+
 func TestSetSessionUpdatesEnvelope(t *testing.T) {
 	skipNoShell(t)
 	ws := t.TempDir()

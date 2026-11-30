@@ -275,7 +275,7 @@ func TestUsagePersistenceIncludesVerificationAgents(t *testing.T) {
 		return http.StatusOK, sseText(`{"ok":true}`)
 	}))
 	a.usage.SetLiveContextEstimate(123)
-	ok, _, err := (agentHookRunner{a}).RunHookAgent(t.Context(), "check the work")
+	ok, _, err := (agentHookRunner{agent: a}).RunHookAgent(t.Context(), "check the work")
 	require.NoError(t, err)
 	assert.True(t, ok)
 	assert.Equal(t, int64(123), a.usage.LiveContextTokens())

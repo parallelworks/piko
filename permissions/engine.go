@@ -70,12 +70,14 @@ type Engine struct {
 	// A subagent's engine follows its parent's mode instead of holding its
 	// own, so changing the session's mode reaches running children in both
 	// directions; ceiling is the most authority this child may ever reach.
-	parent  atomic.Pointer[Engine]
-	ceiling atomic.Int32
+	parent        atomic.Pointer[Engine]
+	checkerSource atomic.Pointer[Engine] // A checker inherits restrictions, never the source's grants or mode.
+	ceiling       atomic.Int32
 	// skill allowed-tools; only suppress the accept-edits shell confirm, never lift a mode ceiling
 	skillAllow *Allowlist
 	// Remote turns skip standing grants and use the clamped mode's approval rules.
-	remoteTurn atomic.Bool
+	remoteTurn                  atomic.Bool
+	fullSandbox, webFullSandbox atomic.Bool
 	// remoteCeiling is the owner's cap on remote turns; a followed engine
 	// resolves its session's, so one setting reaches every child.
 	remoteCeiling atomic.Int32
@@ -85,12 +87,31 @@ type Engine struct {
 	planReviewOff atomic.Bool
 }
 
+// TightenSandbox pins a trusted workspace's requirements across worktree moves and delegated turns.
+func (e *Engine) TightenSandbox(required, forWeb bool) {
+	if required {
+		e.fullSandbox.Store(true)
+	}
+	if forWeb {
+		e.webFullSandbox.Store(true)
+	}
+}
+
+func (e *Engine) SandboxRequired(remote bool) bool {
+	for ; e != nil; e = e.parent.Load() {
+		if e.fullSandbox.Load() || remote && e.webFullSandbox.Load() || e.checkerSource.Load().SandboxRequired(remote) {
+			return true
+		}
+	}
+	return false
+}
+
 // SetOffline keeps this engine's shell off the network.
 func (e *Engine) SetOffline(offline bool) { e.offline.Store(offline) }
 
 // AutoReview reports whether the automatic reviewer, not a person, answers this engine's confirmations now, a narrowed child's included. As in Claude Code, plan mode keeps it unless the session entered plan from bypass, the user turned useAutoModeDuringPlan off, or a web turn's ceiling is below auto.
 func (e *Engine) AutoReview() bool {
-	remote, ceiling := e.remoteTurn.Load(), e.RemoteCeiling()
+	remote, ceiling := e.RemoteTurn(), e.RemoteCeiling()
 	if !e.planGated() {
 		return e.sessionModeFor(remote, ceiling) == ModeAuto
 	}
@@ -117,7 +138,7 @@ func (e *Engine) SetPlanReview(on bool) { e.planReviewOff.Store(!on) }
 
 // SessionBypass reports whether this engine's session asks no one now, so a narrowed child keeps its refusals but skips its confirmations.
 func (e *Engine) SessionBypass() bool {
-	return e.sessionModeFor(e.remoteTurn.Load(), e.RemoteCeiling()) == ModeBypass && !e.planGated()
+	return e.sessionModeFor(e.RemoteTurn(), e.RemoteCeiling()) == ModeBypass && !e.planGated()
 }
 
 func (e *Engine) sessionModeFor(remote bool, ceiling Mode) Mode {
@@ -143,7 +164,19 @@ func (e *Engine) RemoteCeiling() Mode {
 func (e *Engine) SetRemoteTurn(v bool) { e.remoteTurn.Store(v) }
 
 // RemoteTurn reports whether decisions are currently made for a remote origin.
-func (e *Engine) RemoteTurn() bool { return e.remoteTurn.Load() }
+func (e *Engine) RemoteTurn() bool {
+	if e.remoteTurn.Load() {
+		return true
+	}
+	source := e.checkerSource.Load()
+	return source != nil && source.RemoteTurn()
+}
+
+// CheckFor shares only restrictions: a review or hook may use a separate mode and rule set, but not a weaker sandbox.
+func (e *Engine) CheckFor(source *Engine, remote bool) {
+	e.checkerSource.Store(source)
+	e.SetRemoteTurn(remote)
+}
 
 func (e *Engine) TurnMode() Mode {
 	return e.TurnModeForOrigin(e.RemoteTurn(), e.RemoteCeiling())
@@ -157,6 +190,8 @@ func (e *Engine) TurnModeForOrigin(remote bool, ceiling Mode) Mode {
 	}
 	return mode
 }
+
+func (e *Engine) Following() bool { return e.parent.Load() != nil }
 
 // Follow makes this engine resolve its mode from parent at decision time,
 // never exceeding ceiling. A followed engine's own SetMode adjusts the
@@ -304,7 +339,7 @@ func (e *Engine) planGated() bool {
 }
 
 func (e *Engine) Decide(tool string, args json.RawMessage) Decision {
-	return e.decide(tool, args, e.remoteTurn.Load(), e.RemoteCeiling())
+	return e.decide(tool, args, e.RemoteTurn(), e.RemoteCeiling())
 }
 
 // DecideForOrigin uses an explicit caller's origin without changing the engine's active turn.

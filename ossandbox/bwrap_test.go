@@ -21,7 +21,7 @@ func existing(missing ...string) func(string) (fs.FileInfo, error) {
 // mustBwrapArgs is bwrapArgs, failing the test on an error.
 func mustBwrapArgs(t *testing.T, p Policy, dir string, stat func(string) (fs.FileInfo, error)) []string {
 	t.Helper()
-	args, err := bwrapArgs(p, "/bin/bash", "echo hi", dir, 3, stat)
+	args, err := bwrapArgs(p, dir, 3, stat, "/bin/bash", "-c", "echo hi")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,20 +204,20 @@ func TestBwrapArgsNetworkAndState(t *testing.T) {
 // A mount lands on where a link leads, so a link the command could replace can't be kept as it is.
 func TestBwrapArgsRefusesWritableLinks(t *testing.T) {
 	p := Policy{Writable: []string{"/ws"}, Locked: []string{"/home/u/.config/pw"}, Links: []string{"/ws/.git"}}
-	if _, err := bwrapArgs(p, "sh", "true", "/ws", 3, existing()); err == nil || !strings.Contains(err.Error(), "/ws/.git") {
+	if _, err := bwrapArgs(p, "/ws", 3, existing(), "sh", "-c", "true"); err == nil || !strings.Contains(err.Error(), "/ws/.git") {
 		t.Errorf("err = %v, want a refusal naming the link", err)
 	}
 	p.Links = []string{"/home/u/.config/pw", "/var"}
-	if _, err := bwrapArgs(p, "sh", "true", "/ws", 3, existing()); err != nil {
+	if _, err := bwrapArgs(p, "/ws", 3, existing(), "sh", "-c", "true"); err != nil {
 		t.Errorf("a link the command can't write was refused: %v", err)
 	}
 	p.Writable = []string{"/home/u"}
 	p.Links = []string{"/home/u/.config/pw/accounts"}
-	if _, err := bwrapArgs(p, "sh", "true", "/home/u", 3, existing()); err != nil {
+	if _, err := bwrapArgs(p, "/home/u", 3, existing(), "sh", "-c", "true"); err != nil {
 		t.Errorf("a link under a locked folder was refused: %v", err)
 	}
 	p.Links = []string{"/home/u/.config/agents"}
-	if _, err := bwrapArgs(p, "sh", "true", "/home/u", 3, existing()); err == nil {
+	if _, err := bwrapArgs(p, "/home/u", 3, existing(), "sh", "-c", "true"); err == nil {
 		t.Error("a link beside a locked folder, in a writable one, wasn't refused")
 	}
 }

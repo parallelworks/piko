@@ -43,7 +43,17 @@ const hookAgentTokenBudget = 30_000
 // agentHookRunner backs agent hooks with a throwaway read-only Agent: nil
 // confirm callbacks fail closed, and an empty session id means nothing is
 // persisted under code-sessions.
-type agentHookRunner struct{ agent *Agent }
+type agentHookRunner struct {
+	agent  *Agent
+	source *permissions.Engine
+	remote bool
+}
+
+func (a *Agent) checkerHooks(engine *hooks.Engine) *hooks.Engine {
+	return engine.WithAgentAtDispatch(func() hooks.AgentRunner {
+		return agentHookRunner{agent: a.subagentRoot(), source: a.engine, remote: a.engine.RemoteTurn()}
+	})
+}
 
 func (r agentHookRunner) RunHookAgent(ctx context.Context, prompt string) (bool, string, error) {
 	if err := checkTurnInference(ctx); err != nil {
@@ -64,6 +74,11 @@ func (r agentHookRunner) RunHookAgent(ctx context.Context, prompt string) (bool,
 		MaxTurnTokens:  hookAgentTokenBudget,
 	})
 	defer verifier.Close(ctx)
+	source := r.source
+	if source == nil {
+		source = a.engine
+	}
+	verifier.engine.CheckFor(source, r.remote || remoteCommand(ctx) || source.RemoteTurn())
 	recorder := a.usageRecorder(ctx, "hook_agent")
 	verifier.usageParent = &recorder
 	verifier.SetSystemPrompt("You are a verification agent. Inspect the workspace with the available read-only tools as needed, then answer the question you are given.")

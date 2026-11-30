@@ -782,6 +782,7 @@ func (a *Agent) switchWorktree(ctx context.Context, next *activeWorktree) {
 // followWorktree moves what reads the agent's directory to where it now works. A subagent's move stays its own: the
 // session's hooks and configuration stay where the session works.
 func (a *Agent) followWorktree(ctx context.Context) {
+	a.pinWorkspaceSandbox()
 	a.rebuildTools()
 	if a.depth == 0 {
 		a.hooks.SetCwd(a.cwd())

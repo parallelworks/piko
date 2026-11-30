@@ -140,6 +140,7 @@ func loadSettings(user settings.CodeSettings, workspace string, trusted bool) se
 	base.ClaudeAccount = user.ClaudeAccount
 	base.DisableClaudeCode = user.DisableClaudeCode
 	orgLayer.apply(&base)
+	base.TightenSandbox(settings.LoadSystemCode().Sandbox)
 	return base
 }
 
