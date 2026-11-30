@@ -173,12 +173,13 @@ func agentColorOrAuto(defColor, id string) string {
 // subagentOutcome is a finished background task's result — or a running
 // child's interim message — awaiting delivery to the model.
 type subagentOutcome struct {
-	id          string
-	description string
-	content     string
-	err         error
-	interim     bool // a SendMessage from a still-running child, not a completion
-	shellExit   *int
+	id            string
+	description   string
+	content       string
+	err           error
+	interim       bool // a SendMessage from a still-running child, not a completion
+	shellExit     *int
+	sandboxDenied bool
 	// shellStopped: the user stopped this background command; err is context.Canceled, so it wakes nothing.
 	shellStopped bool
 	detached     bool // the result of a tool call send now left running; id is the call's
@@ -308,6 +309,9 @@ func (a *Agent) deliverPendingSubagentResults() int {
 		}
 		if r.shellExit != nil {
 			content := fmt.Sprintf("[Background command %s (%s) exited with code %d]\n(use BashOutput with bash_id %s to read its output)", r.id, desc, *r.shellExit, r.id)
+			if r.sandboxDenied {
+				content += "\n(" + sandboxDeniedNote + ")"
+			}
 			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: content})
 			a.emitSubagent(AgentStreamEvent{Type: "subagent_delivered", ID: r.id, Result: fmt.Sprintf("exited with code %d", *r.shellExit), Notice: content})
 			continue
@@ -907,6 +911,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		AddDirs:                a.AddedDirs(),
 		Notebook:               a.notebook,
 		approvedReadDirs:       root.approvedReadDirs,
+		sharedBaseline:         root.repositoryBaseline(),
 		spawnIsolation:         a.isolation(),
 		isolatedChild:          spec.isolated,
 		CompactAt:              a.compactAt,
@@ -1302,7 +1307,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	if len(childOnly) > 0 && len(child.Tools().Definitions()) == 0 {
 		_ = child.closeOwnMCP()
 		if isolated != nil {
-			removeSubagentWorktreeIfClean(ctx, a.workspace, *isolated)
+			removeSubagentWorktreeIfClean(ctx, a.workspace, *isolated, a.unacceptedRepositoryChange)
 			root.untrackSubagentWorktree(req.ID)
 		}
 		return "", fmt.Errorf("agent type %q tools (%s) match no tools available in this session; fix the names in its definition", req.Type, strings.Join(childOnly, ", "))
@@ -1334,7 +1339,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	if !root.registerSubagent(ctx, req.ID, child, cancel, epoch) {
 		_ = child.closeOwnMCP()
 		if isolated != nil {
-			removeSubagentWorktreeIfClean(ctx, a.workspace, *isolated)
+			removeSubagentWorktreeIfClean(ctx, a.workspace, *isolated, a.unacceptedRepositoryChange)
 			root.untrackSubagentWorktree(req.ID)
 		}
 		return "", fmt.Errorf("session was cleared before subagent %s started", req.ID)
@@ -2089,7 +2094,7 @@ func (a *Agent) ClearSubagents(ctx context.Context) {
 			_ = child.closeOwnMCP()
 		}
 		for _, wt := range worktrees {
-			removeSubagentWorktreeIfClean(cleanupCtx, workspace, wt)
+			removeSubagentWorktreeIfClean(cleanupCtx, workspace, wt, a.unacceptedRepositoryChange)
 		}
 	}()
 }
@@ -2119,7 +2124,7 @@ func (a *Agent) reapCleanSubagentWorktrees(ctx context.Context) {
 		child.WaitForTurnTimeout(subagentReapWait)
 	}
 	for _, wt := range worktrees {
-		removeSubagentWorktreeIfClean(ctx, a.workspace, wt)
+		removeSubagentWorktreeIfClean(ctx, a.workspace, wt, a.unacceptedRepositoryChange)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // baselineWorkspace is a repository with the user's own setup: an fsmonitor, a pre-commit hook in .git/hooks, and husky's hooks in the working tree.
@@ -36,6 +37,69 @@ func appendConfig(t *testing.T, path, text string) {
 	defer f.Close()
 	if _, err := f.WriteString(text); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSessionBaselinePrecedesFirstCommand(t *testing.T) {
+	setTestHome(t)
+	ws := canonicalizePath(t.TempDir())
+	runGit(t, ws, "init", "-q", "--template=")
+	root := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits})
+	// A missing include names no executable; its addition should still be noticed.
+	appendConfig(t, filepath.Join(ws, ".git", "config"), "[include]\n\tpath = absent.conf\n")
+	child := root.newChildAgent(root, childSpec{workspace: ws, mode: permissions.ModeAcceptEdits, ceiling: permissions.ModeAcceptEdits})
+	for _, a := range []*Agent{child, root} {
+		verdict, reason := checkShellCommand(a.engine, "pwd", ws, false, permissions.ModeAcceptEdits, false, a.repositoryBaseline())
+		if verdict != shellConfig || !strings.Contains(reason, "include.path") {
+			t.Errorf("first command: %v, %q; want confirmation for the new include", verdict, reason)
+		}
+	}
+}
+
+func TestSessionBaselineCapturedOnLegacyResume(t *testing.T) {
+	setTestHome(t)
+	ws := canonicalizePath(t.TempDir())
+	runGit(t, ws, "init", "-q", "--template=")
+	h := &Session{Id: NewSessionId(), Workspace: ws}
+	if err := SaveSession(h); err != nil {
+		t.Fatal(err)
+	}
+	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, resuming: true})
+	a.ResumeLoadedSession(t.Context(), h, nil, nil)
+	appendConfig(t, filepath.Join(ws, ".git", "config"), "[include]\n\tpath = absent.conf\n")
+	h, _, _, err := LoadSession(h.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reason := recordedRepositoryChange(h, ws, false); !strings.Contains(reason, "include.path") {
+		t.Errorf("recorded change after legacy resume = %q, want new include", reason)
+	}
+}
+
+func TestSessionBaselineRestoredBeforeForkPreloads(t *testing.T) {
+	s, _ := newTestServer(t)
+	ws := canonicalizePath(t.TempDir())
+	runGit(t, ws, "init", "-q", "--template=")
+	writeSkill(t, filepath.Join(os.Getenv("HOME"), ".agents", "skills"), "domain", "Current directory: !`pwd`")
+	parent := serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m", PermissionMode: "accept-edits"}
+	ls, err := s.createSession(NewSessionId(), parent, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendConfig(t, filepath.Join(ws, ".git", "config"), "[include]\n\tpath = absent.conf\n")
+	fork, err := forkSavedSession(ls.currentId(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	specialist := serverapi.CreateSessionRequest{
+		Agent: "specialist", AgentsJSON: `{"specialist":{"description":"Test specialist","prompt":"Report the directory","skills":["domain"]}}`,
+	}
+	ls, err = s.createSession(fork.Id, specialist, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ls.agent.promptSuffix(); !strings.Contains(got, workspaceRepositoryChangedReason) || strings.Contains(got, "absent.conf") || strings.Contains(got, "include.path") {
+		t.Errorf("resumed fork preload = %q, want command skipped without quoting repository config", got)
 	}
 }
 
@@ -337,6 +401,10 @@ func TestRepositoryBaselineSurvivesAResumeAndAFork(t *testing.T) {
 	if copied.repositoryBaseline == nil || !slices.Equal(copied.repositoryBaseline.Programs, session.repositoryBaseline.Programs) {
 		t.Errorf("the fork's baseline = %+v, want the parent's", copied.repositoryBaseline)
 	}
+	// /fork places the copy it just made, not one read back from its file.
+	if place, err := placeFork(t.Context(), fork, false); err != nil || place.worktree != nil || !strings.Contains(place.shared, "core.pager") {
+		t.Errorf("placeFork = %+v, %v; want the copy kept in the checkout over what changed", place, err)
+	}
 }
 
 // A link in .git/hooks that reaches into the working tree is recorded by where it leads: one an archive plants, or one moved to another file, asks, while an edit to the tracked script a link reaches, reviewed as any file's, doesn't.
@@ -378,6 +446,41 @@ func TestRepositoryBaselineRecordsAHookLinkByWhereItLeads(t *testing.T) {
 	}
 	if reason, _ := b.check(ws); !strings.Contains(reason, filepath.Join(hooks, "pre-commit")+" is a hook git may run") {
 		t.Errorf("a link moved to another file = %q, want it asked about", reason)
+	}
+}
+
+// From a linked worktree, a hook linked into the main checkout is the one the session accepted there, so a clean subagent worktree is still removed.
+func TestRepositoryBaselineKeepsAMainCheckoutHookLinkFromAWorktree(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs git, and hooks by their executable bit")
+	}
+	setTestHome(t)
+	repo := canonicalizePath(t.TempDir())
+	gitInit(t, repo)
+	writeHook(t, filepath.Join(repo, "scripts"), "pre-commit", 0o755)
+	hooks := filepath.Join(repo, ".git", "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../scripts/pre-commit", filepath.Join(hooks, "pre-commit")); err != nil {
+		t.Fatal(err)
+	}
+	b := &repositoryBaseline{}
+	b.check(repo)
+	wt, err := addSubagentWorktree(t.Context(), repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = forceRemoveSubagentWorktree(context.WithoutCancel(t.Context()), repo, wt.dir) })
+	unaccepted := func(dir string) string {
+		reason, _ := b.check(dir)
+		return reason
+	}
+	if reason := unaccepted(wt.dir); reason != "" {
+		t.Errorf("the worktree's check = %q, want the hook the main checkout accepted", reason)
+	}
+	if !removeSubagentWorktreeIfClean(t.Context(), repo, wt, unaccepted) {
+		t.Error("a clean subagent worktree was kept")
 	}
 }
 

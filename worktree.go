@@ -610,18 +610,18 @@ func (a *Agent) approveWorktreePath(ctx context.Context, root string) error {
 }
 
 func (a *Agent) exitWorktree(ctx context.Context, action string, discard bool) (string, error) {
-	out, err := a.leaveWorktree(ctx, action, discard)
+	out, err := a.leaveWorktree(ctx, action, discard, a.engine.RemoteTurn())
 	return out.message, err
 }
 
 // leaveWorktree is exitWorktree with its outcome.
-func (a *Agent) leaveWorktree(ctx context.Context, action string, discard bool) (worktreeExit, error) {
+func (a *Agent) leaveWorktree(ctx context.Context, action string, discard, remote bool) (worktreeExit, error) {
 	if action != "keep" && action != "remove" {
 		return worktreeExit{}, fmt.Errorf("action must be \"keep\" or \"remove\", not %q", action)
 	}
 	a.worktreeMu.Lock()
 	defer a.worktreeMu.Unlock()
-	return a.exitWorktreeLocked(ctx, action, discard, "", "")
+	return a.exitWorktreeLocked(ctx, action, discard, "", "", remote)
 }
 
 // worktreeExit is what leaving a worktree did: the sentence the model and the terminal read, and the outcome for a
@@ -631,7 +631,7 @@ type worktreeExit struct {
 	outcome serverapi.WorktreeExitOutcome
 }
 
-func (a *Agent) exitWorktreeLocked(ctx context.Context, action string, discard bool, expectedRoot, expectedInstance string) (worktreeExit, error) {
+func (a *Agent) exitWorktreeLocked(ctx context.Context, action string, discard bool, expectedRoot, expectedInstance string, remote bool) (worktreeExit, error) {
 	wt := a.worktree.Load()
 	if (expectedRoot != "" || expectedInstance != "") && (expectedRoot == "" || expectedInstance == "" || wt == nil || wt.Root != expectedRoot || wt.instance != expectedInstance || (action == "remove" && wt.Name == "")) {
 		return worktreeExit{"Worktree changed; it was not removed.", serverapi.WorktreeChanged}, nil
@@ -653,9 +653,10 @@ func (a *Agent) exitWorktreeLocked(ctx context.Context, action string, discard b
 	if n := a.shellTasks.Running(); n > 0 {
 		return worktreeExit{fmt.Sprintf("Error: %d background command(s) are still running. Stop them with KillShell before removing the worktree they may be using.", n), serverapi.WorktreeBusy}, nil
 	}
-	// git branch -D runs the repository's reference-transaction hook.
-	if expectedRoot == "" && !wt.Hook {
-		if reason := a.unacceptedRepositoryChange(a.workspace); reason != "" {
+	unaccepted := func(dir string) string { return a.unacceptedRepositoryChangeForOrigin(dir, remote) }
+	// A matching worktree instance and permission to discard files do not authorize a remote request to run repository programs.
+	if remote || (expectedRoot == "" && !wt.Hook) {
+		if reason := unaccepted(a.workspace); reason != "" {
 			return worktreeExit{"Error: removing the worktree " + reason + ". A Bash command asks about it; once that is approved, try again, or use action \"keep\".", serverapi.WorktreeRefused}, nil
 		}
 	}
@@ -663,7 +664,7 @@ func (a *Agent) exitWorktreeLocked(ctx context.Context, action string, discard b
 		if wt.Hook {
 			return worktreeExit{"Error: the WorktreeCreate hook made this worktree, so pw code can't check it for work that removing it would delete. Confirm with the user, then call again with discard_changes: true, or use action \"keep\".", serverapi.WorktreeRefused}, nil
 		}
-		if changes := worktreeChanges(ctx, wt.SessionWorktree); changes != "" {
+		if changes := worktreeChanges(ctx, wt.SessionWorktree, unaccepted); changes != "" {
 			return worktreeExit{"Error: the worktree holds work that removing it would delete:\n" + changes + "\nConfirm with the user, then call again with discard_changes: true, or use action \"keep\".", serverapi.WorktreeRefused}, nil
 		}
 	}
@@ -704,9 +705,11 @@ type worktreeWork struct {
 
 const worktreeWorkShown = 20
 
-func readWorktreeWork(ctx context.Context, wt SessionWorktree) worktreeWork {
+func readWorktreeWork(ctx context.Context, wt SessionWorktree, unaccepted func(dir string) string) worktreeWork {
 	w := worktreeWork{base: wt.Base}
-	if status, err := runGitCmd(ctx, wt.Root, "status", "--porcelain", "--untracked-files=normal"); err != nil {
+	if reason := ownGitRefused(unaccepted, wt.Root); reason != "" {
+		w.failures = append(w.failures, "its status was not read, since reading it "+reason)
+	} else if status, err := runGitCmd(ctx, wt.Root, "status", "--porcelain", "--untracked-files=normal"); err != nil {
 		w.failures = append(w.failures, fmt.Sprintf("its status could not be read: %v", err))
 	} else {
 		w.fileCount, w.files = shownLines(status)
@@ -755,8 +758,8 @@ func moreLines(shown []string, total int) string {
 }
 
 // worktreeChanges lists what removing a created worktree would lose: uncommitted files and commits since its base.
-func worktreeChanges(ctx context.Context, wt SessionWorktree) string {
-	return readWorktreeWork(ctx, wt).String()
+func worktreeChanges(ctx context.Context, wt SessionWorktree, unaccepted func(dir string) string) string {
+	return readWorktreeWork(ctx, wt, unaccepted).String()
 }
 
 // switchWorktree points the agent at next, or back where it started when next is nil: its tools, file picker,
@@ -837,21 +840,23 @@ func (a *Agent) leaveMissingWorktree(ctx context.Context) string {
 }
 
 // WorktreeState is the session's worktree with what removing it would delete.
-func (a *Agent) WorktreeState(ctx context.Context) serverapi.SessionWorktree {
+func (a *Agent) WorktreeState(ctx context.Context, remote bool) serverapi.SessionWorktree {
 	wt := a.worktree.Load()
 	if wt == nil {
 		return serverapi.SessionWorktree{}
 	}
-	out := worktreeState(ctx, wt.SessionWorktree)
+	out := worktreeState(ctx, wt.SessionWorktree, func(dir string) string {
+		return a.unacceptedRepositoryChangeForOrigin(dir, remote)
+	})
 	out.Instance = wt.instance
 	return out
 }
 
-func worktreeState(ctx context.Context, wt SessionWorktree) serverapi.SessionWorktree {
+func worktreeState(ctx context.Context, wt SessionWorktree, unaccepted func(dir string) string) serverapi.SessionWorktree {
 	out := serverapi.SessionWorktree{Root: wt.Root, Name: wt.Name, Branch: wt.Branch, Hook: wt.Hook, Removable: wt.Name != "" && !wt.Hook}
 	if wt.Name != "" {
 		if !wt.Hook || canonicalizePath(gitRoot(ctx, wt.Root)) == canonicalizePath(wt.Root) {
-			work := readWorktreeWork(ctx, wt)
+			work := readWorktreeWork(ctx, wt, unaccepted)
 			out.Changes = work.String()
 			out.FileCount, out.Files, out.CommitCount, out.Commits = work.fileCount, work.files, work.commitCount, work.commits
 			out.Unchecked = len(work.failures) > 0

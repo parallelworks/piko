@@ -35,6 +35,16 @@ func validateCommandEnv(overrides map[string]string) error {
 	return nil
 }
 
+// loaderEnv reports an override the dynamic loader reads, such as LD_PRELOAD: the sandbox's launcher, bubblewrap, starts with the command's environment outside the sandbox, so it would load the code it names there.
+func loaderEnv(overrides map[string]string) bool {
+	for name := range overrides {
+		if strings.HasPrefix(name, "LD_") || strings.HasPrefix(name, "DYLD_") {
+			return true
+		}
+	}
+	return false
+}
+
 // agentShellEnv adds git config to the overrides a command the agent runs gets, through GIT_CONFIG_COUNT, so git that another program runs gets it too. Unless keepPrograms, git includes the switch-off for each repository under workspace other than its own, ahead of the entries the user's environment sets so theirs still win; then safe.bareRepository=explicit, so git refuses a repository it finds in a folder shaped like a bare one, even in a command someone approved. git before 2.38 ignores that one; an unreadable inherited count is left alone.
 func agentShellEnv(ctx context.Context, workspace string, overrides map[string]string, keepPrograms bool) map[string]string {
 	count, ok := overrides["GIT_CONFIG_COUNT"]
@@ -45,6 +55,10 @@ func agentShellEnv(ctx context.Context, workspace string, overrides map[string]s
 	if count != "" {
 		var err error
 		if n, err = strconv.Atoi(count); err != nil || n < 0 {
+			return overrides
+		}
+		// Each entry needs two environment variables. Let Git reject an impossible count without allocating from it.
+		if n > 0 && n > (len(overrides)+len(os.Environ()))/2 {
 			return overrides
 		}
 	}

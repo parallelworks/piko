@@ -200,7 +200,7 @@ type SessionInstructions struct {
 	Text      string `json:"text"`
 }
 
-// SessionRepositoryBaseline is what the workspace's repository named for git to run when the session first ran a command, with what it accepted since.
+// SessionRepositoryBaseline is what the workspace's repository named for git to run when the session started, with what it accepted since.
 type SessionRepositoryBaseline struct {
 	Programs []repositoryProgram `json:"programs"`
 }

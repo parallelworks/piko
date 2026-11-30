@@ -3112,7 +3112,7 @@ func TestRemoveSubagentWorktreeKeepsDirty(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wt.dir, "new.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if removeSubagentWorktreeIfClean(t.Context(), ws, wt) {
+	if removeSubagentWorktreeIfClean(t.Context(), ws, wt, nil) {
 		t.Fatal("dirty worktree must be kept")
 	}
 	if _, err := os.Stat(wt.dir); err != nil {
@@ -3121,7 +3121,7 @@ func TestRemoveSubagentWorktreeKeepsDirty(t *testing.T) {
 	if err := os.Remove(filepath.Join(wt.dir, "new.txt")); err != nil {
 		t.Fatal(err)
 	}
-	if !removeSubagentWorktreeIfClean(t.Context(), ws, wt) {
+	if !removeSubagentWorktreeIfClean(t.Context(), ws, wt, nil) {
 		t.Fatal("clean worktree should be removed")
 	}
 }

@@ -14,6 +14,19 @@ import (
 
 const attributionMarker = "Generated with [pw code](https://parallelworks.com)"
 
+func TestGitContextDistinguishesMissingRepoFromUnreadStatus(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	if got := getGitContext(t.Context(), ws); got != "" {
+		t.Fatalf("outside a repository: %q", got)
+	}
+	gitInit(t, ws)
+	writeTestFile(t, filepath.Join(ws, ".git", "index"), "not a git index")
+	if got := getGitContext(t.Context(), ws); !strings.Contains(got, "- Git status: not read\n") || strings.Contains(got, "Git status: clean") {
+		t.Fatalf("status for an unreadable index: %q", got)
+	}
+}
+
 func newTestRegistry(ws string) *ToolRegistry {
 	return NewToolRegistry(ToolRegistryConfig{
 		Workspace: ws,

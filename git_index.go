@@ -1,6 +1,7 @@
 package code
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/hex"
 	"os"
@@ -16,7 +17,7 @@ const gitlinkMode = 0o160000
 
 // indexedSubmodules are the paths an index file records as submodules, which git status and git diff run git in whether or not .gitmodules lists them, reading the shared index a split one names too, from gitDir first as git does. Nothing for a file that doesn't exist; false for one larger than pw code reads or that it can't parse, which git may still read.
 func indexedSubmodules(index, gitDir string, hashLen int) ([]string, bool) {
-	paths, shared, ok := readGitIndex(index, hashLen)
+	paths, shared, ok := readGitIndex(index, hashLen, true)
 	if !ok || shared == "" {
 		return paths, ok
 	}
@@ -28,12 +29,12 @@ func indexedSubmodules(index, gitDir string, hashLen int) ([]string, bool) {
 	if _, err := os.Lstat(base); err != nil {
 		base = filepath.Join(filepath.Dir(index), "sharedindex."+shared)
 	}
-	more, _, ok := readGitIndex(base, hashLen)
+	more, _, ok := readGitIndex(base, hashLen, true)
 	return append(paths, more...), ok
 }
 
 // readGitIndex parses an index file, in format version 2, 3 or 4, for its submodule entries and the shared index its link extension names.
-func readGitIndex(path string, hashLen int) (gitlinks []string, shared string, ok bool) {
+func readGitIndex(path string, hashLen int, wantPaths bool) (gitlinks []string, shared string, ok bool) {
 	b, exists := readBytesCapped(path, maxGitIndexBytes+1)
 	if !exists {
 		return nil, "", true
@@ -46,13 +47,21 @@ func readGitIndex(path string, hashLen int) (gitlinks []string, shared string, o
 		return nil, "", false
 	}
 	end := len(b) - hashLen
-	// Given an end-of-entries extension, which index.threads has git write, git reading in threads takes entries from the offsets its table gives rather than in turn.
-	if eoie := end - 32; eoie >= 12 && string(b[eoie:eoie+4]) == "EOIE" && binary.BigEndian.Uint32(b[eoie+4:eoie+8]) == 24 {
-		return nil, "", false
+	off, previousLen := 12, 0
+	var previous []byte
+	if !wantPaths && !bytes.Contains(b[off:end], []byte("link")) {
+		return nil, "", true
+	}
+	// A threaded index gives Git offsets for the entries; only the extensions can be read without following those offsets.
+	if eoie := end - (12 + hashLen); eoie >= 12 && string(b[eoie:eoie+4]) == "EOIE" && binary.BigEndian.Uint32(b[eoie+4:eoie+8]) == uint32(4+hashLen) {
+		off = int(binary.BigEndian.Uint32(b[eoie+8 : eoie+12]))
+		if wantPaths || off < 12 || off > eoie {
+			return nil, "", false
+		}
+		count = 0
 	}
 	// Each entry starts with ten 32-bit stat fields, mode the seventh, then its object name and 16-bit flags.
 	const statBytes = 40
-	off, previous := 12, ""
 	for range count {
 		start := off
 		if off+statBytes+hashLen+2 > end {
@@ -63,39 +72,39 @@ func readGitIndex(path string, hashLen int) (gitlinks []string, shared string, o
 		flags := binary.BigEndian.Uint16(b[off : off+2])
 		off += 2
 		if flags&0x4000 != 0 {
-			if version < 3 {
+			if version < 3 || off+2 > end {
 				return nil, "", false
 			}
 			off += 2
 		}
-		var name string
+		prefix := 0
 		if version == 4 {
 			// The name drops a number of bytes from the previous one's end, then adds what follows.
 			strip, n := indexVarint(b[off:end])
-			if n == 0 || strip > uint64(len(previous)) {
+			if n == 0 || strip > uint64(previousLen) {
 				return nil, "", false
 			}
-			off += n
-			suffix, next, found := nulTerminated(b, off, end)
-			if !found {
-				return nil, "", false
-			}
-			name, off = previous[:len(previous)-int(strip)]+suffix, next
-		} else {
-			suffix, next, found := nulTerminated(b, off, end)
-			if !found {
-				return nil, "", false
-			}
-			// NULs pad the entry, its name's included, to a multiple of eight bytes.
-			name, off = suffix, start+((next-1-start)+8)&^7
+			prefix, off = previousLen-int(strip), off+n
 		}
-		// git takes a name's length from its flags below 0xfff and steps over that many bytes, NUL or not.
-		if n := int(flags & 0xfff); n != 0xfff && n != len(name) {
+		length := bytes.IndexByte(b[off:end], 0)
+		if length < 0 {
 			return nil, "", false
 		}
-		previous = name
-		if mode&0o170000 == gitlinkMode {
-			gitlinks = append(gitlinks, name)
+		previousLen = prefix + length
+		// git takes a name's length from its flags below 0xfff and steps over that many bytes, NUL or not.
+		if n := int(flags & 0xfff); n != 0xfff && n != previousLen {
+			return nil, "", false
+		}
+		if wantPaths {
+			previous = append(previous[:prefix], b[off:off+length]...)
+			if mode&0o170000 == gitlinkMode {
+				gitlinks = append(gitlinks, string(previous))
+			}
+		}
+		off += length + 1
+		if version != 4 {
+			// NULs pad the entry, its name's included, to a multiple of eight bytes.
+			off = start + (off-start+7)&^7
 		}
 	}
 	for off+8 <= end {
@@ -110,16 +119,6 @@ func readGitIndex(path string, hashLen int) (gitlinks []string, shared string, o
 		off += size
 	}
 	return gitlinks, shared, true
-}
-
-// nulTerminated is the string from off to the next NUL before end, and the offset past that NUL.
-func nulTerminated(b []byte, off, end int) (string, int, bool) {
-	for i := off; i < end; i++ {
-		if b[i] == 0 {
-			return string(b[off:i]), i + 1, true
-		}
-	}
-	return "", 0, false
 }
 
 // indexVarint decodes git's offset varint (varint.c), returning the bytes read, 0 when it overflows or runs out.

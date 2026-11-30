@@ -1788,6 +1788,10 @@ func newShellInjectionGateForOrigin(engine *permissions.Engine, workspace string
 		case shellBlocked:
 			return false, fmt.Sprintf("[shell command skipped: %s]", reason)
 		case shellConfig, shellRisky:
+			// Preloaded skills go into the system prompt. Don't quote repository-controlled config there.
+			if strings.HasPrefix(reason, workspaceRepositoryChangedReason) {
+				reason = workspaceRepositoryChangedReason
+			}
 			return false, fmt.Sprintf("[shell command skipped: requires confirmation for %s]", reason)
 		case shellUnapproved:
 			return false, shellNotAllowedNotice

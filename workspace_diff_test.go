@@ -269,6 +269,68 @@ func TestDiffUncommittedInARepositoryWithNoCommits(t *testing.T) {
 	assertFiles(t, "uncommitted", got.Files, "first.txt added +1 -0 +f")
 }
 
+func TestDiffRootGitlinkUpdate(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	gitInit(t, ws)
+	// The worktree only has the uninitialized directory. The root index owns both gitlink values.
+	if err := os.Mkdir(filepath.Join(ws, "dependency"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	n := len(runGit(t, ws, "rev-parse", "HEAD"))
+	old, next := strings.Repeat("1", n), strings.Repeat("2", n)
+	git(t, ws, "update-index", "--add", "--cacheinfo", "160000,"+old+",dependency")
+	git(t, ws, "commit", "-qm", "record dependency")
+	git(t, ws, "update-index", "--cacheinfo", "160000,"+next+",dependency")
+
+	got := uncommittedDiff(t.Context(), ws)
+	if got == nil || got.Error != "" {
+		t.Fatalf("uncommitted = %+v", got)
+	}
+	assertFiles(t, "gitlink", got.Files, "dependency modified +1 -1 -Subproject commit "+old+" +Subproject commit "+next)
+}
+
+func TestDiffTrackedFolderReplacedByALink(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	gitInit(t, ws)
+	writeTestFile(t, filepath.Join(ws, "vendor", "lib.txt"), "tracked\n")
+	git(t, ws, "add", "vendor")
+	git(t, ws, "commit", "-qm", "vendor")
+	outside := t.TempDir()
+	writeTestFile(t, filepath.Join(outside, "lib.txt"), "outside\n")
+	if err := os.RemoveAll(filepath.Join(ws, "vendor")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(ws, "vendor")); err != nil {
+		t.Fatal(err)
+	}
+	got := uncommittedDiff(t.Context(), ws)
+	if got == nil || got.Error != "" {
+		t.Fatalf("uncommitted = %+v", got)
+	}
+	assertFiles(t, "uncommitted", got.Files, "vendor/lib.txt deleted +0 -1 -tracked")
+}
+
+func TestDiffUnavailableCommittedBlob(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	gitInit(t, ws)
+	setFiles(t, ws, map[string]string{"notes": "before\n"})
+	git(t, ws, "add", "notes")
+	git(t, ws, "commit", "-qm", "notes")
+	oid := runGit(t, ws, "rev-parse", "HEAD:notes")
+	git(t, ws, "rm", "-q", "notes")
+	if err := os.Remove(filepath.Join(ws, ".git", "objects", oid[:2], oid[2:])); err != nil {
+		t.Fatal(err)
+	}
+	setFiles(t, ws, map[string]string{"notes": "after\n"})
+	got := uncommittedDiff(t.Context(), ws)
+	if got == nil || !strings.Contains(got.Error, `committed blob unavailable for "notes"`) || len(got.Files) != 0 {
+		t.Fatalf("uncommitted = %+v, want an unavailable blob rather than an added file", got)
+	}
+}
+
 // A client without the panel, such as the web app, gets the files the panel lists.
 func TestDiffCommandListsTheChangedFiles(t *testing.T) {
 	setTestHome(t)

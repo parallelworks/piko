@@ -98,10 +98,10 @@ func TestForkWorksInAWorktreeOfItsOwn(t *testing.T) {
 	if dir := copied.agent.WorktreeDir(); dir != wt.Dir {
 		t.Fatalf("the copy works in %q, want its own worktree %q", dir, wt.Dir)
 	}
-	if state := copied.agent.WorktreeState(t.Context()); !state.Removable {
+	if state := copied.agent.WorktreeState(t.Context(), false); !state.Removable {
 		t.Errorf("the copy can't remove its own worktree: %+v", state)
 	}
-	if state := ls.agent.WorktreeState(t.Context()); state.Root != root || !state.Removable {
+	if state := ls.agent.WorktreeState(t.Context(), false); state.Root != root || !state.Removable {
 		t.Errorf("the session's worktree = %+v, want %s and removable", state, root)
 	}
 
@@ -188,6 +188,47 @@ func TestForkSharesTheCheckoutWhereItCantHaveAWorktree(t *testing.T) {
 			t.Errorf("the copy's worktree = %+v, want one of its own", wt)
 		}
 	})
+}
+
+func TestPlaceForkWithoutARecordedBaseline(t *testing.T) {
+	setTestHome(t)
+	repo := canonicalizePath(t.TempDir())
+	gitInit(t, repo)
+	copied := &Session{Id: NewSessionId(), Workspace: repo, PermissionMode: "accept-edits"}
+	place, err := placeFork(t.Context(), copied, true)
+	if err != nil || place.worktree != nil || !strings.Contains(place.shared, "no record") {
+		t.Fatalf("remote fork = %+v, %v; want a shared checkout without a baseline", place, err)
+	}
+	place, err = placeFork(t.Context(), copied, false)
+	if err != nil || place.worktree == nil {
+		t.Errorf("local legacy fork = %+v, %v; want a new worktree", place, err)
+	}
+}
+
+func TestPlaceForkChecksBothCheckouts(t *testing.T) {
+	for _, changed := range []string{"workspace", "entered"} {
+		t.Run(changed, func(t *testing.T) {
+			setTestHome(t)
+			repo := canonicalizePath(t.TempDir())
+			entered := filepath.Join(repo, ".agents", "worktrees", "entered")
+			gitInit(t, repo)
+			runGit(t, repo, "config", "extensions.worktreeConfig", "true")
+			runGit(t, repo, "worktree", "add", "--detach", entered, "HEAD")
+			copied := &Session{
+				Id: NewSessionId(), Workspace: repo, PermissionMode: "accept-edits", Worktree: &SessionWorktree{Root: entered, Dir: entered},
+				repositoryBaseline: &SessionRepositoryBaseline{Programs: workspaceRepositoryPrograms(repo)},
+			}
+			dir := repo
+			if changed == "entered" {
+				dir = entered
+			}
+			runGit(t, dir, "config", "--worktree", "include.path", "absent.conf")
+			place, err := placeFork(t.Context(), copied, true)
+			if err != nil || place.worktree != nil || !strings.Contains(place.shared, "absent.conf") || copied.Worktree.Dir != entered {
+				t.Errorf("fork with a change in %s = %+v, %v; want to keep sharing %s", changed, place, err, entered)
+			}
+		})
+	}
 }
 
 // A copied subagent that worked in a worktree goes on working there, and that worktree stays the original's to remove.

@@ -1,6 +1,7 @@
 package code
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 )
 
 // plantedRepo is a repository whose config names programs git runs: an fsmonitor git status runs, and a gpg program git log runs to show a signed commit's signature. Each leaves a file named after it in marks when it runs.
@@ -57,13 +60,15 @@ func TestOwnGitRunsNothingARepositorysConfigNames(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(repo, "f"), time.Unix(1e9, 0), time.Unix(1e9, 0)); err != nil {
 		t.Fatal(err)
 	}
-	context := getGitContext(t.Context(), repo)
-	if !strings.Contains(context, "Git branch:") || !strings.Contains(context, "signed") {
-		t.Errorf("the git context lost what it reads: %q", context)
+	gitContext := getGitContext(t.Context(), repo)
+	if !strings.Contains(gitContext, "Git branch:") || !strings.Contains(gitContext, "Git status: clean") || !strings.Contains(gitContext, "signed") {
+		t.Errorf("git context = %q, want branch, clean status and recent commit", gitContext)
 	}
-	if _, err := gitChangedFiles(t.Context(), repo); err != nil {
+	files, err := gitChangedFiles(t.Context(), repo)
+	if err != nil {
 		t.Fatal(err)
 	}
+	assertFiles(t, "timestamp change only", files.Files)
 	if gitHead(t.Context(), repo) == "" {
 		t.Error("gitHead read no HEAD")
 	}
@@ -115,4 +120,91 @@ func TestOwnGitKeepsHooksWhenAddingAWorktree(t *testing.T) {
 	if got := ran(marks); len(got) > 0 {
 		t.Errorf("adding a worktree ran %v", got)
 	}
+}
+
+func initGitViewRepo(t *testing.T, repo string) {
+	t.Helper()
+	gitInit(t, repo)
+	writeTestFile(t, filepath.Join(repo, ".gitattributes"), "notes.txt filter=notes\n")
+	writeTestFile(t, filepath.Join(repo, "notes.txt"), "before\n")
+	git(t, repo, "add", ".gitattributes", "notes.txt")
+	git(t, repo, "commit", "-qm", "notes")
+}
+
+// No executable is installed. A view that tries to use this required filter cannot render the change.
+func configureNotesFilter(t *testing.T, repo string) {
+	t.Helper()
+	config := filepath.Join(repo, ".git", "notes.config")
+	runGit(t, repo, "config", "include.path", "notes.config")
+	runGit(t, repo, "config", "--file", config, "filter.notes.clean", filepath.ToSlash(filepath.Join(t.TempDir(), "missing-notes-filter")))
+	runGit(t, repo, "config", "--file", config, "filter.notes.required", "true")
+}
+
+func assertViewsShowNotes(t *testing.T, a *Agent, repo string) {
+	t.Helper()
+	config := runGit(t, repo, "config", "--local", "--includes", "--list")
+	notes := filepath.Join(repo, "notes.txt")
+	writeTestFile(t, notes, "edited\n")
+	if err := os.Chtimes(notes, time.Unix(1e9, 0), time.Unix(1e9, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if got := getGitContext(t.Context(), repo); !strings.Contains(got, "Git status: 1 file(s) changed") || strings.Contains(got, "missing-notes-filter") {
+		t.Errorf("git context = %q, want the change count without quoting the filter", got)
+	}
+	diff := a.WorkspaceDiff(t.Context()).Uncommitted
+	if diff == nil || diff.Error != "" {
+		t.Fatalf("uncommitted diff = %+v", diff)
+	}
+	assertFiles(t, "uncommitted", diff.Files, "notes.txt modified +1 -1 -before +edited")
+	out, err := a.HandleSlashCommand(t.Context(), "diff", "")
+	if err != nil || !strings.Contains(out, "Uncommitted changes:\n  notes.txt  +1 -1") {
+		t.Errorf("/diff = %q, %v; want the edited file", out, err)
+	}
+	if got := runGit(t, repo, "config", "--local", "--includes", "--list"); got != config {
+		t.Errorf("the views changed the repository's Git config:\n got %s\nwant %s", got, config)
+	}
+}
+
+func TestOwnGitViewsDoNotAuthorizeWorktreeOperations(t *testing.T) {
+	setTestHome(t)
+	repo := canonicalizePath(t.TempDir())
+	initGitViewRepo(t, repo)
+	a := NewAgent(AgentConfig{Workspace: repo, Mode: permissions.ModeAuto})
+	t.Cleanup(func() { a.Close(t.Context()) })
+	_, accepted := a.repositoryBaseline().check(repo)
+	wt, err := addSubagentWorktree(t.Context(), repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = forceRemoveSubagentWorktree(context.WithoutCancel(t.Context()), repo, wt.dir) })
+
+	configureNotesFilter(t, repo)
+	assertViewsShowNotes(t, a, repo)
+	if work := readWorktreeWork(t.Context(), SessionWorktree{Root: repo}, a.unacceptedRepositoryChange); !strings.Contains(work.String(), "its status was not read") {
+		t.Errorf("worktree deletion check = %q, want status not read", work.String())
+	}
+	// Even an otherwise clean child checkout stays when its operational status can't be read.
+	if removeSubagentWorktreeIfClean(t.Context(), repo, wt, a.unacceptedRepositoryChange) {
+		t.Error("removed the subagent worktree")
+	}
+	if _, err := os.Stat(filepath.Join(wt.dir, "notes.txt")); err != nil {
+		t.Errorf("subagent worktree not preserved: %v", err)
+	}
+	copied := &Session{Workspace: repo, PermissionMode: permissions.ModeAuto.String(), repositoryBaseline: &SessionRepositoryBaseline{Programs: accepted}}
+	place, err := placeFork(t.Context(), copied, false)
+	if err != nil || place.worktree != nil || !strings.Contains(place.shared, workspaceRepositoryChangedReason) {
+		t.Errorf("/fork = %+v, %v; want the shared checkout because the driver wasn't accepted", place, err)
+	}
+}
+
+func TestOwnGitViewsInARepositoryMadeAfterTheBaseline(t *testing.T) {
+	setTestHome(t)
+	repo := canonicalizePath(t.TempDir())
+	a := NewAgent(AgentConfig{Workspace: repo, Mode: permissions.ModeAuto})
+	t.Cleanup(func() { a.Close(t.Context()) })
+	a.repositoryBaseline().check(repo)
+
+	initGitViewRepo(t, repo)
+	configureNotesFilter(t, repo)
+	assertViewsShowNotes(t, a, repo)
 }

@@ -12,10 +12,11 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 )
 
-// workspaceRepositoryChangedReason confirms a command once the workspace's own repository names a program for git to run that it didn't when the session first ran one, such as config an archive unpacked over it brought: git that the command runs, itself or through make or a script, would run it.
+// workspaceRepositoryChangedReason confirms a command once the workspace's own repository names a program for git to run that it didn't when the session started, such as config an archive unpacked over it brought: git that the command runs, itself or through make or a script, would run it.
 const workspaceRepositoryChangedReason = "runs in a workspace whose repository now names a program for git to run that it didn't when the session started"
 
 // repositoryProgram is one thing the workspace's own repository names for git to run: a setting, in the file that sets it, a hook, or what keeps pw code from reading them all.
@@ -118,18 +119,28 @@ func repositoryProgramsOf(repo repository) []repositoryProgram {
 			}
 		}
 	}
-	out = append(out, repositoryHooks(filepath.Join(common, "hooks"), repo.workTree, false)...)
+	// A linked worktree counts the main checkout too, as git names it, so a hook linked there keeps the identity the main checkout records.
+	trees := []string{repo.workTree}
+	if filepath.Base(common) == ".git" {
+		trees = append(trees, filepath.Dir(common))
+	}
+	out = append(out, repositoryHooks(filepath.Join(common, "hooks"), trees, false)...)
 	for _, dir := range hookDirs {
-		out = append(out, repositoryHooks(dir, repo.workTree, true)...)
+		out = append(out, repositoryHooks(dir, trees, true)...)
 	}
 	return out
 }
 
-// repositoryHooks are the hooks in dir that git may run, each with its content hashed. One in a folder core.hooksPath (named) places in workTree, such as husky's, is left out: an edit to it is reviewed as any file's, as a Makefile make runs is, and the setting is what counts. One git's own hooks folder holds that leads into workTree, by a link to it or the folder itself linked there, is recorded by where it leads, as nothing reviewed the link but its target's edits are.
-func repositoryHooks(dir, workTree string, named bool) []repositoryProgram {
+// repositoryHooks are the hooks in dir that git may run, each with its content hashed. One in a folder core.hooksPath (named) places in one of workTrees, such as husky's, is left out: an edit to it is reviewed as any file's, as a Makefile make runs is, and the setting is what counts. One git's own hooks folder holds that leads into one of workTrees, by a link to it or the folder itself linked there, is recorded by where it leads, as nothing reviewed the link but its target's edits are.
+func repositoryHooks(dir string, workTrees []string, named bool) []repositoryProgram {
 	var out []repositoryProgram
-	tree := []string{canonicalizeAncestor(workTree)}
-	inTree := func(path string) bool { return workTree != "" && !inGitDir(path) && underAnyRoot(path, tree) }
+	var tree []string
+	for _, workTree := range workTrees {
+		if workTree != "" {
+			tree = append(tree, canonicalizeAncestor(workTree))
+		}
+	}
+	inTree := func(path string) bool { return len(tree) > 0 && !inGitDir(path) && underAnyRoot(path, tree) }
 	at := canonicalizeAncestor(dir)
 	for _, name := range gitHookNames {
 		path := filepath.Join(dir, name)
@@ -160,6 +171,42 @@ func repositoryHooks(dir, workTree string, named bool) []repositoryProgram {
 	return out
 }
 
+// ownGitRefused is why pw code doesn't run its own git in dir that could run a program the repository names, such as a filter git status refreshes the index through; "" when unaccepted is nil or names nothing.
+func ownGitRefused(unaccepted func(dir string) string, dir string) string {
+	if unaccepted == nil {
+		return ""
+	}
+	return unaccepted(dir)
+}
+
+// recordedRepositoryChange checks dir against the saved baseline; only a local caller may proceed without a record.
+func recordedRepositoryChange(s *Session, dir string, remote bool) string {
+	if s.repositoryBaseline == nil {
+		if remote {
+			return "runs where the session has no record of what it accepted for git to run"
+		}
+		return ""
+	}
+	if mode, ok := permissions.ParseMode(s.PermissionMode); ok && mode == permissions.ModeBypass && !remote {
+		return ""
+	}
+	var b repositoryBaseline
+	b.restore(s.repositoryBaseline.Programs, true)
+	reason, _ := b.check(dir)
+	return reason
+}
+
+// savedRepositoryChange checks a session that isn't loaded against the baseline its file recorded, as recordedRepositoryChange does, read once git would run; one that can't be read refuses.
+func savedRepositoryChange(id string, remote bool) func(dir string) string {
+	return func(dir string) string {
+		s, _, _, err := LoadSession(id)
+		if err != nil {
+			return "runs where pw code couldn't read what the session accepted for git to run: " + err.Error()
+		}
+		return recordedRepositoryChange(s, dir, remote)
+	}
+}
+
 // baselineOf is the baseline get gives, nil when there is no get, as in a tool built without a session.
 func baselineOf(get func() *repositoryBaseline) *repositoryBaseline {
 	if get == nil {
@@ -168,7 +215,7 @@ func baselineOf(get func() *repositoryBaseline) *repositoryBaseline {
 	return get()
 }
 
-// repositoryBaseline is what the workspace's own repository named for git to run when the session first ran a command, with what was approved or made by a command the user ran since. It is kept in the session file, so a resume keeps it.
+// repositoryBaseline is what the workspace's own repository named for git to run when the session started, with what was approved or made by a command the user ran since. It is kept in the session file, so a resume keeps it.
 type repositoryBaseline struct {
 	mu       sync.Mutex
 	taken    bool
@@ -181,7 +228,16 @@ type repositoryBaseline struct {
 	record func([]repositoryProgram) bool
 }
 
-// check takes the baseline on its first call, and after that says what workspace's repository names that it doesn't hold; current is what it names now.
+// capture takes the initial snapshot without accepting changes to a restored or shared baseline.
+func (b *repositoryBaseline) capture(workspace string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.taken {
+		b.addLocked(workspaceRepositoryPrograms(workspace))
+	}
+}
+
+// check takes the baseline on its first call if needed, and says what workspace's repository names that it doesn't hold; current is what it names now.
 func (b *repositoryBaseline) check(workspace string) (reason string, current []repositoryProgram) {
 	if b == nil {
 		return "", nil
@@ -302,14 +358,14 @@ func (b *repositoryBaseline) flush() {
 	b.recordLocked()
 }
 
-// restore adopts what a loaded session recorded; with nothing recorded, the next command takes the baseline afresh.
+// restore adopts what a loaded session recorded; one without a record needs a fresh snapshot.
 func (b *repositoryBaseline) restore(programs []repositoryProgram, recorded bool) {
 	if b == nil {
 		return
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.taken, b.recorded, b.programs = recorded, recorded, nil
+	b.taken, b.recorded, b.programs, b.expected = recorded, recorded, nil, nil
 	if recorded {
 		b.programs = make(map[repositoryProgram]bool, len(programs))
 		for _, p := range programs {

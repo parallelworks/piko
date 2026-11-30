@@ -334,9 +334,10 @@ func repositoryGitPaths(ctx context.Context, dir string) []string {
 
 // shellSandbox is the OS sandbox a shell command pw code runs for the agent is confined in. err is why it couldn't be built, and the command then doesn't run.
 type shellSandbox struct {
-	policy ossandbox.Policy
-	method ossandbox.Method
-	err    error
+	policy              ossandbox.Policy
+	method              ossandbox.Method
+	err                 error
+	ownerAllowsApproval bool
 }
 
 // shellSandboxAvailable is how this machine confines a command, or why it can't; tests stand in for a machine that can't.
@@ -344,7 +345,8 @@ var shellSandboxAvailable = ossandbox.Available
 
 // shellSandboxFor is the sandbox a command run in workspace gets, or nil: when the sandbox setting is on and the command didn't ask to leave it. Where the setting is on but this machine can't sandbox, it runs as before, and unsandboxed says why.
 func shellSandboxFor(ctx context.Context, workspace string, writable []string, leave bool) (sb *shellSandbox, unsandboxed string) {
-	s := LoadSettings(workspace)
+	user := settings.LoadCode()
+	s := loadSettings(user, workspace, user.WorkspaceTrusted(workspace))
 	if !s.SandboxEnabled() || leave {
 		return nil, ""
 	}
@@ -357,7 +359,7 @@ func shellSandboxFor(ctx context.Context, workspace string, writable []string, l
 	if err != nil {
 		return &shellSandbox{err: err}, ""
 	}
-	return &shellSandbox{policy: p, method: method}, ""
+	return &shellSandbox{policy: p, method: method, ownerAllowsApproval: user.SandboxEnabled()}, ""
 }
 
 // environ is env with what the sandbox gives a command under it, env winning.

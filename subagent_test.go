@@ -1269,7 +1269,7 @@ func TestRemoveSubagentWorktreeReapsIgnoredOnlyContent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dist, "report.json"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if !removeSubagentWorktreeIfClean(t.Context(), repo, wt) {
+	if !removeSubagentWorktreeIfClean(t.Context(), repo, wt, nil) {
 		t.Error("worktree with only gitignored content was not reaped; it would leak")
 	}
 	if _, err := os.Stat(filepath.Dir(wt.dir)); !os.IsNotExist(err) {
@@ -1289,7 +1289,7 @@ func TestRemoveSubagentWorktreeKeepsTrackedChanges(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wt.dir, "packages", "web", "index.ts"), []byte("changed"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if removeSubagentWorktreeIfClean(t.Context(), repo, wt) {
+	if removeSubagentWorktreeIfClean(t.Context(), repo, wt, nil) {
 		t.Error("worktree with an uncommitted tracked change was reaped")
 	}
 	if _, err := os.Stat(wt.dir); err != nil {
@@ -1389,7 +1389,7 @@ func TestRemoveSubagentWorktreeRefusesNonTempCheckout(t *testing.T) {
 	}
 	// Clean and at HEAD: only the pw-subagent path guard stops removal here, and
 	// without it `git worktree remove --force` would delete a real checkout.
-	if removeSubagentWorktreeIfClean(t.Context(), repo, subagentWorktree{dir: plain, startHead: gitHead(t.Context(), repo)}) {
+	if removeSubagentWorktreeIfClean(t.Context(), repo, subagentWorktree{dir: plain, startHead: gitHead(t.Context(), repo)}, nil) {
 		t.Error("removed a worktree outside a pw-subagent temp parent")
 	}
 	if _, err := os.Stat(plain); err != nil {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/testwait"
 )
 
@@ -27,7 +28,7 @@ func TestGuardedWorktreeExit(t *testing.T) {
 	root := ls.agent.worktree.Load().Root
 	writeTestFile(t, filepath.Join(root, "keep.txt"), "work")
 	url := srv.URL + "/v1/sessions/" + ls.currentId() + "/worktree/exit"
-	req := serverapi.ExitWorktreeRequest{Action: "remove", Discard: true, ExpectedRoot: root, ExpectedInstance: ls.agent.WorktreeState(t.Context()).Instance}
+	req := serverapi.ExitWorktreeRequest{Action: "remove", Discard: true, ExpectedRoot: root, ExpectedInstance: ls.agent.WorktreeState(t.Context(), false).Instance}
 
 	for _, tc := range []struct {
 		name string
@@ -86,7 +87,7 @@ func TestGuardedWorktreeExit(t *testing.T) {
 	if out, err := ls.agent.enterWorktree(t.Context(), "exit-test", ""); err != nil || !strings.Contains(out, "Reopened") {
 		t.Fatalf("reopen: %q, %v", out, err)
 	}
-	reopened := ls.agent.WorktreeState(t.Context())
+	reopened := ls.agent.WorktreeState(t.Context(), false)
 	if reopened.Root != root || reopened.Instance == "" || reopened.Instance == req.ExpectedInstance {
 		t.Fatalf("reopened worktree identity: %+v", reopened)
 	}
@@ -126,6 +127,38 @@ func TestGuardedWorktreeExit(t *testing.T) {
 	}
 }
 
+func TestWorktreeExitUsesRequestOrigin(t *testing.T) {
+	s, local := newTestServer(t)
+	remote := newTestRemoteBridge(t, local)
+	noSaveErr(t, settings.SaveCodeRemoteMaxPermissionMode("bypass-permissions"))
+	ls, repo, root := worktreeSession(t, s, "bypass-permissions")
+	path := "/v1/sessions/" + ls.currentId() + "/worktree/exit"
+	runGit(t, repo, "config", "extensions.worktreeConfig", "true")
+	runGit(t, root, "config", "--worktree", "include.path", "absent-entered.conf")
+	req := serverapi.ExitWorktreeRequest{Action: "remove"}
+	refused := func(reason string) {
+		t.Helper()
+		out := exitWorktreeOutcome(t, remote.URL+path, req)
+		if out.Outcome != serverapi.WorktreeRefused || !strings.Contains(out.Message, reason) || ls.agent.WorktreeDir() != root {
+			t.Fatalf("remote exit = %+v; want refusal for %s without leaving %s", out, reason, root)
+		}
+		if ls.agent.engine.RemoteTurn() {
+			t.Fatal("remote exit changed the origin of the turn")
+		}
+	}
+	refused("absent-entered.conf")
+	runGit(t, repo, "config", "--worktree", "include.path", "absent-workspace.conf")
+	req.Discard = true
+	refused("absent-workspace.conf")
+	req.ExpectedRoot, req.ExpectedInstance = root, ls.agent.worktree.Load().instance
+	refused("absent-workspace.conf")
+	ls.agent.engine.SetRemoteTurn(true)
+	req.ExpectedRoot, req.ExpectedInstance = "", ""
+	if out := exitWorktreeOutcome(t, local.URL+path, req); out.Outcome != serverapi.WorktreeRemoved || !ls.agent.engine.RemoteTurn() {
+		t.Fatalf("local bypass exit = %+v; want removal without changing the turn origin", out)
+	}
+}
+
 func TestGuardedWorktreeExitClaimsTurnSlot(t *testing.T) {
 	s, srv := newTestServer(t)
 	repo := canonicalizePath(t.TempDir())
@@ -141,7 +174,7 @@ func TestGuardedWorktreeExitClaimsTurnSlot(t *testing.T) {
 	ls.agent.worktreeMu.Lock()
 	done := make(chan error, 1)
 	go func() {
-		_, err := ls.exitIdleWorktree(t.Context(), ls.currentId(), serverapi.ExitWorktreeRequest{Action: "remove", Discard: true, ExpectedRoot: root, ExpectedInstance: ls.agent.WorktreeState(t.Context()).Instance})
+		_, err := ls.exitIdleWorktree(t.Context(), ls.currentId(), serverapi.ExitWorktreeRequest{Action: "remove", Discard: true, ExpectedRoot: root, ExpectedInstance: ls.agent.WorktreeState(t.Context(), false).Instance}, false)
 		done <- err
 	}()
 	if !testwait.ReachedWithin(t, 5*time.Second, "exit to claim the session", func() bool {

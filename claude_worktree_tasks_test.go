@@ -161,7 +161,7 @@ func TestWorkflowTaskWorktreeIsolationSurvivesRestartAndPreservesWork(t *testing
 				ls.agent.subagentsMu.Unlock()
 				require.True(t, tracked)
 				ls.agent.ClearSubagents(t.Context())
-				require.False(t, removeSubagentWorktreeIfClean(t.Context(), rig.ws, retained))
+				require.False(t, removeSubagentWorktreeIfClean(t.Context(), rig.ws, retained, nil))
 				require.DirExists(t, worktree)
 				input, output := ls.agent.UsageTokens()
 				require.EqualValues(t, 20*(parents.Load()+children.Load()), input+output)

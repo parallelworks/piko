@@ -277,7 +277,7 @@ func TestClosedRegistryRefusesNewCommands(t *testing.T) {
 	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil, nil); !errors.Is(err, errShellsClosed) {
 		t.Errorf("Start after close = %v, want %v", err, errShellsClosed)
 	}
-	if err := reg.adopt(moving); !errors.Is(err, errShellsClosed) {
+	if err := reg.adopt(moving, nil); !errors.Is(err, errShellsClosed) {
 		t.Errorf("adopt on a closed registry = %v, want %v", err, errShellsClosed)
 	}
 	select {
@@ -376,7 +376,7 @@ func TestRegistryReportsEveryChangeToTheRunningSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	go reg.reapForeground(moved, make(chan error, 1))
-	if err := reg.adopt(moved); err != nil {
+	if err := reg.adopt(moved, nil); err != nil {
 		t.Fatal("a running command did not move")
 	}
 	changed("a move")
@@ -412,7 +412,7 @@ func TestAdoptRefusesACommandThatAlreadyExited(t *testing.T) {
 	if err := <-exited; err != nil {
 		t.Fatal(err)
 	}
-	if reg.adopt(task) == nil {
+	if reg.adopt(task, nil) == nil {
 		t.Error("adopted a command that had already exited")
 	}
 	if n := len(reg.List()); n != 0 {

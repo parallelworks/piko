@@ -159,7 +159,7 @@ func worktreeChildDir(ctx context.Context, workspace, worktreeRoot string) strin
 // removeSubagentWorktreeIfClean removes the worktree when it has no uncommitted
 // changes and no new commits; a dirty or advanced worktree is kept so its work
 // survives for the user to inspect.
-func removeSubagentWorktreeIfClean(ctx context.Context, workspace string, wt subagentWorktree) bool {
+func removeSubagentWorktreeIfClean(ctx context.Context, workspace string, wt subagentWorktree, unaccepted func(dir string) string) bool {
 	// `git worktree remove --force` deletes the directory it is pointed at, so
 	// refuse anything that is not one of our temp worktrees: a caller holding a
 	// stale or mis-derived path must never be able to delete a real checkout.
@@ -174,6 +174,10 @@ func removeSubagentWorktreeIfClean(ctx context.Context, workspace string, wt sub
 	// to keep would leave every such worktree unreapable — leaking the temp
 	// checkout and its git-worktree registration in the user's repo forever.
 	// Tracked edits and new commits are still preserved.
+	// git status runs the repository's filters outside any sandbox, so a worktree whose repository names a program the session hasn't accepted is kept.
+	if ownGitRefused(unaccepted, wt.dir) != "" {
+		return false
+	}
 	status, err := exec.CommandContext(ctx, owngit.Path(), owngit.ReadArgs("-C", wt.dir, "status", "--porcelain", "--untracked-files=normal")...).Output()
 	if err != nil || len(bytes.TrimSpace(status)) > 0 {
 		return false

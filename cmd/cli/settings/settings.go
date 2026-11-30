@@ -914,8 +914,9 @@ func SaveCodeEffort(effort string) error {
 type SandboxSettings struct {
 	// Enabled runs them sandboxed. nil = off.
 	Enabled *bool `json:"enabled,omitempty"`
-	// AllowLocalhost lets a sandboxed command reach loopback, as a test's own server needs; on macOS that is the Mac's.
-	// nil = on.
+	// AllowLocalhost lets a sandboxed command on macOS reach loopback, the Mac's own, as a test's own server needs; it
+	// reaches every service listening there too. Off by default, as in Codex and Claude Code; on Linux each command has a
+	// loopback of its own whatever this says. nil = off.
 	AllowLocalhost *bool `json:"allowLocalhost,omitempty"`
 }
 
@@ -924,9 +925,9 @@ func (c CodeSettings) SandboxEnabled() bool {
 	return c.Sandbox != nil && c.Sandbox.Enabled != nil && *c.Sandbox.Enabled
 }
 
-// SandboxLocalhost reports whether a sandboxed command reaches loopback. It defaults to true when unset.
+// SandboxLocalhost reports whether a sandboxed command on macOS reaches loopback. It defaults to false when unset.
 func (c CodeSettings) SandboxLocalhost() bool {
-	return c.Sandbox == nil || c.Sandbox.AllowLocalhost == nil || *c.Sandbox.AllowLocalhost
+	return c.Sandbox != nil && c.Sandbox.AllowLocalhost != nil && *c.Sandbox.AllowLocalhost
 }
 
 // WorktreeSettings configure the git worktrees pw code creates.

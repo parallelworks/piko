@@ -95,3 +95,8 @@ func ancestors(paths ...string) []string {
 func within(path, dir string) bool {
 	return path == dir || strings.HasPrefix(path, strings.TrimSuffix(dir, string(filepath.Separator))+string(filepath.Separator))
 }
+
+// AllowsApproval excludes bubblewrap: it cannot protect missing workspace config or new .git directories by name.
+func (p Policy) AllowsApproval(method Method) bool {
+	return method == MethodSeatbelt && !p.Network && !p.Localhost && len(p.Sockets) == 0
+}

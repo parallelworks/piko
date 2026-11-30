@@ -131,7 +131,7 @@ func loadSettings(user settings.CodeSettings, workspace string, trusted bool) se
 		base.DisableSkillShellExecution = globalDisableShell
 	}
 	// So is the sandbox: a workspace file may turn it on or close loopback, but not the reverse.
-	if user.Sandbox != nil {
+	if user.Sandbox != nil || base.Sandbox != nil {
 		enabled, localhost := user.SandboxEnabled() || base.SandboxEnabled(), user.SandboxLocalhost() && base.SandboxLocalhost()
 		base.Sandbox = &settings.SandboxSettings{Enabled: &enabled, AllowLocalhost: &localhost}
 	}

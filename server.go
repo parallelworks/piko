@@ -907,6 +907,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		Effort:                 effort,
 		Allocation:             allocation,
 		Workspace:              ws,
+		resuming:               resumeSession != nil,
 		Mode:                   mode,
 		Rules:                  rules,
 		AddDirs:                addDirs,
@@ -961,9 +962,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		owner = resumeSession.Owner
 	}
 	agent.SetOwner(owner)
-	var skippedPreloads []string
 	if mainDef != nil {
-		skippedPreloads = agent.setPromptFraming(s.ctx, specializationSuffix(mainDef.Prompt), mainDef.Skills)
 		// MCP servers connect in the background here, so a definition naming
 		// only their tools cannot be known wrong yet.
 		if err := agentToolMatchError(agent, mainDef, req.Agent, true); err != nil {
@@ -1103,6 +1102,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	hookEngine, hookWarns := newHookEngine(s.ctx, ws, agent)
 	agent.AttachHooks(hookEngine)
 
+	rebuildPrompt := resumeSession == nil
 	if resumeSession != nil {
 		agent.ResumeLoadedSession(s.ctx, resumeSession, resumeMessages, resumeActivations)
 		if notice := agent.TakeWorktreeNotice(); notice != "" {
@@ -1117,7 +1117,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		// prepends, which would leave the turn carrying two system messages.
 		if model != agent.Model() {
 			agent.SetModel(model)
-			agent.rebuildSystemPrompt(s.ctx)
+			rebuildPrompt = true
 		}
 		// A workspace the caller just supplied for a header that recorded none, or
 		// moved the session to, is persisted, so the next adoption needs nothing.
@@ -1126,13 +1126,24 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 				agent.announceAs("warning", "save session header: "+err.Error())
 			}
 		}
-	} else {
+	}
+	var skippedPreloads []string
+	if mainDef != nil {
+		// A preload can run shell commands: use the restored baseline and worktree.
+		skippedPreloads = agent.setPromptFraming(s.ctx, specializationSuffix(mainDef.Prompt), mainDef.Skills)
+		rebuildPrompt = true
+	}
+	if rebuildPrompt {
 		agent.rebuildSystemPrompt(s.ctx)
+	}
+	if resumeSession == nil {
 		// The caller is handed this id before the first turn writes anything. With
 		// no header on disk the session stops existing the moment idle eviction
 		// releases it, and the id the caller is holding starts answering 404.
 		if err := agent.saveHeader(); err != nil {
 			agent.announceAs("warning", "save session header: "+err.Error())
+		} else {
+			agent.repoBaseline.flush() // An idle session may be forked or evicted before its first turn.
 		}
 	}
 	// After the resume, which replaces the history in memory with the file's.
@@ -1912,7 +1923,7 @@ func (ls *liveSession) turnForkPoint() (forkPoint, bool) {
 	return forkPoint{at: ls.turnStartedAt, midTurn: true}, true
 }
 
-func (ls *liveSession) exitIdleWorktree(ctx context.Context, id string, req serverapi.ExitWorktreeRequest) (worktreeExit, error) {
+func (ls *liveSession) exitIdleWorktree(ctx context.Context, id string, req serverapi.ExitWorktreeRequest, remote bool) (worktreeExit, error) {
 	ls.mu.Lock()
 	if ls.closed || ls.id != id {
 		ls.mu.Unlock()
@@ -1936,7 +1947,7 @@ func (ls *liveSession) exitIdleWorktree(ctx context.Context, id string, req serv
 	if req.Action == "remove" && wt != nil && wt.Root == req.ExpectedRoot && wt.instance == req.ExpectedInstance && ls.server.worktreeInUse(wt.Root, ls, false) {
 		return worktreeExit{"Worktree not removed: another live session may be using it.", serverapi.WorktreeInUse}, nil
 	}
-	return ls.agent.exitWorktreeLocked(ctx, req.Action, req.Discard, req.ExpectedRoot, req.ExpectedInstance)
+	return ls.agent.exitWorktreeLocked(ctx, req.Action, req.Discard, req.ExpectedRoot, req.ExpectedInstance, remote)
 }
 
 // workingLocked reports whether anything runs or waits in the session: a turn, a queued message, a fork, a goal, a

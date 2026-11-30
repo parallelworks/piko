@@ -33,12 +33,16 @@ func newSandboxCmd() *cobra.Command {
 			pw's or the user's configuration, this directory's .agents and .mcp.json,
 			or a repository's git state, as Codex keeps it: git status, diff and log
 			work, but commit, add and checkout don't. It reaches no Unix socket and
-			no network but loopback, which on macOS is the Mac's own, so a proxy
-			listening there is reachable. A pw command inside uses the sign-in it
-			finds and renews nothing. On Linux, .agents, .mcp.json and .aws are
-			protected only once they exist.
+			no network: on Linux it has a loopback of its own, and on macOS it
+			reaches the Mac's loopback only while the sandbox.allowLocalhost setting
+			is on. A pw command inside uses the sign-in it finds and renews nothing.
+			On Linux, .agents, .mcp.json and .aws are protected only once they exist.
 
-			A preview: pw code doesn't run the agent's commands sandboxed yet.
+			With the sandbox.enabled setting on, pw code runs the agent's commands
+			this way. On macOS, when your own settings turn it on and leave
+			sandbox.allowLocalhost off, auto mode then reviews only those the
+			sandbox can't contain, such as deleting files or leaving the sandbox; on
+			Linux they are reviewed as before. A preview.
 		`),
 		Example: templates.Examples(`
 			# Run the tests the way a sandboxed agent would
@@ -70,7 +74,7 @@ func newSandboxCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			policy, err := shellSandboxPolicy(ctx, dir, writable, true)
+			policy, err := shellSandboxPolicy(ctx, dir, writable, LoadSettings(dir).SandboxLocalhost())
 			if err != nil {
 				return err
 			}

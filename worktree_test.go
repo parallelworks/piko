@@ -122,7 +122,7 @@ func TestEnterWorktreeMovesTheSessionAndExitRemovesIt(t *testing.T) {
 	if _, err := os.Stat(inMain); !os.IsNotExist(err) {
 		t.Errorf("the main checkout was written: %v", err)
 	}
-	if state := a.WorktreeState(t.Context()); state.Name != "feature" || !strings.Contains(state.Changes, "new.txt") {
+	if state := a.WorktreeState(t.Context(), false); state.Name != "feature" || !strings.Contains(state.Changes, "new.txt") {
 		t.Errorf("worktree state = %+v", state)
 	}
 
@@ -301,7 +301,7 @@ func TestWorktreeHooksMakeAndRemoveTheWorktree(t *testing.T) {
 		t.Errorf("git made a branch for a hook's worktree: %q", branches)
 	}
 	writeTestFile(t, filepath.Join(wt.Root, "work.txt"), "work")
-	if state := a.WorktreeState(t.Context()); !strings.Contains(state.Changes, "cannot be fully verified") {
+	if state := a.WorktreeState(t.Context(), false); !strings.Contains(state.Changes, "cannot be fully verified") {
 		t.Errorf("hook worktree state = %+v", state)
 	}
 	if out := callTool(t, a, "ExitWorktree", map[string]any{"action": "remove"}); !strings.Contains(out, "discard_changes") {
@@ -328,7 +328,7 @@ func TestWorktreeStateHookUncertainty(t *testing.T) {
 	gitInit(t, outer)
 	nested := filepath.Join(outer, "nested")
 	writeTestFile(t, filepath.Join(nested, "nested.txt"), "work")
-	a := &Agent{}
+	a := &Agent{engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil)}
 
 	for _, tc := range []struct {
 		name      string
@@ -344,7 +344,7 @@ func TestWorktreeStateHookUncertainty(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a.worktree.Store(&activeWorktree{SessionWorktree: tc.worktree})
-			state := a.WorktreeState(t.Context())
+			state := a.WorktreeState(t.Context(), false)
 			if tc.wantEmpty && state.Changes != "" {
 				t.Errorf("changes = %q, want empty", state.Changes)
 			}
@@ -364,7 +364,7 @@ func TestWorktreeStateHookUncertainty(t *testing.T) {
 	writeTestFile(t, filepath.Join(gitDir, "work.txt"), "work")
 	wt := SessionWorktree{Root: gitDir, Name: "hook", Hook: true}
 	a.worktree.Store(&activeWorktree{SessionWorktree: wt})
-	if changes := a.WorktreeState(t.Context()).Changes; !strings.Contains(changes, "work.txt") || !strings.Contains(changes, "cannot be fully verified") {
+	if changes := a.WorktreeState(t.Context(), false).Changes; !strings.Contains(changes, "work.txt") || !strings.Contains(changes, "cannot be fully verified") {
 		t.Errorf("dirty git hook changes = %q", changes)
 	}
 }
@@ -563,7 +563,7 @@ func TestRestoreWorktreeReturnsToWhereTheSessionWorked(t *testing.T) {
 		}
 	})
 
-	before := a.WorktreeState(t.Context())
+	before := a.WorktreeState(t.Context(), false)
 	data, err := json.Marshal(rec)
 	if err != nil {
 		t.Fatal(err)
@@ -577,12 +577,12 @@ func TestRestoreWorktreeReturnsToWhereTheSessionWorked(t *testing.T) {
 	}
 	b := NewAgent(AgentConfig{Workspace: repo, SessionId: "wt-session", Mode: permissions.ModeAcceptEdits})
 	b.restoreWorktree(t.Context(), &saved)
-	after := b.WorktreeState(t.Context())
+	after := b.WorktreeState(t.Context(), false)
 	if before.Instance == "" || after.Instance == "" || before.Instance == after.Instance {
 		t.Fatalf("instance must change on resume: before %q, after %q", before.Instance, after.Instance)
 	}
 	b.worktreeMu.Lock()
-	out, err := b.exitWorktreeLocked(t.Context(), "remove", true, before.Root, before.Instance)
+	out, err := b.exitWorktreeLocked(t.Context(), "remove", true, before.Root, before.Instance, false)
 	b.worktreeMu.Unlock()
 	if err != nil || !strings.Contains(out.message, "not removed") || out.outcome != serverapi.WorktreeChanged {
 		t.Fatalf("stale pre-resume decision: %+v, %v", out, err)

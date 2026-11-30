@@ -29,7 +29,7 @@ func TestWorktreeExitReportsItsOutcome(t *testing.T) {
 	ls, repo, root := worktreeSession(t, s, "")
 	url := srv.URL + "/v1/sessions/" + ls.currentId() + "/worktree/exit"
 	guarded := func(action string) serverapi.ExitWorktreeRequest {
-		return serverapi.ExitWorktreeRequest{Action: action, Discard: true, ExpectedRoot: root, ExpectedInstance: ls.agent.WorktreeState(t.Context()).Instance}
+		return serverapi.ExitWorktreeRequest{Action: action, Discard: true, ExpectedRoot: root, ExpectedInstance: ls.agent.WorktreeState(t.Context(), false).Instance}
 	}
 
 	stale := guarded("keep")
@@ -74,7 +74,7 @@ func TestWorktreeExitReportsItsOutcome(t *testing.T) {
 	if _, err := ls.agent.enterWorktree(t.Context(), "", byPath); err != nil {
 		t.Fatal(err)
 	}
-	enteredByPath := serverapi.ExitWorktreeRequest{Action: "keep", ExpectedRoot: ls.agent.WorktreeState(t.Context()).Root, ExpectedInstance: ls.agent.WorktreeState(t.Context()).Instance}
+	enteredByPath := serverapi.ExitWorktreeRequest{Action: "keep", ExpectedRoot: ls.agent.WorktreeState(t.Context(), false).Root, ExpectedInstance: ls.agent.WorktreeState(t.Context(), false).Instance}
 	if out := exitWorktreeOutcome(t, url, enteredByPath); out.Outcome != serverapi.WorktreeLeft || ls.agent.WorktreeDir() != "" {
 		t.Fatalf("a guarded keep of a worktree entered by path: %+v, works in %q", out, ls.agent.WorktreeDir())
 	}

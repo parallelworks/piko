@@ -232,8 +232,9 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err := s.requireListedSession(input.Id); err != nil {
 			return nil, err
 		}
+		remote := input.RemoteUser != ""
 		if ls := s.get(input.Id); ls != nil {
-			return &struct{ Body serverapi.SessionWorktree }{Body: ls.agent.WorktreeState(ctx)}, nil
+			return &struct{ Body serverapi.SessionWorktree }{Body: ls.agent.WorktreeState(ctx, remote)}, nil
 		}
 		rec, _, err := savedWorktree(ctx, input.Id)
 		if err != nil {
@@ -241,26 +242,27 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		}
 		var out serverapi.SessionWorktree
 		if rec != nil {
-			out = worktreeState(ctx, *rec)
+			out = worktreeState(ctx, *rec, savedRepositoryChange(input.Id, remote))
 		}
 		return &struct{ Body serverapi.SessionWorktree }{Body: out}, nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/worktree/exit", func(ctx context.Context, input *exitWorktreeInput) (*exitWorktreeOutput, error) {
-		ls, err := s.steeredSession(input.Id, input.RemoteUser != "")
+		remote := input.RemoteUser != ""
+		ls, err := s.steeredSession(input.Id, remote)
 		if err != nil {
 			return nil, err
 		}
-		if input.RemoteUser != "" && input.Body.Action == "remove" {
+		if remote && input.Body.Action == "remove" {
 			if err := errWorktreeReadOnly(ls.agent.engine.Mode()); err != nil {
 				return nil, err
 			}
 		}
 		var out worktreeExit
 		if input.Body.ExpectedRoot != "" || input.Body.ExpectedInstance != "" {
-			out, err = ls.exitIdleWorktree(ctx, input.Id, input.Body)
+			out, err = ls.exitIdleWorktree(ctx, input.Id, input.Body, remote)
 		} else {
-			out, err = ls.agent.leaveWorktree(ctx, input.Body.Action, input.Body.Discard)
+			out, err = ls.agent.leaveWorktree(ctx, input.Body.Action, input.Body.Discard, remote)
 		}
 		if errors.Is(err, ErrTurnBusy) {
 			return nil, problems.SessionBusy.New("session is busy; the worktree was not removed")

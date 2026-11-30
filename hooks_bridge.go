@@ -52,15 +52,16 @@ func (r agentHookRunner) RunHookAgent(ctx context.Context, prompt string) (bool,
 	a := r.agent
 	settings := a.completionSettings("")
 	verifier := NewAgent(AgentConfig{
-		Client:        a.currentClient(),
-		LogCtx:        a.logCtx,
-		Model:         settings.model,
-		ClaudeAccount: settings.account,
-		Allocation:    settings.allocation,
-		Workspace:     a.cwd(),
-		Mode:          permissions.ModeReadOnly,
-		Rules:         a.checkerDenyRules(),
-		MaxTurnTokens: hookAgentTokenBudget,
+		Client:         a.currentClient(),
+		LogCtx:         a.logCtx,
+		Model:          settings.model,
+		ClaudeAccount:  settings.account,
+		Allocation:     settings.allocation,
+		Workspace:      a.cwd(),
+		sharedBaseline: a.repositoryBaseline(),
+		Mode:           permissions.ModeReadOnly,
+		Rules:          a.checkerDenyRules(),
+		MaxTurnTokens:  hookAgentTokenBudget,
 	})
 	defer verifier.Close(ctx)
 	recorder := a.usageRecorder(ctx, "hook_agent")

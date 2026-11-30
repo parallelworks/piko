@@ -37,6 +37,11 @@ func TestAgentShellEnvAddsSafeBareRepository(t *testing.T) {
 		t.Errorf("the overrides passed in changed: %v", overrides)
 	}
 
+	impossible := map[string]string{"GIT_CONFIG_COUNT": strconv.Itoa(len(os.Environ()) + 1)}
+	if got := agentShellEnv(t.Context(), "", impossible, false); !maps.Equal(got, impossible) {
+		t.Errorf("a count past the available variables: %v, want it left for Git to reject", got)
+	}
+
 	t.Setenv("GIT_CONFIG_COUNT", "bogus")
 	if got := agentShellEnv(t.Context(), "", nil, false); got != nil {
 		t.Errorf("an unreadable inherited count: %v, want it left alone", got)

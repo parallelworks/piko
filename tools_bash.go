@@ -100,7 +100,7 @@ func (t *BashTool) Description() string {
 }
 
 // sandboxedShellNote tells the model what the sandbox setting leaves a command, and how to leave it.
-const sandboxedShellNote = "Commands run in an OS sandbox: they read anywhere but pw's own state, write only the workspace, the temp folders and folders added to the session, reach no network but loopback, and leave every repository's git state as it is, so git status, diff and log work but commit, add and checkout don't. When a command fails because of the sandbox (Operation not permitted, Read-only file system, a refused connection or name lookup), run it again with dangerouslyDisableSandbox: true; it then runs outside the sandbox and goes through the usual approval."
+const sandboxedShellNote = "Commands run in an OS sandbox: they read anywhere but pw's own state, write only the workspace, the temp folders and folders added to the session, reach no network (on Linux each command has a loopback of its own; on macOS loopback too is closed unless the sandbox.allowLocalhost setting opens it), and leave every repository's git state as it is, so git status, diff and log work but commit, add and checkout don't. When a command fails because of the sandbox (Operation not permitted, Read-only file system, a refused connection or name lookup), run it again with dangerouslyDisableSandbox: true; it then runs outside the sandbox and goes through the usual approval."
 
 func (t *BashTool) Parameters() map[string]any {
 	props := map[string]any{
@@ -159,6 +159,25 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	return out, err
 }
 
+// sandboxDeniedNote names the limits a sandboxed command that failed may have met, and how to leave them.
+const sandboxDeniedNote = "pw code's OS sandbox may have refused this: sandboxed commands write only the workspace, the temp folders and folders added to the session, keep every repository's git state read-only and reach no network. If the command needs more, " + leaveSandboxHint
+
+// leaveSandboxHint is how a command that needs more than the sandbox allows gets it.
+const leaveSandboxHint = "run it again with dangerouslyDisableSandbox: true, which runs it outside the sandbox through the usual approval"
+
+func sandboxBuildRefusal(err error) string {
+	return "Error: couldn't sandbox the command: " + err.Error() + ". " + leaveSandboxHint
+}
+
+// sandboxDeniedKeywords are what a refusal by the sandbox prints, as Codex reads one, and a lookup or connection the sandbox's lack of network makes fail. Not Codex's "sandbox": neither sandbox prints it refusing, while a path such as ~/sandbox/app.py in a traceback would.
+var sandboxDeniedKeywords = []string{"operation not permitted", "permission denied", "read-only file system", "seccomp", "failed to write file", "could not resolve host", "network is unreachable", "temporary failure in name resolution"}
+
+// A failed command can print the same words even when the sandbox wasn't the cause.
+func likelySandboxDenied(out string) bool {
+	lower := strings.ToLower(out)
+	return slices.ContainsFunc(sandboxDeniedKeywords, func(k string) bool { return strings.Contains(lower, k) })
+}
+
 func (t *BashTool) run(ctx context.Context, args bashArgs, call shellCall) (string, error) {
 	if args.RunInBackground != nil && *args.RunInBackground {
 		return t.runBackground(ctx, args, call)
@@ -172,7 +191,7 @@ func (t *BashTool) run(ctx context.Context, args bashArgs, call shellCall) (stri
 	if t.canMoveToBackground() {
 		return t.runMovable(ctx, args, call, timeout, moveSignal(ctx))
 	}
-	return runShellCommand(ctx, call.workdir, "bash", args.Command, timeout, call.env, call.sandbox)
+	return call.runForeground(ctx, "bash", args.Command, timeout, call.sandbox != nil)
 }
 
 func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawMessage, args bashArgs) (call shellCall, refused string, err error) {
@@ -219,7 +238,16 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		}
 	}
 
-	skipValidation := args.DangerouslyDisableSandbox != nil && *args.DangerouslyDisableSandbox && mode == permissions.ModeBypass
+	leave := args.DangerouslyDisableSandbox != nil && *args.DangerouslyDisableSandbox
+	sb, unsandboxed := shellSandboxFor(ctx, t.workspace, t.writable.roots(), leave)
+	if sb != nil && sb.err != nil {
+		//nolint:nilerr // A command the sandbox can't hold is refused in the tool result, for the model to leave the sandbox.
+		return shellCall{}, sandboxBuildRefusal(sb.err), nil
+	}
+	// What the OS sandbox enforces needs no reviewer, as in Codex: in auto mode a sandboxed command goes to one only for what the sandbox can't contain, such as deleting the workspace's files or a system command, and when it leaves the sandbox.
+	contained := sb != nil && sb.ownerAllowsApproval && sb.policy.AllowsApproval(sb.method) && mode == permissions.ModeAuto && t.review.applies()
+
+	skipValidation := leave && mode == permissions.ModeBypass
 	// A child of a bypass session still validates in its own mode, so its refusals stand, but it asks no one.
 	bypass := mode == permissions.ModeBypass || t.engine.SessionBypass()
 	// make or a script runs git too, so every command is checked, whatever it names; bypass is the user's standing yes, as for the repository guard.
@@ -227,6 +255,10 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	baselineReason, baselineCurrent := "", []repositoryProgram(nil)
 	if mode != permissions.ModeBypass {
 		baselineReason, baselineCurrent = baseline.check(t.workspace)
+	}
+	// A contained git runs what the repository names inside the sandbox, but the check above still takes the baseline, or what a contained command planted, as through a config the repository includes from its working tree, would join it unasked at the first command that leaves.
+	if contained {
+		baselineReason = ""
 	}
 
 	// At most one confirmation: destructive/out-of-workspace from the classifier, or from the engine (every non-allowlisted shell command in accept-edits, and a command read-only or plan mode can't recognize as read-only).
@@ -242,16 +274,17 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 
 		destructive := validation.Risk == permissions.BashRiskDestructive && !bypass
 		repositoryReason := ""
-		if !destructive {
+		// The sandbox keeps pw's and the workspace's configuration and every repository's git state read-only, so a contained command needs none of these checks.
+		if !destructive && !contained {
 			configReason = protectedConfigWrite(t.engine, validation, args.Command, t.workspace, workdir)
 		}
-		if !destructive && configReason == "" {
+		if !destructive && configReason == "" && !contained {
 			// Inspections included: git log runs what its repository's config names.
 			repositoryReason = unprotectedRepositoryUse(t.engine, args.Command, args.Env, t.workspace, workdir)
 		}
 		// The switch-off rides in the environment, so a command that clears it would undo it for every git it runs; bypass keeps the programs anyway.
 		switchOffReason := ""
-		if !destructive && mode != permissions.ModeBypass {
+		if !destructive && mode != permissions.ModeBypass && !contained {
 			switchOffReason = dropsGitSwitchOff(args.Command)
 		}
 		switch {
@@ -264,15 +297,15 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 			needConfirm, reason = true, repositoryReason
 		case switchOffReason != "":
 			needConfirm, reason = true, switchOffReason
-		case outsideWorkspace != nil && !bypass:
+		case outsideWorkspace != nil && !bypass && !contained:
 			needConfirm, reason = true, "command runs outside the workspace"
-		case len(args.Env) > 0 && !bypass:
+		case len(args.Env) > 0 && !bypass && (!contained || loaderEnv(args.Env)):
 			// Overrides can change executables through PATH or load startup code through BASH_ENV.
 			needConfirm, reason = true, "shell command with environment overrides"
-		case validation.NeedsConfirm && !bypass:
+		case validation.NeedsConfirm && !bypass && (!contained || !strings.HasPrefix(validation.ConfirmReason, serverapi.OutsideWriteConfirmReason)):
 			needConfirm, reason = true, validation.ConfirmReason
 		default:
-			if d := t.engine.Decide("Bash", rawArgs); d.NeedsConfirm {
+			if d := t.engine.Decide("Bash", rawArgs); d.NeedsConfirm && (!contained || d.Reason != permissions.ShellConfirmReason) {
 				needConfirm, reason = true, d.Reason
 			}
 		}
@@ -298,6 +331,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		needConfirm, reason = true, strings.TrimPrefix(reason+"; "+unchecked, "; ")
 	}
 
+	asked := needConfirm
 	// The reviewer answers first: PermissionRequest fires only for a dialog a person would see.
 	if needConfirm && t.review.applies() {
 		if err := t.review.settle(ctx, tool, rawArgs, reason); err != nil {
@@ -333,6 +367,16 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 			return shellCall{}, "", rej
 		}
 	}
+	// Built again once answered: a repository that appeared while someone took their time needs protecting too.
+	if asked && sb != nil {
+		if fresh, _ := shellSandboxFor(ctx, t.workspace, t.writable.roots(), leave); fresh != nil {
+			sb = fresh
+		}
+		if sb.err != nil {
+			//nolint:nilerr // A command the sandbox can't hold is refused in the tool result, for the model to leave the sandbox.
+			return shellCall{}, sandboxBuildRefusal(sb.err), nil
+		}
+	}
 
 	// The prompt named them, and whoever answered it said yes.
 	if baselineReason != "" {
@@ -345,8 +389,6 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	// The user's standing yes, or an approved prompt that named the programs a repository's config or hooks hold, lets them run.
 	keepPrograms := mode == permissions.ModeBypass || strings.HasPrefix(reason, programmedRepositoryReason)
 	env := agentShellEnv(ctx, t.workspace, args.Env, keepPrograms)
-	leave := args.DangerouslyDisableSandbox != nil && *args.DangerouslyDisableSandbox
-	sb, unsandboxed := shellSandboxFor(ctx, t.workspace, t.writable.roots(), leave)
 	return shellCall{workdir: workdir, env: env, sandbox: sb, unsandboxed: unsandboxed}, "", nil
 }
 
@@ -379,17 +421,21 @@ func (t *BashTool) runBackground(ctx context.Context, args bashArgs, call shellC
 // one formatted string; the returned error is always nil (failures are in the
 // string).
 func runShellCommand(ctx context.Context, workspace, shell, command string, timeout time.Duration, env map[string]string, sb *shellSandbox) (string, error) {
+	return (shellCall{workdir: workspace, env: env, sandbox: sb}).runForeground(ctx, shell, command, timeout, false)
+}
+
+func (call shellCall) runForeground(ctx context.Context, shell, command string, timeout time.Duration, sandboxHints bool) (string, error) {
 	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd, sandboxed, err := shellProcess(cmdCtx, sb, workspace, shell, command)
+	cmd, sandboxed, err := shellProcess(cmdCtx, call.sandbox, call.workdir, shell, command)
 	if err != nil {
 		//nolint:nilerr // A command that can't start is serialized into the tool result for the model.
 		return "Error: " + err.Error(), nil
 	}
 	defer sandboxed.Close()
-	cmd.Dir = workspace
-	cmd.Env = commandEnv(sb.environ(env))
+	cmd.Dir = call.workdir
+	cmd.Env = commandEnv(call.sandbox.environ(call.env))
 	procgroup.Set(cmd)
 	// Kill the whole process group on cancel so backgrounded children don't outlive the timeout.
 	cmd.Cancel = func() error { return procgroup.Kill(cmd) }
@@ -399,10 +445,10 @@ func runShellCommand(ctx context.Context, workspace, shell, command string, time
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	return shellResult(&stdout, &stderr, cmd.Run()), nil
+	return shellResult(&stdout, &stderr, cmd.Run(), sandboxHints), nil
 }
 
-func shellResult(stdout, stderr *boundedCommandOutput, err error) string {
+func shellResult(stdout, stderr *boundedCommandOutput, err error, sandboxHints bool) string {
 	// ErrWaitDelay: foreground process succeeded but a background child held the pipe open; not a failure.
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil
@@ -432,6 +478,9 @@ func shellResult(stdout, stderr *boundedCommandOutput, err error) string {
 		exitCode := -1
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			exitCode = exitErr.ExitCode()
+		}
+		if sandboxHints && likelySandboxDenied(result.String()) {
+			fmt.Fprintf(&result, "\n(%s)", sandboxDeniedNote)
 		}
 		if result.Len() > 0 {
 			result.WriteString("\n")

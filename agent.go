@@ -331,7 +331,7 @@ type Agent struct {
 	instructionSnapshots map[string]string
 	instructionsRecorded map[string]bool
 	instructionsMu       sync.Mutex
-	// repoBaseline is what the workspace's repository named for git to run when the session first ran a command; subagents use the root's.
+	// repoBaseline is what the workspace's repository named for git to run at session start; subagents use the root's.
 	repoBaseline *repositoryBaseline
 	notesMu      sync.Mutex     // guards pendingNotes, pendingCommandRecords and send now
 	sendNowCuts  map[int]func() // cut the waits in progress on a reply or on calls that can move to the background
@@ -421,6 +421,8 @@ type AgentConfig struct {
 	Schedules         *scheduleManager
 	LogCtx            context.Context // carries the logger for what the agent cannot hand to a daemon
 
+	sharedBaseline   *repositoryBaseline
+	resuming         bool // restore the baseline and worktree before taking any initial snapshot
 	approvedReadDirs *approvedDirectories
 	spawnIsolation   *worktreeIsolation
 	isolatedChild    bool
@@ -570,7 +572,13 @@ func NewAgent(cfg AgentConfig) *Agent {
 		}
 	}
 
-	a.repoBaseline = &repositoryBaseline{record: a.recordRepositoryBaseline}
+	a.repoBaseline = cfg.sharedBaseline
+	if a.repoBaseline == nil {
+		a.repoBaseline = &repositoryBaseline{record: a.recordRepositoryBaseline}
+		if !cfg.resuming {
+			a.repoBaseline.capture(a.workspace)
+		}
+	}
 	approvePlan, savePlan := a.planToolHooks()
 	a.tools = NewToolRegistry(ToolRegistryConfig{
 		Workspace:          cfg.Workspace,
@@ -5826,6 +5834,7 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 		a.SetModel(session.Model)
 	}
 	a.SeedSessionHeader(session)
+	a.repoBaseline.capture(a.cwd()) // A legacy session may have no recorded baseline.
 	a.setToolsDisabled(a.disableToolsCfg)
 	sys := parallelworks.ChatMessage{Role: "system", Content: buildSystemPrompt(ctx, a.projectInstructions(ctx, a.cwd()), a.cwd(), a.engine.Mode(), a.planPathForPrompt(), a.currentTools(), skills, a.ToolsEffectivelyDisabled()) + a.promptSuffix()}
 	a.messagesMu.Lock()

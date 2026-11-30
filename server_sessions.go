@@ -137,10 +137,6 @@ func (p forkPlace) note() string {
 // placeFork gives a new copy of a session a worktree of its own, as Claude Code's /fork does, so the copy doesn't edit
 // the checkout the session works in. It keeps sharing that checkout when it can't have one, for the reason it gives.
 func placeFork(ctx context.Context, copied *Session, remote bool) (forkPlace, error) {
-	dir, root := copied.Workspace, ""
-	if w := copied.Worktree; w != nil && lostWorktree(ctx, *w, copied.Workspace) == "" {
-		dir, root = w.Dir, w.Root
-	}
 	if remote {
 		// A mode nothing recorded can't show the session may change files.
 		mode, ok := permissions.ParseMode(copied.PermissionMode)
@@ -151,9 +147,20 @@ func placeFork(ctx context.Context, copied *Session, remote bool) (forkPlace, er
 			return forkPlace{shared: "the session can't change files when driven remotely"}, nil
 		}
 	}
+	// Discovery and worktree add run in the original workspace, even after entering another checkout.
+	if reason := recordedRepositoryChange(copied, copied.Workspace, remote); reason != "" {
+		return forkPlace{shared: "making its worktree " + reason}, nil
+	}
 	main := mainCheckoutRoot(ctx, copied.Workspace)
 	if main == "" {
 		return forkPlace{shared: "it isn't in a git repository"}, nil
+	}
+	dir, root := copied.Workspace, ""
+	if w := copied.Worktree; w != nil && lostWorktree(ctx, *w, copied.Workspace) == "" {
+		dir, root = w.Dir, w.Root
+		if reason := recordedRepositoryChange(copied, dir, remote); reason != "" {
+			return forkPlace{shared: "making its worktree " + reason}, nil
+		}
 	}
 	if cfg, _ := loadHookConfig(dir, copied.Workspace); !cfg.Disabled && len(cfg.Events[hooks.WorktreeCreate]) > 0 {
 		return forkPlace{shared: "this repository makes its worktrees with a WorktreeCreate hook, and /fork does not run that hook"}, nil
@@ -324,6 +331,7 @@ func forkSavedSessionAsOf(id, prompt string, asOf time.Time) (*Session, error) {
 			discardForkedSession(fork.Id)
 			return nil, err
 		}
+		fork.repositoryBaseline = baseline
 	}
 	if session.PlanPath != "" {
 		fork.PlanPath, err = copyForkPlan(session.PlanPath, fork.Id)

@@ -5,10 +5,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -19,7 +19,6 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/internal/owngit"
 )
 
 const (
@@ -29,11 +28,9 @@ const (
 	maxDiffFileBytes = 1 << 20
 	diffContextLines = 3
 	gitDiffTimeout   = 5 * time.Second
-	// gitEmptyTree is the base of a repository with no commits yet.
-	gitEmptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 )
 
-// fileVersion is one side of a file's diff. A large one is listed without its content; a special one, such as a link or a submodule, isn't listed.
+// fileVersion holds a regular file's content, or marks a large or non-regular file that wasn't read.
 type fileVersion struct {
 	exists  bool
 	large   bool
@@ -144,7 +141,11 @@ func checkpointVersion(blobs string, state checkpointFile) (fileVersion, error) 
 }
 
 func diskVersion(path string) (fileVersion, error) {
-	info, err := os.Lstat(path)
+	return readDiskVersion(path, os.Lstat, os.OpenFile)
+}
+
+func readDiskVersion(path string, lstat func(string) (os.FileInfo, error), open func(string, int, os.FileMode) (*os.File, error)) (fileVersion, error) {
+	info, err := lstat(path)
 	// A path whose folder was replaced by a file reads as ENOTDIR.
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return fileVersion{}, nil
@@ -158,9 +159,24 @@ func diskVersion(path string) (fileVersion, error) {
 	if info.Size() > maxDiffFileBytes {
 		return fileVersion{exists: true, large: true}, nil
 	}
-	data, err := os.ReadFile(path)
+	f, err := open(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return fileVersion{}, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return fileVersion{}, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+		return fileVersion{}, errors.New("file changed while opening it")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxDiffFileBytes+1))
+	if err != nil {
+		return fileVersion{}, err
+	}
+	if len(data) > maxDiffFileBytes {
+		return fileVersion{exists: true, large: true}, nil
 	}
 	return fileVersion{exists: true, data: data}, nil
 }
@@ -247,53 +263,68 @@ func capDiffFiles(files []serverapi.DiffFile) serverapi.DiffSource {
 func uncommittedDiff(ctx context.Context, workspace string) *serverapi.DiffSource {
 	ctx, cancel := context.WithTimeout(ctx, gitDiffTimeout)
 	defer cancel()
-	root := gitRoot(ctx, workspace)
-	if root == "" {
+	files, err := gitChangedFiles(ctx, workspace)
+	if errors.Is(err, errNotGitWorktree) {
 		return nil
 	}
-	files, err := gitChangedFiles(ctx, root)
 	if err != nil {
 		return &serverapi.DiffSource{Error: "git could not list the changes: " + err.Error()}
 	}
 	return &files
 }
 
-func gitChangedFiles(ctx context.Context, root string) (serverapi.DiffSource, error) {
-	base := "HEAD"
-	if _, err := runGitCmd(ctx, root, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
-		base = gitEmptyTree
-	}
-	// Optional locks off: a diff must not take index.lock from a git command the user runs meanwhile.
-	tracked, err := runGitCmd(ctx, root, "--no-optional-locks", "diff", "--name-only", "--no-renames", "-z", base, "--")
+func gitChangedFiles(ctx context.Context, workspace string) (serverapi.DiffSource, error) {
+	view, err := newGitView(ctx, workspace)
 	if err != nil {
 		return serverapi.DiffSource{}, err
 	}
-	untracked, err := runGitCmd(ctx, root, "ls-files", "--others", "--exclude-standard", "-z")
+	defer view.Close()
+
+	base, err := gitDiffBase(ctx, view)
 	if err != nil {
 		return serverapi.DiffSource{}, err
 	}
-	var paths []string
-	for _, list := range []string{tracked, untracked} {
-		for path := range strings.SplitSeq(list, "\x00") {
-			// cat-file --batch reads one path a line.
-			if path != "" && !strings.Contains(path, "\n") {
-				paths = append(paths, path)
-			}
+	tracked, err := view.run(ctx, "diff", "--raw", "--no-abbrev", "--no-renames", "-z", base, "--")
+	if err != nil {
+		return serverapi.DiffSource{}, err
+	}
+	untracked, err := view.run(ctx, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return serverapi.DiffSource{}, err
+	}
+	changes, err := parseRawDiff(tracked)
+	if err != nil {
+		return serverapi.DiffSource{}, err
+	}
+	for path := range strings.SplitSeq(untracked, "\x00") {
+		if _, ok := changes[path]; !ok && path != "" {
+			changes[path] = rawDiffEntry{}
 		}
 	}
-	slices.Sort(paths)
-	paths = slices.Compact(paths)
+	paths := slices.Sorted(maps.Keys(changes))
 	more := max(len(paths)-maxDiffFiles, 0)
 	paths = paths[:len(paths)-more]
-	olds, err := gitBlobs(ctx, root, base, paths)
+	olds, err := gitBlobs(ctx, view, changes, paths)
 	if err != nil {
 		return serverapi.DiffSource{}, err
 	}
+	root, err := os.OpenRoot(view.root)
+	if err != nil {
+		return serverapi.DiffSource{}, err
+	}
+	defer root.Close()
 	var files []serverapi.DiffFile
 	for _, path := range paths {
-		current, err := diskVersion(filepath.Join(root, path))
-		if err != nil {
-			return serverapi.DiffSource{}, err
+		if f, ok := changes[path].gitlinkDiff(path); ok {
+			files = append(files, f)
+			continue
+		}
+		// Git found no file, as behind a folder replaced by a link, which the root won't follow out of the checkout.
+		var current fileVersion
+		if changes[path].newMode != "000000" {
+			if current, err = readDiskVersion(filepath.FromSlash(path), root.Lstat, root.OpenFile); err != nil {
+				return serverapi.DiffSource{}, err
+			}
 		}
 		if f, changed := fileDiff(path, olds[path], current); changed {
 			files = append(files, f)
@@ -302,14 +333,77 @@ func gitChangedFiles(ctx context.Context, root string) (serverapi.DiffSource, er
 	return serverapi.DiffSource{Files: files, More: more}, nil
 }
 
-// gitBlobs reads each path as base has it in one git process; a path base lacks reads as absent.
-func gitBlobs(ctx context.Context, root, base string, paths []string) (map[string]fileVersion, error) {
-	var in strings.Builder
-	for _, path := range paths {
-		in.WriteString(base + ":" + path + "\n")
+func gitDiffBase(ctx context.Context, view *gitView) (string, error) {
+	base, err := view.run(ctx, "rev-parse", "--verify", "--quiet", "HEAD")
+	if gitViewExit(err, 1) {
+		// An unborn HEAD has no object. Hash the empty tree without writing it, in the repository's object format.
+		base, err = view.run(ctx, "hash-object", "-t", "tree", "--stdin")
 	}
-	cmd := exec.CommandContext(ctx, owngit.Path(), owngit.ReadArgs("cat-file", "--batch")...)
-	cmd.Dir, cmd.Env, cmd.Stdin = root, childEnv(), strings.NewReader(in.String())
+	return strings.TrimSpace(base), err
+}
+
+type rawDiffEntry struct{ oldMode, newMode, oldOID, newOID string }
+
+func parseRawDiff(raw string) (map[string]rawDiffEntry, error) {
+	changes := make(map[string]rawDiffEntry)
+	for raw != "" {
+		header, rest, ok := strings.Cut(raw, "\x00")
+		path, tail, terminated := strings.Cut(rest, "\x00")
+		fields := strings.Fields(strings.TrimPrefix(header, ":"))
+		if !ok || !terminated || path == "" || !strings.HasPrefix(header, ":") || len(fields) != 5 {
+			return nil, errors.New("unexpected raw Git diff record")
+		}
+		changes[path] = rawDiffEntry{fields[0], fields[1], fields[2], fields[3]}
+		raw = tail
+	}
+	return changes, nil
+}
+
+const rawGitlinkMode = "160000"
+
+// A gitlink names a commit in another repository, not an object this repository should open or fetch.
+func (e rawDiffEntry) gitlinkDiff(path string) (serverapi.DiffFile, bool) {
+	if e.oldMode != rawGitlinkMode && e.newMode != rawGitlinkMode {
+		return serverapi.DiffFile{}, false
+	}
+	f := serverapi.DiffFile{Path: path, Status: serverapi.DiffModified}
+	if e.oldMode == "000000" {
+		f.Status = serverapi.DiffAdded
+	} else if e.newMode == "000000" {
+		f.Status = serverapi.DiffDeleted
+	}
+	// Raw diff uses a zero new OID for an unstaged change; list it without inventing a target.
+	var old, current []string
+	if e.oldMode == rawGitlinkMode {
+		old = []string{"Subproject commit " + e.oldOID}
+	} else if e.oldMode != "000000" {
+		return f, true
+	}
+	if e.newMode == rawGitlinkMode && strings.Trim(e.newOID, "0") != "" {
+		current = []string{"Subproject commit " + e.newOID}
+	} else if e.newMode != "000000" {
+		return f, true
+	}
+	f.Hunks, f.Added, f.Removed = diffHunks(old, current)
+	return f, true
+}
+
+func gitBlobs(ctx context.Context, view *gitView, changes map[string]rawDiffEntry, paths []string) (map[string]fileVersion, error) {
+	var in strings.Builder
+	var blobs []string
+	for _, path := range paths {
+		e := changes[path]
+		if e.oldMode == "" || e.oldMode == "000000" || e.oldMode == rawGitlinkMode || e.newMode == rawGitlinkMode {
+			continue
+		}
+		in.WriteString(e.oldOID + "\n")
+		blobs = append(blobs, path)
+	}
+	if len(blobs) == 0 {
+		return nil, nil
+	}
+	cmd := view.command(ctx, "cat-file", "--batch")
+	cmd.Stdin = strings.NewReader(in.String())
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -317,7 +411,7 @@ func gitBlobs(ctx context.Context, root, base string, paths []string) (map[strin
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	versions, readErr := readBatch(bufio.NewReader(stdout), paths)
+	versions, readErr := readBatch(bufio.NewReader(stdout), blobs)
 	// Draining lets git exit on its own, so Wait reports git's failure over a short read.
 	_, _ = io.Copy(io.Discard, stdout)
 	if err := cmd.Wait(); err != nil {
@@ -326,7 +420,7 @@ func gitBlobs(ctx context.Context, root, base string, paths []string) (map[strin
 	return versions, readErr
 }
 
-// readBatch reads cat-file --batch's answer for each path: "<sha> <type> <size>" and the content, or a line with no size, such as "<object> missing".
+// Each requested OID came from the tree: a missing blob is an error, not an absent path.
 func readBatch(r *bufio.Reader, paths []string) (map[string]fileVersion, error) {
 	versions := make(map[string]fileVersion, len(paths))
 	for _, path := range paths {
@@ -334,18 +428,14 @@ func readBatch(r *bufio.Reader, paths []string) (map[string]fileVersion, error) 
 		if err != nil {
 			return nil, err
 		}
-		// The sha holds no space, but a missing object's name can.
 		_, rest, _ := strings.Cut(strings.TrimSuffix(header, "\n"), " ")
 		kind, sizeText, _ := strings.Cut(rest, " ")
 		size, err := strconv.ParseInt(sizeText, 10, 64)
-		if err != nil {
-			versions[path] = fileVersion{}
-			continue
+		if kind != "blob" || err != nil || size < 0 {
+			return nil, fmt.Errorf("committed blob unavailable for %q", path)
 		}
 		var v fileVersion
 		switch {
-		case kind != "blob":
-			_, err = io.CopyN(io.Discard, r, size+1)
 		case size > maxDiffFileBytes:
 			v = fileVersion{exists: true, large: true}
 			_, err = io.CopyN(io.Discard, r, size+1)
