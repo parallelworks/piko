@@ -17,8 +17,8 @@ pw code
   ╭──────────────────────────────────────────────────────────────────────────╮
   │ ~/dev/co                                                                 │
   ╰──────────────────────────────────────────────────────────────────────────╯
-    code/
+  ❯ code/
     core/
 
-  tab complete · enter add · esc cancel
+  ↑/↓ select · tab complete · enter add · esc cancel
   me:test/model

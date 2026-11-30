@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -16,8 +15,8 @@ import (
 const (
 	addDirTitle   = "Add directory to workspace"
 	addDirExplain = "pw code will be able to read, search and edit files in this directory without asking."
-	// addDirSuggestions caps the completions listed under the input, so the dialog stays short.
-	addDirSuggestions = 8
+	// addDirRows caps the matches shown at once, as Claude Code lists ten.
+	addDirRows = 10
 )
 
 // addDirMsg is an intent to run /add-dir with args.
@@ -33,7 +32,7 @@ type dirAddedMsg struct {
 type dirCheckedMsg struct {
 	from  *addDirSurface
 	gen   int
-	enter bool // the dialog adds the directory unless it has a problem; otherwise it completes the input
+	enter bool // the dialog adds the directory unless it has a problem; otherwise it lists the matches
 	check serverapi.DirectoryCheck
 	err   error
 }
@@ -80,14 +79,16 @@ func (c *addDirChoice) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	return c.choiceSurface.update(msg)
 }
 
-// addDirSurface takes a directory to open for the session, completing it on tab from the daemon's filesystem.
+// addDirSurface takes a directory to open for the session, listing the daemon's directories the input could complete to.
 type addDirSurface struct {
-	ctx         context.Context
-	svc         DirectoryService
-	input       textinput.Model
-	gen         int      // the input a check answers; a check of an older one is dropped
-	completions []string // the last tab's, while more than one matched
-	err         string   // why the typed directory can't be added
+	ctx     context.Context
+	svc     DirectoryService
+	input   textinput.Model
+	gen     int      // the input a check answers; a check of an older one is dropped
+	matches []string // absolute paths; they stay listed while a later input's check is out
+	listed  bool     // matches answer the input as it stands, so tab may fill one in
+	list    picker
+	err     string // why the typed directory can't be added
 }
 
 func newAddDirSurface(ctx context.Context, svc DirectoryService) *addDirSurface {
@@ -104,8 +105,16 @@ func (s *addDirSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	switch {
 	case key.Matches(keyMsg, pickerKeys.dismiss):
 		return surfaceResult{close: true, intent: noticeMsg{text: "Did not add a working directory.", style: dimStyle}}, nil
+	case key.Matches(keyMsg, pickerKeys.up, pickerKeys.down):
+		s.list.navKey(keyMsg.String(), len(s.matches), addDirRows)
+		return surfaceResult{}, nil
 	case key.Matches(keyMsg, addDirKeys.complete):
-		return surfaceResult{}, s.check(false)
+		if !s.listed || s.list.cursor >= len(s.matches) {
+			return surfaceResult{}, nil
+		}
+		s.input.SetValue(s.matches[s.list.cursor])
+		s.input.CursorEnd()
+		return surfaceResult{}, s.listMatches()
 	case key.Matches(keyMsg, pickerKeys.confirm):
 		if strings.TrimSpace(s.input.Value()) == "" {
 			return surfaceResult{}, nil
@@ -124,11 +133,22 @@ func (s *addDirSurface) edit(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	before := s.input.Value()
 	var cmd tea.Cmd
 	s.input, cmd = s.input.Update(msg)
-	if s.input.Value() != before {
-		s.gen++
-		s.completions, s.err = nil, ""
+	if s.input.Value() == before {
+		return surfaceResult{}, cmd
 	}
-	return surfaceResult{}, cmd
+	return surfaceResult{}, tea.Batch(cmd, s.listMatches())
+}
+
+// listMatches asks for what the input could complete to; an empty input lists nothing.
+func (s *addDirSurface) listMatches() tea.Cmd {
+	s.err = ""
+	s.listed = false
+	if strings.TrimSpace(s.input.Value()) == "" {
+		s.gen++
+		s.matches = nil
+		return nil
+	}
+	return s.check(false)
 }
 
 func (s *addDirSurface) check(enter bool) tea.Cmd {
@@ -136,7 +156,7 @@ func (s *addDirSurface) check(enter bool) tea.Cmd {
 	return checkDirectoryCmd(s.ctx, s.svc, s.input.Value(), dirCheckedMsg{from: s, gen: s.gen, enter: enter})
 }
 
-// land applies a check of the input as it still stands: enter adds the directory or says why it can't, tab completes it.
+// land applies a check of the input as it still stands: enter adds the directory or says why it can't, typing lists its matches.
 func (s *addDirSurface) land(msg dirCheckedMsg) surfaceResult {
 	if msg.gen != s.gen {
 		return surfaceResult{}
@@ -144,48 +164,16 @@ func (s *addDirSurface) land(msg dirCheckedMsg) surfaceResult {
 	switch {
 	case msg.err != nil:
 		s.err = "Could not check the directory: " + msg.err.Error()
+		s.matches = nil
 	case msg.enter && msg.check.Problem != "":
 		s.err = msg.check.Problem
 	case msg.enter:
 		return surfaceResult{close: true, intent: addDirMsg{args: quotedPath(msg.check.Path)}}
 	default:
-		s.complete(msg.check.Completions)
+		s.matches, s.listed = msg.check.Completions, true
+		s.list.resetTop()
 	}
 	return surfaceResult{}
-}
-
-func (s *addDirSurface) complete(completions []string) {
-	s.completions, s.err = nil, ""
-	switch len(completions) {
-	case 0:
-		return
-	case 1:
-		s.setInput(completions[0])
-		return
-	}
-	if prefix := commonPrefix(completions); len(prefix) > len(s.input.Value()) {
-		s.setInput(prefix)
-	}
-	s.completions = completions
-}
-
-func (s *addDirSurface) setInput(value string) {
-	s.input.SetValue(value)
-	s.input.CursorEnd()
-}
-
-// commonPrefix is the longest prefix every item shares, cut at a rune boundary.
-func commonPrefix(items []string) string {
-	prefix := []rune(items[0])
-	for _, item := range items[1:] {
-		r := []rune(item)
-		n := 0
-		for n < len(prefix) && n < len(r) && prefix[n] == r[n] {
-			n++
-		}
-		prefix = prefix[:n]
-	}
-	return string(prefix)
 }
 
 func (s *addDirSurface) view(width, maxHeight int) string {
@@ -198,25 +186,25 @@ func (s *addDirSurface) view(width, maxHeight int) string {
 	if s.err != "" {
 		tail += errorStyle.Render(wrapText(sanitizeLabel(s.err), width)) + "\n"
 	}
-	tail += dimStyle.Render(wrapText("tab complete · enter add · esc cancel", width))
-	return head + s.suggestions(width, maxHeight-strings.Count(head, "\n")-strings.Count(tail, "\n")-1) + tail
+	tail += dimStyle.Render(wrapText("↑/↓ select · tab complete · enter add · esc cancel", width))
+	return head + s.matchRows(width, maxHeight-strings.Count(head, "\n")-strings.Count(tail, "\n")-1) + tail
 }
 
-// suggestions lists the completions in up to rows rows, the last saying how many more there are when they don't all fit.
-func (s *addDirSurface) suggestions(width, rows int) string {
-	if rows <= 0 || len(s.completions) == 0 {
+// matchRows lists the matches in up to rows rows, scrolled to keep the selected one in view.
+func (s *addDirSurface) matchRows(width, rows int) string {
+	visible := min(len(s.matches), addDirRows, rows)
+	if visible < len(s.matches) {
+		// The rest are counted on a line above and below the window.
+		visible = min(visible, rows-2)
+	}
+	if visible < 1 {
 		return ""
 	}
-	n := min(len(s.completions), addDirSuggestions, rows)
-	if n < len(s.completions) {
-		n = min(n, rows-1)
-	}
+	s.list.setRows(len(s.matches), func(int) string { return "" })
+	s.list.followCursor(visible)
 	var b strings.Builder
-	for _, c := range s.completions[:n] {
-		b.WriteString(dimStyle.Render(truncateLine("  "+sanitizeLabel(filepath.Base(c)+string(filepath.Separator)), width)) + "\n")
-	}
-	if more := len(s.completions) - n; more > 0 {
-		b.WriteString(dimStyle.Render(truncateLine(fmt.Sprintf("  … %d more", more), width)) + "\n")
-	}
+	s.list.writeRows(&b, visible, width, func(i int, selected bool) string {
+		return listRow(sanitizeLabel(filepath.Base(s.matches[i])+string(filepath.Separator)), selected)
+	}, nil)
 	return b.String()
 }
