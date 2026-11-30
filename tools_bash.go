@@ -93,14 +93,17 @@ func (t *BashTool) Header() serverapi.ToolHeader {
 
 func (t *BashTool) Description() string {
 	d := "Execute a bash command. Returns stdout, stderr, and exit code. Use this for running build commands, tests, git operations, and other shell tasks. Set workdir to choose the directory for this command instead of using cd. Each call defaults to the workspace root; directory changes and environment variables do not carry over between calls."
-	if LoadSettings(t.workspace).SandboxEnabled() {
+	if t.sandboxRequested() {
 		d += " " + sandboxedShellNote
 	}
 	return d
 }
 
-// sandboxedShellNote tells the model what the sandbox setting leaves a command, and how to leave it.
-const sandboxedShellNote = "Commands run in an OS sandbox: they read anywhere but pw's own state, write only the workspace, the temp folders and folders added to the session, reach no network (on Linux each command has a loopback of its own; on macOS loopback too is closed unless the sandbox.allowLocalhost setting opens it), and leave every repository's git state as it is, so git status, diff and log work but commit, add and checkout don't. When a command fails because of the sandbox (Operation not permitted, Read-only file system, a refused connection or name lookup), run it again with dangerouslyDisableSandbox: true; it then runs outside the sandbox and goes through the usual approval."
+func (t *BashTool) sandboxRequested() bool {
+	return sandboxEnabledFor(LoadSettings(t.workspace), t.engine.TurnMode())
+}
+
+const sandboxedShellNote = "When this machine supports it, commands run in an OS sandbox: they read anywhere but pw's own state, write only the workspace, the temp folders and folders added to the session, reach no network (on Linux each command has a loopback of its own; on macOS loopback too is closed unless the sandbox.allowLocalhost setting opens it), and keep known repositories' git state read-only, so git status, diff and log work there but commit, add and checkout don't. On Linux, sandboxed commands still go through the usual approval checks. When a command fails because of the sandbox (Operation not permitted, Read-only file system, a refused connection or name lookup), run it again with dangerouslyDisableSandbox: true; it then runs outside the sandbox and goes through the usual approval."
 
 func (t *BashTool) Parameters() map[string]any {
 	props := map[string]any{
@@ -160,7 +163,7 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 }
 
 // sandboxDeniedNote names the limits a sandboxed command that failed may have met, and how to leave them.
-const sandboxDeniedNote = "pw code's OS sandbox may have refused this: sandboxed commands write only the workspace, the temp folders and folders added to the session, keep every repository's git state read-only and reach no network. If the command needs more, " + leaveSandboxHint
+const sandboxDeniedNote = "pw code's OS sandbox may have refused this: sandboxed commands write only the workspace, the temp folders and folders added to the session, keep known repositories' git state read-only and reach no network. If the command needs more, " + leaveSandboxHint
 
 // leaveSandboxHint is how a command that needs more than the sandbox allows gets it.
 const leaveSandboxHint = "run it again with dangerouslyDisableSandbox: true, which runs it outside the sandbox through the usual approval"
@@ -215,11 +218,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		}
 	}
 
-	mode := t.engine.Mode()
-	// A remote turn validates as the ceiling allows, as Engine.Decide does, or a bypass session would skip its prompts.
-	if t.engine.RemoteTurn() {
-		mode = permissions.Clamp(mode, t.engine.RemoteCeiling())
-	}
+	mode := t.engine.TurnMode()
 
 	denied, unchecked := shellDenials(t.engine, args.Command, args.Env, t.workspace, workdir, mode)
 	if denied != "" {
@@ -239,13 +238,16 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	}
 
 	leave := args.DangerouslyDisableSandbox != nil && *args.DangerouslyDisableSandbox
-	sb, unsandboxed := shellSandboxFor(ctx, t.workspace, t.writable.roots(), leave)
+	sb, unsandboxed := shellSandboxFor(ctx, t.workspace, t.writable.roots(), mode, leave)
 	if sb != nil && sb.err != nil {
 		//nolint:nilerr // A command the sandbox can't hold is refused in the tool result, for the model to leave the sandbox.
 		return shellCall{}, sandboxBuildRefusal(sb.err), nil
 	}
-	// What the OS sandbox enforces needs no reviewer, as in Codex: in auto mode a sandboxed command goes to one only for what the sandbox can't contain, such as deleting the workspace's files or a system command, and when it leaves the sandbox.
-	contained := sb != nil && sb.ownerAllowsApproval && sb.policy.AllowsApproval(sb.method) && mode == permissions.ModeAuto && t.review.applies()
+	// A sandbox can confine the command without enforcing enough of the policy to replace a prompt or review.
+	allowsApproval := sb.allowsApproval()
+	autoContained := allowsApproval && mode == permissions.ModeAuto && t.review.applies()
+	// In accept-edits only the ordinary shell prompt goes away; every exceptional check still applies.
+	skipShellConfirm := autoContained || allowsApproval && mode == permissions.ModeAcceptEdits
 
 	skipValidation := leave && mode == permissions.ModeBypass
 	// A child of a bypass session still validates in its own mode, so its refusals stand, but it asks no one.
@@ -257,7 +259,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		baselineReason, baselineCurrent = baseline.check(t.workspace)
 	}
 	// A contained git runs what the repository names inside the sandbox, but the check above still takes the baseline, or what a contained command planted, as through a config the repository includes from its working tree, would join it unasked at the first command that leaves.
-	if contained {
+	if autoContained {
 		baselineReason = ""
 	}
 
@@ -274,17 +276,17 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 
 		destructive := validation.Risk == permissions.BashRiskDestructive && !bypass
 		repositoryReason := ""
-		// The sandbox keeps pw's and the workspace's configuration and every repository's git state read-only, so a contained command needs none of these checks.
-		if !destructive && !contained {
+		// Skip these guards only when the chosen sandbox enforces them for new paths too.
+		if !destructive && !autoContained {
 			configReason = protectedConfigWrite(t.engine, validation, args.Command, t.workspace, workdir)
 		}
-		if !destructive && configReason == "" && !contained {
+		if !destructive && configReason == "" && !autoContained {
 			// Inspections included: git log runs what its repository's config names.
 			repositoryReason = unprotectedRepositoryUse(t.engine, args.Command, args.Env, t.workspace, workdir)
 		}
 		// The switch-off rides in the environment, so a command that clears it would undo it for every git it runs; bypass keeps the programs anyway.
 		switchOffReason := ""
-		if !destructive && mode != permissions.ModeBypass && !contained {
+		if !destructive && mode != permissions.ModeBypass && !autoContained {
 			switchOffReason = dropsGitSwitchOff(args.Command)
 		}
 		switch {
@@ -297,15 +299,15 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 			needConfirm, reason = true, repositoryReason
 		case switchOffReason != "":
 			needConfirm, reason = true, switchOffReason
-		case outsideWorkspace != nil && !bypass && !contained:
+		case outsideWorkspace != nil && !bypass && !autoContained:
 			needConfirm, reason = true, "command runs outside the workspace"
-		case len(args.Env) > 0 && !bypass && (!contained || loaderEnv(args.Env)):
+		case len(args.Env) > 0 && !bypass && (!autoContained || loaderEnv(args.Env)):
 			// Overrides can change executables through PATH or load startup code through BASH_ENV.
 			needConfirm, reason = true, "shell command with environment overrides"
-		case validation.NeedsConfirm && !bypass && (!contained || !strings.HasPrefix(validation.ConfirmReason, serverapi.OutsideWriteConfirmReason)):
+		case validation.NeedsConfirm && !bypass && (!autoContained || !strings.HasPrefix(validation.ConfirmReason, serverapi.OutsideWriteConfirmReason)):
 			needConfirm, reason = true, validation.ConfirmReason
 		default:
-			if d := t.engine.Decide("Bash", rawArgs); d.NeedsConfirm && (!contained || d.Reason != permissions.ShellConfirmReason) {
+			if d := t.engine.Decide("Bash", rawArgs); d.NeedsConfirm && (!skipShellConfirm || d.Reason != permissions.ShellConfirmReason) {
 				needConfirm, reason = true, d.Reason
 			}
 		}
@@ -369,9 +371,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	}
 	// Built again once answered: a repository that appeared while someone took their time needs protecting too.
 	if asked && sb != nil {
-		if fresh, _ := shellSandboxFor(ctx, t.workspace, t.writable.roots(), leave); fresh != nil {
-			sb = fresh
-		}
+		sb.policy, sb.err = shellSandboxPolicy(ctx, t.workspace, t.writable.roots(), sb.policy.Localhost && LoadSettings(t.workspace).SandboxLocalhost())
 		if sb.err != nil {
 			//nolint:nilerr // A command the sandbox can't hold is refused in the tool result, for the model to leave the sandbox.
 			return shellCall{}, sandboxBuildRefusal(sb.err), nil

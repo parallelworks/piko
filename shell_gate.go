@@ -34,10 +34,7 @@ func checkShellCommand(engine *permissions.Engine, command, workspace string, re
 			return shellBlocked, refusal
 		}
 	}
-	mode := engine.Mode()
-	if remote {
-		mode = permissions.Clamp(mode, ceiling)
-	}
+	mode := engine.TurnModeForOrigin(remote, ceiling)
 	denied, unchecked := shellDenials(engine, command, nil, workspace, workspace, mode)
 	if denied != "" {
 		return shellBlocked, denied

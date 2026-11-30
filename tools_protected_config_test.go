@@ -282,9 +282,10 @@ func TestSkillScriptIsReviewedInAutoMode(t *testing.T) {
 	}
 }
 
-// bashAnswers says why the reviewer and a person were each asked about command; both decline, so it never runs.
+// These tests exercise the text guards, not the OS sandbox. Don't execute the command even if neither guard asks.
 func bashAnswers(t *testing.T, ws string, engine *permissions.Engine, command string) (reviewed, prompted []string) {
 	t.Helper()
+	writeUserCode(t, `{"sandbox":{"enabled":false}}`)
 	tool := &BashTool{
 		workspace: ws,
 		engine:    engine,
@@ -297,8 +298,9 @@ func bashAnswers(t *testing.T, ws string, engine *permissions.Engine, command st
 			return ConfirmResult{}
 		},
 	}
-	raw, _ := json.Marshal(bashArgs{Command: command})
-	_, _ = tool.Execute(t.Context(), raw)
+	args := bashArgs{Command: command}
+	raw, _ := json.Marshal(args)
+	_, _, _ = tool.authorize(t.Context(), "Bash", raw, args)
 	return reviewed, prompted
 }
 
@@ -472,7 +474,7 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const original = `{"remoteControl":{"maxPermissionMode":"auto"}}`
+	const original = `{"remoteControl":{"maxPermissionMode":"auto"},"sandbox":{"enabled":false}}`
 	state, err := paths.StatePath()
 	if err != nil {
 		t.Fatal(err)

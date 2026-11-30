@@ -60,6 +60,7 @@ func TestClaudeAutoReviewer(t *testing.T) {
 	for _, verdict := range []string{"allow", "deny"} {
 		t.Run(verdict, func(t *testing.T) {
 			setTestHome(t)
+			writeUserCode(t, `{"sandbox":{"enabled":false}}`)
 			installClaudeTestBinary(t)
 			t.Setenv("PW_CLAUDE_REVIEW_TEST", verdict)
 			a := NewAgent(AgentConfig{Client: orgSettingsServer(t, http.StatusOK, `{"settings":{}}`), Model: "claude-code/sonnet", Workspace: t.TempDir(), Mode: permissions.ModeAuto})
@@ -152,6 +153,7 @@ func TestClaudeReviewFailureAndDenialLimit(t *testing.T) {
 	for _, verdict := range []string{"deny", "invalid"} {
 		t.Run(verdict, func(t *testing.T) {
 			setTestHome(t)
+			writeUserCode(t, `{"sandbox":{"enabled":false}}`)
 			installClaudeTestBinary(t)
 			t.Setenv("PW_CLAUDE_REVIEW_TEST", verdict)
 			a := NewAgent(AgentConfig{Client: orgSettingsServer(t, http.StatusOK, `{"settings":{}}`), Model: "claude-code/sonnet", Workspace: t.TempDir(), Mode: permissions.ModeAuto})

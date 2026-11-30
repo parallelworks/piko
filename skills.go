@@ -1753,31 +1753,31 @@ const (
 	shellUntrustedNotice = "[shell command skipped: skill is not trusted; run /skills trust <name>]"
 )
 
-// shellInjectionGate decides whether one dynamic-context command may run;
-// notice replaces the placeholder when it may not.
-type shellInjectionGate func(command string) (allowed bool, notice string)
+// shellInjectionGate returns the mode authorizing a placeholder, or a notice in place of its output.
+type shellInjectionGate func(command string) (mode permissions.Mode, notice string)
 
 // newShellInjectionGate builds the gate shared by every invocation path: only
 // commands the permission engine allows without confirmation run, so a body
 // can never run more shell than the model's Bash tool could without prompting.
 func newShellInjectionGate(engine *permissions.Engine, workspace string, disabled, trusted bool, baseline *repositoryBaseline) shellInjectionGate {
-	return func(command string) (bool, string) {
+	return func(command string) (permissions.Mode, string) {
 		return newShellInjectionGateForOrigin(engine, workspace, disabled, trusted, engine.RemoteTurn(), engine.RemoteCeiling(), baseline)(command)
 	}
 }
 
 func newShellInjectionGateForOrigin(engine *permissions.Engine, workspace string, disabled, trusted, remote bool, ceiling permissions.Mode, baseline *repositoryBaseline) shellInjectionGate {
-	return func(command string) (bool, string) {
+	return func(command string) (permissions.Mode, string) {
 		if disabled {
-			return false, shellDisabledNotice
+			return 0, shellDisabledNotice
 		}
 		if !trusted {
-			return false, shellUntrustedNotice
+			return 0, shellUntrustedNotice
 		}
+		mode := engine.TurnModeForOrigin(remote, ceiling)
 		// A placeholder runs with the switch-off, as the Bash tool does; asking isn't possible here.
-		if remote || engine.Mode() != permissions.ModeBypass {
+		if remote || mode != permissions.ModeBypass {
 			if reason := dropsGitSwitchOff(command); reason != "" {
-				return false, fmt.Sprintf("[shell command skipped: requires confirmation for %s]", reason)
+				return 0, fmt.Sprintf("[shell command skipped: requires confirmation for %s]", reason)
 			}
 		}
 		// A built-in skill's commands are compiled into pw, so a remote origin chose
@@ -1786,17 +1786,17 @@ func newShellInjectionGateForOrigin(engine *permissions.Engine, workspace string
 		verdict, reason := checkShellCommand(engine, command, workspace, remote, ceiling, approved, baseline)
 		switch verdict {
 		case shellBlocked:
-			return false, fmt.Sprintf("[shell command skipped: %s]", reason)
+			return 0, fmt.Sprintf("[shell command skipped: %s]", reason)
 		case shellConfig, shellRisky:
 			// Preloaded skills go into the system prompt. Don't quote repository-controlled config there.
 			if strings.HasPrefix(reason, workspaceRepositoryChangedReason) {
 				reason = workspaceRepositoryChangedReason
 			}
-			return false, fmt.Sprintf("[shell command skipped: requires confirmation for %s]", reason)
+			return 0, fmt.Sprintf("[shell command skipped: requires confirmation for %s]", reason)
 		case shellUnapproved:
-			return false, shellNotAllowedNotice
+			return 0, shellNotAllowedNotice
 		}
-		return true, ""
+		return mode, ""
 	}
 }
 
@@ -1893,12 +1893,13 @@ func runShellInjection(ctx context.Context, workspace, command string, gate shel
 	if strings.TrimSpace(command) == "" {
 		return ""
 	}
-	if allowed, notice := gate(command); !allowed {
+	mode, notice := gate(command)
+	if notice != "" {
 		return notice
 	}
 	env := agentShellEnv(ctx, workspace, nil, false)
 	// Only the workspace and the temp folders are writable: a placeholder gathers context, and runs without asking.
-	sb, unsandboxed := shellSandboxFor(ctx, workspace, nil, false)
+	sb, unsandboxed := shellSandboxFor(ctx, workspace, nil, mode, false)
 	out, _ := runShellCommand(ctx, workspace, "bash", command, skillShellTimeout, env, sb)
 	return strings.TrimRight(out, "\n") + unsandboxedNote(unsandboxed)
 }

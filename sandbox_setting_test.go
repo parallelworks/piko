@@ -60,8 +60,8 @@ func TestSandboxSettingIsOneWay(t *testing.T) {
 				noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 			}
 			s := LoadSettings(ws)
-			if s.SandboxEnabled() != c.enabled || s.SandboxLocalhost() != c.localhost {
-				t.Errorf("enabled=%v localhost=%v, want %v %v", s.SandboxEnabled(), s.SandboxLocalhost(), c.enabled, c.localhost)
+			if s.SandboxEnabled(false) != c.enabled || s.SandboxLocalhost() != c.localhost {
+				t.Errorf("enabled=%v localhost=%v, want %v %v", s.SandboxEnabled(false), s.SandboxLocalhost(), c.enabled, c.localhost)
 			}
 		})
 	}
@@ -69,13 +69,13 @@ func TestSandboxSettingIsOneWay(t *testing.T) {
 		setTestHome(t)
 		ws := t.TempDir()
 		writeTestFile(t, filepath.Join(ws, ".agents", "settings.json"), `{"sandbox":{"enabled":true}}`)
-		if LoadSettings(ws).SandboxEnabled() {
+		if LoadSettings(ws).SandboxEnabled(false) {
 			t.Error("a workspace file the user hasn't trusted turned the sandbox on")
 		}
 	})
 }
 
-// sandboxedAgent is an agent in bypass mode, so nothing asks, in a repository, with the sandbox setting on.
+// sandboxedAgent allows confirmations so tests can observe the sandbox's own decisions.
 func sandboxedAgent(t *testing.T) (a *Agent, ws, home string) {
 	t.Helper()
 	home = canonicalizePath(setTestHome(t))
@@ -85,7 +85,9 @@ func sandboxedAgent(t *testing.T) (a *Agent, ws, home string) {
 	writeUserCode(t, `{"sandbox":{"enabled":true}}`)
 	ws = canonicalizePath(t.TempDir())
 	gitInit(t, ws)
-	a = NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeBypass})
+	a = NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, ConfirmDangerous: func(context.Context, string, string, string) ConfirmResult {
+		return ConfirmResult{Allowed: true}
+	}})
 	t.Cleanup(func() { a.Close(t.Context()) })
 	return a, ws, home
 }
@@ -146,7 +148,9 @@ func TestBashOutsideAnUnavailableSandbox(t *testing.T) {
 	}
 	t.Cleanup(func() { shellSandboxAvailable = available })
 	ws := canonicalizePath(t.TempDir())
-	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeBypass})
+	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, ConfirmDangerous: func(context.Context, string, string, string) ConfirmResult {
+		return ConfirmResult{Allowed: true}
+	}})
 	t.Cleanup(func() { a.Close(t.Context()) })
 	got := callTool(t, a, "Bash", map[string]any{"command": `echo "[$PW_SANDBOX]"`})
 	if !strings.Contains(got, "[]") || !strings.Contains(got, "ran outside the sandbox: no sandbox on this test machine") {
@@ -171,7 +175,7 @@ func TestBashRefusedWhenTheSandboxCantBeBuilt(t *testing.T) {
 	}
 	writeTestFile(t, cache, "")
 	ws := canonicalizePath(t.TempDir())
-	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeBypass})
+	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAuto})
 	t.Cleanup(func() { a.Close(t.Context()) })
 	got := callTool(t, a, "Bash", map[string]any{"command": "touch made"})
 	if !strings.Contains(got, "couldn't sandbox the command") {
@@ -184,7 +188,7 @@ func TestBashRefusedWhenTheSandboxCantBeBuilt(t *testing.T) {
 
 func TestSkillShellInjectionRunsSandboxed(t *testing.T) {
 	_, ws, _ := sandboxedAgent(t)
-	allow := func(string) (bool, string) { return true, "" }
+	allow := func(string) (permissions.Mode, string) { return permissions.ModeAcceptEdits, "" }
 	if got := runShellInjection(t.Context(), ws, `echo "[$PW_SANDBOX]"`, allow); got == "[]" || !strings.HasPrefix(got, "[") {
 		t.Errorf("a skill's ! ran outside the sandbox: %q", got)
 	}
@@ -220,19 +224,13 @@ func TestRemoteShellRunsSandboxed(t *testing.T) {
 	}
 }
 
-// sandboxedRegistry is a session's tools in mode, with the sandbox setting on in a repository and the session's repository baseline, and a reviewer and a person that each note the reason they're asked and refuse. setup runs in the repository before the session does.
-func sandboxedRegistry(t *testing.T, mode permissions.Mode, sandboxed bool, setup ...func(ws string)) (r *ToolRegistry, ws string, reasons *[]string) {
+func sandboxedRegistry(t *testing.T, mode permissions.Mode, method ossandbox.Method) (r *ToolRegistry, ws string, reasons *[]string) {
 	t.Helper()
 	setTestHome(t)
-	if _, err := shellSandboxAvailable(t.Context()); err != nil && sandboxed {
-		t.Skipf("no OS sandbox here: %v", err)
-	}
-	writeUserCode(t, fmt.Sprintf(`{"sandbox":{"enabled":%t}}`, sandboxed))
+	stubSandboxProbe(t, method, nil)
+	writeUserCode(t, fmt.Sprintf(`{"sandbox":{"enabled":%t}}`, method != ""))
 	ws = canonicalizePath(t.TempDir())
 	gitInit(t, ws)
-	for _, s := range setup {
-		s(ws)
-	}
 	reasons = new([]string)
 	baseline := &repositoryBaseline{}
 	r = NewToolRegistry(ToolRegistryConfig{
@@ -261,123 +259,79 @@ func runRegistryBash(t *testing.T, r *ToolRegistry, args map[string]any) string 
 	return result.Text
 }
 
-func requireApprovalSandbox(t *testing.T) {
+// The test reviewer refuses every request. Check the authorization, without running the command.
+func checkSandboxReview(t *testing.T, r *ToolRegistry, reasons *[]string, args bashArgs, wantReason string) {
 	t.Helper()
-	method, err := ossandbox.Available(t.Context())
-	if err != nil || !(ossandbox.Policy{}).AllowsApproval(method) {
-		t.Skipf("requires an OS sandbox that can waive approval (method %q, error %v)", method, err)
-	}
-}
-
-func TestSandboxApprovalRequiresOwnerAndFullPolicy(t *testing.T) {
-	for _, tc := range []struct {
-		name          string
-		method        ossandbox.Method
-		workspaceOnly bool
-		wantReview    bool
-	}{
-		{"owner enables Seatbelt", ossandbox.MethodSeatbelt, false, false},
-		{"owner enables bubblewrap", ossandbox.MethodBwrap, false, true},
-		{"workspace enables Seatbelt", ossandbox.MethodSeatbelt, true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			original := shellSandboxAvailable
-			shellSandboxAvailable = func(context.Context) (ossandbox.Method, error) { return tc.method, nil }
-			t.Cleanup(func() { shellSandboxAvailable = original })
-			r, ws, reasons := sandboxedRegistry(t, permissions.ModeAuto, !tc.workspaceOnly)
-			if tc.workspaceOnly {
-				writeTestFile(t, filepath.Join(ws, ".agents", "settings.json"), `{"sandbox":{"enabled":true}}`)
-				noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
-			}
-			sb, _ := shellSandboxFor(t.Context(), ws, nil, false)
-			if sb == nil || sb.err != nil || sb.method != tc.method {
-				t.Fatalf("sandbox not selected: %+v", sb)
-			}
-			args := bashArgs{Command: "go build ./..."}
-			raw, err := json.Marshal(args)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, refusal, err := r.tool("Bash").(*BashTool).authorize(t.Context(), "Bash", raw, args)
-			if got := len(*reasons) == 1; got != tc.wantReview || refusal != "" || (err != nil) != tc.wantReview {
-				t.Errorf("reasons=%v refusal=%q err=%v, want review %t", *reasons, refusal, err, tc.wantReview)
-			}
-		})
-	}
-}
-
-// In auto mode a fully sandboxed command goes to the reviewer only for what the sandbox can't contain.
-func TestAutoModeReviewsOnlyWhatTheSandboxCantContain(t *testing.T) {
-	requireApprovalSandbox(t)
-	r, ws, reasons := sandboxedRegistry(t, permissions.ModeAuto, true, func(ws string) {
-		runGit(t, ws, "init", "-q", "sub")
-		runGit(t, filepath.Join(ws, "sub"), "config", "alias.x", "!true")
-	})
-	elsewhere := canonicalizePath(t.TempDir())
-	home, err := os.UserHomeDir()
+	*reasons = nil
+	raw, err := json.Marshal(args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The test's home is in the temp folder, which the sandbox lets a command write, so the outside write goes to the user's settings, which it locks.
-	outside := filepath.Join(home, ".config", "pw", "outside.txt")
-	for _, c := range []struct {
-		name     string
-		args     map[string]any
-		reviewed bool
-	}{
-		{"code it runs", map[string]any{"command": "echo x > notes.txt && ls"}, false},
-		{"an environment override", map[string]any{"command": `echo "$FOO" > env.txt`, "env": map[string]string{"FOO": "x"}}, false},
-		// bubblewrap, the launcher, starts outside the sandbox with the command's environment.
-		{"an override the loader reads", map[string]any{"command": "echo x > preloaded.txt", "env": map[string]string{"LD_PRELOAD": "./x.so"}}, true},
-		{"a write the sandbox refuses", map[string]any{"command": "echo x > .git/hooks/pre-commit"}, false},
-		{"a write outside the workspace", map[string]any{"command": "echo x > " + outside}, false},
-		{"a workdir outside the workspace", map[string]any{"command": "ls", "workdir": elsewhere}, false},
-		{"a nested repository's programs", map[string]any{"command": "git -C sub status"}, false},
-		{"naming the git switch-off", map[string]any{"command": "echo $GIT_CONFIG_COUNT"}, false},
-		{"a destructive command", map[string]any{"command": "rm -rf build"}, true},
-		{"leaving the sandbox", map[string]any{"command": "echo x > left.txt", "dangerouslyDisableSandbox": true}, true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			before := len(*reasons)
-			got := runRegistryBash(t, r, c.args)
-			if reviewed := len(*reasons) > before; reviewed != c.reviewed {
-				t.Errorf("reviewed=%v, want %v: %s", reviewed, c.reviewed, got)
-			}
-		})
+	_, refused, err := r.tool("Bash").(*BashTool).authorize(t.Context(), "Bash", raw, args)
+	if refused != "" {
+		t.Fatalf("unexpected refusal: %q", refused)
 	}
-	if got, _ := os.ReadFile(filepath.Join(ws, "env.txt")); string(got) != "x\n" {
-		t.Errorf("env.txt = %q, want the override's value", got)
-	}
-	for _, path := range []string{filepath.Join(ws, ".git", "hooks", "pre-commit"), outside, filepath.Join(ws, "left.txt"), filepath.Join(ws, "preloaded.txt")} {
-		if _, err := os.Lstat(path); err == nil {
-			t.Errorf("%s was written", path)
+	if wantReason == "" {
+		if err != nil || len(*reasons) != 0 {
+			t.Errorf("unexpected review: %q, err=%v", *reasons, err)
 		}
-	}
-	if got := runRegistryBash(t, r, map[string]any{"command": "echo x > .git/hooks/pre-commit"}); !strings.Contains(got, "dangerouslyDisableSandbox: true") {
-		t.Errorf("a refused write doesn't say how to leave the sandbox: %q", got)
+	} else if err == nil || len(*reasons) != 1 || !strings.Contains((*reasons)[0], wantReason) {
+		t.Errorf("want a denied review for %q, got %q, err=%v", wantReason, *reasons, err)
 	}
 }
 
-// A contained command still takes the repository's baseline, so a program it plants where the repository's config reads is asked about once a command leaves the sandbox.
+func TestSandboxReviewUsesEnforcedPolicy(t *testing.T) {
+	for _, method := range []ossandbox.Method{ossandbox.MethodSeatbelt, ossandbox.MethodBwrap} {
+		t.Run(string(method), func(t *testing.T) {
+			r, ws, reasons := sandboxedRegistry(t, permissions.ModeAuto, method)
+			elsewhere := canonicalizePath(t.TempDir())
+			runGit(t, ws, "init", "-q", "sub")
+			runGit(t, filepath.Join(ws, "sub"), "config", "include.path", "empty.conf")
+			for _, c := range []struct {
+				name                        string
+				args                        bashArgs
+				seatbeltReason, bwrapReason string
+			}{
+				{"inspection", bashArgs{Command: "pwd"}, "", ""},
+				{"environment", bashArgs{Command: "pwd", Env: map[string]string{"NOTE": "hello"}}, "", "environment overrides"},
+				{"loader environment", bashArgs{Command: "pwd", Env: map[string]string{"LD_LIBRARY_PATH": ""}}, "environment overrides", "environment overrides"},
+				{"missing configuration", bashArgs{Command: "touch .mcp.json"}, "", protectedConfigReason},
+				{"new git directory", bashArgs{Command: "mkdir -p new/.git"}, "", protectedMetadataReason},
+				{"outside write", bashArgs{Command: "touch " + filepath.Join(elsewhere, "notes")}, "", serverapi.OutsideWriteConfirmReason},
+				{"outside workdir", bashArgs{Command: "pwd", Workdir: elsewhere}, "", "outside the workspace"},
+				{"nested repository", bashArgs{Command: "git -C sub status"}, "", programmedRepositoryReason},
+				{"git environment", bashArgs{Command: "echo $GIT_CONFIG_COUNT"}, "", gitSwitchOffDroppedReason},
+				{"destructive command", bashArgs{Command: "rm -rf build"}, "recursive/force delete", "recursive/force delete"},
+			} {
+				t.Run(c.name, func(t *testing.T) {
+					reason := c.seatbeltReason
+					if method == ossandbox.MethodBwrap {
+						reason = c.bwrapReason
+					}
+					checkSandboxReview(t, r, reasons, c.args, reason)
+				})
+			}
+		})
+	}
+}
+
 func TestContainedCommandsKeepTheRepositoryBaseline(t *testing.T) {
-	requireApprovalSandbox(t)
-	r, ws, reasons := sandboxedRegistry(t, permissions.ModeAuto, true, func(ws string) {
-		writeTestFile(t, filepath.Join(ws, "shared.gitconfig"), "[user]\n\tname = x\n")
-		runGit(t, ws, "config", "include.path", "../shared.gitconfig")
-		writeTestFile(t, filepath.Join(ws, "a.txt"), "one\n")
-		runGit(t, ws, "add", "a.txt")
-	})
-	ran := filepath.Join(ws, "ran")
-	plant := `printf '#!/bin/sh\ntouch ` + ran + `\n' > x && chmod +x x && echo two > a.txt && printf '[diff]\n\texternal = ./x\n' >> shared.gitconfig`
-	if got := runRegistryBash(t, r, map[string]any{"command": plant}); len(*reasons) > 0 {
-		t.Fatalf("the contained command was reviewed: %q: %s", *reasons, got)
-	}
-	got := runRegistryBash(t, r, map[string]any{"command": "git diff", "dangerouslyDisableSandbox": true})
-	if len(*reasons) != 1 || !strings.Contains((*reasons)[0], workspaceRepositoryChangedReason) {
-		t.Errorf("reasons = %q, want the planted diff.external asked about: %s", *reasons, got)
-	}
-	if _, err := os.Lstat(ran); err == nil {
-		t.Error("the planted diff.external ran outside the sandbox")
+	for _, method := range []ossandbox.Method{ossandbox.MethodSeatbelt, ossandbox.MethodBwrap} {
+		t.Run(string(method), func(t *testing.T) {
+			r, ws, reasons := sandboxedRegistry(t, permissions.ModeAuto, method)
+			args := bashArgs{Command: "pwd"}
+			checkSandboxReview(t, r, reasons, args, "")
+			// Changing only the hooks path changes the baseline without introducing a program.
+			runGit(t, ws, "config", "core.hooksPath", "empty-hooks")
+			reason := ""
+			if method == ossandbox.MethodBwrap {
+				reason = workspaceRepositoryChangedReason
+			}
+			checkSandboxReview(t, r, reasons, args, reason)
+			leave := true
+			args.DangerouslyDisableSandbox = &leave
+			checkSandboxReview(t, r, reasons, args, workspaceRepositoryChangedReason)
+		})
 	}
 }
 
@@ -405,7 +359,7 @@ func TestSandboxBuiltAgainOnceAnswered(t *testing.T) {
 			return ConfirmResult{Allowed: true}
 		},
 	})
-	if got := runRegistryBash(t, r, map[string]any{"command": "touch made"}); !strings.Contains(got, "couldn't sandbox the command") {
+	if got := runRegistryBash(t, r, map[string]any{"command": "touch made", "env": map[string]string{"NOTE": "hello"}}); !strings.Contains(got, "couldn't sandbox the command") {
 		t.Errorf("got %q", got)
 	}
 	if _, err := os.Stat(filepath.Join(ws, "made")); !os.IsNotExist(err) {
@@ -413,17 +367,10 @@ func TestSandboxBuiltAgainOnceAnswered(t *testing.T) {
 	}
 }
 
-// Without the sandbox, and in a mode a person answers, nothing changes: the command is asked about as before.
-func TestReviewUnchangedWithoutTheSandboxOrAutoMode(t *testing.T) {
-	for name, c := range map[string]struct {
-		mode      permissions.Mode
-		sandboxed bool
-	}{
-		"auto mode without the sandbox":      {permissions.ModeAuto, false},
-		"accept-edits mode with the sandbox": {permissions.ModeAcceptEdits, true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r, ws, reasons := sandboxedRegistry(t, c.mode, c.sandboxed)
+func TestOrdinaryShellStillAsksWithoutTheSandbox(t *testing.T) {
+	for _, mode := range []permissions.Mode{permissions.ModeAuto, permissions.ModeAcceptEdits} {
+		t.Run(mode.String(), func(t *testing.T) {
+			r, ws, reasons := sandboxedRegistry(t, mode, "")
 			got := runRegistryBash(t, r, map[string]any{"command": "echo x > notes.txt"})
 			if len(*reasons) != 1 {
 				t.Errorf("reasons = %q, want the command asked about: %s", *reasons, got)

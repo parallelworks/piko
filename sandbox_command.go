@@ -36,13 +36,16 @@ func newSandboxCmd() *cobra.Command {
 			no network: on Linux it has a loopback of its own, and on macOS it
 			reaches the Mac's loopback only while the sandbox.allowLocalhost setting
 			is on. A pw command inside uses the sign-in it finds and renews nothing.
-			On Linux, .agents, .mcp.json and .aws are protected only once they exist.
+			On Linux, bubblewrap protects existing repositories and configuration
+			paths, not ones created during the command. Normal approvals still apply.
 
-			With the sandbox.enabled setting on, pw code runs the agent's commands
-			this way. On macOS, when your own settings turn it on and leave
-			sandbox.allowLocalhost off, auto mode then reviews only those the
-			sandbox can't contain, such as deleting files or leaving the sandbox; on
-			Linux they are reviewed as before. A preview.
+			Auto mode uses this sandbox by default. Set sandbox.enabled to false
+			to opt out, or to true to use it in accept-edits too. On macOS, while
+			the sandbox closes network, loopback and Unix sockets, ordinary builds
+			and tests then run without a prompt or review, unless only a workspace's
+			settings turned the sandbox on. Destructive commands and leaving the
+			sandbox still need approval, and on Linux commands are reviewed as
+			before. Bypass mode and your terminal's ! commands run outside it.
 		`),
 		Example: templates.Examples(`
 			# Run the tests the way a sandboxed agent would

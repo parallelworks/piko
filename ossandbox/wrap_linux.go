@@ -75,10 +75,16 @@ func findBwrap() (string, error) {
 	return "", errors.New("bubblewrap (bwrap) isn't installed")
 }
 
-// Available reports how this machine confines a command, or why it can't.
+var errNoNetworkNamespace = errors.New("bubblewrap can't cut a command off from the network here, as where network namespaces are turned off")
+
+// Available reports how this machine confines a command, or why it can't. pw never opens a sandboxed command's network, so a host that can't close it has no sandbox.
 func Available(ctx context.Context) (Method, error) {
-	if _, err := bubblewrap(ctx); err != nil {
+	host, err := bubblewrap(ctx)
+	if err != nil {
 		return "", err
+	}
+	if !host.network {
+		return "", errNoNetworkNamespace
 	}
 	return MethodBwrap, nil
 }
@@ -90,7 +96,7 @@ func Wrap(ctx context.Context, p Policy, shell, command, dir string) (Command, e
 		return Command{}, err
 	}
 	if !p.Network && !host.network {
-		return Command{}, errors.New("bubblewrap can't cut a command off from the network here, as where network namespaces are turned off")
+		return Command{}, errNoNetworkNamespace
 	}
 	if len(p.Sockets) > 0 {
 		return Command{}, errors.New("bubblewrap can't open one Unix socket and not the rest")

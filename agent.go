@@ -6118,7 +6118,7 @@ type shortcutRun struct {
 	after   func(output string) string
 	client  string // the window that may move it to the background; none for ""
 	watch   func(tail []string, lines int)
-	// sandbox confines a `!` from the web while the sandbox setting is on; the terminal's is the user's own, as Claude Code's is. unsandboxed says why one ran outside it.
+	// A web `!` follows the web turn's sandbox policy; the terminal's is the user's own.
 	sandbox     *shellSandbox
 	unsandboxed string
 }

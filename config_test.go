@@ -143,6 +143,46 @@ func TestWorkspaceAllowedToolsKeyIsReportedNotRead(t *testing.T) {
 	}
 }
 
+func TestSandboxSettingsAcrossWorkspaceLayers(t *testing.T) {
+	// Compare both turn defaults on the same settings snapshot.
+	inherit, on, off := [2]bool{false, true}, [2]bool{true, true}, [2]bool{}
+	for _, tc := range []struct {
+		name, user, project, local     string
+		userEnabled, mergedEnabled     [2]bool
+		userLocalhost, mergedLocalhost bool
+	}{
+		{"workspace cannot opt out", `{}`, `{"enabled":false}`, `{"allowLocalhost":true}`, inherit, inherit, false, false},
+		{"project tightening survives local", `{"allowLocalhost":true}`, `{"enabled":true,"allowLocalhost":false}`, `{"enabled":false,"allowLocalhost":true}`, inherit, on, true, false},
+		{"local can tighten a user opt-out but cannot grant approval", `{"enabled":false}`, `{}`, `{"enabled":true}`, off, on, false, false},
+		{"user opt-in survives workspace opt-out", `{"enabled":true,"allowLocalhost":true}`, `{"enabled":false}`, `{}`, on, on, true, true},
+		{"unrelated key leaves user opt-out alone", `{"enabled":false}`, `{"allowLocalhost":false}`, `{}`, off, off, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolatedHome(t)
+			ws := t.TempDir()
+			writeUserCode(t, `{"sandbox":`+tc.user+`}`)
+			writeTestFile(t, filepath.Join(ws, ".agents", "settings.json"), `{"sandbox":`+tc.project+`}`)
+			writeTestFile(t, filepath.Join(ws, ".agents", "settings.local.json"), `{"sandbox":`+tc.local+`}`)
+			check := func(wantEnabled [2]bool, wantLocalhost bool) {
+				t.Helper()
+				s := LoadSettings(ws)
+				if got := [2]bool{s.SandboxEnabled(false), s.SandboxEnabled(true)}; got != wantEnabled {
+					t.Errorf("enabled for defaults [off on] = %v, want %v", got, wantEnabled)
+				}
+				if got := [2]bool{s.SandboxAllowsApproval(false), s.SandboxAllowsApproval(true)}; got != tc.userEnabled {
+					t.Errorf("approval for defaults [off on] = %v, want %v", got, tc.userEnabled)
+				}
+				if got := s.SandboxLocalhost(); got != wantLocalhost {
+					t.Errorf("localhost = %v, want %v", got, wantLocalhost)
+				}
+			}
+			check(tc.userEnabled, tc.userLocalhost)
+			noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
+			check(tc.mergedEnabled, tc.mergedLocalhost)
+		})
+	}
+}
+
 // disableSkillShellExecution is a one-way trust boundary: an approved workspace
 // file may tighten (turn it on) but can never loosen a global opt-out back off.
 func TestDisableSkillShellExecutionIsOneWay(t *testing.T) {

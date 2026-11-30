@@ -111,7 +111,7 @@ func LoadSettings(workspace string) settings.CodeSettings {
 // loadSettings merges as LoadSettings does, applying the workspace layers when trusted is set.
 func loadSettings(user settings.CodeSettings, workspace string, trusted bool) settings.CodeSettings {
 	globalDisableShell := user.DisableSkillShellExecution
-	var base settings.CodeSettings
+	base := settings.CodeSettings{Sandbox: user.Sandbox}
 	workspaceModel := false
 	for _, layer := range settingsLayers(workspace) {
 		if layer.hooksOnly {
@@ -122,18 +122,16 @@ func loadSettings(user settings.CodeSettings, workspace string, trusted bool) se
 		}
 		if s := layer.load().settings; s != nil {
 			mergeCodeSettings(&base, s)
-			workspaceModel = workspaceModel || !layer.userLevel && s.Model != ""
+			if !layer.userLevel {
+				base.Sandbox = base.Sandbox.WithWorkspace(s.Sandbox)
+				workspaceModel = workspaceModel || s.Model != ""
+			}
 		}
 	}
 	// Skill shell execution is a trust boundary: a repo-controlled workspace file
 	// may tighten a global opt-out but never loosen it back on.
 	if globalDisableShell != nil && *globalDisableShell {
 		base.DisableSkillShellExecution = globalDisableShell
-	}
-	// So is the sandbox: a workspace file may turn it on or close loopback, but not the reverse.
-	if user.Sandbox != nil || base.Sandbox != nil {
-		enabled, localhost := user.SandboxEnabled() || base.SandboxEnabled(), user.SandboxLocalhost() && base.SandboxLocalhost()
-		base.Sandbox = &settings.SandboxSettings{Enabled: &enabled, AllowLocalhost: &localhost}
 	}
 	base.ClaudeModel = user.ClaudeModel
 	if !workspaceModel {
@@ -691,19 +689,6 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	}
 	if override.PromptBackgroundWaitMinutes != 0 {
 		base.PromptBackgroundWaitMinutes = override.PromptBackgroundWaitMinutes
-	}
-	if override.Sandbox != nil {
-		merged := settings.SandboxSettings{}
-		if base.Sandbox != nil {
-			merged = *base.Sandbox
-		}
-		if override.Sandbox.Enabled != nil {
-			merged.Enabled = override.Sandbox.Enabled
-		}
-		if override.Sandbox.AllowLocalhost != nil {
-			merged.AllowLocalhost = override.Sandbox.AllowLocalhost
-		}
-		base.Sandbox = &merged
 	}
 	if override.Worktree != nil && override.Worktree.BaseRef != "" {
 		base.Worktree = &settings.WorktreeSettings{BaseRef: override.Worktree.BaseRef}

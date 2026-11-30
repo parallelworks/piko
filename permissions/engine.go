@@ -146,10 +146,16 @@ func (e *Engine) SetRemoteTurn(v bool) { e.remoteTurn.Store(v) }
 func (e *Engine) RemoteTurn() bool { return e.remoteTurn.Load() }
 
 func (e *Engine) TurnMode() Mode {
-	if e.remoteTurn.Load() {
-		return Clamp(e.Mode(), e.RemoteCeiling())
+	return e.TurnModeForOrigin(e.RemoteTurn(), e.RemoteCeiling())
+}
+
+// TurnModeForOrigin uses the caller's origin, not the last turn to drive this engine.
+func (e *Engine) TurnModeForOrigin(remote bool, ceiling Mode) Mode {
+	mode := e.Mode()
+	if remote {
+		return Clamp(mode, ceiling)
 	}
-	return e.Mode()
+	return mode
 }
 
 // Follow makes this engine resolve its mode from parent at decision time,
@@ -320,10 +326,7 @@ func (e *Engine) decideInMode(tool string, args json.RawMessage, remote bool, ce
 	if reason, ok := rules.deny.Denies(tool, args); ok {
 		return Decision{Allow: false, Reason: reason}
 	}
-	mode := e.Mode()
-	if remote {
-		mode = Clamp(mode, ceiling)
-	}
+	mode := e.TurnModeForOrigin(remote, ceiling)
 
 	// Plan mode's hard constraints (mutating Bash denied even if allowlisted) take precedence over the allowlist.
 	if mode == ModePlan {

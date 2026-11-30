@@ -356,12 +356,12 @@ func TestSkillPlaceholdersSkipAChangedWorkspaceRepository(t *testing.T) {
 	engine := permissions.NewEngine(permissions.ModeAcceptEdits, nil)
 	engine.AddSkillAllowedTools([]string{"Bash(git log:*)"})
 	gate := newShellInjectionGate(engine, ws, false, true, b)
-	if ok, notice := gate("git log -1"); !ok {
+	if _, notice := gate("git log -1"); notice != "" {
 		t.Fatalf("the granted placeholder was skipped before any change: %q", notice)
 	}
 	appendConfig(t, filepath.Join(ws, ".git", "config"), "[core]\n\tpager = ./planted\n")
-	if ok, notice := gate("git log -1"); ok || !strings.Contains(notice, workspaceRepositoryChangedReason) {
-		t.Errorf("gate = %v, %q; want it skipped, naming the change", ok, notice)
+	if _, notice := gate("git log -1"); !strings.Contains(notice, workspaceRepositoryChangedReason) {
+		t.Errorf("gate notice = %q; want it skipped, naming the change", notice)
 	}
 }
 

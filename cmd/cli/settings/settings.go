@@ -912,17 +912,45 @@ func SaveCodeEffort(effort string) error {
 
 // SandboxSettings run the agent's shell commands under the operating system's sandbox, as pw code sandbox does.
 type SandboxSettings struct {
-	// Enabled runs them sandboxed. nil = off.
+	// Enabled runs them sandboxed. When unset, the effective permission mode supplies the default.
 	Enabled *bool `json:"enabled,omitempty"`
 	// AllowLocalhost lets a sandboxed command on macOS reach loopback, the Mac's own, as a test's own server needs; it
 	// reaches every service listening there too. Off by default, as in Codex and Claude Code; on Linux each command has a
 	// loopback of its own whatever this says. nil = off.
 	AllowLocalhost *bool `json:"allowLocalhost,omitempty"`
+	// A workspace can require containment, but that choice can't confer approval.
+	workspaceEnabled bool
 }
 
-// SandboxEnabled reports whether the agent's shell commands run sandboxed.
-func (c CodeSettings) SandboxEnabled() bool {
-	return c.Sandbox != nil && c.Sandbox.Enabled != nil && *c.Sandbox.Enabled
+// WithWorkspace applies one trusted workspace layer without changing the user's sandbox preference.
+func (s *SandboxSettings) WithWorkspace(layer *SandboxSettings) *SandboxSettings {
+	if layer == nil {
+		return s
+	}
+	var merged SandboxSettings
+	if s != nil {
+		merged = *s
+	}
+	if layer.Enabled != nil && *layer.Enabled {
+		merged.workspaceEnabled = true
+	}
+	if layer.AllowLocalhost != nil && !*layer.AllowLocalhost {
+		merged.AllowLocalhost = layer.AllowLocalhost
+	}
+	return &merged
+}
+
+// SandboxEnabled includes containment required by a trusted workspace.
+func (c CodeSettings) SandboxEnabled(defaultOn bool) bool {
+	return (c.Sandbox != nil && c.Sandbox.workspaceEnabled) || c.SandboxAllowsApproval(defaultOn)
+}
+
+// SandboxAllowsApproval excludes workspace-only enablement when deciding if containment can stand in for approval.
+func (c CodeSettings) SandboxAllowsApproval(defaultOn bool) bool {
+	if c.Sandbox != nil && c.Sandbox.Enabled != nil {
+		return *c.Sandbox.Enabled
+	}
+	return defaultOn
 }
 
 // SandboxLocalhost reports whether a sandboxed command on macOS reaches loopback. It defaults to false when unset.

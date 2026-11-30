@@ -1405,13 +1405,15 @@ func (ls *liveSession) runRemoteShell(command string) (serverapi.ShellResponse, 
 	hookCtx, cancel := context.WithDeadline(ls.ctx, deadline)
 	defer cancel()
 	// Checked after the wait, so a mode narrowed while it lasted still applies.
-	preContext, err := ls.refuseRemoteShell(hookCtx, command)
+	ceiling := remoteCeiling()
+	mode := ls.agent.engine.TurnModeForOrigin(true, ceiling)
+	preContext, err := ls.refuseRemoteShell(hookCtx, command, ceiling)
 	if err != nil {
 		return serverapi.ShellResponse{}, false, err
 	}
 	var stop string
 	run := shortcutRun{shell: "bash", by: deadline, stopped: remoteShellStopped}
-	run.sandbox, run.unsandboxed = shellSandboxFor(hookCtx, ls.agent.cwd(), ls.agent.approvedWriteDirs.roots(), false)
+	run.sandbox, run.unsandboxed = shellSandboxFor(hookCtx, ls.agent.cwd(), ls.agent.approvedWriteDirs.roots(), mode, false)
 	if ls.agent.Hooks().HasHooks(hooks.PostToolUse) {
 		run.by = run.by.Add(-remoteShellPostHookTime)
 	}
@@ -1440,12 +1442,11 @@ func shellRefused(format string, args ...any) error {
 }
 
 // refuseRemoteShell allows what a remote approval of the same Bash call could; typing it is the approval.
-func (ls *liveSession) refuseRemoteShell(ctx context.Context, command string) (preContext []string, err error) {
+func (ls *liveSession) refuseRemoteShell(ctx context.Context, command string, ceiling permissions.Mode) (preContext []string, err error) {
 	// The request was let in before the wait; remote control turned off since then still refuses.
 	if !ls.agent.RemoteControl() {
 		return nil, errRemoteControlOff
 	}
-	ceiling := remoteCeiling()
 	if err := ls.refuseAboveCeiling(ceiling); err != nil {
 		return nil, err
 	}

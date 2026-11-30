@@ -222,6 +222,35 @@ func TestSaveWritesXDGAndPreservesUnmodeled(t *testing.T) {
 	}
 }
 
+// The two legacy user files overlay by key; a mode save must not turn its default into a user preference.
+func TestSandboxPreferenceSurvivesOverlayAndSave(t *testing.T) {
+	for _, tc := range []struct {
+		name, lower, upper string
+		want               [2]bool // defaults off and on
+	}{
+		{"absent", `{}`, `{}`, [2]bool{false, true}},
+		{"localhost only", `{}`, `{"sandbox":{"allowLocalhost":true}}`, [2]bool{false, true}},
+		{"lower false survives", `{"sandbox":{"enabled":false}}`, `{"sandbox":{"allowLocalhost":true}}`, [2]bool{}},
+		{"upper false wins", `{"sandbox":{"enabled":true}}`, `{"sandbox":{"enabled":false}}`, [2]bool{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := xdgHome(t)
+			writeText(t, filepath.Join(home, ".config", "pw", "settings.json"), `{"code":`+tc.lower+`}`)
+			writeText(t, filepath.Join(home, ".config", "agents", "settings.json"), tc.upper)
+			check := func() {
+				t.Helper()
+				cfg := LoadCode()
+				if got := [2]bool{cfg.SandboxEnabled(false), cfg.SandboxEnabled(true)}; got != tc.want {
+					t.Errorf("enabled for defaults [off on] = %v, want %v", got, tc.want)
+				}
+			}
+			check()
+			noSaveErr(t, SaveCodePermissionMode("auto"))
+			check()
+		})
+	}
+}
+
 func TestSaveCodeModelAtNullFile(t *testing.T) {
 	home := xdgHome(t)
 	path := filepath.Join(home, ".config", "pw", "code.json")

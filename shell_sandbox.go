@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/internal/env"
 	"github.com/parallelworks/core/cmd/cli/internal/owngit"
 	"github.com/parallelworks/core/cmd/cli/settings"
@@ -22,7 +23,7 @@ import (
 // sandboxCacheDir holds the build caches sandboxed commands write instead of the user's, so a command can't leave something the user's own builds pick up.
 const sandboxCacheDir = "code-sandbox"
 
-// shellSandboxPolicy is the OS sandbox a shell command in workspace runs in. It writes in the workspace, the temp folders and writable; never in pw's or the user's configuration, the workspace's own configuration or a repository's git state, as Codex keeps it; and reaches no network but loopback, when localhost.
+// shellSandboxPolicy describes the requested protection; not every backend can enforce it for paths that don't exist yet.
 func shellSandboxPolicy(ctx context.Context, workspace string, writable []string, localhost bool) (ossandbox.Policy, error) {
 	spelled, err := filepath.Abs(workspace)
 	if err != nil {
@@ -343,23 +344,34 @@ type shellSandbox struct {
 // shellSandboxAvailable is how this machine confines a command, or why it can't; tests stand in for a machine that can't.
 var shellSandboxAvailable = ossandbox.Available
 
-// shellSandboxFor is the sandbox a command run in workspace gets, or nil: when the sandbox setting is on and the command didn't ask to leave it. Where the setting is on but this machine can't sandbox, it runs as before, and unsandboxed says why.
-func shellSandboxFor(ctx context.Context, workspace string, writable []string, leave bool) (sb *shellSandbox, unsandboxed string) {
-	user := settings.LoadCode()
-	s := loadSettings(user, workspace, user.WorkspaceTrusted(workspace))
-	if !s.SandboxEnabled() || leave {
+func sandboxEnabledFor(s settings.CodeSettings, mode permissions.Mode) bool {
+	return mode != permissions.ModeBypass && s.SandboxEnabled(mode == permissions.ModeAuto)
+}
+
+// shellSandboxFor selects once: approval and execution must use the same sandbox.
+func shellSandboxFor(ctx context.Context, workspace string, writable []string, mode permissions.Mode, leave bool) (sb *shellSandbox, unsandboxed string) {
+	if leave || mode == permissions.ModeBypass {
+		return nil, ""
+	}
+	s := LoadSettings(workspace)
+	if !sandboxEnabledFor(s, mode) {
 		return nil, ""
 	}
 	method, err := shellSandboxAvailable(ctx)
 	if err != nil {
+		// Only a sandbox the user or workspace asked for is worth a note on every command; auto's default just runs as before.
+		if !s.SandboxEnabled(false) {
+			return nil, ""
+		}
 		return nil, err.Error()
 	}
-	// A sandboxed command can break what the policy is built from, such as its own build cache, so a failure here refuses the next command rather than run it outside.
+	// A failure constructing the policy refuses the command rather than retrying outside.
 	p, err := shellSandboxPolicy(ctx, workspace, writable, s.SandboxLocalhost())
-	if err != nil {
-		return &shellSandbox{err: err}, ""
-	}
-	return &shellSandbox{policy: p, method: method, ownerAllowsApproval: user.SandboxEnabled()}, ""
+	return &shellSandbox{policy: p, method: method, err: err, ownerAllowsApproval: s.SandboxAllowsApproval(mode == permissions.ModeAuto)}, ""
+}
+
+func (sb *shellSandbox) allowsApproval() bool {
+	return sb != nil && sb.err == nil && sb.ownerAllowsApproval && sb.policy.AllowsApproval(sb.method)
 }
 
 // environ is env with what the sandbox gives a command under it, env winning.
@@ -394,5 +406,5 @@ func unsandboxedNote(reason string) string {
 	if reason == "" {
 		return ""
 	}
-	return "\n(The sandbox setting is on, but this command ran outside the sandbox: " + reason + ")"
+	return "\n(This command ran outside the sandbox: " + reason + ")"
 }
