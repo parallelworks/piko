@@ -342,6 +342,8 @@ func (s *appServer) beginCreate(id string) func() {
 type liveSession struct {
 	// lastError is why the last turn failed, until the next one starts.
 	lastError string
+	// signedOut is the message the last turn failed on, unread, because its Claude account was signed out, which picking a signed-in one sends again.
+	signedOut *turnPrompt
 	// id and lease move together when /clear switches the live session to a
 	// fresh id: both are written only under the server lock plus the session
 	// lock, so a reader holding either sees a consistent pair.
@@ -1837,6 +1839,7 @@ func (ls *liveSession) clear(ctx context.Context, client string, fresh func() er
 	ls.lease = newLease
 	// The failure was the outgoing conversation's; the fresh one has run no turn.
 	ls.lastError = ""
+	ls.signedOut = nil
 	ls.timing = turnTiming{}
 	s.sessions[newId] = ls
 	ls.mu.Unlock()
@@ -2117,6 +2120,7 @@ func (ls *liveSession) startTurnLocked(p turnPrompt) {
 	ls.recapFailures = 0
 	ls.turnId = p.turnId
 	ls.lastError = ""
+	ls.signedOut = nil
 	ls.notifyList()
 	// Sent before the pump starts, so it leads every frame of the turn. A message's
 	// turn opens with the user_message the pump sends.
@@ -2184,10 +2188,19 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 		ls.armGoalCheck()
 		return
 	}
+	signedOut := false
 	for msg := range ch {
+		if ev, ok := msg.(AgentStreamEvent); ok && ev.SignedOut {
+			signedOut = true
+		}
 		ls.handleTurnMessage(msg, p.turnId)
 	}
 	settle()
+	if signedOut && p.text != "" && p.scheduleID == "" && !p.unattended {
+		ls.mu.Lock()
+		ls.signedOut = &p
+		ls.mu.Unlock()
+	}
 	ls.finishTurn()
 	ls.keepLimitWait()
 	// The turn moved usage, iterations, and possibly the model or mode; one
@@ -2633,6 +2646,19 @@ func (ls *liveSession) startIfIdleLocked(p turnPrompt) bool {
 	ls.lastActive = time.Now()
 	ls.startTurnLocked(p)
 	return true
+}
+
+// resendSignedOut sends the message a signed-out Claude account failed on once a signed-in one is picked, at the remote ceiling if either origin was remote.
+func (ls *liveSession) resendSignedOut(remote bool) {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if ls.signedOut == nil || ls.closed {
+		return
+	}
+	p := *ls.signedOut
+	p.turnId = newTurnId()
+	p.remote = p.remote || remote
+	ls.startIfIdleLocked(p)
 }
 
 // submitChildTurn starts a wire-driven turn on a live subagent, streaming its

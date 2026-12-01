@@ -25,6 +25,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/internal/clipimage"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/inference"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
@@ -4782,6 +4783,8 @@ type AgentStreamEvent struct {
 	Replies int64
 	// Recorded marks a "notice" or "warning" the session's history also holds.
 	Recorded bool
+	// SignedOut marks the "error" ending a main-conversation turn that failed, its prompt unread, because its Claude account was signed out.
+	SignedOut bool
 }
 
 // beginTurn chains this turn onto the per-agent turn queue so turns on the same
@@ -5299,7 +5302,8 @@ func (a *Agent) runTurnStreamingForOrigin(ctx context.Context, userPrompt string
 				a.recordTurnError(ctx, userPrompt, pastes, images, err)
 			}
 			a.releaseNotices(!a.promptDropped)
-			send(a.withTurnEnd(AgentStreamEvent{Type: "error", Content: turnErrorText(err), Interrupted: interrupted}))
+			signedOut := !interrupted && a.promptDropped && errors.Is(err, claudecode.ErrSignInRequired)
+			send(a.withTurnEnd(AgentStreamEvent{Type: "error", Content: turnErrorText(err), Interrupted: interrupted, SignedOut: signedOut}))
 			return
 		}
 		send(a.withTurnEnd(AgentStreamEvent{Type: "done", Content: content, Iters: a.iterations, Blocked: blockedReason}))

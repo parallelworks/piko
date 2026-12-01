@@ -390,6 +390,9 @@ func (ls *liveSession) patchSettings(ctx context.Context, p serverapi.SessionSet
 	if p.Model != nil || p.ClaudeAccount != nil {
 		ls.loadModelMetadata()
 	}
+	if p.ClaudeAccount != nil && !p.Announce {
+		ls.resendSignedOut(remote)
+	}
 	return state, nil
 }
 

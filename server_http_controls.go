@@ -329,6 +329,9 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, mapSessionErr(err)
 		}
 		if result.Mode == serverapi.RewindConversation || result.Mode == serverapi.RewindCodeAndConversation {
+			ls.mu.Lock()
+			ls.signedOut = nil
+			ls.mu.Unlock()
 			ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged, Content: "rewind"})
 		}
 		return &rewindOutput{Body: result}, nil
