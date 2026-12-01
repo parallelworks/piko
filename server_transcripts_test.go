@@ -191,12 +191,12 @@ func TestSavedTranscriptsKeptAreBoundedByTheirFiles(t *testing.T) {
 		require.NoError(t, err)
 		return path, info
 	}
-	var kept savedTranscripts
+	var kept keptReads[savedTranscript]
 	has := func(path string, info os.FileInfo) bool {
 		_, ok := kept.find(path, info)
 		return ok
 	}
-	const most = maxSavedTranscriptBytes * 5 / 8
+	const most = maxKeptReadBytes * 5 / 8
 	a, aInfo := file("a", most)
 	b, bInfo := file("b", most)
 	kept.keep(a, aInfo, savedTranscript{})
@@ -204,21 +204,21 @@ func TestSavedTranscriptsKeptAreBoundedByTheirFiles(t *testing.T) {
 	require.False(t, has(a, aInfo), "the oldest is let go for one that does not fit beside it")
 	require.True(t, has(b, bInfo))
 
-	c, cInfo := file("c", maxSavedTranscriptBytes+1)
+	c, cInfo := file("c", maxKeptReadBytes+1)
 	kept.keep(c, cInfo, savedTranscript{})
 	require.False(t, has(c, cInfo), "one larger than the bound is not kept")
 	require.True(t, has(b, bInfo))
 
 	// A file read again is counted once.
 	kept.keep(b, bInfo, savedTranscript{})
-	d, dInfo := file("d", maxSavedTranscriptBytes-most)
+	d, dInfo := file("d", maxKeptReadBytes-most)
 	kept.keep(d, dInfo, savedTranscript{})
 	require.True(t, has(b, bInfo))
 	require.True(t, has(d, dInfo))
 
 	// One read again is the newest kept, so it is not the one let go next.
 	kept.keep(b, bInfo, savedTranscript{})
-	e, eInfo := file("e", maxSavedTranscriptBytes-most)
+	e, eInfo := file("e", maxKeptReadBytes-most)
 	kept.keep(e, eInfo, savedTranscript{})
 	require.True(t, has(b, bInfo))
 	require.False(t, has(d, dInfo))

@@ -96,7 +96,8 @@ type appServer struct {
 	claudeUsagePolicy *claudeUsagePolicy
 	imageIndex        sessionImageIndex
 	previewsByRef     previewsByRef
-	transcripts       savedTranscripts
+	transcripts       keptReads[savedTranscript]
+	compacted         keptReads[compactedRead]
 	pullRequestStatus *pullRequestStatusCache
 	githubImages      *githubImages
 	ctx               context.Context

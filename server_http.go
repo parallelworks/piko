@@ -1396,7 +1396,6 @@ func (s *appServer) sessionRead(id string, withHistory bool) (*serverapi.Session
 	var summary SessionSummary
 	var claudeAccount string
 	var saved savedTranscript
-	var compacted compactionLog
 	if ls != nil {
 		// A hosted session serves its history from memory, so parsing the
 		// transcript would buy only the summary — which the listing index
@@ -1450,11 +1449,11 @@ func (s *appServer) sessionRead(id string, withHistory bool) (*serverapi.Session
 			var history []serverapi.HistoryItem
 			skip := 0
 			if ls.agent.Compacted() {
-				// Only now is the transcript worth parsing: it alone holds what
+				// Only now is the transcript worth reading: it alone holds what
 				// compaction took out of the conversation.
-				if _, parsed, _, _, err := readSessionEntries(id, &compacted); err == nil {
-					history = compactedHistory(compacted.spans, ls.agent.decisions.snapshot())
-					skip = len(conversationEntries(parsed[:compacted.skip]))
+				if compacted, err := s.readCompacted(id); err == nil {
+					history = withDecisions(compacted.history, ls.agent.decisions.snapshot())
+					skip = compacted.skip
 				}
 			}
 			live, replies := ls.agent.historyAfter(skip)
@@ -1479,12 +1478,7 @@ func (s *appServer) readSavedTranscript(id string, withHistory bool) (savedTrans
 	info, statErr := os.Stat(path)
 	if statErr == nil {
 		if kept, ok := s.transcripts.find(path, info); ok {
-			// The file kept only names a plan, which is shown as it reads now.
-			for i := range kept.history {
-				if kept.history[i].Kind == "plan_view" {
-					kept.history[i].PlanBody = planBodyForRecord(kept.history[i].ToolName, kept.history[i].Text)
-				}
-			}
+			showPlansAsTheyReadNow(kept.history)
 			return kept, nil
 		}
 	}
@@ -1502,6 +1496,33 @@ func (s *appServer) readSavedTranscript(id string, withHistory bool) (savedTrans
 		if statErr == nil {
 			s.transcripts.keep(path, info, read)
 		}
+	}
+	return read, nil
+}
+
+// readCompacted reads what compaction took out of a hosted session's conversation from its file,
+// or from what was kept of the file as it still is. Who answered each approval is left to the
+// caller, which knows it as it is now.
+func (s *appServer) readCompacted(id string) (compactedRead, error) {
+	path, err := sessionFilePath(id)
+	if err != nil {
+		return compactedRead{}, err
+	}
+	info, statErr := os.Stat(path)
+	if statErr == nil {
+		if kept, ok := s.compacted.find(path, info); ok {
+			showPlansAsTheyReadNow(kept.history)
+			return kept, nil
+		}
+	}
+	var compacted compactionLog
+	_, parsed, _, _, err := readSessionEntries(id, &compacted)
+	if err != nil {
+		return compactedRead{}, err
+	}
+	read := compactedRead{history: compactedHistory(compacted.spans, nil), skip: len(conversationEntries(parsed[:compacted.skip]))}
+	if statErr == nil {
+		s.compacted.keep(path, info, read)
 	}
 	return read, nil
 }
