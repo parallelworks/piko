@@ -219,6 +219,21 @@ func TestForkedSkillTakesItsArgumentsFromTheTurnPrompt(t *testing.T) {
 	}
 }
 
+func TestForkedSkillSubagentIsNamedByItsInvocation(t *testing.T) {
+	agent, _ := newRecordingAgent(t, nil)
+	s := Skill{Name: "code-review", Body: "Review $ARGUMENTS", Fork: true, Source: SkillSourceUser}
+	req, err := forkSkillRequest(t.Context(), agent.engine, agent.workspace, false, true, agent.agentDefs, s, "xhigh\n  pr107\t--fix", true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Description != "/code-review xhigh pr107 --fix" {
+		t.Errorf("description = %q, want the invocation on one line", req.Description)
+	}
+	if req, _ = forkSkillRequest(t.Context(), agent.engine, agent.workspace, false, true, agent.agentDefs, s, "", true, nil); req.Description != "/code-review" {
+		t.Errorf("description without arguments = %q, want /code-review", req.Description)
+	}
+}
+
 func TestForkedSkillShellUsesItsAllowedTools(t *testing.T) {
 	agent, _ := newRecordingAgent(t, nil)
 	s := Skill{Name: "status", Body: "State: !`echo forked-state`", Fork: true, Source: SkillSourceUser, AllowedTools: []string{"Bash(echo:*)"}}

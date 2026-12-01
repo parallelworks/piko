@@ -24,6 +24,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/stretchr/testify/require"
 )
 
 // backgroundNoticeHead matches a background subagent's notice head, which carries its run time only from a second on; id is a pattern.
@@ -239,6 +240,73 @@ func TestDeliveredNoticeRecordsRunTime(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFailureNoticeSaysASubagentNeverReadItsTask(t *testing.T) {
+	signIn := errors.New("Claude Code did not report its sign-in status within 15s; try again")
+	for _, tt := range []struct {
+		name   string
+		err    error
+		footer string
+	}{
+		{"read", signIn, "(pass task-1 as task_id for follow-up work in the same context)"},
+		{"never read", unreadTaskError{signIn}, "(pass task-1 as task_id to retry: it never read its task, so a follow-up sends that task again ahead of yours)"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+			a.queueSubagentOutcome(subagentOutcome{id: "task-1", description: "/code-review xhigh pr107 --fix", err: tt.err, elapsed: 17 * time.Second}, a.currentSubagentEpoch())
+			a.deliverPendingSubagentResults()
+			require.Equal(t, "[Background subagent task-1 (/code-review xhigh pr107 --fix) failed after 17s]\nError: "+signIn.Error()+"\n"+tt.footer, contentText(a.messages[0].Content))
+		})
+	}
+}
+
+func TestResumingASubagentThatNeverReadItsTaskSendsTheTaskAgain(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	var reject atomic.Bool
+	reject.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "chat/completions") {
+			http.NotFound(w, r)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(body))
+		mu.Unlock()
+		if reject.Load() {
+			http.Error(w, `{"error":"rejected before reading"}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"child answer\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	parent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6", Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+	parent.modelMetadataLoaded = true
+	t.Cleanup(func() { parent.Close(t.Context()) })
+	lastBody := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return bodies[len(bodies)-1]
+	}
+
+	const task = "Review pr107 and apply the fixes (--fix)."
+	_, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "/code-review xhigh pr107 --fix", Prompt: task, FromUser: true})
+	require.Error(t, err)
+	_, unread := errors.AsType[unreadTaskError](err)
+	require.True(t, unread, "error %v does not say the task went unread", err)
+	reject.Store(false)
+
+	_, _, err = parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Prompt: "try again", Resume: true})
+	require.NoError(t, err)
+	require.Contains(t, lastBody(), task)
+	require.Contains(t, lastBody(), "try again")
+
+	_, _, err = parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Prompt: "one more thing", Resume: true})
+	require.NoError(t, err)
+	require.Equal(t, 1, strings.Count(lastBody(), "Review pr107"), "a task the subagent read is not sent again")
 }
 
 func TestSubagentFailureReason(t *testing.T) {

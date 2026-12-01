@@ -125,6 +125,8 @@ type Agent struct {
 
 	// promptDropped reports the last turn ended before it kept its prompt, so it left nothing.
 	promptDropped bool
+	// unreadTask is a subagent's prompt that its last turn dropped unread, sent again ahead of its next follow-up; touched only in its turn window.
+	unreadTask string
 	// limitWaitHandoff, set by a daemon handing its sessions over, ends the main turn's usage-limit or outage wait so the session can move.
 	limitWaitHandoff atomic.Bool
 	// handedOffWait is the wait the last main turn handed over, for the daemon to send its successor.

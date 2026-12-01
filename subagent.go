@@ -351,7 +351,11 @@ func (a *Agent) deliverPendingSubagentResults() int {
 		if d := r.elapsed.Truncate(time.Second); d > 0 {
 			verb += " after " + d.String()
 		}
-		content := fmt.Sprintf("[Background subagent %s (%s) %s]\n%s\n(pass %s as task_id for follow-up work in the same context)", r.id, desc, verb, body, r.id)
+		footer := fmt.Sprintf("(pass %s as task_id for follow-up work in the same context)", r.id)
+		if _, ok := errors.AsType[unreadTaskError](r.err); ok {
+			footer = fmt.Sprintf("(pass %s as task_id to retry: it never read its task, so a follow-up sends that task again ahead of yours)", r.id)
+		}
+		content := fmt.Sprintf("[Background subagent %s (%s) %s]\n%s\n%s", r.id, desc, verb, body, footer)
 		if r.interim {
 			content = fmt.Sprintf("[Message from subagent %s (%s) — it is still working]\n%s\n(pass %s as task_id to send it direction)", r.id, desc, body, r.id)
 		}
@@ -1072,7 +1076,16 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 		OnToolEnd:        func(_, _, _, _ string, _ bool) { touch() },
 		OnStreamProgress: touch,
 	})
-	content, err := child.RunTurn(childCtx, mainAuthoredPrompt(marker, req))
+	prompt := mainAuthoredPrompt(marker, req)
+	if child.unreadTask != "" {
+		prompt = child.unreadTask + "\n\n" + prompt
+	}
+	content, err := child.RunTurn(childCtx, prompt)
+	child.unreadTask = ""
+	unread := err != nil && child.promptDropped
+	if unread {
+		child.unreadTask = prompt
+	}
 	// Direction queued mid-turn is only drained at a turn boundary, so a turn
 	// that ended text-only would strand it forever — a finished child runs no
 	// further turn. Continue on the empty prompt until the child has consumed
@@ -1111,8 +1124,16 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 		content = scanSubagentReport(content)
 	}
 	emitEnd(err != nil, err)
+	if unread && err != nil {
+		err = unreadTaskError{err}
+	}
 	return content, err
 }
+
+// unreadTaskError is a subagent's failure before its model read the task, which its next follow-up sends again.
+type unreadTaskError struct{ error }
+
+func (e unreadTaskError) Unwrap() error { return e.error }
 
 // subagentFailureReason renders the error that ended a child's turn as a short
 // single-line reason for its Failed row, which is the only failure surface the
