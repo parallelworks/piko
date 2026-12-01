@@ -329,6 +329,7 @@ func countedAuthConfig(t *testing.T, scenario string) (Config, string, func() in
 	t.Cleanup(func() {
 		subscriptionChecks.Lock()
 		delete(subscriptionChecks.latest, key)
+		delete(subscriptionChecks.answered, key)
 		subscriptionChecks.Unlock()
 	})
 	return cfg, log, func() int {
@@ -420,6 +421,34 @@ func TestFailedRequestChecksSignInAgain(t *testing.T) {
 	if n := checks(); n != 2 {
 		t.Fatalf("ran auth status %d times for two failed requests, want 2", n)
 	}
+}
+
+func TestStalledSubscriptionCheckKeepsTheLastAnswer(t *testing.T) {
+	timeout := subscriptionStatusTimeout
+	subscriptionStatusTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { subscriptionStatusTimeout = timeout })
+	cfg, log, checks := countedAuthConfig(t, "slow-auth")
+	setState := func(scenario string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(log+".state", []byte(scenario), 0600))
+	}
+
+	require.ErrorIs(t, CheckSubscription(t.Context(), cfg), ErrTimedOut, "a stall with no answer yet")
+
+	setState("success")
+	require.NoError(t, CheckSubscription(t.Context(), cfg))
+	// A failed request makes the next check ask Claude Code again.
+	_ = recheckAfterFailure(t.Context(), cfg, errors.New("request failed"))
+	setState("slow-auth")
+	require.NoError(t, CheckSubscription(t.Context(), cfg), "a stall after a signed-in answer")
+	_, err := SubscriptionStatus(t.Context(), cfg)
+	require.ErrorIs(t, err, ErrTimedOut, "the status itself still reports the stall")
+
+	setState("signed-out")
+	require.ErrorIs(t, CheckSubscription(t.Context(), cfg), ErrSignInRequired)
+	setState("slow-auth")
+	require.ErrorIs(t, CheckSubscription(t.Context(), cfg), ErrTimedOut, "a stall after a signed-out answer")
+	require.Equal(t, 6, checks(), "every check after the first answer asks Claude Code again")
 }
 
 func TestSubscriptionStatusTimeoutSaysWhatTimedOut(t *testing.T) {

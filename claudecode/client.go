@@ -380,8 +380,10 @@ type subscriptionCheck struct {
 var subscriptionChecks = struct {
 	sync.Mutex
 	latest map[string]subscriptionCheck
-	flight singleflight.Group
-}{latest: map[string]subscriptionCheck{}}
+	// answered is the last check Claude Code answered, which a check that stalls leaves standing.
+	answered map[string]subscriptionCheck
+	flight   singleflight.Group
+}{latest: map[string]subscriptionCheck{}, answered: map[string]subscriptionCheck{}}
 
 func subscriptionCheckKey(cfg Config) string {
 	return executable(cfg.Binary) + "\x00" + strings.Join(environment(cfg), "\x00")
@@ -391,9 +393,20 @@ func subscriptionCheckKey(cfg Config) string {
 func recordSubscriptionCheck(key string, started time.Time, passed bool) {
 	subscriptionChecks.Lock()
 	defer subscriptionChecks.Unlock()
-	if latest, ok := subscriptionChecks.latest[key]; !ok || !latest.started.After(started) {
-		subscriptionChecks.latest[key] = subscriptionCheck{started: started, passed: passed}
+	keepLatestCheck(subscriptionChecks.latest, key, subscriptionCheck{started: started, passed: passed})
+}
+
+func keepLatestCheck(checks map[string]subscriptionCheck, key string, check subscriptionCheck) {
+	if latest, ok := checks[key]; !ok || !latest.started.After(check.started) {
+		checks[key] = check
 	}
+}
+
+// lastAnswerPassed reports whether the last check Claude Code answered found the account signed in.
+func lastAnswerPassed(key string) bool {
+	subscriptionChecks.Lock()
+	defer subscriptionChecks.Unlock()
+	return subscriptionChecks.answered[key].passed
 }
 
 func recentlyPassed(key string) bool {
@@ -418,6 +431,11 @@ func recordedSubscriptionStatus(ctx context.Context, cfg Config, key string) (Au
 	// A caller giving up says nothing about the account.
 	if ctx.Err() == nil || !errors.Is(err, ctx.Err()) {
 		recordSubscriptionCheck(key, started, err == nil)
+		if !errors.Is(err, ErrTimedOut) {
+			subscriptionChecks.Lock()
+			keepLatestCheck(subscriptionChecks.answered, key, subscriptionCheck{started: started, passed: err == nil})
+			subscriptionChecks.Unlock()
+		}
 	}
 	return status, err
 }
@@ -481,6 +499,10 @@ func CheckSubscription(ctx context.Context, cfg Config) error {
 			return nil, nil
 		}
 		_, err := recordedSubscriptionStatus(context.WithoutCancel(ctx), cfg, key)
+		// A stall says nothing about the account, and Claude Code still refuses a request it isn't signed in for.
+		if errors.Is(err, ErrTimedOut) && lastAnswerPassed(key) {
+			return nil, nil
+		}
 		return nil, err
 	})
 	select {
