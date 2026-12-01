@@ -134,6 +134,8 @@ func TestUsageLimitModelSwitchHandsAClaudeTurnToThePlatform(t *testing.T) {
 	t.Setenv("PW_CLAUDE_STREAM_ONCE", filepath.Join(t.TempDir(), "limit-once"))
 	t.Setenv("PW_CLAUDE_CONTEXT_ERROR", "You've hit your limit")
 	t.Setenv("PW_CLAUDE_CONTEXT_ONCE", filepath.Join(t.TempDir(), "error-once"))
+	// The prompt as its user_message showed it, served until the turn settles.
+	a.announcePrompt(serverapi.HistoryItem{Kind: "user", Text: "keep working marker"})
 
 	content, err := a.RunTurn(t.Context(), "keep working marker")
 	require.NoError(t, err)
@@ -142,4 +144,5 @@ func TestUsageLimitModelSwitchHandsAClaudeTurnToThePlatform(t *testing.T) {
 	require.Equal(t, "me:openai/other", a.Model())
 	require.Equal(t, 1, promptCount(a, "keep working marker"), "the handoff lost or repeated the prompt")
 	require.Equal(t, 1, promptCount(a, switchedModelReminder))
+	require.Equal(t, []string{"keep working marker"}, userTexts(a.ConversationHistory()), "a read before the turn settles shows the prompt twice")
 }

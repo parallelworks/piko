@@ -642,6 +642,7 @@ func (a *Agent) keepClaudePrompt(message parallelworks.ChatMessage, emit turnEmi
 	a.promptDropped = false
 	a.messagesMu.Lock()
 	a.messages = append(a.messages, message)
+	a.holdAnnouncedLocked(true)
 	a.messagesMu.Unlock()
 	feedback := a.acceptTurnPrompt(message)
 	emit.promptRead()
