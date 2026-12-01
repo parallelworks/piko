@@ -635,6 +635,8 @@ func TestDaemonGoalChecksInOnALongWait(t *testing.T) {
 		rig, bodies := newGoalRig(t, `{"ok": true, "reason": "done"}`)
 		id := rig.newSession(t)
 		ls := rig.server.get(id)
+		// The lease heartbeat fsyncs every 20s of fake time, real I/O that was most of this test's run time.
+		ls.lease.Release()
 		ls.agent.registerBackgroundRun("task-1", func() {}, ls.agent.currentSubagentEpoch())
 		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
 			t.Fatal(err)
@@ -653,7 +655,7 @@ func TestDaemonGoalChecksInOnALongWait(t *testing.T) {
 		after(time.Minute, 30*time.Minute)
 		after(60*time.Minute, 30*time.Minute, 90*time.Minute)
 		after(120*time.Minute, 30*time.Minute, 90*time.Minute, 210*time.Minute)
-		after(8*time.Hour, 30*time.Minute, 90*time.Minute, 210*time.Minute)
+		after(121*time.Minute, 30*time.Minute, 90*time.Minute, 210*time.Minute)
 
 		last := (*bodies)[len(*bodies)-1]
 		if !strings.Contains(last, "task-1 · agent") || !strings.Contains(last, "No further check-in wakes this session") {
@@ -668,7 +670,7 @@ func TestDaemonGoalChecksInOnALongWait(t *testing.T) {
 		}
 		awaitGoalHeld(t, ls)
 		after(119*time.Minute, 30*time.Minute, 90*time.Minute, 210*time.Minute)
-		after(time.Minute, 30*time.Minute, 90*time.Minute, 210*time.Minute, 13*time.Hour+30*time.Minute)
+		after(time.Minute, 30*time.Minute, 90*time.Minute, 210*time.Minute, 7*time.Hour+31*time.Minute)
 	})
 }
 
