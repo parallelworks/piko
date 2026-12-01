@@ -894,6 +894,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/machines/{machine}/sessions/{id}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a page of a pw code session's history
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Returns the page of a session's history before where the history you hold begins, which a transcript read with older=omit begins at its tail. Answers 409 with agents_history_changed when the history before that was rewritten since, as by a rewind: read the transcript's end again.
+         */
+        get: operations["get-agent-session-history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/sessions/{id}/images": {
         parameters: {
             query?: never;
@@ -1114,6 +1136,28 @@ export interface paths {
          *     Renames the session in the machine's store. Refused while the session is mid-turn, and while another host holds it live.
          */
         post: operations["rename-agent-session"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/sessions/{id}/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search a pw code session's history
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Returns which items of a session's whole history hold a text, so a reader of its end reads only the pages that do. Answers 409 with agents_history_changed when the history before where yours begins was rewritten since.
+         */
+        get: operations["search-agent-session-history"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1675,6 +1719,36 @@ export interface components {
              */
             turns?: number;
         };
+        AgentHistoryEarlier: {
+            /**
+             * Format: int64
+             * @description The highest N of an [Image #N] placeholder a user message before the tail names. Number a new image past it and past any the tail names, or it replaces that image on the machine.
+             */
+            imageSeq?: number;
+            /** @description The prompt the turn the tail begins in answers, when it comes before the tail: the last prompt before historyStart, unless a turn ended after it. A subagent's turn answers what the main session sent it. */
+            prompt?: string;
+            /** @description The last prompts typed before the tail, oldest first, for the composer to recall: at most 100 of them, and 100,000 characters as JavaScript counts them. Neither what the main session sent a subagent nor a scheduled task's prompt. */
+            prompts?: string[] | null;
+            /** @description The arguments of the last TodoWrite call before the tail whose arguments carry a task list, when no call in the tail's history does: the task list the history leaves pinned. */
+            todoArgs?: string;
+        };
+        AgentHistoryPage: {
+            /** @description The page, oldest first: the history from start up to the before it was asked with. */
+            items: components["schemas"]["HistoryItem"][] | null;
+            /** @description The name of the history before start. Send it as prefix, with start as before, for the page before this one. */
+            prefix: string;
+            /**
+             * Format: int64
+             * @description Where items begin in the session's whole history; 0 once the page reaches its start.
+             */
+            start: number;
+        };
+        AgentHistorySearch: {
+            /** @description The index in the session's whole history of each item that matched, ascending: at most 5,000, the nearest the end. Read the pages that hold them to show them. */
+            matches: number[] | null;
+            /** @description Items before the first of matches matched too, and were left out. */
+            truncated: boolean;
+        };
         AgentImageBody: {
             /** @description The image, base64. Up to 6MiB. */
             data: string;
@@ -2002,13 +2076,17 @@ export interface components {
             claudeAccount?: string;
             /** Format: date-time */
             createdAt: string;
+            /** @description On the tail of a transcript read with older=omit, what the history before historyStart holds that a reader of the tail shows. Absent when nothing comes before the tail. */
+            earlier?: components["schemas"]["AgentHistoryEarlier"];
             effort?: string;
             goal?: components["schemas"]["GoalStatus"];
             group?: string;
             history: components["schemas"]["HistoryItem"][] | null;
+            /** @description On the tail of a transcript read with older=omit, the name of the history before historyStart, which only a rewrite of it changes. Send it as prefix, with historyStart as before, to read the page before the tail or to search the history. Absent when the machine's pw predates reading a transcript a page at a time, which then sends older whole. */
+            historyPrefix?: string;
             /**
              * Format: int64
-             * @description Where history begins in the session's whole history: on the tail of a transcript, how many items older holds. Absent when history is the whole of it.
+             * @description Where history begins in the session's whole history: on the tail of a transcript, how many items come before it. Absent when history is the whole of it.
              */
             historyStart?: number;
             id: string;
@@ -2166,7 +2244,7 @@ export interface components {
             subagents: components["schemas"]["Subagent"][] | null;
         };
         AgentTranscript: {
-            /** @description The history before the tail's, oldest first. The whole history is older followed by tail.history. */
+            /** @description The history before the tail's, oldest first. The whole history is older followed by tail.history. Empty when read with older=omit from a machine that answers so, whose tail then carries historyPrefix. */
             older: components["schemas"]["HistoryItem"][] | null;
             /** @description The session, with the end of its history: what a reader sees first. */
             tail: components["schemas"]["AgentSessionDetail"];
@@ -4764,6 +4842,49 @@ export interface operations {
             };
         };
     };
+    "get-agent-session-history": {
+        parameters: {
+            query: {
+                /** @description Where the history you hold begins: the historyStart of a transcript's tail read with older=omit, or the start of the last page read. */
+                before: number;
+                /** @description The name that came with before: the tail's historyPrefix, or the last page's prefix. While the history before it is as it was, the page is read even though the session has grown since. */
+                prefix: string;
+                /** @description At most how many items the page holds. It holds at most 512 KiB of them too, and one at least, and is longer only when no item within reach starts cleanly: a tool result is never parted from its call. */
+                limit?: number;
+                /** @description Set to refs, each image in the page that has a ref comes with empty data, as in a transcript read so. */
+                previews?: "refs";
+            };
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentHistoryPage"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "upload-agent-session-image": {
         parameters: {
             query?: never;
@@ -5136,6 +5257,47 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "search-agent-session-history": {
+        parameters: {
+            query: {
+                /** @description The text to find, in any case as Unicode's simple case folding matches it. It is looked for in what a reader sees of each item: its text, a tool's name, the string values of a call's arguments, a plan, a paste and a decision on a call; not in images or start lines. */
+                q: string;
+                /** @description Where the history you hold begins, as for a page: 0 with the prefix of no history searches any session. */
+                before: number;
+                /** @description The name that came with before, as for a page. */
+                prefix: string;
+            };
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentHistorySearch"];
+                };
             };
             /** @description Error */
             default: {
@@ -5591,6 +5753,10 @@ export interface operations {
                 previews?: "refs";
                 /** @description About how many history items the tail holds. It is longer when no item that near the end starts cleanly: a tool result is never parted from its call. */
                 tail?: number;
+                /** @description Set to omit, the answer leaves older empty and its tail carries historyPrefix and earlier: read the history before the tail a page at a time from get-agent-session-history. A machine whose pw predates it sends older whole, with no historyPrefix. */
+                older?: "all" | "omit";
+                /** @description With older=omit, where the history you hold from an earlier read begins, such as that read's historyStart. The tail starts there, so it meets what you hold, when that is a clean start no more than twice tail items before where the tail would start; otherwise it starts where it would. */
+                since?: number;
             };
             header?: {
                 /** @description The ETag of a transcript you hold. While the session has not changed, the answer is 304 with no body, and its machine does not send the transcript again. */

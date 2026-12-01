@@ -72,6 +72,8 @@ var (
 		"Attached images are limited to 6 MiB each. Attach a smaller image.")
 	TranscriptCorrupt = define("transcript_corrupt", http.StatusUnprocessableEntity, "Transcript corrupt",
 		"The session's transcript has no header, so it cannot be loaded. Delete the session to recover.")
+	HistoryChanged = define("history_changed", http.StatusConflict, "History changed",
+		"The session's history before the part asked about was rewritten since it was read, such as by a rewind. Read the end of the transcript again.")
 	SessionNameBlank = define("session_name_blank", http.StatusUnprocessableEntity, "Session name blank",
 		"A session name needs at least one character other than whitespace.")
 	WorkspaceInvalid = define("workspace_invalid", http.StatusUnprocessableEntity, "Workspace invalid",

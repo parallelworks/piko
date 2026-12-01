@@ -2,6 +2,7 @@ package code
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -511,7 +512,15 @@ func (s *appServer) registerRoutes(api huma.API) {
 	// The platform reads a transcript across the machine's tunnel, where the end of a long one can
 	// be shown well before the rest has crossed.
 	huma.Get(api, "/v1/sessions/{id}/transcript", func(ctx context.Context, input *transcriptInput) (*transcriptOutput, error) {
-		detail, tag, err := s.readTranscript(input.Id, input.Previews, input.RemoteUser != "")
+		endOnly := input.Older == serverapi.OlderOmit
+		var detail *serverapi.SessionDetail
+		var tag string
+		var err error
+		if endOnly {
+			detail, tag, err = s.readTranscriptEnd(input)
+		} else {
+			detail, tag, err = s.readTranscript(input.Id, input.Previews, input.RemoteUser != "")
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -523,9 +532,55 @@ func (s *appServer) registerRoutes(api huma.API) {
 		out.Body = func(hctx huma.Context) {
 			hctx.SetHeader("Content-Type", "application/json")
 			hctx.SetStatus(http.StatusOK)
+			if endOnly {
+				writeEnd(hctx.BodyWriter(), detail)
+				return
+			}
 			writeTailFirst(hctx.BodyWriter(), detail, serverapi.TailStart(detail.History, input.Tail))
 		}
 		return out, nil
+	})
+
+	// A reader of the end of a transcript reads what came before it a page at a time.
+	huma.Get(api, "/v1/sessions/{id}/history", func(ctx context.Context, input *historyPageInput) (*historyPageOutput, error) {
+		detail, err := s.sessionRead(input.Id, true)
+		if err != nil {
+			return nil, err
+		}
+		history := detail.History
+		if input.Before > len(history) {
+			return nil, historyChanged()
+		}
+		byRef := input.Previews == serverapi.PreviewsByRef
+		at := serverapi.PageStart(history, input.Before, input.Limit, serverapi.MaxHistoryPageBytes, func(item *serverapi.HistoryItem) int {
+			return sentSize(item, byRef)
+		})
+		prefixes := serverapi.HistoryPrefixes(history, at, input.Before)
+		if prefixes[1] != input.Prefix {
+			return nil, historyChanged()
+		}
+		page := withStartLines(history[at:input.Before], detail.Workspace)
+		if byRef {
+			s.addPreviewsToRefs(input.Id, page)
+		}
+		return &historyPageOutput{Body: serverapi.HistoryPage{Items: page, Start: at, Prefix: prefixes[0]}}, nil
+	})
+
+	// A search tells a reader of part of a transcript where in the rest it matched.
+	huma.Get(api, "/v1/sessions/{id}/search", func(ctx context.Context, input *historySearchInput) (*historySearchOutput, error) {
+		detail, err := s.sessionRead(input.Id, true)
+		if err != nil {
+			return nil, err
+		}
+		history := detail.History
+		if input.Before > len(history) || serverapi.HistoryPrefix(history[:input.Before]) != input.Prefix {
+			return nil, historyChanged()
+		}
+		matches, truncated := serverapi.SearchHistory(history, input.Q, serverapi.MaxSearchMatches)
+		if matches == nil {
+			matches = []int{}
+		}
+		return &historySearchOutput{Body: serverapi.HistorySearch{Matches: matches, Truncated: truncated}}, nil
 	})
 
 	// The remote gate covers this as it covers the transcript it is part of.
@@ -968,9 +1023,41 @@ type transcriptInput struct {
 	Id       string `path:"id"`
 	Previews string `query:"previews"`
 	// Tail is about how many history items the tail holds; serverapi.TailStart says where it starts.
-	Tail        int    `query:"tail" minimum:"1" default:"200"`
+	Tail int `query:"tail" minimum:"1" default:"200"`
+	// Older set to serverapi.OlderOmit sends the tail alone, which serverapi.TailFrom says where
+	// starts for a reader that holds the history from Since.
+	Older       string `query:"older"`
+	Since       int    `query:"since" default:"-1"`
 	RemoteUser  string `header:"X-PW-User"`
 	IfNoneMatch string `header:"If-None-Match"`
+}
+
+type historyPageInput struct {
+	Id string `path:"id"`
+	// Before is where the reader holds the history from, and Prefix the serverapi.HistoryPrefix of what came before it.
+	Before   int    `query:"before" minimum:"1" required:"true"`
+	Prefix   string `query:"prefix" required:"true"`
+	Limit    int    `query:"limit" minimum:"1" maximum:"400" default:"400"`
+	Previews string `query:"previews"`
+}
+
+type historyPageOutput struct {
+	Body serverapi.HistoryPage
+}
+
+type historySearchInput struct {
+	Id     string `path:"id"`
+	Q      string `query:"q" minLength:"1" maxLength:"1000" required:"true"`
+	Before int    `query:"before" minimum:"0" required:"true"`
+	Prefix string `query:"prefix" required:"true"`
+}
+
+type historySearchOutput struct {
+	Body serverapi.HistorySearch
+}
+
+func historyChanged() error {
+	return problems.HistoryChanged.New("the session's history before what its reader holds has changed")
 }
 
 type transcriptOutput struct {
@@ -993,6 +1080,51 @@ func (s *appServer) readTranscript(id, previews string, remote bool) (*serverapi
 		return detail, "", nil
 	}
 	return detail, serverapi.TranscriptTag(detail), nil
+}
+
+// readTranscriptEnd is readTranscript with the end of the history alone, the prefix of what came
+// before it and what its reader needs of that, and the tag of what is sent.
+func (s *appServer) readTranscriptEnd(input *transcriptInput) (*serverapi.SessionDetail, string, error) {
+	detail, err := s.sessionRead(input.Id, true)
+	if err != nil {
+		return nil, "", err
+	}
+	history := detail.History
+	at := serverapi.TailFrom(history, input.Tail, input.Since)
+	detail.History = withStartLines(history[at:], detail.Workspace)
+	detail.HistoryStart = at
+	detail.HistoryPrefix = serverapi.HistoryPrefix(history[:at])
+	detail.Earlier = serverapi.Earlier(history, at)
+	if input.Previews == serverapi.PreviewsByRef {
+		s.leavePreviewsToRefs(input.Id, detail.History)
+	}
+	if input.RemoteUser == "" {
+		return detail, "", nil
+	}
+	return detail, serverapi.TranscriptTag(detail), nil
+}
+
+// writeEnd writes a transcript whose history before the tail was left out.
+func writeEnd(w io.Writer, end *serverapi.SessionDetail) {
+	transcript := serverapi.NewTranscriptWriter(w, false)
+	if transcript.Tail(end) != nil {
+		return
+	}
+	_ = transcript.End()
+}
+
+// sentSize is about how many bytes an item takes in an answer.
+func sentSize(item *serverapi.HistoryItem, previewsByRef bool) int {
+	data, _ := json.Marshal(item)
+	size := len(data)
+	if previewsByRef {
+		for _, image := range item.Images {
+			if image.Ref != "" {
+				size -= base64.StdEncoding.EncodedLen(len(image.Data))
+			}
+		}
+	}
+	return size
 }
 
 // writeTailFirst writes detail with its history from at, flushed so compression does not hold it
@@ -1247,6 +1379,16 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 }
 
 func (s *appServer) sessionDetailWith(id string, withHistory bool) (*serverapi.SessionDetail, error) {
+	detail, err := s.sessionRead(id, withHistory)
+	if err == nil && withHistory {
+		withStartLines(detail.History, detail.Workspace)
+	}
+	return detail, err
+}
+
+// sessionRead is sessionDetailWith with no edit numbered by its start line, which a reader of
+// part of the history numbers in that part alone.
+func (s *appServer) sessionRead(id string, withHistory bool) (*serverapi.SessionDetail, error) {
 	if err := checkSessionId(id); err != nil {
 		return nil, mapSessionErr(err)
 	}
@@ -1316,14 +1458,14 @@ func (s *appServer) sessionDetailWith(id string, withHistory bool) (*serverapi.S
 				}
 			}
 			live, replies := ls.agent.historyAfter(skip)
-			detail.History = withStartLines(wireHistory(append(history, reply.withStreamedReply(live, replies)...)), detail.Workspace)
+			detail.History = wireHistory(append(history, reply.withStreamedReply(live, replies)...))
 		}
 		detail.Approvals = ls.pendingApprovals()
 		detail.WorkspaceUntrusted = ls.untrustedDefs
 		return detail, nil
 	}
 	if withHistory {
-		detail.History = withStartLines(wireHistory(saved.history), detail.Workspace)
+		detail.History = wireHistory(saved.history)
 	}
 	return detail, nil
 }
@@ -1368,6 +1510,19 @@ func (s *appServer) readSavedTranscript(id string, withHistory bool) (savedTrans
 // of what a transcript with pictures weighs, and a reader over a slow connection can then show
 // the conversation first and load only the previews it draws.
 func (s *appServer) leavePreviewsToRefs(id string, history []serverapi.HistoryItem) {
+	s.previewsByRef.record(id, previewsLeftOut(history))
+}
+
+// addPreviewsToRefs is leavePreviewsToRefs for a page of the history, whose reader still holds
+// the previews the rest of what it read left to their refs.
+func (s *appServer) addPreviewsToRefs(id string, page []serverapi.HistoryItem) {
+	for digest := range previewsLeftOut(page) {
+		s.previewsByRef.add(id, digest)
+	}
+}
+
+// previewsLeftOut takes the preview out of each image whose ref serves it, and names those images.
+func previewsLeftOut(history []serverapi.HistoryItem) map[string]struct{} {
 	named := map[string]struct{}{}
 	for i := range history {
 		if len(history[i].Images) == 0 {
@@ -1384,7 +1539,7 @@ func (s *appServer) leavePreviewsToRefs(id string, history []serverapi.HistoryIt
 		}
 		history[i].Images = images
 	}
-	s.previewsByRef.record(id, named)
+	return named
 }
 
 // previewsLeftToRefs is an event's images without the preview of each whose ref serves it. A
