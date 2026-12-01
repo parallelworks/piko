@@ -1,6 +1,6 @@
 // biome-ignore-all lint/correctness/noComponentHookFactories: a host builds these hooks once per API client, at module level
 import type { ToolCallPart } from '@parallelworks/ui/ai/headless'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PwCodeClient, PwCodeResult, Schemas } from './apiClient'
 import { createQuery } from './query'
 import { type SlashAction, shellCommand, slashAction } from './command'
@@ -393,7 +393,11 @@ export function commandsApi(client: PwCodeClient) {
         onError(error)
       }
     }, [machine, onError, sessionId])
-    return { offered: running && offered, moving, move }
+    const shown = running && offered
+    return useMemo(
+      () => ({ offered: shown, moving, move }),
+      [shown, moving, move]
+    )
   }
 
   /** Asks the session for a recap of where it stands, which arrives on its

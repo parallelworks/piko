@@ -72,6 +72,38 @@ describe('useSessionSettings', () => {
     expect(result.current.model.disabled).toBe(false)
   })
 
+  it('keeps each setting the same from one render to the next until it changes', () => {
+    const { render } = setup()
+    const props = { model: ORG, allocation: 'misc', effort: 'high', live: true }
+    const { result, rerender } = render(props)
+    const first = result.current
+    rerender({ ...props })
+    expect(result.current.model).toBe(first.model)
+    expect(result.current.effort).toBe(first.effort)
+    expect(result.current.allocation).toBe(first.allocation)
+    expect(result.current.account).toBe(first.account)
+    expect(result.current.setMode).toBe(first.setMode)
+
+    rerender({ ...props, allocation: 'research' })
+    expect(result.current.allocation).not.toBe(first.allocation)
+    expect(result.current.allocation.value).toBe('research')
+    expect(result.current.model).toBe(first.model)
+  })
+
+  it('acts on what the session has now when a pick comes from a setting read before it changed', async () => {
+    const { render, bodies } = setup()
+    const props = { model: ORG, allocation: 'misc', live: true }
+    const { result, rerender } = render(props)
+    const { model } = result.current
+    rerender({ ...props, allocation: 'research' })
+    act(() => model.onChange('org:acme/gpt'))
+    await waitFor(() =>
+      expect(bodies()).toEqual([
+        { model: 'org:acme/gpt', allocation: 'research' },
+      ])
+    )
+  })
+
   it('patches a model pick, keeping the allocation', async () => {
     const { render, bodies } = setup()
     const { result } = render({ model: ORG, allocation: 'misc', live: true })

@@ -3,7 +3,7 @@ import type {
   BoundSetting,
   PermissionMode,
 } from '@parallelworks/ui/ai/headless'
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import type { PwCodeClient, PwCodeResult, Schemas } from './apiClient'
 
 type SettingsBody = Schemas['AgentSessionSettingsBody']
@@ -50,6 +50,29 @@ type Picked = {
 
 const isClaude = (model: string | undefined) =>
   !!model?.startsWith('claude-code/')
+
+/** `act` as one function from render to render, calling the latest render's. */
+function useLatest<A extends unknown[]>(
+  act: (...args: A) => void
+): (...args: A) => void {
+  const latest = useRef(act)
+  latest.current = act
+  return useCallback((...args: A) => latest.current(...args), [])
+}
+
+/** The same setting while its value and whether it is disabled hold, so a
+ *  picker drawn from it can skip a render. */
+function useBoundSetting(
+  value: BoundSetting['value'],
+  disabled: boolean,
+  onChange: BoundSetting['onChange']
+): BoundSetting {
+  const change = useLatest(onChange)
+  return useMemo(
+    () => ({ value, disabled, onChange: change }),
+    [value, disabled, change]
+  )
+}
 
 export function settingsApi(client: PwCodeClient) {
   /** Changes what a live session runs as, answering with its new state. */
@@ -131,36 +154,32 @@ export function settingsApi(client: PwCodeClient) {
     const shownAllocation = pick?.allocation ?? allocation
     const disabled = !live || locked || saving
 
-    const modelSetting: BoundSetting = {
-      value: shownModel,
+    const modelSetting = useBoundSetting(shownModel, disabled, next => {
+      const nextAllocation = isClaude(next)
+        ? ''
+        : shownAllocation ||
+          platformAllocation.current ||
+          nativeAllocation ||
+          ''
+      pickNext({ model: next, allocation: nextAllocation })
+      void patch({
+        model: next,
+        ...(nextAllocation || isClaude(next)
+          ? { allocation: nextAllocation }
+          : {}),
+      })
+    })
+    const allocationSetting = useBoundSetting(
+      shownAllocation,
       disabled,
-      onChange: next => {
-        const nextAllocation = isClaude(next)
-          ? ''
-          : shownAllocation ||
-            platformAllocation.current ||
-            nativeAllocation ||
-            ''
-        pickNext({ model: next, allocation: nextAllocation })
-        void patch({
-          model: next,
-          ...(nextAllocation || isClaude(next)
-            ? { allocation: nextAllocation }
-            : {}),
-        })
-      },
-    }
-    const allocationSetting: BoundSetting = {
-      value: shownAllocation,
-      disabled,
-      onChange: next => {
+      next => {
         if (!shownModel) {
           return
         }
         pickNext({ model: shownModel, allocation: next })
         void patch({ model: shownModel, allocation: next })
-      },
-    }
+      }
+    )
 
     // The slider stays open for several steps, so a save in flight doesn't disable it, which
     // would drop its focus: the newest level waits for that save and goes next, in order.
@@ -189,36 +208,33 @@ export function settingsApi(client: PwCodeClient) {
         setSendingEffort(null)
       }
     }
-    const effortSetting: BoundSetting = {
-      value: sendingEffort ?? pick?.effort ?? effort ?? '',
-      disabled: !live || locked,
-      onChange: next => {
+    const effortSetting = useBoundSetting(
+      sendingEffort ?? pick?.effort ?? effort ?? '',
+      !live || locked,
+      next => {
         pickNext({ effort: next })
         setSendingEffort(next)
         onEffortPicked?.(next)
         void sendEffort(next)
-      },
-    }
-
-    const setMode = useCallback(
-      (mode: PermissionMode) => {
-        onModePicked?.(mode)
-        void patch({ permissionMode: mode })
-      },
-      [patch, onModePicked]
+      }
     )
-    const accountSetting: BoundSetting = {
-      value: pick?.claudeAccount ?? claudeAccount,
+
+    const setMode = useLatest((mode: PermissionMode) => {
+      onModePicked?.(mode)
+      void patch({ permissionMode: mode })
+    })
+    const accountSetting = useBoundSetting(
+      pick?.claudeAccount ?? claudeAccount,
       disabled,
-      onChange: next => {
+      next => {
         pickNext({ claudeAccount: next })
         void patch({ claudeAccount: next }).then(saved => {
           if (saved) {
             onAccountSaved?.(next)
           }
         })
-      },
-    }
+      }
+    )
     return {
       model: modelSetting,
       effort: effortSetting,

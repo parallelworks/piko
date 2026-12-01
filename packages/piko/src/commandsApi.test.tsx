@@ -387,6 +387,20 @@ describe('useBackgroundCommands', () => {
     expect(result.current.offered).toBe(false)
   })
 
+  it('is the same offer from one render to the next until it changes, as a context value must be', () => {
+    const { result, rerender } = renderOffer(answering().api, true)
+    const first = result.current
+    rerender({ running: true })
+    expect(result.current).toBe(first)
+
+    act(() => vi.advanceTimersByTime(backgroundOfferDelayMs))
+    const offered = result.current
+    expect(offered).not.toBe(first)
+    expect(offered.offered).toBe(true)
+    rerender({ running: true })
+    expect(result.current).toBe(offered)
+  })
+
   it("moving asks the session's machine, and a refusal reaches the host", async () => {
     const refusal = { code: 'not_found' }
     const { api, calls } = answering(
