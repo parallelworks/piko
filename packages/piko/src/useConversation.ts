@@ -28,6 +28,8 @@ import {
   type TranscriptState,
 } from './transcript'
 import type { PwCodeImage, PwCodeImageRef, PwCodeSessionState } from './types'
+import { typedPrompts } from './useComposer'
+import { useEarlierHistory } from './useEarlierHistory'
 import {
   type PwCodeSteerResult,
   type PwCodeWithdrawResult,
@@ -369,6 +371,10 @@ export function usePwCodeConversation({
     (ref: string) => sessionImageUrl(machine, sessionId, ref),
     [machine, sessionId]
   )
+  const history = useMemo(
+    () => api.sessionHistory(machine, sessionId),
+    [api, machine, sessionId]
+  )
   const {
     transcript,
     sending,
@@ -384,9 +390,11 @@ export function usePwCodeConversation({
     handedBackShown,
     dropShownHandedBack,
     cursor,
+    latest,
   } = usePwCodeTranscript({
     sessionId,
     detail,
+    history,
     send: postMessage,
     steer: postDirection,
     withdraw: withdrawQueued,
@@ -544,6 +552,17 @@ export function usePwCodeConversation({
     words,
     imageUrl,
   })
+  const earlier = useEarlierHistory({ history, transcript, latest, detail })
+  // What pages above the end hold, the end's own word on what came before it already says.
+  const typed = useMemo(
+    () => [
+      ...(detail?.earlier?.prompts ?? []),
+      ...typedPrompts(
+        (transcript?.messages ?? []).slice(transcript?.paged ?? 0)
+      ),
+    ],
+    [detail?.earlier?.prompts, transcript?.messages, transcript?.paged]
+  )
 
   return {
     /** The session as the listing has it, or as its fetch does until then. */
@@ -559,6 +578,12 @@ export function usePwCodeConversation({
     ...(early ?? transcriptMessages(transcript)),
     /** Only the end of the conversation is drawn: the rest of its transcript is still arriving. */
     endOnly: early !== null,
+    /** The history before the messages held, read as the reader asks for it. */
+    earlier,
+    /** Every prompt typed into the conversation, oldest first, for the composer to recall. */
+    typed,
+    /** The highest image number the history before the messages held names. */
+    imageSeq: detail?.earlier?.imageSeq,
     sending,
     /** Hands each frame of the session's feed to the transcript and the subagent views. */
     onEvent,

@@ -7,11 +7,16 @@ import {
   appendTurnMessage,
   applyStreamEvent,
   dropMessage,
+  type HistoryPageMessages,
   initialTranscript,
+  joinHistoryPages,
   markQueued,
   pendingMessages,
+  prependHistory,
   queueOwnMessage,
+  reduceHistoryPage,
   resolveApprovalEverywhere,
+  settlesTurns,
   stoppedTurn,
   type CompactionNotice,
   type GoalNotice,
@@ -23,6 +28,7 @@ import {
   type TranscriptState,
   turnRunning,
 } from './transcript'
+import type { PwCodeHistoryPage, PwCodeSessionHistory } from './transcriptRead'
 import type {
   PwCodeImage,
   PwCodeImageRef,
@@ -276,12 +282,42 @@ export function canTakeBack(
   return handedBack > 0 || queued.some(m => canRemoveQueued(m.id))
 }
 
+/** Each page above `detail`'s history reduced as its messages, oldest first,
+ *  reusing those reduced before so their rows stay drawn. */
+function reducedPages(
+  pages: readonly PwCodeHistoryPage[],
+  end: PwCodeSessionDetail,
+  reduced: WeakMap<
+    PwCodeHistoryPage,
+    { settledLater: boolean; messages: HistoryPageMessages }
+  >,
+  reduce: (
+    page: PwCodeHistoryPage,
+    settledLater: boolean
+  ) => HistoryPageMessages
+): HistoryPageMessages[] {
+  let settledLater = settlesTurns(end.history ?? [])
+  const out: HistoryPageMessages[] = []
+  for (const page of pages.toReversed()) {
+    const known = reduced.get(page)
+    const messages =
+      known?.settledLater === settledLater
+        ? known.messages
+        : reduce(page, settledLater)
+    reduced.set(page, { settledLater, messages })
+    out.unshift(messages)
+    settledLater ||= settlesTurns(page.items)
+  }
+  return out
+}
+
 /** Holds the live transcript for one session. The host still owns the socket
  *  and the fetch: it feeds events to `onEvent` and posts through `send`. */
 export function usePwCodeTranscript({
   sessionId,
   subagent,
   detail,
+  history,
   send,
   steer,
   withdraw,
@@ -299,6 +335,9 @@ export function usePwCodeTranscript({
    *  are still the session's, and `detail`, `send` and `steer` are the subagent's. */
   subagent?: string | undefined
   detail: PwCodeSessionDetail | undefined
+  /** The session's history before `detail`'s, read a page at a time: each page
+   *  read is drawn above the transcript. */
+  history?: PwCodeSessionHistory | undefined
   send: (
     text: string,
     pastes?: MessagePaste[],
@@ -359,6 +398,8 @@ export function usePwCodeTranscript({
   dropShownHandedBack: () => void
   /** Where a reconnect resumes from: the last seq applied, read outside render. */
   cursor: () => number
+  /** The transcript as it stands now, read outside render. */
+  latest: () => TranscriptState | null
 } {
   const [transcript, setTranscript] = useState<TranscriptState | null>(null)
   // The socket handler reads the ref outside React's render.
@@ -420,6 +461,29 @@ export function usePwCodeTranscript({
   wordsRef.current = words
   const imageUrlRef = useRef(imageUrl)
   imageUrlRef.current = imageUrl
+  const detailRef = useRef(detail)
+  detailRef.current = detail
+  const reduced = useRef(
+    new WeakMap<
+      PwCodeHistoryPage,
+      { settledLater: boolean; messages: HistoryPageMessages }
+    >()
+  )
+  const reducePage = useCallback(
+    (page: PwCodeHistoryPage, settledLater: boolean) => ({
+      start: page.start,
+      ...reduceHistoryPage(page.items, {
+        historyStart: page.start,
+        settledLater,
+        goalNotice: goalNoticeRef.current,
+        compactionNotice: compactionNoticeRef.current,
+        recapNotice: recapNoticeRef.current,
+        words: wordsRef.current,
+        imageUrl: imageUrlRef.current,
+      }),
+    }),
+    []
+  )
 
   useEffect(() => {
     if (!detail) {
@@ -436,12 +500,23 @@ export function usePwCodeTranscript({
     if (subagent) {
       forgetPlaced(unechoed.current, detail)
     }
+    const above =
+      history &&
+      joinHistoryPages(
+        reducedPages(
+          history.pagesAbove(detail),
+          detail,
+          reduced.current,
+          reducePage
+        )
+      )
     let next = initialTranscript(detail, {
       goalNotice: goalNoticeRef.current,
       compactionNotice: compactionNoticeRef.current,
       recapNotice: recapNoticeRef.current,
       words: wordsRef.current,
       imageUrl: imageUrlRef.current,
+      above,
     })
     // No echo in the replay places a message sent to a subagent, so it goes in ahead of its turn's frames.
     if (subagent) {
@@ -485,7 +560,7 @@ export function usePwCodeTranscript({
     next = cursor === next.cursor ? next : { ...next, cursor }
     transcriptRef.current = next
     setTranscript(next)
-  }, [detail, subagent])
+  }, [detail, subagent, history, reducePage])
 
   const apply = useCallback(
     (change: (state: TranscriptState) => TranscriptState) => {
@@ -499,6 +574,30 @@ export function usePwCodeTranscript({
     },
     []
   )
+
+  // A page goes in above the live transcript rather than seeding it anew,
+  // which would replay every frame since the read.
+  useEffect(() => {
+    if (!history) {
+      return
+    }
+    return history.subscribe(event => {
+      if (event.type === 'rewritten') {
+        onEffectRef.current({ type: 'refetch' })
+        return
+      }
+      const end = detailRef.current
+      const pages = end ? history.pagesAbove(end) : []
+      const at = pages.indexOf(event.page)
+      if (!end || at === -1) {
+        return
+      }
+      const page = reducedPages(pages, end, reduced.current, reducePage)[at]
+      if (page) {
+        apply(state => prependHistory(state, page))
+      }
+    })
+  }, [history, apply, reducePage])
 
   /** Gives back a message its turn left out of the conversation. The machine
    *  still shows one its turn failed on where it was sent, as the terminal
@@ -901,6 +1000,7 @@ export function usePwCodeTranscript({
   }, [withdrawMessage, publishHandedBack])
 
   const cursor = useCallback(() => transcriptRef.current?.cursor ?? 0, [])
+  const latest = useCallback(() => transcriptRef.current, [])
 
   return {
     transcript,
@@ -917,5 +1017,6 @@ export function usePwCodeTranscript({
     handedBackShown: handedBack.shown,
     dropShownHandedBack,
     cursor,
+    latest,
   }
 }

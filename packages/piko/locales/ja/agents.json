@@ -231,6 +231,7 @@
     "transcriptLabel": "セッションのトランスクリプト",
     "transcriptNoun": "トランスクリプト",
     "retry": "再試行",
+    "earlierFailed": "以前のメッセージを読み込めませんでした",
     "composerPlaceholder": "このセッションにメッセージを送信",
     "composerLabel": "このセッションにメッセージ",
     "composerAwaiting": "続行するには承認リクエストに回答してください",

@@ -231,6 +231,7 @@
     "transcriptLabel": "会话记录",
     "transcriptNoun": "记录",
     "retry": "重试",
+    "earlierFailed": "无法加载更早的消息",
     "composerPlaceholder": "向此会话发送消息",
     "composerLabel": "向此会话发消息",
     "composerAwaiting": "回复审批请求以继续",

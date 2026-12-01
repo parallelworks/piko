@@ -189,6 +189,7 @@ export function useComposerImages<F extends PwCodeImageFile>({
   machine,
   sessionId,
   messages,
+  after,
   numbering,
   onError,
   describeError,
@@ -201,6 +202,9 @@ export function useComposerImages<F extends PwCodeImageFile>({
   sessionId?: string | undefined
   /** The live transcript: the fetched history misses what the terminal sent since. */
   messages: readonly { content?: string | null | undefined }[] | undefined
+  /** The highest number the history before `messages` gives an image, for a
+   *  transcript read from its end. */
+  after?: number | undefined
   /** The last number given, shared by every composer on one session: each
    *  image is saved as its number, so two composers giving the same one would
    *  overwrite an image the other has yet to send. */
@@ -245,6 +249,12 @@ export function useComposerImages<F extends PwCodeImageFile>({
   host.current = { api, describeError, encode, preview, release }
   const ownSeq = useRef(0)
   const lastSeq = numbering ?? ownSeq
+  // Shared, so the other composers on the session number past it too.
+  useEffect(() => {
+    if (after !== undefined && lastSeq.current < after) {
+      lastSeq.current = after
+    }
+  }, [after, lastSeq])
   const uploads = useRef(new Map<string, Promise<PwCodeSavedImage | null>>())
   const staged = useRef(
     new Map<string, { file: F; seq: number; mime: PwCodeImageType }>()

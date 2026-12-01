@@ -402,7 +402,7 @@ describe('useSessionDetail', () => {
     ).toEqual([
       [
         '/api/code/machines/m1/sessions/s1/transcript',
-        { previews: 'refs', tail: '200' },
+        { previews: 'refs', tail: '200', older: 'omit' },
       ],
     ])
   })

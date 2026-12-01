@@ -157,7 +157,8 @@
     "shellHint": "按 Enter 在会话所在的机器上运行，输出会添加到对话中"
   },
   "thread": {
-    "jumpToPrompt": "跳到消息：{text}"
+    "jumpToPrompt": "跳到消息：{text}",
+    "loadingEarlier": "正在加载更早的消息"
   },
   "find": {
     "label": "在对话中查找",

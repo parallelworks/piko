@@ -403,6 +403,12 @@ export function sessionsApi(
     )
   }
 
+  /** A session's history before the end its transcript was read with, a page
+   *  at a time; read whole, it holds nothing more. */
+  function sessionHistory(machine: string, id: string) {
+    return transcripts.history(machine, id)
+  }
+
   /** `fresh` once this visit has fetched the session: a copy cached by an earlier
    *  visit trails the feed, and resuming from it replays everything since. It is
    *  not revalidated after that, which would reseed the live transcript mid-turn.
@@ -1133,6 +1139,7 @@ export function sessionsApi(
     useSessions,
     useWaitingSessionCount,
     useSessionDetail,
+    sessionHistory,
     usePullRequests,
     useSessionPullRequestStates,
     useMachine,

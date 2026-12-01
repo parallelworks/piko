@@ -60,14 +60,19 @@ export function promptHistory(
   username: string,
   conversation?: {
     id: string
-    messages: readonly ChatMessage[] | undefined
+    messages?: readonly ChatMessage[] | undefined
+    /** What was typed, oldest first, in place of what `messages` hold: a
+     *  conversation read from its end has more before them. */
+    typed?: readonly string[] | undefined
   }
 ): PwCodeComposerHistory {
   return {
     name: conversation
       ? `agents:${username}:${conversation.id}`
       : `agents:${username}`,
-    seed: conversation?.messages && typedPrompts(conversation.messages),
+    seed:
+      conversation?.typed ??
+      (conversation?.messages && typedPrompts(conversation.messages)),
     skip: text => /^\/auth(\s|$)/.test(text),
   }
 }

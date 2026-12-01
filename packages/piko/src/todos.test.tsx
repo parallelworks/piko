@@ -6,7 +6,7 @@ import { IntlProvider } from 'use-intl'
 import { describe, expect, it } from 'vitest'
 import agents from '../locales/en/agents.json'
 import agentTranscript from '../locales/en/agentTranscript.json'
-import { todoLabel, todoWindow, useTodoPanel } from './todos'
+import { todoLabel, todosFromHistory, todoWindow, useTodoPanel } from './todos'
 
 const todos = (statuses: TodoItem['status'][]): TodoItem[] =>
   statuses.map((status, i) => ({ content: `task ${i}`, status }))
@@ -52,6 +52,33 @@ describe('todoWindow', () => {
       hiddenDone: 0,
       hiddenOther: 2,
     })
+  })
+})
+
+describe('todosFromHistory', () => {
+  const write = (content: string, status = 'pending') => ({
+    kind: 'tool_call' as const,
+    toolName: 'TodoWrite',
+    toolArgs: JSON.stringify({ todos: [{ content, status }] }),
+  })
+
+  // The end of a long session can hold no task list of its own: the one pinned came before it.
+  it('pins the list from before the end of a history when the end writes none', () => {
+    expect(
+      todosFromHistory(
+        [{ kind: 'assistant', text: 'still going' }],
+        write('Map routes').toolArgs
+      )
+    ).toEqual([{ content: 'Map routes', status: 'pending' }])
+  })
+
+  it('pins the end’s own list over the one before it', () => {
+    expect(
+      todosFromHistory([write('Ship it')], write('Map routes').toolArgs)
+    ).toEqual([{ content: 'Ship it', status: 'pending' }])
+    expect(
+      todosFromHistory([write('Ship it', 'completed')], write('Map').toolArgs)
+    ).toEqual([])
   })
 })
 

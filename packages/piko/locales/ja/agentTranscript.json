@@ -157,7 +157,8 @@
     "shellHint": "Enter でセッションのマシン上で実行し、出力を会話に追加します"
   },
   "thread": {
-    "jumpToPrompt": "メッセージへ移動: {text}"
+    "jumpToPrompt": "メッセージへ移動: {text}",
+    "loadingEarlier": "以前のメッセージを読み込み中"
   },
   "find": {
     "label": "会話内を検索",

@@ -231,6 +231,7 @@
     "transcriptLabel": "세션 기록",
     "transcriptNoun": "기록",
     "retry": "다시 시도",
+    "earlierFailed": "이전 메시지를 불러오지 못했습니다",
     "composerPlaceholder": "이 세션에 메시지 보내기",
     "composerLabel": "이 세션에 메시지",
     "composerAwaiting": "계속하려면 승인 요청에 응답하세요",

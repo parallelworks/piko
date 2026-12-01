@@ -211,6 +211,232 @@ describe('a transcript read tail first', () => {
   })
 })
 
+const at = (n: number) => ({ kind: 'assistant', text: `item ${n}` })
+const items = (from: number, to: number) =>
+  Array.from({ length: to - from }, (_, i) => at(from + i))
+
+/** A machine that reads a session of `length` items from its end, its pages and
+ *  its search, recording every request; `rewritten` makes it refuse the names
+ *  it gave before. */
+function pagedMachine(length = 1000) {
+  const requests: { path: string; query: Record<string, string> }[] = []
+  const state = {
+    length,
+    rewritten: false,
+    tailFrom: (since: number | undefined) =>
+      since !== undefined && since >= state.length - 600
+        ? since
+        : state.length - 200,
+    search: { matches: [] as number[], truncated: false },
+  }
+  const prefix = (n: number) => `${state.rewritten ? 'R' : 'P'}${n}`
+  const client = createClient<PwCodePaths>({
+    baseUrl: 'https://pw.test',
+    fetch: async (request: Request) => {
+      const url = new URL(request.url)
+      const query = Object.fromEntries(url.searchParams)
+      requests.push({ path: url.pathname, query })
+      if (url.pathname.endsWith('/transcript')) {
+        const since =
+          query['since'] === undefined ? undefined : Number(query['since'])
+        const s = state.tailFrom(since)
+        return json({
+          tail: {
+            ...session,
+            history: items(s, state.length),
+            historyStart: s,
+            historyPrefix: prefix(s),
+            earlier: { prompt: 'the prompt', imageSeq: 3 },
+          },
+          older: [],
+        })
+      }
+      if (url.pathname.endsWith('/history')) {
+        const before = Number(query['before'])
+        if (query['prefix'] !== prefix(before)) {
+          return json({ code: 'agents_history_changed' }, 409)
+        }
+        const start = Math.max(0, before - 400)
+        return json({
+          items: items(start, before),
+          start,
+          prefix: prefix(start),
+        })
+      }
+      if (url.pathname.endsWith('/search')) {
+        const before = Number(query['before'])
+        if (query['prefix'] !== prefix(before)) {
+          return json({ code: 'agents_history_changed' }, 409)
+        }
+        return json(state.search)
+      }
+      return json({ code: 'not_found' }, 404)
+    },
+  })
+  const asked = (route: string) =>
+    requests.filter(r => r.path.endsWith(route)).map(r => r.query)
+  return { client, state, requests, asked }
+}
+
+describe('a transcript read from a machine that reads history a page at a time', () => {
+  const read = (reads: ReturnType<typeof createTranscriptReads>) =>
+    reads.read('m1', 's1', 'k', undefined)
+
+  it('is only the end of the session, with where it starts and what came before it', async () => {
+    const machine = pagedMachine()
+    const reads = createTranscriptReads(machine.client, false)
+    const end = await read(reads)
+    expect(end.history).toHaveLength(200)
+    expect(end).toMatchObject({
+      historyStart: 800,
+      historyPrefix: 'P800',
+      earlier: { prompt: 'the prompt', imageSeq: 3 },
+    })
+    expect(machine.asked('/transcript')).toEqual([
+      { tail: '200', older: 'omit' },
+    ])
+    expect(reads.history('m1', 's1').start()).toBe(800)
+  })
+
+  it('reads the pages before it in turn, each once, and tells who listens', async () => {
+    const machine = pagedMachine()
+    const reads = createTranscriptReads(machine.client, true)
+    await read(reads)
+    const history = reads.history('m1', 's1')
+    const told = vi.fn()
+    history.subscribe(told)
+    const [first, again] = await Promise.all([
+      history.loadPage(),
+      history.loadPage(),
+    ])
+    expect(again).toBe(first)
+    expect(first).toEqual({ start: 400, items: items(400, 800) })
+    expect(told).toHaveBeenCalledExactlyOnceWith({ type: 'page', page: first })
+    await history.loadPage()
+    expect(history.start()).toBe(0)
+    expect(await history.loadPage()).toBeNull()
+    expect(machine.asked('/history')).toEqual([
+      { before: '800', prefix: 'P800', previews: 'refs' },
+      { before: '400', prefix: 'P400', previews: 'refs' },
+    ])
+  })
+
+  // Another read of the end keeps every row drawn above it, as long as it meets them.
+  it('is read again from where the end it holds starts, keeping the pages above it', async () => {
+    const machine = pagedMachine()
+    const reads = createTranscriptReads(machine.client, false)
+    const end = await read(reads)
+    const history = reads.history('m1', 's1')
+    const page = await history.loadPage()
+    machine.state.length = 1100
+    const again = await read(reads)
+    expect(machine.asked('/transcript').at(-1)).toMatchObject({ since: '800' })
+    expect(again.historyStart).toBe(800)
+    expect(again.history).toHaveLength(300)
+    expect(history.pagesAbove(again)).toEqual([page])
+    expect(history.pagesAbove(end)).toEqual([page])
+    expect(history.start()).toBe(400)
+  })
+
+  it('lets go of the pages once the end is read from somewhere else, or its history was rewritten', async () => {
+    const machine = pagedMachine()
+    const reads = createTranscriptReads(machine.client, false)
+    await read(reads)
+    const history = reads.history('m1', 's1')
+    await history.loadPage()
+    machine.state.length = 2000
+    const moved = await read(reads)
+    expect(moved.historyStart).toBe(1800)
+    expect(history.pagesAbove(moved)).toEqual([])
+    expect(history.start()).toBe(1800)
+
+    await history.loadPage()
+    machine.state.rewritten = true
+    const rewritten = await read(reads)
+    expect(rewritten.historyStart).toBe(1800)
+    expect(history.pagesAbove(rewritten)).toEqual([])
+    expect(history.start()).toBe(1800)
+  })
+
+  it('reads the end anew once a page says what it held was rewritten', async () => {
+    const machine = pagedMachine()
+    const reads = createTranscriptReads(machine.client, false)
+    await read(reads)
+    const history = reads.history('m1', 's1')
+    const told = vi.fn()
+    history.subscribe(told)
+    machine.state.rewritten = true
+    expect(await history.loadPage()).toBeNull()
+    expect(told).toHaveBeenCalledExactlyOnceWith({ type: 'rewritten' })
+    expect(history.start()).toBeUndefined()
+    await read(reads)
+    expect(machine.asked('/transcript').at(-1)).not.toHaveProperty('since')
+  })
+
+  it('reads back to the newest earlier match, and says whether older ones may be left', async () => {
+    const machine = pagedMachine(2000)
+    const reads = createTranscriptReads(machine.client, false)
+    await read(reads)
+    const history = reads.history('m1', 's1')
+    const signal = new AbortController().signal
+
+    machine.state.search = { matches: [10, 1100, 1500, 1900], truncated: false }
+    expect(await history.findEarlier('snapshot', signal)).toBe(true)
+    expect(history.start()).toBe(1400)
+    // Asked again, as Previous past the earliest match does: no new search.
+    expect(await history.findEarlier('snapshot', signal)).toBe(true)
+    expect(history.start()).toBe(1000)
+    expect(await history.findEarlier('snapshot', signal)).toBe(false)
+    expect(history.start()).toBe(0)
+    expect(machine.asked('/search')).toEqual([
+      { q: 'snapshot', before: '1800', prefix: 'P1800' },
+    ])
+
+    machine.state.search = { matches: [1900], truncated: false }
+    expect(await history.findEarlier('nowhere', signal)).toBe(false)
+  })
+
+  it('takes a search that left older matches out to mean more may match, and reads on', async () => {
+    const machine = pagedMachine(2000)
+    const reads = createTranscriptReads(machine.client, false)
+    await read(reads)
+    const history = reads.history('m1', 's1')
+    const signal = new AbortController().signal
+    machine.state.search = { matches: [1850, 1900], truncated: true }
+    expect(await history.findEarlier('snapshot', signal)).toBe(true)
+    expect(history.start()).toBe(1400)
+    machine.state.search = { matches: [1300, 1900], truncated: true }
+    expect(await history.findEarlier('other', signal)).toBe(true)
+    expect(history.start()).toBe(1000)
+  })
+
+  it('stops reading back once find no longer asks', async () => {
+    const machine = pagedMachine(2000)
+    const reads = createTranscriptReads(machine.client, false)
+    await read(reads)
+    const history = reads.history('m1', 's1')
+    machine.state.search = { matches: [10], truncated: false }
+    const asking = new AbortController()
+    asking.abort()
+    await expect(
+      history.findEarlier('snapshot', asking.signal)
+    ).rejects.toThrow()
+    expect(machine.asked('/history')).toEqual([])
+  })
+
+  it('holds nothing to page for a session a machine sends whole', async () => {
+    const { client } = platform(() => json({ tail, older }))
+    const reads = createTranscriptReads(client, false)
+    expect(await reads.read('m1', 's1', 'k', undefined)).toEqual(whole)
+    const history = reads.history('m1', 's1')
+    expect(history.start()).toBeUndefined()
+    expect(await history.loadPage()).toBeNull()
+    expect(await history.findEarlier('x', new AbortController().signal)).toBe(
+      false
+    )
+  })
+})
+
 describe('a host that does not say its fetch streams', () => {
   it('reads the session whole, from the route it always has, and shows no end early', async () => {
     const { client, paths } = platform(() => json(whole))

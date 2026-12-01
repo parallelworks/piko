@@ -231,6 +231,7 @@
     "transcriptLabel": "Session transcript",
     "transcriptNoun": "transcript",
     "retry": "Try again",
+    "earlierFailed": "Couldn't load earlier messages",
     "composerPlaceholder": "Send a message to this session",
     "composerLabel": "Message this session",
     "composerAwaiting": "Answer the approval request to keep going",

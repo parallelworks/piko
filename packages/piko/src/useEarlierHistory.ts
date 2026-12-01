@@ -1,0 +1,130 @@
+import type { ChatMessage } from '@parallelworks/ui/ai/headless'
+import { useCallback, useMemo, useState } from 'react'
+import type { TranscriptState } from './transcript'
+import type { PwCodeSessionHistory } from './transcriptRead'
+import type { PwCodeSessionDetail } from './types'
+import { useMounted } from './useMounted'
+
+/** Whether the reply `id` is in starts before the first message held. */
+function replyCut(messages: readonly ChatMessage[], id: string): boolean {
+  let at = messages.findIndex(m => m.id === id)
+  if (at === -1) {
+    return false
+  }
+  while (at > 0 && messages[at]?.continues) {
+    at--
+  }
+  return at === 0 && !!messages[0]?.continues
+}
+
+/** The history of a conversation read from its end, before what it holds: a
+ *  view asks for it a page at a time as the reader scrolls up, finds or copies. */
+export interface PwCodeEarlierHistory {
+  /** Asks for the page above the first message held; unset once that is the
+   *  conversation's first, or for a conversation read whole. */
+  onReachStart: (() => void) | undefined
+  /** A page asked for is on its way. */
+  loadingStart: boolean
+  /** Why the last page asked for could not be read, until it is asked for again. */
+  failed: unknown
+  retry: () => void
+  /** The prompt the turn the first message held is in answers, when that
+   *  prompt is not held. */
+  earlierPrompt: string | undefined
+  /** Reads back to the start of the reply the message is in and resolves to
+   *  the messages then held. */
+  loadReplyStart: ((messageId: string) => Promise<ChatMessage[]>) | undefined
+  /** Reads back to the newest message before those held that matches the
+   *  query, resolving to whether earlier ones may match still. */
+  findEarlier:
+    | ((query: string, signal: AbortSignal) => Promise<boolean>)
+    | undefined
+}
+
+export function useEarlierHistory({
+  history,
+  transcript,
+  latest,
+  detail,
+}: {
+  history: PwCodeSessionHistory
+  transcript: TranscriptState | null
+  /** The transcript as it stands now, read outside render. */
+  latest: () => TranscriptState | null
+  detail: PwCodeSessionDetail | undefined
+}): PwCodeEarlierHistory {
+  const start = transcript?.start
+  const paged = start !== undefined && start > 0
+  const [reading, setReading] = useState(0)
+  const [failed, setFailed] = useState<unknown>(null)
+  const mounted = useMounted()
+
+  const read = useCallback(async () => {
+    setReading(n => n + 1)
+    try {
+      return await history.loadPage()
+    } finally {
+      if (mounted.current) {
+        setReading(n => n - 1)
+      }
+    }
+  }, [history, mounted])
+
+  // The view asks again only once its first message changes, so a page that
+  // draws nothing is followed by the one above it.
+  const loadEarlier = useCallback(() => {
+    setFailed(null)
+    const first = () => latest()?.messages[0]?.id
+    const until = async () => {
+      const was = first()
+      while ((await read()) && first() === was) {
+        // Read on.
+      }
+    }
+    until().catch(error => {
+      if (mounted.current) {
+        setFailed(error)
+      }
+    })
+  }, [read, latest, mounted])
+
+  const loadReplyStart = useCallback(
+    async (id: string) => {
+      for (;;) {
+        const now = latest()
+        const messages = now?.messages ?? []
+        if (!(now?.start ?? 0) || !replyCut(messages, id)) {
+          return messages
+        }
+        if (!(await read())) {
+          return latest()?.messages ?? []
+        }
+      }
+    },
+    [latest, read]
+  )
+
+  const earlierPrompt = useMemo(() => {
+    const prompt = detail?.earlier?.prompt
+    if (!prompt || !detail || start === 0) {
+      return undefined
+    }
+    // A page that holds a turn's prompt or its end leaves which turn comes before it unknown.
+    const crossed = history
+      .pagesAbove(detail)
+      .some(page =>
+        page.items.some(i => i.kind === 'user' || i.kind === 'turn_end')
+      )
+    return crossed ? undefined : prompt
+  }, [detail, history, start])
+
+  return {
+    onReachStart: paged ? loadEarlier : undefined,
+    loadingStart: reading > 0,
+    failed,
+    retry: loadEarlier,
+    earlierPrompt,
+    loadReplyStart: paged ? loadReplyStart : undefined,
+    findEarlier: paged ? history.findEarlier : undefined,
+  }
+}

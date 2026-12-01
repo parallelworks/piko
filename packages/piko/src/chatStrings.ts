@@ -128,6 +128,7 @@ function chatStrings(
     },
     thread: {
       jumpToPrompt: (text: string) => t('thread.jumpToPrompt', { text }),
+      loadingEarlier: t('thread.loadingEarlier'),
     },
     find: {
       label: t('find.label'),

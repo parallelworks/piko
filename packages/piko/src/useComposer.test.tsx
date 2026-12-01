@@ -79,6 +79,18 @@ describe('promptHistory', () => {
     ])
   })
 
+  // A session read from its end holds only the end's messages; what was typed before comes with it.
+  it('seeds a conversation read from its end with every prompt typed into it', () => {
+    const messages = historyToMessages([item('user', { text: 'latest' })])
+    expect(
+      promptHistory('carol', {
+        id: 's1',
+        messages,
+        typed: ['first', 'second', 'latest'],
+      }).seed
+    ).toEqual(['first', 'second', 'latest'])
+  })
+
   it.each([
     ['/auth', true],
     ['/auth sk-secret', true],

@@ -19,6 +19,104 @@ export interface Reply {
 
 const TRANSCRIPT =
   /^(\/api\/code\/machines\/[^/]+\/sessions\/[^/]+)\/transcript$/
+const PAGED =
+  /^(\/api\/code\/machines\/[^/]+\/sessions\/[^/]+)\/(history|search)$/
+
+/** How a machine that reads history a page at a time answers: about `tail`
+ *  items at the end, `page` at a time before them. Bump `epoch` to rewrite the
+ *  history, which changes the name of every part of it. */
+export interface PagedHistory {
+  tail: number
+  page: number
+  epoch?: number
+}
+
+type Item = { kind: string; text?: string }
+
+// Where a page may start: every call before it has its result.
+function cleanStart(history: Item[], at: number): boolean {
+  if (at === 0) {
+    return true
+  }
+  if (at >= history.length || history[at]?.kind === 'tool_result') {
+    return false
+  }
+  let open = 0
+  for (const item of history.slice(0, at)) {
+    if (item.kind === 'tool_call') {
+      open++
+    } else if (item.kind === 'tool_result') {
+      open = Math.max(open - 1, 0)
+    }
+  }
+  return open === 0
+}
+
+function startFrom(history: Item[], from: number): number {
+  let at = Math.max(0, from)
+  while (at > 0 && !cleanStart(history, at)) {
+    at--
+  }
+  return at
+}
+
+function pagedAnswer(
+  paged: PagedHistory,
+  route: string,
+  session: { history?: Item[] | null },
+  query: Record<string, string>
+): { status: number; body: unknown } {
+  const history = session.history ?? []
+  const prefix = (n: number) => `e${paged.epoch ?? 0}:${n}`
+  const tailStart = startFrom(history, history.length - paged.tail)
+  if (route === 'transcript') {
+    const since = query['since'] === undefined ? -1 : Number(query['since'])
+    const s =
+      since >= 0 &&
+      since <= tailStart &&
+      since >= tailStart - 2 * paged.tail &&
+      cleanStart(history, since)
+        ? since
+        : tailStart
+    return {
+      status: 200,
+      body: {
+        tail: {
+          ...session,
+          history: history.slice(s),
+          ...(s > 0 ? { historyStart: s } : {}),
+          historyPrefix: prefix(s),
+        },
+        older: [],
+      },
+    }
+  }
+  const before = Number(query['before'])
+  if (before > history.length || query['prefix'] !== prefix(before)) {
+    return { status: 409, body: { code: 'agents_history_changed' } }
+  }
+  if (route === 'history') {
+    const start = startFrom(history, before - paged.page)
+    return {
+      status: 200,
+      body: {
+        items: history.slice(start, before),
+        start,
+        prefix: prefix(start),
+      },
+    }
+  }
+  const q = (query['q'] ?? '').toLowerCase()
+  return {
+    status: 200,
+    body: {
+      matches: history.flatMap((item, at) =>
+        item.text?.toLowerCase().includes(q) ? [at] : []
+      ),
+      truncated: false,
+    },
+  }
+}
 
 // As the platform answers a transcript read: the session, its history in two
 // parts with about the last `items` of it in the tail.
@@ -42,7 +140,10 @@ function tailFirst(session: unknown, items: number): unknown {
  *  session's transcript read tail first is answered from what `answer` replies
  *  for the session itself, as the platform splits the same transcript. */
 export function fakeApi(
-  answer: (call: Call) => Reply | Promise<Reply> = () => ({})
+  answer: (call: Call) => Reply | Promise<Reply> = () => ({}),
+  /** Set, a session's transcript asked for with older=omit is answered from
+   *  its end, and its pages and search are answered, as such a machine does. */
+  paged?: PagedHistory
 ) {
   const calls: Call[] = []
   const state = { answer }
@@ -57,6 +158,29 @@ export function fakeApi(
       signal: request.signal,
     }
     calls.push(call)
+    const headers = { 'Content-Type': 'application/json' }
+    const [, pagedSession, pagedRoute] = PAGED.exec(call.path) ?? []
+    const endOnly =
+      call.query['older'] === 'omit'
+        ? TRANSCRIPT.exec(call.path)?.[1]
+        : undefined
+    if (paged && (pagedSession || endOnly)) {
+      const path = pagedSession ?? endOnly ?? ''
+      const reply = await state.answer({ ...call, path })
+      if ((reply.status ?? 200) !== 200) {
+        return new Response(JSON.stringify(reply.body), {
+          status: reply.status ?? 200,
+          headers,
+        })
+      }
+      const { status, body } = pagedAnswer(
+        paged,
+        pagedRoute ?? 'transcript',
+        reply.body as { history?: Item[] | null },
+        call.query
+      )
+      return new Response(JSON.stringify(body), { status, headers })
+    }
     const session = TRANSCRIPT.exec(call.path)?.[1]
     const reply = await state.answer(
       session ? { ...call, path: session } : call
@@ -66,7 +190,6 @@ export function fakeApi(
       session && status === 200
         ? tailFirst(reply.body, Number(call.query['tail']))
         : reply.body
-    const headers = { 'Content-Type': 'application/json' }
     if (session && reply.rest && status === 200) {
       const text = JSON.stringify(body)
       const cut = text.indexOf(',"older":[') + 12

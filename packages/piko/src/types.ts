@@ -268,6 +268,17 @@ export interface PwCodeSessionDetail {
   history?: PwCodeHistoryItem[] | null
   /** Where history begins in the session's whole history, when it is only the end of it. */
   historyStart?: number
+  /** The name of the history before historyStart, for reading the pages before it. */
+  historyPrefix?: string
+  /** What the history before historyStart holds that a reader of the end shows. */
+  earlier?:
+    | {
+        todoArgs?: string
+        prompt?: string
+        prompts?: string[] | null
+        imageSeq?: number
+      }
+    | undefined
   approvals?: PwCodeApprovalRequest[] | null
   lastSeq?: number
   /** The turn in flight as of lastSeq, cleared with that turn's last frame. */

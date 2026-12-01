@@ -498,16 +498,21 @@ export {
   type CompactionNotice,
   dropMessage,
   type GoalNotice,
+  type HistoryPageMessages,
   historyToMessages,
   type ImageUrl,
   initialTranscript,
+  joinHistoryPages,
   liveSessionStatus,
   pendingApprovals,
   pendingMessages,
+  prependHistory,
   type RecapNotice,
+  reduceHistoryPage,
   resolveApprovalEverywhere,
   reviewingCount,
   resumeCursor,
+  settlesTurns,
   type SkillActivation,
   type StreamEffect,
   subagentFrame,
@@ -517,6 +522,15 @@ export {
   turnRunning,
   type TurnVerb,
 } from './transcript'
+export type {
+  PwCodeHistoryEvent,
+  PwCodeHistoryPage,
+  PwCodeSessionHistory,
+} from './transcriptRead'
+export {
+  type PwCodeEarlierHistory,
+  useEarlierHistory,
+} from './useEarlierHistory'
 export {
   type PwCodeTodoPanel,
   type PwCodeTodoRow,

@@ -157,7 +157,8 @@
     "shellHint": "Enter runs it on the session's machine, and its output is added to the conversation"
   },
   "thread": {
-    "jumpToPrompt": "Go to message: {text}"
+    "jumpToPrompt": "Go to message: {text}",
+    "loadingEarlier": "Loading earlier messages"
   },
   "find": {
     "label": "Find in conversation",

@@ -15,7 +15,7 @@ import {
 } from '../src/useComposerImages'
 import { usePwCodeConversation } from '../src/useConversation'
 import { usePwCodeSubagent } from '../src/useSubagent'
-import { type Call, fakeApi, type Reply } from './fakeApi'
+import { type Call, fakeApi, type PagedHistory, type Reply } from './fakeApi'
 import {
   FakeSocket,
   feedSockets,
@@ -97,7 +97,13 @@ type Route = Reply | ((call: Call) => Reply | Promise<Reply>)
 
 /** A real API client answering each `METHOD /path` from `routes`, and the
  *  listing, session and palette reads from what the test set. */
-export function hostApi(options: { transcriptEndFirst?: boolean } = {}) {
+export function hostApi({
+  paged,
+  ...options
+}: {
+  transcriptEndFirst?: boolean
+  paged?: PagedHistory
+} = {}) {
   const state = {
     machine: machine(),
     /** Listed beside the session's machine. */
@@ -137,7 +143,7 @@ export function hostApi(options: { transcriptEndFirst?: boolean } = {}) {
       default:
         return { body: {} }
     }
-  })
+  }, paged)
   const api = createPwCodeApi(fake.client, {
     openSocket: openFakeSocket,
     hidden: () => true,
@@ -216,6 +222,7 @@ function useHostSession(
     machine: 'm1',
     sessionId: 's1',
     messages: conversation.transcript?.messages,
+    after: conversation.imageSeq,
     numbering,
     onError: conversation.warn,
     describeError,

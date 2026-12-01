@@ -3,6 +3,8 @@ import { PREVIEWS_BY_REF } from './images'
 
 type SessionDetail = Schemas['AgentSessionDetail']
 type Transcript = Schemas['AgentTranscript']
+type HistoryItem = Schemas['HistoryItem']
+type HistorySearch = Schemas['AgentHistorySearch']
 
 /** About how many history items the end of a transcript holds. */
 const TAIL_ITEMS = 200
@@ -65,8 +67,55 @@ export async function readTailFirst(
   return text + decoder.decode()
 }
 
+/** A page of a session's history, read before what was held of it. */
+export interface PwCodeHistoryPage {
+  /** Where its items begin in the session's whole history. */
+  start: number
+  items: HistoryItem[]
+}
+
+/** What reading history before the end a session was read with told. A
+ *  rewrite of what was held, such as a rewind, leaves only its end to read anew. */
+export type PwCodeHistoryEvent =
+  | { type: 'page'; page: PwCodeHistoryPage }
+  | { type: 'rewritten' }
+
+/** The history read of a session from its end: where the end begins, and the
+ *  pages read above it this visit, which a later read of the end keeps while
+ *  it meets them. */
+interface Held {
+  tailStart: number
+  tailPrefix: string
+  /** Oldest first, the last ending where the end begins. */
+  pages: PwCodeHistoryPage[]
+  /** Where what is held begins, and the name of the history before it. */
+  start: number
+  prefix: string
+  searches: Map<string, Promise<HistorySearch>>
+  reading: Promise<PwCodeHistoryPage | null> | undefined
+}
+
+/** A session's history read a page at a time, before the end its transcript was read with. */
+export interface PwCodeSessionHistory {
+  /** The pages read above `detail`'s history, oldest first: none unless they meet it. */
+  pagesAbove: (
+    detail: Pick<SessionDetail, 'historyStart' | 'historyPrefix'>
+  ) => readonly PwCodeHistoryPage[]
+  /** Where what is held of the history begins; undefined for a session read whole. */
+  start: () => number | undefined
+  /** Reads the page before what is held. Resolves to it, or to null at the
+   *  history's start or once what was held was rewritten. One read runs at a time. */
+  loadPage: () => Promise<PwCodeHistoryPage | null>
+  /** Reads pages back to the newest item before what is held that matches
+   *  `query`, and resolves to whether earlier items may match still. */
+  findEarlier: (query: string, signal: AbortSignal) => Promise<boolean>
+  subscribe: (listener: (event: PwCodeHistoryEvent) => void) => () => void
+}
+
 /** Reads sessions' transcripts so the end of one can be shown while the rest
- *  of it arrives, which over a slow connection is most of the wait. */
+ *  of it arrives, which over a slow connection is most of the wait; from a
+ *  machine that reads history a page at a time, only the end is read, and the
+ *  rest a page at a time as the reader asks for it. */
 export function createTranscriptReads(
   client: PwCodeClient,
   previewsByRef: boolean
@@ -81,6 +130,42 @@ export function createTranscriptReads(
   const query: { previews?: typeof PREVIEWS_BY_REF } = previewsByRef
     ? { previews: PREVIEWS_BY_REF }
     : {}
+
+  const held = new Map<string, Held>()
+  const historyListeners = new Map<
+    string,
+    Set<(event: PwCodeHistoryEvent) => void>
+  >()
+  const sessionKey = (machine: string, id: string) => `${machine}/${id}`
+  const emit = (key: string, event: PwCodeHistoryEvent) => {
+    for (const listener of historyListeners.get(key) ?? []) {
+      listener(event)
+    }
+  }
+  const forget = (key: string, which: Held) => {
+    if (held.get(key) === which) {
+      held.delete(key)
+      emit(key, { type: 'rewritten' })
+    }
+  }
+
+  /** Holds the end a read answered with, keeping the pages above it when it starts where the end held did. */
+  const holdEnd = (key: string, tail: SessionDetail, prefix: string) => {
+    const tailStart = tail.historyStart ?? 0
+    const was = held.get(key)
+    if (was?.tailStart === tailStart && was.tailPrefix === prefix) {
+      return
+    }
+    held.set(key, {
+      tailStart,
+      tailPrefix: prefix,
+      pages: [],
+      start: tailStart,
+      prefix,
+      searches: new Map(),
+      reading: undefined,
+    })
+  }
 
   const readWhole = async (
     machine: string,
@@ -103,6 +188,84 @@ export function createTranscriptReads(
     return data
   }
 
+  const readPage = async (
+    machine: string,
+    id: string,
+    key: string,
+    from: Held
+  ): Promise<PwCodeHistoryPage | null> => {
+    const { data, error, response } = await client.GET(
+      '/api/code/machines/{machine}/sessions/{id}/history',
+      {
+        params: {
+          path: { machine, id },
+          query: { ...query, before: from.start, prefix: from.prefix },
+        },
+      }
+    )
+    if (error !== undefined) {
+      if (response.status === 409) {
+        forget(key, from)
+        return null
+      }
+      throw error
+    }
+    if (held.get(key) !== from || data.start >= from.start) {
+      return null
+    }
+    const page = { start: data.start, items: data.items ?? [] }
+    from.pages.unshift(page)
+    from.start = data.start
+    from.prefix = data.prefix
+    emit(key, { type: 'page', page })
+    return page
+  }
+
+  const search = async (
+    machine: string,
+    id: string,
+    key: string,
+    from: Held,
+    q: string,
+    signal: AbortSignal
+  ): Promise<HistorySearch | null> => {
+    let found = from.searches.get(q)
+    if (!found) {
+      found = (async () => {
+        const { data, error, response } = await client.GET(
+          '/api/code/machines/{machine}/sessions/{id}/search',
+          {
+            params: {
+              path: { machine, id },
+              query: { q, before: from.start, prefix: from.prefix },
+            },
+          }
+        )
+        if (error !== undefined) {
+          if (response.status === 409) {
+            forget(key, from)
+          }
+          throw error
+        }
+        return data
+      })()
+      from.searches.set(q, found)
+      found.catch(() => from.searches.delete(q))
+    }
+    try {
+      return await found
+    } catch (error) {
+      if (held.get(key) !== from) {
+        return null
+      }
+      throw error
+    } finally {
+      signal.throwIfAborted()
+    }
+  }
+
+  const histories = new Map<string, PwCodeSessionHistory>()
+
   return {
     /** The end of the transcript being read under `name`, until the read ends. */
     tail: (name: string) => tails.get(name),
@@ -112,7 +275,74 @@ export function createTranscriptReads(
         listeners.delete(listener)
       }
     },
-    /** The session, whole. `name` is what its end is kept under meanwhile. */
+    /** The session's history as read from its end. */
+    history(machine: string, id: string): PwCodeSessionHistory {
+      const key = sessionKey(machine, id)
+      const known = histories.get(key)
+      if (known) {
+        return known
+      }
+      const loadPage = () => {
+        const from = held.get(key)
+        if (!from || from.start === 0) {
+          return Promise.resolve(null)
+        }
+        from.reading ??= readPage(machine, id, key, from).finally(() => {
+          from.reading = undefined
+        })
+        return from.reading
+      }
+      const history: PwCodeSessionHistory = {
+        pagesAbove: detail => {
+          const from = held.get(key)
+          return from &&
+            detail.historyPrefix === from.tailPrefix &&
+            (detail.historyStart ?? 0) === from.tailStart
+            ? from.pages
+            : []
+        },
+        start: () => held.get(key)?.start,
+        loadPage,
+        async findEarlier(q, signal) {
+          const from = held.get(key)
+          if (!from || from.start === 0) {
+            return false
+          }
+          const found = await search(machine, id, key, from, q, signal)
+          if (!found) {
+            return false
+          }
+          const matches = found.matches ?? []
+          const before = (at: number) => matches.filter(m => m < at)
+          const newest = before(from.start).at(-1)
+          if (newest === undefined && found.truncated) {
+            // Those left out are older than every match held: the next page may hold them.
+            await loadPage()
+          }
+          while (newest !== undefined && from.start > newest) {
+            signal.throwIfAborted()
+            if (!(await loadPage()) || held.get(key) !== from) {
+              return false
+            }
+          }
+          return (
+            held.get(key) === from &&
+            from.start > 0 &&
+            (found.truncated || before(from.start).length > 0)
+          )
+        },
+        subscribe(listener) {
+          const set = historyListeners.get(key) ?? new Set()
+          historyListeners.set(key, set.add(listener))
+          return () => {
+            set.delete(listener)
+          }
+        },
+      }
+      histories.set(key, history)
+      return history
+    },
+    /** The session, whole or from its end. `name` is what its end is kept under meanwhile. */
     async read(
       machine: string,
       id: string,
@@ -120,12 +350,19 @@ export function createTranscriptReads(
       signal: AbortSignal | undefined
     ): Promise<SessionDetail> {
       const aborts = signal ? { signal } : {}
+      const key = sessionKey(machine, id)
+      const since = held.get(key)?.tailStart
       const { data, error, response } = await client.GET(
         '/api/code/machines/{machine}/sessions/{id}/transcript',
         {
           params: {
             path: { machine, id },
-            query: { ...query, tail: TAIL_ITEMS },
+            query: {
+              ...query,
+              tail: TAIL_ITEMS,
+              older: 'omit',
+              ...(since !== undefined ? { since } : {}),
+            },
           },
           parseAs: 'stream',
           ...aborts,
@@ -137,11 +374,13 @@ export function createTranscriptReads(
         if (response.status !== 404 && response.status !== 405) {
           throw error
         }
+        held.delete(key)
         return readWhole(machine, id, aborts)
       }
       if (!data) {
         // A fetch that hands over no body as it arrives: nothing can be drawn
         // early, and the answer it holds is not the session's shape.
+        held.delete(key)
         return readWhole(machine, id, aborts)
       }
       try {
@@ -150,6 +389,12 @@ export function createTranscriptReads(
           tell()
         })
         const { tail, older } = JSON.parse(text) as Transcript
+        if (tail.historyPrefix !== undefined && !older?.length) {
+          holdEnd(key, tail, tail.historyPrefix)
+          return tail
+        }
+        // A machine that predates reading history a page at a time sends it whole.
+        held.delete(key)
         const { historyStart: _, ...session } = tail
         return {
           ...session,

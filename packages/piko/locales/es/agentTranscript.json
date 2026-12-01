@@ -157,7 +157,8 @@
     "shellHint": "Enter lo ejecuta en la máquina de la sesión y su salida se añade a la conversación"
   },
   "thread": {
-    "jumpToPrompt": "Ir al mensaje: {text}"
+    "jumpToPrompt": "Ir al mensaje: {text}",
+    "loadingEarlier": "Cargando mensajes anteriores"
   },
   "find": {
     "label": "Buscar en la conversación",

@@ -56,9 +56,13 @@ export function pinnedTodos(argsJSON: string): TodoItem[] | null {
   return todos.some(t => t.status !== 'completed') ? todos : []
 }
 
-/** The list a conversation's history leaves pinned: its last TodoWrite's. */
-export function todosFromHistory(history: PwCodeHistoryItem[]): TodoItem[] {
-  let pinned: TodoItem[] = []
+/** The list a conversation's history leaves pinned: its last TodoWrite's, or
+ *  for the end of a history, `earlierArgs`, the last before it. */
+export function todosFromHistory(
+  history: PwCodeHistoryItem[],
+  earlierArgs?: string | undefined
+): TodoItem[] {
+  let pinned = (earlierArgs && pinnedTodos(earlierArgs)) || []
   for (const item of history) {
     if (item.kind === 'tool_call' && item.toolName === 'TodoWrite') {
       pinned = pinnedTodos(item.toolArgs ?? '') ?? pinned

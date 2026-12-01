@@ -231,6 +231,7 @@
     "transcriptLabel": "Transcripción de la sesión",
     "transcriptNoun": "transcripción",
     "retry": "Inténtalo de nuevo",
+    "earlierFailed": "No se pudieron cargar los mensajes anteriores",
     "composerPlaceholder": "Envía un mensaje a esta sesión",
     "composerLabel": "Enviar mensaje a esta sesión",
     "composerAwaiting": "Responde a la solicitud de aprobación para continuar",

@@ -99,6 +99,19 @@ export interface TranscriptState {
   // The task list pinned above the composer, as the terminal pins it in place
   // of drawing it in the transcript; empty once every task is done.
   todos?: TodoItem[]
+  // Where in the session's whole history the messages begin, when read from
+  // its end: pages before it are prepended as the reader scrolls up.
+  start?: number
+  // How many messages at the front came from those pages.
+  paged?: number
+}
+
+/** A part of a session's history reduced on its own, from `start`: its
+ *  messages, and whether a reply is still open where it ends. */
+export interface HistoryPageMessages {
+  start: number
+  messages: ChatMessage[]
+  open: boolean
 }
 
 export type StreamEffect =
@@ -356,28 +369,64 @@ export function toolDecision(d: PwCodeToolDecision): ToolDecision | null {
   }
 }
 
+interface HistoryReadOptions {
+  finalizeOpen?: boolean
+  historyStart?: number | undefined
+  /** Where pages of the history start after historyStart: a reply open there
+   *  closes, and the message after it continues it. */
+  boundaries?: readonly number[] | undefined
+  /** Whether a reply is open just before historyStart; unknown, it is taken to
+   *  be, so a reply the history starts partway through waits to be copied whole. */
+  openBefore?: boolean | undefined
+  /** A turn after this part of the history ended with no background agents
+   *  running, so none here still waits on them. */
+  settledLater?: boolean | undefined
+  goalNotice?: GoalNotice | undefined
+  compactionNotice?: CompactionNotice | undefined
+  recapNotice?: RecapNotice | undefined
+  words?: TranscriptWords | undefined
+  imageUrl?: ImageUrl | undefined
+}
+
+/** Whether a turn in `history` ended with no background agents running. */
+export function settlesTurns(history: readonly PwCodeHistoryItem[]): boolean {
+  return history.some(
+    item => item.kind === 'turn_end' && !item.turnEnd?.pendingAgents
+  )
+}
+
 /** Ids come from each item's position in the session's whole history, which
  *  `historyStart` says this part of it begins at: the end of a transcript drawn
  *  early and every read after it name a message alike, so React keeps its row. */
 export function historyToMessages(
   history: PwCodeHistoryItem[],
-  options: {
-    finalizeOpen?: boolean
-    historyStart?: number | undefined
-    goalNotice?: GoalNotice | undefined
-    compactionNotice?: CompactionNotice | undefined
-    recapNotice?: RecapNotice | undefined
-    words?: TranscriptWords | undefined
-    imageUrl?: ImageUrl | undefined
-  } = {}
+  options: HistoryReadOptions = {}
 ): ChatMessage[] {
+  return reduceHistory(history, options).messages
+}
+
+/** A page of history, as it is prepended to the messages after it. */
+export function reduceHistoryPage(
+  history: PwCodeHistoryItem[],
+  options: Omit<HistoryReadOptions, 'finalizeOpen' | 'boundaries'>
+): Omit<HistoryPageMessages, 'start'> {
+  return reduceHistory(history, options)
+}
+
+function reduceHistory(
+  history: PwCodeHistoryItem[],
+  options: HistoryReadOptions
+): Omit<HistoryPageMessages, 'start'> {
   const finalizeOpen = options.finalizeOpen ?? true
   const start = options.historyStart ?? 0
   const { words } = options
+  const boundaries = new Set(options.boundaries)
   // A turn left background agents running reads as waiting on them until a later turn ends with none.
-  const lastSettledTurnEnd = history.findLastIndex(
-    item => item.kind === 'turn_end' && !item.turnEnd?.pendingAgents
-  )
+  const lastSettledTurnEnd = options.settledLater
+    ? history.length
+    : history.findLastIndex(
+        item => item.kind === 'turn_end' && !item.turnEnd?.pendingAgents
+      )
   const messages: ChatMessage[] = []
   let current: ChatMessage | null = null
   // The open reply's parts are built in place: a long turn is one reply, and copying them for each part is quadratic in it.
@@ -385,7 +434,12 @@ export function historyToMessages(
   // Where the open reply's calls still running are, oldest first, and its subagent blocks and ask cards by id.
   const running: number[] = []
   const cards = new Map<string, number>()
+  // The next reply opened continues one a page start closed, until something else is drawn first.
+  let continuing = options.openBefore ?? start > 0
+  // Where the messages of the page being read begin: a skill's line never hangs under a message above it.
+  let pageStart = 0
   const flush = (finalize: boolean) => {
+    continuing = false
     if (current) {
       messages.push({
         ...current,
@@ -397,6 +451,10 @@ export function historyToMessages(
   const open = (index: number) => {
     if (!current) {
       current = assistantMessage([], `h-a-${index}`)
+      if (continuing) {
+        current.continues = true
+      }
+      continuing = false
       parts = []
       running.length = 0
       cards.clear()
@@ -463,6 +521,15 @@ export function historyToMessages(
 
   history.forEach((item, at) => {
     const index = start + at
+    if (at > 0 && boundaries.has(index)) {
+      // A reply a page start closes is continued after it; with none open, a
+      // page that drew nothing leaves the one above it to say.
+      if (current) {
+        flush(true)
+        continuing = true
+      }
+      pageStart = messages.length
+    }
     switch (item.kind) {
       case 'user': {
         flush(true)
@@ -591,7 +658,11 @@ export function historyToMessages(
       }
       case 'notice': {
         const text = item.text ?? ''
-        const answered = answeredSkillPrompt(messages.at(-1), text, words)
+        const answered = answeredSkillPrompt(
+          messages.length > pageStart ? messages.at(-1) : undefined,
+          text,
+          words
+        )
         if (answered) {
           messages[messages.length - 1] = answered
           return
@@ -667,8 +738,65 @@ export function historyToMessages(
     }
   })
   dropWaitingAsks()
+  const openAtEnd = current !== null || continuing
   flush(finalizeOpen)
-  return messages
+  return { messages, open: openAtEnd }
+}
+
+/** The message a page's start was taken to continue no longer does once the
+ *  page above it says no reply was open there. */
+function settleGuess(
+  first: ChatMessage | null | undefined,
+  open: boolean
+): ChatMessage | null | undefined {
+  if (!first?.continues || open) {
+    return first
+  }
+  const { continues: _, ...rest } = first
+  return rest
+}
+
+/** Pages of history, oldest first and each meeting the next, as one. */
+export function joinHistoryPages(
+  pages: readonly HistoryPageMessages[]
+): HistoryPageMessages | undefined {
+  let joined: HistoryPageMessages | undefined
+  for (const page of pages) {
+    if (!joined) {
+      joined = page
+      continue
+    }
+    const [first, ...rest] = page.messages
+    const settled = settleGuess(first, joined.open)
+    joined = {
+      start: joined.start,
+      messages: [...joined.messages, ...(settled ? [settled, ...rest] : [])],
+      open: page.messages.length > 0 ? page.open : page.open && joined.open,
+    }
+  }
+  return joined
+}
+
+/** The transcript with the page of history before its start drawn above it.
+ *  A page it already holds leaves it as it is. */
+export function prependHistory(
+  state: TranscriptState,
+  page: HistoryPageMessages
+): TranscriptState {
+  if (state.start === undefined || page.start >= state.start) {
+    return state
+  }
+  const [first, ...rest] = state.messages
+  const settled = settleGuess(first, page.open)
+  return {
+    ...state,
+    messages: settled ? [...page.messages, settled, ...rest] : page.messages,
+    streaming: first
+      ? state.streaming
+      : (settleGuess(state.streaming, page.open) ?? null),
+    start: page.start,
+    paged: (state.paged ?? 0) + page.messages.length,
+  }
 }
 
 type PendingCall =
@@ -740,16 +868,21 @@ export function initialTranscript(
     recapNotice?: RecapNotice | undefined
     words?: TranscriptWords | undefined
     imageUrl?: ImageUrl | undefined
+    /** Pages of history read before the detail's, ending where it starts. */
+    above?: HistoryPageMessages | undefined
   } = {}
 ): TranscriptState {
   // Only a turn the detail names is in flight: the status also reads running
   // between goal turns, and just after a done this snapshot already covers.
   const running = detail.status === 'awaiting_approval' || !!detail.turnId
-  const messages = historyToMessages(detail.history ?? [], {
-    ...options,
+  const { above, ...read } = options
+  const end = historyToMessages(detail.history ?? [], {
+    ...read,
     historyStart: detail.historyStart,
+    openBefore: above?.open,
     finalizeOpen: !running,
   })
+  const messages = above ? [...above.messages, ...end] : end
   let streaming: ChatMessage | null = null
   // A turn in flight keeps its history-seeded parts so open calls can complete.
   const last = messages[messages.length - 1]
@@ -789,7 +922,11 @@ export function initialTranscript(
         ? (detail.usageLimitResumeAt ?? null)
         : null,
     seededSeq: detail.lastSeq ?? 0,
-    todos: todosFromHistory(detail.history ?? []),
+    todos: todosFromHistory(detail.history ?? [], detail.earlier?.todoArgs),
+    ...(detail.historyStart !== undefined || above
+      ? { start: above?.start ?? detail.historyStart }
+      : {}),
+    ...(above ? { paged: above.messages.length } : {}),
   }
 }
 

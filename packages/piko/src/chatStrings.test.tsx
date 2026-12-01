@@ -48,6 +48,8 @@ describe('usePwCodeChatStrings', () => {
     expect(s.activity.tokens('1.2k', '300')).toBe('↑1.2k ↓300 tokens')
     expect(s.find.count(2, 1200)).toBe('2 of 1,200')
     expect(s.thread.jumpToPrompt('fix it')).toBe('Go to message: fix it')
+    expect(s.thread.loadingEarlier).toBe('Loading earlier messages')
+    expect(s.find.countCapped(3, 40)).toBe('3 of 40+')
     expect(s.messageMeta.copyLabel).toBe('message')
     expect(s.attachmentManager.imagePosition(2, 3)).toBe('2 of 3')
     expect(s.permissions.readOnly).toBe('Read only')
