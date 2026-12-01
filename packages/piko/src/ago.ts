@@ -2,6 +2,7 @@ import { useClock } from '@parallelworks/ui/headless'
 import { DateTime } from 'luxon'
 import { useCallback, useMemo } from 'react'
 import { usePwCodeTranslations } from './messages'
+import { isoMillis } from './session'
 
 /** "5m" since a time, counting days where a compact RelativeTime shows a date. */
 export function useCompactAgo() {
@@ -27,11 +28,7 @@ export function useCompactAgo() {
   )
   const compact = useCallback(
     (iso: string | undefined) =>
-      iso
-        ? compactMinutes(
-            Math.floor((now - DateTime.fromISO(iso).toMillis()) / 60_000)
-          )
-        : '',
+      iso ? compactMinutes(Math.floor((now - isoMillis(iso)) / 60_000)) : '',
     [now, compactMinutes]
   )
   return { now, compact, compactMinutes }

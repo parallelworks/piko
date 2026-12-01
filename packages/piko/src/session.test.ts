@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { DateTime } from 'luxon'
+import { describe, expect, it, vi } from 'vitest'
 import { machinesById, type PwCodeMachine } from './machine'
 import {
   isActiveSession,
@@ -79,6 +80,67 @@ describe('ordering and triage', () => {
       s({ id: 'new', updatedAt: '2026-09-02T00:00:00+02:00' }),
     ])
     expect(sorted.map(x => x.id)).toEqual(['new', 'old', 'bad'])
+  })
+
+  it('keeps the order it was given among sessions updated at the same moment', () => {
+    const sorted = newestFirst([
+      s({ id: 'first', updatedAt: '2026-09-01T00:00:00Z' }),
+      s({ id: 'newest', updatedAt: '2026-09-03T00:00:00Z' }),
+      s({ id: 'second', updatedAt: '2026-09-01T02:00:00+02:00' }),
+      s({ id: 'third', updatedAt: '2026-09-01T00:00:00.000Z' }),
+      s({ id: 'undated' }),
+      s({ id: 'unreadable', updatedAt: 'soon' }),
+    ])
+    expect(sorted.map(x => x.id)).toEqual([
+      'newest',
+      'first',
+      'second',
+      'third',
+      'undated',
+      'unreadable',
+    ])
+  })
+
+  it('reads each time once, however often it sorts', () => {
+    const items = Array.from({ length: 50 }, (_, i) =>
+      s({
+        id: String(i),
+        createdAt: `2031-09-01T00:${String(i % 7).padStart(2, '0')}:00Z`,
+        updatedAt: `2031-09-01T01:${String((i * 13) % 50).padStart(2, '0')}:00Z`,
+      })
+    )
+    const read = vi.spyOn(DateTime, 'fromISO')
+    try {
+      newestFirst(items)
+      expect(read).toHaveBeenCalledTimes(50)
+      newestCreatedFirst(items)
+      expect(read).toHaveBeenCalledTimes(57)
+      newestFirst(items.slice(1))
+      newestCreatedFirst(items.slice(1))
+      expect(read).toHaveBeenCalledTimes(57)
+    } finally {
+      read.mockRestore()
+    }
+  })
+
+  it('forgets the times it read once it has read a few thousand', () => {
+    const at = (n: number) =>
+      DateTime.fromMillis(Date.UTC(2032, 0, 1) + n * 1000)
+        .toUTC()
+        .toISO() ?? ''
+    const items = Array.from({ length: 3000 }, (_, n) =>
+      s({ id: String(n), updatedAt: at(n) })
+    )
+    const read = vi.spyOn(DateTime, 'fromISO')
+    try {
+      newestFirst(items.slice(0, 1))
+      newestFirst(items)
+      read.mockClear()
+      newestFirst(items.slice(0, 1))
+      expect(read).toHaveBeenCalledTimes(1)
+    } finally {
+      read.mockRestore()
+    }
   })
 
   it('orders by when each began, whatever updated since, and breaks a tie by key', () => {

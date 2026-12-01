@@ -29,6 +29,7 @@ import {
 } from './apiClient'
 import { bytesToBase64 } from './base64'
 import { PREVIEWS_BY_REF } from './images'
+import { keepUnchanged } from './keepUnchanged'
 import { createQuery } from './query'
 import { machinesById } from './machine'
 import { labeledPullRequests } from './pullRequestList'
@@ -319,7 +320,7 @@ export function sessionsApi(
     every: number,
     live = false
   ): PwCodeQuery<SessionsResponse> {
-    const { onErrorRetry } = useSWRConfig()
+    const { onErrorRetry, cache } = useSWRConfig()
     const fed = useFed()
     const config = useMemo<SWRConfiguration<SessionsResponse, PwCodeApiError>>(
       () => ({
@@ -342,17 +343,34 @@ export function sessionsApi(
       }),
       [every, fed, onErrorRetry]
     )
+    const read = useCallback(
+      async (name: string) => {
+        const { data, error } = await client.GET('/api/code/sessions')
+        if (error) {
+          throw error
+        }
+        return keepUnchanged(cache.get(name)?.data, data)
+      },
+      [cache]
+    )
     const response = useQuery(
       '/api/code/sessions',
       enabled ? undefined : null,
-      config
+      config,
+      false,
+      read
     )
     const { mutate } = response
     useEffect(() => {
       if (!live || !enabled || !feed) {
         return
       }
-      return feed.read(listing => void mutate(listing, { revalidate: false }))
+      return feed.read(
+        listing =>
+          void mutate(current => keepUnchanged(current, listing), {
+            revalidate: false,
+          })
+      )
     }, [live, enabled, mutate])
     const write = useCallback(
       async (...args: Parameters<typeof mutate>) => {

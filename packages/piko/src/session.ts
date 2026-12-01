@@ -217,17 +217,47 @@ export function recentDirectories(
   return newestFirst([...byPath.values()])
 }
 
+// Every listing update sorts and draws the same few hundred times, and a luxon
+// parse costs far more than the rest of either.
+const parsed = new Map<string, number>()
+const PARSED_KEPT = 2000
+
+/** Epoch milliseconds of an ISO time, NaN for one that doesn't parse. */
+export function isoMillis(iso: string): number {
+  let ms = parsed.get(iso)
+  if (ms === undefined) {
+    if (parsed.size >= PARSED_KEPT) {
+      parsed.clear()
+    }
+    ms = DateTime.fromISO(iso).toMillis()
+    parsed.set(iso, ms)
+  }
+  return ms
+}
+
 /** An unparseable timestamp would make the comparator return NaN, which leaves
  *  the sort order up to the engine. */
 function millis(iso: string | undefined): number {
-  const ms = DateTime.fromISO(iso ?? '').toMillis()
+  const ms = isoMillis(iso ?? '')
   return Number.isFinite(ms) ? ms : 0
+}
+
+/** Newest `at` first; a tie keeps the order `items` had unless `tie` breaks it. */
+function latestFirst<T>(
+  items: readonly T[],
+  at: (item: T) => string | undefined,
+  tie?: (a: T, b: T) => number
+): T[] {
+  return items
+    .map(item => ({ item, ms: millis(at(item)) }))
+    .sort((a, b) => b.ms - a.ms || (tie ? tie(a.item, b.item) : 0))
+    .map(({ item }) => item)
 }
 
 export function newestFirst<T extends { updatedAt?: string | undefined }>(
   items: readonly T[]
 ): T[] {
-  return [...items].sort((a, b) => millis(b.updatedAt) - millis(a.updatedAt))
+  return latestFirst(items, item => item.updatedAt)
 }
 
 /** Live sessions update with every message, so ordering them by that would
@@ -235,10 +265,10 @@ export function newestFirst<T extends { updatedAt?: string | undefined }>(
 export function newestCreatedFirst<
   T extends Pick<PwCodeSession, 'machineId' | 'id' | 'createdAt'>,
 >(items: readonly T[]): T[] {
-  return [...items].sort(
-    (a, b) =>
-      millis(b.createdAt) - millis(a.createdAt) ||
-      sessionKey(a).localeCompare(sessionKey(b))
+  return latestFirst(
+    items,
+    item => item.createdAt,
+    (a, b) => sessionKey(a).localeCompare(sessionKey(b))
   )
 }
 

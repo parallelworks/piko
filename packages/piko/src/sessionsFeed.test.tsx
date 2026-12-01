@@ -329,6 +329,124 @@ describe('the sessions listing over a socket', () => {
     expect(asks(calls)).toBeGreaterThanOrEqual(2)
   })
 
+  describe('from one listing to the next', () => {
+    const session = (
+      id: string,
+      over: Partial<Schemas['AgentSession']> = {}
+    ): Schemas['AgentSession'] =>
+      ({
+        machineId: 'm1',
+        id,
+        status: 'idle',
+        name: id,
+        updatedAt: '2026-09-01T00:00:00Z',
+        pullRequests: ['https://github.com/o/r/pull/1'],
+        pullRequestStates: { 'https://github.com/o/r/pull/1': 'open' },
+        ...over,
+      }) as Schemas['AgentSession']
+    const listing = (sessions: Schemas['AgentSession'][]): Listing => ({
+      machines: sent.machines ?? [],
+      sessions,
+    })
+
+    it('keeps each session and machine a frame left as it was, matched by its id', async () => {
+      const { read } = page()
+      const { result } = read()
+      await act(() => vi.advanceTimersByTimeAsync(100))
+      act(() => socket().open())
+      act(() => socket().message(frame(listing([session('a'), session('b')]))))
+      const first = result.current as Listing
+      const [a, b] = first.sessions ?? []
+
+      act(() =>
+        socket().message(
+          frame(
+            listing([
+              session('b', {
+                pullRequestStates: {
+                  'https://github.com/o/r/pull/1': 'merged',
+                },
+              }),
+              session('a'),
+            ])
+          )
+        )
+      )
+      const second = result.current as Listing
+      expect(second.sessions?.[1]).toBe(a)
+      expect(second.machines?.[0]).toBe(first.machines?.[0])
+      expect(second.sessions?.[0]).not.toBe(b)
+      expect(second.sessions?.[0]?.pullRequestStates).toEqual({
+        'https://github.com/o/r/pull/1': 'merged',
+      })
+      expect(second.sessions?.[0]?.pullRequests).toBe(b?.pullRequests)
+
+      act(() =>
+        socket().message(
+          frame(
+            listing([
+              session('b', {
+                pullRequestStates: {
+                  'https://github.com/o/r/pull/1': 'merged',
+                },
+              }),
+              session('a'),
+            ])
+          )
+        )
+      )
+      expect(result.current).toBe(second)
+    })
+
+    it('sees a field a session gained or lost', async () => {
+      const { read } = page()
+      const { result } = read()
+      await act(() => vi.advanceTimersByTimeAsync(100))
+      act(() => socket().open())
+      act(() => socket().message(frame(listing([session('a')]))))
+      const before = (result.current as Listing).sessions?.[0]
+
+      act(() =>
+        socket().message(
+          frame(
+            listing([session('a', { turnStartedAt: '2026-09-01T00:01:00Z' })])
+          )
+        )
+      )
+      const started = (result.current as Listing).sessions?.[0]
+      expect(started).not.toBe(before)
+      expect(started?.turnStartedAt).toBe('2026-09-01T00:01:00Z')
+
+      act(() => socket().message(frame(listing([session('a')]))))
+      const ended = (result.current as Listing).sessions?.[0]
+      expect(ended).not.toBe(started)
+      expect(ended).not.toHaveProperty('turnStartedAt')
+    })
+
+    it('keeps what an answer to asking again left as it was', async () => {
+      let answer = listing([session('a'), session('b')])
+      const { client } = fakeApi(() => ({ body: answer }))
+      const api = createPwCodeApi(client, {})
+      const cache = new Map()
+      const { result } = renderHook(() => api.useSessions().data, {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <SWRConfig value={{ provider: () => cache, dedupingInterval: 0 }}>
+            {children}
+          </SWRConfig>
+        ),
+      })
+      await act(() => vi.advanceTimersByTimeAsync(100))
+      const [a, b] = result.current?.sessions ?? []
+      expect(a?.id).toBe('a')
+
+      answer = listing([session('a'), session('b', { status: 'running' })])
+      await act(() => vi.advanceTimersByTimeAsync(5100))
+      expect(result.current?.sessions?.[0]).toBe(a)
+      expect(result.current?.sessions?.[1]).not.toBe(b)
+      expect(result.current?.sessions?.[1]?.status).toBe('running')
+    })
+  })
+
   it('is asked for every five seconds by a host that opens no sockets', async () => {
     const { calls, read } = page({ sockets: false })
     const { result } = read()

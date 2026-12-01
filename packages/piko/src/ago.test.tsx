@@ -77,6 +77,19 @@ describe('useCompactAgo', () => {
     expect(result.current.compactMinutes(5)).toBe('5 min')
   })
 
+  it('reads each time once, however often it is shown', () => {
+    const { compact } = under('en').result.current
+    const at = '2026-11-13T11:17:30.125Z'
+    const read = vi.spyOn(DateTime, 'fromISO')
+    try {
+      expect(compact(at)).toBe('42m')
+      expect(compact(at)).toBe('42m')
+      expect(read).toHaveBeenCalledTimes(1)
+    } finally {
+      read.mockRestore()
+    }
+  })
+
   it('re-reads the time every 30 seconds, not every second', () => {
     const hook = under('es')
     const at = minutesBefore(4.5)
