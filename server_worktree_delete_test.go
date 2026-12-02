@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -87,7 +88,7 @@ func TestDeleteSessionRemovesItsWorktree(t *testing.T) {
 	ls, repo, root := worktreeSession(t, s, "")
 	id := ls.currentId()
 	state := getJSON[serverapi.SessionWorktree](t, srv.URL+"/v1/sessions/"+id+"/worktree")
-	if state.Root != root || !state.Removable || !strings.Contains(state.Changes, "work.txt") {
+	if state.Root != root || !state.Removable {
 		t.Fatalf("worktree state = %+v", state)
 	}
 	if state.FileCount != 1 || len(state.Files) != 1 || state.Files[0] != "?? work.txt" || state.CommitCount != 0 || state.Unchecked {
@@ -117,7 +118,7 @@ func TestDeleteUnloadedSessionRemovesItsWorktree(t *testing.T) {
 		t.Fatal("the session is still hosted")
 	}
 	state := getJSON[serverapi.SessionWorktree](t, srv.URL+"/v1/sessions/"+id+"/worktree")
-	if state.Root != root || !state.Removable || state.Instance != "" || !strings.Contains(state.Changes, "work.txt") {
+	if state.Root != root || !state.Removable || state.Instance != "" || !slices.Equal(state.Files, []string{"?? work.txt"}) {
 		t.Fatalf("unloaded worktree state = %+v", state)
 	}
 	if status, body := deleteSessionWith(t, srv.URL, id, "remove", root, "remote-user"); status >= 300 {

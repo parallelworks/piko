@@ -3,8 +3,6 @@ package code
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -16,60 +14,18 @@ import (
 	"github.com/parallelworks/core/internal/paths"
 )
 
-// sessionWorktree is a worktree pw code made: dir is the checkout root, workspace the session's directory inside it,
-// parent the topmost folder made to hold it and branch the branch made for it, if any.
+// sessionWorktree is a worktree pw code made: dir is the checkout root, parent the topmost folder made to hold it and
+// branch the branch made for it, if any.
 type sessionWorktree struct {
-	source    string
-	dir       string
-	workspace string
-	parent    string
-	branch    string
+	source string
+	dir    string
+	parent string
+	branch string
 }
 
+// sessionWorktreesDir is where earlier releases' agents list w made worktrees; sessions made then still work there.
 func sessionWorktreesDir() (string, error) {
 	return paths.StatePath("code-worktrees")
-}
-
-// addSessionWorktree checks out the commit worktree.baseRef names, detached, in a new worktree under the state dir. It
-// is the user's to keep once a session runs in it.
-func addSessionWorktree(ctx context.Context, workspace string) (sessionWorktree, error) {
-	root := gitRoot(ctx, workspace)
-	if root == "" {
-		return sessionWorktree{}, fmt.Errorf("not a git repository: %s", workspace)
-	}
-	base, err := worktreeBase(ctx, workspace, LoadSettings(workspace).WorktreeBaseRef(), true)
-	if err != nil {
-		return sessionWorktree{}, err
-	}
-	worktrees, err := sessionWorktreesDir()
-	if err != nil {
-		return sessionWorktree{}, err
-	}
-	if err := paths.EnsureDir(worktrees); err != nil {
-		return sessionWorktree{}, err
-	}
-	suffix := make([]byte, 4)
-	if _, err := rand.Read(suffix); err != nil {
-		return sessionWorktree{}, err
-	}
-	// Mkdir, not MkdirAll: an existing parent holds another session's
-	// worktree, which the cleanup below would delete with this one.
-	parent := filepath.Join(worktrees, hex.EncodeToString(suffix))
-	if err := os.Mkdir(parent, 0o700); err != nil {
-		return sessionWorktree{}, err
-	}
-	dir := filepath.Join(parent, filepath.Base(root))
-	if err := gitAddWorktree(ctx, workspace, dir, "", base); err != nil {
-		_ = os.RemoveAll(parent)
-		return sessionWorktree{}, err
-	}
-	wt := sessionWorktree{source: workspace, dir: dir, parent: parent}
-	if err := ctx.Err(); err != nil {
-		wt.remove(ctx)
-		return sessionWorktree{}, err
-	}
-	wt.workspace = worktreeChildDir(ctx, workspace, dir)
-	return wt, nil
 }
 
 // gitAddWorktree checks out base in a new worktree at dir: on a new branch without an upstream when branch is set,
@@ -87,18 +43,9 @@ func gitAddWorktree(ctx context.Context, source, dir, branch, base string) error
 	return nil
 }
 
-// remove deletes a worktree no session ever ran in, such as one whose
-// session was refused; the zero value removes nothing.
-func (w sessionWorktree) remove(ctx context.Context) {
-	_ = w.removeChecked(ctx)
-}
-
 // removeChecked deletes the worktree, the branch made for it and the empty
 // folders that held it, reporting what git refused.
 func (w sessionWorktree) removeChecked(ctx context.Context) error {
-	if w.dir == "" {
-		return nil
-	}
 	ctx = context.WithoutCancel(ctx)
 	var errs []error
 	if out, err := exec.CommandContext(ctx, owngit.Path(), owngit.Args("-C", w.source, "worktree", "remove", "--force", w.dir)...).CombinedOutput(); err != nil {

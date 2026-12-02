@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,11 +29,17 @@ type SessionWorktree struct {
 	Root string `json:"root"`
 	Dir  string `json:"dir"`
 	// Name is set for a worktree EnterWorktree created or reopened by name, which ExitWorktree may remove. Branch is the
-	// branch git made for it and Base the commit that branch started from; Hook marks one a WorktreeCreate hook made.
+	// branch git made for it; Hook marks one a WorktreeCreate hook made.
 	Name   string `json:"name,omitempty"`
 	Branch string `json:"branch,omitempty"`
-	Base   string `json:"base,omitempty"`
 	Hook   bool   `json:"hook,omitempty"`
+}
+
+func (w *SessionWorktree) root() string {
+	if w == nil {
+		return ""
+	}
+	return w.Root
 }
 
 // activeWorktree is the agent's worktree with the checkouts it must stay out of while it works there.
@@ -318,6 +325,19 @@ func (a *Agent) enterWorktree(ctx context.Context, name, path string) (string, e
 	return fmt.Sprintf("Created worktree at %s on branch %s. The session now works in the worktree. Use ExitWorktree to leave it.", next.Root, next.Branch), nil
 }
 
+// enterNewWorktree moves a session that has not started into the named worktree as EnterWorktree does, and reports
+// whether it made the worktree rather than reopening one.
+func (a *Agent) enterNewWorktree(ctx context.Context, name string) (bool, error) {
+	a.worktreeMu.Lock()
+	defer a.worktreeMu.Unlock()
+	next, reopened, err := a.createWorktree(ctx, name)
+	if err != nil {
+		return false, err
+	}
+	a.switchWorktree(ctx, next)
+	return !reopened, nil
+}
+
 // createWorktree makes the named worktree: with the WorktreeCreate hooks when there are any, else with git. A git
 // worktree of that name that already exists is reopened.
 func (a *Agent) createWorktree(ctx context.Context, name string) (*activeWorktree, bool, error) {
@@ -352,11 +372,6 @@ func (a *Agent) gitWorktree(ctx context.Context, name string) (*activeWorktree, 
 		if !slices.Contains(listWorktrees(ctx, a.workspace), dir) {
 			return nil, false, fmt.Errorf("%s exists but is not a worktree of this repository; pick another name", dir)
 		}
-		if base, err := worktreeBase(ctx, a.workspace, baseRef, false); err == nil {
-			if fork, err := runGitCmd(ctx, dir, "merge-base", "HEAD", base); err == nil {
-				wt.Base = strings.TrimSpace(fork)
-			}
-		}
 		wt.Dir = worktreeChildDir(ctx, a.workspace, dir)
 		return wt, true, nil
 	}
@@ -389,12 +404,6 @@ func addNamedWorktree(ctx context.Context, source, main, name, base string) (Ses
 		removeEmptyFolders(wt.Root, removal.parent)
 		return SessionWorktree{}, err
 	}
-	head, err := runGitCmd(ctx, wt.Root, "rev-parse", "HEAD")
-	if err != nil {
-		_ = removal.removeChecked(ctx)
-		return SessionWorktree{}, fmt.Errorf("read the new worktree's HEAD: %w", err)
-	}
-	wt.Base = strings.TrimSpace(head)
 	return wt, nil
 }
 
@@ -694,10 +703,9 @@ func (a *Agent) removeWorktree(ctx context.Context, wt SessionWorktree) error {
 	return nil
 }
 
-// worktreeWork is what removing a created worktree would delete: its uncommitted files and the commits on its branch
-// since its base, the first worktreeWorkShown of each as git lists them, and what git could not read.
+// worktreeWork is what removing a created worktree would delete: its uncommitted files and the commits no other branch,
+// tag or remote has, the first worktreeWorkShown of each as git lists them, and what git could not read.
 type worktreeWork struct {
-	base                   string
 	fileCount, commitCount int
 	files, commits         []string
 	failures               []string
@@ -706,20 +714,32 @@ type worktreeWork struct {
 const worktreeWorkShown = 20
 
 func readWorktreeWork(ctx context.Context, wt SessionWorktree, unaccepted func(dir string) string) worktreeWork {
-	w := worktreeWork{base: wt.Base}
+	var w worktreeWork
 	if reason := ownGitRefused(unaccepted, wt.Root); reason != "" {
 		w.failures = append(w.failures, "its status was not read, since reading it "+reason)
-	} else if status, err := runGitCmd(ctx, wt.Root, "status", "--porcelain", "--untracked-files=normal"); err != nil {
+	} else if status, err := runGitCmd(ctx, wt.Root, "-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=all"); err != nil {
 		w.failures = append(w.failures, fmt.Sprintf("its status could not be read: %v", err))
 	} else {
 		w.fileCount, w.files = shownLines(status)
 	}
-	if wt.Base != "" {
-		if log, err := runGitCmd(ctx, wt.Root, "log", "--oneline", wt.Base+"..HEAD"); err != nil {
-			w.failures = append(w.failures, fmt.Sprintf("its commits could not be read: %v", err))
-		} else {
-			w.commitCount, w.commits = shownLines(log)
+	revs := []string{"HEAD"}
+	if wt.Branch != "" {
+		if _, err := runGitCmd(ctx, wt.Root, "rev-parse", "--verify", "--quiet", "refs/heads/"+wt.Branch); err == nil {
+			revs = append(revs, "refs/heads/"+wt.Branch)
 		}
+		revs = append(revs, "--not", "--exclude="+wt.Branch)
+	} else {
+		revs = append(revs, "--not")
+	}
+	revs = append(revs, "--branches", "--remotes", "--tags", "--")
+	count, err := runGitCmd(ctx, wt.Root, append([]string{"rev-list", "--count"}, revs...)...)
+	if err != nil {
+		w.failures = append(w.failures, fmt.Sprintf("its commits could not be read: %v", err))
+		return w
+	}
+	if w.commitCount, _ = strconv.Atoi(strings.TrimSpace(count)); w.commitCount > 0 {
+		log, _ := runGitCmd(ctx, wt.Root, append([]string{"log", "--format=%h %s", "-n", strconv.Itoa(worktreeWorkShown)}, revs...)...)
+		_, w.commits = shownLines(log)
 	}
 	return w
 }
@@ -734,7 +754,7 @@ func shownLines(out string) (int, []string) {
 	return len(lines), lines[:min(len(lines), worktreeWorkShown)]
 }
 
-// String is the summary the model and the terminal read.
+// String is the summary the model reads.
 func (w worktreeWork) String() string {
 	var b strings.Builder
 	for _, failure := range w.failures {
@@ -744,7 +764,7 @@ func (w worktreeWork) String() string {
 		fmt.Fprintf(&b, "Uncommitted files:\n%s\n", moreLines(w.files, w.fileCount))
 	}
 	if w.commitCount > 0 {
-		fmt.Fprintf(&b, "%d commit(s) since %s:\n%s\n", w.commitCount, w.base, moreLines(w.commits, w.commitCount))
+		fmt.Fprintf(&b, "%d commit(s) no other branch, tag or remote has:\n%s\n", w.commitCount, moreLines(w.commits, w.commitCount))
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -757,7 +777,8 @@ func moreLines(shown []string, total int) string {
 	return s
 }
 
-// worktreeChanges lists what removing a created worktree would lose: uncommitted files and commits since its base.
+// worktreeChanges lists what removing a created worktree would lose: uncommitted files and commits no other branch,
+// tag or remote has.
 func worktreeChanges(ctx context.Context, wt SessionWorktree, unaccepted func(dir string) string) string {
 	return readWorktreeWork(ctx, wt, unaccepted).String()
 }
@@ -855,19 +876,11 @@ func (a *Agent) WorktreeState(ctx context.Context, remote bool) serverapi.Sessio
 
 func worktreeState(ctx context.Context, wt SessionWorktree, unaccepted func(dir string) string) serverapi.SessionWorktree {
 	out := serverapi.SessionWorktree{Root: wt.Root, Name: wt.Name, Branch: wt.Branch, Hook: wt.Hook, Removable: wt.Name != "" && !wt.Hook}
-	if wt.Name != "" {
-		if !wt.Hook || canonicalizePath(gitRoot(ctx, wt.Root)) == canonicalizePath(wt.Root) {
-			work := readWorktreeWork(ctx, wt, unaccepted)
-			out.Changes = work.String()
-			out.FileCount, out.Files, out.CommitCount, out.Commits = work.fileCount, work.files, work.commitCount, work.commits
-			out.Unchecked = len(work.failures) > 0
-		}
-		if wt.Hook {
-			if out.Changes != "" {
-				out.Changes += "\n"
-			}
-			out.Changes += "The WorktreeCreate hook made this worktree, so its contents and removal effects cannot be fully verified."
-		}
+	// A hook's worktree that isn't its own checkout would report the status of the repository around it.
+	if wt.Name != "" && (!wt.Hook || canonicalizePath(gitRoot(ctx, wt.Root)) == canonicalizePath(wt.Root)) {
+		work := readWorktreeWork(ctx, wt, unaccepted)
+		out.FileCount, out.Files, out.CommitCount, out.Commits = work.fileCount, work.files, work.commitCount, work.commits
+		out.Unchecked = len(work.failures) > 0
 	}
 	return out
 }

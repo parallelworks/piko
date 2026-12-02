@@ -233,18 +233,21 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, err
 		}
 		remote := input.RemoteUser != ""
-		if ls := s.get(input.Id); ls != nil {
-			return &struct{ Body serverapi.SessionWorktree }{Body: ls.agent.WorktreeState(ctx, remote)}, nil
+		var state serverapi.SessionWorktree
+		ls := s.get(input.Id)
+		if ls != nil {
+			state = ls.agent.WorktreeState(ctx, remote)
+		} else {
+			rec, _, err := savedWorktree(ctx, input.Id)
+			if err != nil {
+				return nil, mapSessionErr(err)
+			}
+			if rec != nil {
+				state = worktreeState(ctx, *rec, savedRepositoryChange(input.Id, remote))
+			}
 		}
-		rec, _, err := savedWorktree(ctx, input.Id)
-		if err != nil {
-			return nil, mapSessionErr(err)
-		}
-		var out serverapi.SessionWorktree
-		if rec != nil {
-			out = worktreeState(ctx, *rec, savedRepositoryChange(input.Id, remote))
-		}
-		return &struct{ Body serverapi.SessionWorktree }{Body: out}, nil
+		state.Shared = state.Root != "" && s.worktreeInUse(state.Root, ls, false)
+		return &struct{ Body serverapi.SessionWorktree }{Body: state}, nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/worktree/exit", func(ctx context.Context, input *exitWorktreeInput) (*exitWorktreeOutput, error) {

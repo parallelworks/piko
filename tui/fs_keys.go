@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -766,13 +767,13 @@ func (m FSModel) refuseSwitchWithQueuedCommands() (tea.Model, tea.Cmd, bool) {
 	return model, cmd, true
 }
 
-// noteKeptWorktree names the checkout a failed switch to a new worktree's session left behind.
+// noteKeptWorktree says how to open the worktree session a failed switch left behind, whose worktree may hold work.
 func (m *FSModel) noteKeptWorktree() {
-	if m.worktree == "" {
+	if m.worktreePick.Id == "" {
 		return
 	}
-	m.addNotice("A checkout was kept at "+m.worktree+"; remove it with `git worktree remove` from the source repository if it is no longer needed.", dimStyle)
-	m.worktree = ""
+	m.addNotice("The new session in "+cmp.Or(m.worktreePick.Worktree, "its worktree")+" was kept; open it with `pw code -r "+m.worktreePick.Id+"`.", dimStyle)
+	m.worktreePick = SessionInfo{}
 }
 
 func isLocalCommand(text string) bool {

@@ -1359,6 +1359,9 @@ func runWindow(ctx context.Context, dial DaemonDialer, sdkClient *parallelworks.
 		if err := fm.ExitWorktreeError(); err != nil {
 			fmt.Fprintf(os.Stderr, "Could not check the worktree: %v. No worktree was removed.\n", err)
 		}
+		if root := fm.ExitWorktreeShared(); root != "" {
+			fmt.Printf("Kept the worktree %s: another session works in it.\n", root)
+		}
 		if decision := fm.ExitWorktree(); decision != nil {
 			leaveWorktreeOnExit(context.WithoutCancel(ctx), conn, decision)
 		}

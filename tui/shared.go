@@ -342,9 +342,10 @@ type SessionService interface {
 	SessionWorktree(id string) (serverapi.SessionWorktree, error)
 	// ForkSavedSession copies a session and returns the copy's id.
 	ForkSavedSession(id string) (string, error)
-	// NewSession starts a session in workspace, or with worktree in a new git
-	// worktree of it.
-	NewSession(workspace string, worktree bool) (SessionInfo, error)
+	NewSession(workspace string) (SessionInfo, error)
+	// NewWorktreeSession starts a session in workspace that works in its
+	// repository's worktree name, reopened when it exists; "" makes a new one.
+	NewWorktreeSession(workspace, name string) (SessionInfo, error)
 	// AgentsGrouping is the agents list's saved grouping: "project",
 	// "status" or "model".
 	AgentsGrouping() string
@@ -430,6 +431,8 @@ type SessionInfo struct {
 	AutoName  string // harness-generated label; "" if none
 	Preview   string // first user message
 	Workspace string
+	// Worktree is the root of the worktree the session works in, if any.
+	Worktree  string
 	Model     string
 	Messages  int
 	CreatedAt time.Time

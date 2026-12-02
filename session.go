@@ -297,6 +297,7 @@ type SessionSummary struct {
 	AutoName       string    `json:"auto_name,omitempty"`
 	Model          string    `json:"model"`
 	Workspace      string    `json:"workspace"`
+	Worktree       string    `json:"worktree,omitempty"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
 	Messages       int       `json:"messages"`
@@ -1408,6 +1409,7 @@ func (l *listedMessages) summary(session *Session, inputTokens, outputTokens int
 		AutoName:       session.AutoName,
 		Model:          session.Model,
 		Workspace:      session.Workspace,
+		Worktree:       session.Worktree.root(),
 		CreatedAt:      session.CreatedAt,
 		UpdatedAt:      session.UpdatedAt,
 		Messages:       l.sent,

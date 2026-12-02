@@ -72,8 +72,8 @@ func TestForkWorksInAWorktreeOfItsOwn(t *testing.T) {
 
 	forked := forkSessionThrough(t, srv.URL, parent, "")
 	wt := forkedWorktree(t, forked.Id)
-	if wt == nil || !strings.HasPrefix(wt.Name, "fork-") || wt.Branch != worktreeBranchPrefix+wt.Name || wt.Base != head ||
-		wt.Root != filepath.Join(repo, ".agents", "worktrees", wt.Name) || wt.Dir != wt.Root || wt.Hook {
+	if wt == nil || !strings.HasPrefix(wt.Name, "fork-") || wt.Branch != worktreeBranchPrefix+wt.Name ||
+		wt.Root != filepath.Join(repo, ".agents", "worktrees", wt.Name) || wt.Dir != wt.Root || wt.Hook || runGit(t, wt.Root, "rev-parse", "HEAD") != head {
 		t.Fatalf("the copy's worktree = %+v, want a new one at %s", wt, head)
 	}
 	want := "⑂ Forked this conversation into a new session in its own worktree at " + wt.Root + ", on branch " + wt.Branch +
@@ -238,7 +238,7 @@ func TestForkedSubagentBorrowsItsWorktree(t *testing.T) {
 	if err := SaveSession(&Session{Id: parent, Workspace: "/src/core", Model: "o:p/m"}); err != nil {
 		t.Fatal(err)
 	}
-	rec := SessionWorktree{Root: "/src/core/.agents/worktrees/fix", Dir: "/src/core/.agents/worktrees/fix", Name: "fix", Branch: "worktree-fix", Base: "abc123"}
+	rec := SessionWorktree{Root: "/src/core/.agents/worktrees/fix", Dir: "/src/core/.agents/worktrees/fix", Name: "fix", Branch: "worktree-fix"}
 	if err := SaveSession(&Session{Id: SubagentSessionId(parent, "task-1"), Workspace: "/src/core", Model: "o:p/m", Worktree: &rec}); err != nil {
 		t.Fatal(err)
 	}
@@ -277,5 +277,17 @@ func TestASessionWithAWorktreeIsNeverUntouched(t *testing.T) {
 	}
 	if untouchedSession(id) {
 		t.Fatal("a session with a worktree is untouched")
+	}
+
+	worktrees, err := sessionWorktreesDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := NewSessionId()
+	if err := SaveSession(&Session{Id: legacy, Workspace: filepath.Join(worktrees, "a1b2c3d4", "core"), Model: "o:p/m"}); err != nil {
+		t.Fatal(err)
+	}
+	if untouchedSession(legacy) {
+		t.Fatal("a session in a checkout an earlier release's w made is untouched")
 	}
 }

@@ -1,6 +1,7 @@
 package code
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,15 +28,15 @@ func workspaceBranch(workspace string) string {
 	}
 }
 
-// fillBranches sets each row's Branch, reading each workspace once.
+// fillBranches sets each row's Branch from where it works, reading each directory once.
 func fillBranches(rows []serverapi.Session) {
 	branches := map[string]string{}
 	for i := range rows {
-		ws := rows[i].Workspace
-		branch, ok := branches[ws]
+		dir := cmp.Or(rows[i].Worktree, rows[i].Workspace)
+		branch, ok := branches[dir]
 		if !ok {
-			branch = workspaceBranch(ws)
-			branches[ws] = branch
+			branch = workspaceBranch(dir)
+			branches[dir] = branch
 		}
 		rows[i].Branch = branch
 	}

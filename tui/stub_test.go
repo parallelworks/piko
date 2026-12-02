@@ -549,9 +549,12 @@ func (s *stubAgent) SessionWorktree(string) (serverapi.SessionWorktree, error) {
 	return serverapi.SessionWorktree{}, nil
 }
 func (s *stubAgent) ForkSavedSession(string) (string, error) { return "", nil }
-func (s *stubAgent) NewSession(workspace string, _ bool) (SessionInfo, error) {
+func (s *stubAgent) NewSession(workspace string) (SessionInfo, error) {
 	s.centerActions = append(s.centerActions, "new "+workspace)
 	return SessionInfo{Id: "blank", Workspace: workspace}, nil
+}
+func (s *stubAgent) NewWorktreeSession(string, string) (SessionInfo, error) {
+	return SessionInfo{}, nil
 }
 func (s *stubAgent) ConversationHistory() []HistoryItem {
 	if s.convHistory != nil {

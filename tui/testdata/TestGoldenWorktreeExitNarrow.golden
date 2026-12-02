@@ -1,12 +1,12 @@
 > add error handling to the config lo…
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
   Exiting worktree session
-  Worktree:
-  /repo/.agents/worktrees/fix-login
-  Branch: worktree-fix-login
-  Removing may delete uncommitted work
-  and commits on the worktree branch.
-  ❯ Keep worktree
-    Remove worktree
-  ↑↓ select · PgUp/PgDn scroll · ente…
+  You have 26 uncommitted files. They
+  will be lost if you remove the
+
+  ❯ 1. Keep worktree
+    2. Remove worktree
+
+  ↑/↓ choose · enter select · PgUp/Pg…
   me:test/model

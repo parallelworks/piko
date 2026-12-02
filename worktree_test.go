@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -122,7 +123,7 @@ func TestEnterWorktreeMovesTheSessionAndExitRemovesIt(t *testing.T) {
 	if _, err := os.Stat(inMain); !os.IsNotExist(err) {
 		t.Errorf("the main checkout was written: %v", err)
 	}
-	if state := a.WorktreeState(t.Context(), false); state.Name != "feature" || !strings.Contains(state.Changes, "new.txt") {
+	if state := a.WorktreeState(t.Context(), false); state.Name != "feature" || !slices.Contains(state.Files, "?? new.txt") {
 		t.Errorf("worktree state = %+v", state)
 	}
 
@@ -301,8 +302,8 @@ func TestWorktreeHooksMakeAndRemoveTheWorktree(t *testing.T) {
 		t.Errorf("git made a branch for a hook's worktree: %q", branches)
 	}
 	writeTestFile(t, filepath.Join(wt.Root, "work.txt"), "work")
-	if state := a.WorktreeState(t.Context(), false); !strings.Contains(state.Changes, "cannot be fully verified") {
-		t.Errorf("hook worktree state = %+v", state)
+	if state := a.WorktreeState(t.Context(), false); !state.Hook {
+		t.Errorf("hook worktree state = %+v, want it marked as a hook's", state)
 	}
 	if out := callTool(t, a, "ExitWorktree", map[string]any{"action": "remove"}); !strings.Contains(out, "discard_changes") {
 		t.Fatalf("remove without discard_changes = %q", out)
@@ -323,7 +324,6 @@ func TestWorktreeHooksMakeAndRemoveTheWorktree(t *testing.T) {
 func TestWorktreeStateHookUncertainty(t *testing.T) {
 	gitDir := canonicalizePath(t.TempDir())
 	gitInit(t, gitDir)
-	base := runGit(t, gitDir, "rev-parse", "HEAD")
 	outer := canonicalizePath(t.TempDir())
 	gitInit(t, outer)
 	nested := filepath.Join(outer, "nested")
@@ -331,32 +331,20 @@ func TestWorktreeStateHookUncertainty(t *testing.T) {
 	a := &Agent{engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil)}
 
 	for _, tc := range []struct {
-		name      string
-		worktree  SessionWorktree
-		want      []string
-		dontWant  []string
-		wantEmpty bool
+		name     string
+		worktree SessionWorktree
+		wantHook bool
 	}{
-		{name: "clean git hook", worktree: SessionWorktree{Root: gitDir, Name: "hook", Hook: true}, want: []string{"cannot be fully verified"}, dontWant: []string{"Uncommitted files"}},
-		{name: "nested non-git hook", worktree: SessionWorktree{Root: nested, Name: "hook", Hook: true}, want: []string{"cannot be fully verified"}, dontWant: []string{"nested.txt", "Uncommitted files"}},
-		{name: "ordinary clean git worktree", worktree: SessionWorktree{Root: gitDir, Name: "git", Base: base}, wantEmpty: true},
-		{name: "entered by path", worktree: SessionWorktree{Root: outer}, wantEmpty: true},
+		{name: "clean git hook", worktree: SessionWorktree{Root: gitDir, Name: "hook", Hook: true}, wantHook: true},
+		{name: "nested non-git hook", worktree: SessionWorktree{Root: nested, Name: "hook", Hook: true}, wantHook: true},
+		{name: "ordinary clean git worktree", worktree: SessionWorktree{Root: gitDir, Name: "git"}},
+		{name: "entered by path", worktree: SessionWorktree{Root: outer}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a.worktree.Store(&activeWorktree{SessionWorktree: tc.worktree})
 			state := a.WorktreeState(t.Context(), false)
-			if tc.wantEmpty && state.Changes != "" {
-				t.Errorf("changes = %q, want empty", state.Changes)
-			}
-			for _, want := range tc.want {
-				if !strings.Contains(state.Changes, want) {
-					t.Errorf("changes = %q, want %q", state.Changes, want)
-				}
-			}
-			for _, unwanted := range tc.dontWant {
-				if strings.Contains(state.Changes, unwanted) {
-					t.Errorf("changes = %q, unexpectedly contains %q", state.Changes, unwanted)
-				}
+			if state.Hook != tc.wantHook || state.FileCount > 0 || state.CommitCount > 0 || state.Unchecked || len(state.Files) > 0 {
+				t.Errorf("state = %+v, want hook %v and nothing lost, with no file of the repository around it", state, tc.wantHook)
 			}
 		})
 	}
@@ -364,8 +352,95 @@ func TestWorktreeStateHookUncertainty(t *testing.T) {
 	writeTestFile(t, filepath.Join(gitDir, "work.txt"), "work")
 	wt := SessionWorktree{Root: gitDir, Name: "hook", Hook: true}
 	a.worktree.Store(&activeWorktree{SessionWorktree: wt})
-	if changes := a.WorktreeState(t.Context(), false).Changes; !strings.Contains(changes, "work.txt") || !strings.Contains(changes, "cannot be fully verified") {
-		t.Errorf("dirty git hook changes = %q", changes)
+	if state := a.WorktreeState(t.Context(), false); !state.Hook || !slices.Contains(state.Files, "?? work.txt") {
+		t.Errorf("dirty git hook state = %+v", state)
+	}
+}
+
+func TestWorktreeWorkListsEachFileAsGitStatusDoes(t *testing.T) {
+	a, _ := worktreeTestAgent(t, permissions.ModeAcceptEdits, nil)
+	callTool(t, a, "EnterWorktree", map[string]any{"name": "feature"})
+	root := a.worktree.Load().Root
+	git := func(args ...string) {
+		runGit(t, root, append([]string{"-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+	}
+	for _, name := range []string{"edit.go", "gone.go", "old.go"} {
+		writeTestFile(t, filepath.Join(root, name), name)
+	}
+	git("add", ".")
+	git("commit", "-q", "-m", "files")
+	writeTestFile(t, filepath.Join(root, "edit.go"), "changed")
+	git("rm", "-q", "gone.go")
+	git("mv", "old.go", "new.go")
+	writeTestFile(t, filepath.Join(root, "notes", "draft.txt"), "draft")
+	writeTestFile(t, filepath.Join(root, "café.txt"), "draft")
+
+	state := a.WorktreeState(t.Context(), false)
+	want := []string{" M edit.go", "D  gone.go", "R  old.go -> new.go", "?? notes/draft.txt", "?? café.txt"}
+	for _, f := range want {
+		if !slices.Contains(state.Files, f) {
+			t.Errorf("files = %+v, missing %+v", state.Files, f)
+		}
+	}
+	if state.FileCount != len(want) || len(state.Files) != len(want) {
+		t.Errorf("file count = %d (%d listed), want %d: %+v", state.FileCount, len(state.Files), len(want), state.Files)
+	}
+}
+
+func TestWorktreeWorkCountsOnlyCommitsRemovalDeletes(t *testing.T) {
+	a, repo := worktreeTestAgent(t, permissions.ModeAcceptEdits, nil)
+	callTool(t, a, "EnterWorktree", map[string]any{"name": "feature"})
+	root := a.worktree.Load().Root
+	commits := func() (int, []string) {
+		t.Helper()
+		state := a.WorktreeState(t.Context(), false)
+		return state.CommitCount, state.Commits
+	}
+	if n, _ := commits(); n != 0 {
+		t.Fatalf("a new worktree counts %d commits, want none", n)
+	}
+
+	commitEmpty(t, root, "fix: handle expired login")
+	if n, list := commits(); n != 1 || len(list) != 1 || !regexp.MustCompile(`^[0-9a-f]{7,} fix: handle expired login$`).MatchString(list[0]) {
+		t.Fatalf("an unpushed commit = %d %+v", n, list)
+	}
+	if out := callTool(t, a, "ExitWorktree", map[string]any{"action": "remove"}); !strings.Contains(out, "fix: handle expired login") || a.worktree.Load() == nil {
+		t.Fatalf("remove with an unpushed commit = %q", out)
+	}
+
+	remote := t.TempDir()
+	runGit(t, remote, "init", "-q", "--bare")
+	runGit(t, repo, "remote", "add", "origin", remote)
+	runGit(t, root, "push", "-q", "origin", "worktree-feature")
+	if n, list := commits(); n != 0 {
+		t.Fatalf("a pushed commit counts as lost: %d %+v", n, list)
+	}
+
+	commitEmpty(t, root, "kept on another branch")
+	runGit(t, root, "branch", "kept")
+	if n, list := commits(); n != 0 {
+		t.Fatalf("a commit another local branch has counts as lost: %d %+v", n, list)
+	}
+
+	commitEmpty(t, root, "only on the worktree branch")
+	runGit(t, root, "switch", "-q", "-c", "other", "HEAD~1")
+	commitEmpty(t, root, "on other, which removal keeps")
+	if n, list := commits(); n != 1 || !strings.HasSuffix(list[0], " only on the worktree branch") {
+		t.Fatalf("with HEAD on another branch = %d %+v, want only the worktree branch's commit", n, list)
+	}
+
+	runGit(t, root, "switch", "-q", "--detach")
+	commitEmpty(t, root, "at the detached HEAD")
+	if n, list := commits(); n != 2 || !slices.ContainsFunc(list, func(c string) bool { return strings.HasSuffix(c, " at the detached HEAD") }) {
+		t.Fatalf("with a detached HEAD = %d %+v, want its commit and the worktree branch's", n, list)
+	}
+
+	runGit(t, root, "switch", "-q", "worktree-feature")
+	runGit(t, root, "push", "-q", "origin", "worktree-feature")
+	runGit(t, root, "branch", "-q", "-D", "other")
+	runGit(t, root, "tag", "detached", "HEAD@{1}")
+	if out := callTool(t, a, "ExitWorktree", map[string]any{"action": "remove"}); !strings.Contains(out, "Removed the worktree") {
+		t.Fatalf("remove once every commit is pushed or tagged = %q", out)
 	}
 }
 

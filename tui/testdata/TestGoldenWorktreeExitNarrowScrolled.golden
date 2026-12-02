@@ -1,12 +1,12 @@
 > add error handling to the config lo…
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
   Exiting worktree session
-   M changed-file.go
-   M changed-file.go
-   M changed-file.go
-   M changed-file.go
-   M final-file.go
-  ❯ Keep worktree
-    Remove worktree
-  ↑↓ select · PgUp/PgDn scroll · ente…
+     M changed-file.go
+     M changed-file.go
+
+  ❯ 1. Keep worktree
+    2. Remove worktree
+
+  ↑/↓ choose · enter select · PgUp/Pg…
   me:test/model

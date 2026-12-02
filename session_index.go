@@ -13,7 +13,7 @@ import (
 // cost a re-parse.
 const sessionIndexFile = "index.json"
 
-const sessionIndexVersion = 3
+const sessionIndexVersion = 4
 
 type sessionIndexEntry struct {
 	Summary SessionSummary `json:"summary"`

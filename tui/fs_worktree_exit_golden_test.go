@@ -1,7 +1,7 @@
 package tui
 
 import (
-	"strings"
+	"slices"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -12,7 +12,8 @@ func TestGoldenWorktreeExit(t *testing.T) {
 	m := goldenFS(t)
 	m.openSurface(&worktreeExitSurface{worktree: serverapi.SessionWorktree{
 		Root: "/repo/.agents/worktrees/fix-login", Name: "fix-login", Branch: "worktree-fix-login",
-		Changes: "Uncommitted files:\n M login.go\n1 commit since abc123:\n42cdef fix: handle expired login",
+		FileCount: 2, Files: []string{" M login.go", "?? notes.txt"},
+		CommitCount: 1, Commits: []string{"a1b2c3d fix: handle expired login"},
 	}})
 	snapshot(t, m)
 }
@@ -21,7 +22,7 @@ func TestGoldenWorktreeExitRemoveSelected(t *testing.T) {
 	m := goldenFS(t)
 	m.openSurface(&worktreeExitSurface{worktree: serverapi.SessionWorktree{
 		Root: "/repo/.agents/worktrees/fix-login", Name: "fix-login", Branch: "worktree-fix-login",
-		Changes: "Uncommitted files:\n M login.go",
+		FileCount: 1, Files: []string{" M login.go"},
 	}})
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 	snapshot(t, m)
@@ -30,9 +31,10 @@ func TestGoldenWorktreeExitRemoveSelected(t *testing.T) {
 func narrowWorktreeExit(t *testing.T) FSModel {
 	t.Helper()
 	m := sizedFS(t, goldenFS(t), 40, 12)
+	files := append(slices.Repeat([]string{" M changed-file.go"}, 19), " M final-file.go")
 	m.openSurface(&worktreeExitSurface{worktree: serverapi.SessionWorktree{
 		Root: "/repo/.agents/worktrees/fix-login", Name: "fix-login", Branch: "worktree-fix-login",
-		Changes: strings.Repeat(" M changed-file.go\n", 20) + " M final-file.go",
+		FileCount: 26, Files: files,
 	}})
 	return m
 }

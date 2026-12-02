@@ -112,9 +112,14 @@ func (s *stubSessions) SessionWorktree(id string) (serverapi.SessionWorktree, er
 	return s.worktrees[id], nil
 }
 
-func (s *stubSessions) NewSession(workspace string, worktree bool) (SessionInfo, error) {
-	s.actions = append(s.actions, fmt.Sprintf("new %s %v", workspace, worktree))
-	return SessionInfo{Id: "wt", Workspace: workspace + "-wt"}, nil
+func (s *stubSessions) NewSession(workspace string) (SessionInfo, error) {
+	s.actions = append(s.actions, "new "+workspace)
+	return SessionInfo{Id: "new", Workspace: workspace}, nil
+}
+
+func (s *stubSessions) NewWorktreeSession(workspace, name string) (SessionInfo, error) {
+	s.actions = append(s.actions, fmt.Sprintf("worktree %s %q", workspace, name))
+	return SessionInfo{Id: "wt", Workspace: workspace}, nil
 }
 
 func (s *stubSessions) ForkSavedSession(id string) (string, error) {
@@ -1176,18 +1181,18 @@ func TestFSResumePickIsRefusedWithACommandQueued(t *testing.T) {
 	}
 }
 
-// A new worktree's session that cannot be switched to leaves its checkout,
-// which the window names, as Codex does.
-func TestFSRefusedWorktreePickNamesTheCheckout(t *testing.T) {
+// A worktree's session that cannot be switched to is kept, and the window says
+// how to open it, as Codex names what it kept.
+func TestFSRefusedWorktreePickNamesTheKeptSession(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits"}
 	m := beginTurn(t, sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 120, 24), "refactor the parser")
 	m.sessions[0].queued = []string{"/model"}
-	next, _ := m.Update(sessionPickedMsg{sel: SessionInfo{Id: "wt", Workspace: "/state/wt/core"}, ok: true, worktree: true})
+	next, _ := m.Update(sessionPickedMsg{sel: SessionInfo{Id: "wt", Workspace: "/src/core", Worktree: "/src/core/.agents/worktrees/fix-login"}, ok: true, worktree: true})
 	m = next.(FSModel)
-	if !transcriptHas(m.cur().items, "A checkout was kept at /state/wt/core") {
-		t.Fatal("the refused switch did not name the kept checkout")
+	if !transcriptHas(m.cur().items, "The new session in /src/core/.agents/worktrees/fix-login was kept") || !transcriptHas(m.cur().items, "pw code -r wt") {
+		t.Fatal("the refused switch did not name the kept session")
 	}
-	if m.worktree != "" {
-		t.Fatal("the named checkout stayed pending for a later failure")
+	if m.worktreePick.Id != "" {
+		t.Fatal("the kept session stayed pending for a later failure")
 	}
 }

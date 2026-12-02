@@ -59,8 +59,8 @@ type FSModel struct {
 	hiddenSessions map[string]bool
 	// detach is an archive or delete of the session this window was in, run once the switch to a blank session lands.
 	detach *agentCenterDetachMsg
-	// worktree is the checkout a pick of a new worktree's session is opening, named to the user if the switch fails.
-	worktree string
+	// worktreePick is the new worktree session a pick is opening, named to the user if the switch fails.
+	worktreePick SessionInfo
 	// openAgents is the agentsKeymap open_agents binding, unbound by default.
 	openAgents key.Binding
 	// sessionWorkspace is where the root session runs, which a resume can move away from the launch workspace.
@@ -113,6 +113,8 @@ type FSModel struct {
 	worktreeExit    func(context.Context, string, bool) (serverapi.SessionWorktree, bool, error)
 	exitWorktree    *WorktreeExitDecision
 	exitWorktreeErr error
+	// exitWorktreeShared is the worktree leaving kept without asking, as another session works in it.
+	exitWorktreeShared string
 
 	// Every window shares the composer's text: onDraft sends local edits, lastDraft is the last
 	// sent, and peerDraft holds a peer's text until the composer can take it (peerDraftPending).
@@ -210,6 +212,8 @@ func (m FSModel) ExitReopen() string { return m.reopenOn }
 func (m FSModel) ExitWorktree() *WorktreeExitDecision { return m.exitWorktree }
 
 func (m FSModel) ExitWorktreeError() error { return m.exitWorktreeErr }
+
+func (m FSModel) ExitWorktreeShared() string { return m.exitWorktreeShared }
 
 func (m FSModel) Init() tea.Cmd {
 	cmds := []tea.Cmd{fetchUsernameCmd(m.ctx, m.agent), m.startup, tea.RequestBackgroundColor}
@@ -1228,6 +1232,13 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.quitting = true
 			return m, tea.Quit
 		}
+		// The daemon refuses to remove a worktree another session works in, so there is nothing to ask.
+		if msg.worktree.Shared {
+			m.exitWorktreeShared = msg.worktree.Root
+			m.host.close(msg.from)
+			m.quitting = true
+			return m, tea.Quit
+		}
 		msg.from.worktree = msg.worktree
 		msg.from.loading = false
 		return m, nil
@@ -1309,9 +1320,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// A pick from the resume picker stacked over the agents list leaves both.
 			m.host.remove("agents")
 			delete(m.hiddenSessions, msg.sel.Id)
-			m.worktree = ""
+			m.worktreePick = SessionInfo{}
 			if msg.worktree {
-				m.worktree = msg.sel.Workspace
+				m.worktreePick = msg.sel
 				return m.resumeSelected(msg.sel, false)
 			}
 			if choice := newWorkspaceChoice(msg.sel, m.workspace, m.sessions[0].agent.Remote()); choice != nil {
@@ -1337,7 +1348,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if model, cmd, refused := m.refuseSwitchWithQueuedCommands(); refused {
 			return model, cmd
 		}
-		info, err := root.NewSession(msg.workspace, false)
+		info, err := root.NewSession(msg.workspace)
 		if err != nil {
 			m.addNotice("Failed to start a session: "+err.Error(), errorStyle)
 			m.rebuild()
@@ -1412,7 +1423,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			model, cmd := m.leaveSessionPicker()
 			return model, tea.Batch(clearStrayWrites(), cmd)
 		}
-		m.worktree = ""
+		m.worktreePick = SessionInfo{}
 		// Opening a session restores it; an archive the window showed was the session it left.
 		m.archived, m.restoring = false, false
 		m.sessionWorkspace = msg.resumed.Workspace
@@ -1460,7 +1471,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return model, cmd
 		}
 		root := m.sessions[0].agent
-		info, err := root.NewSession(cmp.Or(msg.sel.Workspace, m.workspace), false)
+		info, err := root.NewSession(cmp.Or(msg.sel.Workspace, m.workspace))
 		if err != nil {
 			m.addNotice("Could not "+msg.action+" task: "+err.Error(), errorStyle)
 			m.rebuild()

@@ -1,6 +1,7 @@
 package code
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -435,34 +436,29 @@ func (s *appServer) registerRoutes(api huma.API) {
 	})
 
 	huma.Post(api, "/v1/sessions", func(ctx context.Context, input *createSessionInput) (*createSessionOutput, error) {
-		var worktree sessionWorktree
-		if input.Body.Worktree {
-			// Checked before git runs: createSession would refuse a bad workspace
-			// only after a worktree had been left behind for it.
-			if !filepath.IsAbs(input.Body.Workspace) {
-				return nil, invalid(problems.WorkspaceInvalid, "workspace must be an absolute path")
-			}
-			var err error
-			worktree, err = addSessionWorktree(ctx, input.Body.Workspace)
-			if err != nil {
-				return nil, invalid(problems.WorkspaceInvalid, "%s", err.Error())
-			}
-			input.Body.Workspace = worktree.workspace
-		}
 		id := NewSessionId()
 		ls, err := s.createSession(id, input.Body, false, input.RemoteUser != "")
 		if err != nil {
-			worktree.remove(ctx)
 			return nil, mapSessionErr(err)
 		}
-		// On a refused prompt the caller never learns this id, so nothing would
-		// ever release the agent, its MCP subprocesses, and the lease it just
-		// took — nor delete the header createSession already wrote, which
-		// retention off (the default) would otherwise keep forever.
+		// A refusal leaves the caller without this id, so nothing would ever
+		// release the agent, its MCP subprocesses, a worktree it made and the
+		// lease it just took — nor delete the header createSession already
+		// wrote, which retention off (the default) would otherwise keep forever.
+		// A worktree it reopened may hold another session's work, so it stays.
+		madeWorktree := false
 		discard := func() {
+			if wt := ls.agent.worktreeRecord(); madeWorktree && wt != nil {
+				_ = ls.agent.removeWorktree(ctx, *wt)
+			}
 			s.drop(id, reasonOther)
 			_ = deleteSession(id)
-			worktree.remove(ctx)
+		}
+		if input.Body.Worktree {
+			if madeWorktree, err = ls.agent.enterNewWorktree(ctx, input.Body.WorktreeName); err != nil {
+				discard()
+				return nil, invalid(problems.WorkspaceInvalid, "%s", err.Error())
+			}
 		}
 		if input.Body.Prompt != "" {
 			prompt, err := ls.resolveUserPrompt(ctx, input.Body.Prompt, input.RemoteUser != "")
@@ -1315,7 +1311,7 @@ func (s *appServer) requireListedSession(id string) error {
 // summaryRow is a listing row from the store alone: idle, with no live state.
 func summaryRow(sum SessionSummary) serverapi.Session {
 	return serverapi.Session{
-		Id: sum.Id, Name: sum.Name, AutoName: sum.AutoName, Model: sum.Model, Workspace: sum.Workspace,
+		Id: sum.Id, Name: sum.Name, AutoName: sum.AutoName, Model: sum.Model, Workspace: sum.Workspace, Worktree: sum.Worktree,
 		CreatedAt: sum.CreatedAt, UpdatedAt: sum.UpdatedAt,
 		Messages: sum.Messages, Preview: sum.Preview,
 		PermissionMode: sum.PermissionMode, Effort: sum.Effort, Allocation: sum.Allocation,
@@ -1353,6 +1349,7 @@ func (s *appServer) wireSession(sum SessionSummary, ls *liveSession, lease *Sess
 			out.Name, out.AutoName = ls.agent.sessionLabels()
 			out.Model = ls.agent.Model()
 			out.Workspace = ls.agent.workspace
+			out.Worktree = ls.agent.worktreeRecord().root()
 			out.PermissionMode = ls.agent.PermissionModeString()
 			out.Effort = ls.agent.Effort()
 			out.Allocation = ls.agent.Allocation()
@@ -1428,7 +1425,7 @@ func (s *appServer) sessionRead(id string, withHistory bool) (*serverapi.Session
 	}
 	summary.View = readSessionView(id)
 	detail := &serverapi.SessionDetail{Session: s.wireSession(summary, ls, lease), ClaudeAccount: claudeAccount}
-	detail.Branch = workspaceBranch(detail.Workspace)
+	detail.Branch = workspaceBranch(cmp.Or(detail.Worktree, detail.Workspace))
 	s.pullRequests.watch([]serverapi.Session{detail.Session})
 	if ls != nil {
 		detail.ClaudeAccount = ls.agent.ClaudeAccount()

@@ -3286,6 +3286,7 @@ func (ls *liveSession) summary() SessionSummary {
 		Id:             ls.currentId(),
 		Model:          ls.agent.Model(),
 		Workspace:      ls.agent.workspace,
+		Worktree:       ls.agent.worktreeRecord().root(),
 		CreatedAt:      ls.startedAt,
 		UpdatedAt:      ls.startedAt,
 		PermissionMode: ls.agent.PermissionModeString(),

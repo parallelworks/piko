@@ -265,46 +265,109 @@ func TestWorkspaceBranch(t *testing.T) {
 	}
 }
 
-func TestCreateSessionInWorktree(t *testing.T) {
-	_, srv := newTestServer(t)
-	repo := t.TempDir()
-	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"commit", "-q", "--allow-empty", "-m", "init"}} {
-		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", repo}, args...)...)
-		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v %s", args, err, out)
-		}
-	}
-	status, body := postJSON(t, srv.URL+"/v1/sessions", serverapi.CreateSessionRequest{Workspace: repo, Model: "o:p/m", Worktree: true})
+// postWorktreeSession starts a session in repo that works in its worktree name.
+func postWorktreeSession(t *testing.T, url, repo, name string) (serverapi.SessionDetail, serverapi.SessionWorktree) {
+	t.Helper()
+	status, body := postJSON(t, url+"/v1/sessions", serverapi.CreateSessionRequest{Workspace: repo, Model: "o:p/m", Worktree: true, WorktreeName: name})
 	if status != http.StatusOK {
-		t.Fatalf("create: %d %s", status, body)
+		t.Fatalf("create in worktree %q: %d %s", name, status, body)
 	}
 	var detail serverapi.SessionDetail
 	if err := json.Unmarshal(body, &detail); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(detail.Workspace, "code-worktrees") {
-		t.Fatalf("session did not start in a worktree: %s", detail.Workspace)
+	return detail, worktreeOf(t, url, detail.Id)
+}
+
+func worktreeOf(t *testing.T, url, id string) serverapi.SessionWorktree {
+	t.Helper()
+	return getJSON[serverapi.SessionWorktree](t, url+"/v1/sessions/"+id+"/worktree")
+}
+
+func TestCreateSessionInWorktree(t *testing.T) {
+	_, srv := newTestServer(t)
+	repo := canonicalizePath(t.TempDir())
+	gitInit(t, repo)
+	worktrees := filepath.Join(repo, ".agents", "worktrees")
+
+	detail, random := postWorktreeSession(t, srv.URL, repo, "")
+	if detail.Workspace != repo {
+		t.Fatalf("session workspace = %s, want the repository %s", detail.Workspace, repo)
 	}
-	if got := workspaceBranch(detail.Workspace); len(got) != 7 {
-		t.Fatalf("worktree HEAD = %q, want a detached commit", got)
+	if filepath.Dir(random.Root) != worktrees || random.Name == "" || random.Branch != "worktree-"+random.Name {
+		t.Fatalf("worktree = %+v, want one EnterWorktree makes under .agents/worktrees", random)
+	}
+	if got := workspaceBranch(random.Root); got != random.Branch {
+		t.Fatalf("worktree branch = %q, want %q", got, random.Branch)
+	}
+	if untouchedSession(detail.Id) {
+		t.Fatal("the idle sweep would delete the session that holds the new worktree")
+	}
+	if _, named := postWorktreeSession(t, srv.URL, repo, "fix-login"); named.Root != filepath.Join(worktrees, "fix-login") || named.Branch != "worktree-fix-login" {
+		t.Fatalf("named worktree = %+v, want .agents/worktrees/fix-login on worktree-fix-login", named)
 	}
 
-	status, _ = postJSON(t, srv.URL+"/v1/sessions", serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m", Worktree: true})
-	if status != http.StatusUnprocessableEntity {
-		t.Fatalf("worktree outside a repository = %d, want 422", status)
+	for _, tc := range []struct {
+		name string
+		req  serverapi.CreateSessionRequest
+	}{
+		{"outside a repository", serverapi.CreateSessionRequest{Workspace: t.TempDir()}},
+		{"unknown agent", serverapi.CreateSessionRequest{Workspace: repo, Agent: "nope"}},
+		{"name leaving .agents/worktrees", serverapi.CreateSessionRequest{Workspace: repo, WorktreeName: "../escape"}},
+		{"refused prompt in a new worktree", serverapi.CreateSessionRequest{Workspace: repo, WorktreeName: "refused", Prompt: "/no-such-command"}},
+		{"refused prompt in an existing worktree", serverapi.CreateSessionRequest{Workspace: repo, WorktreeName: "fix-login", Prompt: "/no-such-command"}},
+	} {
+		tc.req.Model, tc.req.Worktree = "o:p/m", true
+		if status, body := postJSON(t, srv.URL+"/v1/sessions", tc.req); status != http.StatusUnprocessableEntity {
+			t.Fatalf("%s = %d %s, want 422", tc.name, status, body)
+		}
 	}
+	// A refusal removes only a worktree it made: fix-login, reopened, stays.
+	if got := runGit(t, repo, "branch", "--list", "--format=%(refname:short)", "worktree-*"); got != "worktree-fix-login\n"+random.Branch {
+		t.Fatalf("worktree branches = %q, want only %s and worktree-fix-login", got, random.Branch)
+	}
+	if n := strings.Count(runGit(t, repo, "worktree", "list", "--porcelain"), "worktree "); n != 3 {
+		t.Fatalf("worktrees = %d, want the checkout, %s and fix-login", n, random.Name)
+	}
+}
 
-	status, _ = postJSON(t, srv.URL+"/v1/sessions", serverapi.CreateSessionRequest{Workspace: repo, Model: "o:p/m", Agent: "nope", Worktree: true})
-	if status != http.StatusUnprocessableEntity {
-		t.Fatalf("unknown agent = %d, want 422", status)
+func TestWorktreeSessionShowsTheWorktreeBranch(t *testing.T) {
+	_, srv := newTestServer(t)
+	repo := canonicalizePath(t.TempDir())
+	gitInit(t, repo)
+	branch := workspaceBranch(repo)
+
+	detail, wt := postWorktreeSession(t, srv.URL, repo, "fix-login")
+	if detail.Worktree != wt.Root || detail.Branch != "worktree-fix-login" {
+		t.Fatalf("live detail worktree %q on %q, want %s on worktree-fix-login", detail.Worktree, detail.Branch, wt.Root)
 	}
-	out, err := exec.CommandContext(t.Context(), "git", "-C", repo, "worktree", "list", "--porcelain").Output()
-	if err != nil {
-		t.Fatal(err)
+	if sum, _, err := summarizeSession(detail.Id); err != nil || sum.Worktree != wt.Root {
+		t.Fatalf("saved summary worktree = %q (%v), want %s", sum.Worktree, err, wt.Root)
 	}
-	if n := strings.Count(string(out), "worktree "); n != 2 {
-		t.Fatalf("a refused session should not leave its worktree behind: %d worktrees\n%s", n, out)
+	rows := []serverapi.Session{{Workspace: repo, Worktree: wt.Root}, {Workspace: repo}}
+	fillBranches(rows)
+	if rows[0].Branch != "worktree-fix-login" || rows[1].Branch != branch {
+		t.Fatalf("listed branches = %q, %q; want worktree-fix-login, then the checkout's %q", rows[0].Branch, rows[1].Branch, branch)
+	}
+}
+
+func TestWorktreeStateSaysWhenAnotherSessionWorksThere(t *testing.T) {
+	_, srv := newTestServer(t)
+	repo := canonicalizePath(t.TempDir())
+	gitInit(t, repo)
+
+	first, wt := postWorktreeSession(t, srv.URL, repo, "fix-login")
+	if wt.Shared {
+		t.Fatal("a worktree only one session works in reads as shared")
+	}
+	if _, wt := postWorktreeSession(t, srv.URL, repo, "fix-login"); !wt.Shared {
+		t.Fatal("the second session in fix-login does not read it as shared")
+	}
+	if wt := worktreeOf(t, srv.URL, first.Id); !wt.Shared {
+		t.Fatal("the first session in fix-login does not see the second")
+	}
+	if _, wt := postWorktreeSession(t, srv.URL, repo, "other"); wt.Shared {
+		t.Fatal("a worktree of its own reads as shared")
 	}
 }
 

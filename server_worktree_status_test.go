@@ -2,7 +2,7 @@ package code
 
 import (
 	"path/filepath"
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
@@ -22,10 +22,10 @@ func TestWorktreeStatusUsesRequestOrigin(t *testing.T) {
 			t.Fatalf("worktree status: %+v, want root %s and unchecked=%t", state, root, refused)
 		}
 		if refused {
-			if state.FileCount != 0 || !strings.Contains(state.Changes, workspaceRepositoryChangedReason) {
+			if state.FileCount != 0 || len(state.Files) != 0 {
 				t.Fatalf("status was not withheld for the repository change: %+v", state)
 			}
-		} else if !strings.Contains(state.Changes, "work.txt") {
+		} else if !slices.Contains(state.Files, "?? work.txt") {
 			t.Fatalf("status should list the worktree's file: %+v", state)
 		}
 	}

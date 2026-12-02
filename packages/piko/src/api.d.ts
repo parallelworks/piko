@@ -2059,6 +2059,7 @@ export interface components {
             usageLimitResumeAt?: string;
             waitingForUsageLimit?: boolean;
             workspace: string;
+            worktree?: string;
         };
         AgentSessionCleared: {
             /** @description The fresh session the conversation continues as. */
@@ -2124,6 +2125,7 @@ export interface components {
             waitingForUsageLimit?: boolean;
             workspace: string;
             workspaceUntrusted?: boolean;
+            worktree?: string;
         };
         AgentSessionForked: {
             /** @description Session id of the copy. */
@@ -2157,7 +2159,7 @@ export interface components {
             branch?: string;
             /**
              * Format: int64
-             * @description How many commits on the worktree's branch since it was made removing it would delete.
+             * @description How many commits removing the worktree would delete: those on its branch that no other branch, tag or remote has.
              */
             commitCount?: number;
             /** @description The first of those commits, as git log --oneline lists them. */

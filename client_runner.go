@@ -1164,6 +1164,7 @@ func sessionInfoFromWire(s serverapi.Session, current string) tui.SessionInfo {
 		AutoName:          s.AutoName,
 		Preview:           s.Preview,
 		Workspace:         s.Workspace,
+		Worktree:          s.Worktree,
 		Model:             s.Model,
 		Messages:          s.Messages,
 		CreatedAt:         s.CreatedAt,
@@ -1281,8 +1282,16 @@ func (r *ClientRunner) AgentsKeymap() map[string][]string {
 	return userLevelSettings().AgentsKeymap
 }
 
-func (r *ClientRunner) NewSession(workspace string, worktree bool) (tui.SessionInfo, error) {
-	detail, err := r.conn.createSession(r.ctx, serverapi.CreateSessionRequest{Workspace: workspace, Worktree: worktree})
+func (r *ClientRunner) NewSession(workspace string) (tui.SessionInfo, error) {
+	detail, err := r.conn.createSession(r.ctx, serverapi.CreateSessionRequest{Workspace: workspace})
+	if err != nil {
+		return tui.SessionInfo{}, err
+	}
+	return sessionInfoFromWire(detail.Session, r.currentSession()), nil
+}
+
+func (r *ClientRunner) NewWorktreeSession(workspace, name string) (tui.SessionInfo, error) {
+	detail, err := r.conn.createSession(r.ctx, serverapi.CreateSessionRequest{Workspace: workspace, Worktree: true, WorktreeName: name})
 	if err != nil {
 		return tui.SessionInfo{}, err
 	}

@@ -10,15 +10,15 @@ pw code
     + if err != nil {                                                           
     +     return nil, err                                                       
     + }                                                                         
-    + return cfg, nil                                                           
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
   Exiting worktree session
-  Worktree: /repo/.agents/worktrees/fix-login
-  Branch: worktree-fix-login
-  Removing may delete uncommitted work and commits on the worktree branch.
-  Uncommitted files:
-   M login.go
-    Keep worktree
-  ❯ Remove worktree
-  ↑↓ select · PgUp/PgDn scroll · enter · esc
+  You have 1 uncommitted file. It will be lost if you remove the worktree.
+
+     M login.go
+
+    1. Keep worktree    Stays at /repo/.agents/worktrees/fix-login
+  ❯ 2. Remove worktree  Deletes it and the branch worktree-fix-login
+
+  ↑/↓ choose · enter select · esc back
   me:test/model

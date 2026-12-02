@@ -239,8 +239,11 @@ func (c *childRunner) SessionWorktree(id string) (serverapi.SessionWorktree, err
 func (c *childRunner) ForkSavedSession(id string) (string, error) {
 	return c.root.ForkSavedSession(id)
 }
-func (c *childRunner) NewSession(workspace string, worktree bool) (tui.SessionInfo, error) {
-	return c.root.NewSession(workspace, worktree)
+func (c *childRunner) NewSession(workspace string) (tui.SessionInfo, error) {
+	return c.root.NewSession(workspace)
+}
+func (c *childRunner) NewWorktreeSession(workspace, name string) (tui.SessionInfo, error) {
+	return c.root.NewWorktreeSession(workspace, name)
 }
 func (c *childRunner) WatchSessions() (<-chan tui.SessionsChange, func(), error) {
 	return c.root.WatchSessions()
