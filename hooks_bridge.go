@@ -70,7 +70,7 @@ func (r agentHookRunner) RunHookAgent(ctx context.Context, prompt string) (bool,
 		Workspace:      a.cwd(),
 		sharedBaseline: a.repositoryBaseline(),
 		Mode:           permissions.ModeReadOnly,
-		Rules:          a.checkerDenyRules(),
+		Rules:          a.checkerRules(),
 		MaxTurnTokens:  hookAgentTokenBudget,
 	})
 	defer verifier.Close(ctx)

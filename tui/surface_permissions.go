@@ -42,6 +42,7 @@ type permissionsSurface struct {
 const (
 	permissionsDenied = iota
 	permissionsAllow
+	permissionsAsk
 	permissionsDeny
 	permissionsWorkspace
 )
@@ -51,6 +52,7 @@ func newPermissionsSurface(ctx context.Context, svc PermissionsService, denials 
 	p := &permissionsSurface{svc: svc, name: "permissions", title: "Permissions", tabs: []tab{
 		permissionsDenied:    &deniedTab{denials: denials, away: !main},
 		permissionsAllow:     newRuleTab(permissions.KindAllow),
+		permissionsAsk:       newRuleTab(permissions.KindAsk),
 		permissionsDeny:      newRuleTab(permissions.KindDeny),
 		permissionsWorkspace: &workspaceTab{ctx: ctx, svc: svc},
 	}}
@@ -91,6 +93,12 @@ var ruleKindTexts = map[permissions.RuleKind]ruleKindText{
 		explain: "A rule is a tool name, with what it may do in parentheses.",
 		example: "Bash(git status *)",
 	},
+	permissions.KindAsk: {
+		title:   "Ask",
+		head:    "pw code will always ask for confirmation before using these tools.",
+		explain: "A rule is a tool name, with what to ask about in parentheses.",
+		example: "Bash(git push *)",
+	},
 	permissions.KindDeny: {
 		title:   "Deny",
 		head:    "pw code will always reject requests to use denied tools.",
@@ -101,22 +109,22 @@ var ruleKindTexts = map[permissions.RuleKind]ruleKindText{
 
 // ruleArgs is the /permissions arguments for verb on a rule of kind; allow is the subcommand's default.
 func ruleArgs(verb string, kind permissions.RuleKind, rest string) string {
-	if kind == permissions.KindDeny {
-		return verb + " deny " + rest
+	if kind == permissions.KindAllow {
+		return verb + " " + rest
 	}
-	return verb + " " + rest
+	return verb + " " + string(kind) + " " + rest
 }
 
 // ruleTab lists one kind of rule under a search box, after a row that adds one; enter on a rule asks to delete it.
 type ruleTab struct {
 	picker
-	kind    permissions.RuleKind
-	rules   []PermissionRule // this kind's, sorted ignoring case
-	deny    []PermissionRule // the deny rules, which name where a blocking one comes from
-	scopes  []PermissionScope
-	loadErr error
-	shown   []PermissionRule // the add row, as an empty rule, then the rules the query matches
-	height  int              // from the last render, which keys and clicks measure against
+	kind      permissions.RuleKind
+	rules     []PermissionRule // this kind's, sorted ignoring case
+	overrides []PermissionRule // the ask and deny rules, which name where one shadowing or blocking an allow rule comes from
+	scopes    []PermissionScope
+	loadErr   error
+	shown     []PermissionRule // the add row, as an empty rule, then the rules the query matches
+	height    int              // from the last render, which keys and clicks measure against
 }
 
 func newRuleTab(kind permissions.RuleKind) *ruleTab {
@@ -167,13 +175,13 @@ func (t *ruleTab) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, bool
 func (t *ruleTab) setRules(got PermissionRules, err error) {
 	t.loadErr = err
 	if err == nil {
-		t.rules, t.deny, t.scopes = nil, nil, got.Scopes
+		t.rules, t.overrides, t.scopes = nil, nil, got.Scopes
 		for _, r := range got.Rules {
 			if r.Kind == string(t.kind) {
 				t.rules = append(t.rules, r)
 			}
-			if r.Kind == string(permissions.KindDeny) {
-				t.deny = append(t.deny, r)
+			if r.Kind != string(permissions.KindAllow) {
+				t.overrides = append(t.overrides, r)
 			}
 		}
 		slices.SortStableFunc(t.rules, func(a, b PermissionRule) int {
@@ -255,17 +263,24 @@ func (t *ruleTab) row(r PermissionRule, selected bool) string {
 	return row
 }
 
-// warning says why a rule can't do what it says: an allow rule a deny rule takes the tool from, or a deny rule that can match nothing.
+// warning says why a rule can't do what it says: an allow rule a deny rule takes the tool from or an ask rule asks before, or an ask or deny rule that can match nothing.
 func (t *ruleTab) warning(r PermissionRule) string {
-	if t.kind == permissions.KindDeny {
+	switch {
+	case t.kind != permissions.KindAllow:
 		return permissions.Unenforceable(r.Rule)
+	case r.BlockedBy != "":
+		return t.overrideWarning(permissions.KindDeny, "blocked by", r.BlockedBy)
+	case r.ShadowedBy != "":
+		return t.overrideWarning(permissions.KindAsk, "shadowed by", r.ShadowedBy)
 	}
-	if r.BlockedBy == "" {
-		return ""
-	}
-	warning := fmt.Sprintf("blocked by deny rule %q", r.BlockedBy)
-	if i := slices.IndexFunc(t.deny, func(d PermissionRule) bool { return d.Rule == r.BlockedBy }); i >= 0 {
-		warning += " (" + scopeNames(t.deny[i].Scopes) + ")"
+	return ""
+}
+
+// overrideWarning names the rule of kind that overrides an allow rule, and where it comes from.
+func (t *ruleTab) overrideWarning(kind permissions.RuleKind, verb, rule string) string {
+	warning := fmt.Sprintf("%s %s rule %q", verb, kind, rule)
+	if i := slices.IndexFunc(t.overrides, func(o PermissionRule) bool { return o.Kind == string(kind) && o.Rule == rule }); i >= 0 {
+		warning += " (" + scopeNames(t.overrides[i].Scopes) + ")"
 	}
 	return warning
 }

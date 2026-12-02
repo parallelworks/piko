@@ -134,6 +134,11 @@ func (t *GrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	if deny := denied.refuse(t.workspace, accessRead, cmp.Or(args.Path, t.workspace), searchPath); deny != "" {
 		return deny, nil
 	}
+	// Only a search rooted where an ask rule covers asks; one above it doesn't, whatever it finds.
+	deny, escaped, err := t.access.askPath(ctx, t.Name(), rawArgs, t.workspace, accessRead, cmp.Or(args.Path, t.workspace), searchPath, escaped)
+	if deny != "" || err != nil {
+		return deny, err
+	}
 	if escaped != nil {
 		if deny, err := t.access.authorize(ctx, t.Name(), rawArgs, searchTarget(searchPath), accessRead); deny != "" || err != nil {
 			return deny, err
@@ -175,7 +180,7 @@ func (t *GrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	return withSearchNote(out, denied.searchNote(searchPath)), nil
 }
 
-func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepArgs, searchPath, outputMode string, headLimit, offset int, denied pathDenials) (string, error) {
+func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepArgs, searchPath, outputMode string, headLimit, offset int, denied pathRules) (string, error) {
 	rgArgs := []string{"--color=never"}
 	// --null keeps each path exact, so the files deny rules cover can be dropped; every line then carries one.
 	if len(denied) > 0 {
@@ -312,7 +317,7 @@ func resolveContextLines(args grepArgs) contextSpec {
 
 var errGrepLimitReached = errors.New("limit reached")
 
-func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPath, outputMode string, headLimit, offset int, denied pathDenials) (string, error) {
+func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPath, outputMode string, headLimit, offset int, denied pathRules) (string, error) {
 	flags := ""
 	if args.CaseInsens != nil && *args.CaseInsens {
 		flags = "(?i)"

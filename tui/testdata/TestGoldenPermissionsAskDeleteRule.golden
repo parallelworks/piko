@@ -1,0 +1,24 @@
+pw code                                                                         
+                                                                                
+> add error handling to the config loader                                       
+                                                                                
+● I'll guard the parse and return the error.                                    
+                                                                                
+● Update(config.go)                                                             
+  ⎿ Added 4 lines, removed 1 line                                               
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ Delete ask rule?                                                         │
+  │                                                                          │
+  │   Bash(npm publish *)                                                    │
+  │   From /ws/core/.agents/settings.local.json                              │
+  │                                                                          │
+  │ Are you sure you want to delete this rule?                               │
+  │                                                                          │
+  │   1. Yes                                                                 │
+  │ ❯ 2. No                                                                  │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+  ↑/↓ choose · enter select · esc back
+  me:test/model

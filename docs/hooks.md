@@ -176,7 +176,8 @@ startup so a guard that can never fire is never silently mistaken for an armed o
 
 - `FileChanged` fires only for pw code's own WriteFile/EditFile edits — there is no filesystem
   watcher.
-- `ConfigChange` reports in-app changes with sources `model`, `permission_mode`, and `allowlist`;
+- `ConfigChange` reports in-app changes with sources `model`, `permission_mode`, `allowlist`,
+  `asklist`, and `denylist`;
   settings-file watching is not implemented (use `/hooks reload`).
 - `tool_response` in `PostToolUse` payloads is the tool's text output (truncated to 50KB), not a
   structured object.

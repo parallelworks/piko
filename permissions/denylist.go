@@ -15,12 +15,15 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// Denylist refuses the calls its rules match, in every permission mode. It never changes once built.
-type Denylist struct {
-	entries []denyEntry
+// ruleList matches calls against the rules of one kind, deny or ask, which read a call the same way. It never changes once built.
+type ruleList struct {
+	entries []ruleEntry
 }
 
-type denyEntry struct {
+// Denylist refuses the calls its rules match, in every permission mode.
+type Denylist struct{ ruleList }
+
+type ruleEntry struct {
 	rule Rule
 	// tool is a tool name, a glob over names such as mcp__*, or an MCP server's prefix such as mcp__github.
 	tool     string
@@ -34,15 +37,17 @@ type denyEntry struct {
 }
 
 // NewDenylist parses the rules, skipping any that fail to parse.
-func NewDenylist(rules []Rule) *Denylist {
-	d := &Denylist{}
+func NewDenylist(rules []Rule) *Denylist { return &Denylist{newRuleList(KindDeny, rules)} }
+
+func newRuleList(kind RuleKind, rules []Rule) ruleList {
+	var l ruleList
 	for _, r := range rules {
 		e, err := ParseEntry(r.Raw)
 		if err != nil {
 			continue
 		}
-		r.Kind = KindDeny
-		entry := denyEntry{rule: r, tool: e.tool}
+		r.Kind = kind
+		entry := ruleEntry{rule: r, tool: e.tool}
 		if strings.Contains(e.tool, "*") {
 			entry.toolGlob = regexp.MustCompile("^" + wildcardExpr(e.tool) + "$")
 		}
@@ -53,9 +58,9 @@ func NewDenylist(rules []Rule) *Denylist {
 				entry.names = commandNameRegexp(content)
 			}
 		}
-		d.entries = append(d.entries, entry)
+		l.entries = append(l.entries, entry)
 	}
-	return d
+	return l
 }
 
 // contentRegexp compiles what a rule on tool names inside a call, or nil when pw code reads no such value.
@@ -102,17 +107,17 @@ func hostRegexp(pattern string) *regexp.Regexp {
 	return regexp.MustCompile("^" + strings.Join(parts, `[^.]*`) + "$")
 }
 
-func (d *Denylist) Rules() []Rule {
-	out := make([]Rule, len(d.entries))
-	for i, e := range d.entries {
+func (l ruleList) Rules() []Rule {
+	out := make([]Rule, len(l.entries))
+	for i, e := range l.entries {
 		out[i] = e.rule
 	}
 	return out
 }
 
-// DeniesTool reports the rule that takes the whole tool away.
-func (d *Denylist) DeniesTool(name string) (Rule, bool) {
-	for _, e := range d.entries {
+// wholeTool reports the rule on the whole tool, with nothing inside the call to name.
+func (l ruleList) wholeTool(name string) (Rule, bool) {
+	for _, e := range l.entries {
 		if e.content == "" && e.namesTool(name) {
 			return e.rule, true
 		}
@@ -120,16 +125,22 @@ func (d *Denylist) DeniesTool(name string) (Rule, bool) {
 	return Rule{}, false
 }
 
-// Blocks reports the deny rule that takes away the whole tool an allow rule names, leaving that rule nothing to allow.
-func (d *Denylist) Blocks(allowRule string) (Rule, bool) {
+// overTool reports the rule on the whole tool an allow rule names.
+func (l ruleList) overTool(allowRule string) (Rule, bool) {
 	e, err := ParseEntry(allowRule)
 	if err != nil {
 		return Rule{}, false
 	}
-	return d.DeniesTool(e.tool)
+	return l.wholeTool(e.tool)
 }
 
-func (e denyEntry) namesTool(name string) bool {
+// DeniesTool reports the rule that takes the whole tool away.
+func (d *Denylist) DeniesTool(name string) (Rule, bool) { return d.wholeTool(name) }
+
+// Blocks reports the deny rule that takes away the whole tool an allow rule names, leaving that rule nothing to allow.
+func (d *Denylist) Blocks(allowRule string) (Rule, bool) { return d.overTool(allowRule) }
+
+func (e ruleEntry) namesTool(name string) bool {
 	switch {
 	case e.tool == name:
 		return true
@@ -146,32 +157,41 @@ func (d *Denylist) Denies(tool string, args json.RawMessage) (string, bool) {
 	if _, ok := d.DeniesTool(tool); ok {
 		return "Permission to use " + tool + " has been denied.", true
 	}
+	e, complete, ok := d.matchContent(tool, args)
+	switch {
+	case !complete:
+		return "Permission to use Bash with command " + strings.TrimSpace(extractCommand(args)) + " has been denied: it is too long to check against the deny rules.", true
+	case !ok:
+		return "", false
+	case tool == "Bash":
+		return "Permission to use Bash with command " + strings.TrimSpace(extractCommand(args)) + " has been denied.", true
+	}
+	return "Permission to use " + tool + " with " + e.content + " has been denied.", true
+}
+
+// matchContent finds the rule that names content inside this call; complete is false when the call holds more than the caps let it read.
+func (l ruleList) matchContent(tool string, args json.RawMessage) (match ruleEntry, complete, ok bool) {
 	var values []string
-	for _, e := range d.entries {
+	for _, e := range l.entries {
 		if e.tool != tool || e.matches == nil {
 			continue
 		}
 		if values == nil {
-			var complete bool
 			if values, complete = callValues(tool, args); !complete {
-				return "Permission to use Bash with command " + strings.TrimSpace(extractCommand(args)) + " has been denied: it is too long to check against the deny rules.", true
+				return ruleEntry{}, false, false
 			}
 			if len(values) == 0 {
-				return "", false
+				return ruleEntry{}, true, false
 			}
 		}
-		if !slices.ContainsFunc(values, e.matches.MatchString) {
-			continue
+		if slices.ContainsFunc(values, e.matches.MatchString) {
+			return e, true, true
 		}
-		if tool == "Bash" {
-			return "Permission to use Bash with command " + strings.TrimSpace(extractCommand(args)) + " has been denied.", true
-		}
-		return "Permission to use " + tool + " with " + e.content + " has been denied.", true
 	}
-	return "", false
+	return ruleEntry{}, true, false
 }
 
-// PathRule is a deny rule's path pattern. Writes marks a rule on a writing tool, which leaves reads alone; a rule on a reading tool covers both.
+// PathRule is an ask or deny rule's path pattern. Writes marks a rule on a writing tool, which leaves reads alone; a rule on a reading tool covers both.
 type PathRule struct {
 	Raw     string
 	Pattern string
@@ -183,9 +203,9 @@ var (
 	writingTools = []string{"WriteFile", "EditFile", "NotebookEdit"}
 )
 
-func (d *Denylist) PathRules() []PathRule {
+func (l ruleList) PathRules() []PathRule {
 	var out []PathRule
-	for _, e := range d.entries {
+	for _, e := range l.entries {
 		switch {
 		case e.content == "":
 		case slices.Contains(readingTools, e.tool):
@@ -707,10 +727,10 @@ func hasShellPattern(lit string) bool {
 }
 
 // Unchecked is the reason to ask about a command, run with these environment overrides, whose parts only known when it runs could match a Bash rule, naming those rules; "" when there are none.
-func (d *Denylist) Unchecked(command string, env map[string]string) string {
+func (l ruleList) Unchecked(command string, env map[string]string) string {
 	var read *commandReading
 	var rules []string
-	for _, e := range d.entries {
+	for _, e := range l.entries {
 		if e.names == nil || slices.Contains(rules, e.rule.Raw) {
 			continue
 		}
@@ -729,7 +749,7 @@ func (d *Denylist) Unchecked(command string, env map[string]string) string {
 }
 
 // couldMatch reports a reading this rule could match once it runs: in a part only known then, in quoted text something may run, or after a program that may run what follows it.
-func (e denyEntry) couldMatch(read commandReading) bool {
+func (e ruleEntry) couldMatch(read commandReading) bool {
 	named := func(name string) bool { return e.names.MatchString(name) || e.names.MatchString(path.Base(name)) }
 	if slices.ContainsFunc(read.unread, func(name string) bool { return name == "" || named(name) }) {
 		return true
@@ -756,7 +776,7 @@ func (e denyEntry) couldMatch(read commandReading) bool {
 }
 
 // matchesPastLeadingOptions reports a call this rule matches once the options after its name are dropped, as git -C dir push runs git push; an option may take the word after it.
-func (e denyEntry) matchesPastLeadingOptions(words []string, named func(string) bool) bool {
+func (e ruleEntry) matchesPastLeadingOptions(words []string, named func(string) bool) bool {
 	name := shellName(words[0])
 	if !named(name) {
 		return false
@@ -835,7 +855,7 @@ var claudeCodeNames = map[string]string{
 	"Glob": "GlobSearch", "Grep": "GrepSearch", "LS": "GlobSearch", "Agent": "Task",
 }
 
-// Unenforceable says why a deny rule can match no call, or "" when it can. MCP tools connect later, so a name with _ or * passes.
+// Unenforceable says why an ask or deny rule can match no call, or "" when it can. MCP tools connect later, so a name with _ or * passes.
 func Unenforceable(raw string) string {
 	e, err := ParseEntry(raw)
 	if err != nil {

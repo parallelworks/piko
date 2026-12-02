@@ -81,8 +81,12 @@ func (t *ReadFileTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessag
 	if deny := t.access.denyPath(t.workspace, accessRead, args.Path, resolved); deny != "" {
 		return TextResult(deny), nil
 	}
+	deny, escaped, err := t.access.askPath(ctx, t.Name(), rawArgs, t.workspace, accessRead, args.Path, resolved, err)
+	if deny != "" || err != nil {
+		return TextResult(deny), err
+	}
 	resourceRoot, isResource := t.skillRuntime.ResourceRootForRead(resolved)
-	if err != nil && !isResource {
+	if escaped != nil && !isResource {
 		if deny, err := t.access.authorize(ctx, t.Name(), rawArgs, resolved, accessRead); deny != "" || err != nil {
 			return TextResult(deny), err
 		}

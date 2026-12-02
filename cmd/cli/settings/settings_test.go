@@ -467,6 +467,29 @@ func TestLoadCodeFoldsLegacyAllowedTools(t *testing.T) {
 	}
 }
 
+// An ask rule is read from and saved to permissions.ask, never to the allow list beside it.
+func TestAskRulesHaveTheirOwnList(t *testing.T) {
+	xdgHome(t)
+	path, err := FilePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"permissions":{"allow":["ReadFile"],"ask":["WebFetch"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadCode().Rules("ask"); !slices.Equal(got, []string{"WebFetch"}) {
+		t.Errorf(`Rules("ask") = %v`, got)
+	}
+	noSaveErr(t, UpdateCodeRules("ask", func(rules []string) []string { return append(rules, "Bash(git push:*)") }))
+	c := LoadCode()
+	if got := c.Rules("ask"); !slices.Equal(got, []string{"WebFetch", "Bash(git push:*)"}) {
+		t.Errorf("after the save, ask = %v", got)
+	}
+	if got := c.Rules("allow"); !slices.Equal(got, []string{"ReadFile"}) {
+		t.Errorf("an ask save changed allow: %v", got)
+	}
+}
+
 func TestLoadNeither(t *testing.T) {
 	xdgHome(t)
 	got := LoadCode()

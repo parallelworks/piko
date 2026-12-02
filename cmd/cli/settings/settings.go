@@ -1129,27 +1129,13 @@ func SaveCodeAutoCompactWindow(n int64) error {
 
 type PermissionSettings struct {
 	Allow []string `json:"allow,omitempty"`
+	Ask   []string `json:"ask,omitempty"`
 	Deny  []string `json:"deny,omitempty"`
 	// AdditionalDirectories open to the file tools as --add-dir does; /add-dir's remember saves here.
 	AdditionalDirectories []string `json:"additionalDirectories,omitempty"`
-	// Ask is not enforced yet; raw so a copied block round-trips a save untouched.
-	Ask json.RawMessage `json:"ask,omitempty"`
 }
 
-// UnenforcedPermissionKeys names permissions keys that are set but not read for decisions.
-func (c CodeSettings) UnenforcedPermissionKeys() []string {
-	if c.Permissions == nil || !rawListSet(c.Permissions.Ask) {
-		return nil
-	}
-	return []string{"permissions.ask"}
-}
-
-func rawListSet(raw json.RawMessage) bool {
-	var items []json.RawMessage
-	return len(raw) > 0 && (json.Unmarshal(raw, &items) != nil || len(items) > 0)
-}
-
-// Rules returns the rules listed under permissions.<key>, allow or deny.
+// Rules returns the rules listed under permissions.<key>: allow, ask, deny or additionalDirectories.
 func (c CodeSettings) Rules(key string) []string {
 	if c.Permissions == nil {
 		return nil
@@ -1175,6 +1161,8 @@ func (c *CodeSettings) rules(key string) *[]string {
 
 func (p *PermissionSettings) list(key string) *[]string {
 	switch key {
+	case "ask":
+		return &p.Ask
 	case "deny":
 		return &p.Deny
 	case AdditionalDirectoriesKey:

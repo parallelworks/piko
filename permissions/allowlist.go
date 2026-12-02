@@ -26,6 +26,7 @@ type RuleKind string
 
 const (
 	KindAllow RuleKind = "allow"
+	KindAsk   RuleKind = "ask"
 	KindDeny  RuleKind = "deny"
 )
 

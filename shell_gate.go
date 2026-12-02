@@ -68,9 +68,13 @@ func checkShellCommand(engine *permissions.Engine, command, workspace string, re
 		return shellRisky, confirm
 	}
 	d := engine.DecideForOrigin("Bash", bashInput(command), remote, ceiling)
+	asked := shellAsk(engine, command, nil, workspace, workspace, mode)
 	switch {
 	case !d.Allow:
 		return shellBlocked, d.Reason
+	// Allowed-tools can't settle an ask rule, so it reads as the confirmation it needs.
+	case asked != "" && !approved:
+		return shellRisky, asked
 	case d.NeedsConfirm && !approved:
 		return shellUnapproved, d.Reason
 	case risky:
@@ -79,6 +83,8 @@ func checkShellCommand(engine *permissions.Engine, command, workspace string, re
 		return shellApproved, d.Reason
 	case unchecked != "":
 		return shellApproved, unchecked
+	case asked != "":
+		return shellApproved, asked
 	}
 	return shellAllowed, ""
 }

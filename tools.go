@@ -501,16 +501,16 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		r.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(name, useID, args, reason, "rule"))
 		return attachNotices(TextResult("Error: " + reason)), nil
 	}
+	approvalArgs := notebookApprovalInput(t, args)
 	switch hookPermission {
 	case hooks.PermissionAllow:
 		// Skip interactive confirmation only; engine denials still stand.
 		ctx = hooks.WithPreApproved(ctx)
 	case hooks.PermissionAsk:
-		approvalArgs := notebookApprovalInput(t, args)
 		if rej := r.askConfirm(ctx, t, name, approvalArgs, hookReason); rej != nil {
 			return attachNotices(r.rejected(ctx, name, useID, approvalArgs, rej)), nil
 		}
-		ctx = hooks.WithPreApproved(ctx)
+		ctx = hooks.WithAskAnswered(ctx)
 	}
 
 	d := r.engine.Decide(name, args)
@@ -523,14 +523,14 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 	}
 	// Bash confirms inside its own Execute; every other tool the engine flags
 	// confirms here unless a PreToolUse hook already approved the call.
-	if d.NeedsConfirm && permissions.CapabilityFor(name) != permissions.CapBash && !hooks.PreApproved(ctx) {
-		// The reviewer answers first: PermissionRequest fires only for a dialog a person would see.
-		if r.review.applies() {
-			if err := r.review.settle(ctx, name, args, d.Reason); err != nil {
+	if d.NeedsConfirm && permissions.CapabilityFor(name) != permissions.CapBash && !hookSettled(ctx, d.AskRule) {
+		// The reviewer answers first: PermissionRequest fires only for a dialog a person would see. An ask rule's is always one.
+		if r.review.applies() && !d.AskRule {
+			if err := r.review.settle(ctx, name, approvalArgs, d.Reason); err != nil {
 				rej, _ := errors.AsType[*rejection](err)
-				return attachNotices(r.reviewDenied(name, useID, args, rej.review)), nil
+				return attachNotices(r.reviewDenied(name, useID, approvalArgs, rej.review)), nil
 			}
-		} else if allowed, feedback, resolved, notices := resolvePermissionRequest(ctx, r.hooks, name, args, d.Reason); resolved {
+		} else if allowed, feedback, resolved, notices := resolvePermissionRequest(ctx, r.hooks, name, approvalArgs, d.Reason); resolved {
 			preNotices = append(preNotices, notices...)
 			if !allowed {
 				denied := TextResult("Error: PermissionRequest hook denied " + name + ": " + feedback)
@@ -540,12 +540,15 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		} else {
 			preNotices = append(preNotices, notices...)
 			if r.confirm == nil {
+				if d.AskRule {
+					return attachNotices(TextResult(fmt.Sprintf("Error: %s requires confirmation but cannot prompt in this mode — %s.", name, d.Reason))), nil
+				}
 				return attachNotices(TextResult(fmt.Sprintf("Error: %s requires confirmation but cannot prompt in this mode — re-run with --allowedTools %s or --permission-mode bypass-permissions.", name, name))), nil
 			}
 			notifyPermissionPrompt(r.hooks, name, d.Reason)
-			command := confirmPreview(t, name, args)
+			command := confirmPreview(t, name, approvalArgs)
 			if rej := refusal(r.confirm(ctx, name, command, d.Reason), command, d.Reason); rej != nil {
-				return attachNotices(r.rejected(ctx, name, useID, args, rej)), nil
+				return attachNotices(r.rejected(ctx, name, useID, approvalArgs, rej)), nil
 			}
 		}
 	}
@@ -618,6 +621,14 @@ func (r *ToolRegistry) postToolUse(ctx context.Context, name, useID string, args
 		result.EndReason = out.StopReason
 	}
 	return result
+}
+
+// hookSettled reports whether a PreToolUse hook's answer settles a confirmation: its allow does, but an ask rule's needs a person's answer to the hook's ask.
+func hookSettled(ctx context.Context, askRule bool) bool {
+	if askRule {
+		return hooks.AskAnswered(ctx)
+	}
+	return hooks.PreApproved(ctx)
 }
 
 // askConfirm routes a hook "ask" decision through the interactive confirm callback, returning the rejection when refused.

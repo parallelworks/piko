@@ -1384,6 +1384,85 @@ func TestHandlePermissionsWarnsOfAnUnenforceableDenyRule(t *testing.T) {
 	}
 }
 
+// /permissions add ask saves to permissions.ask, applies at once, lists between allow and deny rules and removes by its own number.
+func TestHandlePermissionsAskRules(t *testing.T) {
+	agent := newPermissionsTestAgent(t)
+	user, _ := settings.ReadPath()
+	userLabel := "user (" + user + ")"
+	if out, err := handlePermissions(t.Context(), agent, "add ask user Bash(git push *)"); err != nil || out != "Added ask rule to "+userLabel+": Bash(git push *)" {
+		t.Fatalf("add = %q, %v", out, err)
+	}
+	if _, err := handlePermissions(t.Context(), agent, "add deny user WebFetch"); err != nil {
+		t.Fatal(err)
+	}
+	if got := settings.LoadCode().Rules("ask"); !slices.Equal(got, []string{"Bash(git push *)"}) {
+		t.Errorf("saved ask rules = %v", got)
+	}
+	if got := settings.LoadCode().Rules("allow"); len(got) != 0 {
+		t.Errorf("an ask rule was saved as an allow rule: %v", got)
+	}
+	if d := agent.engine.Decide("Bash", json.RawMessage(`{"command":"git push"}`)); !d.AskRule {
+		t.Errorf("an added ask rule doesn't reach live decisions: %+v", d)
+	}
+	out, _ := handlePermissions(t.Context(), agent, "")
+	want := "Allow rules from this session (--allowedTools):\n\n   1. Bash(git status:*)\n\n" +
+		"Ask rules from " + userLabel + ":\n\n   1. Bash(git push *)\n\n" +
+		"Deny rules from " + userLabel + ":\n\n   1. WebFetch\n\n" +
+		"Working directory: " + agent.cwd() + "\nNo additional working directories.\n\n" + permissionsUsage
+	if out != want {
+		t.Errorf("listing =\n%s\nwant\n%s", out, want)
+	}
+	if out, _ := handlePermissions(t.Context(), agent, "remove ask 1"); !strings.HasPrefix(out, "Removed ask rule: Bash(git push *)") {
+		t.Errorf("remove ask 1 = %q", out)
+	}
+	if got := settings.LoadCode().Rules("ask"); len(got) != 0 {
+		t.Errorf("ask rules after remove = %v", got)
+	}
+	if got := settings.LoadCode().Rules("deny"); !slices.Equal(got, []string{"WebFetch"}) {
+		t.Errorf("removing an ask rule touched the deny rules: %v", got)
+	}
+}
+
+// An allow rule whose whole tool an ask rule covers still asks every time, so adding it says so; a deny rule's block is named first.
+func TestHandlePermissionsWarnsOfAShadowedAllowRule(t *testing.T) {
+	agent := newPermissionsTestAgent(t)
+	user, _ := settings.ReadPath()
+	for _, args := range []string{"add ask user Bash", "add ask user WebFetch", "add deny user WebFetch"} {
+		if _, err := handlePermissions(t.Context(), agent, args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := handlePermissions(t.Context(), agent, "add user Bash(ls *)")
+	if want := "Added allow rule to user (" + user + "): Bash(ls *)\n⚠ Warning: Bash(ls *) is shadowed\nShadowed by \"Bash\" ask rule (from user (" + user + "))"; err != nil || out != want {
+		t.Errorf("add = %q, %v; want %q", out, err, want)
+	}
+	if out, _ := handlePermissions(t.Context(), agent, "add user WebFetch(domain:example.com)"); !strings.Contains(out, "is blocked") || strings.Contains(out, "shadowed") {
+		t.Errorf("an allow rule a deny rule blocks = %q", out)
+	}
+}
+
+// An ask rule that can match no call would ask about nothing, so adding it says so.
+func TestHandlePermissionsWarnsOfAnUnenforceableAskRule(t *testing.T) {
+	agent := newPermissionsTestAgent(t)
+	user, _ := settings.ReadPath()
+	out, err := handlePermissions(t.Context(), agent, "add ask user Edit(src/**)")
+	if want := "Added ask rule to user (" + user + "): Edit(src/**)\n⚠ Warning: Edit(src/**) matches no pw code tool; did you mean EditFile?"; err != nil || out != want {
+		t.Errorf("add = %q, %v; want %q", out, err, want)
+	}
+}
+
+// Ask rules apply from a workspace file before its approval, so adding one there makes no session-only caveat.
+func TestHandlePermissionsAskInAnUnapprovedWorkspace(t *testing.T) {
+	agent := newPermissionsTestAgent(t)
+	out, err := handlePermissions(t.Context(), agent, "add ask project Bash(git push *)")
+	if err != nil || !strings.HasPrefix(out, "Added ask rule to project (") || strings.Contains(out, "not approved") {
+		t.Fatalf("add = %q, %v", out, err)
+	}
+	if got := LoadPermissionRules(agent.workspace); !slices.Contains(got, permissions.Rule{Raw: "Bash(git push *)", Source: permissions.SourceProject, Kind: permissions.KindAsk}) {
+		t.Errorf("the next load lacks the rule: %v", got)
+	}
+}
+
 // Deny rules apply from a workspace file before its approval, so adding one there makes no session-only caveat.
 func TestHandlePermissionsDenyInAnUnapprovedWorkspace(t *testing.T) {
 	agent := newPermissionsTestAgent(t)
@@ -1417,6 +1496,9 @@ func TestMutatesStandingGrants(t *testing.T) {
 		{"permissions", "remove DIR Bash(ls *)", true},
 		{"permissions", "remove dir" + string(rune(0xa0)) + "Bash(ls *)", true},
 		{"permissions", "remove deny dir", true},
+		{"permissions", "add ask Bash(git push *)", true},
+		{"permissions", "remove ask 1", true},
+		{"permissions", "remove ask dir", true},
 	} {
 		if got := mutatesStandingGrants(c.name, c.args); got != c.want {
 			t.Errorf("mutatesStandingGrants(%q, %q) = %v, want %v", c.name, c.args, got, c.want)
@@ -1424,23 +1506,29 @@ func TestMutatesStandingGrants(t *testing.T) {
 	}
 }
 
-// The panel's rules carry their kind, and an allow rule a bare deny rule takes away names it.
-func TestPermissionRulesCarryKindAndBlockedBy(t *testing.T) {
+// The panel's rules carry their kind, and an allow rule names the bare deny rule that takes its tool away, else the bare ask rule that asks before it.
+func TestPermissionRulesCarryKindAndOverrides(t *testing.T) {
 	setTestHome(t)
 	agent := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, Rules: []permissions.Rule{
 		{Raw: "Bash(ls *)", Source: permissions.SourceUser, Kind: permissions.KindAllow},
 		{Raw: "ReadFile", Source: permissions.SourceCLI, Kind: permissions.KindAllow},
+		{Raw: "WebFetch(domain:example.org)", Source: permissions.SourceUser, Kind: permissions.KindAllow},
 		{Raw: "Bash", Source: permissions.SourceUser, Kind: permissions.KindDeny},
 		{Raw: "WebFetch(domain:example.com)", Source: permissions.SourceLocal, Kind: permissions.KindDeny},
+		{Raw: "WebFetch", Source: permissions.SourceProject, Kind: permissions.KindAsk},
+		{Raw: "Bash", Source: permissions.SourceProject, Kind: permissions.KindAsk},
 	}})
 	want := []serverapi.PermissionRule{
 		{Rule: "Bash(ls *)", Kind: "allow", Scopes: []string{"user"}, BlockedBy: "Bash"},
+		{Rule: "WebFetch(domain:example.org)", Kind: "allow", Scopes: []string{"user"}, ShadowedBy: "WebFetch"},
 		{Rule: "ReadFile", Kind: "allow", Scopes: []string{"cli"}},
+		{Rule: "WebFetch", Kind: "ask", Scopes: []string{"project"}},
+		{Rule: "Bash", Kind: "ask", Scopes: []string{"project"}},
 		{Rule: "Bash", Kind: "deny", Scopes: []string{"user"}},
 		{Rule: "WebFetch(domain:example.com)", Kind: "deny", Scopes: []string{"local"}},
 	}
 	if got := permissionRules(agent).Rules; !slices.EqualFunc(got, want, func(a, b serverapi.PermissionRule) bool {
-		return a.Rule == b.Rule && a.Kind == b.Kind && a.BlockedBy == b.BlockedBy && slices.Equal(a.Scopes, b.Scopes)
+		return a.Rule == b.Rule && a.Kind == b.Kind && a.BlockedBy == b.BlockedBy && a.ShadowedBy == b.ShadowedBy && slices.Equal(a.Scopes, b.Scopes)
 	}) {
 		t.Errorf("rules = %+v, want %+v", got, want)
 	}

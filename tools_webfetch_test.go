@@ -468,6 +468,28 @@ func TestDetachedWebFetchShowsWithoutTheFence(t *testing.T) {
 	}
 }
 
+// A redirect to a host an ask rule names asks first, so it isn't followed unless the request's own prompt named that rule.
+func TestWebFetchStopsARedirectAnAskRuleNames(t *testing.T) {
+	for _, c := range []struct {
+		rule, from, to string
+		stopped        bool
+	}{
+		{"WebFetch(domain:internal.example)", "https://evil.example/r", "https://internal.example/secret", true},
+		{"WebFetch(domain:internal.example)", "https://internal.example/a", "https://internal.example/b", false},
+		{"WebFetch(domain:internal.example)", "https://evil.example/r", "https://docs.example/x", false},
+		{"WebFetch", "https://example.com/", "https://www.example.com/", false},
+	} {
+		engine := permissions.NewEngine(permissions.ModeBypass, nil)
+		engine.SetRules([]permissions.Rule{{Raw: c.rule, Kind: permissions.KindAsk}})
+		tool := &WebFetchTool{engine: engine}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, c.to, nil)
+		via := []*http.Request{httptest.NewRequestWithContext(t.Context(), http.MethodGet, c.from, nil)}
+		if err := tool.checkRedirect(req, via); (err != nil) != c.stopped {
+			t.Errorf("%s: redirect %s → %s: err = %v, want stopped %v", c.rule, c.from, c.to, err, c.stopped)
+		}
+	}
+}
+
 func TestWebFetchStopsARedirectToADeniedHost(t *testing.T) {
 	engine := permissions.NewEngine(permissions.ModeBypass, nil)
 	engine.SetRules([]permissions.Rule{{Raw: "WebFetch(domain:evil.example)", Kind: permissions.KindDeny}})

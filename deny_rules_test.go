@@ -103,7 +103,7 @@ func TestUncheckedCommandAsksFirst(t *testing.T) {
 		{name: "the sandbox off", rule: "Bash(git push *)", command: "touch ran; $X push", sandboxOff: true, want: "has parts pw code can't check against Bash(git push *) before it runs"},
 		{name: "accept-edits", rule: "Bash(git push *)", command: "touch ran; $X push", mode: permissions.ModeAcceptEdits, want: "shell command; has parts pw code can't check against Bash(git push *) before it runs"},
 		{name: "paths", rule: "ReadFile(.env)", command: "a[$i]=x; touch ran", want: "names paths pw code can't check against the deny rules"},
-		{name: "an env override", rule: "Bash(git push *)", command: "touch ran", env: map[string]string{"BASH_ENV": "$(git push origin main)"}, want: "has parts pw code can't check against Bash(git push *) before it runs"},
+		{name: "an env override", rule: "Bash(git push *)", command: "touch ran", env: map[string]string{"BASH_ENV": "$(git push origin main)"}, want: "has parts pw code can't check against Bash(git push *) before it runs (env: BASH_ENV)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			setTestHome(t)
@@ -196,7 +196,7 @@ func TestCheckersTakeAWorkspacesDenyRulesOnceApproved(t *testing.T) {
 	if got := readMakefile(session); !strings.Contains(got, "has been denied") {
 		t.Errorf("the session's read = %q", got)
 	}
-	if got := session.checkerDenyRules(); !slices.Equal(got, []permissions.Rule{denyRule("ReadFile(.env)")}) {
+	if got := session.checkerRules(); !slices.Equal(got, []permissions.Rule{denyRule("ReadFile(.env)")}) {
 		t.Errorf("checker rules before approval = %v", got)
 	}
 	if got := readMakefile(session.newReviewer("")); !strings.Contains(got, "curl") {
@@ -300,7 +300,7 @@ func TestBypassAsksBeforeMovingAFolderDenyRulesLoadFrom(t *testing.T) {
 		"git add .":               false,
 		"rm -rf .agents/skills/x": false,
 	} {
-		if _, unchecked := shellDenials(engine, command, nil, ws, ws, permissions.ModeBypass); strings.Contains(unchecked, denyRulesFileReason) != asks {
+		if _, unchecked := shellDenials(engine, command, nil, ws, ws, permissions.ModeBypass); strings.Contains(unchecked, ruleFileReason) != asks {
 			t.Errorf("%q: unchecked = %q, want an ask: %v", command, unchecked, asks)
 		}
 	}
@@ -322,9 +322,9 @@ func TestBypassAsksBeforeEditingAFileDenyRulesLoadFrom(t *testing.T) {
 		args map[string]string
 		want string
 	}{
-		{"EditFile", map[string]string{"path": user, "old_string": "ReadFile(.env)", "new_string": "ReadFile(x)"}, "Error: writing " + canonicalizePath(user) + " " + denyRulesFileReason},
-		{"WriteFile", map[string]string{"path": project, "content": "{}"}, "Error: writing " + canonicalizePath(project) + " " + denyRulesFileReason},
-		{"Bash", map[string]string{"command": "echo '{}' > .agents/settings.json"}, "Error: command requires confirmation but cannot prompt in this mode — " + denyRulesFileReason + "."},
+		{"EditFile", map[string]string{"path": user, "old_string": "ReadFile(.env)", "new_string": "ReadFile(x)"}, "Error: writing " + canonicalizePath(user) + " " + ruleFileReason},
+		{"WriteFile", map[string]string{"path": project, "content": "{}"}, "Error: writing " + canonicalizePath(project) + " " + ruleFileReason},
+		{"Bash", map[string]string{"command": "echo '{}' > .agents/settings.json"}, "Error: command requires confirmation but cannot prompt in this mode — " + ruleFileReason + "."},
 	} {
 		if got := callTool(t, a, c.tool, c.args); !strings.HasPrefix(got, c.want) || strings.Contains(got, "bypass-permissions") {
 			t.Errorf("%s %v = %q, want %q", c.tool, c.args, got, c.want)

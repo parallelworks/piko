@@ -79,20 +79,23 @@ func TestWorkspaceAllowRulesWaitForApproval(t *testing.T) {
 	}
 }
 
-// Deny rules only take access away, so a workspace's apply before the launch prompt answers; .mcp.json still carries none.
-func TestWorkspaceDenyRulesApplyBeforeApproval(t *testing.T) {
+// Ask and deny rules only take access away, so a workspace's apply before the launch prompt answers; .mcp.json still carries none.
+func TestWorkspaceAskAndDenyRulesApplyBeforeApproval(t *testing.T) {
 	isolatedHome(t)
 	noSaveErr(t, settings.UpdateCodeRules("deny", func([]string) []string { return []string{"WebFetch"} }))
+	noSaveErr(t, settings.UpdateCodeRules("ask", func([]string) []string { return []string{"Bash(git push:*)"} }))
 	ws := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(ws, ".agents"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writeJSON(t, filepath.Join(ws, ".agents", "settings.json"), map[string]any{"permissions": map[string]any{"allow": []string{"Bash(curl:*)"}, "deny": []string{"Bash(rm:*)"}}})
+	writeJSON(t, filepath.Join(ws, ".agents", "settings.json"), map[string]any{"permissions": map[string]any{"allow": []string{"Bash(curl:*)"}, "ask": []string{"Skill(deploy)"}, "deny": []string{"Bash(rm:*)"}}})
 	writeJSON(t, filepath.Join(ws, ".agents", "settings.local.json"), map[string]any{"permissions": map[string]any{"deny": []string{"Task(Explore)"}}})
-	writeJSON(t, filepath.Join(ws, ".mcp.json"), map[string]any{"permissions": map[string]any{"deny": []string{"ReadFile"}}})
+	writeJSON(t, filepath.Join(ws, ".mcp.json"), map[string]any{"permissions": map[string]any{"ask": []string{"WebFetch"}, "deny": []string{"ReadFile"}}})
 
 	want := []permissions.Rule{
+		{Raw: "Bash(git push:*)", Source: permissions.SourceUser, Kind: permissions.KindAsk},
 		{Raw: "WebFetch", Source: permissions.SourceUser, Kind: permissions.KindDeny},
+		{Raw: "Skill(deploy)", Source: permissions.SourceProject, Kind: permissions.KindAsk},
 		{Raw: "Bash(rm:*)", Source: permissions.SourceProject, Kind: permissions.KindDeny},
 		{Raw: "Task(Explore)", Source: permissions.SourceLocal, Kind: permissions.KindDeny},
 	}
@@ -792,32 +795,7 @@ func TestLoadSettingsHonorsExplicitHistoricalCompactAt(t *testing.T) {
 	}
 }
 
-// permissions.ask is not enforced, so a copied ask block must not look applied.
-func TestUnenforcedPermissionKeysAreReported(t *testing.T) {
-	isolatedHome(t)
-	user, err := settings.ReadPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeJSON(t, user, map[string]any{"permissions": map[string]any{
-		"allow": []string{"Bash(ls:*)"},
-		"deny":  []string{"Bash(rm:*)"},
-		"ask":   []string{"Bash(git push:*)"},
-	}})
-
-	var messages []string
-	for _, w := range settingsParseWarnings(t.TempDir()) {
-		if w.Source == user {
-			messages = append(messages, w.Message)
-		}
-	}
-	want := []string{"permissions.ask is not enforced yet; only permissions.allow, permissions.deny and permissions.additionalDirectories are read"}
-	if !slices.Equal(messages, want) {
-		t.Errorf("warnings = %q, want %q", messages, want)
-	}
-}
-
-// A rule pw code skips, or a deny rule that can match nothing, is named at launch; MCP names wait for their servers.
+// A rule pw code skips, or an ask or deny rule that can match nothing, is named at launch; MCP names wait for their servers.
 func TestPermissionRuleWarnings(t *testing.T) {
 	isolatedHome(t)
 	user, err := settings.ReadPath()
@@ -826,6 +804,7 @@ func TestPermissionRuleWarnings(t *testing.T) {
 	}
 	writeJSON(t, user, map[string]any{"permissions": map[string]any{
 		"allow": []string{"Bash(ls", "Read(.env)"},
+		"ask":   []string{"Edit(src/**)", "Bash(git push *)", "WebFetch(example.com)"},
 		"deny":  []string{"Read(.env)", "bash", "Frobnicate", "TodoWrite(x)", "WebFetch(example.com)", "mcp__github__create_issue(x)", "mcp__github", "Bash(rm *)"},
 	}})
 
@@ -837,6 +816,8 @@ func TestPermissionRuleWarnings(t *testing.T) {
 	}
 	want := []string{
 		`Skipped malformed permission rule "Bash(ls": missing closing paren`,
+		`Permission ask rule "Edit(src/**)" matches no pw code tool; did you mean EditFile?`,
+		`Permission ask rule "WebFetch(example.com)" matches no call: a WebFetch rule names a host, as in WebFetch(domain:example.com)`,
 		`Permission deny rule "Read(.env)" matches no pw code tool; did you mean ReadFile?`,
 		`Permission deny rule "bash" matches no pw code tool; did you mean Bash?`,
 		`Permission deny rule "Frobnicate" matches no pw code tool`,

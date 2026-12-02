@@ -2,6 +2,7 @@ package permissions
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"sync/atomic"
 )
@@ -11,6 +12,8 @@ type Decision struct {
 	Allow        bool   // tool may proceed (possibly after confirmation)
 	Reason       string // populated when !Allow, or alongside NeedsConfirm
 	NeedsConfirm bool   // caller must obtain user confirmation before executing
+	// AskRule marks a confirmation an ask rule requires: a person or a PermissionRequest hook answers it, never a PreToolUse hook's allow or the reviewer.
+	AskRule bool
 }
 
 // Capability classifies a tool for permission purposes.
@@ -52,6 +55,7 @@ func CapabilityFor(tool string) Capability {
 
 type ruleSet struct {
 	allow *Allowlist
+	ask   *Asklist
 	deny  *Denylist
 }
 
@@ -65,7 +69,7 @@ type Engine struct {
 	mode atomic.Int32
 	// offline refuses the shell commands that reach the network, for an agent kept off it.
 	offline atomic.Bool
-	// rules come from --allowedTools, settings and /permissions; swapped wholesale, so no decision reads new allow rules with old deny rules.
+	// rules come from --allowedTools, settings and /permissions; swapped wholesale, so no decision reads new allow rules with old ask or deny rules.
 	rules atomic.Pointer[ruleSet]
 	// A subagent's engine follows its parent's mode instead of holding its
 	// own, so changing the session's mode reaches running children in both
@@ -211,7 +215,7 @@ func NewEngine(mode Mode, allow *Allowlist) *Engine {
 	if allow == nil {
 		allow = &Allowlist{}
 	}
-	e.rules.Store(&ruleSet{allow: allow, deny: &Denylist{}})
+	e.rules.Store(&ruleSet{allow: allow, ask: &Asklist{}, deny: &Denylist{}})
 	return e
 }
 
@@ -255,13 +259,16 @@ func (e *Engine) SetMode(m Mode) {
 // mirroring how mode-following makes a session change the emergency brake.
 func (e *Engine) Allowlist() *Allowlist { return e.ruleSet().allow }
 
+// Asklist returns the current ask rules, resolved as Allowlist is.
+func (e *Engine) Asklist() *Asklist { return e.ruleSet().ask }
+
 // Denylist returns the current deny rules, resolved as Allowlist is.
 func (e *Engine) Denylist() *Denylist { return e.ruleSet().deny }
 
-// Rules returns the allow rules, then the deny rules, from one snapshot.
+// Rules returns the allow rules, then the ask rules, then the deny rules, from one snapshot.
 func (e *Engine) Rules() []Rule {
 	rules := e.ruleSet()
-	return append(rules.allow.Rules(), rules.deny.Rules()...)
+	return slices.Concat(rules.allow.Rules(), rules.ask.Rules(), rules.deny.Rules())
 }
 
 func (e *Engine) ruleSet() *ruleSet {
@@ -279,16 +286,20 @@ func (e *Engine) SetRules(rules []Rule) {
 		p.SetRules(rules)
 		return
 	}
-	var allow, deny []Rule
+	var allow, ask, deny []Rule
 	for _, r := range rules {
-		if r.Kind == KindDeny {
+		switch r.Kind {
+		case KindAsk:
+			ask = append(ask, r)
+		case KindDeny:
 			deny = append(deny, r)
-			continue
+		default:
+			// --allowedTools rules carry no kind.
+			r.Kind = KindAllow
+			allow = append(allow, r)
 		}
-		r.Kind = KindAllow
-		allow = append(allow, r)
 	}
-	e.rules.Store(&ruleSet{allow: NewAllowlistRules(allow), deny: NewDenylist(deny)})
+	e.rules.Store(&ruleSet{allow: NewAllowlistRules(allow), ask: NewAsklist(ask), deny: NewDenylist(deny)})
 }
 
 // AddSkillAllowedTools merges a skill's allowed-tools into the skill-grant
@@ -348,15 +359,25 @@ func (e *Engine) DecideForOrigin(tool string, args json.RawMessage, remote bool,
 }
 
 func (e *Engine) decide(tool string, args json.RawMessage, remote bool, ceiling Mode) Decision {
-	d := e.decideInMode(tool, args, remote, ceiling)
-	if d.Allow && d.NeedsConfirm && !e.planGated() && e.sessionModeFor(remote, ceiling) == ModeBypass {
+	rules := e.ruleSet()
+	d := e.decideInMode(rules, tool, args, remote, ceiling)
+	if !d.Allow {
+		return d
+	}
+	// An ask rule confirms whatever the mode would run, ahead of bypass and every allow rule or grant, but never turns a refusal into a prompt.
+	if reason, ok := rules.ask.Asks(tool, args); ok {
+		if d.NeedsConfirm {
+			reason = d.Reason + "; " + reason
+		}
+		return Decision{Allow: true, NeedsConfirm: true, Reason: reason, AskRule: true}
+	}
+	if d.NeedsConfirm && !e.planGated() && e.sessionModeFor(remote, ceiling) == ModeBypass {
 		return Decision{Allow: true}
 	}
 	return d
 }
 
-func (e *Engine) decideInMode(tool string, args json.RawMessage, remote bool, ceiling Mode) Decision {
-	rules := e.ruleSet()
+func (e *Engine) decideInMode(rules *ruleSet, tool string, args json.RawMessage, remote bool, ceiling Mode) Decision {
 	// A deny rule outranks every mode, bypass included, and every allow rule or grant.
 	if reason, ok := rules.deny.Denies(tool, args); ok {
 		return Decision{Allow: false, Reason: reason}

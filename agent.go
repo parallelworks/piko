@@ -4166,7 +4166,7 @@ func (a *Agent) drainModeNotice() string {
 	return ""
 }
 
-// PermissionRules returns the allow rules, then the deny rules.
+// PermissionRules returns the allow rules, then the ask rules, then the deny rules.
 func (a *Agent) PermissionRules() []permissions.Rule {
 	return a.engine.Rules()
 }
@@ -4400,7 +4400,10 @@ func (a *Agent) RemovePermissionRule(ctx context.Context, kind permissions.RuleK
 
 func (a *Agent) notifyRulesChange(kind permissions.RuleKind, oldRule, newRule string) {
 	source := "allowlist"
-	if kind == permissions.KindDeny {
+	switch kind {
+	case permissions.KindAsk:
+		source = "asklist"
+	case permissions.KindDeny:
 		source = "denylist"
 	}
 	a.notifyConfigChange(source, "permissions."+string(kind), oldRule, newRule)

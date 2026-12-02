@@ -126,6 +126,21 @@ func TestNotebookEditApprovalNamesTarget(t *testing.T) {
 	}
 }
 
+func TestNotebookEditAskRuleNamesTarget(t *testing.T) {
+	for _, rule := range []string{"NotebookEdit", "NotebookEdit(demo.ipynb)"} {
+		t.Run(rule, func(t *testing.T) {
+			setTestHome(t)
+			dir, pairing := writeTestNotebook(t)
+			a := NewAgent(AgentConfig{Workspace: dir, Mode: permissions.ModeAcceptEdits, Rules: []permissions.Rule{askRule(rule)}, Notebook: pairing})
+			attachUserHooks(t, a, map[hooks.Event]string{hooks.PermissionRequest: fmt.Sprintf(`grep -qF '"notebook_path":%q' && echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","permissionDecision":"allow"}}'`, pairing.Path)})
+			asked := recordPrompts(a, false)
+			out := callTool(t, a, "NotebookEdit", map[string]string{"cell_id": "load", "new_source": "1 + 1"})
+			require.Empty(t, *asked, "the hook wasn't shown the paired notebook")
+			require.Contains(t, out, "Replaced cell load in "+pairing.Path)
+		})
+	}
+}
+
 func TestNotebookEditRejectsAmbiguousArguments(t *testing.T) {
 	dir, paired := writeTestNotebook(t)
 	edit := &NotebookEditTool{workspace: dir, pairing: paired}

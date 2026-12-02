@@ -1,0 +1,24 @@
+pw code                                                                         
+                                                                                
+> add error handling to the config loader                                       
+                                                                                
+● I'll guard the parse and return the error.                                    
+                                                                                
+● Update(config.go)                                                             
+  ⎿ Added 4 lines, removed 1 line                                               
+    - return cfg                                                                
+    + if err != nil {                                                           
+    +     return nil, err                                                       
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  Add ask permission rule
+
+  A rule is a tool name, with what to ask about in parentheses.
+  For example, WebFetch or Bash(git push *)
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ Enter permission rule…                                                   │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+  enter continue · esc back
+  me:test/model

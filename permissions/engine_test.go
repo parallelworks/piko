@@ -707,6 +707,85 @@ func TestDenyRuleOutranksEveryMode(t *testing.T) {
 	}
 }
 
+// An ask rule confirms in every mode that would run the call, ahead of an allow rule for it, a skill grant, bypass and a remote turn.
+func TestAskRuleConfirmsInEveryModeThatRunsTheCall(t *testing.T) {
+	rules := []Rule{
+		{Raw: "Bash(git push *)", Kind: KindAllow},
+		{Raw: "WebFetch", Kind: KindAllow},
+		{Raw: "Bash(git push *)", Kind: KindAsk},
+		{Raw: "WebFetch", Kind: KindAsk},
+	}
+	push := json.RawMessage(`{"command":"git push origin"}`)
+	fetch := json.RawMessage(`{"url":"https://example.com"}`)
+	for _, mode := range []Mode{ModeAcceptEdits, ModeAuto, ModeBypass} {
+		e := NewEngine(mode, nil)
+		e.SetRules(rules)
+		e.AddSkillAllowedTools([]string{"Bash(git push origin)"})
+		if d, want := e.Decide("Bash", push), (Decision{Allow: true, NeedsConfirm: true, Reason: "rule Bash(git push *) says to ask", AskRule: true}); d != want {
+			t.Errorf("%s: git push = %+v, want %+v", mode, d, want)
+		}
+		if d := e.DecideForOrigin("Bash", push, true, ModeBypass); !d.NeedsConfirm || !d.AskRule || !strings.HasSuffix(d.Reason, "rule Bash(git push *) says to ask") {
+			t.Errorf("%s: remote git push = %+v", mode, d)
+		}
+		if d := e.Decide("WebFetch", fetch); !d.NeedsConfirm || !d.AskRule {
+			t.Errorf("%s: WebFetch = %+v", mode, d)
+		}
+		if d := e.Decide("Bash", json.RawMessage(`{"command":"ls"}`)); d.AskRule {
+			t.Errorf("%s: a command no ask rule names asked: %+v", mode, d)
+		}
+	}
+}
+
+// An ask rule never turns a mode's refusal into a prompt, so a yes can't run an edit in plan or read-only mode.
+func TestAskRuleKeepsTheModesRefusals(t *testing.T) {
+	for _, mode := range []Mode{ModePlan, ModeReadOnly} {
+		e := NewEngine(mode, nil)
+		e.SetRules([]Rule{{Raw: "WriteFile", Kind: KindAsk}, {Raw: "Bash(rm *)", Kind: KindAsk}})
+		for tool, args := range map[string]json.RawMessage{
+			"WriteFile": json.RawMessage(`{"path":"a.go","content":"x"}`),
+			"Bash":      json.RawMessage(`{"command":"rm -rf build"}`),
+		} {
+			if d := e.Decide(tool, args); d.Allow || d.AskRule {
+				t.Errorf("%s: %s = %+v, want the mode's refusal", mode, tool, d)
+			}
+		}
+	}
+}
+
+// A deny rule outranks an ask rule on the same call.
+func TestDenyRuleOutranksAskRule(t *testing.T) {
+	e := NewEngine(ModeAcceptEdits, nil)
+	e.SetRules([]Rule{{Raw: "WebFetch", Kind: KindAsk}, {Raw: "WebFetch", Kind: KindDeny}})
+	if d := e.Decide("WebFetch", json.RawMessage(`{"url":"https://example.com"}`)); d.Allow || d.Reason != "Permission to use WebFetch has been denied." {
+		t.Errorf("WebFetch = %+v", d)
+	}
+}
+
+// A confirmation the mode already asks for keeps its reason beside the ask rule's.
+func TestAskRuleKeepsTheModesReason(t *testing.T) {
+	e := NewEngine(ModeAcceptEdits, nil)
+	e.SetRules([]Rule{{Raw: "mcp__github", Kind: KindAsk}})
+	want := Decision{Allow: true, NeedsConfirm: true, Reason: "MCP tool; rule mcp__github says to ask", AskRule: true}
+	if d := e.Decide("mcp__github__create_issue", json.RawMessage(`{}`)); d != want {
+		t.Errorf("Decide = %+v, want %+v", d, want)
+	}
+}
+
+// A child of a bypass session, which asks no one, still asks what the session's ask rules name, added mid-run included.
+func TestEngineFollowTracksAskRules(t *testing.T) {
+	parent := NewEngine(ModeBypass, nil)
+	child := NewEngine(ModeBypass, nil)
+	child.Follow(parent, ModeAcceptEdits)
+	push := json.RawMessage(`{"command":"git push"}`)
+	if d := child.Decide("Bash", push); d.NeedsConfirm {
+		t.Fatalf("child asked before any ask rule: %+v", d)
+	}
+	parent.SetRules([]Rule{{Raw: "Bash(git push:*)", Kind: KindAsk}})
+	if d := child.Decide("Bash", push); !d.NeedsConfirm || !d.AskRule {
+		t.Fatalf("a session ask rule must reach the running child: %+v", d)
+	}
+}
+
 // A followed child reads the session's deny rules at decision time, so a rule added mid-run stops it at once.
 func TestEngineFollowTracksDenyRules(t *testing.T) {
 	parent := NewEngine(ModeBypass, nil)
@@ -725,16 +804,18 @@ func TestEngineFollowTracksDenyRules(t *testing.T) {
 	}
 }
 
-func TestRulesListsAllowThenDeny(t *testing.T) {
+func TestRulesListsAllowThenAskThenDeny(t *testing.T) {
 	e := NewEngine(ModeAcceptEdits, nil)
 	e.SetRules([]Rule{
 		{Raw: "WebFetch", Source: SourceUser, Kind: KindDeny},
+		{Raw: "Bash(git push *)", Source: SourceProject, Kind: KindAsk},
 		{Raw: "ReadFile", Source: SourceCLI},
 		{Raw: "Bash(ls:*)", Source: SourceLocal, Kind: KindAllow},
 	})
 	want := []Rule{
 		{Raw: "ReadFile", Source: SourceCLI, Kind: KindAllow},
 		{Raw: "Bash(ls:*)", Source: SourceLocal, Kind: KindAllow},
+		{Raw: "Bash(git push *)", Source: SourceProject, Kind: KindAsk},
 		{Raw: "WebFetch", Source: SourceUser, Kind: KindDeny},
 	}
 	if got := e.Rules(); !slices.Equal(got, want) {

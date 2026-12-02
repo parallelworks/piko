@@ -68,7 +68,7 @@ const (
 	maxFetchReadBytes = 2 * 1024 * 1024
 )
 
-// checkRedirect stops a redirect to a host a deny rule names, since the registry checks only the requested URL.
+// checkRedirect stops a redirect to a host a deny rule names, since the registry checks only the requested URL, and one an ask rule names that the request's own prompt didn't.
 func (t *WebFetchTool) checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")
@@ -80,7 +80,18 @@ func (t *WebFetchTool) checkRedirect(req *http.Request, via []*http.Request) err
 	if reason, denied := t.engine.Denylist().Denies(t.Name(), hop); denied {
 		return errors.New(reason)
 	}
-	return nil
+	ask := t.engine.Asklist()
+	reason, asks := ask.Asks(t.Name(), hop)
+	if !asks {
+		return nil
+	}
+	if len(via) > 0 {
+		first, _ := json.Marshal(webFetchArgs{URL: via[0].URL.String()})
+		if asked, _ := ask.Asks(t.Name(), first); asked == reason {
+			return nil
+		}
+	}
+	return errors.New("redirect to " + req.URL.String() + " not followed: " + reason + "; fetch that URL to ask the user")
 }
 
 func (t *WebFetchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string, error) {

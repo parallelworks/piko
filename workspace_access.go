@@ -207,11 +207,11 @@ func (w *workspaceAccess) authorizeProtected(ctx context.Context, tool string, r
 		return remoteSettingsRefused(w.hooks, tool, rawArgs), nil
 	}
 	if w.engine != nil && w.engine.TurnMode() == permissions.ModeBypass {
-		// Except in a file deny rules load from while one is set, since the write could drop it.
-		if len(w.engine.Denylist().Rules()) == 0 || !underAnyRoot(target, ruleFiles(workspace)) {
+		// Except in a file ask and deny rules load from while one is set, since the write could drop it.
+		if !hasAskOrDenyRules(w.engine) || !underAnyRoot(target, ruleFiles(workspace)) {
 			return "", nil
 		}
-		reason, denied = denyRulesFileReason, denyRulesFileDenied
+		reason, denied = ruleFileReason, ruleFileDenied
 	}
 	if w.review.applies() {
 		return "", w.review.settle(ctx, tool, rawArgs, reason)
@@ -331,7 +331,7 @@ func pwSessionPrefix(named []string) bool {
 
 func failClosedProtected(target, reason string) string {
 	hint := " Re-run with --permission-mode bypass-permissions to allow."
-	if reason == denyRulesFileReason {
+	if reason == ruleFileReason {
 		hint = ""
 	}
 	return "Error: writing " + target + " " + reason + " and requires confirmation but cannot prompt in this mode." + hint

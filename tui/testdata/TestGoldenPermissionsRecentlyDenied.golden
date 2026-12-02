@@ -11,7 +11,7 @@ pw code
     +     return nil, err                                                       
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  Permissions  Recently denied   Allow   Deny   Workspace      tab/⇧tab switch
+  Permissions  Recently denied   Allow   Ask   Deny   Workspace 
 
   Select a denied action to approve.
 

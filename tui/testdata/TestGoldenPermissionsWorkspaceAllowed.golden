@@ -6,7 +6,7 @@ pw code
                                                                                 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  Permissions  Recently denied   Allow   Deny   Workspace      tab/⇧tab switch
+  Permissions  Recently denied   Allow   Ask   Deny   Workspace 
 
   pw code can read, search and edit files in these directories without asking.
 

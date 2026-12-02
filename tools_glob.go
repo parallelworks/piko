@@ -102,6 +102,11 @@ func (t *GlobTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	if deny := denied.refuse(t.workspace, accessRead, cmp.Or(args.Path, t.workspace), baseDir); deny != "" {
 		return deny, nil
 	}
+	// Only a search rooted where an ask rule covers asks; one above it doesn't, whatever it finds.
+	deny, escaped, err := t.access.askPath(ctx, t.Name(), rawArgs, t.workspace, accessRead, cmp.Or(args.Path, t.workspace), baseDir, escaped)
+	if deny != "" || err != nil {
+		return deny, err
+	}
 	if escaped != nil {
 		if deny, err := t.access.authorize(ctx, t.Name(), rawArgs, searchTarget(baseDir), accessRead); deny != "" || err != nil {
 			return deny, err

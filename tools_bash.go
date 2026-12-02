@@ -318,19 +318,14 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		case validation.NeedsConfirm && !bypass && (!autoContained || !strings.HasPrefix(validation.ConfirmReason, serverapi.OutsideWriteConfirmReason)):
 			needConfirm, reason = true, validation.ConfirmReason
 		default:
-			if d := t.engine.Decide("Bash", rawArgs); d.NeedsConfirm && (!skipShellConfirm || d.Reason != permissions.ShellConfirmReason) {
+			// Ask rules are applied below, where bypass's dangerouslyDisableSandbox can't skip them.
+			if d := t.engine.Decide("Bash", rawArgs); d.NeedsConfirm && !d.AskRule && (!skipShellConfirm || d.Reason != permissions.ShellConfirmReason) {
 				needConfirm, reason = true, d.Reason
 			}
 		}
 		// Ahead of any allow rule, and named beside another reason, so an answer to the prompt answers it too.
 		if baselineReason != "" {
 			needConfirm, reason = true, strings.TrimPrefix(reason+"; "+baselineReason, "; ")
-		}
-		if needConfirm && args.Workdir != "" {
-			reason += fmt.Sprintf(" (workdir: %s)", workdir)
-		}
-		if needConfirm && len(args.Env) > 0 {
-			reason += " (env: " + strings.Join(slices.Sorted(maps.Keys(args.Env)), ", ") + ")"
 		}
 
 		// A PreToolUse hook "allow" (or an already-answered hook "ask") skips
@@ -343,10 +338,22 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	if unchecked != "" {
 		needConfirm, reason = true, strings.TrimPrefix(reason+"; "+unchecked, "; ")
 	}
+	// The user's own request to be asked: neither bypass, a hook's allow nor the reviewer settles it.
+	askRule := false
+	if askReason := shellAsk(t.engine, args.Command, args.Env, t.workspace, workdir, mode); askReason != "" && !hooks.AskAnswered(ctx) {
+		needConfirm, reason, askRule = true, strings.TrimPrefix(reason+"; "+askReason, "; "), true
+	}
+	// Last, so every prompt, an ask rule's too, says where the command runs and what it overrides, which the prompt's command alone doesn't.
+	if needConfirm && args.Workdir != "" {
+		reason += fmt.Sprintf(" (workdir: %s)", workdir)
+	}
+	if needConfirm && len(args.Env) > 0 {
+		reason += " (env: " + strings.Join(slices.Sorted(maps.Keys(args.Env)), ", ") + ")"
+	}
 
 	asked := needConfirm
 	// The reviewer answers first: PermissionRequest fires only for a dialog a person would see.
-	if needConfirm && t.review.applies() {
+	if needConfirm && !askRule && t.review.applies() {
 		if err := t.review.settle(ctx, tool, rawArgs, reason); err != nil {
 			return shellCall{}, "", err
 		}
@@ -370,7 +377,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		// Fail closed when there's no way to ask (e.g. one-shot mode).
 		if t.ConfirmDangerous == nil {
 			hint := " Re-run with --permission-mode bypass-permissions to allow."
-			if unchecked != "" || sb != nil && sb.fullRequired {
+			if unchecked != "" || askRule || sb != nil && sb.fullRequired {
 				hint = ""
 			}
 			return shellCall{}, fmt.Sprintf("Error: command requires confirmation but cannot prompt in this mode — %s.%s", reason, hint), nil

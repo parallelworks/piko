@@ -921,7 +921,7 @@ func withMaxBody(n int) func(*huma.Operation) {
 }
 
 // mutatesStandingGrants reports whether a built-in command invocation would
-// change what outlives the answer: the allow and deny rules, hook trust, or
+// change what outlives the answer: the allow, ask and deny rules, hook trust, or
 // skill execution trust.
 func mutatesStandingGrants(name, args string) bool {
 	verb := ""

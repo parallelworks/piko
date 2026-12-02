@@ -152,9 +152,9 @@ func userLevelSettings() settings.CodeSettings {
 }
 
 // ruleKinds is the order rules are read and listed in.
-var ruleKinds = []permissions.RuleKind{permissions.KindAllow, permissions.KindDeny}
+var ruleKinds = []permissions.RuleKind{permissions.KindAllow, permissions.KindAsk, permissions.KindDeny}
 
-// LoadPermissionRules reads every settings file's rules. A workspace file's allow rules wait for the user's approval; its deny rules only take access away, so they apply at once.
+// LoadPermissionRules reads every settings file's rules. A workspace file's allow rules wait for the user's approval; its ask and deny rules only take access away, so they apply at once.
 func LoadPermissionRules(workspace string) []permissions.Rule {
 	trusted := settings.LoadCode().WorkspaceTrusted(workspace)
 	var rules []permissions.Rule
@@ -297,10 +297,6 @@ func settingsParseWarnings(workspace string) []hooks.Warning {
 		if layer.rules != "" && !layer.hooksOnly {
 			warns = append(warns, ruleWarnings(layer.source, s)...)
 		}
-		if keys := s.UnenforcedPermissionKeys(); len(keys) > 0 {
-			warns = append(warns, hooks.Warning{Source: layer.source,
-				Message: strings.Join(keys, " and ") + " is not enforced yet; only permissions.allow, permissions.deny and permissions.additionalDirectories are read"})
-		}
 		warns = append(warns, privateNetworkWarnings(layer, s.WebFetchAllowedPrivateNetworks)...)
 	}
 	return warns
@@ -324,7 +320,7 @@ func privateNetworkWarnings(layer settingsLayer, entries []string) []hooks.Warni
 	return warns
 }
 
-// ruleWarnings names the rules a file lists that pw code skips, and the deny rules that can match nothing.
+// ruleWarnings names the rules a file lists that pw code skips, and the ask and deny rules that can match nothing.
 func ruleWarnings(source string, s *settings.CodeSettings) []hooks.Warning {
 	var warns []hooks.Warning
 	for _, kind := range ruleKinds {
@@ -333,8 +329,8 @@ func ruleWarnings(source string, s *settings.CodeSettings) []hooks.Warning {
 				warns = append(warns, hooks.Warning{Source: source, Message: "Skipped " + err.Error()})
 				continue
 			}
-			if reason := permissions.Unenforceable(raw); kind == permissions.KindDeny && reason != "" {
-				warns = append(warns, hooks.Warning{Source: source, Message: fmt.Sprintf("Permission deny rule %q %s", raw, reason)})
+			if reason := permissions.Unenforceable(raw); kind != permissions.KindAllow && reason != "" {
+				warns = append(warns, hooks.Warning{Source: source, Message: fmt.Sprintf("Permission %s rule %q %s", kind, raw, reason)})
 			}
 		}
 	}

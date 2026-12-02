@@ -55,18 +55,22 @@ func openNotebookFile(ctx context.Context, tool string, rawArgs json.RawMessage,
 	if deny := access.denyPath(workspace, kind, path, resolved); deny != "" {
 		return notebookFile{}, deny, nil
 	}
-	if kind == accessWrite {
-		if arg == "" {
-			withPath, err := pairedNotebookInput(rawArgs, path)
-			if err != nil {
-				return notebookFile{}, "", err
-			}
-			rawArgs = withPath
+	if kind == accessWrite && arg == "" {
+		withPath, err := pairedNotebookInput(rawArgs, path)
+		if err != nil {
+			return notebookFile{}, "", err
 		}
-		if deny, err := access.authorizeFileWrite(ctx, tool, rawArgs, workspace, resolved, err); deny != "" || err != nil {
+		rawArgs = withPath
+	}
+	deny, escaped, err := access.askPath(ctx, tool, rawArgs, workspace, kind, path, resolved, err)
+	if deny != "" || err != nil {
+		return notebookFile{}, deny, err
+	}
+	if kind == accessWrite {
+		if deny, err := access.authorizeFileWrite(ctx, tool, rawArgs, workspace, resolved, escaped); deny != "" || err != nil {
 			return notebookFile{}, deny, err
 		}
-	} else if err != nil {
+	} else if escaped != nil {
 		if deny, err := access.authorize(ctx, tool, rawArgs, resolved, kind); deny != "" || err != nil {
 			return notebookFile{}, deny, err
 		}

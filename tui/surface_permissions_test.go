@@ -23,6 +23,8 @@ func testPermissionRules() serverapi.PermissionRules {
 			{Rule: "bash(go test *)", Kind: "allow", Scopes: []string{"local"}},
 			{Rule: "Bash(git push *)", Kind: "deny", Scopes: []string{"user"}},
 			{Rule: "Read(.env)", Kind: "deny", Scopes: []string{"project"}},
+			{Rule: "mcp__github", Kind: "ask", Scopes: []string{"user"}},
+			{Rule: "Bash(npm publish *)", Kind: "ask", Scopes: []string{"local"}},
 		},
 		Scopes: []PermissionScope{
 			{Scope: "user", Path: "/home/me/.config/pw/code.json"},
@@ -229,9 +231,65 @@ func TestPermissionsScopeChoiceWrapsALongPathWhole(t *testing.T) {
 	}
 }
 
+func TestPermissionsAskTabAddsAndDeletesAskRules(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", permissionRules: testPermissionRules()}
+	m := fsKey(t, permissionsFS(t, stub), tea.KeyPressMsg{Code: tea.KeyTab})
+	if p := requireSurface[*permissionsSurface](t, m); p.active != permissionsAsk {
+		t.Fatalf("tab moved to %d, want Ask", p.active)
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	u, _ := m.Update(tea.PasteMsg{Content: "Bash(git push *)"})
+	m = fsKey(t, u.(FSModel), tea.KeyPressMsg{Code: tea.KeyEnter})
+	if c := requireSurface[*choiceSurface](t, m); c.title != "Add ask permission rule" {
+		t.Errorf("scope choice title = %q", c.title)
+	}
+	u, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = landAll(u.(FSModel), cmd)
+
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if c := requireSurface[*deleteRuleSurface](t, m); c.title != "Delete ask rule?" || c.subject != "Bash(npm publish *)" {
+		t.Errorf("delete confirm = %q about %q", c.title, c.subject)
+	}
+	u, cmd = m.Update(tea.KeyPressMsg{Code: '1', Text: "1"})
+	landAll(u.(FSModel), cmd)
+	if want := []string{"permissions add ask local Bash(git push *)", "permissions remove ask Bash(npm publish *)"}; !slices.Equal(stub.slashCalls, want) {
+		t.Errorf("ran %q, want %q", stub.slashCalls, want)
+	}
+}
+
+// Each rule tab marks what keeps a rule from doing what it says: the deny rule that blocks an allow rule or the ask rule that shadows it, and an ask or deny rule that matches nothing.
+func TestPermissionsRuleTabsWarn(t *testing.T) {
+	rules := serverapi.PermissionRules{Rules: []PermissionRule{
+		{Rule: "Bash(ls *)", Kind: "allow", Scopes: []string{"user"}, BlockedBy: "Bash"},
+		{Rule: "WebFetch(domain:x.com)", Kind: "allow", Scopes: []string{"user"}, ShadowedBy: "WebFetch"},
+		{Rule: "ReadFile", Kind: "allow", Scopes: []string{"user"}},
+		{Rule: "WebFetch", Kind: "ask", Scopes: []string{"project"}},
+		{Rule: "Edit(src/**)", Kind: "ask", Scopes: []string{"user"}},
+		{Rule: "Bash", Kind: "deny", Scopes: []string{"local"}},
+	}}
+	p := newPermissionsSurface(t.Context(), &stubAgent{permissionRules: rules}, nil, true)
+	for tab, want := range map[int]map[string]string{
+		permissionsAllow: {"Bash(ls *)": `blocked by deny rule "Bash" (local)`, "WebFetch(domain:x.com)": `shadowed by ask rule "WebFetch" (project)`, "ReadFile": ""},
+		permissionsAsk:   {"WebFetch": "", "Edit(src/**)": "matches no pw code tool; did you mean EditFile?"},
+		permissionsDeny:  {"Bash": ""},
+	} {
+		rt := p.tabs[tab].(*ruleTab)
+		for _, r := range rt.rules {
+			if got := rt.warning(r); got != want[r.Rule] {
+				t.Errorf("%s tab: %s warns %q, want %q", rt.title(), r.Rule, got, want[r.Rule])
+			}
+		}
+		if len(rt.rules) != len(want) {
+			t.Errorf("%s tab lists %d rules, want %d", rt.title(), len(rt.rules), len(want))
+		}
+	}
+}
+
 func TestPermissionsDenyTabAddsAndDeletesDenyRules(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits", permissionRules: testPermissionRules()}
 	m := fsKey(t, permissionsFS(t, stub), tea.KeyPressMsg{Code: tea.KeyTab})
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
 	if p := requireSurface[*permissionsSurface](t, m); p.active != permissionsDeny {
 		t.Fatalf("tab moved to %d, want Deny", p.active)
 	}
@@ -279,9 +337,9 @@ func TestPermissionsPanelFitsNarrowTerminals(t *testing.T) {
 			{Id: "1", Action: "git push --force origin main", Rationale: "Overwrites the remote branch's history."},
 		}}
 		m := submitFS(t, sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), width, 24), "/permissions")
-		for range 4 {
+		for range 5 {
 			p := requireSurface[*permissionsSurface](t, m)
-			requireOnScreen(t, m, append([]string{"Recently denied", "Allow", "Deny", "Workspace"}, strings.Fields(p.tabs[p.active].hint())...)...)
+			requireOnScreen(t, m, append([]string{"Recently denied", "Allow", "Ask", "Deny", "Workspace"}, strings.Fields(p.tabs[p.active].hint())...)...)
 			m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
 		}
 	}
@@ -291,6 +349,7 @@ func TestPermissionsPanelFitsNarrowTerminals(t *testing.T) {
 func workspaceFS(t *testing.T, stub *stubAgent) FSModel {
 	t.Helper()
 	m := fsKey(t, permissionsFS(t, stub), tea.KeyPressMsg{Code: tea.KeyTab})
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
 	if p := requireSurface[*permissionsSurface](t, m); p.active != permissionsWorkspace {
 		t.Fatalf("tab moved to %d, want Workspace", p.active)
