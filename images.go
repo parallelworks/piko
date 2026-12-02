@@ -2,6 +2,7 @@ package code
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"net/http"
@@ -216,8 +217,12 @@ func imageFromURL(url string) (ImageAttachment, bool) {
 	return ImageAttachment{Mime: strings.TrimSuffix(strings.TrimPrefix(header, "data:"), ";base64"), Data: data}, true
 }
 
-// withImageNotes replaces each image in content with its note, keeping a tool result a parts array.
-func withImageNotes(content any, note func(url string) string) any {
+func imagePart(mime string, data []byte) contentPart {
+	return contentPart{Type: "image_url", ImageURL: &imageURLPart{URL: "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)}}
+}
+
+// withImageParts replaces each image in content with part(url), keeping a tool result a parts array.
+func withImageParts(content any, part func(url string) contentPart) any {
 	if !hasImagePart(content) {
 		return content
 	}
@@ -229,7 +234,7 @@ func withImageNotes(content any, note func(url string) string) any {
 			}
 		},
 		func(url string) {
-			parts = append(parts, contentPart{Type: "text", Text: note(url)})
+			parts = append(parts, part(url))
 		},
 	)
 	// An empty parts array is a message the provider rejects.
@@ -237,6 +242,85 @@ func withImageNotes(content any, note func(url string) string) any {
 		return content
 	}
 	return parts
+}
+
+func withImageNotes(content any, note func(url string) string) any {
+	return withImageParts(content, func(url string) contentPart {
+		return contentPart{Type: "text", Text: note(url)}
+	})
+}
+
+// minShrunkImageBytes is the smallest an image is shrunk to before it is noted instead, since a smaller screenshot's text is hard to read.
+const minShrunkImageBytes = 64 << 10
+
+// withinRequestLimit notes the oldest messages' images, then shrinks the newest's, until the request is at most limit bytes.
+func (a *Agent) withinRequestLimit(messages []parallelworks.ChatMessage, tools []parallelworks.Tool, limit int64, shrunk map[string]string) []parallelworks.ChatMessage {
+	if limit <= 0 {
+		return messages
+	}
+	size := jsonBytes([]any{messages, tools})
+	var carrying []int
+	for i := range messages {
+		if hasImagePart(messages[i].Content) {
+			carrying = append(carrying, i)
+		}
+	}
+	for n, i := range carrying {
+		if size <= limit {
+			break
+		}
+		before := jsonBytes(messages[i].Content)
+		if n < len(carrying)-1 {
+			messages[i].Content = withImageNotes(messages[i].Content, a.imageNote)
+		} else {
+			// The model hasn't seen these yet, such as images pasted with the prompt, so they shrink rather than go.
+			messages[i].Content = a.withImagesShrunk(messages[i].Content, limit-(size-before), shrunk)
+		}
+		size += jsonBytes(messages[i].Content) - before
+	}
+	return messages
+}
+
+// withImagesShrunk shrinks content's images to share room bytes with its text, or notes them when that leaves too little to read.
+func (a *Agent) withImagesShrunk(content any, room int64, shrunk map[string]string) any {
+	var images, imageBytes int64
+	forEachChatContentPart(content, func(string) {}, func(url string) {
+		images++
+		imageBytes += int64(len(url))
+	})
+	if images == 0 {
+		return content
+	}
+	share := (room - (jsonBytes(content) - imageBytes)) / images
+	// A data URL's header is under 64 bytes, and base64 takes 4 bytes for every 3.
+	maxBytes := int((share - 64) / 4 * 3)
+	if maxBytes < minShrunkImageBytes {
+		return withImageNotes(content, a.imageNote)
+	}
+	return withImageParts(content, func(url string) contentPart {
+		if kept, ok := shrunk[url]; ok && int64(len(kept)) <= share {
+			return contentPart{Type: "image_url", ImageURL: &imageURLPart{URL: kept}}
+		}
+		img, ok := imageFromURL(url)
+		if !ok {
+			return contentPart{Type: "text", Text: a.imageNote(url)}
+		}
+		data, err := clipimage.Fit(img.Data, maxBytes, maxModelImageDim)
+		if err != nil {
+			return contentPart{Type: "text", Text: a.imageNote(url)}
+		}
+		part := imagePart(http.DetectContentType(data), data)
+		shrunk[url] = part.ImageURL.URL
+		return part
+	})
+}
+
+func jsonBytes(v any) int64 {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return 0
+	}
+	return int64(len(raw))
 }
 
 // withEarlierImagesAsNotes notes the images of messages[:end] when the model can ReadFile them back.

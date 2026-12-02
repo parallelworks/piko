@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -371,6 +370,7 @@ type Agent struct {
 	reasoningEfforts    map[string][]string // effort levels the platform reports per model; absent = unknown
 	contextWindows      map[string]int64    // context window in tokens the platform reports per model; absent = unknown
 	learnedWindows      map[string]int64    // per-model window bound observed from an overflow rejection
+	requestByteLimits   map[string]int64    // per-model byte bound below a request the provider rejected as too large; only the session root's is used
 	acceptedTokens      map[string]int64    // per-model estimate of the largest request the provider accepted
 	apiContextWindow    int64               // active model's context window from the platform (0 = unknown)
 	autoCompactWindow   int64               // user cap on the window auto-compaction sizes against (0 = model window)
@@ -1352,6 +1352,29 @@ func isToolEmulationFailure(err error) bool {
 	return strings.Contains(err.Error(), "could not produce a valid tool call")
 }
 
+var namedByteLimit = regexp.MustCompile(`(\d{4,}) ?bytes`)
+
+// requestTooLarge reports a provider rejecting a request for its size in bytes, with the limit its message names, if any.
+func requestTooLarge(err error) (limit int64, ok bool) {
+	if err == nil {
+		return 0, false
+	}
+	msg := err.Error()
+	apiErr, isAPIErr := errors.AsType[*parallelworks.APIError](err)
+	ok = (isAPIErr && apiErr.StatusCode == http.StatusRequestEntityTooLarge) ||
+		providerErrorCode(err) == "ai_request_too_large" ||
+		apierror.SaysRequestTooLarge(msg)
+	if !ok {
+		return 0, false
+	}
+	for _, match := range namedByteLimit.FindAllStringSubmatch(msg, -1) {
+		if n, err := strconv.ParseInt(match[1], 10, 64); err == nil && (limit == 0 || n < limit) {
+			limit = n
+		}
+	}
+	return limit, true
+}
+
 func isContextLengthError(err error) bool {
 	var streamErr *responsesStreamError
 	if errors.As(err, &streamErr) && streamErr.Code == "context_length_exceeded" {
@@ -1503,6 +1526,7 @@ func (a *Agent) finishReauthentication(ctx context.Context, subject string, err 
 		ag.reasoningEfforts = nil
 		ag.contextWindows = nil
 		ag.learnedWindows = nil
+		ag.requestByteLimits = nil
 		ag.acceptedTokens = nil
 		ag.apiContextWindow = 0
 		ag.contextRefreshAfter = time.Time{}
@@ -2416,6 +2440,9 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 	}
 	userMsgSaved := true
 	contextLimitRetried := false
+	tooLargeRetries := 0
+	// Each request of the turn would otherwise decode and shrink the same images again.
+	shrunkImages := map[string]string{}
 	compactFailed := false
 	// compactOutages spaces out the tries at a compaction a context overflow needs while the provider is down.
 	var compactOutages outageWait
@@ -2521,6 +2548,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 		if a.toolsDisabled() || finalizing {
 			toolDefs = nil
 		}
+		requestModel := a.Model()
 		// Cloned, not aliased: the TUI goroutine can rewrite element fields
 		// mid-stream (SetModel's clearResponsesOutput, rebuildSystemPrompt),
 		// and the stream goroutine reads outgoing without the lock.
@@ -2528,6 +2556,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 		if finalizing {
 			outgoing = withLimitSummaryInstruction(outgoing)
 		}
+		outgoing = a.withinRequestLimit(outgoing, toolDefs, a.requestByteLimit(requestModel), shrunkImages)
 		sentImages := messagesHaveImages(outgoing[min(turnStart, len(outgoing)):])
 		visionSupported, visionKnown := a.modelVision()
 		if sentImages && visionKnown && !visionSupported {
@@ -2535,7 +2564,6 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 			return "", nil
 		}
 		effort := a.requestEffort()
-		requestModel := a.Model()
 		recorder := a.usageRecorder(ctx, "conversation")
 		outgoingTokens := estimateMessagesTokens(outgoing)
 		retryState := streamRetryState{limit: a.maxRetries, unattended: unattendedTurn(ctx), resumeAt: resumedWait.resumeAt, resumeOutage: resumedWait.outage, resumeFailure: resumeFailure, waitingOut: a.outageFlag(), onResult: func(result StreamResult) {
@@ -2596,13 +2624,24 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 				a.compactAndSave(ctx, emit)
 				return contentText(assistantMsg.Content), fmt.Errorf("stream error after partial output: %w", result.Err)
 			}
+			namedLimit, tooLarge := requestTooLarge(result.Err)
+			if tooLarge && ctx.Err() == nil && !streamResultHasOutput(result) && tooLargeRetries < maxTooLargeRetries && messagesHaveImages(outgoing) {
+				tooLargeRetries++
+				a.noteRequestTooLarge(requestModel, jsonBytes([]any{outgoing, toolDefs}), namedLimit)
+				emit.notice(requestTooLargeNotice)
+				a.iterations = work.retryStep()
+				continue
+			}
 			rateWindowOverflow := isRateWindowOverflow(result.Err)
 			if ctx.Err() == nil && result.Content == "" && len(result.ToolCalls) == 0 && !contextLimitRetried && (rateWindowOverflow || isContextLengthError(result.Err)) {
 				// Compact only the accepted history. The rejected prompt and its
 				// pending skill authority are staged again for the retry so a
 				// failed retry cannot leave either one persisted or active.
 				rollbackUnaccepted()
-				a.noteContextOverflow(requestModel, outgoingTokens)
+				// A rejection of the request's bytes says nothing of the model's token window.
+				if !tooLarge {
+					a.noteContextOverflow(requestModel, outgoingTokens)
+				}
 				compacted, compactErr := compact()
 				if compactErr == nil && compacted {
 					contextLimitRetried = true
@@ -2653,9 +2692,10 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 			// A bare 400 on a turn that also carried an effort is ambiguous,
 			// though: let the downgrade retries drop the effort first and only
 			// call it an image rejection once those fail too.
-			// Preserve a real context overflow instead of misreporting an image capability error.
-			imageRejected := ctx.Err() == nil && sentImages && (!visionKnown || !visionSupported) && !isContextLengthError(result.Err) && imageTurnRejected(result.Err)
-			if ctx.Err() == nil && isBadRequestError(result.Err) && (!imageRejected || effort != "") {
+			// Preserve a real context overflow or too-large request instead of misreporting an image capability error.
+			imageRejected := ctx.Err() == nil && sentImages && (!visionKnown || !visionSupported) && !isContextLengthError(result.Err) && !tooLarge && imageTurnRejected(result.Err)
+			// A provider or proxy may reject a request as too large with a 400, and dropping tools would only send more images.
+			if ctx.Err() == nil && isBadRequestError(result.Err) && !tooLarge && (!imageRejected || effort != "") {
 				result = a.retryDowngrades(ctx, result, outgoing, toolDefs, streamEmit, &retryState)
 			}
 			if handoff, ok := errors.AsType[*waitHandoff](result.Err); ok {
@@ -3425,6 +3465,39 @@ func (a *Agent) noteContextOverflow(model string, rejectedTokens int64) {
 	if active {
 		a.usage.SetContextLimit(ContextWindowFor(window), window == 0)
 	}
+}
+
+// maxTooLargeRetries bounds a turn's resends of requests the provider rejected as too large; after the first, every request fits the learned limit.
+const maxTooLargeRetries = 2
+
+const requestTooLargeNotice = "*The request is larger than the provider accepts. Retrying with its images smaller or sent as file paths...*\n\n"
+
+// noteRequestTooLarge bounds every agent's requests to model below the limit its provider named, or a quarter below the size it rejected.
+func (a *Agent) noteRequestTooLarge(model string, rejected, named int64) {
+	bound := rejected - rejected/4
+	// A number at or above the rejected size is the request's own size, not a limit.
+	if named > 0 && named < rejected {
+		bound = named
+	}
+	// The gateway adds to what pw code sends, such as folded history or an emulated tool protocol.
+	bound -= bound / 10
+	root := a.subagentRoot()
+	root.modelMetadataMu.Lock()
+	defer root.modelMetadataMu.Unlock()
+	if prev, ok := root.requestByteLimits[model]; ok && prev <= bound {
+		return
+	}
+	if root.requestByteLimits == nil {
+		root.requestByteLimits = map[string]int64{}
+	}
+	root.requestByteLimits[model] = bound
+}
+
+func (a *Agent) requestByteLimit(model string) int64 {
+	root := a.subagentRoot()
+	root.modelMetadataMu.RLock()
+	defer root.modelMetadataMu.RUnlock()
+	return root.requestByteLimits[model]
 }
 
 func rateWindowOverflowCause(rejectedTokens int64) string {
@@ -6722,10 +6795,7 @@ func multimodalContent(text string, images []ImageAttachment, injected ...string
 		parts = append(parts, contentPart{Type: "text", Text: "\n\n" + s})
 	}
 	for _, img := range images {
-		parts = append(parts, contentPart{
-			Type:     "image_url",
-			ImageURL: &imageURLPart{URL: "data:" + img.Mime + ";base64," + base64.StdEncoding.EncodeToString(img.Data)},
-		})
+		parts = append(parts, imagePart(img.Mime, img.Data))
 	}
 	return parts
 }

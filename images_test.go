@@ -317,18 +317,27 @@ func requestImages(t *testing.T, body string) (sent [][]byte, notes []string) {
 	return sent, notes
 }
 
+const seenReply = "data: {\"choices\":[{\"delta\":{\"content\":\"seen\"}}]}\n\ndata: [DONE]\n\n"
+
 func imageTurnAgent(t *testing.T) (*Agent, *[]string) {
+	t.Helper()
+	return recordingAgent(t, t.TempDir(), func(string) (int, string) { return http.StatusOK, seenReply })
+}
+
+// recordingAgent works in workspace against a gateway that records each chat request and answers it with answer.
+func recordingAgent(t *testing.T, workspace string, answer func(body string) (int, string)) (*Agent, *[]string) {
 	t.Helper()
 	setTestHome(t)
 	var requests []string
 	srv := httptest.NewServer(sseHandler(func(body string) (int, string) {
-		if strings.Contains(body, `"messages"`) {
-			requests = append(requests, body)
+		if !strings.Contains(body, `"messages"`) {
+			return http.StatusOK, seenReply
 		}
-		return http.StatusOK, "data: {\"choices\":[{\"delta\":{\"content\":\"seen\"}}]}\n\ndata: [DONE]\n\n"
+		requests = append(requests, body)
+		return answer(body)
 	}))
 	t.Cleanup(srv.Close)
-	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "m", Workspace: t.TempDir(), SessionId: NewSessionId()})
+	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "m", Workspace: workspace, SessionId: NewSessionId()})
 	suppressAutoName(agent)
 	return agent, &requests
 }
