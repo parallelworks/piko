@@ -264,12 +264,16 @@ func TestBypassAsksBeforeEditingAFileAskRulesLoadFrom(t *testing.T) {
 	writeFileContents(t, ws, map[string]string{".agents/settings.json": `{"permissions":{"ask":["Bash(git push *)"]}}`})
 	project := filepath.Join(ws, ".agents", "settings.json")
 	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeBypass, Rules: []permissions.Rule{askRule("Bash(git push *)")}})
-	for tool, args := range map[string]map[string]string{
-		"WriteFile": {"path": project, "content": "{}"},
-		"Bash":      {"command": "echo '{}' > .agents/settings.json"},
+	for _, c := range []struct {
+		tool string
+		args map[string]string
+		want string
+	}{
+		{"WriteFile", map[string]string{"path": project, "content": "{}"}, ruleFileDenied},
+		{"Bash", map[string]string{"command": "echo '{}' > .agents/settings.json"}, ruleFileReason},
 	} {
-		if got := callTool(t, a, tool, args); !strings.Contains(got, ruleFileReason) {
-			t.Errorf("%s = %q, want it to ask first", tool, got)
+		if got := callTool(t, a, c.tool, c.args); !strings.Contains(got, c.want) {
+			t.Errorf("%s = %q, want it to ask first", c.tool, got)
 		}
 	}
 	if data, _ := os.ReadFile(project); !strings.Contains(string(data), "git push") {

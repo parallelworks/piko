@@ -2957,9 +2957,9 @@ func TestSubagentInheritsMCPTools(t *testing.T) {
 		Model:     "glm-4.6",
 		Workspace: t.TempDir(),
 		Mode:      permissions.ModeAcceptEdits,
-		AgentTypes: map[string]AgentDef{
+		Agents: staticAgentCatalog(map[string]AgentDef{
 			"narrow": {Name: "narrow", Tools: []string{"ReadFile"}},
-		},
+		}),
 	})
 	parent.modelMetadataLoaded = true
 	parent.mcpTools = []ToolImpl{mcpStubTool{name: "mcp__docs__search"}}
@@ -3071,9 +3071,9 @@ func TestWorktreeIsolatedSubagent(t *testing.T) {
 		Model:     "glm-4.6",
 		Workspace: ws,
 		Mode:      permissions.ModeAcceptEdits,
-		AgentTypes: map[string]AgentDef{
+		Agents: staticAgentCatalog(map[string]AgentDef{
 			"iso": {Name: "iso", Isolation: "worktree"},
-		},
+		}),
 	})
 	root.modelMetadataLoaded = true
 
@@ -3611,7 +3611,7 @@ func TestSubagentModelParamWinsAndSticks(t *testing.T) {
 	parent := NewAgent(AgentConfig{
 		Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6",
 		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits,
-		AgentTypes: map[string]AgentDef{"researcher": {Name: "researcher", Model: "def-model"}},
+		Agents: staticAgentCatalog(map[string]AgentDef{"researcher": {Name: "researcher", Model: "def-model"}}),
 	})
 	parent.modelMetadataLoaded = true
 
@@ -3650,7 +3650,7 @@ func TestDisallowedToolsFrontmatterDenies(t *testing.T) {
 	parent := NewAgent(AgentConfig{
 		Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6",
 		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits,
-		AgentTypes: map[string]AgentDef{"no-shell": {Name: "no-shell", Disallowed: []string{"Bash", "EditFile"}}},
+		Agents: staticAgentCatalog(map[string]AgentDef{"no-shell": {Name: "no-shell", Disallowed: []string{"Bash", "EditFile"}}}),
 	})
 	parent.modelMetadataLoaded = true
 	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "d", Prompt: "p", Type: "no-shell"}); err != nil {

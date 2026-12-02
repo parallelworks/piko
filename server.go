@@ -607,15 +607,16 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 
 	// The agent definition is resolved per session — the CLI's launch-time
 	// global cannot serve a daemon hosting many sessions at once.
-	agentTypes := LoadAgentDefs(defsWorkspace)
+	var adhoc map[string]AgentDef
 	if req.AgentsJSON != "" {
-		adhoc, err := ParseAgentDefsJSON(req.AgentsJSON)
+		parsed, err := ParseAgentDefsJSON(req.AgentsJSON)
 		if err != nil {
 			return nil, err
 		}
-		maps.Copy(agentTypes, adhoc)
+		adhoc = parsed
 	}
-	agentTypes = withBuiltInAgentDefs(agentTypes)
+	agents := newAgentCatalog(ws, defsWorkspace, adhoc)
+	agentTypes, _ := agents.listed()
 	var mainDef *AgentDef
 	if req.Agent != "" {
 		def, ok := agentTypes[req.Agent]
@@ -932,7 +933,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		DefsWorkspace:          defsWorkspace,
 		MCPServers:             cfgSettings.MCPServers,
 		MCPConfigPaths:         MCPConfigPaths(ws),
-		AgentTypes:             agentTypes,
+		Agents:                 agents,
 		MaxSubagentDepth:       cfgSettings.SubagentDepth,
 		DisableTask:            cfgSettings.SubagentsDisabled(),
 		MaxConcurrentSubagents: cfgSettings.SubagentConcurrency,

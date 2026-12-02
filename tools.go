@@ -153,7 +153,7 @@ type ToolRegistryConfig struct {
 	RunForkedSkill   func(context.Context, Skill, string, bool) (string, error)
 	DisableTask      bool                      // omit the Task tool so a subagent can't spawn nested subagents
 	ChildrenNestable bool                      // children spawned here get their own Task tool (deep subagentDepth)
-	AgentTypes       map[string]AgentDef       // subagent types enumerated by the Task tool
+	Agents           *agentCatalog             // subagent types the Task tool lists and spawns
 	OnlyTools        []string                  // restrict the registry to these tool names (agent-type scoping)
 	DenyTools        []string                  // remove these tool names from whatever would register (agent-type denylist)
 	SendToMain       func(message string) bool // child-only: enables the SendMessage tool targeting the root session; reports whether it was accepted
@@ -277,7 +277,8 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		})
 	}
 	if !cfg.DisableTask {
-		r.register(&TaskTool{spawn: cfg.SpawnSubagent, types: cfg.AgentTypes, nestable: cfg.ChildrenNestable})
+		types, pending := cfg.Agents.listed()
+		r.register(&TaskTool{spawn: cfg.SpawnSubagent, agents: cfg.Agents, types: types, pending: pending, nestable: cfg.ChildrenNestable})
 		if cfg.StopTask != nil {
 			r.register(&TaskStopTool{stop: cfg.StopTask})
 		}

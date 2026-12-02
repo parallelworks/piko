@@ -24,18 +24,16 @@ func (a *Agent) followProjectConfig(ctx context.Context) {
 			a.queueHookNotices(fmt.Sprintf("hooks: %s", w))
 		}
 	}
+	a.agents.follow(a.agentDefsDir())
 	// Only what moved is reread: a reload resets the tools a running skill was granted.
-	skills, commands, agents := a.definitionDirs()
+	skills, commands := a.definitionDirs()
 	a.skillStateMu.Lock()
 	prev := a.worktreeDefs
-	if prev == ([3]string{}) {
-		prev = [3]string{a.defsWorkspace, a.defsWorkspace, a.defsWorkspace}
+	if prev == ([2]string{}) {
+		prev = [2]string{a.defsWorkspace, a.defsWorkspace}
 	}
-	a.worktreeDefs = [3]string{skills, commands, agents}
+	a.worktreeDefs = [2]string{skills, commands}
 	a.skillStateMu.Unlock()
-	if agents != prev[2] {
-		a.reloadAgentDefs()
-	}
 	if skills != prev[0] || commands != prev[1] {
 		a.ReloadSkills(ctx)
 	}
@@ -117,15 +115,15 @@ func (a *Agent) closeMCPServer(name string, gen int) {
 	}
 }
 
-// definitionDirs are where the session reads skills, custom commands and agent types: the worktree it works in for
-// the kinds that worktree holds, once its settings are trusted, and what it launched with for the rest.
-func (a *Agent) definitionDirs() (skills, commands, agents string) {
+// definitionDirs are where the session reads skills and custom commands: the worktree it works in for the kinds that
+// worktree holds, once its settings are trusted, and what it launched with for the rest.
+func (a *Agent) definitionDirs() (skills, commands string) {
 	root := a.subagentRoot()
 	launch := root.defsWorkspaceSnapshot()
-	skills, commands, agents = launch, launch, launch
+	skills, commands = launch, launch
 	wt := root.worktree.Load()
 	if wt == nil {
-		return skills, commands, agents
+		return skills, commands
 	}
 	own := definitionWorkspace(wt.Dir)
 	holds := func(dirs ...string) bool { return slices.ContainsFunc(dirs, isDirectory) }
@@ -135,31 +133,15 @@ func (a *Agent) definitionDirs() (skills, commands, agents string) {
 	if holds(filepath.Join(wt.Dir, ".agents", "commands"), filepath.Join(wt.Dir, ".pw", "code", "commands")) {
 		commands = own
 	}
-	if holds(filepath.Join(wt.Dir, ".agents", "agents")) {
-		agents = own
-	}
-	return skills, commands, agents
+	return skills, commands
 }
 
-func (a *Agent) agentDefsSnapshot() map[string]AgentDef {
-	a.skillStateMu.RLock()
-	defer a.skillStateMu.RUnlock()
-	return a.agentDefs
-}
-
-// reloadAgentDefs rereads the session's agent types from where definitionDirs says, keeping those --agents passed.
-func (a *Agent) reloadAgentDefs() {
-	_, _, dir := a.definitionDirs()
-	defs := LoadAgentDefs(dir)
-	root := a.subagentRoot()
-	root.skillStateMu.Lock()
-	defer root.skillStateMu.Unlock()
-	for name, def := range root.agentDefs {
-		if def.Source == adhocAgentSource {
-			defs[name] = def
-		}
+// agentDefsDir is the worktree whose own agent types the session uses, or "" for the checkout it launched in.
+func (a *Agent) agentDefsDir() string {
+	if wt := a.subagentRoot().worktree.Load(); wt != nil && isDirectory(filepath.Join(wt.Dir, ".agents", "agents")) {
+		return wt.Dir
 	}
-	root.agentDefs = withBuiltInAgentDefs(defs)
+	return ""
 }
 
 // rebaseHookLayers names each layer from inside dir as the same file inside launch would be named.

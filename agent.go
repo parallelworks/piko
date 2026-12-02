@@ -165,13 +165,13 @@ type Agent struct {
 	taskId                 string // a child's task id (agent_id in subagent hook payloads); "" on the root
 	agentType              string // a child's agent-type name; the SubagentStart/SubagentStop matcher value
 
-	agentDefs    map[string]AgentDef // subagent types selectable via subagent_type
-	agentColor   string              // agent-type display color
-	isFork       bool                // child seeded with the parent conversation; forks cannot re-fork
-	onlyTools    []string            // agent-type tool restriction; survives registry rebuilds
-	denyTools    []string            // agent-type tool denylist; survives registry rebuilds
-	maxTurns     int                 // agentic iteration cap per turn (agent-type maxTurns)
-	stallTimeout time.Duration       // how long a delegated turn may go without progress; 0 = unlimited
+	agents       *agentCatalog // subagent types selectable via subagent_type; children share the root's
+	agentColor   string        // agent-type display color
+	isFork       bool          // child seeded with the parent conversation; forks cannot re-fork
+	onlyTools    []string      // agent-type tool restriction; survives registry rebuilds
+	denyTools    []string      // agent-type tool denylist; survives registry rebuilds
+	maxTurns     int           // agentic iteration cap per turn (agent-type maxTurns)
+	stallTimeout time.Duration // how long a delegated turn may go without progress; 0 = unlimited
 
 	skillStateMu     sync.RWMutex
 	customCommands   map[string]CustomCommand
@@ -182,8 +182,8 @@ type Agent struct {
 	// defsWorkspace is the workspace only when its definition files are trusted;
 	// kept so /skills reload re-scans commands and skills under the same approval.
 	defsWorkspace string
-	// worktreeDefs are the folders followProjectConfig last read skills, commands and agent types from, once a worktree moved them.
-	worktreeDefs [3]string
+	// worktreeDefs are the folders followProjectConfig last read skills and commands from, once a worktree moved them.
+	worktreeDefs [2]string
 
 	mcpManager       *mcpclient.Manager              // nil when no MCP servers are configured
 	mcpMu            sync.Mutex                      // guards mcpTools, mcpPrompts, mcpStatus, and the tools-registry swap
@@ -412,7 +412,7 @@ type AgentConfig struct {
 	DisableTask       bool // omit the Task tool regardless of depth
 	SubagentDepth     int  // this agent's depth (0 = root)
 	MaxSubagentDepth  int  // Task nesting limit; <= 0 means the default of 1
-	AgentTypes        map[string]AgentDef
+	Agents            *agentCatalog
 	OnlyTools         []string      // restrict the agent to these tool names (agent-type scoping)
 	DenyTools         []string      // remove these tool names (agent-type denylist)
 	MaxTurns          int           // agentic iteration cap per turn; 0 = unlimited
@@ -463,7 +463,10 @@ func NewAgent(cfg AgentConfig) *Agent {
 	if maxDepth <= 0 {
 		maxDepth = 1
 	}
-	agentDefs := withBuiltInAgentDefs(cfg.AgentTypes)
+	agents := cfg.Agents
+	if agents == nil {
+		agents = staticAgentCatalog(nil)
+	}
 	a := &Agent{
 		client:                 cfg.Client,
 		logCtx:                 cfg.LogCtx,
@@ -508,7 +511,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		askUser:                cfg.AskUser,
 		sendToMain:             cfg.SendToMain,
 		subagentSlots:          make(chan struct{}, slotCap),
-		agentDefs:              agentDefs,
+		agents:                 agents,
 		agentColor:             cfg.Color,
 		onlyTools:              cfg.OnlyTools,
 		denyTools:              cfg.DenyTools,
@@ -609,7 +612,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		RepositoryBaseline: a.repositoryBaseline,
 		DisableTask:        a.disableTask,
 		ChildrenNestable:   a.childrenCanNest(),
-		AgentTypes:         agentDefs,
+		Agents:             agents,
 		OnlyTools:          cfg.OnlyTools,
 		DenyTools:          cfg.DenyTools,
 		SendToMain:         a.sendToMain,
@@ -2300,6 +2303,16 @@ func withLimitSummaryInstruction(messages []parallelworks.ChatMessage) []paralle
 // errPromptRetracted stops a turn whose client handed its unread prompt back, so the turn keeps none of it.
 var errPromptRetracted = errors.New("the turn was stopped before the model read its prompt")
 
+func (a *Agent) publishAgentTypes(emit turnEmitter) {
+	changed, notices := a.agents.publish()
+	for _, notice := range notices {
+		emit.notice(notice)
+	}
+	if changed {
+		a.rebuildTools()
+	}
+}
+
 // errSwitchedRuntime hands a turn to the other runtime after the user switched
 // between a Claude Code model and a platform one at a usage limit. Its history
 // already holds the prompt and a reminder to continue.
@@ -2368,6 +2381,9 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 	}
 	if notice := a.leaveMissingWorktree(ctx); notice != "" {
 		emit.notice(notice)
+	}
+	if a.parentRoot == nil {
+		a.publishAgentTypes(emit)
 	}
 	for {
 		run := a.runPlatformTurn
@@ -4581,7 +4597,7 @@ func (a *Agent) rebuildTools() {
 		RepositoryBaseline: a.repositoryBaseline,
 		DisableTask:        a.taskDisabled(),
 		ChildrenNestable:   a.childrenCanNest(),
-		AgentTypes:         a.agentDefsSnapshot(),
+		Agents:             a.agents,
 		OnlyTools:          a.onlyTools,
 		DenyTools:          a.denyTools,
 		SendToMain:         a.sendToMain,
@@ -7036,7 +7052,7 @@ func (a *Agent) ValidateSlashPrompt(name, args string) error {
 func (a *Agent) ReloadSkills(ctx context.Context) string {
 	target := a.subagentRoot()
 	defsWorkspace := target.defsWorkspaceSnapshot()
-	skillsDir, commandsDir, _ := target.definitionDirs()
+	skillsDir, commandsDir := target.definitionDirs()
 	skills, diags := LoadSkillsWithDiagnostics(skillsDir)
 	applySavedDisabledSkills(skills)
 	commands := LoadCustomCommands(ctx, commandsDir)

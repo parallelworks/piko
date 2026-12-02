@@ -63,7 +63,6 @@ var (
 	flagAgents          string
 
 	// Resolved per invocation from the definition files plus --agents/--agent.
-	agentTypes   map[string]AgentDef
 	mainAgentDef *AgentDef
 )
 
@@ -390,7 +389,7 @@ func run(cmd *cobra.Command, args []string) error {
 
 	// Resolve agent definitions and, with --agent, run one as the main session:
 	// its model and permission mode fill in when no flag overrides them.
-	agentTypes = LoadAgentDefs(defsWorkspace)
+	agentTypes := LoadAgentDefs(defsWorkspace)
 	if flagAgents != "" {
 		adhoc, err := ParseAgentDefsJSON(flagAgents)
 		if err != nil {
@@ -587,7 +586,6 @@ func RunAgentsInteractive(ctx context.Context) error {
 		return err
 	}
 	promptWorkspaceSettingsTrust(ws)
-	agentTypes = withBuiltInAgentDefs(LoadAgentDefs(definitionWorkspace(ws)))
 	mainAgentDef = nil
 	sdkClient, err := codePlatformClient(ctx)
 	if err != nil {

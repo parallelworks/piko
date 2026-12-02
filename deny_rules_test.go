@@ -322,8 +322,8 @@ func TestBypassAsksBeforeEditingAFileDenyRulesLoadFrom(t *testing.T) {
 		args map[string]string
 		want string
 	}{
-		{"EditFile", map[string]string{"path": user, "old_string": "ReadFile(.env)", "new_string": "ReadFile(x)"}, "Error: writing " + canonicalizePath(user) + " " + ruleFileReason},
-		{"WriteFile", map[string]string{"path": project, "content": "{}"}, "Error: writing " + canonicalizePath(project) + " " + ruleFileReason},
+		{"EditFile", map[string]string{"path": user, "old_string": "ReadFile(.env)", "new_string": "ReadFile(x)"}, "Error: " + ruleFileDenied + " (" + canonicalizePath(user) + ")"},
+		{"WriteFile", map[string]string{"path": project, "content": "{}"}, "Error: " + ruleFileDenied + " (" + canonicalizePath(project) + ")"},
 		{"Bash", map[string]string{"command": "echo '{}' > .agents/settings.json"}, "Error: command requires confirmation but cannot prompt in this mode — " + ruleFileReason + "."},
 	} {
 		if got := callTool(t, a, c.tool, c.args); !strings.HasPrefix(got, c.want) || strings.Contains(got, "bypass-permissions") {

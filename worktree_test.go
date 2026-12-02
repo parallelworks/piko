@@ -793,9 +793,11 @@ func TestEnteringAWorktreeReadsItsProjectConfig(t *testing.T) {
 	runGit(t, repo, "worktree", "add", "-q", "-b", "configured", wt)
 	writeTestFile(t, filepath.Join(wt, ".agents", "settings.json"), `{"permissions":{"allow":["Bash(make:*)"]}}`)
 	writeTestFile(t, filepath.Join(wt, ".agents", "commands", "hello.md"), "Say hello.\n")
+	writeTestFile(t, filepath.Join(wt, ".agents", "agents", "scout.md"), "---\ndescription: from the worktree\n---\nS.")
 	if err := settings.SaveWorkspaceSettingsTrust(wt, true); err != nil {
 		t.Fatal(err)
 	}
+	a.agents = newAgentCatalog(repo, definitionWorkspace(repo), nil)
 	hasRule := func() bool {
 		for _, r := range a.PermissionRules() {
 			if r.Raw == "Bash(make:*)" {
@@ -811,9 +813,12 @@ func TestEnteringAWorktreeReadsItsProjectConfig(t *testing.T) {
 	if !hasRule() {
 		t.Errorf("the worktree's allow rule is not loaded: %+v", a.PermissionRules())
 	}
-	skills, commands, agents := a.definitionDirs()
-	if commands != wt || skills != "" || agents != "" {
-		t.Errorf("definition dirs = %q %q %q; want commands from the worktree, the rest from launch", skills, commands, agents)
+	skills, commands := a.definitionDirs()
+	if commands != wt || skills != "" {
+		t.Errorf("definition dirs = %q %q; want commands from the worktree, skills from launch", skills, commands)
+	}
+	if e, ok := a.agents.lookup("scout"); !ok || e.pending {
+		t.Errorf("the trusted worktree's agent type: found %v, pending %v", ok, e.pending)
 	}
 	if _, ok := a.customCommandsSnapshot()["hello"]; !ok {
 		t.Error("the worktree's custom command is not loaded")
@@ -828,6 +833,40 @@ func TestEnteringAWorktreeReadsItsProjectConfig(t *testing.T) {
 	if _, ok := a.customCommandsSnapshot()["hello"]; ok {
 		t.Error("the worktree's custom command outlived the session leaving it")
 	}
+	if _, ok := a.agents.lookup("scout"); ok {
+		t.Error("the worktree's agent type outlived the session leaving it")
+	}
+}
+
+func TestWorktreeRoundTripKeepsLaunchAgentApprovals(t *testing.T) {
+	a, repo := worktreeTestAgent(t, permissions.ModeAcceptEdits, nil)
+	dir := filepath.Join(repo, ".agents", "agents")
+	writeAgentDef(t, dir, "reviewer", "---\ndescription: at launch\n---\nR.")
+	if err := settings.SaveWorkspaceSettingsTrust(repo, true); err != nil {
+		t.Fatal(err)
+	}
+	a.agents = newAgentCatalog(repo, definitionWorkspace(repo), nil)
+	writeAgentDef(t, dir, "helper", "---\ndescription: written mid-session\n---\nH.")
+	wt := filepath.Join(repo, ".agents", "worktrees", "plain")
+	runGit(t, repo, "worktree", "add", "-q", "-b", "plain", wt)
+
+	check := func(when string) {
+		t.Helper()
+		if e, ok := a.agents.lookup("reviewer"); !ok || e.pending {
+			t.Errorf("%s: the definition approved at launch: found %v, pending %v", when, ok, e.pending)
+		}
+		if e, ok := a.agents.lookup("helper"); !ok || !e.pending {
+			t.Errorf("%s: the definition added mid-session: found %v, pending %v", when, ok, e.pending)
+		}
+	}
+	if _, err := a.enterWorktree(t.Context(), "", wt); err != nil {
+		t.Fatal(err)
+	}
+	check("in a worktree without its own agents")
+	if _, err := a.exitWorktree(t.Context(), "keep", false); err != nil {
+		t.Fatal(err)
+	}
+	check("back in the launch checkout")
 }
 
 func TestProjectHooksTrustedAtLaunchStayTrustedInAWorktreeWithTheSameHooks(t *testing.T) {

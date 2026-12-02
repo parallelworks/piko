@@ -3154,6 +3154,47 @@ func TestCommandOutputRefusesApproveRecords(t *testing.T) {
 	}
 }
 
+func TestSessionPicksUpProjectAgentDefinitionsByWorkspaceTrust(t *testing.T) {
+	cases := []struct {
+		name        string
+		launchFiles bool
+		trust       *bool
+		wantFound   bool
+	}{
+		{name: "a repo with nothing to approve at launch", wantFound: true},
+		{name: "an approved repo", launchFiles: true, trust: new(true), wantFound: true},
+		{name: "a declined repo", launchFiles: true, trust: new(false)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := newTestServer(t)
+			ws := t.TempDir()
+			dir := filepath.Join(ws, ".agents", "agents")
+			if tc.launchFiles {
+				writeAgentDef(t, dir, "reviewer", "---\ndescription: at launch\n---\nR.")
+			}
+			if tc.trust != nil {
+				if err := settings.SaveWorkspaceSettingsTrust(ws, *tc.trust); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m"}, false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e, ok := ls.agent.agents.lookup("reviewer"); tc.launchFiles && (ok != tc.wantFound || e.pending) {
+				t.Fatalf("launch definition: found %v pending %v, want found %v and approved", ok, e.pending, tc.wantFound)
+			}
+
+			writeAgentDef(t, dir, "scout", "---\ndescription: written mid-session\n---\nS.")
+			e, ok := ls.agent.agents.lookup("scout")
+			if ok != tc.wantFound || (ok && !e.pending) {
+				t.Fatalf("mid-session definition: found %v pending %v, want found %v and pending", ok, e.pending, tc.wantFound)
+			}
+		})
+	}
+}
+
 // Previews are the largest strings an ask carries, so the replay budget counts them, and the notes answering them.
 func TestEventPayloadCountsAnAsksPreviewsAndNotes(t *testing.T) {
 	preview, notes := strings.Repeat("p", 4000), strings.Repeat("n", 2000)

@@ -48,6 +48,8 @@ const (
 	userSettingsCodeReason   = "runs inline code naming the user's pw code settings"
 	userSettingsScriptReason = "runs a script from the user's pw code settings"
 	remoteSettingsRefusal    = "a remote turn can't change the user's pw code settings; make this change on the machine hosting the session"
+	changedAgentDefReason    = "runs an agent definition added or changed since this session started"
+	changedAgentDefDenied    = "running an agent definition added or changed since this session started"
 	// Every pw code client reaches the daemon over its socket as a local caller, so the session one opens may change what a remote turn can't.
 	remoteSessionRefusal   = "a remote turn can't run pw code, pw agents or pw ai chats new, which open a session the daemon takes as local; run it on the machine hosting the session"
 	remoteUncheckedRefusal = "a remote turn can't run a command too long for pw code to check for one that opens a pw code session; split it up"
@@ -201,7 +203,7 @@ func (w *workspaceAccess) authorizeFileWrite(ctx context.Context, tool string, r
 // Grants and allow rules are what the workspace settings files decide, so nothing standing lifts a write into them.
 func (w *workspaceAccess) authorizeProtected(ctx context.Context, tool string, rawArgs json.RawMessage, workspace, target, reason, denied string) (string, error) {
 	if w == nil {
-		return failClosedProtected(target, reason), nil
+		return failClosedProtected(target, denied), nil
 	}
 	if reason == userSettingsReason && w.engine != nil && w.engine.RemoteTurn() {
 		return remoteSettingsRefused(w.hooks, tool, rawArgs), nil
@@ -220,7 +222,7 @@ func (w *workspaceAccess) authorizeProtected(ctx context.Context, tool string, r
 		return deny, nil
 	}
 	if w.confirm == nil {
-		return failClosedProtected(target, reason), nil
+		return failClosedProtected(target, denied), nil
 	}
 	return "", w.prompt(ctx, tool, target, reason)
 }
@@ -329,12 +331,12 @@ func pwSessionPrefix(named []string) bool {
 	return false
 }
 
-func failClosedProtected(target, reason string) string {
+func failClosedProtected(target, denied string) string {
 	hint := " Re-run with --permission-mode bypass-permissions to allow."
-	if reason == ruleFileReason {
+	if denied == ruleFileDenied {
 		hint = ""
 	}
-	return "Error: writing " + target + " " + reason + " and requires confirmation but cannot prompt in this mode." + hint
+	return "Error: " + denied + " (" + target + ") requires confirmation but cannot prompt in this mode." + hint
 }
 
 // protectedPathReason says why a write to resolved needs confirmation ahead of any grant, with the denial wording; "" when it doesn't.

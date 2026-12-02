@@ -558,6 +558,11 @@ func (a *Agent) runSubagent(ctx context.Context, req SubagentRequest) (string, b
 	// A hook approving the delegating Task call must not silently approve every
 	// tool the subagent then runs: start the child with a clean permission slate.
 	ctx = hooks.WithoutPreApproved(ctx)
+	if !req.Resume && req.Type != "" && req.Type != "fork" {
+		if err := a.approveAgentType(ctx, req.Type); err != nil {
+			return "", false, err
+		}
+	}
 	root := a.subagentRoot()
 	req.rootSessionId = root.sessionId
 	req.epoch = root.currentSubagentEpoch()
@@ -626,9 +631,12 @@ func (a *Agent) runMovableSubagent(ctx context.Context, req SubagentRequest, run
 
 // availableSubagentTypes lists what subagent_type accepts. "fork" is always
 // valid and is not an agent definition.
-func availableSubagentTypes(defs map[string]AgentDef) string {
-	names := slices.Sorted(maps.Keys(defs))
-	return "available types: " + strings.Join(append(names, "fork"), ", ")
+func availableSubagentTypes(names []string) string {
+	shown := make([]string, 0, len(names)+1)
+	for _, name := range names {
+		shown = append(shown, promptLine(name))
+	}
+	return "available types: " + strings.Join(append(shown, "fork"), ", ")
 }
 
 // childToolScope keeps tool authority monotone across generations: only-lists
@@ -941,7 +949,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		MaxSubagentDepth:       a.childDepthLimit(spec),
 		SubagentMaxTurns:       a.subagentMaxTurns,
 		SubagentTimeoutMinutes: a.subagentTimeoutMinutes,
-		AgentTypes:             a.agentDefsSnapshot(),
+		Agents:                 a.agents,
 		OnlyTools:              spec.only,
 		DenyTools:              spec.deny,
 		MaxTurns:               spec.maxTurns,
@@ -1225,11 +1233,14 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		}
 	}
 	if req.Type != "" && !isFork {
-		var known bool
-		def, known = a.agentDefsSnapshot()[req.Type]
+		e, known := a.agents.lookup(req.Type)
 		if !known {
-			return "", fmt.Errorf("unknown subagent_type %q; %s", req.Type, availableSubagentTypes(a.agentDefsSnapshot()))
+			return "", fmt.Errorf("unknown subagent_type %q; %s", req.Type, availableSubagentTypes(a.agents.typeNames()))
 		}
+		if e.pending {
+			return "", fmt.Errorf("agent type %q changed before it started, so it needs approval again", req.Type)
+		}
+		def = e.def
 		// An unparseable mode must not silently fall back to the session's full
 		// authority: a definition written to restrict its child fails loudly.
 		if _, ok := permissions.ParseMode(def.PermissionMode); !ok && def.PermissionMode != "" {
@@ -1472,15 +1483,15 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 		ceiling := childModeCeiling(def)
 		lostDef := false
 		if hdr.AgentType != "" && hdr.AgentType != "fork" {
-			if d, ok := a.agentDefsSnapshot()[hdr.AgentType]; ok {
-				def = d
+			if e, ok := a.agents.lookup(hdr.AgentType); ok && !e.pending {
+				def = e.def
 				mode, _ = clampChildMode(mode, def)
 				ceiling = childModeCeiling(def)
 			} else {
 				// The child ran as a typed agent whose definition is gone (renamed,
-				// or its session resumed in another workspace): its restrictions are
-				// unknown, so fail safe to read-only rather than reviving it at the
-				// session's full authority.
+				// or its session resumed in another workspace) or awaits approval:
+				// its restrictions are unknown, so fail safe to read-only rather than
+				// reviving it at the session's full authority.
 				mode = clampMode(mode, permissions.ModeReadOnly)
 				ceiling = permissions.ModeReadOnly
 				lostDef = true

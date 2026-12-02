@@ -1,6 +1,7 @@
 package code
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -61,14 +62,14 @@ func TestParseSkillExecutionFrontmatter(t *testing.T) {
 }
 
 func TestForkSkillAgentType(t *testing.T) {
-	defs := withBuiltInAgentDefs(map[string]AgentDef{"reviewer": {Name: "reviewer"}})
+	defs := slices.Sorted(maps.Keys(withBuiltInAgentDefs(map[string]AgentDef{"reviewer": {Name: "reviewer"}})))
 	for agent, want := range map[string]string{"": "", "general-purpose": "", "Explore": "explore", "explore": "explore", "reviewer": "reviewer"} {
 		got, err := forkSkillAgentType(agent, defs)
 		if err != nil || got != want {
 			t.Errorf("forkSkillAgentType(%q) = %q, %v; want %q", agent, got, err, want)
 		}
 	}
-	custom := withBuiltInAgentDefs(map[string]AgentDef{"general-purpose": {Name: "general-purpose"}})
+	custom := slices.Sorted(maps.Keys(withBuiltInAgentDefs(map[string]AgentDef{"general-purpose": {Name: "general-purpose"}})))
 	if got, err := forkSkillAgentType("general-purpose", custom); err != nil || got != "general-purpose" {
 		t.Errorf("forkSkillAgentType(general-purpose) with a custom definition = %q, %v; want the custom type", got, err)
 	}
@@ -206,6 +207,25 @@ func TestForkedSkillRunsAsAFreshSubagent(t *testing.T) {
 	}
 }
 
+func TestForkedSkillAsksBeforeRunningAnUnapprovedAgent(t *testing.T) {
+	agent, requests := newRecordingAgent(t, nil)
+	agent.agents = newAgentCatalog(agent.workspace, "", nil)
+	writeAgentDef(t, filepath.Join(agent.workspace, ".agents", "agents"), "scout", "---\ndescription: new\n---\nS.")
+	asked := 0
+	agent.confirmDangerous = func(context.Context, string, string, string) ConfirmResult {
+		asked++
+		return ConfirmResult{DenyMessage: "not now"}
+	}
+	agent.rebuildTools()
+	skill := Skill{Name: "survey", Body: "Survey.", Fork: true, Agent: "scout", Source: SkillSourceUser}
+	if _, err := agent.runForkedSkill(t.Context(), skill, "", true); asked != 1 || declined(t, err) != "not now" {
+		t.Fatalf("asked %d times, err = %v; want the spawn to ask once and stop at the decline", asked, err)
+	}
+	if got := requests(); len(got) != 0 {
+		t.Errorf("the subagent ran before its definition was approved: %+v", got)
+	}
+}
+
 func TestForkedSkillTakesItsArgumentsFromTheTurnPrompt(t *testing.T) {
 	agent, requests := newRecordingAgent(t, map[string]Skill{
 		"review": {Name: "review", UserInvocable: true, Description: "d", Body: "Review $ARGUMENTS.", Fork: true, Source: SkillSourceUser},
@@ -222,14 +242,14 @@ func TestForkedSkillTakesItsArgumentsFromTheTurnPrompt(t *testing.T) {
 func TestForkedSkillSubagentIsNamedByItsInvocation(t *testing.T) {
 	agent, _ := newRecordingAgent(t, nil)
 	s := Skill{Name: "code-review", Body: "Review $ARGUMENTS", Fork: true, Source: SkillSourceUser}
-	req, err := forkSkillRequest(t.Context(), agent.engine, agent.workspace, false, true, agent.agentDefs, s, "xhigh\n  pr107\t--fix", true, nil)
+	req, err := forkSkillRequest(t.Context(), agent.engine, agent.workspace, false, true, agent.agents.typeNames(), s, "xhigh\n  pr107\t--fix", true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if req.Description != "/code-review xhigh pr107 --fix" {
 		t.Errorf("description = %q, want the invocation on one line", req.Description)
 	}
-	if req, _ = forkSkillRequest(t.Context(), agent.engine, agent.workspace, false, true, agent.agentDefs, s, "", true, nil); req.Description != "/code-review" {
+	if req, _ = forkSkillRequest(t.Context(), agent.engine, agent.workspace, false, true, agent.agents.typeNames(), s, "", true, nil); req.Description != "/code-review" {
 		t.Errorf("description without arguments = %q, want /code-review", req.Description)
 	}
 }
@@ -237,7 +257,7 @@ func TestForkedSkillSubagentIsNamedByItsInvocation(t *testing.T) {
 func TestForkedSkillShellUsesItsAllowedTools(t *testing.T) {
 	agent, _ := newRecordingAgent(t, nil)
 	s := Skill{Name: "status", Body: "State: !`echo forked-state`", Fork: true, Source: SkillSourceUser, AllowedTools: []string{"Bash(echo:*)"}}
-	req, err := forkSkillRequest(t.Context(), agent.engine, agent.workspace, false, true, agent.agentDefs, s, "", true, nil)
+	req, err := forkSkillRequest(t.Context(), agent.engine, agent.workspace, false, true, agent.agents.typeNames(), s, "", true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,8 +19,11 @@ import (
 // agent loop in isolation and returns a summary. Multiple Task calls issued in
 // one turn run concurrently.
 type TaskTool struct {
-	spawn SpawnSubagentFunc
-	types map[string]AgentDef
+	spawn  SpawnSubagentFunc
+	agents *agentCatalog
+	// types and pending are the list when the registry was built, so the description holds for the turn.
+	types   map[string]AgentDef
+	pending []string
 	// nestable reports whether children spawned by this agent receive the Task
 	// tool themselves (subagentDepth allows another level below them).
 	nestable bool
@@ -131,6 +134,9 @@ func (t *TaskTool) Description() string {
 		line += " (" + agentScopeSummary(d) + ")"
 		lines = append(lines, line)
 	}
+	for _, name := range t.pending {
+		lines = append(lines, "- "+promptLine(name)+": added or changed in this repository since this session started; it needs approval before it runs")
+	}
 	desc += "\nAvailable subagent_type values:\n" + strings.Join(lines, "\n")
 	return desc
 }
@@ -218,8 +224,10 @@ func (t *TaskTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		out, _, err := t.spawn(ctx, SubagentRequest{ID: args.TaskID, Description: args.Description, Prompt: args.Prompt, Model: args.Model, Background: background, Resume: true})
 		return out, err
 	}
-	if d, ok := t.types[args.SubagentType]; ok && d.Background {
-		background = true
+	if args.SubagentType != "" && args.SubagentType != "fork" {
+		if e, ok := t.agents.lookup(args.SubagentType); ok {
+			background = background || e.def.Background
+		}
 	}
 	id := mintSubagentId()
 	out, backgrounded, err := t.spawn(ctx, SubagentRequest{ID: id, Description: args.Description, Prompt: args.Prompt, Type: args.SubagentType, Model: args.Model, Background: background})

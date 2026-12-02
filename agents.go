@@ -1,10 +1,12 @@
 package code
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -77,57 +79,113 @@ func withBuiltInAgentDefs(custom map[string]AgentDef) map[string]AgentDef {
 	return defs
 }
 
-// agentDefDirs returns the directories scanned for agent definitions, in
-// precedence order: project overlay, then user config — the ecosystem-standard
-// locations only.
-func agentDefDirs(workspace string) []string {
-	var dirs []string
-	if workspace != "" {
-		dirs = append(dirs, filepath.Join(workspace, ".agents", "agents"))
-	}
-	if newDir, err := paths.ConfigPathFor("agents", "agents"); err == nil {
-		dirs = append(dirs, newDir)
-	}
-	return dirs
+type agentDefFile struct {
+	path    string
+	project bool
+	info    fs.FileInfo
 }
 
-// LoadAgentDefs scans the agent-definition directories for `<name>.md` files and
-// returns them keyed by name. Earlier directories (project) win over later ones.
-func LoadAgentDefs(workspace string) map[string]AgentDef {
-	defs := map[string]AgentDef{}
-	for _, dir := range agentDefDirs(workspace) {
-		// Recursive: definitions may be organized into subfolders; identity
-		// comes from the name field (or filename), never the path.
-		_ = filepath.WalkDir(dir, func(path string, e os.DirEntry, err error) error {
-			if err != nil || e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
-				//nolint:nilerr // Discovery skips inaccessible or irrelevant entries.
-				return nil
+// maxAgentDefEntriesPerRoot bounds the walk of one definitions folder, which runs at every turn start and spawn.
+const maxAgentDefEntriesPerRoot = 1024
+
+// agentDefFiles lists the definition files in precedence order: project
+// overlay, then user config — the ecosystem-standard locations only.
+func agentDefFiles(workspace string) (files []agentDefFile, overflowed []string) {
+	add := func(dir string, project bool) {
+		found, ok := agentDefFilesIn(dir, project)
+		if !ok {
+			overflowed = append(overflowed, dir)
+		}
+		files = append(files, found...)
+	}
+	if workspace != "" {
+		add(filepath.Join(workspace, ".agents", "agents"), true)
+	}
+	if dir, err := paths.ConfigPathFor("agents", "agents"); err == nil {
+		add(dir, false)
+	}
+	return files, overflowed
+}
+
+// agentDefFilesIn returns nothing from a folder past the limit, as skills do, so what loads never depends on walk order.
+func agentDefFilesIn(dir string, project bool) ([]agentDefFile, bool) {
+	var found []agentDefFile
+	entries := 0
+	// Recursive: definitions may be organized into subfolders; identity
+	// comes from the name field (or filename), never the path.
+	_ = filepath.WalkDir(dir, func(path string, e os.DirEntry, walkErr error) error {
+		if path != dir {
+			if entries++; entries > maxAgentDefEntriesPerRoot {
+				return filepath.SkipAll
 			}
+		}
+		if walkErr == nil && !e.IsDir() && strings.HasSuffix(e.Name(), ".md") {
 			// Regular files only: a symlink to /dev/zero or a FIFO would hang or
 			// OOM the read. os.Stat follows the link but never blocks; the trust
 			// digest applies the identical gate so loader and digest stay in sync.
-			if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
-				//nolint:nilerr // Definitions that cannot be safely inspected are ignored.
-				return nil
+			if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() {
+				found = append(found, agentDefFile{path: path, project: project, info: fi})
 			}
-			data, err := os.ReadFile(path)
-			if err != nil {
-				//nolint:nilerr // An unreadable optional definition does not stop discovery.
-				return nil
-			}
-			def, ok := parseAgentDefFile(strings.TrimSuffix(e.Name(), ".md"), string(data), path)
-			if !ok {
-				fmt.Fprintf(os.Stderr, "Warning: ignoring agent definition %s: its frontmatter opens with --- but never closes, so the restrictions it declares cannot be read\n", path)
-				return nil
-			}
-			if _, exists := defs[def.Name]; exists {
-				return nil
-			}
-			defs[def.Name] = def
-			return nil
-		})
+		}
+		return nil
+	})
+	if entries > maxAgentDefEntriesPerRoot {
+		return nil, false
 	}
-	return defs
+	return found, true
+}
+
+type agentDefSource struct {
+	path   string
+	digest string
+	text   string
+}
+
+// key names this exact content at this path, so approving it approves nothing else.
+func (s agentDefSource) key() string { return s.path + "\x00" + s.digest }
+
+type agentDefScan struct {
+	defs       map[string]AgentDef       // by name; earlier files (project) win over later ones
+	project    map[string]agentDefSource // the project file behind each project definition
+	broken     []agentDefSource
+	overflowed []string
+}
+
+func readAgentDefs(files []agentDefFile, overflowed []string) agentDefScan {
+	scan := agentDefScan{defs: map[string]AgentDef{}, project: map[string]agentDefSource{}, overflowed: overflowed}
+	for _, f := range files {
+		data, err := os.ReadFile(f.path)
+		if err != nil {
+			continue
+		}
+		src := agentDefSource{path: f.path, digest: fmt.Sprintf("%x", sha256.Sum256(data)), text: string(data)}
+		def, ok := parseAgentDefFile(strings.TrimSuffix(filepath.Base(f.path), ".md"), src.text, f.path)
+		if !ok {
+			scan.broken = append(scan.broken, src)
+			continue
+		}
+		if _, exists := scan.defs[def.Name]; exists {
+			continue
+		}
+		scan.defs[def.Name] = def
+		if f.project {
+			scan.project[def.Name] = src
+		}
+	}
+	return scan
+}
+
+func brokenAgentDefWarning(path string) string {
+	return "Warning: ignoring agent definition " + path + ": its frontmatter opens with --- but never closes, so the restrictions it declares cannot be read"
+}
+
+func overflowedAgentDefsWarning(dir string) string {
+	return fmt.Sprintf("Warning: ignoring every agent definition in %s: it holds more than %d files and folders, the most pw code reads from one", dir, maxAgentDefEntriesPerRoot)
+}
+
+// LoadAgentDefs reads the definitions by name, project ones winning; the session's catalog reports the files it skips.
+func LoadAgentDefs(workspace string) map[string]AgentDef {
+	return readAgentDefs(agentDefFiles(workspace)).defs
 }
 
 // adhocAgentSource is the Source of a definition --agents passed.
