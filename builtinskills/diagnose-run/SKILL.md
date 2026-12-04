@@ -169,7 +169,12 @@ pw workers get -o json <worker-id>
 Status tells you most of it: `queued` means the scheduler job is still waiting,
 so nothing is wrong yet, just not ready. `error` carries an `errorMessage`.
 `stopped` means it is gone and the session cannot come back. A `connected`
-worker whose `lastHeartbeat` is old has lost its tunnel.
+worker whose `lastHeartbeat` is old has lost its tunnel. `unreachable` means a
+worker created on its own lost contact while its scheduler job may still run:
+its sessions are kept, and it reconnects on its own when contact returns.
+`jobSeenAt` is the last time the scheduler showed that job alive; check the job
+on the cluster (B4) and the cluster's agent on the login node, which a compute
+node without outbound access reaches the platform through.
 
 ### B4. Check the job on the cluster
 
