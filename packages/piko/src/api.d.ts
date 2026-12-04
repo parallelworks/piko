@@ -2313,6 +2313,8 @@ export interface components {
              * @description Number of resource groups currently billing this allocation
              */
             readonly resourceGroups?: number;
+            /** @description The span used and estimatedUsed count spend in: the window of its periods or an ancestor's that holds now (else the last ended, else the next), else since the organization's allocation start date, else all time */
+            readonly spendWindow?: components["schemas"]["SpendWindow"];
             /** @description Highest organization allocation threshold this allocation has crossed */
             readonly threshold?: components["schemas"]["CrossedThreshold"];
             /**
@@ -2954,6 +2956,18 @@ export interface components {
             /** Format: int64 */
             lines: number;
             tail: string[] | null;
+        };
+        SpendWindow: {
+            /**
+             * Format: date-time
+             * @description End of the window (exclusive); absent when it has none
+             */
+            end?: string;
+            /**
+             * Format: date-time
+             * @description First moment counted; absent when spend counts from all time
+             */
+            start?: string;
         };
         StartSandboxBody: {
             /** @description Allocation to bill the session to. Required for org provider models. */
