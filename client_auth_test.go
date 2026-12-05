@@ -1,10 +1,13 @@
 package code
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -333,5 +336,99 @@ func TestClientRunnerSignInLogsToTheTranscript(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Could not sign the replaced login out") || strings.Contains(out.String(), "noise") {
 		t.Errorf("transcript got %q, want the warning alone", out.String())
+	}
+}
+
+// grantingPlatform answers whoami for token alone and refuses every other credential.
+func grantingPlatform(t *testing.T, token string) {
+	t.Helper()
+	srv := authtest.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/auth/whoami":
+			_ = json.NewEncoder(w).Encode("user:grace")
+		case "/api/auth/whoami/organization":
+			_ = json.NewEncoder(w).Encode("acme")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	prevHTTP, prevHost, prevInsecure := auth.HTTPClientOverride, auth.PlatformHostOverride, client.InsecureTLS
+	auth.HTTPClientOverride, auth.PlatformHostOverride, client.InsecureTLS = srv.Client(), strings.TrimPrefix(srv.URL, "https://"), true
+	t.Cleanup(func() {
+		auth.HTTPClientOverride, auth.PlatformHostOverride, client.InsecureTLS = prevHTTP, prevHost, prevInsecure
+		auth.ResetSDKClient()
+	})
+}
+
+// A daemon whose PW_API_KEY stopped working takes a credential into the one
+// session given it, checked as that credential; new sessions keep the key.
+func TestDaemonReauthenticateWithCredentialUnderAPIKey(t *testing.T) {
+	rig := newClientTestRig(t)
+	signInTestEnv(t)
+	grantingPlatform(t, "pwoa_grace")
+	t.Setenv("PW_API_KEY", "pwoa_expired")
+	id := rig.newSession(t)
+	reauth := func(credential string) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(serverapi.ReauthRequest{Credential: credential})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/sessions/"+id+"/reauthenticate", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		out := httptest.NewRecorder()
+		rig.server.handler().ServeHTTP(out, req)
+		return out
+	}
+
+	if out := reauth("pwoa_revoked"); out.Code != http.StatusUnauthorized {
+		t.Errorf("a refused credential answered %d %s, want 401", out.Code, out.Body)
+	}
+	out := reauth("pwoa_grace")
+	if out.Code != http.StatusOK {
+		t.Fatalf("reauthenticate answered %d %s", out.Code, out.Body)
+	}
+	if body := out.Body.String(); !strings.Contains(body, "Re-authenticated as grace") || !strings.Contains(body, "New sessions still use the credential PW_API_KEY sets") {
+		t.Errorf("message = %s, want the new identity and that new sessions keep PW_API_KEY", body)
+	}
+	agent := rig.server.get(id).agent
+	if !agent.HoldsOwnCredential() {
+		t.Error("the session does not hold the credential it was given")
+	}
+	if _, err := agent.CurrentClient().GetWhoami(t.Context()); err != nil {
+		t.Errorf("the session's client was refused after reauthenticating: %v", err)
+	}
+	if err := rig.server.get(id).refuseForeignOwner(); err != nil {
+		t.Errorf("the session refuses turns after taking its own credential: %v", err)
+	}
+	resolved, err := auth.GetSDKClient(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolved.GetWhoami(t.Context()); !isUnauthorizedError(err) {
+		t.Errorf("new sessions' credential got %v, want PW_API_KEY's 401", err)
+	}
+}
+
+// A refused PW_API_KEY names the variable and both ways out, not a generic sign-in failure.
+func TestRefusedAPIKeyNamesTheEnvironment(t *testing.T) {
+	setTestHome(t)
+	signInTestEnv(t)
+	t.Setenv("PW_API_KEY", "pwoa_expired")
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer model.Close()
+	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(model.URL), Model: "o:p/m", Workspace: t.TempDir(), DisableTools: true})
+	t.Cleanup(func() { _ = agent.Close(t.Context()) })
+	skipModelMetadata(agent)
+	_, err := agent.RunTurn(t.Context(), "hi")
+	if err == nil || !strings.Contains(err.Error(), "The PW_API_KEY in pw code's environment was refused by "+agent.CurrentClient().PlatformHost()) || !strings.Contains(err.Error(), "Restart pw code with a valid PW_API_KEY, or without it") {
+		t.Errorf("err = %v, want it to name PW_API_KEY and how to recover", err)
 	}
 }

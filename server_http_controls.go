@@ -643,7 +643,11 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			message, err = ls.agent.ReauthenticateWithCredential(ctx, input.Body.Credential)
 		}
 		if err != nil {
-			return nil, mapSessionErr(err)
+			return nil, mapSessionErr(reauthErr(err))
+		}
+		// The credential is this session's alone; what the daemon resolves for the rest did not change.
+		if ls.agent.HoldsOwnCredential() {
+			return &reauthOutput{Body: serverapi.ReauthResponse{Message: message}}, nil
 		}
 		// An explicit /auth inside a session is a deliberate, visible act: this
 		// one session re-stamps to the new identity (persisted by the next
@@ -913,6 +917,14 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		ls.maybeEmitState()
 		return &struct{}{}, nil
 	})
+}
+
+// reauthErr answers a credential the platform refused with 401 rather than a 500.
+func reauthErr(err error) error {
+	if isUnauthorizedError(err) {
+		return problem.Status(http.StatusUnauthorized, "the platform refused the credential: it is expired or invalid").WithCause(err)
+	}
+	return err
 }
 
 // withMaxBody lifts huma's 1MB default body cap to fit an upload of n raw bytes

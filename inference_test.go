@@ -128,6 +128,27 @@ func TestEndpointAgentRunsToolsWithoutPlatformLogin(t *testing.T) {
 	require.Equal(t, "inference-server/lab/coder", header.Model)
 }
 
+// With no sign-in, an ACTIVATE model fails the turn at once, naming the platform, instead of retrying an empty URL.
+func TestPlatformModelWithoutSignInFailsAtOnce(t *testing.T) {
+	setTestHome(t)
+	t.Setenv("PW_API_KEY", "")
+	t.Setenv("PW_CONTEXT", "")
+	t.Setenv("PW_PLATFORM_HOST", "activate.example.com")
+	auth.ResetSDKClient()
+	t.Cleanup(auth.ResetSDKClient)
+	client, err := codePlatformClient(t.Context())
+	require.NoError(t, err)
+	agent := NewAgent(AgentConfig{Client: client, Model: "o:p/m", Workspace: t.TempDir(), DisableTools: true})
+	t.Cleanup(func() { _ = agent.Close(t.Context()) })
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	_, err = agent.RunTurn(ctx, "hi")
+	var notSignedIn *notSignedInError
+	require.ErrorAs(t, err, &notSignedIn)
+	require.ErrorContains(t, err, "not signed in to ACTIVATE at activate.example.com")
+	require.NoError(t, ctx.Err(), "the turn retried instead of failing")
+}
+
 func TestEndpointCatalogAndRemoteSelectionStayHostControlled(t *testing.T) {
 	rig := newClientTestRig(t)
 	installClaudeTestBinary(t)

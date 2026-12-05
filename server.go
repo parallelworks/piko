@@ -1369,7 +1369,7 @@ func displaySubject(subject string) string {
 // explicit /auth inside the session re-stamps it deliberately.
 func (ls *liveSession) refuseForeignOwner() error {
 	owner := ls.agent.Owner()
-	if owner == "" {
+	if owner == "" || ls.agent.HoldsOwnCredential() {
 		return nil
 	}
 	current := currentPlatformSubject()
@@ -3742,7 +3742,8 @@ func (s *appServer) rotateCredential(ctx context.Context, except *liveSession) {
 	s.mu.Lock()
 	others := make([]*liveSession, 0, len(s.sessions))
 	for _, ls := range s.sessions {
-		if ls != except {
+		// A session given its own credential keeps it; the store's sign-in is not what it uses.
+		if ls != except && !ls.agent.HoldsOwnCredential() {
 			others = append(others, ls)
 		}
 	}

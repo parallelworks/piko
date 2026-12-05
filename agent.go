@@ -362,6 +362,8 @@ type Agent struct {
 	goal   *sessionGoal // the session's standing /goal condition; nil = none
 
 	clientMu sync.Mutex // guards a.client swaps during re-authentication
+	// ownCredential marks a session given a credential the process's own resolution would not pick, as under PW_API_KEY; set on the session root.
+	ownCredential bool
 
 	modelMetadataLoaded bool
 	responsesModels     map[string]bool // model IDs the gateway serves via the native Responses API
@@ -1468,8 +1470,23 @@ func (a *Agent) CurrentClient() *parallelworks.Client {
 // prompt subprocess. It exists so the TUI can use Bubble Tea's ExecProcess
 // path, preserving normal Ctrl-C behavior during password entry.
 func (a *Agent) ReauthenticateWithCredential(ctx context.Context, credential string) (string, error) {
+	credential = strings.TrimSpace(credential)
 	subject, err := auth.AuthenticateWithCredential(ctx, credential, "")
-	return a.finishReauthentication(ctx, subject, err)
+	override := auth.CredentialOverride()
+	// Saving it may have renewed the very context PW_CONTEXT or --context pins, which every session then follows.
+	if err != nil || override == "" || auth.ResolvesCredential(credential) {
+		return a.finishReauthentication(ctx, subject, nil, err)
+	}
+	// The saved credential is not what this process resolves, so only this session takes it.
+	client, err := auth.CredentialClient(credential)
+	if err != nil {
+		return "", err
+	}
+	message, err := a.finishReauthentication(ctx, subject, client, nil)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s New sessions still use the credential %s sets.", message, override), nil
 }
 
 // ReauthenticateFromStore rebuilds the SDK client from the credential store and
@@ -1477,10 +1494,20 @@ func (a *Agent) ReauthenticateWithCredential(ctx context.Context, credential str
 // daemon has no stdin to prompt on.
 func (a *Agent) ReauthenticateFromStore(ctx context.Context) (string, error) {
 	auth.ResetSDKClient()
-	return a.finishReauthentication(ctx, "", nil)
+	return a.finishReauthentication(ctx, "", nil, nil)
 }
 
-func (a *Agent) finishReauthentication(ctx context.Context, subject string, err error) (string, error) {
+// HoldsOwnCredential reports a session reauthenticated with a credential the process's PW_API_KEY or pinned context would not pick.
+func (a *Agent) HoldsOwnCredential() bool {
+	root := a.subagentRoot()
+	root.clientMu.Lock()
+	defer root.clientMu.Unlock()
+	return root.ownCredential
+}
+
+// finishReauthentication swaps newClient across the session, or the client the
+// process resolves when newClient is nil.
+func (a *Agent) finishReauthentication(ctx context.Context, subject string, newClient *parallelworks.Client, err error) (string, error) {
 	if errors.Is(err, auth.ErrNoCredentialProvided) {
 		return "Re-authentication cancelled.", nil
 	}
@@ -1488,9 +1515,12 @@ func (a *Agent) finishReauthentication(ctx context.Context, subject string, err 
 		return "", err
 	}
 
-	newClient, err := auth.GetSDKClient(ctx)
-	if err != nil {
-		return "", fmt.Errorf("failed to rebuild client after re-authentication: %w", err)
+	ownCredential := newClient != nil
+	if newClient == nil {
+		newClient, err = auth.GetSDKClient(ctx)
+		if err != nil {
+			return "", fmt.Errorf("failed to rebuild client after re-authentication: %w", err)
+		}
 	}
 	// Re-auth is session-wide: swap the client on the root and every live child
 	// too. A child copied the old client at spawn, so without this a mid-session
@@ -1514,6 +1544,9 @@ func (a *Agent) finishReauthentication(ctx context.Context, subject string, err 
 		seen[ag] = true
 		ag.clientMu.Lock()
 		ag.client = newClient
+		if ag == root {
+			ag.ownCredential = ownCredential
+		}
 		ag.clientMu.Unlock()
 		if subject != "" {
 			ag.usernameMu.Lock()
@@ -2773,8 +2806,16 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 						emit.notice("\n" + message + "\n")
 						return "", errors.New(message)
 					}
+					if auth.CredentialOverride() == "PW_API_KEY" && !a.HoldsOwnCredential() {
+						message := fmt.Sprintf("The PW_API_KEY in pw code's environment was refused by %s: it is expired or invalid. Restart pw code with a valid PW_API_KEY, or without it to use your saved sign-in. If you attached to this session from another machine, `/auth` there reauthenticates just this session.", a.currentClient().PlatformHost())
+						emit.notice("\n⚠️ " + message + "\n")
+						return "", fmt.Errorf("%s: %w", message, result.Err)
+					}
 					emit.notice("\n⚠️ Authentication failed: your sign-in, token or API key is expired or invalid.\nRun `/auth` to sign in again without leaving this session.\n")
 					return "", fmt.Errorf("authentication expired or invalid (run /auth to sign in again): %w", result.Err)
+				}
+				if notSignedIn, ok := errors.AsType[*notSignedInError](result.Err); ok {
+					return "", notSignedIn
 				}
 				if msg := ApiErrorMessage(result.Err); msg != "" {
 					// The connection, not the request, is broken; /model is the way out.

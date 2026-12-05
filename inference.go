@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -52,8 +53,22 @@ func (c *daemonConn) requireInferenceCommand(ctx context.Context, name, args str
 	return nil
 }
 
+// notSignedInError is an ACTIVATE model asked of a process with no platform sign-in, which no retry can fix.
+type notSignedInError struct{ host string }
+
+func (e *notSignedInError) Error() string {
+	platform := "ACTIVATE"
+	if e.host != "" {
+		platform += " at " + e.host
+	}
+	return fmt.Sprintf("not signed in to %s: run /auth in this session, or `%s auth` on this machine, then try again", platform, auth.ProgramName())
+}
+
 func resolveInferenceTarget(client *parallelworks.Client, model, allocation string) (inferenceTarget, error) {
 	if !inference.IsModel(model) {
+		if client == nil || client.PlatformHost() == "" {
+			return inferenceTarget{}, &notSignedInError{host: auth.GetEffectivePlatformHost()}
+		}
 		return inferenceTarget{client: client, model: model, prefix: "/api/openai/v1", headers: aiRequestHeaders(allocation)}, nil
 	}
 	endpointClient, id, err := inference.Resolve(model)
