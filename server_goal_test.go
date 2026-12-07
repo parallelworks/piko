@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -1288,15 +1289,25 @@ func TestDaemonGoalCheckResumesAfterAUsageLimit(t *testing.T) {
 }
 
 // overloadChecksUntil answers completion checks with an overloaded gateway until the clock passes until, and every
-// request as verdictHandler does after that.
-func overloadChecksUntil(until time.Time, verdicts ...string) http.Handler {
+// request as verdictHandler does after that. failedAt lists when it failed each check's request.
+func overloadChecksUntil(until time.Time, verdicts ...string) (handler http.Handler, failedAt func() []time.Time) {
 	respond, _ := verdictResponder(verdicts...)
-	return sseHandler(func(body string) (int, string) {
-		if strings.Contains(body, "completion checker") && time.Now().Before(until) {
+	var mu sync.Mutex
+	var failed []time.Time
+	handler = sseHandler(func(body string) (int, string) {
+		if now := time.Now(); strings.Contains(body, "completion checker") && now.Before(until) {
+			mu.Lock()
+			failed = append(failed, now)
+			mu.Unlock()
 			return http.StatusServiceUnavailable, `{"error": {"message": "upstream overloaded"}}`
 		}
 		return respond(body)
 	})
+	return handler, func() []time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(failed)
+	}
 }
 
 // An outage that outlasts the check's own quick retries releases the session and checks again after a widening wait,
@@ -1304,8 +1315,8 @@ func overloadChecksUntil(until time.Time, verdicts ...string) http.Handler {
 func TestDaemonGoalCheckWaitsOutAnOutage(t *testing.T) {
 	t.Run("recovers", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			start := time.Now()
-			rig := newGoalRigWithHandler(t, overloadChecksUntil(start.Add(2*time.Minute), `{"ok": true, "reason": "done"}`))
+			handler, failedAt := overloadChecksUntil(time.Now().Add(2*time.Minute), `{"ok": true, "reason": "done"}`)
+			rig := newGoalRigWithHandler(t, handler)
 			ls := rig.server.get(rig.newSession(t))
 			if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
 				t.Fatal(err)
@@ -1324,15 +1335,26 @@ func TestDaemonGoalCheckWaitsOutAnOutage(t *testing.T) {
 					t.Fatalf("pause = %+v, want why the check failed, when it runs again, and no outcome", p)
 				}
 			}
-			first, second := pauses[0].ResumeAt.Sub(start), pauses[1].ResumeAt.Sub(*pauses[0].ResumeAt)
-			if first < 48*time.Second || first > 75*time.Second || second < 96*time.Second || second > 150*time.Second {
-				t.Fatalf("waited %s then %s, want about 1m then 2m", first, second)
+			// Each wait runs from the failed request that ended the check's quick retries, and is jittered ±20%.
+			failed := failedAt()
+			for i, want := range []time.Duration{time.Minute, 2 * time.Minute} {
+				resumeAt := *pauses[i].ResumeAt
+				var gaveUp time.Time
+				for _, at := range failed {
+					if at.Before(resumeAt) {
+						gaveUp = at
+					}
+				}
+				if wait := resumeAt.Sub(gaveUp); wait < want*4/5 || wait >= want*6/5 {
+					t.Fatalf("pause %d waited %s after the check gave up, want %s ±20%%", i+1, wait, want)
+				}
 			}
 		})
 	})
 	t.Run("outlasts the wait", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			rig := newGoalRigWithHandler(t, overloadChecksUntil(time.Now().Add(24*time.Hour), `{"ok": true, "reason": "done"}`))
+			handler, _ := overloadChecksUntil(time.Now().Add(24*time.Hour), `{"ok": true, "reason": "done"}`)
+			rig := newGoalRigWithHandler(t, handler)
 			ls := rig.server.get(rig.newSession(t))
 			if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
 				t.Fatal(err)
