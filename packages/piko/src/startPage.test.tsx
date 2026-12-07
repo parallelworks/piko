@@ -16,7 +16,6 @@ import {
   sessionLinkNotice,
   shortlistMark,
   startCommands,
-  startSearch,
   startShortlist,
   useSessionLink,
   useStartScreen,
@@ -120,19 +119,6 @@ describe('waitingSince', () => {
     expect(
       waitingSince({ updatedAt: '2026-11-12T10:05:00Z', approvals: [] })
     ).toBe('2026-11-12T10:05:00Z')
-  })
-})
-
-describe('startSearch', () => {
-  it('takes a session and a chat named as single strings, and nothing else', () => {
-    expect(startSearch({ session: 'b', fromChat: 'c1', other: 'x' })).toEqual({
-      session: 'b',
-      fromChat: 'c1',
-    })
-    expect(startSearch({ session: 20261112, fromChat: ['c1'] })).toEqual({
-      session: undefined,
-      fromChat: undefined,
-    })
   })
 })
 

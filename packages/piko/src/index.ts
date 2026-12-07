@@ -71,18 +71,17 @@ export {
   type PwCodeSessionLinkState,
   type PwCodeStartHandoff,
   type PwCodeStartScreen,
-  type PwCodeStartSearch,
   START_SHORTLIST,
   sessionLinkNotice,
   shortlistMark,
   startCommands,
-  startSearch,
   startShortlist,
   useSessionLink,
   useStartScreen,
   waitingQuestions,
   waitingSince,
 } from './startPage'
+export { type PwCodeStartSearch, startSearch } from './startSearch'
 export {
   modelGroups,
   platformModelStatus,
