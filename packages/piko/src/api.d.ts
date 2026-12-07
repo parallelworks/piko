@@ -3019,7 +3019,7 @@ export interface components {
             /** @description Display name of the storage. */
             displayName: string;
             /** @description Whether the storage is ephemeral. */
-            ephemeral?: boolean;
+            ephemeral: boolean;
             /**
              * Format: date-time
              * @description When the platform purges this record, an hour after the storage is deleted or its provision fails, so it stays visible as deleted or failed until then. Absent while the storage is live.
