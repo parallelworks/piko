@@ -87,7 +87,13 @@ showing a toast, wording an error. Types are exported beside each.
   Another window's message a stop gave back leaves the transcript too, as
   the machine keeps nothing of it, but only its own window gets it back.
   The `typed` option of its `sendMessage` keeps what was typed when a command
-  resolved it to other text, so it comes back as typed.
+  resolved it to other text, so it comes back as typed. Its `streamingStore`
+  holds the reply being written as of the last frame, for
+  `@parallelworks/ui`'s `SessionView` (from 0.160.0). With `replyApart`, a
+  frame that only adds to what the reply says reaches the store alone, and
+  `transcript` changes only with the rest of the turn: a call, an approval, a
+  note placed, its end. A host that draws the reply from the store then draws
+  nothing else for each of those frames.
 - `approvalToPart` and `approvalAnswerBody`, between a session's approval
   requests and the answer it accepts.
 - Where a session's images load from: by ref (`sessionImageUrl`,
@@ -600,7 +606,10 @@ visit, resumes its feed from that copy, and carries over messages still on
 their way to the old one.
 
 `conversation.all` is what the transcript draws: its messages, the one
-streaming, then those queued behind the turn. `composer.send` sends what was
+streaming, then those queued behind the turn. A host that passes
+`replyApart` hands its view `conversation.streamingStore` for the reply, since
+`streaming` and `all` then keep it as the last frame that changed more than
+what it says. `composer.send` sends what was
 typed, and `screen` says what goes around them. A host that wants only the
 transcript runs `usePwCodeTranscript` over the same detail and feed, with its
 own `send` and `steer`, `withdraw` and `withdrawDirection` to take back a

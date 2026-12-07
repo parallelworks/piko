@@ -13,7 +13,7 @@ import {
 } from '../test/sessionHost'
 import { useDismissSubagent } from './agentSwitcher'
 import { transcriptMessages } from './useConversation'
-import { initialTranscript } from './transcript'
+import { bashRunning, initialTranscript } from './transcript'
 
 type Open = ReturnType<typeof openSession>
 
@@ -718,5 +718,196 @@ describe('usePwCodeConversation and its subagents', () => {
       await result.current('task-1')
     })
     expect(showMain).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('usePwCodeConversation drawing the reply apart', () => {
+  const said = (open: Open) =>
+    conversation(open)
+      .streamingStore.getSnapshot()
+      ?.parts?.map(p => (p.kind === 'text' ? p.text : ''))
+      .join('')
+  const replying = async (
+    options: { replyApart?: boolean } = { replyApart: true }
+  ) => {
+    const counted = { renders: 0 }
+    const open = await opened(
+      openSession(hostApi(), {
+        ...options,
+        onRender: () => {
+          counted.renders += 1
+        },
+      })
+    )
+    frames(
+      { seq: 1, type: 'user_message', content: 'hi', turnId: 't1' },
+      { seq: 2, type: 'chunk', content: 'Hel', turnId: 't1' }
+    )
+    return { open, counted }
+  }
+
+  it('hands each frame of what the reply says to its store, and draws the page only as the turn moves', async () => {
+    const { open, counted } = await replying()
+    expect(said(open)).toBe('Hel')
+    expect(open.hook.result.current.composer.turn.running).toBe(true)
+    const notified = vi.fn()
+    conversation(open).streamingStore.subscribe(notified)
+    let drawn = counted.renders
+
+    frames({ seq: 3, type: 'chunk', content: 'lo', turnId: 't1' })
+    expect(counted.renders).toBe(drawn)
+
+    // A thought starting is timed from there, which the page shows.
+    frames({
+      seq: 4,
+      type: 'reasoning',
+      content: 'Which greeting?',
+      turnId: 't1',
+    })
+    expect(counted.renders).toBeGreaterThan(drawn)
+    drawn = counted.renders
+    frames({ seq: 5, type: 'reasoning', content: ' This one.', turnId: 't1' })
+
+    expect(counted.renders).toBe(drawn)
+    expect(notified).toHaveBeenCalledTimes(3)
+    expect(
+      conversation(open).streamingStore.getSnapshot()?.parts
+    ).toMatchObject([
+      { kind: 'text', text: 'Hello' },
+      { kind: 'reasoning', text: 'Which greeting? This one.' },
+    ])
+    expect(conversation(open).cursor()).toBe(5)
+  })
+
+  it('still draws the page for a call, an approval, a subagent and the turn’s end', async () => {
+    const host = hostApi()
+    const counted = { renders: 0 }
+    const open = await opened(
+      openSession(host, {
+        replyApart: true,
+        onRender: () => {
+          counted.renders += 1
+        },
+      })
+    )
+    const reads = () =>
+      host.calls.filter(c => c.method === 'GET' && c.path === subagents).length
+    await waitFor(() => expect(reads()).toBe(1))
+    frames(
+      { seq: 1, type: 'user_message', content: 'hi', turnId: 't1' },
+      { seq: 2, type: 'chunk', content: 'Running it', turnId: 't1' }
+    )
+
+    let drawn = counted.renders
+    frames({
+      seq: 3,
+      type: 'tool_start',
+      name: 'Bash',
+      callId: 'c1',
+      args: '{"command":"make"}',
+      turnId: 't1',
+    })
+    expect(counted.renders).toBeGreaterThan(drawn)
+    expect(bashRunning(conversation(open).transcript)).toBe(true)
+
+    drawn = counted.renders
+    frames({
+      seq: 4,
+      type: 'approval_request',
+      approval: {
+        id: 'ap-1',
+        kind: 'confirm',
+        createdAt: '2026-11-13T10:00:00Z',
+      },
+      turnId: 't1',
+    })
+    expect(counted.renders).toBeGreaterThan(drawn)
+    expect(conversation(open).mainState).toBe('approval')
+
+    frames({ seq: 5, type: 'subagent_start', id: 'task-2', turnId: 't1' })
+    await waitFor(() => expect(reads()).toBe(2))
+
+    frames({
+      seq: 6,
+      type: 'done',
+      turnId: 't1',
+      turnEnd: { durationMs: 1000, endedAt: '2026-11-23T10:00:00Z' },
+    })
+    expect(open.hook.result.current.composer.turn.running).toBe(false)
+    expect(conversation(open).mainState).toBe('idle')
+    expect(conversation(open).transcript?.turnEndSeq).toBe(6)
+    expect(said(open)).toBe(undefined)
+    expect(
+      conversation(open)
+        .messages.at(-1)
+        ?.parts?.some(p => p.kind === 'text' && p.text === 'Running it')
+    ).toBe(true)
+  })
+
+  it('holds what streams in a hidden tab, then hands it to the store without drawing the page', async () => {
+    const { open, counted } = await replying()
+    const drawn = counted.renders
+
+    act(() => {
+      lastSocket().message(
+        JSON.stringify({ seq: 3, type: 'chunk', content: 'lo', turnId: 't1' })
+      )
+    })
+    expect(said(open)).toBe('Hel')
+    await act(() => new Promise(resolve => setTimeout(resolve, 1100)))
+
+    expect(said(open)).toBe('Hello')
+    expect(counted.renders).toBe(drawn)
+  })
+
+  it('hands on the reply in flight of the end drawn early, then the whole conversation’s, saying so', async () => {
+    const host = hostApi({ transcriptEndFirst: true })
+    host.state.detail = detail({
+      status: 'running',
+      turnId: 't1',
+      history: [
+        ...Array.from({ length: 203 }, (_, i) => ({
+          kind: 'user' as const,
+          text: `ask ${i}`,
+        })),
+        { kind: 'assistant', text: 'Checking.' },
+      ],
+    })
+    let arrive = () => {}
+    const rest = new Promise<void>(resolve => {
+      arrive = resolve
+    })
+    host.state.routes['GET /api/code/machines/m1/sessions/s1'] = () => ({
+      body: host.state.detail,
+      rest,
+    })
+    const open = openSession(host, { replyApart: true })
+    await waitFor(() => expect(conversation(open).endOnly).toBe(true))
+    const store = conversation(open).streamingStore
+    const early = store.getSnapshot()
+    expect(early).toBe(conversation(open).streaming)
+    expect(early?.parts?.[0]).toMatchObject({ text: 'Checking.' })
+    // What the row that subscribed reads each time it is told.
+    const seen: unknown[] = []
+    store.subscribe(() => seen.push(store.getSnapshot()))
+
+    arrive()
+    await waitFor(() => expect(conversation(open).endOnly).toBe(false))
+    expect(conversation(open).streamingStore).toBe(store)
+    expect(store.getSnapshot()?.id).toBe(early?.id)
+    expect(seen.at(-1)).toBe(conversation(open).transcript?.streaming)
+  })
+
+  it('draws the page for every frame without it, and keeps the store current too', async () => {
+    const { open, counted } = await replying({})
+    const drawn = counted.renders
+
+    frames({ seq: 3, type: 'chunk', content: 'lo', turnId: 't1' })
+
+    expect(counted.renders).toBeGreaterThan(drawn)
+    expect(conversation(open).transcript?.streaming?.parts).toMatchObject([
+      { kind: 'text', text: 'Hello' },
+    ])
+    expect(said(open)).toBe('Hello')
   })
 })

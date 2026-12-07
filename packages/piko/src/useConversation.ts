@@ -2,8 +2,16 @@ import type {
   ApprovalAnswerValue,
   ChatMessage,
   MessagePaste,
+  StreamingStore,
 } from '@parallelworks/ui/ai/headless'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import type { KeyedMutator } from 'swr'
 import type { PwCodeResult, Schemas } from './apiClient'
 import { steerMayHaveLanded } from './command'
@@ -169,6 +177,38 @@ function useConversationEnd(
   }, [end, goalNotice, compactionNotice, recapNotice, words, imageUrl])
 }
 
+/** The transcript's store of the reply being written, holding the reply of
+ *  the end drawn early until the whole conversation's takes its place: one
+ *  store throughout, so the row that draws the reply is drawn once. */
+function useEarlyReply(
+  store: StreamingStore,
+  early: ChatMessage | null
+): StreamingStore {
+  const earlyRef = useRef(early)
+  const listeners = useRef(new Set<() => void>())
+  const [held] = useState<StreamingStore>(() => ({
+    subscribe: listener => {
+      listeners.current.add(listener)
+      const stop = store.subscribe(listener)
+      return () => {
+        listeners.current.delete(listener)
+        stop()
+      }
+    },
+    getSnapshot: () => earlyRef.current ?? store.getSnapshot(),
+  }))
+  useLayoutEffect(() => {
+    if (earlyRef.current === early) {
+      return
+    }
+    earlyRef.current = early
+    for (const listener of listeners.current) {
+      listener()
+    }
+  }, [early])
+  return held
+}
+
 /** An open session's conversation: its live transcript, sends routed to the
  *  machine, approvals, the notice above the composer, and its subagents. The
  *  host reads the listing and the session (`api.useSessions`,
@@ -185,6 +225,7 @@ export function usePwCodeConversation({
   onCleared,
   onMoved,
   goalNotice,
+  replyApart,
 }: {
   api: PwCodeApi
   machine: string
@@ -209,6 +250,10 @@ export function usePwCodeConversation({
   /** Shows the copy of this session the listing now has from a shared store. */
   onMoved: (copy: Session) => void
   goalNotice?: GoalNotice
+  /** As `usePwCodeTranscript` takes it: frames that only add to what the
+   *  reply says reach `streamingStore` alone, and `streaming` and `all` keep
+   *  the reply as the last frame that changed more. */
+  replyApart?: boolean | undefined
 }) {
   const t = usePwCodeTranslations('agents')
   const { data: list, mutate: mutateSessions } = sessions
@@ -377,6 +422,7 @@ export function usePwCodeConversation({
   )
   const {
     transcript,
+    streamingStore,
     sending,
     onEvent: applyEvent,
     sendMessage: sendToTranscript,
@@ -405,6 +451,7 @@ export function usePwCodeConversation({
     recapNotice,
     words,
     imageUrl,
+    replyApart,
   })
 
   /** Resolves to the refusal and whether it was the machine not answering, or null once the session took the message. */
@@ -552,6 +599,7 @@ export function usePwCodeConversation({
     words,
     imageUrl,
   })
+  const replyStore = useEarlyReply(streamingStore, early?.streaming ?? null)
   const earlier = useEarlierHistory({ history, transcript, latest, detail })
   // What pages above the end hold, the end's own word on what came before it already says.
   const typed = useMemo(
@@ -576,6 +624,8 @@ export function usePwCodeConversation({
     refetch: mutate,
     transcript,
     ...(early ?? transcriptMessages(transcript)),
+    /** The reply being written as of the last frame, for `SessionView`'s `streamingStore`. */
+    streamingStore: replyStore,
     /** Only the end of the conversation is drawn: the rest of its transcript is still arriving. */
     endOnly: early !== null,
     /** The history before the messages held, read as the reader asks for it. */

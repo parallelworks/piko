@@ -35,7 +35,11 @@ import type {
   PwCodeSessionDetail,
   PwCodeStreamEvent,
 } from './types'
-import type { MessagePaste } from '@parallelworks/ui/ai/headless'
+import type {
+  ChatMessage,
+  MessagePaste,
+  StreamingStore,
+} from '@parallelworks/ui/ai/headless'
 
 export type PwCodeSendResult =
   | { turnId?: string | undefined; queued?: boolean | undefined }
@@ -282,6 +286,39 @@ export function canTakeBack(
   return handedBack > 0 || queued.some(m => canRemoveQueued(m.id))
 }
 
+/** Whether `next` differs from `shown` only in what the reply being written
+ *  says, its text and its thinking: the rest of a turn, such as a call, an
+ *  approval or a note placed, still differs. */
+function onlyReplyText(
+  shown: TranscriptState | null,
+  next: TranscriptState
+): boolean {
+  const before = shown?.streaming
+  const after = next.streaming
+  if (!shown || !before || !after) {
+    return false
+  }
+  const fields = new Set([...Object.keys(shown), ...Object.keys(next)])
+  for (const key of fields as Set<keyof TranscriptState>) {
+    if (key !== 'streaming' && key !== 'cursor' && shown[key] !== next[key]) {
+      return false
+    }
+  }
+  const messageFields = new Set([...Object.keys(before), ...Object.keys(after)])
+  for (const key of messageFields as Set<keyof ChatMessage>) {
+    if (key !== 'parts' && before[key] !== after[key]) {
+      return false
+    }
+  }
+  const rest = (message: ChatMessage) =>
+    (message.parts ?? []).filter(
+      p => p.kind !== 'text' && p.kind !== 'reasoning'
+    )
+  const was = rest(before)
+  const is = rest(after)
+  return was.length === is.length && was.every((p, i) => p === is[i])
+}
+
 /** Each page above `detail`'s history reduced as its messages, oldest first,
  *  reusing those reduced before so their rows stay drawn. */
 function reducedPages(
@@ -328,6 +365,7 @@ export function usePwCodeTranscript({
   recapNotice,
   words,
   imageUrl,
+  replyApart = false,
 }: {
   /** The session shown, so frames from the conversation it cleared are dropped. */
   sessionId?: string | undefined
@@ -359,8 +397,18 @@ export function usePwCodeTranscript({
   recapNotice?: RecapNotice
   words?: TranscriptWords
   imageUrl?: ImageUrl
+  /** Frames that only add to what the reply being written says reach
+   *  `streamingStore` alone, leaving `transcript` as it was: a host that draws the
+   *  reply from `streamingStore` re-renders only that for each of them. Without
+   *  it, `transcript` takes every frame too. */
+  replyApart?: boolean | undefined
 }): {
+  /** Without `replyApart`, its `streaming` is the reply as `streamingStore`
+   *  has it; with it, the reply as the last frame that changed more than its words. */
   transcript: TranscriptState | null
+  /** The reply being written as of the last frame, for `SessionView`'s
+   *  `streamingStore`; null between turns. */
+  streamingStore: StreamingStore
   sending: boolean
   onEvent: (ev: PwCodeStreamEvent) => void
   /** Resolves to the refusal, or null once accepted; `steer: false` queues it. */
@@ -404,6 +452,33 @@ export function usePwCodeTranscript({
   const [transcript, setTranscript] = useState<TranscriptState | null>(null)
   // The socket handler reads the ref outside React's render.
   const transcriptRef = useRef<TranscriptState | null>(null)
+  // What `transcript` holds, which lags the ref by the frames that only added to the reply.
+  const shownRef = useRef<TranscriptState | null>(null)
+  const replyApartRef = useRef(replyApart)
+  replyApartRef.current = replyApart
+  const replyListeners = useRef(new Set<() => void>())
+  const [streamingStore] = useState<StreamingStore>(() => ({
+    subscribe: listener => {
+      replyListeners.current.add(listener)
+      return () => {
+        replyListeners.current.delete(listener)
+      }
+    },
+    getSnapshot: () => transcriptRef.current?.streaming ?? null,
+  }))
+  const show = useCallback((next: TranscriptState) => {
+    const before = transcriptRef.current
+    transcriptRef.current = next
+    if (!(replyApartRef.current && onlyReplyText(shownRef.current, next))) {
+      shownRef.current = next
+      setTranscript(next)
+    }
+    if (next.streaming !== before?.streaming) {
+      for (const listener of replyListeners.current) {
+        listener()
+      }
+    }
+  }, [])
   const [sending, setSending] = useState(false)
   // The daemon echoes our own send back, and the echo can beat the response
   // that names the turn, so the text is remembered as well as the id.
@@ -558,9 +633,8 @@ export function usePwCodeTranscript({
     // from it would replay them.
     const cursor = Math.max(next.cursor, transcriptRef.current?.cursor ?? 0)
     next = cursor === next.cursor ? next : { ...next, cursor }
-    transcriptRef.current = next
-    setTranscript(next)
-  }, [detail, subagent, history, reducePage])
+    show(next)
+  }, [detail, subagent, history, reducePage, show])
 
   const apply = useCallback(
     (change: (state: TranscriptState) => TranscriptState) => {
@@ -568,11 +642,9 @@ export function usePwCodeTranscript({
       if (!current) {
         return
       }
-      const next = change(current)
-      transcriptRef.current = next
-      setTranscript(next)
+      show(change(current))
     },
-    []
+    [show]
   )
 
   // A page goes in above the live transcript rather than seeding it anew,
@@ -1004,6 +1076,7 @@ export function usePwCodeTranscript({
 
   return {
     transcript,
+    streamingStore,
     sending,
     onEvent,
     sendMessage,

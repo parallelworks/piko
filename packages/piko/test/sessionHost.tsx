@@ -193,7 +193,8 @@ function useHostSession(
   api: Api,
   callbacks: ReturnType<typeof hostCallbacks>,
   handleLocally: ((typed: string) => boolean) | undefined,
-  numbering?: { current: number }
+  numbering?: { current: number },
+  replyApart?: boolean
 ) {
   const { notify, onCleared, onArchived, onMoved } = callbacks
   const sessions = api.useSessions()
@@ -210,6 +211,7 @@ function useHostSession(
     notify,
     onCleared,
     onMoved,
+    replyApart,
   })
   const feed = api.useSessionEvents(
     'm1',
@@ -252,6 +254,7 @@ export function openSession(
     handleLocally?: (typed: string) => boolean
     /** Handed the view on every render, for what must hold between two states. */
     onRender?: (view: ReturnType<typeof useHostSession>) => void
+    replyApart?: boolean
   } = {}
 ) {
   FakeSocket.all = []
@@ -260,7 +263,13 @@ export function openSession(
   const Provided = intlWrapper()
   const hook = renderHook(
     () => {
-      const view = useHostSession(host.api, callbacks, options.handleLocally)
+      const view = useHostSession(
+        host.api,
+        callbacks,
+        options.handleLocally,
+        undefined,
+        options.replyApart
+      )
       options.onRender?.(view)
       return view
     },
