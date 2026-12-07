@@ -152,6 +152,33 @@ func TestWhatCompactionTookOutIsReadOncePerChangeOfTheFile(t *testing.T) {
 	assert.Equal(t, uncached(), read(), "a rewind")
 }
 
+// requireReadAsUncached reads the whole of a compacted hosted session, its end, each page before
+// the end and a search through it over the wire, as a daemon that has kept nothing of its file reads them.
+func requireReadAsUncached(t *testing.T, s *appServer, remote, id, workspace, name string) {
+	t.Helper()
+	base := remote + "/v1/sessions/" + id
+	whole := uncachedHistory(t, s, id)
+	require.Equal(t, withStartLines(slices.Clone(whole), workspace), readWhole(t, base).History, "%s: the whole read", name)
+	_, _, end := readEnd(t, base+"/transcript?tail=10&older=omit", "")
+	at := end.Tail.HistoryStart
+	require.Positive(t, at)
+	require.Equal(t, withStartLines(slices.Clone(whole[at:]), workspace), end.Tail.History, "%s: the end", name)
+	require.Equal(t, serverapi.HistoryPrefix(whole[:at]), end.Tail.HistoryPrefix, name)
+	for prefix, pages := end.Tail.HistoryPrefix, 0; at > 0; pages++ {
+		require.Less(t, pages, 100)
+		status, page, code := readPage(t, remote, id, at, prefix, url.Values{"limit": {"7"}})
+		require.Equal(t, http.StatusOK, status, "%s: page before %d: %s", name, at, code)
+		require.Equal(t, withStartLines(slices.Clone(whole[page.Start:at]), workspace), page.Items, "%s: the page before %d", name, at)
+		at, prefix = page.Start, page.Prefix
+	}
+	for _, q := range []string{"prompt 3", "first summary", "answer 2", "prompt 27", "nothing says this"} {
+		status, found, _ := search(t, remote, id, q, end.Tail.HistoryStart, end.Tail.HistoryPrefix)
+		require.Equal(t, http.StatusOK, status)
+		matches, truncated := serverapi.SearchHistory(whole, q, serverapi.MaxSearchMatches)
+		require.Equal(t, serverapi.HistorySearch{Matches: append([]int{}, matches...), Truncated: truncated}, found, "%s: %q", name, q)
+	}
+}
+
 // A reader of the end of a compacted hosted session, of each page before it and of a search
 // through it is answered as a daemon that has kept nothing of the session's file answers it, with
 // who answered each approval and what each plan says as they are now.
@@ -160,30 +187,9 @@ func TestACompactedHostedSessionIsPagedAndSearchedAsItIsRead(t *testing.T) {
 	remote := newTestRemoteBridge(t, local)
 	const id = "20240101-000000-aaaa"
 	workspace, plan := hostCompactedSession(t, s, id)
-	base := remote.URL + "/v1/sessions/" + id
-
 	check := func(name string) {
 		t.Helper()
-		whole := uncachedHistory(t, s, id)
-		require.Equal(t, withStartLines(slices.Clone(whole), workspace), readWhole(t, base).History, "%s: the whole read", name)
-		_, _, end := readEnd(t, base+"/transcript?tail=10&older=omit", "")
-		at := end.Tail.HistoryStart
-		require.Positive(t, at)
-		require.Equal(t, withStartLines(slices.Clone(whole[at:]), workspace), end.Tail.History, "%s: the end", name)
-		require.Equal(t, serverapi.HistoryPrefix(whole[:at]), end.Tail.HistoryPrefix, name)
-		for prefix, pages := end.Tail.HistoryPrefix, 0; at > 0; pages++ {
-			require.Less(t, pages, 50)
-			status, page, code := readPage(t, remote.URL, id, at, prefix, url.Values{"limit": {"7"}})
-			require.Equal(t, http.StatusOK, status, "%s: page before %d: %s", name, at, code)
-			require.Equal(t, withStartLines(slices.Clone(whole[page.Start:at]), workspace), page.Items, "%s: the page before %d", name, at)
-			at, prefix = page.Start, page.Prefix
-		}
-		for _, q := range []string{"prompt 3", "first summary", "answer 2", "prompt 27", "nothing says this"} {
-			status, found, _ := search(t, remote.URL, id, q, end.Tail.HistoryStart, end.Tail.HistoryPrefix)
-			require.Equal(t, http.StatusOK, status)
-			matches, truncated := serverapi.SearchHistory(whole, q, serverapi.MaxSearchMatches)
-			require.Equal(t, serverapi.HistorySearch{Matches: append([]int{}, matches...), Truncated: truncated}, found, "%s: %q", name, q)
-		}
+		requireReadAsUncached(t, s, remote.URL, id, workspace, name)
 	}
 	check("first read")
 	check("read again")
@@ -237,28 +243,40 @@ func TestACompactedHostedSessionIsReadByManyAtOnce(t *testing.T) {
 	readers.Wait()
 }
 
+// padSessionFile grows a session's file to size, ending it with a line no reader takes for one.
+func padSessionFile(t *testing.T, id string, size int64) {
+	t.Helper()
+	path, err := sessionFilePath(id)
+	require.NoError(t, err)
+	require.NoError(t, os.Truncate(path, size-1))
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	require.NoError(t, err)
+	_, err = f.WriteString("\n")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+}
+
+// keptCompacted reports whether what compaction took out of a hosted session is kept as its file is now.
+func keptCompacted(t *testing.T, s *appServer, id string) bool {
+	t.Helper()
+	path, err := sessionFilePath(id)
+	require.NoError(t, err)
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	_, ok := s.compacted.find(path, info)
+	return ok
+}
+
 // What is kept of compacted hosted sessions is bounded by the size of their files, each and all together.
 func TestWhatIsKeptOfCompactedHostedSessionsIsBoundedByTheirFiles(t *testing.T) {
 	s, _ := newTestServer(t)
 	pad := func(id string, size int64) {
 		t.Helper()
-		path, err := sessionFilePath(id)
-		require.NoError(t, err)
-		require.NoError(t, os.Truncate(path, size-1))
-		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
-		require.NoError(t, err)
-		_, err = f.WriteString("\n")
-		require.NoError(t, err)
-		require.NoError(t, f.Close())
+		padSessionFile(t, id, size)
 	}
 	kept := func(id string) bool {
 		t.Helper()
-		path, err := sessionFilePath(id)
-		require.NoError(t, err)
-		info, err := os.Stat(path)
-		require.NoError(t, err)
-		_, ok := s.compacted.find(path, info)
-		return ok
+		return keptCompacted(t, s, id)
 	}
 	read := func(id string) {
 		t.Helper()

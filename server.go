@@ -97,7 +97,7 @@ type appServer struct {
 	imageIndex        sessionImageIndex
 	previewsByRef     previewsByRef
 	transcripts       keptReads[savedTranscript]
-	compacted         keptReads[compactedRead]
+	compacted         keptReads[*compactedFile]
 	pullRequestStatus *pullRequestStatusCache
 	githubImages      *githubImages
 	ctx               context.Context

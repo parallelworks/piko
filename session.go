@@ -968,162 +968,18 @@ func readSessionEntriesAsOf(sessionId string, compacted *compactionLog, asOf tim
 		return nil, nil, nil, false, fmt.Errorf("read session file: %w", err)
 	}
 
-	var session *Session
-	var usageRecords []SessionUsage
-	seenUsage := map[string]bool{}
-	var messages []SessionMessage
-	var activations []SessionSkillActivation
-	var decisions map[string]serverapi.ToolDecision
-	var instructions map[string]string
-	var repositoryBaseline *SessionRepositoryBaseline
-	hasContent := false
-	// A segment opens with its compaction's summary and copies of what it kept, which the span before shows.
-	// A marker older than Kept leaves the count to infer.
-	kept, keptFrom := 0, []SessionMessage(nil)
-	lead := func(segment []SessionMessage) int {
-		if len(segment) == 0 || !isCompactSummaryMessage(*segment[0].Message) {
-			return 0
-		}
-		n := kept
-		if keptFrom != nil {
-			n = keptByContent(keptFrom, segment)
-		}
-		for i := 1; i < len(segment) && n > 0; i++ {
-			if segment[i].DisplayKind == "" {
-				n--
-			}
-			if n == 0 {
-				return i + 1
-			}
-		}
-		if n > 0 {
-			return len(segment)
-		}
-		return 1
-	}
-	// A turn line or recap that lands on a skipped kept copy moves to the original.
-	settle := func(segment []SessionMessage) int {
-		n := lead(segment)
-		if n < 2 || len(compacted.spans) == 0 {
-			return n
-		}
-		shown := compacted.spans[len(compacted.spans)-1].messages
-		copies := conversationEntries(segment[1:n])
-		for i, j := len(shown)-1, len(copies)-1; i >= 0 && j >= 0; i-- {
-			if shown[i].DisplayKind != "" {
-				continue
-			}
-			shown[i].TurnEnd = cmp.Or(shown[i].TurnEnd, copies[j].TurnEnd)
-			shown[i].Recap = cmp.Or(shown[i].Recap, copies[j].Recap)
-			j--
-		}
-		return n
-	}
-
-	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
-		if line == "" {
-			continue
-		}
-		var entry SessionMessage
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			continue // skip malformed lines
-		}
-
-		switch entry.Type {
-		case "usage":
-			if entry.Usage != nil && entry.Usage.SessionID == sessionId && entry.Usage.RequestID != "" && !seenUsage[entry.Usage.RequestID] {
-				seenUsage[entry.Usage.RequestID] = true
-				usageRecords = append(usageRecords, *entry.Usage)
-				hasContent = true
-			}
-		case "session":
-			session = entry.Session
-		case "message", "display":
-			if entry.Message != nil {
-				messages = append(messages, entry)
-				// A session that holds only lines about itself, such as a hook's warning on load, holds nothing anyone put there.
-				hasContent = hasContent || !noticeKind(entry.DisplayKind)
-			}
-		case "compaction":
-			// On compaction, the entries after it are the preserved ones. Reset
-			// messages and activations to just keep what follows; PersistCompaction
-			// re-appends the live activations so skills stay active across compaction.
-			// (Older files without re-appended records lose activation state here,
-			// which fails closed: the skill just needs re-invoking.)
-			switch c := entry.Compaction; {
-			case compacted == nil || c == nil:
-			case c.Summary == rewindCompaction:
-				// A rewind into what the last compaction kept takes those messages out of its span.
-				if c.Kept == nil || len(compacted.spans) == 0 {
-					break
-				}
-				if keptFrom != nil {
-					kept, keptFrom = keptByContent(keptFrom, messages), nil
-				}
-				if *c.Kept < kept {
-					last := &compacted.spans[len(compacted.spans)-1]
-					cut := len(last.messages)
-					for removed := 0; cut > 0 && removed < kept-*c.Kept; {
-						cut--
-						if last.messages[cut].DisplayKind == "" {
-							removed++
-						}
-					}
-					last.messages = last.messages[:cut]
-					kept = *c.Kept
-				}
-			default:
-				compacted.spans = append(compacted.spans, compactedSpan{messages: messages[settle(messages):], marker: *c})
-				if c.Kept != nil {
-					kept, keptFrom = *c.Kept, nil
-				} else {
-					keptFrom = messages
-				}
-			}
-			messages = nil
-			activations = nil
-			hasContent = true
-		case "skill_activation":
-			if entry.SkillActivation != nil {
-				activations = append(activations, *entry.SkillActivation)
-			}
-		case "turn":
-			if entry.TurnEnd != nil && len(messages) > 0 {
-				messages[len(messages)-1].TurnEnd = entry.TurnEnd
-			}
-		case "recap":
-			if entry.Recap != "" && len(messages) > 0 {
-				messages[len(messages)-1].Recap = entry.Recap
-			}
-		case "decision":
-			if entry.Decision != nil {
-				if decisions == nil {
-					decisions = map[string]serverapi.ToolDecision{}
-				}
-				decisions[entry.Decision.CallId] = *entry.Decision
-			}
-		case "instructions":
-			if in := entry.Instructions; in != nil {
-				if instructions == nil {
-					instructions = map[string]string{}
-				}
-				if _, ok := instructions[in.Workspace]; !ok {
-					instructions[in.Workspace] = in.Text
-				}
-			}
-		case "repository_baseline":
-			if entry.RepositoryBaseline != nil {
-				repositoryBaseline = entry.RepositoryBaseline
-			}
-		}
+	p := newSessionParse(sessionId, compacted)
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
+		p.add(line)
 	}
 	if compacted != nil {
-		compacted.skip = settle(messages)
+		compacted.skip = p.settle(p.messages)
 	}
-	activations = latestActivationsPerName(activations)
+	activations := latestActivationsPerName(p.activations)
 
+	session := p.session
 	if session == nil {
-		if !hasContent {
+		if !p.hasContent {
 			return nil, nil, nil, false, errNoSessionHeader
 		}
 		// A failed or interrupted header write must not strand the transcript;
@@ -1136,10 +992,181 @@ func readSessionEntriesAsOf(sessionId string, compacted *compactionLog, asOf tim
 		}
 	}
 
-	session.usageRecords = usageRecords
-	session.decisions, session.instructions, session.repositoryBaseline = decisions, instructions, repositoryBaseline
-	session.displayHistory = displayHistoryFromEntries(messages)
-	return session, messages, activations, hasContent, nil
+	session.usageRecords = p.usageRecords
+	session.decisions, session.instructions, session.repositoryBaseline = p.decisions, p.instructions, p.repositoryBaseline
+	session.displayHistory = displayHistoryFromEntries(p.messages)
+	return session, p.messages, activations, p.hasContent, nil
+}
+
+// sessionParse is readSessionEntries' reading of a session file, a line at a time, so a reader that
+// keeps one can read on from where it stopped once the file has grown.
+type sessionParse struct {
+	sessionId          string
+	compacted          *compactionLog
+	session            *Session
+	usageRecords       []SessionUsage
+	seenUsage          map[string]bool
+	messages           []SessionMessage
+	activations        []SessionSkillActivation
+	decisions          map[string]serverapi.ToolDecision
+	instructions       map[string]string
+	repositoryBaseline *SessionRepositoryBaseline
+	hasContent         bool
+	// A segment opens with its compaction's summary and copies of what it kept, which the span before shows.
+	// A marker older than Kept leaves the count to infer.
+	kept     int
+	keptFrom []SessionMessage
+}
+
+func newSessionParse(sessionId string, compacted *compactionLog) *sessionParse {
+	return &sessionParse{sessionId: sessionId, compacted: compacted, seenUsage: map[string]bool{}}
+}
+
+func (p *sessionParse) lead(segment []SessionMessage) int {
+	if len(segment) == 0 || !isCompactSummaryMessage(*segment[0].Message) {
+		return 0
+	}
+	n := p.kept
+	if p.keptFrom != nil {
+		n = keptByContent(p.keptFrom, segment)
+	}
+	for i := 1; i < len(segment) && n > 0; i++ {
+		if segment[i].DisplayKind == "" {
+			n--
+		}
+		if n == 0 {
+			return i + 1
+		}
+	}
+	if n > 0 {
+		return len(segment)
+	}
+	return 1
+}
+
+// settle moves a turn line or recap that lands on a skipped kept copy to the original, in the last span.
+func (p *sessionParse) settle(segment []SessionMessage) int {
+	var shown []SessionMessage
+	if spans := p.compacted.spans; len(spans) > 0 {
+		shown = spans[len(spans)-1].messages
+	}
+	return p.settleOnto(shown, segment)
+}
+
+// settleOnto is settle onto shown, the last span's messages or a copy of them.
+func (p *sessionParse) settleOnto(shown, segment []SessionMessage) int {
+	n := p.lead(segment)
+	if n < 2 || len(shown) == 0 {
+		return n
+	}
+	copies := conversationEntries(segment[1:n])
+	for i, j := len(shown)-1, len(copies)-1; i >= 0 && j >= 0; i-- {
+		if shown[i].DisplayKind != "" {
+			continue
+		}
+		shown[i].TurnEnd = cmp.Or(shown[i].TurnEnd, copies[j].TurnEnd)
+		shown[i].Recap = cmp.Or(shown[i].Recap, copies[j].Recap)
+		j--
+	}
+	return n
+}
+
+func (p *sessionParse) add(line []byte) {
+	if len(line) == 0 {
+		return
+	}
+	var entry SessionMessage
+	if err := json.Unmarshal(line, &entry); err != nil {
+		return // skip malformed lines
+	}
+
+	switch entry.Type {
+	case "usage":
+		if entry.Usage != nil && entry.Usage.SessionID == p.sessionId && entry.Usage.RequestID != "" && !p.seenUsage[entry.Usage.RequestID] {
+			p.seenUsage[entry.Usage.RequestID] = true
+			p.usageRecords = append(p.usageRecords, *entry.Usage)
+			p.hasContent = true
+		}
+	case "session":
+		p.session = entry.Session
+	case "message", "display":
+		if entry.Message != nil {
+			p.messages = append(p.messages, entry)
+			// A session that holds only lines about itself, such as a hook's warning on load, holds nothing anyone put there.
+			p.hasContent = p.hasContent || !noticeKind(entry.DisplayKind)
+		}
+	case "compaction":
+		// On compaction, the entries after it are the preserved ones. Reset
+		// messages and activations to just keep what follows; PersistCompaction
+		// re-appends the live activations so skills stay active across compaction.
+		// (Older files without re-appended records lose activation state here,
+		// which fails closed: the skill just needs re-invoking.)
+		switch c := entry.Compaction; {
+		case p.compacted == nil || c == nil:
+		case c.Summary == rewindCompaction:
+			// A rewind into what the last compaction kept takes those messages out of its span.
+			if c.Kept == nil || len(p.compacted.spans) == 0 {
+				break
+			}
+			if p.keptFrom != nil {
+				p.kept, p.keptFrom = keptByContent(p.keptFrom, p.messages), nil
+			}
+			if *c.Kept < p.kept {
+				last := &p.compacted.spans[len(p.compacted.spans)-1]
+				cut := len(last.messages)
+				for removed := 0; cut > 0 && removed < p.kept-*c.Kept; {
+					cut--
+					if last.messages[cut].DisplayKind == "" {
+						removed++
+					}
+				}
+				last.messages = last.messages[:cut]
+				p.kept = *c.Kept
+			}
+		default:
+			p.compacted.spans = append(p.compacted.spans, compactedSpan{messages: p.messages[p.settle(p.messages):], marker: *c})
+			if c.Kept != nil {
+				p.kept, p.keptFrom = *c.Kept, nil
+			} else {
+				p.keptFrom = p.messages
+			}
+		}
+		p.messages = nil
+		p.activations = nil
+		p.hasContent = true
+	case "skill_activation":
+		if entry.SkillActivation != nil {
+			p.activations = append(p.activations, *entry.SkillActivation)
+		}
+	case "turn":
+		if entry.TurnEnd != nil && len(p.messages) > 0 {
+			p.messages[len(p.messages)-1].TurnEnd = entry.TurnEnd
+		}
+	case "recap":
+		if entry.Recap != "" && len(p.messages) > 0 {
+			p.messages[len(p.messages)-1].Recap = entry.Recap
+		}
+	case "decision":
+		if entry.Decision != nil {
+			if p.decisions == nil {
+				p.decisions = map[string]serverapi.ToolDecision{}
+			}
+			p.decisions[entry.Decision.CallId] = *entry.Decision
+		}
+	case "instructions":
+		if in := entry.Instructions; in != nil {
+			if p.instructions == nil {
+				p.instructions = map[string]string{}
+			}
+			if _, ok := p.instructions[in.Workspace]; !ok {
+				p.instructions[in.Workspace] = in.Text
+			}
+		}
+	case "repository_baseline":
+		if entry.RepositoryBaseline != nil {
+			p.repositoryBaseline = entry.RepositoryBaseline
+		}
+	}
 }
 
 // keptByContent infers how many of before's last messages a compaction wrote

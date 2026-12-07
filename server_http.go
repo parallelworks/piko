@@ -1498,30 +1498,38 @@ func (s *appServer) readSavedTranscript(id string, withHistory bool) (savedTrans
 }
 
 // readCompacted reads what compaction took out of a hosted session's conversation from its file,
-// or from what was kept of the file as it still is. Who answered each approval is left to the
-// caller, which knows it as it is now.
+// parsing only what a turn appended to the file since it was last read. Who answered each approval
+// is left to the caller, which knows it as it is now.
 func (s *appServer) readCompacted(id string) (compactedRead, error) {
 	path, err := sessionFilePath(id)
 	if err != nil {
 		return compactedRead{}, err
 	}
-	info, statErr := os.Stat(path)
-	if statErr == nil {
-		if kept, ok := s.compacted.find(path, info); ok {
-			showPlansAsTheyReadNow(kept.history)
-			return kept, nil
-		}
+	kept, ok := s.compacted.newest(path)
+	if !ok {
+		kept = &compactedFile{}
 	}
+	kept.mu.Lock()
+	defer kept.mu.Unlock()
+	read, info, err := kept.readOn(id, path)
+	if info != nil {
+		s.compacted.keep(path, info, kept)
+	}
+	if err != nil {
+		return compactedRead{}, err
+	}
+	showPlansAsTheyReadNow(read.history)
+	return read, nil
+}
+
+// compactedFromWholeFile reads what compaction took out of a session's conversation from the whole of its file.
+func compactedFromWholeFile(id string) (compactedRead, error) {
 	var compacted compactionLog
 	_, parsed, _, _, err := readSessionEntries(id, &compacted)
 	if err != nil {
 		return compactedRead{}, err
 	}
-	read := compactedRead{history: compactedHistory(compacted.spans, nil), skip: len(conversationEntries(parsed[:compacted.skip]))}
-	if statErr == nil {
-		s.compacted.keep(path, info, read)
-	}
-	return read, nil
+	return compactedRead{history: compactedHistory(compacted.spans, nil), skip: len(conversationEntries(parsed[:compacted.skip]))}, nil
 }
 
 // leavePreviewsToRefs takes the preview out of each image whose ref serves it. Previews are most
@@ -1661,10 +1669,13 @@ func (s *appServer) sessionImage(id, ref string) ([]byte, string, error) {
 func compactedHistory(spans []compactedSpan, decisions map[string]serverapi.ToolDecision) []serverapi.HistoryItem {
 	var items []serverapi.HistoryItem
 	for _, span := range spans {
-		items = append(items, messagesToHistory(entriesToTranscriptMessages(span.messages), decisions)...)
-		items = append(items, serverapi.HistoryItem{Kind: "compaction", Text: span.marker.Summary, ToolName: span.marker.Command})
+		items = append(items, spanHistory(span, decisions)...)
 	}
 	return items
+}
+
+func spanHistory(span compactedSpan, decisions map[string]serverapi.ToolDecision) []serverapi.HistoryItem {
+	return append(messagesToHistory(entriesToTranscriptMessages(span.messages), decisions), serverapi.HistoryItem{Kind: "compaction", Text: span.marker.Summary, ToolName: span.marker.Command})
 }
 
 // wireHistory keeps an empty conversation "history":[] rather than null, which a client reads as not yet loaded.
