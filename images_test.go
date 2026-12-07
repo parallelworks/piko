@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
@@ -24,6 +25,42 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDaemonAcceptsSlowImageUpload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig := newGoalRigWithHandler(t, http.NotFoundHandler())
+		id := rig.newSession(t)
+		data := encodedPNG(t, 2, 2)
+		body, err := json.Marshal(serverapi.ImageUploadRequest{Seq: 1, Mime: "image/png", Data: data})
+		require.NoError(t, err)
+
+		reader, writer := io.Pipe()
+		defer reader.Close()
+		go func() {
+			defer writer.Close()
+			if _, err := writer.Write(body[:1]); err != nil {
+				return
+			}
+			synctest.Sleep(6 * time.Second) // Longer than Huma's default body-read deadline.
+			_, _ = writer.Write(body[1:])
+		}()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, rig.httpServer.URL+"/v1/sessions/"+id+"/images", reader)
+		require.NoError(t, err)
+		req.ContentLength = int64(len(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := rig.httpServer.Client().Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		response, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(response))
+		var saved serverapi.ImageUploadResponse
+		require.NoError(t, json.Unmarshal(response, &saved))
+		got, err := os.ReadFile(saved.Path)
+		require.NoError(t, err)
+		require.Equal(t, data, got)
+	})
+}
 
 func TestImagePreviewsSurviveHistoryReload(t *testing.T) {
 	var data bytes.Buffer

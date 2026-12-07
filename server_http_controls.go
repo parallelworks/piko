@@ -2,7 +2,6 @@ package code
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"net/http"
 	"slices"
@@ -480,7 +479,10 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, mapSessionErr(err)
 		}
 		return &imageOutput{Body: serverapi.ImageUploadResponse{Path: path}}, nil
-	}, withMaxBody(serverapi.MaxImageBytes))
+	}, func(op *huma.Operation) {
+		op.MaxBodyBytes = serverapi.MaxImageBodyBytes
+		op.BodyReadTimeout = serverapi.AttachmentUploadTimeout
+	})
 
 	// Saving a paste is the first half of sending it, so it adopts the session
 	// and faces the same checks a message does.
@@ -509,7 +511,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		return &textOutput{Body: saved}, nil
 	}, func(op *huma.Operation) {
 		op.MaxBodyBytes = serverapi.MaxPasteBodyBytes
-		op.BodyReadTimeout = serverapi.PasteUploadTimeout
+		op.BodyReadTimeout = serverapi.AttachmentUploadTimeout
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/shell", func(ctx context.Context, input *shellInput) (*shellOutput, error) {
@@ -925,14 +927,6 @@ func reauthErr(err error) error {
 		return problem.Status(http.StatusUnauthorized, "the platform refused the credential: it is expired or invalid").WithCause(err)
 	}
 	return err
-}
-
-// withMaxBody lifts huma's 1MB default body cap to fit an upload of n raw bytes
-// sent base64 in JSON.
-func withMaxBody(n int) func(*huma.Operation) {
-	return func(op *huma.Operation) {
-		op.MaxBodyBytes = int64(base64.StdEncoding.EncodedLen(n)) + 4096
-	}
 }
 
 // mutatesStandingGrants reports whether a built-in command invocation would
