@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
@@ -16,6 +18,8 @@ const (
 	// A paste taller than the input box, or this long, collapses to a placeholder.
 	pasteCollapseMinBytes = 1000
 	MaxPasteTextBytes     = serverapi.MaxPasteBytes
+	// Leave room below the OS limit for the single argument passed to shell -c.
+	maxShellPasteBytes = 64 << 10
 )
 
 // TextAttachment is a paste the daemon saved for the session. The daemon
@@ -265,6 +269,51 @@ func (c *composer) pasteNumbersAbove(text string) func() int {
 func renumberPaste(label string, n int) string {
 	loc := serverapi.PastePlaceholderRe.FindStringSubmatchIndex(label)
 	return label[:loc[2]] + strconv.Itoa(n) + label[loc[3]:]
+}
+
+func (c *composer) pasteIsShell(content string) bool {
+	if c.shell {
+		return true
+	}
+	if !isShellPrefix(content) {
+		return false
+	}
+	value := c.textarea.Value()
+	at := c.cursorOffset()
+	if start, _, selected := c.textarea.Selection(); selected {
+		at = inputPositionOffset(value, start)
+	}
+	return strings.TrimSpace(value[:at]) == ""
+}
+
+func (m FSModel) pasteShellText(content string) (tea.Model, tea.Cmd) {
+	content = serverapi.NormalizeNewlines(content)
+	c := &m.composer
+	selected := c.textarea.SelectedText()
+	rows := c.textarea.LineCount() - strings.Count(selected, "\n") + strings.Count(content, "\n")
+	size := len(c.textarea.Value()) - len(selected) + len(content)
+	var reason string
+	switch {
+	case size > maxShellPasteBytes || rows > maxTextareaRows:
+		reason = "Shell paste is too large"
+	case strings.ContainsFunc(content, func(r rune) bool { return r != '\n' && (unicode.IsControl(r) || r == utf8.RuneError) }):
+		// The textarea expands tabs and strips other control characters.
+		reason = "The shell editor cannot preserve tabs or other special characters in this paste"
+	}
+	if reason != "" {
+		m.addNotice(reason+". Save it to a file and run the file instead.", errorStyle)
+		m.rebuild()
+		return m, nil
+	}
+	// Soft wrapping must not cut off part of a script that will be executed.
+	limit := c.textarea.MaxContentHeight
+	c.textarea.MaxContentHeight = 0
+	c.insertText(content)
+	c.enterShellMode()
+	c.textarea.MaxContentHeight = limit
+	c.noteBufferEdited()
+	m.refreshCompletions()
+	return m, nil
 }
 
 func (m FSModel) pasteText(content string) (tea.Model, tea.Cmd) {

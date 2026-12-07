@@ -538,6 +538,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.refreshCompletions()
 			return m, nil
 		}
+		if m.composer.pasteIsShell(msg.Content) {
+			return m.pasteShellText(msg.Content)
+		}
 		if shouldCollapsePaste(msg.Content) {
 			return m.pasteText(msg.Content)
 		}
@@ -562,6 +565,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.text != "" {
+			if m.composer.pasteIsShell(msg.text) {
+				return m.pasteShellText(msg.text)
+			}
 			if shouldCollapsePaste(msg.text) {
 				return m.pasteText(msg.text)
 			}

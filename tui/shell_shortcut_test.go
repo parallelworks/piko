@@ -638,6 +638,92 @@ func TestTypingBangEntersShellMode(t *testing.T) {
 	}
 }
 
+func TestLargeShellPasteRunsTheCommand(t *testing.T) {
+	script := "cat <<'EOF'\n" + strings.Repeat("hello\n", maxInputHeight) + "EOF"
+	longLine := "printf '%s\\n' '" + strings.Repeat("x", pasteCollapseMinBytes) + "'"
+	for _, tc := range []struct {
+		name, draft, paste, command string
+	}{
+		{"already in shell mode", "!", strings.ReplaceAll(script, "\n", "\r\n"), script},
+		{"enter shell mode with paste", "", "  !" + script, script},
+		{"append to a command", "!echo ", longLine, "echo " + longLine},
+	} {
+		for _, input := range []struct {
+			name string
+			msg  tea.Msg
+		}{
+			{"bracketed paste", tea.PasteMsg{Content: tc.paste}},
+			{"clipboard fallback", clipboardImageMsg{text: tc.paste}},
+		} {
+			t.Run(tc.name+"/"+input.name, func(t *testing.T) {
+				m, agent := pasteModel(t)
+				m.composer.setValue(tc.draft)
+				next, cmd := m.Update(input.msg)
+				collectCmdMsgs(cmd)
+				m = next.(FSModel)
+				if len(agent.savedTexts) != 0 {
+					t.Fatal("shell paste was uploaded as a chat attachment")
+				}
+				if got := m.composer.value(); got != "!"+tc.command {
+					t.Fatalf("draft = %q, want the pasted command", got)
+				}
+				if len(agent.shellRan) != 0 || m.cur().shell != nil {
+					t.Fatal("paste ran the command before Enter")
+				}
+				submit(t, m)
+				if !slices.Equal(agent.shellRan, []string{tc.command}) {
+					t.Fatalf("shell commands = %q, want the pasted command", agent.shellRan)
+				}
+			})
+		}
+	}
+}
+
+func TestRejectedShellPasteLeavesDraftIntact(t *testing.T) {
+	for _, tc := range []struct {
+		name, paste, notice string
+	}{
+		{"too many lines", strings.Repeat(":\n", maxTextareaRows), "Shell paste is too large"},
+		{"too many bytes", strings.Repeat("x", maxShellPasteBytes), "Shell paste is too large"},
+		{"tab-sensitive script", "cat <<-EOF\n\thello\n\tEOF\necho done", "cannot preserve tabs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, agent := pasteModel(t)
+			m.composer.setValue("!echo ready")
+			next, cmd := m.Update(tea.PasteMsg{Content: tc.paste})
+			collectCmdMsgs(cmd)
+			m = next.(FSModel)
+			if got := m.composer.value(); got != "!echo ready" {
+				t.Fatalf("draft changed unexpectedly (length %d)", len(got))
+			}
+			if len(agent.savedTexts) != 0 || m.cur().shell != nil {
+				t.Fatal("paste was uploaded or ran a command")
+			}
+			if !strings.Contains(m.View().Content, tc.notice) {
+				t.Fatalf("missing notice %q", tc.notice)
+			}
+		})
+	}
+}
+
+func TestWrappedShellPasteSurvivesDraftRestore(t *testing.T) {
+	m, agent := pasteModel(t)
+	child := &agentSession{id: "task-1", agent: &stubAgent{mode: "accept-edits"}}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID[child.id] = child
+	m.composer.textarea.MaxContentHeight = maxInputHeight
+	command := strings.Repeat("echo "+strings.Repeat("x", 80)+"\n", maxInputHeight-1) + "echo done"
+	m = typeFS(t, m, "!")
+	next, _ := m.Update(tea.PasteMsg{Content: command})
+	m = next.(FSModel)
+	m.switchSession(1)
+	m.switchSession(0)
+	submit(t, m)
+	if !slices.Equal(agent.shellRan, []string{command}) {
+		t.Fatalf("shell commands = %q, want the full script after restoring the draft", agent.shellRan)
+	}
+}
+
 // In shell mode ↑ and ↓ walk only shell commands; from a message they walk everything, switching the mode.
 func TestShellModeHistoryRecallsOnlyShellCommands(t *testing.T) {
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)

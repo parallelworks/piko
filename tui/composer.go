@@ -270,7 +270,13 @@ func (c *composer) setValue(text string) {
 
 // setInputCursorAtEnd replaces the text and keeps the mode.
 func (c *composer) setInputCursorAtEnd(text string) {
+	limit := c.textarea.MaxContentHeight
+	// Restoring a shell draft at a narrower width must not truncate the command.
+	if c.shell || isShellPrefix(text) {
+		c.textarea.MaxContentHeight = 0
+	}
 	c.textarea.SetValue(text)
+	c.textarea.MaxContentHeight = limit
 	_ = c.textarea.View() // primes the viewport content MoveToEnd's scroll clamps against
 	c.textarea.MoveToEnd()
 }
