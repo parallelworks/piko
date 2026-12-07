@@ -651,6 +651,73 @@ func (a *Agent) keepClaudePrompt(message parallelworks.ChatMessage, emit turnEmi
 	}
 }
 
+type claudeInferenceResult struct {
+	messageID, finishReason       string
+	streamedBytes, assistantBytes int
+	seen, streamed, thinking      bool
+}
+
+func (r *claudeInferenceResult) textBytes() int {
+	// Assistant frames can repeat the text from streamed deltas.
+	return max(r.streamedBytes, r.assistantBytes)
+}
+
+func claudeThinkingBlock(kind string) bool {
+	return kind == "thinking" || kind == "redacted_thinking"
+}
+
+func (r *claudeInferenceResult) observe(event claudecode.Event) {
+	if event.ParentToolUseID != nil || event.APIFailure() || event.IsReplay {
+		return
+	}
+	switch event.Type {
+	case "stream_event":
+		switch frame := event.Event; frame.Type {
+		case "message_start":
+			*r = claudeInferenceResult{messageID: frame.Message.ID, seen: true, streamed: true}
+		case "content_block_start":
+			r.seen, r.streamed = true, true
+			r.thinking = r.thinking || claudeThinkingBlock(frame.ContentBlock.Type)
+			if frame.ContentBlock.Type == "text" {
+				r.streamedBytes += len(frame.ContentBlock.Text)
+			}
+		case "content_block_delta":
+			r.seen, r.streamed = true, true
+			r.thinking = r.thinking || frame.Delta.Type == "thinking_delta"
+			if frame.Delta.Type == "text_delta" {
+				r.streamedBytes += len(frame.Delta.Text)
+			}
+		case "message_delta":
+			r.seen, r.streamed = true, true
+			r.finishReason = cmp.Or(string(frame.Delta.StopReason), r.finishReason)
+		}
+	case "assistant":
+		message := event.Message
+		// Claude Code can replace an unfinished stream with a non-streaming response.
+		if message.ID != "" && r.messageID != "" && message.ID != r.messageID ||
+			!r.streamed && (message.ID == "" || r.messageID == "") {
+			*r = claudeInferenceResult{}
+		}
+		r.seen = true
+		r.messageID = cmp.Or(message.ID, r.messageID)
+		r.finishReason = cmp.Or(r.finishReason, string(message.StopReason))
+		for _, block := range message.Content {
+			r.thinking = r.thinking || claudeThinkingBlock(block.Type)
+			if block.Type == "text" {
+				r.assistantBytes += len(block.Text)
+			}
+		}
+	case "result":
+		if !r.seen && !event.IsError && (event.Result != "" || event.StopReason != "") {
+			r.seen = true
+			r.assistantBytes = len(event.Result)
+		}
+		if r.seen {
+			r.finishReason = cmp.Or(r.finishReason, string(event.StopReason))
+		}
+	}
+}
+
 func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelworks.ChatMessage, emit turnEmitter, forceRebuild bool, compaction *claudeCompaction) (string, bool, error) {
 	ctx, work := a.withTurnWork(ctx)
 	finalizing := work.finalizing()
@@ -1163,9 +1230,13 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 	var limit claudecode.RateLimitInfo
 	// The outage Claude Code was retrying through, until a response started.
 	var outage *claudeOutageError
+	var inference claudeInferenceResult
 	err = claudecode.Run(runCtx, cfg, input, func(event claudecode.Event) error {
 		if emit.onProgress != nil {
 			emit.onProgress()
+		}
+		if emit.onInferenceResult != nil {
+			inference.observe(event)
 		}
 		if event.Type == "rate_limit_event" && event.RateLimitInfo != nil {
 			limit = *event.RateLimitInfo
@@ -1464,6 +1535,12 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		session.ClaudeHistoryDigest = digest
 		a.headerMu.Unlock()
 		err = errors.Join(err, a.saveClaudeHeader())
+	}
+	if emit.onInferenceResult != nil && inference.seen {
+		emit.onInferenceResult(inferenceResultMetadata{
+			model: serverapi.ClaudeModelPrefix + cfg.Model, transport: "claude_code", requestedEffort: cfg.Effort,
+			finishReason: inference.finishReason, thinking: inference.thinking, textBytes: inference.textBytes(),
+		})
 	}
 	return output.String(), again, err
 }

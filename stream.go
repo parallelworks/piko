@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 // actually sent upstream: the level itself, or "dropped:<reason>". Absent when
 // the request carried no effort.
 const appliedEffortHeader = "X-Reasoning-Effort-Applied"
+const inferenceRequestIDHeader = "X-Request-Id"
 
 const effortDroppedPrefix = "dropped:"
 
@@ -39,7 +41,10 @@ type StreamResult struct {
 	AppliedEffort string
 	// "length" when the reply stopped at the model's output limit.
 	FinishReason string
-	Err          error
+	RequestID    string
+	// RequestedEffort is the effort sent on this request, even after a downgrade.
+	RequestedEffort string
+	Err             error
 }
 
 // transportError marks a failure from below the provider: the request never
@@ -77,6 +82,7 @@ type streamEvent struct {
 	// Applied-effort report from the response headers (first event only)
 	AppliedEffort string
 	FinishReason  string
+	RequestID     string
 	// Stream completed
 	Done bool
 	// Error
@@ -154,6 +160,13 @@ func toAgentChatMessages(messages []parallelworks.ChatMessage) []agentChatMessag
 	return simpleMessages
 }
 
+func emitInferenceHeaders(header http.Header, ch chan<- streamEvent) {
+	applied, id := header.Get(appliedEffortHeader), header.Get(inferenceRequestIDHeader)
+	if applied != "" || id != "" {
+		ch <- streamEvent{AppliedEffort: applied, RequestID: id}
+	}
+}
+
 func startStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string, opts ...parallelworks.StreamOption) <-chan streamEvent {
 	ch := make(chan streamEvent, 64)
 
@@ -216,9 +229,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 			Str("contentType", resp.Header.Get("Content-Type")).
 			Msg("pw code: stream response received")
 
-		if applied := resp.Header.Get(appliedEffortHeader); applied != "" {
-			ch <- streamEvent{AppliedEffort: applied}
-		}
+		emitInferenceHeaders(resp.Header, ch)
 
 		// A non-event-stream body (e.g. a provider ignoring stream:true) would yield a silent empty reply; surface it as an error instead.
 		contentType := resp.Header.Get("Content-Type")
@@ -427,6 +438,9 @@ func collectStream(ch <-chan streamEvent, onContent, onReasoning func(string), o
 		}
 		if evt.FinishReason != "" {
 			result.FinishReason = evt.FinishReason
+		}
+		if evt.RequestID != "" {
+			result.RequestID = evt.RequestID
 		}
 	}
 

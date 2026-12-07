@@ -338,9 +338,7 @@ func startResponsesStream(ctx context.Context, client *parallelworks.Client, mod
 		}
 		defer resp.Body.Close()
 
-		if applied := resp.Header.Get(appliedEffortHeader); applied != "" {
-			ch <- streamEvent{AppliedEffort: applied}
-		}
+		emitInferenceHeaders(resp.Header, ch)
 
 		contentType := resp.Header.Get("Content-Type")
 		if contentType != "" && !strings.Contains(contentType, "text/event-stream") {
@@ -442,9 +440,13 @@ func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
 			evt := streamEvent{
 				ResponsesOutput:    rawOutputItems(event.Response.Output),
 				CompletedToolCalls: completedResponseToolCalls(event.Response.Output),
+				FinishReason:       strings.TrimPrefix(event.Type, "response."),
 			}
-			if event.Response.IncompleteDetails.Reason == "max_output_tokens" {
+			switch event.Response.IncompleteDetails.Reason {
+			case "max_output_tokens":
 				evt.FinishReason = "length"
+			case "content_filter":
+				evt.FinishReason = "content_filter"
 			}
 			if u := event.Response.Usage; u.TotalTokens > 0 {
 				evt.Usage = &parallelworks.Usage{

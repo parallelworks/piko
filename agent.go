@@ -1653,6 +1653,7 @@ func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoi
 		retry := collectStreamWithRetry(ctx, func() <-chan streamEvent {
 			return startTurnStream(ctx, a.currentClient(), model, at.msgs, at.tools, a.Allocation(), at.effort, turnTransport{responses: transport.responses, summary: at.summary})
 		}, emit, retryState)
+		retry.RequestedEffort = at.effort
 		if retry.Err == nil {
 			a.noteAcceptedRequest(model, estimateMessagesTokens(at.msgs))
 			at.latch()
@@ -2282,7 +2283,8 @@ type turnEmitter struct {
 	// watcher that did not send it can place it where the model read it.
 	onUserNote func(userNote)
 	// onPromptRead reports the model has read the turn's prompt, so a stop no longer takes it back.
-	onPromptRead func()
+	onPromptRead      func()
+	onInferenceResult func(inferenceResultMetadata)
 }
 
 func (e turnEmitter) promptRead() {
@@ -2630,14 +2632,17 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 		}
 		replyCtx, cutReply := context.WithCancelCause(ctx)
 		var result StreamResult
+		var transport turnTransport
 		unpark, sentNow := a.parkSendNow(func() { cutReply(errSentNow) })
 		if sentNow {
 			// No reply ran, so a stop that lands meanwhile ends the turn as interrupted, not as an empty reply.
 			result.Err = errSentNow
 		} else {
 			result = collectStreamWithRetry(replyCtx, func() <-chan streamEvent {
-				return startTurnStream(replyCtx, a.currentClient(), requestModel, outgoing, toolDefs, a.Allocation(), effort, a.turnTransport(replyCtx))
+				transport = a.turnTransport(replyCtx)
+				return startTurnStream(replyCtx, a.currentClient(), requestModel, outgoing, toolDefs, a.Allocation(), effort, transport)
 			}, streamEmit, &retryState)
+			result.RequestedEffort = effort
 			unpark()
 			sentNow = result.Err != nil && errors.Is(context.Cause(replyCtx), errSentNow)
 		}
@@ -2832,6 +2837,17 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 		}
 
 		a.recordAppliedEffort(result.AppliedEffort)
+		if emit.onInferenceResult != nil {
+			kind := "chat_completions"
+			if transport.responses {
+				kind = "responses"
+			}
+			emit.onInferenceResult(inferenceResultMetadata{
+				model: requestModel, transport: kind, requestedEffort: result.RequestedEffort, appliedEffort: result.AppliedEffort,
+				requestID: result.RequestID, finishReason: result.FinishReason, thinking: result.Thinking,
+				textBytes: len(result.Content),
+			})
+		}
 
 		acceptUserMessage()
 

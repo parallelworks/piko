@@ -147,6 +147,16 @@ func (b *Blocks) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*[]Block)(b))
 }
 
+type stopReason string
+
+func (s *stopReason) UnmarshalJSON(data []byte) error {
+	// Optional diagnostics must not make an otherwise valid frame unusable.
+	var reason string
+	_ = json.Unmarshal(data, &reason)
+	*s = stopReason(reason)
+	return nil
+}
+
 type Event struct {
 	Type            string  `json:"type"`
 	Subtype         string  `json:"subtype"`
@@ -159,6 +169,7 @@ type Event struct {
 		RequestID string `json:"request_id"`
 	} `json:"response"`
 	Result        string          `json:"result"`
+	StopReason    stopReason      `json:"stop_reason,omitempty"`
 	IsError       bool            `json:"is_error"`
 	Error         json.RawMessage `json:"error"`
 	Errors        []string        `json:"errors"`
@@ -168,10 +179,11 @@ type Event struct {
 	ErrorStatus   int             `json:"error_status"`
 	RateLimitInfo *RateLimitInfo  `json:"rate_limit_info"`
 	Message       struct {
-		Content Blocks      `json:"content"`
-		ID      string      `json:"id"`
-		Model   string      `json:"model"`
-		Usage   *TokenUsage `json:"usage"`
+		Content    Blocks      `json:"content"`
+		ID         string      `json:"id"`
+		Model      string      `json:"model"`
+		StopReason stopReason  `json:"stop_reason,omitempty"`
+		Usage      *TokenUsage `json:"usage"`
 	} `json:"message"`
 	Event struct {
 		Type         string `json:"type"`
@@ -184,10 +196,11 @@ type Event struct {
 		} `json:"message"`
 		Usage *TokenUsageUpdate `json:"usage"`
 		Delta struct {
-			Type        string `json:"type"`
-			Text        string `json:"text"`
-			Thinking    string `json:"thinking"`
-			PartialJSON string `json:"partial_json"`
+			Type        string     `json:"type"`
+			Text        string     `json:"text"`
+			Thinking    string     `json:"thinking"`
+			PartialJSON string     `json:"partial_json"`
+			StopReason  stopReason `json:"stop_reason,omitempty"`
 		} `json:"delta"`
 	} `json:"event"`
 	Usage      TokenUsage `json:"usage"`
