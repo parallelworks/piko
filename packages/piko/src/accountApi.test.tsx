@@ -99,7 +99,7 @@ describe('useAllocations', () => {
 })
 
 describe('pwCodeEnabled', () => {
-  it('is on with its preview, whether the reader or the platform turned it on', () => {
+  it('recognizes the legacy preview', () => {
     expect(PW_CODE_PREVIEW).toBe('agents')
     expect(pwCodeEnabled([{ preview: 'agents' }])).toBe(true)
     expect(pwCodeEnabled([{ preview: 'notebooks' }])).toBe(false)
@@ -120,7 +120,7 @@ describe('usePwCodeEnabled', () => {
     await waitFor(() => expect(result.current).toBe(true))
   })
 
-  it('is off without the preview', async () => {
+  it('reports false when the legacy preview is absent', async () => {
     const { api, wrapper } = setup(() => ({ body: null }))
     const { result } = renderHook(() => api.usePwCodeEnabled(), { wrapper })
     await waitFor(() => expect(result.current).toBe(false))

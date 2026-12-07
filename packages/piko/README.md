@@ -46,8 +46,7 @@ showing a toast, wording an error. Types are exported beside each.
   (`useDirectories`, `usePathCompletion`, `useDirectoryTree`). It also reads
   the platform's models (`usePlatformModels`), the reader's allocations
   (`useAllocations`) and the AI chat a new session is to carry on
-  (`useChatHandoff(chatId)`), says whether pw code is on for the reader
-  (`usePwCodeEnabled`), and keeps the reader's choices in their account
+  (`useChatHandoff(chatId)`), and keeps the reader's choices in their account
   (`usePreference`).
 - The wire types (`PwCodeSessionDetail`, `PwCodeStreamEvent`,
   `PwCodeApprovalRequest`, ...): a session's replayed history, its event
@@ -476,10 +475,10 @@ Create it once per client, at module level. Its hooks key SWR's cache as
 `@parallelworks/client/swr`'s hooks do (`['api', path, init]`, or `null` for a
 read they skip), and throw the client's error as those do, so a host that reads
 the same routes through those shares their cache entries, and revalidating one
-revalidates the other. Only `usePwCodeEnabled` keys its read by the path alone,
-`'/api/previews'`, as a host reading previews with plain SWR keys it.
-`useSessionDetail` gives up a read still on its way once it no longer shows
-that session, so the connection goes to the one the reader moved on to.
+revalidates the other. The legacy `usePwCodeEnabled` hook instead keys its read
+by the path alone (`'/api/previews'`), as a host reading previews with plain
+SWR does. `useSessionDetail` gives up a read still on its way once it no longer
+shows that session, so the connection goes to the one the reader moved on to.
 
 Its other options:
 
@@ -507,11 +506,17 @@ from the platform's OpenAPI spec. A client whose own API types lack one of
 those routes, or type one differently, is refused at compile time, naming the
 routes it lacks; regenerate the host's types from a newer spec.
 
-pw code is a preview (`PW_CODE_PREVIEW`). Its routes answer 404 for a reader
-without it, so check
-`pwCode.usePwCodeEnabled()`, undefined until the reader's previews load,
-before offering it; `pwCodeEnabled(previews)` answers the same from previews
-the host has already read.
+On current ACTIVATE platforms, signed-in users can open pw code without a
+feature preview. Offer it directly and handle errors from the pw code API as
+usual. Older platforms may require the `agents` preview and return 404 without
+it.
+
+`PW_CODE_PREVIEW`, `pwCodeEnabled(previews)` and `pwCode.usePwCodeEnabled()`
+remain for hosts targeting platforms from before general availability. They
+check only whether the legacy preview is enabled; the hook returns `undefined`
+until the preview list loads. Do not use these APIs to decide whether to show
+pw code on current platforms: availability no longer depends on whether an
+`agents` entry is present.
 
 ## An open session
 

@@ -20,11 +20,10 @@ import { createQuery } from './query'
 type Preferences = Schemas['UserPreferencesBody']
 type Update = (previous: unknown) => unknown
 
-/** The preview that turns pw code on, for the reader or the whole platform. */
+/** The legacy preview flag; not an availability check on current platforms. */
 export const PW_CODE_PREVIEW = 'agents'
 
-/** Whether pw code is on for the reader: its preview is, for them or for the
- *  whole platform. Its routes answer 404 otherwise. */
+/** Checks the pre-GA preview only, not whether pw code is available today. */
 export function pwCodeEnabled(
   previews: readonly Pick<Schemas['Preview'], 'preview'>[] | null | undefined
 ): boolean {
@@ -98,7 +97,7 @@ export function accountApi(
     return data
   }
 
-  /** Whether pw code is on for the reader; undefined until the previews load. */
+  /** Checks the pre-GA preview only; undefined until the previews load. */
   function usePwCodeEnabled(): boolean | undefined {
     const { data } = useSWR<Schemas['Preview'][] | null, PwCodeApiError>(
       '/api/previews',
