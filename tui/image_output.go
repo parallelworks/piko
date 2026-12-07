@@ -133,6 +133,7 @@ func (out *ImageOutput) setFrame(frame []imagePlacement, under []uint64, width, 
 func (out *ImageOutput) Write(p []byte) (int, error) {
 	out.mu.Lock()
 	defer out.mu.Unlock()
+	inputLen := len(p)
 	var b bytes.Buffer
 	entering := bytes.Contains(p, []byte(ansi.SetModeAltScreenSaveCursor))
 	leaving := bytes.Contains(p, []byte(ansi.ResetModeAltScreenSaveCursor))
@@ -175,6 +176,11 @@ func (out *ImageOutput) Write(p []byte) (int, error) {
 	}
 	if leaving {
 		out.active = false
+	}
+	// Reset stale margins in the repaint write; Bubble Tea flushes raw commands separately.
+	const repaint = ansi.CursorHomePosition + ansi.EraseEntireScreen
+	if out.active && bytes.Contains(p, []byte(repaint)) {
+		p = bytes.ReplaceAll(p, []byte(repaint), []byte("\x1b[r"+repaint))
 	}
 	if before, after, found := bytes.CutLast(p, []byte(ansi.ResetModeSynchronizedOutput)); synced && found {
 		b.Write(before)
@@ -237,7 +243,7 @@ func (out *ImageOutput) Write(p []byte) (int, error) {
 		return 0, io.ErrShortWrite
 	}
 	out.invalidated = false
-	return len(p), nil
+	return inputLen, nil
 }
 
 // placeKitty sends an image's whole bitmap once and shows the rows in view as a crop of it, so scrolling sends no image data.

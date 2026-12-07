@@ -360,6 +360,39 @@ func TestSixelImagesResendOnlyWhenTheFrameMayCoverThem(t *testing.T) {
 	require.True(t, write(ansi.SetTopBottomMargins(1, 10)+"\nregion scrolled"))
 }
 
+func TestFullscreenRepaintResetsStaleScrollMargins(t *testing.T) {
+	const width, height, oldHeight = 80, 24, 16
+	var wire bytes.Buffer
+	out := &ImageOutput{writer: &wire}
+	r := uv.NewTerminalRenderer(out, []string{"TERM=xterm-256color"})
+	r.EnterAltScreen()
+	frame := uv.NewScreenBuffer(width, height)
+	uv.NewStyledString(strings.Repeat("transcript\n", height-1)+"status").Draw(frame, frame.Bounds())
+	r.Render(frame.RenderBuffer)
+	require.NoError(t, r.Flush())
+	require.True(t, out.active)
+
+	term := newCellScreen()
+	term.resize(width, height)
+	term.feed(wire.Bytes())
+	// The terminal grew before the renderer saw the resize and restored its old margins.
+	term.feed([]byte(ansi.SetTopBottomMargins(1, oldHeight)))
+	wire.Reset()
+	r.Erase()
+	r.Render(frame.RenderBuffer)
+	require.NoError(t, r.Flush())
+	term.feed(wire.Bytes())
+	require.True(t, term.cells[height-1][0].ink, "the footer must be drawn on the last row")
+	require.Equal(t, height-1, term.bottom, "a full repaint must reset the margins in the same write")
+
+	wire.Reset()
+	leave := ansi.ResetModeAltScreenSaveCursor + ansi.CursorHomePosition + ansi.EraseEntireScreen
+	n, err := out.Write([]byte(leave))
+	require.NoError(t, err)
+	require.Equal(t, len(leave), n)
+	require.Equal(t, leave, wire.String(), "leaving the alternate screen must not reset the shell's scroll margins")
+}
+
 // iTermFrames renders each view with the cell renderer Bubble Tea flushes through, so a test writes what iTerm2 reads.
 func iTermFrames(t *testing.T, m *FSModel) (render func() string, write func(text string) string) {
 	t.Helper()

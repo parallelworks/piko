@@ -1625,6 +1625,13 @@ func TestFSSettledResizeRepaintsTheScreen(t *testing.T) {
 	}
 }
 
+func TestFSCtrlLRepaintsTheScreen(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	if _, cmd := m.Update(tea.KeyPressMsg{Code: 'l', Mod: tea.ModCtrl}); !repaints(cmd) {
+		t.Error("ctrl+l did not repaint the screen")
+	}
+}
+
 func TestFSExitDisarm(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
