@@ -1,4 +1,4 @@
-// Package fakeclaude plays the claude CLI for pw code's tests, as told by PW_CLAUDE_* variables.
+// Package fakeclaude plays the claude CLI for pw code's tests and the local dev stack's daemon, as told by PW_CLAUDE_* variables.
 package fakeclaude
 
 import (
