@@ -502,6 +502,52 @@ func TestMovedSubagentReportsLikeABackgroundTask(t *testing.T) {
 	}
 }
 
+// A moved task, spawn or follow-up, announces itself as its foreground start did: typed, with its prompt.
+func TestMovedSubagentStartsWithItsTypeAndPrompt(t *testing.T) {
+	for _, req := range []SubagentRequest{
+		{ID: "task-1", Description: "scan", Prompt: "scan the callers", Type: "scout"},
+		{ID: "task-1", Prompt: "now the tests", Resume: true},
+	} {
+		t.Run(req.Prompt, func(t *testing.T) {
+			setTestHome(t)
+			agent := NewAgent(AgentConfig{Model: "m", Workspace: t.TempDir()})
+			if req.Resume {
+				child := agent.newChildAgent(agent, childSpec{taskId: "task-1", model: "m", workspace: agent.workspace})
+				child.session = &Session{AgentType: "scout"}
+				if !agent.registerSubagent(t.Context(), "task-1", child, func() {}, agent.currentSubagentEpoch()) {
+					t.Fatal("child not registered")
+				}
+			}
+			starts := make(chan AgentStreamEvent, 4)
+			agent.setSubagentEmit(func(ev AgentStreamEvent) bool {
+				if ev.Type == "subagent_start" {
+					starts <- ev
+				}
+				return true
+			})
+			moved, release := make(chan struct{}), make(chan struct{})
+			run := func(context.Context, SubagentRequest) (string, error) {
+				close(moved)
+				<-release
+				return "done", nil
+			}
+
+			_, backgrounded, err := agent.runMovableSubagent(t.Context(), req, run, moved)
+			close(release)
+			if err != nil || !backgrounded {
+				t.Fatalf("moved = %v, %v; want it moved", backgrounded, err)
+			}
+			testwait.Within(t, 10*time.Second, "the moved task's result", agent.PendingSubagentWork)
+			if len(starts) != 1 {
+				t.Fatalf("%d starts, want the move's one", len(starts))
+			}
+			if start := <-starts; start.AgentType != "scout" || start.Args != req.Prompt || !start.Background {
+				t.Errorf("start = %+v, want it typed scout, carrying its prompt, in the background", start)
+			}
+		})
+	}
+}
+
 // slowTool runs until released, and send now may detach it.
 type slowTool struct{ started, release chan struct{} }
 

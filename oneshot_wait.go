@@ -3,7 +3,6 @@ package code
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -30,9 +29,10 @@ type oneShotWait struct {
 	notice  bool          // say on stderr what the run waits on
 	since   time.Time     // when the run began waiting; zero while a turn runs
 	told    map[string]bool
+	out     *oneShotProgress
 }
 
-func newOneShotWait(conn *daemonConn, id string, minutes int, notice bool) *oneShotWait {
+func newOneShotWait(conn *daemonConn, id string, minutes int, notice bool, out *oneShotProgress) *oneShotWait {
 	ceiling := oneShotWaitCeiling
 	switch {
 	case minutes < 0:
@@ -40,7 +40,7 @@ func newOneShotWait(conn *daemonConn, id string, minutes int, notice bool) *oneS
 	case minutes > 0:
 		ceiling = time.Duration(minutes) * time.Minute
 	}
-	return &oneShotWait{conn: conn, id: id, ceiling: ceiling, notice: notice, told: map[string]bool{}}
+	return &oneShotWait{conn: conn, id: id, ceiling: ceiling, notice: notice, told: map[string]bool{}, out: out}
 }
 
 // backgroundWork is the session's background commands and agents still running.
@@ -101,7 +101,7 @@ func (o *oneShotWait) tick(ctx context.Context, now time.Time) bool {
 		o.announce(work)
 		return false
 	}
-	fmt.Fprintf(os.Stderr, "\nBackground work still running %s after the last turn (%s); stopping it and pausing the goal. Set promptBackgroundWaitMinutes to -1 in code.json to wait indefinitely.\n", formatLimitWait(o.ceiling), work)
+	o.out.diag(fmt.Sprintf("\nBackground work still running %s after the last turn (%s); stopping it and pausing the goal. Set promptBackgroundWaitMinutes to -1 in code.json to wait indefinitely.\n", formatLimitWait(o.ceiling), work))
 	// Paused first: stopping the work releases the check, which would otherwise start a turn nobody follows.
 	_, _ = o.conn.goalCommand(ctx, o.id, "pause", "")
 	for _, s := range work.shells {
@@ -125,6 +125,6 @@ func (o *oneShotWait) announce(work backgroundWork) {
 		o.told[a.ID] = true
 	}
 	if fresh {
-		fmt.Fprintf(os.Stderr, "\nWaiting for background work to finish (%s). Press Ctrl+C to exit now.\n", work)
+		o.out.diag(fmt.Sprintf("\nWaiting for background work to finish (%s). Press Ctrl+C to exit now.\n", work))
 	}
 }

@@ -87,15 +87,20 @@ func bumpSubagentSeq(taskId string) {
 func taskToolLabel(argsJSON string) string {
 	var a taskArgs
 	_ = json.Unmarshal([]byte(argsJSON), &a)
+	return taskLabel(a.SubagentType, a.Description, a.Prompt)
+}
+
+// taskLabel is taskToolLabel from a Task call's fields.
+func taskLabel(agentType, description, prompt string) string {
 	name := "Task"
 	// The built-in "default" type is the same agent an untyped spawn runs, so
 	// it keeps the plain Task title instead of reading as an agent name.
-	if a.SubagentType != "" && a.SubagentType != "default" {
-		name = a.SubagentType
+	if agentType != "" && agentType != "default" {
+		name = agentType
 	}
-	label := a.Description
+	label := description
 	if label == "" {
-		label = textutil.Clip(a.Prompt, 40)
+		label = textutil.Clip(prompt, 40)
 	}
 	if label == "" {
 		return name

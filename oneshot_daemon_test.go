@@ -152,6 +152,61 @@ func TestOneShotOverDaemonUsesDaemonToolHeaders(t *testing.T) {
 	}
 }
 
+// A subagent's own tool calls show on stderr, attributed to its task, while
+// stdout still carries the main answer and nothing else.
+func TestOneShotOverDaemonShowsSubagentStepsOnStderrOnly(t *testing.T) {
+	srv := httptest.NewServer(sseHandler(func(body string) (int, string) {
+		// Only the child's own prompt carries the marker; the main turn's Task call repeats the prompt text.
+		child := strings.Contains(body, taskFromMainMarker)
+		switch {
+		case child && strings.Contains(body, "child-evidence-42"):
+			return http.StatusOK, sseText("child report")
+		case child:
+			return http.StatusOK, sseToolCall("ReadFile", map[string]string{"path": "notes.txt"})
+		case strings.Contains(body, "child report"):
+			return http.StatusOK, sseText("answer")
+		case strings.Contains(body, "please-delegate-now") && strings.Contains(body, `"name":"Task"`):
+			// In the foreground, so the main turn waits on the child.
+			return http.StatusOK, sseToolCall("Task", map[string]any{"description": "count files", "prompt": "child-work-item", "background": false})
+		}
+		return http.StatusOK, sseText("answer")
+	}))
+	t.Cleanup(srv.Close)
+	rig := newClientTestRigWithModel(t, srv.URL)
+	if err := os.WriteFile(filepath.Join(rig.ws, "notes.txt"), []byte("child-evidence-42\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tui.SetToolHeaders(nil)
+	t.Cleanup(func() { tui.SetToolHeaders(nil) })
+	prevPrompt, prevFormat := flagPrompt, flagOutputFormat
+	flagPrompt, flagOutputFormat = "please-delegate-now", "text"
+	t.Cleanup(func() { flagPrompt, flagOutputFormat = prevPrompt, prevFormat })
+
+	spec := sessionSpec{
+		workspace: rig.ws,
+		create:    serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "o:p/m"},
+	}
+	var runErr error
+	var out string
+	diagnostics := capturePipe(t, &os.Stderr, func() {
+		out = captureStdout(t, func() {
+			runErr = runOneShot(t.Context(), newDaemonConn(rig.dial), spec)
+		})
+	})
+	if runErr != nil {
+		t.Fatalf("runOneShot: %v", runErr)
+	}
+	if out != "answer\n" {
+		t.Fatalf("stdout = %q, want the main answer alone", out)
+	}
+	for _, want := range []string{"● Task(count files)", "  count files → Read(notes.txt)", "  ⎿ count files: 1 tool use"} {
+		if !strings.Contains(diagnostics, want) {
+			t.Errorf("stderr is missing %q:\n%s", want, diagnostics)
+		}
+	}
+}
+
 // `pw agents` listing works with no daemon running: the store is read
 // directly, and a fresh foreign lease marks its session live on that host.
 func TestListAgentSessionsStoreFallback(t *testing.T) {

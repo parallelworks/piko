@@ -2403,7 +2403,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 		go ls.bridgeConfirm(m)
 	case subagentEventMsg:
 		ls.emit(serverapi.StreamEvent{
-			Type: m.Type, Id: m.ID, Name: m.Description, Content: m.Action,
+			Type: m.Type, Id: m.ID, Name: m.Description, Content: m.Action, Args: m.Args,
 			Result: m.Summary, IsError: m.IsError, Background: m.Background,
 			Color: m.Color, AgentType: m.AgentType, Notice: m.Notice, TurnId: turnId,
 			NoteId: m.NoteID, Decision: m.Decision, Interrupted: m.Interrupted,

@@ -621,12 +621,26 @@ func (a *Agent) runMovableSubagent(ctx context.Context, req SubagentRequest, run
 		return o.content, false, o.err
 	}
 	root.registerBackgroundRun(req.ID, func() { task.cancel(context.Canceled) }, epoch)
-	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, Name: req.Description, Background: true})
+	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, Name: req.Description, Args: req.Prompt, Background: true, AgentType: root.subagentAgentType(req)})
 	task.finish(func(o outcome) {
 		root.dropCancelIfUnregistered(req.ID)
 		a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, remote: req.remoteOutcome(), content: o.content, err: o.err, elapsed: time.Since(start)}, epoch)
 	})
 	return fmt.Sprintf("The user sent a message while subagent %s (%s) ran, so it moved to the background and keeps working. Its result will be delivered to you when it completes; answer the message now, and do not wait or poll. Pass %s as task_id to send it follow-up work.", req.ID, req.Description, req.ID), true, nil
+}
+
+// subagentAgentType is the agent type a task's start names: the spawn's, or a follow-up's child's.
+func (a *Agent) subagentAgentType(req SubagentRequest) string {
+	if !req.Resume {
+		return req.Type
+	}
+	a.subagentsMu.Lock()
+	child := a.subagents[req.ID]
+	a.subagentsMu.Unlock()
+	if child == nil || child.session == nil {
+		return ""
+	}
+	return child.session.AgentType
 }
 
 // availableSubagentTypes lists what subagent_type accepts. "fork" is always
@@ -1076,10 +1090,10 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 			}
 			return true
 		},
-		OnToolStart: func(name, _, _ string) {
+		OnToolStart: func(name, args, _ string) {
 			touch()
 			toolUses++
-			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, Content: name})
+			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, Content: name, Args: args})
 		},
 		OnToolEnd:        func(_, _, _, _ string, _ bool) { touch() },
 		OnStreamProgress: touch,
@@ -2227,6 +2241,7 @@ func (a *Agent) emitSubagent(ev AgentStreamEvent) {
 			ID:          ev.ID,
 			Description: ev.Name,
 			Action:      ev.Content,
+			Args:        ev.Args,
 			Summary:     ev.Result,
 			IsError:     ev.IsError,
 			Background:  ev.Background,
@@ -2245,6 +2260,7 @@ type subagentEventMsg struct {
 	ID          string
 	Description string
 	Action      string
+	Args        string // a step's tool arguments, or a start's prompt
 	Summary     string
 	IsError     bool
 	Background  bool

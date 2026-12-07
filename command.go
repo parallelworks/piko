@@ -57,6 +57,7 @@ var (
 	flagNotebook        string
 	flagKernel          string
 	flagOutputFormat    string
+	flagQuiet           bool
 	flagResume          string // local session resume
 	flagNoTools         bool
 	flagAgent           string
@@ -94,8 +95,10 @@ var Cmd = &cobra.Command{
 		**~/.config/pw/code.json**. Manage MCP servers with **pw code mcp**.
 
 		With **-p** the agent runs one prompt and exits, auto-denying anything that
-		needs approval. The daemon keeps running afterwards; scripts and CI jobs can
-		stop it with **pw code daemon stop**.
+		needs approval. Its answer is the only output on stdout; progress, including
+		each subagent's steps, goes to stderr, and **--quiet** leaves it out. The
+		daemon keeps running afterwards; scripts and CI jobs can stop it with
+		**pw code daemon stop**.
 	`),
 	Example: templates.Examples(`
 		# Pick a model interactively
@@ -174,6 +177,7 @@ func init() {
 	Cmd.Flags().StringVar(&flagNotebook, "notebook", "", "Pair with this notebook (.ipynb), a local path or workspace:<path in your workspace> from any machine: the agent can read and edit its cells")
 	Cmd.Flags().StringVar(&flagKernel, "kernel", "", "The platform kernel the paired notebook runs on: the agent can run code in it (needs --notebook)")
 	Cmd.Flags().StringVarP(&flagOutputFormat, "output", "o", "text", "Output format for -p runs: text (the answer on stdout, progress on stderr) or json (one result object)")
+	Cmd.Flags().BoolVar(&flagQuiet, "quiet", false, "With -p, print no progress on stderr: no tool calls, subagent steps or waiting indicator (notices, warnings and errors still print)")
 	Cmd.Flags().StringVarP(&flagResume, "resume", "r", "", "Resume a session on this machine: pass a session ID or 'latest', or use --resume alone to pick from a list. The session keeps its model unless one is given")
 	// Allow `--resume` with no value to open the interactive session picker.
 	Cmd.Flags().Lookup("resume").NoOptDefVal = resumePickSentinel
@@ -789,20 +793,68 @@ func decorate(s string) string {
 // interactive transcript's own style: "● Name(summary)", naming the subagent
 // for Task.
 func oneShotToolHeader(name, args string) string {
-	if name == "Task" {
-		return decorate(oneShotDotStyle.Render("●") + " " + oneShotNameStyle.Render(taskToolLabel(args)))
-	}
+	header := oneShotDotStyle.Render("●") + " " + oneShotCallTitle(name, args)
 	if name == "TodoWrite" {
 		// No pinned panel out here, so the plan itself is the progress line.
-		lines := append([]string{oneShotDotStyle.Render("●") + " " + oneShotNameStyle.Render("Update Todos")}, tui.RenderTodoLines(args)...)
-		return decorate(strings.Join(lines, "\n"))
+		header = strings.Join(append([]string{header}, tui.RenderTodoLines(args)...), "\n")
+	}
+	return decorate(header)
+}
+
+// oneShotCallTitle is what a tool call's header reads after its dot.
+func oneShotCallTitle(name, args string) string {
+	switch name {
+	case "Task":
+		return oneShotNameStyle.Render(taskToolLabel(args))
+	case "TodoWrite":
+		return oneShotNameStyle.Render("Update Todos")
 	}
 	h := tui.ToolHeaderFor(name)
 	label := oneShotNameStyle.Render(h.Label)
 	if s := tui.SummarizeToolArgs(h.Arg, args); s != "" {
 		label += oneShotArgsStyle.Render("(" + s + ")")
 	}
-	return decorate(oneShotDotStyle.Render("●") + " " + label)
+	return label
+}
+
+// oneShotSubagentLabel names a subagent's task on one line: its description, else the start of its prompt.
+func oneShotSubagentLabel(start serverapi.StreamEvent) string {
+	return textutil.Clip(strings.Join(strings.Fields(cmp.Or(start.Name, start.Args)), " "), 40)
+}
+
+// oneShotSubagentName attributes a subagent's steps by its task's label,
+// which tells apart the parallel tasks of one agent type.
+func oneShotSubagentName(start serverapi.StreamEvent) string {
+	return cmp.Or(oneShotSubagentLabel(start), taskLabel(start.AgentType, "", ""))
+}
+
+// oneShotSubagentStep renders one of a subagent's steps under the Task call
+// that started it: a tool call as its header reads, anything else as text.
+func oneShotSubagentStep(name string, action serverapi.StreamEvent) string {
+	step := strings.Join(strings.Fields(action.Content), " ")
+	if action.Args != "" {
+		step = oneShotCallTitle(action.Content, action.Args)
+	}
+	return decorate("  " + oneShotGutterStyle.Render(name+" →") + " " + step)
+}
+
+// oneShotSubagentHeader heads a subagent's run as its Task call reads. A
+// session the daemon hosts reports Task calls only through these events.
+func oneShotSubagentHeader(start serverapi.StreamEvent) string {
+	return decorate(oneShotDotStyle.Render("●") + " " + oneShotNameStyle.Render(taskLabel(start.AgentType, oneShotSubagentLabel(start), "")))
+}
+
+// oneShotSubagentEnd closes a subagent's run with its summary, named since parallel tasks interleave.
+func oneShotSubagentEnd(name string, end serverapi.StreamEvent) string {
+	result := strings.Join(strings.Fields(end.Result), " ")
+	line := name + ": " + result
+	switch {
+	case end.Interrupted:
+		line = name + ": interrupted"
+	case end.IsError:
+		line = name + " failed: " + result
+	}
+	return decorate("  " + oneShotGutterStyle.Render("⎿ "+line))
 }
 
 // oneShotToolResult renders a tool result under its call with the transcript's
@@ -940,9 +992,14 @@ func runOneShot(ctx context.Context, conn *daemonConn, spec sessionSpec) error {
 		turnId = resp.TurnId
 	}
 
-	done, err := drainOneShot(ctx, conn, ws, id, turnId, goal,
-		newOneShotWait(conn, id, LoadSettings(spec.workspace).PromptBackgroundWaitMinutes,
-			flagOutputFormat == "text" && term.IsTerminal(int(os.Stderr.Fd()))))
+	out := newOneShotProgress()
+	stopIndicator := out.animate()
+	// Deferred too, so a panic's output is not drawn over.
+	defer stopIndicator()
+	wait := newOneShotWait(conn, id, LoadSettings(spec.workspace).PromptBackgroundWaitMinutes,
+		flagOutputFormat == "text" && term.IsTerminal(int(os.Stderr.Fd())), out)
+	done, err := drainOneShot(ctx, conn, ws, id, turnId, goal, wait, out)
+	stopIndicator()
 	if err != nil {
 		return err
 	}
@@ -978,10 +1035,13 @@ func oneShotAnswer(kind string) serverapi.ApprovalAnswer {
 // the daemon starts the loop's turns, so they are adopted as they appear, and an
 // EventGoal outcome or the goal no longer standing is what ends the run. Between
 // turns it waits on the goal's background work only as long as wait allows.
-func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id, turnId string, goal *goalFollower, wait *oneShotWait) (serverapi.StreamEvent, error) {
+func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id, turnId string, goal *goalFollower, wait *oneShotWait, out *oneShotProgress) (serverapi.StreamEvent, error) {
 	var done serverapi.StreamEvent
 	awaitingGoalTurn := goal.following.Load() && turnId == ""
 	betweenTurns := false
+	// Each subagent is named by the first start this run sees, so a task_id follow-up,
+	// often with no description of its own, still reads as the same task.
+	subagents := map[string]serverapi.StreamEvent{}
 	stop := make(chan struct{})
 	defer close(stop)
 	events := readStreamEvents(ws, stop)
@@ -1023,7 +1083,7 @@ func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id,
 		}
 		if ev.Type == serverapi.EventApprovalRequest && ev.Approval != nil {
 			if ev.Approval.Kind == serverapi.ApprovalKindPlan && ev.Approval.PlanPath != "" && flagOutputFormat == "text" {
-				fmt.Fprintf(os.Stderr, "\nPlan saved to %s\n", ev.Approval.PlanPath)
+				out.diag(fmt.Sprintf("\nPlan saved to %s\n", ev.Approval.PlanPath))
 			}
 			_ = conn.answerApproval(ctx, id, ev.Approval.Id, oneShotAnswer(ev.Approval.Kind))
 			continue
@@ -1031,7 +1091,7 @@ func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id,
 		if ev.Type == serverapi.EventGoal && goal.following.Load() {
 			// The loop's own progress is a diagnostic, not the result.
 			if line := goalProgressLine(ev.Goal); line != "" && flagOutputFormat == "text" {
-				fmt.Fprintf(os.Stderr, "\n%s\n", line)
+				out.diag("\n" + line + "\n")
 			}
 			if ev.Goal != nil && ev.Goal.Outcome != "" {
 				return done, nil
@@ -1045,9 +1105,30 @@ func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id,
 			turnId, awaitingGoalTurn, betweenTurns = ev.TurnId, false, false
 			wait.since = time.Time{}
 		}
-		// Only the followed turn's root events render; a subagent's own
-		// tool traffic never reached the in-process callbacks either.
-		if ev.TurnId != turnId || ev.Id != "" {
+		// Subagents report on the feed under their own ids, on the turn running them. A background
+		// child that outlives its turn reports with no turn id; only a child this run saw start may.
+		if ev.Id != "" {
+			first, known := subagents[ev.Id]
+			ours := turnId != "" && ev.TurnId == turnId
+			outOfBand := known && ev.TurnId == ""
+			if flagOutputFormat != "text" || (!ours && !outOfBand) {
+				continue
+			}
+			switch ev.Type {
+			case "subagent_start":
+				if !known {
+					first = ev
+					subagents[ev.Id] = ev
+				}
+				out.progress("\n" + oneShotSubagentHeader(first) + "\n")
+			case "subagent_action":
+				out.progress(oneShotSubagentStep(oneShotSubagentName(first), ev) + "\n")
+			case "subagent_end":
+				out.progress(oneShotSubagentEnd(oneShotSubagentName(first), ev) + "\n")
+			}
+			continue
+		}
+		if ev.TurnId != turnId {
 			continue
 		}
 		switch ev.Type {
@@ -1055,21 +1136,21 @@ func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id,
 			// The model's answer is the result; it alone goes to stdout so
 			// `pw code -p … > out` captures just the answer.
 			if flagOutputFormat == "text" {
-				fmt.Print(ev.Content)
+				out.answer(ev.Content)
 			}
 		case "notice", "warning":
 			if flagOutputFormat == "text" {
-				fmt.Fprint(os.Stderr, ev.Content)
+				out.diag(ev.Content)
 			}
 		case "tool_start":
 			if flagOutputFormat == "text" {
-				fmt.Fprint(os.Stderr, "\n"+oneShotToolHeader(ev.Name, ev.Args)+"\n")
+				out.progress("\n" + oneShotToolHeader(ev.Name, ev.Args) + "\n")
 			}
 		case "tool_end":
 			// TodoWrite's success result is a fixed acknowledgement and the plan
 			// already printed, but a rejected call still has to surface.
 			if flagOutputFormat == "text" && (ev.IsError || ev.Name != "TodoWrite") {
-				fmt.Fprintln(os.Stderr, oneShotToolResult(ev.Name, ev.Args, ev.Result, ev.IsError))
+				out.progress(oneShotToolResult(ev.Name, ev.Args, ev.Result, ev.IsError) + "\n")
 			}
 		case "error":
 			return ev, errors.New(ev.Content)
