@@ -268,8 +268,7 @@ func TestStoppedDaemonTurnEndsSoonAfterTheDaemonExits(t *testing.T) {
 		p.start(&serverapi.SessionDetail{TurnId: "turn"})
 		started := (<-r.ui).(tui.TurnStartedMsg)
 
-		time.Sleep(2500 * time.Millisecond) //nolint:forbidigo // synctest's fake clock: the delay is the teardown and the retry pace under test
-		synctest.Wait()
+		synctest.Sleep(2500 * time.Millisecond)
 		select {
 		case ev := <-started.Events:
 			if e, ok := ev.(tui.AgentEvent); !ok || e.GetType() != "error" || e.GetContent() != msgDaemonStopped {

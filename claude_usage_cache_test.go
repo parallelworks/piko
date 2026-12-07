@@ -71,8 +71,7 @@ func (u *slowUsage) count(name string) int {
 // finishReads lets the reads in flight land on synctest's fake clock.
 func finishReads() {
 	synctest.Wait()
-	time.Sleep(5 * time.Second) //nolint:forbidigo // synctest's fake clock: outlasting slowUsage's read
-	synctest.Wait()
+	synctest.Sleep(5 * time.Second)
 }
 
 func weekly(a serverapi.ClaudeAccount) float64 {
