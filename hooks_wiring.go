@@ -233,6 +233,19 @@ func (a *Agent) takePendingCommand() (pendingCommand, bool) {
 	return pc, true
 }
 
+// pendingInvocation is the slash command ctx's turn's prompt was expanded from, without taking it.
+func (a *Agent) pendingInvocation(ctx context.Context) string {
+	a.hookCtxMu.Lock()
+	defer a.hookCtxMu.Unlock()
+	if a.pendingCommand != nil {
+		return slashInvocationText(a.pendingCommand.name, a.pendingCommand.args)
+	}
+	if a.parentRoot != nil {
+		return ""
+	}
+	return typedTurnLabel(ctx)
+}
+
 // Hooks returns the session's hook engine (nil when none is attached).
 func (a *Agent) Hooks() *hooks.Engine { return a.hooks }
 

@@ -5260,6 +5260,7 @@ func (a *Agent) runTurnStreamingForOrigin(ctx context.Context, userPrompt string
 		if prevDone != nil {
 			<-prevDone
 		}
+		invocation := a.pendingInvocation(ctx)
 		// A queued wire prompt must not change the running child's origin.
 		if remote != nil {
 			defer a.engine.SetRemoteTurn(a.spawnedRemotely)
@@ -5434,7 +5435,7 @@ func (a *Agent) runTurnStreamingForOrigin(ctx context.Context, userPrompt string
 			case interrupted:
 				a.recordInterruptionForTurn(ctx, terminalTurnId(ctx))
 			default:
-				a.recordTurnError(ctx, userPrompt, pastes, images, err)
+				a.recordTurnError(ctx, userPrompt, invocation, pastes, images, err)
 			}
 			a.releaseNotices(!a.promptDropped)
 			signedOut := !interrupted && a.promptDropped && errors.Is(err, claudecode.ErrSignInRequired)

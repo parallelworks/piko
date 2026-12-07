@@ -251,12 +251,13 @@ func (a *Agent) releaseNotices(promptFiled bool) {
 	}
 }
 
-// recordDroppedPrompt keeps a prompt the model never read in the transcript, out of the conversation.
-func (a *Agent) recordDroppedPrompt(ctx context.Context, prompt string, pastes []pasteRecord, images []ImageAttachment) {
+// recordDroppedPrompt keeps a prompt the model never read in the transcript, out of the conversation, shown as the slash command it was expanded from.
+func (a *Agent) recordDroppedPrompt(ctx context.Context, prompt, invocation string, pastes []pasteRecord, images []ImageAttachment) {
 	if prompt == "" && len(images) == 0 {
 		return
 	}
 	message := parallelworks.ChatMessage{Role: "user", Content: multimodalContent(prompt, images)}
+	markSkillInvocationMessage(&message, invocation)
 	markPasteRecords(&message, pastes)
 	a.markScheduledPrompt(ctx, &message)
 	a.appendDisplayMessage(message, "user")
@@ -267,16 +268,16 @@ func (a *Agent) recordStoppedSchedule(ctx context.Context, prompt string, pastes
 	if a.scheduledPrompt(ctx).id == "" {
 		return
 	}
-	a.recordDroppedPrompt(ctx, prompt, pastes, images)
+	a.recordDroppedPrompt(ctx, prompt, "", pastes, images)
 	a.releaseNotices(true)
 	stop := parallelworks.ChatMessage{Role: "assistant", Content: interruptionMarker(ctx)}
 	markTerminalTurn(&stop, terminalTurnId(ctx))
 	a.appendDisplayMessage(stop, "interrupted")
 }
 
-func (a *Agent) recordTurnError(ctx context.Context, prompt string, pastes []pasteRecord, images []ImageAttachment, err error) {
+func (a *Agent) recordTurnError(ctx context.Context, prompt, invocation string, pastes []pasteRecord, images []ImageAttachment, err error) {
 	if a.promptDropped {
-		a.recordDroppedPrompt(ctx, prompt, pastes, images)
+		a.recordDroppedPrompt(ctx, prompt, invocation, pastes, images)
 	}
 	if a.logCtx != nil {
 		log := logger.Ctx(a.logCtx)

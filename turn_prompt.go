@@ -238,3 +238,15 @@ func takeTurnLabel(ctx context.Context) *turnLabel {
 	}
 	return slot.Swap(nil)
 }
+
+// typedTurnLabel is the slash command the user typed for ctx's turn, if its label holds one, leaving it for the turn to take.
+func typedTurnLabel(ctx context.Context) string {
+	slot, _ := ctx.Value(turnLabelKey{}).(*atomic.Pointer[turnLabel])
+	if slot == nil {
+		return ""
+	}
+	if l := slot.Load(); l != nil && l.typed {
+		return l.text
+	}
+	return ""
+}

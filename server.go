@@ -2231,7 +2231,7 @@ func (ls *liveSession) beginTurnStream(ctx context.Context, text string, pastes 
 		ls.agent.discardUnpreparedPrompt(text)
 		// No window takes a scheduled prompt back, so it stays where they drew it, ahead of the next turn's.
 		if !ls.closed && ls.agent.scheduledPrompt(ctx).id != "" {
-			ls.agent.recordDroppedPrompt(ctx, text, pastes, images)
+			ls.agent.recordDroppedPrompt(ctx, text, "", pastes, images)
 		}
 		ls.turnCancel = nil
 		// Watchers saw the turn start and must see it end before the next one opens,

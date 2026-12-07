@@ -98,7 +98,7 @@ func TestScheduledPromptReadsAsTheSchedules(t *testing.T) {
 func TestDroppedScheduledPromptStaysTheSchedules(t *testing.T) {
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
 	a.promptDropped = true
-	a.recordTurnError(withScheduledTurn(t.Context(), "a82adb24", ""), "check the open PRs", nil, nil, errors.New("the gateway refused it"))
+	a.recordTurnError(withScheduledTurn(t.Context(), "a82adb24", ""), "check the open PRs", "", nil, nil, errors.New("the gateway refused it"))
 
 	users := userItems(a.ConversationHistory())
 	require.Len(t, users, 1)
@@ -207,7 +207,7 @@ func TestSubagentPromptIsNotTheSchedules(t *testing.T) {
 	child := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, SubagentDepth: 1})
 	child.parentRoot = root
 	child.promptDropped = true
-	child.recordTurnError(withScheduledTurn(t.Context(), "a82adb24", ""), "the task", nil, nil, errors.New("failed"))
+	child.recordTurnError(withScheduledTurn(t.Context(), "a82adb24", ""), "the task", "", nil, nil, errors.New("failed"))
 
 	users := userItems(child.ConversationHistory())
 	require.Len(t, users, 1)

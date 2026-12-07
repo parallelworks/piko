@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -120,6 +121,43 @@ func TestDisplayHistoryClaudeRejectedTurnSurvivesModelSwitchAndResume(t *testing
 		require.NotContains(t, string(provider), forbidden)
 	}
 	requireDisplayHistoryRefetch(t, resumed, resumed.ConversationHistory())
+}
+
+func TestDisplayHistoryShowsARejectedSkillTurnAsTyped(t *testing.T) {
+	for _, kind := range []string{"inline", "forked", "mcp-prompt"} {
+		for _, refusal := range []string{"claude-code-disabled", "usage-limit"} {
+			t.Run(kind+"/"+refusal, func(t *testing.T) {
+				a, _ := claudeCompletionAgent(t)
+				if refusal == "claude-code-disabled" {
+					a.clientMu.Lock()
+					a.client = orgSettingsServer(t, http.StatusOK, `{"settings":{"disableClaudeCode":true}}`)
+					a.clientMu.Unlock()
+				} else {
+					a.maxRetries = 1
+					t.Setenv("PW_CLAUDE_CONTEXT_ERROR", "You've hit your limit")
+				}
+				ctx, typed, prompt := t.Context(), "/code-review xhigh pr107 --fix", ""
+				if kind == "mcp-prompt" {
+					typed, prompt = "/mcp__catalog__review auth", "review auth"
+					ctx = withTurnLabel(ctx, turnLabel{text: typed, typed: true})
+				} else {
+					// An agent type that doesn't exist keeps the fork from starting a subagent; its turn still runs.
+					skill := Skill{Name: "code-review", UserInvocable: true, Description: "d", Body: "Review $ARGUMENTS.", Fork: kind == "forked", Agent: "missing", Source: SkillSourceUser, Dir: canonicalSkillDir(t.TempDir())}
+					a.replaceSkillState(map[string]Skill{skill.Name: skill}, nil, nil, a.workspace)
+					var ok bool
+					prompt, ok = a.ResolveSkill(t.Context(), skill.Name, "xhigh pr107 --fix")
+					require.True(t, ok)
+				}
+				for range a.runTurnStreaming(ctx, prompt, nil, nil) {
+				}
+				a.WaitForTurn()
+				require.True(t, a.promptDropped)
+				history := a.ConversationHistory()
+				require.Equal(t, []string{typed}, userTexts(history))
+				requireDisplayHistoryRefetch(t, a, history)
+			})
+		}
+	}
 }
 
 // submitWatched submits text as a turn and returns its user_message's seq, with
@@ -389,7 +427,7 @@ func TestDisplayHistoryCompactedRewindDropsProviderTurnsWithTrailingErrors(t *te
 			if tc.rejectedAfter {
 				rejectedDisplayTurn(t, a)
 			} else {
-				a.recordTurnError(t.Context(), "kept accepted prompt", nil, nil, errors.New("failure after output"))
+				a.recordTurnError(t.Context(), "kept accepted prompt", "", nil, nil, errors.New("failure after output"))
 			}
 			provider := a.snapshotMessages()
 			compacted := append([]parallelworks.ChatMessage{{Role: "user", Content: compactSummaryMarker + "\n\nsummary"}}, provider[len(provider)-2:]...)
@@ -468,7 +506,7 @@ func TestDisplayHistoryRecapFollowsTranscriptTail(t *testing.T) {
 			} else {
 				_, err := a.RunTurn(t.Context(), "accepted prompt")
 				require.NoError(t, err)
-				a.recordTurnError(t.Context(), "accepted prompt", nil, nil, errors.New("failure after output"))
+				a.recordTurnError(t.Context(), "accepted prompt", "", nil, nil, errors.New("failure after output"))
 			}
 			require.True(t, a.recordTurnEnd(serverapi.TurnEnd{DurationMs: 1_000, EndedAt: time.Unix(1_700_000_000, 0).UTC()}))
 			expected := a.ConversationHistory()
