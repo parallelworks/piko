@@ -157,6 +157,33 @@ func TestAReplacedTranscriptIsReadWhole(t *testing.T) {
 	}
 }
 
+func TestATranscriptReplacedByOneEndingTheSameIsReadWhole(t *testing.T) {
+	setTestHome(t)
+	id := "20240101-000000-aaaa"
+	header := Session{Id: id, Name: "shard 12", Model: "m", Workspace: "/w", CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	if err := SaveSession(&header); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "Why is shard 12 failing?"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	listsAsReadWhole(t, id, "its first prompt")
+
+	path, _ := sessionFilePath(id)
+	was, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed := strings.Replace(string(was), `"name":"shard 12"`, `"name":"shard 13"`, 1)
+	if err := writeFileAtomic(path, []byte(renamed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	listsAsReadWhole(t, id, "a file of the same length and end, renamed over it")
+	if summary, _, _ := foldedSummary(id); summary.Name != "shard 13" {
+		t.Fatalf("the session lists as %q, want the name its transcript now holds", summary.Name)
+	}
+}
+
 // A session at work is read from where the last read of its transcript ended, so what an earlier
 // part of it now says goes unseen. Once it is no longer at work the transcript is read whole, and
 // that is what goes into the index on disk.
@@ -164,7 +191,7 @@ func TestOnlyASessionAtWorkIsReadFromWhereTheLastReadEnded(t *testing.T) {
 	setTestHome(t)
 	id := "20240101-000000-aaaa"
 	seedSession(t, id, "first prompt")
-	// The end of what was read is read again, to tell a replaced file from one that grew, so the
+	// The end of what was read is read again, to tell a file written over from one that grew, so the
 	// prompt changed below has to lie before it.
 	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "assistant", Content: strings.Repeat("Looking at it. ", 2*foldTailBytes)}, ""); err != nil {
 		t.Fatal(err)
@@ -241,6 +268,7 @@ func BenchmarkListWhileSessionsWork(b *testing.B) {
 	for i := range working {
 		working[i] = s.get(workedSession(b, s, 400))
 	}
+	transcript, _ := statSessionFile(working[0].id)
 	if _, _, err := ListSessionsAndLeases(); err != nil {
 		b.Fatal(err)
 	}
@@ -254,4 +282,5 @@ func BenchmarkListWhileSessionsWork(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+	b.ReportMetric(float64(transcript.size)/(1<<20), "MiB/transcript")
 }
