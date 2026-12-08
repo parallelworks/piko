@@ -943,4 +943,57 @@ describe('usePwCodeConversation drawing the reply apart', () => {
     expect(conversation(open).cursor()).toBe(3)
     expect(conversation(open).mainState).toBe('idle')
   })
+
+  it('draws a recap written between turns, while no reply streams', async () => {
+    const open = await opened(openSession(hostApi(), { replyApart: true }))
+    frames(
+      { seq: 1, type: 'user_message', content: 'hi', turnId: 't1' },
+      { seq: 2, type: 'chunk', content: 'Hello', turnId: 't1' },
+      { seq: 3, type: 'done', turnId: 't1' }
+    )
+    expect(said(open)).toBeUndefined()
+
+    frames({ seq: 4, type: 'recap', content: 'You asked for a greeting.' })
+
+    expect(conversation(open).messages.at(-1)?.parts).toMatchObject([
+      { kind: 'notice', text: 'Recap: You asked for a greeting.' },
+    ])
+  })
+
+  it('draws a background subagent ending on its card from an earlier turn, while a reply streams', async () => {
+    const open = await opened(openSession(hostApi(), { replyApart: true }))
+    const card = () =>
+      conversation(open)
+        .messages.flatMap(m => m.parts ?? [])
+        .find(p => p.kind === 'subagent' && p.id === 'task-2')
+    frames(
+      { seq: 1, type: 'user_message', content: 'map it', turnId: 't1' },
+      {
+        seq: 2,
+        type: 'subagent_start',
+        id: 'task-2',
+        name: 'Map ingress routes',
+        background: true,
+        turnId: 't1',
+      },
+      { seq: 3, type: 'done', turnId: 't1' },
+      { seq: 4, type: 'user_message', content: 'and the tests', turnId: 't2' },
+      { seq: 5, type: 'chunk', content: 'Checking', turnId: 't2' }
+    )
+    expect(card()).toMatchObject({ status: 'running' })
+    const reply = conversation(open).streamingStore.getSnapshot()
+
+    frames({
+      seq: 6,
+      type: 'subagent_end',
+      id: 'task-2',
+      result: 'Mapped 240 routes',
+    })
+
+    expect(card()).toMatchObject({
+      status: 'done',
+      summary: 'Mapped 240 routes',
+    })
+    expect(conversation(open).streamingStore.getSnapshot()).toBe(reply)
+  })
 })
