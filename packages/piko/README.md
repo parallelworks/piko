@@ -35,7 +35,8 @@ showing a toast, wording an error. Types are exported beside each.
 - `createPwCodeApi(client, options)`, the calls and SWR data hooks of pw code
   sessions over the host's `openapi-fetch` client: the sessions and machines
   listed (`useSessions`, `useMachines`, `useMachine`,
-  `useWaitingSessionCount`), a session's transcript (`useSessionDetail`), its
+  `useWaitingSessionCount`, and `useHeldSessions` for a listing already read,
+  which never asks the machines), a session's transcript (`useSessionDetail`), its
   live event feed (`useSessionEvents`), what can be done to it
   (`useSessionMutations`, `sendMessage`, `steer`, `withdrawQueued`,
   `withdrawDirection`, `answerApproval`, `resolveTyped`, ...), its settings

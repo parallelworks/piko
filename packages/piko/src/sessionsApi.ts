@@ -45,6 +45,13 @@ type PullRequest = Schemas['AgentPullRequest']
 
 export const SESSIONS_REFRESH_MS = 5000
 const WAITING_REFRESH_MS = 30_000
+const HELD_ONLY = {
+  revalidateOnMount: false,
+  revalidateIfStale: false,
+  revalidateOnFocus: false,
+  revalidateOnReconnect: false,
+  refreshInterval: 0,
+}
 const PULL_REQUESTS_REFRESH_MS = 60_000
 const CLOSED_PULL_REQUESTS_REFRESH_MS = 60 * 60_000
 const SUBAGENTS_REFRESH_MS = 1000
@@ -404,6 +411,11 @@ export function sessionsApi(
   /** Every session on every machine the reader can reach, with each machine's reachability. */
   function useSessions(): PwCodeQuery<SessionsResponse> {
     return useListing(true, SESSIONS_REFRESH_MS, true)
+  }
+
+  /** The listing something else here already read, never asked for: a listing asks every machine and can start a stopped workspace. */
+  function useHeldSessions(): SessionsResponse | undefined {
+    return useQuery('/api/code/sessions', undefined, HELD_ONLY).data
   }
 
   /** Every listing asks each machine, so an app-wide count polls slower; the list's own poll keeps it current beside the list. */
@@ -1155,6 +1167,7 @@ export function sessionsApi(
 
   return {
     useSessions,
+    useHeldSessions,
     useWaitingSessionCount,
     useSessionDetail,
     sessionHistory,

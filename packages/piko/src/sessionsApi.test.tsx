@@ -995,6 +995,23 @@ describe('a listing that got no answer', () => {
   })
 })
 
+describe('useHeldSessions', () => {
+  it('never asks the machines, and shows the listing once another reader has it', async () => {
+    const listing = { machines: [], sessions: [session()] }
+    const { client, calls } = fakeApi(() => ({ body: listing }))
+    const api = createPwCodeApi(client)
+    const wrap = wrapper()
+    const held = renderHook(() => api.useHeldSessions(), { wrapper: wrap })
+    await act(async () => {})
+    expect(held.result.current).toBeUndefined()
+    expect(calls).toHaveLength(0)
+
+    renderHook(() => api.useWaitingSessionCount(true), { wrapper: wrap })
+    await waitFor(() => expect(held.result.current).toEqual(listing))
+    expect(calls).toHaveLength(1)
+  })
+})
+
 describe('a listing that answers', () => {
   beforeEach(() => {
     FakeSocket.all = []
