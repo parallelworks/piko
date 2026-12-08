@@ -279,6 +279,8 @@ func (t *agentdTunnel) serve(ctx context.Context, run *agentdRun, link agentdLin
 				t.setStatus(serverapi.RemoteTunnelConnecting, "")
 			}
 		},
+		// An updated daemon taking over dials this machine's tunnel itself.
+		Goodbye: func() bool { return t.server.handoff.Load() == nil },
 	}
 	return sshwslib.ServeAgentd(ctx, link.host, link.token, cfg, client.InsecureTLS, quicEnabled)
 }

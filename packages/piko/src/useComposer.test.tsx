@@ -234,6 +234,40 @@ describe('usePwCodeComposer sending what was typed', () => {
     }
   )
 
+  // A computer's daemon reconnecting is briefly unknown to the platform, while its turn runs on.
+  it('takes back that a computer was not found once the feed reconnects', async () => {
+    const host = hostApi()
+    const answered = '/api/code/machines/m1/sessions/s1/approvals/ap-1'
+    host.state.routes[`POST ${answered}`] = {
+      status: 404,
+      body: { code: 'agents_machine_not_found' },
+    }
+    const open = await opened(openSession(host))
+    frames({
+      seq: 1,
+      type: 'approval_request',
+      approval: {
+        id: 'ap-1',
+        kind: 'confirm',
+        createdAt: '2026-12-08T10:00:00Z',
+      },
+    })
+    act(() => lastSocket().close())
+    await act(() =>
+      open.hook.result.current.conversation.answerApproval('ap-1', {
+        kind: 'confirm',
+        allowed: true,
+      })
+    )
+    expect(notice(open)).toBe('refused: agents_machine_not_found')
+
+    await waitFor(() => expect(feedSockets()).toHaveLength(2), {
+      timeout: 2000,
+    })
+    act(() => lastSocket().open())
+    expect(notice(open)).toBeUndefined()
+  })
+
   it('hands the running turn what is typed as direction', async () => {
     const host = hostApi()
     host.state.routes[`POST ${direction}`] = { body: { delivered: true } }

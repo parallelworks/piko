@@ -235,6 +235,90 @@ func TestAgentdTunnelServesTheDaemonAPIAsRemote(t *testing.T) {
 
 var _ net.Listener = (*streamListener)(nil)
 
+// Turning remote drive off says goodbye, so the web forgets this computer at once; a
+// daemon handing over to its update doesn't, since the update dials this machine itself.
+func TestAgentdTunnelSaysGoodbyeUnlessHandingOver(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		handingOver bool
+	}{
+		{"turned off", false},
+		{"handing over", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := newTestServer(t)
+			noSaveErr(t, settings.SaveCodeRemoteStart(true))
+
+			type tunnel struct {
+				sess    *yamux.Session
+				control net.Conn
+			}
+			tunnels := make(chan tunnel, 1)
+			upgrader := websocket.Upgrader{}
+			platform := authtest.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				ack, _ := json.Marshal(sshwslib.TunnelAckMessage{Success: true, Capabilities: []string{sshwslib.TunnelCapabilityGoodbye}})
+				if err := conn.WriteMessage(websocket.BinaryMessage, append([]byte{sshwslib.MessageTypeTunnelAck}, ack...)); err != nil {
+					return
+				}
+				sess, err := yamux.Client(sshwslib.NewWsNetConn(conn), sshwslib.TunnelYamuxConfig())
+				if err != nil {
+					return
+				}
+				control, err := sess.Open()
+				if err != nil {
+					return
+				}
+				tunnels <- tunnel{sess, control}
+				t.Cleanup(func() { sess.Close() })
+			}))
+			prevLink := resolveAgentdLink
+			resolveAgentdLink = func() (agentdLink, error) {
+				return staticLink(strings.TrimPrefix(platform.URL, "https://"), "test-token"), nil
+			}
+			t.Cleanup(func() { resolveAgentdLink = prevLink })
+			prevInsecure := client.InsecureTLS
+			client.InsecureTLS = true
+			t.Cleanup(func() { client.InsecureTLS = prevInsecure })
+
+			runTunnel(t, s)
+			var dialed tunnel
+			select {
+			case dialed = <-tunnels:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("the daemon never dialed the platform; tunnel %+v", s.tunnel.snapshot())
+			}
+			testwait.For(t, "the tunnel to report connected", func() bool {
+				return s.tunnel.snapshot().State == serverapi.RemoteTunnelConnected
+			})
+
+			if tc.handingOver {
+				s.handoff.Store(&daemonHandoff{})
+				t.Cleanup(func() { s.handoff.Store(nil) })
+			} else {
+				noSaveErr(t, settings.SaveCodeRemoteStart(false))
+			}
+			s.tunnel.nudge(false)
+
+			var said json.RawMessage
+			err := json.NewDecoder(dialed.control).Decode(&said)
+			if tc.handingOver {
+				if err == nil {
+					t.Fatalf("a daemon handing over said %s", said)
+				}
+				return
+			}
+			if err != nil || sshwslib.ControlMessageType(said) != sshwslib.MessageTypeTunnelGoodbye {
+				t.Fatalf("turning remote drive off said %s (%v), want a goodbye", said, err)
+			}
+			dialed.sess.Close()
+		})
+	}
+}
+
 // A refused credential is not final: a token check can fail on a platform blip,
 // so the next evaluation dials again without the owner acting, and a new
 // credential is dialed without waiting out the delay.

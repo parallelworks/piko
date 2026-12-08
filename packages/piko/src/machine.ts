@@ -147,6 +147,8 @@ const unreachableCodes = new Set([
   'agents_no_agent',
   'agents_sandbox_starting',
   'agents_sandbox_stopped',
+  // A computer whose daemon said goodbye or has been gone a while is not found until it is back.
+  'agents_machine_not_found',
 ])
 
 /** A request that failed because pw code on the machine could not be reached. */
