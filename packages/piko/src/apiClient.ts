@@ -10,6 +10,12 @@ export type PwCodeClient = Client<PwCodePaths>
 
 export type Schemas = components['schemas']
 
+/** Refuses a client whose API types lack a route this package calls, or type
+ *  one differently, naming the routes it lacks. */
+export type CoversPwCodeRoutes<P> = [P] extends [PwCodePaths]
+  ? unknown
+  : { missingPwCodeRoutes: Exclude<keyof PwCodePaths, keyof P> }
+
 /** The body of a refusal: the platform's error, with its stable `code`. */
 export type PwCodeApiError = Schemas['Error']
 

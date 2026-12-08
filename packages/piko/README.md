@@ -49,6 +49,11 @@ showing a toast, wording an error. Types are exported beside each.
   (`useAllocations`) and the AI chat a new session is to carry on
   (`useChatHandoff(chatId)`), and keeps the reader's choices in their account
   (`usePreference`).
+- `createPwCodeSessions(client, options)`, only the sessions listed
+  (`useSessions`, and `useHeldSessions` for a listing already read) and the
+  count of those waiting on the reader (`useWaitingSessionCount`), for a host
+  that shows them on every page and loads the rest of the API with the pages
+  that show a session.
 - The wire types (`PwCodeSessionDetail`, `PwCodeStreamEvent`,
   `PwCodeApprovalRequest`, ...): a session's replayed history, its event
   frames and the answers it accepts. A host that generates its API types can
@@ -507,6 +512,26 @@ Its other options:
   over a response's body as it arrives (`response.body`), as a browser's does
   and React Native's own does not. Until the whole transcript is there the
   composer is disabled and nothing that waits on the reader is drawn.
+- `sessions` is a listing `createPwCodeSessions` built over the same client,
+  which the API reads instead of building its own.
+
+A host that shows the listing or the waiting count on every page can build
+them alone, so those pages load none of the rest of the API. Handed to
+`createPwCodeApi` as `sessions`, the two hold one socket and one poll between
+them:
+
+```ts
+import { createPwCodeApi, createPwCodeSessions } from '@parallelworks/code'
+
+// Read on every page. It takes `openSocket` and `hidden` as the API does.
+export const pwCodeSessions = createPwCodeSessions(client, { openSocket })
+
+// Loaded with the pages that show a session.
+export const pwCode = createPwCodeApi(client, {
+  openSocket,
+  sessions: pwCodeSessions,
+})
+```
 
 The package carries the types of the routes it calls (`PwCodePaths`), generated
 from the platform's OpenAPI spec. A client whose own API types lack one of

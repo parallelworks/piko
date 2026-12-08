@@ -6,8 +6,8 @@ import {
   type HeldSocket,
   holdSocket,
   isHeartbeat,
-  type PwCodeSocketOptions,
-} from './sessionEvents'
+} from './heldSocket'
+import type { PwCodeSocketOptions } from './sessionEvents'
 
 type Listing = Schemas['AgentSessionsResponse']
 

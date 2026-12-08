@@ -36,9 +36,13 @@ export {
   patchSessionNames,
   pullRequestsRefreshMs,
   type PwCodePasteUpload,
-  SESSIONS_REFRESH_MS,
   useLastReadAt,
 } from './sessionsApi'
+export {
+  createPwCodeSessions,
+  type PwCodeSessions,
+  SESSIONS_REFRESH_MS,
+} from './sessionsListing'
 export {
   type PwCodeLastModel,
   type PwCodeStartControls,

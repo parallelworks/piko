@@ -3,9 +3,9 @@ import type { Client } from 'openapi-fetch'
 import { useMemo } from 'react'
 import { accountApi, type PwCodeAccountOptions } from './accountApi'
 import type {
+  CoversPwCodeRoutes,
   PwCodeApiError,
   PwCodeClient,
-  PwCodePaths,
   Schemas,
 } from './apiClient'
 import { claudeApi } from './claudeApi'
@@ -19,18 +19,20 @@ import {
   sessionEvents,
 } from './sessionEvents'
 import { type PwCodeSessionOptions, sessionsApi } from './sessionsApi'
-import { sessionsFeed } from './sessionsFeed'
+import {
+  createPwCodeSessions,
+  type PwCodeSessions,
+  whenListed,
+} from './sessionsListing'
 import { settingsApi } from './settingsApi'
 
 export type PwCodeApiOptions = PwCodeSocketOptions &
   PwCodeAccountOptions &
-  PwCodeSessionOptions
-
-/** Refuses a client whose API types lack a route this package calls, or type
- *  one differently, naming the routes it lacks. */
-type CoversPwCodeRoutes<P> = [P] extends [PwCodePaths]
-  ? unknown
-  : { missingPwCodeRoutes: Exclude<keyof PwCodePaths, keyof P> }
+  PwCodeSessionOptions & {
+    /** The listing `createPwCodeSessions` built over the same client, for the
+     *  API to read instead of building its own. */
+    sessions?: PwCodeSessions | undefined
+  }
 
 /** The calls and data hooks of pw code sessions over the host's API client,
  *  which carries its base URL and signs its requests. Create it once per
@@ -43,8 +45,9 @@ export function createPwCodeApi<P extends {}>(
   const routes = client as unknown as PwCodeClient
   const useQuery = createQuery(routes)
   const { useSessionEvents, useFedMachines, listed } = sessionEvents(options)
-  const feed = sessionsFeed(options, listing => listed(listing.machines ?? []))
-  const sessions = sessionsApi(routes, options, listed, feed)
+  const listing = options.sessions ?? createPwCodeSessions(routes, options)
+  whenListed(listing, listed)
+  const sessions = sessionsApi(routes, options, listing)
 
   /** The AI chat a new session is to carry on, for `chatHandoffStart`;
    *  undefined without one. */
