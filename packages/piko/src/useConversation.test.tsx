@@ -910,4 +910,37 @@ describe('usePwCodeConversation drawing the reply apart', () => {
     ])
     expect(said(open)).toBe('Hello')
   })
+
+  it('leaves the page as it was between turns for each frame of a subagent’s reply', async () => {
+    const host = hostApi()
+    const counted = { renders: 0 }
+    const open = await opened(
+      openSession(host, {
+        replyApart: true,
+        onRender: () => {
+          counted.renders += 1
+        },
+      })
+    )
+    const reads = () =>
+      host.calls.filter(c => c.method === 'GET' && c.path === subagents).length
+    await waitFor(() => expect(reads()).toBe(1))
+    const childFrame = (seq: number, content: string) => ({
+      seq,
+      type: 'chunk',
+      content,
+      id: 'task-1',
+      turnId: 'c1',
+    })
+    // Its first frame says a turn started on it, so the list of them is read again.
+    frames(childFrame(1, 'Reading'))
+    await waitFor(() => expect(reads()).toBe(2))
+    const drawn = counted.renders
+
+    frames(childFrame(2, ' the'), childFrame(3, ' routes'))
+
+    expect(counted.renders).toBe(drawn)
+    expect(conversation(open).cursor()).toBe(3)
+    expect(conversation(open).mainState).toBe('idle')
+  })
 })

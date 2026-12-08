@@ -600,6 +600,96 @@ describe('usePwCodeSubagent', () => {
     expect(view(open).activity).toBeNull()
   })
 
+  describe('drawing its reply apart', () => {
+    const said = (open: Open) =>
+      view(open)
+        .streamingStore.getSnapshot()
+        ?.parts?.map(p => (p.kind === 'text' ? p.text : ''))
+        .join('')
+    const chunk = (seq: number, content: string) => ({
+      seq,
+      type: 'chunk',
+      content,
+      id: 'task-1',
+      turnId: 'c1',
+    })
+    const replying = async (replyApart: boolean) => {
+      const counted = { renders: 0 }
+      const open = await opened(
+        openSubagent(hostApi(), undefined, {
+          replyApart,
+          onRender: () => {
+            counted.renders += 1
+          },
+        })
+      )
+      await waitFor(() => expect(view(open).composer.disabled).toBe(false))
+      frames(
+        { seq: 6, type: 'prompt_read', id: 'task-1', turnId: 'c1' },
+        chunk(7, 'Reading')
+      )
+      return { open, counted }
+    }
+
+    it('hands each frame of what its reply says to its store, drawing neither it nor the main conversation', async () => {
+      const { open, counted } = await replying(true)
+      expect(said(open)).toBe('Reading')
+      expect(view(open).turn.running).toBe(true)
+      const notified = vi.fn()
+      view(open).streamingStore.subscribe(notified)
+      const drawn = counted.renders
+
+      frames(chunk(8, ' the'))
+      frames(chunk(9, ' routes'))
+
+      expect(counted.renders).toBe(drawn)
+      expect(notified).toHaveBeenCalledTimes(2)
+      expect(said(open)).toBe('Reading the routes')
+    })
+
+    it('places the whole reply in its transcript once as its turn ends, and tells the store’s row it ended', async () => {
+      const { open, counted } = await replying(true)
+      frames(chunk(8, ' the'), chunk(9, ' routes'))
+      const drawn = counted.renders
+      const store = view(open).streamingStore
+      const seen: unknown[] = []
+      store.subscribe(() => seen.push(store.getSnapshot()))
+
+      frames({
+        seq: 10,
+        type: 'done',
+        content: 'Reading the routes',
+        iters: 1,
+        id: 'task-1',
+        turnId: 'c1',
+      })
+
+      expect(counted.renders).toBeGreaterThan(drawn)
+      expect(view(open).turn.running).toBe(false)
+      expect(seen).toEqual([null])
+      const replies = view(open).messages.filter(m =>
+        m.parts?.some(p => p.kind === 'text' && p.text.includes('Reading'))
+      )
+      expect(replies).toHaveLength(1)
+      expect(replies[0]?.parts).toContainEqual(
+        expect.objectContaining({ kind: 'text', text: 'Reading the routes' })
+      )
+    })
+
+    it('draws itself for every frame without it, and keeps the store current too', async () => {
+      const { open, counted } = await replying(false)
+      const drawn = counted.renders
+
+      frames(chunk(8, ' the'))
+
+      expect(counted.renders).toBeGreaterThan(drawn)
+      expect(view(open).streaming?.parts).toMatchObject([
+        { kind: 'text', text: 'Reading the' },
+      ])
+      expect(said(open)).toBe('Reading the')
+    })
+  })
+
   it('locks its composer with the session’s when nothing can reach the session', async () => {
     const host = hostApi()
     host.state.machine = machine({ status: 'unreachable' })

@@ -290,7 +290,13 @@ export function openSession(
 /** The session's view with subagent task-1's conversation shown in place of the main one. */
 export function openSubagent(
   host: ReturnType<typeof hostApi>,
-  listed?: PwCodeSwitcherAgent
+  listed?: PwCodeSwitcherAgent,
+  options: {
+    /** Counts each render of the session's view and the subagent's together. */
+    onRender?: () => void
+    /** Draws the reply apart in both conversations, as the session page does. */
+    replyApart?: boolean
+  } = {}
 ) {
   FakeSocket.all = []
   const callbacks = hostCallbacks()
@@ -299,7 +305,14 @@ export function openSubagent(
   const numbering = { current: 0 }
   const hook = renderHook(
     () => {
-      const main = useHostSession(api, callbacks, undefined, numbering)
+      options.onRender?.()
+      const main = useHostSession(
+        api,
+        callbacks,
+        undefined,
+        numbering,
+        options.replyApart
+      )
       const read = api.useSubagentDetail('m1', 's1', 'task-1')
       const subagentImages = useComposerImages<TestImage>({
         api,
@@ -327,6 +340,7 @@ export function openSubagent(
         modelNames: main.conversation.liveState?.modelNames,
         images: subagentImages,
         onSent: callbacks.onSent,
+        replyApart: options.replyApart,
       })
       return { ...main, subagent, subagentImages }
     },

@@ -96,10 +96,11 @@ showing a toast, wording an error. Types are exported beside each.
   resolved it to other text, so it comes back as typed. Its `streamingStore`
   holds the reply being written as of the last frame, for
   `@parallelworks/ui`'s `SessionView` (from 0.160.0). With `replyApart`, a
-  frame that only adds to what the reply says reaches the store alone, and
-  `transcript` changes only with the rest of the turn: a call, an approval, a
-  note placed, its end. A host that draws the reply from the store then draws
-  nothing else for each of those frames.
+  frame that only adds to what the reply says reaches the store alone, a
+  frame that changes nothing drawn, such as a subagent's in the main
+  conversation, changes nothing, and `transcript` changes only with the rest
+  of the turn: a call, an approval, a note placed, its end. A host that draws
+  the reply from the store then draws nothing else for each of those frames.
 - `approvalToPart` and `approvalAnswerBody`, between a session's approval
   requests and the answer it accepts.
 - Where a session's images load from: by ref (`sessionImageUrl`,
@@ -215,7 +216,9 @@ showing a toast, wording an error. Types are exported beside each.
   that model's name (`modelLabel`, from the `modelNames` option, the session
   state's). Its `images` option, which `useComposerImages` returns for the
   subagent's own composer, sends images with what is typed, as the main
-  composer's does. Beside it, the switcher that lists them
+  composer's does. Its `streamingStore` and `replyApart` option draw its
+  reply apart, as `usePwCodeTranscript`'s do. Beside it, the switcher that
+  lists them
   (`usePwCodeAgentSwitcher`, `switcherAgent`, `usePwCodeAgentLine`,
   `useAgentTypeLabel`), taking one that is not running off the list, which
   shows the main conversation again when it was the one in view and the

@@ -60,6 +60,7 @@ export function usePwCodeSubagent({
   modelNames,
   images,
   onSent,
+  replyApart,
 }: {
   api: PwCodeApi
   machine: string
@@ -91,6 +92,10 @@ export function usePwCodeSubagent({
   images?: PwCodeMessageImages | undefined
   /** The subagent took a message, so the session's list of them reads differently. */
   onSent: () => void
+  /** As `usePwCodeTranscript` takes it: frames that only add to what its
+   *  reply says reach `streamingStore` alone, and `streaming` and `all` keep
+   *  the reply as the last frame that changed more. */
+  replyApart?: boolean | undefined
 }) {
   const t = usePwCodeTranslations('agents')
   const typeLabel = useAgentTypeLabel()
@@ -168,6 +173,7 @@ export function usePwCodeSubagent({
   )
   const {
     transcript,
+    streamingStore,
     sending,
     onEvent,
     sendMessage: sendToTranscript,
@@ -187,6 +193,7 @@ export function usePwCodeSubagent({
     onEffect: runEffect,
     words,
     imageUrl,
+    replyApart,
   })
   useEffect(() => subscribe(onEvent), [subscribe, onEvent])
 
@@ -317,6 +324,8 @@ export function usePwCodeSubagent({
     modelLabel: modelLabel(model, modelNames?.[model]),
     transcript,
     ...messages,
+    /** The reply being written as of the last frame, for `SessionView`'s `streamingStore`. */
+    streamingStore,
     sending,
     running,
     approvals,

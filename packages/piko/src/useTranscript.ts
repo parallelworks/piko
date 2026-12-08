@@ -287,15 +287,14 @@ export function canTakeBack(
 }
 
 /** Whether `next` differs from `shown` only in what the reply being written
- *  says, its text and its thinking: the rest of a turn, such as a call, an
- *  approval or a note placed, still differs. */
+ *  says, its text and its thinking, or in nothing drawn at all, as with a
+ *  frame for another agent: the rest of a turn, such as a call, an approval
+ *  or a note placed, still differs. */
 function onlyReplyText(
   shown: TranscriptState | null,
   next: TranscriptState
 ): boolean {
-  const before = shown?.streaming
-  const after = next.streaming
-  if (!shown || !before || !after) {
+  if (!shown) {
     return false
   }
   const fields = new Set([...Object.keys(shown), ...Object.keys(next)])
@@ -303,6 +302,14 @@ function onlyReplyText(
     if (key !== 'streaming' && key !== 'cursor' && shown[key] !== next[key]) {
       return false
     }
+  }
+  const before = shown.streaming
+  const after = next.streaming
+  if (before === after) {
+    return true
+  }
+  if (!before || !after) {
+    return false
   }
   const messageFields = new Set([...Object.keys(before), ...Object.keys(after)])
   for (const key of messageFields as Set<keyof ChatMessage>) {
@@ -398,9 +405,10 @@ export function usePwCodeTranscript({
   words?: TranscriptWords
   imageUrl?: ImageUrl
   /** Frames that only add to what the reply being written says reach
-   *  `streamingStore` alone, leaving `transcript` as it was: a host that draws the
-   *  reply from `streamingStore` re-renders only that for each of them. Without
-   *  it, `transcript` takes every frame too. */
+   *  `streamingStore` alone, leaving `transcript` as it was, as do frames that
+   *  change nothing drawn, such as a subagent's in the main conversation: a
+   *  host that draws the reply from `streamingStore` re-renders only that for
+   *  each of them. Without it, `transcript` takes every frame too. */
   replyApart?: boolean | undefined
 }): {
   /** Without `replyApart`, its `streaming` is the reply as `streamingStore`
