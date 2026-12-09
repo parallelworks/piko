@@ -11,6 +11,8 @@ type RoutedAction = Exclude<SlashAction, { kind: 'message' | 'archive' }>
 
 export type CommandOutcome =
   | { kind: 'output'; text: string }
+  /** The machine filed the answer in the transcript, which draws it. */
+  | { kind: 'filed' }
   | { kind: 'compacted' }
   | { kind: 'cleared'; newId: string }
   | { kind: 'send'; text: string }
@@ -75,7 +77,7 @@ function planOutcome(
     case 'answer':
       return { kind: 'output', text: plan.output ?? '' }
     case 'show':
-      return { kind: 'output', text: plan.planBody ?? '' }
+      return { kind: 'filed' }
     case 'turn':
       return { kind: 'send', text: args }
     case 'open':
@@ -90,29 +92,21 @@ function newRequestId(): string {
   return `${Date.now()}-${Math.random()}`
 }
 
-/** The daemon files the command into the transcript itself: /compact with its
- *  summary, /goal with its answer. */
-function filedByMachine(
-  outcome: CommandOutcome,
-  kind: SlashAction['kind']
-): boolean {
-  return (
-    outcome.kind === 'compacted' ||
-    (outcome.kind === 'output' && kind === 'goal')
-  )
+/** The machine files the command into the transcript itself, /compact with its summary. */
+function filedByMachine(outcome: CommandOutcome): boolean {
+  return outcome.kind === 'compacted' || outcome.kind === 'filed'
 }
 
 function settle(
   outcome: CommandOutcome,
   command: string,
-  kind: SlashAction['kind'],
   deps: SlashDeps
 ): string | null {
   switch (outcome.kind) {
     case 'send':
       return outcome.text
     case 'output':
-      if (outcome.text && !filedByMachine(outcome, kind)) {
+      if (outcome.text) {
         deps.onOutput(command, outcome.text)
       }
       return null
@@ -189,10 +183,8 @@ export function commandsApi(client: PwCodeClient) {
           : { kind: 'output', text: data.output }
       }
       case 'goal': {
-        const { data, error } = await runGoal(machine, id, action.args)
-        return error
-          ? { kind: 'refused', error }
-          : { kind: 'output', text: data.output }
+        const { error } = await runGoal(machine, id, action.args)
+        return error ? { kind: 'refused', error } : { kind: 'filed' }
       }
       case 'plan': {
         const { data, error } = await client.POST(
@@ -270,9 +262,9 @@ export function commandsApi(client: PwCodeClient) {
         requestId
       )
     } finally {
-      end?.(filedByMachine(outcome, action.kind))
+      end?.(filedByMachine(outcome))
     }
-    return settle(outcome, typed, action.kind, deps)
+    return settle(outcome, typed, deps)
   }
 
   /** The session's palette, loaded the first time the composer reads as a

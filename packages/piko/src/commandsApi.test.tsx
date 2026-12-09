@@ -39,10 +39,7 @@ describe('runSlashAction /plan', () => {
       api.runSlashAction('m1', 's1', { kind: 'plan', args }, p => `at ${p}`)
 
     reply({ body: { action: 'show', planBody: '1. do it' } })
-    await expect(plan('')).resolves.toEqual({
-      kind: 'output',
-      text: '1. do it',
-    })
+    await expect(plan('')).resolves.toEqual({ kind: 'filed' })
 
     reply({ body: { action: 'turn' } })
     await expect(plan('add a cache')).resolves.toEqual({
@@ -186,6 +183,23 @@ describe('resolveTyped', () => {
       path: '/api/code/machines/m1/sessions/s1/goal',
       body: { args: 'tests pass' },
     })
+  })
+
+  it("prints /plan's answers but not the plan it shows, which the daemon files", async () => {
+    const { api } = answering(
+      { body: { action: 'show', planBody: '# Retry uploads' } },
+      { body: { action: 'answer', output: 'No plan written yet.' } }
+    )
+    const ended: boolean[] = []
+    const d = {
+      ...deps(),
+      onRunning: vi.fn(() => (filed: boolean) => void ended.push(filed)),
+    }
+    await expect(api.resolveTyped('/plan', d)).resolves.toBeNull()
+    await expect(api.resolveTyped('/plan', d)).resolves.toBeNull()
+    expect(ended).toEqual([true, false])
+    expect(d.onOutput).toHaveBeenCalledTimes(1)
+    expect(d.onOutput).toHaveBeenCalledWith('/plan', 'No plan written yet.')
   })
 
   it('reports a refusal, and sends what /plan hands back as a turn', async () => {
