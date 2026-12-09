@@ -20,6 +20,7 @@ import {
 import type { PwCodeTranslator } from './messages'
 import { runsClaude } from './models'
 import { isActiveSession, type PwCodeSession } from './session'
+import { RC_SETUP, setupGuideShown } from './setupGuide'
 import type { PwCodeStartLocation, PwCodeStartMachine } from './startSession'
 import { approvalToPart, type TranscriptWords } from './transcript'
 import type { PwCodeApprovalRequest } from './types'
@@ -84,11 +85,17 @@ export interface PwCodeStartScreen {
    *  empty one would read as having no sessions: why, or undefined for the
    *  host's own line. */
   failed: { message: string | undefined } | null
-  /** Otherwise no machine lets a session start here, and the host says so.
-   *  A machine not answering keeps it: such a machine reports starting off,
-   *  so the menu says why rather than sending the reader to that setting. */
+  /** Otherwise no machine lets a session start here and no sandbox is
+   *  offered. A machine not answering keeps it: such a machine reports
+   *  starting off, so the menu says why rather than sending the reader to
+   *  that setting. */
   showComposer: boolean
-  /** Nothing is listed, so the host explains how sessions appear (`howSessionsAppear`). */
+  /** The host shows `machineSetupGuide` under the composer while no computer
+   *  of the reader's lets a session start from here, until they hide it,
+   *  which `hideable` offers. With no composer it can't be hidden. */
+  setup: { hideable: boolean } | null
+  /** Nothing is listed, so the host explains how sessions appear
+   *  (`howSessionsAppear`); the setup guide says it instead while shown. */
   explainEmpty: boolean
   /** Answers a listed session's question, then reads the listing again;
    *  resolves to the refusal in `describeError`'s words, or null. */
@@ -104,10 +111,16 @@ export function useStartScreen(
   {
     location,
     describeError,
+    sandboxOffered = false,
+    setupHidden = false,
   }: {
     location: { startable: readonly unknown[]; down: readonly unknown[] }
     /** Words a refusal or failure for the reader. */
     describeError: (error: unknown) => string
+    /** A sandbox can be started, so the composer has somewhere to start one. */
+    sandboxOffered?: boolean | undefined
+    /** The reader hid the setup guide (`setupGuideHiddenPreference`). */
+    setupHidden?: boolean | undefined
   }
 ): PwCodeStartScreen {
   const { data, error, mutate } = api.useSessions()
@@ -128,15 +141,26 @@ export function useStartScreen(
     [api, describeError, mutate]
   )
   const loading = data === undefined
+  const showComposer =
+    loading ||
+    location.startable.length > 0 ||
+    location.down.length > 0 ||
+    sandboxOffered
+  const setup =
+    !loading &&
+    setupGuideShown(data.machines ?? []) &&
+    (!setupHidden || !showComposer)
+      ? { hideable: showComposer }
+      : null
   return {
     loading,
     failed:
       error && !data
         ? { message: loadErrorMessage(error, describeError) }
         : null,
-    showComposer:
-      loading || location.startable.length > 0 || location.down.length > 0,
-    explainEmpty: !loading && (data.sessions ?? []).length === 0,
+    showComposer,
+    setup,
+    explainEmpty: !loading && !setup && (data.sessions ?? []).length === 0,
     answer,
   }
 }
@@ -216,10 +240,13 @@ export interface PwCodeMachineChoice {
 
 /** The machines a session can start on, then the ones not answering, each
  *  saying why, so a missing machine can be traced. With both, the ones not
- *  answering go under `downLabel`; with one kind only, it stands alone. */
+ *  answering go under `downLabel`; with one kind only, it stands alone.
+ *  `closed` are the computers that answer but don't let a session start
+ *  from here, each saying how to let it. */
 export interface PwCodeMachineMenu {
   startable: PwCodeMachineChoice[]
   down: PwCodeMachineChoice[]
+  closed: PwCodeMachineChoice[]
   downLabel: string | undefined
   /** Picks a machine; the one picked already stays as it is. */
   pick: (id: string) => void
@@ -230,7 +257,7 @@ export function machineMenu<M extends PwCodeStartMachine>(
     PwCodeStartLocation<M>,
     'startable' | 'down' | 'machine' | 'pickMachine'
   > &
-    Partial<Pick<PwCodeStartLocation<M>, 'pending'>>,
+    Partial<Pick<PwCodeStartLocation<M>, 'pending' | 'closed'>>,
   t: Translate
 ): PwCodeMachineMenu {
   const { pending } = location
@@ -258,6 +285,13 @@ export function machineMenu<M extends PwCodeStartMachine>(
   return {
     startable,
     down,
+    closed: (location.closed ?? []).map(m => ({
+      id: m.id,
+      label: m.name,
+      description: t('machine.startOffHint', { command: RC_SETUP }),
+      checked: false,
+      disabled: true,
+    })),
     downLabel:
       startable.length > 0 && down.length > 0
         ? t('start.notAnswering', { count: down.length })

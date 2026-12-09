@@ -37,7 +37,7 @@ var (
 	RemoteControlOff = define("remote_control_off", http.StatusForbidden, "Remote control off",
 		"The session's owner has not turned remote control on for it. Run /rc on the machine hosting it.")
 	RemoteStartOff = define("remote_start_off", http.StatusForbidden, "Remote session start off",
-		"Starting sessions remotely is off on this machine. Turn on Allow remote session start under /settings in pw code there.")
+		"Starting sessions remotely is off on this machine. Run /rc setup in pw code there to turn it on.")
 	HostOnly = define("host_only", http.StatusForbidden, "Only on the hosting machine",
 		"Changing remote control, reauthenticating and stopping the daemon are only available on the machine hosting the session.")
 	MachineManaged = define("machine_managed", http.StatusForbidden, "Set by the machine's administrator",

@@ -178,8 +178,9 @@ func TestRemoteTurnCeiling(t *testing.T) {
 		t.Errorf("remote turn must withhold a skill grant, got %+v", d)
 	}
 
-	// Bypass is clamped to accept-edits for a remote turn: an edit auto-approves
-	// but shell still prompts, where a local bypass turn would run it outright.
+	// Under an accept-edits ceiling, bypass is clamped for a remote turn: an edit
+	// auto-approves but shell still prompts, where a local bypass turn would run it outright.
+	e.SetRemoteCeiling(ModeAcceptEdits)
 	e.SetMode(ModeBypass)
 	if d := e.Decide("EditFile", json.RawMessage(`{"file_path":"x"}`)); !d.Allow || d.NeedsConfirm {
 		t.Errorf("remote bypass clamps to accept-edits: edits still auto-approve, got %+v", d)
@@ -202,8 +203,12 @@ func TestAutoReviewFollowsTheClampedMode(t *testing.T) {
 		t.Fatal("a local auto turn is reviewed automatically")
 	}
 	e.SetRemoteTurn(true)
+	if !e.AutoReview() {
+		t.Error("a remote turn under the default auto ceiling is reviewed automatically")
+	}
+	e.SetRemoteCeiling(ModeAcceptEdits)
 	if e.AutoReview() {
-		t.Error("a remote turn under the default accept-edits ceiling goes to a person")
+		t.Error("a remote turn under an accept-edits ceiling goes to a person")
 	}
 	e.SetRemoteCeiling(ModeBypass)
 	if !e.AutoReview() {
@@ -223,9 +228,11 @@ func TestAutoReviewFollowsTheClampedMode(t *testing.T) {
 		t.Error("a read-only child of an auto session is reviewed automatically")
 	}
 	readOnly.SetRemoteTurn(true)
+	session.SetRemoteCeiling(ModeAcceptEdits)
 	if readOnly.AutoReview() {
-		t.Error("a read-only child of a remote turn under the default accept-edits ceiling goes to a person")
+		t.Error("a read-only child of a remote turn under an accept-edits ceiling goes to a person")
 	}
+	session.SetRemoteCeiling(DefaultRemoteCeiling)
 	readOnly.SetRemoteTurn(false)
 	session.SetMode(ModeAcceptEdits)
 	if readOnly.AutoReview() {
@@ -298,8 +305,9 @@ func TestPlanModeKeepsTheReviewer(t *testing.T) {
 	remote := NewEngine(ModeAuto, nil)
 	remote.SetMode(ModePlan)
 	remote.SetRemoteTurn(true)
+	remote.SetRemoteCeiling(ModeAcceptEdits)
 	if remote.AutoReview() {
-		t.Error("a web turn under the default accept-edits ceiling is reviewed in plan mode")
+		t.Error("a web turn under an accept-edits ceiling is reviewed in plan mode")
 	}
 	remote.SetRemoteCeiling(ModeAuto)
 	if !remote.AutoReview() {
@@ -418,8 +426,12 @@ func TestRemoteCeilingIsConfigurable(t *testing.T) {
 	whoami := json.RawMessage(`{"command":"whoami"}`)
 	e := NewEngine(ModeBypass, nil)
 	e.SetRemoteTurn(true)
+	if !e.AutoReview() {
+		t.Fatal("the default ceiling clamps remote bypass to auto, where the reviewer answers")
+	}
+	e.SetRemoteCeiling(ModeAcceptEdits)
 	if d := e.Decide("Bash", whoami); !d.Allow || !d.NeedsConfirm {
-		t.Fatalf("default ceiling clamps remote bypass to accept-edits, got %+v", d)
+		t.Fatalf("an accept-edits ceiling clamps remote bypass so shell prompts, got %+v", d)
 	}
 	e.SetRemoteCeiling(ModeBypass)
 	if d := e.Decide("Bash", whoami); !d.Allow || d.NeedsConfirm {

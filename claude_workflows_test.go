@@ -17,6 +17,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/testwait"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -486,6 +487,8 @@ func TestWorkflowOneShotRetainsRemoteOriginAfterLocalTurn(t *testing.T) {
 				}
 			})
 			clock := workflowClock(ls)
+			// Under an accept-edits ceiling the scheduled remote command waits for a person, which this test reads.
+			noSaveErr(t, settings.SaveCodeRemoteMaxPermissionMode(permissions.ModeAcceptEdits.String()))
 			ls.agent.engine.SetMode(permissions.ModeAcceptEdits)
 			ls.agent.SetRemoteControl(true)
 			status, body := remoteRequest(t, rig, http.MethodPost, "/v1/sessions/"+ls.id+"/messages", serverapi.MessageRequest{Text: "Schedule one remote task"})

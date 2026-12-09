@@ -71,6 +71,12 @@ export const showHiddenPreference: PwCodePreference<boolean> = {
   fallback: false,
 }
 
+/** The reader hid the start page's guide to using their own computer. */
+export const setupGuideHiddenPreference: PwCodePreference<boolean> = {
+  key: 'agents:setupGuideHidden',
+  fallback: false,
+}
+
 const NO_GROUPS: SessionGroup[] = []
 
 /** The reader's session groups, kept per user: a copy kept on a shared

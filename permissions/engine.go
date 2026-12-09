@@ -60,7 +60,7 @@ type ruleSet struct {
 }
 
 // DefaultRemoteCeiling caps remote permission modes, not the OS privileges of approved tools.
-const DefaultRemoteCeiling = ModeAcceptEdits
+const DefaultRemoteCeiling = ModeAuto
 
 // Engine decides whether a tool call is permitted under the current mode.
 // mode and rules are atomic: written from the TUI goroutine, read during tool

@@ -225,12 +225,36 @@ describe('machineMenu', () => {
 
   function menu(machines: Machine[], picked: Machine | undefined = undefined) {
     const pickMachine = vi.fn()
-    const { startable, down } = startMachines(machines)
+    const { startable, down, closed } = startMachines(machines)
     return {
       pickMachine,
-      ...machineMenu({ startable, down, machine: picked, pickMachine }, t),
+      ...machineMenu(
+        { startable, down, closed, machine: picked, pickMachine },
+        t
+      ),
     }
   }
+
+  it('lists a computer that answers but lets no session start here, saying how to let it', () => {
+    const shut = machine({ id: 'shut', name: 'shut', remoteStart: false })
+    const shutCluster = machine({
+      id: 'shut-cluster',
+      name: 'shut-cluster',
+      kind: 'cloud',
+      remoteStart: false,
+    })
+    const { startable, closed } = menu([laptop, shut, shutCluster])
+    expect(startable.map(m => m.id)).toEqual(['laptop'])
+    expect(closed).toEqual([
+      {
+        id: 'shut',
+        label: 'shut',
+        description: 'machine.startOffHint:/rc setup',
+        checked: false,
+        disabled: true,
+      },
+    ])
+  })
 
   it('offers each machine a session can start on, saying which kind it is', () => {
     const { startable, down, downLabel } = menu([cluster, laptop], laptop)
@@ -567,17 +591,77 @@ describe('useStartScreen', () => {
       loading: true,
       failed: null,
       showComposer: true,
+      setup: null,
       explainEmpty: false,
     })
   })
 
-  it('explains how sessions appear once the listing comes back empty', async () => {
-    const { result } = screenOver(() => ({
-      body: { machines: [], sessions: [] },
-    }))
+  const workspace = machine({
+    id: 'workspace',
+    name: 'workspace',
+    kind: 'workspace',
+  })
+
+  function screenWith(
+    machines: Machine[],
+    options: {
+      location?: { startable: unknown[]; down: unknown[] }
+      setupHidden?: boolean
+      sandboxOffered?: boolean
+    } = {}
+  ) {
+    const fake = fakeApi(() => ({ body: { machines, sessions: [] } }))
+    const api = createPwCodeApi(fake.client)
+    return renderHook(
+      () =>
+        useStartScreen(api, {
+          location: options.location ?? { startable: [workspace], down: [] },
+          describeError,
+          setupHidden: options.setupHidden,
+          sandboxOffered: options.sandboxOffered,
+        }),
+      { wrapper }
+    )
+  }
+
+  it('guides the setup under the composer while no computer lets a session start here', async () => {
+    const { result } = screenWith([
+      workspace,
+      machine({ id: 'm2', remoteStart: false }),
+    ])
     await waitFor(() => expect(result.current.loading).toBe(false))
-    expect(result.current.explainEmpty).toBe(true)
-    expect(result.current.failed).toBeNull()
+    expect(result.current).toMatchObject({
+      showComposer: true,
+      setup: { hideable: true },
+      explainEmpty: false,
+      failed: null,
+    })
+  })
+
+  it('explains how sessions appear instead once a computer lets one start, or the guide is hidden', async () => {
+    const ready = screenWith([workspace, machine()])
+    await waitFor(() => expect(ready.result.current.loading).toBe(false))
+    expect(ready.result.current.setup).toBeNull()
+    expect(ready.result.current.explainEmpty).toBe(true)
+
+    const hidden = screenWith([workspace], { setupHidden: true })
+    await waitFor(() => expect(hidden.result.current.loading).toBe(false))
+    expect(hidden.result.current.setup).toBeNull()
+    expect(hidden.result.current.explainEmpty).toBe(true)
+  })
+
+  it('keeps the guide, which cannot be hidden, while there is no composer', async () => {
+    const { result } = screenWith([], { location: none, setupHidden: true })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.showComposer).toBe(false)
+    expect(result.current.setup).toEqual({ hideable: false })
+  })
+
+  it('offers the composer while a sandbox can be started, though no machine can', async () => {
+    const { result } = screenWith([], { location: none, sandboxOffered: true })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.showComposer).toBe(true)
+    expect(result.current.setup).toEqual({ hideable: true })
   })
 
   it('leaves the composer out only when no machine can start or is down', async () => {

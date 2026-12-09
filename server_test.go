@@ -543,7 +543,7 @@ func TestCreateSessionRemoteCeiling(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a remote caller that never asked for bypass must not be refused: %v", err)
 	}
-	if got := inherited.agent.PermissionModeString(); got != "accept-edits" {
+	if got := inherited.agent.PermissionModeString(); got != permissions.DefaultRemoteCeiling.String() {
 		t.Fatalf("settings-supplied bypass must clamp to the remote ceiling, got %q", got)
 	}
 

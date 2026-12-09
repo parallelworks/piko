@@ -672,6 +672,7 @@ func (r *ClientRunner) RemoteControlStatus() tui.RemoteControlStatus {
 		NewSessions: state.RemotePolicy.NewSessions,
 		RemoteStart: state.RemotePolicy.Start,
 		Ceiling:     state.RemotePolicy.MaxPermissionMode,
+		Managed:     state.RemotePolicy.Managed,
 		Tunnel:      state.RemoteTunnel,
 	}
 }
@@ -738,9 +739,12 @@ func (r *ClientRunner) CycleRemoteCeiling() string {
 	if !ok {
 		mode = permissions.DefaultRemoteCeiling
 	}
-	next := r.nextMode(mode, true).String()
-	r.patchRemotePolicy(serverapi.RemotePolicyPatch{MaxPermissionMode: &next})
+	r.SetRemoteCeiling(r.nextMode(mode, true).String())
 	return r.RemoteControlStatus().Ceiling
+}
+
+func (r *ClientRunner) SetRemoteCeiling(mode string) {
+	r.patchRemotePolicy(serverapi.RemotePolicyPatch{MaxPermissionMode: &mode})
 }
 
 func (r *ClientRunner) CyclePermissionMode(ctx context.Context) string {

@@ -118,10 +118,9 @@
     "howRemoteAfter": "を実行すると、数秒でここに表示されます。",
     "howNewBefore": "最初のターンから開いている新しいセッションを始めるには",
     "howAllBefore": "あるマシンの新しいセッションをすべて開くには、そこで",
-    "howAllAfter": "を実行して Remote control for new sessions をオンにします。",
+    "howAllAfter": "を実行し、新しいセッションについて聞かれたら「Yes」と答えます。",
     "linkResolving": "セッション {id} を探しています…",
     "linkMissing": "セッション {id} のリモートコントロールはオフです。そのセッションで /rc を実行すると、ここに表示されます。",
-    "startHereNone": "リモートでのセッション開始を許可しているマシンはまだありません。使用しているマシンの pw code で /settings を実行し、Allow remote session start をオンにすると、ここに表示されます。",
     "handoffCard": "チャット「{title}」から開始します",
     "handoffUntitled": "無題",
     "handoffLoading": "チャットを読み込んでいます…",
@@ -145,6 +144,19 @@
     "sandboxNoImages": "サンドボックスは画像付きでは起動できません。画像を削除してから起動してください。",
     "sandboxNoCommand": "{command} ではサンドボックスを起動できません。タスクを指定して起動してから、そのセッションで {command} を実行してください。",
     "sandboxClusterDown": "クラスターが応答しなかったため、namespace を一覧表示できません。"
+  },
+  "setup": {
+    "title": "自分のコンピューターで pw code を使う",
+    "progress": "{total} 件中 {done} 件完了",
+    "hide": "このガイドを非表示にする",
+    "connect": "コンピューターを接続する",
+    "connectHow": "そのコンピューターの pw code で {command} を実行します。数秒でここに表示されます。",
+    "connected": "{machine} は接続されています。",
+    "start": "Web からのセッション開始を許可する",
+    "startOff": "{machine} ではまだ許可されていません。そこで {command} を実行し、最初の質問に「Yes」と答えてください。",
+    "ceilingTitle": "Web からのセッションができること",
+    "ceilingMachine": "{machine} では {mode} まで。{hint} {command} で変更できます。",
+    "ceilingDefault": "{command} で別の設定を選ばない限り、{mode} まで。{hint}"
   },
   "status": {
     "idle": "アイドル",
@@ -183,7 +195,8 @@
     "withUpdate": "{kind} · pw の更新があります",
     "unsupportedComputerHint": "このコンピューターの pw は古いため、Web でセッションを使えません。そのコンピューターで pw upgrade を実行して更新してください。",
     "unsupportedComputerHintVersion": "このコンピューターの pw {version} は古いため、Web でセッションを使えません。そのコンピューターで pw upgrade を実行して更新してください。",
-    "withState": "{kind} · {state}"
+    "withState": "{kind} · {state}",
+    "startOffHint": "Web からセッションを開始するには、そこで {command} を実行します"
   },
   "detail": {
     "commandsLabel": "コマンド",

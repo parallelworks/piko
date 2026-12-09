@@ -257,6 +257,7 @@ func TestBashRemoteTurnValidatesAtTheCeiling(t *testing.T) {
 
 	tool.engine = permissions.NewEngine(permissions.ModeBypass, nil)
 	tool.engine.SetRemoteTurn(true)
+	tool.engine.SetRemoteCeiling(permissions.ModeAcceptEdits)
 	args, _ := json.Marshal(bashArgs{Command: "touch made", DangerouslyDisableSandbox: new(true)})
 	_, err := tool.Execute(t.Context(), args)
 	declined(t, err)
@@ -266,6 +267,7 @@ func TestBashRemoteTurnValidatesAtTheCeiling(t *testing.T) {
 
 	tool.engine = permissions.NewEngine(permissions.ModeAuto, nil)
 	tool.engine.SetRemoteTurn(true)
+	tool.engine.SetRemoteCeiling(permissions.ModeAcceptEdits)
 	args, _ = json.Marshal(bashArgs{Command: "sudo true"})
 	if out, err := tool.Execute(t.Context(), args); err != nil || !strings.Contains(out, "blocked") {
 		t.Fatalf("sudo on a remote turn under accept-edits = %q, %v; want it blocked", out, err)

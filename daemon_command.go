@@ -468,7 +468,7 @@ func newDaemonStatusCmd() *cobra.Command {
 			if status.RemoteStart {
 				fmt.Printf("Remote session start: on; remote permission ceiling %s\n", status.RemoteMaxPermissionMode)
 			} else {
-				fmt.Printf("Remote session start: off (turn on \"Allow remote session start\" under /settings in pw code); remote permission ceiling %s\n", status.RemoteMaxPermissionMode)
+				fmt.Printf("Remote session start: off (run /rc setup in pw code to turn it on); remote permission ceiling %s\n", status.RemoteMaxPermissionMode)
 			}
 			return nil
 		},

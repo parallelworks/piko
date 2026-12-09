@@ -295,6 +295,8 @@ type SettingsService interface {
 	SetRemoteStart(enabled bool)
 	// CycleRemoteCeiling advances the widest mode the web app may drive and returns its name.
 	CycleRemoteCeiling() string
+	// SetRemoteCeiling sets the widest mode the web app may drive, by its name.
+	SetRemoteCeiling(mode string)
 }
 
 // MCPService is the part of AgentRunner the /mcp browser drives.

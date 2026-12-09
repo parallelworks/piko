@@ -118,10 +118,9 @@
     "howRemoteAfter": "and it is listed here within a few seconds.",
     "howNewBefore": "Start a new session that is open from its first turn with",
     "howAllBefore": "To open every new session on a machine, run",
-    "howAllAfter": "there and turn on Remote control for new sessions.",
+    "howAllAfter": "there and answer Yes when it asks about new sessions.",
     "linkResolving": "Looking for session {id}…",
     "linkMissing": "Remote control is off for session {id}. Run /rc in it and it is listed here.",
-    "startHereNone": "No machine allows remote session start yet. In pw code on a machine you use, run /settings and turn on Allow remote session start, and it is listed here.",
     "handoffCard": "Starts with the chat “{title}”",
     "handoffUntitled": "Untitled",
     "handoffLoading": "Loading the chat…",
@@ -145,6 +144,19 @@
     "sandboxNoImages": "A sandbox can't start with images. Remove them to start it.",
     "sandboxNoCommand": "{command} can't start a sandbox. Start it with a task, then run {command} in its session.",
     "sandboxClusterDown": "The cluster didn't answer, so its namespaces can't be listed."
+  },
+  "setup": {
+    "title": "Use pw code on your own computer",
+    "progress": "{done} of {total} done",
+    "hide": "Hide this guide",
+    "connect": "Connect a computer",
+    "connectHow": "In pw code on the computer, run {command}. It shows up here within a few seconds.",
+    "connected": "{machine} is connected.",
+    "start": "Let the web start sessions there",
+    "startOff": "{machine} doesn't allow it yet. Run {command} there and answer Yes to its first question.",
+    "ceilingTitle": "What web sessions may do",
+    "ceilingMachine": "On {machine}, up to {mode}. {hint} {command} changes it.",
+    "ceilingDefault": "Up to {mode}, unless you choose otherwise in {command}. {hint}"
   },
   "status": {
     "idle": "idle",
@@ -183,7 +195,8 @@
     "withUpdate": "{kind} · pw update available",
     "unsupportedComputerHint": "pw on this computer is too old for sessions on the web. Run pw upgrade there to update it.",
     "unsupportedComputerHintVersion": "pw {version} on this computer is too old for sessions on the web. Run pw upgrade there to update it.",
-    "withState": "{kind} · {state}"
+    "withState": "{kind} · {state}",
+    "startOffHint": "Run {command} there to start sessions from the web"
   },
   "detail": {
     "commandsLabel": "Commands",

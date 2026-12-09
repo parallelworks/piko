@@ -25,8 +25,8 @@ describe('howSessionsAppear', () => {
       },
       {
         before: 'To open every new session on a machine, run',
-        command: '/settings',
-        after: 'there and turn on Remote control for new sessions.',
+        command: '/rc setup',
+        after: 'there and answer Yes when it asks about new sessions.',
       },
     ])
   })

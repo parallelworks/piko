@@ -898,7 +898,7 @@ func TestSpawnAsksBeforeRunningUnapprovedProjectDefinition(t *testing.T) {
 		{name: "a person approves", mode: permissions.ModeAcceptEdits, answer: &ConfirmResult{Allowed: true}, wantAsked: true, wantApproved: true},
 		{name: "a person declines", mode: permissions.ModeAcceptEdits, answer: &ConfirmResult{DenyMessage: "not that one"}, wantAsked: true},
 		{name: "bypass does not ask", mode: permissions.ModeBypass, wantApproved: true},
-		{name: "a remote bypass turn asks", mode: permissions.ModeBypass, remote: true, answer: &ConfirmResult{Allowed: true}, wantAsked: true, wantApproved: true},
+		{name: "a remote bypass turn under an accept-edits ceiling asks", mode: permissions.ModeBypass, remote: true, answer: &ConfirmResult{Allowed: true}, wantAsked: true, wantApproved: true},
 		{name: "a bypass session asks for a command the web sent", mode: permissions.ModeBypass, webCommand: true, answer: &ConfirmResult{Allowed: true}, wantAsked: true, wantApproved: true},
 		{name: "nobody to ask fails closed", mode: permissions.ModeAcceptEdits},
 	}
@@ -919,6 +919,8 @@ func TestSpawnAsksBeforeRunningUnapprovedProjectDefinition(t *testing.T) {
 			}
 			a := NewAgent(cfg)
 			a.engine.SetRemoteTurn(tc.remote)
+			// Under the default auto ceiling the reviewer would answer, which needs a platform client.
+			a.engine.SetRemoteCeiling(permissions.ModeAcceptEdits)
 			ctx := t.Context()
 			if tc.webCommand {
 				ctx = withSkillCommandOrigin(ctx, true)

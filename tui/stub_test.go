@@ -85,6 +85,7 @@ type stubAgent struct {
 	remoteControl    bool
 	remoteURL        string
 	remoteTunnel     *serverapi.RemoteTunnel
+	remoteManaged    bool
 	resumeErr        error      // returned by ResumeSession, e.g. a refused claim
 	resumeWorkspace  string     // where ResumeSession reports the session runs
 	canResumeErr     error      // returned by CanResumeSession, the cheap pre-check
@@ -366,11 +367,12 @@ func (s *stubAgent) PermissionModeString() string    { return s.mode }
 func (s *stubAgent) RemoteControl() bool             { return s.remoteControl }
 func (s *stubAgent) SetRemoteControl(v bool)         { s.remoteControl = v }
 func (s *stubAgent) RemoteControlStatus() RemoteControlStatus {
-	return RemoteControlStatus{Enabled: s.remoteControl, URL: s.remoteURL, Ceiling: "accept-edits", Tunnel: s.remoteTunnel}
+	return RemoteControlStatus{Enabled: s.remoteControl, URL: s.remoteURL, Ceiling: "accept-edits", Managed: s.remoteManaged, Tunnel: s.remoteTunnel}
 }
 func (s *stubAgent) SetRemoteControlNewSessions(bool) {}
 func (s *stubAgent) SetRemoteStart(bool)              {}
 func (s *stubAgent) CycleRemoteCeiling() string       { return "accept-edits" }
+func (s *stubAgent) SetRemoteCeiling(string)          {}
 func (s *stubAgent) CyclePermissionMode(context.Context) string {
 	m, _ := permissions.ParseMode(s.mode)
 	s.mode = m.Cycle(false).String()
@@ -751,3 +753,4 @@ func (s *stubSettings) CycleRemoteCeiling() string {
 	s.ceilingCycles++
 	return s.remote.Ceiling
 }
+func (s *stubSettings) SetRemoteCeiling(mode string) { s.remote.Ceiling = mode }

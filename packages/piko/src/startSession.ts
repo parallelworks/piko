@@ -9,6 +9,8 @@ import { type SlashAction, slashAction } from './command'
 import type { PwCodeApi } from './createPwCodeApi'
 import {
   canStartHere,
+  isComputer,
+  isConnected,
   isMachineDown,
   isStarting,
   isWorkspace,
@@ -41,10 +43,11 @@ export interface PwCodeStartMachine extends PwCodeMachine {
 /** The machines a session can start on, then those listed but not answering,
  *  each with the workspace first, then computers, then resources. A resource
  *  with no agent on it is one the reader has not touched, so it is not
- *  counted as down. */
+ *  counted as down. `closed` are the computers that answer but don't let a
+ *  session start from here, which the menu lists to say why. */
 export function startMachines<M extends PwCodeStartMachine>(
   machines: readonly M[]
-): { startable: M[]; down: M[] } {
+): { startable: M[]; down: M[]; closed: M[] } {
   const ordered = (list: M[]) => {
     const { computers, resources } = splitMachines(list)
     return [
@@ -57,6 +60,9 @@ export function startMachines<M extends PwCodeStartMachine>(
     startable: ordered(machines.filter(canStartHere)),
     down: ordered(
       machines.filter(m => m.status !== 'no_agent' && isMachineDown(m))
+    ),
+    closed: machines.filter(
+      m => isComputer(m) && isConnected(m) && !canStartHere(m)
     ),
   }
 }
@@ -84,6 +90,8 @@ export interface PwCodeStartLocation<M> {
   startable: M[]
   /** The machines listed but not answering, the workspace then computers first, so a missing one can be traced. */
   down: M[]
+  /** The computers that answer but don't let a session start from here. */
+  closed: M[]
   /** The machine picked, else the one picked last time, else the workspace or the only one a session can start on. */
   machine: M | undefined
   /** The workspace a start waits for while it starts, when it is the machine the start would be on. */
@@ -113,7 +121,10 @@ export function useStartLocation<M extends PwCodeStartMachine>(
     remember: (id: string) => void
   }
 ): PwCodeStartLocation<M> {
-  const { startable, down } = useMemo(() => startMachines(machines), [machines])
+  const { startable, down, closed } = useMemo(
+    () => startMachines(machines),
+    [machines]
+  )
   const [machineId, setMachineId] = useState('')
   const wanted = machineId || preference?.saved
   const chosen = startable.find(m => m.id === wanted)
@@ -156,6 +167,7 @@ export function useStartLocation<M extends PwCodeStartMachine>(
   return {
     startable,
     down,
+    closed,
     pending,
     machine,
     pickMachine: id => {

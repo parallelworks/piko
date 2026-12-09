@@ -1,4 +1,5 @@
 import type { PwCodeTranslator } from './messages'
+import { RC_SETUP } from './setupGuide'
 
 export interface HowSessionsAppearStep {
   before: string
@@ -23,7 +24,7 @@ export function howSessionsAppear(t: PwCodeTranslator<'agents'>): {
       { before: t('start.howNewBefore'), command: 'pw code --remote' },
       {
         before: t('start.howAllBefore'),
-        command: '/settings',
+        command: RC_SETUP,
         after: t('start.howAllAfter'),
       },
     ],

@@ -2094,9 +2094,14 @@ func TestClientRunnerRemotePolicyUsesDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy := state.RemotePolicy
-	if !policy.NewSessions || !policy.Start || policy.MaxPermissionMode != "auto" {
+	if !policy.NewSessions || !policy.Start || policy.MaxPermissionMode != "bypass-permissions" {
 		t.Fatalf("daemon policy was not updated: %+v", policy)
 	}
+	runner.SetRemoteCeiling("accept-edits")
+	if got := runner.RemoteControlStatus().Ceiling; got != "accept-edits" {
+		t.Fatalf("SetRemoteCeiling left the ceiling at %s", got)
+	}
+	policy = runner.snapshotState().RemotePolicy
 	// A different client machine's file must not replace the daemon's cached policy.
 	noSaveErr(t, settings.SaveCodeRemoteStart(false))
 	noSaveErr(t, settings.SaveCodeRemoteNewSessions(false))

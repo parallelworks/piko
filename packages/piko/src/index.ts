@@ -122,6 +122,7 @@ export {
   type PwCodePreference,
   type PwCodePreferenceState,
   sessionGroupsPreference,
+  setupGuideHiddenPreference,
   showHiddenPreference,
   startAccountPreference,
   startEffortPreference,
@@ -419,6 +420,15 @@ export {
   type HowSessionsAppearStep,
   howSessionsAppear,
 } from './howSessionsAppear'
+export {
+  DEFAULT_REMOTE_CEILING,
+  machineSetupGuide,
+  type PwCodeSetupGuide,
+  type PwCodeSetupStep,
+  type PwCodeTextWithCommand,
+  RC_SETUP,
+  setupGuideShown,
+} from './setupGuide'
 export {
   isActiveSession,
   isArchived,

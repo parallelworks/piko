@@ -4244,6 +4244,7 @@ func (a *Agent) RemoteControlStatus() permissions.RemoteControlStatus {
 		NewSessions: policy.newSessionsOn,
 		RemoteStart: policy.remoteStart,
 		Ceiling:     policy.ceiling.String(),
+		Managed:     policy.managed,
 		Tunnel:      a.remoteLink.snapshot(),
 	}
 }
@@ -4257,9 +4258,15 @@ func (a *Agent) SetRemoteStart(enabled bool) {
 }
 
 func (a *Agent) CycleRemoteCeiling() string {
-	next := remoteCeiling().Cycle(true).String()
-	a.persistRemotePolicy(func() error { return settings.SaveCodeRemoteMaxPermissionMode(next) })
+	a.SetRemoteCeiling(remoteCeiling().Cycle(true).String())
 	return remoteCeiling().String()
+}
+
+func (a *Agent) SetRemoteCeiling(mode string) {
+	if _, ok := permissions.ParseMode(mode); !ok {
+		return
+	}
+	a.persistRemotePolicy(func() error { return settings.SaveCodeRemoteMaxPermissionMode(mode) })
 }
 
 // persistRemotePolicy saves a remote control setting to the user's file, which a managed machine doesn't read.

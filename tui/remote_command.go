@@ -7,8 +7,8 @@ import (
 )
 
 // handleRemoteCommand is /remote-control (/rc): it opens this session to the
-// web app and says where to find it. The machine-wide switches live in
-// /settings.
+// web app and says where to find it. /rc setup walks through the machine-wide
+// switches, which /settings also lists.
 func (m FSModel) handleRemoteCommand(args string) (tea.Model, tea.Cmd) {
 	// /rc runs mid-turn, and a notice behind open streaming draws above the rest of the reply.
 	m.finalizeStreamingFor(m.cur())
@@ -18,8 +18,16 @@ func (m FSModel) handleRemoteCommand(args string) (tea.Model, tea.Cmd) {
 	case "off":
 		m.agent.SetRemoteControl(false)
 	case "status":
+	case "setup":
+		if m.agent.RemoteControlStatus().Managed {
+			m.addNotice(msgRemoteManaged, errorStyle)
+			m.rebuild()
+			return m, nil
+		}
+		m.openSurface(newRemoteSetupSurface(m.agent))
+		return m, nil
 	default:
-		m.addNotice("usage: /remote-control [on|off|status]", errorStyle)
+		m.addNotice("usage: /remote-control [on|off|status|setup]", errorStyle)
 		m.rebuild()
 		return m, nil
 	}

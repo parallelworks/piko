@@ -118,10 +118,9 @@
     "howRemoteAfter": "y aparecerá aquí en unos segundos.",
     "howNewBefore": "Inicia una sesión nueva que esté abierta desde el primer turno con",
     "howAllBefore": "Para abrir todas las sesiones nuevas de una máquina, ejecuta",
-    "howAllAfter": "allí y activa Remote control for new sessions.",
+    "howAllAfter": "allí y responde Yes cuando pregunte por las sesiones nuevas.",
     "linkResolving": "Buscando la sesión {id}…",
     "linkMissing": "El control remoto está desactivado para la sesión {id}. Ejecuta /rc en ella y aparecerá aquí.",
-    "startHereNone": "Ninguna máquina permite el inicio remoto de sesiones todavía. En pw code, en una máquina que uses, ejecuta /settings y activa Allow remote session start; aparecerá aquí.",
     "handoffCard": "Empieza con el chat «{title}»",
     "handoffUntitled": "Sin título",
     "handoffLoading": "Cargando el chat…",
@@ -145,6 +144,19 @@
     "sandboxNoImages": "Un sandbox no puede iniciarse con imágenes. Quítalas para iniciarlo.",
     "sandboxNoCommand": "{command} no puede iniciar un sandbox. Inícialo con una tarea y luego ejecuta {command} en su sesión.",
     "sandboxClusterDown": "El clúster no respondió, así que no se pueden listar sus namespaces."
+  },
+  "setup": {
+    "title": "Usa pw code en tu propio equipo",
+    "progress": "{done} de {total} hechos",
+    "hide": "Ocultar esta guía",
+    "connect": "Conecta un equipo",
+    "connectHow": "En pw code en el equipo, ejecuta {command}. Aparecerá aquí en unos segundos.",
+    "connected": "{machine} está conectado.",
+    "start": "Permite que la web inicie sesiones allí",
+    "startOff": "{machine} aún no lo permite. Ejecuta {command} allí y responde Yes a su primera pregunta.",
+    "ceilingTitle": "Lo que pueden hacer las sesiones desde la web",
+    "ceilingMachine": "En {machine}, hasta {mode}. {hint} {command} lo cambia.",
+    "ceilingDefault": "Hasta {mode}, salvo que elijas otra cosa en {command}. {hint}"
   },
   "status": {
     "idle": "inactiva",
@@ -183,7 +195,8 @@
     "withUpdate": "{kind} · actualización de pw disponible",
     "unsupportedComputerHint": "El pw de este equipo es demasiado antiguo para las sesiones en la web. Ejecuta pw upgrade en el equipo para actualizarlo.",
     "unsupportedComputerHintVersion": "pw {version} en este equipo es demasiado antiguo para las sesiones en la web. Ejecuta pw upgrade en el equipo para actualizarlo.",
-    "withState": "{kind} · {state}"
+    "withState": "{kind} · {state}",
+    "startOffHint": "Ejecuta {command} allí para iniciar sesiones desde la web"
   },
   "detail": {
     "commandsLabel": "Comandos",

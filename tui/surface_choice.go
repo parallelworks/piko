@@ -16,6 +16,7 @@ type choiceSurface struct {
 	prompt  string
 	options []choiceOption
 	cursor  int
+	hint    string // the key line; empty for choiceHint
 }
 
 type choiceOption struct {
@@ -59,7 +60,11 @@ func (c *choiceSurface) view(width, _ int) string {
 	}
 	b.WriteString(dimStyle.Render(wrapText(c.prompt, width)) + "\n\n")
 	b.WriteString(c.optionsView(width))
-	b.WriteString("\n" + dimStyle.Render(choiceHint))
+	hint := c.hint
+	if hint == "" {
+		hint = choiceHint
+	}
+	b.WriteString("\n" + dimStyle.Render(hint))
 	return b.String()
 }
 

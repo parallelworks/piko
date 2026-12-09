@@ -118,10 +118,9 @@
     "howRemoteAfter": "을(를) 실행하면 몇 초 안에 여기에 나타납니다.",
     "howNewBefore": "첫 턴부터 열려 있는 새 세션을 시작하려면",
     "howAllBefore": "한 머신의 모든 새 세션을 열려면 그곳에서",
-    "howAllAfter": "을(를) 실행하고 Remote control for new sessions를 켜세요.",
+    "howAllAfter": "을(를) 실행하고 새 세션에 대해 물으면 Yes로 답하세요.",
     "linkResolving": "세션 {id}을(를) 찾는 중…",
     "linkMissing": "세션 {id}의 원격 제어가 꺼져 있습니다. 해당 세션에서 /rc를 실행하면 여기에 표시됩니다.",
-    "startHereNone": "아직 원격 세션 시작을 허용하는 머신이 없습니다. 사용하는 머신의 pw code에서 /settings를 실행하고 Allow remote session start를 켜면 여기에 표시됩니다.",
     "handoffCard": "채팅 “{title}”으로 시작합니다",
     "handoffUntitled": "제목 없음",
     "handoffLoading": "채팅을 불러오는 중…",
@@ -145,6 +144,19 @@
     "sandboxNoImages": "샌드박스는 이미지와 함께 시작할 수 없습니다. 이미지를 제거한 뒤 시작하세요.",
     "sandboxNoCommand": "{command}로는 샌드박스를 시작할 수 없습니다. 작업으로 시작한 뒤 그 세션에서 {command}를 실행하세요.",
     "sandboxClusterDown": "클러스터가 응답하지 않아 네임스페이스를 나열할 수 없습니다."
+  },
+  "setup": {
+    "title": "내 컴퓨터에서 pw code 사용",
+    "progress": "{total}개 중 {done}개 완료",
+    "hide": "이 가이드 숨기기",
+    "connect": "컴퓨터 연결",
+    "connectHow": "그 컴퓨터의 pw code에서 {command}을(를) 실행하세요. 몇 초 안에 여기에 표시됩니다.",
+    "connected": "{machine}이(가) 연결되었습니다.",
+    "start": "웹에서 그곳의 세션 시작 허용",
+    "startOff": "{machine}에서는 아직 허용되지 않습니다. 그곳에서 {command}을(를) 실행하고 첫 번째 질문에 Yes로 답하세요.",
+    "ceilingTitle": "웹 세션이 할 수 있는 일",
+    "ceilingMachine": "{machine}에서는 최대 {mode}까지. {hint} {command}(으)로 변경할 수 있습니다.",
+    "ceilingDefault": "{command}에서 다르게 선택하지 않으면 최대 {mode}까지. {hint}"
   },
   "status": {
     "idle": "대기",
@@ -183,7 +195,8 @@
     "withUpdate": "{kind} · pw 업데이트 있음",
     "unsupportedComputerHint": "이 컴퓨터의 pw가 너무 오래되어 웹에서 세션을 사용할 수 없습니다. 해당 컴퓨터에서 pw upgrade를 실행하여 업데이트하세요.",
     "unsupportedComputerHintVersion": "이 컴퓨터의 pw {version}이(가) 너무 오래되어 웹에서 세션을 사용할 수 없습니다. 해당 컴퓨터에서 pw upgrade를 실행하여 업데이트하세요.",
-    "withState": "{kind} · {state}"
+    "withState": "{kind} · {state}",
+    "startOffHint": "웹에서 세션을 시작하려면 그곳에서 {command}을(를) 실행하세요"
   },
   "detail": {
     "commandsLabel": "명령",

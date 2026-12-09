@@ -118,10 +118,9 @@
     "howRemoteAfter": "，几秒钟内它就会列在这里。",
     "howNewBefore": "要启动一个从第一轮起就打开的新会话，运行",
     "howAllBefore": "要打开某台机器上的每个新会话，在那里运行",
-    "howAllAfter": "并开启 Remote control for new sessions。",
+    "howAllAfter": "，并在询问新会话时回答 Yes。",
     "linkResolving": "正在查找会话 {id}…",
     "linkMissing": "会话 {id} 的远程控制已关闭。在该会话中运行 /rc，它就会列在这里。",
-    "startHereNone": "目前还没有机器允许远程启动会话。在你使用的机器上的 pw code 中运行 /settings 并开启 Allow remote session start，它就会列在这里。",
     "handoffCard": "以聊天“{title}”开始",
     "handoffUntitled": "未命名",
     "handoffLoading": "正在加载聊天…",
@@ -145,6 +144,19 @@
     "sandboxNoImages": "沙箱无法带着图片启动。请先移除图片再启动。",
     "sandboxNoCommand": "{command} 无法启动沙箱。请先用一个任务启动沙箱，再在其会话中运行 {command}。",
     "sandboxClusterDown": "集群没有响应，因此无法列出其命名空间。"
+  },
+  "setup": {
+    "title": "在你自己的电脑上使用 pw code",
+    "progress": "已完成 {done}/{total}",
+    "hide": "隐藏此指南",
+    "connect": "连接一台电脑",
+    "connectHow": "在那台电脑上的 pw code 中运行 {command}。几秒内它就会显示在这里。",
+    "connected": "{machine} 已连接。",
+    "start": "允许从网页在那里启动会话",
+    "startOff": "{machine} 尚未允许。在那里运行 {command}，并对第一个问题回答 Yes。",
+    "ceilingTitle": "网页会话可以做什么",
+    "ceilingMachine": "在 {machine} 上，最多为 {mode}。{hint} {command} 可以更改。",
+    "ceilingDefault": "除非在 {command} 中另行选择，否则最多为 {mode}。{hint}"
   },
   "status": {
     "idle": "空闲",
@@ -183,7 +195,8 @@
     "withUpdate": "{kind} · pw 有可用更新",
     "unsupportedComputerHint": "此电脑上的 pw 版本过旧，无法在网页上使用会话。请在该电脑上运行 pw upgrade 进行更新。",
     "unsupportedComputerHintVersion": "此电脑上的 pw {version} 版本过旧，无法在网页上使用会话。请在该电脑上运行 pw upgrade 进行更新。",
-    "withState": "{kind} · {state}"
+    "withState": "{kind} · {state}",
+    "startOffHint": "在那里运行 {command} 以从网页启动会话"
   },
   "detail": {
     "commandsLabel": "命令",

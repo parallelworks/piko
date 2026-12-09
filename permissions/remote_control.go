@@ -14,6 +14,8 @@ type RemoteControlStatus struct {
 	NewSessions bool
 	RemoteStart bool
 	Ceiling     string
+	// Managed is the machine's administrator setting these, so pw code can't change them.
+	Managed bool
 	// Tunnel is the daemon's own platform link; nil when it has none.
 	Tunnel *serverapi.RemoteTunnel
 }
@@ -52,7 +54,7 @@ func (s RemoteControlStatus) Message(modeName string) string {
 	} else {
 		out += ". "
 	}
-	out += fmt.Sprintf("Permission ceiling: %s (under /settings). /rc off disconnects remote access.", s.Ceiling)
+	out += fmt.Sprintf("Permission ceiling: %s (/rc setup changes it). /rc off disconnects remote access.", s.Ceiling)
 	if offline {
 		out += "\nUntil it connects, the web app reaches this session only through a pw agent."
 	}

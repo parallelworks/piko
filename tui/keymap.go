@@ -235,7 +235,7 @@ type choiceKeyMap struct {
 }
 
 var choiceKeys = choiceKeyMap{
-	pick: key.NewBinding(key.WithKeys("1", "2", "3")),
+	pick: key.NewBinding(key.WithKeys("1", "2", "3", "4", "5", "6", "7", "8", "9")),
 }
 
 // addDirKeyMap holds the add-directory dialog's keys on top of the shared picker's.

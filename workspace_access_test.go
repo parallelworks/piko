@@ -64,6 +64,7 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 	t.Run("remote turn uses added directories but prompts despite bypass", func(t *testing.T) {
 		e := permissions.NewEngine(permissions.ModeBypass, nil)
 		e.SetRemoteTurn(true)
+		e.SetRemoteCeiling(permissions.ModeAcceptEdits)
 		prompts := 0
 		w := testAccess(e, func(context.Context, string, string, string) ConfirmResult {
 			prompts++
@@ -83,6 +84,19 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 		w.confirm = nil
 		if deny, ok := authorized(w.authorize(t.Context(), "ReadFile", nil, elsewhere, accessRead)); ok || !strings.Contains(deny, "cannot prompt") {
 			t.Fatalf("remote read elsewhere without confirm = %v %q", ok, deny)
+		}
+	})
+	t.Run("remote bypass turn under the default auto ceiling reads anywhere unasked, as auto does", func(t *testing.T) {
+		e := permissions.NewEngine(permissions.ModeBypass, nil)
+		e.SetRemoteTurn(true)
+		prompts := 0
+		w := testAccess(e, func(context.Context, string, string, string) ConfirmResult {
+			prompts++
+			return ConfirmResult{Allowed: true}
+		}, outside)
+		elsewhere := filepath.Join(canonicalizePath(t.TempDir()), "x.txt")
+		if deny, ok := authorized(w.authorize(t.Context(), "ReadFile", nil, elsewhere, accessRead)); !ok || prompts != 0 {
+			t.Fatalf("remote read elsewhere under auto = %v %q after %d prompts, want no prompt", ok, deny, prompts)
 		}
 	})
 	t.Run("remote turn ignores a path-scoped allow rule", func(t *testing.T) {
