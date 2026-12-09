@@ -40,6 +40,7 @@ type PullRequest = Schemas['AgentPullRequest']
 const PULL_REQUESTS_REFRESH_MS = 60_000
 const CLOSED_PULL_REQUESTS_REFRESH_MS = 60 * 60_000
 const SUBAGENTS_REFRESH_MS = 1000
+const NO_SUBAGENTS: Schemas['Subagent'][] = []
 
 // A machine answers 404 for a session it no longer has loaded, whose subagents an earlier visit may still hold as running.
 function notLoaded(error: unknown): boolean {
@@ -550,16 +551,21 @@ export function sessionsApi(
     id: string,
     enabled: boolean
   ): { subagents: Schemas['Subagent'][]; refresh: () => void } {
-    const { data, error, mutate } = useQuery(
+    const read = useQuery(
       '/api/code/machines/{machine}/sessions/{id}/subagents',
       enabled ? { params: { path: { machine, id } } } : null,
       { revalidateOnFocus: false, shouldRetryOnError: false }
     )
-    const gone = notLoaded(error)
-    const subagents = useMemo(() => {
-      const listed = gone ? [] : (data?.subagents ?? [])
-      return listed.every(s => s.status) ? listed : []
-    }, [data, gone])
+    const listed = read.data?.subagents
+    // Reading the error draws the host again when one arrives, so it is read
+    // only while there is a list for it to empty.
+    const gone = !!listed?.length && notLoaded(read.error)
+    const subagents = useMemo(
+      () =>
+        listed && !gone && listed.every(s => s.status) ? listed : NO_SUBAGENTS,
+      [listed, gone]
+    )
+    const { mutate } = read
     const refresh = useThrottled(() => mutate(), SUBAGENTS_REFRESH_MS)
     return { subagents, refresh }
   }

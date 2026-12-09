@@ -1266,6 +1266,29 @@ describe('a session its machine no longer has loaded', () => {
     await waitFor(() => expect(second.result.current.subagents).toEqual([]))
   })
 
+  it('draws nothing again for the refusal when there was no list to empty', async () => {
+    const read = heldAnswers()
+    const { client, calls } = fakeApi(read.answer)
+    const api = createPwCodeApi(client)
+    let drawn = 0
+    const { result } = renderHook(
+      () => {
+        drawn++
+        return api.useSubagents('m1', 's1', true)
+      },
+      { wrapper: wrapper() }
+    )
+    await waitFor(() => expect(calls).toHaveLength(1))
+    const before = { drawn, subagents: result.current.subagents }
+    await act(async () => {
+      read.release(notLoaded)
+      await new Promise(resolve => setTimeout(resolve, 50))
+    })
+    expect(drawn).toBe(before.drawn)
+    expect(result.current.subagents).toBe(before.subagents)
+    expect(result.current.subagents).toEqual([])
+  })
+
   it('lists them again once the machine has the session loaded', async () => {
     const { second, answer } = await revisit(
       { body: { subagents: [running] } },
