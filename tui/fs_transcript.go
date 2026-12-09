@@ -790,6 +790,17 @@ type toolItem struct {
 	rowsWidth  int
 	rowsHeader ToolHeader
 	rowsArgs   string
+	// diff is editDiff's last answer, valid for diffFor; nil until the first render.
+	diff    []string
+	diffFor diffInputs
+}
+
+// diffInputs is everything renderEditDiff reads besides the tool's name, which never changes.
+type diffInputs struct {
+	args             string
+	width, startLine int
+	scheme           string
+	dark             bool
 }
 
 func (t *toolItem) setCollapsed(v bool)        { t.collapsed = v }
@@ -801,13 +812,10 @@ func (t *toolItem) headerRows(width int) int { return len(t.headerLines(width)) 
 func (t *toolItem) render(width int) []string {
 	// An edit shows its whole diff even collapsed, since ctrl+o would expand everything else too.
 	// The plan file folds: the plan block below prints the same content.
-	var diff []string
-	edited := false
-	if d := renderEditDiff(t.name, t.args, width, t.startLine); d != "" {
-		edited = true
-		if !t.planFile || !t.collapsed {
-			diff = strings.Split(d, "\n")
-		}
+	diff := t.editDiff(width)
+	edited := len(diff) > 0
+	if t.planFile && t.collapsed {
+		diff = nil
 	}
 
 	out := t.headerLines(width)
@@ -815,10 +823,12 @@ func (t *toolItem) render(width int) []string {
 		out = append(out, resultRows(t.editOutcome(), width)...)
 	}
 	if t.declined() {
-		// Dimmed, so an edit that was never written doesn't read as applied.
+		// Dimmed, so an edit that was never written doesn't read as applied. Into a copy, since diff is the cache's.
+		dimmed := make([]string, len(diff))
 		for i, line := range diff {
-			diff[i] = dimStyle.Render(ansi.Strip(line))
+			dimmed[i] = dimStyle.Render(ansi.Strip(line))
 		}
+		diff = dimmed
 	}
 	out = append(out, diff...)
 	if t.done && !edited {
@@ -902,6 +912,19 @@ func (t *toolItem) wrappedHeader(width int) []string {
 	t.rows = strings.Split(lipgloss.Wrap(text, max(width-stepIndent, 1), ""), "\n")
 	t.rowsWidth, t.rowsHeader, t.rowsArgs = width, h, t.args
 	return t.rows
+}
+
+// editDiff is cached: every rebuild renders every block, and highlighting a diff takes milliseconds.
+func (t *toolItem) editDiff(width int) []string {
+	in := diffInputs{args: t.args, width: width, startLine: t.startLine, scheme: diffSchemeName, dark: mdDark}
+	if t.diff != nil && t.diffFor == in {
+		return t.diff
+	}
+	t.diff, t.diffFor = []string{}, in
+	if d := renderEditDiff(t.name, t.args, width, t.startLine); d != "" {
+		t.diff = strings.Split(d, "\n")
+	}
+	return t.diff
 }
 
 func (t *toolItem) headerCapped(width int) bool {

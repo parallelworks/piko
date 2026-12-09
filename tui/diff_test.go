@@ -540,3 +540,39 @@ func TestCapDiffLines(t *testing.T) {
 		}
 	}
 }
+
+func TestEditDiffRedrawsWhenItsInputsChange(t *testing.T) {
+	setDark(t, true)
+	scheme := diffSchemes[defaultDiffScheme]
+	scheme.dark.add.bg = lipgloss.Color("#010203")
+	setSchemes(t, map[string]diffScheme{defaultDiffScheme: diffSchemes[defaultDiffScheme], "test-only": scheme})
+
+	cases := []struct {
+		name   string
+		change func(t *testing.T, item *toolItem) (width int)
+	}{
+		{"width", func(*testing.T, *toolItem) int { return 40 }},
+		{"edit", func(t *testing.T, item *toolItem) int {
+			item.args = editArgs(t, "a := 1\nb := 2\n", "a := 3\nb := 2\n")
+			return 100
+		}},
+		{"start line", func(_ *testing.T, item *toolItem) int { item.startLine = 900; return 100 }},
+		{"background", func(t *testing.T, _ *toolItem) int { setDark(t, false); return 100 }},
+		{"scheme", func(t *testing.T, _ *toolItem) int { setScheme(t, "test-only"); return 100 }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			item := &toolItem{name: "EditFile", args: editArgs(t, "a := 1\nb := 2\n", "a := 10\nb := 2\n"), startLine: 10}
+			before := item.render(100)
+			width := tc.change(t, item)
+			got := item.render(width)
+			fresh := &toolItem{name: item.name, args: item.args, startLine: item.startLine}
+			if want := fresh.render(width); !slices.Equal(got, want) {
+				t.Errorf("after a %s change the block shows\n%s\nwant\n%s", tc.name, strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+			if slices.Equal(got, before) {
+				t.Fatalf("a %s change leaves the block as it was, so this case checks nothing", tc.name)
+			}
+		})
+	}
+}

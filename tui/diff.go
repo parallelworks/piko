@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"image/color"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -446,10 +447,23 @@ func splitTokens(s string) []string {
 	return toks
 }
 
+var lexerFor = map[string]chroma.Lexer{}
+
+// matchLexer caches lexers.Match, which reads only the file name and tries every lexer's globs, milliseconds a call.
+func matchLexer(path string) chroma.Lexer {
+	name := filepath.Base(path)
+	lexer, ok := lexerFor[name]
+	if !ok {
+		lexer = lexers.Match(name)
+		lexerFor[name] = lexer
+	}
+	return lexer
+}
+
 // highlightLines returns per-line, per-rune foreground hex aligned with splitLines(src),
 // or nil (callers fall back to plain fg) when no lexer matches or tokenisation desyncs.
 func highlightLines(src, path string) [][]string {
-	lexer := lexers.Match(path)
+	lexer := matchLexer(path)
 	if lexer == nil {
 		return nil
 	}
