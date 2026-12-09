@@ -606,6 +606,7 @@ export {
   type PwCodeMarkdownImage,
 } from './images'
 export { type PwCodeSubagent, usePwCodeSubagent } from './useSubagent'
+export type { PwCodeSendNow } from './useSendNow'
 export {
   agentMark,
   type PwCodeAgentLine,

@@ -294,6 +294,97 @@ describe('usePwCodeComposer sending what was typed', () => {
     expect(notice(open)).toBe(en.detail.steerUncertain)
   })
 
+  it('offers to have the turn read a steered message now while the model has not read it', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${direction}`] = {
+      body: { delivered: true, id: 'note-1' },
+    }
+    const open = await opened(openSession(host))
+    expect(composer(open).sendNow.available).toBe(false)
+    turnRuns()
+    expect(composer(open).sendNow.available).toBe(false)
+    expect(await send(open, 'also the docs')).toBe(true)
+    expect(composer(open).sendNow.available).toBe(true)
+
+    await act(() => composer(open).sendNow.send())
+    expect(host.posts(`${direction}/now`)).toHaveLength(1)
+
+    frames({
+      seq: 2,
+      type: 'user_note',
+      content: 'also the docs',
+      turnId: 't0',
+    })
+    expect(composer(open).sendNow.available).toBe(false)
+  })
+
+  it('sends what is typed, then has the turn read it now', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${direction}`] = {
+      body: { delivered: true, id: 'note-1' },
+    }
+    const open = await opened(openSession(host))
+    turnRuns()
+    await act(() =>
+      composer(open).send('stop and look', undefined, { now: true })
+    )
+    await waitFor(() => expect(host.posts(`${direction}/now`)).toHaveLength(1))
+    expect(
+      host.calls.map(c => c.path).filter(p => p.includes('direction'))
+    ).toEqual([direction, `${direction}/now`])
+  })
+
+  it('asks for nothing now when what is typed starts a turn of its own', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${messages}`] = { body: { turnId: 't1' } }
+    const open = await opened(openSession(host))
+    await act(() => composer(open).send('hello', undefined, { now: true }))
+    expect(host.posts(messages)).toHaveLength(1)
+    expect(host.posts(`${direction}/now`)).toHaveLength(0)
+  })
+
+  it('asks for the steered message now only once the machine has it', async () => {
+    const host = hostApi()
+    const held = heldAnswers()
+    host.state.routes[`POST ${direction}`] = held.answer
+    const open = await opened(openSession(host))
+    turnRuns()
+    let sent: Promise<boolean> = Promise.resolve(false)
+    act(() => {
+      sent = composer(open).send('also the docs')
+    })
+    await waitFor(() => expect(composer(open).sendNow.available).toBe(true))
+    let now: Promise<void> = Promise.resolve()
+    act(() => {
+      now = composer(open).sendNow.send()
+    })
+    await waitFor(() => expect(held.held).toHaveLength(1))
+    expect(host.posts(`${direction}/now`)).toHaveLength(0)
+
+    await act(async () =>
+      held.release({ body: { delivered: true, id: 'note-1' } })
+    )
+    await act(() => now)
+    expect(await sent).toBe(true)
+    expect(host.posts(`${direction}/now`)).toHaveLength(1)
+  })
+
+  it('says why the machine refused to send now', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${direction}`] = {
+      body: { delivered: true, id: 'note-1' },
+    }
+    host.state.routes[`POST ${direction}/now`] = {
+      status: 403,
+      body: { code: 'forbidden' },
+    }
+    const open = await opened(openSession(host))
+    turnRuns()
+    expect(await send(open, 'also the docs')).toBe(true)
+    await act(() => composer(open).sendNow.send())
+    expect(notice(open)).toBe('refused: forbidden')
+  })
+
   it('takes back what waits into the composer, its images as chips again, as ↑ does', async () => {
     const host = hostApi()
     host.state.routes[`POST ${direction}`] = {

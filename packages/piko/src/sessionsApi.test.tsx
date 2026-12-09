@@ -255,6 +255,14 @@ describe('calls', () => {
       { ids: ['note-1'] },
     ],
     [
+      'sendDirectionNow',
+      (api: ReturnType<typeof createPwCodeApi>) =>
+        api.sendDirectionNow('m1', 's1'),
+      'POST',
+      '/api/code/machines/m1/sessions/s1/direction/now',
+      undefined,
+    ],
+    [
       'withdrawQueued',
       (api: ReturnType<typeof createPwCodeApi>) =>
         api.withdrawQueued('m1', 's1', 't1'),
@@ -285,6 +293,14 @@ describe('calls', () => {
       'POST',
       '/api/code/machines/m1/sessions/s1/subagents/sub1/direction/withdraw',
       { ids: ['note-1'] },
+    ],
+    [
+      'sendSubagentDirectionNow',
+      (api: ReturnType<typeof createPwCodeApi>) =>
+        api.sendSubagentDirectionNow('m1', 's1', 'sub1'),
+      'POST',
+      '/api/code/machines/m1/sessions/s1/subagents/sub1/direction/now',
+      undefined,
     ],
     [
       'saveImage',

@@ -21,6 +21,7 @@ import {
   useTakeBackImages,
 } from './useComposerImages'
 import { useMounted } from './useMounted'
+import { useSendNow } from './useSendNow'
 import { composerState, sessionLabel } from './wording'
 
 type Session = Schemas['AgentSession']
@@ -215,6 +216,10 @@ export function usePwCodeComposer({
   )
   // A stop the machine gets before the message it would stop finds nothing running, and the message's turn runs anyway.
   const delivering = useRef<Promise<unknown> | null>(null)
+  const postNow = useCallback(
+    () => api.sendDirectionNow(machine, sessionId),
+    [api, machine, sessionId]
+  )
 
   const {
     palette,
@@ -229,6 +234,19 @@ export function usePwCodeComposer({
   const commandOutputs = useCommandOutputs()
   const running = turnRunning(transcript)
   const checkingGoal = !!goal?.checking
+  const status = detail
+    ? liveSessionStatus(detail.status, transcript, goal)
+    : null
+  // An open feed is the machine answering: the polled listing can lose one this session still reads from.
+  const unreachable = isMachineDown(machineInfo) && !feed.connected
+  const working = status === 'running' && !unreachable
+  const sendNow = useSendNow({
+    post: postNow,
+    working,
+    transcript,
+    delivering,
+    onRefusal: showError,
+  })
 
   // The machine starts the model's reply to a `!` run itself, unless the owner's hook stopped it.
   const onShellRun = useCallback(
@@ -265,7 +283,7 @@ export function usePwCodeComposer({
   )
 
   const takeImages = images?.take
-  const send = useCallback(
+  const sendTyped = useCallback(
     async (typed: string, pastes?: MessagePaste[]): Promise<boolean> => {
       // The machine refuses a `!` command mid-turn; this says so without the
       // round trip, and the machine catches a turn the reader has not seen yet.
@@ -407,6 +425,23 @@ export function usePwCodeComposer({
       warn,
     ]
   )
+  const sendItNow = sendNow.send
+  /** Sends what was typed, then with `now` has the running turn read what
+   *  waits at once, as ctrl+enter does in the terminal. */
+  const send = useCallback(
+    async (
+      typed: string,
+      pastes?: MessagePaste[],
+      options?: { now?: boolean }
+    ): Promise<boolean> => {
+      const sent = await sendTyped(typed, pastes)
+      if (sent && options?.now && running) {
+        void sendItNow()
+      }
+      return sent
+    },
+    [running, sendItNow, sendTyped]
+  )
 
   const [stopping, setStopping] = useState(false)
   const stop = useCallback(async () => {
@@ -436,14 +471,9 @@ export function usePwCodeComposer({
    *  still drawn where they were sent get their images back only now. */
   const placed = takenBack.placed
 
-  const status = detail
-    ? liveSessionStatus(detail.status, transcript, goal)
-    : null
   const approvals = transcript
     ? pendingApprovals(transcript).map(p => ({ kind: p.approvalKind }))
     : detail?.approvals
-  // An open feed is the machine answering: the polled listing can lose one this session still reads from.
-  const unreachable = isMachineDown(machineInfo) && !feed.connected
   const liveElsewhere = status === 'live_elsewhere'
   const reconnecting =
     !!detail && feed.disconnected && !unreachable && !liveElsewhere
@@ -455,7 +485,6 @@ export function usePwCodeComposer({
       reached()
     }
   }, [unreachable, feed.disconnected, reached])
-  const working = status === 'running' && !unreachable
   const background = api.useBackgroundCommands({
     machine,
     sessionId,
@@ -539,6 +568,8 @@ export function usePwCodeComposer({
       : undefined,
     /** The offer to move the Bash commands the turn waits on to the background. */
     background,
+    /** The offer to have the running turn read what was steered into it at once. */
+    sendNow,
   }
 }
 

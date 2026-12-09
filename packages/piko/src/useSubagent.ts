@@ -2,7 +2,7 @@ import type {
   ApprovalAnswerValue,
   MessagePaste,
 } from '@parallelworks/ui/ai/headless'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   type PwCodeSwitcherAgent,
   switcherAgent,
@@ -36,6 +36,7 @@ import {
   takeMessageImages,
   useTakeBackImages,
 } from './useComposerImages'
+import { useSendNow } from './useSendNow'
 import { composerState } from './wording'
 
 // What a running subagent is sent goes into its next step: none of it waits for a reply.
@@ -218,9 +219,38 @@ export function usePwCodeSubagent({
     return backWithImages(taken)
   }, [backWithImages, takeBackPending])
 
+  const running = transcript
+    ? turnRunning(transcript)
+    : known?.status === 'running'
+  const working = running && !sessionLock
+  const delivering = useRef<Promise<unknown> | null>(null)
+  const postNow = useCallback(
+    () => api.sendSubagentDirectionNow(machine, sessionId, subId),
+    [api, machine, sessionId, subId]
+  )
+  const showRefusal = useCallback(
+    (refusal: unknown) => setNotice(describeError(refusal)),
+    [describeError]
+  )
+  const sendNow = useSendNow({
+    post: postNow,
+    working,
+    transcript,
+    delivering,
+    onRefusal: showRefusal,
+  })
+  const sendItNow = sendNow.send
+
   const takeImages = images?.take
   const send = useCallback(
-    async (typed: string, sent?: MessagePaste[]): Promise<boolean> => {
+    async (
+      typed: string,
+      sent?: MessagePaste[],
+      options?: {
+        /** Then has the running work read it at once, as ctrl+enter does in the terminal. */
+        now?: boolean
+      }
+    ): Promise<boolean> => {
       // Commands and `!` act on the session, which the main conversation's composer runs.
       const command =
         shellCommand(typed) !== null ||
@@ -237,19 +267,24 @@ export function usePwCodeSubagent({
         previews,
         settle,
       } = await takeMessageImages(typed, takeImages)
-      const refusal = await sendToTranscript(text, {
+      const delivery = sendToTranscript(text, {
         pastes: sent,
         images: refs,
         previews,
       })
+      delivering.current = delivery
+      const refusal = await delivery
       settle(!refusal)
       setNotice(refusal)
       if (!refusal) {
         onSent()
+        if (options?.now && running) {
+          void sendItNow()
+        }
       }
       return !refusal
     },
-    [loadPalette, onSent, sendToTranscript, t, takeImages]
+    [loadPalette, onSent, running, sendItNow, sendToTranscript, t, takeImages]
   )
 
   const [stopping, setStopping] = useState(false)
@@ -279,9 +314,6 @@ export function usePwCodeSubagent({
   )
   const dismissNotice = useCallback(() => setNotice(null), [])
 
-  const running = transcript
-    ? turnRunning(transcript)
-    : known?.status === 'running'
   // The list trails a turn sent from here.
   const agent: PwCodeSwitcherAgent | undefined =
     known && running && known.status !== 'running'
@@ -308,7 +340,6 @@ export function usePwCodeSubagent({
         }
 
   const messages = transcriptMessages(transcript)
-  const working = running && !sessionLock
   const model = data?.model ?? ''
 
   return {
@@ -369,6 +400,8 @@ export function usePwCodeSubagent({
         )
       : null,
     turn: { running: working, stop, stopping },
+    /** The offer to have its running work read what was steered into it at once. */
+    sendNow,
     answerApproval,
     composer: {
       ...composer,

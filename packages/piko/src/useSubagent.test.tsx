@@ -146,6 +146,36 @@ describe('usePwCodeSubagent', () => {
     expect(view(open).notice).toBe(en.detail.steerUncertain)
   })
 
+  it('has its running work read a direction now, asking the subagent and not the session', async () => {
+    const host = hostApi()
+    host.state.subagent = subagentDetail({
+      status: 'running',
+      startedAt: '2026-11-13T10:00:00Z',
+    })
+    host.state.routes[`POST ${sub}/direction`] = {
+      body: { delivered: true, id: 'note-1' },
+    }
+    const open = await shown(host)
+    expect(view(open).sendNow.available).toBe(false)
+    await act(() =>
+      view(open).send('Skip the vendored code', undefined, { now: true })
+    )
+    await waitFor(() =>
+      expect(host.posts(`${sub}/direction/now`)).toHaveLength(1)
+    )
+    expect(view(open).sendNow.available).toBe(true)
+    expect(
+      host.posts('/api/code/machines/m1/sessions/s1/direction/now')
+    ).toEqual([])
+
+    host.state.routes[`POST ${sub}/direction/now`] = {
+      status: 403,
+      body: { code: 'forbidden' },
+    }
+    await act(() => view(open).sendNow.send())
+    expect(view(open).notice).toBe('refused: forbidden')
+  })
+
   it('takes back a direction its model has not read, and says when it already has', async () => {
     const host = hostApi()
     host.state.subagent = subagentDetail({

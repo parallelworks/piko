@@ -800,6 +800,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/machines/{machine}/sessions/{id}/direction/now": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Have a pw code session's running turn read steered text now
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Hands the text steered into the running turn to the model at once instead of at its next step, as ctrl+enter does in the pw code terminal: a reply the model is still writing is cut short and asked again with the text, a running Bash command or subagent moves to the background, and any other call is waited for. Nothing happens when no steered text is waiting. The machine holds it to the rules of steering.
+         */
+        post: operations["send-agent-session-direction-now"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/sessions/{id}/direction/withdraw": {
         parameters: {
             query?: never;
@@ -1312,6 +1334,28 @@ export interface paths {
          *     Hands text to the subagent's task or turn in flight, which its model reads at its next step. Not delivered means the subagent was not running; send it as a message instead.
          */
         post: operations["steer-agent-session-subagent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/sessions/{id}/subagents/{subId}/direction/now": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Have a pw code subagent's running work read steered text now
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Hands the text steered into the subagent's task or turn in flight to its model at once instead of at its next step, as send-agent-session-direction-now does for the session. Nothing happens when no steered text is waiting.
+         */
+        post: operations["send-agent-session-subagent-direction-now"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4680,6 +4724,38 @@ export interface operations {
             };
         };
     };
+    "send-agent-session-direction-now": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "withdraw-agent-session-direction": {
         parameters: {
             query?: never;
@@ -5564,6 +5640,40 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AgentDirectionDelivered"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "send-agent-session-subagent-direction-now": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+                /** @description Subagent id from the session's subagents. */
+                subId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

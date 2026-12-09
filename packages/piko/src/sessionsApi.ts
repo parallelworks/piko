@@ -564,6 +564,38 @@ export function sessionsApi(
     }
   }
 
+  /** Has the running turn read what was steered into it at once, as ctrl+enter does in the terminal. */
+  async function sendDirectionNow(
+    machine: string,
+    id: string
+  ): Promise<unknown> {
+    try {
+      const { error } = await client.POST(
+        '/api/code/machines/{machine}/sessions/{id}/direction/now',
+        { params: { path: { machine, id } } }
+      )
+      return error ?? null
+    } catch (thrown) {
+      return thrown
+    }
+  }
+
+  async function sendSubagentDirectionNow(
+    machine: string,
+    id: string,
+    subId: string
+  ): Promise<unknown> {
+    try {
+      const { error } = await client.POST(
+        '/api/code/machines/{machine}/sessions/{id}/subagents/{subId}/direction/now',
+        { params: { path: { machine, id, subId } } }
+      )
+      return error ?? null
+    } catch (thrown) {
+      return thrown
+    }
+  }
+
   function useSessionWorktree(
     s: Session | undefined
   ): PwCodeQuery<Schemas['AgentSessionWorktree']> {
@@ -1050,10 +1082,12 @@ export function sessionsApi(
     sendMessage,
     steer,
     withdrawDirection,
+    sendDirectionNow,
     withdrawQueued,
     messageSubagent,
     steerSubagent,
     withdrawSubagentDirection,
+    sendSubagentDirectionNow,
     saveImage,
     answerApproval,
     removeSessionDirectory,
