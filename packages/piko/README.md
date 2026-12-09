@@ -426,7 +426,8 @@ pick in an open session where new sessions start.
   chat config's `strings`.
 - How long ago something happened, as "5m", for labels passed as strings
   (`useCompactAgo`). It reads the `agents` messages and re-reads every 30
-  seconds on the ui package's clock.
+  seconds on the ui package's clock, unless it is passed `false` while
+  nothing shows it.
 
 ## Messages
 
@@ -596,7 +597,10 @@ function useOpenSession(machine: string, sessionId: string, host: Host) {
     read.fresh ? conversation.cursor : undefined,
     conversation.onEvent
   )
-  const staleFor = useStaleFor(read.data, feed.connected)
+  // Given the machine, its clock runs only while the machine doesn't answer, when the screen shows it.
+  const staleFor = useStaleFor(read.data, feed.connected, {
+    machine: machineRead.machine,
+  })
   const composer = usePwCodeComposer({
     api: pwCode,
     machine,

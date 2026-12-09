@@ -141,6 +141,15 @@ export function isMachineDown<M extends Pick<PwCodeMachine, 'status'>>(
   return !!machine && !isConnected(machine)
 }
 
+/** An open feed is the machine answering: the polled listing can lose one a
+ *  session still reads from. */
+export function machineUnreachable(
+  machine: Pick<PwCodeMachine, 'status'> | undefined,
+  feedOpen: boolean
+): boolean {
+  return isMachineDown(machine) && !feedOpen
+}
+
 const unreachableCodes = new Set([
   'agents_unreachable',
   'agents_no_daemon',

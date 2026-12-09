@@ -4,12 +4,13 @@ import { useCallback, useMemo } from 'react'
 import { usePwCodeTranslations } from './messages'
 import { isoMillis } from './session'
 
-/** "5m" since a time, counting days where a compact RelativeTime shows a date. */
-export function useCompactAgo() {
+/** "5m" since a time, counting days where a compact RelativeTime shows a date.
+ *  While `running` is false it leaves the clock, so nothing draws for it. */
+export function useCompactAgo(running = true) {
   const t = usePwCodeTranslations('agents')
-  const tick = useClock(current => Math.floor(current / 30_000))
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-read the time on each tick
-  const now = useMemo(() => DateTime.now().toMillis(), [tick])
+  const tick = useClock(current => Math.floor(current / 30_000), running)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-read the time on each tick, and as the clock starts again
+  const now = useMemo(() => DateTime.now().toMillis(), [tick, running])
   const compactMinutes = useCallback(
     (minutes: number) => {
       if (!Number.isFinite(minutes) || minutes < 1) {

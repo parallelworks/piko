@@ -13,7 +13,7 @@ import type { Schemas } from './apiClient'
 import { paletteOptions } from './command'
 import { goalMark, type PwCodeGoalMark } from './goal'
 import { loadFailure } from './loadError'
-import { canStartHere } from './machine'
+import { canStartHere, machineUnreachable } from './machine'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import {
   isClaudeModel,
@@ -191,12 +191,17 @@ export function newSessionDraftKey(username: string): string {
 }
 
 /** How long ago the transcript was last read, abbreviated, for the composer
- *  and banner to say how stale it is once the machine stops answering. */
+ *  and banner to say how stale it is once the machine stops answering. Given
+ *  the session's machine, as `api.useMachine` reads it, its clock runs only
+ *  then, so the screen holding it is not drawn again every 30 seconds. */
 export function useStaleFor(
   detail: SessionDetail | undefined,
-  feedOpen: boolean
+  feedOpen: boolean,
+  shown?: { machine: Pick<Machine, 'status'> | undefined }
 ): string {
-  const { now, compactMinutes } = useCompactAgo()
+  const { now, compactMinutes } = useCompactAgo(
+    !shown || machineUnreachable(shown.machine, feedOpen)
+  )
   const lastReadAt = useLastReadAt(detail, feedOpen)
   return compactMinutes(
     lastReadAt ? Math.floor((now - lastReadAt.toMillis()) / 60_000) : 0

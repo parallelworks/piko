@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Schemas } from './apiClient'
 import { type SlashAction, shellCommand } from './command'
 import type { PwCodeApi } from './createPwCodeApi'
-import { isMachineDown } from './machine'
+import { machineUnreachable } from './machine'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import {
   bashRunning,
@@ -237,8 +237,7 @@ export function usePwCodeComposer({
   const status = detail
     ? liveSessionStatus(detail.status, transcript, goal)
     : null
-  // An open feed is the machine answering: the polled listing can lose one this session still reads from.
-  const unreachable = isMachineDown(machineInfo) && !feed.connected
+  const unreachable = machineUnreachable(machineInfo, feed.connected)
   const working = status === 'running' && !unreachable
   const sendNow = useSendNow({
     post: postNow,
