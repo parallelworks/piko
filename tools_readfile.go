@@ -34,6 +34,8 @@ type readFileArgs struct {
 
 func (t *ReadFileTool) Name() string { return "ReadFile" }
 
+func (t *ReadFileTool) ConcurrencySafe() bool { return true }
+
 func (t *ReadFileTool) Header() serverapi.ToolHeader {
 	return serverapi.ToolHeader{Label: "Read", Arg: "path"}
 }

@@ -79,6 +79,18 @@ func (b *boundedCommandOutput) Bytes() []byte { return b.buf.Bytes() }
 
 func (t *BashTool) Name() string { return "Bash" }
 
+// ConcurrencySafeCall lets an inspection overlap; one in the background, with env overrides or unsandboxed runs alone.
+func (t *BashTool) ConcurrencySafeCall(rawArgs json.RawMessage) bool {
+	args, err := parseArgs[bashArgs](rawArgs)
+	if err != nil || strings.TrimSpace(args.Command) == "" || len(args.Env) > 0 {
+		return false
+	}
+	if args.RunInBackground != nil && *args.RunInBackground || args.DangerouslyDisableSandbox != nil && *args.DangerouslyDisableSandbox {
+		return false
+	}
+	return permissions.ReadOnlyCommand(args.Command)
+}
+
 func (t *BashTool) ConfirmPreview(rawArgs json.RawMessage) string {
 	args, err := parseArgs[bashArgs](rawArgs)
 	if err != nil {
@@ -340,7 +352,7 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 	}
 	// The user's own request to be asked: neither bypass, a hook's allow nor the reviewer settles it.
 	askRule := false
-	if askReason := shellAsk(t.engine, args.Command, args.Env, t.workspace, workdir, mode); askReason != "" && !hooks.AskAnswered(ctx) {
+	if askReason := shellAsk(t.engine, args.Command, args.Env, t.workspace, workdir); askReason != "" && !hooks.AskAnswered(ctx) {
 		needConfirm, reason, askRule = true, strings.TrimPrefix(reason+"; "+askReason, "; "), true
 	}
 	// Last, so every prompt, an ask rule's too, says where the command runs and what it overrides, which the prompt's command alone doesn't.

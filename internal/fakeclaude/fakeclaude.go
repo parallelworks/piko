@@ -560,6 +560,8 @@ func runSharedTools(ctx context.Context, env map[string]string, hooks *hookRunne
 		return false, err
 	}
 	var batch []map[string]any
+	// Claude Code passes on read-only calls' results as they finish, so a later call's can come first.
+	var reversed []map[string]any
 	for i, call := range calls {
 		id := blocks[i]["id"].(string)
 		name := claudecode.ToolName(call.Name)
@@ -613,7 +615,10 @@ func runSharedTools(ctx context.Context, env map[string]string, hooks *hookRunne
 				content = append(content, map[string]any{"type": "image", "source": map[string]string{"type": "base64", "media_type": block.MIMEType, "data": base64.StdEncoding.EncodeToString(block.Data)}})
 			}
 		}
-		if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "user", "message": map[string]any{"content": []any{map[string]any{"type": "tool_result", "tool_use_id": id, "content": content, "is_error": result.IsError}}}}); err != nil {
+		resultEvent := map[string]any{"type": "user", "message": map[string]any{"content": []any{map[string]any{"type": "tool_result", "tool_use_id": id, "content": content, "is_error": result.IsError}}}}
+		if env["PW_CLAUDE_RESULTS_REVERSED"] == "1" {
+			reversed = append([]map[string]any{resultEvent}, reversed...)
+		} else if err := json.NewEncoder(os.Stdout).Encode(resultEvent); err != nil {
 			return false, err
 		}
 		batch = append(batch, map[string]any{"tool_name": name, "tool_use_id": id, "tool_input": call.Input, "tool_response": content})
@@ -631,6 +636,11 @@ func runSharedTools(ctx context.Context, env map[string]string, hooks *hookRunne
 		}
 		if stop.Continue != nil && !*stop.Continue {
 			return true, nil
+		}
+	}
+	for _, resultEvent := range reversed {
+		if err := json.NewEncoder(os.Stdout).Encode(resultEvent); err != nil {
+			return false, err
 		}
 	}
 	input, err := json.Marshal(map[string]any{"hook_event_name": "PostToolBatch", "tool_calls": batch})

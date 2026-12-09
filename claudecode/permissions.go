@@ -227,7 +227,11 @@ func newSessionPermissionHost(ctx context.Context, authorize func(context.Contex
 		if name != tool.Name {
 			description += fmt.Sprintf("\nPW tool name: %q", tool.Name)
 		}
-		err = addBridgeTool(srv, &mcp.Tool{Name: name, Description: description, InputSchema: parameters}, func(_ context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var annotations *mcp.ToolAnnotations
+		if tool.ReadOnly {
+			annotations = &mcp.ToolAnnotations{ReadOnlyHint: true}
+		}
+		err = addBridgeTool(srv, &mcp.Tool{Name: name, Description: description, InputSchema: parameters, Annotations: annotations}, func(_ context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			if !h.ready.Load() {
 				return nil, errors.New("permission host is not ready")
 			}

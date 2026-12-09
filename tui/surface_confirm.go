@@ -66,6 +66,7 @@ type confirmDecisionMsg struct {
 	agent    string
 	session  string
 	command  string
+	callID   string
 }
 
 type stopPromptOwnerMsg struct{ session string }
@@ -210,6 +211,7 @@ func (c *confirmPrompt) decide(r ConfirmResult, suffix string) (surfaceResult, t
 		agent:    c.agent,
 		session:  c.req.Session,
 		command:  c.command,
+		callID:   c.req.CallID,
 	}}, nil
 }
 

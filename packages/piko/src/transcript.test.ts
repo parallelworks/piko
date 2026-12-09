@@ -85,6 +85,35 @@ describe('historyToMessages', () => {
     expect(read).toMatchObject({ name: 'Read', status: 'error' })
   })
 
+  it('pairs a result with the call it names when results finished out of order', () => {
+    const [reply] = historyToMessages([
+      item('tool_call', {
+        toolName: 'Grep',
+        toolArgs: '{"pattern":"x"}',
+        callId: 'a',
+      }),
+      item('tool_call', {
+        toolName: 'AskUserQuestion',
+        toolArgs: '{"questions":[]}',
+        callId: 'q',
+      }),
+      item('tool_call', {
+        toolName: 'Glob',
+        toolArgs: '{"pattern":"*.md"}',
+        callId: 'b',
+      }),
+      item('tool_result', { text: 'notes.md', callId: 'b' }),
+      item('tool_result', { text: 'a.go', callId: 'a' }),
+    ])
+    const calls = (reply?.parts ?? []).filter(p => p.kind === 'tool_call')
+    expect(calls).toMatchObject([
+      { name: 'Grep', status: 'ok', result: 'a.go' },
+      { name: 'Glob', status: 'ok', result: 'notes.md' },
+    ])
+    // The question still waits for its answer, so its card isn't drawn as answered.
+    expect((reply?.parts ?? []).some(p => p.kind === 'approval')).toBe(false)
+  })
+
   it('keeps how long a recorded thought took', () => {
     const [reply] = historyToMessages([
       item('thinking', { text: 'plan', durationMs: 12_400 }),

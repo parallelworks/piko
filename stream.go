@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -79,6 +80,8 @@ type streamEvent struct {
 	// Raw Responses output items and canonical tool calls (terminal event only)
 	ResponsesOutput    []any
 	CompletedToolCalls []parallelworks.ToolCall
+	// DoneToolCalls are calls the Responses API says are whole, ahead of the terminal event.
+	DoneToolCalls []parallelworks.ToolCall
 	// Applied-effort report from the response headers (first event only)
 	AppliedEffort string
 	FinishReason  string
@@ -310,6 +313,8 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 // toolCallAccumulator assembles complete tool calls from streaming deltas.
 type toolCallAccumulator struct {
 	calls map[int64]*parallelworks.ToolCall
+	// latest is the place of the call the last delta went to, which a delta naming no place continues.
+	latest int64
 }
 
 func newToolCallAccumulator() *toolCallAccumulator {
@@ -318,11 +323,29 @@ func newToolCallAccumulator() *toolCallAccumulator {
 
 // Accumulate merges a delta into the accumulator.
 func (a *toolCallAccumulator) Accumulate(delta parallelworks.ToolCall) {
-	idx := int64(0)
-	if delta.Index != nil {
-		idx = *delta.Index
-	}
+	a.add(a.place(delta), delta)
+}
 
+// place is where a delta goes: its index, or without one the open call, unless the delta names another call.
+func (a *toolCallAccumulator) place(delta parallelworks.ToolCall) int64 {
+	if delta.Index != nil {
+		return *delta.Index
+	}
+	open, ok := a.calls[a.latest]
+	if !ok {
+		return a.latest
+	}
+	sameID := hasCallID(delta) && hasCallID(*open) && *delta.ID == *open.ID
+	otherID := hasCallID(delta) && hasCallID(*open) && *delta.ID != *open.ID
+	// A name starts a call's first delta, so one arriving for a call that has a name starts the next.
+	if otherID || !sameID && delta.Function.Name != "" && open.Function.Name != "" {
+		return slices.Max(slices.Collect(maps.Keys(a.calls))) + 1
+	}
+	return a.latest
+}
+
+func (a *toolCallAccumulator) add(idx int64, delta parallelworks.ToolCall) {
+	a.latest = idx
 	existing, ok := a.calls[idx]
 	if !ok {
 		// First chunk for this tool call — copy ID, type, and name.
@@ -347,11 +370,21 @@ func (a *toolCallAccumulator) Accumulate(delta parallelworks.ToolCall) {
 
 	// Subsequent chunks — concatenate argument fragments.
 	existing.Function.Arguments += delta.Function.Arguments
-	if delta.ID != nil && existing.ID == nil {
+	if hasCallID(delta) && !hasCallID(*existing) {
 		existing.ID = delta.ID
 	}
 	if delta.Function.Name != "" && existing.Function.Name == "" {
 		existing.Function.Name = delta.Function.Name
+	}
+}
+
+func hasCallID(tc parallelworks.ToolCall) bool { return tc.ID != nil && *tc.ID != "" }
+
+// name gives a whole call the provider named no id one of pw's, which its result and its record go by.
+func (a *toolCallAccumulator) name(idx int64) {
+	if tc := a.calls[idx]; tc != nil && !hasCallID(*tc) {
+		id := "call_" + randomHex(12)
+		tc.ID = &id
 	}
 }
 
@@ -370,9 +403,71 @@ func (a *toolCallAccumulator) Complete() []parallelworks.ToolCall {
 
 	result := make([]parallelworks.ToolCall, 0, len(indices))
 	for _, idx := range indices {
+		a.name(idx)
 		result = append(result, *a.calls[idx])
 	}
 	return result
+}
+
+// callReadiness reports calls with whole arguments in call order, so a malformed one holds back those after it.
+type callReadiness struct {
+	acc      *toolCallAccumulator
+	whole    map[int64]parallelworks.ToolCall
+	told     map[int64]bool
+	onReady  func(parallelworks.ToolCall)
+	disabled bool
+}
+
+func newCallReadiness(acc *toolCallAccumulator, onReady func(parallelworks.ToolCall)) *callReadiness {
+	return &callReadiness{acc: acc, whole: map[int64]parallelworks.ToolCall{}, told: map[int64]bool{}, onReady: onReady, disabled: onReady == nil}
+}
+
+// starting notes a call opening at idx, which makes every call before it whole.
+func (r *callReadiness) starting(idx int64) {
+	if r.disabled {
+		return
+	}
+	if _, seen := r.acc.calls[idx]; seen {
+		return
+	}
+	for i, tc := range r.acc.calls {
+		if _, ok := r.whole[i]; !ok && i < idx && json.Valid([]byte(tc.Function.Arguments)) {
+			// Named now, so the call that starts and the one the reply ends with share the id.
+			r.acc.name(i)
+			r.whole[i] = *tc
+		}
+	}
+}
+
+// done notes calls the stream says are whole, which win over what the deltas assembled.
+func (r *callReadiness) done(calls []parallelworks.ToolCall) {
+	if r.disabled {
+		return
+	}
+	for _, tc := range calls {
+		if tc.Index != nil && json.Valid([]byte(tc.Function.Arguments)) {
+			r.whole[*tc.Index] = tc
+		}
+	}
+}
+
+// tell reports the whole calls no earlier call is still waiting behind.
+func (r *callReadiness) tell() {
+	if r.disabled {
+		return
+	}
+	indices := slices.Sorted(maps.Keys(r.acc.calls))
+	for _, idx := range indices {
+		if r.told[idx] {
+			continue
+		}
+		tc, ok := r.whole[idx]
+		if !ok {
+			return
+		}
+		r.told[idx] = true
+		r.onReady(tc)
+	}
 }
 
 // collectStream reads from the event channel and accumulates the full result.
@@ -383,13 +478,35 @@ func (a *toolCallAccumulator) Complete() []parallelworks.ToolCall {
 // turn's stall watchdog rides on it, so a request that is streaming something
 // the user cannot see still reads as progress rather than silence.
 func collectStream(ch <-chan streamEvent, onContent, onReasoning func(string), onProgress func()) StreamResult {
+	return collectStreamReady(ch, onContent, onReasoning, onProgress, nil)
+}
+
+// collectStreamReady is collectStream handing calls each tool call once its arguments are whole.
+func collectStreamReady(ch <-chan streamEvent, onContent, onReasoning func(string), onProgress func(), calls *replyCalls) StreamResult {
 	acc := newToolCallAccumulator()
+	var onReady func(parallelworks.ToolCall)
+	if calls != nil {
+		onReady = calls.ready
+	}
+	ready := newCallReadiness(acc, onReady)
+	wake := calls.wakeCh()
 	var result StreamResult
 	var completedToolCalls []parallelworks.ToolCall
 	var contentBuf, reasoningBuf bytes.Buffer
 	start := time.Now()
 
-	for evt := range ch {
+	for {
+		var evt streamEvent
+		var open bool
+		select {
+		case evt, open = <-ch:
+		case <-wake:
+			calls.pump()
+			continue
+		}
+		if !open {
+			break
+		}
 		if onProgress != nil {
 			onProgress()
 		}
@@ -417,8 +534,12 @@ func collectStream(ch <-chan streamEvent, onContent, onReasoning func(string), o
 		}
 
 		for _, delta := range evt.ToolCallDeltas {
-			acc.Accumulate(delta)
+			idx := acc.place(delta)
+			ready.starting(idx)
+			acc.add(idx, delta)
 		}
+		ready.done(evt.DoneToolCalls)
+		ready.tell()
 		if result.Thinking && result.ReasoningDuration == 0 && (evt.Content != "" || len(evt.ToolCallDeltas) > 0) {
 			result.ReasoningDuration = time.Since(start)
 		}

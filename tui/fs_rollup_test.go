@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -1723,5 +1724,104 @@ func TestOpenRunShowsANewCallAtOnce(t *testing.T) {
 	}
 	if body := ansi.Strip(strings.Join(lines, "\n")); !strings.Contains(body, "Grep(new)") {
 		t.Errorf("an open run held back its new call's block:\n%s", body)
+	}
+}
+
+// With several calls of a run open, a decision goes under the call that asked, as a rebuilt transcript puts it: an
+// approval inside the run, a denial ending the run there with the calls after it in a run of their own.
+func TestDecisionsFileUnderTheCallThatAsked(t *testing.T) {
+	batch := func() ([]transcriptItem, *toolItem) {
+		a := &toolItem{name: "ReadFile", args: `{"path":"/data/a"}`}
+		items := appendToolBlock(nil, a)
+		items = appendToolBlock(items, &toolItem{name: "GrepSearch", args: `{"pattern":"b"}`})
+		items = appendToolBlock(items, &toolItem{name: "GlobSearch", args: `{"pattern":"c"}`})
+		return items, a
+	}
+
+	t.Run("an approval", func(t *testing.T) {
+		items, a := batch()
+		items = appendDecision(items, a, serverapi.ToolDecision{By: serverapi.DecisionByUser, Status: serverapi.DecisionApproved, Action: "read /data/a"}, false)
+		if want := []string{"group++"}; !equalStrings(itemTypes(items), want) {
+			t.Fatalf("items = %v, want %v", itemTypes(items), want)
+		}
+		g := items[0].(*toolGroupItem)
+		if _, ok := g.members[1].(*noticeItem); !ok || len(g.tools) != 3 {
+			t.Errorf("members = %v, want the approval right under the call that asked", memberTypes(g))
+		}
+	})
+
+	t.Run("a denial", func(t *testing.T) {
+		items, a := batch()
+		items = appendDecision(items, a, serverapi.ToolDecision{By: serverapi.DecisionByAutoReviewer, Status: serverapi.DecisionDenied, Action: "read /data/a"}, false)
+		if want := []string{"group", "notice", "group+"}; !equalStrings(itemTypes(items), want) {
+			t.Fatalf("items = %v, want %v", itemTypes(items), want)
+		}
+		if first, rest := items[0].(*toolGroupItem), items[2].(*toolGroupItem); len(first.tools) != 1 || first.tools[0] != a || len(rest.tools) != 2 {
+			t.Errorf("runs hold %d and %d calls, want the asking call alone, then the other two", len(first.tools), len(rest.tools))
+		}
+	})
+}
+
+// The answer to a prompt in the window that gave it goes under the call that asked, not after the batch's last call.
+func TestPromptAnswerFilesUnderTheCallThatAsked(t *testing.T) {
+	for _, approved := range []bool{true, false} {
+		m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+		m = sizedFS(t, m, 100, 24)
+		m = runTools(t, m)
+		s, _ := m.Update(agentToolStartMsg{Name: "ReadFile", Args: `{"path":"/data/a"}`, CallID: "a"})
+		s, _ = s.(FSModel).Update(agentToolStartMsg{Name: "GrepSearch", Args: `{"pattern":"quick"}`, CallID: "b"})
+		s, _ = s.(FSModel).Update(ConfirmRequestMsg{Tool: "ReadFile", Command: "ReadFile /data/a", Reason: "file is outside the workspace", CallID: "a", Result: make(chan ConfirmResult, 1)})
+		s, _ = s.(FSModel).Update(confirmDecisionMsg{approved: approved, command: "ReadFile /data/a", callID: "a"})
+		m = s.(FSModel)
+
+		items := m.cur().items
+		want := []string{"group", "notice", "group"}
+		if approved {
+			want = []string{"group"}
+		}
+		if !equalStrings(withoutPlus(itemTypes(items)), want) {
+			t.Fatalf("approved=%v: items = %v, want %v", approved, itemTypes(items), want)
+		}
+		if g := items[0].(*toolGroupItem); g.tools[0].callID != "a" {
+			t.Errorf("approved=%v: the first run starts with %q", approved, g.tools[0].callID)
+		}
+		if approved {
+			if _, ok := items[0].(*toolGroupItem).members[1].(*noticeItem); !ok {
+				t.Errorf("the approval is not under the call that asked: %v", memberTypes(items[0].(*toolGroupItem)))
+			}
+		}
+	}
+}
+
+func memberTypes(g *toolGroupItem) []string {
+	var out []string
+	for _, m := range g.members {
+		out = append(out, fmt.Sprintf("%T", m))
+	}
+	return out
+}
+
+func withoutPlus(types []string) []string {
+	out := make([]string, len(types))
+	for i, s := range types {
+		out[i] = strings.TrimSuffix(s, "+")
+	}
+	return out
+}
+
+// A rebuilt transcript pairs each result with the call it names, so results that finished out of order land right.
+func TestRebuiltResultsPairWithTheCallTheyName(t *testing.T) {
+	items := buildTranscriptItems([]HistoryItem{
+		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"a.go"}`, CallId: "a"},
+		{Kind: "tool_call", ToolName: "GrepSearch", ToolArgs: `{"pattern":"x"}`, CallId: "b"},
+		{Kind: "tool_result", Text: "found x", CallId: "b"},
+		{Kind: "tool_result", Text: "     1\tpackage a", CallId: "a"},
+	}, 100, "", nil)
+	g, ok := items[0].(*toolGroupItem)
+	if !ok || len(g.tools) != 2 {
+		t.Fatalf("items = %v", itemTypes(items))
+	}
+	if g.tools[0].result != "     1\tpackage a" || g.tools[1].result != "found x" {
+		t.Errorf("results = %q, %q; want each under the call it names", g.tools[0].result, g.tools[1].result)
 	}
 }

@@ -688,6 +688,7 @@ func (p *eventPump) handleApproval(req serverapi.ApprovalRequest, turnId string)
 			Agent:   req.Agent,
 			Mode:    req.Mode,
 			Done:    ca.done,
+			CallID:  req.CallId,
 		}
 		go func() {
 			select {

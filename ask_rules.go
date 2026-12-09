@@ -42,21 +42,21 @@ func (w *workspaceAccess) askPath(ctx context.Context, tool string, rawArgs json
 }
 
 // shellAsk is why the ask rules confirm a command: one names it or a path it names, or could where a part is only known when it runs; "" when none does.
-func shellAsk(engine *permissions.Engine, command string, env map[string]string, workspace, workdir string, mode permissions.Mode) string {
+func shellAsk(engine *permissions.Engine, command string, env map[string]string, workspace, workdir string) string {
 	ask := engine.Asklist()
 	if reason, ok := ask.Asks("Bash", bashInput(command)); ok {
 		return reason
 	}
-	return joinReasons([]string{ask.Unchecked(command, env), shellPathAsk(engine, command, env, workspace, workdir, mode)})
+	return joinReasons([]string{ask.Unchecked(command, env), shellPathAsk(engine, command, env, workspace, workdir)})
 }
 
 // shellPathAsk is why the ask rules on paths confirm a command: one covers a path it names, or paths only known as it runs could be covered; "" when neither.
-func shellPathAsk(engine *permissions.Engine, command string, env map[string]string, workspace, workdir string, mode permissions.Mode) string {
+func shellPathAsk(engine *permissions.Engine, command string, env map[string]string, workspace, workdir string) string {
 	as := newPathAsks(engine, workspace)
 	if len(as) == 0 {
 		return ""
 	}
-	hit, open := as.shellMatch(command, env, shellPaths(command, workdir, env), workdir, shellAccess(command, workspace, workdir, mode))
+	hit, open := as.shellMatch(command, env, shellPaths(command, workdir, env), workdir, shellAccess(command))
 	switch {
 	case hit.ok:
 		return permissions.AskReason(hit.rule.rule)

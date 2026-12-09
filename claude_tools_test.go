@@ -26,7 +26,7 @@ func TestClaudeTaskPanicReportsItsCompletedOutcome(t *testing.T) {
 	}})
 	a.fixedSystemPrompt = "test instructions"
 	var observed *toolCallOutcome
-	cfg := a.claudeConfigWithTools(t.Context(), func(_ claudecode.ToolRequest, outcome toolCallOutcome) { observed = &outcome })
+	cfg := a.claudeConfigWithTools(t.Context(), func(_ claudecode.ToolRequest, outcome toolCallOutcome) { observed = &outcome }, nil)
 	for _, tool := range cfg.MCPTools {
 		if tool.Name != "Task" {
 			continue

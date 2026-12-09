@@ -14,6 +14,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -379,3 +380,28 @@ func TestHookHostTakesFullToolResponses(t *testing.T) {
 		})
 	}
 }
+
+// Claude Code runs an MCP tool's calls alongside other read-only calls only when its readOnlyHint says so.
+func TestReadOnlyToolsCarryTheReadOnlyHint(t *testing.T) {
+	host, err := newPermissionHost(t.Context(), nil, Tool{Name: "ReadFile", ReadOnly: true}, Tool{Name: "Bash"})
+	require.NoError(t, err)
+	defer host.close()
+	client := &http.Client{Transport: roundTripper(func(request *http.Request) (*http.Response, error) {
+		request.Header.Set("Authorization", "Bearer "+host.token)
+		return http.DefaultTransport.RoundTrip(request)
+	})}
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: host.url + "/mcp", HTTPClient: client, DisableStandaloneSSE: true}, nil)
+	require.NoError(t, err)
+	defer session.Close()
+
+	readOnly := map[string]bool{}
+	for tool, err := range session.Tools(t.Context(), nil) {
+		require.NoError(t, err)
+		readOnly[tool.Name] = tool.Annotations != nil && tool.Annotations.ReadOnlyHint
+	}
+	require.Equal(t, map[string]bool{"ReadFile": true, "Bash": false, "approve": false}, readOnly)
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }

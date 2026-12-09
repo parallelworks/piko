@@ -241,6 +241,8 @@ type notebookPathArgs struct {
 
 func (t *NotebookReadTool) Name() string { return "NotebookRead" }
 
+func (t *NotebookReadTool) ConcurrencySafe() bool { return true }
+
 func (t *NotebookReadTool) Header() serverapi.ToolHeader {
 	return serverapi.ToolHeader{Label: "Read notebook", Arg: "notebook_path"}
 }

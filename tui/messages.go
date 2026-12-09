@@ -403,4 +403,6 @@ type ConfirmRequestMsg struct {
 	// Done closes once the request stops being this window's to answer. Already
 	// closed on arrival is a phantom; closing it later dismisses it, shown or queued.
 	Done <-chan struct{}
+	// CallID is the tool call the prompt is for, whose answer the transcript files under it.
+	CallID string
 }

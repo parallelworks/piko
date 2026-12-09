@@ -141,6 +141,10 @@ type SessionMessage struct {
 	Pastes      []pasteRecord `json:"pastes,omitempty"`
 	DisplayKind string        `json:"displayKind,omitempty"`
 	TurnId      string        `json:"turnId,omitempty"`
+	// ReplyID ties a reply's records written as its calls started; ReplyPart marks one a later record continues.
+	ReplyID    string   `json:"replyId,omitempty"`
+	ReplyPart  bool     `json:"replyPart,omitempty"`
+	ReplyOrder []string `json:"replyOrder,omitempty"`
 }
 
 // SessionRetained is one thing the user said or answered, kept for the automatic reviewer past compaction; Reset starts the set over, as after a rewind.
@@ -814,8 +818,11 @@ func appendMessageEntry(sessionId string, msg parallelworks.ChatMessage, isCompa
 	if err != nil {
 		return err
 	}
+	return appendJSONL(path, messageEntry(msg, isCompactSummary, skillActivationMarker, skillActivationName, skillInvocation, author))
+}
 
-	entry := SessionMessage{
+func messageEntry(msg parallelworks.ChatMessage, isCompactSummary bool, skillActivationMarker, skillActivationName, skillInvocation, author string) SessionMessage {
+	return SessionMessage{
 		Type:                  messageEntryType(msg),
 		DisplayKind:           messageDisplayKind(msg),
 		TurnId:                messageTerminalTurnId(msg),
@@ -832,7 +839,16 @@ func appendMessageEntry(sessionId string, msg parallelworks.ChatMessage, isCompa
 		ReasoningMs:           messageReasoningMs(msg),
 		Pastes:                messagePasteRecords(msg),
 	}
+}
 
+// appendReplyRecord writes a part of a streaming reply, or with part false its closing record.
+func appendReplyRecord(sessionId string, msg parallelworks.ChatMessage, replyID string, part bool, order []string) error {
+	path, err := sessionFilePath(sessionId)
+	if err != nil {
+		return err
+	}
+	entry := messageEntry(msg, false, "", "", "", "")
+	entry.ReplyID, entry.ReplyPart, entry.ReplyOrder = replyID, part, order
 	return appendJSONL(path, entry)
 }
 
@@ -972,6 +988,7 @@ func readSessionEntriesAsOf(sessionId string, compacted *compactionLog, asOf tim
 	for line := range bytes.SplitSeq(data, []byte("\n")) {
 		p.add(line)
 	}
+	p.flushReply()
 	if compacted != nil {
 		compacted.skip = p.settle(p.messages)
 	}
@@ -1016,6 +1033,10 @@ type sessionParse struct {
 	// A marker older than Kept leaves the count to infer.
 	kept     int
 	keptFrom []SessionMessage
+	// reply holds parts until their closing record; a file cut short keeps them as the reply.
+	reply *SessionMessage
+	// replyResults are results written as their calls finished, before the reply they answer closed.
+	replyResults []SessionMessage
 }
 
 func newSessionParse(sessionId string, compacted *compactionLog) *sessionParse {
@@ -1091,11 +1112,19 @@ func (p *sessionParse) add(line []byte) {
 		p.session = entry.Session
 	case "message", "display":
 		if entry.Message != nil {
-			p.messages = append(p.messages, entry)
+			if entry.Type == "message" {
+				var held bool
+				if entry, held = p.joinReply(entry); held {
+					p.hasContent = true
+					break
+				}
+			}
+			p.messages = placeResult(p.messages, entry)
 			// A session that holds only lines about itself, such as a hook's warning on load, holds nothing anyone put there.
 			p.hasContent = p.hasContent || !noticeKind(entry.DisplayKind)
 		}
 	case "compaction":
+		p.flushReply()
 		// On compaction, the entries after it are the preserved ones. Reset
 		// messages and activations to just keep what follows; PersistCompaction
 		// re-appends the live activations so skills stay active across compaction.
@@ -1139,10 +1168,12 @@ func (p *sessionParse) add(line []byte) {
 			p.activations = append(p.activations, *entry.SkillActivation)
 		}
 	case "turn":
+		p.flushReply()
 		if entry.TurnEnd != nil && len(p.messages) > 0 {
 			p.messages[len(p.messages)-1].TurnEnd = entry.TurnEnd
 		}
 	case "recap":
+		p.flushReply()
 		if entry.Recap != "" && len(p.messages) > 0 {
 			p.messages[len(p.messages)-1].Recap = entry.Recap
 		}
@@ -1167,6 +1198,127 @@ func (p *sessionParse) add(line []byte) {
 			p.repositoryBaseline = entry.RepositoryBaseline
 		}
 	}
+}
+
+// joinReply holds a reply's parts and returns them joined at its closing record.
+func (p *sessionParse) joinReply(entry SessionMessage) (SessionMessage, bool) {
+	if p.reply != nil && entry.ReplyID == "" && answers(*p.reply.Message, entry) {
+		p.replyResults = append(p.replyResults, entry)
+		return entry, true
+	}
+	if p.reply != nil && p.reply.ReplyID != entry.ReplyID {
+		p.flushReply()
+	}
+	if entry.ReplyID == "" {
+		return entry, false
+	}
+	if entry.ReplyPart {
+		if p.reply == nil {
+			p.reply = &entry
+			return entry, true
+		}
+		joined := joinReplyRecords(*p.reply, entry, nil)
+		p.reply = &joined
+		return entry, true
+	}
+	if p.reply == nil {
+		return entry, false
+	}
+	joined := joinReplyRecords(*p.reply, entry, entry.ReplyOrder)
+	p.reply = &joined
+	p.flushReply()
+	return joined, true
+}
+
+// flushReply keeps the parts of a reply whose closing record never came as the reply.
+func (p *sessionParse) flushReply() {
+	if p.reply == nil {
+		return
+	}
+	reply := *p.reply
+	p.reply = nil
+	p.messages = append(p.messages, reply)
+	for _, result := range p.replyResults {
+		p.messages = placeResult(p.messages, result)
+	}
+	p.replyResults = nil
+	p.hasContent = true
+}
+
+// answers reports whether entry is the result of one of reply's calls.
+func answers(reply parallelworks.ChatMessage, entry SessionMessage) bool {
+	msg := entry.Message
+	if entry.Type != "message" || msg.Role != "tool" || msg.ToolCallID == nil {
+		return false
+	}
+	return slices.ContainsFunc(reply.ToolCalls, func(tc parallelworks.ToolCall) bool { return toolUseID(tc) == *msg.ToolCallID })
+}
+
+// placeResult puts a result written as its call finished back in its call's place, as the conversation recorded it.
+func placeResult(messages []SessionMessage, entry SessionMessage) []SessionMessage {
+	msg := entry.Message
+	if entry.Type != "message" || msg.Role != "tool" || msg.ToolCallID == nil {
+		return append(messages, entry)
+	}
+	reply := len(messages) - 1
+	for reply >= 0 && (messages[reply].DisplayKind != "" || messages[reply].Message.Role == "tool") {
+		reply--
+	}
+	if reply < 0 || messages[reply].Message.Role != "assistant" {
+		return append(messages, entry)
+	}
+	place := map[string]int{}
+	for i, tc := range messages[reply].Message.ToolCalls {
+		place[toolUseID(tc)] = i
+	}
+	mine, ok := place[*msg.ToolCallID]
+	if !ok {
+		return append(messages, entry)
+	}
+	at := len(messages)
+	for i := len(messages) - 1; i > reply; i-- {
+		if messages[i].DisplayKind != "" {
+			continue
+		}
+		id := messages[i].Message.ToolCallID
+		if id == nil {
+			break
+		}
+		if theirs, ok := place[*id]; !ok || theirs < mine {
+			break
+		}
+		at = i
+	}
+	return slices.Insert(messages, at, entry)
+}
+
+// joinReplyRecords joins text and calls in order, taking the rest from next.
+func joinReplyRecords(first, next SessionMessage, order []string) SessionMessage {
+	message := *next.Message
+	message.Content = contentText(first.Message.Content) + contentText(next.Message.Content)
+	calls := append(slices.Clone(first.Message.ToolCalls), next.Message.ToolCalls...)
+	if len(order) > 0 {
+		byID := map[string]parallelworks.ToolCall{}
+		for _, tc := range calls {
+			byID[callKey(tc)] = tc
+		}
+		calls = calls[:0:0]
+		for _, id := range order {
+			if tc, ok := byID[id]; ok {
+				calls = append(calls, tc)
+			}
+		}
+	}
+	message.ToolCalls = calls
+	if len(message.ToolCalls) == 0 {
+		message.ToolCalls = nil
+	}
+	joined := next
+	joined.Message = &message
+	if next.ReplyPart {
+		joined.Timestamp = first.Timestamp
+	}
+	return joined
 }
 
 // keptByContent infers how many of before's last messages a compaction wrote

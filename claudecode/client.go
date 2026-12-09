@@ -43,6 +43,8 @@ type Tool struct {
 	Parameters  map[string]any
 	// Deferred lets PW join concurrent work at the mandatory batch boundary.
 	Deferred bool
+	// ReadOnly marks the tool readOnlyHint, which is what lets Claude Code run its calls alongside other read-only calls.
+	ReadOnly bool
 	Execute  func(context.Context, ToolRequest) (ToolResult, error)
 }
 

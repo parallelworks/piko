@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -20,6 +23,7 @@ import (
 type GlobTool struct {
 	workspace string
 	access    *workspaceAccess
+	timeout   time.Duration // searchTimeout when zero
 }
 
 type globArgs struct {
@@ -28,6 +32,8 @@ type globArgs struct {
 }
 
 func (t *GlobTool) Name() string { return "GlobSearch" }
+
+func (t *GlobTool) ConcurrencySafe() bool { return true }
 
 func (t *GlobTool) Header() serverapi.ToolHeader {
 	return serverapi.ToolHeader{Label: "Glob", Arg: "pattern"}
@@ -62,6 +68,39 @@ var skipDirs = map[string]bool{
 	"__pycache__":  true,
 	".next":        true,
 	"dist":         true,
+}
+
+// searchTimeout stops a search of a huge tree, as Claude Code's searches stop after 20 seconds, so one search can't hold up the turn.
+const searchTimeout = 20 * time.Second
+
+func searchCutOffNote(after time.Duration) string {
+	return fmt.Sprintf("(The search stopped after %s, so these results are partial. Search a narrower path or pattern to cover everything.)", after)
+}
+
+// globRoot is the directory a pattern's literal leading folders name under baseDir, which is all a walk need read: docs/*.md reads only docs.
+func globRoot(baseDir, pattern string) string {
+	base, _ := doublestar.SplitPattern(pattern)
+	if base == "." || path.IsAbs(base) || slices.Contains(strings.Split(base, "/"), "..") {
+		return baseDir
+	}
+	root := baseDir
+	for part := range strings.SplitSeq(base, "/") {
+		root = filepath.Join(root, part)
+		// A walk from baseDir never follows a symlinked folder, so the root stops at one rather than reading through it.
+		if info, err := os.Lstat(root); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+			return root
+		}
+	}
+	return root
+}
+
+// symlinkInfo is a walked entry's own info when it is a symlink, which walkDenied judges by its target too, and nil otherwise.
+func symlinkInfo(d fs.DirEntry) os.FileInfo {
+	if d == nil || d.Type()&fs.ModeSymlink == 0 {
+		return nil
+	}
+	info, _ := d.Info()
+	return info
 }
 
 // maxGlobResults mirrors Claude Code's Glob, which returns the 100 most
@@ -113,23 +152,28 @@ func (t *GlobTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		}
 	}
 
+	root := globRoot(baseDir, pattern)
+	timeout := cmp.Or(t.timeout, searchTimeout)
+	searchCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	var matches []globMatch
-	err = filepath.Walk(baseDir, func(path string, info os.FileInfo, err error) error {
-		if ctxErr := ctx.Err(); ctxErr != nil {
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if ctxErr := searchCtx.Err(); ctxErr != nil {
 			return ctxErr
 		}
 		if err != nil {
 			//nolint:nilerr // Glob discovery skips inaccessible paths.
 			return nil // skip inaccessible paths
 		}
-		if denied.walkDenied(path, info) {
-			if info.IsDir() {
+		if denied.walkDenied(path, symlinkInfo(d)) {
+			if d.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if info.IsDir() {
-			if skipDirs[info.Name()] {
+		if d.IsDir() {
+			// A pattern that names a skipped directory, such as node_modules/x/*.js, still searches it.
+			if path != root && skipDirs[d.Name()] {
 				return filepath.SkipDir
 			}
 			return nil
@@ -146,6 +190,11 @@ func (t *GlobTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 			return fmt.Errorf("invalid pattern: %w", err)
 		}
 		if matched {
+			info, err := d.Info()
+			if err != nil {
+				//nolint:nilerr // A file removed mid-walk is no longer a match.
+				return nil
+			}
 			matches = append(matches, globMatch{filepath.ToSlash(relPath), info.ModTime()})
 		}
 		if len(matches) >= maxGlobCollected {
@@ -154,11 +203,17 @@ func (t *GlobTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		return nil
 	})
 
-	if err != nil && !errors.Is(err, errTooManyGlobResults) {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
+	if err != nil && !errors.Is(err, errTooManyGlobResults) && !errors.Is(err, context.DeadlineExceeded) {
 		return "", err
 	}
 
 	note := denied.searchNote(baseDir)
+	if searchCtx.Err() != nil {
+		note = withSearchNote(note, searchCutOffNote(timeout))
+	}
 	if len(matches) == 0 {
 		return withSearchNote("No files matched the pattern.", note), nil
 	}

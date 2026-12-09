@@ -39,12 +39,16 @@ type mcpTool struct {
 	toolName string // server-side tool name
 	desc     string
 	schema   map[string]any
+	readOnly bool // the server's readOnlyHint
 }
 
 // Name namespaces the tool as mcp__<server>__<tool> for both the LLM and the allowlist.
 func (t *mcpTool) Name() string {
 	return permissions.MCPToolPrefix + t.server + "__" + t.toolName
 }
+
+// ConcurrencySafe lets a tool its server marks read-only run alongside other read-only calls, as Claude Code and Codex do.
+func (t *mcpTool) ConcurrencySafe() bool { return t.readOnly }
 
 func (t *mcpTool) Description() string { return t.desc }
 

@@ -100,12 +100,33 @@ func (e turnEmitter) toolStart(name, args, id string) {
 		e.onToolStart(name, args, id)
 	}
 }
+
+// toolStartInReply shows a call starting while its reply still streams.
+func (e turnEmitter) toolStartInReply(name, args, id string) {
+	if e.onToolStartInReply != nil {
+		e.onToolStartInReply(name, args, id)
+		return
+	}
+	e.toolStart(name, args, id)
+}
+
+// toolEndInReply shows a call ending while its reply still streams.
+func (e turnEmitter) toolEndInReply(name, args, id, result string, failed bool, images []ImageAttachment) {
+	if e.onToolEndInReply == nil {
+		e.toolEnd(name, args, id, result, failed, images)
+		return
+	}
+	e.onToolEndInReply(name, args, id, shownToolResult(name, result), failed)
+	if e.onToolImages != nil && len(images) > 0 {
+		e.onToolImages(id, images)
+	}
+}
 func (e turnEmitter) toolEnd(name, args, id, result string, failed bool, images []ImageAttachment) {
 	if e.onToolEnd != nil {
 		e.onToolEnd(name, args, id, shownToolResult(name, result), failed)
 	}
 	if e.onToolImages != nil && len(images) > 0 {
-		e.onToolImages(images)
+		e.onToolImages(id, images)
 	}
 }
 
@@ -184,10 +205,11 @@ func (a *Agent) claudeModeInstructions() string {
 }
 
 func (a *Agent) claudeConfig(ctx context.Context) claudecode.Config {
-	return a.claudeConfigWithTools(ctx, nil)
+	return a.claudeConfigWithTools(ctx, nil, nil)
 }
 
-func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudecode.ToolRequest, toolCallOutcome)) claudecode.Config {
+// claudeConfigWithTools builds the config whose bridged tools run pw's; a nil order learns the calls' order as they arrive.
+func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudecode.ToolRequest, toolCallOutcome), order *claudeCallOrder) claudecode.Config {
 	systemPrompt := a.fixedSystemPrompt
 	if systemPrompt == "" {
 		a.messagesMu.Lock()
@@ -218,25 +240,48 @@ func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudec
 		cfg.Instructions += claudeToolInstructions
 	}
 	slices.SortFunc(tools, func(a, b ToolImpl) int { return strings.Compare(a.Name(), b.Name()) })
-	var sequential sync.Mutex
+	if order == nil {
+		order = newClaudeCallOrder()
+	}
 	var stateMu sync.Mutex
 	var stopped *toolCallOutcome
+	// running holds how to cut each call that runs alongside others, which a call that stops the turn does.
+	running := map[string]context.CancelCauseFunc{}
 	for _, tool := range tools {
 		name := tool.Name()
-		cfg.MCPTools = append(cfg.MCPTools, claudecode.Tool{Name: name, Description: tool.Description(), Parameters: tool.Parameters(), Execute: func(ctx context.Context, request claudecode.ToolRequest) (claudecode.ToolResult, error) {
+		cfg.MCPTools = append(cfg.MCPTools, claudecode.Tool{Name: name, Description: tool.Description(), Parameters: tool.Parameters(), ReadOnly: registry.overlapsSometimes(name), Execute: func(ctx context.Context, request claudecode.ToolRequest) (claudecode.ToolResult, error) {
+			overlaps := name != "Task" && registry.concurrentCall(name, request.Input)
+			var waited error
 			if name != "Task" {
-				sequential.Lock()
-				defer sequential.Unlock()
+				if waited = order.wait(ctx, request.ID, overlaps); waited == nil {
+					defer order.finish(request.ID)
+				}
 			}
+			callCtx, cut := context.WithCancelCause(ctx)
+			defer cut(nil)
 			call := parallelworks.ToolCall{ID: new(request.ID), Function: parallelworks.FunctionCall{Name: name, Arguments: string(request.Input)}}
 			stateMu.Lock()
 			stop := stopped
+			if overlaps {
+				running[request.ID] = cut
+				defer func() {
+					stateMu.Lock()
+					delete(running, request.ID)
+					stateMu.Unlock()
+				}()
+			}
 			stateMu.Unlock()
 			outcome, skip := a.skipCall(stop)
+			if waited != nil {
+				outcome, skip = toolCallOutcome{text: toolErrorText(ctx, name, waited), isError: true}, true
+			}
 			if !skip {
-				if name == "Task" {
+				switch {
+				case name == "Task":
 					outcome = a.executeTaskCall(withSendNowSlot(ctx, a), call)
-				} else {
+				case overlaps:
+					outcome = a.executeRecovered(withSendNowSlot(callCtx, a), call)
+				default:
 					outcome = a.executeToolCall(withSendNowSlot(ctx, a), call)
 				}
 				if len(request.RuntimeInput) > 0 && !claudecode.ToolInputsEqual(request.Input, request.RuntimeInput) {
@@ -245,11 +290,22 @@ func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudec
 						outcome.text, outcome.images = capped.Text, capped.Images
 					}
 				}
-				if name != "Task" && outcome.stopsTurn {
-					stateMu.Lock()
-					stopped = &outcome
-					stateMu.Unlock()
+				stateMu.Lock()
+				switch {
+				case name != "Task" && outcome.stopsTurn:
+					if stopped == nil {
+						stopped = &outcome
+						for id, cutCall := range running {
+							if id != request.ID {
+								cutCall(errCallWithdrawn)
+							}
+						}
+					}
+				case errors.Is(context.Cause(callCtx), errCallWithdrawn) && stopped != nil:
+					// A call the stop cut gets its rejection, as a call that hadn't started does.
+					outcome = toolCallOutcome{text: stopped.text}
 				}
+				stateMu.Unlock()
 			}
 			if observed != nil {
 				observed(request, outcome)
@@ -262,6 +318,145 @@ func (a *Agent) claudeConfigWithTools(ctx context.Context, observed func(claudec
 		}})
 	}
 	return cfg
+}
+
+// claudeCallOrder enforces per-call overlap, which Claude Code decides per tool and so can't.
+type claudeCallOrder struct {
+	mu      sync.Mutex
+	changed chan struct{}
+	order   []string
+	overlap map[string]bool
+	done    map[string]bool
+}
+
+func newClaudeCallOrder() *claudeCallOrder {
+	return &claudeCallOrder{changed: make(chan struct{}), overlap: map[string]bool{}, done: map[string]bool{}}
+}
+
+// declare notes a call the reply made, in the order it made them.
+func (o *claudeCallOrder) declare(id string, overlaps bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.declareLocked(id, overlaps)
+}
+
+func (o *claudeCallOrder) declareLocked(id string, overlaps bool) {
+	if _, known := o.overlap[id]; known || id == "" {
+		return
+	}
+	o.order = append(o.order, id)
+	o.overlap[id] = overlaps
+	o.signalLocked()
+}
+
+func (o *claudeCallOrder) signalLocked() {
+	close(o.changed)
+	o.changed = make(chan struct{})
+}
+
+// finish notes a call ended, run or refused, so the calls after it may go.
+func (o *claudeCallOrder) finish(id string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !o.done[id] {
+		o.done[id] = true
+		o.signalLocked()
+	}
+}
+
+// overlaps reports whether a call the reply made may run alongside others.
+func (o *claudeCallOrder) overlaps(id string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.overlap[id]
+}
+
+// wait holds a call until every earlier call it must follow has ended.
+func (o *claudeCallOrder) wait(ctx context.Context, id string, overlaps bool) error {
+	for {
+		o.mu.Lock()
+		o.declareLocked(id, overlaps)
+		ready := o.readyLocked(id)
+		changed := o.changed
+		o.mu.Unlock()
+		if ready {
+			return nil
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		}
+	}
+}
+
+func (o *claudeCallOrder) readyLocked(id string) bool {
+	for _, earlier := range o.order {
+		if earlier == id {
+			return true
+		}
+		if !o.done[earlier] && (!o.overlap[id] || !o.overlap[earlier]) {
+			return false
+		}
+	}
+	return true
+}
+
+// claudeResultOrder records results in call order, which the model reads them in, though they arrive as they finish.
+type claudeResultOrder struct {
+	held   []claudeHeldResult
+	waits  func(id string) (earlier string, waits bool)
+	record func(claudeHeldResult)
+}
+
+type claudeHeldResult struct {
+	block    claudecode.Block
+	observed bool
+	// message is how the conversation records the result, which already showed.
+	message parallelworks.ChatMessage
+}
+
+func (o *claudeResultOrder) add(r claudeHeldResult) {
+	o.held = append(o.held, r)
+	o.release()
+}
+
+func (o *claudeResultOrder) release() {
+	for {
+		next := slices.IndexFunc(o.held, func(h claudeHeldResult) bool {
+			_, waits := o.waits(h.block.ToolUseID)
+			return !waits
+		})
+		if next < 0 {
+			return
+		}
+		h := o.held[next]
+		o.held = slices.Delete(o.held, next, next+1)
+		o.record(h)
+	}
+}
+
+// flush closes an earlier call that never answered before recording what waited on it, keeping each result under its call.
+func (o *claudeResultOrder) flush(unanswered func(id string)) {
+	for len(o.held) > 0 {
+		if earlier, waits := o.waits(o.held[0].block.ToolUseID); waits {
+			unanswered(earlier)
+		}
+		o.release()
+	}
+}
+
+// waitsOnEarlierCall names the unanswered overlapping call before id that id's result must wait for.
+func waitsOnEarlierCall(order []string, id string, recorded map[string]bool, concurrent func(string) bool) (string, bool) {
+	for _, earlier := range order {
+		if earlier == id {
+			return "", false
+		}
+		if !recorded[earlier] && concurrent(earlier) {
+			return earlier, true
+		}
+	}
+	return "", false
 }
 
 func claudeCatalogDigest(tools []claudecode.Tool) [32]byte {
@@ -905,7 +1100,8 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		a.recordProjectInstructions()
 	}
 	requestAccount := a.syncClaudeAccount()
-	recordResult := func(block claudecode.Block, outcome toolCallOutcome, observed bool) {
+	// showResult shows a result on arrival; recording it waits for the calls before it.
+	showResult := func(block claudecode.Block, outcome toolCallOutcome, observed bool) parallelworks.ChatMessage {
 		result := claudeResultText(block.Content)
 		mu.Lock()
 		name := toolNames[block.ToolUseID]
@@ -929,14 +1125,31 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		if block.IsError {
 			setMessageProperty(&message, "claude_tool_error", true)
 		}
-		appendMessage(message)
+		a.holdSettled(block.ToolUseID, message)
+		return message
+	}
+	appendResult := func(h claudeHeldResult) {
+		appendMessage(h.message)
 		mu.Lock()
-		recorded[block.ToolUseID] = true
-		if !observed {
-			outcomes[block.ToolUseID] = toolCallOutcome{text: result, isError: block.IsError}
+		recorded[h.block.ToolUseID] = true
+		if !h.observed {
+			outcomes[h.block.ToolUseID] = toolCallOutcome{text: claudeResultText(h.block.Content), isError: h.block.IsError}
 		}
 		signalChange()
 		mu.Unlock()
+	}
+	recordResult := func(block claudecode.Block, outcome toolCallOutcome, observed bool) {
+		appendResult(claudeHeldResult{block: block, observed: observed, message: showResult(block, outcome, observed)})
+	}
+	var declaredOrder []string
+	callOrder := newClaudeCallOrder()
+	results := &claudeResultOrder{
+		waits: func(id string) (string, bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			return waitsOnEarlierCall(declaredOrder, id, recorded, callOrder.overlaps)
+		},
+		record: appendResult,
 	}
 	// Acknowledged Tasks still running; each records its result when it completes, so the stream keeps flowing meanwhile.
 	deferredResults := map[string]claudecode.Block{}
@@ -953,7 +1166,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		if deferred {
 			recordResult(completedTaskResult(block, outcome), outcome, true)
 		}
-	})
+	}, callOrder)
 	if finalizing {
 		cfg.MCPTools = nil
 		cfg.MaxTurns = 1
@@ -1397,6 +1610,10 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			mu.Lock()
 			for _, call := range calls {
 				declared[toolUseID(call)] = call
+				declaredOrder = append(declaredOrder, toolUseID(call))
+				if call.Function.Name != "Task" {
+					callOrder.declare(toolUseID(call), a.currentTools().concurrentCall(call.Function.Name, json.RawMessage(call.Function.Arguments)))
+				}
 			}
 			assistantSeq++
 			id := event.Message.ID
@@ -1431,6 +1648,8 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 				if block.Type != "tool_result" {
 					continue
 				}
+				// A call Claude Code answered without running, refused at its hook, no longer holds the calls after it.
+				callOrder.finish(block.ToolUseID)
 				mu.Lock()
 				outcome, observed := outcomes[block.ToolUseID]
 				acknowledged := toolNames[block.ToolUseID] == "Task" && !block.IsError && claudeResultText(block.Content) == claudecode.DeferredToolResult
@@ -1444,7 +1663,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 					}
 					block = completedTaskResult(block, outcome)
 				}
-				recordResult(block, outcome, observed)
+				results.add(claudeHeldResult{block: block, observed: observed, message: showResult(block, outcome, observed)})
 			}
 			for _, n := range a.drainHookNotices() {
 				emit.notice("\n*" + n + "*\n")
@@ -1462,6 +1681,15 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		}
 		return nil
 	})
+	results.flush(func(id string) {
+		mu.Lock()
+		name := toolNames[id]
+		mu.Unlock()
+		content, _ := json.Marshal(toolErrorText(ctx, name, errors.New("Claude Code ended without passing on its result")))
+		recordResult(claudecode.Block{Type: "tool_result", ToolUseID: id, Content: content, IsError: true}, toolCallOutcome{}, false)
+	})
+	// Every result the exchange showed is in the conversation now.
+	a.dropSettledCalls()
 	work.mu.Lock()
 	exchangeUsage.finish(ctx, a, requestModel, cfg)
 	work.inflightIn, work.inflightOut = 0, 0

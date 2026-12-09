@@ -492,15 +492,18 @@ function reduceHistory(
     })
   }
 
-  // Results pair to calls in order, and a call the transcript does not draw
-  // still takes a slot, or the next result would land on the wrong block.
+  // Results pair by call id; one without, from an older daemon, pairs in order, so every call takes a slot.
   const pending: PendingCall[] = []
-  // The daemon pairs results to calls positionally; the wire carries no ids.
-  const settle = (call: PendingCall, result: string, index: number) => {
+  const settle = (
+    call: PendingCall,
+    result: string,
+    index: number,
+    byId: boolean
+  ) => {
     open(index)
     const at =
       call.kind === 'tool'
-        ? running.shift()
+        ? toolSlot(call, parts, running, byId)
         : call.kind === 'hidden'
           ? undefined
           : cards.get(call.id)
@@ -509,6 +512,7 @@ function reduceHistory(
       parts[at] = settledPart(part, result)
     }
   }
+
   // A question with no result yet is still waiting, and its pending approval draws it rather than a card from history.
   const dropWaitingAsks = () => {
     const waiting = new Set(
@@ -596,48 +600,50 @@ function reduceHistory(
               index
             )
           )
-          pending.push({ kind: 'subagent', id })
+          pending.push({ kind: 'subagent', id, callId: item.callId })
           return
         }
         if (name === 'AskUserQuestion') {
           const [card, call] = askCard(id, args, item.decision)
           cards.set(id, append(card, index))
-          pending.push(call)
+          pending.push({ ...call, callId: item.callId })
           return
         }
         if (name === 'ExitPlanMode') {
           append({ kind: 'text', text: planFromArgs(args) }, index)
-          pending.push({ kind: 'hidden' })
+          pending.push({ kind: 'hidden', callId: item.callId })
           return
         }
         if (hiddenTranscriptTool(name)) {
-          pending.push({ kind: 'hidden' })
+          pending.push({ kind: 'hidden', callId: item.callId })
           return
         }
         const decision = item.decision && toolDecision(item.decision)
-        running.push(
-          append(
-            {
-              kind: 'tool_call',
-              // Keyed like a live tool_start, so a turn joined mid-flight can end the calls history drew.
-              id: item.callId || id,
-              name,
-              args,
-              status: 'running',
-              ...(item.startLine ? { startLine: item.startLine } : {}),
-              ...(planFileEdit(name, args) ? { foldDiff: true } : {}),
-              ...(decision ? { decision } : {}),
-            },
-            index
-          )
+        const at = append(
+          {
+            kind: 'tool_call',
+            // Keyed like a live tool_start, so a turn joined mid-flight can end the calls history drew.
+            id: item.callId || id,
+            name,
+            args,
+            status: 'running',
+            ...(item.startLine ? { startLine: item.startLine } : {}),
+            ...(planFileEdit(name, args) ? { foldDiff: true } : {}),
+            ...(decision ? { decision } : {}),
+          },
+          index
         )
-        pending.push({ kind: 'tool' })
+        running.push(at)
+        pending.push({ kind: 'tool', at, parts, callId: item.callId })
         return
       }
       case 'tool_result': {
-        const call = pending.shift()
+        const byId = item.callId
+          ? pending.findIndex(call => call.callId === item.callId)
+          : -1
+        const [call] = pending.splice(Math.max(byId, 0), 1)
         if (call) {
-          settle(call, item.text ?? '', index)
+          settle(call, item.text ?? '', index, byId >= 0)
         }
         const images = imageAttachments(item.images, options.imageUrl)
         if (images.length) {
@@ -799,11 +805,33 @@ export function prependHistory(
   }
 }
 
-type PendingCall =
-  | { kind: 'tool' }
+/** Where a tool result lands: the block its id names, else the oldest call still running. */
+function toolSlot(
+  call: { at: number; parts: MessagePart[] },
+  parts: MessagePart[],
+  running: number[],
+  byId: boolean
+): number | undefined {
+  if (!byId) {
+    return running.shift()
+  }
+  if (call.parts !== parts) {
+    return undefined
+  }
+  const still = running.indexOf(call.at)
+  if (still >= 0) {
+    running.splice(still, 1)
+  }
+  return call.at
+}
+
+/** A call waiting for its result, with the id the result names it by and, for a block, where it was drawn. */
+type PendingCall = { callId?: string | undefined } & (
+  | { kind: 'tool'; at: number; parts: MessagePart[] }
   | { kind: 'hidden' }
   | { kind: 'subagent'; id: string }
   | { kind: 'ask'; id: string }
+)
 
 /** An ask's card, settled from its record when it has one, or else by the result that follows. */
 function askCard(

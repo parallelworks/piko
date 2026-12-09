@@ -1042,6 +1042,9 @@ func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id,
 	// Each subagent is named by the first start this run sees, so a task_id follow-up,
 	// often with no description of its own, still reads as the same task.
 	subagents := map[string]serverapi.StreamEvent{}
+	// A result prints under its call's header, which prints again when another call's output came between.
+	var openCalls []string
+	heldHeaders, shownHeaders, parted := map[string]string{}, map[string]string{}, map[string]bool{}
 	stop := make(chan struct{})
 	defer close(stop)
 	events := readStreamEvents(ws, stop)
@@ -1144,9 +1147,33 @@ func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id,
 			}
 		case "tool_start":
 			if flagOutputFormat == "text" {
-				out.progress("\n" + oneShotToolHeader(ev.Name, ev.Args) + "\n")
+				header := "\n" + oneShotToolHeader(ev.Name, ev.Args) + "\n"
+				if len(openCalls) == 0 {
+					out.progress(header)
+					shownHeaders[ev.CallId] = header
+				} else {
+					heldHeaders[ev.CallId] = header
+				}
+				openCalls = append(openCalls, ev.CallId)
 			}
 		case "tool_end":
+			if flagOutputFormat == "text" {
+				if header, held := heldHeaders[ev.CallId]; held {
+					out.progress(header)
+				} else if parted[ev.CallId] {
+					out.progress(shownHeaders[ev.CallId])
+				}
+				delete(heldHeaders, ev.CallId)
+				delete(shownHeaders, ev.CallId)
+				delete(parted, ev.CallId)
+				if i := slices.Index(openCalls, ev.CallId); i >= 0 {
+					openCalls = slices.Delete(openCalls, i, i+1)
+				}
+				// This result comes between the headers already shown and their own results.
+				for _, open := range openCalls {
+					parted[open] = shownHeaders[open] != ""
+				}
+			}
 			// TodoWrite's success result is a fixed acknowledgement and the plan
 			// already printed, but a rejected call still has to surface.
 			if flagOutputFormat == "text" && (ev.IsError || ev.Name != "TodoWrite") {

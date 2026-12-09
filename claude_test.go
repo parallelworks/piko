@@ -91,7 +91,7 @@ func executeClaudeTestTool(t *testing.T, agent *Agent, name, args string) claude
 func executeClaudeTestCall(t *testing.T, agent *Agent, name, args string) (claudecode.ToolResult, toolCallOutcome) {
 	t.Helper()
 	var outcome toolCallOutcome
-	cfg := agent.claudeConfigWithTools(t.Context(), func(_ claudecode.ToolRequest, result toolCallOutcome) { outcome = result })
+	cfg := agent.claudeConfigWithTools(t.Context(), func(_ claudecode.ToolRequest, result toolCallOutcome) { outcome = result }, nil)
 	tool := findClaudeTestTool(t, cfg, name)
 	request := claudecode.ToolRequest{Name: claudecode.ToolPrefix + name, ID: "test-call", Input: json.RawMessage(args)}
 	decision, err := agent.claudePermission(t.Context(), request)

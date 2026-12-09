@@ -1,17 +1,19 @@
 package code
 
 import (
-	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
@@ -21,6 +23,7 @@ import (
 type GrepTool struct {
 	workspace string
 	access    *workspaceAccess
+	timeout   time.Duration // searchTimeout when zero
 }
 
 type grepArgs struct {
@@ -41,6 +44,8 @@ type grepArgs struct {
 }
 
 func (t *GrepTool) Name() string { return "GrepSearch" }
+
+func (t *GrepTool) ConcurrencySafe() bool { return true }
 
 func (t *GrepTool) Header() serverapi.ToolHeader {
 	return serverapi.ToolHeader{Label: "Grep", Arg: "pattern"}
@@ -168,16 +173,26 @@ func (t *GrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		offset = *args.Offset
 	}
 
+	timeout := cmp.Or(t.timeout, searchTimeout)
+	searchCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	var out string
 	if rgPath, lookErr := exec.LookPath("rg"); lookErr == nil {
-		out, err = t.executeRipgrep(ctx, rgPath, args, searchPath, outputMode, headLimit, offset, denied)
+		out, err = t.executeRipgrep(searchCtx, rgPath, args, searchPath, outputMode, headLimit, offset, denied)
 	} else {
-		out, err = t.executeFallback(ctx, args, searchPath, outputMode, headLimit, offset, denied)
+		out, err = t.executeFallback(searchCtx, args, searchPath, outputMode, headLimit, offset, denied)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
 	}
 	if err != nil {
 		return "", err
 	}
-	return withSearchNote(out, denied.searchNote(searchPath)), nil
+	out = withSearchNote(out, denied.searchNote(searchPath))
+	if searchCtx.Err() != nil {
+		out = withSearchNote(out, searchCutOffNote(timeout))
+	}
+	return out, nil
 }
 
 func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepArgs, searchPath, outputMode string, headLimit, offset int, denied pathRules) (string, error) {
@@ -246,6 +261,14 @@ func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepA
 	cmd.Env = childEnv()
 
 	out, err := cmd.Output()
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		// What rg printed before it was stopped still holds, up to its last whole record.
+		end := byte('\n')
+		if len(denied) > 0 && outputMode == "files_with_matches" {
+			end = 0
+		}
+		out, err = out[:bytes.LastIndexByte(out, end)+1], nil
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -315,130 +338,167 @@ func resolveContextLines(args grepArgs) contextSpec {
 	return spec
 }
 
-var errGrepLimitReached = errors.New("limit reached")
+const binarySniffBytes = 8000
 
 func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPath, outputMode string, headLimit, offset int, denied pathRules) (string, error) {
-	flags := ""
-	if args.CaseInsens != nil && *args.CaseInsens {
-		flags = "(?i)"
-	}
-	re, err := regexp.Compile(flags + args.Pattern)
+	m, err := newGrepMatcher(args, outputMode)
 	if err != nil {
-		return "", fmt.Errorf("invalid regex: %w", err)
+		return "", err
 	}
-
 	globPattern := filepath.ToSlash(args.Glob)
 	if globPattern != "" && !doublestar.ValidatePattern(globPattern) {
 		return "", fmt.Errorf("invalid glob: %q", args.Glob)
 	}
 
-	var results strings.Builder
-	count := 0
-	emitted := 0
-
-	walkErr := filepath.Walk(searchPath, func(path string, info os.FileInfo, err error) error {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		if err != nil {
+	var files []grepFile
+	collect := func(path string, info os.FileInfo) error {
+		if globPattern != "" && !grepGlobMatches(globPattern, path) {
 			return nil
 		}
-		if denied.walkDenied(path, info) {
-			if info.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if info.IsDir() {
-			if skipDirs[info.Name()] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		// Apply glob filter.
-		if globPattern != "" {
-			matched, _ := doublestar.Match(globPattern, info.Name())
-			if !matched {
-				return nil
-			}
-		}
-		// Apply type filter (basic mapping).
 		if args.FileType != "" && !matchesType(info.Name(), args.FileType) {
 			return nil
 		}
-		// A file named outright is searched whatever its size, e.g. a saved paste.
-		if info.Size() > 1024*1024 && path != searchPath {
-			return nil
-		}
-
-		f, err := os.Open(path)
-		if err != nil {
-			return nil
-		}
-		defer f.Close()
-
-		relPath, _ := filepath.Rel(searchPath, path)
-		if relPath == "." {
-			relPath = info.Name()
-		}
-		scanner := bufio.NewScanner(f)
-		lineNum := 0
-		fileMatched := false
-		fileCount := 0
-		for scanner.Scan() {
-			lineNum++
-			if re.MatchString(scanner.Text()) {
-				fileMatched = true
-				fileCount++
-				if outputMode == "count" {
-					continue
-				}
-				count++
-
-				if count <= offset {
-					continue
-				}
-				if emitted >= headLimit {
-					return errGrepLimitReached
-				}
-
-				switch outputMode {
-				case "content":
-					fmt.Fprintf(&results, "%s:%d:%s\n", relPath, lineNum, scanner.Text())
-				case "files_with_matches":
-					fmt.Fprintf(&results, "%s\n", relPath)
-					return nil // one match per file
-				}
-				emitted++
-			}
-		}
-		if outputMode == "count" && fileMatched {
-			// Offset and head_limit page the per-file count lines, as they do rg's.
-			count++
-			if count <= offset {
+		if info.Mode()&fs.ModeSymlink != 0 {
+			if info, err = os.Stat(path); err != nil {
+				//nolint:nilerr // A broken link has nothing to search.
 				return nil
 			}
-			if emitted >= headLimit {
-				return errGrepLimitReached
-			}
-			// Per-file match count, not the running cross-file total.
-			fmt.Fprintf(&results, "%s:%d\n", relPath, fileCount)
-			emitted++
+		}
+		// A pipe or device could block the search for good.
+		if info.Mode().IsRegular() {
+			files = append(files, grepFile{path: path, size: info.Size()})
 		}
 		return nil
+	}
+	var listErr error
+	if listed, ok := gitListedFiles(ctx, searchPath); ok {
+		listErr = searchListed(ctx, listed, denied, collect)
+	} else {
+		listErr = filepath.WalkDir(searchPath, func(path string, d fs.DirEntry, err error) error {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			if err != nil {
+				//nolint:nilerr // A search skips inaccessible paths.
+				return nil
+			}
+			if denied.walkDenied(path, symlinkInfo(d)) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() {
+				// A search that names a skipped directory, such as a gitignored node_modules, still reads it.
+				if path != searchPath && skipDirs[d.Name()] {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			info, err := d.Info()
+			if err != nil {
+				//nolint:nilerr // A file removed mid-walk has nothing left to search.
+				return nil
+			}
+			return collect(path, info)
+		})
+	}
+	// A search cut off at its deadline still returns what it found.
+	if listErr != nil && !errors.Is(listErr, context.DeadlineExceeded) {
+		return "", listErr
+	}
+
+	// No file shows more lines than the page needs, and the search stops once it has them all.
+	need := offset + headLimit + 1
+	separate := m.before > 0 || m.after > 0
+	var lines []string
+	err = inOrder(ctx, len(files), func(ctx context.Context, i int) []string {
+		// A file named outright is searched whatever its content, e.g. a saved paste.
+		rel, _ := filepath.Rel(searchPath, files[i].path)
+		if rel == "." {
+			rel = filepath.Base(files[i].path)
+		}
+		return m.search(ctx, files[i], rel, files[i].path == searchPath, need)
+	}, func(shown []string) bool {
+		if len(shown) == 0 {
+			return true
+		}
+		if separate && len(lines) > 0 {
+			lines = append(lines, "--")
+		}
+		lines = append(lines, shown...)
+		return len(lines) < need
 	})
+	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		return "", err
+	}
+	return pageGrepLines(lines, offset, headLimit), nil
+}
 
-	if walkErr != nil && !errors.Is(walkErr, errGrepLimitReached) {
-		return "", walkErr
+// gitListedFiles lists what a search of dir reads in a git work tree, as ripgrep reads one: the files .gitignore doesn't cover, tracked or not, sorted. It reports false outside a work tree, or when git lists nothing, as for a folder .gitignore covers, which a walk then reads since the search named it.
+func gitListedFiles(ctx context.Context, dir string) ([]string, bool) {
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return nil, false
 	}
+	inside, err := runGitCmd(ctx, dir, "rev-parse", "--is-inside-work-tree")
+	if err != nil || strings.TrimSpace(inside) != "true" {
+		return nil, false
+	}
+	// ripgrep reads .gitignore, not the index, so it passes over a tracked file .gitignore covers.
+	var ignored string
+	var ignoredErr error
+	listedIgnored := make(chan struct{})
+	go func() {
+		defer close(listedIgnored)
+		ignored, ignoredErr = runGitCmd(ctx, dir, "ls-files", "-z", "--cached", "--ignored", "--exclude-standard")
+	}()
+	out, err := runGitCmd(ctx, dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	<-listedIgnored
+	if err != nil || ignoredErr != nil {
+		return nil, false
+	}
+	skip := map[string]bool{}
+	for rel := range strings.SplitSeq(ignored, "\x00") {
+		skip[rel] = true
+	}
+	var files []string
+	for rel := range strings.SplitSeq(out, "\x00") {
+		// An uninitialized submodule lists itself as ./, which searchListed would otherwise read again until the deadline.
+		if file := filepath.Join(dir, filepath.FromSlash(rel)); rel != "" && !skip[rel] && file != filepath.Clean(dir) {
+			files = append(files, file)
+		}
+	}
+	if len(files) == 0 {
+		return nil, false
+	}
+	slices.Sort(files)
+	// An unmerged file is listed once per stage.
+	return slices.Compact(files), true
+}
 
-	if results.Len() == 0 {
-		return "No matches found.", nil
+// searchListed searches the files git listed, and the repositories nested among them, which git lists as folders and ripgrep reads as their own .gitignore says.
+func searchListed(ctx context.Context, files []string, denied pathRules, search func(string, os.FileInfo) error) error {
+	for _, path := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		info, err := os.Lstat(path)
+		if err != nil || denied.walkDenied(path, info) {
+			continue
+		}
+		if info.IsDir() {
+			if nested, ok := gitListedFiles(ctx, path); ok {
+				if err := searchListed(ctx, nested, denied, search); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if err := search(path, info); err != nil {
+			return err
+		}
 	}
-	if emitted >= headLimit {
-		fmt.Fprintf(&results, "... (showing %d results, more available)\n", headLimit)
-	}
-	return results.String(), nil
+	return nil
 }
 
 // matchesType checks if a filename matches a ripgrep-style type filter.

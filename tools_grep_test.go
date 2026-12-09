@@ -1,14 +1,19 @@
 package code
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeGrepFixture(t *testing.T) string {
@@ -146,6 +151,304 @@ func TestGrepSearchesForAPatternThatStartsWithADash(t *testing.T) {
 		out, err := (&GrepTool{workspace: ws}).Execute(t.Context(), raw)
 		if err != nil || !strings.Contains(out, "flags.txt:") || !strings.Contains(out, ":"+pattern) {
 			t.Errorf("GrepSearch %q = %q, %v", pattern, out, err)
+		}
+	}
+}
+
+// Without ripgrep, a search still reads what ripgrep would: not what .gitignore covers, a nested repository's own
+// ignores and a tracked file included, nor a binary file. A search that names an ignored folder or a binary file
+// still reads it.
+func TestGrepFallbackReadsWhatGitDoesNotIgnore(t *testing.T) {
+	ws := t.TempDir()
+	gitInit(t, ws)
+	writeTestFile(t, filepath.Join(ws, ".gitignore"), "/build/\n/node_modules/\n/generated/\n")
+	writeTestFile(t, filepath.Join(ws, "src", "a.go"), "needle\n")
+	writeTestFile(t, filepath.Join(ws, "build", "b.go"), "needle\n")
+	writeTestFile(t, filepath.Join(ws, "generated", "tracked.go"), "needle\n")
+	if out, err := exec.CommandContext(t.Context(), "git", "-C", ws, "add", "-f", "generated/tracked.go").CombinedOutput(); err != nil {
+		t.Fatalf("track an ignored file: %v %s", err, out)
+	}
+	writeTestFile(t, filepath.Join(ws, "node_modules", "pkg", "c.go"), "needle\n")
+	writeTestFile(t, filepath.Join(ws, "image.bin"), "needle\x00\n")
+	nested := filepath.Join(ws, "nested")
+	writeTestFile(t, filepath.Join(nested, ".gitignore"), "skip.go\n")
+	writeTestFile(t, filepath.Join(nested, "n.go"), "needle\n")
+	writeTestFile(t, filepath.Join(nested, "skip.go"), "needle\n")
+	gitInit(t, nested)
+	tool := &GrepTool{workspace: ws}
+
+	out, err := tool.executeFallback(t.Context(), grepArgs{Pattern: "needle"}, ws, "files_with_matches", 250, 0, nil)
+	if want := filepath.Join("nested", "n.go") + "\n" + filepath.Join("src", "a.go") + "\n"; err != nil || out != want {
+		t.Fatalf("workspace search = %q, %v; want %q", out, err, want)
+	}
+	for named, want := range map[string]string{"build": "b.go\n", "node_modules": filepath.Join("pkg", "c.go") + "\n", "image.bin": "image.bin\n"} {
+		out, err := tool.executeFallback(t.Context(), grepArgs{Pattern: "needle"}, filepath.Join(ws, named), "files_with_matches", 250, 0, nil)
+		if err != nil || out != want {
+			t.Errorf("search of %s = %q, %v; want %q", named, out, err, want)
+		}
+	}
+}
+
+// A search past its deadline returns what it found with a note saying so, rather than holding up the turn.
+func TestSearchesStopAtTheirDeadline(t *testing.T) {
+	ws := writeGrepFixture(t)
+	grep, _ := json.Marshal(grepArgs{Pattern: "needle"})
+	glob, _ := json.Marshal(globArgs{Pattern: "**/*.ts"})
+	for name, tool := range map[string]ToolImpl{
+		"GrepSearch": &GrepTool{workspace: ws, timeout: time.Nanosecond},
+		"GlobSearch": &GlobTool{workspace: ws, timeout: time.Nanosecond},
+	} {
+		raw := grep
+		if name == "GlobSearch" {
+			raw = glob
+		}
+		out, err := tool.Execute(t.Context(), raw)
+		if err != nil || !strings.Contains(out, "The search stopped after 1ns, so these results are partial.") {
+			t.Errorf("%s past its deadline = %q, %v", name, out, err)
+		}
+	}
+}
+
+// An uninitialized submodule, which git lists inside itself as ./, neither holds the search up nor hides the files after it.
+func TestGrepFallbackPassesAnUninitializedSubmodule(t *testing.T) {
+	ws := t.TempDir()
+	gitInit(t, ws)
+	head, err := exec.CommandContext(t.Context(), "git", "-C", ws, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.CommandContext(t.Context(), "git", "-C", ws, "update-index", "--add", "--cacheinfo", "160000,"+strings.TrimSpace(string(head))+",sm").CombinedOutput(); err != nil {
+		t.Fatalf("add gitlink: %v %s", err, out)
+	}
+	if err := os.Mkdir(filepath.Join(ws, "sm"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(ws, "z.go"), "needle\n")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	out, err := (&GrepTool{workspace: ws}).executeFallback(ctx, grepArgs{Pattern: "needle"}, ws, "files_with_matches", 250, 0, nil)
+	if err != nil || out != "z.go\n" || ctx.Err() != nil {
+		t.Fatalf("search past an uninitialized submodule = %q, %v (deadline: %v)", out, err, ctx.Err())
+	}
+}
+
+// Exactly head_limit matches leave nothing more to show.
+func TestGrepFallbackAtItsLimitSaysNoMoreAreAvailable(t *testing.T) {
+	ws := writeGrepFixture(t)
+	out, err := (&GrepTool{workspace: ws}).executeFallback(t.Context(), grepArgs{Pattern: "needle"}, ws, "files_with_matches", 3, 0, nil)
+	if err != nil || strings.Count(out, "\n") != 3 || strings.Contains(out, "more available") {
+		t.Fatalf("files_with_matches at head_limit = %q, %v", out, err)
+	}
+}
+
+func TestGrepFallbackLimitsMatchingFiles(t *testing.T) {
+	ws := writeGrepFixture(t)
+	out, err := (&GrepTool{workspace: ws}).executeFallback(t.Context(), grepArgs{Pattern: "needle"}, ws, "files_with_matches", 2, 0, nil)
+	if err != nil || strings.Count(out, "\n") != 3 || !strings.HasSuffix(out, "... (showing 2 results, more available)\n") {
+		t.Fatalf("files_with_matches past head_limit = %q, %v", out, err)
+	}
+}
+
+func writeRipgrepFormatFixture(t *testing.T) string {
+	t.Helper()
+	ws := t.TempDir()
+	for name, text := range map[string]string{
+		"a.txt": "one\nneedle a\nthree\nfour\nfive\nsix\nneedle b\neight\n",
+		"b.txt": "x\ny\nneedle c\nz\n",
+		"c.txt": "crlf needle\r\nend\r\n",
+		"d.txt": "last line needle",
+		"m.txt": "start foo\nbar end\nfoo\nbar\nnothing\n",
+		"o.txt": "a foo\nbar foo\nbar\n",
+	} {
+		writeTestFile(t, filepath.Join(ws, name), text)
+	}
+	return ws
+}
+
+// Without ripgrep, a search shows what ripgrep shows: each case's output is ripgrep's for the same files.
+func TestGrepFallbackShowsWhatRipgrepShows(t *testing.T) {
+	ws := writeRipgrepFormatFixture(t)
+	lines := func(n int) *int { return &n }
+	no, yes := false, true
+	for name, c := range map[string]struct {
+		args grepArgs
+		path string
+		mode string
+		want string
+	}{
+		"context before and after, a -- between groups and files": {
+			args: grepArgs{Pattern: "needle", Before: lines(1), After: lines(1)}, mode: "content",
+			want: "a.txt-1-one\na.txt:2:needle a\na.txt-3-three\n--\na.txt-6-six\na.txt:7:needle b\na.txt-8-eight\n--\nb.txt-2-y\nb.txt:3:needle c\nb.txt-4-z\n--\nc.txt:1:crlf needle\r\nc.txt-2-end\r\n--\nd.txt:1:last line needle\n",
+		},
+		"no line numbers": {
+			args: grepArgs{Pattern: "needle", After: lines(1), LineNums: &no}, mode: "content",
+			want: "a.txt:needle a\na.txt-three\n--\na.txt:needle b\na.txt-eight\n--\nb.txt:needle c\nb.txt-z\n--\nc.txt:crlf needle\r\nc.txt-end\r\n--\nd.txt:last line needle\n",
+		},
+		"groups that meet join": {
+			args: grepArgs{Pattern: "needle", Context: lines(2)}, path: "a.txt", mode: "content",
+			want: "a.txt-1-one\na.txt:2:needle a\na.txt-3-three\na.txt-4-four\na.txt-5-five\na.txt-6-six\na.txt:7:needle b\na.txt-8-eight\n",
+		},
+		"$ before a carriage return doesn't match, as ripgrep's doesn't": {
+			args: grepArgs{Pattern: "needle$"}, mode: "content",
+			want: "d.txt:1:last line needle\n",
+		},
+		`\A matches at each line's start`: {
+			args: grepArgs{Pattern: `\Aneedle`}, mode: "content",
+			want: "a.txt:2:needle a\na.txt:7:needle b\nb.txt:3:needle c\n",
+		},
+		"multiline shows each line a match touches": {
+			args: grepArgs{Pattern: "foo.bar", Multiline: &yes, Glob: "m.txt", After: lines(1)}, mode: "content",
+			want: "m.txt:1:start foo\nm.txt:2:bar end\nm.txt:3:foo\nm.txt:4:bar\nm.txt-5-nothing\n",
+		},
+		"multiline counts matches": {
+			args: grepArgs{Pattern: "foo.bar", Multiline: &yes}, mode: "count",
+			want: "m.txt:2\no.txt:2\n",
+		},
+		"a multiline match starting on the line the last one ended": {
+			args: grepArgs{Pattern: "foo.bar", Multiline: &yes, Glob: "o.txt"}, mode: "content",
+			want: "o.txt:1:a foo\no.txt:2:bar foo\no.txt:3:bar\n",
+		},
+		"a multiline pattern that can't cross a line counts lines": {
+			args: grepArgs{Pattern: "e", Multiline: &yes, Glob: "b.txt"}, mode: "count",
+			want: "b.txt:1\n",
+		},
+		"count counts lines": {
+			args: grepArgs{Pattern: "e"}, mode: "count",
+			want: "a.txt:6\nb.txt:1\nc.txt:2\nd.txt:1\nm.txt:1\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := (&GrepTool{workspace: ws}).executeFallback(t.Context(), c.args, filepath.Join(ws, c.path), c.mode, 250, 0, nil)
+			if err != nil || out != c.want {
+				t.Errorf("output = %q, %v\nwant %q", out, err, c.want)
+			}
+		})
+	}
+}
+
+// A glob with no slash matches a file's name; one with a slash matches the whole path, as ripgrep given one matches.
+func TestGrepFallbackMatchesGlobsAsRipgrepDoes(t *testing.T) {
+	ws := t.TempDir()
+	for _, name := range []string{"src/a.ts", "src/deep/b.ts", "lib/c.ts"} {
+		writeTestFile(t, filepath.Join(ws, filepath.FromSlash(name)), "needle\n")
+	}
+	for glob, want := range map[string]string{
+		"*.ts":         "lib/c.ts\nsrc/a.ts\nsrc/deep/b.ts\n",
+		"a.ts":         "src/a.ts\n",
+		"**/deep/*.ts": "src/deep/b.ts\n",
+		"src/*.ts":     "No matches found.",
+	} {
+		out, err := (&GrepTool{workspace: ws}).executeFallback(t.Context(), grepArgs{Pattern: "needle", Glob: glob}, ws, "files_with_matches", 250, 0, nil)
+		if want = filepath.FromSlash(want); err != nil || out != want {
+			t.Errorf("glob %q = %q, %v; want %q", glob, out, err, want)
+		}
+	}
+}
+
+// A line of any length is read whole, so a match past a long line is found, both in a file read whole and in one
+// too big to be, which a search no longer passes over.
+func TestGrepFallbackFindsMatchesPastLongLines(t *testing.T) {
+	ws := t.TempDir()
+	long := strings.Repeat("x", 200<<10)
+	writeTestFile(t, filepath.Join(ws, "small.txt"), long+"\nneedle small\n")
+	writeTestFile(t, filepath.Join(ws, "big.txt"), long+"\n"+strings.Repeat("filler line\n", wholeReadMax/12+1)+"needle big\n"+long+" needle at the end")
+	tool := &GrepTool{workspace: ws}
+
+	out, err := tool.executeFallback(t.Context(), grepArgs{Pattern: "needle"}, ws, "count", 250, 0, nil)
+	if err != nil || out != "big.txt:2\nsmall.txt:1\n" {
+		t.Errorf("count = %q, %v", out, err)
+	}
+	out, err = tool.executeFallback(t.Context(), grepArgs{Pattern: "needle small"}, ws, "content", 250, 0, nil)
+	if err != nil || out != "small.txt:2:needle small\n" {
+		t.Errorf("content = %q, %v", out, err)
+	}
+}
+
+// A stream's lines are a whole file's, however much longer than its buffer they are.
+func TestLinesFromReadsAsLinesOfDoes(t *testing.T) {
+	collect := func(lines func(func(int, []byte) bool)) []string {
+		var got []string
+		for n, line := range lines {
+			got = append(got, strconv.Itoa(n)+":"+string(line))
+		}
+		return got
+	}
+	for _, text := range []string{"", "\n", "a", "a\n", "short\n" + strings.Repeat("y", 100) + "\n\nlast", strings.Repeat("z", 50) + "\n" + strings.Repeat("w", 40)} {
+		want := collect(linesOf([]byte(text)))
+		if got := collect(linesFrom(bufio.NewReaderSize(strings.NewReader(text), 16))); !slices.Equal(got, want) {
+			t.Errorf("linesFrom(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
+// However many files a search reads at once, it shows them in order, and it pages its output lines, context and
+// separators included, as the ripgrep path pages them.
+func TestGrepFallbackShowsFilesInOrderAndPagesLines(t *testing.T) {
+	ws := t.TempDir()
+	const n = 3 * grepLookahead
+	for i := range n {
+		writeTestFile(t, filepath.Join(ws, fmt.Sprintf("f%04d.txt", i)), "needle\nother\n")
+	}
+	tool := &GrepTool{workspace: ws}
+
+	out, err := tool.executeFallback(t.Context(), grepArgs{Pattern: "needle"}, ws, "files_with_matches", 1000, 300, nil)
+	var want strings.Builder
+	for i := 300; i < 1300; i++ {
+		fmt.Fprintf(&want, "f%04d.txt\n", i)
+	}
+	want.WriteString("... (showing 1000 results, more available)\n")
+	if err != nil || out != want.String() {
+		t.Errorf("files_with_matches page = %q, %v", out, err)
+	}
+
+	after := 1
+	out, err = tool.executeFallback(t.Context(), grepArgs{Pattern: "needle", After: &after}, ws, "content", 4, 1, nil)
+	if want := "f0000.txt-2-other\n--\nf0001.txt:1:needle\nf0001.txt-2-other\n... (showing 4 results, more available)\n"; err != nil || out != want {
+		t.Errorf("content page = %q, %v; want %q", out, err, want)
+	}
+
+	out, err = tool.executeFallback(t.Context(), grepArgs{Pattern: "needle"}, ws, "files_with_matches", 250, n, nil)
+	if err != nil || out != "No results after applying offset." {
+		t.Errorf("past the last result = %q, %v", out, err)
+	}
+}
+
+// A large file checked in chunks shows what reading it a line at a time shows, context reaching across a chunk with
+// no match included.
+func TestGrepChunksShowWhatLinesShow(t *testing.T) {
+	layouts := map[string]func(n, at int) bool{
+		"matches throughout": func(n, _ int) bool { return n%997 == 0 },
+		"no match in the middle chunk": func(_, at int) bool {
+			return at >= grepChunk-300 && at < grepChunk-50 || at >= 2*grepChunk+100 && at < 2*grepChunk+400
+		},
+	}
+	for name, needle := range layouts {
+		var b strings.Builder
+		for n := 1; b.Len() < 2*grepChunk+grepChunk/4; n++ {
+			word := "filler"
+			if needle(n, b.Len()) {
+				word = "needle"
+			}
+			fmt.Fprintf(&b, "%s %d\n", word, n)
+		}
+		b.WriteString("needle at the end")
+		data := []byte(b.String())
+		for _, c := range []struct {
+			mode   string
+			around int
+		}{{"content", 0}, {"content", 30}, {"count", 0}, {"files_with_matches", 0}} {
+			m, err := newGrepMatcher(grepArgs{Pattern: "needle", Context: &c.around}, c.mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			chunked := &grepOutput{m: m, rel: "f", need: 1 << 30}
+			chunked.chunks(t.Context(), data)
+			lined := &grepOutput{m: m, rel: "f", need: 1 << 30}
+			lined.lines(t.Context(), linesOf(data), nil)
+			if got, want := chunked.result(), lined.result(); len(want) == 0 || !slices.Equal(got, want) {
+				t.Errorf("%s, %s, context %d: chunked shows %d lines, by line %d", name, c.mode, c.around, len(got), len(want))
+			}
 		}
 	}
 }

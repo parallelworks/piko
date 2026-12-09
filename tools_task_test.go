@@ -224,16 +224,21 @@ func TestHistoryShowsAFinishedTaskWhileItsBatchStillRuns(t *testing.T) {
 	}, "the finished Task and the Echo after it answered while Gate runs")
 }
 
-func TestASettledCallWaitsForTheRunningCallsBeforeIt(t *testing.T) {
+// A result that finished while a call before it still runs shows: it names its call, which a client pairs it with.
+func TestASettledCallShowsWhileACallBeforeItRuns(t *testing.T) {
 	calls := []parallelworks.ToolCall{
 		{ID: new("call_task"), Function: parallelworks.FunctionCall{Name: "Task", Arguments: `{}`}},
 		{ID: new("call_echo"), Function: parallelworks.FunctionCall{Name: "Echo", Arguments: `{}`}},
 	}
 	msgs := []parallelworks.ChatMessage{{Role: "assistant", ToolCalls: calls}}
 	settled := map[string]parallelworks.ChatMessage{"call_echo": {Role: "tool", ToolCallID: new("call_echo")}}
-	// A history pairs a result with the first call that has none, so Echo's would read as Task's.
-	if got := withSettledCalls(msgs, settled); len(got) != 1 {
-		t.Errorf("history = %d messages, want the batch's call alone", len(got))
+	got := withSettledCalls(msgs, settled)
+	if len(got) != 2 || got[1].ToolCallID == nil || *got[1].ToolCallID != "call_echo" {
+		t.Fatalf("history = %+v, want the batch's call and Echo's result", got)
+	}
+	items := messagesToHistory(got, nil)
+	if last := items[len(items)-1]; last.Kind != "tool_result" || last.CallId != "call_echo" {
+		t.Errorf("history's result = %+v, want it to name its call", last)
 	}
 }
 

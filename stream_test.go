@@ -248,3 +248,60 @@ func TestToAgentChatMessagesEchoesReasoningContent(t *testing.T) {
 	require.Contains(t, out, `"reasoning_content":"why"`)
 	require.Equal(t, 1, strings.Count(out, "reasoning_content"))
 }
+
+// A provider that numbers no calls still has each one told apart: by an id it gives, else by a name starting the next.
+func TestCallsWithoutAnIndexAreToldApart(t *testing.T) {
+	delta := func(id, name, args string) parallelworks.ToolCall {
+		tc := parallelworks.ToolCall{Function: parallelworks.FunctionCall{Name: name, Arguments: args}}
+		if id != "" {
+			tc.ID = &id
+		}
+		return tc
+	}
+	for name, deltas := range map[string][]parallelworks.ToolCall{
+		"by id": {
+			delta("a", "ReadFile", `{"path":`), delta("", "", `"a.go"}`),
+			delta("b", "ReadFile", `{"path":"b.go"}`),
+		},
+		"by name": {
+			delta("", "ReadFile", `{"path":`), delta("", "", `"a.go"}`),
+			delta("", "ReadFile", `{"path":"b.go"}`),
+		},
+	} {
+		acc := newToolCallAccumulator()
+		for _, d := range deltas {
+			acc.Accumulate(d)
+		}
+		calls := acc.Complete()
+		require.Len(t, calls, 2, name)
+		require.JSONEq(t, `{"path":"a.go"}`, calls[0].Function.Arguments, name)
+		require.JSONEq(t, `{"path":"b.go"}`, calls[1].Function.Arguments, name)
+	}
+}
+
+// A call the provider gives no id gets one of pw's, the same mid-reply as when the reply ends, so it runs once and its
+// result names it.
+func TestACallWithoutAnIDGetsOneOfPws(t *testing.T) {
+	first, second := int64(0), int64(1)
+	var told []parallelworks.ToolCall
+	ch := make(chan streamEvent, 2)
+	ch <- streamEvent{ToolCallDeltas: []parallelworks.ToolCall{{Index: &first, Function: parallelworks.FunctionCall{Name: "ReadFile", Arguments: `{}`}}}}
+	ch <- streamEvent{ToolCallDeltas: []parallelworks.ToolCall{{Index: &second, Function: parallelworks.FunctionCall{Name: "ReadFile", Arguments: `{}`}}}}
+	close(ch)
+	acc := newToolCallAccumulator()
+	ready := newCallReadiness(acc, func(tc parallelworks.ToolCall) { told = append(told, tc) })
+	for evt := range ch {
+		for _, d := range evt.ToolCallDeltas {
+			idx := acc.place(d)
+			ready.starting(idx)
+			acc.add(idx, d)
+		}
+		ready.tell()
+	}
+	calls := acc.Complete()
+	require.Len(t, told, 1)
+	require.Len(t, calls, 2)
+	require.True(t, strings.HasPrefix(toolUseID(calls[0]), "call_"))
+	require.Equal(t, toolUseID(told[0]), toolUseID(calls[0]), "the call that started isn't the one the reply ended with")
+	require.NotEqual(t, toolUseID(calls[0]), toolUseID(calls[1]))
+}

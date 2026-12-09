@@ -75,6 +75,35 @@ type resultTool interface {
 	ExecuteResult(ctx context.Context, args json.RawMessage) (ToolResult, error)
 }
 
+// concurrentTool is a tool whose calls may run alongside other calls that may too.
+type concurrentTool interface{ ConcurrencySafe() bool }
+
+// concurrentCallTool is a tool only some of whose calls may overlap, by their arguments.
+type concurrentCallTool interface {
+	ConcurrencySafeCall(args json.RawMessage) bool
+}
+
+// concurrent reports whether every call to name may overlap its neighbours.
+func (r *ToolRegistry) concurrent(name string) bool {
+	c, ok := r.tool(name).(concurrentTool)
+	return ok && c.ConcurrencySafe()
+}
+
+// concurrentCall reports whether this call to name may overlap its neighbours.
+func (r *ToolRegistry) concurrentCall(name string, args json.RawMessage) bool {
+	if r.concurrent(name) {
+		return true
+	}
+	c, ok := r.tool(name).(concurrentCallTool)
+	return ok && c.ConcurrencySafeCall(args)
+}
+
+// overlapsSometimes reports whether any call to name may overlap its neighbours, every call or one by what it asks.
+func (r *ToolRegistry) overlapsSometimes(name string) bool {
+	_, perCall := r.tool(name).(concurrentCallTool)
+	return perCall || r.concurrent(name)
+}
+
 // ConfirmFunc asks a person to approve a call to tool; command is what the prompt shows.
 type ConfirmFunc func(ctx context.Context, tool, command, reason string) ConfirmResult
 
@@ -651,6 +680,10 @@ func (r *ToolRegistry) rejected(ctx context.Context, name, useID string, args js
 	// Nobody declined a prompt the daemon closed on its way out.
 	if reason, ok := stoppedBecause(ctx); ok {
 		return TextResult(interruptedBecause(reason))
+	}
+	// Nor one withdrawn because a call alongside it stopped the turn; the batch gives it that call's result.
+	if errors.Is(context.Cause(ctx), errCallWithdrawn) {
+		return TextResult(serverapi.UserInterruptedTool(name))
 	}
 	if rej.unattended {
 		r.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(name, useID, args, unattendedDenialReason, "unattended"))

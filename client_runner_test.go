@@ -414,13 +414,13 @@ func TestClientRunnerConfirmRoundTrip(t *testing.T) {
 	got := make(chan result, 1)
 	go func() {
 		answer, ok := ls.requestApproval(t.Context(), serverapi.ApprovalRequest{
-			Kind: serverapi.ApprovalKindConfirm, Command: "rm -rf build", Reason: "dangerous",
+			Kind: serverapi.ApprovalKindConfirm, Command: "rm -rf build", Reason: "dangerous", CallId: "c1",
 		}, nil)
 		got <- result{answer, ok}
 	}()
 
 	confirm := awaitUI[tui.ConfirmRequestMsg](t, runner)
-	if confirm.Command != "rm -rf build" || confirm.Done == nil {
+	if confirm.Command != "rm -rf build" || confirm.Done == nil || confirm.CallID != "c1" {
 		t.Fatalf("unexpected confirm: %+v", confirm)
 	}
 	confirm.Result <- tui.ConfirmResult{Allowed: true}

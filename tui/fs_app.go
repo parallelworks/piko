@@ -1590,9 +1590,19 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// The main session's history records its own calls' answers, so a reseed redraws those under the call.
 		line := &noticeItem{text: m.confirmDecisionLabel(msg), style: plainStyle, local: msg.agent != "" || m.cur().id != rootSessionID}
 		// A reseed keeps a local line only at the top level, and a grant outlasts the call, so only a plain approval folds.
-		if msg.approved && msg.suffix == "" && !line.local {
+		plain := msg.approved && msg.suffix == ""
+		filed := false
+		if !line.local && msg.callID != "" {
+			if call := m.cur().runningCall(msg.callID, ""); call != nil {
+				// With several calls open, the line goes under the one that asked, where a reseed puts it.
+				m.cur().items, filed = fileUnderCall(m.cur().items, call, line, !plain)
+			}
+		}
+		switch {
+		case filed:
+		case plain && !line.local:
 			m.cur().items = appendApproval(m.cur().items, line)
-		} else {
+		default:
 			m.cur().items = append(m.cur().items, line)
 		}
 		m.rebuild()
@@ -2988,9 +2998,8 @@ func (m *FSModel) seedHistoryInto(s *agentSession, items []HistoryItem) {
 // buildTranscriptItems is shared by live resume and the read-only preview so the two can't diverge.
 func buildTranscriptItems(items []HistoryItem, width int, workspace string, isPlanFile func(string) bool) []transcriptItem {
 	var out []transcriptItem
-	// A batch emits N tool_calls then N tool_results in order, so results pair FIFO. Every call,
-	// hidden ones too, takes a slot, or a result lands on the wrong block.
-	var pending []transcriptItem
+	// Results pair by call id; one without, from an older session, pairs FIFO, so every call takes a slot.
+	var pending []pendingResult
 	for _, it := range items {
 		switch it.Kind {
 		case "user":
@@ -3063,12 +3072,12 @@ func buildTranscriptItems(items []HistoryItem, width int, workspace string, isPl
 		case "tool_call":
 			if it.ToolName == "TodoWrite" {
 				// No block, but the result still needs a slot so later ones pair correctly.
-				pending = append(pending, &toolItem{})
+				pending = append(pending, pendingResult{it.CallId, &toolItem{}})
 				continue
 			}
 			if it.ToolName == "ExitPlanMode" {
 				// The plan is the whole argument, so it rebuilds as the live block, not a Q&A pair.
-				pending = append(pending, &toolItem{})
+				pending = append(pending, pendingResult{it.CallId, &toolItem{}})
 				out = append(out, &planItem{plan: planFromArgs(it.ToolArgs)})
 				continue
 			}
@@ -3076,13 +3085,13 @@ func buildTranscriptItems(items []HistoryItem, width int, workspace string, isPl
 				if d := it.Decision; d != nil && len(d.Answers) > 0 {
 					// The record holds every answer; the result still needs a slot so later ones pair correctly.
 					out = append(out, &askAnswerItem{lines: askAnswerLines(d.Answers, d.Status == serverapi.DecisionDenied)})
-					pending = append(pending, &toolItem{})
+					pending = append(pending, pendingResult{it.CallId, &toolItem{}})
 					continue
 				}
 				// The answer is in a later tool_result; its slot keeps a mixed batch paired.
 				blk := &askAnswerItem{lines: []askAnswerLine{{question: askQuestionFromArgs(it.ToolArgs)}}}
 				out = append(out, blk)
-				pending = append(pending, blk)
+				pending = append(pending, pendingResult{it.CallId, blk})
 				continue
 			}
 			if it.ToolName == "Task" {
@@ -3090,12 +3099,12 @@ func buildTranscriptItems(items []HistoryItem, width int, workspace string, isPl
 				desc, agentType := taskCallFromArgs(it.ToolArgs)
 				blk := &subagentItem{description: sanitizeLabel(desc), agentType: agentTypeLabel(agentType), done: true}
 				out = append(out, blk)
-				pending = append(pending, blk)
+				pending = append(pending, pendingResult{it.CallId, blk})
 				continue
 			}
-			t := &toolItem{name: it.ToolName, args: it.ToolArgs, startLine: serverapi.DiffStartLine(workspace, it.ToolName, it.ToolArgs), planFile: planFileEdit(it.ToolName, it.ToolArgs, isPlanFile)}
+			t := &toolItem{name: it.ToolName, args: it.ToolArgs, callID: it.CallId, startLine: serverapi.DiffStartLine(workspace, it.ToolName, it.ToolArgs), planFile: planFileEdit(it.ToolName, it.ToolArgs, isPlanFile)}
 			out = appendToolBlock(out, t)
-			pending = append(pending, t)
+			pending = append(pending, pendingResult{it.CallId, t})
 			if it.Decision != nil {
 				out = appendDecision(out, t, *it.Decision, true)
 			}
@@ -3103,7 +3112,8 @@ func buildTranscriptItems(items []HistoryItem, width int, workspace string, isPl
 			if len(pending) == 0 {
 				continue
 			}
-			switch b := pending[0].(type) {
+			slot := max(slices.IndexFunc(pending, func(p pendingResult) bool { return it.CallId != "" && p.callID == it.CallId }), 0)
+			switch b := pending[slot].item.(type) {
 			case *askAnswerItem:
 				b.lines[0].answer = it.Text
 				if strings.HasPrefix(it.Text, serverapi.AskChatResultPrefix) {
@@ -3122,17 +3132,23 @@ func buildTranscriptItems(items []HistoryItem, width int, workspace string, isPl
 				// History has no error flag, so check the text as live does, by the block's name.
 				b.isError = resultFailed(b.name, it.Text)
 			}
-			pending = pending[1:]
+			pending = slices.Delete(pending, slot, slot+1)
 			out = appendImageItems(out, it.Images)
 		}
 	}
 	// A question with no result yet is still waiting, and its prompt shows it, not an answered block.
 	for _, slot := range pending {
-		if blk, ok := slot.(*askAnswerItem); ok {
+		if blk, ok := slot.item.(*askAnswerItem); ok {
 			out = slices.DeleteFunc(out, func(it transcriptItem) bool { return it == transcriptItem(blk) })
 		}
 	}
 	return out
+}
+
+// pendingResult is a call in a rebuilt transcript waiting for its result, with the id the result names it by.
+type pendingResult struct {
+	callID string
+	item   transcriptItem
 }
 
 // backgroundStartedPrefix must match the detachment notice subagent.go writes.

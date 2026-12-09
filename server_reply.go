@@ -1,6 +1,10 @@
 package code
 
-import "github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+import (
+	"slices"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+)
 
 // streamedReply is the main conversation's reply as far as its numbered chunks carry it, with the assistant
 // messages the conversation held when it began: once it holds more, the history has the whole reply.
@@ -8,6 +12,8 @@ type streamedReply struct {
 	replies int64
 	// Only ever appended to, never truncated: a detail's copy shares its array outside the lock.
 	text []byte
+	// calls are the reply's calls that started or ended before it was saved.
+	calls []serverapi.HistoryItem
 }
 
 // emitReplyChunk numbers a chunk of a reply, the main conversation's or the one a subagent gives a turn the user
@@ -32,6 +38,23 @@ func (ls *liveSession) emitReplyChunk(ev serverapi.StreamEvent, replies int64) {
 	ls.emitEventLocked(ev, true)
 }
 
+// emitReplyCall records a call event sent before its reply was saved, so a detail read meanwhile shows it.
+func (ls *liveSession) emitReplyCall(ev serverapi.StreamEvent, replies int64) {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	reply := ls.reply
+	if reply.replies != replies {
+		reply = streamedReply{replies: replies}
+	}
+	item := serverapi.HistoryItem{Kind: "tool_call", ToolName: ev.Name, ToolArgs: ev.Args, CallId: ev.CallId, StartLine: ev.StartLine}
+	if ev.Type == "tool_end" {
+		item = serverapi.HistoryItem{Kind: "tool_result", Text: ev.Result, CallId: ev.CallId}
+	}
+	reply.calls = append(slices.Clip(reply.calls), item)
+	ls.reply = reply
+	ls.emitEventLocked(ev, true)
+}
+
 // endsStreamedReply reports an event after which its conversation streams no reply: a retract takes the
 // text back, and a turn's start or end leaves none in flight.
 func endsStreamedReply(eventType string) bool {
@@ -42,10 +65,13 @@ func endsStreamedReply(eventType string) bool {
 	return false
 }
 
-// withStreamedReply ends history with the reply still streaming, unless the history, holding replies, has it.
+// withStreamedReply appends the reply still streaming, unless history already holds it.
 func (r streamedReply) withStreamedReply(history []serverapi.HistoryItem, replies int64) []serverapi.HistoryItem {
-	if len(r.text) == 0 || r.replies != replies {
+	if len(r.text) == 0 && len(r.calls) == 0 || r.replies != replies {
 		return history
 	}
-	return append(history, serverapi.HistoryItem{Kind: "assistant", Text: string(r.text)})
+	if len(r.text) > 0 {
+		history = append(history, serverapi.HistoryItem{Kind: "assistant", Text: string(r.text)})
+	}
+	return append(history, r.calls...)
 }

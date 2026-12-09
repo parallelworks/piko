@@ -266,7 +266,9 @@ type Agent struct {
 	displayHistory []displayHistoryMessage
 	// settledCalls holds the running batch's finished results by call id, which history reads show before the batch appends them.
 	settledCalls map[string]parallelworks.ChatMessage
-	announced    *announcedPrompt
+	// inFlight is the reply streaming now whose calls may already run, until the reply joins the conversation.
+	inFlight  *replyCalls
+	announced *announcedPrompt
 	// replies counts the assistant messages appended to the conversation, raised under messagesMu, so a read of the
 	// history can tell whether the reply a chunk streamed is in it yet.
 	replies atomic.Int64
@@ -1226,6 +1228,47 @@ func (a *Agent) snapshotMessages() []parallelworks.ChatMessage {
 	return slices.Clone(a.messages)
 }
 
+// snapshotThrough is the conversation with the reply callID came from, as far as it streamed before that call.
+func (a *Agent) snapshotThrough(callID string) []parallelworks.ChatMessage {
+	a.messagesMu.Lock()
+	defer a.messagesMu.Unlock()
+	a.wakeLocked()
+	return append(slices.Clone(a.messages), a.inFlight.soFar(callID)...)
+}
+
+// replySoFar is the reply still streaming as far as it reached before callID, or nothing once it joined the conversation.
+func (a *Agent) replySoFar(callID string) []parallelworks.ChatMessage {
+	a.messagesMu.Lock()
+	defer a.messagesMu.Unlock()
+	return a.inFlight.soFar(callID)
+}
+
+func (a *Agent) setInFlight(r *replyCalls) {
+	a.messagesMu.Lock()
+	a.inFlight = r
+	a.messagesMu.Unlock()
+}
+
+// appendReply appends a reply whose earlier parts its calls already wrote to the session file.
+func (a *Agent) appendReply(msg parallelworks.ChatMessage, r *replyCalls) {
+	a.messagesMu.Lock()
+	a.messages = append(a.messages, msg)
+	a.replies.Add(1)
+	if a.inFlight == r {
+		a.inFlight = nil
+	}
+	a.messagesMu.Unlock()
+	if a.sessionId == "" {
+		return
+	}
+	a.ensureSessionHeader()
+	if rest, order, ok := r.closing(msg); ok {
+		_ = appendReplyRecord(a.sessionId, rest, r.replyID, false, order)
+		return
+	}
+	_ = AppendMessageAs(a.sessionId, msg, a.messageAuthor(msg))
+}
+
 // hibernate releases a finished child's conversation buffer (the transcript
 // lives in the session file). Callers must hold the agent's turn — between
 // RunTurn and its release — so no other turn can be mid-append. A child
@@ -1981,7 +2024,8 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 	}
 	for {
 		attemptStart := time.Now()
-		result := collectStream(start(), emit.onChunk, emit.onReasoning, emit.onProgress)
+		emit.calls.reset()
+		result := collectStreamReady(start(), emit.onChunk, emit.onReasoning, emit.onProgress, emit.calls)
 		if retryState.onResult != nil {
 			retryState.onResult(result)
 		}
@@ -1991,6 +2035,10 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 		}
 		if result.Err == nil || !shouldRetryStreamError(result.Err) {
 			retryState.rateLimits, retryState.rateLimitSpan = 0, 0
+			return result
+		}
+		// A call of the reply ran, so the reply stands as far as it streamed rather than being asked again.
+		if emit.calls.startedAny() {
 			return result
 		}
 		retryAfter, hinted := providerRetryAfter(result.Err)
@@ -2259,7 +2307,7 @@ func interruptedAssistantContent(result StreamResult) string {
 }
 
 type turnEmitter struct {
-	onToolImages func([]ImageAttachment)
+	onToolImages func(callID string, images []ImageAttachment)
 	onChunk      func(string)
 	onReasoning  func(string)
 	onToolStart  func(name, args, callID string)
@@ -2285,6 +2333,11 @@ type turnEmitter struct {
 	// onPromptRead reports the model has read the turn's prompt, so a stop no longer takes it back.
 	onPromptRead      func()
 	onInferenceResult func(inferenceResultMetadata)
+	// calls runs the reply's tool calls as their arguments finish streaming; nil runs none early.
+	calls *replyCalls
+	// onToolStartInReply and onToolEndInReply show calls that start or end before their reply is saved.
+	onToolStartInReply func(name, args, callID string)
+	onToolEndInReply   func(name, args, callID, result string, isError bool)
 }
 
 func (e turnEmitter) promptRead() {
@@ -2580,7 +2633,16 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 	resumedWait := resumedLimitWait(ctx)
 	resumeFailure := ""
 	emptyNudgeSent := false
+	// A reply that ends without dispatching its calls cuts what it started.
+	var calls *replyCalls
+	defer func() {
+		calls.abandon()
+		a.setInFlight(nil)
+	}()
 	for {
+		calls.abandon()
+		calls = nil
+		a.setInFlight(nil)
 		if reason := a.stopAtTokenBudget(work, emit); reason != "" {
 			rollbackUnaccepted()
 			return reason, ctx.Err()
@@ -2633,6 +2695,21 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 		replyCtx, cutReply := context.WithCancelCause(ctx)
 		var result StreamResult
 		var transport turnTransport
+		replyEmit := streamEmit
+		if len(toolDefs) > 0 {
+			// Its calls run on the turn's context, not the reply's: a cut reply leaves a call that started running.
+			calls = a.newReplyCalls(ctx, emit)
+			// A started call can't be taken back, so neither can its prompt, which the file then needs before the reply.
+			calls.onStart = acceptUserMessage
+			replyEmit.calls = calls
+			replyEmit.onChunk = func(chunk string) {
+				calls.noteText(chunk)
+				if streamEmit.onChunk != nil {
+					streamEmit.onChunk(chunk)
+				}
+			}
+			a.setInFlight(calls)
+		}
 		unpark, sentNow := a.parkSendNow(func() { cutReply(errSentNow) })
 		if sentNow {
 			// No reply ran, so a stop that lands meanwhile ends the turn as interrupted, not as an empty reply.
@@ -2641,12 +2718,22 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 			result = collectStreamWithRetry(replyCtx, func() <-chan streamEvent {
 				transport = a.turnTransport(replyCtx)
 				return startTurnStream(replyCtx, a.currentClient(), requestModel, outgoing, toolDefs, a.Allocation(), effort, transport)
-			}, streamEmit, &retryState)
+			}, replyEmit, &retryState)
 			result.RequestedEffort = effort
 			unpark()
 			sentNow = result.Err != nil && errors.Is(context.Cause(replyCtx), errSentNow)
 		}
 		cutReply(nil)
+		// Once a call started, the reply stands as far as it streamed: asking again would run the call twice.
+		var keptErr error
+		cutBySendNow := false
+		keepStartedCalls := func() {
+			if calls.startedAny() && result.Err != nil {
+				keptErr, cutBySendNow = result.Err, sentNow
+				result.ToolCalls, result.ResponsesOutput, result.Err, sentNow = calls.whole(), nil, nil, false
+			}
+		}
+		keepStartedCalls()
 		if sentNow && ctx.Err() == nil {
 			notes := a.takePendingNotes()
 			// Every message was taken back before the model had it, so the reply is asked again as if never cut.
@@ -2750,7 +2837,9 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 			imageRejected := ctx.Err() == nil && sentImages && (!visionKnown || !visionSupported) && !isContextLengthError(result.Err) && !tooLarge && imageTurnRejected(result.Err)
 			// A provider or proxy may reject a request as too large with a 400, and dropping tools would only send more images.
 			if ctx.Err() == nil && isBadRequestError(result.Err) && !tooLarge && (!imageRejected || effort != "") {
-				result = a.retryDowngrades(ctx, result, outgoing, toolDefs, streamEmit, &retryState)
+				result = a.retryDowngrades(ctx, result, outgoing, toolDefs, replyEmit, &retryState)
+				// The retry's calls start as it streams too, so one that broke after they did is kept as the first attempt is.
+				keepStartedCalls()
 			}
 			if handoff, ok := errors.AsType[*waitHandoff](result.Err); ok {
 				// Kept, so the turn the session's next daemon resumes answers it.
@@ -2852,11 +2941,15 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 		acceptUserMessage()
 
 		cutOff := result.FinishReason == "length" && !finalizing
-		cutOffCalls := cutOff && len(result.ToolCalls) > 0
-		if cutOffCalls {
-			// Their arguments stop mid-way, and replayed provider output would bring the calls back.
-			result.ToolCalls, result.ResponsesOutput = nil, nil
+		cutOffCalls := false
+		if cutOff && len(result.ToolCalls) > 0 {
+			// Drop only a call cut mid-arguments; a whole one may already have run.
+			result.ToolCalls, cutOffCalls = calls.wholeOf(result.ToolCalls)
+			if cutOffCalls {
+				result.ResponsesOutput = nil
+			}
 		}
+		result.ToolCalls = calls.reconcile(result.ToolCalls)
 
 		assistantMsg := parallelworks.ChatMessage{
 			Role:    "assistant",
@@ -2872,15 +2965,20 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 		if finalizing && strings.TrimSpace(result.Content) == "" {
 			assistantMsg.Content = stepLimitFallback(a.maxTurns)
 		}
-		a.appendMessage(assistantMsg)
+		a.appendReply(assistantMsg, calls)
 		a.messageDisplayed(result.Content)
+		if keptErr != nil && ctx.Err() == nil && !cutBySendNow {
+			// After the reply, where a reload files it too.
+			emit.notice(fmt.Sprintf("\n*Response interrupted (%v). The calls that had started are kept with their results.*\n", keptErr))
+		}
 
 		if cutOffCalls {
 			emit.warning(cutOffToolCallNotice)
-			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(cutOffToolCallReminder)})
-			continue
-		}
-		if cutOff {
+			if len(result.ToolCalls) == 0 {
+				a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(cutOffToolCallReminder)})
+				continue
+			}
+		} else if cutOff {
 			emit.warning(cutOffReplyNotice)
 		}
 
@@ -2910,7 +3008,20 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 			return contentText(assistantMsg.Content), nil
 		}
 
-		endReason, end, pendingTokens := a.dispatchToolCalls(ctx, result.ToolCalls, emit)
+		endReason, end, pendingTokens := a.dispatchBatch(ctx, result.ToolCalls, emit, calls)
+		if cutOffCalls {
+			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder(cutOffToolCallReminder)})
+		}
+		if keptErr != nil && !cutBySendNow {
+			// What ran is recorded first; a broken stream then goes on from it unless the error can't be retried.
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			if !shouldRetryStreamError(keptErr) {
+				a.compactAndSave(ctx, emit)
+				return "", fmt.Errorf("stream error after tool calls started: %w", keptErr)
+			}
+		}
 		if reason := a.stopAtTokenBudget(work, emit); reason != "" {
 			return reason, ctx.Err()
 		}
@@ -2985,71 +3096,46 @@ func (a *Agent) executeToolCall(ctx context.Context, tc parallelworks.ToolCall) 
 	}
 }
 
-// dispatchToolCalls runs a turn's tool calls and appends their results in the
-// original order. Task calls fan out into goroutines so several delegated
-// subagents in one turn run concurrently; their progress renders through
-// subagent_* events rather than the tool block, so they emit no tool_start/end.
-// Non-Task tools keep the sequential, emit-wrapped behavior. It returns the
-// turn-ending reason (and true) when a tool result or the PostToolBatch hook
-// ends the turn, plus the estimated pending-token count for the compaction check.
+// dispatchToolCalls runs a batch's calls and records their results in call order; it reports why the turn ends, if it does.
 func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.ToolCall, emit turnEmitter) (string, bool, int64) {
-	outcomes := make([]toolCallOutcome, len(calls))
-	results := make([]parallelworks.ChatMessage, len(calls))
-	// Subagent progress is always emitted on the session root, so a child's own
-	// Task calls render nowhere in its window, and a root with no surface at all
-	// (one-shot RunTurn) renders them nowhere either; both fall back to the
-	// ordinary tool start/end callbacks.
-	taskToolEmit := a.parentRoot != nil || !a.hasSubagentEventSurface()
-	// The rejection that stopped the turn; the batch's later calls get it without running or asking.
-	var stop *toolCallOutcome
-	var wg sync.WaitGroup
-	for i, tc := range calls {
-		if tc.Function.Name == "Task" {
-			if taskToolEmit {
-				emit.toolStart(tc.Function.Name, tc.Function.Arguments, toolUseID(tc))
-			}
-			if skipped, skip := a.skipCall(stop); skip {
-				outcomes[i] = skipped
-				results[i] = a.settleCall(tc, skipped)
-				continue
-			}
-			wg.Add(1)
-			go func(i int, tc parallelworks.ToolCall) {
-				defer wg.Done()
-				outcomes[i] = a.executeTaskCall(withSendNowSlot(ctx, a), tc)
-				results[i] = a.settleCall(tc, outcomes[i])
-			}(i, tc)
-			continue
-		}
-		emit.toolStart(tc.Function.Name, tc.Function.Arguments, toolUseID(tc))
-		if skipped, skip := a.skipCall(stop); skip {
-			outcomes[i] = skipped
-		} else {
-			outcomes[i] = a.executeToolCall(withSendNowSlot(ctx, a), tc)
-			if outcomes[i].stopsTurn {
-				stop = &outcomes[i]
-			}
-		}
-		// Kept before its end goes out, so a history read after that end has it.
-		results[i] = a.settleCall(tc, outcomes[i])
-		emit.toolEnd(tc.Function.Name, tc.Function.Arguments, toolUseID(tc), outcomes[i].text, outcomes[i].isError, outcomes[i].images)
-	}
-	wg.Wait()
+	return a.dispatchBatch(ctx, calls, emit, nil)
+}
 
+// dispatchBatch is dispatchToolCalls taking over the calls the reply already started.
+func (a *Agent) dispatchBatch(ctx context.Context, calls []parallelworks.ToolCall, emit turnEmitter, reply *replyCalls) (string, bool, int64) {
+	if reply == nil {
+		reply = a.newReplyCalls(ctx, emit)
+	}
+	reply.join()
+	queued := make([]*replyCall, len(calls))
 	for i, tc := range calls {
-		if taskToolEmit && tc.Function.Name == "Task" {
-			emit.toolEnd(tc.Function.Name, tc.Function.Arguments, toolUseID(tc), outcomes[i].text, outcomes[i].isError, outcomes[i].images)
-		}
-		for _, n := range outcomes[i].hookNotices {
+		queued[i] = reply.add(tc)
+	}
+	for _, c := range queued {
+		reply.await(c)
+	}
+	outcomes := make([]toolCallOutcome, len(calls))
+	for i, c := range queued {
+		outcomes[i] = c.outcome
+		for _, n := range c.outcome.hookNotices {
 			emit.notice("\n*" + n + "*\n")
 		}
-		for _, w := range outcomes[i].warnings {
+		for _, w := range c.outcome.warnings {
 			emit.warning(w)
 		}
-		a.appendMessage(results[i])
+		if c.written {
+			a.rememberMessage(c.message)
+		} else {
+			a.appendMessage(c.message)
+		}
 	}
 	a.dropSettledCalls()
 	return a.finishToolBatch(ctx, calls, outcomes, emit)
+}
+
+// showsTaskCalls reports whether Task calls render as tool calls rather than through subagent events.
+func (a *Agent) showsTaskCalls() bool {
+	return a.parentRoot != nil || !a.hasSubagentEventSurface()
 }
 
 func toolResultMessage(tc parallelworks.ToolCall, outcome toolCallOutcome) parallelworks.ChatMessage {
@@ -3072,9 +3158,14 @@ func toolResultMessage(tc parallelworks.ToolCall, outcome toolCallOutcome) paral
 // meanwhile shows it; a call with no id couldn't be told from another one, so it waits for the batch.
 func (a *Agent) settleCall(tc parallelworks.ToolCall, outcome toolCallOutcome) parallelworks.ChatMessage {
 	message := toolResultMessage(tc, outcome)
-	id := toolUseID(tc)
+	a.holdSettled(toolUseID(tc), message)
+	return message
+}
+
+// holdSettled keeps a result that showed before the conversation records it, which a history read meanwhile shows.
+func (a *Agent) holdSettled(id string, message parallelworks.ChatMessage) {
 	if id == "" {
-		return message
+		return
 	}
 	a.messagesMu.Lock()
 	defer a.messagesMu.Unlock()
@@ -3082,7 +3173,6 @@ func (a *Agent) settleCall(tc parallelworks.ToolCall, outcome toolCallOutcome) p
 		a.settledCalls = map[string]parallelworks.ChatMessage{}
 	}
 	a.settledCalls[id] = message
-	return message
 }
 
 func (a *Agent) dropSettledCalls() {
@@ -3091,36 +3181,31 @@ func (a *Agent) dropSettledCalls() {
 	a.messagesMu.Unlock()
 }
 
-// withSettledCalls answers the last batch's calls that finished from settled, in the batch's order and stopping at
-// the first call still running, since a history pairs each result with the next call that has none.
+// withSettledCalls adds the finished results the conversation doesn't hold yet; each names its call.
 func withSettledCalls(msgs []parallelworks.ChatMessage, settled map[string]parallelworks.ChatMessage) []parallelworks.ChatMessage {
 	if len(settled) == 0 {
 		return msgs
 	}
-	batch := len(msgs) - 1
-	for batch >= 0 && (msgs[batch].Role != "assistant" || len(msgs[batch].ToolCalls) == 0) {
-		batch--
-	}
-	if batch < 0 {
-		return msgs
+	// The exchange is the assistant and tool messages since the last other one: a reply can come in several messages.
+	start := len(msgs)
+	for start > 0 && (msgs[start-1].Role == "assistant" || msgs[start-1].Role == "tool") {
+		start--
 	}
 	answered := map[string]bool{}
-	for _, msg := range msgs[batch+1:] {
+	for _, msg := range msgs[start:] {
 		if msg.Role == "tool" && msg.ToolCallID != nil {
 			answered[*msg.ToolCallID] = true
 		}
 	}
 	out := slices.Clip(msgs)
-	for _, tc := range msgs[batch].ToolCalls {
-		id := toolUseID(tc)
-		if answered[id] {
-			continue
+	for _, msg := range msgs[start:] {
+		for _, tc := range msg.ToolCalls {
+			id := toolUseID(tc)
+			if result, ok := settled[id]; ok && !answered[id] {
+				answered[id] = true
+				out = append(out, result)
+			}
 		}
-		result, ok := settled[id]
-		if !ok {
-			break
-		}
-		out = append(out, result)
 	}
 	return out
 }
@@ -3129,6 +3214,19 @@ func (a *Agent) executeTaskCall(ctx context.Context, call parallelworks.ToolCall
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			outcome = toolCallOutcome{text: fmt.Sprintf("Error: subagent panicked: %v", recovered), isError: true}
+		}
+	}()
+	return a.executeToolCall(ctx, call)
+}
+
+// errCallWithdrawn cuts the rest of a run once one of its calls stops the turn, withdrawing a prompt one still waits at.
+var errCallWithdrawn = errors.New("a call alongside this one stopped the turn")
+
+// executeRecovered runs a call off the turn's goroutine, where the turn's recover can't keep its panic from ending the daemon.
+func (a *Agent) executeRecovered(ctx context.Context, call parallelworks.ToolCall) (outcome toolCallOutcome) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			outcome = toolCallOutcome{text: fmt.Sprintf("Error: %s panicked: %v", call.Function.Name, recovered), isError: true}
 		}
 	}()
 	return a.executeToolCall(ctx, call)
@@ -4932,6 +5030,8 @@ type AgentStreamEvent struct {
 	ResumeAt *time.Time              // on a "usage_limit_wait" that starts a wait: when the limit resets
 	// Replies is, on a "chunk", the assistant messages the conversation held when it streamed: the reply it belongs to is the next.
 	Replies int64
+	// InReply marks a tool_start or tool_end sent before its reply was saved; Replies then counts as on a chunk.
+	InReply bool
 	// Recorded marks a "notice" or "warning" the session's history also holds.
 	Recorded bool
 	// SignedOut marks the "error" ending a main-conversation turn that failed, its prompt unread, because its Claude account was signed out.
@@ -5388,13 +5488,19 @@ func (a *Agent) runTurnStreamingForOrigin(ctx context.Context, userPrompt string
 				// only be found while the file is still pre-edit.
 				send(AgentStreamEvent{Type: "tool_start", Name: name, Args: args, CallID: callID, StartLine: serverapi.DiffStartLine(a.cwd(), name, args)})
 			},
-			onToolImages: func(images []ImageAttachment) {
+			onToolStartInReply: func(name, args, callID string) {
+				send(AgentStreamEvent{Type: "tool_start", Name: name, Args: args, CallID: callID, StartLine: serverapi.DiffStartLine(a.cwd(), name, args), InReply: true, Replies: a.replies.Load()})
+			},
+			onToolImages: func(callID string, images []ImageAttachment) {
 				if previews := imagePreviews(images); len(previews) > 0 {
-					send(AgentStreamEvent{Type: serverapi.EventImages, Images: previews})
+					send(AgentStreamEvent{Type: serverapi.EventImages, Images: previews, CallID: callID})
 				}
 			},
 			onToolEnd: func(name, _, callID, result string, isError bool) {
 				send(AgentStreamEvent{Type: "tool_end", Name: name, Result: result, IsError: isError, CallID: callID})
+			},
+			onToolEndInReply: func(name, _, callID, result string, isError bool) {
+				send(AgentStreamEvent{Type: "tool_end", Name: name, Result: result, IsError: isError, CallID: callID, InReply: true, Replies: a.replies.Load()})
 			},
 		}
 		content, err := a.runTurn(ctx, userPrompt, pastes, emit, images)
@@ -5548,16 +5654,31 @@ func (a *Agent) recordStop(toolResult func(name string) string, marker, turnId s
 }
 
 func (a *Agent) appendMessage(msg parallelworks.ChatMessage) {
+	a.rememberMessage(msg)
+	if a.sessionId != "" {
+		a.ensureSessionHeader()
+		_ = AppendMessageAs(a.sessionId, msg, a.messageAuthor(msg))
+	}
+}
+
+// rememberMessage adds a message the session file already holds to the conversation.
+func (a *Agent) rememberMessage(msg parallelworks.ChatMessage) {
 	a.messagesMu.Lock()
 	a.messages = append(a.messages, msg)
 	if msg.Role == "assistant" {
 		a.replies.Add(1)
 	}
 	a.messagesMu.Unlock()
-	if a.sessionId != "" {
-		a.ensureSessionHeader()
-		_ = AppendMessageAs(a.sessionId, msg, a.messageAuthor(msg))
+}
+
+// writeResult writes a call's result as the call finishes, for a hook reading the file; a result naming no call waits.
+func (a *Agent) writeResult(msg parallelworks.ChatMessage) bool {
+	if a.sessionId == "" || msg.ToolCallID == nil || *msg.ToolCallID == "" {
+		return false
 	}
+	a.ensureSessionHeader()
+	_ = AppendMessageAs(a.sessionId, msg, a.messageAuthor(msg))
+	return true
 }
 
 // persistUserMessage writes a user message that is already in a.messages to the
@@ -5642,22 +5763,33 @@ type confirmRequestMsg struct {
 	Mode    string
 	CallId  string
 	Done    <-chan struct{}
+	// Call is the asking call's context, whose end withdraws the prompt; unlike Done it leaves an interrupt to resolve the prompt too.
+	Call context.Context
 }
 
 // turnConfirmFunc routes confirm requests through the turn channel with cancellation on both send and reply.
+// A prompt lasts only as long as its call, so a call a sibling's stop cut withdraws the prompt it waits at.
 func turnConfirmFunc(ctx context.Context, events chan<- any, remember func(ctx context.Context, command, reason string, r ConfirmResult)) ConfirmFunc {
 	return func(callCtx context.Context, tool, command, reason string) ConfirmResult {
 		resp := make(chan ConfirmResult, 1)
 		select {
-		case events <- confirmRequestMsg{Tool: tool, Command: command, Reason: reason, CallId: toolCallID(callCtx), Result: resp}:
+		case events <- confirmRequestMsg{Tool: tool, Command: command, Reason: reason, CallId: toolCallID(callCtx), Result: resp, Call: callCtx}:
 		case <-ctx.Done():
+			return ConfirmResult{}
+		case <-callCtx.Done():
 			return ConfirmResult{}
 		}
 		select {
 		case r := <-resp:
+			// The daemon answers a prompt it took down with its call; that answer is no person's decision.
+			if errors.Is(context.Cause(callCtx), errCallWithdrawn) {
+				return ConfirmResult{}
+			}
 			remember(callCtx, command, reason, r)
 			return r
 		case <-ctx.Done():
+			return ConfirmResult{}
+		case <-callCtx.Done():
 			return ConfirmResult{}
 		}
 	}
@@ -6196,10 +6328,14 @@ func messageHistory(msg parallelworks.ChatMessage, decisions map[string]serverap
 		return items
 	case "tool":
 		text := contentText(msg.Content)
+		item := serverapi.HistoryItem{Kind: "tool_result", Images: contentImagePreviews(msg.Content)}
 		if msg.ToolCallID != nil {
 			text = shownToolResult(toolNames[*msg.ToolCallID], text)
+			// A result can finish ahead of an earlier call's, so a client pairs it with its call by id.
+			item.CallId = *msg.ToolCallID
 		}
-		return []serverapi.HistoryItem{{Kind: "tool_result", Text: text, Images: contentImagePreviews(msg.Content)}}
+		item.Text = text
+		return []serverapi.HistoryItem{item}
 	}
 	return nil
 }

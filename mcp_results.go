@@ -29,3 +29,8 @@ func (tool mcpResultTool) ExecuteResult(ctx context.Context, args json.RawMessag
 	}
 	return result, err
 }
+
+func (tool mcpResultTool) ConcurrencySafe() bool {
+	c, ok := tool.Tool.(concurrentTool)
+	return ok && c.ConcurrencySafe()
+}

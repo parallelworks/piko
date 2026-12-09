@@ -575,7 +575,8 @@ func (a *Agent) runSubagent(ctx context.Context, req SubagentRequest) (string, b
 		// Snapshot "the conversation up to now" at the call itself: a detached
 		// spawn may wait minutes for a free slot, and cloning later would both
 		// capture turns the fork was never promised and race the live history.
-		req.forkHistory = a.snapshotMessages()
+		// A call that started while its reply streamed takes the reply as far as it got.
+		req.forkHistory = a.snapshotThrough(toolCallID(ctx))
 	}
 	if req.Background {
 		// Without a TUI (one-shot mode) there is no later turn to deliver the

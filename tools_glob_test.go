@@ -191,3 +191,48 @@ func TestGlobOutsideWorkspaceUsesWorkspaceAccess(t *testing.T) {
 		}
 	})
 }
+
+// A walk reads only the folder a pattern's literal leading folders name.
+func TestGlobRootIsThePatternsLiteralFolder(t *testing.T) {
+	base := filepath.Join(string(filepath.Separator), "ws")
+	for pattern, want := range map[string]string{
+		"docs/*.md":         filepath.Join(base, "docs"),
+		"src/x/**/*.ts":     filepath.Join(base, "src", "x"),
+		"src/a.ts":          filepath.Join(base, "src"),
+		"**/*.go":           base,
+		"*.{json,yaml}":     base,
+		"{docs,src}/*.md":   base,
+		"../outside/*.go":   base,
+		"/etc/*.conf":       base,
+		"docs/../../x/*.md": base,
+	} {
+		if got := globRoot(base, pattern); got != want {
+			t.Errorf("globRoot(%q) = %q, want %q", pattern, got, want)
+		}
+	}
+}
+
+// A pattern naming a folder through a symlinked one lists nothing past the link, as a walk from the workspace would.
+func TestGlobRootDoesNotFollowASymlinkedFolder(t *testing.T) {
+	ws := t.TempDir()
+	outside := t.TempDir()
+	writeFiles(t, outside, "secret/key.pem")
+	if err := os.Symlink(outside, filepath.Join(ws, "link")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if out := globOutput(t, ws, globArgs{Pattern: "link/secret/*"}); strings.Contains(out, "key.pem") {
+		t.Errorf("glob through a symlinked folder = %q, want nothing outside the workspace", out)
+	}
+}
+
+// A pattern that names a folder the walk otherwise skips searches it.
+func TestGlobSearchesASkippedFolderItsPatternNames(t *testing.T) {
+	ws := t.TempDir()
+	writeFiles(t, ws, "node_modules/pkg/index.js", "main.js")
+	if out := globOutput(t, ws, globArgs{Pattern: "node_modules/pkg/*.js"}); strings.TrimSpace(out) != "node_modules/pkg/index.js" {
+		t.Errorf("named node_modules search = %q", out)
+	}
+	if out := globOutput(t, ws, globArgs{Pattern: "**/*.js"}); strings.TrimSpace(out) != "main.js" {
+		t.Errorf("workspace search = %q, want node_modules left out", out)
+	}
+}

@@ -78,14 +78,20 @@ func (m *FSModel) applyDecision(s *agentSession, d serverapi.ToolDecision) {
 	}
 }
 
-// appendDecision hangs the auto-reviewer's plain approval on call when known; any other plain approval folds into the call's run, so denials and grants stay in view.
+// appendDecision files a verdict under its call; only a plain approval folds into the call's run.
 func appendDecision(items []transcriptItem, call *toolItem, d serverapi.ToolDecision, withRationale bool) []transcriptItem {
-	if call != nil && d.By == serverapi.DecisionByAutoReviewer && d.Status == serverapi.DecisionApproved && d.Note == "" {
+	plain := d.Status == serverapi.DecisionApproved && d.Note == ""
+	if call != nil && d.By == serverapi.DecisionByAutoReviewer && plain {
 		call.approved = true
 		return items
 	}
 	line := &noticeItem{text: decisionLabel(d, withRationale), style: plainStyle}
-	if d.Status == serverapi.DecisionApproved && d.Note == "" {
+	if call != nil {
+		if filed, ok := fileUnderCall(items, call, line, !plain); ok {
+			return filed
+		}
+	}
+	if plain {
 		return appendApproval(items, line)
 	}
 	return append(items, line)

@@ -148,3 +148,21 @@ func TestOneShotAwaitingAGoalTurnShowsNoOtherSubagent(t *testing.T) {
 		t.Fatalf("stderr = %q\nwant     %q", stderr, want)
 	}
 }
+
+// Calls that end out of order each print their header right above their own result.
+func TestOneShotPrintsEachResultUnderItsHeader(t *testing.T) {
+	_, stderr := drainFeed(t, "turn-1", false,
+		serverapi.StreamEvent{Type: "tool_start", TurnId: "turn-1", Name: "GrepSearch", Args: `{"pattern":"slow"}`, CallId: "a"},
+		serverapi.StreamEvent{Type: "tool_start", TurnId: "turn-1", Name: "GlobSearch", Args: `{"pattern":"*.md"}`, CallId: "b"},
+		serverapi.StreamEvent{Type: "tool_end", TurnId: "turn-1", Name: "GlobSearch", Result: "notes.md", CallId: "b"},
+		serverapi.StreamEvent{Type: "tool_end", TurnId: "turn-1", Name: "GrepSearch", Result: "a.go", CallId: "a"},
+		serverapi.StreamEvent{Type: "done", TurnId: "turn-1"},
+	)
+	glob := strings.Index(stderr, "*.md")
+	globResult := glob + strings.Index(stderr[glob:], "Found")
+	grepAgain := strings.LastIndex(stderr, "slow")
+	grepResult := strings.LastIndex(stderr, "Found")
+	if glob < 0 || globResult < glob || grepAgain < globResult || grepResult < grepAgain || strings.Count(stderr, "Found") != 2 {
+		t.Errorf("a result isn't right under its header:\n%s", stderr)
+	}
+}

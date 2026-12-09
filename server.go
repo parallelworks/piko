@@ -2387,9 +2387,12 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 			ls.turnEnded = true
 			ls.mu.Unlock()
 		}
-		if m.Type == "chunk" {
+		switch {
+		case m.Type == "chunk":
 			ls.emitReplyChunk(ev, m.Replies)
-		} else {
+		case (m.Type == "tool_start" || m.Type == "tool_end") && m.InReply && m.ID == "":
+			ls.emitReplyCall(ev, m.Replies)
+		default:
 			ls.emit(ev)
 		}
 		// Usage, iterations, mode, and tool state only move at request
@@ -2767,7 +2770,14 @@ func (ls *liveSession) bridgeConfirm(m confirmRequestMsg) {
 	// theirs), and a UI showing the authority a command would run with must not
 	// be left guessing on the common case.
 	mode := cmp.Or(m.Mode, ls.agent.PermissionModeString())
-	answer, ok := ls.requestApproval(ls.server.ctx, serverapi.ApprovalRequest{
+	ctx := ls.server.ctx
+	if m.Call != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		defer context.AfterFunc(m.Call, cancel)()
+	}
+	answer, ok := ls.requestApproval(ctx, serverapi.ApprovalRequest{
 		Kind:       serverapi.ApprovalKindConfirm,
 		Tool:       m.Tool,
 		Command:    m.Command,

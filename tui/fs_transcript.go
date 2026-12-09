@@ -1059,6 +1059,57 @@ func appendApproval(items []transcriptItem, line *noticeItem) []transcriptItem {
 	return append(items, line)
 }
 
+// fileUnderCall files line after call as a rebuild does; an inView line ends the run there. False when call is absent.
+func fileUnderCall(items []transcriptItem, call *toolItem, line *noticeItem, inView bool) ([]transcriptItem, bool) {
+	for i, item := range slices.Backward(items) {
+		members := []transcriptItem{item}
+		g, grouped := item.(*toolGroupItem)
+		if grouped {
+			members = g.allMembers()
+		}
+		at := slices.Index(members, transcriptItem(call))
+		if at < 0 {
+			continue
+		}
+		for at++; at < len(members); at++ {
+			if _, ok := members[at].(*noticeItem); !ok {
+				break
+			}
+		}
+		if grouped && !inView {
+			g.members = slices.Insert(slices.Clone(members), at, transcriptItem(line))
+			return items, true
+		}
+		var rest *toolGroupItem
+		if grouped && at < len(members) {
+			rest = &toolGroupItem{collapsed: g.collapsed}
+			for _, m := range members[at:] {
+				if t, ok := m.(*toolItem); ok {
+					rest.add(t)
+				} else {
+					rest.members = append(rest.members, m)
+				}
+			}
+			g.members, g.tools = slices.Clone(members[:at]), nil
+			for _, m := range g.members {
+				if t, ok := m.(*toolItem); ok {
+					g.tools = append(g.tools, t)
+				}
+			}
+		}
+		after := []transcriptItem{line}
+		switch {
+		case rest == nil:
+		case len(rest.tools) == 0:
+			after = append(after, rest.members...)
+		default:
+			after = append(after, rest)
+		}
+		return slices.Insert(items, i+1, after...), true
+	}
+	return items, false
+}
+
 // toolGroupItem owns its members' layout because lineOwner maps a row to one item index.
 type toolGroupItem struct {
 	tools []*toolItem

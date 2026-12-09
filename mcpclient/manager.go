@@ -217,6 +217,7 @@ func listTools(ctx context.Context, session *mcp.ClientSession, name string) ([]
 		tools = append(tools, &mcpTool{
 			session: session, server: name, toolName: tool.Name,
 			desc: tool.Description, schema: toSchemaMap(tool.InputSchema),
+			readOnly: tool.Annotations != nil && tool.Annotations.ReadOnlyHint,
 		})
 	}
 	return tools, nil

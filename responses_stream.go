@@ -436,6 +436,23 @@ func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
 				Function: parallelworks.FunctionCall{Arguments: event.Delta},
 			}}}
 
+		case "response.output_item.done":
+			if event.Item.Type != "function_call" || event.Item.CallID == "" || event.Item.Name == "" {
+				continue
+			}
+			idx := event.OutputIndex
+			callID := event.Item.CallID
+			callType := "function"
+			ch <- streamEvent{DoneToolCalls: []parallelworks.ToolCall{{
+				Index: &idx,
+				ID:    &callID,
+				Type:  &callType,
+				Function: parallelworks.FunctionCall{
+					Name:      event.Item.Name,
+					Arguments: event.Item.Arguments.OfString,
+				},
+			}}}
+
 		case "response.completed", "response.incomplete":
 			evt := streamEvent{
 				ResponsesOutput:    rawOutputItems(event.Response.Output),
