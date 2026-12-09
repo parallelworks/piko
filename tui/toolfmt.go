@@ -655,27 +655,101 @@ func readFileSummary(body string) string {
 	return "Read " + plural(len(lines), "line")
 }
 
+// The paging and totals Grep adds to the end of a result, as Claude Code's Grep words them.
+var (
+	grepFilesHeader = regexp.MustCompile(`^Found (\d+) files?(?: (.*))?$`)
+	grepCountFooter = regexp.MustCompile(`\n\nFound (\d+) total occurrences? across (\d+) files?\.(?: with pagination = (.*))?$`)
+	grepPaging      = regexp.MustCompile(`\n\n\[Showing results with pagination = ([^\]]*)\]$`)
+	// grepBareRow is a content row of a one-file search, which has no path.
+	grepBareRow = regexp.MustCompile(`^\d+[:-]`)
+)
+
+// grepBinaryNote starts the row that follows a binary file's lines.
+const grepBinaryNote = "binary file matches ("
+
+// grepNoMatches reports a result that shows nothing, in Grep's words or, in recorded sessions, the ones it used before.
+func grepNoMatches(body string) bool {
+	switch body {
+	case "No matches found", "No files found", "No matches found.", "No results after applying offset.":
+		return true
+	}
+	return strings.HasPrefix(body, "No entries at this offset")
+}
+
+// grepSearchNotes start the notes pw adds after a search's results: a deny rule's, and a search cut off at its deadline.
+var grepSearchNotes = []string{"\n(Files these deny rules cover are left out: ", "\n(The search stopped after "}
+
 func grepSearchSummary(argsJSON, body string) string {
+	for _, note := range grepSearchNotes {
+		body, _, _ = strings.Cut(body, note)
+	}
 	switch {
-	case body == "No matches found." || body == "No results after applying offset.":
+	case grepNoMatches(body):
 		return "No matches"
 	case strings.HasPrefix(body, ripgrepErrorPrefix):
 		return summarizeToolResult(body)
 	}
-	lines, note := contentLines(body)
 	var a struct {
 		OutputMode string `json:"output_mode"`
 		LineNums   *bool  `json:"n"`
 	}
 	_ = json.Unmarshal([]byte(argsJSON), &a)
 
+	truncated := false
+	switch a.OutputMode {
+	case "content":
+		if m := grepPaging.FindStringSubmatchIndex(body); m != nil {
+			truncated = strings.Contains(body[m[2]:m[3]], "limit:")
+			body = body[:m[0]]
+			if grepNoMatches(body) {
+				return "No matches"
+			}
+		}
+	case "count":
+		if m := grepCountFooter.FindStringSubmatchIndex(body); m != nil {
+			if grepNoMatches(body[:m[0]]) {
+				return "No matches"
+			}
+			total, _ := strconv.Atoi(body[m[2]:m[3]])
+			files, _ := strconv.Atoi(body[m[4]:m[5]])
+			s := fmt.Sprintf("Found %s in %s", plural(total, "match"), plural(files, "file"))
+			if m[6] >= 0 && strings.Contains(body[m[6]:m[7]], "limit:") {
+				s += " (truncated)"
+			}
+			return s
+		}
+	default:
+		head, _, _ := strings.Cut(body, "\n")
+		if m := grepFilesHeader.FindStringSubmatch(head); m != nil {
+			n, _ := strconv.Atoi(m[1])
+			s := "Found " + plural(n, "file")
+			if strings.Contains(m[2], "limit:") {
+				s += " (truncated)"
+			}
+			return s
+		}
+	}
+	lines, note := contentLines(body)
+	truncated = truncated || note != ""
+
 	var s string
 	switch a.OutputMode {
 	case "content":
+		lineNums := a.LineNums == nil || *a.LineNums
 		files := make(map[string]bool, len(lines))
 		matches := 0
+		bare := lineNums && len(lines) > 0 && !slices.ContainsFunc(lines, func(l string) bool {
+			return l != "--" && !strings.HasPrefix(l, grepBinaryNote) && !grepBareRow.MatchString(l)
+		})
 		for _, l := range lines {
-			path, ok := grepMatchPath(l, a.LineNums == nil || *a.LineNums)
+			if bare {
+				if strings.HasPrefix(strings.TrimLeft(l, "0123456789"), ":") {
+					matches++
+					files[""] = true
+				}
+				continue
+			}
+			path, ok := grepMatchPath(l, lineNums)
 			if !ok {
 				continue
 			}
@@ -687,7 +761,7 @@ func grepSearchSummary(argsJSON, body string) string {
 		total := 0
 		for _, l := range lines {
 			n := 0
-			// A single-file search prints the bare count with no path prefix.
+			// A single-file search printed the bare count with no path prefix.
 			if i := strings.LastIndex(l, ":"); i >= 0 {
 				l = l[i+1:]
 			}
@@ -698,7 +772,7 @@ func grepSearchSummary(argsJSON, body string) string {
 	default:
 		s = "Found " + plural(len(lines), "file")
 	}
-	if note != "" {
+	if truncated {
 		s += " (truncated)"
 	}
 	return s

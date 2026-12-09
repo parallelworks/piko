@@ -21,7 +21,7 @@ func TestGrepFallbackPassesOverAPipe(t *testing.T) {
 	defer cancel()
 
 	out, err := (&GrepTool{workspace: ws}).executeFallback(ctx, grepArgs{Pattern: "needle"}, ws, "files_with_matches", 250, 0, nil)
-	if err != nil || out != "a.txt\n" || ctx.Err() != nil {
+	if err != nil || out != "Found 1 file\na.txt" || ctx.Err() != nil {
 		t.Fatalf("search past a pipe = %q, %v (deadline: %v)", out, err, ctx.Err())
 	}
 }

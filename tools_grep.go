@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -150,7 +152,7 @@ func (t *GrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		}
 	}
 	if info, statErr := os.Stat(searchPath); statErr == nil && !info.IsDir() {
-		// The refusal above judged the one file; filtering rg's output would put its path on every line.
+		// The refusal above judged the one file.
 		denied = nil
 	}
 
@@ -160,12 +162,10 @@ func (t *GrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		outputMode = args.OutputMode
 	}
 
+	// 0 shows every result, as in Claude Code.
 	headLimit := 250
-	if args.HeadLimit != nil && *args.HeadLimit > 0 {
+	if args.HeadLimit != nil && *args.HeadLimit >= 0 {
 		headLimit = *args.HeadLimit
-	}
-	if args.HeadLimit != nil && *args.HeadLimit == 0 {
-		headLimit = 10000 // "unlimited"
 	}
 
 	offset := 0
@@ -201,62 +201,38 @@ func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepA
 	for _, dir := range vcsDirs {
 		rgArgs = append(rgArgs, "--glob", "!"+dir)
 	}
-	// --null keeps each path exact, so the files deny rules cover can be dropped; every line then carries one.
-	if len(denied) > 0 {
-		rgArgs = append(rgArgs, "--null", "--with-filename")
-	}
-
-	// Output mode.
+	contextLines := resolveContextLines(args)
 	switch outputMode {
 	case "files_with_matches":
-		rgArgs = append(rgArgs, "--files-with-matches")
+		rgArgs = append(rgArgs, "--files-with-matches", "--null")
 	case "count":
-		rgArgs = append(rgArgs, "--count")
-	default: // "content"
-		rgArgs = append(rgArgs, "--line-number")
-		showLineNums := args.LineNums == nil || *args.LineNums
-		if !showLineNums {
-			rgArgs = rgArgs[:len(rgArgs)-1] // remove --line-number
-		}
-		rgArgs = append(rgArgs, "--no-heading")
-	}
-
-	// Context lines.
-	contextLines := resolveContextLines(args)
-	if outputMode == "content" {
+		rgArgs = append(rgArgs, "--count", "--with-filename", "--null")
+	default:
+		// JSON gives each line whole and says whether it matched, which the rows are built from as Claude Code builds them.
+		rgArgs = append(rgArgs, "--json", "--line-number")
 		if contextLines.after > 0 {
 			rgArgs = append(rgArgs, fmt.Sprintf("-A%d", contextLines.after))
 		}
 		if contextLines.before > 0 {
 			rgArgs = append(rgArgs, fmt.Sprintf("-B%d", contextLines.before))
 		}
+		// No file needs more matches than the page shows, and one more says the page left some out.
+		if headLimit > 0 {
+			rgArgs = append(rgArgs, fmt.Sprintf("--max-count=%d", offset+headLimit+1))
+		}
 	}
-
-	// Case-insensitive.
 	if args.CaseInsens != nil && *args.CaseInsens {
 		rgArgs = append(rgArgs, "-i")
 	}
-
-	// File glob filter.
 	if args.Glob != "" {
 		rgArgs = append(rgArgs, "--glob", args.Glob)
 	}
-
-	// File type filter.
 	if args.FileType != "" {
 		rgArgs = append(rgArgs, "--type", args.FileType)
 	}
-
-	// Multiline mode.
 	if args.Multiline != nil && *args.Multiline {
 		rgArgs = append(rgArgs, "-U", "--multiline-dotall")
 	}
-
-	// Max count per file.
-	if outputMode == "content" {
-		rgArgs = append(rgArgs, fmt.Sprintf("--max-count=%d", headLimit))
-	}
-
 	// -e and -- keep a pattern or path that starts with a dash from reading as an option, such as --pre=<program>.
 	rgArgs = append(rgArgs, "-e", args.Pattern, "--", searchPath)
 
@@ -268,7 +244,7 @@ func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepA
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		// What rg printed before it was stopped still holds, up to its last whole record.
 		end := byte('\n')
-		if len(denied) > 0 && outputMode == "files_with_matches" {
+		if outputMode == "files_with_matches" {
 			end = 0
 		}
 		out, err = out[:bytes.LastIndexByte(out, end)+1], nil
@@ -277,40 +253,119 @@ func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepA
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-			if exitErr.ExitCode() == 1 {
-				return "No matches found.", nil
-			}
+		exitErr, ok := errors.AsType[*exec.ExitError](err)
+		if !ok {
+			return "", err
+		}
+		if exitErr.ExitCode() != 1 {
 			return fmt.Sprintf("ripgrep error (exit %d): %s", exitErr.ExitCode(), string(exitErr.Stderr)), nil
 		}
-		return "", err
+		out = nil
 	}
 
-	result := string(out)
-	if len(denied) > 0 {
-		result = denied.ripgrepOutput(result, outputMode, outputMode == "content" && (args.LineNums == nil || *args.LineNums))
-	}
-	// Make paths relative to workspace.
-	result = strings.ReplaceAll(result, searchPath+string(filepath.Separator), "")
-
-	if result == "" {
-		return "No matches found.", nil
-	}
-
-	// Apply offset and head_limit.
-	lines := strings.Split(strings.TrimRight(result, "\n"), "\n")
-	if offset > 0 {
-		if offset >= len(lines) {
-			return "No results after applying offset.", nil
+	var found grepFound
+	switch outputMode {
+	case "files_with_matches":
+		for p := range strings.SplitSeq(string(out), "\x00") {
+			if p == "" || denied.searchDenied(p) {
+				continue
+			}
+			hit := grepHit{path: p}
+			if info, err := os.Stat(p); err == nil {
+				hit.modified = info.ModTime()
+			}
+			found.files = append(found.files, hit)
 		}
-		lines = lines[offset:]
+	case "count":
+		for _, c := range ripgrepCounts(out) {
+			if !denied.searchDenied(c.path) {
+				found.counts = append(found.counts, c)
+			}
+		}
+	default:
+		found.rows = denied.searchRows(ripgrepRows(out, contextLines.before > 0 || contextLines.after > 0))
 	}
-	if len(lines) > headLimit {
-		lines = lines[:headLimit]
-		lines = append(lines, fmt.Sprintf("... (showing %d of more results)", headLimit))
-	}
+	return t.view(args, searchPath, offset, headLimit).show(outputMode, found), nil
+}
 
-	return strings.Join(lines, "\n"), nil
+// ripgrepCounts reads rg --count --with-filename --null: each file's path, a NUL, and how many lines matched.
+func ripgrepCounts(out []byte) []grepCount {
+	var counts []grepCount
+	for len(out) > 0 {
+		path, rest, ok := bytes.Cut(out, []byte{0})
+		if !ok {
+			break
+		}
+		count, after, _ := bytes.Cut(rest, []byte("\n"))
+		if n, err := strconv.Atoi(string(bytes.TrimPrefix(count, []byte(":")))); err == nil && n > 0 {
+			counts = append(counts, grepCount{path: string(path), n: n})
+		}
+		out = after
+	}
+	return counts
+}
+
+// rgText is a path or lines in rg's JSON: UTF-8 text, or base64 bytes when they aren't valid UTF-8.
+type rgText struct {
+	Text  *string `json:"text"`
+	Bytes []byte  `json:"bytes"`
+}
+
+func (t rgText) String() string {
+	if t.Text != nil {
+		return *t.Text
+	}
+	return string(t.Bytes)
+}
+
+// ripgrepRows builds a content search's rows from rg --json as Claude Code's Grep builds its lines.
+func ripgrepRows(out []byte, separate bool) []grepRow {
+	var rows, file []grepRow
+	lastPath, lastLine := "", 0
+	for line := range bytes.Lines(out) {
+		var event struct {
+			Type string `json:"type"`
+			Data struct {
+				Path         rgText `json:"path"`
+				Lines        rgText `json:"lines"`
+				LineNumber   int    `json:"line_number"`
+				BinaryOffset *int   `json:"binary_offset"`
+			} `json:"data"`
+		}
+		if !bytes.HasPrefix(line, []byte("{")) || json.Unmarshal(line, &event) != nil {
+			continue
+		}
+		data := event.Data
+		switch event.Type {
+		case "begin":
+			file = nil
+		case "end":
+			rows = append(rows, file...)
+			// rg read a binary file it was given with each NUL as a line break, and says where the first was.
+			if data.BinaryOffset != nil && len(file) > 0 {
+				rows = append(rows, grepRow{path: data.Path.String(), sep: ':', text: binaryMatchNote(*data.BinaryOffset)})
+			}
+			file = nil
+		case "match", "context":
+			path, n := data.Path.String(), data.LineNumber
+			if separate && lastPath != "" && (path != lastPath || n > lastLine+1) {
+				file = append(file, grepRow{})
+			}
+			match, sep := event.Type == "match", byte('-')
+			if match {
+				sep = ':'
+			}
+			text := strings.TrimSuffix(data.Lines.String(), "\n")
+			// A multiline match covers several lines, each shown on its own.
+			parts := strings.Split(text, "\n")
+			for i, part := range parts {
+				file = append(file, grepRow{path: path, n: n + i, sep: sep, text: grepLine([]byte(part), match)})
+			}
+			lastPath, lastLine = path, n+len(parts)-1
+		}
+	}
+	// A search cut off at its deadline ends mid-file.
+	return append(rows, file...)
 }
 
 type contextSpec struct {
@@ -391,7 +446,7 @@ func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPat
 		}
 		// A pipe or device could block the search for good.
 		if info.Mode().IsRegular() {
-			files = append(files, grepFile{path: path, size: info.Size()})
+			files = append(files, grepFile{path: path, size: info.Size(), modified: info.ModTime()})
 		}
 		return nil
 	}
@@ -433,31 +488,35 @@ func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPat
 		return "", listErr
 	}
 
-	// No file shows more lines than the page needs, and the search stops once it has them all.
-	need := offset + headLimit + 1
+	// Count and files modes show totals and an order over every file, so only content mode stops at the page's end.
+	need := math.MaxInt
+	if outputMode == "content" && headLimit > 0 {
+		need = offset + headLimit + 1
+	}
 	separate := m.before > 0 || m.after > 0
-	var lines []string
-	err = inOrder(ctx, len(files), func(ctx context.Context, i int) []string {
+	var found grepFound
+	err = inOrder(ctx, len(files), func(ctx context.Context, i int) grepFileResult {
 		// A file named outright is searched whatever its content, e.g. a saved paste.
-		rel, _ := filepath.Rel(searchPath, files[i].path)
-		if rel == "." {
-			rel = filepath.Base(files[i].path)
+		return m.search(ctx, files[i], files[i].path == searchPath, need)
+	}, func(r grepFileResult) bool {
+		switch {
+		case r.count == 0:
+		case outputMode == "count":
+			found.counts = append(found.counts, grepCount{path: r.file.path, n: r.count})
+		case outputMode == "files_with_matches":
+			found.files = append(found.files, grepHit{path: r.file.path, modified: r.file.modified})
+		default:
+			if separate && len(found.rows) > 0 {
+				found.rows = append(found.rows, grepRow{})
+			}
+			found.rows = append(found.rows, r.rows...)
 		}
-		return m.search(ctx, files[i], rel, files[i].path == searchPath, need)
-	}, func(shown []string) bool {
-		if len(shown) == 0 {
-			return true
-		}
-		if separate && len(lines) > 0 {
-			lines = append(lines, "--")
-		}
-		lines = append(lines, shown...)
-		return len(lines) < need
+		return len(found.rows) < need
 	})
 	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
 		return "", err
 	}
-	return pageGrepLines(lines, offset, headLimit), nil
+	return t.view(args, searchPath, offset, headLimit).show(outputMode, found), nil
 }
 
 // gitListedFiles lists what a search of dir reads in a git work tree, as ripgrep reads one: the files .gitignore doesn't cover, tracked or not, sorted. It reports false outside a work tree, or when git lists nothing, as for a folder .gitignore covers, which a walk then reads since the search named it.
