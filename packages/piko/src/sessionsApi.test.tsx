@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from '@testing-library/react'
-import type { ReactNode } from 'react'
+import { type ReactNode, useLayoutEffect } from 'react'
 import { SWRConfig } from 'swr'
 import { type Call, fakeApi, heldAnswers, type Reply } from '../test/fakeApi'
 import {
@@ -946,6 +946,154 @@ describe('a session left before its transcript arrived', () => {
     await waitFor(() => expect(again.result.current.fresh).toBe(true))
     expect(again.result.current.error).toBeUndefined()
     expect(calls).toHaveLength(2)
+  })
+})
+
+// Opened by link, the transcript would otherwise wait for the page's code to load.
+describe('preloadSessionDetail', () => {
+  const detail = (id: string) => ({
+    id,
+    machineId: 'm1',
+    status: 'idle',
+    history: [],
+  })
+  const answered = (call: Call): Reply => ({
+    body: detail(call.path.split('/').at(-1) ?? ''),
+  })
+  const hanging = (call: Call) =>
+    new Promise<Reply>((_, reject) => {
+      call.signal.addEventListener('abort', () => reject(call.signal.reason))
+    })
+
+  function preloaded(
+    answer: (call: Call) => Reply | Promise<Reply>,
+    options?: Parameters<typeof createPwCodeApi>[1]
+  ) {
+    const { client, calls } = fakeApi(answer)
+    const api = createPwCodeApi(client, options)
+    const wrap = wrapper()
+    const show = (id: string) =>
+      renderHook(() => api.useSessionDetail('m1', id, undefined), {
+        wrapper: wrap,
+      })
+    return { api, calls, show }
+  }
+
+  it.each([
+    [
+      'end first',
+      { transcriptEndFirst: true },
+      '/api/code/machines/m1/sessions/s1/transcript',
+    ],
+    ['whole', {}, '/api/code/machines/m1/sessions/s1'],
+  ])(
+    'starts the read the session shows, which reads nothing itself, for a host that reads it %s',
+    async (_, options, path) => {
+      const { api, calls, show } = preloaded(answered, options)
+      api.preloadSessionDetail('m1', 's1')
+      await waitFor(() => expect(calls).toHaveLength(1))
+
+      const shown = show('s1')
+      await waitFor(() => expect(shown.result.current.fresh).toBe(true))
+      expect(shown.result.current.data).toEqual(detail('s1'))
+      expect(calls.map(c => c.path)).toEqual([path])
+    }
+  )
+
+  // Such as a subagent opened in the session, which leaves its page in place.
+  it('reads nothing for a session already shown', async () => {
+    const { api, calls, show } = preloaded(answered)
+    const shown = show('s1')
+    await waitFor(() => expect(shown.result.current.fresh).toBe(true))
+
+    api.preloadSessionDetail('m1', 's1')
+    await act(async () => {})
+    expect(calls).toHaveLength(1)
+  })
+
+  it('reads nothing for a session whose page started its own read in the same commit', async () => {
+    const { api, calls } = preloaded(answered)
+    const shown = renderHook(
+      () => {
+        const read = api.useSessionDetail('m1', 's1', undefined)
+        useLayoutEffect(() => api.preloadSessionDetail('m1', 's1'), [])
+        return read
+      },
+      { wrapper: wrapper() }
+    )
+    await waitFor(() => expect(shown.result.current.fresh).toBe(true))
+    expect(calls).toHaveLength(1)
+  })
+
+  it('reads a session shown before and left again, once, for the session shown next', async () => {
+    const { api, calls, show } = preloaded(answered)
+    const first = show('s1')
+    await waitFor(() => expect(first.result.current.fresh).toBe(true))
+    first.unmount()
+
+    api.preloadSessionDetail('m1', 's1')
+    await waitFor(() => expect(calls).toHaveLength(2))
+    const again = show('s1')
+    await waitFor(() => expect(again.result.current.fresh).toBe(true))
+    expect(calls).toHaveLength(2)
+  })
+
+  it('reads once for a session opened twice while its read is on its way', async () => {
+    const { api, calls } = preloaded(hanging)
+    api.preloadSessionDetail('m1', 's1')
+    api.preloadSessionDetail('m1', 's1')
+    await waitFor(() => expect(calls).toHaveLength(1))
+    await act(async () => {})
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.signal.aborted).toBe(false)
+  })
+
+  // A read that ended with nothing taking it may be long out of date.
+  it('reads a session again once a read nothing took has ended', async () => {
+    const { api, calls, show } = preloaded(answered)
+    api.preloadSessionDetail('m1', 's1')
+    await waitFor(() => expect(calls).toHaveLength(1))
+    await act(async () => {})
+
+    api.preloadSessionDetail('m1', 's1')
+    await waitFor(() => expect(calls).toHaveLength(2))
+    const shown = show('s1')
+    await waitFor(() => expect(shown.result.current.fresh).toBe(true))
+    expect(calls).toHaveLength(2)
+  })
+
+  it('gives up the read of a session opened and left before it was shown', async () => {
+    const { api, calls } = preloaded(hanging)
+    api.preloadSessionDetail('m1', 's1')
+    api.preloadSessionDetail('m1', 's2')
+    await waitFor(() => expect(calls).toHaveLength(2))
+    await waitFor(() => expect(calls[0]?.signal.aborted).toBe(true))
+    expect(calls[1]?.signal.aborted).toBe(false)
+  })
+
+  it('gives up the read it took over once the session is left', async () => {
+    const { api, calls, show } = preloaded(hanging)
+    api.preloadSessionDetail('m1', 's1')
+    const shown = show('s1')
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0]?.signal.aborted).toBe(false)
+
+    shown.unmount()
+    await waitFor(() => expect(calls[0]?.signal.aborted).toBe(true))
+    expect(calls).toHaveLength(1)
+  })
+
+  it('shows the refusal of the read it took over', async () => {
+    const { api, calls, show } = preloaded(() => ({
+      status: 502,
+      body: { message: 'unreachable' },
+    }))
+    api.preloadSessionDetail('m1', 's1')
+    const shown = show('s1')
+    await waitFor(() => expect(shown.result.current.error).toBeDefined())
+    expect(shown.result.current.error).toMatchObject({ message: 'unreachable' })
+    expect(shown.result.current.data).toBeUndefined()
+    expect(calls).toHaveLength(1)
   })
 })
 

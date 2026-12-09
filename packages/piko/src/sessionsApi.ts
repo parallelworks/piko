@@ -7,6 +7,7 @@ import { DateTime } from 'luxon'
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -289,6 +290,12 @@ export interface PwCodeSessionOptions {
   transcriptEndFirst?: boolean | undefined
 }
 
+interface ReadAhead {
+  read: Promise<SessionDetail>
+  stop: AbortController
+  settled: boolean
+}
+
 export function sessionsApi(
   client: PwCodeClient,
   { previewsByRef = false, transcriptEndFirst = false }: PwCodeSessionOptions,
@@ -296,6 +303,81 @@ export function sessionsApi(
 ) {
   const useQuery = createQuery(client)
   const transcripts = createTranscriptReads(client, previewsByRef)
+
+  function detailInit(machine: string, id: string) {
+    const query: { previews: typeof PREVIEWS_BY_REF } = {
+      previews: PREVIEWS_BY_REF,
+    }
+    return {
+      params: {
+        path: { machine, id },
+        ...(previewsByRef ? { query } : {}),
+      },
+    }
+  }
+  const detailName = (init: ReturnType<typeof detailInit>) =>
+    unstable_serialize([QUERY_KEY_PREFIX, SESSION_DETAIL, init])
+  const readDetail = (
+    machine: string,
+    id: string,
+    name: string,
+    signal: AbortSignal | undefined
+  ) =>
+    transcriptEndFirst
+      ? transcripts.read(machine, id, name, signal)
+      : transcripts.whole(machine, id, signal)
+
+  /** By the name of the session's key, until a `useSessionDetail` takes it over. */
+  const ahead = new Map<string, ReadAhead>()
+  /** How many `useSessionDetail`s show each session, by the name of its key. */
+  const inView = new Map<string, number>()
+
+  function takeAhead(name: string, signal: AbortSignal | undefined) {
+    const started = ahead.get(name)
+    if (!started) {
+      return undefined
+    }
+    ahead.delete(name)
+    const stop = () => started.stop.abort(signal?.reason)
+    if (signal?.aborted) {
+      stop()
+    } else {
+      signal?.addEventListener('abort', stop, { once: true })
+    }
+    return started.read
+  }
+
+  /** Starts reading a session's transcript as the reader opens it, before
+   *  anything shows it, for the `useSessionDetail` that shows it next to take
+   *  over instead of reading it again. It reads nothing for a session shown
+   *  already, and gives up a read it started for another that nothing took. */
+  function preloadSessionDetail(machine: string, id: string): void {
+    const name = detailName(detailInit(machine, id))
+    if (inView.has(name)) {
+      return
+    }
+    // A read that ended untaken belongs to an open that never showed it.
+    for (const [other, started] of ahead) {
+      if (other !== name || started.settled) {
+        ahead.delete(other)
+        started.stop.abort()
+      }
+    }
+    if (ahead.has(name)) {
+      return
+    }
+    const stop = new AbortController()
+    const started: ReadAhead = {
+      read: readDetail(machine, id, name, stop.signal),
+      stop,
+      settled: false,
+    }
+    const settle = () => {
+      started.settled = true
+    }
+    started.read.then(settle, settle)
+    ahead.set(name, started)
+  }
 
   /** A session's history before the end its transcript was read with, a page
    *  at a time; read whole, it holds nothing more. */
@@ -322,20 +404,10 @@ export function sessionsApi(
     mutate: KeyedMutator<SessionDetail>
     fresh: boolean
   } {
-    const init = useMemo(() => {
-      const query: { previews: typeof PREVIEWS_BY_REF } = {
-        previews: PREVIEWS_BY_REF,
-      }
-      return {
-        params: {
-          path: { machine, id },
-          ...(previewsByRef ? { query } : {}),
-        },
-      }
-    }, [machine, id])
+    const init = useMemo(() => detailInit(machine, id), [machine, id])
     const read = useCallback(
       (name: string, signal: AbortSignal | undefined) =>
-        transcripts.read(machine, id, name, signal),
+        takeAhead(name, signal) ?? readDetail(machine, id, name, signal),
       [machine, id]
     )
     const { data, error, isLoading, isValidating, mutate } = useQuery(
@@ -345,12 +417,21 @@ export function sessionsApi(
       // A transcript is the largest thing the page reads, and a reader who
       // clicks through sessions is waiting for the last one.
       true,
-      transcriptEndFirst ? read : undefined
+      read
     )
-    const name = useMemo(
-      () => unstable_serialize([QUERY_KEY_PREFIX, SESSION_DETAIL, init]),
-      [init]
-    )
+    const name = useMemo(() => detailName(init), [init])
+    // In the commit that starts its read, so a preload after it never reads again.
+    useLayoutEffect(() => {
+      inView.set(name, (inView.get(name) ?? 0) + 1)
+      return () => {
+        const left = (inView.get(name) ?? 1) - 1
+        if (left > 0) {
+          inView.set(name, left)
+        } else {
+          inView.delete(name)
+        }
+      }
+    }, [name])
     const tail = useSyncExternalStore(
       transcripts.subscribe,
       () => transcripts.tail(name),
@@ -1066,6 +1147,7 @@ export function sessionsApi(
     useHeldSessions,
     useWaitingSessionCount,
     useSessionDetail,
+    preloadSessionDetail,
     sessionHistory,
     usePullRequests,
     useSessionPullRequestStates,

@@ -267,6 +267,9 @@ export function createTranscriptReads(
   const histories = new Map<string, PwCodeSessionHistory>()
 
   return {
+    /** The session whole, as a host whose fetch does not stream reads it. */
+    whole: (machine: string, id: string, signal: AbortSignal | undefined) =>
+      readWhole(machine, id, signal ? { signal } : {}),
     /** The end of the transcript being read under `name`, until the read ends. */
     tail: (name: string) => tails.get(name),
     subscribe: (listener: () => void) => {

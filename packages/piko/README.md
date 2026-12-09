@@ -36,7 +36,8 @@ showing a toast, wording an error. Types are exported beside each.
   sessions over the host's `openapi-fetch` client: the sessions and machines
   listed (`useSessions`, `useMachines`, `useMachine`,
   `useWaitingSessionCount`, and `useHeldSessions` for a listing already read,
-  which never asks the machines), a session's transcript (`useSessionDetail`), its
+  which never asks the machines), a session's transcript (`useSessionDetail`,
+  and `preloadSessionDetail` to start reading it as the reader opens it), its
   live event feed (`useSessionEvents`), what can be done to it
   (`useSessionMutations`, `sendMessage`, `steer`, `withdrawQueued`,
   `withdrawDirection`, `answerApproval`, `resolveTyped`, ...), its settings
@@ -633,6 +634,14 @@ they learned of the session they first showed, so a screen that moves to
 another session in place shows that session's copy cached by an earlier
 visit, resumes its feed from that copy, and carries over messages still on
 their way to the old one.
+
+`preloadSessionDetail(machine, id)` starts reading a session's transcript as
+the reader opens it, such as when the host's router matches the session's
+page, before that page has loaded: the `useSessionDetail` that shows the
+session next takes the read over rather than reading it again. It reads
+nothing for a session already shown, and gives up a read it started for
+another session that nothing took. Call it only for a session being opened,
+not for one a link is only pointed at.
 
 `conversation.all` is what the transcript draws: its messages, the one
 streaming, then those queued behind the turn. A host that passes
