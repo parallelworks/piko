@@ -1235,8 +1235,8 @@ func TestRecordCommandOutputRecordsInformationalCommand(t *testing.T) {
 
 func TestRecordCommandOutputSkipsControlAndEmpty(t *testing.T) {
 	a := &Agent{}
-	a.RecordCommandOutput("clear", "", "Conversation cleared") // not marked Record
-	a.RecordCommandOutput("help", "", "usage: ...")            // not marked Record
+	a.RecordCommandOutput("clear", "", "Conversation cleared") // not kept
+	a.RecordCommandOutput("help", "", "usage: ...")            // not kept
 	a.RecordCommandOutput("cost", "", "Total: 1,234 tokens")   // display only
 	a.RecordCommandOutput("fork", "", "   ")                   // empty output
 

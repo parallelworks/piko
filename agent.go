@@ -6584,7 +6584,7 @@ func (a *Agent) runShortcut(ctx context.Context, command string, run shortcutRun
 // outside a turn saves the header itself, or a session the user added context to
 // would sort in the picker behind sessions nothing happened in.
 func (a *Agent) RecordCommandOutput(name, args, output string) bool {
-	if !SlashCommands()[name].Record || strings.TrimSpace(output) == "" {
+	if !serverapi.RecordsOutput(name) || strings.TrimSpace(output) == "" {
 		return false
 	}
 	cmd := "/" + name

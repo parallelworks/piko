@@ -56,6 +56,19 @@ func fileAllowRules(t *testing.T, path string) []string {
 	return s.Rules("allow")
 }
 
+func TestTheConversationKeepsOnlyBuiltInsWhoseRecordAResumeRebuilds(t *testing.T) {
+	var kept []string
+	for name := range SlashCommands() {
+		if serverapi.RecordsOutput(name) {
+			kept = append(kept, name)
+		}
+	}
+	slices.Sort(kept)
+	if want := []string{"approve", "fork", "goal", "plan", "subtask"}; !slices.Equal(kept, want) {
+		t.Errorf("built-ins the conversation keeps = %v, want %v", kept, want)
+	}
+}
+
 func TestHandleSlashCommandExplainsInvalidSkill(t *testing.T) {
 	agent := NewAgent(AgentConfig{})
 	agent.replaceSkillState(nil, nil, []SkillDiagnostic{{
