@@ -520,6 +520,13 @@ Its other options:
   over a response's body as it arrives (`response.body`), as a browser's does
   and React Native's own does not. Until the whole transcript is there the
   composer is disabled and nothing that waits on the reader is drawn.
+- `transcriptsKept` is how many sessions keep their transcript once read, those
+  opened most recently: 10 unless given. A session shown, or whose feed is
+  open, keeps it too. Any other is forgotten, with the history read above its
+  end and its subagents' transcripts, and is read again when it is next
+  opened, as the first time; the listing and everything else read of it
+  stay. A transcript is the largest thing read, and a reader who clicks
+  through sessions would otherwise hold every one they opened.
 - `sessions` is a listing `createPwCodeSessions` built over the same client,
   which the API reads instead of building its own.
 
@@ -639,8 +646,8 @@ Call it from a component mounted once per session, keyed by machine and
 session as the web's session page is. Its reads and its transcript keep what
 they learned of the session they first showed, so a screen that moves to
 another session in place shows that session's copy cached by an earlier
-visit, resumes its feed from that copy, and carries over messages still on
-their way to the old one.
+visit, if it is one of those `transcriptsKept` keeps, resumes its feed from
+that copy, and carries over messages still on their way to the old one.
 
 `preloadSessionDetail(machine, id)` starts reading a session's transcript as
 the reader opens it, such as when the host's router matches the session's

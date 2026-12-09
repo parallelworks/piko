@@ -14,7 +14,7 @@ import {
   useSyncExternalStore,
 } from 'react'
 import { toApiError } from '@parallelworks/problem'
-import { type KeyedMutator, unstable_serialize } from 'swr'
+import { type KeyedMutator, unstable_serialize, useSWRConfig } from 'swr'
 import {
   type PwCodeApiError,
   type PwCodeClient,
@@ -27,6 +27,7 @@ import { bytesToBase64 } from './base64'
 import { PREVIEWS_BY_REF } from './images'
 import { createQuery } from './query'
 import { labeledPullRequests } from './pullRequestList'
+import type { KeptTranscripts } from './keptTranscripts'
 import { isSession } from './session'
 import { approvalAnswerBody } from './transcript'
 import type { PwCodeSessions } from './sessionsListing'
@@ -63,6 +64,8 @@ export function cachedCopyCurrent(
 }
 
 const SESSION_DETAIL = '/api/code/machines/{machine}/sessions/{id}'
+const SUBAGENT_DETAIL =
+  '/api/code/machines/{machine}/sessions/{id}/subagents/{subId}'
 
 const SESSION_DETAIL_READ = {
   revalidateIfStale: false,
@@ -293,6 +296,12 @@ export interface PwCodeSessionOptions {
    *  image's save to report it while it uploads, as a browser's own fetch
    *  cannot. Without it the save says nothing until it ends. */
   uploadFetch?: PwCodeUploadFetch | undefined
+  /** How many sessions keep their transcript once read, those opened most
+   *  recently: 10 unless given. A session shown, or whose feed is open, keeps
+   *  it too; any other is read again when it is next opened, as the first
+   *  time. A transcript is the largest thing read, and a reader who clicks
+   *  through sessions would otherwise hold every one they opened. */
+  transcriptsKept?: number | undefined
 }
 
 /** How much of a body has gone: `sent` of `total` bytes. */
@@ -316,10 +325,35 @@ export function sessionsApi(
     transcriptEndFirst = false,
     uploadFetch,
   }: PwCodeSessionOptions,
-  { useSessions, useHeldSessions, useWaitingSessionCount }: PwCodeSessions
+  { useSessions, useHeldSessions, useWaitingSessionCount }: PwCodeSessions,
+  kept: KeptTranscripts
 ) {
   const useQuery = createQuery(client)
   const transcripts = createTranscriptReads(client, previewsByRef)
+
+  /** Keeps the session while the hook shows `name`, a read of it, and opens
+   *  it. Once the session falls out the read is forgotten, with the history
+   *  read above its end if it is the `transcript`. Built from nothing a render
+   *  holds, so what it keeps for then holds nothing of the session. */
+  function useKept(
+    machine: string,
+    id: string,
+    name: string,
+    transcript: boolean
+  ) {
+    const { cache } = useSWRConfig()
+    useLayoutEffect(() => {
+      const session = `${machine}/${id}`
+      const unfollow = kept.follow(session)
+      kept.open(session, name, () => {
+        cache.delete(name)
+        if (transcript) {
+          transcripts.forget(machine, id)
+        }
+      })
+      return unfollow
+    }, [machine, id, name, cache, transcript])
+  }
 
   function detailInit(machine: string, id: string) {
     const query: { previews: typeof PREVIEWS_BY_REF } = {
@@ -452,6 +486,7 @@ export function sessionsApi(
       read
     )
     const name = useMemo(() => detailName(init), [init])
+    useKept(machine, id, name, true)
     // In the commit that starts its read, so a preload after it never reads again.
     useLayoutEffect(() => {
       inView.set(name, (inView.get(name) ?? 0) + 1)
@@ -615,7 +650,7 @@ export function sessionsApi(
   } {
     const [readHere, setReadHere] = useState(false)
     const { data, error, isValidating, mutate } = useQuery(
-      '/api/code/machines/{machine}/sessions/{id}/subagents/{subId}',
+      SUBAGENT_DETAIL,
       { params: { path: { machine, id, subId } } },
       {
         revalidateIfStale: false,
@@ -627,6 +662,16 @@ export function sessionsApi(
     )
     const answered = useReadThisVisit(data, isValidating, mutate)
     const refresh = useThrottled(() => mutate(), SUBAGENTS_REFRESH_MS)
+    const name = useMemo(
+      () =>
+        unstable_serialize([
+          QUERY_KEY_PREFIX,
+          SUBAGENT_DETAIL,
+          { params: { path: { machine, id, subId } } },
+        ]),
+      [machine, id, subId]
+    )
+    useKept(machine, id, name, false)
     return {
       data: answered && (readHere || !notLoaded(error)) ? data : undefined,
       error: answered ? error : undefined,

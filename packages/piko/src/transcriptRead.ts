@@ -291,6 +291,15 @@ export function createTranscriptReads(
         listeners.delete(listener)
       }
     },
+    /** Forgets what was read of the session's history, so it is read as if never read. */
+    forget(machine: string, id: string) {
+      const key = sessionKey(machine, id)
+      held.delete(key)
+      histories.delete(key)
+      if (!historyListeners.get(key)?.size) {
+        historyListeners.delete(key)
+      }
+    },
     /** The session's history as read from its end. */
     history(machine: string, id: string): PwCodeSessionHistory {
       const key = sessionKey(machine, id)

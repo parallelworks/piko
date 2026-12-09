@@ -11,6 +11,7 @@ import type {
 import { claudeApi } from './claudeApi'
 import { commandsApi } from './commandsApi'
 import { directoriesApi } from './directories'
+import { keptTranscripts, TRANSCRIPTS_KEPT } from './keptTranscripts'
 import { createQuery } from './query'
 import { sandboxesApi } from './sandboxes'
 import {
@@ -44,10 +45,14 @@ export function createPwCodeApi<P extends {}>(
 ) {
   const routes = client as unknown as PwCodeClient
   const useQuery = createQuery(routes)
-  const { useSessionEvents, useFedMachines, listed } = sessionEvents(options)
+  const kept = keptTranscripts(options.transcriptsKept ?? TRANSCRIPTS_KEPT)
+  const { useSessionEvents, useFedMachines, listed } = sessionEvents(
+    options,
+    kept
+  )
   const listing = options.sessions ?? createPwCodeSessions(routes, options)
   whenListed(listing, listed)
-  const sessions = sessionsApi(routes, options, listing)
+  const sessions = sessionsApi(routes, options, listing, kept)
 
   /** The AI chat a new session is to carry on, for `chatHandoffStart`;
    *  undefined without one. */

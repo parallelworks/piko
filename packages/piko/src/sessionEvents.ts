@@ -14,6 +14,7 @@ import {
   isHeartbeat,
 } from './heldSocket'
 import { PREVIEWS_BY_REF } from './images'
+import type { KeptTranscripts } from './keptTranscripts'
 import { isConnected } from './machine'
 
 type StreamEvent = Schemas['AgentStreamEvent']
@@ -135,12 +136,15 @@ function useReconnectingSocket({
   return connected
 }
 
-export function sessionEvents({
-  openSocket,
-  hidden,
-  whenShown,
-  previewsByRef = false,
-}: PwCodeSocketOptions & { previewsByRef?: boolean | undefined }) {
+export function sessionEvents(
+  {
+    openSocket,
+    hidden,
+    whenShown,
+    previewsByRef = false,
+  }: PwCodeSocketOptions & { previewsByRef?: boolean | undefined },
+  kept?: Pick<KeptTranscripts, 'follow'>
+) {
   const openFeeds = new Map<string, number>()
   const listeners = new Set<() => void>()
   let fedMachines: ReadonlySet<string> = new Set()
@@ -248,6 +252,8 @@ export function sessionEvents({
       [key]
     )
     useEffect(() => whenShown?.(flush), [flush])
+    const live = cursor !== undefined
+    useEffect(() => (live ? kept?.follow(key) : undefined), [live, key])
     const connected = useReconnectingSocket({
       open: openSocket,
       path: () =>
