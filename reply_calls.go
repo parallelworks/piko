@@ -219,11 +219,13 @@ func (r *replyCalls) showEnds() {
 		c := r.finished[0]
 		r.finished = r.finished[1:]
 		joined := r.joined
+		// A call skipped before it started is in no record yet, so its result waits for the reply's.
+		inFile := joined || r.written[callKey(c.call)]
 		r.mu.Unlock()
 		// A call settled before starting, as a stop's later calls are, still shows its start first.
 		r.showStart(c, joined)
 		c.message = r.a.settleCall(c.call, c.outcome)
-		c.written = r.a.writeResult(c.message)
+		c.written = inFile && r.a.writeResult(c.message)
 		if c.task && !r.a.showsTaskCalls() {
 			continue
 		}

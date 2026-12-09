@@ -28,6 +28,9 @@ const wholeReadMax = 32 << 20
 // grepChunk is how much of a large file one goroutine checks for a match, so one big file doesn't hold up a search.
 const grepChunk = 1 << 20
 
+// bigReads lets the process read one file over wholeReadMax whole at a time, as only a multiline search does.
+var bigReads = make(chan struct{}, 1)
+
 // grepLookahead bounds how many files a search reads past the first one it hasn't reported yet.
 const grepLookahead = 512
 
@@ -107,6 +110,14 @@ func matchesNewline(re *syntax.Regexp) bool {
 func (m *grepMatcher) search(ctx context.Context, f grepFile, rel string, named bool, need int) []string {
 	out := &grepOutput{m: m, rel: rel, need: need}
 	if m.spans || f.size <= wholeReadMax {
+		if f.size > wholeReadMax {
+			select {
+			case bigReads <- struct{}{}:
+			case <-ctx.Done():
+				return nil
+			}
+			defer func() { <-bigReads }()
+		}
 		data, ok := readText(f, named)
 		if !ok {
 			return nil
@@ -431,14 +442,18 @@ func inOrder[T any](ctx context.Context, n int, work func(context.Context, int) 
 	return nil
 }
 
-// grepGlobMatches matches as ripgrep given a whole path: a glob without a slash the name, one with a slash the path.
-func grepGlobMatches(glob, path string) bool {
-	if !strings.Contains(glob, "/") {
-		matched, _ := doublestar.Match(glob, filepath.Base(path))
-		return matched
+// grepGlobMatches matches as ripgrep run in root: a glob without a slash the name, one with a slash the path from root.
+func grepGlobMatches(glob, root, path string) bool {
+	pattern, excludes := strings.CutPrefix(glob, "!")
+	subject := filepath.Base(path)
+	if strings.Contains(pattern, "/") {
+		if rel, err := filepath.Rel(root, path); err == nil && filepath.IsLocal(rel) {
+			path = rel
+		}
+		pattern, subject = strings.TrimPrefix(pattern, "/"), strings.TrimPrefix(filepath.ToSlash(path), "/")
 	}
-	matched, _ := doublestar.Match(strings.TrimPrefix(glob, "/"), strings.TrimPrefix(filepath.ToSlash(path), "/"))
-	return matched
+	matched, _ := doublestar.Match(pattern, subject)
+	return matched != excludes
 }
 
 // pageGrepLines pages a search's output lines as the ripgrep path pages its output.

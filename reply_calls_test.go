@@ -706,3 +706,42 @@ func TestResultsWrittenAsTheyFinishLoadInCallOrder(t *testing.T) {
 	}
 	require.Equal(t, []string{"user", "Reading. Then this.", "a", "b", "c", "user"}, got)
 }
+
+// A call skipped while the reply streams, after the call before it stopped the turn, is in no record of the reply yet,
+// so its result is written after the reply's closing record: loaded back, the reply is whole and its results follow it.
+func TestACallSkippedMidReplyLoadsAfterItsReply(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Model: "test", SessionId: NewSessionId(), Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	a.modelMetadataLoaded = true
+	a.rebuildTools()
+	a.tools.AddTools([]ToolImpl{
+		stubTool{name: "Decline", run: func(context.Context) (string, error) { return "", &rejection{} }},
+		stubTool{name: "Write", run: func(context.Context) (string, error) { return "wrote", nil }},
+	})
+	a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: "write"})
+	r := a.newReplyCalls(t.Context(), turnEmitter{})
+	r.ready(callWithArgs("d", "Decline", `{}`))
+	r.mu.Lock()
+	declined := r.byKey["d"]
+	r.mu.Unlock()
+	<-declined.settled
+	r.ready(callWithArgs("w", "Write", `{}`))
+	calls := []parallelworks.ToolCall{callWithArgs("d", "Decline", `{}`), callWithArgs("w", "Write", `{}`)}
+	a.appendReply(parallelworks.ChatMessage{Role: "assistant", ToolCalls: calls}, r)
+	a.dispatchBatch(t.Context(), calls, turnEmitter{}, r)
+
+	_, loaded, _, err := LoadSession(a.sessionId)
+	require.NoError(t, err)
+	var got []string
+	for _, m := range loaded {
+		entry := []string{m.Role}
+		for _, tc := range m.ToolCalls {
+			entry = append(entry, toolUseID(tc))
+		}
+		if m.ToolCallID != nil {
+			entry = append(entry, *m.ToolCallID)
+		}
+		got = append(got, strings.Join(entry, " "))
+	}
+	require.Equal(t, []string{"user", "assistant d w", "tool d", "tool w"}, got)
+}

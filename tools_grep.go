@@ -196,7 +196,11 @@ func (t *GrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 }
 
 func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepArgs, searchPath, outputMode string, headLimit, offset int, denied pathRules) (string, error) {
-	rgArgs := []string{"--color=never"}
+	// As in Claude Code's Grep, hidden files are searched and version control folders aren't.
+	rgArgs := []string{"--color=never", "--hidden"}
+	for _, dir := range vcsDirs {
+		rgArgs = append(rgArgs, "--glob", "!"+dir)
+	}
 	// --null keeps each path exact, so the files deny rules cover can be dropped; every line then carries one.
 	if len(denied) > 0 {
 		rgArgs = append(rgArgs, "--null", "--with-filename")
@@ -340,6 +344,18 @@ func resolveContextLines(args grepArgs) contextSpec {
 
 const binarySniffBytes = 8000
 
+// vcsDirs are the version control folders a search leaves out, the list Claude Code's Grep passes ripgrep.
+var vcsDirs = []string{".git", ".svn", ".hg", ".bzr", ".jj", ".sl"}
+
+// inVCSDir reports whether path, under root, is inside a version control folder.
+func inVCSDir(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(strings.Split(filepath.ToSlash(rel), "/"), func(part string) bool { return slices.Contains(vcsDirs, part) })
+}
+
 func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPath, outputMode string, headLimit, offset int, denied pathRules) (string, error) {
 	m, err := newGrepMatcher(args, outputMode)
 	if err != nil {
@@ -349,13 +365,22 @@ func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPat
 	if globPattern != "" && !doublestar.ValidatePattern(globPattern) {
 		return "", fmt.Errorf("invalid glob: %q", args.Glob)
 	}
+	var fileType *grepType
+	if args.FileType != "" {
+		if fileType, err = newGrepType(args.FileType); err != nil {
+			return "", err
+		}
+	}
 
 	var files []grepFile
 	collect := func(path string, info os.FileInfo) error {
-		if globPattern != "" && !grepGlobMatches(globPattern, path) {
+		if inVCSDir(searchPath, path) {
 			return nil
 		}
-		if args.FileType != "" && !matchesType(info.Name(), args.FileType) {
+		if globPattern != "" && !grepGlobMatches(globPattern, t.workspace, path) {
+			return nil
+		}
+		if fileType != nil && !fileType.matches(info.Name()) {
 			return nil
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
@@ -390,7 +415,7 @@ func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPat
 			}
 			if d.IsDir() {
 				// A search that names a skipped directory, such as a gitignored node_modules, still reads it.
-				if path != searchPath && skipDirs[d.Name()] {
+				if path != searchPath && (skipDirs[d.Name()] || slices.Contains(vcsDirs, d.Name())) {
 					return filepath.SkipDir
 				}
 				return nil
@@ -501,39 +526,51 @@ func searchListed(ctx context.Context, files []string, denied pathRules, search 
 	return nil
 }
 
-// matchesType checks if a filename matches a ripgrep-style type filter.
-var typeExtensions = map[string][]string{
-	"js":     {".js", ".mjs", ".cjs"},
-	"ts":     {".ts", ".tsx", ".mts", ".cts"},
-	"py":     {".py", ".pyi"},
-	"go":     {".go"},
-	"rust":   {".rs"},
-	"java":   {".java"},
-	"c":      {".c", ".h"},
-	"cpp":    {".cpp", ".cc", ".cxx", ".hpp", ".hxx", ".h"},
-	"rb":     {".rb"},
-	"php":    {".php"},
-	"swift":  {".swift"},
-	"kotlin": {".kt", ".kts"},
-	"css":    {".css", ".scss", ".sass", ".less"},
-	"html":   {".html", ".htm"},
-	"json":   {".json"},
-	"yaml":   {".yaml", ".yml"},
-	"toml":   {".toml"},
-	"md":     {".md", ".markdown"},
-	"sh":     {".sh", ".bash", ".zsh"},
+// grepType matches a file's name against the globs of one of ripgrep's file types.
+type grepType struct {
+	names map[string]bool
+	// endings hold what follows the * of a glob with no other pattern, such as .go of *.go.
+	endings map[string]bool
+	globs   []string
 }
 
-func matchesType(filename, fileType string) bool {
-	exts, ok := typeExtensions[fileType]
-	if !ok {
-		return false
+// newGrepType is the file type ripgrep names name, every type for "all"; as in ripgrep, a name it doesn't know fails.
+func newGrepType(name string) (*grepType, error) {
+	globs := rgFileTypes[name]
+	if name == "all" {
+		for _, more := range rgFileTypes {
+			globs = append(globs, more...)
+		}
+	} else if globs == nil {
+		return nil, fmt.Errorf("unrecognized file type: %s", name)
 	}
-	lower := strings.ToLower(filename)
-	for _, ext := range exts {
-		if strings.HasSuffix(lower, ext) {
+	t := &grepType{names: map[string]bool{}, endings: map[string]bool{}}
+	for _, glob := range globs {
+		ending, wild := strings.CutPrefix(glob, "*")
+		switch {
+		case !strings.ContainsAny(glob, `*?[{\`):
+			t.names[glob] = true
+		case wild && !strings.ContainsAny(ending, `*?[{\`):
+			t.endings[ending] = true
+		default:
+			t.globs = append(t.globs, glob)
+		}
+	}
+	return t, nil
+}
+
+// matches reports whether a file's name matches, case-sensitively as in ripgrep.
+func (t *grepType) matches(name string) bool {
+	if t.names[name] {
+		return true
+	}
+	for i := range len(name) {
+		if t.endings[name[i:]] {
 			return true
 		}
 	}
-	return false
+	return slices.ContainsFunc(t.globs, func(glob string) bool {
+		matched, _ := doublestar.Match(glob, name)
+		return matched
+	})
 }

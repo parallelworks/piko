@@ -327,21 +327,27 @@ func TestGrepFallbackShowsWhatRipgrepShows(t *testing.T) {
 	}
 }
 
-// A glob with no slash matches a file's name; one with a slash matches the whole path, as ripgrep given one matches.
+// A glob with no slash matches a file's name; one with a slash the path from the workspace, which ripgrep runs in; one
+// starting with ! every file the rest doesn't match.
 func TestGrepFallbackMatchesGlobsAsRipgrepDoes(t *testing.T) {
 	ws := t.TempDir()
 	for _, name := range []string{"src/a.ts", "src/deep/b.ts", "lib/c.ts"} {
 		writeTestFile(t, filepath.Join(ws, filepath.FromSlash(name)), "needle\n")
 	}
-	for glob, want := range map[string]string{
-		"*.ts":         "lib/c.ts\nsrc/a.ts\nsrc/deep/b.ts\n",
-		"a.ts":         "src/a.ts\n",
-		"**/deep/*.ts": "src/deep/b.ts\n",
-		"src/*.ts":     "No matches found.",
+	for _, c := range []struct{ path, glob, want string }{
+		{"", "*.ts", "lib/c.ts\nsrc/a.ts\nsrc/deep/b.ts\n"},
+		{"", "a.ts", "src/a.ts\n"},
+		{"", "**/deep/*.ts", "src/deep/b.ts\n"},
+		{"", "src/*.ts", "src/a.ts\n"},
+		{"", "/src/**/*.ts", "src/a.ts\nsrc/deep/b.ts\n"},
+		{"", "deep/*.ts", "No matches found."},
+		{"", "!a.ts", "lib/c.ts\nsrc/deep/b.ts\n"},
+		{"", "!src/**", "lib/c.ts\n"},
+		{"src", "src/deep/*.ts", "deep/b.ts\n"},
 	} {
-		out, err := (&GrepTool{workspace: ws}).executeFallback(t.Context(), grepArgs{Pattern: "needle", Glob: glob}, ws, "files_with_matches", 250, 0, nil)
-		if want = filepath.FromSlash(want); err != nil || out != want {
-			t.Errorf("glob %q = %q, %v; want %q", glob, out, err, want)
+		out, err := (&GrepTool{workspace: ws}).executeFallback(t.Context(), grepArgs{Pattern: "needle", Glob: c.glob}, filepath.Join(ws, c.path), "files_with_matches", 250, 0, nil)
+		if want := filepath.FromSlash(c.want); err != nil || out != want {
+			t.Errorf("glob %q in %q = %q, %v; want %q", c.glob, c.path, out, err, want)
 		}
 	}
 }
@@ -449,6 +455,70 @@ func TestGrepChunksShowWhatLinesShow(t *testing.T) {
 			if got, want := chunked.result(), lined.result(); len(want) == 0 || !slices.Equal(got, want) {
 				t.Errorf("%s, %s, context %d: chunked shows %d lines, by line %d", name, c.mode, c.around, len(got), len(want))
 			}
+		}
+	}
+}
+
+// A type is one of ripgrep's, matched as ripgrep matches it: its globs, file names and classes included, against a
+// file's name, case-sensitively. "all" is every type, and a name ripgrep doesn't know, such as rb, fails.
+func TestGrepFallbackFiltersByRipgrepsFileTypes(t *testing.T) {
+	ws := t.TempDir()
+	for _, name := range []string{"app.jsx", "view.vue", "main.go", "MAIN.GO", "Makefile", "GNUmakefile", "lib.rb", "Gemfile", "notes.mdx", "x.c", "x.H", ".bashrc", "LICENSE-MIT", "Dockerfile.dev", "data.zzz"} {
+		writeTestFile(t, filepath.Join(ws, name), "needle\n")
+	}
+	tool := &GrepTool{workspace: ws}
+	for fileType, want := range map[string][]string{
+		"js":       {"app.jsx", "view.vue"},
+		"go":       {"main.go"},
+		"make":     {"GNUmakefile", "Makefile"},
+		"ruby":     {"Gemfile", "lib.rb"},
+		"md":       {"notes.mdx"},
+		"markdown": {"notes.mdx"},
+		"c":        {"x.H", "x.c"},
+		"sh":       {".bashrc"},
+		"license":  {"LICENSE-MIT"},
+		"docker":   {"Dockerfile.dev"},
+		"all":      {".bashrc", "Dockerfile.dev", "GNUmakefile", "Gemfile", "LICENSE-MIT", "Makefile", "app.jsx", "lib.rb", "main.go", "notes.mdx", "view.vue", "x.H", "x.c"},
+	} {
+		out, err := tool.executeFallback(t.Context(), grepArgs{Pattern: "needle", FileType: fileType}, ws, "files_with_matches", 250, 0, nil)
+		if want := strings.Join(want, "\n") + "\n"; err != nil || out != want {
+			t.Errorf("type %s = %q, %v; want %q", fileType, out, err, want)
+		}
+	}
+	if _, err := tool.executeFallback(t.Context(), grepArgs{Pattern: "needle", FileType: "rb"}, ws, "files_with_matches", 250, 0, nil); err == nil || err.Error() != "unrecognized file type: rb" {
+		t.Errorf("type rb: %v, want ripgrep's unrecognized file type", err)
+	}
+}
+
+// As Claude Code's Grep does, a search reads hidden files but leaves out version control folders, such as the copy
+// of every file .svn and .hg keep, with ripgrep or without, in a git work tree or not.
+func TestGrepReadsHiddenFilesButNotVersionControlFolders(t *testing.T) {
+	_, rgErr := exec.LookPath("rg")
+	for _, inGit := range []bool{false, true} {
+		ws := t.TempDir()
+		if inGit {
+			gitInit(t, ws)
+		}
+		for _, name := range []string{".env", ".config/x.yml", "src/a.go", ".svn/pristine/a.go", ".hg/store/a.go", "sub/.jj/x"} {
+			writeTestFile(t, filepath.Join(ws, filepath.FromSlash(name)), "needle\n")
+		}
+		want := []string{".config/x.yml", ".env", "src/a.go"}
+		for i := range want {
+			want[i] = filepath.FromSlash(want[i])
+		}
+		out, err := (&GrepTool{workspace: ws}).executeFallback(t.Context(), grepArgs{Pattern: "needle"}, ws, "files_with_matches", 250, 0, nil)
+		if err != nil || out != strings.Join(want, "\n")+"\n" {
+			t.Errorf("without ripgrep, in git %v: %q, %v; want %q", inGit, out, err, want)
+		}
+		if rgErr != nil {
+			continue
+		}
+		raw, _ := json.Marshal(grepArgs{Pattern: "needle"})
+		out, err = (&GrepTool{workspace: ws}).Execute(t.Context(), raw)
+		got := strings.Split(strings.TrimSpace(out), "\n")
+		slices.Sort(got)
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("with ripgrep, in git %v: %q, %v; want %q", inGit, out, err, want)
 		}
 	}
 }
