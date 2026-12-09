@@ -34,7 +34,15 @@ export interface PwCodeComposerImage {
   key: string
   placeholder: string
   previewUrl: string
+  /** The type of the image `previewUrl` draws. */
+  mime: string
   saved: boolean
+}
+
+/** How much of the images being saved has gone to the machine, in bytes. */
+export interface PwCodeImagesSaving {
+  sent: number
+  total: number
 }
 
 /** The ref goes to the machine; the preview stays with the reader, so it never rides in a request. */
@@ -70,7 +78,7 @@ export function nextImageSeq(
  *  model is told about every image sent. */
 export function withImagePlaceholders(
   text: string,
-  images: readonly PwCodeImageRef[]
+  images: readonly Pick<PwCodeImageRef, 'placeholder'>[]
 ): string {
   return [
     text,
@@ -232,11 +240,14 @@ export function useComposerImages<F extends PwCodeImageFile>({
   take: () => Promise<PwCodeTakenImages>
   /** Puts back the images a message taken back was sent with, already saved with the session. */
   restore: (saved: readonly PwCodeSavedImage[]) => void
-  /** Saves the images added before there was a session; null once one failed, which `onError` was told. */
+  /** Saves the images added before there was a session, telling `onSaving`
+   *  how much has gone as it goes where the host can say; null once one
+   *  failed, which `onError` was told. */
   saveTo: (
     machine: string,
-    sessionId: string
-  ) => Promise<PwCodeImageRef[] | null>
+    sessionId: string,
+    onSaving?: (saving: PwCodeImagesSaving) => void
+  ) => Promise<PwCodeSavedImage[] | null>
 } {
   const t = usePwCodeTranslations('agents')
   const [images, setImages] = useState<PwCodeComposerImage[]>([])
@@ -271,13 +282,15 @@ export function useComposerImages<F extends PwCodeImageFile>({
       placeholder: string,
       file: F,
       seq: number,
-      mime: PwCodeImageType
+      mime: PwCodeImageType,
+      onSent?: (sent: number, total: number) => void
     ): Promise<PwCodeSavedImage> => {
       const encoded = await host.current.encode(file, mime)
       const { data, error } = await host.current.api.saveImage(
         machine,
         sessionId,
-        { seq, mime: encoded.mime, data: encoded.data }
+        { seq, mime: encoded.mime, data: encoded.data },
+        onSent
       )
       if (error || !data) {
         throw error
@@ -342,6 +355,7 @@ export function useComposerImages<F extends PwCodeImageFile>({
           key: placeholder,
           placeholder,
           previewUrl: host.current.preview(file),
+          mime,
           saved: !sessionId,
         }
         setImages(current => [...current, image])
@@ -376,31 +390,49 @@ export function useComposerImages<F extends PwCodeImageFile>({
   const saveTo = useCallback(
     async (
       machine: string,
-      sessionId: string
-    ): Promise<PwCodeImageRef[] | null> => {
+      sessionId: string,
+      onSaving?: (saving: PwCodeImagesSaving) => void
+    ): Promise<PwCodeSavedImage[] | null> => {
       setTaking(true)
+      const pending = Array.from(staged.current)
+      // Said once every image has started, so the total never grows under the reader.
+      const sending = new Map<string, { sent: number; total: number }>()
+      const sent = (placeholder: string) => (bytes: number, total: number) => {
+        sending.set(placeholder, { sent: bytes, total })
+        if (sending.size === pending.length) {
+          let saving = { sent: 0, total: 0 }
+          for (const one of sending.values()) {
+            saving = {
+              sent: saving.sent + one.sent,
+              total: saving.total + one.total,
+            }
+          }
+          onSaving?.(saving)
+        }
+      }
       try {
         const results = await Promise.allSettled(
-          Array.from(staged.current, ([placeholder, pending]) =>
+          pending.map(([placeholder, image]) =>
             upload(
               machine,
               sessionId,
               placeholder,
-              pending.file,
-              pending.seq,
-              pending.mime
+              image.file,
+              image.seq,
+              image.mime,
+              onSaving && sent(placeholder)
             )
           )
         )
-        const refs: PwCodeImageRef[] = []
+        const saved: PwCodeSavedImage[] = []
         for (const result of results) {
           if (result.status === 'rejected') {
             reportError(result.reason)
             return null
           }
-          refs.push(result.value.ref)
+          saved.push(result.value)
         }
-        return refs
+        return saved
       } finally {
         setTaking(false)
       }
@@ -469,6 +501,7 @@ export function useComposerImages<F extends PwCodeImageFile>({
           key: placeholder,
           placeholder,
           previewUrl: `data:${image.preview.mime};base64,${image.preview.data}`,
+          mime: image.preview.mime,
           saved: true,
         }
       })

@@ -5,14 +5,17 @@ import type { ReactNode } from 'react'
 import { SWRConfig } from 'swr'
 import { type Call, fakeApi, heldAnswers, type Reply } from '../test/fakeApi'
 import type { Schemas } from './apiClient'
-import { IntlProvider } from 'use-intl'
+import { createTranslator, IntlProvider } from 'use-intl'
 import { createPwCodeApi } from './createPwCodeApi'
 import en from './locales/en'
 import type { PwCodeTranslator } from './messages'
 import {
+  type PwCodeStartProgress,
   startControls,
   startingMode,
   startMachines,
+  startProgressMessage,
+  startProgressWord,
   startTarget,
   useStartLocation,
   useStartModel,
@@ -20,6 +23,7 @@ import {
   useStartSession,
 } from './startSession'
 import type { PwCodeImageRef } from './types'
+import type { PwCodeImagesSaving, PwCodeSavedImage } from './useComposerImages'
 import { sessionLabel } from './wording'
 
 type Machine = Schemas['AgentMachine']
@@ -375,6 +379,82 @@ describe('useStartPermissionMode', () => {
   })
 })
 
+describe('startProgressWord', () => {
+  const words = createTranslator({
+    locale: 'en',
+    messages: en,
+    namespace: 'agents',
+  }) as unknown as PwCodeTranslator<'agents'>
+  const image = (n: number) => ({
+    key: `[Image #${n}]`,
+    placeholder: `[Image #${n}]`,
+    previewUrl: `blob:${n}`,
+    mime: 'image/png',
+    saved: true,
+  })
+  const progress: PwCodeStartProgress = {
+    text: 'look',
+    images: [image(1), image(2)],
+    imageCount: 2,
+    machine: 'mac-studio',
+    step: 'creating',
+    startedAt: '2026-12-09T10:00:00Z',
+  }
+
+  it('names the machine the session starts on, and the message goes to', () => {
+    expect(startProgressWord(progress, words)).toBe(
+      'Starting a session on mac-studio'
+    )
+    expect(startProgressWord({ ...progress, step: 'sending' }, words)).toBe(
+      'Sending your message to mac-studio'
+    )
+  })
+
+  it('says how much of the images has gone, once the host can say', () => {
+    const saving = { ...progress, step: 'saving' as const }
+    expect(startProgressWord(saving, words)).toBe('Uploading 2 images')
+    expect(
+      startProgressWord(
+        {
+          ...saving,
+          images: [image(1)],
+          imageCount: 1,
+          saving: { sent: 512 * 1024, total: 2 * 1024 * 1024 },
+        },
+        words
+      )
+    ).toBe('Uploading the image: 512 KB of 2 MB')
+  })
+})
+
+describe('startProgressMessage', () => {
+  it('shows the first message with the images from the composer', () => {
+    const message = startProgressMessage({
+      text: 'look [Image #1]',
+      images: [
+        {
+          key: '[Image #1]',
+          placeholder: '[Image #1]',
+          previewUrl: 'blob:shot',
+          mime: 'image/jpeg',
+          saved: false,
+        },
+      ],
+    })
+    expect(message).toMatchObject({
+      role: 'user',
+      content: 'look [Image #1]',
+      attachments: [
+        {
+          id: '[Image #1]',
+          previewUrl: 'blob:shot',
+          contentType: 'image/jpeg',
+        },
+      ],
+    })
+  })
+})
+
 describe('startControls', () => {
   it('locks the model, effort, allocation, account and images while the session starts', () => {
     expect(startControls(machine(), true)).toEqual({
@@ -701,8 +781,45 @@ describe('useStartSession', () => {
       fake.calls.filter(c => c.method === 'DELETE').map(c => c.path)
     const listings = () =>
       fake.calls.filter(c => c.path === '/api/code/sessions').length
-    return { ...fake, ...hook, onStarted, posts, deleted, listings, leave }
+    return { ...fake, ...hook, api, onStarted, posts, deleted, listings, leave }
   }
+
+  // The screen that started it shows the first message meanwhile, and the session opens on it.
+  it('follows the start under way, then opens the session on the message it started with', async () => {
+    const held = heldAnswers()
+    const { result, api, answer, listings, onStarted } = renderStart()
+    const seed = vi.spyOn(api, 'seedSessionDetail')
+    await waitFor(() => expect(listings()).toBe(1))
+    answer(call =>
+      call.method === 'POST'
+        ? held.answer()
+        : { body: { machines: [], sessions: [] } }
+    )
+    let started: Promise<boolean> = Promise.resolve(false)
+    act(() => {
+      started = result.current.start('run the tests')
+    })
+    await waitFor(() => expect(held.held).toHaveLength(1))
+    expect(result.current.progress).toMatchObject({
+      text: 'run the tests',
+      images: [],
+      machine: 'mac-studio',
+      step: 'creating',
+    })
+    const first = { kind: 'user', text: 'run the tests' }
+    await act(async () =>
+      held.release({ body: { ...session({ id: 'new-id' }), history: [first] } })
+    )
+    expect(await started).toBe(true)
+    expect(seed).toHaveBeenCalledWith(
+      'm1',
+      'new-id',
+      expect.objectContaining({ id: 'new-id', history: [first] })
+    )
+    expect(onStarted).toHaveBeenCalledWith('m1', 'new-id')
+    // Kept, so the screen never shows its composer again on the way to the session.
+    expect(result.current.progress).not.toBeNull()
+  })
 
   it('holds a prompt while the workspace starts, and sends it once it answers', async () => {
     const workspace = machine({ id: 'm1', kind: 'workspace' })
@@ -881,6 +998,7 @@ describe('useStartSession', () => {
     })
     expect(result.current.error).toMatchObject({ code: 'forbidden' })
     expect(result.current.starting).toBe(false)
+    expect(result.current.progress).toBeNull()
     expect(onStarted).not.toHaveBeenCalled()
   })
 
@@ -1150,14 +1268,18 @@ describe('useStartSession', () => {
       path: `/cache/new-id/image-${n}.png`,
       mime: 'image/png',
     })
+    const saved = (n: number): PwCodeSavedImage => ({
+      ref: ref(n),
+      preview: { mime: 'image/png', data: btoa(`image-${n}`) },
+    })
 
     it('creates the session, saves them with it, then sends the prompt naming them', async () => {
-      const saveTo = vi.fn(async () => [ref(1), ref(2)])
+      const saveTo = vi.fn(async () => [saved(1), saved(2)])
       const { result, posts, deleted, onStarted } = renderStart({
         images: { count: 2, saveTo },
       })
       await act(() => result.current.start('Compare [Image #2] with this'))
-      expect(saveTo).toHaveBeenCalledWith('m1', 'new-id')
+      expect(saveTo).toHaveBeenCalledWith('m1', 'new-id', expect.any(Function))
       expect(posts().map(c => [c.path, c.body])).toEqual([
         [
           created,
@@ -1175,11 +1297,95 @@ describe('useStartSession', () => {
       expect(onStarted).toHaveBeenCalledWith('m1', 'new-id')
     })
 
+    it('says how much of them has gone, then opens the session on the message naming them', async () => {
+      let saving: (s: PwCodeImagesSaving) => void = () => {}
+      let finish: (s: PwCodeSavedImage[]) => void = () => {}
+      const saveTo = vi.fn(
+        (
+          _on: string,
+          _id: string,
+          onSaving?: (s: PwCodeImagesSaving) => void
+        ) => {
+          saving = onSaving ?? saving
+          return new Promise<PwCodeSavedImage[] | null>(resolve => {
+            finish = resolve
+          })
+        }
+      )
+      const shown = [
+        {
+          key: '[Image #1]',
+          placeholder: '[Image #1]',
+          previewUrl: 'blob:shot',
+          mime: 'image/png',
+          saved: true,
+        },
+      ]
+      const { result, api } = renderStart({
+        images: { count: 1, shown, saveTo },
+      })
+      const seed = vi.spyOn(api, 'seedSessionDetail')
+      let started: Promise<boolean> = Promise.resolve(false)
+      act(() => {
+        started = result.current.start('look')
+      })
+      await waitFor(() => expect(saveTo).toHaveBeenCalled())
+      // Named as the message will be sent, so it reads the same once the session opens.
+      expect(result.current.progress).toMatchObject({
+        step: 'saving',
+        text: 'look [Image #1]',
+        images: shown,
+      })
+      act(() => saving({ sent: 1024, total: 4096 }))
+      expect(result.current.progress?.saving).toEqual({
+        sent: 1024,
+        total: 4096,
+      })
+      await act(async () => finish([saved(1)]))
+      expect(await started).toBe(true)
+      expect(seed).toHaveBeenCalledWith(
+        'm1',
+        'new-id',
+        expect.objectContaining({
+          history: [
+            {
+              kind: 'user',
+              text: 'look [Image #1]',
+              images: [{ mime: 'image/png', data: btoa('image-1') }],
+            },
+          ],
+        })
+      )
+    })
+
+    it('counts the images going up for a host that does not show them', async () => {
+      let finish: (s: PwCodeSavedImage[]) => void = () => {}
+      const saveTo = vi.fn(
+        () =>
+          new Promise<PwCodeSavedImage[] | null>(resolve => {
+            finish = resolve
+          })
+      )
+      const { result } = renderStart({ images: { count: 2, saveTo } })
+      let started: Promise<boolean> = Promise.resolve(false)
+      act(() => {
+        started = result.current.start('look')
+      })
+      await waitFor(() => expect(saveTo).toHaveBeenCalled())
+      expect(result.current.progress).toMatchObject({
+        step: 'saving',
+        images: [],
+        imageCount: 2,
+      })
+      await act(async () => finish([saved(1), saved(2)]))
+      expect(await started).toBe(true)
+    })
+
     it('deletes the session when they cannot be saved, and starts afresh on a retry', async () => {
       const saveTo = vi
-        .fn<() => Promise<PwCodeImageRef[] | null>>()
+        .fn<() => Promise<PwCodeSavedImage[] | null>>()
         .mockResolvedValueOnce(null)
-        .mockResolvedValue([ref(1)])
+        .mockResolvedValue([saved(1)])
       const { result, posts, deleted, onStarted } = renderStart({
         images: { count: 1, saveTo },
       })
@@ -1198,7 +1404,7 @@ describe('useStartSession', () => {
 
     it('deletes the session when the prompt they go with is refused', async () => {
       const { result, deleted, onStarted } = renderStart(
-        { images: { count: 1, saveTo: async () => [ref(1)] } },
+        { images: { count: 1, saveTo: async () => [saved(1)] } },
         call =>
           call.path === messages
             ? {

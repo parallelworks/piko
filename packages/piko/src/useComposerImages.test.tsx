@@ -9,6 +9,7 @@ import {
   type TestImage,
 } from '../test/sessionHost'
 import { createPwCodeApi } from './createPwCodeApi'
+import type { PwCodeUploadFetch } from './sessionsApi'
 import {
   IMAGE_READ_MAX_BYTES,
   nextImageSeq,
@@ -38,13 +39,15 @@ function render({
   answer = () => ({ body: saved }),
   session = true,
   encode = defaultEncode,
+  uploadFetch,
 }: {
   answer?: () => Reply | Promise<Reply>
   session?: boolean
   encode?: typeof defaultEncode
+  uploadFetch?: PwCodeUploadFetch
 } = {}) {
   const fake = fakeApi(answer)
-  const api = createPwCodeApi(fake.client)
+  const api = createPwCodeApi(fake.client, uploadFetch ? { uploadFetch } : {})
   const onError = vi.fn<(text: string) => void>()
   const release = vi.fn<(url: string) => void>()
   const hook = renderHook(
@@ -221,6 +224,7 @@ describe('useComposerImages', () => {
         key: '[Image #8]',
         placeholder: '[Image #8]',
         previewUrl: 'preview:shot.png',
+        mime: 'image/png',
         saved: false,
       },
     ])
@@ -253,11 +257,8 @@ describe('useComposerImages', () => {
     act(() => hook.result.current.add([png()]))
     expect(hook.result.current.images[0]?.saved).toBe(true)
     expect(posts()).toEqual([])
-    let refs: PwCodeImageRef[] | null = null
-    await act(async () => {
-      refs = await hook.result.current.saveTo('m1', 's1')
-    })
-    expect(refs).toEqual([
+    const saved = await act(() => hook.result.current.saveTo('m1', 's1'))
+    expect(saved?.map(image => image.ref)).toEqual([
       {
         placeholder: '[Image #1]',
         path: '/cache/s1/image-1.png',
@@ -266,17 +267,52 @@ describe('useComposerImages', () => {
     ])
   })
 
+  it('says how much of the images has gone once every one has started, all together', async () => {
+    const reports: ((sent: number, total: number) => void)[] = []
+    const answers: (() => void)[] = []
+    const uploadFetch: PwCodeUploadFetch = onSent => () => {
+      reports.push(onSent)
+      return new Promise<Response>(resolve => {
+        answers.push(() =>
+          resolve(
+            new Response(JSON.stringify(saved), {
+              headers: { 'Content-Type': 'application/json' },
+            })
+          )
+        )
+      })
+    }
+    const { hook } = render({ session: false, uploadFetch })
+    act(() => hook.result.current.add([png('a.png'), png('b.png')]))
+    const onSaving = vi.fn()
+    let saving: Promise<unknown> = Promise.resolve()
+    act(() => {
+      saving = hook.result.current.saveTo('m1', 's1', onSaving)
+    })
+    await waitFor(() => expect(reports).toHaveLength(2))
+    reports[0]?.(100, 400)
+    expect(onSaving).not.toHaveBeenCalled()
+    reports[1]?.(50, 200)
+    expect(onSaving).toHaveBeenLastCalledWith({ sent: 150, total: 600 })
+    reports[0]?.(400, 400)
+    expect(onSaving).toHaveBeenLastCalledWith({ sent: 450, total: 600 })
+    await act(async () => {
+      for (const answer of answers) {
+        answer()
+      }
+      await saving
+    })
+    expect(await saving).toHaveLength(2)
+  })
+
   it('says why an image could not be saved with the new session', async () => {
     const { hook, onError } = render({
       answer: () => ({ status: 409, body: { code: 'agents_session_busy' } }),
       session: false,
     })
     act(() => hook.result.current.add([png()]))
-    let refs: PwCodeImageRef[] | null = []
-    await act(async () => {
-      refs = await hook.result.current.saveTo('m1', 's1')
-    })
-    expect(refs).toBeNull()
+    const saved = await act(() => hook.result.current.saveTo('m1', 's1'))
+    expect(saved).toBeNull()
     expect(onError).toHaveBeenCalledWith('refused: agents_session_busy')
   })
 
@@ -356,6 +392,7 @@ describe('useComposerImages', () => {
         key: '[Image #9]',
         placeholder: '[Image #9]',
         previewUrl: 'data:image/png;base64,iVBORw0KGgo=',
+        mime: 'image/png',
         saved: true,
       },
     ])

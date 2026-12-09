@@ -218,6 +218,8 @@ export function fakeApi(
   return {
     client,
     calls,
+    /** Answers a request as the client's own fetch does, for a fetch a test lends in its place. */
+    fetch,
     /** Replaces how requests from here on are answered. */
     answer: (next: (call: Call) => Reply | Promise<Reply>) => {
       state.answer = next

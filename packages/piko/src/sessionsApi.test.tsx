@@ -384,6 +384,39 @@ describe('calls', () => {
   })
 })
 
+describe('saveImage', () => {
+  const body = { seq: 1, mime: 'image/png' as const, data: btoa('png') }
+
+  // A browser's fetch says nothing of a body as it goes, so the host lends one that does.
+  it("saves through the host's upload fetch when asked how much has gone", async () => {
+    const fake = fakeApi(() => ({
+      body: { path: '/cache/s1/image-1.png' },
+    }))
+    const { client, calls } = fake
+    const sent: [number, number][] = []
+    const uploadFetch = vi.fn(
+      (onSent: (sent: number, total: number) => void) =>
+        async (request: Request) => {
+          onSent(4, 4)
+          return fake.fetch(request)
+        }
+    )
+    const api = createPwCodeApi(client, { uploadFetch })
+    const saved = await api.saveImage('m1', 's1', body, (bytes, total) =>
+      sent.push([bytes, total])
+    )
+    expect(saved.data).toEqual({ path: '/cache/s1/image-1.png' })
+    expect(sent).toEqual([[4, 4]])
+    expect(calls.map(c => c.path)).toEqual([
+      '/api/code/machines/m1/sessions/s1/images',
+    ])
+
+    await api.saveImage('m1', 's1', body)
+    expect(uploadFetch).toHaveBeenCalledTimes(1)
+    expect(calls).toHaveLength(2)
+  })
+})
+
 describe('useSessionDetail', () => {
   const detail = { ...session({ id: 's1' }), history: [] }
   async function read(options?: {
@@ -408,6 +441,27 @@ describe('useSessionDetail', () => {
 
   it('reads the transcript with its previews for any other host', async () => {
     expect(await read()).toEqual([['/api/code/machines/m1/sessions/s1', {}]])
+  })
+
+  // A session just started opens on the message it was started with, not on nothing.
+  it('shows the end a session was seeded with until its first read answers', async () => {
+    const reading = heldAnswers()
+    const { client } = fakeApi(reading.answer)
+    const api = createPwCodeApi(client)
+    const seed = {
+      ...detail,
+      history: [{ kind: 'user' as const, text: 'fix the build' }],
+    }
+    api.seedSessionDetail('m1', 's1', seed)
+    const hook = renderHook(() => api.useSessionDetail('m1', 's1', undefined), {
+      wrapper: wrapper(),
+    })
+    expect(hook.result.current.data).toBeUndefined()
+    expect(hook.result.current.preview).toEqual(seed)
+    await waitFor(() => expect(reading.held).toHaveLength(1))
+    reading.release({ body: detail })
+    await waitFor(() => expect(hook.result.current.data).toEqual(detail))
+    expect(hook.result.current.preview).toBeUndefined()
   })
 
   // Over a slow connection the transcript is most of the wait, and a host whose

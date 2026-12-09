@@ -1,8 +1,11 @@
 import {
+  type ChatMessage,
   clampPermissionMode,
   type EffortLevel,
   type PermissionMode,
 } from '@parallelworks/ui/ai/headless'
+import { formatBytes } from '@parallelworks/ui/headless'
+import { DateTime } from 'luxon'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Schemas } from './apiClient'
 import { type SlashAction, slashAction } from './command'
@@ -17,7 +20,7 @@ import {
   type PwCodeMachine,
   splitMachines,
 } from './machine'
-import { usePwCodeTranslations } from './messages'
+import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import { canRunModel, isClaudeModel, runsClaude } from './models'
 import { type PwCodeSandboxTarget, sandboxTargetKey } from './sandboxes'
 import {
@@ -25,8 +28,12 @@ import {
   type RecentDirectory,
   recentDirectories,
 } from './session'
-import type { PwCodeImageRef } from './types'
-import { withImagePlaceholders } from './useComposerImages'
+import {
+  type PwCodeComposerImage,
+  type PwCodeImagesSaving,
+  type PwCodeSavedImage,
+  withImagePlaceholders,
+} from './useComposerImages'
 import { useMounted } from './useMounted'
 import { rememberSentPrompt } from './wording'
 
@@ -275,6 +282,7 @@ type StartApi = Pick<
   | 'runSlashAction'
   | 'useSessions'
   | 'useSessionMutations'
+  | 'seedSessionDetail'
 >
 
 /** A model last picked for a session, and the allocation that billed it. */
@@ -435,12 +443,119 @@ export function useStartModel(
 /** Images that wait to go with a session's first prompt. */
 export interface PwCodeStartImages {
   count: number
-  /** Saves them with the session; null when one could not be saved, which
-   *  the host reports. */
+  /** As the composer shows them, for the first message to show them too while the session starts. */
+  shown?: readonly PwCodeComposerImage[] | undefined
+  /** Saves them with the session, telling `onSaving` how much has gone where
+   *  the host can say; null when one could not be saved, which the host reports. */
   saveTo: (
     machine: string,
-    sessionId: string
-  ) => Promise<PwCodeImageRef[] | null>
+    sessionId: string,
+    onSaving?: (saving: PwCodeImagesSaving) => void
+  ) => Promise<PwCodeSavedImage[] | null>
+}
+
+/** A start under way, which the reader follows until the session opens. */
+export interface PwCodeStartProgress {
+  /** The session's first message, as the session shows it. */
+  text: string
+  images: readonly PwCodeComposerImage[]
+  /** How many images go with the message, whether or not the host shows them. */
+  imageCount: number
+  /** The machine's name. */
+  machine: string
+  step: 'creating' | 'saving' | 'sending'
+  /** How much of the images has gone, while they are saved, where the host can say. */
+  saving?: PwCodeImagesSaving | undefined
+  startedAt: string
+}
+
+/** What the start is doing, worded for the line under the first message. */
+export function startProgressWord(
+  progress: PwCodeStartProgress,
+  t: PwCodeTranslator<'agents'>
+): string {
+  const { machine, step, saving } = progress
+  if (step === 'creating') {
+    return t('start.progressCreating', { machine })
+  }
+  if (step === 'sending') {
+    return t('start.progressSending', { machine })
+  }
+  const count = progress.imageCount
+  return saving && saving.total > 0
+    ? t('start.progressSavingOf', {
+        count,
+        sent: formatBytes(Math.min(saving.sent, saving.total)),
+        total: formatBytes(saving.total),
+      })
+    : t('start.progressSaving', { count })
+}
+
+/** The first message as it shows while the session starts, its images drawn
+ *  from the composer's previews. */
+export function startProgressMessage(
+  progress: Pick<PwCodeStartProgress, 'text' | 'images'>
+): ChatMessage {
+  const attachments = progress.images.map(image => ({
+    id: image.key,
+    previewUrl: image.previewUrl,
+    filename: '',
+    contentType: image.mime,
+    size: 0,
+    uploadedAt: '',
+  }))
+  return {
+    id: 'start',
+    role: 'user',
+    content: progress.text,
+    ...(attachments.length ? { attachments } : {}),
+  }
+}
+
+/** The start as it begins, before the machine has answered. */
+function startingProgress(
+  machine: Pick<PwCodeStartMachine, 'id'> &
+    Partial<Pick<PwCodeStartMachine, 'name'>>,
+  first: string,
+  images: PwCodeStartImages | undefined
+): PwCodeStartProgress {
+  const imageCount = images?.count ?? 0
+  const shown = imageCount ? (images?.shown ?? []) : []
+  return {
+    // As the message will be sent, naming each image, so it reads the same once the session opens.
+    text: withImagePlaceholders(first, shown),
+    images: shown,
+    imageCount,
+    machine: machine.name || machine.id,
+    step: 'creating',
+    startedAt: DateTime.now().toISO() ?? '',
+  }
+}
+
+/** The session as it opens: the first message last in its history, the way the
+ *  machine records it, whether or not its turn has recorded it yet. */
+function openingDetail(
+  created: Schemas['AgentSessionDetail'],
+  text: string,
+  images: readonly PwCodeSavedImage[]
+): Schemas['AgentSessionDetail'] {
+  const history = created.history ?? []
+  if (history.some(item => item.kind === 'user')) {
+    return created
+  }
+  const first: Schemas['HistoryItem'] = {
+    kind: 'user',
+    text,
+    ...(images.length
+      ? {
+          images: images.map(({ preview }) => ({
+            mime: preview.mime,
+            data: preview.data,
+          })),
+        }
+      : {}),
+  }
+  return { ...created, history: [...history, first] }
 }
 
 export interface PwCodeStartSession {
@@ -451,6 +566,8 @@ export interface PwCodeStartSession {
   error: unknown
   /** Why the last start was not tried, worded for the reader. */
   blocked: string | null
+  /** The start under way, until it fails, or for good once it opens the session. */
+  progress: PwCodeStartProgress | null
   /** Starts the session with `prompt` as its first message. False hands the
    *  prompt back to the composer. */
   start: (prompt: string) => Promise<boolean>
@@ -499,10 +616,11 @@ function startCommand(typed: string): StartCommand | null {
 }
 
 /** Starts a session, reads the listing again so it shows there, and hands it
- *  to `onStarted` once its first prompt is sent. With images, or for a typed
- *  `/goal` or `/plan`, the session is created empty first, then the images go
- *  with the prompt or the command runs; a session whose start fails after that
- *  is deleted, so nothing is left behind and a retry starts afresh. */
+ *  to `onStarted` once its first prompt is sent, opening on that prompt. With
+ *  images, or for a typed `/goal` or `/plan`, the session is created empty
+ *  first, then the images go with the prompt or the command runs; a session
+ *  whose start fails after that is deleted, so nothing is left behind and a
+ *  retry starts afresh. `progress` follows the start meanwhile. */
 export function useStartSession(
   api: Pick<
     StartApi,
@@ -511,9 +629,13 @@ export function useStartSession(
     | 'runSlashAction'
     | 'useSessions'
     | 'useSessionMutations'
+    | 'seedSessionDetail'
   >,
   options: {
-    machine: Pick<PwCodeStartMachine, 'id' | 'claudeCodeAllowed'> | undefined
+    machine:
+      | (Pick<PwCodeStartMachine, 'id' | 'claudeCodeAllowed'> &
+          Partial<Pick<PwCodeStartMachine, 'name'>>)
+      | undefined
     directory: string
     mode: PermissionMode
     model: string | null | undefined
@@ -546,13 +668,21 @@ export function useStartSession(
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const [blocked, setBlocked] = useState<string | null>(null)
+  const [progress, setProgress] = useState<PwCodeStartProgress | null>(null)
+  const step = (change: Partial<PwCodeStartProgress>) =>
+    setProgress(current => current && { ...current, ...change })
   // A relative path would root the agent wherever the daemon was started.
   const ready =
     !!machine && directory.startsWith('/') && !starting && !options.waiting
 
   // Grouped before the host opens it, so the list never shows it outside the
   // group. A refusal leaves the session started: its first turn may be running.
-  const started = async (machineId: string, id: string, text: string) => {
+  const started = async (
+    machineId: string,
+    id: string,
+    text: string,
+    opening?: Schemas['AgentSessionDetail']
+  ) => {
     rememberSentPrompt(machineId, id, text)
     const { group, onGroupRefused } = options
     if (group) {
@@ -565,13 +695,17 @@ export function useStartSession(
     }
     void mutate()
     if (mounted.current) {
+      if (opening) {
+        api.seedSessionDetail(machineId, id, opening)
+      }
       onStarted(machineId, id)
     }
   }
 
   type Target = NonNullable<typeof machine>
+  type Created = Schemas['AgentSessionDetail']
 
-  /** The new session's id, or null once its refusal is kept. */
+  /** The new session, or null once its refusal is kept. */
   const create = async (on: Target, prompt: string) => {
     const { data, error: failed } = await api.createSession(
       on.id,
@@ -581,24 +715,31 @@ export function useStartSession(
       setError(failed)
       return null
     }
-    return data?.id || null
+    return data?.id ? data : null
   }
 
-  const send = async (on: Target, id: string, first: string) => {
-    const saved = images ? await images.saveTo(on.id, id) : []
+  const send = async (on: Target, created: Created, first: string) => {
+    const { id } = created
+    let saved: PwCodeSavedImage[] | null = []
+    if (images?.count) {
+      step({ step: 'saving' })
+      saved = await images.saveTo(on.id, id, saving => step({ saving }))
+    }
     if (saved === null) {
       return false
     }
-    const text = withImagePlaceholders(first, saved)
+    const refs = saved.map(image => image.ref)
+    const text = withImagePlaceholders(first, refs)
+    step({ step: 'sending', text })
     const { error: failed } = await api.sendMessage(on.id, id, {
       text,
-      images: saved,
+      images: refs,
     })
     if (failed) {
       setError(failed)
       return false
     }
-    await started(on.id, id, text)
+    await started(on.id, id, text, openingDetail(created, text, saved))
     return true
   }
 
@@ -606,10 +747,11 @@ export function useStartSession(
    *  hands back as the first message. False once its refusal is kept. */
   const run = async (
     on: Target,
-    id: string,
+    created: Created,
     typed: string,
     command: StartCommand
   ) => {
+    const { id } = created
     const outcome = await api.runSlashAction(on.id, id, command, path =>
       t('detail.planOnMachine', { path })
     )
@@ -618,7 +760,7 @@ export function useStartSession(
       return false
     }
     if (outcome.kind === 'send') {
-      return send(on, id, outcome.text)
+      return send(on, created, outcome.text)
     }
     // The machine files /goal as the session's first record, which the list names it by.
     await started(on.id, id, command.kind === 'goal' ? typed : '')
@@ -651,17 +793,19 @@ export function useStartSession(
       return false
     }
     const first = firstPrompt ? firstPrompt(prompt) : prompt
-    const createsEmpty = !!images?.count || command !== null
-    const id = await create(on, createsEmpty ? '' : first)
-    if (!id) {
+    const begun = startingProgress(on, first, images)
+    setProgress(begun)
+    const createsEmpty = begun.imageCount > 0 || command !== null
+    const created = await create(on, createsEmpty ? '' : first)
+    if (!created) {
       return false
     }
     if (!createsEmpty) {
-      await started(on.id, id, first)
+      await started(on.id, created.id, first, openingDetail(created, first, []))
       return true
     }
-    return filled(on, id, () =>
-      command ? run(on, id, prompt, command) : send(on, id, first)
+    return filled(on, created.id, () =>
+      command ? run(on, created, prompt, command) : send(on, created, first)
     )
   }
 
@@ -669,13 +813,19 @@ export function useStartSession(
     setStarting(true)
     setError(null)
     setBlocked(null)
+    let done = false
     try {
-      return await attempt(on, prompt)
+      done = await attempt(on, prompt)
+      return done
     } catch (thrown) {
       setError(thrown)
       return false
     } finally {
       setStarting(false)
+      // Kept once the session opens, so the screen that started it never shows its composer again on the way.
+      if (!done) {
+        setProgress(null)
+      }
     }
   }
 
@@ -723,6 +873,7 @@ export function useStartSession(
     starting,
     error,
     blocked,
+    progress,
     start,
     canHold,
     held: held && held.state !== 'failed' ? held.text : null,

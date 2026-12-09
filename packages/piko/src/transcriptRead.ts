@@ -121,6 +121,7 @@ export function createTranscriptReads(
   previewsByRef: boolean
 ) {
   const tails = new Map<string, SessionDetail>()
+  const seeds = new Map<string, SessionDetail>()
   const listeners = new Set<() => void>()
   const tell = () => {
     for (const listener of listeners) {
@@ -270,8 +271,20 @@ export function createTranscriptReads(
     /** The session whole, as a host whose fetch does not stream reads it. */
     whole: (machine: string, id: string, signal: AbortSignal | undefined) =>
       readWhole(machine, id, signal ? { signal } : {}),
-    /** The end of the transcript being read under `name`, until the read ends. */
-    tail: (name: string) => tails.get(name),
+    /** The end of the transcript being read under `name`, until the read ends,
+     *  or else the end it was seeded with. */
+    tail: (name: string) => tails.get(name) ?? seeds.get(name),
+    /** Shows `detail` as the end of the transcript kept under `name` until
+     *  `unseed`, such as a new session's first message before any read of it. */
+    seed: (name: string, detail: SessionDetail) => {
+      seeds.set(name, detail)
+      tell()
+    },
+    unseed: (name: string) => {
+      if (seeds.delete(name)) {
+        tell()
+      }
+    },
     subscribe: (listener: () => void) => {
       listeners.add(listener)
       return () => {

@@ -289,7 +289,19 @@ export interface PwCodeSessionOptions {
    *  host without it, such as React Native's own fetch, reads the session
    *  whole. */
   transcriptEndFirst?: boolean | undefined
+  /** A fetch that reports how much of a request's body has gone, for an
+   *  image's save to report it while it uploads, as a browser's own fetch
+   *  cannot. Without it the save says nothing until it ends. */
+  uploadFetch?: PwCodeUploadFetch | undefined
 }
+
+/** How much of a body has gone: `sent` of `total` bytes. */
+export type PwCodeUploadProgress = (sent: number, total: number) => void
+
+/** Makes a fetch, for one request, that calls `onSent` as its body goes. */
+export type PwCodeUploadFetch = (
+  onSent: PwCodeUploadProgress
+) => (request: Request) => Promise<Response>
 
 interface ReadAhead {
   read: Promise<SessionDetail>
@@ -299,7 +311,11 @@ interface ReadAhead {
 
 export function sessionsApi(
   client: PwCodeClient,
-  { previewsByRef = false, transcriptEndFirst = false }: PwCodeSessionOptions,
+  {
+    previewsByRef = false,
+    transcriptEndFirst = false,
+    uploadFetch,
+  }: PwCodeSessionOptions,
   { useSessions, useHeldSessions, useWaitingSessionCount }: PwCodeSessions
 ) {
   const useQuery = createQuery(client)
@@ -323,10 +339,25 @@ export function sessionsApi(
     id: string,
     name: string,
     signal: AbortSignal | undefined
-  ) =>
-    transcriptEndFirst
+  ) => {
+    const reading = transcriptEndFirst
       ? transcripts.read(machine, id, name, signal)
       : transcripts.whole(machine, id, signal)
+    // Once whoever reads the session has taken what this resolves to.
+    const unseed = () => setTimeout(() => transcripts.unseed(name), 0)
+    reading.then(unseed, unseed)
+    return reading
+  }
+
+  /** Shows `detail` as the session's end until a read of it settles, so a
+   *  session just started opens on its first message rather than on nothing. */
+  function seedSessionDetail(
+    machine: string,
+    id: string,
+    detail: SessionDetail
+  ): void {
+    transcripts.seed(detailName(detailInit(machine, id)), detail)
+  }
 
   /** By the name of the session's key, until a `useSessionDetail` takes it over. */
   const ahead = new Map<string, ReadAhead>()
@@ -1059,11 +1090,13 @@ export function sessionsApi(
   function saveImage(
     machine: string,
     id: string,
-    body: Schemas['AgentImageBody']
+    body: Schemas['AgentImageBody'],
+    onSent?: PwCodeUploadProgress
   ): Promise<PwCodeResult<Schemas['AgentImageSaved']>> {
     return client.POST('/api/code/machines/{machine}/sessions/{id}/images', {
       params: { path: { machine, id } },
       body,
+      ...(onSent && uploadFetch ? { fetch: uploadFetch(onSent) } : {}),
     })
   }
 
@@ -1154,6 +1187,7 @@ export function sessionsApi(
     useWaitingSessionCount,
     useSessionDetail,
     preloadSessionDetail,
+    seedSessionDetail,
     sessionHistory,
     usePullRequests,
     useSessionPullRequestStates,
