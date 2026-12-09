@@ -38,23 +38,6 @@ export function modelLabel(id: string, name?: string, fallback = ''): string {
   return name || id.slice(id.indexOf('/') + 1) || fallback
 }
 
-/** The picker a composer opens in place of sending: the model picker, or the
- *  Claude Code accounts. */
-export type PwCodePicker = 'models' | 'claude' | null
-
-/** The picker a prompt typed as a command opens instead of being sent. */
-export function pickerCommand(text: string): PwCodePicker {
-  switch (text.trim()) {
-    case '/model':
-      return 'models'
-    case '/claude-code':
-    case '/claude-code use':
-      return 'claude'
-    default:
-      return null
-  }
-}
-
 /** The Claude models a model picker offers on a machine, and how their list stands. */
 export interface PwCodeModelCatalog {
   models: Schemas['AgentClaudeModel'][]

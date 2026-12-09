@@ -14,6 +14,7 @@ import {
   machine,
   session as sessionRow,
 } from '../test/sessionHost'
+import { type PwCodePanel, usePanelHost } from './panels'
 import { isSession } from './session'
 import {
   claudeAccountChip,
@@ -26,7 +27,6 @@ import {
   sessionModel,
   sessionSettingsOptions,
   usePwCodeSessionScreen,
-  useSessionPicker,
   useStaleFor,
 } from './sessionScreen'
 import { initialTranscript } from './transcript'
@@ -344,34 +344,7 @@ describe('claudeOnMachine', () => {
   })
 })
 
-describe('useSessionPicker', () => {
-  it('opens a picker for its command, which stays out of the transcript', () => {
-    const { result } = renderHook(() => useSessionPicker())
-    let taken = false
-    act(() => {
-      taken = result.current.handleLocally('/model')
-    })
-    expect(taken).toBe(true)
-    expect(result.current.picker).toBe('models')
-    expect(result.current.addsToTranscript('/model')).toBe(false)
-
-    act(() => {
-      taken = result.current.handleLocally('hello')
-    })
-    expect(taken).toBe(false)
-    expect(result.current.picker).toBe('models')
-    expect(result.current.addsToTranscript('hello')).toBe(true)
-  })
-
-  it('closes a panel only while it is the one open', () => {
-    const { result } = renderHook(() => useSessionPicker())
-    act(() => result.current.setPicker('claude'))
-    act(() => result.current.close('models'))
-    expect(result.current.picker).toBe('claude')
-    act(() => result.current.close('claude'))
-    expect(result.current.picker).toBeNull()
-  })
-})
+const sessionPanels: readonly PwCodePanel[] = ['models', 'claude', 'changes']
 
 /** An open session's screen as a host lays it out, over a real API client. */
 function openScreen(
@@ -407,7 +380,7 @@ function openScreen(
         conversation.onEvent
       )
       const staleFor = useStaleFor(read.data, feed.connected)
-      const picker = useSessionPicker()
+      const panels = usePanelHost(sessionPanels)
       const composer = usePwCodeComposer({
         api,
         machine: 'm1',
@@ -416,7 +389,7 @@ function openScreen(
         machineInfo: machineRead.machine,
         feed,
         staleFor,
-        handleLocally: picker.handleLocally,
+        handleLocally: panels.handleLocally,
         notify: () => {},
         onCleared: () => {},
         onArchived: () => {},

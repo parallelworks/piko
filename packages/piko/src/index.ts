@@ -139,12 +139,15 @@ export {
   canRunModel,
   isClaudeModel,
   modelLabel,
-  pickerCommand,
   type PwCodeModelCatalog,
-  type PwCodePicker,
   runsClaude,
   useModelCatalog,
 } from './models'
+export {
+  type PwCodePanel,
+  type PwCodePanelHost,
+  usePanelHost,
+} from './panels'
 export {
   allowedAccess,
   cutSpacing,
@@ -600,7 +603,6 @@ export {
   sessionModel,
   sessionSettingsOptions,
   usePwCodeSessionScreen,
-  useSessionPicker,
   useStaleFor,
 } from './sessionScreen'
 export {

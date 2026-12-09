@@ -8,7 +8,6 @@ import {
   canRunModel,
   isClaudeModel,
   modelLabel,
-  pickerCommand,
   runsClaude,
   useModelCatalog,
 } from './models'
@@ -86,19 +85,6 @@ describe('modelLabel', () => {
     expect(modelLabel('claude-code/sonnet', 'Sonnet')).toBe('Sonnet')
     expect(modelLabel('claude-code/sonnet')).toBe('sonnet')
     expect(modelLabel('', undefined, 'Select a model')).toBe('Select a model')
-  })
-})
-
-describe('pickerCommand', () => {
-  it.each([
-    ['/model', 'models'],
-    ['  /model  ', 'models'],
-    ['/claude-code', 'claude'],
-    ['/claude-code use', 'claude'],
-    ['/claude-code login', null],
-    ['run the tests', null],
-  ])('%s opens %s', (text, picker) => {
-    expect(pickerCommand(text)).toBe(picker)
   })
 })
 

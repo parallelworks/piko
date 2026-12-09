@@ -176,8 +176,7 @@ showing a toast, wording an error. Types are exported beside each.
   working time runs with `useGoalElapsed` and is rounded by `goalElapsed`;
   `goalFacts` says what follows the state.
   Its parts: how stale the transcript is (`useStaleFor`), the draft's key
-  (`sessionDraftKey`), which picker the composer opens (`useSessionPicker`),
-  the model it runs (`sessionModel`), the settings' options
+  (`sessionDraftKey`), the model it runs (`sessionModel`), the settings' options
   (`sessionSettingsOptions`), what the machine allows
   of Claude Code (`claudeOnMachine`), and the account a Claude model runs as
   (`claudeAccountChip`).
@@ -355,10 +354,14 @@ showing a toast, wording an error. Types are exported beside each.
   naming the chat or why it did not load (whose `tone` is then `warning`),
   and its first prompt
   (`chatHandoffStart`, `chatHandoffPrompt`).
+- The panel a page shows, one at a time, and the panel a bare command typed
+  in the composer opens in place of being sent (`usePanelHost`): the model
+  picker for `/model`, the Claude Code accounts for `/claude-code`, and a
+  session's changes for `/diff`. Each page says which panels it offers, and
+  how each renders is the host's to decide.
 - The models a session can run (`isClaudeModel`, `runsClaude`,
-  `canRunModel`, `modelLabel`), the picker a typed command opens
-  (`pickerCommand`), and the model picker: the platform's models by provider
-  and the machine's Claude ones (`useModelPicker`, `modelGroups`,
+  `canRunModel`, `modelLabel`), and the model picker: the platform's models
+  by provider and the machine's Claude ones (`useModelPicker`, `modelGroups`,
   `platformModelStatus`, `providerIssueOf`, `useModelCatalog`). For a host
   with no chat of its own to take them from, `usePlatformDefaults` gives the
   platform model and allocation a chat would select.

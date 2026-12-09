@@ -1,12 +1,5 @@
 import { DateTime } from 'luxon'
-import {
-  type Dispatch,
-  type SetStateAction,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useFormatter } from 'use-intl'
 import { useCompactAgo } from './ago'
 import type { Schemas } from './apiClient'
@@ -15,12 +8,7 @@ import { goalMark, type PwCodeGoalMark } from './goal'
 import { loadFailure } from './loadError'
 import { canStartHere, machineUnreachable } from './machine'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
-import {
-  isClaudeModel,
-  type PwCodePicker,
-  pickerCommand,
-  runsClaude,
-} from './models'
+import { isClaudeModel, runsClaude } from './models'
 import type { PwCodeSessionSettingsOptions } from './settingsApi'
 import { useLastReadAt } from './sessionsApi'
 import { reviewingCount, type TranscriptState } from './transcript'
@@ -245,37 +233,6 @@ export function sessionSettingsOptions(
     locked: composer.unreachable || composer.archived,
     live: !!detail && composer.status !== 'live_elsewhere',
   }
-}
-
-/** Which of the composer's pickers is open; `/model` and `/claude-code` open
- *  one in place of being sent, and stay out of the transcript. */
-export function useSessionPicker(): {
-  picker: PwCodePicker
-  setPicker: Dispatch<SetStateAction<PwCodePicker>>
-  /** Closes `panel` unless another has opened since. */
-  close: (panel: Exclude<PwCodePicker, null>) => void
-  /** For the composer's `handleLocally`. */
-  handleLocally: (typed: string) => boolean
-  addsToTranscript: (typed: string) => boolean
-} {
-  const [picker, setPicker] = useState<PwCodePicker>(null)
-  const close = useCallback(
-    (panel: Exclude<PwCodePicker, null>) =>
-      setPicker(current => (current === panel ? null : current)),
-    []
-  )
-  const handleLocally = useCallback((typed: string) => {
-    const panel = pickerCommand(typed)
-    if (panel) {
-      setPicker(panel)
-    }
-    return !!panel
-  }, [])
-  const addsToTranscript = useCallback(
-    (typed: string) => !pickerCommand(typed),
-    []
-  )
-  return { picker, setPicker, close, handleLocally, addsToTranscript }
 }
 
 /** The line in place of the composer's activity while the session is busy or
