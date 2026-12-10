@@ -376,7 +376,15 @@ func executable(name string) string {
 	return installed
 }
 
-var ErrSignInRequired = errors.New("Claude Code is not signed in; open /claude-code and press l to sign in")
+var ErrSignInRequired error = signInRequiredError{}
+
+type signInRequiredError struct{}
+
+func (signInRequiredError) Error() string {
+	return "Claude Code is not signed in; open /claude-code and press l to sign in"
+}
+
+func (signInRequiredError) SignInRequired() bool { return true }
 
 var subscriptionStatusTimeout = 15 * time.Second
 

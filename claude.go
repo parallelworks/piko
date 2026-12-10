@@ -17,6 +17,7 @@ import (
 	"unicode"
 
 	"github.com/google/uuid"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/backend"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
@@ -735,8 +736,9 @@ type claudeUsageLimitError struct {
 	err      error
 }
 
-func (e *claudeUsageLimitError) Error() string { return e.err.Error() }
-func (e *claudeUsageLimitError) Unwrap() error { return e.err }
+func (e *claudeUsageLimitError) Error() string                 { return e.err.Error() }
+func (e *claudeUsageLimitError) Unwrap() error                 { return e.err }
+func (e *claudeUsageLimitError) UsageLimitResetsAt() time.Time { return e.resetsAt }
 
 // errResumedOutageWait stands for the failure behind an outage wait another daemon handed over.
 var errResumedOutageWait = errors.New("Claude's API was still unavailable")
@@ -749,8 +751,14 @@ type claudeOutageError struct {
 	err      error
 }
 
-func (e *claudeOutageError) Error() string { return e.err.Error() }
-func (e *claudeOutageError) Unwrap() error { return e.err }
+func (e *claudeOutageError) Error() string             { return e.err.Error() }
+func (e *claudeOutageError) Unwrap() error             { return e.err }
+func (e *claudeOutageError) OutageResumeAt() time.Time { return e.resumeAt }
+
+var (
+	_ backend.UsageLimitError = (*claudeUsageLimitError)(nil)
+	_ backend.OutageError     = (*claudeOutageError)(nil)
+)
 
 // claudeOutageStatus reports a retried failure that is Claude's API's, not the request's; zero is a dropped connection.
 func claudeOutageStatus(status int) bool {

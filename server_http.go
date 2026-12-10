@@ -27,6 +27,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/core/cmd/cli/build"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/backend"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
@@ -1269,7 +1270,7 @@ func mapSessionErr(err error) error {
 		return problems.LiveElsewhere.New(msgLeaseHeld).WithCause(err)
 	case errors.Is(err, errSessionClosed):
 		return problem.Status(http.StatusConflict, msgSessionClosed).WithCause(err)
-	case errors.Is(err, claudecode.ErrSignInRequired):
+	case backend.IsSignInRequired(err):
 		return claudeSignInErr(err)
 	case errors.Is(err, errSessionArchived):
 		return problems.SessionArchived.New(msgSessionArchived).WithCause(err)
@@ -1288,7 +1289,7 @@ func mapSessionErr(err error) error {
 }
 
 func claudeSignInErr(err error) error {
-	if errors.Is(err, claudecode.ErrSignInRequired) {
+	if backend.IsSignInRequired(err) {
 		return problems.ClaudeSignInRequired.New(msgClaudeSignInRequired).WithCause(err)
 	}
 	return err

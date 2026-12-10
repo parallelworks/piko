@@ -24,7 +24,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/internal/clipimage"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/backend"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/inference"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
@@ -1894,7 +1894,7 @@ func waitsOutUsageLimit(wait time.Duration, state *streamRetryState) bool {
 
 // refusedAtUsageLimit reports a request refused because its usage window is spent, which nothing in the prompt causes.
 func refusedAtUsageLimit(err error) bool {
-	if _, ok := errors.AsType[*claudeUsageLimitError](err); ok {
+	if backend.IsUsageLimit(err) {
 		return true
 	}
 	wait, hinted := providerRetryAfter(err)
@@ -1994,7 +1994,7 @@ func shouldRetryStreamError(err error) bool {
 
 // outageFailure reports a failure that is the provider's, not the request's, so the same request can succeed once the provider recovers.
 func outageFailure(err error) bool {
-	if _, ok := errors.AsType[*claudeOutageError](err); ok {
+	if backend.IsOutage(err) {
 		return true
 	}
 	return shouldRetryStreamError(err)
@@ -3357,7 +3357,7 @@ func (a *Agent) fireStopFailure(err error) {
 
 // stopFailureType maps turn errors onto the error matcher values, best-effort.
 func stopFailureType(err error) string {
-	if _, ok := errors.AsType[*claudeUsageLimitError](err); ok {
+	if backend.IsUsageLimit(err) {
 		return "rate_limit"
 	}
 	msg := err.Error()
@@ -5567,7 +5567,7 @@ func (a *Agent) runTurnStreamingForOrigin(ctx context.Context, userPrompt string
 				a.recordTurnError(ctx, userPrompt, invocation, pastes, images, err)
 			}
 			a.releaseNotices(!a.promptDropped)
-			signedOut := !interrupted && a.promptDropped && errors.Is(err, claudecode.ErrSignInRequired)
+			signedOut := !interrupted && a.promptDropped && backend.IsSignInRequired(err)
 			send(a.withTurnEnd(AgentStreamEvent{Type: "error", Content: turnErrorText(err), Interrupted: interrupted, SignedOut: signedOut}))
 			return
 		}
