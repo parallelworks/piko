@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from '@testing-library/react'
 import agents from '../locales/en/agents.json'
-import { fakeApi, type Reply } from '../test/fakeApi'
+import { type Call, fakeApi, heldAnswers, type Reply } from '../test/fakeApi'
 import {
   describeError,
   intlWrapper,
@@ -507,5 +507,199 @@ describe('useComposerImages', () => {
     act(() => hook.result.current.remove('[Image #8]'))
     expect(hook.result.current.images).toEqual([])
     expect(await take(hook)).toEqual([])
+  })
+})
+
+describe('uploading ahead of the session', () => {
+  const token = '0123456789abcdef0123456789abcdef'
+  const ahead = (machine: string) => `/api/code/machines/${machine}/images`
+  const saving = '/api/code/machines/m1/sessions/s1/images'
+  const savedPath = { path: '/cache/s1/image-1.png' }
+
+  function renderAhead(
+    answer: (call: Call) => Reply | Promise<Reply>,
+    to: string | undefined = 'm1'
+  ) {
+    const fake = fakeApi(answer)
+    const api = createPwCodeApi(fake.client)
+    const onError = vi.fn<(text: string) => void>()
+    const hook = renderHook(
+      ({ to }: { to: string | undefined }) =>
+        useComposerImages<TestImage>({
+          api,
+          messages: [],
+          uploadAheadTo: to,
+          onError,
+          describeError,
+          encode: defaultEncode,
+          preview: file => `preview:${file.name}`,
+        }),
+      {
+        wrapper: intlWrapper(),
+        initialProps: { to } as { to: string | undefined },
+      }
+    )
+    const to_ = (path: string) => fake.calls.filter(c => c.path === path)
+    return { ...fake, hook, onError, to: to_ }
+  }
+
+  /** Answers a machine's upload ahead, and a session's save, as a machine that keeps them does. */
+  const keeps = (call: Call): Reply =>
+    call.path.endsWith('/sessions/s1/images')
+      ? { body: savedPath }
+      : { body: { token } }
+
+  // The image goes up while the reader is still writing, not after they send.
+  it('sends an image up to the machine as it is added, and saves it with the session by its token', async () => {
+    const { hook, to } = renderAhead(keeps)
+    act(() => hook.result.current.add([png('a.png')]))
+    await waitFor(() => expect(to(ahead('m1'))).toHaveLength(1))
+    expect(to(ahead('m1'))[0]?.body).toEqual({
+      mime: 'image/png',
+      data: btoa('a.png'),
+    })
+    expect(to(saving)).toEqual([])
+
+    const saved = await act(() => hook.result.current.saveTo('m1', 's1'))
+    expect(saved).toEqual([
+      {
+        ref: {
+          placeholder: '[Image #1]',
+          path: '/cache/s1/image-1.png',
+          mime: 'image/png',
+        },
+        preview: { mime: 'image/png', data: btoa('a.png') },
+      },
+    ])
+    // Named by its token alone: the bytes went up once.
+    expect(to(saving).map(c => c.body)).toEqual([
+      { seq: 1, mime: 'image/png', staged: token },
+    ])
+    expect(to(ahead('m1'))).toHaveLength(1)
+  })
+
+  it('waits for an image still going up, then saves it by its token', async () => {
+    const held = heldAnswers()
+    const { hook, to } = renderAhead(call =>
+      call.path === ahead('m1') ? held.answer() : keeps(call)
+    )
+    act(() => hook.result.current.add([png('a.png')]))
+    await waitFor(() => expect(held.held).toHaveLength(1))
+    let saving_: Promise<unknown> = Promise.resolve()
+    act(() => {
+      saving_ = hook.result.current.saveTo('m1', 's1')
+    })
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 20))
+    })
+    expect(to(saving)).toEqual([])
+    await act(async () => {
+      held.release({ body: { token } })
+      await saving_
+    })
+    expect(await saving_).toHaveLength(1)
+    expect(to(saving).map(c => c.body)).toEqual([
+      { seq: 1, mime: 'image/png', staged: token },
+    ])
+  })
+
+  // A machine whose owner hasn't allowed starts from the platform refuses it; the send says so, as before.
+  it('sends the bytes with the session when the image never got there, saying nothing of that', async () => {
+    const { hook, to, onError } = renderAhead(call =>
+      call.path === ahead('m1')
+        ? { status: 403, body: { code: 'agents_remote_start_off' } }
+        : keeps(call)
+    )
+    act(() => hook.result.current.add([png('a.png')]))
+    await waitFor(() => expect(to(ahead('m1'))).toHaveLength(1))
+    const saved = await act(() => hook.result.current.saveTo('m1', 's1'))
+    expect(saved).toHaveLength(1)
+    expect(to(saving).map(c => c.body)).toEqual([
+      { seq: 1, mime: 'image/png', data: btoa('a.png') },
+    ])
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  // Past its hour, or pushed out by newer ones, the machine no longer has it.
+  it('sends the bytes when the machine no longer has the image', async () => {
+    const { hook, to, onError } = renderAhead(call =>
+      call.path === saving && (call.body as { staged?: string }).staged
+        ? { status: 422, body: { code: 'agents_image_invalid' } }
+        : keeps(call)
+    )
+    act(() => hook.result.current.add([png('a.png')]))
+    await waitFor(() => expect(to(ahead('m1'))).toHaveLength(1))
+    const saved = await act(() => hook.result.current.saveTo('m1', 's1'))
+    expect(saved).toHaveLength(1)
+    expect(to(saving).map(c => c.body)).toEqual([
+      { seq: 1, mime: 'image/png', staged: token },
+      { seq: 1, mime: 'image/png', data: btoa('a.png') },
+    ])
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  it('sends an image up again to a machine picked after, stopping the one before', async () => {
+    const { hook, to } = renderAhead(call =>
+      call.path === ahead('m1')
+        ? new Promise<Reply>((_, reject) =>
+            call.signal.addEventListener('abort', () =>
+              reject(call.signal.reason)
+            )
+          )
+        : keeps(call)
+    )
+    act(() => hook.result.current.add([png('a.png')]))
+    await waitFor(() => expect(to(ahead('m1'))).toHaveLength(1))
+    hook.rerender({ to: 'm2' })
+    await waitFor(() => expect(to(ahead('m2'))).toHaveLength(1))
+    expect(to(ahead('m1'))[0]?.signal.aborted).toBe(true)
+
+    // A machine that takes nothing ahead sends the bytes at the send.
+    hook.rerender({ to: undefined })
+    await waitFor(() => expect(to(ahead('m2'))[0]?.signal.aborted).toBe(true))
+  })
+
+  it('stops sending up an image taken out', async () => {
+    const { hook, to } = renderAhead(
+      call =>
+        new Promise<Reply>((_, reject) =>
+          call.signal.addEventListener('abort', () =>
+            reject(call.signal.reason)
+          )
+        )
+    )
+    act(() => hook.result.current.add([png('a.png')]))
+    await waitFor(() => expect(to(ahead('m1'))).toHaveLength(1))
+    act(() => hook.result.current.remove('[Image #1]'))
+    await waitFor(() => expect(to(ahead('m1'))[0]?.signal.aborted).toBe(true))
+  })
+
+  // A start stopped while its image goes up leaves it going up, so sending again takes it at once.
+  it('leaves an image going up when the save waiting for it is stopped, for the next save to take', async () => {
+    const held = heldAnswers()
+    const { hook, to } = renderAhead(call =>
+      call.path === ahead('m1') ? held.answer() : keeps(call)
+    )
+    act(() => hook.result.current.add([png('a.png')]))
+    await waitFor(() => expect(held.held).toHaveLength(1))
+    const stop = new AbortController()
+    let first: Promise<unknown> = Promise.resolve()
+    act(() => {
+      first = hook.result.current.saveTo('m1', 's1', undefined, stop.signal)
+    })
+    await act(async () => {
+      stop.abort()
+      await first
+    })
+    expect(await first).toBeNull()
+    expect(to(ahead('m1'))[0]?.signal.aborted).toBe(false)
+
+    held.release({ body: { token } })
+    const saved = await act(() => hook.result.current.saveTo('m1', 's1'))
+    expect(saved).toHaveLength(1)
+    expect(to(ahead('m1'))).toHaveLength(1)
+    expect(to(saving).map(c => c.body)).toEqual([
+      { seq: 1, mime: 'image/png', staged: token },
+    ])
   })
 })

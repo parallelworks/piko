@@ -202,6 +202,10 @@ func (s *appServer) remoteMiddleware(next http.Handler) http.Handler {
 // session needs the remoteStart setting, and touching one needs remote control
 // on in it. The listing is not gated; it hides closed sessions.
 func (s *appServer) remoteGate(r *http.Request) error {
+	// Staging an image is the first half of starting a session.
+	if r.URL.Path == "/v1/images" && r.Method == http.MethodPost && !loadRemotePolicy().remoteStart {
+		return errRemoteStartOff
+	}
 	id, ok := sessionPath(r.URL.Path)
 	if !ok {
 		return nil
@@ -336,6 +340,7 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		StoreId:                 s.storeId(),
 		TerminalEnv:             true,
 		SessionImages:           true,
+		StagedImages:            true,
 		SessionWorktreeRemove:   true,
 		SessionWorktreeLeave:    true,
 		ArchiveAfterTurn:        true,

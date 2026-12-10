@@ -358,6 +358,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/machines/{machine}/images": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload an image to a machine before a pw code session starts on it
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Uploads an image to the machine while the first message for a session there is still being written, so the session takes it without it being uploaded again: send the token this answers with as upload-agent-session-image's staged. The machine keeps the image for an hour and holds it to the same check as starting a session, its owner's setting for starting sessions from the platform. Only for a machine whose listing says stagedImages.
+         */
+        post: operations["upload-agent-machine-image"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/image-files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload an image file to a machine before a pw code session starts on it
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Uploads an image to the machine as upload-agent-machine-image does, sent as a multipart form with the image's own bytes rather than base64 in JSON, which is a third larger.
+         */
+        post: operations["upload-agent-machine-image-file"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/palette": {
         parameters: {
             query?: never;
@@ -1816,8 +1860,8 @@ export interface components {
             truncated: boolean;
         };
         AgentImageBody: {
-            /** @description The image, base64. Up to 6MiB. */
-            data: string;
+            /** @description The image, base64. Up to 6MiB. Left out when staged names it. */
+            data?: string;
             /** @enum {string} */
             mime: "image/png" | "image/jpeg" | "image/gif" | "image/webp";
             /**
@@ -1825,6 +1869,8 @@ export interface components {
              * @description The N of the [Image #N] placeholder the message names the image by. It also names the saved file, so reusing one replaces that image.
              */
             seq: number;
+            /** @description The token upload-agent-machine-image answered with, for an image uploaded to the machine before the session existed, sent in place of data. Only for a machine whose listing says stagedImages. */
+            staged?: string;
         };
         AgentImageRef: {
             /** @enum {string} */
@@ -1837,6 +1883,10 @@ export interface components {
         AgentImageSaved: {
             /** @description Where the machine saved the image. Send it in the message's images. */
             path: string;
+        };
+        AgentImageStaged: {
+            /** @description Names the image for upload-agent-session-image's staged, on a session started on the same machine. The machine keeps it for an hour. */
+            token: string;
         };
         AgentLeaveWorktreeBody: {
             /** @description Also remove the worktree, with its branch and everything in it; it stays on the machine otherwise. */
@@ -1902,6 +1952,8 @@ export interface components {
             schedulerType?: string;
             /** @description The daemon stores which of the reader's groups a session is in. */
             sessionGroups?: boolean;
+            /** @description The daemon takes an image uploaded before a session starts, by upload-agent-machine-image, and a session's image upload names it by its staged token. */
+            stagedImages?: boolean;
             /**
              * @description starting, stopped and failed are a session sandbox's, which then lists the sessions it had when it last stopped.
              * @enum {string}
@@ -2263,6 +2315,12 @@ export interface components {
             description?: string;
             name: string;
             usage?: string;
+        };
+        AgentStagedImageBody: {
+            /** @description The image, base64. Up to 6MiB. */
+            data: string;
+            /** @enum {string} */
+            mime: "image/png" | "image/jpeg" | "image/gif" | "image/webp";
         };
         AgentStreamEvent: {
             agentType?: string;
@@ -3918,6 +3976,84 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentDirectories"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "upload-agent-machine-image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentStagedImageBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentImageStaged"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "upload-agent-machine-image-file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "multipart/form-data": {
+                    /**
+                     * Format: binary
+                     * @description The image, up to 6MiB. Its part's Content-Type names its type.
+                     */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentImageStaged"];
                 };
             };
             /** @description Error */

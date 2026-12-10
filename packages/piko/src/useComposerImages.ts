@@ -191,7 +191,32 @@ export function useTakeBackImages(
   return { back, placed }
 }
 
-/** Images stay with the reader until there is a session to save them with. */
+/** Rejects once `signal` stops, for a wait to race what it waits for against. */
+const stopped = (signal: AbortSignal) =>
+  new Promise<never>((_, reject) => {
+    signal.throwIfAborted()
+    signal.addEventListener('abort', () => reject(signal.reason), {
+      once: true,
+    })
+  })
+
+/** An image going up to the machine a session will start on, before there is the session. */
+interface UploadAhead {
+  machine: string
+  stop: AbortController
+  /** How much of it has gone, as the upload last said. */
+  sent: { sent: number; total: number } | null
+  listeners: Set<(sent: number, total: number) => void>
+  /** The token the machine named it by, and the image as written; null once it failed or was stopped. */
+  done: Promise<{
+    token: string
+    data: string
+    mime: PwCodeImageType
+  } | null>
+}
+
+/** Images stay with the reader until there is a session to save them with,
+ *  or go up ahead of it to the machine it will start on. */
 export function useComposerImages<F extends PwCodeImageFile>({
   api,
   machine,
@@ -199,13 +224,14 @@ export function useComposerImages<F extends PwCodeImageFile>({
   messages,
   after,
   numbering,
+  uploadAheadTo,
   onError,
   describeError,
   encode,
   preview,
   release,
 }: {
-  api: Pick<PwCodeApi, 'saveImage'>
+  api: Pick<PwCodeApi, 'saveImage' | 'stageImage'>
   machine?: string | undefined
   sessionId?: string | undefined
   /** The live transcript: the fetched history misses what the terminal sent since. */
@@ -217,6 +243,10 @@ export function useComposerImages<F extends PwCodeImageFile>({
    *  image is saved as its number, so two composers giving the same one would
    *  overwrite an image the other has yet to send. */
   numbering?: { current: number } | undefined
+  /** Before there is a session: the machine it will start on, where its
+   *  listing says `stagedImages`. Each image goes up there as it is added,
+   *  while the reader is still writing, and again if the machine changes. */
+  uploadAheadTo?: string | undefined
   onError: (text: string) => void
   /** Words a refusal or failure for the reader. */
   describeError: (error: unknown) => string
@@ -273,6 +303,84 @@ export function useComposerImages<F extends PwCodeImageFile>({
   const staged = useRef(
     new Map<string, { file: F; seq: number; mime: PwCodeImageType }>()
   )
+  const ahead = useRef(new Map<string, UploadAhead>())
+
+  /** Starts the image up to `to`, for `saveTo` to name by its token. A failure
+   *  says nothing: the image goes up with its bytes when the message is sent. */
+  const sendAhead = useCallback(
+    (image: { file: F; mime: PwCodeImageType }, to: string): UploadAhead => {
+      const job: UploadAhead = {
+        machine: to,
+        stop: new AbortController(),
+        sent: null,
+        listeners: new Set(),
+        done: Promise.resolve(null),
+      }
+      const onSent = (sent: number, total: number) => {
+        job.sent = { sent, total }
+        for (const listener of job.listeners) {
+          listener(sent, total)
+        }
+      }
+      job.done = (async () => {
+        try {
+          const encoded = await host.current.encode(image.file, image.mime)
+          job.stop.signal.throwIfAborted()
+          const { data, error } = await host.current.api.stageImage(
+            to,
+            { mime: encoded.mime, data: encoded.data, file: encoded.file },
+            onSent,
+            job.stop.signal
+          )
+          return error || !data
+            ? null
+            : { token: data.token, data: encoded.data, mime: encoded.mime }
+        } catch {
+          return null
+        }
+      })()
+      return job
+    },
+    []
+  )
+
+  const stopAhead = useCallback((key: string) => {
+    ahead.current.get(key)?.stop.abort()
+    ahead.current.delete(key)
+  }, [])
+
+  /** Keeps an image until there is a session to save it with, sending it ahead where it can be. */
+  const hold = useCallback(
+    (key: string, image: { file: F; seq: number; mime: PwCodeImageType }) => {
+      staged.current.set(key, image)
+      if (uploadAheadTo) {
+        ahead.current.set(key, sendAhead(image, uploadAheadTo))
+      }
+    },
+    [sendAhead, uploadAheadTo]
+  )
+
+  // Each image waiting goes up to the machine picked now, and stops going up to one picked before.
+  useEffect(() => {
+    for (const [key, image] of staged.current) {
+      if (ahead.current.get(key)?.machine === uploadAheadTo) {
+        continue
+      }
+      stopAhead(key)
+      if (uploadAheadTo) {
+        ahead.current.set(key, sendAhead(image, uploadAheadTo))
+      }
+    }
+  }, [uploadAheadTo, sendAhead, stopAhead])
+
+  useEffect(() => {
+    const jobs = ahead.current
+    return () => {
+      for (const job of jobs.values()) {
+        job.stop.abort()
+      }
+    }
+  }, [])
 
   const releasePreview = useCallback((url: string) => {
     host.current.release?.(url)
@@ -330,9 +438,10 @@ export function useComposerImages<F extends PwCodeImageFile>({
       releasePreview(image.previewUrl)
       setImages(current => current.filter(i => i.key !== image.key))
       staged.current.delete(image.key)
+      stopAhead(image.key)
       return uploads.current.delete(image.key)
     },
-    [releasePreview]
+    [releasePreview, stopAhead]
   )
 
   const reportError = useCallback(
@@ -372,7 +481,7 @@ export function useComposerImages<F extends PwCodeImageFile>({
         }
         setImages(current => [...current, image])
         if (!machine || !sessionId) {
-          staged.current.set(image.key, { file, seq, mime })
+          hold(image.key, { file, seq, mime })
           continue
         }
         uploads.current.set(
@@ -396,7 +505,66 @@ export function useComposerImages<F extends PwCodeImageFile>({
         )
       }
     },
-    [discard, lastSeq, machine, onError, reportError, sessionId, t, upload]
+    [
+      discard,
+      hold,
+      lastSeq,
+      machine,
+      onError,
+      reportError,
+      sessionId,
+      t,
+      upload,
+    ]
+  )
+
+  /** Saves an image that went up ahead to `machine` by its token, once it is
+   *  there; null when it never got there, or the machine no longer has it,
+   *  for its bytes to go instead. */
+  const saveAhead = useCallback(
+    async (
+      job: UploadAhead,
+      machine: string,
+      sessionId: string,
+      placeholder: string,
+      seq: number,
+      onSent?: (sent: number, total: number) => void,
+      signal?: AbortSignal
+    ): Promise<PwCodeSavedImage | null> => {
+      if (onSent) {
+        job.listeners.add(onSent)
+        if (job.sent) {
+          onSent(job.sent.sent, job.sent.total)
+        }
+      }
+      try {
+        // A start stopped meanwhile leaves the image going up, for the next start to take.
+        const up = await (signal
+          ? Promise.race([job.done, stopped(signal)])
+          : job.done)
+        if (!up) {
+          return null
+        }
+        const { data } = await host.current.api.saveImage(
+          machine,
+          sessionId,
+          { seq, mime: up.mime, staged: up.token },
+          undefined,
+          signal
+        )
+        return data
+          ? {
+              ref: { placeholder, path: data.path, mime: up.mime },
+              preview: { mime: up.mime, data: up.data },
+            }
+          : null
+      } finally {
+        if (onSent) {
+          job.listeners.delete(onSent)
+        }
+      }
+    },
+    []
   )
 
   const saveTo = useCallback(
@@ -425,18 +593,35 @@ export function useComposerImages<F extends PwCodeImageFile>({
       }
       try {
         const results = await Promise.allSettled(
-          pending.map(([placeholder, image]) =>
-            upload(
-              machine,
-              sessionId,
-              placeholder,
-              image.file,
-              image.seq,
-              image.mime,
-              onSaving && sent(placeholder),
-              signal
+          pending.map(async ([placeholder, image]) => {
+            const onSent = onSaving && sent(placeholder)
+            const job = ahead.current.get(placeholder)
+            const saved =
+              job?.machine === machine
+                ? await saveAhead(
+                    job,
+                    machine,
+                    sessionId,
+                    placeholder,
+                    image.seq,
+                    onSent,
+                    signal
+                  )
+                : null
+            return (
+              saved ??
+              upload(
+                machine,
+                sessionId,
+                placeholder,
+                image.file,
+                image.seq,
+                image.mime,
+                onSent,
+                signal
+              )
             )
-          )
+          })
         )
         const saved: PwCodeSavedImage[] = []
         for (const result of results) {
@@ -454,7 +639,7 @@ export function useComposerImages<F extends PwCodeImageFile>({
         setTaking(false)
       }
     },
-    [reportError, upload]
+    [reportError, saveAhead, upload]
   )
 
   const remove = useCallback(

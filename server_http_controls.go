@@ -99,6 +99,12 @@ type imageInput struct {
 type imageOutput struct {
 	Body serverapi.ImageUploadResponse
 }
+type stagedImageInput struct {
+	Body serverapi.StagedImageRequest
+}
+type stagedImageOutput struct {
+	Body serverapi.StagedImageResponse
+}
 type textInput struct {
 	Id         string `path:"id"`
 	RemoteUser string `header:"X-PW-User"`
@@ -468,17 +474,45 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
 			return nil, mapSessionErr(err)
 		}
+		data := input.Body.Data
+		if input.Body.Staged != "" {
+			if len(data) > 0 {
+				return nil, problems.ImageInvalid.New("send an image's data or its staged token, not both")
+			}
+			if data, err = stagedImage(input.Body.Staged); err != nil {
+				return nil, mapSessionErr(err)
+			}
+		}
+		if len(data) == 0 {
+			return nil, problems.ImageInvalid.New("image data is required")
+		}
+		if len(data) > serverapi.MaxImageBytes {
+			return nil, problems.ImageTooLarge.New("image exceeds the 6MiB attachment limit")
+		}
+		path, err := ls.agent.SaveImageAttachment(input.Body.Seq, data, input.Body.Mime)
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		return &imageOutput{Body: serverapi.ImageUploadResponse{Path: path}}, nil
+	}, func(op *huma.Operation) {
+		op.MaxBodyBytes = serverapi.MaxImageBodyBytes
+		op.BodyReadTimeout = serverapi.AttachmentUploadTimeout
+	})
+
+	// Not under /v1/sessions, so the remote gate checks it as it does starting a
+	// session: it is the first half of one.
+	huma.Post(api, "/v1/images", func(ctx context.Context, input *stagedImageInput) (*stagedImageOutput, error) {
 		if len(input.Body.Data) == 0 {
 			return nil, problems.ImageInvalid.New("image data is required")
 		}
 		if len(input.Body.Data) > serverapi.MaxImageBytes {
 			return nil, problems.ImageTooLarge.New("image exceeds the 6MiB attachment limit")
 		}
-		path, err := ls.agent.SaveImageAttachment(input.Body.Seq, input.Body.Data, input.Body.Mime)
+		token, err := stageImage(input.Body.Data)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
-		return &imageOutput{Body: serverapi.ImageUploadResponse{Path: path}}, nil
+		return &stagedImageOutput{Body: serverapi.StagedImageResponse{Token: token}}, nil
 	}, func(op *huma.Operation) {
 		op.MaxBodyBytes = serverapi.MaxImageBodyBytes
 		op.BodyReadTimeout = serverapi.AttachmentUploadTimeout

@@ -1148,6 +1148,27 @@ export function sessionsApi(
   /** Whether this platform predates saving an image as a file, found by trying once. */
   let imageFilesMissing = false
 
+  /** The fetch and signal an image's upload goes with: the host's, which says
+   *  how much has gone, and one that stops it, which then throws. */
+  const imageUpload = (
+    onSent?: PwCodeUploadProgress,
+    signal?: AbortSignal
+  ) => ({
+    ...(onSent && uploadFetch ? { fetch: uploadFetch(onSent) } : {}),
+    ...(signal ? { signal } : {}),
+  })
+
+  /** The image itself in a form, typed as it was saved whatever the host's Blob says. */
+  const imageForm =
+    (file: Blob, mime: string, seq?: number) => (): FormData => {
+      const form = new FormData()
+      if (seq) {
+        form.append('seq', String(seq))
+      }
+      form.append('file', new Blob([file], { type: mime }), 'image')
+      return form
+    }
+
   /** Saves an image with the session; a message names it by the path this
    *  resolves to. With `file`, the image's own bytes go as a multipart form,
    *  a third smaller than base64, on a platform that takes one. */
@@ -1156,32 +1177,18 @@ export function sessionsApi(
     id: string,
     { file, ...body }: Schemas['AgentImageBody'] & { file?: Blob | undefined },
     onSent?: PwCodeUploadProgress,
-    /** Stops the upload, which then throws. */
     signal?: AbortSignal
   ): Promise<PwCodeResult<Schemas['AgentImageSaved']>> {
     const params = { path: { machine, id } }
-    const upload = {
-      ...(onSent && uploadFetch ? { fetch: uploadFetch(onSent) } : {}),
-      ...(signal ? { signal } : {}),
-    }
+    const upload = imageUpload(onSent, signal)
     if (file && !imageFilesMissing) {
       const saved = await client.POST(
         '/api/code/machines/{machine}/sessions/{id}/image-files',
+        // The spec types the binary part as a string; the form carries the image itself.
         {
           params,
-          // The spec types the binary part as a string; the form carries the image itself.
           body: { seq: body.seq, file: '' },
-          bodySerializer: () => {
-            const form = new FormData()
-            form.append('seq', String(body.seq))
-            // Typed as what was saved, whatever the host's Blob says.
-            form.append(
-              'file',
-              new Blob([file], { type: body.mime }),
-              `image-${body.seq}`
-            )
-            return form
-          },
+          bodySerializer: imageForm(file, body.mime, body.seq),
           ...upload,
         }
       )
@@ -1195,6 +1202,35 @@ export function sessionsApi(
       body,
       ...upload,
     })
+  }
+
+  /** Uploads an image to a machine before there is a session on it, for a
+   *  session's `saveImage` to name by the token this resolves to; only on a
+   *  machine whose listing says `stagedImages`. With `file`, the image's own
+   *  bytes go as a multipart form. */
+  function stageImage(
+    machine: string,
+    {
+      file,
+      ...body
+    }: Schemas['AgentStagedImageBody'] & { file?: Blob | undefined },
+    onSent?: PwCodeUploadProgress,
+    signal?: AbortSignal
+  ): Promise<PwCodeResult<Schemas['AgentImageStaged']>> {
+    const params = { path: { machine } }
+    const upload = imageUpload(onSent, signal)
+    return file
+      ? client.POST('/api/code/machines/{machine}/image-files', {
+          params,
+          body: { file: '' },
+          bodySerializer: imageForm(file, body.mime),
+          ...upload,
+        })
+      : client.POST('/api/code/machines/{machine}/images', {
+          params,
+          body,
+          ...upload,
+        })
   }
 
   /** Resolves to the daemon's refusal, or what was thrown when it did not answer, or null once the answer is accepted. */
@@ -1308,6 +1344,7 @@ export function sessionsApi(
     withdrawSubagentDirection,
     sendSubagentDirectionNow,
     saveImage,
+    stageImage,
     answerApproval,
     removeSessionDirectory,
     upgradePw,

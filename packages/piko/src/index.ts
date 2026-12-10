@@ -61,6 +61,7 @@ export {
   startProgressMessage,
   startProgressWord,
   startTarget,
+  startUploadAheadTo,
   useStartLocation,
   useStartModel,
   useStartPermissionMode,

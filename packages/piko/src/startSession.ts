@@ -45,6 +45,17 @@ export interface PwCodeStartMachine extends PwCodeMachine {
   permissionModes?: readonly string[] | null | undefined
   claudeInstalled?: boolean | undefined
   claudeCodeAllowed?: boolean | undefined
+  /** Its pw code takes an image before a session starts on it. */
+  stagedImages?: boolean | undefined
+}
+
+/** The machine a start's images go up to as they are added, while the first
+ *  message is still being written: the one it starts on, where that machine
+ *  takes them ahead. */
+export function startUploadAheadTo(
+  machine: Pick<PwCodeStartMachine, 'id' | 'stagedImages'> | undefined
+): string | undefined {
+  return machine?.stagedImages ? machine.id : undefined
 }
 
 /** The machines a session can start on, then those listed but not answering,

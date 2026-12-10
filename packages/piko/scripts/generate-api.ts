@@ -30,6 +30,8 @@ export const ROUTES = [
   '/api/code/sandboxes/{machine}/sources',
   '/api/code/sandboxes/{machine}/sources/{source}',
   '/api/code/machines/{machine}/directories',
+  '/api/code/machines/{machine}/images',
+  '/api/code/machines/{machine}/image-files',
   '/api/code/machines/{machine}/palette',
   '/api/code/machines/{machine}/sessions',
   '/api/code/machines/{machine}/claude-code/models',
