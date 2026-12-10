@@ -248,14 +248,14 @@ func TestClaudeHelpersRetryConnectionsLikeNativeHelpers(t *testing.T) {
 // A helper that asks Claude Code for no retries, like the goal check, still tells an outage from a request that can
 // never succeed, by the class Claude Code gives the failure rather than its message.
 func TestClaudeHelperFailureClassNamesAnOutage(t *testing.T) {
-	spent := fmt.Sprintf(`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":%d}}`, time.Now().Add(time.Hour).Unix())
+	reached := fmt.Sprintf(`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":%d}}`, time.Now().Add(time.Hour).Unix())
 	for _, tc := range []struct {
 		name, class, events string
 		outage              bool
 	}{
 		{name: "server error", class: "server_error", outage: true},
 		{name: "rate limited", class: "rate_limit", outage: true},
-		{name: "usage window spent", class: "rate_limit", events: spent},
+		{name: "usage limit reached", class: "rate_limit", events: reached},
 		{name: "invalid request", class: "unknown"},
 		{name: "not signed in", class: "authentication_failed"},
 	} {

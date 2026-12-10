@@ -173,7 +173,7 @@ func TestClaudeTurnWaitsOutAUsageLimit(t *testing.T) {
 		reselect   bool
 		unattended bool
 		waits      bool
-		// keeps is a failed turn's prompt kept for the next turn, since the spent window refused it.
+		// keeps is a failed turn's prompt kept for the next turn, since the usage limit refused it.
 		keeps bool
 	}{
 		{name: "resets within a day", resets: 3 * time.Hour, waits: true},

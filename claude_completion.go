@@ -157,12 +157,12 @@ func claudeCompletion(ctx context.Context, settings completionSettings, effort s
 }
 
 // claudeOutageClass reports a failure class Claude Code gives a server error, an overload or a lost connection, or a
-// rate limit that isn't a spent usage window.
+// rate limit that isn't a reached usage limit.
 func claudeOutageClass(class string, limit claudecode.RateLimitInfo) bool {
 	return class == "server_error" || class == "rate_limit" && !usageLimitReached(limit)
 }
 
-// usageLimitReached reports a usage window that refuses requests until it resets: not one extra usage serves, nor one
+// usageLimitReached reports a usage limit that refuses requests until it resets: not one extra usage serves, nor one
 // already reset.
 func usageLimitReached(limit claudecode.RateLimitInfo) bool {
 	return limit.Status == "rejected" && !limit.IsUsingOverage && limit.ResetsAt > time.Now().Unix()

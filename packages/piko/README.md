@@ -385,9 +385,9 @@ showing a toast, wording an error. Types are exported beside each.
   `useState` setter does: a new one moves the highlight back too.
   Given `waitingAtLimit`, the session screen's, it asks for another account
   to continue on (`handoff`) and offers to take the other sessions on the
-  spent one along (`others`, `moveOthers`, `setMoveOthers`), under the label
-  `moveOthersLabel`, null when the option doesn't show. `onMovedOthers` is
-  handed the words that say how many moved.
+  account it leaves along (`others`, `moveOthers`, `setMoveOthers`), under
+  the label `moveOthersLabel`, null when the option doesn't show.
+  `onMovedOthers` is handed the words that say how many moved.
 - The sign-in itself, run in the host's terminal (`useClaudeSignIn`, also
   given `machineName`), with the sign-in page to offer opening, what to do,
   a note when earlier output was dropped, the label that leaves it, and,

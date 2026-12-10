@@ -169,7 +169,7 @@ func claudeUseArgs(words []string) (name string, all, ok bool) {
 	return rest[0], len(rest) < len(words)-1, true
 }
 
-// useClaudeAccountEverywhere switches as useClaudeAccount does, then moves the daemon's other sessions on the account this one leaves, to name as well.
+// useClaudeAccountEverywhere switches as useClaudeAccount does, then moves the daemon's other sessions on the account this one leaves to name as well.
 func useClaudeAccountEverywhere(ctx context.Context, svc claudeAccountService, name string) tea.Cmd {
 	mover, ok := svc.(claudeAccountMover)
 	if !ok {

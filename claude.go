@@ -602,7 +602,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		waits := ctx.Err() == nil && a.maxRetries == 0 && !unattendedTurn(ctx)
 		if limited, ok := errors.AsType[*claudeUsageLimitError](err); ok && waits {
 			watch := a.watchClaudeWait(requestAccount, requestModel)
-			// Claude does not retry a spent window itself, so even a short wait is waited out here, and as on a
+			// Claude does not retry once a usage limit is reached, so even a short wait is waited out here, and as on a
 			// platform model a weekly one days off is too; the turn continues on an account picked during the wait.
 			if watch.ended() || limitWaits < maxUsageLimitWaits {
 				if !watch.ended() {

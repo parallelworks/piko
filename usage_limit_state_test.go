@@ -360,7 +360,7 @@ func TestUsageLimitWaitEventPump(t *testing.T) {
 	}
 }
 
-// usageLimitedModel answers chat requests with a spent usage limit while limited is set and with "answer" after, recording each request's body.
+// usageLimitedModel answers chat requests with a reached usage limit while limited is set and with "answer" after, recording each request's body.
 func usageLimitedModel(t *testing.T) (url string, limited *atomic.Bool, requests func() []string) {
 	return failingModel(t, http.StatusTooManyRequests, codexUsageLimit.Body)
 }

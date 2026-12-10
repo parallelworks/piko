@@ -531,7 +531,7 @@ export interface paths {
          * Move a Claude Code account's sessions to another account
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
-         *     Move a Claude Code account's sessions to another account. Switches every live session running Claude Code on the account to another, as the session settings route does for one: a turn waiting at the account's usage limit continues at once, and a running one switches after it. Every session on an account shares its usage limit, so this moves them off a spent one together. The daemon enforces each session's control policy.
+         *     Move a Claude Code account's sessions to another account. Switches every live session running Claude Code on the account to another, as the session settings route does for one: a turn waiting at the account's usage limit continues at once, and a running one switches after it. The daemon enforces each session's control policy.
          */
         post: operations["move-agent-machine-claude-account-sessions"];
         delete?: never;
