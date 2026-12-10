@@ -337,6 +337,7 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		RemoteStart:             policy.remoteStart,
 		RemoteMaxPermissionMode: policy.ceiling.String(),
 		PermissionModes:         permissionModeNames(),
+		Backends:                backends.Names(),
 		MachineId:               s.machineId(),
 		StoreId:                 s.storeId(),
 		TerminalEnv:             true,

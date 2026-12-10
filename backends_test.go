@@ -22,6 +22,12 @@ func TestBackends(t *testing.T) {
 	assert.Equal(t, backendNative, backends.ForModel("").Name())
 }
 
+func TestStatusListsBackends(t *testing.T) {
+	_, srv := newTestServer(t)
+	status := getJSON[serverapi.Status](t, srv.URL+"/v1/status")
+	assert.Equal(t, []string{backendNative, backendClaudeCode}, status.Backends)
+}
+
 // Declarations whose "claude-code" or "native" string is not a backend name, keyed by file and declaration name.
 var backendLiteralAllowlist = map[string]string{
 	"slash_commands.go SlashCommands":        "the /claude-code command's name",

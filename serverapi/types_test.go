@@ -1,6 +1,7 @@
 package serverapi
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -119,6 +120,28 @@ func TestWaitsOnAnswerOnlyForQuestions(t *testing.T) {
 	} {
 		if got := WaitsOnAnswer(tt.pending); got != tt.want {
 			t.Errorf("%s: WaitsOnAnswer = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestStatusHasBackend(t *testing.T) {
+	for _, tt := range []struct {
+		status string
+		want   map[string]bool
+	}{
+		{status: `{"claudeAccounts":true,"backends":["native","claude-code"]}`, want: map[string]bool{"native": true, "claude-code": true, "codex": false}},
+		{status: `{"claudeAccounts":true,"backends":["native"]}`, want: map[string]bool{"native": true, "claude-code": false, "codex": false}},
+		{status: `{"claudeAccounts":true}`, want: map[string]bool{"native": true, "claude-code": true, "codex": false}},
+		{status: `{}`, want: map[string]bool{"native": true, "claude-code": false, "codex": false}},
+	} {
+		var status Status
+		if err := json.Unmarshal([]byte(tt.status), &status); err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range tt.want {
+			if got := status.HasBackend(name); got != want {
+				t.Errorf("%s: HasBackend(%q) = %v, want %v", tt.status, name, got, want)
+			}
 		}
 	}
 }

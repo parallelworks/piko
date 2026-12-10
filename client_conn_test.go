@@ -62,6 +62,7 @@ func TestCreateSessionAcrossDaemonUpgrade(t *testing.T) {
 	tests := []struct {
 		name          string
 		currentDaemon bool
+		backends      []string
 		backend       string
 		model         string
 		account       string
@@ -77,6 +78,11 @@ func TestCreateSessionAcrossDaemonUpgrade(t *testing.T) {
 		{name: "native backend on current daemon", currentDaemon: true, backend: "native", model: "o:p/m"},
 		{name: "default account on current daemon", currentDaemon: true, backend: "claude-code", model: "claude-code/default", account: "default"},
 		{name: "named account on current daemon", currentDaemon: true, backend: "claude-code", model: "claude-code/default", account: "work"},
+		{name: "native backend on daemon listing backends", currentDaemon: true, backends: []string{"native", "claude-code"}, backend: "native", model: "o:p/m"},
+		{name: "Claude model on daemon listing backends", currentDaemon: true, backends: []string{"native", "claude-code"}, model: "claude-code/default"},
+		{name: "named account on daemon listing backends", currentDaemon: true, backends: []string{"native", "claude-code"}, backend: "claude-code", model: "claude-code/default", account: "work"},
+		{name: "native backend on daemon listing native alone", currentDaemon: true, backends: []string{"native"}, backend: "native", model: "o:p/m"},
+		{name: "Claude model on daemon listing native alone", currentDaemon: true, backends: []string{"native"}, model: "claude-code/default", wantError: "restart the pw code daemon before starting a Claude Code session"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -85,6 +91,7 @@ func TestCreateSessionAcrossDaemonUpgrade(t *testing.T) {
 				return &struct{ Body serverapi.Status }{Body: serverapi.Status{
 					ProtocolVersion: serverapi.ProtocolVersion,
 					ClaudeAccounts:  tt.currentDaemon,
+					Backends:        tt.backends,
 				}}, nil
 			})
 			var sent *serverapi.CreateSessionRequest

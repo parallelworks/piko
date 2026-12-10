@@ -242,13 +242,13 @@ func (c *daemonConn) createSession(ctx context.Context, req serverapi.CreateSess
 			if req.ClaudeAccount != "" && req.ClaudeAccount != "default" {
 				return nil, errors.New("restart the pw code daemon before selecting a Claude account")
 			}
-			if req.Backend == backendClaudeCode || runsOnClaudeCode(req.Model) {
-				return nil, errors.New("restart the pw code daemon before starting a Claude Code session")
-			}
 			if req.Backend == backendNative {
 				req.Backend = ""
 			}
 			req.ClaudeAccount = ""
+		}
+		if (req.Backend == backendClaudeCode || runsOnClaudeCode(req.Model)) && !status.HasBackend(backendClaudeCode) {
+			return nil, errors.New("restart the pw code daemon before starting a Claude Code session")
 		}
 	}
 

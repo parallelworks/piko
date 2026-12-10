@@ -74,6 +74,9 @@ type Status struct {
 	// PermissionModes are the modes this daemon accepts; a daemon that predates
 	// the list accepts LegacyPermissionModes.
 	PermissionModes []string `json:"permissionModes,omitempty"`
+	// Backends are the backends this daemon was built with, whether or not they can run here; a daemon that predates
+	// the list has native, and claude-code when it sets ClaudeAccounts.
+	Backends []string `json:"backends,omitempty"`
 	// MachineId is this machine's stable id on the platform: a computer the
 	// daemon connects itself is listed under it.
 	MachineId string `json:"machineId,omitempty"`
@@ -113,6 +116,13 @@ type Status struct {
 	Update *PwUpdate `json:"update,omitempty"`
 	// Upgrade reports that a session's /upgrade command installs the platform's newest pw; an older daemon refuses it.
 	Upgrade bool `json:"upgrade,omitempty"`
+}
+
+func (s *Status) HasBackend(name string) bool {
+	if len(s.Backends) > 0 {
+		return slices.Contains(s.Backends, name)
+	}
+	return name == "native" || name == "claude-code" && s.ClaudeAccounts
 }
 
 // PwUpdate is a newer pw than the daemon runs, and how far the daemon got installing it.
