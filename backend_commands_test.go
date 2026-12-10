@@ -1,0 +1,145 @@
+package code
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/foundation/problem"
+	"github.com/stretchr/testify/require"
+)
+
+var everyBuiltinCommand = []string{
+	"add-dir", "agents", "allocation", "approve", "archive", "auth", "autocompact", "claude-code", "clear", "compact",
+	"cost", "diff", "effort", "fork", "goal", "help", "hooks", "loop", "mcp", "model", "permissions", "plan", "recap",
+	"remote-control", "rename", "resume", "rewind", "settings", "skills", "status", "subtask", "tasks", "upgrade",
+	"usage", "version",
+}
+
+func commandNames(commands []serverapi.SlashCommand) []string {
+	names := make([]string, len(commands))
+	for i, c := range commands {
+		names[i] = c.Name
+	}
+	return names
+}
+
+func TestSlashCommandsOnEachBackend(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	t.Setenv("PW_CLAUDE_USAGE_JSON", claudeUsageFixture)
+	subject := "user:owner@platform.test"
+	previous := currentPlatformSubject
+	currentPlatformSubject = func() string { return subject }
+	t.Cleanup(func() { currentPlatformSubject = previous })
+
+	for _, tc := range []struct {
+		model   string
+		refused []string
+		status  string
+		usage   string
+	}{
+		{model: "o:p/m", status: "\nModel:       o:p/m\nEffort:      high\nPermissions:", usage: "This model's provider doesn't report usage."},
+		{model: "claude-code/default", refused: []string{"allocation"}, status: "\nModel:       claude-code/default\nAccount:     default\nEffort:      high\nPermissions:", usage: "Claude Code account: default\n\nProvider usage"},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			subject = "user:owner@platform.test"
+			ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: tc.model, RemoteControl: new(true), PermissionMode: "accept-edits"}, false, false)
+			require.NoError(t, err)
+			skipModelMetadata(ls.agent)
+			agent := ls.agent
+			offered := slices.DeleteFunc(slices.Clone(everyBuiltinCommand), func(name string) bool { return slices.Contains(tc.refused, name) })
+			offered = append(offered, "activate", "code-review", "diagnose-run", "security-review")
+
+			require.Equal(t, offered, commandNames(agent.PaletteCommands()))
+			require.Contains(t, agent.PaletteCommands(), serverapi.SlashCommand{
+				Name:        "claude-code",
+				Description: "Manage local Claude Code accounts and subscription usage",
+				Usage:       "/claude-code [login <name>|use [--all] <name>|remove <name>]",
+			})
+			require.Equal(t, offered, commandNames(rig.runner(t, ls.id).PaletteCommands()))
+			for _, remoteUser := range []string{"", "owner"} {
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/sessions/"+ls.id+"/palette", nil)
+				if remoteUser != "" {
+					req.Header.Set("X-PW-User", remoteUser)
+				}
+				recorder := httptest.NewRecorder()
+				rig.server.handler().ServeHTTP(recorder, req)
+				require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+				var palette serverapi.Palette
+				require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &palette))
+				require.Equal(t, offered, commandNames(palette.Commands), "remote user %q", remoteUser)
+			}
+
+			help, err := agent.HandleSlashCommand(t.Context(), "help", "")
+			require.NoError(t, err)
+			var helped []string
+			for line := range strings.Lines(help) {
+				if label, ok := strings.CutPrefix(line, "  /"); ok {
+					helped = append(helped, strings.Fields(label)[0])
+				}
+			}
+			require.Equal(t, everyBuiltinCommand, helped, "/help lists every built-in on every backend")
+			require.Contains(t, help, "/claude-code [login <name>|use [--all] <name>|remove <name>]  ")
+			require.Contains(t, help, "  Manage local Claude Code accounts and subscription usage\n")
+
+			cancelled, cancel := context.WithCancel(t.Context())
+			cancel()
+			for _, name := range everyBuiltinCommand {
+				_, err := agent.HandleSlashCommand(cancelled, name, "")
+				found, isProblem := errors.AsType[*problem.Problem](err)
+				refusal := "/" + name + " is not supported in Claude subscription sessions yet"
+				if slices.Contains(tc.refused, name) {
+					require.True(t, isProblem, "/%s: %v", name, err)
+					require.Equal(t, problems.CommandUnavailable.Code, found.Code)
+					require.EqualError(t, err, refusal)
+					continue
+				}
+				if err != nil {
+					require.NotEqual(t, refusal, err.Error(), "/%s was refused", name)
+				}
+			}
+
+			require.Equal(t, []string{"loop"}, slices.DeleteFunc(agent.SlashPromptNames(), func(name string) bool { return !isReservedSlashName(name) }))
+			require.True(t, agent.HasSlashPrompt("loop"))
+			require.False(t, agent.HasSlashPrompt("allocation"))
+			directive, ok := agent.ResolvePromptCommand(t.Context(), "loop", "5m check the build")
+			require.True(t, ok)
+			require.Contains(t, directive, "5m check the build")
+			_, ok = agent.ResolvePromptCommand(t.Context(), "allocation", "")
+			require.False(t, ok)
+
+			status, err := agent.HandleSlashCommand(t.Context(), "status", "")
+			require.NoError(t, err)
+			require.Contains(t, status, tc.status)
+
+			usage, err := agent.HandleSlashCommand(t.Context(), "usage", "")
+			require.NoError(t, err)
+			require.True(t, strings.HasPrefix(usage, tc.usage), usage)
+
+			command := func(name string) *httptest.ResponseRecorder {
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/sessions/"+ls.id+"/commands", strings.NewReader(`{"name":"`+name+`","args":""}`))
+				req.Header.Set("X-PW-User", "owner")
+				req.Header.Set("Content-Type", "application/json")
+				recorder := httptest.NewRecorder()
+				rig.server.handler().ServeHTTP(recorder, req)
+				return recorder
+			}
+			hostOnly := command("claude-code")
+			require.Equal(t, http.StatusForbidden, hostOnly.Code, hostOnly.Body.String())
+			require.Contains(t, hostOnly.Body.String(), "sign in to Claude Code on the machine hosting the session")
+			subject = "user:someone-else@platform.test"
+			foreign := command("claude-code")
+			require.Equal(t, http.StatusForbidden, foreign.Code, foreign.Body.String())
+			require.Contains(t, foreign.Body.String(), problems.OwnerMismatch.Code)
+			require.Equal(t, http.StatusOK, command("version").Code, "only /claude-code asks a remote caller to own the session")
+		})
+	}
+}

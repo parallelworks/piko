@@ -1080,11 +1080,11 @@ func (ls *liveSession) runCommand(ctx context.Context, agent *Agent, name, args 
 		out, err := ls.server.updates.upgradeNow(ctx, ls.tell)
 		return out.Output, err
 	}
-	if remote && name == "claude-code" {
+	if c := SlashCommands()[name]; remote && c.remote != nil {
 		if err := ls.refuseForeignOwner(); err != nil {
 			return "", mapSessionErr(err)
 		}
-		return claudeAccountCommand(ctx, agent, args, false)
+		return c.remote(ctx, agent, args)
 	}
 	return agent.HandleSlashCommand(withSkillCommandOrigin(ctx, remote), name, args)
 }

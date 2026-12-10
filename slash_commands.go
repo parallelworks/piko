@@ -44,6 +44,8 @@ type SlashCommand struct {
 	Available func() bool
 	// Aliases are other names that run the command, reserved like the name.
 	Aliases []string
+	// remote runs the command for a remote caller in place of Handler, and only once the caller owns the session.
+	remote func(ctx context.Context, agent *Agent, args string) (string, error)
 }
 
 func (c SlashCommand) available() bool { return c.Available == nil || c.Available() }
@@ -58,16 +60,9 @@ func promptSlashCommand(name string) (SlashCommand, bool) {
 	return c, true
 }
 
-// SlashCommands returns all registered slash commands.
+// SlashCommands returns all registered slash commands, every backend's included.
 func SlashCommands() map[string]SlashCommand {
-	return map[string]SlashCommand{
-		"claude-code": {
-			Name:        "claude-code",
-			Description: "Manage local Claude Code accounts and subscription usage",
-			Usage:       "/claude-code [login <name>|use [--all] <name>|remove <name>]",
-			Handler:     handleClaudeCode,
-			Available:   func() bool { return !claudeCodeLocallyDisabled() },
-		},
+	commands := map[string]SlashCommand{
 		"loop": {
 			Name:        "loop",
 			Description: "Repeat a prompt on a fixed interval, or let the model pace itself",
@@ -276,6 +271,12 @@ func SlashCommands() map[string]SlashCommand {
 			Aliases:     []string{"rc"},
 		},
 	}
+	for _, b := range registeredCommandBackends() {
+		for _, c := range b.slashCommands() {
+			commands[c.Name] = c
+		}
+	}
+	return commands
 }
 
 // builtinIndex is built lazily because SlashCommands' handlers reach back to it.
@@ -652,8 +653,8 @@ func handleStatus(ctx context.Context, agent *Agent, _ string) (string, error) {
 	fmt.Fprintf(&b, "Remote:      %s\n", onOff(agent.RemoteControl()))
 
 	fmt.Fprintf(&b, "\nModel:       %s\n", agent.Model())
-	if runsOnClaudeCode(agent.Model()) {
-		fmt.Fprintf(&b, "Account:     %s\n", agent.ClaudeAccount())
+	for _, line := range commandBackendFor(agent.Model()).statusLines(agent) {
+		fmt.Fprintln(&b, line)
 	}
 	if effort := agent.Effort(); effort != "" {
 		switch effective, active := agent.EffectiveEffort(); {
@@ -866,12 +867,10 @@ func handleUsage(ctx context.Context, agent *Agent, args string) (string, error)
 	if args != "" && args != "refresh" {
 		return "Usage: /usage [refresh]", nil
 	}
-	if runsOnClaudeCode(agent.Model()) {
-		if err := requireClaudeCode(ctx, agent.currentClient()); err != nil {
-			return "", err
-		}
-		return handleClaudeUsage(ctx, agent, args == "refresh")
-	}
+	return commandBackendFor(agent.Model()).usage(ctx, agent, args == "refresh")
+}
+
+func (nativeBackend) usage(ctx context.Context, agent *Agent, _ bool) (string, error) {
 	target, ok := agent.providerUsageTarget(ctx)
 	if !ok {
 		return "This model's provider doesn't report usage.", nil

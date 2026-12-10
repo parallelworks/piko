@@ -78,14 +78,6 @@ func claudeUnsupported(feature string) error {
 	return invalid(problems.CommandUnavailable, "%s is not supported in Claude subscription sessions yet", feature)
 }
 
-func claudeCommandSupported(name string) bool {
-	switch name {
-	case "claude-code", "help", "status", "recap", "diff", "version", "upgrade", "settings", "agents", "hooks", "mcp", "tasks", "skills", "cost", "usage", "context", "model", "effort", "permissions", "add-dir", "plan", "approve", "clear", "compact", "autocompact", "goal", "loop", "resume", "archive", "rename", "rewind", "fork", "subtask", "rc", "remote-control", "auth", "quit", "exit":
-		return true
-	}
-	return false
-}
-
 func (e turnEmitter) chunk(s string) {
 	if e.onChunk != nil {
 		e.onChunk(s)

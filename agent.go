@@ -7070,7 +7070,7 @@ func (a *Agent) ResolveScheduledPrompt(ctx context.Context, name, args, original
 // ok is false for every other name, so the caller falls through to skills and
 // custom commands.
 func (a *Agent) ResolvePromptCommand(ctx context.Context, name, args string) (string, bool) {
-	if runsOnClaudeCode(a.Model()) && !claudeCommandSupported(name) {
+	if !backendRunsCommand(a.Model(), name) {
 		return "", false
 	}
 	c, ok := promptSlashCommand(name)
@@ -7154,7 +7154,7 @@ func slashPromptNames(skills map[string]Skill, commands map[string]CustomCommand
 		}
 	}
 	for name, c := range SlashCommands() {
-		if c.Prompt && c.available() && (!runsOnClaudeCode(model) || claudeCommandSupported(name)) {
+		if c.Prompt && c.available() && backendRunsCommand(model, name) {
 			set[name] = struct{}{}
 		}
 	}
@@ -7186,7 +7186,7 @@ func (a *Agent) slashInvocationResolves(text string) bool {
 // to the cancellable turn goroutine.
 func (a *Agent) HasSlashPrompt(name string) bool {
 	if _, ok := promptSlashCommand(name); ok {
-		return !runsOnClaudeCode(a.Model()) || claudeCommandSupported(name)
+		return backendRunsCommand(a.Model(), name)
 	}
 	if isReservedSlashName(name) {
 		return false
@@ -7283,19 +7283,17 @@ func (a *Agent) PaletteCommands() []serverapi.SlashCommand {
 }
 
 func paletteCommands(skills map[string]Skill, commands map[string]CustomCommand, model string) []serverapi.SlashCommand {
-	infos := slashCommandInfos(commands, skills)
-	if runsOnClaudeCode(model) {
-		infos = slices.DeleteFunc(infos, func(c serverapi.SlashCommand) bool {
-			return isReservedSlashName(c.Name) && !claudeCommandSupported(c.Name)
-		})
-	}
-	return infos
+	return slices.DeleteFunc(slashCommandInfos(commands, skills), func(c serverapi.SlashCommand) bool {
+		return isReservedSlashName(c.Name) && !backendRunsCommand(model, c.Name)
+	})
 }
 
 // HandleSlashCommand executes a slash command and returns the output.
 func (a *Agent) HandleSlashCommand(ctx context.Context, name, args string) (string, error) {
-	if runsOnClaudeCode(a.Model()) && isReservedSlashName(name) && !claudeCommandSupported(name) {
-		return "", claudeUnsupported("/" + name)
+	if isReservedSlashName(name) {
+		if err := commandBackendFor(a.Model()).refuseCommand(name); err != nil {
+			return "", err
+		}
 	}
 	// A Prompt built-in's output is a directive for the model, so dispatching it
 	// here would print the instructions at the user instead of running them.

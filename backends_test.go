@@ -30,14 +30,22 @@ func TestStatusListsBackends(t *testing.T) {
 
 // Declarations whose "claude-code" or "native" string is not a backend name, keyed by file and declaration name.
 var backendLiteralAllowlist = map[string]string{
-	"slash_commands.go SlashCommands":        "the /claude-code command's name",
-	"server_http_controls.go runCommand":     "the /claude-code command's name",
 	"workspace_access.go userSettingsExempt": "the directory Claude Code accounts keep their data in",
 	"backends.go backendNative":              "the native backend's name",
 }
 
+// The Claude Code backend's own functions, which host code reaches through a backend instead.
+var claudeCodeOnly = map[string]string{
+	"claudeCompletion":       "ask the model's backend instead (helperBackendFor)",
+	"claudeCommandSupported": "ask the model's backend instead (commandBackendFor, backendRunsCommand)",
+	"handleClaudeUsage":      "ask the model's backend instead (commandBackendFor)",
+	"claudeCodeCommands":     "filter through every backend instead (backendPalette)",
+	"handleClaudeCode":       "run the command from SlashCommands instead",
+	"claudeAccountCommand":   "run the command from SlashCommands instead",
+}
+
 // Code outside the Claude Code backend's own files asks the backend registry which backend a model or name belongs to,
-// and asks a model's backend to answer a helper request.
+// and asks a model's backend to answer a helper request and which slash commands it runs.
 func TestHostCodeAsksBackendRegistry(t *testing.T) {
 	paths, err := filepath.Glob("*.go")
 	require.NoError(t, err)
@@ -58,8 +66,8 @@ func TestHostCodeAsksBackendRegistry(t *testing.T) {
 			ast.Inspect(decl, func(n ast.Node) bool {
 				switch n := n.(type) {
 				case *ast.Ident:
-					if n.Name == "claudeCompletion" {
-						t.Errorf("%s: uses claudeCompletion; ask the model's backend instead (helperBackendFor)", fset.Position(n.Pos()))
+					if instead, ok := claudeCodeOnly[n.Name]; ok {
+						t.Errorf("%s: uses %s; %s", fset.Position(n.Pos()), n.Name, instead)
 					}
 				case *ast.SelectorExpr:
 					if pkg, ok := n.X.(*ast.Ident); ok && pkg.Name == "serverapi" && n.Sel.Name == "IsClaudeModel" {

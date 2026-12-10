@@ -227,14 +227,8 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 			return nil, err
 		}
 		agent := ls.agent
-		policy := claudePolicy(agent.currentClient())
-		// Ingress drops /claude-code from a remote palette by the organization's
-		// policy itself, which spares this read a round trip to the platform.
-		if input.RemoteUser != "" {
-			policy = managedClaudePolicy
-		}
 		return &paletteOutput{Body: serverapi.Palette{
-			Commands:    claudeCodeCommands(ctx, policy, agent.PaletteCommands()),
+			Commands:    backendPalette(ctx, agent.currentClient(), input.RemoteUser != "", agent.PaletteCommands()),
 			MCPPrompts:  agent.MCPPromptCommands(),
 			Prompts:     agent.SlashPromptNames(),
 			ToolHeaders: agent.tools.ToolHeaders(),
