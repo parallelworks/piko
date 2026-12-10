@@ -42,10 +42,19 @@ var claudeCodeOnly = map[string]string{
 	"claudeCodeCommands":     "filter through every backend instead (backendPalette)",
 	"handleClaudeCode":       "run the command from SlashCommands instead",
 	"claudeAccountCommand":   "run the command from SlashCommands instead",
+
+	"registerClaudeModelRoutes":         "let every backend register its routes instead (routeBackend)",
+	"registerClaudeAccountRoutes":       "let every backend register its routes instead (routeBackend)",
+	"registerClaudeLoginRoutes":         "let every backend register its routes instead (routeBackend)",
+	"handleClaudeAccountHold":           "let every backend register its routes instead (routeBackend)",
+	"claudeCodeLocallyDisabled":         "let every backend report its status fields instead (routeBackend)",
+	"claudecode.Installed":              "let every backend report its status fields instead (routeBackend)",
+	"claudecode.LoginTerminalSupported": "let every backend report its status fields instead (routeBackend)",
 }
 
 // Code outside the Claude Code backend's own files asks the backend registry which backend a model or name belongs to,
-// and asks a model's backend to answer a helper request and which slash commands it runs.
+// asks a model's backend to answer a helper request and which slash commands it runs, and lets every backend
+// register its own daemon routes and status fields.
 func TestHostCodeAsksBackendRegistry(t *testing.T) {
 	paths, err := filepath.Glob("*.go")
 	require.NoError(t, err)
@@ -70,8 +79,15 @@ func TestHostCodeAsksBackendRegistry(t *testing.T) {
 						t.Errorf("%s: uses %s; %s", fset.Position(n.Pos()), n.Name, instead)
 					}
 				case *ast.SelectorExpr:
-					if pkg, ok := n.X.(*ast.Ident); ok && pkg.Name == "serverapi" && n.Sel.Name == "IsClaudeModel" {
+					pkg, ok := n.X.(*ast.Ident)
+					if !ok {
+						return true
+					}
+					if pkg.Name == "serverapi" && n.Sel.Name == "IsClaudeModel" {
 						t.Errorf("%s: calls serverapi.IsClaudeModel; ask the backend registry instead (runsOnClaudeCode, backends.ForModel)", fset.Position(n.Pos()))
+					}
+					if instead, ok := claudeCodeOnly[pkg.Name+"."+n.Sel.Name]; ok {
+						t.Errorf("%s: uses %s.%s; %s", fset.Position(n.Pos()), pkg.Name, n.Sel.Name, instead)
 					}
 				case *ast.BasicLit:
 					value, err := strconv.Unquote(n.Value)

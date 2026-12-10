@@ -271,7 +271,7 @@ func SlashCommands() map[string]SlashCommand {
 			Aliases:     []string{"rc"},
 		},
 	}
-	for _, b := range registeredCommandBackends() {
+	for _, b := range registeredBackends[commandBackend]() {
 		for _, c := range b.slashCommands() {
 			commands[c.Name] = c
 		}

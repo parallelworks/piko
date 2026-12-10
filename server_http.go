@@ -28,7 +28,6 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/core/cmd/cli/build"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/backend"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
@@ -272,14 +271,14 @@ func (s *appServer) handler() http.Handler {
 	s.registerRoutes(api)
 	s.registerStateRoutes(api)
 	s.registerModelRoutes(api)
-	s.registerClaudeAccountRoutes(api)
-	s.registerClaudeLoginRoutes(api)
+	for _, b := range registeredBackends[routeBackend]() {
+		b.registerRoutes(s, api, router)
+	}
 	s.registerControlRoutes(api)
 	router.Get("/v1/sessions/{id}/events", s.handleEventsWS)
 	router.Get("/v1/events", s.handleListEventsWS)
 	router.Post("/v1/sessions/{id}/handoff", s.handleHandoffRecord)
 	router.Post("/v1/sessions/{id}/adopt", s.handleHandoffAdopt)
-	router.Post("/v1/claude-code/accounts/{name}/hold", s.handleClaudeAccountHold)
 	return router
 }
 
@@ -317,15 +316,10 @@ func (s *appServer) daemonStatus() serverapi.Status {
 	policy := loadRemotePolicy()
 	busy, lastActivity := s.activity(time.Now())
 	home, _ := os.UserHomeDir()
-	return serverapi.Status{
+	status := serverapi.Status{
 		Busy:                    busy,
 		LastActivityAt:          lastActivity,
-		ClaudeAccounts:          true,
-		ClaudeLogin:             claudecode.LoginTerminalSupported(),
-		ClaudeAccountRemove:     true,
 		InferenceServers:        true,
-		ClaudeInstalled:         claudecode.Installed(),
-		ClaudeCodeAllowed:       !claudeCodeLocallyDisabled(),
 		ProtocolVersion:         serverapi.ProtocolVersion,
 		Version:                 s.version,
 		BuildVersion:            build.BuildVersion,
@@ -354,6 +348,10 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		Update:                  s.updates.current(),
 		Upgrade:                 true,
 	}
+	for _, b := range registeredBackends[routeBackend]() {
+		b.reportStatus(&status)
+	}
+	return status
 }
 
 func (s *appServer) registerRoutes(api huma.API) {

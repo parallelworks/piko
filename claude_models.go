@@ -159,14 +159,7 @@ func (r *ClientRunner) LocalModels(ctx context.Context, refresh bool) ([]paralle
 	return models, err
 }
 
-func (s *appServer) registerModelRoutes(api huma.API) {
-	s.registerInferenceRoutes(api)
-	type input struct {
-		Id         string `path:"id"`
-		Refresh    bool   `query:"refresh"`
-		RemoteUser string `header:"X-PW-User"`
-		Account    string `query:"account"`
-	}
+func (s *appServer) registerClaudeModelRoutes(api huma.API) {
 	type output struct {
 		Body []parallelworks.ModelEntry
 	}
@@ -197,7 +190,19 @@ func (s *appServer) registerModelRoutes(api huma.API) {
 		}
 		return &output{Body: models}, nil
 	})
+}
 
+func (s *appServer) registerModelRoutes(api huma.API) {
+	s.registerInferenceRoutes(api)
+	type input struct {
+		Id         string `path:"id"`
+		Refresh    bool   `query:"refresh"`
+		RemoteUser string `header:"X-PW-User"`
+		Account    string `query:"account"`
+	}
+	type output struct {
+		Body []parallelworks.ModelEntry
+	}
 	huma.Get(api, "/v1/sessions/{id}/models", func(ctx context.Context, input *input) (*output, error) {
 		ls, err := s.steeredSession(input.Id, input.RemoteUser != "")
 		if err != nil {

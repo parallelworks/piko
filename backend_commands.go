@@ -32,24 +32,12 @@ func commandBackendFor(model string) commandBackend {
 	return nativeBackend{}
 }
 
-func registeredCommandBackends() []commandBackend {
-	var all []commandBackend
-	for _, name := range backends.Names() {
-		if b, ok := backends.ForName(name); ok {
-			if c, ok := b.(commandBackend); ok {
-				all = append(all, c)
-			}
-		}
-	}
-	return all
-}
-
 func backendRunsCommand(model, name string) bool {
 	return commandBackendFor(model).refuseCommand(name) == nil
 }
 
 func backendPalette(ctx context.Context, client *parallelworks.Client, remote bool, commands []serverapi.SlashCommand) []serverapi.SlashCommand {
-	for _, b := range registeredCommandBackends() {
+	for _, b := range registeredBackends[commandBackend]() {
 		commands = b.filterPalette(ctx, client, remote, commands)
 	}
 	return commands
