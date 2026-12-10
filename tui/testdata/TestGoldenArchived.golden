@@ -20,5 +20,5 @@ pw code
 ────────────────────────────────────────────────────────────────────────────────
 > Send a message to restore this session                                        
 ────────────────────────────────────────────────────────────────────────────────
-  ⏹ archived (sending a message restores it)                    ? for shortcuts
+  ⏹ archived (send a message to restore it)                     ? for shortcuts
   me:test/model

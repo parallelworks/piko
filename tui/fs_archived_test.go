@@ -57,7 +57,7 @@ func TestFSSendingRestoresAnArchivedSession(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits"}
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
 	m, _ = updated(m, SessionArchivedMsg{At: archivedAt(), Remote: true})
-	if !strings.Contains(footerText(m), "⏹ archived (sending a message restores it)") {
+	if !strings.Contains(footerText(m), "⏹ archived (send a message to restore it)") {
 		t.Fatalf("footer does not say the session is archived:\n%s", footerText(m))
 	}
 
