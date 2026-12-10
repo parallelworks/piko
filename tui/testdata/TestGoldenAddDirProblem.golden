@@ -1,1 +1,24 @@
-Earlier versions of this file are not published.
+pw code                                                                         
+                                                                                
+> add error handling to the config loader                                       
+                                                                                
+● I'll guard the parse and return the error.                                    
+                                                                                
+● Update(config.go)                                                             
+  ⎿ Added 4 lines, removed 1 line                                               
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  Add directory to workspace
+
+  pw code will be able to read, search and edit files in this directory
+  without asking.
+
+  Enter the path to the directory:
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ /ws/core/go.mod                                                          │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+  /ws/core/go.mod is not a directory. Did you want its parent, /ws/core,
+  instead?                                                              
+  ↑/↓ select · tab complete · enter add · esc cancel
+  me:test/model
