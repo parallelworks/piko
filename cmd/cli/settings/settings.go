@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/internal/jsonkeep"
 	"github.com/parallelworks/core/internal/fsutil"
 	"github.com/parallelworks/core/internal/paths"
 )
@@ -735,16 +736,6 @@ func decodeSettingsStrict(data []byte) (CodeSettings, error) {
 	return decoded.Settings, err
 }
 
-func modeledKeys(t reflect.Type) []string {
-	keys := make([]string, 0, t.NumField())
-	for f := range t.Fields() {
-		if name, _, _ := strings.Cut(f.Tag.Get("json"), ","); name != "" && name != "-" {
-			keys = append(keys, name)
-		}
-	}
-	return keys
-}
-
 // codeMu serializes read-modify-write cycles on the code settings file so two
 // concurrent saves cannot drop each other's field.
 var codeMu sync.Mutex
@@ -778,7 +769,7 @@ func updateCodeIf(mutate func(*CodeSettings) bool) error {
 	return saveCode(path, data, c)
 }
 
-// saveCode overlays only modeled keys on data, code.json's current content, so any unknown keys in the file survive.
+// saveCode overlays only modeled keys on data, code.json's current content, so any unknown keys in the file survive, nested ones included.
 func saveCode(path string, data []byte, c CodeSettings) error {
 	raw := map[string]json.RawMessage{}
 	_ = json.Unmarshal(data, &raw)
@@ -790,32 +781,24 @@ func saveCode(path string, data []byte, c CodeSettings) error {
 		return err
 	}
 
-	modeled, err := json.Marshal(c)
+	// mcpServers is edited per-file with byte-level preservation, under whatever
+	// spelling normalizeMCPServers left; round-tripping it through the struct
+	// here would drop unknown keys and reformat timeouts.
+	servers := map[string]json.RawMessage{}
+	for _, key := range mcpServersSpellings(raw) {
+		servers[key] = raw[key]
+	}
+	c.MCPServers = nil
+	merged, err := jsonkeep.Overlay(raw, c)
 	if err != nil {
 		return err
 	}
-	var modeledMap map[string]json.RawMessage
-	if err := json.Unmarshal(modeled, &modeledMap); err != nil {
+	maps.Copy(merged, servers)
+	if err := sortPermissions(merged); err != nil {
 		return err
 	}
-	// mcpServers is edited per-file with byte-level preservation; round-tripping
-	// it through the struct here would drop unknown keys and reformat timeouts.
-	delete(modeledMap, "mcpServers")
-	// A deny or defaultMode block copied from another tool must survive a save that only touched allow.
-	mergePermissions(raw, modeledMap)
-	// Drop modeled keys that are now empty (omitempty dropped them from the
-	// overlay) so a cleared field — e.g. the last allow rule — doesn't linger.
-	for _, key := range modeledKeys(reflect.TypeFor[CodeSettings]()) {
-		if key == "mcpServers" {
-			continue
-		}
-		if _, ok := modeledMap[key]; !ok {
-			delete(raw, key)
-		}
-	}
-	maps.Copy(raw, modeledMap)
 
-	out, err := json.MarshalIndent(raw, "", "  ")
+	out, err := json.MarshalIndent(merged, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -826,24 +809,23 @@ func saveCode(path string, data []byte, c CodeSettings) error {
 	return writeCode(path, out)
 }
 
-func mergePermissions(raw, modeled map[string]json.RawMessage) {
-	var have, want map[string]json.RawMessage
-	_ = json.Unmarshal(raw["permissions"], &have)
-	_ = json.Unmarshal(modeled["permissions"], &want)
-	if have == nil {
-		have = map[string]json.RawMessage{}
+// sortPermissions writes the permissions block as it always has been: its members sorted, and none at all once it is empty.
+func sortPermissions(settings map[string]json.RawMessage) error {
+	block, ok := settings["permissions"]
+	if !ok {
+		return nil
 	}
-	for _, f := range modeledKeys(reflect.TypeFor[PermissionSettings]()) {
-		delete(have, f)
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(block, &members); err != nil {
+		return err
 	}
-	maps.Copy(have, want)
-	if len(have) == 0 {
-		delete(modeled, "permissions")
-		return
+	if len(members) == 0 {
+		delete(settings, "permissions")
+		return nil
 	}
-	if merged, err := json.Marshal(have); err == nil {
-		modeled["permissions"] = merged
-	}
+	sorted, err := json.Marshal(members)
+	settings["permissions"] = sorted
+	return err
 }
 
 // privateFileMode is the mode to write a private settings file with: an

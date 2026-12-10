@@ -258,7 +258,8 @@ func forkSavedSessionAsOf(id, prompt string, asOf time.Time) (*Session, error) {
 	// origin refused on the parent could drive the fork instead. RemoteControl
 	// does too, so the fork is as reachable as its parent: one made from the
 	// web stays open to the web, and no more. So does the worktree, or the copy
-	// would work in the checkout its parent left.
+	// would work in the checkout its parent left. Fields this binary doesn't know
+	// stay with the original: it can't tell which of them a copy should share.
 	fork := &Session{
 		UsageVersion: 1,
 		Id:           NewSessionId(), Name: name, AutoName: autoName, Model: session.Model, Workspace: session.Workspace,

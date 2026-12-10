@@ -13,6 +13,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/internal/jsonkeep"
 	"github.com/parallelworks/core/internal/fsutil"
 	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -89,6 +91,24 @@ type Session struct {
 	// while it is active or paused; an achieved or cleared one is history.
 	Goal  *SessionGoal  `json:"goal,omitempty"`
 	Crons []SessionCron `json:"crons,omitempty"`
+	// unknown is what the header holds that this binary has no field for, such as another backend's; every save keeps it.
+	unknown map[string]json.RawMessage
+}
+
+// sessionFields is Session without its JSON methods.
+type sessionFields Session
+
+func (s *Session) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, (*sessionFields)(s)); err != nil {
+		return err
+	}
+	unknown, err := jsonkeep.Unknown(data, reflect.TypeFor[sessionFields]())
+	s.unknown = unknown
+	return err
+}
+
+func (s Session) MarshalJSON() ([]byte, error) {
+	return jsonkeep.Marshal(sessionFields(s), s.unknown)
 }
 
 // SessionGoal preserves a goal's condition, state and permission origin across runs.
