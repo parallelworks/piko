@@ -5,7 +5,9 @@ package code
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"maps"
 	"net"
 	"net/http"
@@ -16,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,6 +29,7 @@ import (
 	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/core/internal/testwait"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
@@ -35,21 +39,6 @@ func setHandoffTimings(t *testing.T) {
 	check, release, drain := handoffCheckInterval, handoffReleaseInterval, handoffDrainWait
 	handoffCheckInterval, handoffReleaseInterval, handoffDrainWait = 20*time.Millisecond, 10*time.Millisecond, 5*time.Second
 	t.Cleanup(func() { handoffCheckInterval, handoffReleaseInterval, handoffDrainWait = check, release, drain })
-}
-
-func hostedSession(t *testing.T, s *appServer) *liveSession {
-	t.Helper()
-	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ls
-}
-
-func setTurnActive(ls *liveSession, active bool) {
-	ls.mu.Lock()
-	ls.turnActive = active
-	ls.mu.Unlock()
 }
 
 // serveUnix serves handler on a unix socket at path for the test's life.
@@ -731,9 +720,9 @@ func TestStartingASuccessorLeavesTheListenerNonblocking(t *testing.T) {
 	require.NotZero(t, flags&unix.O_NONBLOCK, "the daemon's listener went blocking")
 }
 
-// serveUpdatableDaemon serves a daemon in-process from a copy of this test
-// binary, which updateDaemonBinary replaces to start its successor.
-func serveUpdatableDaemon(t *testing.T) (*appServer, string, <-chan error) {
+// serveUpdatableDaemon serves a daemon in-process on ctx from a copy of this
+// test binary, which updateDaemonBinary replaces to start its successor.
+func serveUpdatableDaemon(t *testing.T, ctx context.Context) (*appServer, string, <-chan error) {
 	t.Helper()
 	setHandoffTimings(t)
 	socket, err := DaemonSocketPath()
@@ -762,7 +751,7 @@ func serveUpdatableDaemon(t *testing.T) (*appServer, string, <-chan error) {
 			}
 		}
 	})
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancel(ctx)
 	t.Cleanup(cancel)
 	served := make(chan error, 1)
 	go func() { served <- s.serve(ctx) }()
@@ -780,11 +769,7 @@ func updateDaemonBinary(t *testing.T, s *appServer) int {
 // waits until its successor answers.
 func updateBinaryUnder(t *testing.T, exe string, pid int) int {
 	t.Helper()
-	updated := exe + ".new"
-	copyTestBinary(t, updated)
-	if err := os.Rename(updated, exe); err != nil {
-		t.Fatal(err)
-	}
+	replaceBinary(t, exe)
 	var successor int
 	testwait.Within(t, 30*time.Second, "the updated daemon answers", func() bool {
 		status, err := DaemonStatus(t.Context())
@@ -794,6 +779,16 @@ func updateBinaryUnder(t *testing.T, exe string, pid int) int {
 		return err == nil && status.Pid != pid
 	})
 	return successor
+}
+
+// replaceBinary updates pw at exe, as an install does: a new file renamed over it.
+func replaceBinary(t *testing.T, exe string) {
+	t.Helper()
+	updated := exe + ".new"
+	copyTestBinary(t, updated)
+	if err := os.Rename(updated, exe); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func awaitServed(t *testing.T, served <-chan error, what string) {
@@ -814,7 +809,7 @@ func awaitServed(t *testing.T, served <-chan error, what string) {
 func TestUpdatedDaemonTakesOverWithoutWaitingForTurns(t *testing.T) {
 	setTestHome(t)
 	setShortStateDir(t)
-	s, _, served := serveUpdatableDaemon(t)
+	s, _, served := serveUpdatableDaemon(t, t.Context())
 	ls := hostedSession(t, s)
 	setTurnActive(ls, true)
 
@@ -845,7 +840,7 @@ func TestUpdatedDaemonKeepsItsMachineAcrossARename(t *testing.T) {
 	setShortStateDir(t)
 	setMachine(t, "MacBook-Pro-2.local", "MacBook-Pro-2.local")
 	t.Setenv(handoffTestHostnameEnv, "unknown0123456789ab.lan.example")
-	s, _, served := serveUpdatableDaemon(t)
+	s, _, served := serveUpdatableDaemon(t, t.Context())
 	ls := hostedSession(t, s)
 	setTurnActive(ls, true)
 
@@ -873,7 +868,7 @@ func TestUpdatedDaemonServesTheSocketItTookOver(t *testing.T) {
 	setShortStateDir(t)
 	setMachine(t, "MacBook-Pro-2.local", "MacBook-Pro-2.local")
 	t.Setenv(handoffTestHostKeyEnv, "mac-0123456789ab")
-	s, socket, served := serveUpdatableDaemon(t)
+	s, socket, served := serveUpdatableDaemon(t, t.Context())
 	own, err := daemonSocketPathFor("mac-0123456789ab")
 	require.NoError(t, err)
 	serves := func(pid int, what string) {
@@ -895,6 +890,199 @@ func TestUpdatedDaemonServesTheSocketItTookOver(t *testing.T) {
 	}
 
 	serves(updateBinaryUnder(t, s.execPath, successor), "the daemon updated again")
+}
+
+// daemonLogs keeps the warnings a daemon logs through its context.
+type daemonLogs struct {
+	mu       sync.Mutex
+	warnings []handoffWarning
+}
+
+type handoffWarning struct {
+	Level    string `json:"level"`
+	Backend  string `json:"backend"`
+	Sessions int    `json:"sessions"`
+}
+
+func (l *daemonLogs) Write(p []byte) (int, error) {
+	var entry handoffWarning
+	if err := json.Unmarshal(p, &entry); err == nil && entry.Level == "warn" {
+		l.mu.Lock()
+		l.warnings = append(l.warnings, entry)
+		l.mu.Unlock()
+	}
+	return len(p), nil
+}
+
+func (l *daemonLogs) logged() []handoffWarning {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.warnings)
+}
+
+// countProbes counts the times a daemon asks the updated binary which backends it has.
+func countProbes(t *testing.T) func() int {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "probes")
+	t.Setenv(handoffTestProbesEnv, path)
+	return func() int {
+		data, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0
+		}
+		require.NoError(t, err)
+		return strings.Count(string(data), "\n")
+	}
+}
+
+// awaitRefusal waits until s refuses the build now at its path, and checks it
+// still serves on its own and has said why once.
+func awaitRefusal(t *testing.T, s *appServer, logs *daemonLogs, want handoffWarning) {
+	t.Helper()
+	testwait.Within(t, 30*time.Second, "the daemon to refuse the update", s.refusedBinary)
+	testwait.Never(t, 10*handoffCheckInterval, "the daemon to say so again or hand over", func() bool {
+		return len(logs.logged()) > 1 || s.handoff.Load() != nil
+	})
+	status, err := DaemonStatus(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, os.Getpid(), status.Pid, "another daemon serves the socket")
+	require.Equal(t, serverapi.HealthExecutableReplaced, status.Health, "clients would not move the daemon to the update once it is idle")
+	want.Level = "warn"
+	require.Equal(t, []handoffWarning{want}, logs.logged())
+}
+
+// pw is updated under a daemon to a build without Claude Code while one of
+// its sessions runs a Claude model. The daemon asks that build once, stays on
+// its own and says why once, and hands over when pw is updated again to a
+// build with it.
+func TestUpdatedDaemonWaitsForABuildWithTheBackendItsSessionsUse(t *testing.T) {
+	setTestHome(t)
+	setShortStateDir(t)
+	logs := &daemonLogs{}
+	s, _, served := serveUpdatableDaemon(t, zerolog.New(logs).WithContext(t.Context()))
+	hostedSession(t, s).agent.SetModel(serverapi.ClaudeModelPrefix + "sonnet")
+	probes := countProbes(t)
+
+	t.Setenv(handoffTestBackendsEnv, backendNative)
+	replaceBinary(t, s.execPath)
+	awaitRefusal(t, s, logs, handoffWarning{Backend: backendClaudeCode, Sessions: 1})
+	require.Equal(t, 1, probes(), "the refused build was asked again")
+
+	t.Setenv(handoffTestBackendsEnv, "")
+	updateDaemonBinary(t, s)
+	require.Equal(t, 2, probes(), "the next build was not asked once")
+	awaitServed(t, served, "the old daemon did not exit once its session moved")
+}
+
+// A Claude Code sign-in in progress holds the handoff, and the daemon doesn't
+// run the updated binary until it ends. Then it asks that binary once: a build
+// without Claude Code is refused while a session still runs a Claude model,
+// and takes over when nothing needs Claude Code any more.
+func TestUpdatedDaemonWaitsOutAClaudeSignInBeforeAskingTheUpdate(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		model   string
+		refused bool
+	}{
+		{name: "a Claude session", model: serverapi.ClaudeModelPrefix + "sonnet", refused: true},
+		{name: "no session"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			setTestHome(t)
+			setShortStateDir(t)
+			logs := &daemonLogs{}
+			s, _, served := serveUpdatableDaemon(t, zerolog.New(logs).WithContext(t.Context()))
+			if tt.model != "" {
+				hostedSession(t, s).agent.SetModel(tt.model)
+			}
+			finish := signInToClaude(t, s)
+			probes := countProbes(t)
+
+			t.Setenv(handoffTestBackendsEnv, backendNative)
+			replaceBinary(t, s.execPath)
+			testwait.Never(t, 50*handoffCheckInterval, "the daemon to run the update, or act on it, during the sign-in", func() bool {
+				return probes() > 0 || s.refusedBinary() || s.handoff.Load() != nil
+			})
+
+			finish()
+			if tt.refused {
+				awaitRefusal(t, s, logs, handoffWarning{Backend: backendClaudeCode, Sessions: 1})
+				require.Equal(t, 1, probes(), "the refused build was not asked once")
+				return
+			}
+			awaitServed(t, served, "the old daemon did not hand over once the sign-in ended")
+			require.Zero(t, probes(), "a daemon that needed no backend asked the update")
+			require.Empty(t, logs.logged())
+		})
+	}
+}
+
+// A daemon hands over at once to a build with every backend its sessions use,
+// and to an older pw that can't say which backends it has, which is taken to
+// have both.
+func TestUpdatedDaemonTakesOverWithTheBackendsInUse(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		model       string
+		replacement string
+		backends    []string
+	}{
+		{name: "a Claude session, a build with both backends", model: serverapi.ClaudeModelPrefix + "sonnet", backends: []string{backendNative, backendClaudeCode}},
+		{name: "a native session, a build with the native backend alone", model: "o:p/m", replacement: backendNative, backends: []string{backendNative}},
+		{name: "a Claude session, an older pw", model: serverapi.ClaudeModelPrefix + "sonnet", replacement: handoffTestOlderPw, backends: []string{backendNative, backendClaudeCode}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			setTestHome(t)
+			setShortStateDir(t)
+			s, _, served := serveUpdatableDaemon(t, t.Context())
+			hostedSession(t, s).agent.SetModel(tt.model)
+
+			t.Setenv(handoffTestBackendsEnv, tt.replacement)
+			successor := updateDaemonBinary(t, s)
+			awaitServed(t, served, "the old daemon did not exit once its session moved")
+			status, err := DaemonStatus(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, successor, status.Pid)
+			require.Equal(t, tt.backends, status.Backends)
+		})
+	}
+}
+
+// An updated pw that answers without a list is an older one, with both
+// backends; one that doesn't answer in time, or can't run, is not handed over to.
+func TestReplacementBackends(t *testing.T) {
+	timeout := handoffReadyTimeout
+	handoffReadyTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { handoffReadyTimeout = timeout })
+	dir := t.TempDir()
+	both := []string{backendNative, backendClaudeCode}
+	for _, tt := range []struct {
+		name    string
+		script  string
+		want    []string
+		wantErr bool
+	}{
+		{name: "a list", script: `echo '["native"]'`, want: []string{backendNative}},
+		{name: "an older pw printing the group's help", script: `echo 'Manage the pw code app-server daemon'`, want: both},
+		{name: "an older pw refusing the command", script: `echo 'Error: unknown command "backends" for "pw code daemon"' >&2; exit 1`, want: both},
+		{name: "a pw that doesn't answer", script: `sleep 30`, wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			exe := filepath.Join(dir, strings.ReplaceAll(tt.name, " ", "-"))
+			require.NoError(t, os.WriteFile(exe, []byte("#!/bin/sh\n"+tt.script+"\n"), 0o700))
+			status, err := replacementBackends(t.Context(), exe)
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			for _, name := range both {
+				require.Equal(t, slices.Contains(tt.want, name), status.HasBackend(name), name)
+			}
+		})
+	}
+	_, err := replacementBackends(t.Context(), filepath.Join(dir, "missing"))
+	require.Error(t, err)
 }
 
 // A build that knows nothing of aliases compares the whole value to its

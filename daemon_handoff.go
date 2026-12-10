@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -26,6 +28,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/httpheaders"
+	"github.com/parallelworks/core/internal/logger"
 	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/foundation/problem"
 )
@@ -763,6 +766,10 @@ func (s *appServer) watchForUpdate(ctx context.Context, server *http.Server, mai
 		if s.handoff.Load() != nil || !s.executableReplaced() || s.refusedBinary() || s.claudeLogins.running() {
 			continue
 		}
+		if s.replacementLacksBackends(ctx) {
+			s.refuseBinary()
+			continue
+		}
 		if err := s.handOver(ctx, server, main); err != nil {
 			s.refuseBinary()
 			fmt.Fprintf(os.Stderr, "pw code daemon: staying on this build until it is idle: %v\n", err)
@@ -782,6 +789,89 @@ func (s *appServer) refuseBinary() {
 	if info, err := os.Stat(s.execPath); err == nil {
 		s.handoffRefused.Store(&info)
 	}
+}
+
+// replacementLacksBackends reports, and logs, that the pw now at the daemon's
+// path lacks a backend this daemon's sessions or a Claude Code sign-in need,
+// or could not say which backends it has.
+func (s *appServer) replacementLacksBackends(ctx context.Context) bool {
+	needs := s.backendNeeds()
+	if len(needs) == 0 {
+		return false
+	}
+	log := logger.Ctx(ctx)
+	replacement, err := replacementBackends(ctx, s.execPath)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Warn().Err(err).Msg("Could not ask the updated pw which backends it has; the pw code daemon stays on this build until it is idle")
+		}
+		return true
+	}
+	lacks := false
+	for _, name := range slices.Sorted(maps.Keys(needs)) {
+		if !replacement.HasBackend(name) {
+			log.Warn().Str("backend", name).Int("sessions", needs[name]).Msg("The updated pw lacks a backend in use here; the pw code daemon stays on this build until it is idle")
+			lacks = true
+		}
+	}
+	return lacks
+}
+
+// backendNeeds counts, by backend, the live sessions that may run on it. A
+// Claude Code sign-in in progress needs Claude Code too, with no session.
+func (s *appServer) backendNeeds() map[string]int {
+	s.mu.Lock()
+	live := slices.Collect(maps.Values(s.sessions))
+	s.mu.Unlock()
+	needs := map[string]int{}
+	for _, ls := range live {
+		for _, name := range ls.backendsNeeded() {
+			needs[name]++
+		}
+	}
+	if _, counted := needs[backendClaudeCode]; !counted && s.claudeLogins.running() {
+		needs[backendClaudeCode] = 0
+	}
+	return needs
+}
+
+// backendsNeeded are the backends ls may run on: its model's, that of a model
+// held for its next turn, and Claude Code's while its header keeps a Claude
+// Code transcript to resume.
+func (ls *liveSession) backendsNeeded() []string {
+	a := ls.agent
+	names := []string{backends.ForModel(a.Model()).Name(), backends.ForModel(a.nextModel()).Name()}
+	a.headerMu.Lock()
+	if a.session != nil && a.session.hasClaudeRuntime() {
+		names = append(names, backendClaudeCode)
+	}
+	a.headerMu.Unlock()
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// replacementBackends asks the pw at exe which backends it was built with,
+// giving it as long to answer as it would get to start. A pw that predates the
+// question exits without a list, and is judged by the rule for a daemon whose
+// status predates the list, as one with Claude accounts.
+func replacementBackends(ctx context.Context, exe string) (serverapi.Status, error) {
+	ctx, cancel := context.WithTimeout(ctx, handoffReadyTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, daemonBackendsArgs...)
+	// A child left holding its output would otherwise hold up the daemon's shutdown, which waits for this.
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return serverapi.Status{}, fmt.Errorf("%s did not answer: %w", exe, ctx.Err())
+	}
+	if _, exited := errors.AsType[*exec.ExitError](err); err != nil && !exited {
+		return serverapi.Status{}, err
+	}
+	status := serverapi.Status{ClaudeAccounts: true}
+	if err == nil {
+		_ = json.Unmarshal(out, &status.Backends)
+	}
+	return status, nil
 }
 
 // handOver starts the successor on the daemon socket, stops accepting there,

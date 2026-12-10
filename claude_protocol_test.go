@@ -56,6 +56,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv(handoffTestDaemonEnv) == "1" && slices.Equal(os.Args[1:], daemonRunArgs()) {
 		runHandoffTestDaemon()
 	}
+	if os.Getenv(handoffTestDaemonEnv) == "1" && slices.Equal(os.Args[1:], daemonBackendsArgs) {
+		runHandoffTestBackends()
+	}
 	if os.Getenv(whereServerEnv) == "1" {
 		serveWhere()
 	}

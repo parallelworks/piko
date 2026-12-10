@@ -80,6 +80,10 @@ func (s *Session) clearClaudeRuntime() {
 	s.ClaudeSessionID, s.ClaudeTranscriptPath, s.ClaudeHistoryDigest = "", "", ""
 }
 
+func (s *Session) hasClaudeRuntime() bool {
+	return s.ClaudeSessionID != "" || s.ClaudeTranscriptPath != "" || s.ClaudeHistoryDigest != ""
+}
+
 func claudeHistoryDigest(messages []parallelworks.ChatMessage) string {
 	portable := make([]parallelworks.ChatMessage, 0, len(messages))
 	for _, message := range messages {

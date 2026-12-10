@@ -52,8 +52,22 @@ func newDaemonCmd() *cobra.Command {
 			pw code daemon stop
 		`),
 	}
-	cmd.AddCommand(newDaemonRunCmd(), newDaemonStartCmd(), newDaemonStopCmd(), newDaemonStatusCmd(), newDaemonProxyCmd(), newDaemonEnsureCmd(), newDaemonBusyCmd())
+	cmd.AddCommand(newDaemonRunCmd(), newDaemonStartCmd(), newDaemonStopCmd(), newDaemonStatusCmd(), newDaemonProxyCmd(), newDaemonEnsureCmd(), newDaemonBusyCmd(), newDaemonBackendsCmd())
 	return cmd
+}
+
+// newDaemonBackendsCmd is how a daemon this binary would replace learns which backends it was built with.
+func newDaemonBackendsCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:         "backends",
+		Short:       "Print the backends this build of pw code has, as JSON",
+		Hidden:      true,
+		Args:        cobra.NoArgs,
+		Annotations: map[string]string{"skipUpdateCheck": "true"},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(backends.Names())
+		},
+	}
 }
 
 // newDaemonProxyCmd bridges stdio to this machine's daemon socket. It is the
@@ -623,6 +637,8 @@ func daemonRunArgs() []string {
 	}
 	return args
 }
+
+var daemonBackendsArgs = []string{"code", "daemon", "backends"}
 
 // StartDaemon forks the daemon into its own session (gpg-agent style) and
 // waits until it answers on the socket, returning the status that answered.

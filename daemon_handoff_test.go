@@ -12,14 +12,17 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/backend"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/httpheaders"
 	"github.com/parallelworks/core/internal/testwait"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/stretchr/testify/require"
 )
 
 // handoffTestDaemonEnv makes this test binary, run as `code daemon run`, the
@@ -34,6 +37,41 @@ const (
 	handoffTestHostKeyEnv  = "PW_CODE_HANDOFF_TEST_HOST_KEY"
 )
 
+// handoffTestBackendsEnv builds the updated binary with the native backend
+// alone, or as handoffTestOlderPw, a pw that has no backends command.
+// handoffTestProbesEnv names a file it adds a line to each time it is asked.
+const (
+	handoffTestBackendsEnv = "PW_CODE_HANDOFF_TEST_BACKENDS"
+	handoffTestOlderPw     = "older"
+	handoffTestProbesEnv   = "PW_CODE_HANDOFF_TEST_PROBES"
+)
+
+func useHandoffTestBackends() {
+	if os.Getenv(handoffTestBackendsEnv) == backendNative {
+		backends, errBackends = backend.NewRegistry(nativeBackend{})
+	}
+}
+
+func runHandoffTestBackends() {
+	if path := os.Getenv(handoffTestProbesEnv); path != "" {
+		if probes, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+			_, _ = probes.WriteString("asked\n")
+			_ = probes.Close()
+		}
+	}
+	if os.Getenv(handoffTestBackendsEnv) == handoffTestOlderPw {
+		fmt.Println("Manage the pw code app-server daemon")
+		os.Exit(0)
+	}
+	useHandoffTestBackends()
+	cmd := newDaemonBackendsCmd()
+	cmd.SetArgs([]string{})
+	if err := cmd.Execute(); err != nil {
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
 func runHandoffTestDaemon() {
 	if name := os.Getenv(handoffTestHostnameEnv); name != "" {
 		hostname = func() (string, error) { return name, nil }
@@ -42,6 +80,7 @@ func runHandoffTestDaemon() {
 	if key := os.Getenv(handoffTestHostKeyEnv); key != "" {
 		hostKey = func() string { return key }
 	}
+	useHandoffTestBackends()
 	handoffCheckInterval, handoffReleaseInterval = 20*time.Millisecond, 10*time.Millisecond
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -51,6 +90,85 @@ func runHandoffTestDaemon() {
 		os.Exit(1)
 	}
 	os.Exit(0)
+}
+
+func hostedSession(t *testing.T, s *appServer) *liveSession {
+	t.Helper()
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ls
+}
+
+func setTurnActive(ls *liveSession, active bool) {
+	ls.mu.Lock()
+	ls.turnActive = active
+	ls.mu.Unlock()
+}
+
+// signInToClaude has a Claude Code sign-in run on s until it returns finish.
+func signInToClaude(t *testing.T, s *appServer) (finish func()) {
+	t.Helper()
+	login := &claudeLoginRecord{done: make(chan struct{})}
+	s.claudeLogins.mu.Lock()
+	s.claudeLogins.logins[t.Name()] = login
+	s.claudeLogins.mu.Unlock()
+	finish = sync.OnceFunc(func() {
+		close(login.done)
+		s.claudeLogins.mu.Lock()
+		delete(s.claudeLogins.logins, t.Name())
+		s.claudeLogins.mu.Unlock()
+	})
+	t.Cleanup(finish)
+	return finish
+}
+
+// A daemon hands over only to a build with every backend a live session may
+// run on: its model's, that of a model held for its next turn, and Claude
+// Code's while it keeps a Claude Code transcript to resume. A Claude Code
+// sign-in in progress needs Claude Code with no session.
+func TestHandoffCountsTheBackendsInUse(t *testing.T) {
+	setTestHome(t)
+	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+	t.Cleanup(func() { s.shutdownAll(reasonOther) })
+	require.Empty(t, s.backendNeeds())
+
+	hostedSession(t, s)
+	require.Equal(t, map[string]int{backendNative: 1}, s.backendNeeds())
+	hostedSession(t, s).agent.SetModel(serverapi.ClaudeModelPrefix + "sonnet")
+	held := hostedSession(t, s)
+	setTurnActive(held, true)
+	defer setTurnActive(held, false)
+	require.True(t, held.holdForTurn(serverapi.SessionSettingsPatch{Model: new(serverapi.ClaudeModelPrefix + "sonnet")}))
+	resumable := hostedSession(t, s)
+	resumable.agent.headerMu.Lock()
+	resumable.agent.sessionHeaderLocked().ClaudeSessionID = "claude-session"
+	resumable.agent.headerMu.Unlock()
+	require.Equal(t, map[string]int{backendNative: 3, backendClaudeCode: 3}, s.backendNeeds())
+
+	idle := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+	t.Cleanup(func() { idle.shutdownAll(reasonOther) })
+	finish := signInToClaude(t, idle)
+	require.Equal(t, map[string]int{backendClaudeCode: 0}, idle.backendNeeds())
+	finish()
+	require.Empty(t, idle.backendNeeds())
+}
+
+// What a daemon about to hand over runs reaches the command that says which
+// backends this build has.
+func TestDaemonBackendsCommandListsTheBuildsBackends(t *testing.T) {
+	require.Equal(t, Cmd.Name(), daemonBackendsArgs[0])
+	found, rest, err := Cmd.Find(daemonBackendsArgs[1:])
+	require.NoError(t, err)
+	require.Empty(t, rest)
+	var out bytes.Buffer
+	found.SetOut(&out)
+	t.Cleanup(func() { found.SetOut(nil) })
+	require.NoError(t, found.RunE(found, rest))
+	var names []string
+	require.NoError(t, json.Unmarshal(out.Bytes(), &names))
+	require.Equal(t, backends.Names(), names)
 }
 
 // postHandoff posts body to the handoff route at url and returns the status.
