@@ -149,12 +149,16 @@ export function fakeApi(
   const state = { answer }
   const fetch = async (request: Request): Promise<Response> => {
     const url = new URL(request.url)
+    const multipart = request.headers
+      .get('Content-Type')
+      ?.startsWith('multipart/form-data')
+    const form = multipart ? await request.clone().formData() : undefined
     const text = await request.text()
     const call: Call = {
       method: request.method,
       path: decodeURIComponent(url.pathname),
       query: Object.fromEntries(url.searchParams),
-      body: text ? JSON.parse(text) : undefined,
+      body: form ?? (text ? JSON.parse(text) : undefined),
       signal: request.signal,
     }
     calls.push(call)

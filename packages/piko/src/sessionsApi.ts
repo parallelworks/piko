@@ -268,6 +268,21 @@ function utf8ToBase64(text: string): string {
   return bytesToBase64(new TextEncoder().encode(text))
 }
 
+/** A platform from before a route answers it 404 or 405 with no problem code,
+ *  which every refusal of a route it serves carries. */
+function routeMissing({
+  error,
+  response,
+}: {
+  error?: unknown
+  response: Response
+}): boolean {
+  if (typeof error === 'object' && error && 'code' in error) {
+    return false
+  }
+  return response.status === 404 || response.status === 405
+}
+
 type SessionRef = Pick<Session, 'machineId' | 'id'>
 
 function sameSession(a: Session, b: SessionRef): boolean {
@@ -1130,18 +1145,50 @@ export function sessionsApi(
     )
   }
 
-  /** Saves an image, base64-encoded, with the session; a message names it by
-   *  the path this resolves to. */
-  function saveImage(
+  /** Whether this platform predates saving an image as a file, found by trying once. */
+  let imageFilesMissing = false
+
+  /** Saves an image with the session; a message names it by the path this
+   *  resolves to. With `file`, the image's own bytes go as a multipart form,
+   *  a third smaller than base64, on a platform that takes one. */
+  async function saveImage(
     machine: string,
     id: string,
-    body: Schemas['AgentImageBody'],
+    { file, ...body }: Schemas['AgentImageBody'] & { file?: Blob | undefined },
     onSent?: PwCodeUploadProgress
   ): Promise<PwCodeResult<Schemas['AgentImageSaved']>> {
+    const params = { path: { machine, id } }
+    const upload = onSent && uploadFetch ? { fetch: uploadFetch(onSent) } : {}
+    if (file && !imageFilesMissing) {
+      const saved = await client.POST(
+        '/api/code/machines/{machine}/sessions/{id}/image-files',
+        {
+          params,
+          // The spec types the binary part as a string; the form carries the image itself.
+          body: { seq: body.seq, file: '' },
+          bodySerializer: () => {
+            const form = new FormData()
+            form.append('seq', String(body.seq))
+            // Typed as what was saved, whatever the host's Blob says.
+            form.append(
+              'file',
+              new Blob([file], { type: body.mime }),
+              `image-${body.seq}`
+            )
+            return form
+          },
+          ...upload,
+        }
+      )
+      if (saved.data !== undefined || !routeMissing(saved)) {
+        return saved
+      }
+      imageFilesMissing = true
+    }
     return client.POST('/api/code/machines/{machine}/sessions/{id}/images', {
-      params: { path: { machine, id } },
+      params,
       body,
-      ...(onSent && uploadFetch ? { fetch: uploadFetch(onSent) } : {}),
+      ...upload,
     })
   }
 

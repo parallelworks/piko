@@ -960,6 +960,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/machines/{machine}/sessions/{id}/image-files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Attach an image file to a pw code session
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Saves an image on the machine for a message to carry, as upload-agent-session-image does, sent as a multipart form with the image's own bytes rather than base64 in JSON, which is a third larger. Send the path it answers with in the message's images, and name the image in the text by its [Image #N] placeholder.
+         */
+        post: operations["upload-agent-session-image-file"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/sessions/{id}/messages": {
         parameters: {
             query?: never;
@@ -4992,6 +5014,55 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["AgentImageBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentImageSaved"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "upload-agent-session-image-file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "multipart/form-data": {
+                    /**
+                     * Format: binary
+                     * @description The image, up to 6MiB. Its part's Content-Type names its type.
+                     */
+                    file: string;
+                    /**
+                     * Format: int64
+                     * @description The N of the [Image #N] placeholder the message names the image by. It also names the saved file, so reusing one replaces that image.
+                     */
+                    seq: number;
+                };
             };
         };
         responses: {

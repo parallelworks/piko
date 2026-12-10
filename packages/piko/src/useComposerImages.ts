@@ -221,12 +221,13 @@ export function useComposerImages<F extends PwCodeImageFile>({
   /** Words a refusal or failure for the reader. */
   describeError: (error: unknown) => string
   /** Base64 of the image fitted within `IMAGE_MAX_BYTES` and `IMAGE_MAX_SIDE`,
-   *  in the type it was written in. Throws `PwCodeImageTooLarge` for one that
-   *  will not fit. */
+   *  in the type it was written in, and, where the host can hand it over, the
+   *  image as written, which uploads a third smaller than the base64. Throws
+   *  `PwCodeImageTooLarge` for one that will not fit. */
   encode: (
     file: F,
     type: PwCodeImageType
-  ) => Promise<{ data: string; mime: PwCodeImageType }>
+  ) => Promise<{ data: string; mime: PwCodeImageType; file?: Blob | undefined }>
   /** A URL the host draws the image from until `release` frees it. */
   preview: (file: F) => string
   release?: ((url: string) => void) | undefined
@@ -289,7 +290,12 @@ export function useComposerImages<F extends PwCodeImageFile>({
       const { data, error } = await host.current.api.saveImage(
         machine,
         sessionId,
-        { seq, mime: encoded.mime, data: encoded.data },
+        {
+          seq,
+          mime: encoded.mime,
+          data: encoded.data,
+          file: encoded.file,
+        },
         onSent
       )
       if (error || !data) {

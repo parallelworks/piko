@@ -57,6 +57,7 @@ export const ROUTES = [
     'group',
     'history',
     'images',
+    'image-files',
     'messages',
     'models',
     'palette',
