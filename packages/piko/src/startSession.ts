@@ -6,7 +6,7 @@ import {
 } from '@parallelworks/ui/ai/headless'
 import { formatBytes } from '@parallelworks/ui/headless'
 import { DateTime } from 'luxon'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Schemas } from './apiClient'
 import { type SlashAction, slashAction } from './command'
 import type { PwCodeApi } from './createPwCodeApi'
@@ -446,11 +446,13 @@ export interface PwCodeStartImages {
   /** As the composer shows them, for the first message to show them too while the session starts. */
   shown?: readonly PwCodeComposerImage[] | undefined
   /** Saves them with the session, telling `onSaving` how much has gone where
-   *  the host can say; null when one could not be saved, which the host reports. */
+   *  the host can say; null when one could not be saved, which the host
+   *  reports, or once `signal` stopped them. */
   saveTo: (
     machine: string,
     sessionId: string,
-    onSaving?: (saving: PwCodeImagesSaving) => void
+    onSaving?: (saving: PwCodeImagesSaving) => void,
+    signal?: AbortSignal
   ) => Promise<PwCodeSavedImage[] | null>
 }
 
@@ -568,6 +570,10 @@ export interface PwCodeStartSession {
   blocked: string | null
   /** The start under way, until it fails, or for good once it opens the session. */
   progress: PwCodeStartProgress | null
+  /** Stops the start under way, handing its prompt back to the composer at
+   *  once and deleting any session it made; undefined while there is none to
+   *  stop, or once its message is on its way and can't be taken back. */
+  cancel: (() => void) | undefined
   /** Starts the session with `prompt` as its first message. False hands the
    *  prompt back to the composer. */
   start: (prompt: string) => Promise<boolean>
@@ -607,6 +613,13 @@ function sessionBody(
 }
 
 type StartCommand = Extract<SlashAction, { kind: 'goal' | 'plan' }>
+
+/** A start under way, which the reader can stop until its message is on its way. */
+interface StartJob {
+  stop: AbortController
+  /** As last set, which a stop reads before React has drawn it. */
+  step: PwCodeStartProgress['step']
+}
 
 /** `/goal` or `/plan` typed as the first prompt. The machine refuses either as
  *  a message, since each has a route of its own, as typed in an open session. */
@@ -669,8 +682,18 @@ export function useStartSession(
   const [error, setError] = useState<unknown>(null)
   const [blocked, setBlocked] = useState<string | null>(null)
   const [progress, setProgress] = useState<PwCodeStartProgress | null>(null)
-  const step = (change: Partial<PwCodeStartProgress>) =>
-    setProgress(current => current && { ...current, ...change })
+  /** The start under way; replaced by the next, or cleared once it ends or is stopped. */
+  const current = useRef<StartJob | null>(null)
+  const live = (job: StartJob) => current.current === job
+  const step = (job: StartJob, change: Partial<PwCodeStartProgress>) => {
+    if (!live(job)) {
+      return
+    }
+    if (change.step) {
+      job.step = change.step
+    }
+    setProgress(shown => shown && { ...shown, ...change })
+  }
   // A relative path would root the agent wherever the daemon was started.
   const ready =
     !!machine && directory.startsWith('/') && !starting && !options.waiting
@@ -705,12 +728,20 @@ export function useStartSession(
   type Target = NonNullable<typeof machine>
   type Created = Schemas['AgentSessionDetail']
 
-  /** The new session, or null once its refusal is kept. */
-  const create = async (on: Target, prompt: string) => {
+  /** The new session, or null once its refusal is kept or the start was stopped. */
+  const create = async (on: Target, prompt: string, job: StartJob) => {
     const { data, error: failed } = await api.createSession(
       on.id,
       sessionBody(on, options, prompt)
     )
+    // The create is never cut short, since the machine may make the session
+    // anyway; one made for a start stopped meanwhile goes, and its turn with it.
+    if (!live(job)) {
+      if (data?.id) {
+        await deleteSession({ machineId: on.id, id: data.id }).catch(() => {})
+      }
+      return null
+    }
     if (failed) {
       setError(failed)
       return null
@@ -718,19 +749,29 @@ export function useStartSession(
     return data?.id ? data : null
   }
 
-  const send = async (on: Target, created: Created, first: string) => {
+  const send = async (
+    on: Target,
+    created: Created,
+    first: string,
+    job: StartJob
+  ) => {
     const { id } = created
     let saved: PwCodeSavedImage[] | null = []
     if (images?.count) {
-      step({ step: 'saving' })
-      saved = await images.saveTo(on.id, id, saving => step({ saving }))
+      step(job, { step: 'saving' })
+      saved = await images.saveTo(
+        on.id,
+        id,
+        saving => step(job, { saving }),
+        job.stop.signal
+      )
     }
-    if (saved === null) {
+    if (saved === null || !live(job)) {
       return false
     }
     const refs = saved.map(image => image.ref)
     const text = withImagePlaceholders(first, refs)
-    step({ step: 'sending', text })
+    step(job, { step: 'sending', text })
     const { error: failed } = await api.sendMessage(on.id, id, {
       text,
       images: refs,
@@ -745,13 +786,15 @@ export function useStartSession(
 
   /** Runs the command, as typed in an open session, and sends the task `/plan`
    *  hands back as the first message. False once its refusal is kept. */
-  const run = async (
+  const runCommand = async (
     on: Target,
     created: Created,
     typed: string,
-    command: StartCommand
+    command: StartCommand,
+    job: StartJob
   ) => {
     const { id } = created
+    step(job, { step: 'sending' })
     const outcome = await api.runSlashAction(on.id, id, command, path =>
       t('detail.planOnMachine', { path })
     )
@@ -760,7 +803,7 @@ export function useStartSession(
       return false
     }
     if (outcome.kind === 'send') {
-      return send(on, created, outcome.text)
+      return send(on, created, outcome.text, job)
     }
     // The machine files /goal as the session's first record, which the list names it by.
     await started(on.id, id, command.kind === 'goal' ? typed : '')
@@ -785,7 +828,7 @@ export function useStartSession(
     return done
   }
 
-  const attempt = async (on: Target, prompt: string) => {
+  const attempt = async (on: Target, prompt: string, job: StartJob) => {
     const command = startCommand(prompt)
     // Neither command's route takes images or a chat, so this is said before any session exists.
     if (command && (images?.count || firstPrompt)) {
@@ -796,38 +839,70 @@ export function useStartSession(
     const begun = startingProgress(on, first, images)
     setProgress(begun)
     const createsEmpty = begun.imageCount > 0 || command !== null
-    const created = await create(on, createsEmpty ? '' : first)
+    const created = await create(on, createsEmpty ? '' : first, job)
     if (!created) {
       return false
     }
     if (!createsEmpty) {
+      // The machine took the prompt with the session, so its turn is under way.
+      step(job, { step: 'sending' })
       await started(on.id, created.id, first, openingDetail(created, first, []))
       return true
     }
     return filled(on, created.id, () =>
-      command ? run(on, created, prompt, command) : send(on, created, first)
+      command
+        ? runCommand(on, created, prompt, command, job)
+        : send(on, created, first, job)
     )
   }
 
-  const begin = async (on: Target, prompt: string) => {
+  /** Resolves to whether the session started, or to false at once when the start is stopped. */
+  const begin = (on: Target, prompt: string): Promise<boolean> => {
+    const job: StartJob = { stop: new AbortController(), step: 'creating' }
+    const stopped = new Promise<false>(resolve =>
+      job.stop.signal.addEventListener('abort', () => resolve(false), {
+        once: true,
+      })
+    )
+    current.current = job
     setStarting(true)
     setError(null)
     setBlocked(null)
-    let done = false
-    try {
-      done = await attempt(on, prompt)
-      return done
-    } catch (thrown) {
-      setError(thrown)
-      return false
-    } finally {
-      setStarting(false)
-      // Kept once the session opens, so the screen that started it never shows its composer again on the way.
-      if (!done) {
-        setProgress(null)
+    const attempted = (async () => {
+      let done = false
+      try {
+        done = await attempt(on, prompt, job)
+        return done
+      } catch (thrown) {
+        if (live(job)) {
+          setError(thrown)
+        }
+        return false
+      } finally {
+        // A stopped start has handed everything back already, and a later one may be under way.
+        if (live(job)) {
+          current.current = null
+          setStarting(false)
+          // Kept once the session opens, so the screen that started it never shows its composer again on the way.
+          if (!done) {
+            setProgress(null)
+          }
+        }
       }
-    }
+    })()
+    return Promise.race([attempted, stopped])
   }
+
+  const stopStart = useCallback(() => {
+    const job = current.current
+    if (!job || job.step === 'sending') {
+      return
+    }
+    current.current = null
+    job.stop.abort()
+    setStarting(false)
+    setProgress(null)
+  }, [])
 
   const [held, setHeld] = useState<{
     text: string
@@ -874,6 +949,7 @@ export function useStartSession(
     error,
     blocked,
     progress,
+    cancel: progress && progress.step !== 'sending' ? stopStart : undefined,
     start,
     canHold,
     held: held && held.state !== 'failed' ? held.text : null,

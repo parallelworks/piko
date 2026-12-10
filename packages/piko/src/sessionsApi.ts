@@ -1155,10 +1155,15 @@ export function sessionsApi(
     machine: string,
     id: string,
     { file, ...body }: Schemas['AgentImageBody'] & { file?: Blob | undefined },
-    onSent?: PwCodeUploadProgress
+    onSent?: PwCodeUploadProgress,
+    /** Stops the upload, which then throws. */
+    signal?: AbortSignal
   ): Promise<PwCodeResult<Schemas['AgentImageSaved']>> {
     const params = { path: { machine, id } }
-    const upload = onSent && uploadFetch ? { fetch: uploadFetch(onSent) } : {}
+    const upload = {
+      ...(onSent && uploadFetch ? { fetch: uploadFetch(onSent) } : {}),
+      ...(signal ? { signal } : {}),
+    }
     if (file && !imageFilesMissing) {
       const saved = await client.POST(
         '/api/code/machines/{machine}/sessions/{id}/image-files',

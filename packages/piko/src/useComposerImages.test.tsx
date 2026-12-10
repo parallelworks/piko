@@ -305,6 +305,34 @@ describe('useComposerImages', () => {
     expect(await saving).toHaveLength(2)
   })
 
+  it('stops the images going up when told to, and says nothing of it', async () => {
+    const aborted: AbortSignal[] = []
+    const uploadFetch: PwCodeUploadFetch = () => request =>
+      new Promise<Response>((_, reject) => {
+        aborted.push(request.signal)
+        request.signal.addEventListener('abort', () =>
+          reject(request.signal.reason)
+        )
+      })
+    const { hook, onError } = render({ session: false, uploadFetch })
+    act(() => hook.result.current.add([png('a.png'), png('b.png')]))
+    const stop = new AbortController()
+    let saving: Promise<unknown> = Promise.resolve()
+    act(() => {
+      saving = hook.result.current.saveTo('m1', 's1', () => {}, stop.signal)
+    })
+    await waitFor(() => expect(aborted).toHaveLength(2))
+    await act(async () => {
+      stop.abort()
+      await saving
+    })
+    expect(await saving).toBeNull()
+    expect(aborted.every(signal => signal.aborted)).toBe(true)
+    expect(onError).not.toHaveBeenCalled()
+    // Still in the composer, for the next start to take.
+    expect(hook.result.current.images).toHaveLength(2)
+  })
+
   it('says why an image could not be saved with the new session', async () => {
     const { hook, onError } = render({
       answer: () => ({ status: 409, body: { code: 'agents_session_busy' } }),

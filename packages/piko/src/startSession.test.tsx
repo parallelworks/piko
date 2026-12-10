@@ -1022,6 +1022,102 @@ describe('useStartSession', () => {
     expect(onStarted).not.toHaveBeenCalled()
   })
 
+  // The create is not cut short: the machine may make the session anyway, and would keep it.
+  it('stops a start while the machine makes its session, and deletes the session once it answers', async () => {
+    const held = heldAnswers()
+    const { result, answer, listings, onStarted, deleted } = renderStart()
+    await waitFor(() => expect(listings()).toBe(1))
+    answer(call =>
+      call.method === 'POST'
+        ? held.answer()
+        : call.method === 'DELETE'
+          ? { status: 204 }
+          : { body: { machines: [], sessions: [] } }
+    )
+    let started: Promise<boolean> = Promise.resolve(true)
+    act(() => {
+      started = result.current.start('run the tests')
+    })
+    await waitFor(() => expect(held.held).toHaveLength(1))
+    expect(result.current.cancel).toBeDefined()
+    act(() => result.current.cancel?.())
+    expect(await started).toBe(false)
+    expect(result.current.progress).toBeNull()
+    expect(result.current.starting).toBe(false)
+    expect(deleted()).toEqual([])
+    await act(async () => held.release({ body: { id: 'new-id' } }))
+    await waitFor(() =>
+      expect(deleted()).toEqual(['/api/code/machines/m1/sessions/new-id'])
+    )
+    expect(onStarted).not.toHaveBeenCalled()
+    expect(result.current.error).toBeNull()
+  })
+
+  it('says nothing of a refusal that answers a start already stopped', async () => {
+    const held = heldAnswers()
+    const { result, answer, listings, deleted } = renderStart()
+    await waitFor(() => expect(listings()).toBe(1))
+    answer(call =>
+      call.method === 'POST'
+        ? held.answer()
+        : { body: { machines: [], sessions: [] } }
+    )
+    let started: Promise<boolean> = Promise.resolve(true)
+    act(() => {
+      started = result.current.start('run the tests')
+    })
+    await waitFor(() => expect(held.held).toHaveLength(1))
+    act(() => result.current.cancel?.())
+    expect(await started).toBe(false)
+    await act(async () =>
+      held.release({
+        status: 403,
+        body: { error: true, code: 'forbidden', message: 'no' },
+      })
+    )
+    expect(result.current.error).toBeNull()
+    expect(deleted()).toEqual([])
+  })
+
+  it('leaves a start made after a stop alone when the stopped one answers', async () => {
+    const stoppedCreate = heldAnswers()
+    const nextCreate = heldAnswers()
+    const { result, answer, listings, onStarted, deleted } = renderStart()
+    await waitFor(() => expect(listings()).toBe(1))
+    answer(call =>
+      call.method === 'POST'
+        ? (call.body as { prompt?: string }).prompt === 'run the tests'
+          ? stoppedCreate.answer()
+          : nextCreate.answer()
+        : call.method === 'DELETE'
+          ? { status: 204 }
+          : { body: { machines: [], sessions: [] } }
+    )
+    let first: Promise<boolean> = Promise.resolve(true)
+    act(() => {
+      first = result.current.start('run the tests')
+    })
+    await waitFor(() => expect(stoppedCreate.held).toHaveLength(1))
+    act(() => result.current.cancel?.())
+    expect(await first).toBe(false)
+    let second: Promise<boolean> = Promise.resolve(false)
+    act(() => {
+      second = result.current.start('run them again')
+    })
+    await waitFor(() => expect(nextCreate.held).toHaveLength(1))
+    await act(async () => stoppedCreate.release({ body: { id: 'old-id' } }))
+    await waitFor(() =>
+      expect(deleted()).toEqual(['/api/code/machines/m1/sessions/old-id'])
+    )
+    expect(result.current.starting).toBe(true)
+    expect(result.current.progress?.text).toBe('run them again')
+    expect(result.current.cancel).toBeDefined()
+    await act(async () => nextCreate.release({ body: { id: 'new-id' } }))
+    expect(await second).toBe(true)
+    expect(onStarted).toHaveBeenCalledWith('m1', 'new-id')
+    expect(deleted()).toEqual(['/api/code/machines/m1/sessions/old-id'])
+  })
+
   it('still hands the session to the host under StrictMode, which mounts twice', async () => {
     const { result, onStarted } = renderStart({}, undefined, {
       reactStrictMode: true,
@@ -1273,13 +1369,82 @@ describe('useStartSession', () => {
       preview: { mime: 'image/png', data: btoa(`image-${n}`) },
     })
 
+    it('stops a start whose images are going up: the prompt comes back at once, the upload stops and the session goes', async () => {
+      let stopped: AbortSignal | undefined
+      const saveTo = vi.fn(
+        (_on: string, _id: string, _onSaving?: unknown, signal?: AbortSignal) =>
+          new Promise<PwCodeSavedImage[] | null>(resolve => {
+            stopped = signal
+            signal?.addEventListener('abort', () => resolve(null))
+          })
+      )
+      const { result, posts, deleted, onStarted } = renderStart({
+        images: { count: 1, saveTo },
+      })
+      let started: Promise<boolean> = Promise.resolve(true)
+      act(() => {
+        started = result.current.start('look')
+      })
+      await waitFor(() => expect(saveTo).toHaveBeenCalled())
+      expect(result.current.progress?.step).toBe('saving')
+      act(() => result.current.cancel?.())
+      expect(await started).toBe(false)
+      expect(stopped?.aborted).toBe(true)
+      expect(result.current.progress).toBeNull()
+      await waitFor(() => expect(deleted()).toEqual([session]))
+      expect(posts().map(c => c.path)).toEqual([created])
+      expect(result.current.error).toBeNull()
+      expect(onStarted).not.toHaveBeenCalled()
+    })
+
+    it('offers no stop once the message is on its way, which cannot be taken back', async () => {
+      const creating = heldAnswers()
+      const held = heldAnswers()
+      const { result, answer, listings, onStarted, deleted } = renderStart({
+        images: { count: 1, saveTo: async () => [saved(1)] },
+      })
+      await waitFor(() => expect(listings()).toBe(1))
+      answer(call =>
+        call.path === messages
+          ? held.answer()
+          : call.path === created
+            ? creating.answer()
+            : { body: { machines: [], sessions: [] } }
+      )
+      let started: Promise<boolean> = Promise.resolve(false)
+      act(() => {
+        started = result.current.start('look')
+      })
+      await waitFor(() => expect(creating.held).toHaveLength(1))
+      // As a stop the host drew before the message went would call it.
+      const drawn = result.current.cancel
+      expect(drawn).toBeDefined()
+      await act(async () => creating.release({ body: { id: 'new-id' } }))
+      await waitFor(() => expect(held.held).toHaveLength(1))
+      expect(result.current.progress?.step).toBe('sending')
+      expect(result.current.cancel).toBeUndefined()
+      act(() => drawn?.())
+      expect(result.current.progress?.step).toBe('sending')
+      await act(async () =>
+        held.release({ body: { queued: false, turnId: 't1' } })
+      )
+      expect(await started).toBe(true)
+      expect(onStarted).toHaveBeenCalledWith('m1', 'new-id')
+      expect(deleted()).toEqual([])
+    })
+
     it('creates the session, saves them with it, then sends the prompt naming them', async () => {
       const saveTo = vi.fn(async () => [saved(1), saved(2)])
       const { result, posts, deleted, onStarted } = renderStart({
         images: { count: 2, saveTo },
       })
       await act(() => result.current.start('Compare [Image #2] with this'))
-      expect(saveTo).toHaveBeenCalledWith('m1', 'new-id', expect.any(Function))
+      expect(saveTo).toHaveBeenCalledWith(
+        'm1',
+        'new-id',
+        expect.any(Function),
+        expect.any(AbortSignal)
+      )
       expect(posts().map(c => [c.path, c.body])).toEqual([
         [
           created,

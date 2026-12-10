@@ -243,11 +243,13 @@ export function useComposerImages<F extends PwCodeImageFile>({
   restore: (saved: readonly PwCodeSavedImage[]) => void
   /** Saves the images added before there was a session, telling `onSaving`
    *  how much has gone as it goes where the host can say; null once one
-   *  failed, which `onError` was told. */
+   *  failed, which `onError` was told, or once `signal` stopped them, which
+   *  says nothing. */
   saveTo: (
     machine: string,
     sessionId: string,
-    onSaving?: (saving: PwCodeImagesSaving) => void
+    onSaving?: (saving: PwCodeImagesSaving) => void,
+    signal?: AbortSignal
   ) => Promise<PwCodeSavedImage[] | null>
 } {
   const t = usePwCodeTranslations('agents')
@@ -284,9 +286,12 @@ export function useComposerImages<F extends PwCodeImageFile>({
       file: F,
       seq: number,
       mime: PwCodeImageType,
-      onSent?: (sent: number, total: number) => void
+      onSent?: (sent: number, total: number) => void,
+      signal?: AbortSignal
     ): Promise<PwCodeSavedImage> => {
       const encoded = await host.current.encode(file, mime)
+      // Stopped while it was being written, so none of it goes up.
+      signal?.throwIfAborted()
       const { data, error } = await host.current.api.saveImage(
         machine,
         sessionId,
@@ -296,7 +301,8 @@ export function useComposerImages<F extends PwCodeImageFile>({
           data: encoded.data,
           file: encoded.file,
         },
-        onSent
+        onSent,
+        signal
       )
       if (error || !data) {
         throw error
@@ -397,7 +403,8 @@ export function useComposerImages<F extends PwCodeImageFile>({
     async (
       machine: string,
       sessionId: string,
-      onSaving?: (saving: PwCodeImagesSaving) => void
+      onSaving?: (saving: PwCodeImagesSaving) => void,
+      signal?: AbortSignal
     ): Promise<PwCodeSavedImage[] | null> => {
       setTaking(true)
       const pending = Array.from(staged.current)
@@ -426,14 +433,18 @@ export function useComposerImages<F extends PwCodeImageFile>({
               image.file,
               image.seq,
               image.mime,
-              onSaving && sent(placeholder)
+              onSaving && sent(placeholder),
+              signal
             )
           )
         )
         const saved: PwCodeSavedImage[] = []
         for (const result of results) {
           if (result.status === 'rejected') {
-            reportError(result.reason)
+            // A save the reader stopped is not a failure to tell them about.
+            if (!signal?.aborted) {
+              reportError(result.reason)
+            }
             return null
           }
           saved.push(result.value)
