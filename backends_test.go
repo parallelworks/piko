@@ -36,7 +36,8 @@ var backendLiteralAllowlist = map[string]string{
 	"backends.go backendNative":              "the native backend's name",
 }
 
-// Code outside the Claude Code backend's own files asks the backend registry which backend a model or name belongs to.
+// Code outside the Claude Code backend's own files asks the backend registry which backend a model or name belongs to,
+// and asks a model's backend to answer a helper request.
 func TestHostCodeAsksBackendRegistry(t *testing.T) {
 	paths, err := filepath.Glob("*.go")
 	require.NoError(t, err)
@@ -56,6 +57,10 @@ func TestHostCodeAsksBackendRegistry(t *testing.T) {
 			_, allowed := backendLiteralAllowlist[key]
 			ast.Inspect(decl, func(n ast.Node) bool {
 				switch n := n.(type) {
+				case *ast.Ident:
+					if n.Name == "claudeCompletion" {
+						t.Errorf("%s: uses claudeCompletion; ask the model's backend instead (helperBackendFor)", fset.Position(n.Pos()))
+					}
 				case *ast.SelectorExpr:
 					if pkg, ok := n.X.(*ast.Ident); ok && pkg.Name == "serverapi" && n.Sel.Name == "IsClaudeModel" {
 						t.Errorf("%s: calls serverapi.IsClaudeModel; ask the backend registry instead (runsOnClaudeCode, backends.ForModel)", fset.Position(n.Pos()))

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,6 +16,34 @@ import (
 )
 
 var helperConnectionRetries = parallelworks.DefaultRetryConfig().MaxRetries
+
+// Each Claude request starts its own process beside the turn, so four words
+// shouldn't also spend the session's larger model and its share of the plan.
+const autoNameClaudeModel = serverapi.ClaudeModelPrefix + "haiku"
+
+func (claudeCodeBackend) namingModel(ctx context.Context, a *Agent) string {
+	models, err := a.LocalModels(ctx, false)
+	if err != nil || !slices.ContainsFunc(models, func(m parallelworks.ModelEntry) bool { return m.ID == autoNameClaudeModel }) {
+		return ""
+	}
+	return autoNameClaudeModel
+}
+
+func (claudeCodeBackend) completeHelper(ctx context.Context, _ *Agent, req helperRequest) StreamResult {
+	retries := 0
+	if req.retryConnection {
+		retries = helperConnectionRetries
+	}
+	return claudeCompletion(ctx, req.settings, req.effort, req.messages, req.onProgress, retries)
+}
+
+func (b claudeCodeBackend) compactionCompleter(a *Agent, req helperRequest) func(context.Context, []parallelworks.ChatMessage) StreamResult {
+	return func(ctx context.Context, messages []parallelworks.ChatMessage) StreamResult {
+		summary := req
+		summary.messages = messages
+		return b.completeHelper(ctx, a, summary)
+	}
+}
 
 type completionSettings struct {
 	client     *parallelworks.Client

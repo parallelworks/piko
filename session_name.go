@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -27,9 +26,6 @@ const (
 	// Quoting and markdown a model wraps a bare title in, plus the space that
 	// stripping them can expose.
 	labelDecoration = "\"'`*# "
-	// Each Claude request starts its own process beside the turn, so four words
-	// shouldn't also spend the session's larger model and its share of the plan.
-	autoNameClaudeModel = serverapi.ClaudeModelPrefix + "haiku"
 )
 
 // autoNameRetryDelays space the attempts at a label, so a rate limit or a slow
@@ -185,24 +181,11 @@ func (a *Agent) generateName(ctx context.Context, request string, recorder usage
 		{Role: "system", Content: autoNamePrompt},
 		{Role: "user", Content: fmt.Sprintf("<request>\n%s\n</request>", truncateRunes(request, autoNameMaxInput))},
 	}
-	content, err := a.completeAtCheapestEffort(ctx, a.namingModel(ctx), messages, recorder)
+	content, err := a.completeAtCheapestEffort(ctx, helperBackendFor(a.Model()).namingModel(ctx, a), messages, recorder)
 	if err != nil {
 		return "", err
 	}
 	return sanitizeAutoName(content), nil
-}
-
-// namingModel is "" for the session's own model: a native session has no model
-// known to be both cheaper and allowed, and a Claude account may not offer Haiku.
-func (a *Agent) namingModel(ctx context.Context) string {
-	if !runsOnClaudeCode(a.Model()) {
-		return ""
-	}
-	models, err := a.LocalModels(ctx, false)
-	if err != nil || !slices.ContainsFunc(models, func(m parallelworks.ModelEntry) bool { return m.ID == autoNameClaudeModel }) {
-		return ""
-	}
-	return autoNameClaudeModel
 }
 
 // completeAtCheapestEffort runs one stateless, tool-less request on model, or the session's own when empty, at the lowest reasoning level it admits to.
@@ -210,18 +193,9 @@ func (a *Agent) completeAtCheapestEffort(ctx context.Context, model string, mess
 	a.ensureModelMetadata(ctx)
 	settings := a.completionSettings(model)
 	model = settings.model
-	if runsOnClaudeCode(model) {
-		result := claudeCompletion(ctx, settings, cheapestEffort(a.effortsFor(model)), messages, nil, helperConnectionRetries)
-		recorder.record(model, result, messages, nil)
-		return result.Content, result.Err
-	}
-	a.modelMetadataMu.RLock()
-	useResponses := a.responsesModels[model]
-	a.modelMetadataMu.RUnlock()
-	result := collectStream(startTurnStream(
-		ctx, settings.client, model, messages, nil, settings.allocation, cheapestEffort(a.effortsFor(model)),
-		turnTransport{responses: useResponses}, parallelworks.WithStreamRetry(),
-	), nil, nil, nil)
+	result := helperBackendFor(model).completeHelper(ctx, a, helperRequest{
+		settings: settings, messages: messages, effort: cheapestEffort(a.effortsFor(model)), retryConnection: true,
+	})
 	recorder.record(model, result, messages, nil)
 	return result.Content, result.Err
 }

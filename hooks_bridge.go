@@ -24,15 +24,7 @@ func (p promptCompleter) complete(ctx context.Context, model, prompt string, onP
 	model = settings.model
 	recorder := a.usageRecorder(ctx, "hook")
 	messages := []parallelworks.ChatMessage{{Role: "user", Content: prompt}}
-	if runsOnClaudeCode(model) {
-		result := claudeCompletion(ctx, settings, "", messages, onProgress, 0)
-		recorder.record(model, result, messages, nil)
-		return result.Content, result.Err
-	}
-	a.modelMetadataMu.RLock()
-	useResponses := a.responsesModels[model]
-	a.modelMetadataMu.RUnlock()
-	result := collectStream(startTurnStream(ctx, settings.client, model, messages, nil, settings.allocation, "", turnTransport{responses: useResponses}), nil, nil, onProgress)
+	result := helperBackendFor(model).completeHelper(ctx, a, helperRequest{settings: settings, messages: messages, onProgress: onProgress})
 	recorder.record(model, result, messages, nil)
 	return result.Content, result.Err
 }
