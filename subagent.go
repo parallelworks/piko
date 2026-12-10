@@ -881,7 +881,7 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 	return content, err
 }
 
-// childDepthLimit lets a forked skill's subagent start its own subagents up to Claude Code's forked-skill depth, unless the session turned subagents off.
+// childDepthLimit lets a forked skill's subagent start its own subagents up to forkedSkillMaxDepth, unless the session turned subagents off.
 func (a *Agent) childDepthLimit(spec childSpec) int {
 	if spec.forkedSkill != "" && !a.subagentRoot().taskDisabled() {
 		return max(forkedSkillMaxDepth, a.depthLimit())

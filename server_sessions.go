@@ -134,7 +134,7 @@ func (p forkPlace) note() string {
 	return " Your uncommitted changes stay in this checkout: the worktree starts at its last commit."
 }
 
-// placeFork gives a new copy of a session a worktree of its own, as Claude Code's /fork does, so the copy doesn't edit
+// placeFork gives a new copy of a session a worktree of its own, so the copy doesn't edit
 // the checkout the session works in. It keeps sharing that checkout when it can't have one, for the reason it gives.
 func placeFork(ctx context.Context, copied *Session, remote bool) (forkPlace, error) {
 	if remote {

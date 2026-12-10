@@ -191,8 +191,7 @@ func parseCommandFile(name, content, path string) CustomCommand {
 	}
 	cmd.Body = strings.TrimSpace(body)
 	if cmd.Description == "" {
-		// Without a declared description fall back to the body's first line,
-		// matching Claude Code.
+		// Without a declared description fall back to the body's first line.
 		cmd.Description = firstBodyLine(cmd.Body)
 	}
 	if cmd.Description == "" {
@@ -305,8 +304,8 @@ func resolveCommandTemplate(body, args string, argNames []string) (out string, f
 
 // matchPlaceholder matches one placeholder at the start of rest (which begins
 // with '$'), returning its replacement, byte length, and whether it expands
-// the full argument string. Per Claude Code, an indexed placeholder whose
-// argument wasn't provided stays literal; a declared named one becomes empty.
+// the full argument string. An indexed placeholder whose argument wasn't
+// provided stays literal; a declared named one becomes empty.
 func matchPlaceholder(rest, args string, fields []string, nameIndex map[string]int) (repl string, n int, full, ok bool) {
 	if idxRest, found := strings.CutPrefix(rest, "$ARGUMENTS["); found {
 		end := strings.IndexByte(idxRest, ']')
@@ -335,7 +334,7 @@ func matchPlaceholder(rest, args string, fields []string, nameIndex map[string]i
 		return rest[:2], 2, false, true
 	}
 	// $name for a declared argument; a declared name with no matching argument
-	// expands to empty, matching Claude Code (undeclared names stay literal).
+	// expands to empty (undeclared names stay literal).
 	if len(rest) >= 2 && isIdentStart(rest[1]) {
 		k := 2
 		for k < len(rest) && isIdentChar(rest[k]) {

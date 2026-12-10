@@ -162,7 +162,7 @@ func (t *GrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		outputMode = args.OutputMode
 	}
 
-	// 0 shows every result, as in Claude Code.
+	// 0 shows every result.
 	headLimit := 250
 	if args.HeadLimit != nil && *args.HeadLimit >= 0 {
 		headLimit = *args.HeadLimit
@@ -196,7 +196,7 @@ func (t *GrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 }
 
 func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepArgs, searchPath, outputMode string, headLimit, offset int, denied pathRules) (string, error) {
-	// As in Claude Code's Grep, hidden files are searched and version control folders aren't.
+	// Hidden files are searched and version control folders aren't.
 	rgArgs := []string{"--color=never", "--hidden"}
 	for _, dir := range vcsDirs {
 		rgArgs = append(rgArgs, "--glob", "!"+dir)
@@ -208,7 +208,7 @@ func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepA
 	case "count":
 		rgArgs = append(rgArgs, "--count", "--with-filename", "--null")
 	default:
-		// JSON gives each line whole and says whether it matched, which the rows are built from as Claude Code builds them.
+		// JSON gives each line whole and says whether it matched, which the rows are built from.
 		rgArgs = append(rgArgs, "--json", "--line-number")
 		if contextLines.after > 0 {
 			rgArgs = append(rgArgs, fmt.Sprintf("-A%d", contextLines.after))
@@ -318,7 +318,7 @@ func (t rgText) String() string {
 	return string(t.Bytes)
 }
 
-// ripgrepRows builds a content search's rows from rg --json as Claude Code's Grep builds its lines.
+// ripgrepRows builds a content search's rows from rg --json.
 func ripgrepRows(out []byte, separate bool) []grepRow {
 	var rows, file []grepRow
 	lastPath, lastLine := "", 0
@@ -399,7 +399,7 @@ func resolveContextLines(args grepArgs) contextSpec {
 
 const binarySniffBytes = 8000
 
-// vcsDirs are the version control folders a search leaves out, the list Claude Code's Grep passes ripgrep.
+// vcsDirs are the version control folders a search leaves out.
 var vcsDirs = []string{".git", ".svn", ".hg", ".bzr", ".jj", ".sl"}
 
 // inVCSDir reports whether path, under root, is inside a version control folder.

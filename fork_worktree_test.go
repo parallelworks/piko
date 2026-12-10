@@ -51,7 +51,7 @@ func forkedWorktree(t *testing.T, id string) *SessionWorktree {
 	return header.Worktree
 }
 
-// A copy works in a worktree of its own, as Claude Code's /fork does: the session's committed work comes with it, its
+// A copy works in a worktree of its own: the session's committed work comes with it, its
 // uncommitted changes stay where they are, and each session can remove only its own worktree.
 func TestForkWorksInAWorktreeOfItsOwn(t *testing.T) {
 	s, srv := newTestServer(t)

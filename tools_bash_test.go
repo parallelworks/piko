@@ -274,7 +274,7 @@ func TestBashRemoteTurnValidatesAtTheCeiling(t *testing.T) {
 	}
 }
 
-// As in Claude Code, an accept-edits child of a bypass session asks no one, while what accept-edits blocks stays blocked.
+// An accept-edits child of a bypass session asks no one, while what accept-edits blocks stays blocked.
 func TestBashAcceptEditsChildOfBypassSessionAsksNoOne(t *testing.T) {
 	root := permissions.NewEngine(permissions.ModeBypass, nil)
 	child := permissions.NewEngine(permissions.ModeAcceptEdits, nil)

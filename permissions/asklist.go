@@ -26,5 +26,5 @@ func (a *Asklist) Asks(tool string, args json.RawMessage) (string, bool) {
 // Shadows reports the ask rule on the whole tool an allow rule names, which asks before every call that rule allows.
 func (a *Asklist) Shadows(allowRule string) (Rule, bool) { return a.overTool(allowRule) }
 
-// AskReason is the confirmation reason an ask rule gives, worded as Claude Code's.
+// AskReason is the confirmation reason an ask rule gives.
 func AskReason(rule string) string { return "rule " + rule + " says to ask" }

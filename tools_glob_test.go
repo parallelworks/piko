@@ -38,8 +38,8 @@ func writeFiles(t *testing.T, ws string, rel ...string) {
 	}
 }
 
-// The patterns Claude Code's tools reference documents for Glob, so a model
-// that learned them against Claude Code gets the same results here.
+// Common glob patterns, including those the tool's description gives, match as
+// a model expects.
 func TestGlobToolMatchesDocumentedPatterns(t *testing.T) {
 	ws := t.TempDir()
 	writeFiles(t, ws, "main.js", "a/b/deep.js", "src/a.ts", "src/x/y/z/deep.ts", "other/src/nope.ts",

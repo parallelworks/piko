@@ -48,7 +48,7 @@ func TestAddDirectoryOpensTheFileTools(t *testing.T) {
 	}
 }
 
-func TestCheckDirectoryAnswersAsClaudeCodeDoes(t *testing.T) {
+func TestCheckDirectorySaysWhyAPathCannotBeAdded(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
 	sibling := filepath.Join(filepath.Dir(ws), filepath.Base(ws)+"-sibling")

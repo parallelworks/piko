@@ -132,7 +132,7 @@ func TestGrepOutsideWorkspaceUsesWorkspaceAccess(t *testing.T) {
 	})
 }
 
-// As in Claude Code, a path shows from the workspace, so it reads as shown, and whole outside it; a search of one file
+// A path shows from the workspace, so it reads as shown, and whole outside it; a search of one file
 // shows its lines without its path, and its count with it.
 func TestGrepShowsPathsFromTheWorkspace(t *testing.T) {
 	ws, outside := t.TempDir(), t.TempDir()
@@ -176,7 +176,7 @@ func grepPaths(t *testing.T, ws string, args grepArgs, path, mode string, offset
 	return outs
 }
 
-// As in Claude Code, a line longer than 500 characters, counted as JavaScript counts them, is named rather than shown,
+// A line longer than 500 characters, counted as JavaScript counts them, is named rather than shown,
 // so one minified file can't fill the context.
 func TestGrepLeavesOutLongLines(t *testing.T) {
 	ws := t.TempDir()
@@ -196,7 +196,7 @@ func TestGrepLeavesOutLongLines(t *testing.T) {
 }
 
 // A binary file named outright is read with each NUL as a line break, and its lines are followed by where the first
-// NUL was, as ripgrep reads such a file and Claude Code shows it.
+// NUL was, as ripgrep reads such a file.
 func TestGrepShowsANamedBinaryFile(t *testing.T) {
 	ws := t.TempDir()
 	path := filepath.Join(ws, "image.bin")
@@ -222,7 +222,7 @@ func TestNulLinesReadsEachNULAsALineBreak(t *testing.T) {
 	}
 }
 
-// As in Claude Code, the files that matched show the most recently changed first.
+// The files that matched show the most recently changed first.
 func TestGrepListsTheNewestFilesFirst(t *testing.T) {
 	ws := t.TempDir()
 	changed := time.Now()
@@ -240,7 +240,7 @@ func TestGrepListsTheNewestFilesFirst(t *testing.T) {
 	}
 }
 
-// head_limit 0 shows every result, as in Claude Code, where it once stopped at 10,000.
+// head_limit 0 shows every result.
 func TestGrepHeadLimitZeroShowsEveryResult(t *testing.T) {
 	ws := t.TempDir()
 	writeTestFile(t, filepath.Join(ws, "a.txt"), strings.Repeat("needle\n", 10_001))
@@ -387,7 +387,7 @@ type grepFormatCase struct {
 	want string
 }
 
-// grepFormatCases are what Claude Code's Grep shows of ripgrep's output for writeRipgrepFormatFixture's files.
+// grepFormatCases are what Grep shows of ripgrep's output for writeRipgrepFormatFixture's files.
 func grepFormatCases() map[string]grepFormatCase {
 	lines := func(n int) *int { return &n }
 	no, yes := false, true
@@ -435,7 +435,7 @@ func grepFormatCases() map[string]grepFormatCase {
 	}
 }
 
-// Without ripgrep, a search shows what Claude Code's Grep shows of ripgrep's output for the same files.
+// Without ripgrep, a search shows what it shows with ripgrep for the same files.
 func TestGrepFallbackFormatsResults(t *testing.T) {
 	ws := writeRipgrepFormatFixture(t)
 	for name, c := range grepFormatCases() {
@@ -448,7 +448,7 @@ func TestGrepFallbackFormatsResults(t *testing.T) {
 	}
 }
 
-// With ripgrep, a search shows the same: its output is read and shown as Claude Code's Grep shows it.
+// With ripgrep, a search shows the same.
 func TestGrepRipgrepPathFormatsResultsTheSame(t *testing.T) {
 	rg, err := exec.LookPath("rg")
 	if err != nil {
@@ -539,7 +539,7 @@ func TestLinesFromReadsAsLinesOfDoes(t *testing.T) {
 }
 
 // However many files a search reads at once, it shows content in file order and the files that matched the most
-// recently changed first, and it pages either as Claude Code does, context and separators counting as rows.
+// recently changed first, and it pages either, context and separators counting as rows.
 func TestGrepFallbackOrdersAndPagesResults(t *testing.T) {
 	ws := t.TempDir()
 	const n = 3 * grepLookahead
@@ -653,7 +653,7 @@ func TestGrepFallbackFiltersByRipgrepsFileTypes(t *testing.T) {
 	}
 }
 
-// As Claude Code's Grep does, a search reads hidden files but leaves out version control folders, such as the copy
+// A search reads hidden files but leaves out version control folders, such as the copy
 // of every file .svn and .hg keep, with ripgrep or without, in a git work tree or not.
 func TestGrepReadsHiddenFilesButNotVersionControlFolders(t *testing.T) {
 	_, rgErr := exec.LookPath("rg")

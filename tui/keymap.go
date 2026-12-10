@@ -41,7 +41,7 @@ var globalKeys = globalKeyMap{
 	shortcuts:   key.NewBinding(key.WithKeys("?")),
 	submit:      key.NewBinding(key.WithKeys("enter")),
 	background:  key.NewBinding(key.WithKeys("ctrl+b")),
-	// Taken from the input's line selection, as in Claude Code; shift+←/→ and the mouse still select.
+	// Taken from the input's line selection; shift+←/→ and the mouse still select.
 	raiseEffort: key.NewBinding(key.WithKeys("shift+up")),
 	lowerEffort: key.NewBinding(key.WithKeys("shift+down")),
 }

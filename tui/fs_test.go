@@ -7763,7 +7763,7 @@ func TestForeignMessageAppendsUserItem(t *testing.T) {
 }
 
 // A scheduled task's prompt isn't the person's message: live and replayed, it is
-// a ✻ line naming the task with the prompt behind it, as Claude Code draws it,
+// a ✻ line naming the task with the prompt behind it,
 // a stop doesn't hand it back, and up-arrow doesn't offer it.
 func TestScheduledPromptDrawsAsALineNotAMessage(t *testing.T) {
 	for _, tc := range []struct {

@@ -634,7 +634,7 @@ type grepFound struct {
 	files  []grepHit
 }
 
-// grepView shows what a search found as Claude Code's Grep shows it.
+// grepView shows what a search found.
 type grepView struct {
 	workspace, canonical string
 	// single is set when the search named one file, whose lines show without its path.
@@ -759,7 +759,7 @@ func (v grepView) path(p string) string {
 	return p
 }
 
-// grepPage is items from offset on, at most limit of them, and Claude Code's words for the paging that applied.
+// grepPage is items from offset on, at most limit of them, and the words for the paging that applied.
 func grepPage[T any](items []T, offset, limit int) ([]T, string) {
 	var page []T
 	if offset < len(items) {

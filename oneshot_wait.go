@@ -12,7 +12,7 @@ import (
 
 const (
 	// oneShotWaitCeiling is how long a -p run waits on background work after its
-	// last turn before stopping it, Claude Code's print-mode default.
+	// last turn before stopping it.
 	oneShotWaitCeiling = 10 * time.Minute
 	// oneShotWaitTick is how often a waiting run looks at the work, and how long
 	// it waits before saying what it waits on.
@@ -82,7 +82,7 @@ func (o *oneShotWait) running(ctx context.Context) (backgroundWork, error) {
 
 // tick reports whether the run should end. Once the ceiling passes with work
 // still running, it stops the work and pauses the goal, so nothing carries on
-// after the run ends, as nothing does after Claude Code's print mode exits.
+// after the run ends.
 func (o *oneShotWait) tick(ctx context.Context, now time.Time) bool {
 	if o.since.IsZero() {
 		return false

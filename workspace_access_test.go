@@ -573,7 +573,7 @@ func TestRepositoryMetadataIsProtected(t *testing.T) {
 	}
 }
 
-// As in Claude Code, any repository's .git is protected, nested or not: git runs what its hooks and config name.
+// Any repository's .git is protected, nested or not: git runs what its hooks and config name.
 func TestEveryGitDirIsProtected(t *testing.T) {
 	ws := canonicalizePath(t.TempDir())
 	elsewhere := canonicalizePath(t.TempDir())

@@ -240,7 +240,7 @@ func writableGitSearch(writable []string) string {
 	return ""
 }
 
-// gitScanDepth and gitScanFolders bound the search for other repositories in a folder a sandboxed command can write, as Claude Code's sandbox bounds its own.
+// gitScanDepth and gitScanFolders bound the search for other repositories in a folder a sandboxed command can write.
 const (
 	gitScanDepth   = 3
 	gitScanFolders = 2000

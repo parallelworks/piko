@@ -17,7 +17,7 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
-// Claude Code's default image limit: the Anthropic API's 5MiB of base64, and the 2000px a side it requires past 20 images.
+// The image limits are the Anthropic API's 5MiB of base64, and the 2000px a side it requires past 20 images.
 const (
 	maxModelImageBytes = 5 << 20 / 4 * 3
 	maxModelImageDim   = 2000

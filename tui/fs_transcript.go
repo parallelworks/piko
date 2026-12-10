@@ -76,7 +76,7 @@ func newNotice(text string, warn bool) *noticeItem {
 	return n
 }
 
-// scheduledRunMark leads the line a scheduled task's turn opens with, as Claude Code's does.
+// scheduledRunMark leads the line a scheduled task's turn opens with.
 const scheduledRunMark = "✻"
 
 // newScheduledRun draws the prompt a scheduled task sent as a line naming the task, not as the user's message, with the prompt behind it.
@@ -1185,7 +1185,7 @@ func (g *toolGroupItem) render(width int) []string {
 	// The line shows in both states and from the first call on: it is the click target, and it never steps aside.
 	if text := rollupSentence(names, newest != nil); text != "" {
 		line, lead := toolResultStyle.Render(text), strings.Repeat(" ", stepIndent)
-		// Working, the line reads plain, as Claude Code's does; closed, it takes the dot the running calls' blocks would blink.
+		// Working, the line reads plain; closed, it takes the dot the running calls' blocks would blink.
 		if newest != nil {
 			line = text
 			if newest.longRunning {

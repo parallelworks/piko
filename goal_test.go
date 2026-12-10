@@ -520,8 +520,8 @@ func startsCommandOnGoalTurn(t *testing.T, command string) (*clientTestRig, *[]s
 
 // The goal's check waits on a background command, and a -p run has nobody to
 // send the message that lets check-ins resume, so a command that never exits
-// would hold the run forever. Like Claude Code's print mode, the run waits 10
-// minutes after its last turn, then stops the work. It pauses the goal too, so
+// would hold the run forever. The run waits 10 minutes after its last turn,
+// then stops the work. It pauses the goal too, so
 // the daemon doesn't carry on with turns nobody follows once the run is gone.
 func TestOneShotGoalStopsBackgroundWorkAtTheWaitLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -558,9 +558,8 @@ func TestOneShotGoalStopsBackgroundWorkAtTheWaitLimit(t *testing.T) {
 	})
 }
 
-// promptBackgroundWaitMinutes below 0 waits however long the work runs, as
-// Claude Code's CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 does: the run sees the
-// command through to its exit, and the check that follows ends it.
+// promptBackgroundWaitMinutes below 0 waits however long the work runs: the run
+// sees the command through to its exit, and the check that follows ends it.
 func TestOneShotGoalWaitsOutBackgroundWorkWhenTheLimitIsOff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rig, bodies, started := startsCommandOnGoalTurn(t, "go test ./...")
@@ -596,7 +595,7 @@ func TestOneShotGoalWaitsOutBackgroundWorkWhenTheLimitIsOff(t *testing.T) {
 	})
 }
 
-// A run names what it stops or waits on as Claude Code's does, kind and label.
+// A run names what it stops or waits on by kind and label.
 func TestBackgroundWorkNamesItsCommandsAndAgents(t *testing.T) {
 	work := backgroundWork{
 		shells: []serverapi.Shell{{ID: "bash-1", Command: "npm run dev"}},

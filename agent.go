@@ -1736,9 +1736,9 @@ func hasImagePart(c any) bool {
 	return false
 }
 
-// Attempts and backoff ceiling for a retried request, matching Claude Code's
-// budget: enough attempts to outlast a provider incident, capped so a late
-// attempt is not an unbounded wait.
+// Attempts and backoff ceiling for a retried request: enough attempts to
+// outlast a provider incident, capped so a late attempt is not an unbounded
+// wait.
 const (
 	maxStreamRetries    = 10
 	maxStreamRetryDelay = 30 * time.Second
@@ -3284,8 +3284,7 @@ func (a *Agent) finishToolBatch(ctx context.Context, calls []parallelworks.ToolC
 	return "", false, pendingTokens
 }
 
-// maxConsecutiveStopBlocks caps Stop-hook continuation loops, matching Claude
-// Code's 8-block limit.
+// maxConsecutiveStopBlocks caps Stop-hook continuation loops.
 const maxConsecutiveStopBlocks = 8
 
 // toolUseID is the provider's id for one tool call, used as hooks' tool_use_id.
@@ -7058,7 +7057,7 @@ func (a *Agent) ResolveScheduledPrompt(ctx context.Context, name, args, original
 	}
 	s, args, _ = withCodeReviewDefaults(s, args, a.Effort())
 	if s.Fork {
-		// As in Claude Code, a scheduled prompt waits for its fork's result.
+		// A scheduled prompt waits for its fork's result.
 		s.ForegroundFork = true
 		return a.stageForkedSkill(s, args, false)
 	}

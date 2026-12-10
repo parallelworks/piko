@@ -445,7 +445,7 @@ func TestForkedSkillSubagentCanStartSubagents(t *testing.T) {
 		t.Fatalf("got %d subagents, want 1", len(children))
 	}
 	if children[0].taskDisabled() {
-		t.Error("a forked skill's subagent has no Task tool; Claude Code keeps it the Agent tool up to depth 3")
+		t.Error("a forked skill's subagent has no Task tool; it should keep it up to depth 3")
 	}
 
 	agent.disableTask = true

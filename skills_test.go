@@ -735,7 +735,7 @@ func TestResolveSkillPrompt(t *testing.T) {
 	})
 	t.Run("positional-body-keeps-full-request", func(t *testing.T) {
 		// Indexed placeholders read individual fields; the raw string is still
-		// appended so trailing text is never silently dropped, matching Claude Code.
+		// appended so trailing text is never silently dropped.
 		s := base
 		s.Body = "Review $0."
 		got := resolveSkillPrompt(s, `src/auth "focus on Unicode ☃ handling" --fix`)

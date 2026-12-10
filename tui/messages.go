@@ -11,7 +11,7 @@ import (
 )
 
 // exitConfirmTimeout is how long the "press ctrl+c again to exit" prompt stays
-// armed before it auto-disarms, matching Claude Code's brief window.
+// armed before it auto-disarms.
 const exitConfirmTimeout = 2 * time.Second
 
 // exitDisarmMsg clears a pending exit confirmation. gen guards against a stale

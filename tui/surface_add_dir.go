@@ -15,7 +15,7 @@ import (
 const (
 	addDirTitle   = "Add directory to workspace"
 	addDirExplain = "pw code will be able to read, search and edit files in this directory without asking."
-	// addDirRows caps the matches shown at once, as Claude Code lists ten.
+	// addDirRows caps the matches shown at once.
 	addDirRows = 10
 )
 

@@ -118,7 +118,7 @@ func (r *replyCalls) ready(tc parallelworks.ToolCall) {
 // add queues a call, or returns the one queued under its key, which the final reply's version replaces unless it started.
 func (r *replyCalls) add(tc parallelworks.ToolCall) *replyCall {
 	task := tc.Function.Name == "Task"
-	// A task overlaps whatever follows it, as Claude Code's Agent calls do.
+	// A task overlaps whatever follows it.
 	overlaps := task || r.a.currentTools().concurrentCall(tc.Function.Name, json.RawMessage(tc.Function.Arguments))
 	r.mu.Lock()
 	defer r.mu.Unlock()

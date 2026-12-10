@@ -70,7 +70,7 @@ var skipDirs = map[string]bool{
 	"dist":         true,
 }
 
-// searchTimeout stops a search of a huge tree, as Claude Code's searches stop after 20 seconds, so one search can't hold up the turn.
+// searchTimeout stops a search of a huge tree, so one search can't hold up the turn.
 const searchTimeout = 20 * time.Second
 
 func searchCutOffNote(after time.Duration) string {
@@ -103,8 +103,8 @@ func symlinkInfo(d fs.DirEntry) os.FileInfo {
 	return info
 }
 
-// maxGlobResults mirrors Claude Code's Glob, which returns the 100 most
-// recently modified matches and flags the result as truncated beyond that.
+// maxGlobResults is how many matches Glob returns, the most recently modified,
+// flagging the result as truncated beyond that.
 const maxGlobResults = 100
 
 // maxGlobCollected bounds memory on a pattern that matches most of a large

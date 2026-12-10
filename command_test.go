@@ -58,8 +58,8 @@ func TestParseCommandFile(t *testing.T) {
 		t.Errorf("body = %q", cmd.Body)
 	}
 
-	// Without a declared description the body's first line is the description,
-	// matching Claude Code; an empty file falls back to the generic label.
+	// Without a declared description the body's first line is the description;
+	// an empty file falls back to the generic label.
 	noFM := parseCommandFile("plain", "Just $ARGS here", "plain.md")
 	if noFM.Body != "Just $ARGS here" || noFM.Description != "Just $ARGS here" {
 		t.Errorf("no-frontmatter parse = %+v", noFM)
@@ -124,7 +124,7 @@ func TestResolveCommandTemplate(t *testing.T) {
 	}{
 		// $N is 0-based: $0 is the first argument, matching $ARGUMENTS[N].
 		{"positional-and-full", "Review $ARGUMENTS focusing on $0 and $1.", "bugs perf", nil, "Review bugs perf focusing on bugs and perf.", true},
-		// A missing indexed argument leaves the placeholder literal, matching Claude Code.
+		// A missing indexed argument leaves the placeholder literal.
 		{"empty-args", "only $0 set", "", nil, "only $0 set", false},
 		// $N inside a larger number is prose, not a placeholder.
 		{"prose-number", "The budget is $100 for this task.", "prod", nil, "The budget is $100 for this task.", false},
@@ -151,8 +151,8 @@ func TestResolveCommandTemplate(t *testing.T) {
 		{"multiline", "first=$0 second=$1 raw=$ARGS", "first\nsecond", nil, "first=first second=second raw=first\nsecond", true},
 		// Named arguments map to positions in argNames order.
 		{"named", "Migrate $comp from $src", "SearchBar React", []string{"comp", "src"}, "Migrate SearchBar from React", false},
-		// A declared name with no matching argument expands to empty, matching
-		// Claude Code; only undeclared names stay literal.
+		// A declared name with no matching argument expands to empty; only
+		// undeclared names stay literal.
 		{"named-missing", "Migrate $comp from $src", "SearchBar", []string{"comp", "src"}, "Migrate SearchBar from ", false},
 		{"named-undeclared", "keep $unknown literal", "a b", []string{"comp"}, "keep $unknown literal", false},
 		// $ARGUMENTS is the raw string; indexed reads the split fields.

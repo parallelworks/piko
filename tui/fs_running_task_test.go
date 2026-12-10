@@ -218,7 +218,7 @@ func TestStoppingMainFromTheAgentsRowDropsItsPrompt(t *testing.T) {
 	}
 }
 
-// A prompt the model never read goes back to the input to edit, as in Claude Code, and leaves the transcript.
+// A prompt the model never read goes back to the input to edit, and leaves the transcript.
 func TestAStopBeforeTheModelReadsThePromptHandsItBack(t *testing.T) {
 	for name, tc := range stops {
 		stub := &stubAgent{mode: "accept-edits"}

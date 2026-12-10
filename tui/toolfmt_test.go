@@ -23,7 +23,7 @@ func TestSummarizeToolArgs(t *testing.T) {
 		{"empty", "", `{}`, ""},
 		{"invalid json", "", `not json`, ""},
 
-		// The headline argument reads bare, the way Claude Code heads a block.
+		// The headline argument reads bare.
 		{"bare primary", "path", `{"path":"config.go"}`, "config.go"},
 		{"bare primary keeps the rest", "path", `{"path":"agent.go","limit":20}`, `agent.go, limit: 20`},
 		{"bare primary leads", "pattern", `{"path":"cmd","pattern":"handleFoo"}`, `handleFoo, path: "cmd"`},

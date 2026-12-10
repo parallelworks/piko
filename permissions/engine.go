@@ -113,7 +113,7 @@ func (e *Engine) SandboxRequired(remote bool) bool {
 // SetOffline keeps this engine's shell off the network.
 func (e *Engine) SetOffline(offline bool) { e.offline.Store(offline) }
 
-// AutoReview reports whether the automatic reviewer, not a person, answers this engine's confirmations now, a narrowed child's included. As in Claude Code, plan mode keeps it unless the session entered plan from bypass, the user turned useAutoModeDuringPlan off, or a web turn's ceiling is below auto.
+// AutoReview reports whether the automatic reviewer, not a person, answers this engine's confirmations now, a narrowed child's included. Plan mode keeps it unless the session entered plan from bypass, the user turned useAutoModeDuringPlan off, or a web turn's ceiling is below auto.
 func (e *Engine) AutoReview() bool {
 	remote, ceiling := e.RemoteTurn(), e.RemoteCeiling()
 	if !e.planGated() {

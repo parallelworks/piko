@@ -252,7 +252,7 @@ func TestAutoReviewFollowsTheClampedMode(t *testing.T) {
 	}
 }
 
-// As in Claude Code, plan mode keeps auto mode's reviewer, whatever mode it was entered from but bypass.
+// Plan mode keeps auto mode's reviewer, whatever mode it was entered from but bypass.
 func TestPlanModeKeepsTheReviewer(t *testing.T) {
 	for _, from := range []Mode{ModeAuto, ModeAcceptEdits, ModeReadOnly} {
 		e := NewEngine(from, nil)
@@ -319,7 +319,7 @@ func TestPlanModeKeepsTheReviewer(t *testing.T) {
 	}
 }
 
-// As in Claude Code, a child of a bypass session asks no one, while its own mode still refuses what it refuses.
+// A child of a bypass session asks no one, while its own mode still refuses what it refuses.
 func TestBypassSessionChildAsksNoOne(t *testing.T) {
 	session := NewEngine(ModeBypass, nil)
 	edits := NewEngine(ModeAcceptEdits, nil)

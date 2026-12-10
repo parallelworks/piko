@@ -25,7 +25,7 @@ const (
 	monitorLineCutMark    = "…(truncated)"
 )
 
-// monitorRate is Claude Code's limit on a monitor's notifications: burst at once, then one per refill, and a stop once it has been over that for longer than patience.
+// monitorRate limits a monitor's notifications: burst at once, then one per refill, and a stop once it has been over that for longer than patience.
 type monitorRate struct {
 	burst    int
 	refill   time.Duration

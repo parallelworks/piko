@@ -655,7 +655,7 @@ func readFileSummary(body string) string {
 	return "Read " + plural(len(lines), "line")
 }
 
-// The paging and totals Grep adds to the end of a result, as Claude Code's Grep words them.
+// The paging and totals Grep adds to the end of a result.
 var (
 	grepFilesHeader = regexp.MustCompile(`^Found (\d+) files?(?: (.*))?$`)
 	grepCountFooter = regexp.MustCompile(`\n\nFound (\d+) total occurrences? across (\d+) files?\.(?: with pagination = (.*))?$`)

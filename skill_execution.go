@@ -136,7 +136,7 @@ func (a *Agent) runForkedSkill(ctx context.Context, s Skill, args string, fromUs
 	return out + subagentFollowUpNote(req.ID), nil
 }
 
-// forkedSkillMaxDepth matches Claude Code's default subagent spawn depth cap for forked skills.
+// forkedSkillMaxDepth is the subagent spawn depth cap for forked skills.
 const forkedSkillMaxDepth = 3
 
 // forkedSkillRunning reports whether a subagent is mid-task on the named forked skill, so another invocation waits instead of running beside it.

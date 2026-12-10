@@ -628,8 +628,7 @@ func goalCheckins(ls *liveSession) []time.Duration {
 	return waited
 }
 
-// A wait that runs long gets a turn that checks on the work, as Claude Code's
-// does: 30 minutes in, then 60 and 120 minutes apart, and no more than three
+// A wait that runs long gets a turn that checks on the work: 30 minutes in, then 60 and 120 minutes apart, and no more than three
 // until the user writes, after which the next comes a full interval later.
 func TestDaemonGoalChecksInOnALongWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

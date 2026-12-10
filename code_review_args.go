@@ -104,13 +104,12 @@ func codeReviewFindingCap(value string) (string, bool) {
 	return strconv.Itoa(n), true
 }
 
-// applyCodeReviewDefaults resolves a /code-review invocation the way Claude
-// Code does: the level is the first word that is not a flag, the last
-// --max-findings wins, and what was left out comes from the saved choice, then
-// the session's effort, then medium. The result leads with the level and
-// carries a note for the user when a saved choice was reused. effort is the
-// level typed or saved, which Claude Code runs the review at; "" leaves the
-// reviewer's effort alone.
+// applyCodeReviewDefaults resolves a /code-review invocation: the level is the
+// first word that is not a flag, the last --max-findings wins, and what was
+// left out comes from the saved choice, then the session's effort, then
+// medium. The result leads with the level and carries a note for the user when
+// a saved choice was reused. effort is the level typed or saved, which the
+// review runs at; "" leaves the reviewer's effort alone.
 func applyCodeReviewDefaults(args string, saved settings.CodeReviewSettings, sessionEffort string) (string, codeReviewChoice, string) {
 	args = strings.TrimSpace(args)
 	spans := whitespaceSpans(args)
