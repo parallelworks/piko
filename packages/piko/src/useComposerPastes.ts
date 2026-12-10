@@ -33,6 +33,7 @@ export function useComposerPastes(
     liveState,
     detail,
     describeError,
+    restore,
   }: {
     machine: string
     sessionId: string
@@ -42,6 +43,9 @@ export function useComposerPastes(
     detail: Pick<Schemas['AgentSessionDetail'], 'model'> | undefined
     /** A failed save in the reader's language. */
     describeError: (error: unknown) => string
+    /** `usePwCodeComposer`'s `restoreArchived`: the machine refuses a paste
+     *  for an archived session, so it is restored first. */
+    restore?: (() => Promise<unknown>) | undefined
   }
 ): ComposerPastes | undefined {
   const { models } = api.usePlatformModels()
@@ -52,8 +56,14 @@ export function useComposerPastes(
   const inlineMaxBytes = liveState ? liveState.pasteInlineMaxBytes : listedMax
   const { uploadPaste } = api
   const upload = useCallback(
-    (text: string) => uploadPaste(machine, sessionId, text, describeError),
-    [uploadPaste, machine, sessionId, describeError]
+    async (text: string) => {
+      const refusal = await restore?.()
+      if (refusal) {
+        return { error: describeError(refusal) }
+      }
+      return uploadPaste(machine, sessionId, text, describeError)
+    },
+    [uploadPaste, machine, sessionId, describeError, restore]
   )
   return useMemo(
     () => (supported ? { inlineMaxBytes, upload } : undefined),

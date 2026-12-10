@@ -156,6 +156,26 @@ describe('useComposerPastes', () => {
       unsupported: true,
     })
   })
+
+  // The machine refuses a paste for an archived session.
+  it('has the session restored before a paste saves with it, and says why it could not be', async () => {
+    const saved = { id: 3, placeholder: '[Pasted text #3 +2 lines]' }
+    const { result, rerender, calls } = render(call =>
+      call.path === texts ? { status: 201, body: saved } : models([])(call)
+    )
+    const restore = vi.fn(async (): Promise<unknown> => null)
+    rerender({ restore })
+    await expect(result.current?.upload('a\nb\nc')).resolves.toEqual({
+      paste: saved,
+    })
+    expect(restore).toHaveBeenCalledTimes(1)
+
+    restore.mockResolvedValue({ code: 'agents_unreachable' })
+    await expect(result.current?.upload('x')).resolves.toEqual({
+      error: 'refused: agents_unreachable',
+    })
+    expect(calls.filter(c => c.path === texts)).toHaveLength(1)
+  })
 })
 
 const big = (mark: string) => `${mark}\n${'x'.repeat(PASTE_CARD_MIN_BYTES)}`

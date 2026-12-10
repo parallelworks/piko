@@ -523,7 +523,9 @@ export function usePwCodeSessionScreen({
       mode: liveState?.permissionMode ?? known?.permissionMode,
       ceiling: info?.remoteMaxPermissionMode,
       accepted: info?.permissionModes ?? undefined,
-      disabled: composer.composer.locked || settings.saving,
+      // A change would attach the session, restoring an archived one; as in the terminal, only sending does.
+      disabled:
+        composer.composer.locked || composer.archived || settings.saving,
     },
     claude,
     canStart: !!info && canStartHere(info),

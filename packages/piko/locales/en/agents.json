@@ -254,8 +254,8 @@
     "composerAwaiting": "Answer the approval request to keep going",
     "composerAwaitingAnswer": "Answer the question to keep going",
     "composerLiveElsewhere": "Running in pw code on {host}",
-    "composerArchived": "This session is archived",
-    "footerArchived": "Read-only while archived. Restore it from the Archived group to use it again",
+    "composerArchived": "Send a message to restore this session",
+    "footerArchived": "Archived. Send a message to restore it",
     "composerUnreachable": "{machine} is unreachable, so messages cannot be delivered",
     "footerAwaiting": "The session is paused until you approve or deny",
     "footerAwaitingAnswer": "The session is paused until you answer",
@@ -384,6 +384,8 @@
     "composer": "Message {name}",
     "steerHint": "Sent as direction while the agent runs.",
     "commandsOnMain": "Commands and ! run in the main conversation. Go back to main to use them.",
+    "archived": "This session is archived",
+    "archivedHint": "Send a message in the main conversation to restore it",
     "transcriptLabel": "Agent transcript"
   },
   "tasks": {

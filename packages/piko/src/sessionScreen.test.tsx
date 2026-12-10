@@ -552,6 +552,18 @@ describe('usePwCodeSessionScreen', () => {
     )
   })
 
+  // Both would attach the session, which restores an archived one before anything is sent.
+  it('keeps the permission mode and the session’s commands while it is archived', async () => {
+    const host = hostApi()
+    host.state.sessions = [sessionRow({ archivedAt: '2026-11-12T11:00:00Z' })]
+    const screen = openScreen(host)
+    await waitFor(() => expect(screen.current.statusText).not.toBe(''))
+    await waitFor(() => expect(screen.current.permission.disabled).toBe(true))
+    await act(async () => screen.current.openPalette())
+    expect(reads(host, '/api/code/machines/m1/sessions/s1/palette')).toBe(0)
+    expect(screen.current.commands.map(c => c.name)).toEqual(['archive'])
+  })
+
   it('checks for a machine that does not answer, and reads the session again', async () => {
     const host = hostApi()
     host.state.machine = machine({ status: 'unreachable' })

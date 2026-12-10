@@ -2,7 +2,7 @@ import type { ChatMessage, MessagePaste } from '@parallelworks/ui/ai/headless'
 import { DateTime } from 'luxon'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Schemas } from './apiClient'
-import { type SlashAction, shellCommand } from './command'
+import { type SlashAction, shellCommand, slashAction } from './command'
 import type { PwCodeApi } from './createPwCodeApi'
 import { machineUnreachable } from './machine'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
@@ -135,9 +135,9 @@ export function useCommandOutputs(): {
 
 /** What the reader can do from an open session's composer, and how the
  *  session stands for it: what is typed goes out as a message, a direction to
- *  the running turn, a command or a `!` shell run, and the composer locks
- *  while the machine is unreachable, the session is archived or live
- *  elsewhere, or it waits on an approval. */
+ *  the running turn, a command or a `!` shell run, and restores an archived
+ *  session first; the composer locks while the machine is unreachable, the
+ *  session is live elsewhere, or it waits on an approval. */
 export function usePwCodeComposer({
   api,
   machine,
@@ -221,16 +221,19 @@ export function usePwCodeComposer({
     [api, machine, sessionId]
   )
 
+  const archived = !!session?.archivedAt
   const {
     palette,
     loading: paletteLoading,
     load: loadPalette,
   } = api.usePalette(machine, sessionId)
   // The menu asks again whenever this changes; a send reports a failed load.
-  const openPalette = useCallback(
-    () => void loadPalette().catch(() => {}),
-    [loadPalette]
-  )
+  // Loading attaches the session, which would restore an archived one before anything is sent.
+  const openPalette = useCallback(() => {
+    if (!archived) {
+      void loadPalette().catch(() => {})
+    }
+  }, [archived, loadPalette])
   const commandOutputs = useCommandOutputs()
   const running = turnRunning(transcript)
   const checkingGoal = !!goal?.checking
@@ -259,11 +262,29 @@ export function usePwCodeComposer({
     [commandOutputs.clear, noteShellRun, t, warn]
   )
 
-  const { archiveSession, archiveAfterTurn, stopSession } =
+  const { archiveSession, archiveAfterTurn, restoreSession, stopSession } =
     api.useSessionMutations()
   // Archiving or clearing can finish after the reader has left, and following
   // it then would take them away from where they went.
   const mounted = useMounted()
+  const [restoring, setRestoring] = useState(false)
+  /** Restores the session while it is archived, as sending to it does in the
+   *  terminal; resolves to the machine's refusal, or null. */
+  const restoreArchived = useCallback(async (): Promise<unknown> => {
+    if (!session?.archivedAt) {
+      return null
+    }
+    setRestoring(true)
+    try {
+      return await restoreSession(session)
+    } catch (error) {
+      return error
+    } finally {
+      if (mounted.current) {
+        setRestoring(false)
+      }
+    }
+  }, [mounted, restoreSession, session])
   /** Resolves to the machine's refusal. A session archived once its turn ends stays open, and the machine says so in the transcript. */
   const archiveTyped = useCallback(
     async (s: Session, waits: boolean): Promise<unknown> => {
@@ -425,21 +446,43 @@ export function usePwCodeComposer({
     ]
   )
   const sendItNow = sendNow.send
-  /** Sends what was typed, then with `now` has the running turn read what
-   *  waits at once, as ctrl+enter does in the terminal. */
+  /** Sends what was typed, restoring an archived session first, then with
+   *  `now` has the running turn read what waits at once, as ctrl+enter does
+   *  in the terminal. */
   const send = useCallback(
     async (
       typed: string,
       pastes?: MessagePaste[],
       options?: { now?: boolean }
     ): Promise<boolean> => {
+      if (archived) {
+        // As in the terminal, /archive leaves an archived session as it is.
+        if (slashAction(typed, palette ?? {}).kind === 'archive') {
+          onArchived()
+          return true
+        }
+        const refusal = await restoreArchived()
+        if (refusal) {
+          showError(refusal)
+          return false
+        }
+      }
       const sent = await sendTyped(typed, pastes)
       if (sent && options?.now && running) {
         void sendItNow()
       }
       return sent
     },
-    [running, sendItNow, sendTyped]
+    [
+      archived,
+      onArchived,
+      palette,
+      restoreArchived,
+      running,
+      sendItNow,
+      sendTyped,
+      showError,
+    ]
   )
 
   const [stopping, setStopping] = useState(false)
@@ -476,7 +519,6 @@ export function usePwCodeComposer({
   const liveElsewhere = status === 'live_elsewhere'
   const reconnecting =
     !!detail && feed.disconnected && !unreachable && !liveElsewhere
-  const archived = !!session?.archivedAt
   const machineName = machineInfo?.name ?? machine
   // On the feed reopening or the listing finding the machine again, not on every render.
   useEffect(() => {
@@ -519,8 +561,15 @@ export function usePwCodeComposer({
       ...(sandboxLock ? { placeholder: sandboxLock } : {}),
       // The end of a conversation still arriving is drawn, but nothing is live yet.
       disabled:
-        sending || !!images?.taking || state.locked || conversation.endOnly,
+        sending ||
+        restoring ||
+        !!images?.taking ||
+        state.locked ||
+        conversation.endOnly,
     },
+    /** For what goes to the session ahead of a message, such as a large
+     *  paste: restores it while archived, as sending does. */
+    restoreArchived,
     /** The composer's `recall`: ↑ in it, or Edit under the queue, takes back what waits. */
     recall: {
       available: canTakeBack(handedBack, queued, canRemoveQueued),
@@ -538,8 +587,18 @@ export function usePwCodeComposer({
     handedBackShown,
     /** Lets go of what failed turns gave back, which stays in the transcript and in the composer's history. */
     dropShownHandedBack,
-    /** Why nothing can be sent to the session at all, which a subagent's composer shows too. */
-    sessionLock: unreachable || archived || liveElsewhere ? state : null,
+    /** Why nothing can be sent to the session at all, which a subagent's
+     *  composer shows too; only the main conversation restores an archived one. */
+    sessionLock:
+      unreachable || liveElsewhere
+        ? state
+        : archived
+          ? {
+              placeholder: t('switcher.archived'),
+              hint: t('switcher.archivedHint'),
+              locked: true,
+            }
+          : null,
     shellRun,
     /** The commands the activity line can name, oldest first. */
     runningCommands,

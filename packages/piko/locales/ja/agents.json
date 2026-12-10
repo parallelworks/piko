@@ -254,8 +254,8 @@
     "composerAwaiting": "続行するには承認リクエストに回答してください",
     "composerAwaitingAnswer": "続行するには質問に回答してください",
     "composerLiveElsewhere": "{host} の pw code で実行中",
-    "composerArchived": "このセッションはアーカイブされています",
-    "footerArchived": "アーカイブ中は読み取り専用です。再び使うには「アーカイブ済み」グループから復元してください",
+    "composerArchived": "メッセージを送信すると、このセッションが復元されます",
+    "footerArchived": "アーカイブ済みです。復元するにはメッセージを送信してください",
     "composerUnreachable": "{machine} に到達できないため、メッセージを送信できません",
     "footerAwaiting": "承認または拒否するまでセッションは一時停止します",
     "footerAwaitingAnswer": "回答するまでセッションは一時停止します",
@@ -384,6 +384,8 @@
     "composer": "{name} にメッセージ",
     "steerHint": "エージェントの実行中は指示として送信されます。",
     "commandsOnMain": "コマンドと ! はメインの会話で実行されます。使うにはメインに戻ってください。",
+    "archived": "このセッションはアーカイブされています",
+    "archivedHint": "復元するには、メインの会話でメッセージを送信してください",
     "transcriptLabel": "エージェントのトランスクリプト"
   },
   "tasks": {

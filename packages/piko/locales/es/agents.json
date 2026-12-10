@@ -254,8 +254,8 @@
     "composerAwaiting": "Responde a la solicitud de aprobación para continuar",
     "composerAwaitingAnswer": "Responde a la pregunta para continuar",
     "composerLiveElsewhere": "Ejecutándose en pw code en {host}",
-    "composerArchived": "Esta sesión está archivada",
-    "footerArchived": "Solo lectura mientras esté archivada. Restáurala desde el grupo Archivadas para volver a usarla",
+    "composerArchived": "Envía un mensaje para restaurar esta sesión",
+    "footerArchived": "Archivada. Envía un mensaje para restaurarla",
     "composerUnreachable": "{machine} está inaccesible: no se pueden entregar mensajes",
     "footerAwaiting": "La sesión está en pausa hasta que apruebes o deniegues",
     "footerAwaitingAnswer": "La sesión está en pausa hasta que respondas",
@@ -384,6 +384,8 @@
     "composer": "Enviar mensaje a {name}",
     "steerHint": "Se envía como indicación mientras el agente trabaja.",
     "commandsOnMain": "Los comandos y ! se ejecutan en la conversación principal. Vuelve a ella para usarlos.",
+    "archived": "Esta sesión está archivada",
+    "archivedHint": "Envía un mensaje en la conversación principal para restaurarla",
     "transcriptLabel": "Transcripción del agente"
   },
   "tasks": {

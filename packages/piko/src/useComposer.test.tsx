@@ -990,6 +990,87 @@ describe('usePwCodeComposer /archive', () => {
   })
 })
 
+describe('usePwCodeComposer sending to an archived session', () => {
+  const palette = '/api/code/machines/m1/sessions/s1/palette'
+
+  async function archivedSession() {
+    const host = hostApi()
+    host.state.sessions = [session({ archivedAt: '2026-11-12T11:00:00Z' })]
+    host.state.routes[`POST ${messages}`] = { body: { turnId: 't1' } }
+    const open = await opened(openSession(host))
+    await waitFor(() => expect(composer(open).archived).toBe(true))
+    return { host, open }
+  }
+
+  const sent = (host: ReturnType<typeof hostApi>) =>
+    host.calls.filter(c => c.method !== 'GET').map(c => `${c.method} ${c.path}`)
+
+  it('restores the session, then sends the message', async () => {
+    const { host, open } = await archivedSession()
+    host.state.routes[`DELETE ${archive}`] = () => {
+      host.state.sessions = [session()]
+      return { status: 204 }
+    }
+    expect(await send(open, 'keep going')).toBe(true)
+    expect(sent(host)).toEqual([`DELETE ${archive}`, `POST ${messages}`])
+    expect(composer(open).archived).toBe(false)
+    expect(composer(open).composer.placeholder).toBe(
+      en.detail.composerPlaceholder
+    )
+  })
+
+  it('restores the session before a command too', async () => {
+    const { host, open } = await archivedSession()
+    host.state.routes[`DELETE ${archive}`] = { status: 204 }
+    host.state.routes[`POST ${commands}`] = { body: { output: 'Model: gpt' } }
+    expect(await send(open, '/status')).toBe(true)
+    expect(sent(host)).toEqual([`DELETE ${archive}`, `POST ${commands}`])
+  })
+
+  it('hands the message back and says why when the session cannot be restored', async () => {
+    const { host, open } = await archivedSession()
+    host.state.routes[`DELETE ${archive}`] = {
+      status: 502,
+      body: { code: 'agents_unreachable' },
+    }
+    expect(await send(open, 'keep going')).toBe(false)
+    expect(host.posts(messages)).toHaveLength(0)
+    expect(notice(open)).toBe('refused: agents_unreachable')
+    await waitFor(() => expect(composer(open).archived).toBe(true))
+    expect(composer(open).composer.disabled).toBe(false)
+  })
+
+  it('holds the composer while the session is restored', async () => {
+    const { host, open } = await archivedSession()
+    const held = heldAnswers()
+    host.state.routes[`DELETE ${archive}`] = held.answer
+    let delivered: Promise<boolean> = Promise.resolve(false)
+    act(() => {
+      delivered = composer(open).send('keep going')
+    })
+    await waitFor(() => expect(held.held).toHaveLength(1))
+    expect(composer(open).composer.disabled).toBe(true)
+    await act(async () => held.release({ status: 204 }))
+    expect(await delivered).toBe(true)
+    expect(host.posts(messages)).toHaveLength(1)
+  })
+
+  // As in the terminal, where /archive moves the window off the session without restoring it.
+  it('leaves the session archived on /archive, asking the machine nothing', async () => {
+    const { host, open } = await archivedSession()
+    expect(await send(open, '/archive')).toBe(true)
+    expect(open.onArchived).toHaveBeenCalled()
+    expect(sent(host)).toEqual([])
+    expect(host.calls.some(c => c.path === palette)).toBe(false)
+  })
+
+  it('does not load its commands, since that would restore it', async () => {
+    const { host, open } = await archivedSession()
+    await act(async () => composer(open).openPalette())
+    expect(host.calls.some(c => c.path === palette)).toBe(false)
+  })
+})
+
 describe('usePwCodeComposer stopping a turn', () => {
   it('is offered as soon as a message is sent, and waits for the machine to take it', async () => {
     const host = hostApi()
@@ -1142,16 +1223,22 @@ describe('usePwCodeComposer and how the session stands', () => {
     expect(composer(open).idle).toBe(false)
   })
 
-  it('locks an archived session', async () => {
+  it('takes a message for an archived session, saying that sending restores it', async () => {
     const host = hostApi()
     host.state.sessions = [session({ archivedAt: '2026-11-12T11:00:00Z' })]
     const open = await opened(openSession(host))
     await waitFor(() => expect(composer(open).archived).toBe(true))
     expect(composer(open).composer).toMatchObject({
-      locked: true,
+      locked: false,
+      disabled: false,
       placeholder: en.detail.composerArchived,
+      hint: en.detail.footerArchived,
     })
-    expect(composer(open).sessionLock).not.toBeNull()
+    expect(composer(open).sessionLock).toEqual({
+      placeholder: en.switcher.archived,
+      hint: en.switcher.archivedHint,
+      locked: true,
+    })
     expect(composer(open).idle).toBe(false)
   })
 

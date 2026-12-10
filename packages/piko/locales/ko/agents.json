@@ -254,8 +254,8 @@
     "composerAwaiting": "계속하려면 승인 요청에 응답하세요",
     "composerAwaitingAnswer": "계속하려면 질문에 답하세요",
     "composerLiveElsewhere": "{host}의 pw code에서 실행 중",
-    "composerArchived": "이 세션은 보관되었습니다",
-    "footerArchived": "보관된 동안 읽기 전용입니다. 다시 사용하려면 보관됨 그룹에서 복원하세요",
+    "composerArchived": "메시지를 보내면 이 세션이 복원됩니다",
+    "footerArchived": "보관됨. 복원하려면 메시지를 보내세요",
     "composerUnreachable": "{machine}에 연결할 수 없어 메시지를 전달할 수 없습니다",
     "footerAwaiting": "승인 또는 거부할 때까지 세션이 일시 중지됩니다",
     "footerAwaitingAnswer": "답변할 때까지 세션이 일시 중지됩니다",
@@ -384,6 +384,8 @@
     "composer": "{name}에 메시지",
     "steerHint": "에이전트가 실행 중일 때는 지시로 전달됩니다.",
     "commandsOnMain": "명령과 ! 는 메인 대화에서 실행됩니다. 사용하려면 메인으로 돌아가세요.",
+    "archived": "이 세션은 보관되었습니다",
+    "archivedHint": "복원하려면 메인 대화에서 메시지를 보내세요",
     "transcriptLabel": "에이전트 기록"
   },
   "tasks": {

@@ -254,8 +254,8 @@
     "composerAwaiting": "回复审批请求以继续",
     "composerAwaitingAnswer": "回答问题以继续",
     "composerLiveElsewhere": "正在 {host} 上的 pw code 中运行",
-    "composerArchived": "此会话已归档",
-    "footerArchived": "归档期间为只读。要再次使用，请从“已归档”分组中恢复",
+    "composerArchived": "发送消息即可恢复此会话",
+    "footerArchived": "已归档。请发送消息以恢复",
     "composerUnreachable": "无法连接 {machine}，消息无法送达",
     "footerAwaiting": "在你批准或拒绝前，会话处于暂停状态",
     "footerAwaitingAnswer": "在你回答前，会话处于暂停状态",
@@ -384,6 +384,8 @@
     "composer": "向 {name} 发消息",
     "steerHint": "代理运行期间，消息会作为指示发送。",
     "commandsOnMain": "命令和 ! 在主对话中运行。请返回主对话后使用。",
+    "archived": "此会话已归档",
+    "archivedHint": "要恢复它，请在主对话中发送消息",
     "transcriptLabel": "代理记录"
   },
   "tasks": {

@@ -173,7 +173,7 @@ export function machineHint(
 
 export function composerState(args: {
   unreachable: boolean
-  /** Anything sent to an archived session would attach it, which restores it. */
+  /** Sending to an archived session restores it, as in the terminal. */
   archived: boolean
   machineName: string
   /** How long ago the transcript was last read, already abbreviated. */
@@ -204,13 +204,6 @@ export function composerState(args: {
       locked: true,
     }
   }
-  if (archived) {
-    return {
-      placeholder: t('detail.composerArchived'),
-      hint: t('detail.footerArchived'),
-      locked: true,
-    }
-  }
   if (status === 'live_elsewhere') {
     return {
       placeholder: t('detail.composerLiveElsewhere', { host: liveHost ?? '' }),
@@ -238,8 +231,14 @@ export function composerState(args: {
       locked: true,
     }
   }
-  // A composer that works needs no caption; the hints left are the reasons one
-  // is locked.
+  // The one caption on a composer that works: what it sends does more than send.
+  if (archived) {
+    return {
+      placeholder: t('detail.composerArchived'),
+      hint: t('detail.footerArchived'),
+      locked: false,
+    }
+  }
   return {
     placeholder: t('detail.composerPlaceholder'),
     hint: '',

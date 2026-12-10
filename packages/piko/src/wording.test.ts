@@ -26,12 +26,22 @@ const base = {
 }
 
 describe('composerState', () => {
-  // A command or settings change would attach the session, which restores it.
-  it('locks an archived session and says how to use it again', () => {
+  it('lets an archived session be messaged, saying that sending restores it', () => {
     const s = composerState({ ...base, archived: true, status: 'idle' })
-    expect(s.locked).toBe(true)
+    expect(s.locked).toBe(false)
     expect(s.placeholder).toBe('detail.composerArchived')
     expect(s.hint).toBe('detail.footerArchived')
+  })
+
+  it('locks an archived session for anything that keeps a message from it', () => {
+    const s = composerState({
+      ...base,
+      archived: true,
+      status: 'live_elsewhere',
+      liveHost: 'hpc-login-01',
+    })
+    expect(s.locked).toBe(true)
+    expect(s.placeholder).toBe('detail.composerLiveElsewhere:hpc-login-01')
   })
 
   it('names the dead machine ahead of the archive, since restore needs it', () => {
