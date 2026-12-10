@@ -439,14 +439,14 @@ func run(cmd *cobra.Command, args []string) error {
 	effectiveBackend := flagBackend
 	if flagResume == "" {
 		if effectiveBackend == "" {
-			effectiveBackend = "native"
+			effectiveBackend = backendNative
 			if flagModel == "" && flagAllocation == "" && (mainAgentDef == nil || mainAgentDef.Model == "") {
 				effectiveBackend = rememberedBackend(cmd.Context(), sdkClient, settings)
 			}
 		}
-		if effectiveBackend == "native" {
+		if effectiveBackend == backendNative {
 			settings.Model = nativeModelPreference(settings)
-		} else if effectiveBackend == "claude-code" && flagModel == "" {
+		} else if effectiveBackend == backendClaudeCode && flagModel == "" {
 			flagModel = claudeModelPreference(settings)
 		}
 	}
@@ -520,7 +520,7 @@ func run(cmd *cobra.Command, args []string) error {
 	}
 
 	account := flagAccount
-	if account == "" && effectiveBackend == "claude-code" {
+	if account == "" && effectiveBackend == backendClaudeCode {
 		account = settings.ClaudeAccount
 	}
 	spec := sessionSpec{

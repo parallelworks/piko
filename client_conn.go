@@ -232,7 +232,7 @@ func (c *daemonConn) createSession(ctx context.Context, req serverapi.CreateSess
 	if err := c.requireInferenceModel(ctx, req.Model); err != nil {
 		return nil, err
 	}
-	if req.Backend != "" || req.ClaudeAccount != "" || serverapi.IsClaudeModel(req.Model) {
+	if req.Backend != "" || req.ClaudeAccount != "" || runsOnClaudeCode(req.Model) {
 		status, err := c.status(ctx)
 		if err != nil {
 			return nil, err
@@ -242,10 +242,10 @@ func (c *daemonConn) createSession(ctx context.Context, req serverapi.CreateSess
 			if req.ClaudeAccount != "" && req.ClaudeAccount != "default" {
 				return nil, errors.New("restart the pw code daemon before selecting a Claude account")
 			}
-			if req.Backend == "claude-code" || serverapi.IsClaudeModel(req.Model) {
+			if req.Backend == backendClaudeCode || runsOnClaudeCode(req.Model) {
 				return nil, errors.New("restart the pw code daemon before starting a Claude Code session")
 			}
-			if req.Backend == "native" {
+			if req.Backend == backendNative {
 				req.Backend = ""
 			}
 			req.ClaudeAccount = ""

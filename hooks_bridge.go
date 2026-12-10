@@ -6,7 +6,6 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -25,7 +24,7 @@ func (p promptCompleter) complete(ctx context.Context, model, prompt string, onP
 	model = settings.model
 	recorder := a.usageRecorder(ctx, "hook")
 	messages := []parallelworks.ChatMessage{{Role: "user", Content: prompt}}
-	if serverapi.IsClaudeModel(model) {
+	if runsOnClaudeCode(model) {
 		result := claudeCompletion(ctx, settings, "", messages, onProgress, 0)
 		recorder.record(model, result, messages, nil)
 		return result.Content, result.Err

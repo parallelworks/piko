@@ -1280,7 +1280,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		return "", fmt.Errorf("subagent_type %q is unusable from this agent: %w", req.Type, err)
 	}
 	inlineMCP, mcpSkipNote := resolveAgentMCPServers(root.hasMCPServer, def.MCPServers)
-	if serverapi.IsClaudeModel(model) {
+	if runsOnClaudeCode(model) {
 		if err := requireClaudeCode(ctx, a.currentClient()); err != nil {
 			return "", err
 		}
@@ -1777,7 +1777,7 @@ func (a *Agent) shareModelMetadata(child *Agent) {
 	// Metadata for a local provider cannot resolve another provider's model.
 	parentModel, childModel := a.Model(), child.Model()
 	if inference.IsModel(parentModel) && !inference.IsModel(childModel) ||
-		serverapi.IsClaudeModel(parentModel) && !serverapi.IsClaudeModel(childModel) {
+		runsOnClaudeCode(parentModel) && !runsOnClaudeCode(childModel) {
 		return
 	}
 	a.modelMetadataMu.RLock()
@@ -1796,7 +1796,7 @@ func (a *Agent) shareModelMetadata(child *Agent) {
 	// resolved from the shared catalog rather than copied from the parent's.
 	seeded := windows[child.Model()]
 	child.modelMetadataMu.Lock()
-	if serverapi.IsClaudeModel(childModel) && account != child.ownClaudeAccount() {
+	if runsOnClaudeCode(childModel) && account != child.ownClaudeAccount() {
 		child.modelMetadataMu.Unlock()
 		return
 	}

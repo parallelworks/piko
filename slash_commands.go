@@ -652,7 +652,7 @@ func handleStatus(ctx context.Context, agent *Agent, _ string) (string, error) {
 	fmt.Fprintf(&b, "Remote:      %s\n", onOff(agent.RemoteControl()))
 
 	fmt.Fprintf(&b, "\nModel:       %s\n", agent.Model())
-	if serverapi.IsClaudeModel(agent.Model()) {
+	if runsOnClaudeCode(agent.Model()) {
 		fmt.Fprintf(&b, "Account:     %s\n", agent.ClaudeAccount())
 	}
 	if effort := agent.Effort(); effort != "" {
@@ -866,7 +866,7 @@ func handleUsage(ctx context.Context, agent *Agent, args string) (string, error)
 	if args != "" && args != "refresh" {
 		return "Usage: /usage [refresh]", nil
 	}
-	if serverapi.IsClaudeModel(agent.Model()) {
+	if runsOnClaudeCode(agent.Model()) {
 		if err := requireClaudeCode(ctx, agent.currentClient()); err != nil {
 			return "", err
 		}
@@ -893,12 +893,12 @@ func handleUsage(ctx context.Context, agent *Agent, args string) (string, error)
 }
 
 func handleModel(ctx context.Context, agent *Agent, args string) (string, error) {
-	if serverapi.IsClaudeModel(args) || (args != "" && !strings.Contains(args, "/") && serverapi.IsClaudeModel(agent.Model())) {
+	if runsOnClaudeCode(args) || (args != "" && !strings.Contains(args, "/") && runsOnClaudeCode(agent.Model())) {
 		if err := requireClaudeCode(ctx, agent.currentClient()); err != nil {
 			return "", err
 		}
 	}
-	if serverapi.IsClaudeModel(agent.Model()) && args != "" && !strings.Contains(args, "/") {
+	if runsOnClaudeCode(agent.Model()) && args != "" && !strings.Contains(args, "/") {
 		args = serverapi.ClaudeModelPrefix + args
 	}
 	if args == "" {

@@ -268,10 +268,7 @@ func (r *ClientRunner) deferredPatch(p serverapi.SessionSettingsPatch) bool {
 			r.picked.Model = p.Model
 		}
 		r.pendingCreate.Model = *p.Model
-		r.pendingCreate.Backend = "native"
-		if serverapi.IsClaudeModel(*p.Model) {
-			r.pendingCreate.Backend = "claude-code"
-		}
+		r.pendingCreate.Backend = backends.ForModel(*p.Model).Name()
 		r.state.Model = *p.Model
 	}
 	if p.Effort != nil {

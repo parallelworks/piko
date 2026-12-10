@@ -632,13 +632,13 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if resumeSession == nil && req.ClaudeAccount == "" {
 		req.ClaudeAccount = userLevelSettings().ClaudeAccount
 	}
-	if req.Backend != "" && req.Backend != "native" && req.Backend != "claude-code" {
+	if _, known := backends.ForName(req.Backend); req.Backend != "" && !known {
 		return nil, invalid(problems.ModelInvalid, "unknown backend %q", req.Backend)
 	}
 	claudeReady := false
 	if req.Backend == "" && req.Model == "" && req.Allocation == "" && resumeSession == nil && (mainDef == nil || mainDef.Model == "") {
 		req.Backend = rememberedBackend(s.ctx, s.sdkClient(), cfgSettings)
-		claudeReady = req.Backend == "claude-code"
+		claudeReady = req.Backend == backendClaudeCode
 	}
 
 	// A resumed session's own model outranks the user's default: adoption happens
@@ -652,16 +652,16 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		model = mainDef.Model
 	}
 	if model == "" {
-		if req.Backend == "claude-code" {
+		if req.Backend == backendClaudeCode {
 			model = claudeModelPreference(cfgSettings)
 		} else {
 			model = nativeModelPreference(cfgSettings)
 		}
 	}
-	if req.Backend == "native" && serverapi.IsClaudeModel(model) {
+	if req.Backend == backendNative && runsOnClaudeCode(model) {
 		return nil, invalid(problems.ModelInvalid, "select a platform model for the native backend")
 	}
-	if req.Backend == "claude-code" && !serverapi.IsClaudeModel(model) {
+	if req.Backend == backendClaudeCode && !runsOnClaudeCode(model) {
 		return nil, invalid(problems.ModelInvalid, "select a Claude Code model for the Claude Code backend")
 	}
 	if model == "" {
@@ -685,7 +685,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		return nil, err
 	}
 	defer releaseAccount()
-	if serverapi.IsClaudeModel(model) {
+	if runsOnClaudeCode(model) {
 		if !claudeReady {
 			if err := requireClaudeCode(s.ctx, s.sdkClient()); err != nil {
 				return nil, err
@@ -752,7 +752,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	default:
 		allocation = cfgSettings.Allocation
 	}
-	if serverapi.IsClaudeModel(model) && req.Allocation == "" {
+	if runsOnClaudeCode(model) && req.Allocation == "" {
 		allocation = ""
 	}
 
@@ -811,7 +811,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	case remote:
 		remoteControl = true
 	}
-	if serverapi.IsClaudeModel(model) && allocation != "" {
+	if runsOnClaudeCode(model) && allocation != "" {
 		return nil, claudeUnsupported("allocations")
 	}
 	rules := LoadPermissionRules(ws)
@@ -1215,7 +1215,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	agent.ensureModelMetadata(metaCtx)
 	cancelMeta()
 	// Asking Claude Code takes seconds, longer than adoption should wait.
-	if serverapi.IsClaudeModel(agent.Model()) {
+	if runsOnClaudeCode(agent.Model()) {
 		ls.loadModelMetadata()
 	}
 	// `pw code --remote` is the owner turning remote control on, as /rc and a

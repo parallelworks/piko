@@ -10,16 +10,16 @@ import (
 )
 
 func nativeModelPreference(c settings.CodeSettings) string {
-	if c.Model != "" && !serverapi.IsClaudeModel(c.Model) {
+	if c.Model != "" && backends.ForModel(c.Model).Name() == backendNative {
 		return c.Model
 	}
 	return ""
 }
 func claudeModelPreference(c settings.CodeSettings) string {
-	if serverapi.IsClaudeModel(c.ClaudeModel) {
+	if runsOnClaudeCode(c.ClaudeModel) {
 		return c.ClaudeModel
 	}
-	if serverapi.IsClaudeModel(c.Model) {
+	if runsOnClaudeCode(c.Model) {
 		return c.Model
 	}
 	return serverapi.ClaudeModelPrefix + "default"
@@ -27,14 +27,14 @@ func claudeModelPreference(c settings.CodeSettings) string {
 
 // rememberedBackend falls back to native when Claude Code can no longer run here.
 func rememberedBackend(ctx context.Context, client *parallelworks.Client, c settings.CodeSettings) string {
-	if c.Backend != "claude-code" || runtime.GOOS == "windows" || requireClaudeCode(ctx, client) != nil {
-		return "native"
+	if c.Backend != backendClaudeCode || runtime.GOOS == "windows" || requireClaudeCode(ctx, client) != nil {
+		return backendNative
 	}
-	return "claude-code"
+	return backendClaudeCode
 }
 
 func (spec sessionSpec) needsModelAtLaunch(c settings.CodeSettings) bool {
-	if spec.resumeId != "" || spec.create.Model != "" || spec.create.Backend == "claude-code" {
+	if spec.resumeId != "" || spec.create.Model != "" || spec.create.Backend == backendClaudeCode {
 		return false
 	}
 	if mainAgentDef != nil && mainAgentDef.Model != "" {

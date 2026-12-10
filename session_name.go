@@ -195,7 +195,7 @@ func (a *Agent) generateName(ctx context.Context, request string, recorder usage
 // namingModel is "" for the session's own model: a native session has no model
 // known to be both cheaper and allowed, and a Claude account may not offer Haiku.
 func (a *Agent) namingModel(ctx context.Context) string {
-	if !serverapi.IsClaudeModel(a.Model()) {
+	if !runsOnClaudeCode(a.Model()) {
 		return ""
 	}
 	models, err := a.LocalModels(ctx, false)
@@ -210,7 +210,7 @@ func (a *Agent) completeAtCheapestEffort(ctx context.Context, model string, mess
 	a.ensureModelMetadata(ctx)
 	settings := a.completionSettings(model)
 	model = settings.model
-	if serverapi.IsClaudeModel(model) {
+	if runsOnClaudeCode(model) {
 		result := claudeCompletion(ctx, settings, cheapestEffort(a.effortsFor(model)), messages, nil, helperConnectionRetries)
 		recorder.record(model, result, messages, nil)
 		return result.Content, result.Err

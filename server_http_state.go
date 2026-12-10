@@ -428,12 +428,12 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 	if p.Model != nil {
 		model = *p.Model
 	}
-	if serverapi.IsClaudeModel(model) || p.SubagentModel != nil && serverapi.IsClaudeModel(*p.SubagentModel) {
+	if runsOnClaudeCode(model) || p.SubagentModel != nil && runsOnClaudeCode(*p.SubagentModel) {
 		if err := requireClaudeCode(ctx, agent.currentClient()); err != nil {
 			return err
 		}
 	}
-	if serverapi.IsClaudeModel(model) {
+	if runsOnClaudeCode(model) {
 		if p.Allocation != nil && *p.Allocation != "" {
 			return claudeUnsupported("allocations")
 		}
