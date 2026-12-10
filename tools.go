@@ -142,6 +142,7 @@ type ToolRegistry struct {
 	toolOutputDir string
 	access        *workspaceAccess
 	detach        detachFunc
+	branch        func() string
 }
 
 // ToolRegistryConfig holds options for creating a tool registry.
@@ -197,6 +198,8 @@ type ToolRegistryConfig struct {
 	Worktrees        worktreeHost // EnterWorktree and ExitWorktree move the agent's directory
 	// Isolation keeps the tools out of the checkouts a session that entered a worktree left.
 	Isolation *worktreeIsolation
+	// Branch is the branch git made for the worktree the agent works in; a pull request gh finds already open for it is the session's.
+	Branch func() string
 }
 
 // NewToolRegistry creates a registry with all built-in tools.
@@ -209,6 +212,7 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		review:    &autoReviewer{engine: cfg.Engine, review: cfg.AutoReview, record: cfg.RecordDecision},
 		subagent:  cfg.Subagent,
 		detach:    cfg.Detach,
+		branch:    cfg.Branch,
 		// onToolUpdate is never written after this, so a turn's tool calls read it without a lock.
 		onToolUpdate: cfg.OnToolUpdate,
 	}
@@ -615,7 +619,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		return attachNotices(TextResult(toolErrorText(ctx, name, execErr))), nil
 	}
 
-	pullRequests := openedPullRequests(name, args, result.Text)
+	pullRequests := openedPullRequests(name, args, result.Text, r.branch)
 	// Cap oversized output first, then let PostToolUse see the capped text; the
 	// PreToolUse context is prepended afterwards for the model only.
 	result = r.limitToolResult(call.Function.Name, result)

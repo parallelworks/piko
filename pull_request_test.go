@@ -24,6 +24,10 @@ func TestOpenedPullRequests(t *testing.T) {
 		return "remote: \nremote: View merge request for x:        \nremote:   " + mr + "        \nremote: \nTo gitlab.com:parallelworks/core.git\n * [new branch]      x -> x"
 	}
 	const offered = "STDERR:\nremote: \nremote: To create a merge request for x, visit:        \nremote:   https://gitlab.com/parallelworks/core/-/merge_requests/new?merge_request%5Bsource_branch%5D=x        \nremote: \nTo gitlab.com:parallelworks/core.git\n * [new branch]      x -> x"
+	const own = "worktree-mine"
+	exists := func(branch, pr string) string {
+		return `a pull request for branch "` + branch + `" into branch "canary" already exists:` + "\n" + pr
+	}
 	// want is the linked URLs, one per line.
 	tests := []struct {
 		name, tool, command, output, want string
@@ -86,6 +90,13 @@ func TestOpenedPullRequests(t *testing.T) {
 		{"commit message naming the option", "Bash", "git commit -m 'push -o merge_request.create'", "STDERR:\n" + pushed(mr), ""},
 		{"option that is a refspec", "Bash", "git push origin -- -omr.create", "STDERR:\n" + pushed(mr), ""},
 		{"merge request named off a remote line", "Bash", "git push -o merge_request.create", "STDERR:\nremote: View merge request for x:\n" + mr, ""},
+		{"own branch's PR after a create that failed", "Bash", "gh pr create --fill", "STDERR:\n" + exists(own, url) + "\nExit code: 1", url},
+		{"own branch's PR folded into stdout", "Bash", "gh pr create --fill 2>&1 || true", exists(own, url), url},
+		{"own branch's PR on stderr of a command that succeeded", "Bash", "gh pr create --fill || true", "STDERR:\n" + exists(own, url), url},
+		{"own branch in a fork", "Bash", "gh pr create --fill", "STDERR:\n" + exists("me:"+own, url) + "\nExit code: 1", url},
+		{"own branch's PR after a new one", "Bash", "gh pr create --head a 2>&1; gh pr create 2>&1", next + "\n" + exists(own, url), next + "\n" + url},
+		{"branch named like the own one", "Bash", "gh pr create --fill", "STDERR:\n" + exists(own+"-2", url) + "\nExit code: 1", ""},
+		{"own branch's PR printed by a command that creates none", "Bash", "gh pr view --json url", exists(own, url), ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -93,7 +104,7 @@ func TestOpenedPullRequests(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := openedPullRequests(tt.tool, args, tt.output); strings.Join(got, "\n") != tt.want {
+			if got := openedPullRequests(tt.tool, args, tt.output, func() string { return own }); strings.Join(got, "\n") != tt.want {
 				t.Errorf("openedPullRequests = %q, want %q", got, tt.want)
 			}
 		})
@@ -181,6 +192,37 @@ func TestBashLinksOnlyThePullRequestACreateOpened(t *testing.T) {
 	want := append(previous, "https://github.com/parallelworks/core/pull/24355", "https://github.com/parallelworks/core/pull/24356", "https://github.com/parallelworks/core/pull/24357")
 	if got := bash(batch); !slices.Equal(got, want) {
 		t.Fatalf("labeled creates linked %q, want %q", got, want)
+	}
+}
+
+// A create gh reports failed, as on a timeout, can still open the pull request, which the retry then names as the
+// branch's existing one.
+func TestBashLinksTheExistingPullRequestOfTheSessionsOwnWorktreeBranch(t *testing.T) {
+	setTestHome(t)
+	repo := canonicalizePath(t.TempDir())
+	gitInit(t, repo)
+	a := NewAgent(AgentConfig{Workspace: repo, SessionId: "20240101-000000-abef", Mode: permissions.ModeBypass})
+	if out := callTool(t, a, "EnterWorktree", map[string]any{"name": "feature"}); !strings.Contains(out, "Created worktree") {
+		t.Fatalf("EnterWorktree = %q", out)
+	}
+	const url = "https://github.com/parallelworks/core/pull/23375"
+	retry := func(branch string) []string {
+		t.Helper()
+		command := `gh() { echo 'a pull request for branch "` + branch + `" into branch "canary" already exists:' >&2; echo ` + url + ` >&2; return 1; }; gh pr create --fill`
+		args, err := json.Marshal(bashArgs{Command: command})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := a.executeToolCall(t.Context(), parallelworks.ToolCall{ID: new("bash"), Function: parallelworks.FunctionCall{Name: "Bash", Arguments: string(args)}})
+		t.Logf("%s\n%s", command, out.text)
+		return readSessionView(a.sessionId).PullRequests
+	}
+
+	if got := retry("worktree-other"); len(got) != 0 {
+		t.Fatalf("another branch's existing PR linked %q", got)
+	}
+	if got := retry("worktree-feature"); !slices.Equal(got, []string{url}) {
+		t.Fatalf("the session's own branch's existing PR linked %q, want [%s]", got, url)
 	}
 }
 

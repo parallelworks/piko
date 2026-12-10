@@ -630,6 +630,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		Archive:            a.archiveTools(),
 		Worktrees:          a.worktreeTools(),
 		Isolation:          a.isolation(),
+		Branch:             a.worktreeBranch,
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
 			return a.runSubagent(ctx, req)
 		},
@@ -4767,6 +4768,7 @@ func (a *Agent) rebuildTools() {
 		Archive:            a.archiveTools(),
 		Worktrees:          a.worktreeTools(),
 		Isolation:          a.isolation(),
+		Branch:             a.worktreeBranch,
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
 			return a.runSubagent(ctx, req)
 		},

@@ -910,14 +910,31 @@ func (a *Agent) TakeWorktreeNotice() string {
 	return notice
 }
 
+// workingWorktree is the worktree the agent works in: its own, or the session's when the agent works inside it.
+func (a *Agent) workingWorktree() *activeWorktree {
+	if wt := a.worktree.Load(); wt != nil {
+		return wt
+	}
+	wt := a.subagentRoot().worktree.Load()
+	if wt == nil || !underRoot(canonicalizePath(a.cwd()), wt.Root) {
+		return nil
+	}
+	return wt
+}
+
+// worktreeBranch is the branch git made for the worktree the agent works in, "" for one entered by path or a hook made.
+func (a *Agent) worktreeBranch() string {
+	if wt := a.workingWorktree(); wt != nil {
+		return wt.Branch
+	}
+	return ""
+}
+
 // worktreePrompt tells the model it works in a worktree, which the working directory alone doesn't say.
 func (a *Agent) worktreePrompt() string {
-	wt := a.worktree.Load()
+	wt := a.workingWorktree()
 	if wt == nil {
-		wt = a.subagentRoot().worktree.Load()
-		if wt == nil || !underRoot(canonicalizePath(a.cwd()), wt.Root) {
-			return ""
-		}
+		return ""
 	}
 	mains := strings.Join(wt.mains, " and ")
 	return fmt.Sprintf("\n\n# Worktree\nYou work in a git worktree at %s, an isolated copy of the repository at %s. Run commands from the worktree and edit its files; edits, commands and git calls aimed at %s are refused until ExitWorktree.", wt.Root, mains, mains)

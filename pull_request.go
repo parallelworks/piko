@@ -3,7 +3,9 @@ package code
 import (
 	"encoding/json"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
@@ -11,8 +13,13 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
+// existingPullRequestHead reads gh's refusal to open a second pull request for a branch, which it follows with the
+// URL of the one the branch has.
+var existingPullRequestHead = regexp.MustCompile(`^a pull request for branch ("(?:[^"\\]|\\.)*") into branch "(?:[^"\\]|\\.)*" already exists:$`)
+
 // openedPullRequests are the URLs successful Bash `gh pr create`, `glab mr create` or pushes with GitLab's merge_request.create option printed, nil for any other call.
-func openedPullRequests(tool string, rawArgs json.RawMessage, output string) []string {
+// A pull request gh finds already open for ownBranch, the branch git made for the session's worktree, is linked too.
+func openedPullRequests(tool string, rawArgs json.RawMessage, output string, ownBranch func() string) []string {
 	if tool != "Bash" {
 		return nil
 	}
@@ -24,9 +31,13 @@ func openedPullRequests(tool string, rawArgs json.RawMessage, output string) []s
 	if len(forges) == 0 && !pushes {
 		return nil
 	}
-	// A create that fails because the branch has a PR prints that PR, which may be another session's.
+	var own []string
+	if slices.Contains(forges, serverapi.ForgeGitHub) {
+		own = ownExistingPullRequests(output, ownBranch)
+	}
+	// A create that fails because the branch has a PR prints that PR, which may be another session's unless the branch is this session's own.
 	if _, _, failed := serverapi.BashExitCode(output); failed {
-		return nil
+		return own
 	}
 	// gh prints a created PR on stdout; the URL on stderr is the PR a failed create found.
 	stdout, _, _ := strings.Cut("\n"+output, "\nSTDERR:\n")
@@ -47,7 +58,7 @@ func openedPullRequests(tool string, rawArgs json.RawMessage, output string) []s
 		line = strings.TrimSpace(line)
 		if ref, ok := serverapi.ParsePullRequestURL(line); ok && left[ref.Forge] > 0 {
 			left[ref.Forge]--
-			// With stderr folded into stdout, a create that found the branch's existing PR prints it here: it uses up that create but isn't linked.
+			// With stderr folded into stdout, a create that found the branch's existing PR prints it here: it uses up that create, and only own links it.
 			if i == 0 || !strings.HasSuffix(strings.TrimSpace(lines[i-1]), "already exists:") {
 				urls = append(urls, line)
 			}
@@ -59,7 +70,43 @@ func openedPullRequests(tool string, rawArgs json.RawMessage, output string) []s
 			urls = []string{url}
 		}
 	}
+	for _, url := range own {
+		if !slices.Contains(urls, url) {
+			urls = append(urls, url)
+		}
+	}
 	return urls
+}
+
+// ownExistingPullRequests are the pull requests gh reports the session's own worktree branch already has, on stdout or
+// stderr. A create gh reports failed, as on a timeout, can still have opened one, which a retry then finds.
+func ownExistingPullRequests(output string, ownBranch func() string) []string {
+	var urls []string
+	head := ""
+	for line := range strings.Lines(output) {
+		line = strings.TrimSpace(line)
+		if ref, ok := serverapi.ParsePullRequestURL(line); ok && ref.Forge == serverapi.ForgeGitHub && head != "" && isOwnHead(head, ownBranch) && !slices.Contains(urls, line) {
+			urls = append(urls, line)
+		}
+		head = ""
+		if m := existingPullRequestHead.FindStringSubmatch(line); m != nil {
+			head, _ = strconv.Unquote(m[1])
+		}
+	}
+	return urls
+}
+
+// isOwnHead reports whether head, a branch as gh names it, is the session's own worktree branch. gh puts a fork's
+// owner before a colon, which git refuses in a branch name, so a colon always ends the owner.
+func isOwnHead(head string, ownBranch func() string) bool {
+	if ownBranch == nil {
+		return false
+	}
+	if _, branch, forked := strings.Cut(head, ":"); forked {
+		head = branch
+	}
+	own := ownBranch()
+	return own != "" && head == own
 }
 
 // A captured gh create does not print a bare URL. Only accept its label from an adjacent `echo "label $var"` of that same variable.
