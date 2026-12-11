@@ -43,6 +43,11 @@ func helper(name string, args []string) int {
 		err = dial("tcp", args[0])
 	case "dial-unix":
 		err = dial("unix", args[0])
+	case "open":
+		var f *os.File
+		if f, err = os.OpenFile(args[0], os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0); err == nil {
+			f.Close()
+		}
 	case "socketpair":
 		var fds [2]int
 		if fds, err = syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0); err == nil {
