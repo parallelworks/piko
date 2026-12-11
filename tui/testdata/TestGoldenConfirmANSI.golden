@@ -3,7 +3,7 @@
   [1;94mPermission approval required[m
   [2mTool          [mBash
   [2mMode          [maccept-edits
-  [2mReason        [mrecursive/force delete
+  [2mReason        [mrecursive or forced deletion with rm
   [2mCommand       [mrm -rf build
 
   [94m❯ [m[94mYes, allow this command[m

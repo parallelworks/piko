@@ -80,7 +80,7 @@ func TestRuleConfirmReason(t *testing.T) {
 		"read-only mode: make is not a known read-only command (workdir: /tmp/x)": false,
 		"shell command (workdir: /tmp/x)":                                         false,
 		"shell command with environment overrides":                                false,
-		"recursive/force delete":                                                  false,
+		"recursive or forced deletion with rm":                                    false,
 	}
 	for reason, want := range cases {
 		if got := RuleConfirmReason(reason); got != want {

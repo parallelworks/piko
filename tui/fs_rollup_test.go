@@ -291,7 +291,7 @@ func TestRollupShowsACallWaitingOnAPrompt(t *testing.T) {
 	m = sizedFS(t, m, 100, 24)
 	m = runTools(t, m, [3]string{"ReadFile", `{"path":"a.go"}`, "     1\tx\n"})
 	s, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"rm -rf build"}`})
-	s, _ = s.(FSModel).Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "recursive/force delete", Result: make(chan ConfirmResult, 1)})
+	s, _ = s.(FSModel).Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "recursive or forced deletion with rm", Result: make(chan ConfirmResult, 1)})
 	m = s.(FSModel)
 
 	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
@@ -311,7 +311,7 @@ func TestPromptShowsTheCallItAsksAboutInABatch(t *testing.T) {
 	m = runTools(t, m, [3]string{"ReadFile", `{"path":"a.go"}`, "     1\tx\n"})
 	s, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"rm -rf build"}`, CallID: "a"})
 	s, _ = s.(FSModel).Update(agentToolStartMsg{Name: "GrepSearch", Args: `{"pattern":"quick"}`, CallID: "b"})
-	s, _ = s.(FSModel).Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "recursive/force delete", Result: make(chan ConfirmResult, 1)})
+	s, _ = s.(FSModel).Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "recursive or forced deletion with rm", Result: make(chan ConfirmResult, 1)})
 	m = s.(FSModel)
 
 	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
@@ -972,7 +972,7 @@ func TestCtrlOTogglesShortBlocks(t *testing.T) {
 	m = sizedFS(t, m, 100, 40)
 	m = runTools(t, m,
 		[3]string{"TodoWrite", `{}`, "Todo List:\n#1: inspect\n#2: worktree\n#3: fix\n#4: verify\n#5: ship"},
-		[3]string{"Bash", `{"command":"npm install -g x"}`, "Error: plan mode allows only non-mutating shell commands (state-modifying command: npm install -g)"},
+		[3]string{"Bash", `{"command":"npm install -g x"}`, "Error: plan mode allows only non-mutating shell commands (change to global packages with npm install)"},
 		[3]string{"WebFetch", `{"url":"https://github.com/x"}`, "HTTP 404: 404 Not Found"},
 	)
 

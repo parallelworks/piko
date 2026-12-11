@@ -712,10 +712,10 @@ func TestFSConfirmRowsFollowTheReason(t *testing.T) {
 		reason  string
 		second  confirmRow
 	}{
-		{"rm -rf build", "recursive/force delete", confirmDeny},
+		{"rm -rf build", "recursive or forced deletion with rm", confirmDeny},
 		{"ReadFile /tmp/x", "MCP tool", confirmDeny},
 		{"ReadFile /tmp/x", serverapi.OutsideFileConfirmReason, confirmAllowDir},
-		{"cp x /tmp/x", serverapi.OutsideWriteConfirmReason + `: "/tmp/x" is outside "/ws"`, confirmDeny},
+		{"cp x /tmp/x", serverapi.OutsideWriteConfirmReason + `: "/tmp/x" is not under "/ws"`, confirmDeny},
 		{"go test ./...", permissions.ShellConfirmReason, confirmAllowRules},
 		{"make help", "read-only mode: make is not a known read-only command", confirmAllowRules},
 		{"echo $(x)", permissions.ShellConfirmReason, confirmDeny},
@@ -848,11 +848,11 @@ func TestFSConfirmSecondRowAnswersItsKind(t *testing.T) {
 		reason  string
 		want    ConfirmResult
 	}{
-		{"destructive", "rm -rf build", "recursive/force delete", ConfirmResult{}},
+		{"destructive", "rm -rf build", "recursive or forced deletion with rm", ConfirmResult{}},
 		{
 			"outside write",
 			"cp build/report.txt /data/shared/report.txt",
-			serverapi.OutsideWriteConfirmReason + `: "/data/shared/report.txt" is outside "/ws"`,
+			serverapi.OutsideWriteConfirmReason + `: "/data/shared/report.txt" is not under "/ws"`,
 			ConfirmResult{},
 		},
 		{
@@ -1797,7 +1797,7 @@ func TestFSConfirmClampsLongReason(t *testing.T) {
 	// A long out-of-workspace reason is the tallest a three-row Bash confirm gets.
 	m = confirmOnScreen(t, m, ConfirmRequestMsg{
 		Command: "rm -rf /tmp/scratch",
-		Reason:  serverapi.OutsideWriteConfirmReason + `: "` + strings.Repeat("deep/", 200) + `x" is outside "/ws"`,
+		Reason:  serverapi.OutsideWriteConfirmReason + `: "` + strings.Repeat("deep/", 200) + `x" is not under "/ws"`,
 	})
 
 	view := ansi.Strip(m.View().Content)

@@ -52,7 +52,7 @@ func TestConfirmPromptAnswersWithTheRowUnderTheCursor(t *testing.T) {
 		{"esc", []rune{tea.KeyEscape}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, result := testConfirm(ConfirmRequestMsg{Command: "rm -rf build", Reason: "recursive/force delete", Session: "task-1"})
+			c, result := testConfirm(ConfirmRequestMsg{Command: "rm -rf build", Reason: "recursive or forced deletion with rm", Session: "task-1"})
 			res, _ := pressConfirm(c, tc.keys...)
 			if r := <-result; r.Allowed != tc.allowed {
 				t.Errorf("answered %+v, want allowed=%v", r, tc.allowed)

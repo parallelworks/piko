@@ -13,7 +13,7 @@
   Tool          Bash
   Mode          accept-edits
   Reason        command writes outside the workspace:
-                "/data/shared/report.txt" is outside "/home/dev/proj"
+                "/data/shared/report.txt" is not under "/home/dev/proj"
   Command       cp build/report.txt /data/shared/report.txt
 
   ❯ Yes, allow this command

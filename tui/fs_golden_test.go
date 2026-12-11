@@ -507,7 +507,7 @@ func TestGoldenConfirmOverRunningTurn(t *testing.T) {
 	m := beginTurn(t, goldenFS(t), "clean the build output")
 	next, _ := m.Update(agentStreamChunkMsg{Content: "Removing the build directory."})
 	next, _ = next.(FSModel).Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"rm -rf build"}`})
-	next, _ = next.(FSModel).Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "recursive/force delete", Result: make(chan ConfirmResult, 1)})
+	next, _ = next.(FSModel).Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "recursive or forced deletion with rm", Result: make(chan ConfirmResult, 1)})
 	snapshot(t, next.(FSModel))
 }
 
@@ -519,13 +519,13 @@ func TestGoldenRunningTask(t *testing.T) {
 }
 
 func TestGoldenConfirm(t *testing.T) {
-	snapshot(t, confirmOnScreen(t, goldenFS(t), ConfirmRequestMsg{Command: "rm -rf build", Reason: "recursive/force delete"}))
+	snapshot(t, confirmOnScreen(t, goldenFS(t), ConfirmRequestMsg{Command: "rm -rf build", Reason: "recursive or forced deletion with rm"}))
 }
 
 func TestGoldenConfirmOutsideWrite(t *testing.T) {
 	snapshot(t, confirmOnScreen(t, goldenFS(t), ConfirmRequestMsg{
 		Command: "cp build/report.txt /data/shared/report.txt",
-		Reason:  serverapi.OutsideWriteConfirmReason + `: "/data/shared/report.txt" is outside "/home/dev/proj"`,
+		Reason:  serverapi.OutsideWriteConfirmReason + `: "/data/shared/report.txt" is not under "/home/dev/proj"`,
 	}))
 }
 
@@ -1394,5 +1394,5 @@ func TestGoldenSettingsANSI(t *testing.T) {
 }
 
 func TestGoldenConfirmANSI(t *testing.T) {
-	snapshotFooterANSI(t, confirmOnScreen(t, goldenFS(t), ConfirmRequestMsg{Command: "rm -rf build", Reason: "recursive/force delete"}))
+	snapshotFooterANSI(t, confirmOnScreen(t, goldenFS(t), ConfirmRequestMsg{Command: "rm -rf build", Reason: "recursive or forced deletion with rm"}))
 }

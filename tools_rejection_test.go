@@ -173,7 +173,7 @@ func TestUnattendedDenialIsNotTheUsers(t *testing.T) {
 		preToolUse string
 		what       string
 	}{
-		{name: "a shell command", call: parallelworks.FunctionCall{Name: "Bash", Arguments: `{"command":"rm -rf build"}`}, what: "rm -rf build (recursive/force delete)"},
+		{name: "a shell command", call: parallelworks.FunctionCall{Name: "Bash", Arguments: `{"command":"rm -rf build"}`}, what: "rm -rf build (recursive or forced deletion with rm)"},
 		{name: "a read outside the workspace", call: parallelworks.FunctionCall{Name: "ReadFile", Arguments: fmt.Sprintf(`{"path":%q}`, outside)}, what: "ReadFile " + outside + " (" + outsideFileConfirmReason + ")"},
 		{
 			name:       "a hook's ask",
@@ -268,7 +268,7 @@ func TestUnattendedDenialKeepsTheTurnGoing(t *testing.T) {
 			results = append(results, contentText(m.Content))
 		}
 	}
-	want := []string{serverapi.UnattendedToolUse("rm -rf build (recursive/force delete)"), serverapi.UnattendedToolUse("rm -rf dist (recursive/force delete)")}
+	want := []string{serverapi.UnattendedToolUse("rm -rf build (recursive or forced deletion with rm)"), serverapi.UnattendedToolUse("rm -rf dist (recursive or forced deletion with rm)")}
 	if !slices.Equal(results, want) {
 		t.Errorf("tool results = %q, want %q", results, want)
 	}
@@ -283,7 +283,7 @@ func TestNoOneToAskDeniesAutomatically(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := serverapi.UnattendedToolUse("rm -rf build (recursive/force delete)"); result.Text != want {
+		if want := serverapi.UnattendedToolUse("rm -rf build (recursive or forced deletion with rm)"); result.Text != want {
 			t.Errorf("result = %q, want %q", result.Text, want)
 		}
 	})

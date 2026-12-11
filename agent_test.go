@@ -1161,7 +1161,7 @@ func TestConfirmAllowRulesSavesLocalRules(t *testing.T) {
 		t.Errorf("an unrelated command must still prompt, got %+v", d)
 	}
 
-	agent.applyConfirmAnswer(t.Context(), "rm -rf build", "recursive/force delete", ConfirmResult{Allowed: true, AllowRules: []string{"Bash(rm *)"}})
+	agent.applyConfirmAnswer(t.Context(), "rm -rf build", "recursive or forced deletion with rm", ConfirmResult{Allowed: true, AllowRules: []string{"Bash(rm *)"}})
 	agent.applyConfirmAnswer(t.Context(), "go vet ./...", permissions.ShellConfirmReason, ConfirmResult{Allowed: false, AllowRules: []string{"Bash(go vet *)"}})
 	agent.applyConfirmAnswer(t.Context(), "go vet ./...", permissions.ShellConfirmReason, ConfirmResult{Allowed: true, AllowRules: []string{"Bash(make *)"}})
 	if got := fileAllowRules(t, localFile); len(got) != 2 {

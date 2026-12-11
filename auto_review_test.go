@@ -500,7 +500,7 @@ func TestAutoModeReviewsSystemCommands(t *testing.T) {
 	if len(env.reviews) != 1 || env.confirms != 0 {
 		t.Fatalf("sudo in auto: reviews = %d, confirms = %d, want 1 and 0", len(env.reviews), env.confirms)
 	}
-	if !strings.Contains(env.reviews[0], "Why it needs approval: sudo elevation") {
+	if !strings.Contains(env.reviews[0], "Why it needs approval: privilege elevation with sudo") {
 		t.Errorf("the reviewer must learn why the command needs approval")
 	}
 }

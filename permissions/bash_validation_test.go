@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // Both write-forbidding modes sort shell into the same three tiers.
@@ -362,6 +364,192 @@ func TestValidateBashCommand_WorkspaceBoundary(t *testing.T) {
 					tt.command, result.NeedsConfirm, tt.wantConfirm, result.ConfirmReason)
 			}
 		})
+	}
+}
+
+// Each category through the spellings an agent writes: wrappers, paths, quoting, option order and long options.
+func TestBashRiskCategories(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		want    BashRisk
+	}{
+		{"rm -r -- ~", BashRiskDestructive},
+		{"rm build -rf", BashRiskDestructive},
+		{"rm --recursive build", BashRiskDestructive},
+		{"/bin/rm -fr build", BashRiskDestructive},
+		{"bash -c 'rm -rf build'", BashRiskDestructive},
+		{"xargs rm -rf < list.txt", BashRiskDestructive},
+		{"git -C sub reset --hard", BashRiskDestructive},
+		{"git clean -fdx", BashRiskDestructive},
+		{"git checkout -- .", BashRiskDestructive},
+		{"git restore .", BashRiskDestructive},
+		{"git switch --discard-changes main", BashRiskDestructive},
+		{"git push origin +main", BashRiskDestructive},
+		{"git push --force-with-lease", BashRiskDestructive},
+		{"chmod -R 777 .", BashRiskDestructive},
+		{"dd if=/dev/zero of=/dev/sda bs=1M", BashRiskDestructive},
+		{"echo x > /dev/sda", BashRiskDestructive},
+		{"mkfs.ext4 /dev/sdb1", BashRiskDestructive},
+		{"shred -u secrets.txt", BashRiskDestructive},
+		{":(){ :|:& };:", BashRiskDestructive},
+		{"git clean -n -f", BashRiskWrite},
+		{"git restore --staged .", BashRiskWrite},
+		{"git checkout -- main.go", BashRiskWrite},
+		{"chmod -x run.sh", BashRiskWrite},
+		{"dd if=a.img of=b.img", BashRiskWrite},
+
+		{"doas apt update", BashRiskSystem},
+		{"env sudo true", BashRiskSystem},
+		{"su -c id", BashRiskSystem},
+		{"/bin/systemctl stop nginx", BashRiskSystem},
+		{"nohup systemctl restart nginx &", BashRiskSystem},
+		{"crontab -l", BashRiskSystem},
+		{"mount", BashRiskSystem},
+		{"pip install requests", BashRiskSystem},
+		{"python3 -m pip install requests", BashRiskSystem},
+		{"yarn global add typescript", BashRiskSystem},
+		{"pnpm add --global typescript", BashRiskSystem},
+		{"cargo install ripgrep", BashRiskSystem},
+		{"go -C svc install ./cmd/x", BashRiskSystem},
+		{"docker compose -f dev.yml up -d", BashRiskSystem},
+		{"docker -H tcp://host run nginx", BashRiskSystem},
+		{"podman rmi alpine", BashRiskSystem},
+		{"kubectl -n prod delete pod web", BashRiskSystem},
+		{"terraform -chdir=infra destroy", BashRiskSystem},
+		{"timeout 60 apt-get install -y jq", BashRiskSystem},
+		{"bash -ec 'apt-get update'", BashRiskSystem},
+		{"bash --login -c 'brew install jq'", BashRiskSystem},
+		{"env FOO=1 bash -c 'docker run nginx'", BashRiskSystem},
+		{"nohup zsh -c 'kubectl apply -f x.yaml' &", BashRiskSystem},
+		{"dash -c crontab", BashRiskSystem},
+		{"bash -c 'ls && pip install x'", BashRiskSystem},
+		{`bash -c "sh -c 'apt-get install x'"`, BashRiskSystem},
+		{`eval "pip install x"`, BashRiskSystem},
+		{"env -S 'brew install jq'", BashRiskSystem},
+		{"xargs -I {} -P 4 docker rm {}", BashRiskSystem},
+		{"xargs --max-procs 4 -- mount", BashRiskSystem},
+		{"find . -execdir systemctl restart {} +", BashRiskSystem},
+		{"fd -e service -x systemctl enable", BashRiskSystem},
+		{"bash -c 'npm test'", BashRiskReadOnly},
+		{`sh -c "go build ./..."`, BashRiskReadOnly},
+		{"xargs grep foo", BashRiskReadOnly},
+		{`find . -exec cat {} \;`, BashRiskReadOnly},
+		{"bash -c 'echo apt-get install'", BashRiskReadOnly},
+		{"find . -name apt", BashRiskReadOnly},
+		{"bash -c 'cp a b'", BashRiskWrite},
+		// What find -exec or xargs runs for each item is the inspection engine's to ask about, as find . -exec rm {} + is.
+		{"xargs rm < list", BashRiskReadOnly},
+		{`find . -exec cp {} backup/ \;`, BashRiskReadOnly},
+
+		{"env cp a b", BashRiskWrite},
+		{"/bin/cp a b", BashRiskWrite},
+		{"'cp' a b", BashRiskWrite},
+		{"ln -s a b", BashRiskWrite},
+		{"ls | tee out.txt", BashRiskWrite},
+		{"sed -n -i s/a/b/ main.go", BashRiskWrite},
+		{"sed s/a/b/ main.go -i", BashRiskWrite},
+		{"/usr/bin/sed -i '' s/a/b/ main.go", BashRiskWrite},
+		{"sed --in-place=.bak s/a/b/ main.go", BashRiskWrite},
+
+		{"npm install", BashRiskReadOnly},
+		{"docker build -t x .", BashRiskReadOnly},
+		{"kubectl get pods", BashRiskReadOnly},
+		{"command -v brew", BashRiskReadOnly},
+		{"sed -e 's/i/x/' main.go", BashRiskReadOnly},
+		{"sed -es/i/I/ main.go", BashRiskReadOnly},
+		{"ls /var/folders/xy/T", BashRiskReadOnly},
+		{"ls /private/var/folders/xy/T", BashRiskReadOnly},
+		{"cat /tmp/notes", BashRiskReadOnly},
+		{"cat /etc/hosts", BashRiskWrite},
+		{"ls /private/etc", BashRiskWrite},
+		{"cat /usr/share/dict/words", BashRiskWrite},
+		{"cat ../../notes", BashRiskWrite},
+	} {
+		if got := ValidateBashCommand(tc.command, ModeBypass, "").Risk; got != tc.want {
+			t.Errorf("ValidateBashCommand(%q).Risk = %v, want %v", tc.command, got, tc.want)
+		}
+	}
+}
+
+// A command a shell's script, xargs or find runs is classified as if it were typed.
+func TestWrappedSystemCommands(t *testing.T) {
+	for command, reason := range map[string]string{
+		"bash -c 'npm install -g x'":                                "global packages with npm install",
+		`sh -c "apt-get install -y curl"`:                           "system packages with apt-get",
+		"bash -c 'systemctl restart nginx'":                         "service management with systemctl",
+		"xargs -n1 brew install < list":                             "system packages with brew",
+		`find . -name '*.pkg' -exec installer -pkg {} -target / \;`: "system packages with installer",
+		`bash -lc "useradd bob"`:                                    "account management with useradd",
+	} {
+		v := ValidateBashCommand(command, ModeAcceptEdits, "")
+		if v.Risk != BashRiskSystem || !v.Blocked || !strings.Contains(v.Reason, reason) {
+			t.Errorf("ValidateBashCommand(%q) = %+v, want blocked for %q", command, v, reason)
+		}
+	}
+}
+
+// A command that destroys data and needs elevation is blocked short of bypass, and names both.
+func TestSystemLevelOutranksDestructive(t *testing.T) {
+	for mode, wantBlocked := range map[Mode]bool{ModeReadOnly: true, ModePlan: true, ModeAcceptEdits: true, ModeAuto: false, ModeBypass: false} {
+		v := ValidateBashCommand("sudo rm -rf /", mode, "")
+		if v.Risk != BashRiskSystem || v.Blocked != wantBlocked || v.NeedsConfirm != (mode == ModeAuto) {
+			t.Errorf("%s: %+v", mode, v)
+		}
+		if !strings.Contains(v.Reason, "sudo") || !strings.Contains(v.Reason, "root or home directory") {
+			t.Errorf("%s: reason %q should name the elevation and the deletion", mode, v.Reason)
+		}
+	}
+}
+
+// The commands that reach the guards after validation must arrive as ordinary writes or inspections.
+func TestOrdinaryCommandsAreNeitherDestructiveNorSystem(t *testing.T) {
+	for _, command := range []string{
+		"touch .mcp.json", "mkdir -p new/.git", "mkdir -p .agents && printf '{}' > .agents/settings.json",
+		"echo x > .agents/settings.json", "git config core.fsmonitor 'touch x; false'", "cd x && git status", "./run.sh",
+		"pwd", "ls", "echo hello", "git log --oneline -3", "go build ./...", "printf hi > made.txt", "mkdir made", "touch ran",
+		"make install", "gh pr create", "npm test", "make", "pnpm run deploy", "env pnpm run deploy", "npm run build",
+		"python3 x.py", "go test ./...", "go mod tidy", "go list", "go vet", "go env -w GOFLAGS=-mod=mod", "curl https://example.com",
+		"git stash", "git branch -D log", "git reflog expire --expire=now --all", "git tag v1.0.0", "find . -name '*.go' -delete",
+		"find . -type f -exec rm {} +", "fd -x rm", "gofmt -w main.go", "yq -i .a=1 cfg.yaml", "sort -o out.txt notes.txt",
+		"date -s 2020-01-01", "hostname newname", "printenv", "ps aux",
+	} {
+		for _, mode := range []Mode{ModeAcceptEdits, ModeAuto} {
+			v := ValidateBashCommand(command, mode, "/home/user/project")
+			if v.Blocked || v.Risk == BashRiskDestructive || v.Risk == BashRiskSystem || v.NeedsConfirm {
+				t.Errorf("%s: ValidateBashCommand(%q) = %+v", mode, command, v)
+			}
+		}
+	}
+}
+
+func TestOutsideWorkspaceSpellings(t *testing.T) {
+	for command, want := range map[string]bool{
+		"echo x >/etc/motd":                        true,
+		"dd if=a.img of=/opt/b.img":                true,
+		`cp a "${HOME}/b"`:                         true,
+		"cp a ~":                                   true,
+		"cp --target-directory=/opt/x a":           true,
+		"git commit -m x && cp a /opt/b":           true,
+		"cd /opt && touch x":                       true,
+		"env cp a /opt/b":                          true,
+		"bash -c 'cp a /opt/b'":                    true,
+		`sh -c "touch ~/notes"`:                    true,
+		"bash -c 'cp a b'":                         false,
+		"cp a b 2>/dev/null":                       false,
+		"git diff HEAD~1 > changes.patch":          false,
+		"cp a /home/user/project/b":                false,
+		"git -C /tmp/x commit -m y":                false,
+		"touch /home/user/project/../project/new":  false,
+		"touch /home/user/project/../elsewhere/x":  true,
+		"cp file.txt /home/user/project-other/out": true,
+	} {
+		v := ValidateBashCommand(command, ModeAcceptEdits, "/home/user/project")
+		if v.NeedsConfirm != want {
+			t.Errorf("ValidateBashCommand(%q).NeedsConfirm = %v, want %v (%+v)", command, v.NeedsConfirm, want, v)
+		}
+		if want && !strings.HasPrefix(v.ConfirmReason, serverapi.OutsideWriteConfirmReason) {
+			t.Errorf("ValidateBashCommand(%q).ConfirmReason = %q, want the outside-write prefix", command, v.ConfirmReason)
+		}
 	}
 }
 

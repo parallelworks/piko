@@ -13,7 +13,7 @@
   Permission approval required
   Tool          Bash
   Mode          accept-edits
-  Reason        recursive/force delete
+  Reason        recursive or forced deletion with rm
   Command       rm -rf build
 
   ❯ Yes, allow this command

@@ -306,7 +306,7 @@ func TestSandboxReviewUsesEnforcedPolicy(t *testing.T) {
 				{"outside workdir", bashArgs{Command: "pwd", Workdir: elsewhere}, "", "outside the workspace"},
 				{"nested repository", bashArgs{Command: "git -C sub status"}, "", programmedRepositoryReason},
 				{"git environment", bashArgs{Command: "echo $GIT_CONFIG_COUNT"}, "", gitSwitchOffDroppedReason},
-				{"destructive command", bashArgs{Command: "rm -rf build"}, "recursive/force delete", "recursive/force delete"},
+				{"destructive command", bashArgs{Command: "rm -rf build"}, "recursive or forced deletion with rm", "recursive or forced deletion with rm"},
 			} {
 				t.Run(c.name, func(t *testing.T) {
 					reason := c.seatbeltReason
