@@ -843,6 +843,17 @@ func TestRemoteTurnCantOpenALocalSession(t *testing.T) {
 		"git -c core.pager=piko log",
 		"git config alias.x '!piko'",
 		"cd piko && ./piko -p x",
+		// pnpm runs a command it doesn't know as a program, and hands the words after its own command to the script it runs; only its --filter and --dir before the command just select.
+		"pnpm piko",
+		"pnpm exec piko -p x",
+		"pnpm -F @parallelworks/piko exec piko -p x",
+		"pnpm -F @parallelworks/piko piko",
+		"pnpm test --filter @parallelworks/piko",
+		"pnpm --unknown -F @parallelworks/piko test",
+		"pnpm -rF @parallelworks/piko test",
+		"env pnpm -F @parallelworks/piko test",
+		"./pnpm -F @parallelworks/piko test",
+		"pnpm --dir=piko exec ./piko",
 		// A program may run a variable's value, as git log, an inspection, does GIT_PAGER.
 		"GIT_PAGER=piko git log",
 		"GIT_EXTERNAL_DIFF=piko git diff",
@@ -895,6 +906,13 @@ func TestRemoteTurnCantOpenALocalSession(t *testing.T) {
 		"cd ~/src/piko && go build ./cmd/piko",
 		"FOO=bar go build ./cmd/piko",
 		"GIT_PAGER=cat git -C piko log",
+		// pnpm only selects the packages --filter names, and changes to the folder --dir names, before its command.
+		"pnpm -F @parallelworks/piko test",
+		"pnpm --filter @parallelworks/piko exec vitest run src/sessionList.test.tsx",
+		"pnpm --filter=@parallelworks/piko build",
+		"pnpm -r -s --filter @parallelworks/web --filter-prod @parallelworks/piko check-types",
+		"pnpm -C ~/src/piko install",
+		"pnpm --dir=packages/piko lint",
 	} {
 		if got := opensLocalSession(command); got != "" {
 			t.Errorf("opensLocalSession(%q) = %q, want none", command, got)
