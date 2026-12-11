@@ -682,3 +682,4 @@ export {
   sessionStateText,
   sessionStatusText,
 } from './wording'
+export { nameToEmoji } from './emojiShortcodes'
