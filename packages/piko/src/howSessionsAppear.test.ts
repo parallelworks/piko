@@ -15,13 +15,13 @@ describe('howSessionsAppear', () => {
     expect(how.title).toBe('Sessions you open show up here')
     expect(how.steps).toEqual([
       {
-        before: 'In a running pw code session, run',
+        before: 'In a running piko session, run',
         command: '/rc',
         after: 'and it is listed here within a few seconds.',
       },
       {
         before: 'Start a new session that is open from its first turn with',
-        command: 'pw code --remote',
+        command: 'pw piko --remote',
       },
       {
         before: 'To open every new session on a machine, run',

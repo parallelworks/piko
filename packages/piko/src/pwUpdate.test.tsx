@@ -113,7 +113,7 @@ describe('pwUpdateNotice', () => {
       "pw v7.143.0 is installed on lab-workstation. Its sessions move onto it as each finishes what it's doing."
     )
     expect(installed('windows')).toBe(
-      'pw v7.143.0 is installed on lab-workstation. pw code switches to it once no session there is open.'
+      'pw v7.143.0 is installed on lab-workstation. piko switches to it once no session there is open.'
     )
   })
 

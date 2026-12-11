@@ -21,7 +21,7 @@ import {
   useStartModePreference,
 } from './preferences'
 
-describe('the keys every client keeps pw code choices under', () => {
+describe('the keys every client keeps piko choices under', () => {
   it('are the ones already saved in accounts', () => {
     expect(
       [

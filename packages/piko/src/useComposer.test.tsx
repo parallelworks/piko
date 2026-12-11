@@ -1242,7 +1242,7 @@ describe('usePwCodeComposer and how the session stands', () => {
     expect(composer(open).idle).toBe(false)
   })
 
-  it('locks a session running in pw code elsewhere', async () => {
+  it('locks a session running in piko elsewhere', async () => {
     const host = hostApi()
     host.state.detail = detail({
       status: 'live_elsewhere',
@@ -1252,7 +1252,7 @@ describe('usePwCodeComposer and how the session stands', () => {
     await waitFor(() => expect(composer(open).status).toBe('live_elsewhere'))
     expect(composer(open).composer).toMatchObject({
       locked: true,
-      placeholder: 'Running in pw code on login2',
+      placeholder: 'Running in piko on login2',
     })
     expect(composer(open).sessionLock).not.toBeNull()
   })

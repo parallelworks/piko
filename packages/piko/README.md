@@ -1,6 +1,6 @@
 # @parallelworks/code
 
-Shared client logic for pw code sessions on Parallel Works ACTIVATE: the calls
+Shared client logic for piko sessions on Parallel Works ACTIVATE: the calls
 and data hooks a session's screens read through, what a session's daemon sends,
 the transcript its history and live event stream reduce to, and what each
 screen around it shows. Every app that shows a session uses the same code, so
@@ -32,7 +32,7 @@ showing a toast, wording an error. Types are exported beside each.
 
 ### The API and the wire
 
-- `createPwCodeApi(client, options)`, the calls and SWR data hooks of pw code
+- `createPwCodeApi(client, options)`, the calls and SWR data hooks of piko
   sessions over the host's `openapi-fetch` client: the sessions and machines
   listed (`useSessions`, `useMachines`, `useMachine`,
   `useWaitingSessionCount`, and `useHeldSessions` for a listing already read,
@@ -201,7 +201,7 @@ showing a toast, wording an error. Types are exported beside each.
   it is live, `usePasteCards` turns
   each one past it into a card that goes as its placeholder, and
   `pasteCardText` words a card.
-- A recap written while the reader is away (`useAwayRecap`), as pw code
+- A recap written while the reader is away (`useAwayRecap`), as piko
   writes one while its terminal is out of focus.
 - Subagents: one subagent's conversation in place of the main one
   (`usePwCodeSubagent`), with what its screen shows: whether it is still
@@ -553,8 +553,8 @@ from the platform's OpenAPI spec. A client whose own API types lack one of
 those routes, or type one differently, is refused at compile time, naming the
 routes it lacks; regenerate the host's types from a newer spec.
 
-On current ACTIVATE platforms, signed-in users can open pw code without a
-feature preview. Offer it directly and handle errors from the pw code API as
+On current ACTIVATE platforms, signed-in users can open piko without a
+feature preview. Offer it directly and handle errors from the piko API as
 usual. Older platforms may require the `agents` preview and return 404 without
 it.
 
@@ -562,7 +562,7 @@ it.
 remain for hosts targeting platforms from before general availability. They
 check only whether the legacy preview is enabled; the hook returns `undefined`
 until the preview list loads. Do not use these APIs to decide whether to show
-pw code on current platforms: availability no longer depends on whether an
+piko on current platforms: availability no longer depends on whether an
 `agents` entry is present.
 
 ## An open session
@@ -795,13 +795,13 @@ all.
 
 ## Versions
 
-The wire types follow the pw code daemon. Before 1.0 a minor release can
+The wire types follow the piko daemon. Before 1.0 a minor release can
 change them.
 
 ### Breaking changes since 0.3.0
 
 - `useStartSession` takes `runSlashAction` and `useSessionMutations` from the
-  API as well, reads pw code's messages as the composer does, and returns
+  API as well, reads piko's messages as the composer does, and returns
   `blocked`, why a start was not tried, such as a `/goal` sent with images,
   for the host to show where it shows `error`. A start that fails once its
   session exists deletes that session, rather than keeping it for a retry.

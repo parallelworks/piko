@@ -64,7 +64,7 @@ describe('sessionBanner', () => {
     })
   })
 
-  it('says where the session runs in pw code, as news, and offers to read it again', () => {
+  it('says where the session runs in piko, as news, and offers to read it again', () => {
     expect(sessionBanner({ ...stands, liveElsewhere: true }, t)).toEqual({
       kind: 'liveElsewhere',
       tone: 'info',
@@ -120,7 +120,7 @@ describe('claudeAccountChip', () => {
   })
 
   it.each([undefined, null, ''])(
-    'reads %j as pw code’s default account',
+    'reads %j as piko’s default account',
     account => {
       expect(claudeAccountChip('claude-code/sonnet', account, t)).toEqual({
         account: 'default',

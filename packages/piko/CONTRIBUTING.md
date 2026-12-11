@@ -13,23 +13,23 @@ keep anything about how the platform is run out of them.
 The web app's `/code` pages use this package, and it lives outside
 `packages/web` so the mobile app and ACTIVATE Studio take the same code.
 
-pw code's rules start here, not in the web app: what a screen shows and when,
+piko's rules start here, not in the web app: what a screen shows and when,
 the words it says, what input it accepts, and state derived from the data,
 such as which group a new session starts in. The web host
 (`packages/web/routes/_main/_ai/code/`) only draws them and wires in what is
 the web's own: the DOM, the router, its stores and its API client. Lint
 (`packages/web/lint/pw-code-host.grit`) refuses a hook declared there, and
-an import of the web's API client, which pw code reads through `pwCode`; a
+an import of the web's API client, which piko reads through `pwCode`; a
 hook that is the web's own stays with the reason on the line above it:
 `// biome-ignore lint/plugin/pw-code-host: web-only: <why>`.
 
-A flow is pw code's too: calling the API, checking what is sent first, and
+A flow is piko's too: calling the API, checking what is sent first, and
 what follows the answer, such as starting a sandbox or removing one of its
 sources. It lives here, and the host passes in what is its own: navigation,
 its confirm dialog and its toasts, as `useSessionActions` and
 `useSandboxActions` take them. Lint refuses a call to one of `pwCode`'s
-requests in the host, and a plain function there handed pw code's
-translator, since that function decides what pw code says. A web-only reason
+requests in the host, and a plain function there handed piko's
+translator, since that function decides what piko says. A web-only reason
 covers the one line under it, so a hook that navigates still can't hold the
 checks and the request beside the navigation.
 
@@ -64,7 +64,7 @@ Code moves here only when it runs the same in every host:
 `cmd/cli/cmd/code` is the spec for the wire and for how a session is drawn, so
 change this package with it. `@parallelworks/ui/ai`'s agent rendering
 (`agent/toolfmt`, `diff`, `transcript`, `classifier` and `ActivityLine`)
-reproduces pw code's TUI: `cmd/cli/cmd/code/tui`'s `toolfmt.go`, `diff.go`,
+reproduces piko's TUI: `cmd/cli/cmd/code/tui`'s `toolfmt.go`, `diff.go`,
 `fs_app.go` and `shared.go`, and `cmd/cli/cmd/code/compact.go`, are its spec.
 
 ## Messages

@@ -356,7 +356,7 @@ describe('useStartPermissionMode', () => {
     expect(saved.kept.saved).toBe('auto')
   })
 
-  it("bounds the picker by the machine's ceiling and the modes its pw code takes", () => {
+  it("bounds the picker by the machine's ceiling and the modes its piko takes", () => {
     const { result, rerender } = renderHook(
       ({ on }: { on: Machine | undefined }) =>
         useStartPermissionMode(preference('auto'), on),

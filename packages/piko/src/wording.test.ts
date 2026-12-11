@@ -226,7 +226,7 @@ describe('sessionStateText', () => {
     )
     expect(sessionStateText(s, undefined, english)).toBe('running')
     expect(sessionStateText(s, { status: 'no_daemon' }, english)).toBe(
-      'pw code not running'
+      'piko not running'
     )
   })
 
@@ -294,7 +294,7 @@ describe('machineHint', () => {
         english
       )?.text
     ).toBe(
-      'The pw in your workspace is too old for pw code sessions. Restart your workspace to update it.'
+      'The pw in your workspace is too old for piko sessions. Restart your workspace to update it.'
     )
   })
 
@@ -307,11 +307,11 @@ describe('machineHint', () => {
     ).toBe('starting')
   })
 
-  it('says a running workspace whose daemon did not start is not running pw code', () => {
+  it('says a running workspace whose daemon did not start is not running piko', () => {
     expect(
       machineHint({ kind: 'workspace', status: 'no_daemon' }, english)?.text
     ).toBe(
-      'pw code is not running on this machine. Run pw code in a terminal there to start it.'
+      'piko is not running on this machine. Run pw piko in a terminal there to start it.'
     )
   })
 

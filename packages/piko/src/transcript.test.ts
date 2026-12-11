@@ -2491,7 +2491,7 @@ describe('approval mapping', () => {
     ).toEqual({ allowed: false, denyMessage: 'not that one' })
   })
 
-  it("maps every question of an ask with its options' previews, and none from a pw code that asks without them", () => {
+  it("maps every question of an ask with its options' previews, and none from a piko that asks without them", () => {
     const ask = (extra: Partial<PwCodeApprovalRequest>) =>
       approvalToPart({
         id: 'ap1',

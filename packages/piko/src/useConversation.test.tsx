@@ -540,7 +540,7 @@ describe('usePwCodeConversation and its subagents', () => {
     expect(reads()).toBe(3)
   })
 
-  it('reads none while the session runs in pw code elsewhere', async () => {
+  it('reads none while the session runs in piko elsewhere', async () => {
     const host = hostApi()
     host.state.detail = detail({ status: 'live_elsewhere' })
     const open = openSession(host)

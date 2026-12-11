@@ -43,11 +43,11 @@ describe('terminalHandoffPanel', () => {
       status: 'ready',
       handoff: {
         on: 'resource',
-        command: `pw code attach my-cluster/${id}`,
+        command: `pw piko attach my-cluster/${id}`,
         args: ['code', 'attach', `my-cluster/${id}`],
         resource: 'my-cluster',
       },
-      body: 'Picks up this conversation in pw code. It keeps running on my-cluster, and this page follows along.',
+      body: 'Picks up this conversation in piko. It keeps running on my-cluster, and this page follows along.',
       commandLabel: 'terminal command',
       anyTerminal: 'Works in any terminal signed in to pw.',
       archived: undefined,
@@ -67,8 +67,8 @@ describe('terminalHandoffPanel', () => {
     )
     expect(panel).toMatchObject({
       status: 'ready',
-      handoff: { on: 'computer', command: `pw code -r ${id}` },
-      body: 'This session runs on mac-studio. Run this in a terminal there to pick it up in pw code. This page follows along.',
+      handoff: { on: 'computer', command: `pw piko -r ${id}` },
+      body: 'This session runs on mac-studio. Run this in a terminal there to pick it up in piko. This page follows along.',
       anyTerminal: undefined,
     })
   })
@@ -87,7 +87,7 @@ describe('terminalHandoffPanel', () => {
     expect(panel).toMatchObject({
       status: 'ready',
       handoff: { on: 'workspace', args: ['code', '-r', id] },
-      body: 'This session runs in your workspace. Run this in a terminal there to pick it up in pw code. This page follows along.',
+      body: 'This session runs in your workspace. Run this in a terminal there to pick it up in piko. This page follows along.',
       anyTerminal: undefined,
     })
   })
@@ -130,8 +130,8 @@ describe('terminalHandoffPanel', () => {
 
 describe('handoffCommandParts', () => {
   it('splits the command before the session it names', () => {
-    expect(handoffCommandParts(`pw code attach my-cluster/${id}`)).toEqual({
-      head: 'pw code attach ',
+    expect(handoffCommandParts(`pw piko attach my-cluster/${id}`)).toEqual({
+      head: 'pw piko attach ',
       session: `my-cluster/${id}`,
     })
   })

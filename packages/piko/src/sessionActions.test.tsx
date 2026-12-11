@@ -131,7 +131,7 @@ describe('nameToSave', () => {
 })
 
 describe('useSessionActions menu', () => {
-  it('offers what pw code offers on a session at rest', () => {
+  it('offers what piko offers on a session at rest', () => {
     const { result } = setup()
     const items = result.current.menu(session())
     expect(actionsOf(items)).toEqual([

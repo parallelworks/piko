@@ -41,7 +41,7 @@ export function isPwCodeLocale(locale: string): locale is PwCodeLocale {
 /** pw code's messages in one of `pwCodeLocales`; any other locale rejects. */
 export function loadPwCodeMessages(locale: string): Promise<PwCodeMessages> {
   if (!isPwCodeLocale(locale)) {
-    return Promise.reject(new Error(`no pw code messages for ${locale}`))
+    return Promise.reject(new Error(`no piko messages for ${locale}`))
   }
   return catalogs[locale]().then(module => module.default)
 }

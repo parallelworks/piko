@@ -21,7 +21,7 @@ export function howSessionsAppear(t: PwCodeTranslator<'agents'>): {
         command: '/rc',
         after: t('start.howRemoteAfter'),
       },
-      { before: t('start.howNewBefore'), command: 'pw code --remote' },
+      { before: t('start.howNewBefore'), command: 'pw piko --remote' },
       {
         before: t('start.howAllBefore'),
         command: RC_SETUP,

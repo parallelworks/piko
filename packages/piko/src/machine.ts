@@ -87,14 +87,15 @@ export function terminalHandoff(
   sessionId: string,
   username: string | undefined
 ): TerminalHandoff {
+  // The terminal runs `code`, the name older pw knows too.
   if (isWorkspace(machine)) {
     const args = ['code', '-r', sessionId]
-    return { on: 'workspace', command: `pw ${args.join(' ')}`, args }
+    return { on: 'workspace', command: `pw piko -r ${sessionId}`, args }
   }
   if (isComputer(machine)) {
     return {
       on: 'computer',
-      command: `pw code -r ${sessionId}`,
+      command: `pw piko -r ${sessionId}`,
       host: machine.hostname || machine.name,
     }
   }
@@ -104,7 +105,12 @@ export function terminalHandoff(
       ? `pw://${machine.owner}/${machine.name}`
       : machine.name
   const args = ['code', 'attach', `${resource}/${sessionId}`]
-  return { on: 'resource', command: `pw ${args.join(' ')}`, args, resource }
+  return {
+    on: 'resource',
+    command: `pw piko attach ${resource}/${sessionId}`,
+    args,
+    resource,
+  }
 }
 
 export function splitMachines<M extends Pick<PwCodeMachine, 'kind'>>(

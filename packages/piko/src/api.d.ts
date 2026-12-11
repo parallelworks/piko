@@ -162,10 +162,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List pw code sessions across your machines
+         * List piko sessions across your machines
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
-         *     Asks every connected cluster and instance you can log in to for its pw code sessions and returns them together with each machine's reachability. Nothing is stored: the answer is what the machines report right now.
+         *     Asks every connected cluster and instance you can log in to for its piko sessions and returns them together with each machine's reachability. Nothing is stored: the answer is what the machines report right now.
          */
         get: operations["list-agent-sessions"];
         put?: never;
@@ -184,10 +184,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List where you can start a pw code session in a sandbox
+         * List where you can start a piko session in a sandbox
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
-         *     Lists your organization's Kubernetes clusters with pw code on, each with the namespaces it lets you run sessions in: the ones an organization admin added to pw code where the cluster's own access control lets you create Sandboxes.
+         *     Lists your organization's Kubernetes clusters with piko on, each with the namespaces it lets you run sessions in: the ones an organization admin added to piko where the cluster's own access control lets you create Sandboxes.
          */
         get: operations["list-agent-sandbox-targets"];
         put?: never;
@@ -208,7 +208,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Start a pw code session in a sandbox
+         * Start a piko session in a sandbox
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Creates a sandbox for a new session in a namespace of one of your organization's Kubernetes clusters, as you, and answers with it as a machine once the cluster takes it. The sandbox then starts in the background: get-agent-sandbox shows how far it is, and once its daemon answers, the session is created with the prompt and the machine lists it.
@@ -228,7 +228,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get a pw code session sandbox and how far it is from running
+         * Get a piko session sandbox and how far it is from running
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Returns the sandbox as a machine, with how far its pod is from running its daemon as the cluster reports it: being scheduled, with the scheduler's reason when no node fits, pulling images, starting, running, or failed, with Kubernetes' reason.
@@ -237,7 +237,7 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Delete a pw code session sandbox
+         * Delete a piko session sandbox
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Deletes the sandbox with its pod, its volume and every session in it.
@@ -258,7 +258,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Stop a pw code session sandbox
+         * Stop a piko session sandbox
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Deletes the sandbox's pod and keeps its volume, ending any running turn. The machine lists the sessions it had while it's stopped. It's deleted, with its volume and sessions, when the namespace's retention ends, unless it starts again first.
@@ -280,7 +280,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Start a stopped pw code session sandbox again
+         * Start a stopped piko session sandbox again
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Runs the sandbox's pod again on its volume, with the namespace's current settings, so its sessions continue where they left off. It also retries a start that failed.
@@ -302,7 +302,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Add repositories and buckets to a pw code session sandbox
+         * Add repositories and buckets to a piko session sandbox
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Adds repositories and buckets to a running sandbox's work directory, and answers once they're in. A repository is cloned onto the branch pw-code/<sandbox id>; for a GitHub one, the sandbox gets the user's own GitHub token, limited by GitHub to the sandbox's repositories, so the session can push and open pull requests as the user. A bucket's credential, as the user's access allows, lets pw buckets in the sandbox reach it. A repository that doesn't clone, or a bucket the user can't reach, is listed with why.
@@ -325,7 +325,7 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Remove a source from a pw code session sandbox
+         * Remove a source from a piko session sandbox
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Takes a source off the sandbox and its credential out of the pod. Its files stay in the work directory; a shared volume stays mounted until the sandbox next starts.
@@ -344,7 +344,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List the folders a new pw code session could start in
+         * List the folders a new piko session could start in
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Lists the folders in one directory of the machine, as the account its sessions run as sees them, leaving out files and anything the machine's deny rules cover. The machine answers only when its owner lets sessions start remotely.
@@ -368,7 +368,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Upload an image to a machine before a pw code session starts on it
+         * Upload an image to a machine before a piko session starts on it
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Uploads an image to the machine while the first message for a session there is still being written, so the session takes it without it being uploaded again: send the token this answers with as upload-agent-session-image's staged. The machine keeps the image for an hour and holds it to the same check as starting a session, its owner's setting for starting sessions from the platform. Only for a machine whose listing says stagedImages.
@@ -390,7 +390,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Upload an image file to a machine before a pw code session starts on it
+         * Upload an image file to a machine before a piko session starts on it
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Uploads an image to the machine as upload-agent-machine-image does, sent as a multipart form with the image's own bytes rather than base64 in JSON, which is a third larger.
@@ -410,7 +410,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List the slash commands a new pw code session could start with
+         * List the slash commands a new piko session could start with
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Lists the skills, custom commands, and prompt commands a session started in the workspace could take as its first prompt, loaded as that session would load them. The machine answers only when its owner lets sessions start remotely.
@@ -432,15 +432,15 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List pw code sessions on one machine
+         * List piko sessions on one machine
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
-         *     Returns the pw code sessions one machine's daemon reports, with the machine's reachability.
+         *     Returns the piko sessions one machine's daemon reports, with the machine's reachability.
          */
         get: operations["list-agent-machine-sessions"];
         put?: never;
         /**
-         * Start a pw code session on a machine
+         * Start a piko session on a machine
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Starts a session in the given workspace on the machine. The machine allows this only when its owner turned remoteControl on, and clamps the session to the machine's remoteMaxPermissionMode.
@@ -620,7 +620,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get a pw code session transcript
+         * Get a piko session transcript
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Returns one session's transcript and state as its machine's daemon reports them. Live updates stream from /ws/code/machines/{machine}/sessions/{id}/events.
@@ -629,7 +629,7 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Delete a pw code session
+         * Delete a piko session
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Removes the session and its transcripts from the machine. Destroying a session is wider than sending it a turn, so the machine's daemon holds it to the same limit: a session that refuses remote drive can only be deleted from the machine itself. The worktree the session works in stays on disk unless worktree=remove asks to remove it too, which the machine refuses, deleting nothing, when the session no longer works there, another session does, the session is working, or its permission mode can't edit files.
@@ -650,7 +650,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Answer a pw code approval request
+         * Answer a piko approval request
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Answers an approval the agent is waiting on. The machine's daemon decides whether the answer is allowed: a session running above the remote permission ceiling can only be answered from the machine itself, and an answer sent from here never grants standing directory access.
@@ -672,14 +672,14 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Archive a pw code session
+         * Archive a piko session
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Shuts the session down and marks it archived, keeping its transcript. Archiving stops its work and its scheduled tasks, and the session refuses messages until it is restored. A running turn is stopped, unless afterTurn asks to archive once it ends. Refused while another host holds it live.
          */
         post: operations["archive-agent-session"];
         /**
-         * Restore an archived pw code session
+         * Restore an archived piko session
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Clears the session's archived mark, so it takes messages again.
@@ -700,7 +700,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Move a pw code session's running commands to the background
+         * Move a piko session's running commands to the background
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Moves the Bash commands the agent is waiting on to the background, as ctrl+b does in the terminal: they keep running, the turn goes on without their output, and the agent is told when each exits. Nothing happens when no command is running.
@@ -744,7 +744,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Start a pw code session over
+         * Start a piko session over
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Runs /clear: the conversation continues as a fresh session, whose id this answers with. Refused while a turn runs.
@@ -766,7 +766,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Run a built-in slash command in a pw code session
+         * Run a built-in slash command in a piko session
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Runs a built-in command such as /status, /model, or /cost and answers with its output. /clear, /compact, /goal, and /plan have routes of their own; skills and custom commands are sent as messages.
@@ -788,7 +788,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Summarize a pw code session's context
+         * Summarize a piko session's context
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Runs /compact, optionally focused on what to keep. Refused while a turn runs.
@@ -808,7 +808,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get the changes a pw code session made
+         * Get the changes a piko session made
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Returns what /diff shows in the session: the files its turns changed, each turn's changes, newest first, and git's uncommitted changes in its workspace. Opens the session first when the machine isn't running it, as a command does.
@@ -832,10 +832,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Steer a pw code session's running turn
+         * Steer a piko session's running turn
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
-         *     Hands text to the turn in flight, which the model reads at its next step rather than after the turn ends, the way typing into a busy pw code terminal does. Not delivered means no turn was running to take it; send it as a message instead.
+         *     Hands text to the turn in flight, which the model reads at its next step rather than after the turn ends, the way typing into a busy piko terminal does. Not delivered means no turn was running to take it; send it as a message instead.
          */
         post: operations["steer-agent-session"];
         delete?: never;
@@ -854,10 +854,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Have a pw code session's running turn read steered text now
+         * Have a piko session's running turn read steered text now
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
-         *     Hands the text steered into the running turn to the model at once instead of at its next step, as ctrl+enter does in the pw code terminal: a reply the model is still writing is cut short and asked again with the text, a running Bash command or subagent moves to the background, and any other call is waited for. Nothing happens when no steered text is waiting. The machine holds it to the rules of steering.
+         *     Hands the text steered into the running turn to the model at once instead of at its next step, as ctrl+enter does in the piko terminal: a reply the model is still writing is cut short and asked again with the text, a running Bash command or subagent moves to the background, and any other call is waited for. Nothing happens when no steered text is waiting. The machine holds it to the rules of steering.
          */
         post: operations["send-agent-session-direction-now"];
         delete?: never;
@@ -876,10 +876,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Take back text steered into a pw code session's turn
+         * Take back text steered into a piko session's turn
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
-         *     Takes back text steered into the running turn that the model has not read yet, as removing a pending message does in the pw code terminal. Answers with the ids taken back; the model already read the rest. Like taking back a queued message, it is not held to the remote permission ceiling.
+         *     Takes back text steered into the running turn that the model has not read yet, as removing a pending message does in the piko terminal. Answers with the ids taken back; the model already read the rest. Like taking back a queued message, it is not held to the remote permission ceiling.
          */
         post: operations["withdraw-agent-session-direction"];
         delete?: never;
@@ -898,7 +898,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Copy a pw code session
+         * Copy a piko session
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Copies the session and its subagent transcripts into a new one on the same machine, leaving the original untouched. While a turn runs, the copy ends with the reply before it, and a machine whose pw predates forkMidTurn refuses it. Refused while another host holds the session live.
@@ -920,7 +920,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Set, show, or clear a pw code session's goal
+         * Set, show, or clear a piko session's goal
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Runs /goal with the same arguments the terminal takes, and answers with the goal as the call left it. Setting or resuming a goal starts a turn on the session. A bare edit only reads the goal, and is the one form that joins nothing to the conversation.
@@ -941,7 +941,7 @@ export interface paths {
         };
         get?: never;
         /**
-         * Put a pw code session in one of your groups
+         * Put a piko session in one of your groups
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Records on the session's machine which of your groups the session is in, replacing any other. The groups themselves, with their names, are kept in your preferences. Refused by a machine whose pw predates groups.
@@ -949,7 +949,7 @@ export interface paths {
         put: operations["group-agent-session"];
         post?: never;
         /**
-         * Take a pw code session out of its group
+         * Take a piko session out of its group
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Clears the group recorded on the session.
@@ -968,7 +968,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get a page of a pw code session's history
+         * Get a page of a piko session's history
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Returns the page of a session's history before where the history you hold begins, which a transcript read with older=omit begins at its tail. Answers 409 with agents_history_changed when the history before that was rewritten since, as by a rewind: read the transcript's end again.
@@ -992,10 +992,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Attach an image to a pw code session
+         * Attach an image to a piko session
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
-         *     Saves an image on the machine for a message to carry, as pasting one into the pw code terminal does. Send the path it answers with in the message's images, and name the image in the text by its [Image #N] placeholder.
+         *     Saves an image on the machine for a message to carry, as pasting one into the piko terminal does. Send the path it answers with in the message's images, and name the image in the text by its [Image #N] placeholder.
          */
         post: operations["upload-agent-session-image"];
         delete?: never;
@@ -1014,7 +1014,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Attach an image file to a pw code session
+         * Attach an image file to a piko session
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Saves an image on the machine for a message to carry, as upload-agent-session-image does, sent as a multipart form with the image's own bytes rather than base64 in JSON, which is a third larger. Send the path it answers with in the message's images, and name the image in the text by its [Image #N] placeholder.
@@ -1036,7 +1036,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Send a message to a pw code session
+         * Send a message to a piko session
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Sends a message to the session, starting a turn or queueing behind the one in flight. The machine's daemon decides whether it is allowed: a session running above the remote permission ceiling, or one whose lease another host holds, can only be driven from the machine itself.
@@ -1078,7 +1078,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List a pw code session's slash commands
+         * List a piko session's slash commands
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Lists the built-in commands, skills, custom commands, and MCP prompts the session can run, as the terminal's / palette shows them.
@@ -1102,14 +1102,14 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Pin a pw code session
+         * Pin a piko session
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Marks the session pinned, which lists it ahead of the others in its group here and in pw agents.
          */
         post: operations["pin-agent-session"];
         /**
-         * Unpin a pw code session
+         * Unpin a piko session
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Clears the session's pinned mark.
@@ -1130,7 +1130,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Run /plan in a pw code session
+         * Run /plan in a piko session
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Runs /plan and answers with what the caller owes next: prose to show, the session's plan, a request to send as a turn, a plan file only the terminal can open, or nothing.
@@ -1150,7 +1150,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get the state of a pw code session's pull requests
+         * Get the state of a piko session's pull requests
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Returns each GitHub pull request and GitLab merge request the session opened and whether it is open, merged, or closed, as the machine's own GitHub or GitLab login reads it. A state is absent when the machine could not read it.
@@ -1196,7 +1196,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Recap where a pw code session stands
+         * Recap where a piko session stands
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Has the session write a short recap of its goal and next step for a reader who stepped away. The recap arrives on the session's event feed as a recap event and stays in its history. The request stays open while the model writes it, up to about a minute, and ending the request stops it. The machine answers without writing one while its recaps are off, a turn or other work is under way, or too little has happened since the last recap.
@@ -1218,7 +1218,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Rename a pw code session
+         * Rename a piko session
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Renames the session in the machine's store. Refused while the session is mid-turn, and while another host holds it live.
@@ -1238,7 +1238,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Search a pw code session's history
+         * Search a piko session's history
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Returns which items of a session's whole history hold a text, so a reader of its end reads only the pages that do. Answers 409 with agents_history_changed when the history before where yours begins was rewritten since.
@@ -1266,7 +1266,7 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Change a running pw code session's model, effort, allocation or authority
+         * Change a running piko session's model, effort, allocation or authority
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Changes what a live session runs as, and answers with its new state. The machine's daemon decides whether it is allowed: the session must be live, an org provider model needs an allocation, and a session already running above the remote permission ceiling can only be changed from the machine itself.
@@ -1284,7 +1284,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Run a ! shell command in a pw code session
+         * Run a ! shell command in a piko session
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Runs a command in the session's workspace, as typing ! in the terminal does, and answers with its output. The command and output join the conversation, and the session starts the model's reply to them. The machine refuses a command its owner could not approve from a remote origin or that its PreToolUse hooks deny, and stops one that runs longer than about 20 seconds.
@@ -1306,7 +1306,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Stop a pw code session's work
+         * Stop a piko session's work
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Stops the running turn and pauses the session's goal, if it has one, so no further turn starts on its own. Background subagents keep running. Like interrupt, it is not held to the remote permission ceiling. A session with nothing running answers as stopped.
@@ -1326,7 +1326,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List a pw code session's subagents
+         * List a piko session's subagents
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Lists the subagents the session started, running or finished, in the order they started, with how each one's latest run stands. Only a session its machine is running answers: reading the list never opens a saved session, which answers 404.
@@ -1350,7 +1350,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Stop every subagent of a pw code session
+         * Stop every subagent of a piko session
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Stops the work in flight on each of the session's subagents and leaves the session's own turn running. Like interrupt, it is not held to the remote permission ceiling. A session with no subagent running answers as stopped.
@@ -1370,7 +1370,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get a pw code subagent's transcript
+         * Get a piko subagent's transcript
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Returns one subagent's conversation, the approvals it is waiting on, and how its latest run stands. lastSeq is where the session's event feed stood at this read: the events after it, under the subagent's id, carry what the transcript does not hold yet. A turn sent to the subagent as a message streams there in full; a task the session delegated shows only as subagent_action events, so read this again to follow one.
@@ -1394,7 +1394,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Steer a pw code subagent's running work
+         * Steer a piko subagent's running work
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Hands text to the subagent's task or turn in flight, which its model reads at its next step. Not delivered means the subagent was not running; send it as a message instead.
@@ -1416,7 +1416,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Have a pw code subagent's running work read steered text now
+         * Have a piko subagent's running work read steered text now
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Hands the text steered into the subagent's task or turn in flight to its model at once instead of at its next step, as send-agent-session-direction-now does for the session. Nothing happens when no steered text is waiting.
@@ -1438,7 +1438,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Take back text steered into a pw code subagent's work
+         * Take back text steered into a piko subagent's work
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Takes back text steered into the subagent's work in flight that its model has not read yet. Answers with the ids taken back; the model already read the rest.
@@ -1460,7 +1460,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Take a pw code subagent off the session's list
+         * Take a piko subagent off the session's list
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Takes a subagent that is not running off the session's list for every window showing the session, and says so with a subagent_dismissed event on its feed. It is not deleted: its transcript still opens, a message or the session's model can still give it work, and running again lists it again. Refused with 409 while it runs; stop it first. Like stop, it is not held to the remote permission ceiling.
@@ -1482,7 +1482,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Send a message to a pw code subagent
+         * Send a message to a piko subagent
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Starts a turn on a subagent that is not running one. Its events arrive on the session's event feed under the subagent's id and the turn id this answers with. Refused with 409 while the subagent is mid-turn; steer it instead. The machine's daemon holds it to the rules of a message to the session.
@@ -1504,7 +1504,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Stop a pw code subagent
+         * Stop a piko subagent
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Stops the subagent's task or turn in flight and nothing else: the session and its other subagents keep running. Like interrupt, it is not held to the remote permission ceiling. A subagent with nothing running answers as stopped.
@@ -1526,7 +1526,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Save a large paste with a pw code session
+         * Save a large paste with a piko session
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Saves pasted text in the session's folder on the machine, so a message can refer to it by placeholder instead of carrying it. The machine holds it to the same checks as a message: remote control must be on, and a session running above the remote permission ceiling takes pastes only from the machine itself. A session keeps at most 256MiB of pastes, and one with tools off refuses a paste too large to send its model inline, since the model could not read it as a file.
@@ -1546,7 +1546,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get a pw code session transcript, its end first
+         * Get a piko session transcript, its end first
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Returns the session as get-agent-session does, with its history in two parts: tail holds the session and the end of its history, and older the history before it. The tail is written first, so a reader on a slow connection can show where the conversation stands while the rest arrives.
@@ -1568,7 +1568,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get the worktree a pw code session works in
+         * Get the worktree a piko session works in
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Returns the git worktree the session moved into with EnterWorktree, what removing it would delete, and whether deleting the session can remove it. Empty while the session works where it launched, or once its worktree is gone. A session the machine isn't running answers from its saved transcript.
@@ -1592,7 +1592,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Move a pw code session out of its worktree
+         * Move a piko session out of its worktree
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
          *     Moves the session back to the directory it launched in, keeping its worktree on the machine, or with remove, removing the worktree and its branch too. Opens the session first when the machine isn't running it. Refused, changing nothing, while the session is working, when it no longer works in the worktree named, when another session works there, or, for remove, when the session's permission mode can't edit files.
@@ -1614,7 +1614,7 @@ export interface webhooks {
             cookie?: never;
         };
         /**
-         * pw code session event feed
+         * piko session event feed
          * @description One JSON frame per message on the WebSocket at /ws/code/machines/{machine}/sessions/{id}/events?after=N. Pass the last seq seen as after to resume; a replay_truncated frame means the transcript must be refetched. With previews=refs the images a tool read come without their previews, each of which is read from the session's image route with preview=true.
          */
         get: operations["agent-session-events"];
@@ -1783,7 +1783,7 @@ export interface components {
         AgentDirectionDelivered: {
             /** @description False when no turn was running to take the text; send it as a message instead. */
             delivered: boolean;
-            /** @description Names the delivered text, for taking it back before the model reads it and for matching the user_note event that reports it did. Empty from a machine whose pw code is too old to take it back. */
+            /** @description Names the delivered text, for taking it back before the model reads it and for matching the user_note event that reports it did. Empty from a machine whose piko is too old to take it back. */
             id?: string;
         };
         AgentDirectionWithdrawBody: {
@@ -1908,7 +1908,7 @@ export interface components {
             claudeLogin?: boolean;
             /** @description Cloud provider of a cloud cluster or instance. */
             csp?: string;
-            /** @description Machine id the pw code daemon reported, when it answered. A local computer with the same id as a resource is the same host and is listed only as the resource. */
+            /** @description Machine id the piko daemon reported, when it answered. A local computer with the same id as a resource is the same host and is listed only as the resource. */
             daemonId?: string;
             /** @description The daemon lists the machine's folders, for choosing where a session starts. */
             directories?: boolean;
@@ -1919,29 +1919,29 @@ export interface components {
             home?: string;
             /** @description Hostname the daemon reported, when it answered. */
             hostname?: string;
-            /** @description Hex ObjectID of the cluster, pool, instance or session sandbox document; for a local computer, the id its pw code daemon registered; workspace for the caller's own workspace. */
+            /** @description Hex ObjectID of the cluster, pool, instance or session sandbox document; for a local computer, the id its piko daemon registered; workspace for the caller's own workspace. */
             id: string;
             /** @description The icon uploaded for the resource. */
             imageUrl?: string;
             /**
-             * @description local is a computer whose pw code daemon connected itself; workspace is the caller's own workspace, which is always listed; pod is a session sandbox on a Kubernetes cluster, reached through the cluster's API server; the others are resources reached through their pw agent.
+             * @description local is a computer whose piko daemon connected itself; workspace is the caller's own workspace, which is always listed; pod is a session sandbox on a Kubernetes cluster, reached through the cluster's API server; the others are resources reached through their pw agent.
              * @enum {string}
              */
             kind: "cloud" | "existing" | "instance" | "local" | "pod" | "workspace";
             name: string;
-            /** @description Operating system as Go names it (darwin, linux, windows): the one the machine's pw code daemon reported when it answered, else the one an existing cluster's agent reported. */
+            /** @description Operating system as Go names it (darwin, linux, windows): the one the machine's piko daemon reported when it answered, else the one an existing cluster's agent reported. */
             os?: string;
             /** @description Platform username of the resource owner. */
             owner: string;
-            /** @description Modes the machine's pw code daemon accepts. Absent when the daemon predates the list, in which case it accepts read-only, accept-edits, bypass-permissions and plan. */
+            /** @description Modes the machine's piko daemon accepts. Absent when the daemon predates the list, in which case it accepts read-only, accept-edits, bypass-permissions and plan. */
             permissionModes?: ("read-only" | "accept-edits" | "auto" | "bypass-permissions" | "plan")[] | null;
-            /** @description The pw build the machine's pw code daemon runs, when it answered. Canary builds share a release, so only the build tells two of them apart. */
+            /** @description The pw build the machine's piko daemon runs, when it answered. Canary builds share a release, so only the build tells two of them apart. */
             pwBuild?: string;
-            /** @description A newer pw than the machine's pw code daemon runs, and how far installing it got. Absent when its pw is the newest, or the daemon predates reporting one. */
+            /** @description A newer pw than the machine's piko daemon runs, and how far installing it got. Absent when its pw is the newest, or the daemon predates reporting one. */
             pwUpdate?: components["schemas"]["PwUpdate"];
             /** @description The daemon installs the platform's newest pw when a session on it runs /upgrade. */
             pwUpgrade?: boolean;
-            /** @description The pw release the machine's pw code daemon runs, when it answered. */
+            /** @description The pw release the machine's piko daemon runs, when it answered. */
             pwVersion?: string;
             /** @enum {string} */
             remoteMaxPermissionMode?: "" | "read-only" | "accept-edits" | "auto" | "bypass-permissions" | "plan";
@@ -1959,7 +1959,7 @@ export interface components {
              * @enum {string}
              */
             status: "connected" | "no_daemon" | "no_agent" | "unreachable" | "unsupported_agent" | "starting" | "stopped" | "failed";
-            /** @description Session store the pw code daemon reported, when it answered. Machines with the same store list the same sessions, which are listed once. */
+            /** @description Session store the piko daemon reported, when it answered. Machines with the same store list the same sessions, which are listed once. */
             storeId?: string;
         };
         AgentMachineSessionsResponse: {
@@ -2051,7 +2051,7 @@ export interface components {
             /** @description Why the cluster didn't say which namespaces you may use. It lists none then. */
             error?: string;
             name: string;
-            /** @description The namespaces pw code runs in that the cluster lets you run sessions in. */
+            /** @description The namespaces piko runs in that the cluster lets you run sessions in. */
             namespaces: components["schemas"]["AgentSandboxNamespace"][] | null;
         };
         AgentSandboxNamespace: {
@@ -2366,7 +2366,7 @@ export interface components {
             type: string;
         };
         AgentSubagents: {
-            /** @description The session's subagents in the order they started. Their status is empty when the machine's pw code is too old to say how its subagents stand. */
+            /** @description The session's subagents in the order they started. Their status is empty when the machine's piko is too old to say how its subagents stand. */
             subagents: components["schemas"]["Subagent"][] | null;
         };
         AgentTranscript: {
@@ -3096,7 +3096,7 @@ export interface components {
         StartSandboxBody: {
             /** @description Allocation to bill the session to. Required for org provider models. */
             allocation?: string;
-            /** @description Name of a Kubernetes cluster of your organization with pw code on. */
+            /** @description Name of a Kubernetes cluster of your organization with piko on. */
             cluster: string;
             /**
              * @description Reasoning effort; the sandbox's default is used when empty.

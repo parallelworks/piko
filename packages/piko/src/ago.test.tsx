@@ -64,7 +64,7 @@ describe('useCompactAgo', () => {
     expect(compact(minutesBefore(3 * 24 * 60))).toBe('3 d')
   })
 
-  it("keeps pw code's words whatever time strings the UI is given", () => {
+  it("keeps piko's words whatever time strings the UI is given", () => {
     const { result } = renderHook(() => useCompactAgo(), {
       wrapper: ({ children }: { children: ReactNode }) => (
         <IntlProvider locale='es' messages={es}>

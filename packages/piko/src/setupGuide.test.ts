@@ -64,7 +64,7 @@ describe('setupGuideShown', () => {
 describe('machineSetupGuide', () => {
   it('starts by connecting a computer, with the command that does all of it', () => {
     const guide = machineSetupGuide([workspace], t)
-    expect(guide.title).toBe('Use pw code on your own computer')
+    expect(guide.title).toBe('Use piko on your own computer')
     expect(guide.progress).toBe('0 of 2 done')
     expect(guide.hide).toBe('Hide this guide')
     expect(guide.steps.map(s => [s.key, s.state])).toEqual([
@@ -72,7 +72,7 @@ describe('machineSetupGuide', () => {
       ['start', 'pending'],
     ])
     expect(guide.steps[0]?.text).toEqual({
-      before: 'In pw code on the computer, run ',
+      before: 'In piko on the computer, run ',
       command: RC_SETUP,
       after: '. It shows up here within a few seconds.',
     })
@@ -126,7 +126,7 @@ describe('machineSetupGuide', () => {
   it('keeps the command where the language puts it', () => {
     const guide = machineSetupGuide([], translator('ja', ja))
     expect(guide.steps[0]?.text).toEqual({
-      before: 'そのコンピューターの pw code で ',
+      before: 'そのコンピューターの piko で ',
       command: RC_SETUP,
       after: ' を実行します。数秒でここに表示されます。',
     })

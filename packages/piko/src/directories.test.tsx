@@ -420,7 +420,7 @@ describe('pathNote', () => {
 
   it('says when the machine cannot list its directories, whatever else holds', () => {
     expect(note({ listable: false, loading: true })).toBe(
-      'pw code on this machine is too old to list its directories. Type a path, or update pw there.'
+      'piko on this machine is too old to list its directories. Type a path, or update pw there.'
     )
   })
 
@@ -671,7 +671,7 @@ describe('usePathCompletion', () => {
       },
     ])
     expect(result.current.note).toBe(
-      'pw code on this machine is too old to list its directories. Type a path, or update pw there.'
+      'piko on this machine is too old to list its directories. Type a path, or update pw there.'
     )
   })
 })

@@ -22,7 +22,7 @@ describe('terminalHandoff', () => {
       )
     ).toEqual({
       on: 'resource',
-      command: `pw code attach my-cluster/${id}`,
+      command: `pw piko attach my-cluster/${id}`,
       args: ['code', 'attach', `my-cluster/${id}`],
       resource: 'my-cluster',
     })
@@ -35,7 +35,7 @@ describe('terminalHandoff', () => {
       'carol'
     )
     expect(handoff).toMatchObject({
-      command: `pw code attach pw://alice/hpc/${id}`,
+      command: `pw piko attach pw://alice/hpc/${id}`,
       resource: 'pw://alice/hpc',
     })
   })
@@ -53,7 +53,7 @@ describe('terminalHandoff', () => {
       )
     ).toEqual({
       on: 'computer',
-      command: `pw code -r ${id}`,
+      command: `pw piko -r ${id}`,
       host: 'mac-studio',
     })
   })
@@ -67,7 +67,7 @@ describe('terminalHandoff', () => {
       )
     ).toEqual({
       on: 'workspace',
-      command: `pw code -r ${id}`,
+      command: `pw piko -r ${id}`,
       args: ['code', '-r', id],
     })
   })
