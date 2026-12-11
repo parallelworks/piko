@@ -123,6 +123,22 @@ func TestExitPlanModeInterruptedTurn(t *testing.T) {
 	}
 }
 
+// A plan prompt the daemon's stop took down says the daemon stopped it, not the user.
+func TestExitPlanModeStoppedByTheDaemon(t *testing.T) {
+	ctx, stop := context.WithCancelCause(t.Context())
+	tool, _ := planTool(t, permissions.ModePlan, func(context.Context, string, string) (PlanDecision, error) {
+		stop(errDaemonStopped)
+		return PlanDecision{}, context.Canceled
+	})
+	got, err := tool.Execute(ctx, exitPlanArgs("# Plan"))
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !strings.HasPrefix(got, interruptedBecause(string(errDaemonStopped))+" The plan is saved at ") {
+		t.Errorf("result = %q, want the daemon's stop and where the plan is", got)
+	}
+}
+
 func TestPlanDecisionResult(t *testing.T) {
 	const path = "/plans/p.md"
 	for _, tc := range []struct {

@@ -5412,14 +5412,6 @@ func (a *Agent) runTurnStreamingForOrigin(ctx context.Context, userPrompt string
 		}
 		a.toolUpdateSink.Store(&sendToolUpdate)
 		defer a.toolUpdateSink.Store(nil)
-		sendDecision := func(d serverapi.ToolDecision) {
-			select {
-			case ch <- AgentStreamEvent{Type: "decision", Decision: &d}:
-			case <-sendCtx.Done():
-			}
-		}
-		a.decisionSink.Store(&sendDecision)
-		defer a.decisionSink.Store(nil)
 		send := func(ev AgentStreamEvent) bool {
 			// Room in the buffer means delivery, cancelled or not: a select
 			// with both cases ready picks at random, which dropped the terminal
@@ -5437,6 +5429,10 @@ func (a *Agent) runTurnStreamingForOrigin(ctx context.Context, userPrompt string
 				return false
 			}
 		}
+		// A stop records the prompts it cut short after the turn's context is done, so decisions ride send too.
+		sendDecision := func(d serverapi.ToolDecision) { send(AgentStreamEvent{Type: "decision", Decision: &d}) }
+		a.decisionSink.Store(&sendDecision)
+		defer a.decisionSink.Store(nil)
 		// Subagent progress rides the same ordered channel as tool/confirm
 		// events; a send aborted by teardown reports false so the emitter can
 		// fall back to the out-of-band uiSend path instead of dropping the
@@ -5753,6 +5749,10 @@ type ConfirmResult struct {
 	AnsweredBy string
 	// Unattended is a denial nobody made: the session has no one to answer prompts.
 	Unattended bool
+	// withdrawn is the daemon's own answer to a prompt it took down unanswered, which no person decided.
+	withdrawn bool
+	// stopped is why a turn no person stopped took the prompt down.
+	stopped string
 }
 
 // confirmRequestMsg asks the daemon to approve a command; a subagent's names itself in Session, Agent and Mode.
@@ -5768,38 +5768,64 @@ type confirmRequestMsg struct {
 	Done    <-chan struct{}
 	// Call is the asking call's context, whose end withdraws the prompt; unlike Done it leaves an interrupt to resolve the prompt too.
 	Call context.Context
+	// Taken closes once the daemon holds the prompt, which it then always answers on Result.
+	Taken chan struct{}
 }
 
 // turnConfirmFunc routes confirm requests through the turn channel with cancellation on both send and reply.
 // A prompt lasts only as long as its call, so a call a sibling's stop cut withdraws the prompt it waits at.
 func turnConfirmFunc(ctx context.Context, events chan<- any, remember func(ctx context.Context, command, reason string, r ConfirmResult)) ConfirmFunc {
 	return func(callCtx context.Context, tool, command, reason string) ConfirmResult {
-		resp := make(chan ConfirmResult, 1)
+		resp, taken := make(chan ConfirmResult, 1), make(chan struct{})
 		select {
-		case events <- confirmRequestMsg{Tool: tool, Command: command, Reason: reason, CallId: toolCallID(callCtx), Result: resp, Call: callCtx}:
+		case events <- confirmRequestMsg{Tool: tool, Command: command, Reason: reason, CallId: toolCallID(callCtx), Result: resp, Call: callCtx, Taken: taken}:
 		case <-ctx.Done():
-			return ConfirmResult{}
+			return turnStopped(ctx)
 		case <-callCtx.Done():
 			return ConfirmResult{}
 		}
+		var r ConfirmResult
 		select {
-		case r := <-resp:
-			// The daemon answers a prompt it took down with its call; that answer is no person's decision.
-			if errors.Is(context.Cause(callCtx), errCallWithdrawn) {
-				return ConfirmResult{}
-			}
-			remember(callCtx, command, reason, r)
-			return r
+		case r = <-resp:
 		case <-ctx.Done():
-			return ConfirmResult{}
+			r = answerOnceStopped(resp, taken)
 		case <-callCtx.Done():
+			r = answerOnceStopped(resp, taken)
+		}
+		// The daemon answers a prompt it took down with its call; that answer is no person's decision.
+		if errors.Is(context.Cause(callCtx), errCallWithdrawn) {
 			return ConfirmResult{}
 		}
+		if r.withdrawn && r.stopped == "" {
+			r.stopped = turnStopped(ctx).stopped
+		}
+		remember(callCtx, command, reason, r)
+		return r
 	}
+}
+
+// answerOnceStopped is a stopped prompt's answer: the daemon's, a person's if one landed first, once the daemon holds it.
+func answerOnceStopped(resp <-chan ConfirmResult, taken <-chan struct{}) ConfirmResult {
+	select {
+	case <-taken:
+		return <-resp
+	default:
+		return ConfirmResult{withdrawn: true}
+	}
+}
+
+// turnStopped carries the turn's stop reason, which the call's context can't give yet: the turn's is done before its cancel reaches the call's.
+func turnStopped(ctx context.Context) ConfirmResult {
+	reason, _ := stoppedBecause(ctx)
+	return ConfirmResult{stopped: reason}
 }
 
 func (a *Agent) applyConfirmAnswer(ctx context.Context, command, reason string, r ConfirmResult) {
 	if r.Unattended {
+		return
+	}
+	if r.withdrawn {
+		a.recordDecision(ctx, stoppedDecision(command))
 		return
 	}
 	if r.Allowed && r.AllowDir {

@@ -77,8 +77,12 @@ func (t *ExitPlanModeTool) Execute(ctx context.Context, rawArgs json.RawMessage)
 	decision, err := t.approve(ctx, args.Plan, path)
 	if err != nil {
 		if ctx.Err() != nil {
+			text := "The user interrupted before deciding on the plan. It is saved at " + path + "."
+			if reason, ok := stoppedBecause(ctx); ok {
+				text = interruptedBecause(reason) + " The plan is saved at " + path + "."
+			}
 			//nolint:nilerr // Interruption is represented in the tool result, not as a tool failure.
-			return "The user interrupted before deciding on the plan. It is saved at " + path + ".", nil
+			return text, nil
 		}
 		//nolint:nilerr // Prompt failures are serialized into the tool result for the model.
 		return fmt.Sprintf("Error presenting the plan: %s", err.Error()), nil

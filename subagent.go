@@ -1721,7 +1721,7 @@ func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentReques
 		if a.uiSend == nil {
 			return ConfirmResult{Unattended: true}
 		}
-		resp := make(chan ConfirmResult, 1)
+		resp, taken := make(chan ConfirmResult, 1), make(chan struct{})
 		delivered := a.uiSend(confirmRequestMsg{
 			Tool:    tool,
 			Command: command,
@@ -1732,28 +1732,37 @@ func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentReques
 			CallId:  toolCallID(ctx),
 			Result:  resp,
 			Done:    childCtx.Done(),
+			Taken:   taken,
 		})
 		if !delivered {
 			return ConfirmResult{Unattended: true}
 		}
+		var r ConfirmResult
 		select {
-		case r := <-resp:
-			if r.Unattended {
-				return r
-			}
-			if r.Allowed && r.AllowDir {
-				approver := child
-				if _, kind, ok := parseFileConfirm(command, reason); ok && kind == accessRead {
-					approver = a.subagentRoot()
-				}
-				approver.ApprovePathsFromCommand(command, reason)
-			}
-			saved := child.approveRules(childCtx, command, reason, r)
-			child.recordDecision(ctx, personDecision(command, r, saved))
-			return r
+		case r = <-resp:
 		case <-childCtx.Done():
-			return ConfirmResult{}
+			r = answerOnceStopped(resp, taken)
 		}
+		if r.Unattended {
+			return r
+		}
+		if r.withdrawn {
+			if r.stopped == "" {
+				r.stopped = turnStopped(childCtx).stopped
+			}
+			child.recordDecision(ctx, stoppedDecision(command))
+			return r
+		}
+		if r.Allowed && r.AllowDir {
+			approver := child
+			if _, kind, ok := parseFileConfirm(command, reason); ok && kind == accessRead {
+				approver = a.subagentRoot()
+			}
+			approver.ApprovePathsFromCommand(command, reason)
+		}
+		saved := child.approveRules(childCtx, command, reason, r)
+		child.recordDecision(ctx, personDecision(command, r, saved))
+		return r
 	}
 	return confirm
 }

@@ -138,6 +138,30 @@ func TestInterruptAtThePromptStaysAnInterrupt(t *testing.T) {
 	}
 }
 
+// A prompt the daemon's stop takes down is no decline, even before the stop reaches the call's context, as it does only after the turn's Done closes.
+func TestAPromptTheTurnsStopTookDownIsNoDecline(t *testing.T) {
+	setTestHome(t)
+	turn, stop := context.WithCancelCause(t.Context())
+	events := make(chan any, 1)
+	registry := NewToolRegistry(ToolRegistryConfig{
+		Workspace:        t.TempDir(),
+		Engine:           permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+		ConfirmDangerous: turnConfirmFunc(turn, events, ignoreAnswer),
+	})
+	go func() {
+		<-events
+		stop(errDaemonStopped)
+	}()
+
+	result, err := registry.Execute(t.Context(), parallelworks.ToolCall{Function: parallelworks.FunctionCall{Name: "Bash", Arguments: `{"command":"rm -rf build"}`}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := interruptedBecause(string(errDaemonStopped)); result.Text != want {
+		t.Errorf("result = %q, want %q", result.Text, want)
+	}
+}
+
 // rejectionTurnAgent's model asks for two shell commands, then answers in text.
 func rejectionTurnAgent(t *testing.T) (*Agent, *atomic.Int32) {
 	t.Helper()

@@ -102,6 +102,11 @@ func personDecision(command string, r ConfirmResult, rulesSaved bool) serverapi.
 	return dec
 }
 
+// stoppedDecision is a person's prompt a stop took down before anyone answered it, which settled nothing.
+func stoppedDecision(command string) serverapi.ToolDecision {
+	return serverapi.ToolDecision{By: serverapi.DecisionByUser, Status: serverapi.DecisionAborted, Action: command}
+}
+
 // reviewAction is what the reviewer judged, as a person's prompt would name it.
 func reviewAction(tool string, args json.RawMessage) string {
 	var target struct {

@@ -459,6 +459,8 @@ type pendingApproval struct {
 	// interrupted turn, and an inline one's is cancelled with it either way.
 	selfCancels bool
 	answered    bool
+	// stopped is why a stop no person made took the request down.
+	stopped string
 }
 
 func (s *appServer) get(id string) *liveSession {
@@ -1032,7 +1034,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 
 	agent.SetInteractiveCallbacks(
 		func(ctx context.Context, tool, command, reason string) ConfirmResult {
-			answer, ok := ls.requestApproval(s.ctx, serverapi.ApprovalRequest{
+			answer, ok, stopped := ls.awaitApproval(s.ctx, serverapi.ApprovalRequest{
 				Kind:     serverapi.ApprovalKindConfirm,
 				Tool:     tool,
 				Command:  command,
@@ -1040,10 +1042,10 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 				Mode:     agent.PermissionModeString(),
 				AllowDir: confirmAllowDir(command, reason),
 			}, nil)
-			if !ok {
-				return ConfirmResult{}
+			r := ConfirmResult{withdrawn: true, stopped: stopped}
+			if ok {
+				r = confirmResult(answer)
 			}
-			r := confirmResult(answer)
 			agent.applyConfirmAnswer(ctx, command, reason, r)
 			return r
 		},
@@ -2766,6 +2768,12 @@ func (ls *liveSession) pumpChildTurn(ctx context.Context, cancel context.CancelF
 // bridgeConfirm turns a confirmRequestMsg, whose Result the agent goroutine blocks on, into an approval envelope.
 func (ls *liveSession) bridgeConfirm(m confirmRequestMsg) {
 	defer ls.guardSession("an approval bridge")
+	// Sent even on a panic: an asker its stop woke waits for this answer once the prompt is taken.
+	result := ConfirmResult{withdrawn: true}
+	defer func() { m.Result <- result }()
+	if m.Taken != nil {
+		close(m.Taken)
+	}
 	// The main agent's in-turn confirms carry no mode (only child confirms name
 	// theirs), and a UI showing the authority a command would run with must not
 	// be left guessing on the common case.
@@ -2777,7 +2785,7 @@ func (ls *liveSession) bridgeConfirm(m confirmRequestMsg) {
 		defer cancel()
 		defer context.AfterFunc(m.Call, cancel)()
 	}
-	answer, ok := ls.requestApproval(ctx, serverapi.ApprovalRequest{
+	answer, ok, stopped := ls.awaitApproval(ctx, serverapi.ApprovalRequest{
 		Kind:       serverapi.ApprovalKindConfirm,
 		Tool:       m.Tool,
 		Command:    m.Command,
@@ -2789,10 +2797,14 @@ func (ls *liveSession) bridgeConfirm(m confirmRequestMsg) {
 		AllowDir:   confirmAllowDir(m.Command, m.Reason),
 	}, m.Done)
 	if !ok {
-		m.Result <- ConfirmResult{Allowed: false}
+		// The call's end can take the prompt down before the stop's takedown names why.
+		if stopped == "" && m.Call != nil {
+			stopped, _ = stoppedBecause(m.Call)
+		}
+		result.stopped = stopped
 		return
 	}
-	m.Result <- confirmResult(answer)
+	result = confirmResult(answer)
 }
 
 func confirmResult(answer serverapi.ApprovalAnswer) ConfirmResult {
@@ -2803,6 +2815,12 @@ func confirmResult(answer serverapi.ApprovalAnswer) ConfirmResult {
 // answer; done/ctx cancellation resolves it denied so agent goroutines never
 // park forever. ok=false means nobody answered before cancellation.
 func (ls *liveSession) requestApproval(ctx context.Context, req serverapi.ApprovalRequest, done <-chan struct{}) (serverapi.ApprovalAnswer, bool) {
+	answer, ok, _ := ls.awaitApproval(ctx, req, done)
+	return answer, ok
+}
+
+// awaitApproval is requestApproval that also says why a stop no person made took the request down.
+func (ls *liveSession) awaitApproval(ctx context.Context, req serverapi.ApprovalRequest, done <-chan struct{}) (serverapi.ApprovalAnswer, bool, string) {
 	req.Id = newApprovalId()
 	req.CreatedAt = time.Now()
 	pending := &pendingApproval{
@@ -2815,7 +2833,7 @@ func (ls *liveSession) requestApproval(ctx context.Context, req serverapi.Approv
 	ls.mu.Lock()
 	if ls.closed {
 		ls.mu.Unlock()
-		return serverapi.ApprovalAnswer{}, false
+		return serverapi.ApprovalAnswer{}, false, ""
 	}
 	ls.approvals[req.Id] = pending
 	ls.timing.approvalsWaiting(ls.mainApprovalWaitingLocked(), req.CreatedAt)
@@ -2847,7 +2865,7 @@ func (ls *liveSession) requestApproval(ctx context.Context, req serverapi.Approv
 	select {
 	case answer := <-pending.answer:
 		viaAnswer = true
-		return answer, true
+		return answer, true, ""
 	case <-pending.cancelled:
 	case <-done:
 	case <-ctx.Done():
@@ -2861,10 +2879,10 @@ func (ls *liveSession) requestApproval(ctx context.Context, req serverapi.Approv
 	select {
 	case answer := <-pending.answer:
 		viaAnswer = true
-		return answer, true
+		return answer, true, ""
 	default:
 		pending.answered = true
-		return serverapi.ApprovalAnswer{}, false
+		return serverapi.ApprovalAnswer{}, false, pending.stopped
 	}
 }
 
@@ -2872,13 +2890,14 @@ func (ls *liveSession) requestApproval(ctx context.Context, req serverapi.Approv
 // leaves the session reporting awaiting_approval with nobody left to answer.
 // all=false is the interrupt case, which must spare requests whose asker
 // watches its own context: cancelling those would deny a detached subagent that
-// deliberately outlives the interrupted turn.
-func (ls *liveSession) cancelApprovalsLocked(all bool) {
+// deliberately outlives the interrupted turn. stopped is why, for a stop no person made.
+func (ls *liveSession) cancelApprovalsLocked(all bool, stopped string) {
 	for _, p := range ls.approvals {
 		if p.answered || (!all && p.selfCancels) {
 			continue
 		}
 		p.answered = true
+		p.stopped = stopped
 		close(p.cancelled)
 	}
 }
@@ -3373,7 +3392,7 @@ func (ls *liveSession) stopWork() {
 	droppedQueue := ls.queued
 	dropped := len(droppedQueue)
 	ls.queued = nil
-	ls.cancelApprovalsLocked(false)
+	ls.cancelApprovalsLocked(false, "")
 	ls.mu.Unlock()
 	for _, p := range droppedQueue {
 		if p.scheduleID != "" && ls.schedules != nil {
@@ -3651,7 +3670,7 @@ func (ls *liveSession) teardown(reason string) {
 		cancel = ls.turnCancel
 		watchers = ls.watchers
 		ls.watchers = map[chan serverapi.StreamEvent]struct{}{}
-		ls.cancelApprovalsLocked(true)
+		ls.cancelApprovalsLocked(true, "")
 		ls.stopRecapLocked()
 	}()
 
@@ -3812,14 +3831,18 @@ func (s *appServer) shutdownAll(reason string) {
 
 const errDaemonStopped stopReason = "because the piko daemon stopped"
 
-// cancelTurn stops the running turn with cause, which a later plain cancel, such as teardown's, keeps.
-func (ls *liveSession) cancelTurn(cause error) {
+// cancelTurn stops the running turn with cause, which a later plain cancel, such as teardown's, keeps, and takes down
+// every prompt still waiting with it; the turn goes first, so a prompt the takedown wakes finds its call stopped.
+func (ls *liveSession) cancelTurn(cause stopReason) {
 	ls.mu.Lock()
 	cancel := ls.turnCancel
 	ls.mu.Unlock()
 	if cancel != nil {
 		cancel(cause)
 	}
+	ls.mu.Lock()
+	ls.cancelApprovalsLocked(true, string(cause))
+	ls.mu.Unlock()
 }
 
 func newApprovalId() string {

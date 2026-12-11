@@ -65,6 +65,7 @@ type rejection struct {
 	review     *reviewVerdict
 	unattended bool
 	what       string // what required approval, for an unattended denial
+	stopped    string
 }
 
 func (r *rejection) Error() string { return "tool use rejected" }
@@ -113,7 +114,7 @@ func refusal(r ConfirmResult, command, reason string) *rejection {
 		return nil
 	}
 	// The call already holds its whole input; a write or a heredoc needn't reach the model twice.
-	return &rejection{feedback: r.DenyMessage, unattended: r.Unattended, what: textutil.Clip(command, decisionActionRunes) + " (" + reason + ")"}
+	return &rejection{feedback: r.DenyMessage, unattended: r.Unattended, stopped: r.stopped, what: textutil.Clip(command, decisionActionRunes) + " (" + reason + ")"}
 }
 
 // confirmPreviewer is a tool whose confirmation must show its whole input, not a truncated preview of the arguments.
@@ -684,6 +685,9 @@ func (r *ToolRegistry) rejected(ctx context.Context, name, useID string, args js
 	// Nobody declined a prompt the daemon closed on its way out.
 	if reason, ok := stoppedBecause(ctx); ok {
 		return TextResult(interruptedBecause(reason))
+	}
+	if rej.stopped != "" {
+		return TextResult(interruptedBecause(rej.stopped))
 	}
 	// Nor one withdrawn because a call alongside it stopped the turn; the batch gives it that call's result.
 	if errors.Is(context.Cause(ctx), errCallWithdrawn) {

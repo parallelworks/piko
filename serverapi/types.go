@@ -376,7 +376,7 @@ type ToolDecision struct {
 	// By is the person or the automatic reviewer; Username names the person.
 	By       string `json:"by" enum:"user,auto-reviewer"`
 	Username string `json:"username,omitempty"`
-	// Status reviewing marks a review that has started, and aborted one the turn cut short; only the event stream carries them.
+	// Status reviewing marks a review that has started, and aborted a review or a person's prompt the turn cut short; only the event stream carries them.
 	Status string `json:"status" enum:"reviewing,approved,denied,timed_out,failed,aborted"`
 	// Action is what was approved or refused, as the prompt showed it.
 	Action string `json:"action,omitempty"`

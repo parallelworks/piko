@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -83,6 +84,112 @@ func TestAnAutomaticDenialIsNobodysDecision(t *testing.T) {
 			t.Errorf("an automatic denial was recorded as a decision: %+v", got)
 		}
 	})
+}
+
+var promptAskers = []string{"the main turn", "a subagent"}
+
+// A prompt the daemon takes down as it stops is cut short, not declined: its own answer is no one's decision, and it
+// names the stop though the asker, here never stopped, can't.
+func TestTheDaemonsShutdownAnswerIsNoPersonsDecision(t *testing.T) {
+	for _, asker := range promptAskers {
+		t.Run(asker, func(t *testing.T) {
+			ls := decisionTestSession(t)
+			p := askTheDaemon(t, ls, asker, t.Context())
+
+			ls.cancelTurn(errDaemonStopped)
+
+			if r := <-p.answer; r.Allowed || !r.withdrawn || r.stopped != string(errDaemonStopped) {
+				t.Errorf("the prompt's answer = %+v, want the daemon's, naming its stop", r)
+			}
+			want := []serverapi.ToolDecision{{CallId: "call_1", By: serverapi.DecisionByUser, Status: serverapi.DecisionAborted, Action: "rm -rf build"}}
+			if !reflect.DeepEqual(*p.streamed, want) {
+				t.Errorf("streamed %+v, want the prompt cut short", *p.streamed)
+			}
+			if kept, ok := p.agent.decisions.snapshot()["call_1"]; ok {
+				t.Errorf("the session kept %+v for a prompt nobody answered", kept)
+			}
+		})
+	}
+}
+
+// A person's no that the daemon took before its stop stays theirs.
+func TestAPersonsAnswerBeforeTheStopStaysTheirs(t *testing.T) {
+	for _, asker := range promptAskers {
+		t.Run(asker, func(t *testing.T) {
+			ls := decisionTestSession(t)
+			turn, stop := context.WithCancelCause(t.Context())
+			ls.mu.Lock()
+			ls.turnCancel = stop
+			ls.mu.Unlock()
+			p := askTheDaemon(t, ls, asker, turn)
+
+			if _, err := ls.answerApproval(p.id, serverapi.ApprovalAnswer{DenyMessage: "not now"}); err != nil {
+				t.Fatal(err)
+			}
+			ls.cancelTurn(errDaemonStopped)
+
+			if r := <-p.answer; r.Allowed || r.withdrawn || r.DenyMessage != "not now" {
+				t.Errorf("the prompt's answer = %+v, want the person's no", r)
+			}
+			if kept := p.agent.decisions.snapshot()["call_1"]; kept.By != serverapi.DecisionByUser || kept.Status != serverapi.DecisionDenied {
+				t.Errorf("the session kept %+v, want the person's denial", kept)
+			}
+			if slices.ContainsFunc(*p.streamed, func(d serverapi.ToolDecision) bool { return d.Status == serverapi.DecisionAborted }) {
+				t.Errorf("streamed %+v, which calls the answered prompt cut short", *p.streamed)
+			}
+		})
+	}
+}
+
+func decisionTestSession(t *testing.T) *liveSession {
+	t.Helper()
+	s, _ := newTestServer(t)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ls
+}
+
+// shownPrompt is a prompt the daemon shows: its approval, the asking agent and the decisions it streams, and the answer the prompt gets.
+type shownPrompt struct {
+	id       string
+	agent    *Agent
+	streamed *[]serverapi.ToolDecision
+	answer   chan ConfirmResult
+}
+
+// askTheDaemon asks ls's daemon whether to run rm -rf build, as a call in turn does, and returns once the prompt shows.
+func askTheDaemon(t *testing.T, ls *liveSession, asker string, turn context.Context) shownPrompt {
+	t.Helper()
+	p := shownPrompt{agent: ls.agent, streamed: &[]serverapi.ToolDecision{}, answer: make(chan ConfirmResult, 1)}
+	events := make(chan any, 1)
+	confirm := turnConfirmFunc(turn, events, ls.agent.applyConfirmAnswer)
+	if asker == "a subagent" {
+		p.agent = ls.agent.newChildAgent(ls.agent, childSpec{taskId: "task-1", description: "Check the build", model: "o:p/m", workspace: ls.agent.workspace, mode: ls.agent.engine.Mode(), ceiling: childModeCeiling(AgentDef{})})
+		confirm = ls.agent.subagentConfirmFunc(turn, SubagentRequest{ID: "task-1", Description: "Check the build"}, p.agent)
+	} else {
+		// The turn's pump: its prompts reach the daemon through its events, where a subagent's go on their own.
+		go func() { ls.handleTurnMessage(<-events, "") }()
+	}
+	sink := func(d serverapi.ToolDecision) {
+		d.At = time.Time{}
+		*p.streamed = append(*p.streamed, d)
+	}
+	p.agent.decisionSink.Store(&sink)
+	feed, _, unwatch := ls.watch(0, false)
+	defer unwatch()
+	go func() {
+		p.answer <- confirm(withToolCall(turn, "call_1"), "Bash", "rm -rf build", permissions.ShellConfirmReason)
+	}()
+	for ev := range feed {
+		if ev.Type == serverapi.EventApprovalRequest {
+			p.id = ev.Approval.Id
+			return p
+		}
+	}
+	t.Fatal("the session closed before the prompt showed")
+	return p
 }
 
 func TestHistoryToolCallsCarryTheirId(t *testing.T) {

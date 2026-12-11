@@ -1914,15 +1914,19 @@ func TestStopHandsBackThePromptTheWindowShowedNoReplyTo(t *testing.T) {
 
 // A daemon exiting under a turn that waits on a person says it stopped the turn; the user didn't.
 func TestDaemonShutdownRecordsThatItStoppedTheTurn(t *testing.T) {
-	for name, call := range map[string]string{
-		"question":          `{"name":"AskUserQuestion","arguments":"{\"questions\":[{\"question\":\"Which database?\"}]}"}`,
-		"permission prompt": `{"name":"Bash","arguments":"{\"command\":\"touch made-by-the-test\"}"}`,
+	for name, tc := range map[string]struct {
+		call string
+		// decided is what the call's streamed decisions say: a prompt cut short, or nothing for a question.
+		decided []string
+	}{
+		"question":          {call: `{"name":"AskUserQuestion","arguments":"{\"questions\":[{\"question\":\"Which database?\"}]}"}`},
+		"permission prompt": {call: `{"name":"Bash","arguments":"{\"command\":\"touch made-by-the-test\"}"}`, decided: []string{serverapi.DecisionAborted}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var asked atomic.Bool
 			srv := httptest.NewServer(sseHandler(func(body string) (int, string) {
 				if strings.Contains(body, "AskUserQuestion") && !asked.Swap(true) {
-					return http.StatusOK, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":` + call + `}]}}]}` + "\n\ndata: [DONE]\n\n"
+					return http.StatusOK, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":` + tc.call + `}]}}]}` + "\n\ndata: [DONE]\n\n"
 				}
 				return http.StatusOK, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n"
 			}))
@@ -1944,6 +1948,18 @@ func TestDaemonShutdownRecordsThatItStoppedTheTurn(t *testing.T) {
 			}
 			if len(lines) < len(want) || !slices.Equal(lines[len(lines)-len(want):], want) {
 				t.Errorf("the transcript ends %q, want %q", lines, want)
+			}
+			var decided []string
+			for _, ev := range feedEvents(ls, "decision") {
+				if ev.Decision != nil && ev.Decision.CallId == "c1" {
+					decided = append(decided, ev.Decision.Status)
+				}
+			}
+			if !slices.Equal(decided, tc.decided) {
+				t.Errorf("the call's streamed decisions are %q, want %q", decided, tc.decided)
+			}
+			if kept, ok := ls.agent.decisions.snapshot()["c1"]; ok {
+				t.Errorf("the session kept %+v as the call's decision, though nobody answered it", kept)
 			}
 		})
 	}
