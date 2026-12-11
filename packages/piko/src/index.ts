@@ -124,10 +124,14 @@ export {
   chatModelPreference,
   foldedGroupsPreference,
   lastModelPreference,
+  listPullRequestsPreference,
+  listResourceIconPreference,
+  listResourceNamePreference,
   pikoIntroSeenPreference,
   preferenceKey,
   type PwCodePreference,
   type PwCodePreferenceState,
+  type ResourceNameDisplay,
   sessionGroupsPreference,
   setupGuideHiddenPreference,
   showHiddenPreference,
@@ -496,6 +500,16 @@ export {
   useSessionList,
   withArchiveSection,
 } from './sessionList'
+export {
+  isResourceNameDisplay,
+  type SessionListChoices,
+  type SessionListDisplay,
+  type SessionListPreferences,
+  type SessionListSettings,
+  sessionListChoices,
+  sessionListDisplay,
+  useSessionListSettings,
+} from './sessionListDisplay'
 export {
   type NamePromptWords,
   nameToSave,

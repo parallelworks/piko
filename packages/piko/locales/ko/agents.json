@@ -64,7 +64,8 @@
     "archive": "보관",
     "restore": "복원",
     "archiveTitle": "“{name}” 세션을 보관할까요?",
-    "archiveBody": "이 세션과 하위 에이전트에서 실행 중인 작업이 중지되고 예약도 일시 중지됩니다. 다시 사용하려면 보관됨 그룹에서 복원하세요."
+    "archiveBody": "이 세션과 하위 에이전트에서 실행 중인 작업이 중지되고 예약도 일시 중지됩니다. 다시 사용하려면 보관됨 그룹에서 복원하세요.",
+    "listSettings": "목록 설정"
   },
   "start": {
     "heading": "piko 세션 시작",
@@ -634,5 +635,30 @@
     "start": "{piko} 또는 {pwPiko}로 시작하세요. {pwCode}도 계속 사용할 수 있습니다.",
     "carryOver": "세션, 설정, 스킬은 그대로 유지됩니다.",
     "done": "확인"
+  },
+  "listSettings": {
+    "title": "세션 목록",
+    "description": "piko 사이드바에서 각 세션의 제목 아래에 표시되는 항목입니다.",
+    "preview": "미리 보기",
+    "previewTitles": {
+      "first": "로그인 리디렉션 수정",
+      "second": "야간 빌드 속도 개선",
+      "third": "파일 업로드에 재시도 추가"
+    },
+    "resourceIcon": {
+      "label": "리소스 아이콘",
+      "help": "각 세션이 실행되는 클러스터 또는 컴퓨터의 아이콘입니다."
+    },
+    "resourceName": {
+      "label": "리소스 이름",
+      "help": "자동은 세션이 둘 이상의 클러스터 또는 컴퓨터에서 실행될 때 이름을 표시합니다.",
+      "auto": "자동",
+      "always": "항상",
+      "never": "표시 안 함"
+    },
+    "pullRequests": {
+      "label": "풀 리퀘스트",
+      "help": "각 세션이 연 풀 리퀘스트와 각각이 열림, 병합됨, 닫힘 중 어떤 상태인지입니다."
+    }
   }
 }

@@ -77,6 +77,28 @@ export const setupGuideHiddenPreference: PwCodePreference<boolean> = {
   fallback: false,
 }
 
+/** When the session list names the machine each session runs on: auto does
+ *  while the listed sessions run on more than one. */
+export type ResourceNameDisplay = 'auto' | 'always' | 'never'
+
+export const listResourceNamePreference: PwCodePreference<ResourceNameDisplay> =
+  {
+    key: 'agents:listResourceName',
+    fallback: 'auto',
+  }
+
+/** The session list draws the icon of the machine each session runs on. */
+export const listResourceIconPreference: PwCodePreference<boolean> = {
+  key: 'agents:listResourceIcon',
+  fallback: false,
+}
+
+/** The session list shows the pull requests each session opened. */
+export const listPullRequestsPreference: PwCodePreference<boolean> = {
+  key: 'agents:listPullRequests',
+  fallback: true,
+}
+
 /** The reader closed the introduction that says pw code is now piko. */
 export const pikoIntroSeenPreference: PwCodePreference<boolean> = {
   key: 'agents:pikoIntroSeen',

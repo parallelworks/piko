@@ -64,7 +64,8 @@
     "archive": "归档",
     "restore": "恢复",
     "archiveTitle": "归档“{name}”？",
-    "archiveBody": "此会话及其子智能体正在运行的工作将停止，其计划任务也会暂停。要再次使用，请从“已归档”分组中恢复。"
+    "archiveBody": "此会话及其子智能体正在运行的工作将停止，其计划任务也会暂停。要再次使用，请从“已归档”分组中恢复。",
+    "listSettings": "列表设置"
   },
   "start": {
     "heading": "启动 piko 会话",
@@ -634,5 +635,30 @@
     "start": "使用 {piko} 或 {pwPiko} 启动；{pwCode} 仍然可用。",
     "carryOver": "你的会话、设置和技能都会保留。",
     "done": "知道了"
+  },
+  "listSettings": {
+    "title": "会话列表",
+    "description": "piko 侧边栏中每个会话标题下显示的内容。",
+    "preview": "预览",
+    "previewTitles": {
+      "first": "修复登录重定向",
+      "second": "加快夜间构建",
+      "third": "为文件上传添加重试"
+    },
+    "resourceIcon": {
+      "label": "资源图标",
+      "help": "每个会话所运行的集群或电脑的图标。"
+    },
+    "resourceName": {
+      "label": "资源名称",
+      "help": "选择“自动”时，你的会话运行在多个集群或电脑上时才显示。",
+      "auto": "自动",
+      "always": "始终",
+      "never": "从不"
+    },
+    "pullRequests": {
+      "label": "拉取请求",
+      "help": "每个会话创建的拉取请求，以及每个请求是打开、已合并还是已关闭。"
+    }
   }
 }

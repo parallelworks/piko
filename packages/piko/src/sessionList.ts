@@ -454,6 +454,8 @@ export interface SessionListOptions<R> {
   confirmGroupDelete: (group: SessionGroup, fromKey?: boolean) => void
   /** Says why a dropped session stays where it was. */
   onBlocked: (reason: string) => void
+  /** Opens the settings for what the list shows, for a host that has them. */
+  openSettings?: (() => void) | undefined
 }
 
 export interface SessionGroupKey {
@@ -531,6 +533,7 @@ export function useSessionList<R = unknown>({
   promptGroupName,
   confirmGroupDelete,
   onBlocked,
+  openSettings,
 }: SessionListOptions<R>): SessionList<R> {
   const t = usePwCodeTranslations('agents')
   const { data, error, isLoading } = api.useSessions()
@@ -712,6 +715,16 @@ export function useSessionList<R = unknown>({
             menuCommand('newGroup', t('sidebar.newGroup'), () => {
               newGroup()
             }),
+          ]
+        : []),
+      ...(openSettings
+        ? [
+            'divider' as const,
+            menuCommand(
+              'listSettings',
+              t('sidebar.listSettings'),
+              openSettings
+            ),
           ]
         : []),
     ],

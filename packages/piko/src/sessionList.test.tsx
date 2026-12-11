@@ -516,6 +516,7 @@ describe('useSessionList', () => {
     open = {},
     store,
     listing = { body: { machines, sessions } },
+    openSettings,
   }: {
     sessions: Session[]
     groups?: SessionGroup[]
@@ -523,6 +524,7 @@ describe('useSessionList', () => {
     open?: { machine?: string; sessionId?: string }
     store?: SessionListOptions<string>['folded']
     listing?: Reply
+    openSettings?: () => void
   }) {
     const fake = fakeApi((call: Call) => (call.method === 'GET' ? listing : {}))
     const api = createPwCodeApi(fake.client)
@@ -575,6 +577,7 @@ describe('useSessionList', () => {
           open,
           actions,
           ...host,
+          openSettings,
         })
         const { mutate: poll } = api.useSessions()
         return { list, custom, folded: folded[0], poll }
@@ -781,6 +784,24 @@ describe('useSessionList', () => {
     expect(
       listed.result.current.list.listMenu.map(i => i !== 'divider' && i.action)
     ).toEqual(['newSession', 'newGroup'])
+  })
+
+  it("ends the list's menu with its settings, set apart, where the host has them", async () => {
+    const openSettings = vi.fn()
+    const { result } = setup({ sessions: [session()], openSettings })
+    await loaded(result)
+    const menu = result.current.list.listMenu
+    expect(menu.map(i => (i === 'divider' ? i : i.label))).toEqual([
+      'New session',
+      'New group…',
+      'divider',
+      'List settings',
+    ])
+    const settings = menu.at(-1)
+    if (settings && settings !== 'divider' && 'run' in settings) {
+      settings.run()
+    }
+    expect(openSettings).toHaveBeenCalledOnce()
   })
 
   it('renames a group and asks before deleting one from its menu', async () => {

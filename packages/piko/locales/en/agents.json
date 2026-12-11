@@ -64,7 +64,8 @@
     "archive": "Archive",
     "restore": "Restore",
     "archiveTitle": "Archive “{name}”?",
-    "archiveBody": "Running work in this session and its child agents stops, and its schedules pause. Restore it from the Archived group to use it again."
+    "archiveBody": "Running work in this session and its child agents stops, and its schedules pause. Restore it from the Archived group to use it again.",
+    "listSettings": "List settings"
   },
   "start": {
     "heading": "Start a piko session",
@@ -634,5 +635,30 @@
     "start": "Start it with {piko} or {pwPiko}; {pwCode} still works.",
     "carryOver": "Your sessions, settings and skills carry over.",
     "done": "Got it"
+  },
+  "listSettings": {
+    "title": "Session list",
+    "description": "What each session shows under its title in piko's sidebar.",
+    "preview": "Preview",
+    "previewTitles": {
+      "first": "Fix the login redirect",
+      "second": "Speed up nightly builds",
+      "third": "Add retries to file uploads"
+    },
+    "resourceIcon": {
+      "label": "Resource icons",
+      "help": "The icon of the cluster or computer each session runs on."
+    },
+    "resourceName": {
+      "label": "Resource names",
+      "help": "Auto shows them when your sessions run on more than one cluster or computer.",
+      "auto": "Auto",
+      "always": "Always",
+      "never": "Never"
+    },
+    "pullRequests": {
+      "label": "Pull requests",
+      "help": "The pull requests each session opened, and whether each is open, merged or closed."
+    }
   }
 }

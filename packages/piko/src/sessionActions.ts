@@ -38,6 +38,7 @@ export type SessionMenuAction =
   | 'deleteGroup'
   | 'newSession'
   | 'newGroup'
+  | 'listSettings'
 
 export interface SessionMenuCommand {
   action: SessionMenuAction

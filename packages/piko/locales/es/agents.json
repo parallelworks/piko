@@ -64,7 +64,8 @@
     "archive": "Archivar",
     "restore": "Restaurar",
     "archiveTitle": "¿Archivar “{name}”?",
-    "archiveBody": "El trabajo en curso de esta sesión y de sus agentes secundarios se detiene, y sus programaciones se pausan. Restáurala desde el grupo Archivadas para volver a usarla."
+    "archiveBody": "El trabajo en curso de esta sesión y de sus agentes secundarios se detiene, y sus programaciones se pausan. Restáurala desde el grupo Archivadas para volver a usarla.",
+    "listSettings": "Ajustes de la lista"
   },
   "start": {
     "heading": "Iniciar una sesión de piko",
@@ -634,5 +635,30 @@
     "start": "Ábrelo con {piko} o {pwPiko}; {pwCode} sigue funcionando.",
     "carryOver": "Tus sesiones, tu configuración y tus habilidades se mantienen.",
     "done": "Entendido"
+  },
+  "listSettings": {
+    "title": "Lista de sesiones",
+    "description": "Lo que muestra cada sesión bajo su título en la barra lateral de piko.",
+    "preview": "Vista previa",
+    "previewTitles": {
+      "first": "Corregir la redirección del inicio de sesión",
+      "second": "Acelerar las compilaciones nocturnas",
+      "third": "Añadir reintentos a las subidas de archivos"
+    },
+    "resourceIcon": {
+      "label": "Iconos de recursos",
+      "help": "El icono del clúster o equipo en el que se ejecuta cada sesión."
+    },
+    "resourceName": {
+      "label": "Nombres de recursos",
+      "help": "Automático los muestra cuando tus sesiones se ejecutan en más de un clúster o equipo.",
+      "auto": "Automático",
+      "always": "Siempre",
+      "never": "Nunca"
+    },
+    "pullRequests": {
+      "label": "Pull requests",
+      "help": "Las pull requests que abrió cada sesión y si cada una está abierta, fusionada o cerrada."
+    }
   }
 }
