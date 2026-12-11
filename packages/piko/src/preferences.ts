@@ -77,6 +77,12 @@ export const setupGuideHiddenPreference: PwCodePreference<boolean> = {
   fallback: false,
 }
 
+/** The reader closed the introduction that says pw code is now piko. */
+export const pikoIntroSeenPreference: PwCodePreference<boolean> = {
+  key: 'agents:pikoIntroSeen',
+  fallback: false,
+}
+
 const NO_GROUPS: SessionGroup[] = []
 
 /** The reader's session groups, kept per user: a copy kept on a shared

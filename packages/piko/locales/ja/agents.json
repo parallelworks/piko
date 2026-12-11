@@ -628,5 +628,11 @@
     "lines": "+{added} −{removed}",
     "hunk": "@@ −{old} +{new} @@",
     "status": "{status, select, added {追加} modified {変更} deleted {削除} other {変更}}"
+  },
+  "pikoIntro": {
+    "news": "pw code は piko になり、オープンソースになります。",
+    "start": "{piko} または {pwPiko} で起動します。{pwCode} も引き続き使えます。",
+    "carryOver": "セッション、設定、スキルはそのまま引き継がれます。",
+    "done": "OK"
   }
 }

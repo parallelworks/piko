@@ -124,7 +124,8 @@ func (m FSModel) imagePlacements() []imagePlacement {
 	if m.quitting {
 		return nil
 	}
-	if _, full := m.host.owner().(fullScreener); full {
+	// Images draw over text, so they would cover the rename notice.
+	if _, full := m.host.owner().(fullScreener); full || m.introShowing() {
 		return nil
 	}
 	first := 0

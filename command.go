@@ -1443,6 +1443,8 @@ func runWindow(ctx context.Context, dial DaemonDialer, sdkClient *parallelworks.
 			wt, err := conn.sessionWorktree(ctx, id)
 			return wt, detail.Name != "", err
 		},
+		IntroducePiko:  introducesPiko(spec, runner.startedSession()),
+		PikoIntroduced: markPikoIntroduced,
 	}
 	if mainAgentDef != nil {
 		cfg.InitialPrompt = mainAgentDef.InitialPrompt
@@ -1470,6 +1472,10 @@ func runWindow(ctx context.Context, dial DaemonDialer, sdkClient *parallelworks.
 	}()
 
 	final, err := prog.Run()
+	// Kept even when the window failed, so a crash after the notice doesn't show it at every launch.
+	if fm, ok := final.(tui.FSModel); ok && fm.ExitPikoIntroduced() {
+		markPikoIntroduced()
+	}
 	if err != nil {
 		return nil, err
 	}

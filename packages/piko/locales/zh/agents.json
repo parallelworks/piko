@@ -628,5 +628,11 @@
     "lines": "+{added} −{removed}",
     "hunk": "@@ −{old} +{new} @@",
     "status": "{status, select, added {已添加} modified {已修改} deleted {已删除} other {已更改}}"
+  },
+  "pikoIntro": {
+    "news": "pw code 现已更名为 piko，并即将开源。",
+    "start": "使用 {piko} 或 {pwPiko} 启动；{pwCode} 仍然可用。",
+    "carryOver": "你的会话、设置和技能都会保留。",
+    "done": "知道了"
   }
 }

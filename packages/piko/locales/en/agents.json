@@ -628,5 +628,11 @@
     "lines": "+{added} −{removed}",
     "hunk": "@@ −{old} +{new} @@",
     "status": "{status, select, added {Added} modified {Modified} deleted {Deleted} other {Changed}}"
+  },
+  "pikoIntro": {
+    "news": "pw code is now piko, and it's going open source.",
+    "start": "Start it with {piko} or {pwPiko}; {pwCode} still works.",
+    "carryOver": "Your sessions, settings and skills carry over.",
+    "done": "Got it"
   }
 }

@@ -40,6 +40,9 @@ func (m FSModel) View() tea.View {
 	// A line wider than the grid corrupts it; one exactly as wide fits, for edge-to-edge rules.
 	w := max(m.width, 1)
 	lines := strings.Split(content, "\n")
+	if m.introShowing() && m.width > 0 {
+		m.paintIntro(lines)
+	}
 	for i, ln := range lines {
 		lines[i] = ansi.Truncate(ln, w, "")
 	}

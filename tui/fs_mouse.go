@@ -266,6 +266,12 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if !m.mouseOn {
 		return m, nil
 	}
+	if m.introShowing() {
+		if _, click := msg.(tea.MouseClickMsg); click {
+			return m.advanceIntro()
+		}
+		return m, nil
+	}
 	if m.host.owner() != nil {
 		return m.mouseOwner(msg.(tea.MouseMsg))
 	}

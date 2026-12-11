@@ -628,5 +628,11 @@
     "lines": "+{added} −{removed}",
     "hunk": "@@ −{old} +{new} @@",
     "status": "{status, select, added {추가됨} modified {수정됨} deleted {삭제됨} other {변경됨}}"
+  },
+  "pikoIntro": {
+    "news": "pw code가 piko로 바뀌었고, 오픈 소스로 공개됩니다.",
+    "start": "{piko} 또는 {pwPiko}로 시작하세요. {pwCode}도 계속 사용할 수 있습니다.",
+    "carryOver": "세션, 설정, 스킬은 그대로 유지됩니다.",
+    "done": "확인"
   }
 }

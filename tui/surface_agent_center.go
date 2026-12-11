@@ -1698,12 +1698,20 @@ func (c *agentCenterSurface) confirmWorktreeLines(inner int) []string {
 // overlay lays box in place over the middle of the columns [left, left+width)
 // of lines, keeping the text on either side of it.
 func overlay(lines, box []string, left, width int) {
-	boxW := 0
+	placeAt(lines, box, left+max((width-boxWidth(box))/2, 0), max((len(lines)-len(box))/2, 0))
+}
+
+func boxWidth(box []string) int {
+	w := 0
 	for _, l := range box {
-		boxW = max(boxW, lipgloss.Width(l))
+		w = max(w, lipgloss.Width(l))
 	}
-	x := left + max((width-boxW)/2, 0)
-	y := max((len(lines)-len(box))/2, 0)
+	return w
+}
+
+// placeAt lays box over lines with its top left corner at column x of row y, keeping the text on either side of it.
+func placeAt(lines, box []string, x, y int) {
+	boxW := boxWidth(box)
 	for i, l := range box {
 		if y+i >= len(lines) {
 			return

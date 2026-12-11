@@ -15,10 +15,12 @@ import (
 // maxInputHistory caps prompts kept in memory and on load.
 const maxInputHistory = 500
 
+const historyDirName = "code-history"
+
 // historyFilePath returns the per-workspace history file, keyed by a hash of the workspace path.
 func historyFilePath(workspace string) (string, error) {
 	sum := sha256.Sum256([]byte(workspace))
-	return paths.StatePath("code-history", hex.EncodeToString(sum[:8])+".jsonl")
+	return paths.StatePath(historyDirName, hex.EncodeToString(sum[:8])+".jsonl")
 }
 
 // historyLine is an entry naming saved pastes; one naming none stays a bare string older builds read.

@@ -498,6 +498,9 @@ type Config struct {
 	// owns debouncing. Nil (in-process, tests) disables mirroring.
 	OnDraft      func(InputEntry)
 	WorktreeExit func(context.Context, string, bool) (serverapi.SessionWorktree, bool, error)
+	// IntroducePiko plays the notice that pw code is now piko over the window; PikoIntroduced runs once it is dismissed.
+	IntroducePiko  bool
+	PikoIntroduced func()
 }
 
 // ResumedSession is what the window needs to show a session it resumed.

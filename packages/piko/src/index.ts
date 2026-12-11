@@ -124,6 +124,7 @@ export {
   chatModelPreference,
   foldedGroupsPreference,
   lastModelPreference,
+  pikoIntroSeenPreference,
   preferenceKey,
   type PwCodePreference,
   type PwCodePreferenceState,
@@ -616,6 +617,15 @@ export {
   pwUpdateNotice,
   usePwUpdate,
 } from './pwUpdate'
+export {
+  PIKO_INTRO_LINES,
+  PIKO_REPOSITORY,
+  type PwCodePikoIntro,
+  type PwCodePikoIntroFrame,
+  type PwCodeTextWithCommands,
+  pikoIntroFrames,
+  usePikoIntro,
+} from './pikoIntro'
 export { fitImageWith, type PwCodeImageFit } from './imageFit'
 export { loadErrorMessage } from './loadError'
 export {

@@ -128,6 +128,7 @@ type FSModel struct {
 	startup tea.Cmd
 
 	splash *splashState
+	intro  *pikoIntro
 }
 
 type initialPromptMsg struct{}
@@ -191,6 +192,9 @@ func NewFullscreenModel(cfg Config) FSModel {
 	if cfg.Banner != "" {
 		m.cur().items = append(m.cur().items, &bannerItem{text: cfg.Banner})
 	}
+	if cfg.IntroducePiko {
+		m.intro = newPikoIntro(cfg.PikoIntroduced, m.reduceMotion)
+	}
 	if cfg.ResumeHistory {
 		m.seedHistory(resumeHist)
 		m.composer.seedImageCounter(resumeHist)
@@ -220,6 +224,9 @@ func (m FSModel) Init() tea.Cmd {
 		cmds = append(cmds, tea.Raw("\x1b[c\x1b[16t"))
 	}
 	cmds = append(cmds, m.sessionModelCmd())
+	if m.intro != nil {
+		cmds = append(cmds, m.intro.tick())
+	}
 	if m.initialPrompt != "" {
 		cmds = append(cmds, func() tea.Msg { return initialPromptMsg{} })
 	}
@@ -383,6 +390,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		// A key typed into a terminal that never reported focus coming back still means the user is here.
 		m.recap.back()
+		if m.introShowing() {
+			return m.advanceIntro()
+		}
 		return m.handleKey(msg)
 
 	case tea.FocusMsg:
@@ -606,6 +616,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case splashTickMsg:
 		return m.handleSplashTick(msg)
+
+	case introTickMsg:
+		return m.handleIntroTick(msg)
 
 	case tea.BackgroundColorMsg:
 		m.splash.bg = msg.Color
