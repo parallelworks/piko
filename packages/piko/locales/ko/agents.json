@@ -10,7 +10,6 @@
     "label": "세션",
     "listNoun": "세션",
     "newSession": "새 세션",
-    "search": "세션 검색",
     "find": "이 세션에서 찾기",
     "noSessions": "아직 열린 세션이 없습니다",
     "loading": "세션을 불러오는 중…",
@@ -65,10 +64,7 @@
     "archive": "보관",
     "restore": "복원",
     "archiveTitle": "“{name}” 세션을 보관할까요?",
-    "archiveBody": "이 세션과 하위 에이전트에서 실행 중인 작업이 중지되고 예약도 일시 중지됩니다. 다시 사용하려면 보관됨 그룹에서 복원하세요.",
-    "resize": "세션 목록 크기 조정",
-    "resizeHint": "드래그하여 크기를 조정하고, 두 번 클릭하여 초기화합니다",
-    "moreActions": "추가 작업"
+    "archiveBody": "이 세션과 하위 에이전트에서 실행 중인 작업이 중지되고 예약도 일시 중지됩니다. 다시 사용하려면 보관됨 그룹에서 복원하세요."
   },
   "start": {
     "heading": "pw code 세션 시작",

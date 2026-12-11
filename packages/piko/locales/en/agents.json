@@ -10,7 +10,6 @@
     "label": "Sessions",
     "listNoun": "sessions",
     "newSession": "New session",
-    "search": "Search sessions",
     "find": "Find in this session",
     "noSessions": "No sessions open yet",
     "loading": "Loading sessions…",
@@ -65,10 +64,7 @@
     "archive": "Archive",
     "restore": "Restore",
     "archiveTitle": "Archive “{name}”?",
-    "archiveBody": "Running work in this session and its child agents stops, and its schedules pause. Restore it from the Archived group to use it again.",
-    "resize": "Resize session list",
-    "resizeHint": "Drag to resize; double-click to reset",
-    "moreActions": "More actions"
+    "archiveBody": "Running work in this session and its child agents stops, and its schedules pause. Restore it from the Archived group to use it again."
   },
   "start": {
     "heading": "Start a pw code session",

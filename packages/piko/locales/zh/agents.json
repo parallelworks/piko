@@ -10,7 +10,6 @@
     "label": "会话",
     "listNoun": "会话",
     "newSession": "新会话",
-    "search": "搜索会话",
     "find": "在此会话中查找",
     "noSessions": "还没有打开的会话",
     "loading": "正在加载会话…",
@@ -65,10 +64,7 @@
     "archive": "归档",
     "restore": "恢复",
     "archiveTitle": "归档“{name}”？",
-    "archiveBody": "此会话及其子智能体正在运行的工作将停止，其计划任务也会暂停。要再次使用，请从“已归档”分组中恢复。",
-    "resize": "调整会话列表大小",
-    "resizeHint": "拖动以调整大小；双击以重置",
-    "moreActions": "更多操作"
+    "archiveBody": "此会话及其子智能体正在运行的工作将停止，其计划任务也会暂停。要再次使用，请从“已归档”分组中恢复。"
   },
   "start": {
     "heading": "启动 pw code 会话",

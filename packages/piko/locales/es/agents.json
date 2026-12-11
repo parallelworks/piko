@@ -10,7 +10,6 @@
     "label": "Sesiones",
     "listNoun": "sesiones",
     "newSession": "Nueva sesión",
-    "search": "Buscar sesiones",
     "find": "Buscar en esta sesión",
     "noSessions": "Aún no hay sesiones abiertas",
     "loading": "Cargando sesiones…",
@@ -65,10 +64,7 @@
     "archive": "Archivar",
     "restore": "Restaurar",
     "archiveTitle": "¿Archivar “{name}”?",
-    "archiveBody": "El trabajo en curso de esta sesión y de sus agentes secundarios se detiene, y sus programaciones se pausan. Restáurala desde el grupo Archivadas para volver a usarla.",
-    "resize": "Cambiar el tamaño de la lista de sesiones",
-    "resizeHint": "Arrastra para cambiar el tamaño; haz doble clic para restablecerlo",
-    "moreActions": "Más acciones"
+    "archiveBody": "El trabajo en curso de esta sesión y de sus agentes secundarios se detiene, y sus programaciones se pausan. Restáurala desde el grupo Archivadas para volver a usarla."
   },
   "start": {
     "heading": "Iniciar una sesión de pw code",
