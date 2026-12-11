@@ -15,7 +15,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
-	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -2307,7 +2306,7 @@ func (m FSModel) startTurn(echoUser string, prompt promptSpec, images []ImageAtt
 		s.items = appendAttachmentItems(append(s.items, echo.item), images)
 	}
 	m.transcript.setFollow(true)
-	if chats.IsOrgModel(m.agent.Model()) && m.agent.Allocation() == "" {
+	if serverapi.IsOrgModel(m.agent.Model()) && m.agent.Allocation() == "" {
 		m.pendingPrompt = prompt
 		m.pendingImages = images
 		m.pendingEcho = echo
@@ -2853,7 +2852,7 @@ func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 	case name == "model" && args == "":
 		model, cmd := m.openModelPicker(sessionModel)
 		return model, cmd, true
-	case name == "allocation" && args == "" && chats.IsOrgModel(m.agent.Model()):
+	case name == "allocation" && args == "" && serverapi.IsOrgModel(m.agent.Model()):
 		model, cmd := m.openAllocationPicker()
 		return model, cmd, true
 	case name == "mcp" && args == "":

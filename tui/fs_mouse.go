@@ -9,7 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/parallelworks/core/cmd/cli/internal/browser"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/browser"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"

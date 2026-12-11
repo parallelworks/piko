@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
@@ -458,7 +457,7 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 		if p.Allocation != nil {
 			allocation = *p.Allocation
 		}
-		if allocation == "" && remote && chats.IsOrgModel(*p.Model) {
+		if allocation == "" && remote && serverapi.IsOrgModel(*p.Model) {
 			return invalid(problems.AllocationRequired, "an allocation is required for org provider models")
 		}
 	}

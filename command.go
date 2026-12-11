@@ -25,15 +25,14 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/core/cmd/cli/build"
-	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/inference"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcp"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/cmd/cli/internal/templates"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/auth"
 	parallelworks "github.com/parallelworks/sdk/go/v7" //nolint:revive // needed for ChatMessage type
@@ -567,7 +566,7 @@ func run(cmd *cobra.Command, args []string) error {
 		if mainAgentDef != nil && mainAgentDef.Model != "" && flagModel == "" {
 			effectiveModel = mainAgentDef.Model
 		}
-		if spec.resumeId == "" && chats.IsOrgModel(effectiveModel) && flagAllocation == "" && settings.Allocation == "" {
+		if spec.resumeId == "" && serverapi.IsOrgModel(effectiveModel) && flagAllocation == "" && settings.Allocation == "" {
 			return fmt.Errorf("an allocation is required for org provider models. Use --allocation to specify one. Run '%s piko' without --prompt to browse available allocations interactively.", auth.ProgramName())
 		}
 		return runOneShot(ctx, conn, spec)

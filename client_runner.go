@@ -18,7 +18,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/auth"
-	"github.com/parallelworks/core/internal/jwt"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/rs/zerolog"
 )
@@ -1585,7 +1584,7 @@ func (r *ClientRunner) FetchUsername(ctx context.Context) {
 		return
 	}
 	r.mu.Lock()
-	r.username = strings.TrimPrefix(*whoami, jwt.UserSubjectPrefix+":")
+	r.username = strings.TrimPrefix(*whoami, userSubjectPrefix+":")
 	r.mu.Unlock()
 }
 

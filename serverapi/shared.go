@@ -7,6 +7,10 @@ import (
 	"unicode"
 )
 
+func IsOrgModel(model string) bool {
+	return strings.HasPrefix(model, "org:")
+}
+
 // SplitSlashInvocation parses "/name args"; every dispatch path shares it so a prompt can't resolve differently.
 func SplitSlashInvocation(text string) (name, args string, ok bool) {
 	text = strings.TrimSpace(text)

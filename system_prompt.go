@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/osinfo"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/internal/owngit"
-	"github.com/parallelworks/core/internal/osinfo"
 )
 
 // buildSystemPrompt advertises no tools when chatOnly, as a model told of tools it cannot call writes the call as text.

@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/auth"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 
@@ -220,7 +220,7 @@ func (p *modelPickerSurface) pick() (surfaceResult, tea.Cmd) {
 	p.svc.SetModel(selected.ID)
 	p.svc.SaveModelPreference(selected.ID)
 	res := surfaceResult{close: true}
-	if chats.IsOrgModel(selected.ID) && p.svc.Allocation() == "" {
+	if serverapi.IsOrgModel(selected.ID) && p.svc.Allocation() == "" {
 		a := newAllocationPickerSurface(p.ctx, p.client, p.svc)
 		res.push = a
 		return res, a.refresh()

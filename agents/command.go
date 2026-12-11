@@ -6,11 +6,11 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/internal/format"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/format"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/internal/templates"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/spf13/cobra"
 )

@@ -22,8 +22,8 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/builtinskills"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 	"github.com/parallelworks/core/cmd/cli/settings"
-	"github.com/parallelworks/core/internal/bytesutil"
 	"gopkg.in/yaml.v3"
 )
 
@@ -1943,5 +1943,5 @@ func truncateRunes(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	return bytesutil.TruncateBytes(s, max) + "…"
+	return textutil.TruncateBytes(s, max) + "…"
 }

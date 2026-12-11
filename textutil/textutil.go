@@ -24,6 +24,18 @@ func TruncateUTF8(b []byte, n int) []byte {
 	return b
 }
 
+// TruncateBytes keeps at most the first limit bytes of value without splitting a UTF-8 character.
+func TruncateBytes(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut]
+}
+
 // Clip shortens s to at most max runes, ending in "..." when cut, without splitting a multi-byte rune.
 func Clip(s string, max int) string {
 	r := []rune(s)

@@ -17,7 +17,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/internal/templates"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
 
 	"github.com/parallelworks/core/cmd/cli/build"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/parallelworks/core/cmd/cli/internal/templates"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
 
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/spf13/cobra"

@@ -15,7 +15,7 @@ import (
 
 	"github.com/gofrs/flock"
 	"github.com/google/uuid"
-	"github.com/parallelworks/core/internal/credentialstore"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/credentialstore"
 	"github.com/parallelworks/core/internal/env"
 	"github.com/parallelworks/core/internal/fsutil"
 	"github.com/parallelworks/core/internal/paths"

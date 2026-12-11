@@ -23,10 +23,10 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/internal/clipimage"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/backend"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/inference"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/sleep"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
@@ -35,10 +35,8 @@ import (
 	"github.com/parallelworks/core/internal/apierror"
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/env"
-	"github.com/parallelworks/core/internal/jwt"
 	"github.com/parallelworks/core/internal/logger"
 	"github.com/parallelworks/core/internal/paths"
-	"github.com/parallelworks/core/internal/sleep"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -4020,7 +4018,7 @@ func (a *Agent) Allocation() string {
 
 func (a *Agent) EffectiveAllocation() string {
 	model := a.Model()
-	if chats.IsOrgModel(model) {
+	if serverapi.IsOrgModel(model) {
 		return a.Allocation()
 	}
 	a.modelMetadataMu.RLock()
@@ -5720,6 +5718,9 @@ func (a *Agent) Username() string {
 	return u
 }
 
+// userSubjectPrefix must match the platform's jwt.UserSubjectPrefix, which starts a user's whoami subject.
+const userSubjectPrefix = "user"
+
 // FetchUsername resolves and caches the authenticated username via the whoami
 // endpoint; once one is cached it does nothing.
 func (a *Agent) FetchUsername(ctx context.Context) {
@@ -5735,7 +5736,7 @@ func (a *Agent) FetchUsername(ctx context.Context) {
 		return
 	}
 	a.usernameMu.Lock()
-	a.username = strings.TrimPrefix(*whoami, jwt.UserSubjectPrefix+":")
+	a.username = strings.TrimPrefix(*whoami, userSubjectPrefix+":")
 	a.usernameMu.Unlock()
 }
 

@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/build"
-	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
@@ -975,7 +974,7 @@ func handleAutoCompact(ctx context.Context, agent *Agent, args string) (string, 
 func handleAllocation(_ context.Context, agent *Agent, args string) (string, error) {
 	// Checked against the model the change lands on, which a mid-turn /model may have held.
 	model := agent.nextModel()
-	orgModel := chats.IsOrgModel(model)
+	orgModel := serverapi.IsOrgModel(model)
 	if args == "" {
 		current := agent.EffectiveAllocation()
 		if current == "" {

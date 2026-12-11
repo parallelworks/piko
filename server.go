@@ -18,7 +18,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
@@ -762,7 +761,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	// whose one-shot path rejects this up front and whose TUI prompts for an
 	// allocation before the first turn. A remote client would instead get a
 	// session whose every turn fails on the missing X-Allocation header.
-	if allocation == "" && remote && chats.IsOrgModel(model) {
+	if allocation == "" && remote && serverapi.IsOrgModel(model) {
 		return nil, invalid(problems.AllocationRequired, "an allocation is required for org provider models")
 	}
 

@@ -1,7 +1,7 @@
 package mcp
 
 import (
-	"github.com/parallelworks/core/cmd/cli/internal/templates"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
 	"github.com/spf13/cobra"
 )
 

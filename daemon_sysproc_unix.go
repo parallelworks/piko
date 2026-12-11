@@ -10,9 +10,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/loginpath"
 	"github.com/parallelworks/core/internal/env"
 	"github.com/parallelworks/core/internal/logger"
-	"github.com/parallelworks/core/internal/loginpath"
 )
 
 // daemonSysProcAttr detaches the daemon into its own session so it survives
