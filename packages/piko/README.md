@@ -784,14 +784,17 @@ date differences above.
 
 ## No DOM
 
-The build imports `react`, `luxon`, `swr`, `use-intl`, `gemoji` (for the
-emoji shortcodes in a session's name), `@parallelworks/ui/ai/headless`,
-`@parallelworks/ui/headless` and `@parallelworks/problem`, and its
-declarations `openapi-fetch` too, and nothing else, so it loads where there is
-no DOM: a React Native bundle, a server, a test. Nor does it use what Hermes
-lacks, such as `URL.canParse`, `structuredClone` or `Intl.Segmenter`. It opens
-sockets only through the host's `openSocket`. The reducers need no React at
-all.
+The build imports `react`, `luxon`, `swr`, `use-intl`,
+`@parallelworks/ui/ai/headless`, `@parallelworks/ui/headless` and
+`@parallelworks/problem`, and its declarations `openapi-fetch` too, and nothing
+else, so it loads where there is no DOM: a React Native bundle, a server, a
+test. Nor does it use what Hermes lacks, such as `URL.canParse`,
+`structuredClone` or `Intl.Segmenter`. It opens sockets only through the
+host's `openSocket`. The reducers need no React at all.
+
+The emoji shortcodes in a session's name are piko's own table, which
+`go generate` in `cmd/cli/cmd/code/tui` writes for the terminal and for this
+package alike.
 
 ## Versions
 

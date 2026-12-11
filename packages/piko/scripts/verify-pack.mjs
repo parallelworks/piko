@@ -47,15 +47,14 @@ const SHIPPED_PATHS = new Set([
 // import reaches: @parallelworks/ui's two headless entries reach no further
 // than React, luxon and dequal, while any other entry brings React components
 // and their browser-only dependencies with it, and in a declaration it brings
-// their types. use-intl renders no DOM, gemoji is data, and the API client and
-// SWR are the host's own, which none of these tie to a DOM. The root of
+// their types. use-intl renders no DOM, and the API client and SWR are the
+// host's own, which none of these tie to a DOM. The root of
 // @parallelworks/problem imports nothing; it reads an error's code the way the
 // host's own error messages do, and its /react entry stays the host's.
 const ALLOWED_IMPORTS = new Set([
   'react',
   'luxon',
   'use-intl',
-  'gemoji',
   '@parallelworks/ui/headless',
   '@parallelworks/ui/ai/headless',
   '@parallelworks/problem',

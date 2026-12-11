@@ -31,7 +31,6 @@
     "find-dead-locale-keys": "parallelworks-i18n unused --dir locales --src src --src ../web"
   },
   "dependencies": {
-    "gemoji": "^8.1.0",
     "luxon": "^3.7.2"
   },
   "peerDependencies": {

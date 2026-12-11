@@ -1,5 +1,5 @@
-import { nameToEmoji } from 'gemoji'
 import { isMachineDown, type PwCodeMachine } from './machine'
+import { nameToEmoji } from './emojiShortcodes'
 import type { PwCodeTranslator } from './messages'
 import {
   type PwCodePendingApprovals,
