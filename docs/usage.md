@@ -1,4 +1,4 @@
-# Token usage in `pw code`
+# Token usage in piko
 
 `/cost` shows cumulative session token usage and estimated cost, including subagents,
 compaction, session naming, prompt hooks, goal checks, and verification agents. The

@@ -1,4 +1,4 @@
-// Package fakeclaude plays the claude CLI for pw code's tests and the local dev stack's daemon, as told by PW_CLAUDE_* variables.
+// Package fakeclaude plays the claude CLI for piko's tests and the local dev stack's daemon, as told by PW_CLAUDE_* variables.
 package fakeclaude
 
 import (
@@ -20,7 +20,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 )
 
-// LimitSummaryEnv carries the instruction pw code adds to a turn that hit its limit, which marks the finalizing request.
+// LimitSummaryEnv carries the instruction piko adds to a turn that hit its limit, which marks the finalizing request.
 const LimitSummaryEnv = "PW_CLAUDE_LIMIT_SUMMARY"
 
 // Call is one tool call PW_CLAUDE_SHARED_CALLS asks the fake to make.
@@ -337,7 +337,7 @@ func Main(ctx context.Context) {
 	}
 	if scenario := env["PW_CLAUDE_REVIEW_TEST"]; scenario != "" {
 		policy, err := os.ReadFile(flag("--system-prompt-file"))
-		if err != nil || !strings.Contains(string(policy), "automatic approval reviewer for pw code") || flag("--tools") != "" || flag("--max-turns") != "9" || flag("--permission-mode") != "default" || flag("--system-prompt-snapshot") != "off" {
+		if err != nil || !strings.Contains(string(policy), "automatic approval reviewer for piko") || flag("--tools") != "" || flag("--max-turns") != "9" || flag("--permission-mode") != "default" || flag("--system-prompt-snapshot") != "off" {
 			fmt.Fprintln(os.Stderr, "reviewer policy, tools or limits were not preserved")
 			os.Exit(3)
 		}

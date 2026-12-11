@@ -772,7 +772,7 @@ func (m *FSModel) noteKeptWorktree() {
 	if m.worktreePick.Id == "" {
 		return
 	}
-	m.addNotice("The new session in "+cmp.Or(m.worktreePick.Worktree, "its worktree")+" was kept; open it with `pw code -r "+m.worktreePick.Id+"`.", dimStyle)
+	m.addNotice("The new session in "+cmp.Or(m.worktreePick.Worktree, "its worktree")+" was kept; open it with `pw piko -r "+m.worktreePick.Id+"`.", dimStyle)
 	m.worktreePick = SessionInfo{}
 }
 

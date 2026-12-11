@@ -116,7 +116,7 @@ func TestHandleEffort(t *testing.T) {
 		t.Errorf("persisted effort = %q, want max", got)
 	}
 
-	// The names pw code took before it had its own scale still work.
+	// The names piko took before it had its own scale still work.
 	for name, want := range map[string]string{"none": "low", "minimal": "low", "default": "high"} {
 		agent.SetEffort("max")
 		out, err = handleEffort(t.Context(), agent, name)
@@ -632,7 +632,7 @@ func TestHandlePermissionsRemovalDeletesEveryCopy(t *testing.T) {
 		t.Errorf("the project file should keep only the other rule: %v", saved)
 	}
 	if !settings.LoadCode().WorkspaceTrusted(agent.workspace) {
-		t.Error("pw code's own edit must not expire the workspace approval")
+		t.Error("piko's own edit must not expire the workspace approval")
 	}
 
 	if out, err = handlePermissions(t.Context(), agent, "remove Bash(git status:*)"); err != nil {
@@ -693,7 +693,7 @@ func TestHandlePermissionsAddIntoUnapprovedWorkspaceSaysSo(t *testing.T) {
 		t.Errorf("the add must say the rule waits on the launch prompt: %q", out)
 	}
 	if settings.LoadCode().WorkspaceTrustDecided(agent.workspace) {
-		t.Error("pw code's write must not approve a file the user never saw")
+		t.Error("piko's write must not approve a file the user never saw")
 	}
 	if got := LoadPermissionRules(agent.workspace); len(got) != 0 {
 		t.Errorf("an unapproved workspace's rules must not load: %v", got)
@@ -1389,7 +1389,7 @@ func TestHandlePermissionsWarnsOfAnUnenforceableDenyRule(t *testing.T) {
 	agent := newPermissionsTestAgent(t)
 	user, _ := settings.ReadPath()
 	out, err := handlePermissions(t.Context(), agent, "add deny user Read(./.env)")
-	if want := "Added deny rule to user (" + user + "): Read(./.env)\n⚠ Warning: Read(./.env) matches no pw code tool; did you mean ReadFile?"; err != nil || out != want {
+	if want := "Added deny rule to user (" + user + "): Read(./.env)\n⚠ Warning: Read(./.env) matches no piko tool; did you mean ReadFile?"; err != nil || out != want {
 		t.Errorf("add = %q, %v; want %q", out, err, want)
 	}
 	if out, _ := handlePermissions(t.Context(), agent, "add deny user ReadFile(./.env)"); strings.Contains(out, "Warning") {
@@ -1459,7 +1459,7 @@ func TestHandlePermissionsWarnsOfAnUnenforceableAskRule(t *testing.T) {
 	agent := newPermissionsTestAgent(t)
 	user, _ := settings.ReadPath()
 	out, err := handlePermissions(t.Context(), agent, "add ask user Edit(src/**)")
-	if want := "Added ask rule to user (" + user + "): Edit(src/**)\n⚠ Warning: Edit(src/**) matches no pw code tool; did you mean EditFile?"; err != nil || out != want {
+	if want := "Added ask rule to user (" + user + "): Edit(src/**)\n⚠ Warning: Edit(src/**) matches no piko tool; did you mean EditFile?"; err != nil || out != want {
 		t.Errorf("add = %q, %v; want %q", out, err, want)
 	}
 }

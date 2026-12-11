@@ -652,7 +652,7 @@ func TestUpdateRulesAtRefusesSymlinkedFile(t *testing.T) {
 	}
 }
 
-// pw code's own write must not force a re-prompt, and must not approve content the user never saw.
+// piko's own write must not force a re-prompt, and must not approve content the user never saw.
 func TestSaveWorkspaceRulesCarriesTrust(t *testing.T) {
 	xdgHome(t)
 	ws := t.TempDir()
@@ -661,7 +661,7 @@ func TestSaveWorkspaceRulesCarriesTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !LoadCode().WorkspaceTrusted(ws) {
-		t.Fatal("a workspace with no other settings files must stay approved after pw code's own write")
+		t.Fatal("a workspace with no other settings files must stay approved after piko's own write")
 	}
 
 	// A hand-edited project file expires trust; the next write must not restore it.
@@ -683,7 +683,7 @@ func TestSaveWorkspaceRulesCarriesTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !LoadCode().WorkspaceTrusted(ws) {
-		t.Fatal("an approved workspace must stay approved with pw code's new content")
+		t.Fatal("an approved workspace must stay approved with piko's new content")
 	}
 }
 

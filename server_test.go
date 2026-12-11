@@ -761,7 +761,7 @@ func TestWatchDoesNotAdoptAndIsHandedOver(t *testing.T) {
 	}
 }
 
-// A viewer of a session another pw code holds reads where it is open, where an
+// A viewer of a session another piko holds reads where it is open, where an
 // empty feed would look like an idle session.
 func TestFeedSaysWhereAnotherPwCodeHoldsTheSession(t *testing.T) {
 	_, srv := newTestServer(t)
@@ -776,7 +776,7 @@ func TestFeedSaysWhereAnotherPwCodeHoldsTheSession(t *testing.T) {
 	if err := dialSessionFeed(t, srv.URL, id).ReadJSON(&ev); err != nil {
 		t.Fatal(err)
 	}
-	want := "This session is open in another pw code on other-node (pid 4242). Nothing new can be shown here until it is closed there."
+	want := "This session is open in another piko on other-node (pid 4242). Nothing new can be shown here until it is closed there."
 	if ev.Type != "notice" || ev.Content != want {
 		t.Fatalf("first frame = %+v, want the notice %q", ev, want)
 	}
@@ -978,7 +978,7 @@ func TestTurnPanicDropsOnlyThatSession(t *testing.T) {
 	}
 }
 
-// A panic in a `pw code` run ends that user's own process. In the daemon it
+// A panic in a `pw piko` run ends that user's own process. In the daemon it
 // would end every session on the machine, so the daemon's own goroutines
 // contain one to the session it happened in.
 func TestPanicInSessionGoroutineDropsOnlyThatSession(t *testing.T) {
@@ -1974,7 +1974,7 @@ func TestModeSurvivesDaemonRestart(t *testing.T) {
 	}
 }
 
-// Nobody watching is not nobody to answer: the web or a resumed pw code can
+// Nobody watching is not nobody to answer: the web or a resumed piko can
 // answer hours later, so the sweep leaves a session waiting on a question or a
 // permission prompt loaded, and evicts it only once it is answered and quiet.
 func TestSweepKeepsUnwatchedSessionWaitingOnAnAnswer(t *testing.T) {
@@ -2734,7 +2734,7 @@ func TestAttachReloadsAllowRulesFromSettings(t *testing.T) {
 }
 
 // A `!` command typed from a remote origin runs only where that origin could
-// approve the same Bash call one-shot: not on pw code's config, and not past
+// approve the same Bash call one-shot: not on piko's config, and not past
 // what the session's remote-clamped mode allows.
 func TestRemoteShellShortcutRules(t *testing.T) {
 	s, srv := newAnsweringShellServer(t)

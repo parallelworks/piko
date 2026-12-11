@@ -35,7 +35,7 @@ var autoNameRetryDelays = []time.Duration{5 * time.Second, 20 * time.Second}
 var errEmptyAutoName = errors.New("the model replied without a usable title")
 
 const autoNamePrompt = `Give this coding session a title the user can find it by in a long list of sessions.
-The title names what the session is about; it is not a sentence describing the task. Write a noun phrase of two to five words. Preserve the casing of names, acronyms, commands, and code identifiers as written, even at the start of the title; do not capitalize a word just because it comes first. For example, keep "pw code" and "useQuery" as written, not "Pw code", "PW code", or "UseQuery".
+The title names what the session is about; it is not a sentence describing the task. Write a noun phrase of two to five words. Preserve the casing of names, acronyms, commands, and code identifiers as written, even at the start of the title; do not capitalize a word just because it comes first. For example, keep "piko" and "useQuery" as written, not "Piko", "PIKO", or "UseQuery".
 Lead with the most specific thing the user named — the component, feature, file, function, service, error, or concept — in the short form a person would say aloud: a file's name rather than its path, an issue or PR number rather than a URL. Keep that identifier verbatim; it is what makes the title recognizable.
 Drop the words for the action requested (fix, add, check, investigate, implement, debug, refactor, update). Every session builds or repairs something, so such a verb tells the user nothing. Recasting it as an abstract noun at the end changes nothing either: a title that ends in evaluation, investigation, implementation, analysis, or review just restates the task, so name the subject and stop there. Do not begin with a verb in any language, and do not tack on a dash or colon followed by an explanation.
 A vague label that would fit many sessions is not a title. When the request is mostly pasted code, logs, or an error message, name the particular function, file, or error in it. Do not cut too far either: once a few words read as one specific name, you are done. For a question rather than a task, name what the question is about, and never make up an action the user did not request.
@@ -112,7 +112,7 @@ func (a *Agent) generateNameRetrying(ctx context.Context, sessionId, request str
 		if attempt == len(autoNameRetryDelays) {
 			if a.logCtx != nil {
 				log := logger.Ctx(a.logCtx)
-				log.Warn().Err(err).Str("session", sessionId).Int("attempts", attempt+1).Msg("Could not name a pw code session")
+				log.Warn().Err(err).Str("session", sessionId).Int("attempts", attempt+1).Msg("Could not name a piko session")
 			}
 			return "", err
 		}

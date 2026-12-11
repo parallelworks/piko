@@ -21,7 +21,7 @@ import (
 var minHTTPHookVersion = []int{2, 1, 295}
 
 // ErrHookURLRefused is Claude Code's allowedHttpHookUrls setting refusing PW's permission hook.
-var ErrHookURLRefused = errors.New("Claude Code's allowedHttpHookUrls setting refused pw code's permission hook")
+var ErrHookURLRefused = errors.New("Claude Code's allowedHttpHookUrls setting refused piko's permission hook")
 
 const versionCheckTimeout = 10 * time.Second
 

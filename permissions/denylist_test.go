@@ -161,9 +161,9 @@ func TestDeniesBashRefusesWhatItCannotReadInFull(t *testing.T) {
 // A part only known when the command runs asks about the Bash rules that could match there: every rule when it is the command's name, else the rules that start with that name.
 func TestUncheckedNamesTheRulesAnUnreadPartCouldMatch(t *testing.T) {
 	d := denyRules("Bash(git push *)", "Bash(rm:*)", "ReadFile(.env)")
-	both := "has parts pw code can't check against Bash(git push *), Bash(rm:*) before it runs"
-	push := "has parts pw code can't check against Bash(git push *) before it runs"
-	rm := "has parts pw code can't check against Bash(rm:*) before it runs"
+	both := "has parts piko can't check against Bash(git push *), Bash(rm:*) before it runs"
+	push := "has parts piko can't check against Bash(git push *) before it runs"
+	rm := "has parts piko can't check against Bash(rm:*) before it runs"
 	for command, want := range map[string]string{
 		`echo "git push" | bash -`:                        both,
 		"bash /dev/stdin <<< x":                           both,
@@ -233,7 +233,7 @@ func TestUncheckedNamesTheRulesAnUnreadPartCouldMatch(t *testing.T) {
 
 func TestUncheckedReadsTheEnvironmentACommandRunsWith(t *testing.T) {
 	d := denyRules("Bash(git push *)")
-	push := "has parts pw code can't check against Bash(git push *) before it runs"
+	push := "has parts piko can't check against Bash(git push *) before it runs"
 	for _, c := range []struct {
 		env  map[string]string
 		want string
@@ -350,15 +350,15 @@ func TestUnenforceable(t *testing.T) {
 		"mcp__*":                  "",
 		"*":                       "",
 		"my_tool":                 "",
-		"Read":                    "matches no pw code tool; did you mean ReadFile?",
-		"Agent(Explore)":          "matches no pw code tool; did you mean Task?",
-		"readfile":                "matches no pw code tool; did you mean ReadFile?",
-		"Frobnicate":              "matches no pw code tool",
-		"TodoWrite(x)":            "matches no call: pw code can't read TodoWrite's input",
+		"Read":                    "matches no piko tool; did you mean ReadFile?",
+		"Agent(Explore)":          "matches no piko tool; did you mean Task?",
+		"readfile":                "matches no piko tool; did you mean ReadFile?",
+		"Frobnicate":              "matches no piko tool",
+		"TodoWrite(x)":            "matches no call: piko can't read TodoWrite's input",
 		"WebFetch(x.com)":         "matches no call: a WebFetch rule names a host, as in WebFetch(domain:example.com)",
-		"mcp__github__create(x)":  "matches no call: pw code can't read an MCP tool's input",
+		"mcp__github__create(x)":  "matches no call: piko can't read an MCP tool's input",
 		"Bash(rm *":               "",
-		"NotebookRun(cell)":       "matches no call: pw code can't read NotebookRun's input",
+		"NotebookRun(cell)":       "matches no call: piko can't read NotebookRun's input",
 		"ReadFile(.env)":          "",
 		"EditFile(/etc/**)":       "",
 		"GlobSearch(secrets)":     "",

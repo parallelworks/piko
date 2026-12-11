@@ -1,4 +1,4 @@
-// Package problems holds the pw code daemon's problem types.
+// Package problems holds the piko daemon's problem types.
 package problems
 
 import (
@@ -24,30 +24,30 @@ var (
 	ClaudeSignOutFailed    = define("claude_sign_out_failed", http.StatusConflict, "Claude Code sign-out failed", "Claude Code could not sign this account out on the computer, so it was not removed. Try again, or remove it with /claude-code on the computer.")
 	ClaudeLoginInvalid     = define("claude_login_invalid", http.StatusUnprocessableEntity, "Invalid Claude Code sign-in request", "Use an account name of 1–64 letters, numbers, dots, @, hyphens or underscores, excluding the names \".\" and \"..\". Terminal input is limited to 4096 bytes and its size to 1–500 columns and 1–200 rows.")
 	ClaudeLoginFinished    = define("claude_login_finished", http.StatusConflict, "Claude Code sign-in finished", "This sign-in has finished. Refresh the accounts or start sign-in again.")
-	ClaudeSignInRequired   = define("claude_sign_in_required", http.StatusConflict, "Claude Code not signed in", "The Claude Code account is not signed in on this computer. Sign in to it from the Claude Code accounts, or with /claude-code in pw code there.")
-	ClaudeNotInstalled     = define("claude_not_installed", http.StatusConflict, "Claude Code not installed", "Claude Code is not installed on this computer. Install it with the official installer, or add claude to the PATH pw code runs with.")
+	ClaudeSignInRequired   = define("claude_sign_in_required", http.StatusConflict, "Claude Code not signed in", "The Claude Code account is not signed in on this computer. Sign in to it from the Claude Code accounts, or with /claude-code in piko there.")
+	ClaudeNotInstalled     = define("claude_not_installed", http.StatusConflict, "Claude Code not installed", "Claude Code is not installed on this computer. Install it with the official installer, or add claude to the PATH piko runs with.")
 	ClaudeTimedOut         = define("claude_timed_out", http.StatusGatewayTimeout, "Claude Code did not answer", "Claude Code did not answer in time on this computer. Try again.")
 	ClaudeUpdateRequired   = define("claude_update_required", http.StatusConflict, "Claude Code update required", "This Claude Code version cannot report subscription usage. Update Claude Code on this computer.")
 	ClaudeUsageUnavailable = define("claude_usage_unavailable", http.StatusBadGateway, "Claude Code usage unavailable", "Claude Code could not report this account's usage. Try again later, or run claude auth status on this computer.")
 	ClaudeAccountRemoving  = define("claude_account_removing", http.StatusConflict, "Claude Code account being removed", "This Claude Code account is being removed from this computer. Use another account, or add it again once the removal finishes.")
 	ClaudeDisabled         = define("claude_disabled", http.StatusForbidden, "Claude Code disabled", "The organization disabled Claude Code through managed settings. Use an approved platform or inference endpoint model.")
-	OrgManaged             = define("org_managed", http.StatusForbidden, "Set by your organization", "Your organization sets this for its members, so it can't be changed here. An organization admin changes it on the organization's pw code page.")
+	OrgManaged             = define("org_managed", http.StatusForbidden, "Set by your organization", "Your organization sets this for its members, so it can't be changed here. An organization admin changes it on the organization's piko page.")
 	AboveRemoteCeiling     = define("above_remote_ceiling", http.StatusForbidden, "Above the remote permission ceiling",
 		"The session runs, or would run, with permissions above the remote permission ceiling. Continue it on the machine hosting it.")
 	RemoteControlOff = define("remote_control_off", http.StatusForbidden, "Remote control off",
 		"The session's owner has not turned remote control on for it. Run /rc on the machine hosting it.")
 	RemoteStartOff = define("remote_start_off", http.StatusForbidden, "Remote session start off",
-		"Starting sessions remotely is off on this machine. Run /rc setup in pw code there to turn it on.")
+		"Starting sessions remotely is off on this machine. Run /rc setup in piko there to turn it on.")
 	HostOnly = define("host_only", http.StatusForbidden, "Only on the hosting machine",
 		"Changing remote control, reauthenticating and stopping the daemon are only available on the machine hosting the session.")
 	MachineManaged = define("machine_managed", http.StatusForbidden, "Set by the machine's administrator",
-		"The machine's administrator sets remote control for it in /etc/pw/code.json, so it can't be changed in pw code.")
+		"The machine's administrator sets remote control for it in /etc/pw/code.json, so it can't be changed in piko.")
 	ShellRefused = define("shell_refused", http.StatusForbidden, "Shell command refused",
-		"A ! command sent remotely is held to the same limits as a Bash call approved remotely. This one was refused by the session's permission mode, by pw code's protection of its own configuration, or by the owner's hooks. Run it on the machine hosting the session.", "reason")
+		"A ! command sent remotely is held to the same limits as a Bash call approved remotely. This one was refused by the session's permission mode, by piko's protection of its own configuration, or by the owner's hooks. Run it on the machine hosting the session.", "reason")
 	StandingGrant = define("standing_grant", http.StatusForbidden, "Changes standing permissions",
 		"The command changes permissions that outlast the session, which can't be done remotely. Run it on the machine hosting the session.")
 	OwnerMismatch = define("owner_mismatch", http.StatusForbidden, "Computer signed in as another user",
-		"This computer's pw is not signed in as you. Sign in there as yourself with /auth in pw code, then try again, or start a new session.")
+		"This computer's pw is not signed in as you. Sign in there as yourself with /auth in piko, then try again, or start a new session.")
 	SessionBusy = define("session_busy", http.StatusConflict, "Session mid-turn",
 		"The session is running a turn. Retry once it settles, or interrupt it.")
 	LiveElsewhere = define("live_elsewhere", http.StatusConflict, "Session live elsewhere",
@@ -85,7 +85,7 @@ var (
 	EffortInvalid = define("effort_invalid", http.StatusUnprocessableEntity, "Effort invalid",
 		"Effort is one of default, none, minimal, low, medium, high, xhigh or max.")
 	PermissionModeInvalid = define("permission_mode_invalid", http.StatusUnprocessableEntity, "Permission mode invalid",
-		"pw code has no such permission mode, or this action doesn't accept it.")
+		"piko has no such permission mode, or this action doesn't accept it.")
 	AgentInvalid = define("agent_invalid", http.StatusUnprocessableEntity, "Agent definition invalid",
 		"The named agent does not exist in the workspace, or its definition cannot run as a main session. Fix the definition or choose another agent.")
 	CommandUnknown = define("command_unknown", http.StatusUnprocessableEntity, "Unknown command",

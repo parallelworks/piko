@@ -228,12 +228,12 @@ func applyOutput(ev Event, res *hookResult, out hookOutput) {
 				res.block = false
 				res.blockReason = ""
 			case "defer":
-				// "defer" has no pw code analog; ask is the closest safe verdict.
+				// "defer" has no piko analog; ask is the closest safe verdict.
 				res.permission = PermissionAsk
 				res.permReason = hso.PermissionDecisionReason
 				res.block = false
 				res.blockReason = ""
-				res.systemMessage = joinReasons(res.systemMessage, `permissionDecision "defer" is not supported by pw code; treating as "ask"`)
+				res.systemMessage = joinReasons(res.systemMessage, `permissionDecision "defer" is not supported by piko; treating as "ask"`)
 			case "":
 			default:
 				// An unrecognized verdict must not read as a clean pass.

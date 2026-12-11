@@ -89,19 +89,19 @@ type ruleKindText struct {
 var ruleKindTexts = map[permissions.RuleKind]ruleKindText{
 	permissions.KindAllow: {
 		title:   "Allow",
-		head:    "pw code won't ask before using allowed tools.",
+		head:    "piko won't ask before using allowed tools.",
 		explain: "A rule is a tool name, with what it may do in parentheses.",
 		example: "Bash(git status *)",
 	},
 	permissions.KindAsk: {
 		title:   "Ask",
-		head:    "pw code will always ask for confirmation before using these tools.",
+		head:    "piko will always ask for confirmation before using these tools.",
 		explain: "A rule is a tool name, with what to ask about in parentheses.",
 		example: "Bash(git push *)",
 	},
 	permissions.KindDeny: {
 		title:   "Deny",
-		head:    "pw code will always reject requests to use denied tools.",
+		head:    "piko will always reject requests to use denied tools.",
 		explain: "A rule is a tool name, with what it may not do in parentheses.",
 		example: "Bash(git push *)",
 	},
@@ -423,7 +423,7 @@ func (s *deleteRuleSurface) view(width, _ int) string {
 }
 
 const (
-	workspaceHead = "pw code can read, search and edit files in these directories without asking."
+	workspaceHead = "piko can read, search and edit files in these directories without asking."
 	// allowedShown caps the lines naming what approvals opened, so they never crowd out the list above.
 	allowedShown = 4
 )
@@ -610,7 +610,7 @@ func newRemoveDirSurface(d AddedDirectory, scopes []PermissionScope) *deleteRule
 	return &deleteRuleSurface{
 		title:   "Remove directory from workspace?",
 		subject: sanitizeLabel(homePath(d.Path)),
-		prompt:  "pw code will no longer have access to files in this directory.",
+		prompt:  "piko will no longer have access to files in this directory.",
 		options: []choiceOption{{label: "Yes", intent: ruleChangeMsg{args: "remove dir " + quotedPath(d.Path)}}, {label: "No"}},
 		cursor:  1,
 		from:    from,

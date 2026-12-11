@@ -11,7 +11,7 @@ import (
 	"github.com/parallelworks/core/internal/fsutil"
 )
 
-// systemCodeFile is the machine-wide pw code settings file and the user who may write it: the machine's administrator.
+// systemCodeFile is the machine-wide piko settings file and the user who may write it: the machine's administrator.
 type systemCodeFile struct {
 	path  string
 	owner uint32
@@ -22,7 +22,7 @@ var systemCode atomic.Pointer[systemCodeFile]
 
 func init() { systemCode.Store(&systemCodeFile{path: "/etc/pw/code.json"}) }
 
-// SystemCodePath is the machine-wide pw code settings file.
+// SystemCodePath is the machine-wide piko settings file.
 func SystemCodePath() string { return systemCode.Load().path }
 
 // UseSystemCode makes path, written by owner, the machine-wide file until restore is called; tests stand in their own.

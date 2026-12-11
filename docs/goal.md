@@ -1,6 +1,6 @@
-# Goals in `pw code`
+# Goals in piko
 
-`/goal` sets a **completion condition** and `pw code` keeps working toward it without you
+`/goal` sets a **completion condition** and piko keeps working toward it without you
 prompting each step. After every turn a checker decides whether the condition holds; if it
 doesn't, the session starts another turn instead of handing control back. The goal clears
 itself once the condition is met. The command surface matches Claude Code's, so the habits
@@ -26,7 +26,7 @@ never off screen.
 A goal does not change permission mode. Goal turns still raise permission prompts unless
 the session runs in `accept-edits` or `bypass-permissions`.
 
-### Asking `pw code` to set the goal
+### Asking piko to set the goal
 
 You can also ask in plain words, such as "set a goal to get the cmd/cli tests passing and keep
 going until they do". The model writes the condition itself with the `create_goal` tool, and
@@ -88,8 +88,8 @@ Only an explicit pause stops a loop. Cancelling a turn does not: a client cancel
 it is streaming whenever a turn ends, so a session that read a cancellation as "stop the
 goal" could never run one unattended.
 
-The goal belongs to the session, not to the window you typed it in. Closing `pw code` leaves
-it working, and reattaching (`pw code -r`, `pw code attach`) drops you back into a run already
+The goal belongs to the session, not to the window you typed it in. Closing piko leaves
+it working, and reattaching (`pw piko -r`, `pw piko attach`) drops you back into a run already
 in progress; two windows on one session watch the same loop rather than each running their own.
 Stop it with `/goal clear`, or interrupt to pause it.
 
@@ -141,13 +141,13 @@ turn.
 `/goal` works with `--prompt`, where the run follows the loop to completion before exiting:
 
 ```bash
-pw code -p "/goal CHANGELOG.md has an entry for every commit since the last tag, or stop after 10 turns"
+pw piko -p "/goal CHANGELOG.md has an entry for every commit since the last tag, or stop after 10 turns"
 ```
 
 The model's answer goes to stdout; the goal's progress lines go to stderr, so piping the
 result stays clean. Reading (`/goal`) or clearing (`/goal clear`) prints its text and exits
 without running a turn. Interrupt with ctrl+c to stop before the condition is met; that pauses
-the goal, so `pw code -r <id> -p "/goal resume"` picks the same run back up.
+the goal, so `pw piko -r <id> -p "/goal resume"` picks the same run back up.
 
 A run waits for background agents and commands the goal's check is waiting on, but only for
 10 minutes after the last turn. Then it stops what is still running, pauses the goal, and

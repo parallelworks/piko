@@ -308,7 +308,7 @@ func (u *pwUpdater) tick(ctx context.Context) {
 	case needsAdmin(err, u.path):
 		update.State = serverapi.PwUpdateNeedsAdmin
 	default:
-		fmt.Fprintf(os.Stderr, "pw code daemon: could not update pw to %s: %v\n", result.Latest, err)
+		fmt.Fprintf(os.Stderr, "piko daemon: could not update pw to %s: %v\n", result.Latest, err)
 		update.State, update.Error = serverapi.PwUpdateAvailable, err.Error()
 	}
 	u.set(&update)
@@ -326,7 +326,7 @@ func (u *pwUpdater) upgradeNow(ctx context.Context, tell func(string)) (serverap
 		return answer(fmt.Sprintf("This pw is a development build, so /upgrade leaves it as it is. Run `%s upgrade` to replace it with the platform's.", auth.ProgramName()))
 	}
 	if u.path == "" {
-		return serverapi.UpgradeResponse{}, errors.New("pw code could not find the pw it runs from")
+		return serverapi.UpgradeResponse{}, errors.New("piko could not find the pw it runs from")
 	}
 	if !u.busy.CompareAndSwap(false, true) {
 		if current := u.current(); current != nil && current.State == serverapi.PwUpdateInstalling {
@@ -382,9 +382,9 @@ func upToDate(running, onDisk pwVersion) string {
 // movesOnto says when a daemon on daemonOS starts running a pw installed over it.
 func movesOnto(daemonOS string) string {
 	if daemonOS != "windows" {
-		return "pw code moves this computer's sessions onto it as each finishes what it's doing."
+		return "piko moves this computer's sessions onto it as each finishes what it's doing."
 	}
-	return "pw code switches to it once no session on this computer is open."
+	return "piko switches to it once no session on this computer is open."
 }
 
 // installOutcome says how an install the update records ended, on a daemon running on daemonOS.

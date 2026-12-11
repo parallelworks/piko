@@ -146,7 +146,7 @@ func forwardToDaemon(socket string, w http.ResponseWriter, r *http.Request) {
 		},
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-			problem.Write(w, problems.LiveElsewhere.New("the pw code daemon running this session did not answer; try again").WithCause(err))
+			problem.Write(w, problems.LiveElsewhere.New("the piko daemon running this session did not answer; try again").WithCause(err))
 		},
 	}
 	proxy.ServeHTTP(w, r)
@@ -216,7 +216,7 @@ func (s *appServer) localDaemon(pid int) (string, bool) {
 	return socket, ok
 }
 
-// otherDaemons asks every pw code socket in the state dir which process
+// otherDaemons asks every piko socket in the state dir which process
 // answers on it. They are listed, not named: a daemon an older build started
 // answers on a socket named after a hostname the machine no longer has. A
 // socket another machine sharing the state dir bound refuses the connection.
@@ -772,7 +772,7 @@ func (s *appServer) watchForUpdate(ctx context.Context, server *http.Server, mai
 		}
 		if err := s.handOver(ctx, server, main); err != nil {
 			s.refuseBinary()
-			fmt.Fprintf(os.Stderr, "pw code daemon: staying on this build until it is idle: %v\n", err)
+			fmt.Fprintf(os.Stderr, "piko daemon: staying on this build until it is idle: %v\n", err)
 		}
 	}
 }
@@ -803,14 +803,14 @@ func (s *appServer) replacementLacksBackends(ctx context.Context) bool {
 	replacement, err := replacementBackends(ctx, s.execPath)
 	if err != nil {
 		if ctx.Err() == nil {
-			log.Warn().Err(err).Msg("Could not ask the updated pw which backends it has; the pw code daemon stays on this build until it is idle")
+			log.Warn().Err(err).Msg("Could not ask the updated pw which backends it has; the piko daemon stays on this build until it is idle")
 		}
 		return true
 	}
 	lacks := false
 	for _, name := range slices.Sorted(maps.Keys(needs)) {
 		if !replacement.HasBackend(name) {
-			log.Warn().Str("backend", name).Int("sessions", needs[name]).Msg("The updated pw lacks a backend in use here; the pw code daemon stays on this build until it is idle")
+			log.Warn().Str("backend", name).Int("sessions", needs[name]).Msg("The updated pw lacks a backend in use here; the piko daemon stays on this build until it is idle")
 			lacks = true
 		}
 	}
@@ -926,7 +926,7 @@ func (s *appServer) handOver(ctx context.Context, server *http.Server, main *mai
 		if h.complete.Load() || ctx.Err() != nil || socketAccepting(ctx, main.socket) {
 			return
 		}
-		fmt.Fprintf(os.Stderr, "pw code daemon: the updated daemon exited (%v); serving the socket again\n", err)
+		fmt.Fprintf(os.Stderr, "piko daemon: the updated daemon exited (%v); serving the socket again\n", err)
 		s.refuseBinary()
 		if main.relisten(ctx) == nil {
 			s.handoff.Store(nil)

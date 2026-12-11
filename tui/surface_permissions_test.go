@@ -271,7 +271,7 @@ func TestPermissionsRuleTabsWarn(t *testing.T) {
 	p := newPermissionsSurface(t.Context(), &stubAgent{permissionRules: rules}, nil, true)
 	for tab, want := range map[int]map[string]string{
 		permissionsAllow: {"Bash(ls *)": `blocked by deny rule "Bash" (local)`, "WebFetch(domain:x.com)": `shadowed by ask rule "WebFetch" (project)`, "ReadFile": ""},
-		permissionsAsk:   {"WebFetch": "", "Edit(src/**)": "matches no pw code tool; did you mean EditFile?"},
+		permissionsAsk:   {"WebFetch": "", "Edit(src/**)": "matches no piko tool; did you mean EditFile?"},
 		permissionsDeny:  {"Bash": ""},
 	} {
 		rt := p.tabs[tab].(*ruleTab)
@@ -361,7 +361,7 @@ func TestPermissionsWorkspaceListsTheDirectories(t *testing.T) {
 	m := workspaceFS(t, &stubAgent{mode: "accept-edits", permissionRules: testPermissionRules()})
 	body := ansi.Strip(requireSurface[*permissionsSurface](t, m).tabs[permissionsWorkspace].body(80, 12))
 	want := []string{
-		"pw code can read, search and edit files in these directories without asking.",
+		"piko can read, search and edit files in these directories without asking.",
 		"",
 		"  /ws/core  (Original working directory)",
 		pickerPointer + "/data/shared  this session",
@@ -478,7 +478,7 @@ func TestPermissionsWorkspaceListsWhatApprovalsOpened(t *testing.T) {
 	t.Setenv("HOME", "/home/me")
 	tab := workspaceTabOf(t, workspaceRules(3))
 	want := []string{
-		"pw code can read, search and edit files in these directories without asking.",
+		"piko can read, search and edit files in these directories without asking.",
 		"",
 		"  /ws/core  (Original working directory)",
 		pickerPointer + "/data/shared  this session",

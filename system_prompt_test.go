@@ -12,7 +12,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/settings"
 )
 
-const attributionMarker = "Generated with [pw code](https://parallelworks.com)"
+const attributionMarker = "Generated with [piko](https://parallelworks.com)"
 
 func TestGitContextDistinguishesMissingRepoFromUnreadStatus(t *testing.T) {
 	setTestHome(t)

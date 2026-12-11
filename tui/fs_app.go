@@ -20,7 +20,7 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
-// FSModel is pw code's alt-screen UI, owning a scrollable transcript instead of scrollback.
+// FSModel is piko's alt-screen UI, owning a scrollable transcript instead of scrollback.
 type FSModel struct {
 	composer composer
 	// agent is the viewed session's runner, kept in step with cur().

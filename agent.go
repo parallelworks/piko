@@ -52,7 +52,7 @@ type Agent struct {
 	model         string
 	claudeAccount string
 	modelMu       sync.Mutex // guards model, effort, and disableTools: the TUI and task_id resumes write them while a turn goroutine reads
-	effort        string     // the level on pw code's scale; requests carry the nearest one the model takes
+	effort        string     // the level on piko's scale; requests carry the nearest one the model takes
 	effortDropped bool       // the current model rejected the configured effort; stop sending it
 	skillEffort   string     // a skill's effort for the rest of the running turn; wins over effort
 	appliedEffort string     // the gateway's applied-effort report for the last turn
@@ -112,7 +112,7 @@ type Agent struct {
 
 	// onTurnPanic, when set, contains a panic in the turn goroutine to this
 	// agent instead of letting it end the process. Only the daemon installs
-	// it: a `pw code` run dying with its own turn is one user's crash, while
+	// it: a `pw piko` run dying with its own turn is one user's crash, while
 	// the daemon dying takes every hosted session on the machine with it.
 	onTurnPanic   func(recovered any)
 	session       *Session // in-memory header state; see sessionHeaderLocked
@@ -401,7 +401,7 @@ type AgentConfig struct {
 	ClaudeUsage       *claudeUsageCache // the daemon's, which /usage shares with the account panel; nil reads usage on each /usage
 	Client            *parallelworks.Client
 	Model             string
-	Effort            string // the level on pw code's scale; empty is the default level
+	Effort            string // the level on piko's scale; empty is the default level
 	Allocation        string
 	Workspace         string
 	Mode              permissions.Mode
@@ -2897,12 +2897,12 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 				if ctx.Err() == nil && isUnauthorizedError(result.Err) {
 					if inference.IsModel(requestModel) {
 						name, _, _ := inference.ParseModel(requestModel)
-						message := fmt.Sprintf("Inference server %s rejected its credential. Update its locally saved configuration on the session host with `pw code inference-servers auth %s`, or update its configured environment variable or token file.", name, name)
+						message := fmt.Sprintf("Inference server %s rejected its credential. Update its locally saved configuration on the session host with `pw piko inference-servers auth %s`, or update its configured environment variable or token file.", name, name)
 						emit.notice("\n" + message + "\n")
 						return "", errors.New(message)
 					}
 					if auth.CredentialOverride() == "PW_API_KEY" && !a.HoldsOwnCredential() {
-						message := fmt.Sprintf("The PW_API_KEY in pw code's environment was refused by %s: it is expired or invalid. Restart pw code with a valid PW_API_KEY, or without it to use your saved sign-in. If you attached to this session from another machine, `/auth` there reauthenticates just this session.", a.currentClient().PlatformHost())
+						message := fmt.Sprintf("The PW_API_KEY in piko's environment was refused by %s: it is expired or invalid. Restart pw piko with a valid PW_API_KEY, or without it to use your saved sign-in. If you attached to this session from another machine, `/auth` there reauthenticates just this session.", a.currentClient().PlatformHost())
 						emit.notice("\n⚠️ " + message + "\n")
 						return "", fmt.Errorf("%s: %w", message, result.Err)
 					}
@@ -3645,7 +3645,7 @@ func (a *Agent) noteRequestTooLarge(model string, rejected, named int64) {
 	if named > 0 && named < rejected {
 		bound = named
 	}
-	// The gateway adds to what pw code sends, such as folded history or an emulated tool protocol.
+	// The gateway adds to what piko sends, such as folded history or an emulated tool protocol.
 	bound -= bound / 10
 	root := a.subagentRoot()
 	root.modelMetadataMu.Lock()
@@ -3717,7 +3717,7 @@ func (a *Agent) compactionWindow() int64 {
 	return effectiveContextWindow(a.autoCompactWindow, a.apiContextWindow)
 }
 
-// Effort returns the session's level on pw code's scale; a model may run it as another.
+// Effort returns the session's level on piko's scale; a model may run it as another.
 func (a *Agent) Effort() string {
 	a.modelMu.Lock()
 	defer a.modelMu.Unlock()
@@ -3772,7 +3772,7 @@ func (a *Agent) EffectiveEffort() (string, bool) {
 	return serverapi.ModelEffort(a.effort, supported), true
 }
 
-// sessionEffort puts a level from an older client or a hand-edited file on pw code's scale.
+// sessionEffort puts a level from an older client or a hand-edited file on piko's scale.
 func sessionEffort(effort string) string {
 	if level, ok := serverapi.ParseEffort(effort); ok {
 		return level
@@ -3881,10 +3881,10 @@ func (a *Agent) reportUnsaved(err error) {
 	}
 	if a.logCtx != nil {
 		log := logger.Ctx(a.logCtx)
-		log.Warn().Err(err).Msg("Could not save a pw code setting")
+		log.Warn().Err(err).Msg("Could not save a piko setting")
 		return
 	}
-	fmt.Fprintf(os.Stderr, "pw code: settings not saved: %v\n", err)
+	fmt.Fprintf(os.Stderr, "piko: settings not saved: %v\n", err)
 }
 
 // SubagentsDisabled reports whether the session root withholds the Task tool.
@@ -4582,7 +4582,7 @@ func (a *Agent) notifyRulesChange(kind permissions.RuleKind, oldRule, newRule st
 	a.notifyConfigChange(source, "permissions."+string(kind), oldRule, newRule)
 }
 
-// AttributionEnabled reports whether pw code appends its co-authored-by trailer.
+// AttributionEnabled reports whether piko appends its co-authored-by trailer.
 func (a *Agent) AttributionEnabled() bool {
 	return LoadSettings(a.cwd()).AttributionEnabled()
 }

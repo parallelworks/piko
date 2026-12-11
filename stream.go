@@ -211,9 +211,9 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 			Int("tools", len(tools)).
 			Str("effort", effort).
 			Int("bodySize", len(jsonBody)).
-			Msg("pw code: sending chat completion request")
+			Msg("piko: sending chat completion request")
 
-			// pw code intentionally omits X-Persist/X-Conversation-Id: transcripts are never persisted
+			// piko intentionally omits X-Persist/X-Conversation-Id: transcripts are never persisted
 		// platform-side and must not surface in the web chats UI (usage/cost is metered server-side
 		// regardless). Sessions reach the web Agents section by a different surface entirely — the
 		// summary registry plus live daemon tunnel — never through these headers.
@@ -221,7 +221,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 
 		resp, err := target.client.Stream(ctx, "POST", target.prefix+"/chat/completions", bytes.NewReader(jsonBody), headers, opts...)
 		if err != nil {
-			log.Debug().Err(err).Msg("pw code: stream request failed")
+			log.Debug().Err(err).Msg("piko: stream request failed")
 			ch <- streamEvent{Err: markTransportError(err)}
 			return
 		}
@@ -230,7 +230,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 		log.Debug().
 			Int("status", resp.StatusCode).
 			Str("contentType", resp.Header.Get("Content-Type")).
-			Msg("pw code: stream response received")
+			Msg("piko: stream response received")
 
 		emitInferenceHeaders(resp.Header, ch)
 
@@ -238,7 +238,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 		contentType := resp.Header.Get("Content-Type")
 		if contentType != "" && !bytes.Contains([]byte(contentType), []byte("text/event-stream")) {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4000))
-			log.Debug().Str("contentType", contentType).Str("body", string(body)).Msg("pw code: non-event-stream response")
+			log.Debug().Str("contentType", contentType).Str("body", string(body)).Msg("piko: non-event-stream response")
 			ch <- streamEvent{Err: fmt.Errorf("expected an event-stream response, got content-type %q: %s", contentType, strings.TrimSpace(string(body)))}
 			return
 		}
@@ -249,7 +249,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 		for {
 			chunk, err := reader.Next()
 			if errors.Is(err, io.EOF) {
-				log.Debug().Int("chunks", chunkCount).Msg("pw code: stream completed")
+				log.Debug().Int("chunks", chunkCount).Msg("piko: stream completed")
 				if !reader.Done() && !complete {
 					ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
 				} else {
@@ -258,7 +258,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 				return
 			}
 			if err != nil {
-				log.Debug().Err(err).Int("chunks", chunkCount).Msg("pw code: stream error")
+				log.Debug().Err(err).Int("chunks", chunkCount).Msg("piko: stream error")
 				ch <- streamEvent{Err: markTransportError(err)}
 				return
 			}
@@ -267,7 +267,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 			// Debug: log raw chunk info for tool call diagnosis.
 			if log.Debug().Enabled() && chunkCount <= 5 {
 				raw, _ := json.Marshal(chunk)
-				log.Debug().RawJSON("chunk", raw).Int("n", chunkCount).Msg("pw code: SSE chunk")
+				log.Debug().RawJSON("chunk", raw).Int("n", chunkCount).Msg("piko: SSE chunk")
 			}
 
 			for _, choice := range chunk.Choices {
@@ -285,7 +285,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 					}
 					// Tool call deltas
 					if len(choice.Delta.ToolCalls) > 0 {
-						log.Debug().Int("toolCalls", len(choice.Delta.ToolCalls)).Msg("pw code: tool call delta received")
+						log.Debug().Int("toolCalls", len(choice.Delta.ToolCalls)).Msg("piko: tool call delta received")
 						evt.ToolCallDeltas = choice.Delta.ToolCalls
 					}
 					evt.ResponsesOutput = choice.Delta.ResponsesOutput
@@ -294,7 +294,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 				if choice.FinishReason != nil {
 					complete = true
 					evt.FinishReason = *choice.FinishReason
-					log.Debug().Str("finishReason", *choice.FinishReason).Msg("pw code: finish reason")
+					log.Debug().Str("finishReason", *choice.FinishReason).Msg("piko: finish reason")
 				}
 
 				ch <- evt

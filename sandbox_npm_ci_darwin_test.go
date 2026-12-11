@@ -17,7 +17,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// pw code sandbox-npm-ci runs stock npm under Seatbelt, reaching only its own broker socket.
+// pw piko sandbox-npm-ci runs stock npm under Seatbelt, reaching only its own broker socket.
 func TestSandboxNpmCi(t *testing.T) {
 	if _, err := ossandbox.Available(t.Context()); err != nil {
 		t.Skip(err)

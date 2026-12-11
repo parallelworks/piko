@@ -26,14 +26,14 @@ func newListCmd() *cobra.Command {
 			List MCP servers from every config file. Only the highest-precedence
 			file that defines servers is active; the others are listed but not
 			loaded. A project's servers load only after you trust the workspace
-			when pw code starts.
+			when piko starts.
 		`),
 		Example: templates.Examples(`
 			# Every server, with the file it comes from
-			pw code mcp list
+			pw piko mcp list
 
 			# Only servers in this project's .mcp.json, as JSON
-			pw code mcp list --scope project -o json
+			pw piko mcp list --scope project -o json
 		`),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -124,7 +124,7 @@ func runList(cmd *cobra.Command, scope, workspaceFlag, output string) error {
 	}
 
 	if len(entries) == 0 {
-		fmt.Fprintln(cmd.OutOrStdout(), "No MCP servers configured. Add one with: pw code mcp add")
+		fmt.Fprintln(cmd.OutOrStdout(), "No MCP servers configured. Add one with: pw piko mcp add")
 		return nil
 	}
 	// Each scope's servers grouped by file, since the listing heads each run of one file's servers.

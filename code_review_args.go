@@ -161,7 +161,7 @@ func applyCodeReviewDefaults(args string, saved settings.CodeReviewSettings, ses
 
 	var notes []string
 	if ultra {
-		notes = append(notes, "pw code has no cloud review, so `ultra` runs at `max` here.")
+		notes = append(notes, "piko has no cloud review, so `ultra` runs at `max` here.")
 	} else if level != "" {
 		typed.level = level
 	}
@@ -216,7 +216,7 @@ func applyCodeReviewDefaults(args string, saved settings.CodeReviewSettings, ses
 		if reused {
 			tell += ", and that passing `--max-findings default` goes back to the usual limit"
 		}
-		out += "\n\n(pw code: " + strings.Join(notes, " ") + " " + tell + ".)"
+		out += "\n\n(piko: " + strings.Join(notes, " ") + " " + tell + ".)"
 	}
 	return out, typed, effort
 }

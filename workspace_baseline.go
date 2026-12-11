@@ -19,14 +19,14 @@ import (
 // workspaceRepositoryChangedReason confirms a command once the workspace's own repository names a program for git to run that it didn't when the session started, such as config an archive unpacked over it brought: git that the command runs, itself or through make or a script, would run it.
 const workspaceRepositoryChangedReason = "runs in a workspace whose repository now names a program for git to run that it didn't when the session started"
 
-// repositoryProgram is one thing the workspace's own repository names for git to run: a setting, in the file that sets it, a hook, or what keeps pw code from reading them all.
+// repositoryProgram is one thing the workspace's own repository names for git to run: a setting, in the file that sets it, a hook, or what keeps piko from reading them all.
 type repositoryProgram struct {
 	File  string `json:"file"`
 	Key   string `json:"key,omitempty"`
 	Value string `json:"value,omitempty"`
 	// Hook is a hook's content, hashed, or where a link into the working tree leads.
 	Hook string `json:"hook,omitempty"`
-	// Problem is why pw code couldn't read File.
+	// Problem is why piko couldn't read File.
 	Problem string `json:"problem,omitempty"`
 }
 
@@ -67,14 +67,14 @@ func workspaceRepositoryPrograms(workspace string) []repositoryProgram {
 			continue
 		}
 		if len(seen) == maxSubmodules {
-			out = append(out, repositoryProgram{File: repo.gitDir, Problem: "has more submodules than pw code reads"})
+			out = append(out, repositoryProgram{File: repo.gitDir, Problem: "has more submodules than piko reads"})
 			break
 		}
 		seen[next.gitDir] = true
 		out = append(out, repositoryProgramsOf(next)...)
 		subs, ok := moduleRepositories(gitCommonDir(next.gitDir))
 		if !ok {
-			out = append(out, repositoryProgram{File: next.gitDir, Problem: "has more submodules than pw code reads"})
+			out = append(out, repositoryProgram{File: next.gitDir, Problem: "has more submodules than piko reads"})
 			continue
 		}
 		pending = append(pending, subs...)
@@ -96,13 +96,13 @@ func repositoryProgramsOf(repo repository) []repositoryProgram {
 			continue
 		}
 		if len(read) == maxIncludedConfigs {
-			out = append(out, repositoryProgram{File: file, Problem: "is one more included config file than pw code reads"})
+			out = append(out, repositoryProgram{File: file, Problem: "is one more included config file than piko reads"})
 			break
 		}
 		read[file] = true
 		entries, complete := gitConfigEntries(file)
 		if !complete {
-			out = append(out, repositoryProgram{File: file, Problem: "is larger than pw code reads"})
+			out = append(out, repositoryProgram{File: file, Problem: "is larger than piko reads"})
 			continue
 		}
 		for _, e := range entries {
@@ -171,7 +171,7 @@ func repositoryHooks(dir string, workTrees []string, named bool) []repositoryPro
 	return out
 }
 
-// ownGitRefused is why pw code doesn't run its own git in dir that could run a program the repository names, such as a filter git status refreshes the index through; "" when unaccepted is nil or names nothing.
+// ownGitRefused is why piko doesn't run its own git in dir that could run a program the repository names, such as a filter git status refreshes the index through; "" when unaccepted is nil or names nothing.
 func ownGitRefused(unaccepted func(dir string) string, dir string) string {
 	if unaccepted == nil {
 		return ""
@@ -201,7 +201,7 @@ func savedRepositoryChange(id string, remote bool) func(dir string) string {
 	return func(dir string) string {
 		s, _, _, err := LoadSession(id)
 		if err != nil {
-			return "runs where pw code couldn't read what the session accepted for git to run: " + err.Error()
+			return "runs where piko couldn't read what the session accepted for git to run: " + err.Error()
 		}
 		return recordedRepositoryChange(s, dir, remote)
 	}

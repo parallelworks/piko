@@ -185,7 +185,7 @@ func replayResponsesOutput(items []any) []responses.ResponseInputItemUnionParam 
 		}
 		typed, err := replayResponsesItem(raw)
 		if err != nil {
-			log.Debug().Err(err).Msg("pw code: dropping unreplayable responses item")
+			log.Debug().Err(err).Msg("piko: dropping unreplayable responses item")
 			continue
 		}
 		replayed = append(replayed, typed)
@@ -326,13 +326,13 @@ func startResponsesStream(ctx context.Context, client *parallelworks.Client, mod
 			Int("tools", len(tools)).
 			Str("effort", effort).
 			Int("bodySize", len(jsonBody)).
-			Msg("pw code: sending responses request")
+			Msg("piko: sending responses request")
 
 		headers := target.headers
 
 		resp, err := target.client.Stream(ctx, "POST", target.prefix+"/responses", bytes.NewReader(jsonBody), headers, opts...)
 		if err != nil {
-			log.Debug().Err(err).Msg("pw code: responses stream request failed")
+			log.Debug().Err(err).Msg("piko: responses stream request failed")
 			ch <- streamEvent{Err: markTransportError(err)}
 			return
 		}
@@ -384,7 +384,7 @@ func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
 
 		var event responses.ResponseStreamEventUnion
 		if err := json.Unmarshal(data, &event); err != nil {
-			log.Debug().Err(err).Msg("pw code: unparseable responses SSE event")
+			log.Debug().Err(err).Msg("piko: unparseable responses SSE event")
 			continue
 		}
 

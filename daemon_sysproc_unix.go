@@ -21,7 +21,7 @@ func daemonSysProcAttr() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{Setsid: true}
 }
 
-// daemonEnv adds the login shell's PATH entries, which a daemon `pw code attach` starts over SSH lacks.
+// daemonEnv adds the login shell's PATH entries, which a daemon `pw piko attach` starts over SSH lacks.
 func daemonEnv(ctx context.Context) []string {
 	environ := os.Environ()
 	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)

@@ -29,7 +29,7 @@ Do not use it to create or switch branches, or for an ordinary bug fix or featur
 - With name, or neither parameter: creates a worktree at .agents/worktrees/<name> in the repository's main checkout, on a new branch named worktree-<name>, and moves the session into it. It starts from the repository's default branch (origin/<default-branch>, fetched when it is a day old) unless the worktree.baseRef setting is "head", which starts it from the current HEAD. A worktree of that name that already exists is reopened. A configured WorktreeCreate hook makes the worktree instead of git. Not allowed while the session already works in a worktree.
 - With path: moves the session into a worktree that already exists, such as one you just made with git worktree add. It must appear in git worktree list for the repository the session started in. Entering one outside .agents/worktrees asks the user first. From a worktree, the session can only switch into another one under .agents/worktrees; the one it leaves is no longer writable.
 
-While the session works in a worktree, edits to the checkout it left are refused, as are commands that run in it, point git at it, or whose git use pw code can't verify from the command's text. Leave with ExitWorktree.`
+While the session works in a worktree, edits to the checkout it left are refused, as are commands that run in it, point git at it, or whose git use piko can't verify from the command's text. Leave with ExitWorktree.`
 }
 
 func (t *EnterWorktreeTool) Parameters() map[string]any {
@@ -80,7 +80,7 @@ func (t *ExitWorktreeTool) Description() string {
 Use it only when the user asks to exit or leave the worktree, or to go back; do not call it on your own.
 
 - action "keep": leaves the worktree and its branch on disk, for work the user wants to come back to or keep.
-- action "remove": deletes the worktree and its branch, for work that is done or abandoned. Only a worktree EnterWorktree created or reopened by name in this session can be removed; use "keep" for one entered by path. When the worktree has uncommitted files or commits since it was created, the tool refuses and lists them: confirm with the user before calling again with discard_changes: true. A worktree a WorktreeCreate hook made always needs discard_changes: true, since pw code can't check it for work.`
+- action "remove": deletes the worktree and its branch, for work that is done or abandoned. Only a worktree EnterWorktree created or reopened by name in this session can be removed; use "keep" for one entered by path. When the worktree has uncommitted files or commits since it was created, the tool refuses and lists them: confirm with the user before calling again with discard_changes: true. A worktree a WorktreeCreate hook made always needs discard_changes: true, since piko can't check it for work.`
 }
 
 func (t *ExitWorktreeTool) Parameters() map[string]any {

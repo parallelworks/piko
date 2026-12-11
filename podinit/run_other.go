@@ -4,7 +4,7 @@ package podinit
 
 import "fmt"
 
-// Run is the container's init on Unix; nowhere else does pw code run in a container.
+// Run is the container's init on Unix; nowhere else does piko run in a container.
 func Run(argv []string, opts Options) int {
 	fmt.Fprintln(opts.stderr(), "pw code pod run only runs on Linux")
 	return 1

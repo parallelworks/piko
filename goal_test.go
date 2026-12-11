@@ -305,7 +305,7 @@ func TestGoalEvaluatorPromptCarriesConditionAndTranscript(t *testing.T) {
 	}
 }
 
-// oneShotGoal runs `pw code -p "/goal <condition>"` end to end against a
+// oneShotGoal runs `pw piko -p "/goal <condition>"` end to end against a
 // daemon-hosted session, the way automation invokes the loop.
 func oneShotGoal(t *testing.T, rig *clientTestRig, condition string) {
 	t.Helper()
@@ -1220,7 +1220,7 @@ func TestQuittingKeepsAFinishedGoalRun(t *testing.T) {
 }
 
 // The /resume picker after a goal run: set a goal in one session, let it finish,
-// quit, and open pw code again — which creates a fresh live session of its own.
+// quit, and open piko again — which creates a fresh live session of its own.
 // The finished run has to be in the list, and has to be identifiable.
 func TestGoalSessionIsPickableAfterRelaunch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -1237,7 +1237,7 @@ func TestGoalSessionIsPickableAfterRelaunch(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Step 4: reopening pw code creates a session before anything is typed in it.
+		// Step 4: reopening piko creates a session before anything is typed in it.
 		freshId := rig.newSession(t)
 
 		// Step 5: what /resume actually offers, from the fresh window.

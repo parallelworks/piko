@@ -1,4 +1,4 @@
-// Package serverapi defines the wire types of the pw code app-server protocol.
+// Package serverapi defines the wire types of the piko app-server protocol.
 // It is a leaf package so server, TUI client, and future consumers share one
 // vocabulary without importing the agent implementation.
 package serverapi
@@ -426,7 +426,7 @@ type SessionDetail struct {
 	Approvals []ApprovalRequest `json:"approvals,omitempty"`
 	// WorkspaceUntrusted reports that the workspace carries settings or
 	// definitions the owner has not trusted, so they were left unloaded (the
-	// daemon has no stdin to prompt on). Trust from a local `pw code` run in
+	// daemon has no stdin to prompt on). Trust from a local `pw piko` run in
 	// that workspace, then resume.
 	WorkspaceUntrusted bool `json:"workspaceUntrusted,omitempty"`
 	// LastSeq is the event feed's high-water mark at this read (hosted sessions
@@ -1230,7 +1230,7 @@ type RemotePolicy struct {
 	NewSessions       bool   `json:"newSessions"`
 	Start             bool   `json:"start"`
 	MaxPermissionMode string `json:"maxPermissionMode"`
-	// Managed reports that the machine's administrator sets the policy, so it can't be changed through pw code.
+	// Managed reports that the machine's administrator sets the policy, so it can't be changed through piko.
 	Managed bool `json:"managed,omitempty"`
 }
 

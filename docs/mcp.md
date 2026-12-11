@@ -1,12 +1,12 @@
-# MCP support in `pw code`
+# MCP support in piko
 
-`pw code` can act as an [MCP](https://modelcontextprotocol.io) client: it connects to external
+piko can act as an [MCP](https://modelcontextprotocol.io) client: it connects to external
 MCP servers at startup, discovers their tools, and offers them to the agent alongside the built-in
 tools. It works with any MCP server — the Python and Go examples below are just starting points.
 
 ## Configuring servers
 
-`pw code` reads MCP servers from an `mcpServers` map — the same shape as Claude Desktop /
+piko reads MCP servers from an `mcpServers` map — the same shape as Claude Desktop /
 Claude Code, so existing server configs paste in unchanged.
 
 ### Which file wins
@@ -26,7 +26,7 @@ together in the higher-priority file. A file with no `mcpServers` key (or an emp
 so the next file down applies.
 
 Project files resolve under `<workspace>/.agents/`. `.mcp.json` carries only the `mcpServers`
-map; the `settings.json` files may also hold other `pw code` settings. All use the same
+map; the `settings.json` files may also hold other piko settings. All use the same
 top-level shape:
 
 ```json
@@ -55,7 +55,7 @@ environment variables (`${VAR}` is expanded from the current environment):
 ```
 
 The server must keep stdout clean for the protocol — **log to stderr only**. Its stderr is not shown
-in `pw code`; to debug a server, run it standalone.
+in piko; to debug a server, run it standalone.
 
 ### Remote HTTP servers
 
@@ -75,7 +75,7 @@ confirmation** before each call (like shell commands). To pre-approve one and sk
 it with `--allowedTools`:
 
 ```
-pw code --allowedTools mcp__example__sample_tool -m <model>
+pw piko --allowedTools mcp__example__sample_tool -m <model>
 ```
 
 An allow rule pre-approves a matching MCP tool in every mode except `plan`, including
@@ -112,7 +112,7 @@ or `✗ MCP <server> failed: …`), and its tools become callable — and its pr
 command palette — at that point. A server that fails its
 first attempt is **retried with backoff** in the background (so a server that's slow to start, e.g.
 an `npx`/`uvx` server downloading packages on first run, still comes online without restarting
-`pw code`). The first prompt briefly waits for fast servers to register, so their tools are usually
+piko). The first prompt briefly waits for fast servers to register, so their tools are usually
 available immediately; very slow servers light up once they connect.
 
 Run **`/mcp`** in the interactive TUI at any time to see each configured server's status (connected,
@@ -134,8 +134,8 @@ a duration string with a unit suffix such as `"60s"` or `"2m"`.
 ```
 
 ```
-MCP_TIMEOUT=60000 pw code -m <model>   # milliseconds
-MCP_TIMEOUT=60s pw code -m <model>     # or a unit suffix
+MCP_TIMEOUT=60000 pw piko -m <model>   # milliseconds
+MCP_TIMEOUT=60s pw piko -m <model>     # or a unit suffix
 ```
 
 ---
@@ -145,7 +145,7 @@ MCP_TIMEOUT=60s pw code -m <model>     # or a unit suffix
 Uses the official [`mcp`](https://pypi.org/project/mcp/) package. Save as `server.py`:
 
 ```python
-"""Example MCP server for `pw code`.
+"""Example MCP server for piko.
 
 Exposes one tool, `sample_tool`, and one prompt, `pr_review` — enough to prove
 the client/server round-trip end to end. Logs go to stderr; stdout is reserved
@@ -174,7 +174,7 @@ if __name__ == "__main__":
 ```
 
 The function's parameters become the prompt's arguments (required unless they have a default), the
-docstring becomes its description, and the returned string is the rendered prompt. In `pw code`
+docstring becomes its description, and the returned string is the rendered prompt. In piko
 this appears as `/mcp__example__pr_review <pr> [focus]`:
 
 ```
@@ -218,7 +218,7 @@ require github.com/modelcontextprotocol/go-sdk v1.6.1
 `main.go`:
 
 ```go
-// Example MCP server for `pw code`, written in Go with the official SDK.
+// Example MCP server for piko, written in Go with the official SDK.
 package main
 
 import (
@@ -281,7 +281,7 @@ func main() {
 }
 ```
 
-In `pw code` the prompt appears as `/mcp__example__pr_review <pr> [focus]`. A handler can also do
+In piko the prompt appears as `/mcp__example__pr_review <pr> [focus]`. A handler can also do
 real work before rendering — see `cmd/dev/mcp/server.go`, where `diagnose_service` embeds a
 service's recent logs into the returned prompt.
 
@@ -309,7 +309,7 @@ go mod tidy && go build -o mcp-go-example .
 With either example configured under the `example` key, run:
 
 ```
-pw code -m <model> --prompt "use the sample tool to greet Ada"
+pw piko -m <model> --prompt "use the sample tool to greet Ada"
 ```
 
 The agent calls `mcp__example__sample_tool`, you confirm, and it returns the greeting. Add

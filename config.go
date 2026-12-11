@@ -43,7 +43,7 @@ type layerSettings struct {
 
 const defaultUserSettingsLabel = "~/.config/pw/code.json"
 
-// Names the file pw code reads the user's allow rules from: code.json, or the older file standing in until a save migrates it.
+// Names the file piko reads the user's allow rules from: code.json, or the older file standing in until a save migrates it.
 func userRulesLabel() string {
 	if source, _ := settings.ReadSource(); source.File != "" {
 		return source.AllowRulesFile()
@@ -283,7 +283,7 @@ func settingsParseWarnings(workspace string) []hooks.Warning {
 					return slices.Contains(effective, r)
 				}); len(missing) > 0 {
 					warns = append(warns, hooks.Warning{Source: layer.source,
-						Message: fmt.Sprintf("the %s rules %v here are not read; pw code reads %s rules from %s", kind, missing, kind, userRulesLabel())})
+						Message: fmt.Sprintf("the %s rules %v here are not read; piko reads %s rules from %s", kind, missing, kind, userRulesLabel())})
 				}
 			}
 		case s != nil && len(s.LegacyAllowedTools) > 0:
@@ -307,7 +307,7 @@ func privateNetworkWarnings(layer settingsLayer, entries []string) []hooks.Warni
 	}
 	if !layer.userLevel || layer.hooksOnly {
 		return []hooks.Warning{{Source: layer.source,
-			Message: "webFetchAllowedPrivateNetworks is ignored here; pw code reads it only from " + userSettingsLabel()}}
+			Message: "webFetchAllowedPrivateNetworks is ignored here; piko reads it only from " + userSettingsLabel()}}
 	}
 	var warns []hooks.Warning
 	for _, entry := range entries {
@@ -319,7 +319,7 @@ func privateNetworkWarnings(layer settingsLayer, entries []string) []hooks.Warni
 	return warns
 }
 
-// ruleWarnings names the rules a file lists that pw code skips, and the ask and deny rules that can match nothing.
+// ruleWarnings names the rules a file lists that piko skips, and the ask and deny rules that can match nothing.
 func ruleWarnings(source string, s *settings.CodeSettings) []hooks.Warning {
 	var warns []hooks.Warning
 	for _, kind := range ruleKinds {
@@ -412,7 +412,7 @@ func mcpServersAt(dir, launch string) (map[string]settings.MCPServerConfig, map[
 	return loadSettings(user, dir, trusted).MCPServers, mcpConfigPaths(dir, trusted), true
 }
 
-// mcpServerFile names the file server name comes from as pw code mcp list names it, since older files stand in until code.json exists.
+// mcpServerFile names the file server name comes from as pw piko mcp list names it, since older files stand in until code.json exists.
 func (l settingsLayer) mcpServerFile(name string) string {
 	if l.code.File != "" {
 		return l.code.Of("mcpServers", name)
@@ -627,7 +627,7 @@ func loadMCPServersOnly(workspace, path string) layerSettings {
 	return layerSettings{settings: &settings.CodeSettings{MCPServers: decoded.Settings.MCPServers}, skipped: decoded.Skipped}
 }
 
-// The MCP servers decode apart from the rest, as pw code mcp reads them, so neither hides the other.
+// The MCP servers decode apart from the rest, as pw piko mcp reads them, so neither hides the other.
 func parseCodeSettings(data []byte) layerSettings {
 	decoded, err := settings.DecodeSettings(data)
 	switch {

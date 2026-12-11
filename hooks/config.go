@@ -101,7 +101,7 @@ func unsupportedFieldWarnings(source, evName string, i int, raw json.RawMessage)
 	for j, h := range g.Hooks {
 		for _, f := range unsupportedHookFields {
 			if _, ok := h[f]; ok {
-				warns = append(warns, Warning{source, fmt.Sprintf("%s[%d].hooks[%d]: %q is not supported by pw code; ignored", evName, i, j, f)})
+				warns = append(warns, Warning{source, fmt.Sprintf("%s[%d].hooks[%d]: %q is not supported by piko; ignored", evName, i, j, f)})
 			}
 		}
 	}

@@ -247,7 +247,7 @@ func SlashCommands() map[string]SlashCommand {
 		},
 		"settings": {
 			Name:        "settings",
-			Description: "Change pw code settings",
+			Description: "Change piko settings",
 			Usage:       "/settings",
 			Handler:     handleSettings,
 		},
@@ -259,7 +259,7 @@ func SlashCommands() map[string]SlashCommand {
 		},
 		"auth": {
 			Name:        "auth",
-			Description: "Sign in again from the terminal running pw code",
+			Description: "Sign in again from the terminal running piko",
 			Usage:       "/auth",
 			Handler:     handleAuth,
 		},
@@ -576,8 +576,8 @@ func handleRemote(_ context.Context, agent *Agent, args string) (string, error) 
 }
 
 const (
-	msgAuthInTerminal        = "/auth signs in from the terminal running pw code; run /auth there, or pw auth on that machine"
-	msgRemoteSetupInTerminal = "/rc setup asks its questions in pw code in a terminal on the machine; run it there"
+	msgAuthInTerminal        = "/auth signs in from the terminal running piko; run /auth there, or pw auth on that machine"
+	msgRemoteSetupInTerminal = "/rc setup asks its questions in piko in a terminal on the machine; run it there"
 )
 
 // handleAuth answers clients that reach /auth through the daemon; the terminal client signs in itself and never dispatches it.
@@ -629,7 +629,7 @@ func handleHelp(_ context.Context, _ *Agent, _ string) (string, error) {
 
 // handleUpgradeOutsideTheDaemon answers /upgrade where no daemon hosts the session; the daemon runs it itself (liveSession.runCommand).
 func handleUpgradeOutsideTheDaemon(context.Context, *Agent, string) (string, error) {
-	return "", problems.CommandUnavailable.Newf("/upgrade runs in pw code's background service; run `%s upgrade` instead", auth.ProgramName())
+	return "", problems.CommandUnavailable.Newf("/upgrade runs in piko's background service; run `%s upgrade` instead", auth.ProgramName())
 }
 
 func handleStatus(ctx context.Context, agent *Agent, _ string) (string, error) {
@@ -1662,5 +1662,5 @@ func diffFileCounts(f serverapi.DiffFile) string {
 }
 
 func handleVersion(_ context.Context, _ *Agent, _ string) (string, error) {
-	return fmt.Sprintf("%s code %s", auth.ProgramName(), build.ReleaseVersion), nil
+	return fmt.Sprintf("%s piko %s", auth.ProgramName(), build.ReleaseVersion), nil
 }

@@ -897,7 +897,7 @@ func TestClientRunnerResumeSwitchesSessions(t *testing.T) {
 
 var noDaemonSocket = &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", syscall.ENOENT)}
 
-// stoppableDaemon is a window's daemon that a test stops, and that the window starts again on the same store, as pw code's own does.
+// stoppableDaemon is a window's daemon that a test stops, and that the window starts again on the same store, as piko's own does.
 type stoppableDaemon struct {
 	rig    *clientTestRig
 	dialer atomic.Pointer[DaemonDialer]
@@ -955,7 +955,7 @@ func (d *stoppableDaemon) runner(t *testing.T, id string) *ClientRunner {
 	return runner
 }
 
-// stop shuts the daemon down as `pw code daemon stop` does, closing every connection a window holds to it.
+// stop shuts the daemon down as `pw piko daemon stop` does, closing every connection a window holds to it.
 func (d *stoppableDaemon) stop() {
 	d.dialer.Store(nil)
 	d.rig.server.shutdownAll("other")
@@ -1335,7 +1335,7 @@ func TestClientRunnerStateChangeTriggersRefresh(t *testing.T) {
 		"the watcher's cached mode must follow the other client's change")
 }
 
-// Every launch of pw code creates a session before anything is typed in it, and
+// Every launch of piko creates a session before anything is typed in it, and
 // the daemon outlives the terminal, so the abandoned ones pile up. The store
 // hides them; the daemon listing used to hand them all back, which is what put
 // an "(empty session)" row above the session the user came back for.
@@ -1939,8 +1939,8 @@ func TestDaemonShutdownRecordsThatItStoppedTheTurn(t *testing.T) {
 
 			lines := sessionLines(t, id)
 			want := []string{
-				"tool: Tool execution was interrupted because the pw code daemon stopped.",
-				"assistant: [Request interrupted because the pw code daemon stopped.]",
+				"tool: Tool execution was interrupted because the piko daemon stopped.",
+				"assistant: [Request interrupted because the piko daemon stopped.]",
 			}
 			if len(lines) < len(want) || !slices.Equal(lines[len(lines)-len(want):], want) {
 				t.Errorf("the transcript ends %q, want %q", lines, want)
@@ -2265,12 +2265,12 @@ func webSessionIds(t *testing.T, rig *clientTestRig) []string {
 	return ids
 }
 
-// `pw agents` and `pw code -r` open on a picker, in no session: one created at
+// `pw agents` and `pw piko -r` open on a picker, in no session: one created at
 // launch showed on the web as untitled for as long as the picker stayed up.
 func TestPickerLaunchStartsItsSessionOnceTheWindowLeavesThePicker(t *testing.T) {
 	for name, spec := range map[string]sessionSpec{
 		"pw agents":  {resumePicker: true, agentCenter: true},
-		"pw code -r": {resumePicker: true, create: serverapi.CreateSessionRequest{Effort: "max"}},
+		"pw piko -r": {resumePicker: true, create: serverapi.CreateSessionRequest{Effort: "max"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rig := newClientTestRig(t)
@@ -2310,7 +2310,7 @@ func TestPickerLaunchStartsItsSessionOnceTheWindowLeavesThePicker(t *testing.T) 
 	}
 }
 
-// `pw code attach <resource>` names no workspace to create a session in, so creating one at launch refused the launch.
+// `pw piko attach <resource>` names no workspace to create a session in, so creating one at launch refused the launch.
 func TestAttachPickerLaunchOpensInNoSession(t *testing.T) {
 	rig := newClientTestRig(t)
 	noSaveErr(t, settings.SaveCodeModel("o:p/m"))

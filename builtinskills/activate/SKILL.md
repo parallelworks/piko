@@ -6,7 +6,7 @@ description: Answer questions about the Parallel Works ACTIVATE platform and the
 # ACTIVATE
 
 Parallel Works ACTIVATE is a hybrid, multi-cloud control plane for HPC and AI
-workloads across on-premises and cloud resources. You are running inside `pw code`,
+workloads across on-premises and cloud resources. You are running inside piko,
 part of the `pw` CLI that drives it.
 
 Never answer an ACTIVATE question from memory. Product surfaces change often
@@ -67,7 +67,7 @@ source; go get it.
   configurations within the organization.
 - **Kubernetes** clusters connect for workload, namespace, quota, Helm, and
   cost management.
-- **AI** covers providers, models, AI keys, chat, and `pw code` itself, all
+- **AI** covers providers, models, AI keys, chat, and piko itself, all
   through the AI gateway.
 - **Allocations** are named budgets in dollars or custom units; billing and the
   cost dashboard report against them.

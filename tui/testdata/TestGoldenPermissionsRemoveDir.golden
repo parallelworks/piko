@@ -1,4 +1,4 @@
-pw code                                                                         
+piko                                                                            
                                                                                 
 > add error handling to the config loader                                       
                                                                                 
@@ -14,7 +14,7 @@ pw code
   │   From /ws/core/.agents/settings.json                                    │
   │   From /ws/core/.agents/settings.local.json                              │
   │                                                                          │
-  │ pw code will no longer have access to files in this directory.           │
+  │ piko will no longer have access to files in this directory.              │
   │                                                                          │
   │   1. Yes                                                                 │
   │ ❯ 2. No                                                                  │

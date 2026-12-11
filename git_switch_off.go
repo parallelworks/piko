@@ -17,10 +17,10 @@ import (
 	"github.com/parallelworks/core/internal/paths"
 )
 
-// gitSwitchOffDir is where pw code keeps the config files the agent's shell has git include, under its state directory.
+// gitSwitchOffDir is where piko keeps the config files the agent's shell has git include, under its state directory.
 const gitSwitchOffDir = "code-git"
 
-// gitSwitchOffEntries are the git config entries, as key and value, that have git include the switch-off for every repository under workspace other than its own; nil when pw code couldn't write it.
+// gitSwitchOffEntries are the git config entries, as key and value, that have git include the switch-off for every repository under workspace other than its own; nil when piko couldn't write it.
 func gitSwitchOffEntries(ctx context.Context, workspace string) [][2]string {
 	file, err := writeGitSwitchOff(ctx)
 	if err != nil {
@@ -107,7 +107,7 @@ func escapeWildmatch(s string) string {
 }
 
 // gitSwitchOffDroppedReason confirms a command that changes or clears the git config the agent's shell hands git, which carries the switch-off: git that it or a script runs would then run what a nested repository names.
-const gitSwitchOffDroppedReason = "changes the git config pw code hands the command's git, which keeps nested repositories' programs switched off"
+const gitSwitchOffDroppedReason = "changes the git config piko hands the command's git, which keeps nested repositories' programs switched off"
 
 var (
 	// gitConfigEnvName is a variable that carries git config to every git the command runs; one set later overrides the switch-off.
@@ -137,7 +137,7 @@ func dropsGitSwitchOff(command string) string {
 	return ""
 }
 
-// gitSwitchOffSettings switch off what git runs on its own in a repository whose config or hooks pw code never saw written: its fsmonitor, its hooks, in the hooks folder or set in config, and signature checks.
+// gitSwitchOffSettings switch off what git runs on its own in a repository whose config or hooks piko never saw written: its fsmonitor, its hooks, in the hooks folder or set in config, and signature checks.
 func gitSwitchOffSettings() string {
 	var b strings.Builder
 	writeGitSetting(&b, "core", "", "fsmonitor", "")

@@ -21,7 +21,7 @@ $XDG_CONFIG_HOME/pw/inference-servers.json when set. ACTIVATE does not store or
 synchronize these configurations. The inference server itself may run locally
 or remotely.
 
-Run these commands on the machine hosting the pw code session. When attaching
+Run these commands on the machine hosting the piko session. When attaching
 remotely, the session uses that host's saved configurations and credential
 sources. Tokens entered with --api-key are saved in that machine's OS credential
 store; profiles contain only credential references.
@@ -33,7 +33,7 @@ Select a model with inference-server/<name>/<model-id>.`,
 	var apiKey bool
 	add := &cobra.Command{
 		Use: "add [flags] <name>", Short: "Save an inference server configuration locally for this user", Args: cobra.ExactArgs(1),
-		Example: "  pw code inference-servers add --url http://localhost:8000/v1 lab\n  pw code inference-servers add --url https://inference.example/v1 --api-key cluster\n  pw code inference-servers add --url https://inference.example/v1 --api-key-env LAB_API_KEY --model coder fixed",
+		Example: "  pw piko inference-servers add --url http://localhost:8000/v1 lab\n  pw piko inference-servers add --url https://inference.example/v1 --api-key cluster\n  pw piko inference-servers add --url https://inference.example/v1 --api-key-env LAB_API_KEY --model coder fixed",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			endpoint.Models = make([]Model, len(models))
 			for i, id := range models {
@@ -62,7 +62,7 @@ Select a model with inference-server/<name>/<model-id>.`,
 			if apiKey {
 				fmt.Fprintln(cmd.OutOrStdout(), "The token is saved in this machine's OS credential store.")
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Browse models with pw code or pw code inference-servers list.")
+			fmt.Fprintln(cmd.OutOrStdout(), "Browse models with pw piko or pw piko inference-servers list.")
 			return nil
 		},
 	}

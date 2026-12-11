@@ -231,17 +231,17 @@ func TestEveryOrganizationSettingAppliesToPwCode(t *testing.T) {
 		t.Run(key, func(t *testing.T) {
 			setTestHome(t)
 			if slices.Contains(orgExcludedKeys, key) {
-				t.Fatalf("organizations set %q, which pw code never takes from them", key)
+				t.Fatalf("organizations set %q, which piko never takes from them", key)
 			}
 			raw, err := json.Marshal(map[string]any{key: sampleValue(f.Type).Interface()})
 			require.NoError(t, err)
 			strict := json.NewDecoder(bytes.NewReader(raw))
 			strict.DisallowUnknownFields()
-			require.NoError(t, strict.Decode(&settings.CodeSettings{}), "organizations set %q in a shape pw code's settings can't hold", key)
+			require.NoError(t, strict.Decode(&settings.CodeSettings{}), "organizations set %q in a shape piko's settings can't hold", key)
 
 			setOrgSettings(t, string(raw))
 			i := slices.Index(codeSettingsKeys(), key)
-			assert.False(t, reflect.ValueOf(userLevelSettings()).Field(i).IsZero(), "organizations set %q, but pw code's settings don't take it", key)
+			assert.False(t, reflect.ValueOf(userLevelSettings()).Field(i).IsZero(), "organizations set %q, but piko's settings don't take it", key)
 		})
 	}
 }

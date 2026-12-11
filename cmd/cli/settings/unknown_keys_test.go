@@ -11,7 +11,7 @@ import (
 )
 
 // codeWithUnknownKeys holds, beside settings this binary knows, keys a binary built with another backend writes: one
-// at the top and one under each object pw code edits.
+// at the top and one under each object piko edits.
 const codeWithUnknownKeys = `{
   "otherBackend": {"account": "work", "models": ["a", "b"]},
   "model": "o:p/m",

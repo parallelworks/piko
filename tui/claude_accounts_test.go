@@ -99,7 +99,7 @@ func landAccountCommands(t *testing.T, m FSModel, cmd tea.Cmd) FSModel {
 func accountModel(t *testing.T, width int) (FSModel, *accountTestAgent) {
 	t.Helper()
 	agent := accountFixture()
-	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: "pw code"}), width, 24)
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: "piko"}), width, 24)
 	m.claudeUsageCache().now = claudeUsageTestNow
 	m.composer.textarea.SetValue("/claude-code")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -366,7 +366,7 @@ func (s *movingAccountAgent) MoveClaudeAccountSessions(_ context.Context, from, 
 
 func TestClaudeCodeUseAllMovesTheOtherSessionsOnTheAccount(t *testing.T) {
 	agent := &movingAccountAgent{accountTestAgent: accountFixture(), moved: []string{"a", "b"}}
-	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: "pw code"}), 80, 24)
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: "piko"}), 80, 24)
 	use := func(text string) string {
 		t.Helper()
 		m.composer.textarea.SetValue(text)
@@ -385,8 +385,8 @@ func TestClaudeCodeUseAllMovesTheOtherSessionsOnTheAccount(t *testing.T) {
 		t.Fatalf("selections = %v, moves = %v; want this session switched, then the rest moved off default", agent.selections, agent.moves)
 	}
 
-	agent.moved, agent.moveErr = nil, errors.New("restart the pw code daemon to move sessions between Claude accounts")
-	if view := use("/claude-code use default --all"); !strings.Contains(view, "Other sessions stay on work: restart the pw code daemon") {
+	agent.moved, agent.moveErr = nil, errors.New("restart the piko daemon to move sessions between Claude accounts")
+	if view := use("/claude-code use default --all"); !strings.Contains(view, "Other sessions stay on work: restart the piko daemon") {
 		t.Fatalf("a refused move went unreported:\n%s", view)
 	}
 	if agent.account != "default" {
@@ -405,7 +405,7 @@ func TestClaudeCodeUseAllMovesTheOtherSessionsOnTheAccount(t *testing.T) {
 
 func TestClaudeCodeUseSwitchesWithoutOpeningThePanel(t *testing.T) {
 	agent := accountFixture()
-	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: "pw code"}), 80, 24)
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: "piko"}), 80, 24)
 	m.composer.textarea.SetValue("/claude-code use work")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if next.(FSModel).host.owner() != nil {

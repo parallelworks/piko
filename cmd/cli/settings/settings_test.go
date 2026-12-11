@@ -118,7 +118,7 @@ func writeText(t *testing.T, path, contents string) {
 
 func TestMigratesLegacyCodeKey(t *testing.T) {
 	home := xdgHome(t)
-	// Merged pw code stored its config under the `code` key in the shared pw file.
+	// Merged piko stored its config under the `code` key in the shared pw file.
 	pwFile := filepath.Join(home, ".config", "pw", "settings.json")
 	writeJSON(t, pwFile, map[string]any{
 		"code":  map[string]any{"model": "claude-opus-4-8", "permissionMode": "accept-edits"},
@@ -139,7 +139,7 @@ func TestMigratesLegacyCodeKey(t *testing.T) {
 		t.Fatalf("settings after the first save = %+v, want the legacy ones and the save", got)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".config", "pw", "code.json")); err != nil {
-		t.Fatalf("pw code settings not created on migration: %v", err)
+		t.Fatalf("piko settings not created on migration: %v", err)
 	}
 
 	// Older pw versions sharing the home still read and write the code key.
@@ -498,7 +498,7 @@ func TestLoadNeither(t *testing.T) {
 	}
 }
 
-// pw code settings live under pw's own namespace: they hold Parallel Works
+// piko settings live under pw's own namespace: they hold Parallel Works
 // preferences (allocation, pw-addressed model), not anything cross-tool.
 func TestFilePathIsPWNamespaced(t *testing.T) {
 	home := xdgHome(t)

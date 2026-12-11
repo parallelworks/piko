@@ -16,9 +16,9 @@
   Task is still running
   Choose what happens to the current task.
 
-  ❯ 1. Cancel task        Stop the current task and stay in pw code
-    2. Run in background  Exit pw code and leave the task running
-    3. Exit               Stop the current task and exit pw code
+  ❯ 1. Cancel task        Stop the current task and stay in piko
+    2. Run in background  Exit piko and leave the task running
+    3. Exit               Stop the current task and exit piko
 
   ↑/↓ choose · enter select · esc back
   me:test/model

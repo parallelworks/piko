@@ -76,7 +76,7 @@ func (iso *worktreeIsolation) refuseWrite(path string) string {
 }
 
 // refuseShell says why a command can't run: it runs in, moves to or points git at a checkout the session left, or
-// pw code can't tell from its text where it moves or what it runs. Which files a command writes is left to the
+// piko can't tell from its text where it moves or what it runs. Which files a command writes is left to the
 // permission mode.
 func (iso *worktreeIsolation) refuseShell(command string, env map[string]string, workdir string) string {
 	if iso == nil {
@@ -87,7 +87,7 @@ func (iso *worktreeIsolation) refuseShell(command string, env map[string]string,
 	}
 	read := shellPaths(command, workdir, env)
 	if read.opaque != "" {
-		return fmt.Sprintf("pw code can't verify that this command keeps git inside the worktree at %s: %s. Split it into plain, separate commands whose names and git options are spelled out, run from the worktree.", iso.root, read.opaque)
+		return fmt.Sprintf("piko can't verify that this command keeps git inside the worktree at %s: %s. Split it into plain, separate commands whose names and git options are spelled out, run from the worktree.", iso.root, read.opaque)
 	}
 	for _, dir := range read.dirs[1:] {
 		if iso.blocks(dir) {
@@ -100,7 +100,7 @@ func (iso *worktreeIsolation) refuseShell(command string, env map[string]string,
 		}
 	}
 	if read.unknownDir {
-		return fmt.Sprintf("the command changes to a directory pw code can't read before it runs, which could be the main checkout this session left for the worktree at %s. Set workdir instead.", iso.root)
+		return fmt.Sprintf("the command changes to a directory piko can't read before it runs, which could be the main checkout this session left for the worktree at %s. Set workdir instead.", iso.root)
 	}
 	return ""
 }
@@ -556,7 +556,7 @@ func hookWorktreePath(ranIn, path, repoRoot string) (string, error) {
 		return "", fmt.Errorf("the WorktreeCreate hook named %s, which runs through the symlink %s inside the repository; return a path that doesn't", path, link)
 	}
 	if !isDirectory(dir) {
-		return "", fmt.Errorf("the WorktreeCreate hook named %s, which is not a directory pw code can enter", dir)
+		return "", fmt.Errorf("the WorktreeCreate hook named %s, which is not a directory piko can enter", dir)
 	}
 	return canonicalizePath(dir), nil
 }
@@ -671,7 +671,7 @@ func (a *Agent) exitWorktreeLocked(ctx context.Context, action string, discard b
 	}
 	if !discard {
 		if wt.Hook {
-			return worktreeExit{"Error: the WorktreeCreate hook made this worktree, so pw code can't check it for work that removing it would delete. Confirm with the user, then call again with discard_changes: true, or use action \"keep\".", serverapi.WorktreeRefused}, nil
+			return worktreeExit{"Error: the WorktreeCreate hook made this worktree, so piko can't check it for work that removing it would delete. Confirm with the user, then call again with discard_changes: true, or use action \"keep\".", serverapi.WorktreeRefused}, nil
 		}
 		if changes := worktreeChanges(ctx, wt.SessionWorktree, unaccepted); changes != "" {
 			return worktreeExit{"Error: the worktree holds work that removing it would delete:\n" + changes + "\nConfirm with the user, then call again with discard_changes: true, or use action \"keep\".", serverapi.WorktreeRefused}, nil

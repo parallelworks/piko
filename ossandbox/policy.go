@@ -26,7 +26,7 @@ const (
 // ErrUnavailable denotes known host unavailability, never an unexpected probe or launch error.
 var ErrUnavailable = errors.New("OS sandbox unavailable")
 
-var ErrUnsupported = fmt.Errorf("%w: pw code has no OS sandbox on this platform", ErrUnavailable)
+var ErrUnsupported = fmt.Errorf("%w: piko has no OS sandbox on this platform", ErrUnavailable)
 
 // Wrap selects a backend for callers that have not selected one during authorization.
 func Wrap(ctx context.Context, p Policy, shell, command, dir string) (Command, error) {

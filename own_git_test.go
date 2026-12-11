@@ -51,7 +51,7 @@ func ran(marks string) []string {
 	return out
 }
 
-// The git pw code runs for itself, as it builds the system prompt, lists a session's changes or checks a worktree, runs nothing a repository's config names.
+// The git piko runs for itself, as it builds the system prompt, lists a session's changes or checks a worktree, runs nothing a repository's config names.
 func TestOwnGitRunsNothingARepositorysConfigNames(t *testing.T) {
 	repo, marks := plantedRepo(t)
 	// A hook set in config, which core.hooksPath doesn't reach, runs as git status writes an index it refreshed.
@@ -73,7 +73,7 @@ func TestOwnGitRunsNothingARepositorysConfigNames(t *testing.T) {
 		t.Error("gitHead read no HEAD")
 	}
 	if got := ran(marks); len(got) > 0 {
-		t.Fatalf("pw code's own git ran %v", got)
+		t.Fatalf("piko's own git ran %v", got)
 	}
 
 	// The same git without the options runs them, so the repository does plant them; git before config-based hooks runs no hook.
@@ -99,7 +99,7 @@ func TestOwnGitRefusesABareShapedWorkspace(t *testing.T) {
 		t.Errorf("git context in a bare-shaped folder = %q, want none", got)
 	}
 	if got := ran(marks); len(got) > 0 {
-		t.Fatalf("pw code's own git ran %v", got)
+		t.Fatalf("piko's own git ran %v", got)
 	}
 }
 

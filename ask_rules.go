@@ -8,8 +8,8 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 )
 
-// uncheckedAskPathsReason confirms a command whose paths pw code can't all read while an ask rule on paths could cover one.
-const uncheckedAskPathsReason = "names paths pw code can't check against the ask rules"
+// uncheckedAskPathsReason confirms a command whose paths piko can't all read while an ask rule on paths could cover one.
+const uncheckedAskPathsReason = "names paths piko can't check against the ask rules"
 
 func newPathAsks(engine *permissions.Engine, workspace string) pathRules {
 	if engine == nil {

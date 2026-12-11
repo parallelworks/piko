@@ -19,11 +19,11 @@ type runningTaskSurface struct{ choiceSurface }
 
 // newRunningTaskSurface offers to leave the task running only when leaving loses nothing this process holds.
 func newRunningTaskSurface(canLeave bool) *runningTaskSurface {
-	options := []choiceOption{{"Cancel task", "Stop the current task and stay in pw code", runningTaskMsg{cancelTask}}}
+	options := []choiceOption{{"Cancel task", "Stop the current task and stay in piko", runningTaskMsg{cancelTask}}}
 	if canLeave {
-		options = append(options, choiceOption{"Run in background", "Exit pw code and leave the task running", runningTaskMsg{runInBackground}})
+		options = append(options, choiceOption{"Run in background", "Exit piko and leave the task running", runningTaskMsg{runInBackground}})
 	}
-	options = append(options, choiceOption{"Exit", "Stop the current task and exit pw code", runningTaskMsg{stopAndExit}})
+	options = append(options, choiceOption{"Exit", "Stop the current task and exit piko", runningTaskMsg{stopAndExit}})
 	return &runningTaskSurface{title: "Task is still running", prompt: "Choose what happens to the current task.", options: options}
 }
 

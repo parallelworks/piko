@@ -440,7 +440,7 @@ func updateRawSettings(ctx context.Context, path string, read func(string) ([]by
 }
 
 // privateSettingsFile reports whether path is a settings file that can hold
-// literal MCP credentials and is not meant to be shared: pw code's own user
+// literal MCP credentials and is not meant to be shared: piko's own user
 // settings and the repository's local settings. The project .mcp.json and
 // .agents/settings.json are source-controlled by design, so their modes are
 // left alone. The parent directory is not narrowed either: the file mode is
@@ -461,7 +461,7 @@ func ProjectSettingsPath(workspace, name string) string {
 	return filepath.Join(workspace, ".agents", name)
 }
 
-// A config directory symlinked past the trust boundary would aim pw code's own writes anywhere on the host.
+// A config directory symlinked past the trust boundary would aim piko's own writes anywhere on the host.
 func ProjectSettingsWritePath(workspace, name string) (string, error) {
 	path := ProjectSettingsPath(workspace, name)
 	if _, err := resolveWithinWorkspace(workspace, filepath.Dir(path)); err != nil && !os.IsNotExist(err) {
@@ -502,7 +502,7 @@ func SaveWorkspaceRules(ctx context.Context, workspace, name, key string, mutate
 }
 
 // WorkspaceSettingsPaths returns the workspace-authored files that configure
-// pw code and that exist, in merge order: the settings files, then the agent,
+// piko and that exist, in merge order: the settings files, then the agent,
 // slash-command, and skill definitions whose text becomes agent instructions
 // and so needs the same approval.
 func WorkspaceSettingsPaths(workspace string) []string {
@@ -778,7 +778,7 @@ func isWorkspaceSkillDefinition(path string) bool {
 // maxDigestReadBytes caps how much of any one config file the trust digest reads.
 const maxDigestReadBytes = 8 << 20
 
-// Keep this aligned with pw code's SKILL.md loader. Together with the bounded
+// Keep this aligned with piko's SKILL.md loader. Together with the bounded
 // definition count, it caps pre-approval skill reads at 128 MiB.
 const maxWorkspaceSkillFileBytes int64 = 64 << 10
 

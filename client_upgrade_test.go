@@ -145,9 +145,9 @@ func TestFollowedOutcome(t *testing.T) {
 	failed := &serverapi.Status{Os: "linux", Update: &serverapi.PwUpdate{Version: "v7.64.0", State: serverapi.PwUpdateAvailable, Error: "download: status 502"}}
 	require.Equal(t, "Could not install pw v7.64.0: download: status 502", followedOutcome("v7.64.0", failed))
 	moved := &serverapi.Status{Os: "linux"}
-	require.Equal(t, "Installed pw v7.64.0. pw code moves this computer's sessions onto it as each finishes what it's doing.", followedOutcome("v7.64.0", moved))
+	require.Equal(t, "Installed pw v7.64.0. piko moves this computer's sessions onto it as each finishes what it's doing.", followedOutcome("v7.64.0", moved))
 	onWindows := &serverapi.Status{Os: "windows", Update: &serverapi.PwUpdate{Version: "v7.64.0", State: serverapi.PwUpdateInstalled}}
-	require.Equal(t, "Installed pw v7.64.0. pw code switches to it once no session on this computer is open.", followedOutcome("v7.64.0", onWindows))
+	require.Equal(t, "Installed pw v7.64.0. piko switches to it once no session on this computer is open.", followedOutcome("v7.64.0", onWindows))
 }
 
 func sessionNotices(ls *liveSession) []string {

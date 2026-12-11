@@ -68,11 +68,11 @@ func TestBuildResponsesRequest_ReasoningSummary(t *testing.T) {
 
 func TestBuildResponsesRequest_SystemToInstructions(t *testing.T) {
 	raw := requestJSON(t, []parallelworks.ChatMessage{
-		{Role: "system", Content: "You are pw code."},
+		{Role: "system", Content: "You are piko."},
 		{Role: "user", Content: "hello"},
 	}, nil)
 
-	assert.Equal(t, "You are pw code.", raw["instructions"])
+	assert.Equal(t, "You are piko.", raw["instructions"])
 	assert.Equal(t, false, raw["store"])
 	assert.Equal(t, true, raw["stream"])
 	assert.Equal(t, []any{"reasoning.encrypted_content"}, raw["include"])

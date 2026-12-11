@@ -1,4 +1,4 @@
-pw code                                                                         
+piko                                                                            
                                                                                 
 > add error handling to the config loader                                       
                                                                                 
@@ -10,7 +10,7 @@ pw code
 
   Permissions  Recently denied   Allow   Ask   Deny   Workspace 
 
-  pw code will always ask for confirmation before using these tools.
+  piko will always ask for confirmation before using these tools.
   ╭──────────────────────────────────────────────────────────────────────────╮
   │ ⌕ Search rules…                                                          │
   ╰──────────────────────────────────────────────────────────────────────────╯

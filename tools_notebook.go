@@ -25,7 +25,7 @@ import (
 type notebookDoc map[string]any
 
 // workspaceNotebookPrefix names a notebook by its path in the user's workspace,
-// reached through the platform so pw code can pair with it from any machine.
+// reached through the platform so piko can pair with it from any machine.
 const workspaceNotebookPrefix = "workspace:"
 
 // notebookFile is where a notebook tool reads and writes: a local file, or the

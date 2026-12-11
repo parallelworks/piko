@@ -16,10 +16,10 @@ func newGetCmd() *cobra.Command {
 		Short: "Show one MCP server's configuration",
 		Example: templates.Examples(`
 			# The active definition, as JSON
-			pw code mcp get context7
+			pw piko mcp get context7
 
 			# As text
-			pw code mcp get -o text context7
+			pw piko mcp get -o text context7
 		`),
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

@@ -72,9 +72,9 @@ func TestCreateSessionAcrossDaemonUpgrade(t *testing.T) {
 		{name: "explicit native model on older daemon", backend: "native", model: "o:p/m"},
 		{name: "default account on older daemon", backend: "native", account: "default"},
 		{name: "default account without backend on older daemon", account: "default"},
-		{name: "Claude backend on older daemon", backend: "claude-code", model: "claude-code/default", wantError: "restart the pw code daemon before starting a Claude Code session"},
-		{name: "Claude model on older daemon", model: "claude-code/default", wantError: "restart the pw code daemon before starting a Claude Code session"},
-		{name: "named account on older daemon", backend: "claude-code", model: "claude-code/default", account: "work", wantError: "restart the pw code daemon before selecting a Claude account"},
+		{name: "Claude backend on older daemon", backend: "claude-code", model: "claude-code/default", wantError: "restart the piko daemon before starting a Claude Code session"},
+		{name: "Claude model on older daemon", model: "claude-code/default", wantError: "restart the piko daemon before starting a Claude Code session"},
+		{name: "named account on older daemon", backend: "claude-code", model: "claude-code/default", account: "work", wantError: "restart the piko daemon before selecting a Claude account"},
 		{name: "native backend on current daemon", currentDaemon: true, backend: "native", model: "o:p/m"},
 		{name: "default account on current daemon", currentDaemon: true, backend: "claude-code", model: "claude-code/default", account: "default"},
 		{name: "named account on current daemon", currentDaemon: true, backend: "claude-code", model: "claude-code/default", account: "work"},
@@ -82,7 +82,7 @@ func TestCreateSessionAcrossDaemonUpgrade(t *testing.T) {
 		{name: "Claude model on daemon listing backends", currentDaemon: true, backends: []string{"native", "claude-code"}, model: "claude-code/default"},
 		{name: "named account on daemon listing backends", currentDaemon: true, backends: []string{"native", "claude-code"}, backend: "claude-code", model: "claude-code/default", account: "work"},
 		{name: "native backend on daemon listing native alone", currentDaemon: true, backends: []string{"native"}, backend: "native", model: "o:p/m"},
-		{name: "Claude model on daemon listing native alone", currentDaemon: true, backends: []string{"native"}, model: "claude-code/default", wantError: "restart the pw code daemon before starting a Claude Code session"},
+		{name: "Claude model on daemon listing native alone", currentDaemon: true, backends: []string{"native"}, model: "claude-code/default", wantError: "restart the piko daemon before starting a Claude Code session"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

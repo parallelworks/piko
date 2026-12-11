@@ -1,4 +1,4 @@
-pw code                                                                         
+piko                                                                            
                                                                                 
 > add error handling to the config loader                                       
                                                                                 
@@ -8,7 +8,7 @@ pw code
 
   Permissions  Recently denied   Allow   Ask   Deny   Workspace 
 
-  pw code can read, search and edit files in these directories without asking.
+  piko can read, search and edit files in these directories without asking.
 
     /ws/core  (Original working directory)
   ❯ /data/shared  this session

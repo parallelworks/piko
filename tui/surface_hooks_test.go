@@ -28,7 +28,7 @@ func hooksTestStatus() HooksStatus {
 				{Matcher: "*", Hooks: []HookInfo{{Display: "Are the tests green?", Type: "prompt", Source: "~/.config/pw/code.json"}}},
 			}},
 			{Name: "SessionEnd", Description: "When the session ends", MatcherField: "reason"},
-			{Name: "TaskCreated", Description: "When a task is created", Dormant: true, DormantNote: "fires when pw code gains a task system"},
+			{Name: "TaskCreated", Description: "When a task is created", Dormant: true, DormantNote: "fires when piko gains a task system"},
 		},
 		Activity: []string{"12:00:01 PreToolUse: ran 1 hook"},
 	}
@@ -127,7 +127,7 @@ func TestHooksSurfaceEmptyAndDormantEvents(t *testing.T) {
 	pressHooks(s, tea.KeyEscape)
 	pressHooks(s, tea.KeyDown) // → TaskCreated (dormant, empty)
 	pressHooks(s, tea.KeyEnter)
-	if v := view(); !strings.Contains(v, "Dormant: fires when pw code gains a task system") {
+	if v := view(); !strings.Contains(v, "Dormant: fires when piko gains a task system") {
 		t.Fatalf("dormant event view missing note:\n%s", v)
 	}
 }

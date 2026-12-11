@@ -67,7 +67,7 @@ var Specs = []EventSpec{
 	// SessionEnd runs synchronously at CLI exit, so it gets a short default
 	// rather than the 600s one to keep quitting bounded.
 	{Name: SessionEnd, Description: "When the session ends", MatcherField: "reason", DefaultTimeout: 30 * time.Second},
-	{Name: Setup, Description: "When pw code runs an init/maintenance mode", MatcherField: "trigger", Dormant: true, DormantNote: "fires when pw code gains an init/maintenance mode"},
+	{Name: Setup, Description: "When piko runs an init/maintenance mode", MatcherField: "trigger", Dormant: true, DormantNote: "fires when piko gains an init/maintenance mode"},
 	{Name: UserPromptSubmit, Description: "When the user submits a prompt", Blockable: true, DefaultTimeout: 30 * time.Second},
 	{Name: UserPromptExpansion, Description: "When a custom command expands into a prompt", MatcherField: "command_name", Blockable: true},
 	{Name: Stop, Description: "Right before the agent concludes its response", Blockable: true},
@@ -82,20 +82,20 @@ var Specs = []EventSpec{
 	{Name: MessageDisplay, Description: "When an assistant message is displayed", DefaultTimeout: 10 * time.Second},
 	{Name: SubagentStart, Description: "When a subagent starts", MatcherField: "agent_type"},
 	{Name: SubagentStop, Description: "Right before a subagent concludes its response", MatcherField: "agent_type", Blockable: true},
-	{Name: TeammateIdle, Description: "When an agent teammate goes idle", Dormant: true, DormantNote: "fires when pw code gains agent teams"},
-	{Name: TaskCreated, Description: "When a task is created", Dormant: true, DormantNote: "fires when pw code gains a task system"},
-	{Name: TaskCompleted, Description: "When a task is completed", Dormant: true, DormantNote: "fires when pw code gains a task system"},
+	{Name: TeammateIdle, Description: "When an agent teammate goes idle", Dormant: true, DormantNote: "fires when piko gains agent teams"},
+	{Name: TaskCreated, Description: "When a task is created", Dormant: true, DormantNote: "fires when piko gains a task system"},
+	{Name: TaskCompleted, Description: "When a task is completed", Dormant: true, DormantNote: "fires when piko gains a task system"},
 	{Name: ConfigChange, Description: "When settings change mid-session", MatcherField: "source"},
-	{Name: CwdChanged, Description: "When the working directory changes", Dormant: true, DormantNote: "a cd in pw code's Bash doesn't carry over to the next call"},
+	{Name: CwdChanged, Description: "When the working directory changes", Dormant: true, DormantNote: "a cd in piko's Bash doesn't carry over to the next call"},
 	{Name: DirectoryAdded, Description: "When /add-dir adds a working directory mid-session", MatcherField: "source"},
-	{Name: FileChanged, Description: "When pw code edits a workspace file", MatcherField: "file_path"},
+	{Name: FileChanged, Description: "When piko edits a workspace file", MatcherField: "file_path"},
 	{Name: InstructionsLoaded, Description: "When instruction files are loaded", MatcherField: "file_path"},
 	{Name: WorktreeCreate, Description: "When a worktree is created, in place of git"},
 	{Name: WorktreeRemove, Description: "When a worktree a WorktreeCreate hook made is removed"},
 	{Name: PreCompact, Description: "Before conversation compaction", MatcherField: "trigger", Blockable: true},
 	{Name: PostCompact, Description: "After conversation compaction", MatcherField: "trigger"},
-	{Name: Elicitation, Description: "When an MCP server requests user input", MatcherField: "server", Dormant: true, DormantNote: "fires when pw code surfaces MCP elicitation requests"},
-	{Name: ElicitationResult, Description: "When an MCP elicitation request resolves", MatcherField: "server", Dormant: true, DormantNote: "fires when pw code surfaces MCP elicitation requests"},
+	{Name: Elicitation, Description: "When an MCP server requests user input", MatcherField: "server", Dormant: true, DormantNote: "fires when piko surfaces MCP elicitation requests"},
+	{Name: ElicitationResult, Description: "When an MCP elicitation request resolves", MatcherField: "server", Dormant: true, DormantNote: "fires when piko surfaces MCP elicitation requests"},
 }
 
 var specByName = func() map[Event]EventSpec {

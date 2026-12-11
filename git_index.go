@@ -15,13 +15,13 @@ const maxGitIndexBytes = 64 << 20
 // gitlinkMode is the mode an index gives a submodule's entry.
 const gitlinkMode = 0o160000
 
-// indexedSubmodules are the paths an index file records as submodules, which git status and git diff run git in whether or not .gitmodules lists them, reading the shared index a split one names too, from gitDir first as git does. Nothing for a file that doesn't exist; false for one larger than pw code reads or that it can't parse, which git may still read.
+// indexedSubmodules are the paths an index file records as submodules, which git status and git diff run git in whether or not .gitmodules lists them, reading the shared index a split one names too, from gitDir first as git does. Nothing for a file that doesn't exist; false for one larger than piko reads or that it can't parse, which git may still read.
 func indexedSubmodules(index, gitDir string, hashLen int) ([]string, bool) {
 	paths, shared, ok := readGitIndex(index, hashLen, true)
 	if !ok || shared == "" {
 		return paths, ok
 	}
-	// A split index records an entry it changes in place with no name, and git gives it the name of the shared entry its replace bitmap marks, which pw code doesn't read.
+	// A split index records an entry it changes in place with no name, and git gives it the name of the shared entry its replace bitmap marks, which piko doesn't read.
 	if slices.Contains(paths, "") {
 		return nil, false
 	}

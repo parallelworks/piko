@@ -14,7 +14,7 @@ import (
 )
 
 // unprotectedRepositoryReason confirms a git call that would use a repository outside any .git directory, whose config could name a program to run that no review saw written.
-const unprotectedRepositoryReason = "runs git on a repository whose config pw code doesn't protect"
+const unprotectedRepositoryReason = "runs git on a repository whose config piko doesn't protect"
 
 // gitCall is where a git call looks for its repository, beyond the directories the command runs from, and what it runs there.
 type gitCall struct {
@@ -101,18 +101,18 @@ func unprotectedRepositoryUse(engine *permissions.Engine, command string, env ma
 	return unprotectedRepository(command, env, workspace, workdir)
 }
 
-// unprotectedRepository says why a git call in command, run with these environment overrides, could run what a repository's config names without review: the repository it finds or is pointed at lies outside any .git directory and isn't the workspace's own, so pw code never confirmed a write to its config. "" when every git call uses one pw code protects.
+// unprotectedRepository says why a git call in command, run with these environment overrides, could run what a repository's config names without review: the repository it finds or is pointed at lies outside any .git directory and isn't the workspace's own, so piko never confirmed a write to its config. "" when every git call uses one piko protects.
 func unprotectedRepository(command string, env map[string]string, workspace, workdir string) string {
 	read := shellPaths(command, workdir, env)
 	// A command name only known as it runs could be git too; only a command whose text says git is asked about.
 	if read.opaque != "" && (len(read.gitCalls) > 0 || gitWord.MatchString(command)) {
-		return fmt.Sprintf("%s: pw code can't tell which repository it uses, as %s", unprotectedRepositoryReason, read.opaque)
+		return fmt.Sprintf("%s: piko can't tell which repository it uses, as %s", unprotectedRepositoryReason, read.opaque)
 	}
 	if len(read.gitCalls) == 0 {
 		return ""
 	}
 	if read.unknownDir || slices.ContainsFunc(read.gitCalls, func(c gitCall) bool { return c.unknown }) {
-		return unprotectedRepositoryReason + ": it runs from a directory pw code can't read before it runs"
+		return unprotectedRepositoryReason + ": it runs from a directory piko can't read before it runs"
 	}
 	// Only the workspace's own git directories: the .aws beside them holds files a checkout brings.
 	trusted := workspaceGitRoots(workspace)
@@ -179,7 +179,7 @@ func unprotectedRepository(command string, env map[string]string, workspace, wor
 	return ""
 }
 
-// notYetMade is where a git call looks for its repository when nothing is there yet, so an earlier part of the command, such as tar xf, makes it after pw code has read it; "" when it exists or the call makes the repository itself.
+// notYetMade is where a git call looks for its repository when nothing is there yet, so an earlier part of the command, such as tar xf, makes it after piko has read it; "" when it exists or the call makes the repository itself.
 func notYetMade(call gitCall) string {
 	if call.sub == "" || call.sub == "init" || call.sub == "clone" {
 		return ""

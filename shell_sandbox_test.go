@@ -92,7 +92,7 @@ func TestShellSandboxPolicy(t *testing.T) {
 			t.Errorf("Locked %q holds the workspace's own folder", p.Locked)
 		}
 	})
-	t.Run("pw code's own worktree", func(t *testing.T) {
+	t.Run("piko's own worktree", func(t *testing.T) {
 		worktrees, err := sessionWorktreesDir()
 		if err != nil {
 			t.Fatal(err)
@@ -440,7 +440,7 @@ func TestShellSandboxPolicyRefusesGitOnWritablePath(t *testing.T) {
 	}
 }
 
-// runSandboxed runs command in ws under p as pw code's shell would, and reports whether it succeeded, with its output.
+// runSandboxed runs command in ws under p as piko's shell would, and reports whether it succeeded, with its output.
 func runSandboxed(t *testing.T, p ossandbox.Policy, ws, command string) (bool, string) {
 	t.Helper()
 	sandboxed, err := ossandbox.Wrap(t.Context(), p, "bash", command, ws)
@@ -459,7 +459,7 @@ func runSandboxed(t *testing.T, p ossandbox.Policy, ws, command string) (bool, s
 	return err == nil, string(out)
 }
 
-// git still reads a pw code worktree from a workspace in one of its folders, as a session started in a repository's subfolder runs.
+// git still reads a piko worktree from a workspace in one of its folders, as a session started in a repository's subfolder runs.
 func TestShellSandboxPolicyWorktreeFolder(t *testing.T) {
 	setTestHome(t)
 	method, err := ossandbox.Available(t.Context())

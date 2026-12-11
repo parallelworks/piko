@@ -158,7 +158,7 @@ func TestHandoffCountsTheBackendsInUse(t *testing.T) {
 // What a daemon about to hand over runs reaches the command that says which
 // backends this build has.
 func TestDaemonBackendsCommandListsTheBuildsBackends(t *testing.T) {
-	require.Equal(t, Cmd.Name(), daemonBackendsArgs[0])
+	require.True(t, Cmd.HasAlias(daemonBackendsArgs[0]), "a replacement pw from before piko knows only the alias")
 	found, rest, err := Cmd.Find(daemonBackendsArgs[1:])
 	require.NoError(t, err)
 	require.Empty(t, rest)

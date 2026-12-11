@@ -3,10 +3,10 @@
 From a project with a trusted `package.json` and a matching npm v3 `package-lock.json`:
 
 ```sh
-pw code sandbox-npm-ci --registry-access
+pw piko sandbox-npm-ci --registry-access
 ```
 
-This runs `npmCi.ts` inside `pw code sandbox --registry-access`, where the command reaches no network but its own broker socket. It needs a Node.js that runs TypeScript without flags (22.18 or later) and npm on `PATH`.
+This runs `npmCi.ts` inside `pw piko sandbox --registry-access`, where the command reaches no network but its own broker socket. It needs a Node.js that runs TypeScript without flags (22.18 or later) and npm on `PATH`.
 
 For each distinct pinned package, the adapter builds the registry's tarball path **from the package name and exact version**. The lockfile's `resolved` must be exactly the matching public HTTPS URL. The adapter reads the tarball through the broker and checks it against the lock's SHA-512 before npm sees it. npm gets only those verified files, through `npm cache add` into a temporary private cache. Stock `npm ci --offline --ignore-scripts` then installs from that cache, with audit, funding messages and update checks off. As usual, `npm ci` replaces the project's `node_modules`; it doesn't update the lockfile, and no shared npm cache is written.
 
@@ -16,6 +16,6 @@ Limits: a 2 MiB lockfile, 256 distinct tarballs (the broker's per-command reques
 
 ## Tests
 
-`node --test cmd/cli/cmd/code/registrybroker/npmci/npmCi.test.ts` checks how the lock maps to tarballs. On macOS, `go test ./cmd/cli/cmd/code/registrybroker -run TestSeatbeltOfflineNpmCi` runs the adapter, stock npm and the broker's real handler under Seatbelt against a mock upstream, and `go test ./cmd/cli/cmd/code -run TestSandboxNpmCi` runs the `pw code sandbox-npm-ci` command end to end. Each installs `is-number@7.0.0` and checks the installed `index.js` hash, an unchanged lockfile and that a root lifecycle script didn't run, then checks that a mismatched tarball fails before anything is installed. Neither reaches a public registry.
+`node --test cmd/cli/cmd/code/registrybroker/npmci/npmCi.test.ts` checks how the lock maps to tarballs. On macOS, `go test ./cmd/cli/cmd/code/registrybroker -run TestSeatbeltOfflineNpmCi` runs the adapter, stock npm and the broker's real handler under Seatbelt against a mock upstream, and `go test ./cmd/cli/cmd/code -run TestSandboxNpmCi` runs the `pw piko sandbox-npm-ci` command end to end. Each installs `is-number@7.0.0` and checks the installed `index.js` hash, an unchanged lockfile and that a root lifecycle script didn't run, then checks that a mismatched tarball fails before anything is installed. Neither reaches a public registry.
 
 `testdata/is-number-7.0.0.tgz` is the published MIT-licensed package archive (Jon Schlinkert; its license is inside the archive). It matches the SHA-512 for `is-number@7.0.0` in this repository's `pnpm-lock.yaml`.

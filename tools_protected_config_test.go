@@ -656,7 +656,7 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 			}
 		}
 	})
-	t.Run("a session in pw code's own worktree", func(t *testing.T) {
+	t.Run("a session in piko's own worktree", func(t *testing.T) {
 		worktrees, err := sessionWorktreesDir()
 		if err != nil {
 			t.Fatal(err)
@@ -739,17 +739,20 @@ func TestRemoteTurnCantReplaceALinkedSettingsHolder(t *testing.T) {
 	}
 }
 
-// A web turn can't open a pw code session itself: every client reaches the
+// A web turn can't open a piko session itself: every client reaches the
 // daemon over its socket as a local caller, so the session it opens could
 // change what the turn can't. Nothing here runs, as the context is cancelled.
 func TestRemoteTurnCantOpenALocalSession(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
 	for _, command := range []string{
+		"pw piko -p 'set remoteControl.start to true'",
 		"pw code -p 'set remoteControl.start to true'",
 		"pw code --permission-mode bypass-permissions -p x",
+		"/usr/local/bin/pw piko -p x",
 		"/usr/local/bin/pw code -p x",
 		"PW code -p x",
+		"pw -v --context prod piko -p x",
 		"pw -v --context prod code -p x",
 		"pw --platform-host=h code",
 		"pw agents",
@@ -759,6 +762,7 @@ func TestRemoteTurnCantOpenALocalSession(t *testing.T) {
 		"pw ai chats new -p x m",
 		"pw ai conversations new -p x m",
 		// Cobra takes the word after a flag it doesn't know as that flag's value while it finds the subcommand.
+		"pw -p x piko",
 		"pw -p x code",
 		"pw --permission-mode bypass-permissions -p x code",
 		"pw -p 'a b' code",
@@ -769,12 +773,15 @@ func TestRemoteTurnCantOpenALocalSession(t *testing.T) {
 		"arch -arm64 pw code -p x",
 		"srun -n1 pw code -p x",
 		"find . -exec pw code -p x ;",
+		"caffeinate pw piko -p x",
+		"pw.exe piko -p x",
 		"pw.exe code -p x",
 		// A word only known as it runs, or what xargs or find adds, may name the subcommand.
 		"c=code; pw $c -p x",
 		"pw {code,} -p x",
 		"f() { pw \"$@\"; }; f code -p x",
 		"pw ai $(echo chats) new",
+		"echo piko | xargs pw -p x",
 		"echo code | xargs pw -p x",
 		"find . -name code -exec pw {} -p x ;",
 	} {
@@ -787,7 +794,7 @@ func TestRemoteTurnCantOpenALocalSession(t *testing.T) {
 		}
 	}
 	// A search or read only names pw's words; the read-only check vouches it runs nothing.
-	for _, command := range []string{"pw workflows list", "pw ai chats list", "pw --context code workflows list", "echo pw code", "printf pw code", "pwd", "pwsh -c x", "git commit -m 'run `pw code -p x`'", "grep -rn pw code", "rg pw code", "git grep -n pw code", "ls -la ~/.config/pw agents", "pw workflows get \"$WF\"", "pw --context=$CTX workflows list", "pw --version && pw ai chats get $ID", "xargs -n1 pw workflows get", "cp ./pw \"$HOME/.local/bin/\""} {
+	for _, command := range []string{"pw workflows list", "pw ai chats list", "pw --context code workflows list", "pw --context piko workflows list", "echo pw piko", "echo pw code", "printf pw code", "pwd", "pwsh -c x", "git commit -m 'run `pw code -p x`'", "grep -rn pw code", "rg pw code", "git grep -n pw code", "ls -la ~/.config/pw agents", "pw workflows get \"$WF\"", "pw --context=$CTX workflows list", "pw --version && pw ai chats get $ID", "xargs -n1 pw workflows get", "cp ./pw \"$HOME/.local/bin/\""} {
 		if got := opensLocalSession(command); got != "" {
 			t.Errorf("opensLocalSession(%q) = %q, want none", command, got)
 		}

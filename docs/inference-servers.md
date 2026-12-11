@@ -1,6 +1,6 @@
-# Locally configured inference servers in `pw code`
+# Locally configured inference servers in piko
 
-`pw code` connects directly to named OpenAI-compatible inference servers.
+piko connects directly to named OpenAI-compatible inference servers.
 An inference server needs no ACTIVATE registration or login. Its models appear in
 `/model` alongside ACTIVATE and Claude Code models, and in the subagent model
 picker. Switching models keeps the conversation.
@@ -12,19 +12,19 @@ synchronize these configurations. Tokens entered with `--api-key` are saved in
 that machine's OS credential store; the file contains only credential references.
 The inference server itself may run on this machine or another machine.
 
-Run `pw code inference-servers` on the machine running the `pw code` daemon:
+Run `pw piko inference-servers` on the machine running the piko daemon:
 
 ```sh
 # Discover models from a local server
-pw code inference-servers add --url http://localhost:8000/v1 lab
+pw piko inference-servers add --url http://localhost:8000/v1 lab
 
 # Enter a token securely and save it in the system credential store
-pw code inference-servers add --url https://inference.example/v1 --api-key cluster
+pw piko inference-servers add --url https://inference.example/v1 --api-key cluster
 
-pw code inference-servers list
-pw code inference-servers list --refresh
-pw code -m inference-server/lab/Qwen/Qwen3-Coder
-pw code -p 'Explain the build configuration' -m inference-server/cluster/coder
+pw piko inference-servers list
+pw piko inference-servers list --refresh
+pw piko -m inference-server/lab/Qwen/Qwen3-Coder
+pw piko -p 'Explain the build configuration' -m inference-server/cluster/coder
 ```
 
 The add command prints the actual local configuration path. When attaching to a
@@ -60,7 +60,7 @@ remove other servers' models. After a refresh fails, cached models remain visibl
 with a warning. Failures are retried after fifteen seconds unless you explicitly
 refresh. Changing a URL or credential-source reference invalidates that server's
 cache. A successful empty catalog clears the previous list.
-`pw code inference-servers list` performs discovery in the invoking host process;
+`pw piko inference-servers list` performs discovery in the invoking host process;
 the picker uses the daemon's cache.
 
 Discovery supplies picker choices, not authorization for inference. You can
@@ -71,7 +71,7 @@ For a server without `/models`, or to restrict selection to a host-controlled
 list, supply `--model` (repeatable):
 
 ```sh
-pw code inference-servers add --url http://localhost:8000/v1 --model coder --model reviewer fixed
+pw piko inference-servers add --url http://localhost:8000/v1 --model coder --model reviewer fixed
 ```
 
 A fixed list is used without contacting `/models`, including on refresh, and
@@ -87,7 +87,7 @@ keychain reference. It never stores the token. To rotate an existing profile's
 token or move it from an environment variable or file into the credential store:
 
 ```sh
-pw code inference-servers auth cluster
+pw piko inference-servers auth cluster
 ```
 
 Each inference or discovery request reads the credential on the host, so a
@@ -95,7 +95,7 @@ rotation applies without restarting the daemon. Removing a profile also removes
 its saved credential:
 
 ```sh
-pw code inference-servers remove cluster
+pw piko inference-servers remove cluster
 ```
 
 If credential cleanup fails after removal or rotation, the command reports the
@@ -118,8 +118,8 @@ active turns and restart it:
 
 ```sh
 export CLUSTER_INFERENCE_KEY='your-token'
-pw code daemon stop
-pw code -m inference-server/cluster/coder
+pw piko daemon stop
+pw piko -m inference-server/cluster/coder
 ```
 
 A token file is read again for every request. Keep it private to your host user.

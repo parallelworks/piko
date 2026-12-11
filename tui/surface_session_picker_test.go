@@ -786,7 +786,7 @@ func TestFSResumePickerRenameFailureNotesTheTranscript(t *testing.T) {
 	}
 }
 
-// An initialPrompt under pw code -r waits behind the picker, even when an event drains the queue.
+// An initialPrompt under pw piko -r waits behind the picker, even when an event drains the queue.
 func TestFSInitialPromptWaitsBehindTheResumePicker(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}, ResumePicker: true, InitialPrompt: "start"})
 	m = sizedFS(t, m, 80, 24)
@@ -805,7 +805,7 @@ func TestFSInitialPromptWaitsBehindTheResumePicker(t *testing.T) {
 	}
 }
 
-// `pw code -r` holds its session back as `pw agents` does: esc starts it, and an initialPrompt waits for it.
+// `pw piko -r` holds its session back as `pw agents` does: esc starts it, and an initialPrompt waits for it.
 func TestFSResumePickerEscStartsTheSessionTheLaunchHeldBack(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits", heldSession: true, convHistory: []HistoryItem{}}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, ResumePicker: true, InitialPrompt: "start"})
@@ -908,10 +908,10 @@ func TestRenderPreviewLines(t *testing.T) {
 		expanded bool
 		want     []string
 	}{
-		{false, []string{"pw code", "hello", "hi", "Ran 1 tool"}},
+		{false, []string{"piko", "hello", "hi", "Ran 1 tool"}},
 		{true, []string{"Read", "the file contents"}},
 	} {
-		joined := strings.Join(renderPreviewLines(history, "pw code", 60, c.expanded), "\n")
+		joined := strings.Join(renderPreviewLines(history, "piko", 60, c.expanded), "\n")
 		for _, want := range c.want {
 			if !strings.Contains(joined, want) {
 				t.Errorf("preview (expanded=%v) missing %q:\n%s", c.expanded, want, joined)
@@ -1189,7 +1189,7 @@ func TestFSRefusedWorktreePickNamesTheKeptSession(t *testing.T) {
 	m.sessions[0].queued = []string{"/model"}
 	next, _ := m.Update(sessionPickedMsg{sel: SessionInfo{Id: "wt", Workspace: "/src/core", Worktree: "/src/core/.agents/worktrees/fix-login"}, ok: true, worktree: true})
 	m = next.(FSModel)
-	if !transcriptHas(m.cur().items, "The new session in /src/core/.agents/worktrees/fix-login was kept") || !transcriptHas(m.cur().items, "pw code -r wt") {
+	if !transcriptHas(m.cur().items, "The new session in /src/core/.agents/worktrees/fix-login was kept") || !transcriptHas(m.cur().items, "pw piko -r wt") {
 		t.Fatal("the refused switch did not name the kept session")
 	}
 	if m.worktreePick.Id != "" {

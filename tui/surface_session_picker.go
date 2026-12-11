@@ -46,7 +46,7 @@ const (
 	densityComfy
 )
 
-// sessionPickerSurface is the /resume picker, which `pw code -r` and `pw agents` open at startup.
+// sessionPickerSurface is the /resume picker, which `pw piko -r` and `pw agents` open at startup.
 type sessionPickerSurface struct {
 	picker
 	svc       SessionService
@@ -76,7 +76,7 @@ type sessionPickerSurface struct {
 	preview    sessionPreview
 }
 
-// newSessionPickerSurface's scope is the workspace for `pw code -r`, the machine for `pw agents`.
+// newSessionPickerSurface's scope is the workspace for `pw piko -r`, the machine for `pw agents`.
 func newSessionPickerSurface(svc SessionService, workspace, banner string, scope sessionScope) *sessionPickerSurface {
 	p := &sessionPickerSurface{
 		picker:    newPickerWithSearch(2),

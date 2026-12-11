@@ -30,9 +30,9 @@ func newAttachCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "attach [flags] <resource>[/<session-id>]",
-		Short: "Attach the TUI to pw code sessions on a remote resource",
+		Short: "Attach the TUI to piko sessions on a remote resource",
 		Long: templates.LongDesc(`
-			Connect this terminal's TUI to the pw code daemon on a remote resource
+			Connect this terminal's TUI to the piko daemon on a remote resource
 			over SSH. Sessions run on the resource and use its workspace, tools and
 			transcripts; this terminal shows and controls them.
 
@@ -45,13 +45,13 @@ func newAttachCmd() *cobra.Command {
 		`),
 		Example: templates.Examples(`
 			# Browse and resume the resource's sessions
-			pw code attach my-cluster
+			pw piko attach my-cluster
 
 			# Attach to one session directly
-			pw code attach my-cluster/20260819-101500-ab12cd34
+			pw piko attach my-cluster/20260819-101500-ab12cd34
 
 			# Start a new session in a remote workspace
-			pw code attach -w /home/user/project -m org:openai/gpt-5.2 my-cluster
+			pw piko attach -w /home/user/project -m org:openai/gpt-5.2 my-cluster
 		`),
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -86,7 +86,7 @@ func newAttachCmd() *cobra.Command {
 			// One probe validates the whole chain — remote pw present, daemon up,
 			// protocol compatible — before the TUI takes the screen.
 			if _, err := newDaemonConn(dial).status(ctx); err != nil {
-				return fmt.Errorf("cannot reach the pw code daemon on %s: %w (the resource needs a pw version with the code daemon)", resource, err)
+				return fmt.Errorf("cannot reach the piko daemon on %s: %w (the resource needs a pw version with the code daemon)", resource, err)
 			}
 
 			spec := sessionSpec{

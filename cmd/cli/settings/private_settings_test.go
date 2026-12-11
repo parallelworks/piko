@@ -34,7 +34,7 @@ func chmodExact(t *testing.T, path string, mode os.FileMode) {
 	}
 }
 
-// The local scope is the default for `pw code mcp add`, and its file can hold a
+// The local scope is the default for `pw piko mcp add`, and its file can hold a
 // literal API key, so neither it nor a directory created for it may be readable
 // by other accounts on the host.
 func TestUpsertMCPServerCreatesPrivateLocalSettings(t *testing.T) {

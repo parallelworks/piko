@@ -496,7 +496,7 @@ func runGitCmd(ctx context.Context, dir string, args ...string) (string, error) 
 	return string(out), nil
 }
 
-const baseInstructions = `You are a coding agent integrated into the Parallel Works ACTIVATE CLI (pw code). You help users with software engineering tasks.
+const baseInstructions = `You are a coding agent integrated into the Parallel Works ACTIVATE CLI (piko). You help users with software engineering tasks.
 
 # System
 - The text you write is displayed to the user. Use markdown for formatting.
@@ -582,10 +582,10 @@ const exitPlanModeInstructions = `
 const attributionInstructions = `# Attribution
 When you create a git commit, end the commit message with:
 
-🤖 Generated with [pw code](https://parallelworks.com)
+🤖 Generated with [piko](https://parallelworks.com)
 
-Co-Authored-By: pw code <noreply@parallelworks.com>
+Co-Authored-By: piko <noreply@parallelworks.com>
 
 When you open a pull request (e.g. with gh pr create), end the PR body with:
 
-🤖 Generated with [pw code](https://parallelworks.com)`
+🤖 Generated with [piko](https://parallelworks.com)`

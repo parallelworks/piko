@@ -254,7 +254,7 @@ func TestGitAsksAboutAProgrammedRepository(t *testing.T) {
 	gitRepoAt(t, at("tree2/m"), "core.fsmonitor", "touch x; false")
 	writeTestFile(t, at("perworktree/.git/config.worktree"), "[core]\n\tworktree = ../../tree2\n")
 	addGitlink(t, at("perworktree"), "", "m", commit)
-	// More submodules listed than pw code reads repositories of, none checked out.
+	// More submodules listed than piko reads repositories of, none checked out.
 	gitRepoAt(t, at("many"))
 	var modules strings.Builder
 	for i := range maxSubmodules + 1 {
@@ -309,7 +309,7 @@ func TestGitAsksAboutAProgrammedRepository(t *testing.T) {
 		{"git --git-dir=gd/.git --work-tree=top status", programmedRepositoryReason + ": " + at("top/s2/.git/config") + " sets core.fsmonitor"},
 		{"GIT_WORK_TREE=top git --git-dir=gd/.git status", programmedRepositoryReason + ": " + at("top/s2/.git/config") + " sets core.fsmonitor"},
 		{"git --git-dir=gd/.git status", ""},
-		{"git -C large log", programmedRepositoryReason + ": " + at("large/.git/config") + " is larger than pw code reads"},
+		{"git -C large log", programmedRepositoryReason + ": " + at("large/.git/config") + " is larger than piko reads"},
 		{"tar xf x.tar && git -C fresh status", unprotectedRepositoryReason + ": it runs git in " + at("fresh") + ", which doesn't exist until the command runs"},
 		{"mkdir fresh && git -C fresh init", ""},
 	} {

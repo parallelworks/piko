@@ -25,13 +25,13 @@ var (
 const recentIdleShown = 10
 
 // Cmd is the top-level `pw agents` command: the CLI view of the Agents
-// surface. Today it lists this machine's pw code sessions; the platform
+// surface. Today it lists this machine's piko sessions; the platform
 // registry extends it across machines.
 var Cmd = &cobra.Command{
 	Use:   "agents",
-	Short: "Browse, attach to, and manage pw code agent sessions on this machine",
+	Short: "Browse, attach to, and manage piko agent sessions on this machine",
 	Long: templates.LongDesc(`
-		Browse pw code agent sessions and their live status: running, awaiting
+		Browse piko agent sessions and their live status: running, awaiting
 		approval, idle, or live on another host that shares your home
 		directory.
 
@@ -41,12 +41,12 @@ var Cmd = &cobra.Command{
 		message. From it you can open, start, fork, rename, pin, stop, archive,
 		restore, hide, or delete sessions, or start one in a new git worktree;
 		press ? for the keys.
-		Inside pw code, press ← at an empty prompt or run /agents to open it.
+		Inside piko, press ← at an empty prompt or run /agents to open it.
 		It downgrades to the text listing when stdout is not a terminal.
 
 		The text view shows every live session plus the most recent idle ones,
 		leaving out archived sessions; **--all** lists every saved session.
-		Listing sessions does not start the pw code daemon; attaching to one
+		Listing sessions does not start the piko daemon; attaching to one
 		does.
 	`),
 	Example: templates.Examples(`
@@ -95,7 +95,7 @@ func run(cmd *cobra.Command, _ []string) error {
 		return format.PrintJSON(sessions)
 	}
 	if len(sessions) == 0 {
-		fmt.Println("No agent sessions on this machine. Start one with: " + auth.ProgramName() + " code")
+		fmt.Println("No agent sessions on this machine. Start one with: " + auth.ProgramName() + " piko")
 		return nil
 	}
 	now := time.Now()

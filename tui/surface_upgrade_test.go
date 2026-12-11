@@ -24,7 +24,7 @@ func (a *upgradingAgent) UpgradePw(ctx context.Context) (PwUpgradeResult, error)
 
 func upgradeFS(t *testing.T, agent AgentRunner) FSModel {
 	t.Helper()
-	return sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: "pw code"}), 80, 24)
+	return sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: "piko"}), 80, 24)
 }
 
 // typeUpgrade submits /upgrade and returns the window with the surface that follows it.

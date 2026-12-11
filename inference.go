@@ -41,7 +41,7 @@ func (c *daemonConn) requireInferenceModel(ctx context.Context, model string) er
 		return err
 	}
 	if !status.InferenceServers {
-		return errors.New("restart the pw code daemon before selecting an inference server model")
+		return errors.New("restart the piko daemon before selecting an inference server model")
 	}
 	return nil
 }

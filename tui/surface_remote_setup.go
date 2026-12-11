@@ -42,7 +42,7 @@ func (s *remoteSetupSurface) ask() {
 	switch s.step {
 	case 0:
 		q.subject = "Let the web app start sessions on this machine?"
-		q.prompt = "On the pw code page you pick this machine and a directory, and the session runs here as you."
+		q.prompt = "On the piko page you pick this machine and a directory, and the session runs here as you."
 		q.options = yesNoOptions(rc.RemoteStart, "Start sessions here from the web", "Only sessions you open here show on the web", SettingsService.SetRemoteStart)
 	case 1:
 		q.subject = "Open new sessions to the web app?"
@@ -50,7 +50,7 @@ func (s *remoteSetupSurface) ask() {
 		q.options = yesNoOptions(rc.NewSessions, "Every new session shows on the web", "Open one at a time with /rc", SettingsService.SetRemoteControlNewSessions)
 	default:
 		q.subject = "What may sessions driven from the web do?"
-		q.prompt = "The most the web app may let a session do here. pw code in a terminal isn't limited by it."
+		q.prompt = "The most the web app may let a session do here. piko in a terminal isn't limited by it."
 		q.options, q.cursor = ceilingOptions(rc.Ceiling)
 	}
 	s.choiceSurface = q
@@ -131,7 +131,7 @@ func remoteSetupSummary(rc RemoteControlStatus) string {
 	fmt.Fprintf(&b, "  Remote control for new sessions  %s\n", boolOnOff(rc.NewSessions))
 	fmt.Fprintf(&b, "  Remote permission ceiling        %s\n", rc.Ceiling)
 	if rc.RemoteStart {
-		b.WriteString("It shows up on the pw code page on the web within a few seconds.\n")
+		b.WriteString("It shows up on the piko page on the web within a few seconds.\n")
 	}
 	if rc.NewSessions && !rc.Enabled {
 		b.WriteString("This session is not open to the web yet; /rc opens it.\n")

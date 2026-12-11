@@ -398,7 +398,7 @@ func TestMalformedSettingsFileIsReported(t *testing.T) {
 	}
 }
 
-// A mistyped setting drops the rest of the file but not its MCP servers, which pw code mcp lists as active.
+// A mistyped setting drops the rest of the file but not its MCP servers, which pw piko mcp lists as active.
 func TestMistypedSettingKeepsTheMCPServers(t *testing.T) {
 	home := isolatedHome(t)
 	ws := t.TempDir()
@@ -795,7 +795,7 @@ func TestLoadSettingsHonorsExplicitHistoricalCompactAt(t *testing.T) {
 	}
 }
 
-// A rule pw code skips, or an ask or deny rule that can match nothing, is named at launch; MCP names wait for their servers.
+// A rule piko skips, or an ask or deny rule that can match nothing, is named at launch; MCP names wait for their servers.
 func TestPermissionRuleWarnings(t *testing.T) {
 	isolatedHome(t)
 	user, err := settings.ReadPath()
@@ -816,14 +816,14 @@ func TestPermissionRuleWarnings(t *testing.T) {
 	}
 	want := []string{
 		`Skipped malformed permission rule "Bash(ls": missing closing paren`,
-		`Permission ask rule "Edit(src/**)" matches no pw code tool; did you mean EditFile?`,
+		`Permission ask rule "Edit(src/**)" matches no piko tool; did you mean EditFile?`,
 		`Permission ask rule "WebFetch(example.com)" matches no call: a WebFetch rule names a host, as in WebFetch(domain:example.com)`,
-		`Permission deny rule "Read(.env)" matches no pw code tool; did you mean ReadFile?`,
-		`Permission deny rule "bash" matches no pw code tool; did you mean Bash?`,
-		`Permission deny rule "Frobnicate" matches no pw code tool`,
-		`Permission deny rule "TodoWrite(x)" matches no call: pw code can't read TodoWrite's input`,
+		`Permission deny rule "Read(.env)" matches no piko tool; did you mean ReadFile?`,
+		`Permission deny rule "bash" matches no piko tool; did you mean Bash?`,
+		`Permission deny rule "Frobnicate" matches no piko tool`,
+		`Permission deny rule "TodoWrite(x)" matches no call: piko can't read TodoWrite's input`,
 		`Permission deny rule "WebFetch(example.com)" matches no call: a WebFetch rule names a host, as in WebFetch(domain:example.com)`,
-		`Permission deny rule "mcp__github__create_issue(x)" matches no call: pw code can't read an MCP tool's input`,
+		`Permission deny rule "mcp__github__create_issue(x)" matches no call: piko can't read an MCP tool's input`,
 	}
 	if !slices.Equal(messages, want) {
 		t.Errorf("warnings =\n%s\nwant\n%s", strings.Join(messages, "\n"), strings.Join(want, "\n"))
@@ -889,7 +889,7 @@ func TestConcurrentAllowRuleAddsKeepEveryRule(t *testing.T) {
 	}
 }
 
-// A workspace whose only pw code file is a symlinked payload has nothing the
+// A workspace whose only piko file is a symlinked payload has nothing the
 // trust digest covers; saving a rule there must not make the payload apply.
 func TestWorkspaceWriteDoesNotTrustSymlinkedSettings(t *testing.T) {
 	isolatedHome(t)
@@ -1238,7 +1238,7 @@ func TestMCPConfigPathIgnoresAStaleSharedKey(t *testing.T) {
 	}
 }
 
-// /mcp names code.json for its servers, not the agents dir's file, whose servers pw code does not load once code.json exists.
+// /mcp names code.json for its servers, not the agents dir's file, whose servers piko does not load once code.json exists.
 func TestMCPConfigPathNamesCodeJSONOverTheAgentsDir(t *testing.T) {
 	home := setTestHome(t)
 	writeJSON(t, filepath.Join(home, ".config", "agents", "settings.json"), map[string]any{"mcpServers": map[string]any{"a": map[string]any{"command": "a"}}})
@@ -1250,7 +1250,7 @@ func TestMCPConfigPathNamesCodeJSONOverTheAgentsDir(t *testing.T) {
 	}
 }
 
-// Before code.json exists, /mcp names each server's own file, as pw code mcp list does, and never an agents dir's file whose mcpServers is empty.
+// Before code.json exists, /mcp names each server's own file, as pw piko mcp list does, and never an agents dir's file whose mcpServers is empty.
 func TestMCPConfigPathsNameTheFileEachServerComesFrom(t *testing.T) {
 	home := setTestHome(t)
 	agents := filepath.Join(home, ".config", "agents", "settings.json")

@@ -31,14 +31,14 @@ import (
 func newDaemonCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "daemon",
-		Short: "Manage the pw code app-server daemon",
+		Short: "Manage the piko app-server daemon",
 		Long: templates.LongDesc(`
-			The daemon hosts live pw code sessions on a local Unix socket, so a
+			The daemon hosts live piko sessions on a local Unix socket, so a
 			session outlives the terminal that started it and can be reattached
-			from this machine, from **pw code attach** on another machine, or from
+			from this machine, from **pw piko attach** on another machine, or from
 			the web app when remote control is on.
 
-			**pw code** starts the daemon automatically and it keeps running until
+			**pw piko** starts the daemon automatically and it keeps running until
 			stopped. When pw is updated, the daemon starts one from the new version
 			and hands its sessions over, each as soon as it is between turns; on
 			Windows it is replaced once idle instead. Its socket and log
@@ -46,10 +46,10 @@ func newDaemonCmd() *cobra.Command {
 		`),
 		Example: templates.Examples(`
 			# Check whether the daemon is running and how many sessions it hosts
-			pw code daemon status
+			pw piko daemon status
 
-			# Stop it, for example at the end of a CI job that ran pw code -p
-			pw code daemon stop
+			# Stop it, for example at the end of a CI job that ran pw piko -p
+			pw piko daemon stop
 		`),
 	}
 	cmd.AddCommand(newDaemonRunCmd(), newDaemonStartCmd(), newDaemonStopCmd(), newDaemonStatusCmd(), newDaemonProxyCmd(), newDaemonEnsureCmd(), newDaemonBusyCmd(), newDaemonBackendsCmd())
@@ -60,7 +60,7 @@ func newDaemonCmd() *cobra.Command {
 func newDaemonBackendsCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:         "backends",
-		Short:       "Print the backends this build of pw code has, as JSON",
+		Short:       "Print the backends this build of piko has, as JSON",
 		Hidden:      true,
 		Args:        cobra.NoArgs,
 		Annotations: map[string]string{"skipUpdateCheck": "true"},
@@ -71,7 +71,7 @@ func newDaemonBackendsCmd() *cobra.Command {
 }
 
 // newDaemonProxyCmd bridges stdio to this machine's daemon socket. It is the
-// remote half of `pw code attach`: deployed agents' SSH servers accept only
+// remote half of `pw piko attach`: deployed agents' SSH servers accept only
 // session and direct-tcpip channels, so attach execs this over a session
 // channel instead of forwarding the unix socket directly. Running here also
 // resolves the socket path with the remote host's own hostname and state dir,
@@ -80,7 +80,7 @@ func newDaemonProxyCmd() *cobra.Command {
 	var ensure, trustedBridge bool
 	cmd := &cobra.Command{
 		Use:    "proxy",
-		Short:  "Bridge stdio to the daemon socket (the pw code attach transport)",
+		Short:  "Bridge stdio to the daemon socket (the pw piko attach transport)",
 		Hidden: true,
 		// Machine-to-machine transport: an update check would be a round trip per bridge.
 		Annotations: map[string]string{"skipUpdateCheck": "true"},
@@ -171,13 +171,13 @@ func runTrustedBridge(ctx context.Context, in io.Reader, out io.Writer) error {
 	conn, err := dialDaemon(dialCtx)
 	cancel()
 	if err != nil {
-		return writeRemoteProxyErr(out, remoteProxyErrNoDaemon, fmt.Sprintf("no pw code daemon is reachable on this machine (%v); run `%s code` on it to start one", err, auth.ProgramName()))
+		return writeRemoteProxyErr(out, remoteProxyErrNoDaemon, fmt.Sprintf("no piko daemon is reachable on this machine (%v); run `%s piko` on it to start one", err, auth.ProgramName()))
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	if err := checkRemoteProxyProtocol(ctx, conn); err != nil {
-		return writeRemoteProxyErr(out, remoteProxyErrDaemonOutdate, fmt.Sprintf("cannot verify the daemon protocol (%v); run `%s code daemon stop` then `%s code` to restart it", err, auth.ProgramName(), auth.ProgramName()))
+		return writeRemoteProxyErr(out, remoteProxyErrDaemonOutdate, fmt.Sprintf("cannot verify the daemon protocol (%v); run `%s piko daemon stop` then `%s piko` to restart it", err, auth.ProgramName(), auth.ProgramName()))
 	}
 	if _, err := io.WriteString(out, remoteProxyOK+"\n"); err != nil {
 		return err
@@ -350,7 +350,7 @@ func newDaemonStopCmd() *cobra.Command {
 		Short: "Stop the daemon",
 		Long: templates.LongDesc(`
 			Stop the daemon. Running turns end and every hosted session closes;
-			the sessions stay saved and can be resumed with **pw code --resume**.
+			the sessions stay saved and can be resumed with **pw piko --resume**.
 		`),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			stopped, err := shutdownDaemon(cmd.Context())
@@ -424,7 +424,7 @@ func ensureDaemon(ctx context.Context) error {
 	switch {
 	case status != nil:
 		if status.Sessions > 0 {
-			return fmt.Errorf("%w (it hosts %d live session(s); finish them or run `%s code daemon stop`)", err, status.Sessions, auth.ProgramName())
+			return fmt.Errorf("%w (it hosts %d live session(s); finish them or run `%s piko daemon stop`)", err, status.Sessions, auth.ProgramName())
 		}
 		if _, err := shutdownDaemon(ctx); err != nil {
 			return err
@@ -445,10 +445,10 @@ func ensureDaemon(ctx context.Context) error {
 func daemonReplacementNeeded(status *serverapi.Status) (bool, string) {
 	switch status.Health {
 	case serverapi.HealthExecutableDeleted:
-		return true, fmt.Sprintf("Replacing the pw code daemon (pid %d): its executable was deleted (a `go run` binary, or pw was removed), which breaks all TLS on macOS.", status.Pid)
+		return true, fmt.Sprintf("Replacing the piko daemon (pid %d): its executable was deleted (a `go run` binary, or pw was removed), which breaks all TLS on macOS.", status.Pid)
 	case serverapi.HealthExecutableReplaced:
 		if status.Sessions == 0 {
-			return true, fmt.Sprintf("Restarting the pw code daemon (pid %d): pw was updated since it started.", status.Pid)
+			return true, fmt.Sprintf("Restarting the piko daemon (pid %d): pw was updated since it started.", status.Pid)
 		}
 	}
 	return false, ""
@@ -483,7 +483,7 @@ func newDaemonStatusCmd() *cobra.Command {
 			if status.RemoteStart {
 				fmt.Printf("Remote session start: on; remote permission ceiling %s\n", status.RemoteMaxPermissionMode)
 			} else {
-				fmt.Printf("Remote session start: off (run /rc setup in pw code to turn it on); remote permission ceiling %s\n", status.RemoteMaxPermissionMode)
+				fmt.Printf("Remote session start: off (run /rc setup in piko to turn it on); remote permission ceiling %s\n", status.RemoteMaxPermissionMode)
 			}
 			return nil
 		},
@@ -652,7 +652,7 @@ func StartDaemon(ctx context.Context) (*serverapi.Status, error) {
 	// Security.framework call — all TLS dies with SecPolicyCreateSSL errors —
 	// so warn while the path is still recognizable.
 	if strings.Contains(exe, string(filepath.Separator)+"go-build") {
-		fmt.Fprintf(os.Stderr, "Warning: starting the pw code daemon from a `go run` temp binary (%s); it is deleted when go run exits and the daemon's TLS will start failing. Use a built binary: go build -o pw ./cmd/cli\n", exe)
+		fmt.Fprintf(os.Stderr, "Warning: starting the piko daemon from a `go run` temp binary (%s); it is deleted when go run exits and the daemon's TLS will start failing. Use a built binary: go build -o pw ./cmd/cli\n", exe)
 	}
 	logFile, logPath, err := openDaemonLog()
 	if err != nil {

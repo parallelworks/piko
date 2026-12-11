@@ -1,4 +1,4 @@
-pw code                                                                         
+piko                                                                            
                                                                                 
 > add error handling to the config loader                                       
                                                                                 
@@ -10,8 +10,8 @@ pw code
 
   Add directory to workspace
 
-  pw code will be able to read, search and edit files in this directory
-  without asking.
+  piko will be able to read, search and edit files in this directory without
+  asking.
 
   Enter the path to the directory:
   ╭──────────────────────────────────────────────────────────────────────────╮

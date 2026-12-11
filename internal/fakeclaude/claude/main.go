@@ -1,4 +1,4 @@
-// Command claude is the fake claude CLI pw code's tests run.
+// Command claude is the fake claude CLI piko's tests run.
 package main
 
 import (

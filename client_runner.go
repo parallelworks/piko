@@ -30,7 +30,7 @@ import (
 type ClientRunner struct {
 	ctx  context.Context
 	conn *daemonConn
-	// remote marks a `pw code attach` connection: the workspace, shell, and plan
+	// remote marks a `pw piko attach` connection: the workspace, shell, and plan
 	// files live on the daemon's host, not this machine.
 	remote    bool
 	workspace string
@@ -40,7 +40,7 @@ type ClientRunner struct {
 	daemonStopped func(context.Context) bool
 	// bypassCycle puts bypass-permissions in the shift+tab cycle.
 	bypassCycle bool
-	// bypassLaunch is pw code started with --dangerously-skip-permissions, which keeps bypass in every session's cycle.
+	// bypassLaunch is piko started with --dangerously-skip-permissions, which keeps bypass in every session's cycle.
 	bypassLaunch bool
 	// modes caches the permission modes the daemon accepts, read on first use.
 	modesMu sync.Mutex
@@ -479,9 +479,9 @@ func (r *ClientRunner) withDaemon(ctx context.Context, call func() error) error 
 		return err
 	}
 	if err := r.startDaemon(ctx); err != nil {
-		return fmt.Errorf("the pw code daemon stopped and could not be started again: %w", err)
+		return fmt.Errorf("the piko daemon stopped and could not be started again: %w", err)
 	}
-	r.sendUI(tui.AmbientNoticeMsg{Text: "The pw code daemon had stopped, so it was started again."})
+	r.sendUI(tui.AmbientNoticeMsg{Text: "The piko daemon had stopped, so it was started again."})
 	r.mu.Lock()
 	pump := r.pump
 	r.mu.Unlock()
@@ -1063,9 +1063,9 @@ func (r *ClientRunner) refuseSignIn() error {
 	switch src := auth.CredentialOverride(); src {
 	case "":
 	case "--context":
-		return fmt.Errorf("--context sets the credential this session uses, so a new sign-in won't apply to it; restart %s code without --context", auth.ProgramName())
+		return fmt.Errorf("--context sets the credential this session uses, so a new sign-in won't apply to it; restart %s piko without --context", auth.ProgramName())
 	default:
-		return fmt.Errorf("%s sets the credential this session uses, so a new sign-in won't apply to it; unset it and restart %s code", src, auth.ProgramName())
+		return fmt.Errorf("%s sets the credential this session uses, so a new sign-in won't apply to it; unset it and restart %s piko", src, auth.ProgramName())
 	}
 	// The daemon takes a credential only into a live session.
 	if r.remote && r.currentSession() == "" {
@@ -1333,7 +1333,7 @@ func (r *ClientRunner) resumeSession(ctx context.Context, id string, moveHere bo
 }
 
 // errHandOffDaemonStopped is a switch whose queued messages had no daemon to go to; the window ends the turn they wait on as soon as it exits.
-var errHandOffDaemonStopped = errors.New("the pw code daemon stopped; switch again once this turn ends")
+var errHandOffDaemonStopped = errors.New("the piko daemon stopped; switch again once this turn ends")
 
 func (r *ClientRunner) QueueMessage(text string, pastes []serverapi.PasteRef) error {
 	_, err := r.conn.sendMessage(r.ctx, r.currentSession(), serverapi.MessageRequest{Text: text, Pastes: r.wirePastes(pastes)})

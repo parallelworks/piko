@@ -22,11 +22,11 @@ func turnErrorText(err error) string {
 	case timedOut(err) && host != "":
 		return fmt.Sprintf("%s didn't answer in time. Try again.", host)
 	case timedOut(err):
-		return "pw code didn't get an answer in time. Try again."
+		return "piko didn't get an answer in time. Try again."
 	case lostConnection(err) && host != "":
-		return fmt.Sprintf("pw code couldn't reach %s. Check the network connection and try again.", host)
+		return fmt.Sprintf("piko couldn't reach %s. Check the network connection and try again.", host)
 	case lostConnection(err):
-		return "pw code lost its network connection. Check it and try again."
+		return "piko lost its network connection. Check it and try again."
 	}
 	return err.Error()
 }

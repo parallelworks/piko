@@ -1,4 +1,4 @@
-pw code                                                                         
+piko                                                                            
                                                                                 
 > add error handling to the config loader                                       
                                                                                 
@@ -10,14 +10,14 @@ pw code
 
   Permissions  Recently denied   Allow   Ask   Deny   Workspace 
 
-  pw code will always reject requests to use denied tools.
+  piko will always reject requests to use denied tools.
   ╭──────────────────────────────────────────────────────────────────────────╮
   │ ⌕ Search rules…                                                          │
   ╰──────────────────────────────────────────────────────────────────────────╯
 
   ❯ Add a new rule…
     Bash(git push *)  user
-    Read(.env)  project  ⚠ matches no pw code tool; did you mean ReadFile?
+    Read(.env)  project  ⚠ matches no piko tool; did you mean ReadFile?
 
 
   type to filter · ↑/↓ move · enter add · esc close

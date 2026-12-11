@@ -517,7 +517,7 @@ func TestRepositoryBaselineAsksAboutAHooksFolderLinkedIntoTheTree(t *testing.T) 
 	}
 }
 
-// The git pw code runs itself that keeps the repository's hooks, adding or removing a worktree, waits until a change to the workspace's repository is accepted.
+// The git piko runs itself that keeps the repository's hooks, adding or removing a worktree, waits until a change to the workspace's repository is accepted.
 func TestWorktreeGitWaitsForAWorkspaceRepositoryChangeToBeAccepted(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("hooks by their executable bit")

@@ -91,7 +91,7 @@ func TestSessionHeader(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			want := "\n  >_ Parallel Works Code (v7.69.0)\n     " + tc.want
+			want := "\n  >_ piko (v7.69.0)\n     " + tc.want
 			if got := ansi.Strip(SessionHeader("v7.69.0", tc.workspace, tc.host)); got != want {
 				t.Errorf("SessionHeader = %q, want %q", got, want)
 			}

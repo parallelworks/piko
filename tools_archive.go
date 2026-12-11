@@ -28,7 +28,7 @@ func (a *Agent) archiveTools() archiveHost {
 
 func (a *Agent) archiveSessionAfterTurn() error {
 	if a.archiver == nil || !a.archiver.deferArchive(archiveAgent) {
-		return errors.New("this session can't be archived from here: only a session pw code's daemon is running a turn in can archive itself; ask the user to run /archive")
+		return errors.New("this session can't be archived from here: only a session piko's daemon is running a turn in can archive itself; ask the user to run /archive")
 	}
 	return nil
 }

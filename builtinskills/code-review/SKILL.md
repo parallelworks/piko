@@ -17,7 +17,7 @@ The arguments are in `ARGUMENTS` below (or substituted into this text). Read
 them in this order:
 
 - **Effort level**, the first word: `low`, `medium`, `high`, `xhigh` or `max`.
-  pw code always puts one there: the level typed, else the one the user typed
+  piko always puts one there: the level typed, else the one the user typed
   last, else the session's effort, else `medium`. Never choose `max` yourself.
 - **Target**, optional, after the level:
   - a number, `#123` or a pull request URL: that pull request;
@@ -32,10 +32,10 @@ them in this order:
     (step 8). Only valid with a pull request target, or when the current branch
     has an open pull request.
   - `--max-findings <n>` or `--max-findings all`: report up to `n` findings, or
-    every one. pw code repeats the last one the user typed until they pass
+    every one. piko repeats the last one the user typed until they pass
     `--max-findings default`. Without it, use the level's cap below.
-- A note in parentheses that starts with `pw code:` after the arguments says
-  what pw code filled in or ignored. Open your report with one short line that
+- A note in parentheses that starts with `piko:` after the arguments says
+  what piko filled in or ignored. Open your report with one short line that
   passes it on to the user, as the note asks.
 - Anything else the user wrote, such as "focus on the auth changes" or "skip
   tests", is a constraint on the review. Keep it and follow it.
@@ -200,7 +200,7 @@ Write the report as markdown in your reply:
 ```
 ## Code review: <target>, <level>
 
-<the pw code note passed on, when there is one>
+<the piko note passed on, when there is one>
 
 <one line: what was reviewed (files, commits) and how many findings it reports>
 

@@ -56,12 +56,12 @@ func TestTurnErrorTextSaysWhatHappenedInsteadOfGosWords(t *testing.T) {
 		err  error
 		want string
 	}{
-		"a bare deadline":       {context.DeadlineExceeded, "pw code didn't get an answer in time. Try again."},
+		"a bare deadline":       {context.DeadlineExceeded, "piko didn't get an answer in time. Try again."},
 		"a stalled request":     {stall, "127.0.0.1 didn't answer in time. Try again."},
 		"a wrapped stall":       {fmt.Errorf("could not reach the platform to check the organization's Claude Code policy: %w", stall), "127.0.0.1 didn't answer in time. Try again."},
-		"a refused connection":  {requestFailure(t, t.Context(), closed.URL), "pw code couldn't reach 127.0.0.1. Check the network connection and try again."},
-		"a dropped connection":  {requestFailure(t, t.Context(), droppingServer(t).URL), "pw code couldn't reach 127.0.0.1. Check the network connection and try again."},
-		"a reply cut short":     {markTransportError(io.ErrUnexpectedEOF), "pw code lost its network connection. Check it and try again."},
+		"a refused connection":  {requestFailure(t, t.Context(), closed.URL), "piko couldn't reach 127.0.0.1. Check the network connection and try again."},
+		"a dropped connection":  {requestFailure(t, t.Context(), droppingServer(t).URL), "piko couldn't reach 127.0.0.1. Check the network connection and try again."},
+		"a reply cut short":     {markTransportError(io.ErrUnexpectedEOF), "piko lost its network connection. Check it and try again."},
 		"a problem":             {problems.ClaudeTimedOut.New("Claude Code did not answer in time on this computer. Try again.").WithCause(context.DeadlineExceeded), "Claude Code did not answer in time on this computer. Try again."},
 		"the platform's answer": {&parallelworks.APIError{StatusCode: http.StatusGatewayTimeout, Status: "504 Gateway Timeout"}, "API error 504 Gateway Timeout"},
 		"a failure of its own":  {errors.New("the model refused the request"), "the model refused the request"},
@@ -79,7 +79,7 @@ func TestFailedTurnShowsAndKeepsTheReadableError(t *testing.T) {
 	installClaudeTestBinary(t)
 	agent := NewAgent(AgentConfig{Client: newPolicyTestClient(t, droppingServer(t).URL), Model: "claude-code/haiku", Workspace: rig.ws, Mode: permissions.ModeAcceptEdits, SessionId: NewSessionId()})
 	t.Cleanup(func() { require.NoError(t, agent.Close(t.Context())) })
-	want := "pw code couldn't reach 127.0.0.1. Check the network connection and try again."
+	want := "piko couldn't reach 127.0.0.1. Check the network connection and try again."
 
 	var shown []string
 	for message := range agent.RunTurnStreaming(t.Context(), "yes remove") {

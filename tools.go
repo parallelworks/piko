@@ -553,7 +553,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		return attachNotices(TextResult(fmt.Sprintf("Error: %s", d.Reason))), nil
 	}
 	if name == "AskUserQuestion" && r.hooks.HasHooks(hooks.Notification) {
-		r.hooks.DispatchAsync(hooks.Notification, hooks.NotificationInput("user_input_request", "pw code is asking for your input"))
+		r.hooks.DispatchAsync(hooks.Notification, hooks.NotificationInput("user_input_request", "piko is asking for your input"))
 	}
 	// Bash confirms inside its own Execute; every other tool the engine flags
 	// confirms here unless a PreToolUse hook already approved the call.

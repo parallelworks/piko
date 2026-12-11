@@ -19,7 +19,7 @@ var pwFollowInterval = 500 * time.Millisecond
 func (r *ClientRunner) UpgradePw(ctx context.Context) (tui.PwUpgradeResult, error) {
 	out, err := r.conn.upgrade(ctx)
 	if daemonRouteMissing(err) {
-		return tui.PwUpgradeResult{Answer: fmt.Sprintf("pw code's background service on this computer predates /upgrade. Run `%s upgrade` instead.", auth.ProgramName())}, nil
+		return tui.PwUpgradeResult{Answer: fmt.Sprintf("piko's background service on this computer predates /upgrade. Run `%s upgrade` instead.", auth.ProgramName())}, nil
 	}
 	if err != nil {
 		// A pw already installed needs no platform to reopen on.

@@ -19,7 +19,7 @@ func accountCompletionModel(t *testing.T, width int) (FSModel, *accountTestAgent
 	agent := accountFixture()
 	agent.accounts[1].Name = "giraffesyo@pw"
 	agent.paletteCommands = []SlashCommandInfo{{Name: "claude-code", Usage: "/claude-code [login <name>|use <name>]"}}
-	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Commands: agent.PaletteCommands(), Banner: "pw code"}), width, 24)
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Commands: agent.PaletteCommands(), Banner: "piko"}), width, 24)
 	m.claudeUsageCache().now = claudeUsageTestNow
 	m.composer.textarea.SetValue("/claude-code us")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: 'e', Text: "e"})
@@ -104,17 +104,17 @@ func TestClaudeAccountCompletionCancelsAndIgnoresStaleReplies(t *testing.T) {
 func TestClaudeAccountCompletionErrorCanBeDismissed(t *testing.T) {
 	for _, width := range []int{80, 40} {
 		agent := accountFixture()
-		agent.nameError = errors.New("restart the pw code daemon to load account suggestions")
+		agent.nameError = errors.New("restart the piko daemon to load account suggestions")
 		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Commands: []SlashCommandInfo{{Name: "claude-code"}}}), width, 24)
 		m.claudeUsageCache().now = claudeUsageTestNow
 		m.composer.textarea.SetValue("/claude-code us")
 		next, cmd := m.Update(tea.KeyPressMsg{Code: 'e', Text: "e"})
 		m = landAccountNameCommands(t, next.(FSModel), cmd)
-		if text := strings.Join(strings.Fields(ansi.Strip(m.View().Content)), " "); !strings.Contains(text, "restart the pw code daemon") || strings.Contains(text, "Open /claude-code") {
+		if text := strings.Join(strings.Fields(ansi.Strip(m.View().Content)), " "); !strings.Contains(text, "restart the piko daemon") || strings.Contains(text, "Open /claude-code") {
 			t.Fatalf("the daemon restart instruction was hidden:\n%s", text)
 		}
 		m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
-		if strings.Contains(strings.Join(strings.Fields(ansi.Strip(m.View().Content)), " "), "restart the pw code daemon") || m.composer.value() != "/claude-code use" {
+		if strings.Contains(strings.Join(strings.Fields(ansi.Strip(m.View().Content)), " "), "restart the piko daemon") || m.composer.value() != "/claude-code use" {
 			t.Fatal("escape did not dismiss the account suggestions and preserve the draft")
 		}
 	}

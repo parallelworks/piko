@@ -174,7 +174,7 @@ func newAutoReviewEnv(t *testing.T, mode permissions.Mode, verdict string, mainS
 		if strings.Contains(body, "Give this coding session a title") {
 			return http.StatusOK, sseText("Test session")
 		}
-		if strings.Contains(body, "automatic approval reviewer for pw code") {
+		if strings.Contains(body, "automatic approval reviewer for piko") {
 			env.reviews = append(env.reviews, body)
 			if env.onReview != nil {
 				env.onReview(len(env.reviews))
@@ -423,10 +423,10 @@ func TestAutoModeReviewsConfigEdits(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(env.reviews) != 1 || env.confirms != 0 {
-		t.Fatalf("a pw code config edit: reviews = %d, confirms = %d, want 1 and 0", len(env.reviews), env.confirms)
+		t.Fatalf("a piko config edit: reviews = %d, confirms = %d, want 1 and 0", len(env.reviews), env.confirms)
 	}
 	if !strings.Contains(env.reviews[0], "Why it needs approval: "+protectedConfigReason) {
-		t.Errorf("the reviewer must learn the edit is to pw code's configuration")
+		t.Errorf("the reviewer must learn the edit is to piko's configuration")
 	}
 }
 

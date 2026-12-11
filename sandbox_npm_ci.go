@@ -15,7 +15,7 @@ func newSandboxNpmCiCmd(sandbox func() *cobra.Command) *cobra.Command {
 		Short: "Install this project's pinned public npm packages inside the macOS sandbox, without scripts",
 		Long: templates.LongDesc(`
 			Install the public npm packages this directory's v3 package-lock.json pins,
-			inside the sandbox pw code sandbox runs commands in, with no network but a
+			inside the sandbox pw piko sandbox runs commands in, with no network but a
 			command-scoped registry broker.
 
 			The broker fetches each locked package's tarball by name and exact version
@@ -30,7 +30,7 @@ func newSandboxNpmCiCmd(sandbox func() *cobra.Command) *cobra.Command {
 		`),
 		Example: templates.Examples(`
 			# Install from package-lock.json without leaving the sandbox
-			pw code sandbox-npm-ci --registry-access
+			pw piko sandbox-npm-ci --registry-access
 		`),
 		Args:        cobra.NoArgs,
 		Annotations: map[string]string{"skipUpdateCheck": "true"},

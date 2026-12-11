@@ -281,7 +281,7 @@ type SessionRestoredMsg struct {
 	Remote  bool
 }
 
-// AnnouncementMsg is the message pw code shows when it starts; From names the organization when it is the organization's.
+// AnnouncementMsg is the message piko shows when it starts; From names the organization when it is the organization's.
 type AnnouncementMsg struct {
 	From string
 	Text string

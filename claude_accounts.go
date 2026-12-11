@@ -555,7 +555,7 @@ func (r *ClientRunner) ClaudeAccountNames(ctx context.Context) ([]string, error)
 	var names []string
 	err := r.conn.call(ctx, http.MethodGet, "/v1/claude-code/account-names", nil, &names)
 	if daemonRouteMissing(err) {
-		return nil, errors.New("restart the pw code daemon to load account suggestions")
+		return nil, errors.New("restart the piko daemon to load account suggestions")
 	}
 	return names, err
 }
@@ -565,7 +565,7 @@ func (r *ClientRunner) ClaudeAccounts(ctx context.Context, refresh bool) ([]serv
 	var out []serverapi.ClaudeAccount
 	err := r.conn.call(ctx, http.MethodGet, "/v1/claude-code/accounts?cached=true&refresh="+strconv.FormatBool(refresh), nil, &out)
 	if daemonRouteMissing(err) {
-		return nil, errors.New("restart the pw code daemon to manage Claude accounts")
+		return nil, errors.New("restart the piko daemon to manage Claude accounts")
 	}
 	return out, err
 }
@@ -599,7 +599,7 @@ func (r *ClientRunner) SelectClaudeAccount(ctx context.Context, name string) err
 	var state serverapi.SessionState
 	err := r.conn.call(ctx, http.MethodPatch, "/v1/sessions/"+url.PathEscape(r.currentSession())+"/settings", serverapi.SessionSettingsPatch{ClaudeAccount: new(name)}, &state)
 	if err == nil && state.ClaudeAccount == "" {
-		return errors.New("restart the pw code daemon to select Claude accounts")
+		return errors.New("restart the piko daemon to select Claude accounts")
 	}
 	if err == nil {
 		r.setState(state)
@@ -612,7 +612,7 @@ func (r *ClientRunner) MoveClaudeAccountSessions(ctx context.Context, from, to s
 	var out serverapi.ClaudeAccountMoveResponse
 	err := r.conn.call(ctx, http.MethodPost, "/v1/claude-code/accounts/"+url.PathEscape(from)+"/move", serverapi.ClaudeAccountMoveRequest{To: to, Except: r.currentSession()}, &out)
 	if daemonRouteMissing(err) {
-		return nil, errors.New("restart the pw code daemon to move sessions between Claude accounts")
+		return nil, errors.New("restart the piko daemon to move sessions between Claude accounts")
 	}
 	return out.Moved, err
 }
@@ -620,7 +620,7 @@ func (r *ClientRunner) MoveClaudeAccountSessions(ctx context.Context, from, to s
 func (r *ClientRunner) RemoveClaudeAccount(ctx context.Context, name string) error {
 	err := r.conn.call(ctx, http.MethodDelete, "/v1/claude-code/accounts/"+url.PathEscape(name), nil, nil)
 	if daemonRouteMissing(err) {
-		return errors.New("restart the pw code daemon to remove Claude accounts")
+		return errors.New("restart the piko daemon to remove Claude accounts")
 	}
 	if err == nil {
 		r.mu.Lock()

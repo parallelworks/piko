@@ -717,7 +717,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 
 var errClaudeStepLimit = errors.New("Claude exceeded the PW agentic step limit")
 
-const claudeHookURLRefusedNotice = "Claude Code's allowedHttpHookUrls setting refused pw code's permission hook, so this turn ended. Send your message again; pw code checks tool calls through a command hook from now on."
+const claudeHookURLRefusedNotice = "Claude Code's allowedHttpHookUrls setting refused piko's permission hook, so this turn ended. Send your message again; piko checks tool calls through a command hook from now on."
 
 // errResumedLimitWait stands for the refusal behind a usage-limit wait another daemon handed over.
 var errResumedLimitWait = errors.New("Claude's usage limit is still reached")
@@ -1696,7 +1696,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 	work.mu.Unlock()
 	if errors.Is(err, claudecode.ErrHookURLRefused) {
 		if a.logCtx != nil {
-			logger.Ctx(a.logCtx).Warn().Err(err).Msg("Claude Code refused pw code's HTTP permission hook; later turns use command hooks")
+			logger.Ctx(a.logCtx).Warn().Err(err).Msg("Claude Code refused piko's HTTP permission hook; later turns use command hooks")
 		}
 		emit.notice("\n*" + claudeHookURLRefusedNotice + "*\n")
 	}

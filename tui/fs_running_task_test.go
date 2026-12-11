@@ -279,12 +279,12 @@ func TestAPromptHandedBackKeepsTheDraft(t *testing.T) {
 
 // A stop from elsewhere hands back the same way: the unread prompt, the steers after it, then the draft.
 func TestAStopFromElsewhereHandsBackInTheOrderSent(t *testing.T) {
-	m := submitFS(t, workingFS(t, &stubAgent{mode: "accept-edits", steerDelivered: true}), "in pw code")
+	m := submitFS(t, workingFS(t, &stubAgent{mode: "accept-edits", steerDelivered: true}), "in piko")
 	m.composer.textarea.SetValue("and the docs")
 	next, _ := m.Update(agentErrorMsg{Err: context.Canceled, Session: rootSessionID, Interrupted: true})
 	m = next.(FSModel)
 
-	if got := m.composer.textarea.Value(); got != "refactor the parser\nin pw code\nand the docs" {
+	if got := m.composer.textarea.Value(); got != "refactor the parser\nin piko\nand the docs" {
 		t.Errorf("composer = %q, want the prompt, the steer, then the draft", got)
 	}
 }
@@ -520,9 +520,9 @@ func TestCtrlCDuringATurnAsksWhatHappensToIt(t *testing.T) {
 	for _, want := range []string{
 		"Task is still running",
 		"Choose what happens to the current task.",
-		"1. Cancel task        Stop the current task and stay in pw code",
-		"2. Run in background  Exit pw code and leave the task running",
-		"3. Exit               Stop the current task and exit pw code",
+		"1. Cancel task        Stop the current task and stay in piko",
+		"2. Run in background  Exit piko and leave the task running",
+		"3. Exit               Stop the current task and exit piko",
 	} {
 		if !strings.Contains(footer, want) {
 			t.Errorf("the prompt is missing %q:\n%s", want, footer)
@@ -540,7 +540,7 @@ func TestCancelTaskStopsTheTurnAndStays(t *testing.T) {
 		t.Fatal("Cancel task left the turn running")
 	}
 	if m.quitting || quits(msgs) {
-		t.Fatal("Cancel task left pw code")
+		t.Fatal("Cancel task left piko")
 	}
 	requirePhase(t, m, phaseIdle)
 	if m.host.owner() != nil || !m.composer.textarea.Focused() || m.composer.textarea.Value() != "" {
@@ -589,7 +589,7 @@ func stoppedForExit(t *testing.T, msgs []tea.Msg) stoppedForExitMsg {
 	return stoppedForExitMsg{}
 }
 
-// A goal left active would start its next turn once pw code is gone.
+// A goal left active would start its next turn once piko is gone.
 func TestExitPausesAnActiveGoal(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits", goalState: "active", goalCondition: "c"}
 	m, msgs := choose(t, askAboutTurn(t, stub), tea.KeyPressMsg{Code: '3', Text: "3"})
@@ -825,7 +825,7 @@ func TestExitDuringARoundTripCommandStopsNoTurn(t *testing.T) {
 	}
 }
 
-// A goal checked between turns would start the next one once pw code is gone.
+// A goal checked between turns would start the next one once piko is gone.
 func TestExitAfterTheTurnEndedPausesAnActiveGoal(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits", goalState: "active", goalCondition: "c"}
 	next, _ := askAboutTurn(t, stub).Update(agentTurnDoneMsg{Content: "done", Session: rootSessionID})

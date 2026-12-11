@@ -337,7 +337,7 @@ func TestEndpointAuthenticationFailurePointsToHostCredentialSetup(t *testing.T) 
 	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(""), Model: "inference-server/lab/coder", Workspace: t.TempDir(), DisableTools: true})
 	t.Cleanup(func() { _ = agent.Close(t.Context()) })
 	_, err := agent.RunTurn(t.Context(), "hi")
-	require.ErrorContains(t, err, "pw code inference-servers auth lab")
+	require.ErrorContains(t, err, "pw piko inference-servers auth lab")
 	require.NotContains(t, err.Error(), "/auth")
 	require.NotContains(t, err.Error(), "raw-upstream-secret")
 }

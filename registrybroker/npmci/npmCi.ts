@@ -197,7 +197,7 @@ export async function npmCi() {
     process.env.PW_SANDBOX !== 'seatbelt' ||
     process.env.PW_SANDBOX_NETWORK_DISABLED !== '1'
   ) {
-    throw new Error('Run inside pw code sandbox --registry-access on macOS')
+    throw new Error('Run inside pw piko sandbox --registry-access on macOS')
   }
   const paths = await lockfile()
   const temp = await mkdtemp(join(tmpdir(), 'pw-npm-ci-'))

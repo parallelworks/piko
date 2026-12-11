@@ -1,6 +1,6 @@
-# Hooks in `pw code`
+# Hooks in piko
 
-`pw code` runs user-configured **lifecycle hooks** — shell commands, HTTP endpoints, MCP
+piko runs user-configured **lifecycle hooks** — shell commands, HTTP endpoints, MCP
 tools, or LLM prompts fired on agent events. A hook can observe what the agent is doing,
 block an action, or rewrite it. The configuration schema is byte-compatible with Claude
 Code's, so existing hook blocks paste in unchanged.
@@ -49,7 +49,7 @@ vendor-neutral `~/.config/agents/settings.json` (or, older still, the `code` key
 hooks (plus `disableAllHooks` and `allowedEnvVars`) are always read live from the vendor-neutral
 file too, so a hooks block kept there keeps working.
 
-`<workspace>/.mcp.json` is not a hooks layer: pw code reads only `mcpServers` from it, so a
+`<workspace>/.mcp.json` is not a hooks layer: piko reads only `mcpServers` from it, so a
 `hooks` block there is ignored.
 
 **Hooks are additive across all layers** — every layer's hooks for an event run; higher-priority
@@ -122,13 +122,13 @@ Default timeout is **600s**, with shorter defaults for `SessionEnd` (30s), `User
 
 All events below are valid in configuration and appear in the `/hooks` browser. **Dormant**
 events parse and list but never fire yet — the feature they depend on does not exist in
-`pw code` — and light up automatically when it lands. Every other event fires today.
+piko — and light up automatically when it lands. Every other event fires today.
 
 | Event | When it fires | Matcher | Blockable | Status |
 |---|---|---|---|---|
 | `SessionStart` | A new session is started | `source` | | active |
 | `SessionEnd` | The session ends | `reason` | | active |
-| `Setup` | pw code runs an init/maintenance mode | `trigger` | | **dormant** — needs an init/maintenance mode |
+| `Setup` | piko runs an init/maintenance mode | `trigger` | | **dormant** — needs an init/maintenance mode |
 | `UserPromptSubmit` | The user submits a prompt | | ✅ | active |
 | `UserPromptExpansion` | A custom command expands into a prompt | `command_name` | ✅ | active |
 | `Stop` | Right before the agent concludes its response | | ✅ | active |
@@ -149,7 +149,7 @@ events parse and list but never fire yet — the feature they depend on does not
 | `ConfigChange` | Settings change mid-session | `source` | | active |
 | `CwdChanged` | The working directory changes | | | **dormant** — the workspace is fixed for a run |
 | `DirectoryAdded` | `/add-dir` adds a working directory mid-session (payload: `directory`, `source`) | `source` | | active |
-| `FileChanged` | pw code edits a workspace file | `file_path` | | active |
+| `FileChanged` | piko edits a workspace file | `file_path` | | active |
 | `InstructionsLoaded` | Instruction files are loaded | `file_path` | | active |
 | `WorktreeCreate` | A git worktree is created | | | **dormant** — needs worktree isolation |
 | `WorktreeRemove` | A git worktree is removed | | | **dormant** — needs worktree isolation |
@@ -174,7 +174,7 @@ startup so a guard that can never fire is never silently mistaken for an armed o
 
 ## Divergences from Claude Code
 
-- `FileChanged` fires only for pw code's own WriteFile/EditFile edits — there is no filesystem
+- `FileChanged` fires only for piko's own WriteFile/EditFile edits — there is no filesystem
   watcher.
 - `ConfigChange` reports in-app changes with sources `model`, `permission_mode`, `allowlist`,
   `asklist`, and `denylist`;

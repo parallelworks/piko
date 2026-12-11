@@ -385,7 +385,7 @@ func TestWorktreeExitSummarySaysWhatRemovingLoses(t *testing.T) {
 		{"one file", serverapi.SessionWorktree{FileCount: 1, Files: editedFiles}, "You have 1 uncommitted file. It will be lost if you remove the worktree."},
 		{"commits", serverapi.SessionWorktree{CommitCount: 3, Commits: []string{"a1b2c3d fix"}}, "You have 3 unpushed commits. They will be lost if you remove the worktree."},
 		{"both", serverapi.SessionWorktree{FileCount: 2, CommitCount: 1}, "You have 2 uncommitted files and 1 unpushed commit. All will be lost if you remove the worktree."},
-		{"hook", serverapi.SessionWorktree{Hook: true}, "A WorktreeCreate hook made this worktree, so pw code can't tell everything removing it deletes."},
+		{"hook", serverapi.SessionWorktree{Hook: true}, "A WorktreeCreate hook made this worktree, so piko can't tell everything removing it deletes."},
 		{"unchecked", serverapi.SessionWorktree{Unchecked: true}, "git couldn't check the worktree for work, so removing it may delete changes."},
 	} {
 		if got := worktreeExitSummary(tc.wt); got != tc.want {

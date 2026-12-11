@@ -19,10 +19,10 @@ func newRemoveCmd() *cobra.Command {
 		Short:   "Remove an MCP server",
 		Example: templates.Examples(`
 			# Remove a server
-			pw code mcp rm context7
+			pw piko mcp rm context7
 
 			# Remove it from this project's .mcp.json only
-			pw code mcp rm --scope project context7
+			pw piko mcp rm --scope project context7
 		`),
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

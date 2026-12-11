@@ -255,7 +255,7 @@ func TestDaemonAuthCommandPointsAtTheTerminal(t *testing.T) {
 
 	_, err := rig.runner(t, id).HandleSlashCommand(t.Context(), "auth", "")
 	if err == nil || !strings.Contains(err.Error(), "run /auth there, or pw auth on that machine") {
-		t.Fatalf("err = %v, want it to point at the terminal running pw code", err)
+		t.Fatalf("err = %v, want it to point at the terminal running piko", err)
 	}
 }
 
@@ -292,7 +292,7 @@ func TestClientRunnerSignInRefusesWhenTheEnvironmentPicksTheCredential(t *testin
 	}
 }
 
-// `pw code attach` before the first prompt has no session on the resource to hand a credential to.
+// `pw piko attach` before the first prompt has no session on the resource to hand a credential to.
 func TestClientRunnerAttachSignInBeforeTheSessionExists(t *testing.T) {
 	rig := newClientTestRig(t)
 	signInTestEnv(t)
@@ -428,7 +428,7 @@ func TestRefusedAPIKeyNamesTheEnvironment(t *testing.T) {
 	t.Cleanup(func() { _ = agent.Close(t.Context()) })
 	skipModelMetadata(agent)
 	_, err := agent.RunTurn(t.Context(), "hi")
-	if err == nil || !strings.Contains(err.Error(), "The PW_API_KEY in pw code's environment was refused by "+agent.CurrentClient().PlatformHost()) || !strings.Contains(err.Error(), "Restart pw code with a valid PW_API_KEY, or without it") {
+	if err == nil || !strings.Contains(err.Error(), "The PW_API_KEY in piko's environment was refused by "+agent.CurrentClient().PlatformHost()) || !strings.Contains(err.Error(), "Restart pw piko with a valid PW_API_KEY, or without it") {
 		t.Errorf("err = %v, want it to name PW_API_KEY and how to recover", err)
 	}
 }

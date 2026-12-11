@@ -22,7 +22,7 @@ import (
 )
 
 // DaemonDialer opens one connection to a daemon socket: the local unix socket
-// by default, or an SSH exec bridge under `pw code attach`.
+// by default, or an SSH exec bridge under `pw piko attach`.
 type DaemonDialer func(ctx context.Context) (net.Conn, error)
 
 // LocalDaemonDialer dials this machine's daemon socket.
@@ -81,7 +81,7 @@ func daemonRouteMissing(err error) bool {
 
 // errPasteUploadUnsupported is a daemon older than paste uploads. After pw is
 // updated such a daemon keeps serving its live sessions, so a client meets one.
-var errPasteUploadUnsupported = errors.New("the running pw code daemon is older than this pw and cannot save pastes; it restarts on the new version once its sessions end")
+var errPasteUploadUnsupported = errors.New("the running piko daemon is older than this pw and cannot save pastes; it restarts on the new version once its sessions end")
 
 // call runs one JSON round-trip. out may be nil for empty responses.
 func (c *daemonConn) call(ctx context.Context, method, path string, in, out any) error {
@@ -240,7 +240,7 @@ func (c *daemonConn) createSession(ctx context.Context, req serverapi.CreateSess
 		// ClaudeAccounts also marks support for the backend and claudeAccount request fields.
 		if !status.ClaudeAccounts {
 			if req.ClaudeAccount != "" && req.ClaudeAccount != "default" {
-				return nil, errors.New("restart the pw code daemon before selecting a Claude account")
+				return nil, errors.New("restart the piko daemon before selecting a Claude account")
 			}
 			if req.Backend == backendNative {
 				req.Backend = ""
@@ -248,7 +248,7 @@ func (c *daemonConn) createSession(ctx context.Context, req serverapi.CreateSess
 			req.ClaudeAccount = ""
 		}
 		if (req.Backend == backendClaudeCode || runsOnClaudeCode(req.Model)) && !status.HasBackend(backendClaudeCode) {
-			return nil, errors.New("restart the pw code daemon before starting a Claude Code session")
+			return nil, errors.New("restart the piko daemon before starting a Claude Code session")
 		}
 	}
 
@@ -742,7 +742,7 @@ func (c *daemonConn) pinSession(ctx context.Context, id string, pinned bool) err
 	return c.call(ctx, method, "/v1/sessions/"+url.PathEscape(id)+"/pin", nil, nil)
 }
 
-// ListAgentSessions returns this machine's pw code sessions: the daemon's
+// ListAgentSessions returns this machine's piko sessions: the daemon's
 // listing (live status included) when one is serving, else the store's, with
 // leased sessions marked by their holder. Listing never starts a daemon.
 func ListAgentSessions(ctx context.Context) ([]serverapi.Session, error) {

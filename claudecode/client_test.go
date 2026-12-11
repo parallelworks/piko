@@ -822,7 +822,7 @@ func TestNativeClaudeProtocol(t *testing.T) {
 			}
 			if strings.HasPrefix(tool, ToolPrefix) {
 				cfg.Tools = []string{}
-				cfg.MCPTools = []Tool{{Name: strings.TrimPrefix(tool, ToolPrefix), Description: "Submit a plan for pw code approval", Parameters: map[string]any{"type": "object", "properties": map[string]any{"plan": map[string]any{"type": "string"}}, "required": []string{"plan"}}, Execute: func(_ context.Context, request ToolRequest) (ToolResult, error) {
+				cfg.MCPTools = []Tool{{Name: strings.TrimPrefix(tool, ToolPrefix), Description: "Submit a plan for piko approval", Parameters: map[string]any{"type": "object", "properties": map[string]any{"plan": map[string]any{"type": "string"}}, "required": []string{"plan"}}, Execute: func(_ context.Context, request ToolRequest) (ToolResult, error) {
 					submitted.Store(request.ID == "toolu_test" && bytes.Contains(request.Input, []byte("Implement and test")))
 					return ToolResult{Text: "The user approved the plan and the session is now in auto mode.", EndTurn: scenario == "mcp__pw__Stop", EndReason: "PW stopped the tool turn"}, nil
 				}}}

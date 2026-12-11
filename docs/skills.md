@@ -1,12 +1,12 @@
-# `pw code` Skills
+# piko Skills
 
-Skills are pre-packaged instruction sets that `pw code` loads from disk. A skill is a
+Skills are pre-packaged instruction sets that piko loads from disk. A skill is a
 directory containing a `SKILL.md` file with YAML frontmatter (metadata) and a markdown
 body (the instructions). Skills give the agent — or you, via a slash command — a
 repeatable, specialized procedure without pasting the same prompt every time.
 
 Repository skills are workspace-authored instructions. On first interactive launch,
-`pw code` lists those `SKILL.md` files alongside the repository's settings, agents, and
+piko lists those `SKILL.md` files alongside the repository's settings, agents, and
 custom commands and asks whether to apply them. One-shot runs do not prompt and ignore
 unapproved repository definitions.
 
@@ -60,15 +60,15 @@ fields:
 | `license` | string | optional | License name or a reference to a bundled license file. |
 | `compatibility` | string | optional | A non-empty environment requirement of at most 500 characters. |
 | `metadata` | string-to-string map | optional | Additional portable metadata. It is retained but not interpreted as instructions. |
-| `allowed-tools` | space-separated string | optional/experimental | Tool patterns requested for the invocation's turn. `pw code` treats these as grants only after execution trust checks; it never uses them to widen the active permission mode. |
+| `allowed-tools` | space-separated string | optional/experimental | Tool patterns requested for the invocation's turn. piko treats these as grants only after execution trust checks; it never uses them to widen the active permission mode. |
 
-`pw code` also supports these explicitly product-specific extensions:
+piko also supports these explicitly product-specific extensions:
 
 | Extension | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `argument-hint` | string | — | Shown after the name in the slash palette, e.g. `/deploy <environment>`. Documentation only. |
 | `arguments` | list or scalar | — | Names for positional arguments, in order. Declaring `arguments: [issue, branch]` lets the body use `$issue` / `$branch` instead of `$0` / `$1`. Scalars may be comma- or space-separated. |
-| `allowed-tools` list form | list | — | A `pw code` convenience equivalent to the standard space-separated scalar. |
+| `allowed-tools` list form | list | — | A piko convenience equivalent to the standard space-separated scalar. |
 | `user-invocable` | bool | `true` | `false` = the skill is hidden from the `/` palette and only the model can call it via the `Skill` tool. |
 | `disable-model-invocation` | bool | `false` | `true` = slash-only. Hidden from the model and the `Skill` tool; only you can run it via `/name`. |
 | `context` | string | — | `fork` runs the skill as a new subagent whose task is the skill's instructions and arguments. The subagent does not see the conversation, so the instructions must stand on their own. Any other value rejects the skill. |
@@ -95,14 +95,14 @@ tool, isolation, or activation semantics.
 
 ## Where skills are loaded from (precedence order)
 
-`pw code` scans these directories in order; the **first** occurrence of a given skill
+piko scans these directories in order; the **first** occurrence of a given skill
 name wins. Personal skills come before project skills, so a repository can never
 silently replace a skill you installed; a shadowed skill is surfaced by `/skills`:
 
-1. `$HOME/.agents/skills/` — the `pw code` user skill directory
+1. `$HOME/.agents/skills/` — the piko user skill directory
 2. `<workspace>/.agents/skills/` — repo-local (checked into your project)
 3. `.agents/skills/` in each **parent directory up to the git repository root** — so a
-   skill committed at the repo root is found even when you launch `pw code` from a
+   skill committed at the repo root is found even when you launch piko from a
    subdirectory. The nearest directory wins a name collision.
 4. **Built-in** — first-party skills compiled into the `pw` binary: `activate`, which
    carries ACTIVATE product and `pw` CLI knowledge, `diagnose-run`, which traces a
@@ -122,7 +122,7 @@ Those are the complete discovery locations. Put portable skills in an
 `.agents/skills/` directory.
 
 The Agent Skills specification standardizes the `SKILL.md` bundle format, not
-filesystem discovery locations. The two paths above are an intentional `pw code`
+filesystem discovery locations. The two paths above are an intentional piko
 product convention; XDG configuration directories and vendor-specific skill roots are
 not scanned.
 
@@ -228,7 +228,7 @@ built-in commands, MCP prompts, unknown skills, and skills with
 `disable-model-invocation: true` remain plain text.
 
 This behavior was compared with the official Claude Code scheduled-tasks documentation
-on 2026-09-10. `pw code` applies deterministic fire-time jitter and honors
+on 2026-09-10. piko applies deterministic fire-time jitter and honors
 `CLAUDE_CODE_DISABLE_CRON=1`, which withholds `/loop` and the scheduling tools and prevents
 persisted tasks from firing. Daemon-hosted schedules remain active without an attached
 terminal, unlike Claude's foreground-session limitation.
@@ -303,7 +303,7 @@ scripts, and assets can be opened relative to it.
 
 ## Dynamic context injection
 
-A `pw code` skill body can embed product-specific shell placeholders that run **before**
+A piko skill body can embed product-specific shell placeholders that run **before**
 the body reaches the model, so
 the agent starts with live data already inlined instead of having to go fetch it.
 
@@ -519,7 +519,7 @@ allowed-tools: Bash(git status *)
 ---
 Say hello to $ARGUMENTS, then run git status.
 EOF
-/tmp/pw code --workspace "$WS"
+/tmp/pw piko --workspace "$WS"
 ```
 
 In the TUI: type `/` and confirm `hello` appears; run `/hello world` and confirm the body
@@ -539,7 +539,7 @@ Skills and custom commands are discovered at startup; after adding, editing, or 
 one mid-session, run `/skills reload` to re-scan (this also refreshes the palette, the
 `Skill` tool's name list, and the system-prompt catalog). Repository definitions reload
 only when that workspace was approved at launch; if you add the first repository
-definition to an unapproved session, restart `pw code` to review the workspace prompt.
+definition to an unapproved session, restart `pw piko` to review the workspace prompt.
 Edits invalidate the saved approval for the next launch, while the current approved
 session can reload them. `/skills` shows discovery
 problems — unreadable files, oversized `SKILL.md`s, invalid names, `name`/directory
@@ -576,7 +576,7 @@ Checked **2026-07-23** against the current official
 | Codex CLI | Repository `.agents/skills` walk-up, `$HOME/.agents/skills`, admin, system, and plugin sources. Duplicate names can both appear in selectors. | Skills are selected through `/skills`; individual skills are not documented as top-level slash commands. | `/skills` is an invocation picker; `$skill` mentions and implicit activation are supported. | Skills are reusable bundles selected through a dedicated picker/mention syntax; developer slash commands remain a separate command surface. |
 | OpenCode | Product, compatibility, and `.agents/skills` user/project roots; project roots walk up to the worktree. Documentation requires unique names rather than defining a namespace. | Official skill docs describe model loading through the `skill` tool, not direct skill slash entries. | No `/skills` manager or `$skill` mention is documented; activation is model-driven and can be allow/deny/ask gated. | Custom commands are direct `/name` prompt templates with their own directories and argument placeholders; skills are on-demand bundles exposed to the model. |
 | Gemini CLI | Built-in, extension, user, then workspace tiers; workspace wins duplicates. Both product roots and `.agents/skills` aliases are supported. | Official management docs do not document a direct `/skill-name` invocation palette. | `/skills` lists, reloads, enables, disables, and links skills; it is a manager, not an invocation picker. Activation is model-driven with per-activation consent. No `$skill` syntax is documented. | Skills are managed expertise bundles; custom commands are a separate slash-command feature. |
-| `pw code` | Exactly `$HOME/.agents/skills` plus `.agents/skills` from the supplied workspace up to its git root. Personal wins; then nearest project root. One winner owns a name and `/skills` shows shadows. | Every enabled user-invocable skill is a direct `/skill-name` palette entry. Manual typing, palette Enter, and Tab completion use the same resolver. | `/skills` is a list/reload/enable/disable/trust manager. There is no `$skill` alias. Description matching enables implicit model activation through the `Skill` tool. | Skills are strict `SKILL.md` bundles with progressive loading and lifecycle state. Custom commands remain prompt files; built-ins win, then skills, then custom commands. |
+| piko | Exactly `$HOME/.agents/skills` plus `.agents/skills` from the supplied workspace up to its git root. Personal wins; then nearest project root. One winner owns a name and `/skills` shows shadows. | Every enabled user-invocable skill is a direct `/skill-name` palette entry. Manual typing, palette Enter, and Tab completion use the same resolver. | `/skills` is a list/reload/enable/disable/trust manager. There is no `$skill` alias. Description matching enables implicit model activation through the `Skill` tool. | Skills are strict `SKILL.md` bundles with progressive loading and lifecycle state. Custom commands remain prompt files; built-ins win, then skills, then custom commands. |
 
 | Product | Arguments and duplicate visibility | Reload and activation feedback | Progressive disclosure and permission boundary |
 | --- | --- | --- | --- |
@@ -584,12 +584,12 @@ Checked **2026-07-23** against the current official
 | Codex CLI | The picker or `$skill` inserts skill context into the request; duplicate selectors can coexist and paths identify sources. | Changes are detected automatically with restart as fallback; selector insertion makes explicit use visible. | Name, description, and path catalog is bounded to 2% of context or 8,000 characters; full body loads on use and normal sandbox/approvals remain in force. |
 | OpenCode | Skill tool accepts a name; no skill argument-hint or duplicate namespace is documented. | No live-reload command is documented; the visible `skill` tool call is the activation signal. | Name and description are in the tool description; full content loads on demand. Per-skill allow/deny/ask controls access to that content. |
 | Gemini CLI | Management is name-based and the higher-precedence tier wins; no direct skill argument syntax is documented. | `/skills reload` refreshes discovery; each activation requires consent and therefore supplies explicit feedback. | Skills provide on-demand expertise and resources; activation consent gates resource access. |
-| `pw code` | After framing whitespace is trimmed, raw `$ARGUMENTS` survives byte-for-byte; indexed/named values use shell-style quoting. Source, shadows, reserved collisions, and disabled state are visible in `/skills`. | Startup discovery plus explicit `/skills reload`; successful activation produces a source-aware notice or `activated_skills` JSON, while pre-acceptance failures/interruption roll back silently. | Bounded name/description catalog first, full body only on activation, resources on demand. Workspace approval, execution trust, permission-mode ceilings, and turn-scoped grants are independent boundaries. |
+| piko | After framing whitespace is trimmed, raw `$ARGUMENTS` survives byte-for-byte; indexed/named values use shell-style quoting. Source, shadows, reserved collisions, and disabled state are visible in `/skills`. | Startup discovery plus explicit `/skills reload`; successful activation produces a source-aware notice or `activated_skills` JSON, while pre-acceptance failures/interruption roll back silently. | Bounded name/description catalog first, full body only on activation, resources on demand. Workspace approval, execution trust, permission-mode ceilings, and turn-scoped grants are independent boundaries. |
 
 The common expectations are a standard `SKILL.md` bundle, metadata-first discovery,
 model-driven activation, and on-demand body/resource loading. There is no ecosystem
 consensus on direct slash syntax, `/skills` semantics, scope precedence, duplicate
-namespaces, reload, or activation consent. `pw code` therefore chooses direct slash
+namespaces, reload, or activation consent. piko therefore chooses direct slash
 entries to satisfy its terminal UX requirement, keeps `/skills` as a manager, and limits
 filesystem discovery to the two defined `.agents/skills` scopes above. Additional
 vendor-specific, managed, extension, plugin, or configuration roots are not searched;

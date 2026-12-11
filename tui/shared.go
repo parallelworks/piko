@@ -481,7 +481,7 @@ type Config struct {
 	ResumeHistory    bool               // render the agent's loaded conversation on start
 	Banner           string             // re-shown on /clear
 	Workspace        string             // where this window starts new sessions and moves resumed ones
-	SessionWorkspace string             // where the launch's session runs, which `pw code -r` leaves in place
+	SessionWorkspace string             // where the launch's session runs, which `pw piko -r` leaves in place
 	InitialPrompt    string             // auto-submitted as the first user turn (--agent initialPrompt)
 	// AgentCenter opens the agents list at launch (`pw agents`) in place of
 	// the resume picker.

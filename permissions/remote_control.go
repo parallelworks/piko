@@ -14,7 +14,7 @@ type RemoteControlStatus struct {
 	NewSessions bool
 	RemoteStart bool
 	Ceiling     string
-	// Managed is the machine's administrator setting these, so pw code can't change them.
+	// Managed is the machine's administrator setting these, so piko can't change them.
 	Managed bool
 	// Tunnel is the daemon's own platform link; nil when it has none.
 	Tunnel *serverapi.RemoteTunnel
@@ -48,7 +48,7 @@ func (s RemoteControlStatus) Message(modeName string) string {
 			}
 		}
 	}
-	// The URL ends its line: pw code's link styling would drop the notice's style from text after it.
+	// The URL ends its line: piko's link styling would drop the notice's style from text after it.
 	if s.URL != "" {
 		out += ":\n" + s.URL + "\n"
 	} else {

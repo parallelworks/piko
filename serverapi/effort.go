@@ -5,13 +5,13 @@ import (
 	"strings"
 )
 
-// effortVocabulary is pw code's own scale, faster to smarter; each model runs a level at the nearest one it takes.
+// effortVocabulary is piko's own scale, faster to smarter; each model runs a level at the nearest one it takes.
 var effortVocabulary = []string{"low", "medium", "high", "xhigh", "max"}
 
 // DefaultEffort is the level a session runs at until one is picked.
 const DefaultEffort = "high"
 
-// effortAliases are names pw code took before it had one scale of its own.
+// effortAliases are names piko took before it had one scale of its own.
 var effortAliases = map[string]string{"": DefaultEffort, "default": DefaultEffort, "none": "low", "minimal": "low"}
 
 func EffortLevels() []string {

@@ -1,4 +1,4 @@
-// Package settings loads and saves pw code agent settings at
+// Package settings loads and saves piko agent settings at
 // ~/.config/pw/code.json. These are Parallel Works preferences (allocation,
 // pw-addressed model, TUI options), so they live under pw's own namespace;
 // only the portable definitions in ~/.config/agents/{agents,commands} stay
@@ -32,7 +32,7 @@ import (
 const (
 	agentsDirName    = "agents"
 	settingsFileName = "settings.json"
-	// codeSettingsFileName is pw code's own settings, under pw's namespace.
+	// codeSettingsFileName is piko's own settings, under pw's namespace.
 	codeSettingsFileName = "code.json"
 	// localSettingsFileName is the private workspace settings file.
 	localSettingsFileName = "settings.local.json"
@@ -42,7 +42,7 @@ const (
 // (env values, bearer headers) owner-only.
 const privateFilePerm os.FileMode = 0o600
 
-// CodeSettings holds configuration for the pw code agent.
+// CodeSettings holds configuration for the piko agent.
 type CodeSettings struct {
 	DisableClaudeCode *bool  `json:"disableClaudeCode,omitempty"`
 	ClaudeModel       string `json:"claudeModel,omitempty"`
@@ -64,7 +64,7 @@ type CodeSettings struct {
 	// LegacyAllowedTools is the pre-permissions key; user-file loads fold it into Permissions.Allow.
 	LegacyAllowedTools []string `json:"allowedTools,omitempty"`
 	// RemoteControl is what the web app may do on this machine. User-level
-	// only, and set from /settings in pw code rather than by hand.
+	// only, and set from /settings in piko rather than by hand.
 	RemoteControl *RemoteControlSettings `json:"remoteControl,omitempty"`
 	MaxTurnTokens int64                  `json:"maxTurnTokens,omitempty"`
 	// MaxTurns caps agentic steps in one of the main session's turns; 0 =
@@ -97,7 +97,7 @@ type CodeSettings struct {
 	// SubagentModel is the model delegated tasks run on when neither the agent
 	// definition nor the Task call names one; empty = inherit the session's.
 	SubagentModel string `json:"subagentModel,omitempty"`
-	// Worktree configures the git worktrees pw code creates.
+	// Worktree configures the git worktrees piko creates.
 	Worktree *WorktreeSettings `json:"worktree,omitempty"`
 	// SessionRetentionDays deletes session transcripts (and their subagent
 	// transcripts) older than this on startup; 0 or negative = keep forever
@@ -110,7 +110,7 @@ type CodeSettings struct {
 	AutoScroll *bool `json:"autoScroll,omitempty"`
 	// ReduceMotion disables the working-spinner animation. nil defaults to off.
 	ReduceMotion *bool `json:"reduceMotion,omitempty"`
-	// Announcements are shown when pw code starts, one at random each launch.
+	// Announcements are shown when piko starts, one at random each launch.
 	Announcements []string `json:"announcements,omitempty"`
 	// Hooks holds raw per-event matcher groups; kept unparsed so the hooks
 	// package owns validation without an import cycle.
@@ -140,7 +140,7 @@ type CodeSettings struct {
 	MouseClicks *bool `json:"mouseClicks,omitempty"`
 	// AwaySummaryEnabled recaps the session while the terminal is out of focus. nil defaults to on.
 	AwaySummaryEnabled *bool `json:"awaySummaryEnabled,omitempty"`
-	// AutoUpdate lets the pw code daemon install the platform's newer pw over its own binary. nil defaults to on for
+	// AutoUpdate lets the piko daemon install the platform's newer pw over its own binary. nil defaults to on for
 	// macOS and Windows, which laptops and desktops run, and off elsewhere, which includes every cluster.
 	AutoUpdate *bool `json:"autoUpdate,omitempty"`
 	// AgentsGrouping is how the agents list groups sessions: "project" (the
@@ -173,7 +173,7 @@ type DisabledSkill struct {
 	Directory string `json:"directory"`
 }
 
-// MCPServerConfig configures one MCP server pw code connects to. Type selects
+// MCPServerConfig configures one MCP server piko connects to. Type selects
 // the transport ("stdio", "http", or "sse"); when empty it is inferred —
 // stdio if Command is set, otherwise HTTP if URL is set.
 type MCPServerConfig struct {
@@ -262,7 +262,7 @@ func ParseMCPTimeout(s string) (time.Duration, bool) {
 	return 0, false
 }
 
-// AttributionEnabled reports whether pw code should append its attribution to
+// AttributionEnabled reports whether piko should append its attribution to
 // commits and pull requests. It defaults to true when unset.
 func (c CodeSettings) AttributionEnabled() bool {
 	return c.IncludeCoAuthoredBy == nil || *c.IncludeCoAuthoredBy
@@ -541,13 +541,13 @@ func readLegacyCode() (legacyCode, error) {
 	}
 	var code []byte
 	var sharedFrom string
-	// FIXME(v7.130.0): remove the shared-key fold and its marker; anyone upgrading from v7.127.0 or earlier after that starts with default pw code settings.
+	// FIXME(v7.130.0): remove the shared-key fold and its marker; anyone upgrading from v7.127.0 or earlier after that starts with default piko settings.
 	if !folded {
 		code, sharedFrom = sharedPWCodeNow()
 	}
 	if code != nil {
 		if _, err := decodeSettingsStrict(code); err != nil {
-			return legacyCode{source: sharedFrom}, fmt.Errorf("the code settings in %s are not valid pw code settings, so pw will not move them; fix or remove them: %w", sharedFrom, err)
+			return legacyCode{source: sharedFrom}, fmt.Errorf("the code settings in %s are not valid piko settings, so pw will not move them; fix or remove them: %w", sharedFrom, err)
 		}
 	}
 	switch {
@@ -721,7 +721,7 @@ func decodeCode(data []byte, source string) (CodeSettings, error) {
 	// saveCode leaves mcpServers as the file has it, so a malformed server neither hides the rest nor blocks a save.
 	c, err := decodeSettingsStrict(data)
 	if err != nil {
-		return CodeSettings{}, fmt.Errorf("%s does not hold valid pw code settings, so pw will not save over it; fix or remove it: %w", source, err)
+		return CodeSettings{}, fmt.Errorf("%s does not hold valid piko settings, so pw will not save over it; fix or remove it: %w", source, err)
 	}
 	c.FoldLegacyAllowedTools()
 	return c, nil
@@ -877,17 +877,17 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
-// SaveCodeModel persists the last-used model for pw code.
+// SaveCodeModel persists the last-used model for piko.
 func SaveCodeModel(model string) error {
 	return updateCode(func(c *CodeSettings) { c.Model, c.Backend = model, "" })
 }
 
-// SaveCodeAllocation persists the last-used allocation for pw code.
+// SaveCodeAllocation persists the last-used allocation for piko.
 func SaveCodeAllocation(allocation string) error {
 	return updateCode(func(c *CodeSettings) { c.Allocation = allocation })
 }
 
-// SaveCodeEffort persists the last-chosen reasoning effort for pw code.
+// SaveCodeEffort persists the last-chosen reasoning effort for piko.
 func SaveCodeEffort(effort string) error {
 	return updateCode(func(c *CodeSettings) { c.Effort = effort })
 }
@@ -898,7 +898,7 @@ type SandboxRequirements struct {
 	RequireFullForWeb bool `json:"requireFullForWeb,omitempty"`
 }
 
-// SandboxSettings run the agent's shell commands under the operating system's sandbox, as pw code sandbox does.
+// SandboxSettings run the agent's shell commands under the operating system's sandbox, as pw piko sandbox does.
 type SandboxSettings struct {
 	SandboxRequirements
 	// Enabled runs them sandboxed. When unset, the effective permission mode supplies the default.
@@ -977,7 +977,7 @@ func (c CodeSettings) SandboxLocalhost() bool {
 	return c.Sandbox != nil && c.Sandbox.AllowLocalhost != nil && *c.Sandbox.AllowLocalhost
 }
 
-// WorktreeSettings configure the git worktrees pw code creates.
+// WorktreeSettings configure the git worktrees piko creates.
 type WorktreeSettings struct {
 	// BaseRef is what a new worktree branches from: "fresh", the default, for the remote's default branch, or
 	// "head" for the current HEAD of where the session works.
@@ -1026,7 +1026,7 @@ func SaveCodeReview(update func(CodeReviewSettings) CodeReviewSettings) error {
 	})
 }
 
-// SaveCodePermissionMode persists the last-chosen permission mode for pw code.
+// SaveCodePermissionMode persists the last-chosen permission mode for piko.
 func SaveCodePermissionMode(mode string) error {
 	return updateCode(func(c *CodeSettings) { c.PermissionMode = mode })
 }
@@ -1041,7 +1041,7 @@ type RemoteControlSettings struct {
 	Start *bool `json:"start,omitempty"`
 	// MaxPermissionMode caps the permission mode a remote client may select.
 	MaxPermissionMode string `json:"maxPermissionMode,omitempty"`
-	// SelfConnect lets the pw code daemon dial the platform itself while
+	// SelfConnect lets the piko daemon dial the platform itself while
 	// something here is open to remote drive. Off leaves the machine reachable
 	// only through a pw agent.
 	SelfConnect *bool `json:"selfConnect,omitempty"`
@@ -1161,7 +1161,7 @@ func UpdateCodeRules(key string, mutate func([]string) []string) error {
 	return updateCodeList(func(c *CodeSettings) *[]string { return c.rules(key) }, mutate)
 }
 
-// SaveCodeIncludeCoAuthoredBy persists whether pw code appends its co-authored-by
+// SaveCodeIncludeCoAuthoredBy persists whether piko appends its co-authored-by
 // trailer to commits and pull requests.
 func SaveCodeIncludeCoAuthoredBy(enabled bool) error {
 	return updateCode(func(c *CodeSettings) { c.IncludeCoAuthoredBy = &enabled })

@@ -1,4 +1,4 @@
-// Package mcp implements the `pw code mcp` subcommands for managing MCP
+// Package mcp implements the `pw piko mcp` subcommands for managing MCP
 // server configuration files.
 package mcp
 
@@ -113,7 +113,7 @@ func effectiveIndex(all []map[string]settings.MCPServerConfig) int {
 }
 
 // resolveWorkspace defaults the workspace to the current directory, validating
-// and canonicalizing it the same way `pw code` does so both resolve config
+// and canonicalizing it the same way piko does so both resolve config
 // files against the same root.
 func resolveWorkspace(flag string) (string, error) {
 	ws := flag

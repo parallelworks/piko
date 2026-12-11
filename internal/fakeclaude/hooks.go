@@ -34,12 +34,12 @@ type hookHandler struct {
 	OnFailure string            `json:"onFailure"`
 }
 
-// hookRunner plays Claude Code's hook runner over the settings pw code passed.
+// hookRunner plays Claude Code's hook runner over the settings piko passed.
 type hookRunner struct {
 	handlers   map[string][]hookHandler
 	restricted bool
 	allowed    []string
-	// down names the events whose hook can't reach pw code's permission host.
+	// down names the events whose hook can't reach piko's permission host.
 	down     []string
 	endpoint string
 	client   *http.Client
@@ -71,7 +71,7 @@ func newHookRunner(env map[string]string, settings string) (*hookRunner, error) 
 	if parsed.AllowedHTTPHookURLs != nil {
 		r.restricted, r.allowed = true, *parsed.AllowedHTTPHookURLs
 	}
-	// PW_CLAUDE_MANAGED_HOOK_URLS is an organization allowlist that pw code's own settings can't widen.
+	// PW_CLAUDE_MANAGED_HOOK_URLS is an organization allowlist that piko's own settings can't widen.
 	if managed, ok := env["PW_CLAUDE_MANAGED_HOOK_URLS"]; ok {
 		r.restricted, r.allowed = true, nil
 		if err := json.Unmarshal([]byte(managed), &r.allowed); err != nil {

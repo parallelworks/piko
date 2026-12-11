@@ -33,26 +33,26 @@ import (
 const outsideFileConfirmReason = serverapi.OutsideFileConfirmReason
 
 const (
-	protectedConfigReason         = "edits a pw code configuration file"
-	protectedConfigDenied         = "editing a pw code configuration file"
+	protectedConfigReason         = "edits a piko configuration file"
+	protectedConfigDenied         = "editing a piko configuration file"
 	protectedMetadataReason       = "edits repository metadata"
 	protectedMetadataDenied       = "editing repository metadata"
-	protectedConfigScriptReason   = "runs a script from pw code's configuration"
+	protectedConfigScriptReason   = "runs a script from piko's configuration"
 	protectedMetadataScriptReason = "runs a script from repository metadata"
 	// Inline code is read as text, so these say only what it names; unlike the reasons above, the reviewer may answer them on a remote turn.
-	protectedConfigCodeReason   = "runs inline code naming a pw code configuration file"
+	protectedConfigCodeReason   = "runs inline code naming a piko configuration file"
 	protectedMetadataCodeReason = "runs inline code naming repository metadata"
 	// The user's settings hold the remote ceiling, their rules and hooks, and which workspaces they trust, and no launch prompt re-approves them, so a remote turn may not change them.
-	userSettingsReason       = "edits the user's pw code settings"
-	userSettingsDenied       = "editing the user's pw code settings"
-	userSettingsCodeReason   = "runs inline code naming the user's pw code settings"
-	userSettingsScriptReason = "runs a script from the user's pw code settings"
-	remoteSettingsRefusal    = "a remote turn can't change the user's pw code settings; make this change on the machine hosting the session"
+	userSettingsReason       = "edits the user's piko settings"
+	userSettingsDenied       = "editing the user's piko settings"
+	userSettingsCodeReason   = "runs inline code naming the user's piko settings"
+	userSettingsScriptReason = "runs a script from the user's piko settings"
+	remoteSettingsRefusal    = "a remote turn can't change the user's piko settings; make this change on the machine hosting the session"
 	changedAgentDefReason    = "runs an agent definition added or changed since this session started"
 	changedAgentDefDenied    = "running an agent definition added or changed since this session started"
-	// Every pw code client reaches the daemon over its socket as a local caller, so the session one opens may change what a remote turn can't.
-	remoteSessionRefusal   = "a remote turn can't run pw code, pw agents or pw ai chats new, which open a session the daemon takes as local; run it on the machine hosting the session"
-	remoteUncheckedRefusal = "a remote turn can't run a command too long for pw code to check for one that opens a pw code session; split it up"
+	// Every piko client reaches the daemon over its socket as a local caller, so the session one opens may change what a remote turn can't.
+	remoteSessionRefusal   = "a remote turn can't run pw piko, pw agents or pw ai chats new, which open a session the daemon takes as local; run it on the machine hosting the session"
+	remoteUncheckedRefusal = "a remote turn can't run a command too long for piko to check for one that opens a piko session; split it up"
 )
 
 type accessKind uint8
@@ -237,7 +237,7 @@ func remoteRefused(engine *hooks.Engine, tool string, args json.RawMessage, refu
 	return "Error: " + refusal + "."
 }
 
-// opensLocalSession is why a remote turn may not run command, which runs pw code, pw agents or pw ai chats new however it is wrapped or spelled; "" when it doesn't.
+// opensLocalSession is why a remote turn may not run command, which runs pw piko, pw agents or pw ai chats new however it is wrapped or spelled; "" when it doesn't.
 func opensLocalSession(command string) string {
 	calls, complete := permissions.CommandCalls(command)
 	if !complete {
@@ -310,7 +310,7 @@ func pwSessionCommand(args []string, open, more bool) bool {
 		}
 	}
 	switch {
-	case len(named) > 0 && (named[0] == "code" || named[0] == "agents"):
+	case len(named) > 0 && (named[0] == "piko" || named[0] == "code" || named[0] == "agents"):
 		return true
 	case len(named) == 3:
 		return named[0] == "ai" && (named[1] == "chats" || named[1] == "conversations") && named[2] == "new"
@@ -491,7 +491,7 @@ func userSettingsHolders(workspace string) []string {
 		homes = []string{home, canonicalizeAncestor(home)}
 	}
 	workspace = canonicalizePath(workspace)
-	// pw code's own worktrees are in its state directory, so the exception would open it to every session started in one.
+	// piko's own worktrees are in its state directory, so the exception would open it to every session started in one.
 	if pwWorktreesDir(workspace) != "" {
 		workspace = ""
 	}
@@ -564,7 +564,7 @@ func underRoot(path, root string) bool {
 	return len(path) == len(root) || path[len(root)] == filepath.Separator
 }
 
-// Inspections keep the ordinary shell confirm; other commands naming pw code's config confirm ahead of any rule, except in bypass, which a remote turn has only under a bypass ceiling.
+// Inspections keep the ordinary shell confirm; other commands naming piko's config confirm ahead of any rule, except in bypass, which a remote turn has only under a bypass ceiling.
 func protectedConfigWrite(engine *permissions.Engine, v permissions.BashValidationResult, command, workspace, workdir string) string {
 	if engine.TurnMode() == permissions.ModeBypass {
 		return ""
@@ -599,7 +599,7 @@ func onlyInspects(v permissions.BashValidationResult, command string) bool {
 }
 
 // uncheckedPathsReason confirms a command whose paths the guard can't all read.
-const uncheckedPathsReason = "names paths pw code can't check against its own configuration"
+const uncheckedPathsReason = "names paths piko can't check against its own configuration"
 
 const (
 	// maxPathFields caps the paths, and the word expansions, read from one command.
@@ -629,7 +629,7 @@ var (
 	errValueTooLong  = errors.New("value too long to track")
 )
 
-// namesProtectedConfig reads command as bash does and answers why it may touch pw code's configuration; "" when it doesn't.
+// namesProtectedConfig reads command as bash does and answers why it may touch piko's configuration; "" when it doesn't.
 func namesProtectedConfig(command, workspace, workdir string) string {
 	read := shellPaths(command, workdir, nil)
 	protections := []struct {
@@ -1185,7 +1185,7 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 					perWord = append(perWord, out)
 				}
 				if !readAll {
-					opaque("pw code can't expand all of its words")
+					opaque("piko can't expand all of its words")
 				}
 				if readAll && len(args) > 0 {
 					// {tee,.mcp.json} is two words, the second an argument, so only a word that stays one is the program alone.

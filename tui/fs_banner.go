@@ -12,7 +12,7 @@ import (
 // The platform host sits beside the directory because nothing else on screen names
 // it, and a connection that never comes up should.
 func SessionHeader(version, workspace, host string) string {
-	title := "  " + accentStyle.Render(">_ ") + boldStyle.Render("Parallel Works Code") + dimStyle.Render(" ("+version+")")
+	title := "  " + accentStyle.Render(">_ ") + boldStyle.Render("piko") + dimStyle.Render(" ("+version+")")
 	place := homePath(workspace)
 	if host != "" {
 		place += " · " + host

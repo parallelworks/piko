@@ -15,7 +15,7 @@ import (
 
 const orgSettingsTimeout = 10 * time.Second
 
-// orgLayer holds the organization's pw code settings, which replace the member's own key by key.
+// orgLayer holds the organization's piko settings, which replace the member's own key by key.
 var orgLayer orgSettings
 
 // orgExcludedKeys are never taken from the organization: each runs code, grants approval, deletes the member's data, or is read per settings file.
@@ -70,7 +70,7 @@ func readOrgSettings(ctx context.Context, client *parallelworks.Client) (string,
 	}
 	ctx, cancel := context.WithTimeout(ctx, orgSettingsTimeout)
 	defer cancel()
-	// Raw, so a key the platform adds applies in every pw code that has the setting, not only builds with a newer SDK.
+	// Raw, so a key the platform adds applies in every piko that has the setting, not only builds with a newer SDK.
 	body, err := client.GetRaw(ctx, "/api/code/settings")
 	if err != nil {
 		return "", nil, false

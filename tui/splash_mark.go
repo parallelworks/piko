@@ -37,7 +37,7 @@ var pwMark = []markStroke{
 	markSeg(3.2, 32.14, 39.39, 26.14, 39.39),
 }
 
-// codeMark is the same ring around a </> for pw code.
+// codeMark is the same ring around a </> for piko.
 var codeMark = []markStroke{
 	markArc(3.2, 32.145, 32.145, 30.54, 0, 2*math.Pi),
 	markSeg(3.8, 21.5, 22.5, 12.8, 32.14),

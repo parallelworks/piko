@@ -513,7 +513,7 @@ func TestClaudeAccountCompletionNeedsDaemonWithNamesEndpoint(t *testing.T) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", strings.TrimPrefix(server.URL, "http://"))
 	})}
 	_, err := runner.ClaudeAccountNames(t.Context())
-	if err == nil || !strings.Contains(err.Error(), "restart the pw code daemon") {
+	if err == nil || !strings.Contains(err.Error(), "restart the piko daemon") {
 		t.Fatalf("old daemon did not offer the restart action: %v", err)
 	}
 }

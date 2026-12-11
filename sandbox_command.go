@@ -29,10 +29,10 @@ func newSandboxCmdWithBroker(newBroker func(registrybroker.Policy) sandboxBroker
 	)
 	cmd := &cobra.Command{
 		Use:   "sandbox [flags] -- <command> [args...]",
-		Short: "Run a command in the OS sandbox pw code can run the agent's commands in",
+		Short: "Run a command in the OS sandbox piko can run the agent's commands in",
 		Long: templates.LongDesc(`
 			Run a command in this directory under the operating system's sandbox, as
-			pw code can run the agent's shell commands: Seatbelt on macOS, and
+			piko can run the agent's shell commands: Seatbelt on macOS, and
 			the strongest available Linux backend: installed bubblewrap, Landlock with
 			seccomp, or seccomp alone. pw prints its selection and limits to stderr.
 
@@ -47,7 +47,7 @@ func newSandboxCmdWithBroker(newBroker func(registrybroker.Policy) sandboxBroker
 
 			On macOS, --registry-access and --github-read expose selected public reads
 			through PW_SANDBOX_BROKER_SOCKET for this command only. Use curl's
-			--unix-socket option, or pw code sandbox-npm-ci to install a pinned npm
+			--unix-socket option, or pw piko sandbox-npm-ci to install a pinned npm
 			project; these flags don't configure go, npm or gh themselves. They
 			disable host loopback even if sandbox.allowLocalhost is on. Neither flag
 			works with --print or on Linux.
@@ -63,16 +63,16 @@ func newSandboxCmdWithBroker(newBroker func(registrybroker.Policy) sandboxBroker
 		`),
 		Example: templates.Examples(`
 			# Run the tests the way a sandboxed agent would
-			pw code sandbox -- go test ./...
+			pw piko sandbox -- go test ./...
 
 			# Let the command write another folder too
-			pw code sandbox --writable ~/scratch -- make build
+			pw piko sandbox --writable ~/scratch -- make build
 
 			# Read public npm metadata through the command's broker (macOS)
-			pw code sandbox --registry-access -- sh -c '/usr/bin/curl -qfsS --noproxy "*" --unix-socket "$PW_SANDBOX_BROKER_SOCKET" http://broker/npm/react'
+			pw piko sandbox --registry-access -- sh -c '/usr/bin/curl -qfsS --noproxy "*" --unix-socket "$PW_SANDBOX_BROKER_SOCKET" http://broker/npm/react'
 
 			# Print the sandboxed command line instead of running it
-			pw code sandbox --print -- ls
+			pw piko sandbox --print -- ls
 		`),
 		Args:        cobra.MinimumNArgs(1),
 		Annotations: map[string]string{"skipUpdateCheck": "true"},

@@ -11,7 +11,7 @@ import (
 )
 
 func forkConfig(t *testing.T, stub *stubAgent) Config {
-	return Config{Ctx: t.Context(), Agent: stub, ResumeCommand: func(id string) string { return "pw code -r " + id }}
+	return Config{Ctx: t.Context(), Agent: stub, ResumeCommand: func(id string) string { return "pw piko -r " + id }}
 }
 
 func forkFS(t *testing.T, stub *stubAgent) FSModel {
@@ -52,11 +52,11 @@ func TestForkShowsTheDaemonsLineAndHowToOpenTheCopy(t *testing.T) {
 		t.Fatalf("forks = %q, want the prompt", stub.forks)
 	}
 	requireKeptWorking(t, m)
-	want := line + "\nOpen it: pw code -r 20261008-fork"
+	want := line + "\nOpen it: pw piko -r 20261008-fork"
 	if !slices.Equal(stub.recordedCommands, []string{"fork write the changelog => " + want}) {
 		t.Errorf("recorded %q, want the notice", stub.recordedCommands)
 	}
-	if !transcriptHas(m.cur().items, "Open it: pw code -r 20261008-fork") {
+	if !transcriptHas(m.cur().items, "Open it: pw piko -r 20261008-fork") {
 		t.Error("the transcript does not say how to open the copy")
 	}
 }

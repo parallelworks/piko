@@ -49,7 +49,7 @@ func (a *Agent) followMCPServers() {
 	dir := a.cwd()
 	servers, paths, ok := mcpServersAt(dir, a.workspace)
 	if !ok {
-		a.queueHookNotices(fmt.Sprintf("mcp: %s defines MCP servers you have not approved, so the session keeps the ones it had, running where they were. Start pw code there to review them.", dir))
+		a.queueHookNotices(fmt.Sprintf("mcp: %s defines MCP servers you have not approved, so the session keeps the ones it had, running where they were. Start piko there to review them.", dir))
 		return
 	}
 	a.moveMCPServers(withInlineMCPServers(servers, a.mcpInline), paths, dir)

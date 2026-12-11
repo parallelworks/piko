@@ -419,7 +419,7 @@ func TestNativeClaudeReviewerOutageIsWaitedOutBetweenExchanges(t *testing.T) {
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
-		if strings.Contains(string(body), "automatic approval reviewer for pw code") {
+		if strings.Contains(string(body), "automatic approval reviewer for piko") {
 			// The reviewer retries a failed request once, so two failures fail one review.
 			if n := reviews.Add(1); n <= 2 {
 				w.Header().Set("Content-Type", "application/json")

@@ -94,7 +94,7 @@ func (p *modelPickerSurface) landCatalog(msg pickerCatalogMsg) {
 			label = "Claude models — use /claude-code to set up"
 		}
 		if msg.endpoint {
-			label = "Inference servers — configurations are saved locally on the session host; configure there with pw code inference-servers"
+			label = "Inference servers — configurations are saved locally on the session host; configure there with pw piko inference-servers"
 		}
 		p.notes = append(p.notes, label+": "+sanitizeLabel(msg.err.Error()))
 	}

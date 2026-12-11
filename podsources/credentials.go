@@ -1,4 +1,4 @@
-// Package podsources puts what the platform adds to a pw code sandbox where the session reaches it: the user's
+// Package podsources puts what the platform adds to a piko sandbox where the session reaches it: the user's
 // scoped GitHub token for git and gh, bucket credentials for pw buckets, repositories cloned into the work
 // directory, and files moved in and out as tar archives.
 package podsources
@@ -39,7 +39,7 @@ var (
 func Write(ctx context.Context, creds serverapi.PodCredentials, self string) error {
 	dir := env.CredentialsDir()
 	if dir == "" {
-		return fmt.Errorf("%s isn't set: pw code pod credentials runs in a pw code sandbox", serverapi.PodCredentialsDirEnv)
+		return fmt.Errorf("%s isn't set: pw code pod credentials runs in a piko sandbox", serverapi.PodCredentialsDirEnv)
 	}
 	if creds.GitHub != nil {
 		if err := validateGitHub(*creds.GitHub, self); err != nil {
@@ -186,7 +186,7 @@ func writeBuckets(ctx context.Context, added []serverapi.PodBucket) error {
 		if len(added) == 0 {
 			return nil
 		}
-		return fmt.Errorf("%s isn't set: pw code pod credentials runs in a pw code sandbox", serverapi.PodBucketCatalogEnv)
+		return fmt.Errorf("%s isn't set: pw code pod credentials runs in a piko sandbox", serverapi.PodBucketCatalogEnv)
 	}
 	sandbox := make([]buckets.SandboxBucket, 0, len(added))
 	for _, b := range added {

@@ -199,7 +199,7 @@ func TestShellGateAsksWhatAnAskRuleNames(t *testing.T) {
 	engine.SetRules([]permissions.Rule{askRule("Bash(git push:*)")})
 	for command, reason := range map[string]string{
 		"cd x && git push": "rule Bash(git push:*) says to ask",
-		"$X push":          "has parts pw code can't check against Bash(git push:*) before it runs",
+		"$X push":          "has parts piko can't check against Bash(git push:*) before it runs",
 	} {
 		for approved, want := range map[bool]shellVerdict{false: shellRisky, true: shellApproved} {
 			if verdict, got := checkShellCommand(engine, command, t.TempDir(), false, permissions.ModeBypass, approved, nil); verdict != want || got != reason {
@@ -209,7 +209,7 @@ func TestShellGateAsksWhatAnAskRuleNames(t *testing.T) {
 	}
 }
 
-// Claude runs pw code's tools over MCP: an ask rule keeps the tool in its catalog, leaves the catalog unchanged when added, and its calls ask.
+// Claude runs piko's tools over MCP: an ask rule keeps the tool in its catalog, leaves the catalog unchanged when added, and its calls ask.
 func TestClaudeSessionMeetsAskRules(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()

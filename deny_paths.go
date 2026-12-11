@@ -289,8 +289,8 @@ func (ds pathRules) searchDenied(p string) bool {
 	return ds.walkDenied(p, info)
 }
 
-// uncheckedDenyPathsReason confirms a command whose paths pw code can't all read while a deny rule on paths could cover one.
-const uncheckedDenyPathsReason = "names paths pw code can't check against the deny rules"
+// uncheckedDenyPathsReason confirms a command whose paths piko can't all read while a deny rule on paths could cover one.
+const uncheckedDenyPathsReason = "names paths piko can't check against the deny rules"
 
 // shellDenials applies the deny rules to a command as bash would run it: refusal when it names a path a rule covers, and otherwise unchecked, the reason to ask first when a part only known as it runs could match a rule or, in bypass mode, when it writes a file ask and deny rules load from. A rule on a writing tool spares a command that only inspects.
 func shellDenials(engine *permissions.Engine, command string, env map[string]string, workspace, workdir string, mode permissions.Mode) (refusal, unchecked string) {

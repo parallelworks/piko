@@ -6,7 +6,7 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
-// helperBackend answers the stateless, tool-less requests pw code makes besides turns.
+// helperBackend answers the stateless, tool-less requests piko makes besides turns.
 type helperBackend interface {
 	// namingModel is the model to name a session with, or "" for the session's own.
 	namingModel(ctx context.Context, a *Agent) string

@@ -1,4 +1,4 @@
-// Package podinit runs pw code in a container: it puts pw where the container can run it, and stands in for init.
+// Package podinit runs piko in a container: it puts pw where the container can run it, and stands in for init.
 package podinit
 
 import (

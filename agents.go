@@ -180,7 +180,7 @@ func brokenAgentDefWarning(path string) string {
 }
 
 func overflowedAgentDefsWarning(dir string) string {
-	return fmt.Sprintf("Warning: ignoring every agent definition in %s: it holds more than %d files and folders, the most pw code reads from one", dir, maxAgentDefEntriesPerRoot)
+	return fmt.Sprintf("Warning: ignoring every agent definition in %s: it holds more than %d files and folders, the most piko reads from one", dir, maxAgentDefEntriesPerRoot)
 }
 
 // LoadAgentDefs reads the definitions by name, project ones winning; the session's catalog reports the files it skips.

@@ -47,12 +47,12 @@ func pickerRowY(m FSModel, moreAbove, offset int) int {
 func TestFSViewSetsWindowTitle(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 
-	if got := m.View().WindowTitle; got != "pw code" {
-		t.Fatalf("window title = %q, want pw code", got)
+	if got := m.View().WindowTitle; got != "piko" {
+		t.Fatalf("window title = %q, want piko", got)
 	}
 }
 
-// The label is what tells two pw code tabs apart.
+// The label is what tells two piko tabs apart.
 func TestFSViewWindowTitleNamesTheSession(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits", sessionLabel: "Session lease takeover"}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})

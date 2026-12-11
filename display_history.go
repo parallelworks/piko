@@ -281,7 +281,7 @@ func (a *Agent) recordTurnError(ctx context.Context, prompt, invocation string, 
 	}
 	if a.logCtx != nil {
 		log := logger.Ctx(a.logCtx)
-		log.Warn().Err(err).Msg("A pw code turn failed")
+		log.Warn().Err(err).Msg("A piko turn failed")
 	}
 	a.releaseNotices(true)
 	message := parallelworks.ChatMessage{Role: "assistant", Content: turnErrorText(err)}

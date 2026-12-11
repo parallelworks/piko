@@ -154,7 +154,7 @@ func (r *ClientRunner) LocalModels(ctx context.Context, refresh bool) ([]paralle
 	}
 	err := r.conn.call(ctx, http.MethodGet, path, nil, &models)
 	if daemonRouteMissing(err) {
-		return nil, errors.New("the running pw code daemon predates Claude model discovery; restart it with the updated pw binary")
+		return nil, errors.New("the running piko daemon predates Claude model discovery; restart it with the updated pw binary")
 	}
 	return models, err
 }

@@ -1,13 +1,13 @@
 # Public reads from a local sandbox
 
-On macOS, `pw code sandbox --registry-access` permits reads from the public Go module proxy and npm registry. `--github-read` permits public repository and release metadata from the GitHub REST API. Use either flag, or both, before `--` and the command. They don't grant network access to other commands or to an agent session.
+On macOS, `pw piko sandbox --registry-access` permits reads from the public Go module proxy and npm registry. `--github-read` permits public repository and release metadata from the GitHub REST API. Use either flag, or both, before `--` and the command. They don't grant network access to other commands or to an agent session.
 
 Run curl **inside** the sandbox so the inner shell expands `PW_SANDBOX_BROKER_SOCKET`:
 
 ```sh
-pw code sandbox --registry-access -- sh -c '/usr/bin/curl -qfsS --noproxy "*" --unix-socket "$PW_SANDBOX_BROKER_SOCKET" http://broker/go/golang.org/x/text/@v/list'
-pw code sandbox --registry-access -- sh -c '/usr/bin/curl -qfsS --noproxy "*" --unix-socket "$PW_SANDBOX_BROKER_SOCKET" http://broker/npm/react'
-pw code sandbox --github-read -- sh -c '/usr/bin/curl -qfsS --noproxy "*" --unix-socket "$PW_SANDBOX_BROKER_SOCKET" http://broker/github/repos/golang/go'
+pw piko sandbox --registry-access -- sh -c '/usr/bin/curl -qfsS --noproxy "*" --unix-socket "$PW_SANDBOX_BROKER_SOCKET" http://broker/go/golang.org/x/text/@v/list'
+pw piko sandbox --registry-access -- sh -c '/usr/bin/curl -qfsS --noproxy "*" --unix-socket "$PW_SANDBOX_BROKER_SOCKET" http://broker/npm/react'
+pw piko sandbox --github-read -- sh -c '/usr/bin/curl -qfsS --noproxy "*" --unix-socket "$PW_SANDBOX_BROKER_SOCKET" http://broker/github/repos/golang/go'
 ```
 
 `broker` is a placeholder HTTP host, not a DNS name to connect to. The request travels over one Unix socket; pw holds the upstream connection. `-q` skips curl's config file and `--noproxy "*"` ignores proxy environment settings. The broker accepts only unauthenticated GET/HEAD requests to selected paths, not arbitrary URLs, writes, or private repositories. Requested names and versions are visible to the corresponding public service. Don't put secrets in them.

@@ -63,7 +63,7 @@ func (m FSModel) windowTitle() string {
 	if label := sanitizeLabel(m.agent.SessionLabel()); label != "" {
 		return label
 	}
-	return "pw code"
+	return "piko"
 }
 
 // progressBar drives the terminal's OSC 9;4 bar while busy; terminals without it ignore it.

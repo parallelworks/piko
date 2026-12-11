@@ -156,10 +156,10 @@ func TestGoldenRecap(t *testing.T) {
 	m.seedHistory([]HistoryItem{
 		{Kind: "user", Text: "add a session recap"},
 		{Kind: "assistant", Text: "Done: the daemon writes it and the TUI draws it."},
-		{Kind: "recap", Text: "Adding a session recap to pw code; next, run the tests."},
+		{Kind: "recap", Text: "Adding a session recap to piko; next, run the tests."},
 		{Kind: "user", Text: "now the setting"},
 	})
-	m, _ = updated(m, RecapMsg{Text: "Adding a session recap and its /settings row to pw code, so a returning user sees where things stand; next, add the row and run the TUI tests."})
+	m, _ = updated(m, RecapMsg{Text: "Adding a session recap and its /settings row to piko, so a returning user sees where things stand; next, add the row and run the TUI tests."})
 	snapshot(t, m)
 }
 

@@ -57,7 +57,7 @@ const (
 func seccompArch(goarch string) (linuxArch, error) {
 	arch, ok := linuxArches[goarch]
 	if !ok {
-		return linuxArch{}, fmt.Errorf("%w: pw code has no seccomp socket filter for %s", ErrUnavailable, goarch)
+		return linuxArch{}, fmt.Errorf("%w: piko has no seccomp socket filter for %s", ErrUnavailable, goarch)
 	}
 	return arch, nil
 }

@@ -30,7 +30,7 @@ type ruleEntry struct {
 	toolGlob *regexp.Regexp
 	// content is what the rule names inside a call; empty for a rule on the whole tool.
 	content string
-	// matches reads content against a call's value; nil when pw code reads no such value.
+	// matches reads content against a call's value; nil when piko reads no such value.
 	matches *regexp.Regexp
 	// names matches the command names a Bash rule can start with.
 	names *regexp.Regexp
@@ -63,7 +63,7 @@ func newRuleList(kind RuleKind, rules []Rule) ruleList {
 	return l
 }
 
-// contentRegexp compiles what a rule on tool names inside a call, or nil when pw code reads no such value.
+// contentRegexp compiles what a rule on tool names inside a call, or nil when piko reads no such value.
 func contentRegexp(tool, content string) *regexp.Regexp {
 	switch tool {
 	case "Bash":
@@ -300,7 +300,7 @@ const (
 	maxReadingBytes = 4 << 20
 )
 
-// commandReading is what pw code reads of a command before it runs.
+// commandReading is what piko reads of a command before it runs.
 type commandReading struct {
 	// candidates is every text a Bash rule refuses: the whole command, each simple command in it, its name as a basename, and what follows a wrapper.
 	candidates []string
@@ -318,7 +318,7 @@ type commandReading struct {
 	complete bool
 }
 
-// readSource is text pw code reads as commands. partial marks code that runs with more words than it shows, such as an alias's value; maybe marks quoted text that only runs if something evaluates it.
+// readSource is text piko reads as commands. partial marks code that runs with more words than it shows, such as an alias's value; maybe marks quoted text that only runs if something evaluates it.
 type readSource struct {
 	text           string
 	partial, maybe bool
@@ -555,7 +555,7 @@ func HeldScripts(args []string) []string {
 	return out
 }
 
-// RunTimeCode is what a command run with env holds that only settles as it runs: quoted code that runs if something evaluates it, such as a '$(…)' set as PS4, and whether it runs code whose text pw code can't know first, such as a script it reads from its input or a command it names with an expansion.
+// RunTimeCode is what a command run with env holds that only settles as it runs: quoted code that runs if something evaluates it, such as a '$(…)' set as PS4, and whether it runs code whose text piko can't know first, such as a script it reads from its input or a command it names with an expansion.
 func RunTimeCode(command string, env map[string]string) (quoted []string, unread bool) {
 	read := readCommand(command, env)
 	return read.quotedCode, !read.complete || slices.Contains(read.unread, "")
@@ -745,7 +745,7 @@ func (l ruleList) Unchecked(command string, env map[string]string) string {
 	if len(rules) == 0 {
 		return ""
 	}
-	return "has parts pw code can't check against " + strings.Join(rules, ", ") + " before it runs"
+	return "has parts piko can't check against " + strings.Join(rules, ", ") + " before it runs"
 }
 
 // couldMatch reports a reading this rule could match once it runs: in a part only known then, in quoted text something may run, or after a program that may run what follows it.
@@ -841,7 +841,7 @@ func unescapeLit(s string, quoted bool) string {
 	return b.String()
 }
 
-// toolNames are pw code's built-in tools, as rules name them.
+// toolNames are piko's built-in tools, as rules name them.
 var toolNames = []string{
 	"ArchiveSession", "AskUserQuestion", "Bash", "BashOutput", "CronCreate", "CronDelete", "CronList", "EditFile",
 	"ExitPlanMode", "GlobSearch", "GrepSearch", "KillShell", "Monitor", "NotebookEdit", "NotebookRead",
@@ -849,7 +849,7 @@ var toolNames = []string{
 	"WebFetch", "WriteFile", "create_goal", "get_goal", "update_goal",
 }
 
-// claudeCodeNames are Claude Code's names for pw code's tools, which a rule copied from its settings carries.
+// claudeCodeNames are Claude Code's names for piko's tools, which a rule copied from its settings carries.
 var claudeCodeNames = map[string]string{
 	"Read": "ReadFile", "Write": "WriteFile", "Edit": "EditFile", "MultiEdit": "EditFile",
 	"Glob": "GlobSearch", "Grep": "GrepSearch", "LS": "GlobSearch", "Agent": "Task",
@@ -863,20 +863,20 @@ func Unenforceable(raw string) string {
 	}
 	if !slices.Contains(toolNames, e.tool) && !strings.ContainsAny(e.tool, "_*") {
 		if hint := toolHint(e.tool); hint != "" {
-			return "matches no pw code tool; did you mean " + hint + "?"
+			return "matches no piko tool; did you mean " + hint + "?"
 		}
-		return "matches no pw code tool"
+		return "matches no piko tool"
 	}
 	if content := strings.TrimSpace(e.pattern); e.whole || content == "*" || contentRegexp(e.tool, content) != nil || slices.Contains(readingTools, e.tool) || slices.Contains(writingTools, e.tool) {
 		return ""
 	}
 	switch {
 	case strings.HasPrefix(e.tool, MCPToolPrefix):
-		return "matches no call: pw code can't read an MCP tool's input"
+		return "matches no call: piko can't read an MCP tool's input"
 	case e.tool == "WebFetch":
 		return "matches no call: a WebFetch rule names a host, as in WebFetch(domain:example.com)"
 	}
-	return "matches no call: pw code can't read " + e.tool + "'s input"
+	return "matches no call: piko can't read " + e.tool + "'s input"
 }
 
 func toolHint(name string) string {

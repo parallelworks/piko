@@ -14,7 +14,7 @@ const (
 	shellAllowed shellVerdict = iota
 	// shellBlocked is refused whoever asks: validation or the engine says no.
 	shellBlocked
-	// shellConfig edits pw code's own configuration.
+	// shellConfig edits piko's own configuration.
 	shellConfig
 	// shellRisky asks a person to confirm what the command itself does.
 	shellRisky

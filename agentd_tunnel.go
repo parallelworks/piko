@@ -236,7 +236,7 @@ func (t *agentdTunnel) start(ctx context.Context, link agentdLink, machineId str
 		// or it keeps the dead run as current and never dials again.
 		end := agentdRunEnd{run: run, err: errAgentdTunnelPanicked}
 		func() {
-			defer recoverDaemonGoroutine("pw code tunnel")
+			defer recoverDaemonGoroutine("piko tunnel")
 			end.reason, end.err = t.serve(runCtx, run, link, machineId)
 		}()
 		if runCtx.Err() != nil {

@@ -195,7 +195,7 @@ scan:
 			operands = append(operands, arg)
 		}
 	}
-	// An option pw code doesn't know may take the word after it, so each pair of neighbours is read as a key and its value.
+	// An option piko doesn't know may take the word after it, so each pair of neighbours is read as a key and its value.
 	var out []gitProgramWrite
 	for i := 0; i+1 < len(operands); i++ {
 		if w, ok := programSetting(operands[i], operands[i+1], call.computed); ok {
@@ -350,7 +350,7 @@ func programmedRepository(repo repository, use hookUse, set commandGit) string {
 			continue
 		}
 		if len(seen) == maxSubmodules {
-			return repo.gitDir + " has more submodules than pw code reads"
+			return repo.gitDir + " has more submodules than piko reads"
 		}
 		seen[next.gitDir] = true
 		if what := programmedGitDir(next, use); what != "" {
@@ -369,9 +369,9 @@ func programmedRepository(repo repository, use hookUse, set commandGit) string {
 	return ""
 }
 
-// submodules are the repositories of repo's submodules: those in its modules folder, where git keeps them, and those its index or .gitmodules places in its working tree. The index is what git status and git diff go by; .gitmodules need not list a submodule it records. Says why when pw code can't read them all.
+// submodules are the repositories of repo's submodules: those in its modules folder, where git keeps them, and those its index or .gitmodules places in its working tree. The index is what git status and git diff go by; .gitmodules need not list a submodule it records. Says why when piko can't read them all.
 func submodules(repo repository, set commandGit) ([]repository, string) {
-	tooMany := repo.gitDir + " has more submodules than pw code reads"
+	tooMany := repo.gitDir + " has more submodules than piko reads"
 	out, ok := moduleRepositories(gitCommonDir(repo.gitDir))
 	if !ok {
 		return nil, tooMany
@@ -386,7 +386,7 @@ func submodules(repo repository, set commandGit) ([]repository, string) {
 	for _, config := range []string{common, filepath.Join(repo.gitDir, "config.worktree")} {
 		entries, complete := gitConfigEntries(config)
 		if !complete {
-			return nil, config + " is larger than pw code reads"
+			return nil, config + " is larger than piko reads"
 		}
 		for _, entry := range entries {
 			switch {
@@ -413,7 +413,7 @@ func submodules(repo repository, set commandGit) ([]repository, string) {
 	for _, index := range indexes {
 		links, ok := indexedSubmodules(index, repo.gitDir, hashLen)
 		if !ok {
-			return nil, index + " is an index pw code can't read"
+			return nil, index + " is an index piko can't read"
 		}
 		paths = append(paths, links...)
 	}
@@ -421,7 +421,7 @@ func submodules(repo repository, set commandGit) ([]repository, string) {
 		modules := filepath.Join(root, ".gitmodules")
 		entries, complete := gitConfigEntries(modules)
 		if !complete {
-			return nil, modules + " is larger than pw code reads"
+			return nil, modules + " is larger than piko reads"
 		}
 		for _, entry := range entries {
 			if strings.HasPrefix(entry.key, "submodule.") && strings.HasSuffix(entry.key, ".path") && entry.value != "" {
@@ -454,7 +454,7 @@ func submodules(repo repository, set commandGit) ([]repository, string) {
 	return out, ""
 }
 
-// moduleRepositories are the submodule repositories git keeps in common's modules folder; false when there are more folders than pw code reads.
+// moduleRepositories are the submodule repositories git keeps in common's modules folder; false when there are more folders than piko reads.
 func moduleRepositories(common string) ([]repository, bool) {
 	var out []repository
 	dirs, visited := []string{filepath.Join(common, "modules")}, 0
@@ -488,7 +488,7 @@ func programmedGitDir(repo repository, use hookUse) string {
 	for _, file := range []string{filepath.Join(common, "config"), filepath.Join(repo.gitDir, "config.worktree")} {
 		entries, complete := gitConfigEntries(file)
 		if !complete {
-			return file + " is larger than pw code reads"
+			return file + " is larger than piko reads"
 		}
 		for _, entry := range entries {
 			if entry.key == "core.hookspath" {

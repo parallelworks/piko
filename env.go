@@ -86,7 +86,7 @@ func agentShellEnv(ctx context.Context, workspace string, overrides map[string]s
 	return out
 }
 
-// inheritedGitConfig are the n entries the Bash tool's env or pw code's own environment hands git; false when one is missing.
+// inheritedGitConfig are the n entries the Bash tool's env or piko's own environment hands git; false when one is missing.
 func inheritedGitConfig(overrides map[string]string, n int) ([][2]string, bool) {
 	names := make([]string, 0, 2*n)
 	for i := range n {

@@ -127,7 +127,7 @@ func TestPwUpdaterDropsAnOfferAnotherUpgradeAnswered(t *testing.T) {
 func TestAutoUpdateWantedFollowsTheOrganization(t *testing.T) {
 	on, off := true, false
 	platformDefault := settings.CodeSettings{}.AutoUpdateEnabled()
-	unreadable := errors.New("code.json does not hold valid pw code settings")
+	unreadable := errors.New("code.json does not hold valid piko settings")
 	tests := []struct {
 		name   string
 		own    *bool

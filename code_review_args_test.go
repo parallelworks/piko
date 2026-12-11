@@ -45,7 +45,7 @@ func TestApplyCodeReviewDefaults(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got, typed, _ := applyCodeReviewDefaults(tc.args, tc.saved, tc.effort)
-			gotArgs, note, _ := strings.Cut(got, "\n\n(pw code: ")
+			gotArgs, note, _ := strings.Cut(got, "\n\n(piko: ")
 			if gotArgs != tc.wantArgs {
 				t.Errorf("args = %q, want %q", gotArgs, tc.wantArgs)
 			}

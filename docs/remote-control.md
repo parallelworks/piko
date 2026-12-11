@@ -1,4 +1,4 @@
-# Remote control in `pw code`
+# Remote control in piko
 
 Remote control lets the owner continue the same session running on the host from another interface.
 The daemon keeps the conversation, tools, files, credentials, and running work on the host;
@@ -22,7 +22,7 @@ OS isolation requires a separate execution boundary, such as a dedicated user or
 ## Opt-in and disconnection
 
 Remote control starts off for locally created sessions. `/rc` or `/rc on` enables it for the
-current session; `pw code --remote` does the same when starting or resuming a session. An
+current session; `pw piko --remote` does the same when starting or resuming a session. An
 explicit `--remote=false` disables it. `/rc status` reports the current choice. The session
 header preserves the choice across eviction, resume, and daemon restart. The status line shows
 a bare `/rc` while the web app can drive the session, and `/rc connecting`, `/rc offline` or
@@ -37,7 +37,7 @@ Interrupt running work and pause or clear goals separately when that is the inte
 The host owner's `/settings` controls three independent defaults. `/rc setup` asks about each
 in turn, starting on the recommended answer (on, on, `auto`) and saving each one as it is
 answered. Only the host's local client may change them, so the web is refused with
-`standing_grant`, and a local client other than pw code in a terminal gets `command_unavailable`.
+`standing_grant`, and a local client other than piko in a terminal gets `command_unavailable`.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
@@ -68,7 +68,7 @@ and turns off self-connect, since the platform reaches the workspace's daemon th
 workspace's API.
 
 With `"managed": true` beside `remoteControl`, the machine's administrator decides remote control
-alone. This is for a machine whose only rightful client is the platform, such as the pod a pw code
+alone. This is for a machine whose only rightful client is the platform, such as the pod a piko
 session runs in on Kubernetes:
 
 - The user's settings file can't change remote control, and `/settings` and

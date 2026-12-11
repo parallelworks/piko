@@ -44,7 +44,7 @@ func (sb *shellSandbox) deniedHint() string {
 	if sb == nil {
 		return ""
 	}
-	hint := "pw code's OS sandbox may have refused this command."
+	hint := "piko's OS sandbox may have refused this command."
 	if !sb.fullRequired {
 		hint += " If it needs more access, " + leaveSandboxHint + "."
 	}

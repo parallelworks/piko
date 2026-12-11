@@ -12,7 +12,7 @@ import (
 
 func splashFS(t *testing.T, agent *stubAgent) FSModel {
 	t.Helper()
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: "pw code"})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: "piko"})
 	return sizedFS(t, m, 80, 32)
 }
 

@@ -150,7 +150,7 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 	for _, name := range []string{gitSwitchOffDir, "code-tool-output", "plans"} {
 		add(&p.StateReadable, filepath.Join(p.StateDir, name))
 	}
-	// pw code's own worktrees, a session's and an isolated subagent's, are in its state directory; the rest of it stays locked whatever the workspace.
+	// piko's own worktrees, a session's and an isolated subagent's, are in its state directory; the rest of it stays locked whatever the workspace.
 	if dir := pwWorktreesDir(ws); dir != "" {
 		add(&p.Unlocked, ws)
 		// git reads the checkout from its root, above a workspace in one of its folders.
@@ -193,7 +193,7 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 	return p, nil
 }
 
-// pwWorktreesDir is the folder of pw code's own worktrees in its state directory holding ws, resolved, or "".
+// pwWorktreesDir is the folder of piko's own worktrees in its state directory holding ws, resolved, or "".
 func pwWorktreesDir(ws string) string {
 	sessions, err := sessionWorktreesDir()
 	if err != nil {
@@ -334,7 +334,7 @@ func repositoryGitPaths(ctx context.Context, dir string) []string {
 	return out
 }
 
-// shellSandbox is the OS sandbox a shell command pw code runs for the agent is confined in. err is why it couldn't be built, and the command then doesn't run.
+// shellSandbox is the OS sandbox a shell command piko runs for the agent is confined in. err is why it couldn't be built, and the command then doesn't run.
 type shellSandbox struct {
 	policy              ossandbox.Policy
 	method              ossandbox.Method

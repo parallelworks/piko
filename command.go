@@ -67,17 +67,19 @@ var (
 	mainAgentDef *AgentDef
 )
 
-// Cmd is the top-level `pw code` command.
+// Cmd is the top-level `pw piko` command.
 var Cmd = &cobra.Command{
-	Use:   "code [flags] [model]",
-	Short: "AI coding agent",
+	Use: "piko [flags] [model]",
+	// Scripts, other machines and pw's own re-execs still name it code.
+	Aliases: []string{"code"},
+	Short:   "AI coding agent",
 	Long: templates.LongDesc(`
 		Start an AI coding agent that can read, write, and edit files in your
 		workspace. It works through a task on its own by calling tools.
 
 		If no model is specified, you'll be prompted to choose one.
 		Run 'pw ai models ls' to list the model IDs available to you.
-		Save inference server configurations locally with 'pw code inference-servers add'.
+		Save inference server configurations locally with 'pw piko inference-servers add'.
 		Configurations are saved for your user on this machine in
 		~/.config/pw/inference-servers.json (honoring XDG_CONFIG_HOME).
 		When attaching remotely, configure servers on the machine running the session.
@@ -86,68 +88,68 @@ var Cmd = &cobra.Command{
 		Sessions run in a per-user background daemon that this command starts
 		automatically. Exiting the terminal leaves the session running, and a
 		turn in progress finishes in the background. Stop the daemon with
-		**pw code daemon stop**. Attach to another machine's sessions with
-		**pw code attach**.
+		**pw piko daemon stop**. Attach to another machine's sessions with
+		**pw piko attach**.
 
 		Sessions are saved under **~/.local/state/pw/code-sessions** and can be
 		resumed with **--resume**. Browse every session on this machine with
 		**pw agents**. Settings such as trusted workspaces live in
-		**~/.config/pw/code.json**. Manage MCP servers with **pw code mcp**.
+		**~/.config/pw/code.json**. Manage MCP servers with **pw piko mcp**.
 
 		With **-p** the agent runs one prompt and exits, auto-denying anything that
 		needs approval. Its answer is the only output on stdout; progress, including
 		each subagent's steps, goes to stderr, and **--quiet** leaves it out. The
 		daemon keeps running afterwards; scripts and CI jobs can stop it with
-		**pw code daemon stop**.
+		**pw piko daemon stop**.
 	`),
 	Example: templates.Examples(`
 		# Pick a model interactively
-		pw code
+		pw piko
 
 		# Use a Claude Code subscription on this machine
-		pw code --backend claude-code
+		pw piko --backend claude-code
 
 		# Use a specific Claude subscription model
-		pw code --backend claude-code -m sonnet
+		pw piko --backend claude-code -m sonnet
 
 		# Start with a specific model (see 'pw ai models ls')
-		pw code alice:openai/gpt-5.2
+		pw piko alice:openai/gpt-5.2
 
 		# One-shot prompt
-		pw code -p "find all TODO comments" alice:openai/gpt-5.2
+		pw piko -p "find all TODO comments" alice:openai/gpt-5.2
 
 		# Use an inference server whose configuration is saved on this machine
-		pw code -m inference-server/lab/Qwen/Qwen3-Coder
+		pw piko -m inference-server/lab/Qwen/Qwen3-Coder
 
 		# JSON output for automation
-		pw code -p "list Go files" -o json alice:openai/gpt-5.2
+		pw piko -p "list Go files" -o json alice:openai/gpt-5.2
 
 		# Resume the most recent session on its own model
-		pw code -r latest
+		pw piko -r latest
 
 		# Pick a session to resume from a list
-		pw code --resume
+		pw piko --resume
 
 		# Read-only mode
-		pw code --permission-mode read-only alice:openai/gpt-5.2
+		pw piko --permission-mode read-only alice:openai/gpt-5.2
 
 		# Use an org provider with a budget allocation
-		pw code --allocation my-allocation org:openai/gpt-5.2
+		pw piko --allocation my-allocation org:openai/gpt-5.2
 
 		# Think harder on every turn
-		pw code --effort high alice:openai/gpt-5.2
+		pw piko --effort high alice:openai/gpt-5.2
 
 		# Let the agent edit a directory outside the workspace
-		pw code --add-dir /data/shared alice:openai/gpt-5.2
+		pw piko --add-dir /data/shared alice:openai/gpt-5.2
 
 		# Run a custom agent as the main session
-		pw code --agent reviewer
+		pw piko --agent reviewer
 
 		# Pair with a notebook in your platform workspace and run code in its kernel
-		pw code --notebook workspace:analysis/eda.ipynb --kernel my-kernel
+		pw piko --notebook workspace:analysis/eda.ipynb --kernel my-kernel
 
 		# Make this session viewable and drivable from the web app
-		pw code --remote
+		pw piko --remote
 	`),
 	Args: cobra.MaximumNArgs(2),
 	RunE: run,
@@ -297,7 +299,7 @@ func promptWorkspaceSettingsTrust(ws string) {
 		}
 		return
 	}
-	fmt.Println("This workspace has configuration files pw code has not applied before:")
+	fmt.Println("This workspace has configuration files piko has not applied before:")
 	grants := map[string]*settings.CodeSettings{}
 	for _, layer := range settingsLayers(ws) {
 		if layer.rules != "" && slices.Contains(files, layer.source) {
@@ -566,7 +568,7 @@ func run(cmd *cobra.Command, args []string) error {
 			effectiveModel = mainAgentDef.Model
 		}
 		if spec.resumeId == "" && chats.IsOrgModel(effectiveModel) && flagAllocation == "" && settings.Allocation == "" {
-			return fmt.Errorf("an allocation is required for org provider models. Use --allocation to specify one. Run '%s code' without --prompt to browse available allocations interactively.", auth.ProgramName())
+			return fmt.Errorf("an allocation is required for org provider models. Use --allocation to specify one. Run '%s piko' without --prompt to browse available allocations interactively.", auth.ProgramName())
 		}
 		return runOneShot(ctx, conn, spec)
 	}
@@ -583,7 +585,7 @@ func run(cmd *cobra.Command, args []string) error {
 // RunAgentsInteractive launches the TUI in the session picker against this
 // machine's daemon: pick a session and attach, or fall through to a fresh
 // conversation. It is `pw agents`' interactive mode — the same flow as
-// `pw code --resume` with no id.
+// `pw piko --resume` with no id.
 func RunAgentsInteractive(ctx context.Context) error {
 	ws, err := resolveWorkspace("")
 	if err != nil {
@@ -613,7 +615,7 @@ func RunAgentsInteractive(ctx context.Context) error {
 	})
 }
 
-// sessionSpec is what a `pw code` invocation asks of the daemon: the session
+// sessionSpec is what a `pw piko` invocation asks of the daemon: the session
 // to resume, or the create request for a new one (explicit flags only — the
 // daemon applies settings defaults itself).
 type sessionSpec struct {
@@ -622,9 +624,9 @@ type sessionSpec struct {
 	resumeId     string
 	resumePicker bool
 	// agentCenter opens the agents list at launch (`pw agents`) instead of
-	// the resume picker scoped to the launch directory (`pw code -r`).
+	// the resume picker scoped to the launch directory (`pw piko -r`).
 	agentCenter bool
-	// resource is a `pw code attach` connection's target: the workspace, shell,
+	// resource is a `pw piko attach` connection's target: the workspace, shell,
 	// and plan files live on its daemon's host, not this machine.
 	resource string
 	// bypassCycle keeps bypass-permissions in the shift+tab cycle (--dangerously-skip-permissions).
@@ -656,9 +658,9 @@ func (s sessionSpec) resumeArgs(id string) []string {
 // resumeCommand attaches a new TUI to session id where this one ran.
 func (s sessionSpec) resumeCommand(id string) string {
 	if s.resource != "" {
-		return fmt.Sprintf("%s code attach %s/%s", auth.ProgramName(), s.resource, id)
+		return fmt.Sprintf("%s piko attach %s/%s", auth.ProgramName(), s.resource, id)
 	}
-	return fmt.Sprintf("%s code -r %s", auth.ProgramName(), id)
+	return fmt.Sprintf("%s piko -r %s", auth.ProgramName(), id)
 }
 
 // ChatMessageAlias is re-exported for session loading.
@@ -1137,7 +1139,7 @@ func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id,
 		switch ev.Type {
 		case "chunk":
 			// The model's answer is the result; it alone goes to stdout so
-			// `pw code -p … > out` captures just the answer.
+			// `pw piko -p … > out` captures just the answer.
 			if flagOutputFormat == "text" {
 				out.answer(ev.Content)
 			}
@@ -1248,7 +1250,7 @@ func finishOneShot(ctx context.Context, conn *daemonConn, id string, done server
 		fmt.Fprintf(os.Stderr, "\n%s\n", state.UsageStatusLine)
 	}
 	fmt.Fprintf(os.Stderr, "Session: %s\n", id)
-	fmt.Fprintf(os.Stderr, "Resume:  %s code -r %s -m %s\n", auth.ProgramName(), id, turn.Model)
+	fmt.Fprintf(os.Stderr, "Resume:  %s piko -r %s -m %s\n", auth.ProgramName(), id, turn.Model)
 	return nil
 }
 
@@ -1309,12 +1311,12 @@ func sessionBanner(workspace, host string, untrusted, remote bool) string {
 	fmt.Fprintln(&b, tui.SessionHeader(build.ReleaseVersion, workspace, host))
 	if untrusted {
 		fmt.Fprintln(&b)
-		// The trust prompt only ever runs where pw code launches, so the remedy
+		// The trust prompt only ever runs where piko launches, so the remedy
 		// differs for attach: the store lives on the resource.
 		if remote {
-			fmt.Fprintln(&b, "Workspace configuration files are not yet approved and stay unloaded; run pw code interactively in this workspace on the resource to decide.")
+			fmt.Fprintln(&b, "Workspace configuration files are not yet approved and stay unloaded; run pw piko interactively in this workspace on the resource to decide.")
 		} else {
-			fmt.Fprintln(&b, "Workspace configuration files are not yet approved and stay unloaded; restart pw code in this workspace to decide.")
+			fmt.Fprintln(&b, "Workspace configuration files are not yet approved and stay unloaded; restart pw piko in this workspace to decide.")
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")

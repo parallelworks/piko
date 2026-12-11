@@ -1,4 +1,4 @@
-// Package mcpclient lets pw code act as an MCP client: it connects to external
+// Package mcpclient lets piko act as an MCP client: it connects to external
 // MCP servers, discovers their tools, and adapts them to the agent's tool
 // registry. It deliberately avoids importing package code to stay cycle-free.
 package mcpclient

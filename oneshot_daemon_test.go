@@ -88,7 +88,7 @@ func TestOneShotOverDaemonJSONEnvelope(t *testing.T) {
 	}
 }
 
-// Text mode keeps the answer alone on stdout, so `pw code -p … > out` captures
+// Text mode keeps the answer alone on stdout, so `pw piko -p … > out` captures
 // just the result.
 func TestOneShotOverDaemonTextStdout(t *testing.T) {
 	rig := newClientTestRig(t)

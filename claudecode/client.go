@@ -658,7 +658,7 @@ func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error
 			// Without onFailure, a hook that can't reach PW lets the tool run, so a Claude Code replaced since its check must not start.
 			if overHTTP && !supportsHTTPHooks(event.Version) {
 				forgetHookCheck(identity)
-				return fmt.Errorf("Claude Code reports version %q, not the one pw code checked before starting it; send the message again", event.Version)
+				return fmt.Errorf("Claude Code reports version %q, not the one piko checked before starting it; send the message again", event.Version)
 			}
 		}
 		if err := emit(event); err != nil {

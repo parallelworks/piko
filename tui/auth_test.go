@@ -315,7 +315,7 @@ func TestFSAuthClickOpensTheLink(t *testing.T) {
 func TestFSAuthDeviceLinkClickOpensNothingHere(t *testing.T) {
 	orig := openSignInLink
 	openSignInLink = func(context.Context, string) bool {
-		t.Error("a click opened a browser on the machine pw code runs on")
+		t.Error("a click opened a browser on the machine piko runs on")
 		return true
 	}
 	t.Cleanup(func() { openSignInLink = orig })
@@ -412,7 +412,7 @@ func TestFSAuthReportsAFailedSignIn(t *testing.T) {
 	}
 }
 
-// internal/auth names pw auth for these; inside pw code the way to sign in again is /auth.
+// internal/auth names pw auth for these; inside piko the way to sign in again is /auth.
 func TestFSAuthFailurePointsAtAuthAgain(t *testing.T) {
 	for _, err := range []error{auth.ErrSignInCodeExpired, auth.ErrSignInExpired} {
 		agent := &stubAgent{mode: "accept-edits", signInErr: err}

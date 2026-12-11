@@ -25,7 +25,7 @@ func goldenFS(t *testing.T) FSModel {
 	m := NewFullscreenModel(Config{
 		Ctx:    t.Context(),
 		Agent:  &stubAgent{mode: "accept-edits"},
-		Banner: "pw code",
+		Banner: "piko",
 	})
 	m = sizedFS(t, m, 80, 24)
 	m.cur().items = append(m.cur().items,
@@ -89,7 +89,7 @@ func TestGoldenShortcuts(t *testing.T) {
 	m := NewFullscreenModel(Config{
 		Ctx:    t.Context(),
 		Agent:  &stubAgent{mode: "accept-edits"},
-		Banner: "pw code",
+		Banner: "piko",
 	})
 	m = sizedFS(t, m, 80, 24)
 	updated, _ := m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
@@ -1039,7 +1039,7 @@ func TestGoldenSessionPicker(t *testing.T) {
 	p := newSessionPickerSurface(&stubSessions{sessions: []SessionInfo{
 		{Id: "a", Preview: "add error handling to the config loader", Workspace: "/ws/core", Model: "me:test/model", Messages: 8, CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now.Add(-5 * time.Minute)},
 		{Id: "b", Name: "billing refactor", Preview: "start the billing refactor", Workspace: "/ws/core", Model: "me:test/model", Messages: 3, CreatedAt: now.Add(-26 * time.Hour), UpdatedAt: now.Add(-3 * time.Hour)},
-	}}, "/ws/core", "pw code", scopeCwd)
+	}}, "/ws/core", "piko", scopeCwd)
 	p.now = now
 	m.host.open(p)
 	snapshot(t, m)
@@ -1050,11 +1050,11 @@ func TestGoldenSessionPickerPreview(t *testing.T) {
 	now := time.Date(2026, 7, 13, 12, 0, 0, 0, time.UTC)
 	p := newSessionPickerSurface(&stubSessions{sessions: []SessionInfo{
 		{Id: "1", Preview: "add error handling to the config loader", Workspace: "/repo/core", Model: "me:test/model", Messages: 8, UpdatedAt: now.Add(-2 * time.Minute), CreatedAt: now.Add(-30 * time.Minute)},
-	}}, "/repo/core", "pw code", scopeCwd)
+	}}, "/repo/core", "piko", scopeCwd)
 	p.now = now
 	p.previewing = true
 	p.preview.title = "add error handling to the config loader"
-	p.preview.banner = "pw code"
+	p.preview.banner = "piko"
 	p.preview.items = []HistoryItem{
 		{Kind: "user", Text: "add error handling to the config loader"},
 		{Kind: "assistant", Text: "I'll guard the parse and return the error."},
@@ -1200,7 +1200,7 @@ func TestGoldenMentionAddressed(t *testing.T) {
 // A thought between two calls folds into their run; the thoughts before and
 // after keep their own lines, each labelled by its heading.
 func TestGoldenThinkingFoldsIntoRun(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}, Banner: "pw code"})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}, Banner: "piko"})
 	m = sizedFS(t, m, 80, 24)
 	m.seedHistory([]HistoryItem{
 		{Kind: "user", Text: "which routes are left?"},
@@ -1219,7 +1219,7 @@ func TestGoldenThinkingFoldsIntoRun(t *testing.T) {
 }
 
 func TestGoldenBackToBackMessages(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}, Banner: "pw code"})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}, Banner: "piko"})
 	m = sizedFS(t, m, 80, 24)
 	m.seedHistory([]HistoryItem{
 		{Kind: "user", Text: "this isn't a product decision, we're planning it now"},

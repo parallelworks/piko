@@ -5,16 +5,16 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// Cmd is the `pw code mcp` command group.
+// Cmd is the `pw piko mcp` command group.
 var Cmd = NewCmd()
 
 // NewCmd builds a fresh command tree with its own flag state.
 func NewCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "mcp",
-		Short: "Manage MCP servers for pw code",
+		Short: "Manage MCP servers for piko",
 		Long: templates.LongDesc(`
-			Manage the MCP servers pw code connects to.
+			Manage the MCP servers piko connects to.
 
 			Servers are stored in config files at four scopes, from lowest to
 			highest load precedence: user (~/.config/pw/code.json),

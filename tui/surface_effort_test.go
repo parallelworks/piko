@@ -215,7 +215,7 @@ func TestEffortSliderOpenAdjustConfirm(t *testing.T) {
 	svc := &stubModels{effort: "medium", supported: []string{"low", "medium", "high"}}
 	e := newEffortSurface(svc, false)
 	if len(e.levels) != 5 {
-		t.Fatalf("levels = %d, want pw code's five whatever the model takes", len(e.levels))
+		t.Fatalf("levels = %d, want piko's five whatever the model takes", len(e.levels))
 	}
 	if e.cursor != 1 {
 		t.Fatalf("cursor = %d, want 1 (the current level, medium)", e.cursor)

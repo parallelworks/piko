@@ -97,7 +97,7 @@ func (s *appServer) sweepIdle(now time.Time) {
 // and sweeps forever.
 //
 // A session waiting on a question or permission prompt is never evicted, however
-// long nobody watches it: the web or a resumed pw code can still answer it, and
+// long nobody watches it: the web or a resumed piko can still answer it, and
 // denying it would stop the turn in the user's name.
 func (s *appServer) evictIfIdle(ls *liveSession, now time.Time) {
 	// Taken before the registry lock so the order matches createSession's: an

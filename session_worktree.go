@@ -14,7 +14,7 @@ import (
 	"github.com/parallelworks/core/internal/paths"
 )
 
-// sessionWorktree is a worktree pw code made: dir is the checkout root, parent the topmost folder made to hold it and
+// sessionWorktree is a worktree piko made: dir is the checkout root, parent the topmost folder made to hold it and
 // branch the branch made for it, if any.
 type sessionWorktree struct {
 	source string

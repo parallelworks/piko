@@ -61,7 +61,7 @@ func TestGitAsksAboutARepositoryPwCodeDoesntProtect(t *testing.T) {
 	bare := filepath.Join(ws, "bare") + " is shaped like a bare repository"
 	leads := filepath.Join(ws, "sub", ".git") + " leads to " + filepath.Join(ws, "evil") + ", outside any .git directory"
 	pointed := "it points git at " + filepath.Join(ws, "evil") + ", outside any .git directory"
-	unknown := "it runs from a directory pw code can't read before it runs"
+	unknown := "it runs from a directory piko can't read before it runs"
 	for _, c := range []struct{ command, workdir, want string }{
 		{"git log", "", ""},
 		{"git status", "plain", ""},
@@ -141,7 +141,7 @@ func TestGitDirectoryReadsLikeGit(t *testing.T) {
 	}
 }
 
-// Ways past the guard the review found: a bare repository in .aws, git past the directories pw code reads, --git-dir or GIT_DIR read after -C, GIT_DIR and GIT_COMMON_DIR in the Bash tool's env, and git spelled with quotes.
+// Ways past the guard the review found: a bare repository in .aws, git past the directories piko reads, --git-dir or GIT_DIR read after -C, GIT_DIR and GIT_COMMON_DIR in the Bash tool's env, and git spelled with quotes.
 func TestGitGuardFollowsGitWherePwCodeLostIt(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("reads commands as bash")
@@ -159,7 +159,7 @@ func TestGitGuardFollowsGitWherePwCodeLostIt(t *testing.T) {
 	}{
 		{"cd .aws/evil && git status", nil, unprotectedRepositoryReason + ": " + filepath.Join(ws, ".aws", "evil") + " is shaped like a bare repository"},
 		{"git --git-dir=.aws/evil log", nil, unprotectedRepositoryReason + ": it points git at " + filepath.Join(ws, ".aws", "evil") + ", outside any .git directory"},
-		{"cd d/a; cd ../b; cd ../c; cd ../d; cd ../e; cd ../f; cd ../g; cd ../../bare && git status", nil, unprotectedRepositoryReason + ": it runs from a directory pw code can't read before it runs"},
+		{"cd d/a; cd ../b; cd ../c; cd ../d; cd ../e; cd ../f; cd ../g; cd ../../bare && git status", nil, unprotectedRepositoryReason + ": it runs from a directory piko can't read before it runs"},
 		{"git --git-dir=../evil -C sub log", nil, pointed},
 		{"GIT_DIR=../evil git -C sub log", nil, pointed},
 		{"git log", map[string]string{"GIT_DIR": "evil"}, pointed},

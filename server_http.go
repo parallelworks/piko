@@ -145,7 +145,7 @@ func dialDaemon(ctx context.Context) (net.Conn, error) {
 // start one" into a timeout.
 const strayDaemonWait = time.Second
 
-// stateDirSockets lists the pw code sockets in the state dir, whoever bound them.
+// stateDirSockets lists the piko sockets in the state dir, whoever bound them.
 func stateDirSockets() []string {
 	dir, err := paths.StatePath()
 	if err != nil {
@@ -264,7 +264,7 @@ func (s *appServer) handler() http.Handler {
 	// The daemon answers only its owner, so a 5xx keeps its cause as the detail
 	// for the TUI to show.
 	humaproblem.Install(humaproblem.Options{Debug: true})
-	config := huma.DefaultConfig("pw code app-server", s.version)
+	config := huma.DefaultConfig("piko app-server", s.version)
 	config.DocsPath = ""
 	api := humachi.New(router, config)
 	s.registerRemotePolicyRoutes(api)
@@ -1844,7 +1844,7 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 		if lease, ok := ReadSessionLease(id); ok && !lease.stale() && !lease.sameProcess() {
 			if !writeEvent(serverapi.StreamEvent{
 				Type:    "notice",
-				Content: fmt.Sprintf("This session is open in another pw code on %s (pid %d). Nothing new can be shown here until it is closed there.", lease.Host, lease.Pid),
+				Content: fmt.Sprintf("This session is open in another piko on %s (pid %d). Nothing new can be shown here until it is closed there.", lease.Host, lease.Pid),
 			}) {
 				return
 			}
@@ -1984,7 +1984,7 @@ func (s *appServer) serve(ctx context.Context) error {
 		if socketPath != own {
 			claimed, unlock, err := claimDaemonSocket(ctx, own)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "pw code daemon: not serving %s as well: %v\n", own, err)
+				fmt.Fprintf(os.Stderr, "piko daemon: not serving %s as well: %v\n", own, err)
 			} else {
 				aliases = append(aliases, ln)
 				ln, socketPath = claimed, own

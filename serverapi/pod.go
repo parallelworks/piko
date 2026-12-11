@@ -15,7 +15,7 @@ const (
 	PodGitConfigFile = "gitconfig"
 )
 
-// PodCredentials are the credentials the platform hands a pw code session's sandbox, which `pw code pod credentials`
+// PodCredentials are the credentials the platform hands a piko session's sandbox, which `pw code pod credentials`
 // writes where git, gh and pw buckets read them. Each set replaces the one before: a source left out loses its
 // credential.
 type PodCredentials struct {

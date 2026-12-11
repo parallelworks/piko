@@ -148,7 +148,7 @@ func TestSessionAutoNameFromFirstRequest(t *testing.T) {
 
 func TestSessionAutoNameRequestsOriginalCase(t *testing.T) {
 	env := newNameTestEnv(t, AgentConfig{})
-	_, err := env.agent.generateName(t.Context(), "pw code composer text selection", env.agent.usageRecorder(t.Context(), "naming"))
+	_, err := env.agent.generateName(t.Context(), "piko composer text selection", env.agent.usageRecorder(t.Context(), "naming"))
 	require.NoError(t, err)
 
 	req := env.namingRequest(t)
@@ -486,16 +486,16 @@ func TestRenameWinsOverGeneratedName(t *testing.T) {
 func TestSanitizeAutoName(t *testing.T) {
 	tests := []struct{ name, in, want string }{
 		{"plain", "Session lease takeover", "Session lease takeover"},
-		{"lowercase command", "pw code composer selection", "pw code composer selection"},
+		{"lowercase command", "piko composer selection", "piko composer selection"},
 		{"camel case identifier", "useQuery cache behavior", "useQuery cache behavior"},
 		{"acronym", "API response headers", "API response headers"},
-		{"decorated lowercase command", "**Title: pw code composer selection**", "pw code composer selection"},
+		{"decorated lowercase command", "**Title: piko composer selection**", "piko composer selection"},
 		{"first line only", "Session lease takeover\nand some rambling", "Session lease takeover"},
 		{"leading blank lines", "\n\n  Session lease takeover  ", "Session lease takeover"},
 		{"label prefix", "Title: Session lease takeover", "Session lease takeover"},
 		{"label prefix any case", "NAME: Session lease takeover", "Session lease takeover"},
 		{"session title prefix", "Session title: /agents composer chat", "/agents composer chat"},
-		{"session name prefix", "session name: pw code composer selection", "pw code composer selection"},
+		{"session name prefix", "session name: piko composer selection", "piko composer selection"},
 		{"decorated session title prefix", "**Session Title: Session lease takeover**", "Session lease takeover"},
 		{"quoted", `"Session lease takeover"`, "Session lease takeover"},
 		{"markdown emphasis", "**Session lease takeover**", "Session lease takeover"},

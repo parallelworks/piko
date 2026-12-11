@@ -36,7 +36,7 @@ func newAddCmd() *cobra.Command {
 		Use:   "add [flags] <name> [url] [-- <command> [args...]]",
 		Short: "Add an MCP server",
 		Long: templates.LongDesc(`
-			Add an MCP server to a pw code config file.
+			Add an MCP server to a piko config file.
 
 			stdio servers take their command (and arguments) after "--"; http and
 			sse servers take the endpoint URL as the second positional argument.
@@ -44,13 +44,13 @@ func newAddCmd() *cobra.Command {
 		`),
 		Example: templates.Examples(`
 			# Add a stdio server to <repository>/.agents/settings.local.json (default scope)
-			pw code mcp add -e API_KEY=secret everything -- npx -y @modelcontextprotocol/server-everything
+			pw piko mcp add -e API_KEY=secret everything -- npx -y @modelcontextprotocol/server-everything
 
 			# Add an HTTP server to the shared <workspace>/.mcp.json
-			pw code mcp add --transport http -H "Authorization: Bearer token" --scope project context7 https://mcp.context7.com/mcp
+			pw piko mcp add --transport http -H "Authorization: Bearer token" --scope project context7 https://mcp.context7.com/mcp
 
 			# Fill in every value interactively
-			pw code mcp add
+			pw piko mcp add
 		`),
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -271,7 +271,7 @@ func warnShadowing(cmd *cobra.Command, workspace, target, name string) {
 		return
 	}
 	if targetIdx != eff {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %q will not be used: pw code loads MCP servers from one config file only, and %s takes precedence over %s\n",
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %q will not be used: piko loads MCP servers from one config file only, and %s takes precedence over %s\n",
 			name, locs[eff].Path, target)
 		return
 	}
@@ -282,7 +282,7 @@ func warnShadowing(cmd *cobra.Command, workspace, target, name string) {
 		}
 	}
 	if shadowed > 0 {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: pw code loads MCP servers from one config file only, and that is now %s; %d server(s) in other config files are not loaded\n",
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: piko loads MCP servers from one config file only, and that is now %s; %d server(s) in other config files are not loaded\n",
 			target, shadowed)
 	}
 }

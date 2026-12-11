@@ -168,7 +168,7 @@ func (a *Agent) NotifyIdle() {
 	if a.hooks == nil {
 		return
 	}
-	a.hooks.DispatchAsync(hooks.Notification, hooks.NotificationInput("idle_prompt", "pw code is waiting for your next prompt"))
+	a.hooks.DispatchAsync(hooks.Notification, hooks.NotificationInput("idle_prompt", "piko is waiting for your next prompt"))
 }
 
 // notifyConfigChange reports an in-app settings mutation (mode cycle, allowlist

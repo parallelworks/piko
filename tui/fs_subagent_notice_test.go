@@ -18,7 +18,7 @@ import (
 func TestReplayedSubagentReportIsOneLine(t *testing.T) {
 	report := "I have all the information I need. Here is the design analysis.\n\n---\n\n# Design Analysis\n\n" +
 		strings.Repeat("a paragraph of the full report\n", 40)
-	notice := "[Background subagent task-6 (Analyze pw code agent loop) completed]\n" +
+	notice := "[Background subagent task-6 (Analyze piko agent loop) completed]\n" +
 		report + "\n(pass task-6 as task_id for follow-up work in the same context)"
 
 	items := buildTranscriptItems([]HistoryItem{{Kind: "notice", Text: notice}}, 160, "", nil)
@@ -32,10 +32,10 @@ func TestReplayedSubagentReportIsOneLine(t *testing.T) {
 	if len(lines) != 1 {
 		t.Errorf("a delivered report rendered %d lines, want 1:\n%s", len(lines), body)
 	}
-	if !strings.Contains(body, "Analyze pw code agent loop") {
+	if !strings.Contains(body, "Analyze piko agent loop") {
 		t.Errorf("the child is not named:\n%s", body)
 	}
-	if !strings.Contains(body, `Agent "Analyze pw code agent loop" finished`) {
+	if !strings.Contains(body, `Agent "Analyze piko agent loop" finished`) {
 		t.Errorf("missing the delivery line:\n%s", body)
 	}
 	if strings.Contains(body, "a paragraph of the full report") {

@@ -154,7 +154,7 @@ func holdsTodos(item HistoryItem) bool {
 	return json.Unmarshal([]byte(item.ToolArgs), &args) == nil && len(args.Todos) > 0 && args.Todos[0] == '['
 }
 
-// opensTurn is a prompt a turn answers: not a ! command, nor what pw code or Claude Code wrote in the user's place.
+// opensTurn is a prompt a turn answers: not a ! command, nor what piko or Claude Code wrote in the user's place.
 func opensTurn(item *HistoryItem) bool {
 	if item.Kind != "user" || item.Text == "" {
 		return false

@@ -207,7 +207,7 @@ func worktreeExitSummary(wt serverapi.SessionWorktree) string {
 		parts = append(parts, "You have "+held[0]+". They will be lost if you remove the worktree.")
 	}
 	if wt.Hook {
-		parts = append(parts, "A WorktreeCreate hook made this worktree, so pw code can't tell everything removing it deletes.")
+		parts = append(parts, "A WorktreeCreate hook made this worktree, so piko can't tell everything removing it deletes.")
 	}
 	if wt.Unchecked {
 		parts = append(parts, worktreeUncheckedNote)

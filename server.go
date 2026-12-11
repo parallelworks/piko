@@ -213,7 +213,7 @@ type unloadedSession struct {
 	allocation    string
 	remoteControl bool
 	// terminalEnv is the local terminal that last drove it, so an adoption that
-	// reports none (a remote origin, pw code attach) keeps targeting it.
+	// reports none (a remote origin, pw piko attach) keeps targeting it.
 	terminalEnv map[string]string
 	// selfWake is the session's self-paced loop, which only lives in memory.
 	selfWake *selfPacedWake
@@ -591,7 +591,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	}
 	ws, err := resolveWorkspace(workspace)
 	if fromHeader && errors.Is(err, fs.ErrNotExist) {
-		return nil, problems.WorkspaceInvalid.Newf("this session's workspace %q no longer exists; pick the session from /resume in pw code to continue it in another directory", workspace).WithCause(err)
+		return nil, problems.WorkspaceInvalid.Newf("this session's workspace %q no longer exists; pick the session from /resume in piko to continue it in another directory", workspace).WithCause(err)
 	}
 	if err != nil {
 		return nil, err
@@ -1008,7 +1008,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	agent.remoteLink = s.tunnel
 	agent.turnHold = ls
 	agent.archiver = ls
-	// A panic in the turn goroutine ends a `pw code` run's own process; here it
+	// A panic in the turn goroutine ends a `pw piko` run's own process; here it
 	// would end every hosted session on the machine. Contained like
 	// guardSession: report, log the stack, drop this session only. The drop
 	// runs on its own goroutine because the turn — released only after this
@@ -1016,7 +1016,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	agent.onTurnPanic = func(r any) {
 		defer func() { _ = recover() }()
 		fmt.Fprintf(os.Stderr, "session %s: turn panicked: %v\n%s", ls.currentId(), r, debug.Stack())
-		ls.emit(serverapi.StreamEvent{Type: "error", Content: fmt.Sprintf("session stopped: pw code hit an internal error during the turn: %v", r)})
+		ls.emit(serverapi.StreamEvent{Type: "error", Content: fmt.Sprintf("session stopped: piko hit an internal error during the turn: %v", r)})
 		go func() {
 			defer func() { _ = recover() }()
 			ls.dropSelf(reasonPanic)
@@ -1218,7 +1218,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if runsOnClaudeCode(agent.Model()) {
 		ls.loadModelMetadata()
 	}
-	// `pw code --remote` is the owner turning remote control on, as /rc and a
+	// `pw piko --remote` is the owner turning remote control on, as /rc and a
 	// --remote resume (a settings patch) are.
 	s.tunnel.nudge(!remote && req.RemoteControl != nil && *req.RemoteControl)
 	// The first state snapshot lands in the replay buffer, so every watcher —
@@ -1286,7 +1286,7 @@ const (
 	msgSessionArchived      = "session is archived; open it from the resume picker to restore it"
 	msgRemoteControlOff     = "remote control is off for this session; run /rc on the machine hosting it"
 	msgClaudeSignInRequired = "Claude Code is not signed in; open /claude-code and press l to sign in"
-	msgRemoteStartOff       = "starting sessions remotely is off on this machine; run /rc setup in pw code there to turn it on"
+	msgRemoteStartOff       = "starting sessions remotely is off on this machine; run /rc setup in piko there to turn it on"
 	msgRemoteControlLocal   = "remote control can only be changed from the machine hosting the session"
 	msgMachineManaged       = "this machine's administrator sets remote control in /etc/pw/code.json, so it can't be changed here"
 	msgInvalidSessionId     = "invalid session id"
@@ -2420,8 +2420,8 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 		ls.emitShellsState()
 	case settingsUnsavedMsg:
 		log := logger.Ctx(ls.server.ctx)
-		log.Warn().Err(m.err).Msg("Could not save a pw code setting")
-		ls.agent.announceAs("warning", "settings could not be saved; the pw code daemon log has the details")
+		log.Warn().Err(m.err).Msg("Could not save a piko setting")
+		ls.agent.announceAs("warning", "settings could not be saved; the piko daemon log has the details")
 	case hookStatusMsg:
 		// The TUI renders this as a status line; without it a web client watches
 		// the turn stall through a slow hook with no indication why. Empty text
@@ -3469,7 +3469,7 @@ func (s *appServer) dropHoldingClaim(id, reason string) {
 }
 
 // guardSession turns a panic in one of the daemon's own goroutines into the
-// loss of that one session. In a `pw code` run a panic ends the user's own
+// loss of that one session. In a `pw piko` run a panic ends the user's own
 // process; here it would end every session on the machine, orphan each one's
 // MCP subprocesses, and leave their leases stale until they age out.
 //
@@ -3484,7 +3484,7 @@ func (ls *liveSession) guardSession(site string) {
 	// The stack goes to stderr — the daemon's log file — not the event stream:
 	// without it a daemon-only panic can only be diagnosed by reproducing it.
 	fmt.Fprintf(os.Stderr, "session %s: %s panicked: %v\n%s", ls.currentId(), site, r, debug.Stack())
-	ls.emit(serverapi.StreamEvent{Type: "error", Content: fmt.Sprintf("session stopped: pw code hit an internal error (%s: %v)", site, r)})
+	ls.emit(serverapi.StreamEvent{Type: "error", Content: fmt.Sprintf("session stopped: piko hit an internal error (%s: %v)", site, r)})
 	// The drop runs the user's SessionEnd hooks; a second panic there has no
 	// recover left above this frame and would end every session on the machine.
 	defer func() { _ = recover() }()
@@ -3810,7 +3810,7 @@ func (s *appServer) shutdownAll(reason string) {
 	wg.Wait()
 }
 
-const errDaemonStopped stopReason = "because the pw code daemon stopped"
+const errDaemonStopped stopReason = "because the piko daemon stopped"
 
 // cancelTurn stops the running turn with cause, which a later plain cancel, such as teardown's, keeps.
 func (ls *liveSession) cancelTurn(cause error) {

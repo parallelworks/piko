@@ -274,7 +274,7 @@ func (p *eventPump) redial() {
 	}
 }
 
-const msgDaemonStopped = "the pw code daemon stopped, so this turn ended; your next message starts it again"
+const msgDaemonStopped = "the piko daemon stopped, so this turn ended; your next message starts it again"
 
 // endStoppedDaemon ends the turns and approvals a stopped daemon left open: its teardown closes the feed before their end events go out.
 // It reports a daemon still tearing down with some open, which ends them only once it exits.

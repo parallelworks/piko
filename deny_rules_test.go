@@ -98,12 +98,12 @@ func TestUncheckedCommandAsksFirst(t *testing.T) {
 		sandboxOff                            bool
 		env                                   map[string]string
 	}{
-		{name: "a command name", rule: "Bash(git push *)", command: "touch ran; $X push", want: "has parts pw code can't check against Bash(git push *) before it runs"},
-		{name: "a hook's allow", rule: "Bash(git push *)", command: "touch ran; $X push", preToolUse: allow, want: "has parts pw code can't check against Bash(git push *) before it runs"},
-		{name: "the sandbox off", rule: "Bash(git push *)", command: "touch ran; $X push", sandboxOff: true, want: "has parts pw code can't check against Bash(git push *) before it runs"},
-		{name: "accept-edits", rule: "Bash(git push *)", command: "touch ran; $X push", mode: permissions.ModeAcceptEdits, want: "shell command; has parts pw code can't check against Bash(git push *) before it runs"},
-		{name: "paths", rule: "ReadFile(.env)", command: "a[$i]=x; touch ran", want: "names paths pw code can't check against the deny rules"},
-		{name: "an env override", rule: "Bash(git push *)", command: "touch ran", env: map[string]string{"BASH_ENV": "$(git push origin main)"}, want: "has parts pw code can't check against Bash(git push *) before it runs (env: BASH_ENV)"},
+		{name: "a command name", rule: "Bash(git push *)", command: "touch ran; $X push", want: "has parts piko can't check against Bash(git push *) before it runs"},
+		{name: "a hook's allow", rule: "Bash(git push *)", command: "touch ran; $X push", preToolUse: allow, want: "has parts piko can't check against Bash(git push *) before it runs"},
+		{name: "the sandbox off", rule: "Bash(git push *)", command: "touch ran; $X push", sandboxOff: true, want: "has parts piko can't check against Bash(git push *) before it runs"},
+		{name: "accept-edits", rule: "Bash(git push *)", command: "touch ran; $X push", mode: permissions.ModeAcceptEdits, want: "shell command; has parts piko can't check against Bash(git push *) before it runs"},
+		{name: "paths", rule: "ReadFile(.env)", command: "a[$i]=x; touch ran", want: "names paths piko can't check against the deny rules"},
+		{name: "an env override", rule: "Bash(git push *)", command: "touch ran", env: map[string]string{"BASH_ENV": "$(git push origin main)"}, want: "has parts piko can't check against Bash(git push *) before it runs (env: BASH_ENV)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			setTestHome(t)
@@ -138,7 +138,7 @@ func TestUncheckedCommandAsksFirst(t *testing.T) {
 func TestUncheckedCommandFailsClosedUnattended(t *testing.T) {
 	setTestHome(t)
 	agent := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, Rules: []permissions.Rule{denyRule("Bash(git push *)")}})
-	want := "Error: command requires confirmation but cannot prompt in this mode — has parts pw code can't check against Bash(git push *) before it runs."
+	want := "Error: command requires confirmation but cannot prompt in this mode — has parts piko can't check against Bash(git push *) before it runs."
 	if got := callTool(t, agent, "Bash", map[string]string{"command": "$X push"}); got != want {
 		t.Errorf("result = %q, want %q", got, want)
 	}
@@ -148,7 +148,7 @@ func TestUncheckedCommandFailsClosedUnattended(t *testing.T) {
 func TestShellGateAsksAboutAnUncheckedCommand(t *testing.T) {
 	engine := permissions.NewEngine(permissions.ModeBypass, nil)
 	engine.SetRules([]permissions.Rule{denyRule("Bash(git push:*)")})
-	reason := "has parts pw code can't check against Bash(git push:*) before it runs"
+	reason := "has parts piko can't check against Bash(git push:*) before it runs"
 	for approved, want := range map[bool]shellVerdict{false: shellRisky, true: shellApproved} {
 		if verdict, got := checkShellCommand(engine, "$X push", t.TempDir(), false, permissions.ModeBypass, approved, nil); verdict != want || got != reason {
 			t.Errorf("approved %v: verdict = %v %q, want %v %q", approved, verdict, got, want, reason)
@@ -244,7 +244,7 @@ func TestDeniedToolLeavesTheToolList(t *testing.T) {
 	}
 }
 
-// Claude runs pw code's tools over MCP, so its catalog drops a denied tool, changes when a rule is added, and its calls meet the deny rules.
+// Claude runs piko's tools over MCP, so its catalog drops a denied tool, changes when a rule is added, and its calls meet the deny rules.
 func TestClaudeSessionMeetsDenyRules(t *testing.T) {
 	setTestHome(t)
 	a := NewAgent(AgentConfig{Model: "claude-code/default", Workspace: t.TempDir(), Mode: permissions.ModeBypass, Rules: []permissions.Rule{denyRule("WebFetch"), denyRule("Bash(rm *)"), denyRule("ReadFile(.env)")}})
@@ -273,7 +273,7 @@ func TestClaudeSessionMeetsDenyRules(t *testing.T) {
 	}
 }
 
-// A deny rule naming a tool pw code has must not warn that it matches none, so the names the rules know track the registry.
+// A deny rule naming a tool piko has must not warn that it matches none, so the names the rules know track the registry.
 func TestDenyRulesKnowEveryToolName(t *testing.T) {
 	setTestHome(t)
 	root := NewAgent(AgentConfig{Model: "m", Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, Notebook: &serverapi.NotebookPairing{Path: "a.ipynb"}})

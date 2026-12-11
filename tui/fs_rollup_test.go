@@ -724,8 +724,8 @@ func TestAnInterruptedEditReadsAsNotApplied(t *testing.T) {
 	const args = `{"path":"a.go","old_string":"a","new_string":"b"}`
 	rejected := (&toolItem{name: "EditFile", args: args, result: serverapi.RejectedToolUse(""), done: true}).render(100)
 	for name, result := range map[string]string{
-		"recorded now":              serverapi.UserInterruptedTool("EditFile"),
-		"recorded by older pw code": "Tool execution was interrupted by the user.",
+		"recorded now":           serverapi.UserInterruptedTool("EditFile"),
+		"recorded by older piko": "Tool execution was interrupted by the user.",
 	} {
 		lines := (&toolItem{name: "EditFile", args: args, result: result, done: true}).render(100)
 		if !slices.Contains(lines, resultGutter()+toolResultStyle.Render(result)) {
