@@ -34,7 +34,7 @@ func Commands(command string) [][]string {
 	var out [][]string
 	sources := []string{command}
 	for i := 0; i < len(sources) && i < maxCommandSources; i++ {
-		calls, _, _ := simpleCommands(sources[i])
+		calls, _, _, _ := simpleCommands(sources[i])
 		for _, c := range calls {
 			out = append(out, c.words)
 			// Options and values can come between a wrapper and what it runs, so any later word may start the command.

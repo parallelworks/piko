@@ -210,7 +210,7 @@ func (p *modelPickerSurface) pick() (surfaceResult, tea.Cmd) {
 		return surfaceResult{intent: noticeMsg{text: "This model is unavailable: " + providerIssueSummary(*issue) + ". Fix the connection's credentials or endpoint, then press ctrl+r to refresh.", style: warnStyle}}, nil
 	}
 	if selected.ToolCallingMode == "none" && !p.svc.ToolsEffectivelyDisabled() {
-		return surfaceResult{intent: noticeMsg{text: "This model does not support tools. Relaunch " + auth.ProgramName() + " with --no-tools to use it in chat-only mode, or use /model to pick a different model.", style: errorStyle}}, nil
+		return surfaceResult{intent: noticeMsg{text: "This model does not support tools. Relaunch " + auth.PikoCommand() + " with --no-tools to use it in chat-only mode, or use /model to pick a different model.", style: errorStyle}}, nil
 	}
 	if p.target == subagentModel {
 		// Leaves the session's model alone and skips the allocation prompt: children inherit it.

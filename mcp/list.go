@@ -13,6 +13,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
 
 	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/internal/auth"
 	"github.com/spf13/cobra"
 )
 
@@ -124,7 +125,7 @@ func runList(cmd *cobra.Command, scope, workspaceFlag, output string) error {
 	}
 
 	if len(entries) == 0 {
-		fmt.Fprintln(cmd.OutOrStdout(), "No MCP servers configured. Add one with: pw piko mcp add")
+		fmt.Fprintln(cmd.OutOrStdout(), "No MCP servers configured. Add one with: "+auth.PikoCommand()+" mcp add")
 		return nil
 	}
 	// Each scope's servers grouped by file, since the listing heads each run of one file's servers.

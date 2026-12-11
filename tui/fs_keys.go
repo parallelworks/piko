@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
+	"github.com/parallelworks/core/internal/auth"
 )
 
 func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -772,7 +773,7 @@ func (m *FSModel) noteKeptWorktree() {
 	if m.worktreePick.Id == "" {
 		return
 	}
-	m.addNotice("The new session in "+cmp.Or(m.worktreePick.Worktree, "its worktree")+" was kept; open it with `pw piko -r "+m.worktreePick.Id+"`.", dimStyle)
+	m.addNotice("The new session in "+cmp.Or(m.worktreePick.Worktree, "its worktree")+" was kept; open it with `"+auth.PikoCommand()+" -r "+m.worktreePick.Id+"`.", dimStyle)
 	m.worktreePick = SessionInfo{}
 }
 

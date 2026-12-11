@@ -23,6 +23,7 @@ import (
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/cliupgrade"
 	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/core/internal/pikolink"
 	"github.com/parallelworks/core/internal/pwagentservice"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -150,7 +151,11 @@ func installPw(ctx context.Context, client *parallelworks.Client, path string) e
 	if err != nil {
 		return err
 	}
-	return updatecheck.InstallNewer(ctx, host, buildVersion, path, build.ReleaseVersion, build.BuildVersion)
+	if err := updatecheck.InstallNewer(ctx, host, buildVersion, path, build.ReleaseVersion, build.BuildVersion); err != nil {
+		return err
+	}
+	linkPiko(path)
+	return nil
 }
 
 // platformCheckTimeout bounds /upgrade's version lookup, which the SDK's retries stretch to about two minutes on a platform it can't reach, as pw upgrade does.
@@ -181,9 +186,13 @@ func preparePw(ctx context.Context, client *parallelworks.Client, path string) (
 		host:    host,
 		canary:  auth.IsCanaryPlatformHost(host),
 		download: func(ctx context.Context, progress func(int)) error {
-			return updatecheck.Replace(ctx, resolved, path, cliupgrade.WithProgress(func(total int64) io.Writer {
+			if err := updatecheck.Replace(ctx, resolved, path, cliupgrade.WithProgress(func(total int64) io.Writer {
 				return &percentWriter{total: total, report: progress}
-			}))
+			})); err != nil {
+				return err
+			}
+			linkPiko(path)
+			return nil
 		},
 	}, nil
 }
@@ -396,6 +405,15 @@ func installOutcome(update serverapi.PwUpdate, daemonOS string) string {
 		return fmt.Sprintf("Could not install pw %s: only an administrator can replace %s. %s", update.Version, update.Path, adminUpgradeHint(auth.ProgramName(), update.Canary, update.Host))
 	}
 	return fmt.Sprintf("Could not install pw %s: %s", update.Version, update.Error)
+}
+
+// linkPiko adds piko beside the pw the daemon installed, as pw upgrade does.
+func linkPiko(pw string) {
+	if path, err := pikolink.Link(pw); err != nil {
+		fmt.Fprintf(os.Stderr, "piko daemon: did not add piko beside %s: %v\n", pw, err)
+	} else if path != "" {
+		fmt.Fprintf(os.Stderr, "piko daemon: added %s, so piko runs pw piko\n", path)
+	}
 }
 
 func needsAdmin(err error, path string) bool {

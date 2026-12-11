@@ -3,12 +3,12 @@ package code
 import (
 	"context"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/internal/auth"
+	"github.com/parallelworks/core/internal/pikolink"
 )
 
 var pwFollowInterval = 500 * time.Millisecond
@@ -50,7 +50,7 @@ func (r *ClientRunner) reopenVersion(ctx context.Context) (string, bool) {
 	if r.remote {
 		return "", false
 	}
-	exe, err := os.Executable()
+	exe, err := pikolink.Executable()
 	if err != nil {
 		return "", false
 	}

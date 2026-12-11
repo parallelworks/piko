@@ -1661,5 +1661,5 @@ func diffFileCounts(f serverapi.DiffFile) string {
 }
 
 func handleVersion(_ context.Context, _ *Agent, _ string) (string, error) {
-	return fmt.Sprintf("%s piko %s", auth.ProgramName(), build.ReleaseVersion), nil
+	return fmt.Sprintf("%s %s", auth.PikoCommand(), build.ReleaseVersion), nil
 }

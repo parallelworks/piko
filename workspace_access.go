@@ -25,6 +25,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/internal/env"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/core/internal/pikolink"
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/pattern"
 	"mvdan.cc/sh/v3/syntax"
@@ -51,7 +52,7 @@ const (
 	changedAgentDefReason    = "runs an agent definition added or changed since this session started"
 	changedAgentDefDenied    = "running an agent definition added or changed since this session started"
 	// Every piko client reaches the daemon over its socket as a local caller, so the session one opens may change what a remote turn can't.
-	remoteSessionRefusal   = "a remote turn can't run pw piko, pw agents or pw ai chats new, which open a session the daemon takes as local; run it on the machine hosting the session"
+	remoteSessionRefusal   = "a remote turn can't run piko, pw piko, pw agents or pw ai chats new, which open a session the daemon takes as local; run it on the machine hosting the session"
 	remoteUncheckedRefusal = "a remote turn can't run a command too long for piko to check for one that opens a piko session; split it up"
 )
 
@@ -237,13 +238,14 @@ func remoteRefused(engine *hooks.Engine, tool string, args json.RawMessage, refu
 	return "Error: " + refusal + "."
 }
 
-// opensLocalSession is why a remote turn may not run command, which runs pw piko, pw agents or pw ai chats new however it is wrapped or spelled; "" when it doesn't.
+// opensLocalSession is why a remote turn may not run command, which runs piko, pw piko, pw agents or pw ai chats new however it is wrapped or spelled, or sets a variable to piko; "" when it doesn't.
 func opensLocalSession(command string) string {
-	calls, complete := permissions.CommandCalls(command)
+	calls, assigns, complete := permissions.CommandCalls(command)
 	if !complete {
 		return remoteUncheckedRefusal
 	}
-	if slices.ContainsFunc(calls, runsPwSession) {
+	// A program may run a variable's value, as git log does GIT_PAGER, so an inspection doesn't vouch for it.
+	if slices.ContainsFunc(calls, runsPwSession) || slices.ContainsFunc(assigns, namesPiko) {
 		return remoteSessionRefusal
 	}
 	return ""
@@ -252,7 +254,15 @@ func opensLocalSession(command string) string {
 // runsPwSession reports a call running pw's session commands as its program or after one, since a program such as caffeinate or srun runs the words after it; one the read-only check takes as an inspection, such as grep or echo, runs none of them.
 func runsPwSession(words []string) bool {
 	for i, word := range words {
-		if name := strings.ToLower(filepath.Base(word)); name != "pw" && name != "pw.exe" {
+		args := words[i+1:]
+		switch {
+		case pwWord(word):
+		// With pw as the program, piko is one of pw's arguments, which pw's case reads (a pw elsewhere, as in env -u pw, may be an option's value).
+		// A folder or package git, make or go only reads runs nothing either, when that program comes first by name; any other piko counts.
+		case namesPiko(word) && !pwWord(words[0]) && !pikoOperand(words, i):
+			// The piko link beside pw runs pw piko, or pw itself when its arguments start with piko or code, which open a session too.
+			args = append([]string{pikolink.Name}, args...)
+		default:
 			continue
 		}
 		// xargs adds the words it reads after pw's, and find puts each path it finds in place of {}.
@@ -260,8 +270,106 @@ func runsPwSession(words []string) bool {
 			return slices.ContainsFunc(words[:i], func(w string) bool { return strings.EqualFold(filepath.Base(w), program) })
 		}
 		xargs := after("xargs")
-		if pwSessionCommand(words[i+1:], i == 0 || xargs || after("find"), xargs) {
+		if pwSessionCommand(args, i == 0 || xargs || after("find"), xargs) {
 			return !callInspects(words)
+		}
+	}
+	return false
+}
+
+func pwWord(word string) bool {
+	name := strings.ToLower(filepath.Base(word))
+	return name == "pw" || name == "pw.exe"
+}
+
+// namesPiko reports a word naming piko, or holding a value that starts with it, such as -exec=piko or core.pager=piko, or a git alias's !line that runs it.
+func namesPiko(word string) bool {
+	if pikolink.Names(word) || runsShellLine(word) {
+		return true
+	}
+	for _, value, found := strings.Cut(word, "="); found; _, value, found = strings.Cut(value, "=") {
+		if fields := strings.Fields(value); len(fields) > 0 && pikolink.Names(fields[0]) || runsShellLine(value) {
+			return true
+		}
+	}
+	return false
+}
+
+func runsShellLine(value string) bool {
+	line, ok := strings.CutPrefix(value, "!")
+	return ok && opensLocalSession(line) != ""
+}
+
+// pikoOperand reports words[i] as a folder or package its program only reads: git's or make's -C, or a package go builds, tests, vets, lists or installs. The program must be words[0] by bare name, as the read-only check trusts only such a name.
+func pikoOperand(words []string, i int) bool {
+	switch words[0] {
+	case "git":
+		return dirOption(words, i, []string{"-C"}, nil, func(w string) bool { return slices.Contains(gitSwitches, w) }, false)
+	case "make":
+		// -j8 and -l2 hold their number.
+		makeSwitch := func(w string) bool {
+			return slices.Contains(makeSwitches, w) || len(w) > 2 && (w[1] == 'j' || w[1] == 'l') && strings.Trim(w[2:], "0123456789") == ""
+		}
+		return dirOption(words, i, []string{"-C", "--directory"}, []string{"-C", "--directory="}, makeSwitch, true)
+	case "go":
+		return goPackage(words, i)
+	}
+	return false
+}
+
+var (
+	// gitSwitches are git's options before its command that take no value.
+	gitSwitches = []string{"-p", "-P", "--paginate", "--no-pager", "--bare", "--no-replace-objects", "--no-lazy-fetch", "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks", "--no-advice"}
+	// makeSwitches are make's options that take no value.
+	makeSwitches = []string{"-B", "-d", "-e", "-i", "-k", "-n", "-p", "-q", "-r", "-R", "-s", "-S", "-t", "-v", "-w", "-L", "--always-make", "--environment-overrides", "--ignore-errors", "--keep-going", "--just-print", "--dry-run", "--recon", "--print-data-base", "--question", "--no-builtin-rules", "--no-builtin-variables", "--silent", "--quiet", "--no-silent", "--stop", "--no-keep-going", "--touch", "--trace", "--print-directory", "--no-print-directory", "--warn-undefined-variables", "--check-symlink-times"}
+	// goSwitches are the flags of go build, test, vet, list and install that take no value, without their dash.
+	goSwitches = []string{"a", "n", "x", "v", "race", "msan", "asan", "cover", "work", "trimpath", "linkshared", "modcacherw", "json", "c", "failfast", "fullpath", "short", "benchmem", "m", "u", "e", "deps", "test", "find", "export", "compiled", "retracted", "versions"}
+)
+
+// dirOption reports words[i] as the folder an option in dirs names, or one in attached holds in its own word. A switch or an option with = stands alone and any other takes the next word, so one it doesn't know never turns a value into a folder; permute reads options past other arguments, as make does, where git stops at its command.
+func dirOption(words []string, i int, dirs, attached []string, isSwitch func(string) bool, permute bool) bool {
+	for j := 1; j <= i; j++ {
+		switch w := words[j]; {
+		case w == "--":
+			return false
+		case slices.Contains(dirs, w):
+			if j+1 == i {
+				return true
+			}
+			j++
+		case j == i:
+			return slices.ContainsFunc(attached, func(prefix string) bool { return strings.HasPrefix(w, prefix) })
+		case !strings.HasPrefix(w, "-") || w == "-":
+			if !permute {
+				return false
+			}
+		case strings.Contains(w, "=") || isSwitch(w):
+		default:
+			j++
+		}
+	}
+	return false
+}
+
+// goPackage reports words[i] as a package go builds, tests, vets, lists or installs: no flag's value, and before -args, which hands the rest to the test binary. A flag not known to take none takes the next word.
+func goPackage(words []string, i int) bool {
+	if !slices.Contains([]string{"build", "test", "vet", "list", "install"}, words[1]) {
+		return false
+	}
+	for j := 2; j <= i; j++ {
+		w := words[j]
+		if !strings.HasPrefix(w, "-") || w == "-" {
+			if j == i {
+				return true
+			}
+			continue
+		}
+		switch name := strings.TrimPrefix(strings.TrimPrefix(w, "-"), "-"); {
+		case w == "--" || name == "args":
+			return false
+		case strings.Contains(w, "=") || slices.Contains(goSwitches, name):
+		default:
+			j++
 		}
 	}
 	return false

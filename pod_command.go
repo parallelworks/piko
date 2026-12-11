@@ -13,6 +13,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/podsources"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/internal/exitstatus"
+	"github.com/parallelworks/core/internal/pikolink"
 	"github.com/spf13/cobra"
 )
 
@@ -45,7 +46,7 @@ func newPodCmd() *cobra.Command {
 		Args:        cobra.NoArgs,
 		Annotations: noUpdateCheck,
 		RunE: func(*cobra.Command, []string) error {
-			self, err := os.Executable()
+			self, err := pikolink.Executable()
 			if err != nil {
 				return err
 			}
@@ -75,7 +76,7 @@ func newPodSourcesCmds(noUpdateCheck map[string]string) []*cobra.Command {
 			if err := json.NewDecoder(io.LimitReader(cmd.InOrStdin(), maxPodCredentials)).Decode(&creds); err != nil {
 				return fmt.Errorf("reading the credentials: %w", err)
 			}
-			self, err := os.Executable()
+			self, err := pikolink.Executable()
 			if err != nil {
 				return err
 			}

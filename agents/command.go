@@ -95,7 +95,7 @@ func run(cmd *cobra.Command, _ []string) error {
 		return format.PrintJSON(sessions)
 	}
 	if len(sessions) == 0 {
-		fmt.Println("No agent sessions on this machine. Start one with: " + auth.ProgramName() + " piko")
+		fmt.Println("No agent sessions on this machine. Start one with: " + auth.PikoCommand())
 		return nil
 	}
 	now := time.Now()

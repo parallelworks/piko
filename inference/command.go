@@ -62,7 +62,7 @@ Select a model with inference-server/<name>/<model-id>.`,
 			if apiKey {
 				fmt.Fprintln(cmd.OutOrStdout(), "The token is saved in this machine's OS credential store.")
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Browse models with pw piko or pw piko inference-servers list.")
+			fmt.Fprintf(cmd.OutOrStdout(), "Browse models with %[1]s or %[1]s inference-servers list.\n", auth.PikoCommand())
 			return nil
 		},
 	}

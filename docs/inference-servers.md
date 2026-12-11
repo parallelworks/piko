@@ -27,6 +27,10 @@ pw piko -m inference-server/lab/Qwen/Qwen3-Coder
 pw piko -p 'Explain the build configuration' -m inference-server/cluster/coder
 ```
 
+Where `piko` is installed beside `pw`, it runs the same commands:
+`piko -m inference-server/lab/Qwen/Qwen3-Coder` is
+`pw piko -m inference-server/lab/Qwen/Qwen3-Coder`.
+
 The add command prints the actual local configuration path. When attaching to a
 remote session, configure inference servers on the remote host, for example by
 signing into that host over SSH and running these commands there. Running them

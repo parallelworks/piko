@@ -27,6 +27,7 @@ import (
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/logger"
 	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/core/internal/pikolink"
 	"github.com/parallelworks/foundation/problem"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -276,7 +277,7 @@ func newAppServer(ctx context.Context, client *parallelworks.Client, version str
 	})
 	s.claudeLogins = newClaudeLoginService(ctx, s.authorizeClaudeAccounts, s.claudePolicy, s.claudeUsage.forget)
 	s.tunnel = newAgentdTunnel(s)
-	if path, err := os.Executable(); err == nil {
+	if path, err := pikolink.Executable(); err == nil {
 		s.execPath = path
 		if info, err := os.Stat(path); err == nil {
 			s.execInfo = info

@@ -24,6 +24,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/logger"
 	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/core/internal/pikolink"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/spf13/cobra"
 )
@@ -916,7 +917,7 @@ func (r *claudeInferenceResult) observe(event claudecode.Event) {
 func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelworks.ChatMessage, emit turnEmitter, forceRebuild bool, compaction *claudeCompaction) (string, bool, error) {
 	ctx, work := a.withTurnWork(ctx)
 	finalizing := work.finalizing()
-	executable, err := os.Executable()
+	executable, err := pikolink.Executable()
 	if err != nil {
 		return "", false, err
 	}

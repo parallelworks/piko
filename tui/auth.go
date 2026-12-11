@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/browser"
 	"github.com/parallelworks/core/internal/auth"
+	"github.com/parallelworks/core/internal/pikolink"
 )
 
 // ErrPasteSignIn means the session cannot sign in through the browser, so /auth asks for a pasted credential.
@@ -48,7 +48,11 @@ type authResultMsg struct {
 
 var authPromptCmd = func(ctx context.Context, agent AgentRunner) tea.Cmd {
 	var credential bytes.Buffer
-	cmd := exec.Command(os.Args[0], "__prompt-secret")
+	pw, err := pikolink.Executable()
+	if err != nil {
+		return func() tea.Msg { return authResultMsg{err: err} }
+	}
+	cmd := exec.Command(pw, "__prompt-secret")
 	cmd.Stdout = &credential
 	return tea.ExecProcess(cmd, func(err error) tea.Msg {
 		if promptWasCancelled(err) {

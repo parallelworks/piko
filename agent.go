@@ -2900,7 +2900,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 						return "", errors.New(message)
 					}
 					if auth.CredentialOverride() == "PW_API_KEY" && !a.HoldsOwnCredential() {
-						message := fmt.Sprintf("The PW_API_KEY in piko's environment was refused by %s: it is expired or invalid. Restart pw piko with a valid PW_API_KEY, or without it to use your saved sign-in. If you attached to this session from another machine, `/auth` there reauthenticates just this session.", a.currentClient().PlatformHost())
+						message := fmt.Sprintf("The PW_API_KEY in piko's environment was refused by %s: it is expired or invalid. Restart %s with a valid PW_API_KEY, or without it to use your saved sign-in. If you attached to this session from another machine, `/auth` there reauthenticates just this session.", a.currentClient().PlatformHost(), auth.PikoCommand())
 						emit.notice("\n⚠️ " + message + "\n")
 						return "", fmt.Errorf("%s: %w", message, result.Err)
 					}

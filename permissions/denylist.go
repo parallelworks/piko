@@ -254,10 +254,10 @@ func CommandReadings(command string) (readings []string, complete bool) {
 	return read.candidates, read.complete
 }
 
-// CommandCalls are the words, quotes removed, of each simple command a command runs, those in a script, alias or line it hands a shell included. complete is false when a cap stopped the reading.
-func CommandCalls(command string) (calls [][]string, complete bool) {
+// CommandCalls are the words, quotes removed, of each simple command a command runs, those in a script, alias or line it hands a shell included, and each variable they set as name=value. complete is false when a cap stopped the reading.
+func CommandCalls(command string) (calls [][]string, assigns []string, complete bool) {
 	read := readCommand(command, nil)
-	return read.runs, read.complete
+	return read.runs, read.assigns, read.complete
 }
 
 // commandRegexp compiles a Bash rule: X:* and a lone trailing " *" also match the bare X, and any other * matches any text.
@@ -310,6 +310,8 @@ type commandReading struct {
 	calls [][]string
 	// runs are the calls outside quoted text that only runs if something evaluates it.
 	runs [][]string
+	// assigns are the variables those set, as name=value, which a program they run may run in turn, as git does GIT_PAGER.
+	assigns []string
 	// unread names each reading holding a part only known when it runs, "" when that part is its name.
 	unread []string
 	// quotedCode is the text of each source that runs only if something evaluates it.
@@ -375,7 +377,10 @@ func readCommand(command string, env map[string]string) commandReading {
 		if src.maybe {
 			read.quotedCode = append(read.quotedCode, src.text)
 		}
-		calls, quoted, extglob := simpleCommands(src.text)
+		calls, quoted, extglob, assigns := simpleCommands(src.text)
+		if !src.maybe {
+			read.assigns = append(read.assigns, assigns...)
+		}
 		if extglob {
 			// An extended glob can run code: a $(…) in its pattern, or a zsh glob qualifier.
 			unread("")
@@ -609,8 +614,8 @@ type shellCall struct {
 	open  []bool
 }
 
-// simpleCommands is each simple command, wherever it sits: a pipeline, a list, a subshell, a substitution, a heredoc or a function body. quoted joins the quoted text holding a $(…) or backticks and each value a variable is set to, and extglob reports an extended glob.
-func simpleCommands(src string) (calls []shellCall, quoted string, extglob bool) {
+// simpleCommands is each simple command, wherever it sits: a pipeline, a list, a subshell, a substitution, a heredoc or a function body. quoted joins the quoted text holding a $(…) or backticks and each value a variable is set to, extglob reports an extended glob, and assigns are those variables as name=value.
+func simpleCommands(src string) (calls []shellCall, quoted string, extglob bool, assigns []string) {
 	parser := syntax.NewParser(syntax.Variant(syntax.LangBash))
 	if file, err := parser.Parse(strings.NewReader(src), ""); err == nil {
 		return callWords(file)
@@ -619,8 +624,8 @@ func simpleCommands(src string) (calls []shellCall, quoted string, extglob bool)
 	var texts []string
 	for line := range strings.SplitSeq(src, "\n") {
 		if file, err := parser.Parse(strings.NewReader(line), ""); err == nil {
-			lineCalls, lineQuoted, lineGlob := callWords(file)
-			calls, extglob = append(calls, lineCalls...), extglob || lineGlob
+			lineCalls, lineQuoted, lineGlob, lineAssigns := callWords(file)
+			calls, extglob, assigns = append(calls, lineCalls...), extglob || lineGlob, append(assigns, lineAssigns...)
 			if lineQuoted != "" {
 				texts = append(texts, lineQuoted)
 			}
@@ -636,10 +641,10 @@ func simpleCommands(src string) (calls []shellCall, quoted string, extglob bool)
 			}
 		}
 	}
-	return calls, strings.Join(texts, "\n"), extglob
+	return calls, strings.Join(texts, "\n"), extglob, assigns
 }
 
-func callWords(file *syntax.File) (calls []shellCall, quoted string, extglob bool) {
+func callWords(file *syntax.File) (calls []shellCall, quoted string, extglob bool, assigns []string) {
 	var texts []string
 	syntax.Walk(file, func(node syntax.Node) bool {
 		switch n := node.(type) {
@@ -654,7 +659,8 @@ func callWords(file *syntax.File) (calls []shellCall, quoted string, extglob boo
 		case *syntax.Assign:
 			// A program may run a variable as a command line, as git does GIT_SSH_COMMAND='rm -rf x' git fetch.
 			if n.Name != nil && n.Value != nil && !n.Naked {
-				texts = append(texts, wordText(n.Value))
+				value := wordText(n.Value)
+				texts, assigns = append(texts, value), append(assigns, n.Name.Value+"="+value)
 			}
 		case *syntax.SglQuoted:
 			var b strings.Builder
@@ -671,7 +677,7 @@ func callWords(file *syntax.File) (calls []shellCall, quoted string, extglob boo
 		}
 		return true
 	})
-	return calls, strings.Join(texts, "\n"), extglob
+	return calls, strings.Join(texts, "\n"), extglob, assigns
 }
 
 func runsCode(text string) bool {

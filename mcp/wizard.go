@@ -8,6 +8,7 @@ import (
 
 	"charm.land/huh/v2"
 	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/internal/auth"
 )
 
 // runAddWizard prompts for every value the flags didn't supply. Pre-filled
@@ -97,7 +98,7 @@ func wizardStdio(opts *addOptions) error {
 		line := ""
 		if err := promptErr(huh.NewInput().
 			Title("Command").
-			Description("Full command line, e.g. npx -y @modelcontextprotocol/server-everything (arguments needing quotes: use pw piko mcp add <name> -- <command> ...)").
+			Description("Full command line, e.g. npx -y @modelcontextprotocol/server-everything (arguments needing quotes: use " + auth.PikoCommand() + " mcp add <name> -- <command> ...)").
 			Validate(func(s string) error {
 				if strings.TrimSpace(s) == "" {
 					return errors.New("a command is required for stdio")

@@ -1062,9 +1062,9 @@ func (r *ClientRunner) refuseSignIn() error {
 	switch src := auth.CredentialOverride(); src {
 	case "":
 	case "--context":
-		return fmt.Errorf("--context sets the credential this session uses, so a new sign-in won't apply to it; restart %s piko without --context", auth.ProgramName())
+		return fmt.Errorf("--context sets the credential this session uses, so a new sign-in won't apply to it; restart %s without --context", auth.PikoCommand())
 	default:
-		return fmt.Errorf("%s sets the credential this session uses, so a new sign-in won't apply to it; unset it and restart %s piko", src, auth.ProgramName())
+		return fmt.Errorf("%s sets the credential this session uses, so a new sign-in won't apply to it; unset it and restart %s", src, auth.PikoCommand())
 	}
 	// The daemon takes a credential only into a live session.
 	if r.remote && r.currentSession() == "" {

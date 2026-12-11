@@ -232,7 +232,7 @@ func stageWords(seg, name string) (shellCall, bool) {
 	if err != nil {
 		return shellCall{}, false
 	}
-	calls, _, extglob := callWords(file)
+	calls, _, extglob, _ := callWords(file)
 	if len(calls) != 1 || extglob || calls[0].open[0] || calls[0].words[0] != name {
 		return shellCall{}, false
 	}

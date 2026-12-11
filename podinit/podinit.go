@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/core/internal/fsutil"
+	"github.com/parallelworks/core/internal/pikolink"
 )
 
 // Options are what Run takes from its caller; the zero value runs the daemon on this process's output with no
@@ -59,7 +60,7 @@ func (o Options) stderr() *os.File {
 // run them from a volume they share. Each copy is replaced in one rename, and only its owner can write it. An image
 // without gh installs pw alone.
 func Install(dir string) error {
-	self, err := os.Executable()
+	self, err := pikolink.Executable()
 	if err != nil {
 		return err
 	}
