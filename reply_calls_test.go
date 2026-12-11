@@ -472,7 +472,7 @@ func TestACallSeesTheReplySoFar(t *testing.T) {
 	conv := &reviewerConversation{agent: dispatchTestAgent(t, ToolRegistryConfig{})}
 	sections := a.reviewSections()
 	prompt, next, _ := conv.prompt(a, sections, reviewEntries(a.replySoFar("w"), false), reviewRequest{Tool: "Write", Args: json.RawMessage(`{}`), Reason: "writes"})
-	for _, want := range []string{">>> REPLY IN PROGRESS START", "[live 1] assistant: Checking the config first.", "[live 2] tool ReadA call", "[live 3] tool ReadA result: ReadA"} {
+	for _, want := range []string{"==== BEGIN REPLY IN PROGRESS ====", "[live 1] agent: Checking the config first.", "[live 2] call ReadA", "[live 3] result ReadA: ReadA"} {
 		require.Contains(t, prompt, want)
 	}
 	require.Equal(t, cursorFor(sections), next, "the cursor counted the reply in progress")
