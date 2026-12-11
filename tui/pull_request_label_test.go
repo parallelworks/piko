@@ -10,15 +10,15 @@ import (
 
 func TestPullRequestLabel(t *testing.T) {
 	tests := map[string]string{
-		"https://github.com/parallelworks/core/pull/23375": "parallelworks/core#23375",
-		"https://github.com/parallelworks/core":            "",
-		"https://github.com/evil\x1b]0;x\x07/r/pull/1":     "",
-		"https://github.com/o/r/pull/1\x1b[2J":             "",
-		"":                                                 "",
+		"https://github.com/example/repo/pull/23375":   "example/repo#23375",
+		"https://github.com/example/repo":              "",
+		"https://github.com/evil\x1b]0;x\x07/r/pull/1": "",
+		"https://github.com/o/r/pull/1\x1b[2J":         "",
+		"":                                             "",
 
-		"https://gitlab.com/parallelworks/core/-/merge_requests/12":      "parallelworks/core!12",
+		"https://gitlab.com/example/repo/-/merge_requests/12":            "example/repo!12",
 		"https://gitlab.example.com/hpc/solvers/mesh/-/merge_requests/7": "hpc/solvers/mesh!7",
-		"https://gitlab.com/parallelworks/core/-/merge_requests":         "",
+		"https://gitlab.com/example/repo/-/merge_requests":               "",
 		"https://gitlab.com/evil\x1b]0;x\x07/r/-/merge_requests/1":       "",
 		"https://gitlab.com/o/r/-/merge_requests/1\x1b[2J":               "",
 	}
@@ -49,19 +49,19 @@ func TestPullRequestIconAndName(t *testing.T) {
 }
 
 func TestResumePickerShowsPullRequestState(t *testing.T) {
-	const merged = "https://github.com/parallelworks/core/pull/23272"
+	const merged = "https://github.com/example/repo/pull/23272"
 	const open = "https://github.com/parallelworks/foundation/pull/41"
 	p := newSessionPickerSurface(&stubSessions{sessions: []SessionInfo{
 		{Id: "a", Name: "Triage e2e tests", PullRequests: []string{merged, open}, PullRequestStates: map[string]string{merged: serverapi.PullRequestMerged, open: serverapi.PullRequestOpen}},
 		{Id: "b", Name: "Ping volume"},
-		{Id: "c", Name: "Nightly report", PullRequests: []string{"https://github.com/parallelworks/core/pull/23375"}},
+		{Id: "c", Name: "Nightly report", PullRequests: []string{"https://github.com/example/repo/pull/23375"}},
 	}}, "", "", scopeAll)
 
 	view := ansi.Strip(p.view(120, 20))
-	if !strings.Contains(view, "Triage e2e tests · ✓ parallelworks/core#23272 · ○ parallelworks/foundation#41") {
+	if !strings.Contains(view, "Triage e2e tests · ✓ example/repo#23272 · ○ parallelworks/foundation#41") {
 		t.Fatalf("each pull request should show its own icon:\n%s", view)
 	}
-	if !strings.Contains(view, "Nightly report · parallelworks/core#23375") {
+	if !strings.Contains(view, "Nightly report · example/repo#23375") {
 		t.Fatalf("a pull request whose state is not known yet should show without an icon:\n%s", view)
 	}
 

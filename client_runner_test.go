@@ -1254,7 +1254,7 @@ func TestAccountSwitchPausesForeignSessions(t *testing.T) {
 	currentPlatformSubject = func() string { return "user:frank@platform-b.example.com" }
 	conn := newDaemonConn(rig.dial)
 	_, err := conn.sendMessage(t.Context(), id, serverapi.MessageRequest{Text: "still there?"})
-	if !daemonErrStatus(err, 403) || !strings.Contains(err.Error(), "bob@platform.example.com") {
+	if !daemonErrStatus(err, 403) || !strings.Contains(err.Error(), "bob@platform-a.example.com") {
 		t.Fatalf("foreign-owner message = %v, want a 403 naming the owner", err)
 	}
 

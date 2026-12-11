@@ -16,10 +16,10 @@ import {
   pullRequestWords,
 } from './pullRequestList'
 
-const pr = (n: number) => `https://github.com/parallelworks/core/pull/${n}`
+const pr = (n: number) => `https://github.com/example/repo/pull/${n}`
 
 const labeled = (...ns: number[]): LabeledPullRequest[] =>
-  ns.map(n => ({ url: pr(n), pr: `parallelworks/core#${n}` }))
+  ns.map(n => ({ url: pr(n), pr: `example/repo#${n}` }))
 
 const statesOf =
   (states: Record<number, string | undefined>) => (url: string) =>
@@ -46,11 +46,11 @@ describe('labeledPullRequests', () => {
     expect(
       labeledPullRequests([
         pr(1),
-        'https://github.com/parallelworks/core/issues/2',
+        'https://github.com/example/repo/issues/2',
         'https://gitlab.com/hpc/mesh/-/merge_requests/7',
       ])
     ).toEqual([
-      { url: pr(1), pr: 'parallelworks/core#1' },
+      { url: pr(1), pr: 'example/repo#1' },
       {
         url: 'https://gitlab.com/hpc/mesh/-/merge_requests/7',
         pr: 'hpc/mesh!7',
@@ -239,23 +239,23 @@ describe('pullRequestWords', () => {
   )
 
   it('names a pull request’s state once it is known', () => {
-    expect(words.title('parallelworks/core#1', 'merged')).toBe(
-      'Pull request parallelworks/core#1 from this session is merged'
+    expect(words.title('example/repo#1', 'merged')).toBe(
+      'Pull request example/repo#1 from this session is merged'
     )
     expect(words.title('hpc/mesh!7', 'draft')).toBe(
       'Merge request hpc/mesh!7 from this session is a draft'
     )
-    expect(words.title('parallelworks/core#2', 'open')).toBe(
-      'Pull request parallelworks/core#2 from this session is open'
+    expect(words.title('example/repo#2', 'open')).toBe(
+      'Pull request example/repo#2 from this session is open'
     )
-    expect(words.title('parallelworks/core#3', 'closed')).toBe(
-      'Pull request parallelworks/core#3 from this session is closed'
+    expect(words.title('example/repo#3', 'closed')).toBe(
+      'Pull request example/repo#3 from this session is closed'
     )
-    expect(words.title('parallelworks/core#1', undefined)).toBe(
-      'Pull request parallelworks/core#1, opened by this session'
+    expect(words.title('example/repo#1', undefined)).toBe(
+      'Pull request example/repo#1, opened by this session'
     )
-    expect(words.title('parallelworks/core#1', 'unknown')).toBe(
-      'Pull request parallelworks/core#1, opened by this session'
+    expect(words.title('example/repo#1', 'unknown')).toBe(
+      'Pull request example/repo#1, opened by this session'
     )
   })
 

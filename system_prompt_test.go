@@ -264,8 +264,8 @@ func TestBuildSystemPromptPlanModeStatesTheBoundary(t *testing.T) {
 			t.Errorf("plan-mode block missing %q", want)
 		}
 	}
-	// Without this the model delivers the plan and stops, which is what the
-	// session in ABC-123 did: no approval prompt, no way to start building.
+	// Without this the model delivers the plan and stops: no approval prompt,
+	// no way to start building.
 	if !strings.Contains(plan, "ExitPlanMode") {
 		t.Error("plan-mode block never tells the model to call ExitPlanMode")
 	}

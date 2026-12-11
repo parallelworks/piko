@@ -49,7 +49,7 @@ func idle(w *pullRequestWatcher) bool {
 func TestPullRequestWatcherKeepsTheStateGhReports(t *testing.T) {
 	setTestHome(t)
 	const id = "20240101-000000-cdcd"
-	const url = "https://github.com/parallelworks/core/pull/23272"
+	const url = "https://github.com/example/repo/pull/23272"
 	seedSession(t, id, "origin")
 	(&Agent{sessionId: id}).recordPullRequest(url)
 	gh := &fakeGh{states: map[string]string{url: serverapi.PullRequestOpen}, asked: map[string]int{}}
@@ -89,7 +89,7 @@ func TestPullRequestWatcherKeepsTheStateGhReports(t *testing.T) {
 func TestPullRequestWatcherSharesTheStateWithUnlistedSessions(t *testing.T) {
 	setTestHome(t)
 	const listed, unlisted = "20240101-000000-cd01", "20240101-000000-cd02"
-	const url = "https://github.com/parallelworks/core/pull/23679"
+	const url = "https://github.com/example/repo/pull/23679"
 	for _, id := range []string{listed, unlisted} {
 		seedSession(t, id, "origin")
 		(&Agent{sessionId: id}).recordPullRequest(url)
@@ -115,7 +115,7 @@ func TestPullRequestWatcherSharesTheStateWithUnlistedSessions(t *testing.T) {
 func TestPullRequestWatcherDoesNotRecreateARemovedView(t *testing.T) {
 	setTestHome(t)
 	const id = "20240101-000000-abcd"
-	const url = "https://github.com/parallelworks/core/pull/3"
+	const url = "https://github.com/example/repo/pull/3"
 	seedSession(t, id, "origin")
 	(&Agent{sessionId: id}).recordPullRequest(url)
 	asking, release := make(chan struct{}), make(chan struct{})
@@ -144,7 +144,7 @@ func TestPullRequestWatcherDoesNotRecreateARemovedView(t *testing.T) {
 func TestServerListsThePullRequestStateGhReports(t *testing.T) {
 	s, srv := newTestServer(t)
 	const id = "20240101-000000-efef"
-	const url = "https://github.com/parallelworks/core/pull/21218"
+	const url = "https://github.com/example/repo/pull/21218"
 	seedSession(t, id, "origin")
 	(&Agent{sessionId: id}).recordPullRequest(url)
 	s.pullRequests.ask = (&fakeGh{states: map[string]string{url: serverapi.PullRequestClosed}, asked: map[string]int{}}).ask

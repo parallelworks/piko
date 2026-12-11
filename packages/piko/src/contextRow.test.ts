@@ -1,6 +1,6 @@
 import { sessionContextRow } from './contextRow'
 
-const pr = (n: number) => `https://github.com/parallelworks/core/pull/${n}`
+const pr = (n: number) => `https://github.com/example/repo/pull/${n}`
 
 describe('sessionContextRow', () => {
   it('orders the session’s pull requests by the states read for them', () => {
@@ -9,7 +9,7 @@ describe('sessionContextRow', () => {
       allowed: [{ path: '/scratch', subtree: true }],
       pullRequests: [
         pr(1),
-        'https://github.com/parallelworks/core/issues/9',
+        'https://github.com/example/repo/issues/9',
         pr(2),
         pr(3),
       ],
@@ -22,9 +22,9 @@ describe('sessionContextRow', () => {
     expect(row.added).toEqual([{ path: '/data/shared' }])
     expect(row.allowed).toEqual([{ path: '/scratch', subtree: true }])
     expect(row.pullRequests.map(({ pr }) => pr)).toEqual([
-      'parallelworks/core#3',
-      'parallelworks/core#2',
-      'parallelworks/core#1',
+      'example/repo#3',
+      'example/repo#2',
+      'example/repo#1',
     ])
     expect(row.pullRequests.map(({ url }) => row.stateOf(url))).toEqual([
       'draft',

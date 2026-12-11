@@ -10,15 +10,15 @@ func TestParsePullRequestURL(t *testing.T) {
 		noun  string
 	}{
 		{
-			url:   "https://github.com/parallelworks/core/pull/23375",
-			want:  PullRequestRef{Forge: ForgeGitHub, Host: "github.com", Repo: "parallelworks/core", Number: "23375"},
-			label: "parallelworks/core#23375",
+			url:   "https://github.com/example/repo/pull/23375",
+			want:  PullRequestRef{Forge: ForgeGitHub, Host: "github.com", Repo: "example/repo", Number: "23375"},
+			label: "example/repo#23375",
 			noun:  "pull request",
 		},
 		{
-			url:   "https://gitlab.com/parallelworks/core/-/merge_requests/12",
-			want:  PullRequestRef{Forge: ForgeGitLab, Host: "gitlab.com", Repo: "parallelworks/core", Number: "12"},
-			label: "parallelworks/core!12",
+			url:   "https://gitlab.com/example/repo/-/merge_requests/12",
+			want:  PullRequestRef{Forge: ForgeGitLab, Host: "gitlab.com", Repo: "example/repo", Number: "12"},
+			label: "example/repo!12",
 			noun:  "merge request",
 		},
 		{
@@ -48,21 +48,21 @@ func TestParsePullRequestURLAdmitsOnlyAPlainOne(t *testing.T) {
 	for _, url := range []string{
 		"",
 		"--repo=attacker/repo",
-		"https://github.com/parallelworks/core",
-		"https://example.com/parallelworks/core/pull/1",
-		"http://github.com/parallelworks/core/pull/1",
-		"https://github.com/parallelworks/core/pull/1/files",
-		"x https://github.com/parallelworks/core/pull/1",
+		"https://github.com/example/repo",
+		"https://example.com/example/repo/pull/1",
+		"http://github.com/example/repo/pull/1",
+		"https://github.com/example/repo/pull/1/files",
+		"x https://github.com/example/repo/pull/1",
 		"https://github.com/evil\x1b]0;x\x07/r/pull/1",
 		"https://gitlab.com/core/-/merge_requests/1",
-		"https://gitlab.com/parallelworks/core/-/merge_requests/new",
-		"https://gitlab.com/parallelworks/core/-/merge_requests/1/diffs",
-		"https://gitlab.com/parallelworks/core/-/merge_requests/1?tab=notes",
-		"https://gitlab.com/parallelworks/core/-/issues/1",
-		"https://-gitlab.com/parallelworks/core/-/merge_requests/1",
-		"https://user:token@gitlab.com/parallelworks/core/-/merge_requests/1",
-		"https://gitlab.com/parallelworks/core\x1b[2J/-/merge_requests/1",
-		"ssh://gitlab.com/parallelworks/core/-/merge_requests/1",
+		"https://gitlab.com/example/repo/-/merge_requests/new",
+		"https://gitlab.com/example/repo/-/merge_requests/1/diffs",
+		"https://gitlab.com/example/repo/-/merge_requests/1?tab=notes",
+		"https://gitlab.com/example/repo/-/issues/1",
+		"https://-gitlab.com/example/repo/-/merge_requests/1",
+		"https://user:token@gitlab.com/example/repo/-/merge_requests/1",
+		"https://gitlab.com/example/repo\x1b[2J/-/merge_requests/1",
+		"ssh://gitlab.com/example/repo/-/merge_requests/1",
 	} {
 		if got, ok := ParsePullRequestURL(url); ok {
 			t.Errorf("ParsePullRequestURL(%q) = %+v, want none", url, got)

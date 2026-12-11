@@ -479,7 +479,9 @@ describe('pickedOnClose', () => {
 
   it('picks nothing unedited, already chosen, or not absolute', () => {
     expect(pickedOnClose(left('/srv/app', false), '/home/carol/dev')).toBeNull()
-    expect(pickedOnClose(left('/home/carol/dev/'), '/home/carol/dev')).toBeNull()
+    expect(
+      pickedOnClose(left('/home/carol/dev/'), '/home/carol/dev')
+    ).toBeNull()
     expect(pickedOnClose(left('core'), '/home/carol/dev')).toBeNull()
     expect(
       pickedOnClose({ typed: '~/dev', home: undefined, edited: true }, '')

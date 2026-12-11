@@ -15,15 +15,15 @@ import (
 )
 
 func TestOpenedPullRequests(t *testing.T) {
-	const url = "https://github.com/parallelworks/core/pull/23375"
-	const next = "https://github.com/parallelworks/core/pull/23376"
-	const mr = "https://gitlab.com/parallelworks/core/-/merge_requests/12"
+	const url = "https://github.com/example/repo/pull/23375"
+	const next = "https://github.com/example/repo/pull/23376"
+	const mr = "https://gitlab.com/example/repo/-/merge_requests/12"
 	const selfManaged = "https://gitlab.example.com/hpc/solvers/mesh/-/merge_requests/7"
 	// GitLab's lines as git relays them, padded, with its own after.
 	pushed := func(mr string) string {
-		return "remote: \nremote: View merge request for x:        \nremote:   " + mr + "        \nremote: \nTo gitlab.com:parallelworks/core.git\n * [new branch]      x -> x"
+		return "remote: \nremote: View merge request for x:        \nremote:   " + mr + "        \nremote: \nTo gitlab.com:example/repo.git\n * [new branch]      x -> x"
 	}
-	const offered = "STDERR:\nremote: \nremote: To create a merge request for x, visit:        \nremote:   https://gitlab.com/parallelworks/core/-/merge_requests/new?merge_request%5Bsource_branch%5D=x        \nremote: \nTo gitlab.com:parallelworks/core.git\n * [new branch]      x -> x"
+	const offered = "STDERR:\nremote: \nremote: To create a merge request for x, visit:        \nremote:   https://gitlab.com/example/repo/-/merge_requests/new?merge_request%5Bsource_branch%5D=x        \nremote: \nTo gitlab.com:example/repo.git\n * [new branch]      x -> x"
 	const own = "worktree-mine"
 	exists := func(branch, pr string) string {
 		return `a pull request for branch "` + branch + `" into branch "canary" already exists:` + "\n" + pr
@@ -32,10 +32,10 @@ func TestOpenedPullRequests(t *testing.T) {
 	tests := []struct {
 		name, tool, command, output, want string
 	}{
-		{"gh pr create", "Bash", "gh pr create --title x --body y", url + "\nSTDERR:\nCreating pull request for x into canary in parallelworks/core", url},
+		{"gh pr create", "Bash", "gh pr create --title x --body y", url + "\nSTDERR:\nCreating pull request for x into canary in example/repo", url},
 		{"gh pr new", "Bash", "gh pr new --fill", url, url},
-		{"repo flag before pr", "Bash", "gh -R parallelworks/core pr create --fill", url, url},
-		{"compound command takes the last URL", "Bash", "gh pr view 1 --json url -q .url && gh pr create", "https://github.com/parallelworks/core/pull/1\n" + url, url},
+		{"repo flag before pr", "Bash", "gh -R example/repo pr create --fill", url, url},
+		{"compound command takes the last URL", "Bash", "gh pr view 1 --json url -q .url && gh pr create", "https://github.com/example/repo/pull/1\n" + url, url},
 		{"two creates", "Bash", "gh pr create --head a 2>&1 | tail -1\ngh pr create --head b 2>&1 | tail -1", url + "\n" + next + "\n", url + "\n" + next},
 		{"captured create followed by a direct create", "Bash", `pr=$(gh pr create); echo "first ${pr}"; gh pr create`, url + "\nfirst " + next + "\n" + url, next + "\n" + url},
 		{"captured create printed with a different variable", "Bash", `pr=$(gh pr create); echo "first $other"`, "first " + url, ""},
@@ -52,27 +52,27 @@ func TestOpenedPullRequests(t *testing.T) {
 		{"label of several words", "Bash", `pr=$(gh pr create --fill); echo "Opened PR: $pr"`, "Opened PR: " + url, url},
 		{"echo chained to its create", "Bash", `cd repo && pr=$(gh pr create --fill) && echo "review $pr"`, "review " + url, url},
 		{"echo chained to a create before another statement", "Bash", `pr=$(gh pr create) && echo "first $pr"; cat notes`, "first " + next, ""},
-		{"two creates after another step's URL", "Bash", "gh pr view 1 --json url -q .url && gh pr create --head a && gh pr create --head b", "https://github.com/parallelworks/core/pull/1\n" + url + "\n" + next, url + "\n" + next},
-		{"creates on both forges", "Bash", "glab mr create --fill --yes; gh pr view 1 --json url -q .url; gh pr create --fill", mr + "\nhttps://github.com/parallelworks/core/pull/1\n" + url, mr + "\n" + url},
-		{"failed create", "Bash", "gh pr view 1 --json url -q .url; gh pr create", "https://github.com/parallelworks/core/pull/1\nSTDERR:\nGraphQL: something went wrong\nExit code: 1", ""},
+		{"two creates after another step's URL", "Bash", "gh pr view 1 --json url -q .url && gh pr create --head a && gh pr create --head b", "https://github.com/example/repo/pull/1\n" + url + "\n" + next, url + "\n" + next},
+		{"creates on both forges", "Bash", "glab mr create --fill --yes; gh pr view 1 --json url -q .url; gh pr create --fill", mr + "\nhttps://github.com/example/repo/pull/1\n" + url, mr + "\n" + url},
+		{"failed create", "Bash", "gh pr view 1 --json url -q .url; gh pr create", "https://github.com/example/repo/pull/1\nSTDERR:\nGraphQL: something went wrong\nExit code: 1", ""},
 		{"URL only on stderr", "Bash", "gh pr create --fill || true", "STDERR:\na pull request for branch \"x\" into branch \"canary\" already exists:\n" + url, ""},
 		{"failed create folded into stdout", "Bash", "gh pr create --fill 2>&1 || true", "a pull request for branch \"x\" into branch \"canary\" already exists:\n" + url, ""},
-		{"failed create folded beside a new one", "Bash", "gh pr view 1 --json url -q .url; gh pr create --head a 2>&1; gh pr create --head b 2>&1", "https://github.com/parallelworks/core/pull/1\na pull request for branch \"a\" into branch \"canary\" already exists:\n" + url + "\n" + next, next},
+		{"failed create folded beside a new one", "Bash", "gh pr view 1 --json url -q .url; gh pr create --head a 2>&1; gh pr create --head b 2>&1", "https://github.com/example/repo/pull/1\na pull request for branch \"a\" into branch \"canary\" already exists:\n" + url + "\n" + next, next},
 		{"other gh command", "Bash", "gh pr view 23375", url, ""},
 		{"no url printed", "Bash", "gh pr create", "STDERR:\nno commits between canary and x\nExit code: 1", ""},
 		{"grep pattern naming it", "Bash", "grep -l 'gh pr create' *.jsonl | wc -l; cat *.view", "92\n" + `{"pull_requests":["` + url + `"]}`, ""},
 		{"script text naming it", "Bash", "python3 - <<'EOF'\nif 'gh pr create' in command:\n    print(url)\nEOF", url, ""},
-		{"URL inside other output", "Bash", "gh pr create --fill && cat notes.json", url + "\n" + `{"url": "https://github.com/parallelworks/core/pull/1"}`, url},
+		{"URL inside other output", "Bash", "gh pr create --fill && cat notes.json", url + "\n" + `{"url": "https://github.com/example/repo/pull/1"}`, url},
 		{"script handed a shell", "Bash", "bash -c 'gh pr create --fill'", url, url},
 		{"wrapper", "Bash", "timeout 120 gh pr create --fill && rm -rf /tmp/pr", url + "\n", url},
-		{"glab mr create", "Bash", "glab mr create --fill --yes", mr + "\nSTDERR:\n\nCreating merge request for x into main in parallelworks/core", mr},
+		{"glab mr create", "Bash", "glab mr create --fill --yes", mr + "\nSTDERR:\n\nCreating merge request for x into main in example/repo", mr},
 		{"glab mr new", "Bash", "glab mr new --fill", mr, mr},
 		{"glab on a terminal", "Bash", "glab mr create --fill --yes", "!12 Add x (x)\n " + mr + "\n", mr},
-		{"repo flag before create", "Bash", "glab mr -R parallelworks/core create --fill", mr, mr},
+		{"repo flag before create", "Bash", "glab mr -R example/repo create --fill", mr, mr},
 		{"self-managed GitLab", "Bash", "glab mr create --fill --yes", selfManaged, selfManaged},
 		{"failed glab create", "Bash", "glab mr create --fill --yes", "STDERR:\nAnother open merge request already exists for this source branch: !12\nExit code: 1", ""},
 		{"other glab command", "Bash", "glab mr view 12 --web", mr, ""},
-		{"glab create that previews in a browser", "Bash", "glab mr create --fill --web", "https://gitlab.com/parallelworks/core/-/merge_requests/new?merge_request%5Btitle%5D=x", ""},
+		{"glab create that previews in a browser", "Bash", "glab mr create --fill --web", "https://gitlab.com/example/repo/-/merge_requests/new?merge_request%5Btitle%5D=x", ""},
 		{"gh create beside a merge request", "Bash", "gh pr create --fill; cat notes", url + "\n" + mr, url},
 		{"glab create beside a pull request", "Bash", "glab mr create --fill --yes; cat notes", mr + "\n" + url, mr},
 		{"push that creates", "Bash", "git push -o merge_request.create -o merge_request.target=main origin x", "STDERR:\n" + pushed(mr), mr},
@@ -138,16 +138,16 @@ func TestBashLinksOnlyThePullRequestACreateOpened(t *testing.T) {
 		return row.PullRequests
 	}
 
-	exists := `gh() { echo 'a pull request for branch "x" into branch "canary" already exists:' >&2; echo https://github.com/parallelworks/core/pull/9 >&2; return 1; }; `
+	exists := `gh() { echo 'a pull request for branch "x" into branch "canary" already exists:' >&2; echo https://github.com/example/repo/pull/9 >&2; return 1; }; `
 	if got := bash(exists + "gh pr create --fill"); len(got) != 0 {
 		t.Fatalf("a create that found the branch's existing PR linked %q", got)
 	}
-	const created = "https://github.com/parallelworks/core/pull/23375"
-	creates := `gh() { echo 'Creating pull request for x into canary in parallelworks/core' >&2; echo ` + created + `; }; `
-	if got := bash(creates + "gh -R parallelworks/core pr new --fill"); !slices.Equal(got, []string{created}) {
+	const created = "https://github.com/example/repo/pull/23375"
+	creates := `gh() { echo 'Creating pull request for x into canary in example/repo' >&2; echo ` + created + `; }; `
+	if got := bash(creates + "gh -R example/repo pr new --fill"); !slices.Equal(got, []string{created}) {
 		t.Fatalf("a successful create linked %q, want [%q]", got, created)
 	}
-	const second = "https://github.com/parallelworks/core/pull/23376"
+	const second = "https://github.com/example/repo/pull/23376"
 	if got := bash("gh() { echo " + second + "; }; gh pr create --fill"); !slices.Equal(got, []string{created, second}) {
 		t.Fatalf("a second create linked %q, want [%q %q]", got, created, second)
 	}
@@ -177,19 +177,19 @@ func TestBashLinksOnlyThePullRequestACreateOpened(t *testing.T) {
 	if got := bash(gitlab + "git push -o merge_request.create origin x"); !slices.Equal(got, []string{created, second, merge, pushedMR}) {
 		t.Fatalf("a push that created a merge request linked %q, want it to add %q", got, pushedMR)
 	}
-	both := []string{"https://github.com/parallelworks/core/pull/23377", "https://github.com/parallelworks/core/pull/23378"}
-	twice := `n=6; gh() { n=$((n+1)); echo https://github.com/parallelworks/core/pull/2337$n; }; `
+	both := []string{"https://github.com/example/repo/pull/23377", "https://github.com/example/repo/pull/23378"}
+	twice := `n=6; gh() { n=$((n+1)); echo https://github.com/example/repo/pull/2337$n; }; `
 	previous := append([]string{created, second, merge, pushedMR}, both...)
 	if got := bash(twice + "gh pr create --head a; gh pr create --head b"); !slices.Equal(got, previous) {
 		t.Fatalf("one command's two creates linked %q, want it to add %q", got, both)
 	}
 	batch := `set -e
-	gh() { echo "https://github.com/parallelworks/core/pull/$4"; }
+	gh() { echo "https://github.com/example/repo/pull/$4"; }
 	goal=$(gh pr create --head 24355); echo "goal $goal"
 	review=$(gh pr create --head 24356); echo "review $review"
 	comp=$(gh pr create --head 24357); echo "compaction $comp"
 	printf '%s\n' "${goal##*/}" "${review##*/}" "${comp##*/}"`
-	want := append(previous, "https://github.com/parallelworks/core/pull/24355", "https://github.com/parallelworks/core/pull/24356", "https://github.com/parallelworks/core/pull/24357")
+	want := append(previous, "https://github.com/example/repo/pull/24355", "https://github.com/example/repo/pull/24356", "https://github.com/example/repo/pull/24357")
 	if got := bash(batch); !slices.Equal(got, want) {
 		t.Fatalf("labeled creates linked %q, want %q", got, want)
 	}
@@ -205,7 +205,7 @@ func TestBashLinksTheExistingPullRequestOfTheSessionsOwnWorktreeBranch(t *testin
 	if out := callTool(t, a, "EnterWorktree", map[string]any{"name": "feature"}); !strings.Contains(out, "Created worktree") {
 		t.Fatalf("EnterWorktree = %q", out)
 	}
-	const url = "https://github.com/parallelworks/core/pull/23375"
+	const url = "https://github.com/example/repo/pull/23375"
 	retry := func(branch string) []string {
 		t.Helper()
 		command := `gh() { echo 'a pull request for branch "` + branch + `" into branch "canary" already exists:' >&2; echo ` + url + ` >&2; return 1; }; gh pr create --fill`
@@ -230,8 +230,8 @@ func TestConcurrentSubagentsRecordDifferentPullRequests(t *testing.T) {
 	setTestHome(t)
 	const id = "20240101-000000-abcd"
 	urls := []string{
-		"https://github.com/parallelworks/core/pull/23375",
-		"https://github.com/parallelworks/core/pull/23376",
+		"https://github.com/example/repo/pull/23375",
+		"https://github.com/example/repo/pull/23376",
 	}
 	notified := make(chan string, 2*len(urls))
 	root := &Agent{sessionId: id, onPullRequest: func(id string) { notified <- id }}
@@ -270,7 +270,7 @@ func TestConcurrentSubagentsRecordDifferentPullRequests(t *testing.T) {
 func TestSubagentPullRequestLinksTheSessionItWasSpawnedIn(t *testing.T) {
 	_, srv := newTestServer(t)
 	const id = "20240101-000000-ffff"
-	urls := []string{"https://github.com/parallelworks/core/pull/23375", "https://github.com/parallelworks/core/pull/23376"}
+	urls := []string{"https://github.com/example/repo/pull/23375", "https://github.com/example/repo/pull/23376"}
 	seedSession(t, id, "origin")
 	(&Agent{sessionId: id}).recordPullRequest(urls[0])
 	var notified []string

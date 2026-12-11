@@ -234,7 +234,7 @@ function callPackage(code, useIntl, urls) {
   }
   run(owner, 'sessionImageUrl', () => code.sessionImageUrl('m/1', 's', 'r 1'))
   run(owner, 'pullRequestLabel', () => [
-    code.pullRequestLabel('https://github.com/parallelworks/core/pull/23958'),
+    code.pullRequestLabel('https://github.com/example/repo/pull/23958'),
     code.pullRequestLabel(
       'https://gitlab.com/group/sub/project/-/merge_requests/7'
     ),
@@ -248,14 +248,14 @@ function callPackage(code, useIntl, urls) {
   )
   run(owner, 'sessionSearchScore', () =>
     [
-      'https://GitHub.com/ParallelWorks/Core/pull/23444#issuecomment-1',
+      'https://GitHub.com/Example/Repo/pull/23444#issuecomment-1',
       '23445',
       '2344',
       'link',
     ].map(search =>
       code.sessionSearchScore(
         {
-          value: 'Links mac-studio parallelworks/core#23444',
+          value: 'Links mac-studio example/repo#23444',
           keywords: ['Retry 4 times'],
         },
         search,

@@ -576,7 +576,7 @@ func TestUserItemWraps(t *testing.T) {
 }
 
 func TestMessageBandHighlightsSlashCommand(t *testing.T) {
-	command, args := "/reviewed", "high --fix https://github.com/parallelworks/core/pull/19630"
+	command, args := "/reviewed", "high --fix https://github.com/example/repo/pull/19630"
 	text := command + " " + args
 	body := strings.Join(messageBandLines(text, 120), "\n")
 	if !strings.Contains(body, slashCmdStyle.Render(command)) {
@@ -594,7 +594,7 @@ func TestMessageBandHighlightsSlashCommand(t *testing.T) {
 		t.Errorf("command following ordinary text is not highlighted: %q", mid)
 	}
 
-	for _, plain := range []string{"cat /usr/local/bin/pw", "either/or", "https://github.com/parallelworks/core"} {
+	for _, plain := range []string{"cat /usr/local/bin/pw", "either/or", "https://github.com/example/repo"} {
 		if got := highlightSlashCommands(plain); got != plain {
 			t.Errorf("text that is not a command was highlighted: %q", got)
 		}

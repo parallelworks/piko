@@ -8,7 +8,7 @@ import {
 
 describe('pullRequestShortLabel', () => {
   it('drops the owner', () => {
-    expect(pullRequestShortLabel('parallelworks/core#23375')).toBe('core#23375')
+    expect(pullRequestShortLabel('example/repo#23375')).toBe('repo#23375')
   })
 
   it("drops a GitLab project's groups", () => {
@@ -18,16 +18,13 @@ describe('pullRequestShortLabel', () => {
 
 describe('pullRequestLabel', () => {
   it('shortens a GitHub pull request URL', () => {
-    expect(
-      pullRequestLabel('https://github.com/parallelworks/core/pull/23375')
-    ).toBe('parallelworks/core#23375')
+    expect(pullRequestLabel('https://github.com/example/repo/pull/23375')).toBe(
+      'example/repo#23375'
+    )
   })
 
   it.each([
-    [
-      'https://gitlab.com/parallelworks/core/-/merge_requests/12',
-      'parallelworks/core!12',
-    ],
+    ['https://gitlab.com/example/repo/-/merge_requests/12', 'example/repo!12'],
     [
       'https://gitlab.example.com/hpc/solvers/mesh/-/merge_requests/7',
       'hpc/solvers/mesh!7',
@@ -40,10 +37,10 @@ describe('pullRequestLabel', () => {
   it.each([
     undefined,
     '',
-    'https://github.com/parallelworks/core',
+    'https://github.com/example/repo',
     'javascript:alert(1)//https://github.com/o/r/pull/1',
     'https://github.com/o/r/pull/1/files',
-    'https://gitlab.com/parallelworks/core/-/merge_requests',
+    'https://gitlab.com/example/repo/-/merge_requests',
     'https://gitlab.com/core/-/merge_requests/1',
     'javascript:alert(1)//https://gitlab.com/o/r/-/merge_requests/1',
     'https://gitlab.com/o/r/-/merge_requests/1/diffs',
@@ -55,8 +52,8 @@ describe('pullRequestLabel', () => {
 describe('pastedPullRequestLabel', () => {
   it.each([
     [
-      'https://gitlab.com/parallelworks/core/-/merge_requests/12/diffs',
-      'parallelworks/core!12',
+      'https://gitlab.com/example/repo/-/merge_requests/12/diffs',
+      'example/repo!12',
     ],
     [
       ' gitlab.example.com/hpc/solvers/mesh/-/merge_requests/7#note_41 ',
@@ -67,11 +64,11 @@ describe('pastedPullRequestLabel', () => {
   })
 
   it.each([
-    'https://github.com/parallelworks/core/issues/23375',
-    'https://gitlab.com/parallelworks/core/pull/23375',
-    'see https://github.com/parallelworks/core/pull/23375',
-    'https://gitlab.com/parallelworks/core/-/issues/12',
-    'see https://gitlab.com/parallelworks/core/-/merge_requests/12',
+    'https://github.com/example/repo/issues/23375',
+    'https://gitlab.com/example/repo/pull/23375',
+    'see https://github.com/example/repo/pull/23375',
+    'https://gitlab.com/example/repo/-/issues/12',
+    'see https://gitlab.com/example/repo/-/merge_requests/12',
   ])('reads %s as no pull request', text => {
     expect(pastedPullRequestLabel(text)).toBeNull()
   })
@@ -79,7 +76,7 @@ describe('pastedPullRequestLabel', () => {
 
 describe('pullRequestKind', () => {
   it('names a merge request by the ! GitLab writes it with', () => {
-    expect(pullRequestKind('parallelworks/core#23375')).toBe('pullRequest')
+    expect(pullRequestKind('example/repo#23375')).toBe('pullRequest')
     expect(pullRequestKind('hpc/solvers/mesh!7')).toBe('mergeRequest')
   })
 })

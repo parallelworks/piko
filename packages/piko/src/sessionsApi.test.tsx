@@ -104,7 +104,7 @@ describe('patchSessionNames', () => {
 
 describe('pullRequestsRefreshMs', () => {
   const pr = (n: number, state?: 'open' | 'draft' | 'merged' | 'closed') => ({
-    url: `https://github.com/parallelworks/core/pull/${n}`,
+    url: `https://github.com/example/repo/pull/${n}`,
     ...(state ? { state } : {}),
   })
   const urls = (...prs: { url: string }[]) => prs.map(({ url }) => url)
@@ -145,7 +145,7 @@ describe('pullRequestsRefreshMs', () => {
 })
 
 describe('patchPullRequestStates', () => {
-  const pr = 'https://github.com/parallelworks/core/pull/1'
+  const pr = 'https://github.com/example/repo/pull/1'
   const list: SessionsResponse = {
     machines: [],
     sessions: [
@@ -777,8 +777,8 @@ describe('useSessionDetail', () => {
 })
 
 describe('usePullRequests', () => {
-  const merged = 'https://github.com/parallelworks/core/pull/1'
-  const later = 'https://github.com/parallelworks/core/pull/2'
+  const merged = 'https://github.com/example/repo/pull/1'
+  const later = 'https://github.com/example/repo/pull/2'
 
   it('asks again for a pull request the session opens after every other one merged', async () => {
     const { client, calls, answer } = fakeApi(() => ({
@@ -817,8 +817,8 @@ describe('usePullRequests', () => {
 })
 
 describe('useSessionPullRequestStates', () => {
-  const pr = 'https://github.com/parallelworks/core/pull/23679'
-  const other = 'https://github.com/parallelworks/core/pull/23681'
+  const pr = 'https://github.com/example/repo/pull/23679'
+  const other = 'https://github.com/example/repo/pull/23681'
   const listedSession = (
     machineId: string,
     id: string,
@@ -872,7 +872,7 @@ describe('useSessionPullRequestStates', () => {
   }
 
   it('returns the states of the links that are pull or merge requests, and only those', async () => {
-    const issue = 'https://github.com/parallelworks/core/issues/1'
+    const issue = 'https://github.com/example/repo/issues/1'
     const { hook, answer } = mount([], { links: [issue, pr] })
     await answer([{ url: pr, state: 'draft' }])
     await waitFor(() =>

@@ -32,7 +32,7 @@ func TestServerArchivePinAndRestore(t *testing.T) {
 	_, srv := newTestServer(t)
 	const id = "20240101-000000-dddd"
 	seedSession(t, id, "origin")
-	urls := []string{"https://github.com/parallelworks/core/pull/23375", "https://github.com/parallelworks/core/pull/23376"}
+	urls := []string{"https://github.com/example/repo/pull/23375", "https://github.com/example/repo/pull/23376"}
 	agent := &Agent{sessionId: id}
 	for _, url := range urls {
 		agent.recordPullRequest(url)
@@ -64,7 +64,7 @@ func TestServerArchivePinAndRestore(t *testing.T) {
 	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/archive", nil); status >= 300 {
 		t.Fatalf("archive: %d %s", status, body)
 	}
-	urls = append(urls, "https://github.com/parallelworks/core/pull/23377")
+	urls = append(urls, "https://github.com/example/repo/pull/23377")
 	agent.recordPullRequest(urls[2])
 	if row, _ := listedSession(t, srv.URL, id); row.ArchivedAt == nil || row.PinnedAt == nil || !slices.Equal(row.PullRequests, urls) {
 		t.Fatalf("linking another pull request should keep archive and pin: %+v", row)
@@ -145,7 +145,7 @@ func TestServerGroupsASession(t *testing.T) {
 func TestUpdateSessionViewDetectsInPlaceStateChanges(t *testing.T) {
 	setTestHome(t)
 	const id = "20240101-000000-abcd"
-	const url = "https://github.com/parallelworks/core/pull/23375"
+	const url = "https://github.com/example/repo/pull/23375"
 	(&Agent{sessionId: id}).recordPullRequest(url)
 	setState := func(state string) bool {
 		t.Helper()

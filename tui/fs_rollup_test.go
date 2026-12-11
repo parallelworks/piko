@@ -963,10 +963,10 @@ func TestClickMemberInsideExpandedRun(t *testing.T) {
 	}
 }
 
-// ABC-123: ctrl+o did nothing at all on a transcript of short tool calls,
-// because it only toggled a block whose body already exceeded 12 lines. The
-// transcript below is the one from that report — a todo list, a one-line Bash
-// error, a one-line 404 — and every block is under the old threshold.
+// ctrl+o once did nothing at all on a transcript of short tool calls, because
+// it only toggled a block whose body already exceeded 12 lines. The transcript
+// below is like the one that showed it — a todo list, a one-line Bash error, a
+// one-line 404 — and every block is under the old threshold.
 func TestCtrlOTogglesShortBlocks(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 100, 40)

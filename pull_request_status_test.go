@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	openPR   = "https://github.com/parallelworks/core/pull/23444"
-	mergedPR = "https://github.com/parallelworks/core/pull/23459"
+	openPR   = "https://github.com/example/repo/pull/23444"
+	mergedPR = "https://github.com/example/repo/pull/23459"
 	closedPR = "https://github.com/parallelworks/foundation/pull/312"
 	openMR   = "https://gitlab.example.com:8929/hpc/solvers/mesh/-/merge_requests/7"
 )
@@ -270,8 +270,8 @@ func TestPullRequestStateRunsOnlyForAPlainPullRequestURL(t *testing.T) {
 	for _, url := range []string{
 		"",
 		"--repo=attacker/repo",
-		"https://github.com/parallelworks/core",
-		"https://example.com/parallelworks/core/pull/1",
+		"https://github.com/example/repo",
+		"https://example.com/example/repo/pull/1",
 		openPR + "/files",
 		"x " + openPR,
 		"--hostname=attacker.example",

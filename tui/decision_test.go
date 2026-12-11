@@ -43,7 +43,7 @@ func TestApprovedCallsFoldIntoOneRun(t *testing.T) {
 		answer     tea.Msg
 	}{
 		{"Bash", `{"command":"go test ./..."}`, serverapi.ToolDecision{By: serverapi.DecisionByAutoReviewer, Status: serverapi.DecisionApproved, Action: "go test ./..."}, nil},
-		{"mcp__linear__get_issue", `{"id":"ABC-123"}`, serverapi.ToolDecision{By: serverapi.DecisionByAutoReviewer, Status: serverapi.DecisionApproved, Action: "mcp__linear__get_issue"}, nil},
+		{"mcp__linear__get_issue", `{"id":"ABC-1"}`, serverapi.ToolDecision{By: serverapi.DecisionByAutoReviewer, Status: serverapi.DecisionApproved, Action: "mcp__linear__get_issue"}, nil},
 		{"Bash", `{"command":"rm -rf build"}`, serverapi.ToolDecision{By: serverapi.DecisionByUser, Username: "bob", Status: serverapi.DecisionApproved, Action: "rm -rf build"}, confirmDecisionMsg{approved: true, command: "rm -rf build"}},
 	} {
 		answer := c.answer

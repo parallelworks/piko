@@ -209,13 +209,13 @@ func TestSessionPickerSearchPullRequests(t *testing.T) {
 		want  []string
 	}{
 		{"", []string{"a", "b"}},
-		{"CORE#23375", []string{"a"}},
+		{"REPO#23375", []string{"a"}},
 		{"#412", []string{"a"}},
 	} {
 		t.Run(tt.query, func(t *testing.T) {
 			p := openSessions(&stubSessions{sessions: []SessionInfo{
 				{Id: "a", Name: "Build", PullRequests: []string{
-					"https://github.com/parallelworks/core/pull/23375",
+					"https://github.com/example/repo/pull/23375",
 					"https://github.com/parallelworks/foundation/pull/412",
 				}},
 				{Id: "b", Name: "Other"},
@@ -240,7 +240,7 @@ func TestSessionPickerSaysAQuestionNeedsAnAnswer(t *testing.T) {
 }
 
 func TestSessionPickerPullRequests(t *testing.T) {
-	const first = "https://github.com/parallelworks/core/pull/23375"
+	const first = "https://github.com/example/repo/pull/23375"
 	const second = "https://github.com/parallelworks/foundation/pull/412"
 	for _, tt := range []struct {
 		name   string
@@ -249,8 +249,8 @@ func TestSessionPickerPullRequests(t *testing.T) {
 		valid  []string
 	}{
 		{name: "none"},
-		{name: "one", urls: []string{first}, labels: " · parallelworks/core#23375", valid: []string{first}},
-		{name: "multiple", urls: []string{first, second}, labels: " · parallelworks/core#23375 · parallelworks/foundation#412", valid: []string{first, second}},
+		{name: "one", urls: []string{first}, labels: " · example/repo#23375", valid: []string{first}},
+		{name: "multiple", urls: []string{first, second}, labels: " · example/repo#23375 · parallelworks/foundation#412", valid: []string{first, second}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := SessionInfo{Id: "a", Name: "Build"}

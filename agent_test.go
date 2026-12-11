@@ -4564,9 +4564,9 @@ func TestCompactSummaryAndEmptyTurnNudgeRebuildOutsideTheUserBand(t *testing.T) 
 	assert.Equal(t, []string{"hi"}, users)
 }
 
-// The invariant behind ABC-123: the daemon echoes the typed text when the turn
-// starts, and rebuilds the same turn from the conversation on every attach,
-// reseed, and resume. The two bands have to agree.
+// The daemon echoes the typed text when the turn starts, and rebuilds the same
+// turn from the conversation on every attach, reseed, and resume. The two
+// bands have to agree.
 func TestRebuiltUserMessageMatchesTheLiveEcho(t *testing.T) {
 	rig := newClientTestRig(t)
 	id := rig.newSession(t)

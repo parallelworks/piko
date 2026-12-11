@@ -258,7 +258,7 @@ describe('sessionSearchText', () => {
         id: '20240101-000000-a1a1',
         autoName: 'Cookie drop',
         pullRequests: [
-          'https://github.com/parallelworks/core/pull/23479',
+          'https://github.com/example/repo/pull/23479',
           'https://example.com/not-a-pull-request',
         ],
       }),
@@ -266,7 +266,7 @@ describe('sessionSearchText', () => {
       t
     )
     expect(value).toBe(
-      'Cookie drop mac-studio /home/carol/core 20240101-000000-a1a1 parallelworks/core#23479'
+      'Cookie drop mac-studio /home/carol/core 20240101-000000-a1a1 example/repo#23479'
     )
     expect(keywords).toEqual(['Cookie drop'])
   })
@@ -278,7 +278,7 @@ describe('sessionSearchScore', () => {
       id: '20240101-000000-a1a1',
       autoName: 'Links',
       pullRequests: [
-        'https://github.com/parallelworks/core/pull/23444',
+        'https://github.com/example/repo/pull/23444',
         'https://gitlab.example.com/hpc/solvers/mesh/-/merge_requests/7',
       ],
     }),
@@ -295,9 +295,9 @@ describe('sessionSearchScore', () => {
   }
 
   it.each([
-    'https://github.com/parallelworks/core/pull/23444/files#diff-4f2a',
-    ' github.com/parallelworks/core/pull/23444 ',
-    'https://GitHub.com/ParallelWorks/Core/pull/23444',
+    'https://github.com/example/repo/pull/23444/files#diff-4f2a',
+    ' github.com/example/repo/pull/23444 ',
+    'https://GitHub.com/Example/Repo/pull/23444',
     'https://gitlab.example.com/hpc/solvers/mesh/-/merge_requests/7#note_41',
   ])('finds the session with a pasted pull request link: %s', search => {
     const { calls, score } = scoring(0)
@@ -312,7 +312,7 @@ describe('sessionSearchScore', () => {
     expect(
       sessionSearchScore(
         {
-          value: 'Links parallelworks/core#23445',
+          value: 'Links example/repo#23445',
           keywords: ['Retry 4 times'],
         },
         '23444',
