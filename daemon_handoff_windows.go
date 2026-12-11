@@ -24,3 +24,13 @@ func (*takeover) signalReady() {}
 func startSuccessor(context.Context, string, net.Listener, []net.Listener) (<-chan error, error) {
 	return nil, errors.New("handing the daemon over is not supported on Windows")
 }
+
+// refusedBuild holds nothing here: no build is refused, and an open pw.exe
+// could not be replaced.
+type refusedBuild struct{}
+
+func (*refusedBuild) refuse(string) {}
+
+func (*refusedBuild) at(string) bool { return false }
+
+func (*refusedBuild) release() {}

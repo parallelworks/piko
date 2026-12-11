@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -979,6 +980,46 @@ func TestUpdatedDaemonWaitsForABuildWithTheBackendItsSessionsUse(t *testing.T) {
 	updateDaemonBinary(t, s)
 	require.Equal(t, 2, probes(), "the next build was not asked once")
 	awaitServed(t, served, "the old daemon did not exit once its session moved")
+}
+
+// The daemon holds a build it refused open until it refuses another or stops,
+// so the build installed over it can't be given its inode number (ext4 reuses
+// them) and read as refused.
+func TestRefusedBuildKeepsItsInodeNumber(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "pw")
+	install := func(build string) os.FileInfo {
+		t.Helper()
+		require.NoError(t, os.WriteFile(exe+".new", []byte(build), 0o755))
+		require.NoError(t, os.Rename(exe+".new", exe))
+		info, err := os.Stat(exe)
+		require.NoError(t, err)
+		return info
+	}
+	s := &appServer{execPath: exe}
+	t.Cleanup(s.handoffRefused.release)
+
+	lacking := install("lacks a backend")
+	s.refuseBinary()
+	require.True(t, s.refusedBinary())
+	held := s.handoffRefused.file
+
+	install("has every backend")
+	require.False(t, s.refusedBinary(), "the next update reads as the refused build")
+	info, err := held.Stat()
+	require.NoError(t, err)
+	require.True(t, os.SameFile(lacking, info), "the daemon holds another file than the build it refused")
+	require.Zero(t, info.Sys().(*syscall.Stat_t).Nlink, "the refused build was not replaced")
+
+	s.refuseBinary()
+	require.True(t, s.refusedBinary())
+	_, err = held.Stat()
+	require.ErrorIs(t, err, os.ErrClosed, "the daemon still holds the build it refused before")
+
+	held = s.handoffRefused.file
+	s.handoffRefused.release()
+	require.False(t, s.refusedBinary())
+	_, err = held.Stat()
+	require.ErrorIs(t, err, os.ErrClosed, "the daemon still holds the refused build once released")
 }
 
 // A Claude Code sign-in in progress holds the handoff, and the daemon doesn't

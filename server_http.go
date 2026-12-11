@@ -2067,6 +2067,7 @@ func (s *appServer) serve(ctx context.Context) error {
 		inherited.signalReady()
 		s.followPeerLists(shutdownCtx)
 	}
+	defer s.handoffRefused.release()
 	// Joined before teardown: a successor it is starting must be stopped too, or
 	// it keeps serving the socket after the daemon that was asked to stop exits.
 	watchDone := make(chan struct{})

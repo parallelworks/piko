@@ -780,15 +780,11 @@ func (s *appServer) watchForUpdate(ctx context.Context, server *http.Server, mai
 // refusedBinary reports that the binary now at the daemon's path already
 // failed to take over.
 func (s *appServer) refusedBinary() bool {
-	info, err := os.Stat(s.execPath)
-	refused := s.handoffRefused.Load()
-	return err == nil && refused != nil && os.SameFile(info, *refused)
+	return s.handoffRefused.at(s.execPath)
 }
 
 func (s *appServer) refuseBinary() {
-	if info, err := os.Stat(s.execPath); err == nil {
-		s.handoffRefused.Store(&info)
-	}
+	s.handoffRefused.refuse(s.execPath)
 }
 
 // replacementLacksBackends reports, and logs, that the pw now at the daemon's

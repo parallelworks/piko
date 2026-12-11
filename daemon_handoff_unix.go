@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
@@ -197,3 +198,55 @@ func startSuccessor(ctx context.Context, exe string, ln net.Listener, aliases []
 	}
 	return nil, fmt.Errorf("the updated daemon did not start (%w); check %s", err, logPath)
 }
+
+// refusedBuild is the pw the daemon won't hand over to, held open: freed, its
+// inode number could go to a later update (ext4 reuses them), which would then
+// read as refused and never be handed over to.
+type refusedBuild struct {
+	mu   sync.Mutex
+	file *os.File
+	info os.FileInfo
+}
+
+// refuse remembers the build now at path in place of the one before.
+func (r *refusedBuild) refuse(path string) {
+	var info os.FileInfo
+	file, err := os.Open(path)
+	if err == nil {
+		info, err = file.Stat()
+	} else {
+		// A pw this user can run but not read can't be held, so it is known by its inode number alone.
+		info, err = os.Stat(path)
+	}
+	if err != nil {
+		if file != nil {
+			_ = file.Close()
+		}
+		return
+	}
+	r.hold(file, info)
+}
+
+// at reports that the file at path is the refused build.
+func (r *refusedBuild) at(path string) bool {
+	// Stat under the lock, so the build compared with is still held.
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.info == nil {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && os.SameFile(info, r.info)
+}
+
+// hold makes file, known by info, the refused build, letting go of the one before.
+func (r *refusedBuild) hold(file *os.File, info os.FileInfo) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.file != nil {
+		_ = r.file.Close()
+	}
+	r.file, r.info = file, info
+}
+
+func (r *refusedBuild) release() { r.hold(nil, nil) }
