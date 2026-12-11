@@ -37,7 +37,7 @@ describe('usePwCodeChatStrings', () => {
     expect(t.editGroup(7)).toBe('Made 7 edits')
     expect(t.writeGroup(3)).toBe('Wrote 3 files')
     expect(t.failedGroup('Update', 2)).toBe('Update failed 2 times')
-    expect(t.reviewing(3)).toBe('Reviewing 3 approval requests')
+    expect(t.reviewing(3)).toBe('Auto-reviewing 3 actions')
     expect(t.backgroundLaunched(2)).toBe('2 background agents launched')
   })
 

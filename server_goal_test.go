@@ -182,8 +182,8 @@ func emittedEvent(ls *liveSession, kind string) (serverapi.StreamEvent, bool) {
 	return serverapi.StreamEvent{}, false
 }
 
-// Interrupting stops the work without forgetting the condition, and as in Codex
-// only /goal resume picks it back up: an ordinary message runs its own turn and
+// Interrupting stops the work without forgetting the condition, and only
+// /goal resume picks it back up: an ordinary message runs its own turn and
 // leaves the goal paused, with no check behind it.
 func TestDaemonGoalPauseStopsTheLoopAndAMessageLeavesItPaused(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

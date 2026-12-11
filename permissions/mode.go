@@ -37,8 +37,8 @@ func (m Mode) String() string {
 // Modes lists every mode in shift+tab order, bypass after auto.
 var Modes = []Mode{ModeReadOnly, ModeAcceptEdits, ModeAuto, ModeBypass, ModePlan}
 
-// HookString is the permission_mode value in hook payloads: the upstream names
-// where modes align, "readOnly" as a pw extension (stricter than CC "default").
+// HookString is permission_mode in hook payloads: Claude Code's mode names where the modes
+// match, so hooks written for Claude Code read them, and "readOnly", a mode Claude Code lacks.
 func (m Mode) HookString() string {
 	switch m {
 	case ModeReadOnly:

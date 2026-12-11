@@ -6,7 +6,7 @@ import (
 )
 
 // TestPayloadFieldNames pins the wire-level field names hook scripts read, so a
-// rename is a deliberate parity decision rather than an accident.
+// rename, which breaks every script reading the old name, is never an accident.
 func TestPayloadFieldNames(t *testing.T) {
 	deps := Deps{Workspace: "/ws", SessionID: "s1", TranscriptPath: "/ws/t.jsonl"}
 

@@ -297,8 +297,8 @@ func collectInstructions(ctx context.Context, workspace string) (string, []strin
 	checkouts := localInstructionCheckouts(ctx, dirs[0])
 	var files []instructionFile
 	for _, dir := range dirs {
-		// Match Codex's project instruction behavior: include at most one
-		// shared instruction file per directory, with override first.
+		// AGENTS.override.md replaces its directory's AGENTS.md rather than
+		// adding to it, so each directory gives at most one shared file.
 		for _, name := range []string{"AGENTS.override.md", "AGENTS.md"} {
 			path := filepath.Join(dir, name)
 			if data, err := os.ReadFile(path); err == nil {

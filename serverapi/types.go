@@ -1622,8 +1622,8 @@ type CommandOutputRequest struct {
 
 // RecordsOutput reports whether the conversation keeps what the named command
 // printed, which also carries it into the session file. Only commands whose
-// record carries state a resume rebuilds do; what a command shows is the
-// user's, as in Codex, so display output never reaches the model.
+// record carries state a resume rebuilds do; what a command shows is for the
+// user alone, so display output never reaches the model.
 func RecordsOutput(name string) bool {
 	return slices.Contains([]string{"plan", "goal", "fork", "subtask", "approve"}, name)
 }

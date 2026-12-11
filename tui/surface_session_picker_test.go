@@ -1181,8 +1181,8 @@ func TestFSResumePickIsRefusedWithACommandQueued(t *testing.T) {
 	}
 }
 
-// A worktree's session that cannot be switched to is kept, and the window says
-// how to open it, as Codex names what it kept.
+// A worktree's session that cannot be switched to is kept, and the window names
+// what it kept and how to open it.
 func TestFSRefusedWorktreePickNamesTheKeptSession(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits"}
 	m := beginTurn(t, sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 120, 24), "refactor the parser")

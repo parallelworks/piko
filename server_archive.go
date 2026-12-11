@@ -30,7 +30,7 @@ func (s *appServer) archive(id string, origin archiveOrigin) error {
 	}
 	// A window open on the session redials its closed feed, which then opens with the archive.
 	s.closePending(id)
-	// As in Codex, an archived session is shut down, not just hidden.
+	// An archived session is shut down, not just hidden, so nothing keeps running where nobody sees it.
 	s.dropHoldingClaim(id, reasonArchive)
 	s.lists.notify(id)
 	return nil

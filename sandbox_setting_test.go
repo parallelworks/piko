@@ -397,6 +397,7 @@ func TestBashSandboxDenialHint(t *testing.T) {
 		{"Operation not permitted", failure, true, true},
 		{"Read-only file system", failure, true, true},
 		{"Could not resolve host", failure, true, true},
+		{"socket.gaierror: [Errno 8] nodename nor servname provided, or not known", failure, true, true},
 		{"FAIL: TestThing", failure, true, false},
 		{"/home/u/sandbox/app.py: KeyError", failure, true, false},
 		{"permission denied\nExit code: 3", nil, true, false},

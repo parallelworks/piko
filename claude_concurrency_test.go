@@ -119,7 +119,7 @@ func TestClaudeACallThatStopsTheTurnCutsTheCallsAlongsideIt(t *testing.T) {
 	require.False(t, cut.EndTurn)
 }
 
-// Claude Code passes on the second read's result first: it shows first, as Claude Code shows it, while the
+// Claude Code passes on the second read's result first, so it shows first, while the
 // conversation records the results in the order the calls were made, which the model reads them in.
 func TestClaudeReadsThatFinishOutOfOrderShowFirstAndJoinInOrder(t *testing.T) {
 	rig := newClientTestRig(t)

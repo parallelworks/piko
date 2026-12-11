@@ -194,8 +194,13 @@ func sandboxBuildRefusal(sb *shellSandbox) string {
 	return refused
 }
 
-// sandboxDeniedKeywords are what a refusal by the sandbox prints, as Codex reads one, and a lookup or connection the sandbox's lack of network makes fail. Not Codex's "sandbox": neither sandbox prints it refusing, while a path such as ~/sandbox/app.py in a traceback would.
-var sandboxDeniedKeywords = []string{"operation not permitted", "permission denied", "read-only file system", "seccomp", "failed to write file", "could not resolve host", "network is unreachable", "temporary failure in name resolution"}
+// sandboxDeniedKeywords in a failed sandboxed command's output add the note that the sandbox may have refused it, and how to run it outside. Not "sandbox": no sandbox prints it refusing, while a path such as ~/sandbox/app.py in a traceback would.
+var sandboxDeniedKeywords = []string{
+	// The C library's text for the error each sandbox refuses with: EPERM from Seatbelt and the socket filter, EACCES from Landlock, EROFS from bubblewrap's read-only mounts.
+	"operation not permitted", "permission denied", "read-only file system",
+	// No network: curl's and ssh's failed lookup, glibc's and macOS's resolver errors, and a connection out of bubblewrap's empty network.
+	"could not resolve host", "temporary failure in name resolution", "nodename nor servname provided", "network is unreachable",
+}
 
 // A failed command can print the same words even when the sandbox wasn't the cause.
 func likelySandboxDenied(out string) bool {

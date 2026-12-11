@@ -115,7 +115,7 @@ func TestDecideNonMutatingBash(t *testing.T) {
 		"git diff *",
 		"git log $_",
 		"find . -ex''ec rm {} +",
-		// Any option ahead of the subcommand, as Claude Code and Codex ask about: -C may point git at a repository whose config the agent wrote.
+		// Any option ahead of the subcommand: -C may point git at a repository whose config the agent wrote.
 		"git -C ../other log",
 		"git --no-pager log",
 		"git branch -D log",
@@ -136,7 +136,7 @@ func TestDecideNonMutatingBash(t *testing.T) {
 		"git ls-remote origin",
 		"git ls-remote https://example.com/repo.git",
 		"git reflog delete HEAD@{0}",
-		// Interpreters and tools Claude Code doesn't count as read-only: awk runs system(), go runs the workspace's code and go env -w changes every later go command, printenv shows secrets.
+		// Interpreters and tools that don't count as read-only: awk runs system(), go runs the workspace's code and go env -w changes every later go command, printenv shows secrets.
 		"awk 'BEGIN{system(\"./x.sh\")}'",
 		"awk '{print $1}' out.txt",
 		"go test ./...",

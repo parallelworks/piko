@@ -71,7 +71,7 @@ func messageTexts(a *Agent) []string {
 	return got
 }
 
-// Read-only calls run together, as Codex's do. Each ends as it finishes, the second first here, and
+// Read-only calls run together. Each ends as it finishes, the second first here, and
 // the results join the conversation in the calls' order.
 func TestReadOnlyCallsRunTogetherAndEndAsTheyFinish(t *testing.T) {
 	bEnded := make(chan struct{})
@@ -101,7 +101,7 @@ func TestReadOnlyCallsRunTogetherAndEndAsTheyFinish(t *testing.T) {
 	}
 }
 
-// However many read-only calls a reply makes, they all run together, as in Codex's loop.
+// However many read-only calls a reply makes, they all run together.
 func TestManyReadOnlyCallsRunTogether(t *testing.T) {
 	const n = 12
 	var started atomic.Int32

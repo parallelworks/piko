@@ -18,12 +18,12 @@ func TestReviewerDecisionsShowInTheTranscript(t *testing.T) {
 
 	next, _ := m.Update(agentDecisionMsg{Session: s.id, Decision: serverapi.ToolDecision{CallId: "c1", By: serverapi.DecisionByAutoReviewer, Status: serverapi.DecisionReviewing, Action: "git push"}})
 	m = next.(FSModel)
-	if !strings.Contains(ansi.Strip(m.activityView()), "Reviewing approval request") {
+	if !strings.Contains(ansi.Strip(m.activityView()), "Auto-reviewing an action") {
 		t.Errorf("a running review shows on the activity line: %q", ansi.Strip(m.activityView()))
 	}
 	next, _ = m.Update(agentDecisionMsg{Session: s.id, Decision: serverapi.ToolDecision{CallId: "c1", By: serverapi.DecisionByAutoReviewer, Status: serverapi.DecisionApproved, Action: "git push"}})
 	m = next.(FSModel)
-	if strings.Contains(ansi.Strip(m.activityView()), "Reviewing") {
+	if strings.Contains(ansi.Strip(m.activityView()), "Auto-reviewing") {
 		t.Error("a finished review leaves the activity line")
 	}
 	if got := ansi.Strip(itemTexts(m, m.cur())); !strings.Contains(got, "✓ Auto-reviewer approved") || !strings.Contains(got, "⎿ git push") {
@@ -193,10 +193,10 @@ func TestDelegatedTaskReviewsShowLive(t *testing.T) {
 	review := serverapi.ToolDecision{CallId: "c1", By: serverapi.DecisionByAutoReviewer, Status: serverapi.DecisionReviewing, Action: "git push"}
 	u, _ := m.Update(SubagentEventMsg{Type: "subagent_decision", ID: "task-1", Decision: &review})
 	m = u.(FSModel)
-	if !strings.Contains(ansi.Strip(m.activityView()), "Reviewing approval request") {
+	if !strings.Contains(ansi.Strip(m.activityView()), "Auto-reviewing an action") {
 		t.Errorf("the viewed task's activity line shows its review: %q", ansi.Strip(m.activityView()))
 	}
-	if got := blockText(); strings.Count(got, "Reviewing approval request") != 2 {
+	if got := blockText(); strings.Count(got, "Auto-reviewing an action") != 2 {
 		t.Errorf("the task's block in the main transcript names the review, collapsed and open:\n%s", got)
 	}
 
@@ -204,10 +204,10 @@ func TestDelegatedTaskReviewsShowLive(t *testing.T) {
 	verdict.Status = serverapi.DecisionApproved
 	u, _ = m.Update(SubagentEventMsg{Type: "subagent_decision", ID: "task-1", Decision: &verdict})
 	m = u.(FSModel)
-	if strings.Contains(ansi.Strip(m.activityView()), "Reviewing") {
+	if strings.Contains(ansi.Strip(m.activityView()), "Auto-reviewing") {
 		t.Error("a verdict ends the task's review")
 	}
-	if got := blockText(); strings.Contains(got, "Reviewing") || !strings.Contains(got, "Bash") {
+	if got := blockText(); strings.Contains(got, "Auto-reviewing") || !strings.Contains(got, "Bash") {
 		t.Errorf("an approved call runs under its own name, not the finished review:\n%s", got)
 	}
 	if got := ansi.Strip(itemTexts(m, m.cur())); !strings.Contains(got, "✓ Auto-reviewer approved") {

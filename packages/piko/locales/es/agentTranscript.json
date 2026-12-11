@@ -70,7 +70,7 @@
     "todoCompleted": "Hecho",
     "argsRewritten": "(argumentos reescritos por un hook)",
     "interruptedReason": "interrumpido",
-    "reviewing": "{count, plural, =1 {Revisando la solicitud de aprobación} other {Revisando # solicitudes de aprobación}}",
+    "reviewing": "{count, plural, =1 {Revisando automáticamente una acción} other {Revisando automáticamente # acciones}}",
     "backgroundLaunched": "{count, plural, one {Se inició # agente en segundo plano} other {Se iniciaron # agentes en segundo plano}}"
   },
   "tools": {

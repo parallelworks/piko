@@ -44,7 +44,7 @@ type hookOutput struct {
 	StopReason         string              `json:"stopReason,omitempty"`
 	Decision           string              `json:"decision,omitempty"` // "block" ("approve" legacy-accepted)
 	Reason             string              `json:"reason,omitempty"`
-	SuppressOutput     bool                `json:"suppressOutput,omitempty"` // accepted for CC schema parity; unused
+	SuppressOutput     bool                `json:"suppressOutput,omitempty"` // accepted in a reply; unused
 	SystemMessage      string              `json:"systemMessage,omitempty"`
 	UpdatedInput       json.RawMessage     `json:"updatedInput,omitempty"`
 	AdditionalContext  string              `json:"additionalContext,omitempty"`

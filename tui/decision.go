@@ -97,10 +97,10 @@ func appendDecision(items []transcriptItem, call *toolItem, d serverapi.ToolDeci
 	return append(items, line)
 }
 
-// reviewingWord is the activity line while reviews run, as Codex's footer reads.
+// reviewingWord is the activity line while the auto-reviewer has n actions to answer.
 func reviewingWord(n int) string {
 	if n == 1 {
-		return "Reviewing approval request"
+		return "Auto-reviewing an action"
 	}
-	return "Reviewing " + strconv.Itoa(n) + " approval requests"
+	return "Auto-reviewing " + strconv.Itoa(n) + " actions"
 }

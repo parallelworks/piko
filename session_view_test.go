@@ -410,7 +410,7 @@ func TestListingCarriesTokensAndLastError(t *testing.T) {
 	}
 }
 
-// Archiving shuts a session down as Codex does: nothing runs in it, and its
+// Archiving shuts a session down: nothing runs in it, and its
 // schedules wait in the transcript until opening it restores it.
 func TestArchiveShutsTheSessionDownUntilItIsOpened(t *testing.T) {
 	s, srv := newTestServer(t)

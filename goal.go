@@ -319,7 +319,8 @@ func (a *Agent) PauseGoal() bool {
 }
 
 // ResumeGoal restarts a paused loop and reports whether one was paused. Only
-// /goal resume calls it: as in Codex, an ordinary message leaves a paused goal paused.
+// /goal resume calls it, so a person can message a session whose goal they
+// paused without setting the loop going again.
 func (a *Agent) ResumeGoal() bool {
 	a.goalMu.Lock()
 	resumed := a.goal != nil && a.goal.state == goalPaused

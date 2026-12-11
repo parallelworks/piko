@@ -1014,8 +1014,9 @@ type goalFollower struct {
 }
 
 // observe counts a check in flight as standing, since an achieved verdict clears
-// Active before its outcome event. Once interrupted the run follows nothing: like
-// Codex, ctrl+c pauses only the goal standing at that moment.
+// Active before its outcome event. Once interrupted the run follows nothing:
+// ctrl+c pauses only the goal standing at that moment, and one set after it
+// must not keep the run going.
 func (f *goalFollower) observe(ctx context.Context, status serverapi.GoalStatus) {
 	f.following.Store(ctx.Err() == nil && (status.Active || status.Checking))
 }

@@ -47,7 +47,7 @@ func (t *mcpTool) Name() string {
 	return permissions.MCPToolPrefix + t.server + "__" + t.toolName
 }
 
-// ConcurrencySafe lets a tool its server marks read-only run alongside other read-only calls, as Codex does.
+// ConcurrencySafe lets a tool its server marks read-only run alongside other read-only calls.
 func (t *mcpTool) ConcurrencySafe() bool { return t.readOnly }
 
 func (t *mcpTool) Description() string { return t.desc }

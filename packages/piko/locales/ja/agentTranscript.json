@@ -70,7 +70,7 @@
     "todoCompleted": "完了",
     "argsRewritten": "（フックが引数を書き換え）",
     "interruptedReason": "中断",
-    "reviewing": "{count, plural, =1 {承認リクエストを確認中} other {承認リクエスト # 件を確認中}}",
+    "reviewing": "{count, plural, =1 {操作を自動レビュー中} other {# 件の操作を自動レビュー中}}",
     "backgroundLaunched": "バックグラウンドエージェントを{count, plural, other {# 個}}起動"
   },
   "tools": {

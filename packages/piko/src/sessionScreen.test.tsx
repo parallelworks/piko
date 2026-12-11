@@ -751,7 +751,7 @@ describe('usePwCodeSessionScreen', () => {
     )
     expect(screen.current.activity).toMatchObject({
       kind: 'working',
-      word: 'Reviewing approval request',
+      word: 'Auto-reviewing an action',
     })
     expect(screen.current.statusText).toBe(en.status.running)
 
