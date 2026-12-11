@@ -732,6 +732,13 @@ func serveUpdatableDaemon(t *testing.T, ctx context.Context) (*appServer, string
 	t.Setenv(handoffTestDaemonEnv, "1")
 	exe := filepath.Join(t.TempDir(), "pw")
 	copyTestBinary(t, exe)
+	// Held open as a daemon holds the executable it runs from: freed, its inode
+	// number can go to a later update (ext4 reuses them), which then reads as this build.
+	running, err := os.Open(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = running.Close() })
 
 	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "old")
 	s.execPath = exe
