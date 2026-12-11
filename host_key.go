@@ -5,7 +5,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/parallelworks/core/cmd/cli/internal/env"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 )
 
 // The state dir can be a cluster home shared across nodes, so the files only

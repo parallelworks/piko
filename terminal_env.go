@@ -4,7 +4,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/parallelworks/core/cmd/cli/internal/env"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 )
 
 // terminalEnvNames identify the terminal a session is driven from; the daemon's

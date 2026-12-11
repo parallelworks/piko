@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/parallelworks/core/cmd/cli/internal/env"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 )
 
 type permissionHost struct {

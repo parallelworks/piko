@@ -20,8 +20,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/jsonkeep"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/internal/jsonkeep"
 	"github.com/parallelworks/core/internal/fsutil"
 	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"

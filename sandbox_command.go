@@ -10,10 +10,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/exitstatus"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/registrybroker"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
-	"github.com/parallelworks/core/cmd/cli/internal/exitstatus"
 	"github.com/spf13/cobra"
 )
 

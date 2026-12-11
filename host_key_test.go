@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/internal/env"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 )
 
 // setMachine gives the test's machine a key and a hostname. The key holds

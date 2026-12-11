@@ -13,8 +13,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/parallelworks/core/cmd/cli/internal/env"
-	"github.com/parallelworks/core/cmd/cli/internal/owngit"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
 	"github.com/parallelworks/core/internal/paths"
 )
 

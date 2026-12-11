@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/internal/owngit"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
 	"github.com/parallelworks/core/internal/paths"
 )
 

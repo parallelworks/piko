@@ -21,7 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/internal/clipimage"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/clipimage"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/backend"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"

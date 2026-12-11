@@ -13,10 +13,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/internal/env"
-	"github.com/parallelworks/core/cmd/cli/internal/owngit"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/paths"
 )

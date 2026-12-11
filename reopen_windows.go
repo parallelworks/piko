@@ -6,7 +6,7 @@ import (
 	"os"
 	"os/exec"
 
-	"github.com/parallelworks/core/cmd/cli/internal/exitstatus"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/exitstatus"
 )
 
 // reopenProcess runs exe in this console until it exits, as Windows can't replace a running process, and exits as it did.

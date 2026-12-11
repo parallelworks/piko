@@ -4,7 +4,7 @@ import (
 	"context"
 	"os/exec"
 
-	"github.com/parallelworks/core/internal/conpty"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/conpty"
 	"golang.org/x/sys/windows"
 )
 

@@ -9,10 +9,10 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/exitstatus"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/podinit"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/podsources"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/internal/exitstatus"
 	"github.com/parallelworks/core/internal/pikolink"
 	"github.com/spf13/cobra"
 )

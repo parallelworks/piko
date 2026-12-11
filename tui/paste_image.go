@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/clipimage"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/internal/clipimage"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/atotto/clipboard"
