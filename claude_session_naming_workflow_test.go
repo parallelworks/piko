@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/parallelworks/core/internal/testwait"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
-	"github.com/parallelworks/core/internal/testwait"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/term"
 )

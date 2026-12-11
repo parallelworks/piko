@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/internal/conpty"
-	"github.com/parallelworks/core/internal/testwait"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/windows"
 	"golang.org/x/term"

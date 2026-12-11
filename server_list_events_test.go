@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/httpheaders"
-	"github.com/parallelworks/core/internal/testwait"
 )
 
 func dialListFeed(t *testing.T, url string, header http.Header) *websocket.Conn {

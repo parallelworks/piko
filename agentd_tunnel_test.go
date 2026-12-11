@@ -16,6 +16,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/hashicorp/yamux"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/auth"
@@ -23,7 +24,6 @@ import (
 	"github.com/parallelworks/core/internal/client"
 	"github.com/parallelworks/core/internal/httpheaders"
 	sshwslib "github.com/parallelworks/core/internal/sshws"
-	"github.com/parallelworks/core/internal/testwait"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/zalando/go-keyring"
 )

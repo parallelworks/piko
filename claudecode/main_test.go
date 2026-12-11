@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/parallelworks/core/internal/testrace"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testrace"
 )
 
 func TestMain(m *testing.M) {

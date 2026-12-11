@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/testwait"
 	"github.com/stretchr/testify/require"
 )
 
