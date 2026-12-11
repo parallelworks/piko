@@ -1,4 +1,4 @@
-# @parallelworks/code
+# @parallelworks/piko
 
 Shared client logic for piko sessions on Parallel Works ACTIVATE: the calls
 and data hooks a session's screens read through, what a session's daemon sends,
@@ -12,7 +12,7 @@ renders the messages this package turns the session into, worded in the
 reader's language, with its own components.
 
 ```bash
-pnpm add @parallelworks/code @parallelworks/ui @parallelworks/problem react openapi-fetch swr use-intl
+pnpm add @parallelworks/piko @parallelworks/ui @parallelworks/problem react openapi-fetch swr use-intl
 ```
 
 `@parallelworks/ui` (0.152.0 or newer), `@parallelworks/problem`, `react`,
@@ -439,7 +439,7 @@ The messages are use-intl catalogs, keyed by namespace (`agents`,
 host's own, wherever its `IntlProvider` takes messages:
 
 ```tsx
-import { loadPwCodeMessages, pwCodeLocales } from '@parallelworks/code'
+import { loadPwCodeMessages, pwCodeLocales } from '@parallelworks/piko'
 import { IntlProvider } from 'use-intl'
 
 // One of pwCodeLocales; any other locale rejects.
@@ -454,7 +454,7 @@ root.render(
 
 Each language is its own import, so a bundler that splits code loads only the
 one shown. The JSON files themselves ship too, as
-`@parallelworks/code/locales/<lang>/<namespace>.json`.
+`@parallelworks/piko/locales/<lang>/<namespace>.json`.
 
 The functions that word a session take a translator over the `agents`
 namespace. `usePwCodeTranslations('agents')` gives one typed from these
@@ -463,7 +463,7 @@ catalogs, whatever the host declares to use-intl; outside React, use-intl's
 
 ```ts
 import { createTranslator } from 'use-intl'
-import { loadPwCodeMessages, sessionStatusText } from '@parallelworks/code'
+import { loadPwCodeMessages, sessionStatusText } from '@parallelworks/piko'
 
 const t = createTranslator({
   locale: 'es',
@@ -479,7 +479,7 @@ so its `useTranslations('agents')` checks keys too.
 ## The API
 
 ```ts
-import { createPwCodeApi } from '@parallelworks/code'
+import { createPwCodeApi } from '@parallelworks/piko'
 import createClient from 'openapi-fetch'
 import type { paths } from './api' // the host's own types of the platform's API
 
@@ -536,7 +536,7 @@ them alone, so those pages load none of the rest of the API. Handed to
 them:
 
 ```ts
-import { createPwCodeApi, createPwCodeSessions } from '@parallelworks/code'
+import { createPwCodeApi, createPwCodeSessions } from '@parallelworks/piko'
 
 // Read on every page. It takes `openSocket` and `hidden` as the API does.
 export const pwCodeSessions = createPwCodeSessions(client, { openSocket })
@@ -576,7 +576,7 @@ import {
   usePwCodeConversation,
   usePwCodeSessionScreen,
   useStaleFor,
-} from '@parallelworks/code'
+} from '@parallelworks/piko'
 import { pwCode } from './pwCode'
 
 function useOpenSession(machine: string, sessionId: string, host: Host) {
@@ -684,7 +684,7 @@ host with its own components renders `ChatMessage` and its parts itself.
 
 The package runs on the Hermes that React Native 0.88 ships, once four
 FormatJS polyfills have loaded. Load them before anything imports
-`@parallelworks/ui` or `@parallelworks/code`, in this order: each needs the
+`@parallelworks/ui` or `@parallelworks/piko`, in this order: each needs the
 ones above it, and `@parallelworks/ui` builds formatters when it loads. The
 last three carry the data of the five languages the messages come in. In an
 Expo Router app, that is an entry file, named as `main` in the app's

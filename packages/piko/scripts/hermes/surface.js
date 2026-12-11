@@ -42,24 +42,24 @@ async function load(owner, importer) {
 
 const catalogs = {
   en: {
-    agents: require('@parallelworks/code/locales/en/agents.json'),
-    agentTranscript: require('@parallelworks/code/locales/en/agentTranscript.json'),
+    agents: require('@parallelworks/piko/locales/en/agents.json'),
+    agentTranscript: require('@parallelworks/piko/locales/en/agentTranscript.json'),
   },
   es: {
-    agents: require('@parallelworks/code/locales/es/agents.json'),
-    agentTranscript: require('@parallelworks/code/locales/es/agentTranscript.json'),
+    agents: require('@parallelworks/piko/locales/es/agents.json'),
+    agentTranscript: require('@parallelworks/piko/locales/es/agentTranscript.json'),
   },
   ja: {
-    agents: require('@parallelworks/code/locales/ja/agents.json'),
-    agentTranscript: require('@parallelworks/code/locales/ja/agentTranscript.json'),
+    agents: require('@parallelworks/piko/locales/ja/agents.json'),
+    agentTranscript: require('@parallelworks/piko/locales/ja/agentTranscript.json'),
   },
   ko: {
-    agents: require('@parallelworks/code/locales/ko/agents.json'),
-    agentTranscript: require('@parallelworks/code/locales/ko/agentTranscript.json'),
+    agents: require('@parallelworks/piko/locales/ko/agents.json'),
+    agentTranscript: require('@parallelworks/piko/locales/ko/agentTranscript.json'),
   },
   zh: {
-    agents: require('@parallelworks/code/locales/zh/agents.json'),
-    agentTranscript: require('@parallelworks/code/locales/zh/agentTranscript.json'),
+    agents: require('@parallelworks/piko/locales/zh/agents.json'),
+    agentTranscript: require('@parallelworks/piko/locales/zh/agentTranscript.json'),
   },
 }
 
@@ -210,7 +210,7 @@ function callFormatters(ui) {
 }
 
 function callPackage(code, useIntl, urls) {
-  const owner = '@parallelworks/code'
+  const owner = '@parallelworks/piko'
   const sources = [
     `https://github.com/user-attachments/assets/${ASSET}`,
     `HTTPS://GitHub.com/user-attachments/assets/${ASSET}`,
@@ -534,7 +534,7 @@ function callPackage(code, useIntl, urls) {
 }
 
 async function callStopTurn(code) {
-  const owner = '@parallelworks/code'
+  const owner = '@parallelworks/piko'
   const steps = []
   try {
     for (const available of [true, false]) {
@@ -567,7 +567,7 @@ async function callStopTurn(code) {
 // A real openapi-fetch client over the Request, Response, Headers and FormData
 // a React Native host installs, with a fetch that answers here.
 async function callApiClient(code) {
-  const owner = '@parallelworks/code'
+  const owner = '@parallelworks/piko'
   const base = 'https://pw.test'
   const replies = [
     {
@@ -784,7 +784,7 @@ async function renderHook(code, useIntl, locale, messages, name) {
   const [hook, read] = HOOKS[name]
   const errors = []
   let result
-  const owner = '@parallelworks/code'
+  const owner = '@parallelworks/piko'
   let renderer
   try {
     renderer = TestRenderer.create(
@@ -836,7 +836,7 @@ async function callSignInOutput(code, useIntl, messages) {
   await import('react-native/Libraries/Core/setUpXHR')
   const React = await import('react')
   const TestRenderer = await import('react-test-renderer')
-  const owner = '@parallelworks/code'
+  const owner = '@parallelworks/piko'
   const call = 'useClaudeSignIn output, UTF-8 split across frames'
   const bytes = new TextEncoder().encode(
     'Öffnen für: https://claude.ai/oauth/authorize?code=true 認証してください 🎉 ✓ fin\r\n'
@@ -924,8 +924,8 @@ async function main() {
     () => import('@parallelworks/ui/ai/headless')
   )
   const code = await load(
-    '@parallelworks/code',
-    () => import('@parallelworks/code')
+    '@parallelworks/piko',
+    () => import('@parallelworks/piko')
   )
   if (globalThis.__pwCodeImportOnly || !luxon || !useIntl || !ui || !code) {
     return

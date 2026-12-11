@@ -1,5 +1,5 @@
 // What a host on Hermes loads before anything imports @parallelworks/ui or
-// @parallelworks/code, in this order: each polyfill needs the ones above it,
+// @parallelworks/piko, in this order: each polyfill needs the ones above it,
 // and @parallelworks/ui builds formatters when it loads. NumberFormat is forced
 // because Hermes' own ignores compact notation and unit display.
 import '@formatjs/intl-locale/polyfill.js'

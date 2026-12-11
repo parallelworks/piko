@@ -134,7 +134,7 @@ try {
         private: true,
         type: 'module',
         dependencies: {
-          '@parallelworks/code': `file:./${tarball}`,
+          '@parallelworks/piko': `file:./${tarball}`,
           // Peers, at the versions the package is developed against.
           '@parallelworks/problem':
             pkg.devDependencies['@parallelworks/problem'],
@@ -165,7 +165,7 @@ try {
   )
 
   console.log('• asserting the build imports nothing that needs a DOM')
-  const dist = path.join(fixture, 'node_modules/@parallelworks/code/dist')
+  const dist = path.join(fixture, 'node_modules/@parallelworks/piko/dist')
   for (const file of sources(dist)) {
     const source = readFileSync(file, 'utf8')
     const specifiers = [
@@ -210,8 +210,8 @@ try {
   writeFileSync(
     path.join(fixture, 'smoke.mjs'),
     [
-      "import * as code from '@parallelworks/code'",
-      "import agents from '@parallelworks/code/locales/es/agents.json' with { type: 'json' }",
+      "import * as code from '@parallelworks/piko'",
+      "import agents from '@parallelworks/piko/locales/es/agents.json' with { type: 'json' }",
       "import { createTranslator } from 'use-intl'",
       'const need = key => {',
       '  if (!(key in code)) throw new Error(`missing export ${key}`)',
@@ -265,8 +265,8 @@ try {
   writeFileSync(
     path.join(fixture, 'consumer.ts'),
     [
-      "import { applyStreamEvent, createPwCodeApi, initialTranscript, loadPwCodeMessages, pendingMessages, sessionLabel, usePwCodeTranscript, usePwCodeTranslations } from '@parallelworks/code'",
-      "import type { PwCodeApi, PwCodeComponents, PwCodeMessages, PwCodePaths, PwCodeSessionDetail, PwCodeStreamEvent, PwCodeTranslator, StreamEffect, TranscriptState } from '@parallelworks/code'",
+      "import { applyStreamEvent, createPwCodeApi, initialTranscript, loadPwCodeMessages, pendingMessages, sessionLabel, usePwCodeTranscript, usePwCodeTranslations } from '@parallelworks/piko'",
+      "import type { PwCodeApi, PwCodeComponents, PwCodeMessages, PwCodePaths, PwCodeSessionDetail, PwCodeStreamEvent, PwCodeTranslator, StreamEffect, TranscriptState } from '@parallelworks/piko'",
       "import createClient from 'openapi-fetch'",
       "import { createTranslator } from 'use-intl'",
       'export const messages: Promise<PwCodeMessages> = loadPwCodeMessages("en")',

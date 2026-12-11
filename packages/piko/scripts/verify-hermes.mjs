@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Checks @parallelworks/code on the Hermes React Native 0.88 ships, loaded
+// Checks @parallelworks/piko on the Hermes React Native 0.88 ships, loaded
 // as a host on Hermes loads it:
 //
 //   node scripts/verify-hermes.mjs [--mobile <git url>] [--ui <version>] [--keep] [<version> | <tarball.tgz>]
@@ -108,7 +108,7 @@ function packageSpec(work, wanted) {
   }
   return wanted.endsWith('.tgz')
     ? path.resolve(wanted)
-    : `@parallelworks/code@${wanted}`
+    : `@parallelworks/piko@${wanted}`
 }
 
 function lines(label, ok, detail = []) {
@@ -131,7 +131,7 @@ try {
   console.log(`• installing ${spec}`)
   run('pnpm', ['add', spec], app)
   const code = json(
-    path.join(app, 'node_modules/@parallelworks/code/package.json')
+    path.join(app, 'node_modules/@parallelworks/piko/package.json')
   )
   const ui = options.ui ?? webUiVersion()
   const react = json(path.join(app, 'node_modules/react/package.json')).version
@@ -162,7 +162,7 @@ try {
     path.join(app, 'node_modules/@parallelworks/ui/package.json')
   ).version
   console.log(
-    `  @parallelworks/code ${code.version}, @parallelworks/ui ${uiInstalled}, React Native ${reactNative}, Expo ${expo.version}`
+    `  @parallelworks/piko ${code.version}, @parallelworks/ui ${uiInstalled}, React Native ${reactNative}, Expo ${expo.version}`
   )
 
   console.log('• bundling the surface for iOS with Metro, as a release build')

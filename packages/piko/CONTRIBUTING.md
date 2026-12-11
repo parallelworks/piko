@@ -1,4 +1,4 @@
-# Contributing to @parallelworks/code
+# Contributing to @parallelworks/piko
 
 This file is deliberately not `README.md`: npm force-includes `README*` in every
 tarball regardless of the `files` allowlist, so anything written there reaches
@@ -87,15 +87,15 @@ The monorepo consumes the package directly from `src/`.
 
 `src/api.d.ts`, the types of the routes the package calls, is generated from
 `sdk/openapi.json`, pruned to the routes in `scripts/generate-api.ts`. After
-the spec changes run `pnpm -F @parallelworks/code generate-api`
+the spec changes run `pnpm -F @parallelworks/piko generate-api`
 (`./sdk/generate.sh` runs it too); `src/api.test.ts` fails until then. A route
 the package starts calling goes in that list first.
 
 ```bash
-pnpm -F @parallelworks/code test
-pnpm -F @parallelworks/code check-types
-pnpm -F @parallelworks/code validate-locales
-pnpm -F @parallelworks/code build
+pnpm -F @parallelworks/piko test
+pnpm -F @parallelworks/piko check-types
+pnpm -F @parallelworks/piko validate-locales
+pnpm -F @parallelworks/piko build
 ```
 
 The published artifact is built with Vite (`pnpm build`) and validated with
