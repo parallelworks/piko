@@ -201,7 +201,8 @@
     "loading": "モデルを読み込み中…",
     "failed": "モデルを読み込めませんでした",
     "none": "利用できるモデルがありません",
-    "sharedBy": "{owner} さんが共有"
+    "sharedBy": "{owner} さんが共有",
+    "addedByName": "名前で追加"
   },
   "allocationPicker": {
     "choose": "割り当て",

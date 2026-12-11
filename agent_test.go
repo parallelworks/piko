@@ -4008,6 +4008,23 @@ func TestHandleSubtaskRefusedFromChildWindow(t *testing.T) {
 	}
 }
 
+func TestManualModelRejected(t *testing.T) {
+	rejected := `{"error":{"message":"AI connection \"lab\" rejected \"Private-Model\"","type":"error","code":"ai_manual_model_rejected"}}`
+	for name, tc := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"bare envelope":     {&parallelworks.APIError{StatusCode: 404, Body: []byte(rejected)}, true},
+		"streamed envelope": {&parallelworks.APIError{StatusCode: 400, Body: []byte("event: error\ndata: " + rejected + "\n")}, true},
+		"another 400":       {&parallelworks.APIError{StatusCode: 400, Body: []byte(`{"error":{"message":"tools are not supported","code":"bad_request"}}`)}, false},
+		"not an API error":  {errors.New("boom"), false},
+	} {
+		if got := manualModelRejected(tc.err); got != tc.want {
+			t.Errorf("%s: manualModelRejected = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
 func TestApiErrorMessage(t *testing.T) {
 	tests := []struct {
 		name string

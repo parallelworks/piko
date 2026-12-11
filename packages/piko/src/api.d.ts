@@ -2900,6 +2900,8 @@ export interface components {
             id: string;
             /** Format: double */
             input_rate?: number;
+            /** @description The connection's owner added this model by name, so the platform could not check it against the provider's own list */
+            manual?: boolean;
             name?: string;
             object: string;
             /** Format: double */

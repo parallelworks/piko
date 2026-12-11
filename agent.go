@@ -1460,22 +1460,38 @@ func ApiErrorMessage(err error) string {
 		}
 		return *d
 	}
-	body := problem.Body
+	envelope, _ := readAIErrorEnvelope(problem.Body)
+	return envelope.Error.Message
+}
+
+type aiErrorEnvelope struct {
+	Error struct {
+		Message string `json:"message"`
+		Code    string `json:"code"`
+	} `json:"error"`
+}
+
+// readAIErrorEnvelope parses the AI endpoints' {"error":{...}} body, bare or in an SSE frame.
+func readAIErrorEnvelope(body []byte) (aiErrorEnvelope, bool) {
+	var envelope aiErrorEnvelope
 	if len(body) == 0 {
-		return ""
+		return envelope, false
 	}
 	if payload, ok := sseEventPayload(body); ok {
 		body = payload
 	}
-	var envelope struct {
-		Error struct {
-			Message string `json:"message"`
-		} `json:"error"`
+	return envelope, json.Unmarshal(body, &envelope) == nil
+}
+
+// manualModelRejected reports the provider refusing a model its connection's owner
+// added by name: no smaller request shape fixes a wrong name, so nothing is retried.
+func manualModelRejected(err error) bool {
+	problem, ok := parallelworks.AsProblem(err)
+	if !ok {
+		return false
 	}
-	if json.Unmarshal(body, &envelope) != nil {
-		return ""
-	}
-	return envelope.Error.Message
+	envelope, ok := readAIErrorEnvelope(problem.Body)
+	return ok && envelope.Error.Code == string(apierror.AIManualModelRejected.Code)
 }
 
 // sseEventPayload joins the data lines of an SSE-framed body: a streaming
@@ -2833,9 +2849,10 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 			// though: let the downgrade retries drop the effort first and only
 			// call it an image rejection once those fail too.
 			// Preserve a real context overflow or too-large request instead of misreporting an image capability error.
-			imageRejected := ctx.Err() == nil && sentImages && (!visionKnown || !visionSupported) && !isContextLengthError(result.Err) && !tooLarge && imageTurnRejected(result.Err)
+			manualRejected := manualModelRejected(result.Err)
+			imageRejected := ctx.Err() == nil && sentImages && (!visionKnown || !visionSupported) && !isContextLengthError(result.Err) && !tooLarge && !manualRejected && imageTurnRejected(result.Err)
 			// A provider or proxy may reject a request as too large with a 400, and dropping tools would only send more images.
-			if ctx.Err() == nil && isBadRequestError(result.Err) && !tooLarge && (!imageRejected || effort != "") {
+			if ctx.Err() == nil && isBadRequestError(result.Err) && !tooLarge && !manualRejected && (!imageRejected || effort != "") {
 				result = a.retryDowngrades(ctx, result, outgoing, toolDefs, replyEmit, &retryState)
 				// The retry's calls start as it streams too, so one that broke after they did is kept as the first attempt is.
 				keepStartedCalls()
@@ -2912,7 +2929,8 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 				}
 				if msg := ApiErrorMessage(result.Err); msg != "" {
 					// The connection, not the request, is broken; /model is the way out.
-					if ctx.Err() == nil && isConnectionProblem(result.Err) {
+					// A name refused by the provider already says how to fix it, which isn't the connection.
+					if ctx.Err() == nil && isConnectionProblem(result.Err) && !manualModelRejected(result.Err) {
 						return "", &providerMessageError{msg: msg + ". Fix the connection, or pick another model with `/model`", err: result.Err}
 					}
 					return "", &providerMessageError{msg: msg, err: result.Err}

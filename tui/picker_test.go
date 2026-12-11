@@ -115,6 +115,11 @@ func TestModelRenderItemShowsToolCallingCapability(t *testing.T) {
 		t.Fatal("a vision model must not be tagged text only")
 	}
 	assertContains(renderModelItem(none, false, true, false), "no tools")
+	typedIn := parallelworks.ModelEntry{ID: "me:test/Private-Model", ToolCallingMode: "native", Manual: new(true)}
+	assertContains(renderModelItem(typedIn, false, false, false), "added by name")
+	if strings.Contains(renderModelItem(vision, false, false, false), "added by name") {
+		t.Fatal("a listed model must not be tagged added by name")
+	}
 }
 
 // TestPickerFlatList checks a flat (headerless) list: one row per item, cursor

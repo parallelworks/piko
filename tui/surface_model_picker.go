@@ -368,6 +368,10 @@ func renderModelItem(model parallelworks.ModelEntry, selected, noTools, unavaila
 	if model.SupportsVision != nil && !*model.SupportsVision {
 		capability += dimStyle.Render("  text only")
 	}
+	// Nothing checked that the provider serves a name its owner typed in.
+	if model.Manual != nil && *model.Manual {
+		capability += dimStyle.Render("  added by name")
+	}
 	return listRow(name, selected) + id + capability
 }
 

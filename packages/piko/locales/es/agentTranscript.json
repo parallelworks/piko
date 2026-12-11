@@ -201,7 +201,8 @@
     "loading": "Cargando modelos…",
     "failed": "No se pudieron cargar los modelos",
     "none": "No hay modelos disponibles",
-    "sharedBy": "Compartido por {owner}"
+    "sharedBy": "Compartido por {owner}",
+    "addedByName": "Agregado por nombre"
   },
   "allocationPicker": {
     "choose": "Asignación",

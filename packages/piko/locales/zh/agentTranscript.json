@@ -201,7 +201,8 @@
     "loading": "正在加载模型…",
     "failed": "无法加载模型",
     "none": "没有可用的模型",
-    "sharedBy": "由 {owner} 共享"
+    "sharedBy": "由 {owner} 共享",
+    "addedByName": "按名称添加"
   },
   "allocationPicker": {
     "choose": "配额",

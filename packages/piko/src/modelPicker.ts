@@ -6,7 +6,7 @@ import { isClaudeModel, modelLabel, useModelCatalog } from './models'
 
 type PlatformModel = Pick<
   Schemas['ModelEntry'],
-  'id' | 'name' | 'provider' | 'provider_name' | 'provider_owner'
+  'id' | 'name' | 'provider' | 'provider_name' | 'provider_owner' | 'manual'
 >
 type ProviderIssue = Pick<
   Schemas['ProviderIssue'],
@@ -27,6 +27,8 @@ export interface PwCodePlatformModelList {
 export interface PwCodeModelChoice {
   value: string
   label: string
+  /** Under the label, so a long name's truncation can't hide it. */
+  description?: string | undefined
   disabled?: boolean
 }
 
@@ -78,7 +80,8 @@ function groupDescription(
 
 /** The platform's models grouped by provider, the id's prefix. A connection
  *  that cannot serve its models leaves them listed, disabled, and its group
- *  says why; models another user shares name them. */
+ *  says why; models another user shares name them, and a model its owner
+ *  added by name says so, since nothing checked that the provider serves it. */
 export function modelGroups(
   models: readonly PlatformModel[],
   issues: readonly ProviderIssue[],
@@ -103,6 +106,7 @@ export function modelGroups(
       {
         value: model.id,
         label: modelLabel(model.id, model.name),
+        ...(model.manual && { description: t('modelPicker.addedByName') }),
         disabled: !!issue,
       },
     ]

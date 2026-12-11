@@ -126,6 +126,32 @@ describe('modelGroups', () => {
       items: [{ disabled: true }],
     })
   })
+
+  it('says which models their owner added by name', () => {
+    const [local] = modelGroups(
+      [
+        mine,
+        {
+          ...mine,
+          id: 'carol:local/Private-Model',
+          name: 'Local (Private-Model)',
+          manual: true,
+        },
+      ],
+      [],
+      'carol',
+      words
+    )
+    expect(local?.items).toEqual([
+      { value: 'carol:local/qwen', label: 'Qwen', disabled: false },
+      {
+        value: 'carol:local/Private-Model',
+        label: 'Local (Private-Model)',
+        description: 'Added by name',
+        disabled: false,
+      },
+    ])
+  })
 })
 
 describe('platformModelStatus', () => {

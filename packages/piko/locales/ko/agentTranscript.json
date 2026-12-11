@@ -201,7 +201,8 @@
     "loading": "모델을 불러오는 중…",
     "failed": "모델을 불러오지 못했습니다",
     "none": "사용 가능한 모델이 없습니다",
-    "sharedBy": "{owner} 님이 공유함"
+    "sharedBy": "{owner} 님이 공유함",
+    "addedByName": "이름으로 추가됨"
   },
   "allocationPicker": {
     "choose": "할당",

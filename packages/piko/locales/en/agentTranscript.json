@@ -201,7 +201,8 @@
     "loading": "Loading models…",
     "failed": "Failed to load models",
     "none": "No models available",
-    "sharedBy": "Shared by {owner}"
+    "sharedBy": "Shared by {owner}",
+    "addedByName": "Added by name"
   },
   "allocationPicker": {
     "choose": "Allocation",
