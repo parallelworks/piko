@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/httpheaders"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -27,7 +26,7 @@ func wireGet(tb testing.TB, url string, remote, acceptGzip bool) (encoding strin
 		tb.Fatal(err)
 	}
 	if remote {
-		req.Header.Set(httpheaders.UserHeader, "owner")
+		req.Header.Set(serverapi.UserHeader, "owner")
 	}
 	if acceptGzip {
 		req.Header.Set("Accept-Encoding", "gzip")
@@ -137,7 +136,7 @@ func TestARelayedReplyIsNotCompressedTwice(t *testing.T) {
 		_, _ = w.Write(sent.Bytes())
 	}))
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/sessions/x", nil)
-	req.Header.Set(httpheaders.UserHeader, "owner")
+	req.Header.Set(serverapi.UserHeader, "owner")
 	req.Header.Set("Accept-Encoding", "gzip")
 	rec := httptest.NewRecorder()
 	relay.ServeHTTP(rec, req)

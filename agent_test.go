@@ -25,9 +25,9 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
-	"github.com/parallelworks/core/internal/apierror"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -4049,7 +4049,7 @@ func TestApiErrorMessage(t *testing.T) {
 			name: "parsed platform error with catch-all message",
 			err: &parallelworks.ErrorResponse{
 				APIError: &parallelworks.APIError{StatusCode: 500, Body: []byte(`{"error":true,"message":"Unknown error","errors":[]}`)},
-				Detail:   parallelworks.Error{Error: true, Message: apierror.UnknownErrorMessage},
+				Detail:   parallelworks.Error{Error: true, Message: problems.UnknownErrorMessage},
 			},
 			want: "",
 		},

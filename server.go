@@ -25,11 +25,11 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/auth"
-	"github.com/parallelworks/core/internal/logger"
 	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/core/internal/pikolink"
 	"github.com/parallelworks/foundation/problem"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/rs/zerolog"
 )
 
 // eventBufferCap bounds per-session replay history; watchers that fall further
@@ -2421,7 +2421,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 	case shellsChangedMsg:
 		ls.emitShellsState()
 	case settingsUnsavedMsg:
-		log := logger.Ctx(ls.server.ctx)
+		log := zerolog.Ctx(ls.server.ctx)
 		log.Warn().Err(m.err).Msg("Could not save a piko setting")
 		ls.agent.announceAs("warning", "settings could not be saved; the piko daemon log has the details")
 	case hookStatusMsg:

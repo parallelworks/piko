@@ -11,7 +11,6 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/httpheaders"
 )
 
 func dialListFeed(t *testing.T, url string, header http.Header) *websocket.Conn {
@@ -81,7 +80,7 @@ func TestListFeedNamesNoSessionsToARemoteOrigin(t *testing.T) {
 	_, srv := newTestServer(t)
 	const id = "20240101-000000-bbbb"
 	seedSession(t, id, "origin")
-	conn := dialListFeed(t, srv.URL, http.Header{httpheaders.UserHeader: {"someone"}})
+	conn := dialListFeed(t, srv.URL, http.Header{serverapi.UserHeader: {"someone"}})
 	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/pin", nil); status >= 300 {
 		t.Fatalf("pin: %d %s", status, body)
 	}
@@ -111,7 +110,7 @@ func TestListHubCoalescesAndNeverBlocks(t *testing.T) {
 // The platform reads the daemon's status with every listing, so a change to it is news only there.
 func TestListFeedTellsThePlatformTheDaemonsStatusChanged(t *testing.T) {
 	s, srv := newTestServer(t)
-	platform := dialListFeed(t, srv.URL, http.Header{httpheaders.UserHeader: {"someone"}})
+	platform := dialListFeed(t, srv.URL, http.Header{serverapi.UserHeader: {"someone"}})
 	window := dialListFeed(t, srv.URL, nil)
 	// Both feeds subscribe before the change, which the dials above don't wait for.
 	waitForListSubs(t, s, 2)

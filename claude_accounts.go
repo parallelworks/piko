@@ -20,7 +20,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
-	"github.com/parallelworks/core/internal/httpheaders"
 	"github.com/parallelworks/foundation/problem"
 	"golang.org/x/sync/errgroup"
 )
@@ -692,7 +691,7 @@ const maxClaudeAccountHold = time.Hour
 
 // handleClaudeAccountHold claims an account until the request ends, for a sign-in a terminal runs itself.
 func (s *appServer) handleClaudeAccountHold(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get(httpheaders.UserHeader) != "" {
+	if r.Header.Get(serverapi.UserHeader) != "" {
 		problem.Write(w, problems.HostOnly.New("Claude accounts are managed on the session host"))
 		return
 	}

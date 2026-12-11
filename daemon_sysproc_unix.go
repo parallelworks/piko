@@ -10,9 +10,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/loginpath"
-	"github.com/parallelworks/core/internal/env"
-	"github.com/parallelworks/core/internal/logger"
+	"github.com/rs/zerolog"
 )
 
 // daemonSysProcAttr detaches the daemon into its own session so it survives
@@ -28,7 +28,7 @@ func daemonEnv(ctx context.Context) []string {
 	defer cancel()
 	login, err := loginpath.Read(readCtx)
 	if err != nil {
-		logger.Ctx(ctx).Debug().Err(err).Msg("Could not read login shell PATH")
+		zerolog.Ctx(ctx).Debug().Err(err).Msg("Could not read login shell PATH")
 		return environ
 	}
 	current := filepath.SplitList(env.Path())

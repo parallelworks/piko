@@ -26,7 +26,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
-	"github.com/parallelworks/core/internal/httpheaders"
 	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -39,7 +38,7 @@ func newTestRemoteBridge(t *testing.T, daemon *httptest.Server) *httptest.Server
 	}
 	proxy := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
 		r.SetURL(target)
-		r.Out.Header.Set(httpheaders.UserHeader, "owner")
+		r.Out.Header.Set(serverapi.UserHeader, "owner")
 	}}
 	bridge := httptest.NewServer(proxy)
 	t.Cleanup(bridge.Close)
@@ -63,7 +62,7 @@ func postSessions(t *testing.T, client *http.Client, body serverapi.CreateSessio
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if remote {
-		req.Header.Set(httpheaders.UserHeader, "owner")
+		req.Header.Set(serverapi.UserHeader, "owner")
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -377,7 +376,7 @@ func TestRunTrustedBridgeStatusLines(t *testing.T) {
 						return
 					}
 					forwarded.Add(1)
-					fmt.Fprint(w, r.Header.Get(httpheaders.UserHeader))
+					fmt.Fprint(w, r.Header.Get(serverapi.UserHeader))
 				}),
 			}
 			served := make(chan error, 1)
@@ -392,7 +391,7 @@ func TestRunTrustedBridgeStatusLines(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req.Header.Set(httpheaders.UserHeader, "owner")
+			req.Header.Set(serverapi.UserHeader, "owner")
 			req.Close = true
 			var in, out bytes.Buffer
 			if err := req.Write(&in); err != nil {

@@ -16,7 +16,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/atotto/clipboard"
-	"github.com/parallelworks/core/internal/env"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 )
 
 const (

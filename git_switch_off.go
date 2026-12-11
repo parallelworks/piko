@@ -13,8 +13,8 @@ import (
 	"strings"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
-	"github.com/parallelworks/core/internal/logger"
 	"github.com/parallelworks/core/internal/paths"
+	"github.com/rs/zerolog"
 )
 
 // gitSwitchOffDir is where piko keeps the config files the agent's shell has git include, under its state directory.
@@ -24,7 +24,7 @@ const gitSwitchOffDir = "code-git"
 func gitSwitchOffEntries(ctx context.Context, workspace string) [][2]string {
 	file, err := writeGitSwitchOff(ctx)
 	if err != nil {
-		logger.Ctx(ctx).Warn().Err(err).Msg("Could not write the git config that switches off nested repositories' programs")
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Could not write the git config that switches off nested repositories' programs")
 		return nil
 	}
 	condition := "gitdir:"

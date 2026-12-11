@@ -31,7 +31,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/httpheaders"
 	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/foundation/problem/humaproblem"
@@ -188,7 +187,7 @@ func strayDaemonSocket(ctx context.Context, named []string) (string, bool) {
 // Trusted bridges must overwrite X-PW-User on every request to this owner-only socket.
 func (s *appServer) remoteMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get(httpheaders.UserHeader) != "" {
+		if r.Header.Get(serverapi.UserHeader) != "" {
 			if err := s.remoteGate(r); err != nil {
 				writeStatusError(w, err)
 				return
@@ -250,7 +249,7 @@ const remoteReplyCompression = 5
 func compressRemote(next http.Handler) http.Handler {
 	compressed := middleware.Compress(remoteReplyCompression)(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get(httpheaders.UserHeader) == "" || r.Header.Get("Upgrade") != "" {
+		if r.Header.Get(serverapi.UserHeader) == "" || r.Header.Get("Upgrade") != "" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -1792,7 +1791,7 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	remote := r.Header.Get(httpheaders.UserHeader) != ""
+	remote := r.Header.Get(serverapi.UserHeader) != ""
 	watchedSession := s.hosting(id, after)
 	canWatch := func() bool {
 		if !remote {

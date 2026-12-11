@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/parallelworks/core/internal/apierror"
+	"github.com/parallelworks/foundation/problem"
 )
 
 const (
@@ -40,7 +40,7 @@ func (h *Handler) CloseIdleConnections() {
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fail := func(status int) {
-		apierror.New(http.StatusText(status)).WithStatus(status).Write(w, r)
+		(&problem.Localizer{}).Write(w, r, problem.Status(status, http.StatusText(status)))
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

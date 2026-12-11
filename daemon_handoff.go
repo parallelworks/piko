@@ -27,10 +27,9 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/httpheaders"
-	"github.com/parallelworks/core/internal/logger"
 	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/foundation/problem"
+	"github.com/rs/zerolog"
 )
 
 // When pw is updated under a running daemon, the daemon starts its successor
@@ -507,7 +506,7 @@ func (h *daemonHandoff) toSuccessor(ctx context.Context, id, action string, body
 // request from anything else, which these routes do not exist for.
 func handoffRequest(w http.ResponseWriter, r *http.Request) (string, bool) {
 	id := chi.URLParam(r, "id")
-	if r.Header.Get(daemonForwardedHeader) == "" || r.Header.Get(httpheaders.UserHeader) != "" || checkSessionId(id) != nil {
+	if r.Header.Get(daemonForwardedHeader) == "" || r.Header.Get(serverapi.UserHeader) != "" || checkSessionId(id) != nil {
 		http.NotFound(w, r)
 		return "", false
 	}
@@ -795,7 +794,7 @@ func (s *appServer) replacementLacksBackends(ctx context.Context) bool {
 	if len(needs) == 0 {
 		return false
 	}
-	log := logger.Ctx(ctx)
+	log := zerolog.Ctx(ctx)
 	replacement, err := replacementBackends(ctx, s.execPath)
 	if err != nil {
 		if ctx.Err() == nil {

@@ -9,7 +9,6 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/httpheaders"
 )
 
 // listCoalesce batches the changes one feed write carries: a streaming turn
@@ -196,7 +195,7 @@ func (s *appServer) handleListEventsWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
-	remote := r.Header.Get(httpheaders.UserHeader) != ""
+	remote := r.Header.Get(serverapi.UserHeader) != ""
 	// A peer daemon reads only the ids; it renders its rows from its own listing.
 	peer := !remote && r.Header.Get(daemonForwardedHeader) != ""
 	sub, unsubscribe := s.lists.subscribe(peer, remote)

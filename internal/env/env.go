@@ -49,6 +49,49 @@ func GitConfigCount() string { return os.Getenv("GIT_CONFIG_COUNT") }
 
 func WaylandDisplay() string { return os.Getenv("WAYLAND_DISPLAY") }
 
+func CredentialsDir() string    { return os.Getenv("PW_CREDENTIALS_DIR") }
+func TunnelQUIC() string        { return os.Getenv("PW_TUNNEL_QUIC") }
+func PlatformProxyHost() string { return os.Getenv("PW_PLATFORM_PROXY_HOST") }
+
+// A pw code session's sandbox, where the platform writes the session's bucket catalog and gh's hosts file (pw code
+// pod credentials) for pw buckets and gh to read.
+func BucketCatalog() string   { return os.Getenv("PW_BUCKET_CATALOG") }
+func GitHubConfigDir() string { return os.Getenv("GH_CONFIG_DIR") }
+
+func SSHConnection() string { return os.Getenv("SSH_CONNECTION") }
+func SSHTTY() string        { return os.Getenv("SSH_TTY") }
+func Shell() string         { return os.Getenv("SHELL") }
+func Pwtty() string         { return os.Getenv("PWTTY") }
+
+// LCTerminal names the terminal emulator. iTerm2 sets it and, unlike
+// TERM_PROGRAM, it rides along over ssh as an LC_* variable. Tmux is set inside
+// a tmux session, where terminal escapes need passthrough to reach the emulator.
+func LCTerminal() string { return os.Getenv("LC_TERMINAL") }
+func Tmux() string       { return os.Getenv("TMUX") }
+
+func Term() string        { return os.Getenv("TERM") }
+func TermProgram() string { return os.Getenv("TERM_PROGRAM") }
+func Zellij() string      { return os.Getenv("ZELLIJ") }
+
+// Editor is the user's preferred editor command, VISUAL winning over EDITOR as
+// every other tool resolves it.
+func Editor() string {
+	if visual := os.Getenv("VISUAL"); visual != "" {
+		return visual
+	}
+	return os.Getenv("EDITOR")
+}
+
+func CodeMouse() string { return os.Getenv("PW_CODE_MOUSE") }
+
+// MCPTimeout is the default connect timeout for MCP servers (Claude spec).
+func MCPTimeout() string { return os.Getenv("MCP_TIMEOUT") }
+
+// Lookup reads an arbitrary variable by name, for expanding user-defined ${VAR}
+// references (hook headers gated by allowedEnvVars, MCP server configs) where the
+// name isn't known upfront. For piko's configuration declare a named accessor above.
+func Lookup(name string) (string, bool) { return os.LookupEnv(name) }
+
 func ClaudeHookURL() string   { return os.Getenv("PW_CODE_CLAUDE_HOOK_URL") }
 func ClaudeHookToken() string { return os.Getenv("PW_CODE_CLAUDE_HOOK_TOKEN") }
 

@@ -19,8 +19,8 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/client"
-	"github.com/parallelworks/core/internal/logger"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/rs/zerolog"
 	"github.com/zalando/go-keyring"
 )
 
@@ -324,8 +324,8 @@ func TestClientRunnerSignInLogsToTheTranscript(t *testing.T) {
 	platform.saveSignIn(t, "ada", "pwoa_ada")
 	runner := rig.runner(t, rig.newSession(t))
 	withPlatformLogin(t, func(ctx context.Context, _ auth.LoginOptions) (string, error) {
-		logger.Ctx(ctx).Warn().Msg("Could not sign the replaced login out on the platform")
-		logger.Ctx(ctx).Debug().Msg("noise")
+		zerolog.Ctx(ctx).Warn().Msg("Could not sign the replaced login out on the platform")
+		zerolog.Ctx(ctx).Debug().Msg("noise")
 		platform.saveSignIn(t, "grace", "pwoa_grace")
 		return "grace", nil
 	})

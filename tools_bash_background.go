@@ -18,7 +18,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
-	"github.com/parallelworks/core/internal/logger"
+	"github.com/rs/zerolog"
 )
 
 const maxShellBufferBytes = 200 * 1024
@@ -505,7 +505,7 @@ func (r *shellTaskRegistry) killAllAndWait(ctx context.Context) {
 					left = append(left, t.label())
 				}
 			}
-			log := logger.Ctx(ctx)
+			log := zerolog.Ctx(ctx)
 			log.Warn().Strs("commands", left).Dur("waited", r.exitWait).Msg("Closed a session before its shell commands exited")
 			return
 		}

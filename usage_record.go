@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/parallelworks/core/internal/logger"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/rs/zerolog"
 )
 
 type SessionUsage struct {
@@ -94,7 +94,7 @@ func (r usageRecorder) record(model string, result StreamResult, messages []para
 		}
 		if err != nil {
 			u.historyIncomplete = true
-			log := logger.Ctx(r.ctx)
+			log := zerolog.Ctx(r.ctx)
 			log.Warn().Err(err).Str("session", r.sessionID).Msg("Could not save token usage")
 		}
 	}

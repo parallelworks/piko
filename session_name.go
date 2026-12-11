@@ -10,8 +10,8 @@ import (
 	"unicode"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/logger"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/rs/zerolog"
 )
 
 const (
@@ -111,7 +111,7 @@ func (a *Agent) generateNameRetrying(ctx context.Context, sessionId, request str
 		}
 		if attempt == len(autoNameRetryDelays) {
 			if a.logCtx != nil {
-				log := logger.Ctx(a.logCtx)
+				log := zerolog.Ctx(a.logCtx)
 				log.Warn().Err(err).Str("session", sessionId).Int("attempts", attempt+1).Msg("Could not name a piko session")
 			}
 			return "", err

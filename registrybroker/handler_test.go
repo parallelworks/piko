@@ -2,6 +2,7 @@ package registrybroker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -77,6 +78,32 @@ func TestHandlerRejectsBeforeDispatch(t *testing.T) {
 		h.ServeHTTP(w, r)
 		if w.Code != tc.status {
 			t.Errorf("%s %s %s: got %d; want %d", tc.method, tc.path, tc.header, w.Code, tc.status)
+		}
+	}
+}
+
+// A refusal says what it was in the reader's language, with the words it has always had.
+func TestRefusalWording(t *testing.T) {
+	h := mockHandler(func(*http.Request) (*http.Response, error) { t.Fatal("unexpected outbound attempt"); return nil, nil })
+	for _, tc := range []struct{ language, detail string }{
+		{"", "Forbidden"},
+		{"ja", "この操作を行う権限がありません。"},
+	} {
+		r := httptest.NewRequestWithContext(t.Context(), "GET", "https://example.org/npm/widget", nil)
+		if tc.language != "" {
+			r.Header.Set("Accept-Language", tc.language)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		var got struct {
+			Status int    `json:"status"`
+			Detail string `json:"detail"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != 403 || got.Status != 403 || got.Detail != tc.detail || w.Header().Get("Content-Type") != "application/problem+json" {
+			t.Errorf("Accept-Language %q: %d %v %s", tc.language, w.Code, w.Header(), w.Body)
 		}
 	}
 }

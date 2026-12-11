@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/parallelworks/core/internal/logger"
+	"github.com/rs/zerolog"
 )
 
 type inferenceResultMetadata struct {
@@ -28,7 +28,7 @@ func logUnreadableAssessment(ctx context.Context, sessionID, reviewID string, at
 	case errors.Is(err, errReviewInvalidJSON):
 		kind = "invalid_json"
 	}
-	entry := logger.Ctx(ctx).Warn().
+	entry := zerolog.Ctx(ctx).Warn().
 		Str("session_id", sessionID).Str("review_id", reviewID).Int("attempt", attempt).
 		Str("failure", kind).Str("model", m.model).Str("transport", m.transport).
 		Str("requested_effort", diagnosticEffort(m.requestedEffort)).Str("applied_effort", diagnosticEffort(m.appliedEffort)).

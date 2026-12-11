@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/logger"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/rs/zerolog"
 )
 
 const displayKindProperty = "pw_display_kind"
@@ -280,7 +280,7 @@ func (a *Agent) recordTurnError(ctx context.Context, prompt, invocation string, 
 		a.recordDroppedPrompt(ctx, prompt, invocation, pastes, images)
 	}
 	if a.logCtx != nil {
-		log := logger.Ctx(a.logCtx)
+		log := zerolog.Ctx(a.logCtx)
 		log.Warn().Err(err).Msg("A piko turn failed")
 	}
 	a.releaseNotices(true)

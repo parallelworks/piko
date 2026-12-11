@@ -26,18 +26,17 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/backend"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/inference"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/sleep"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
-	"github.com/parallelworks/core/internal/apierror"
 	"github.com/parallelworks/core/internal/auth"
-	"github.com/parallelworks/core/internal/env"
-	"github.com/parallelworks/core/internal/logger"
 	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/rs/zerolog"
 )
 
 // Agent orchestrates the agentic coding loop.
@@ -1410,7 +1409,7 @@ func requestTooLarge(err error) (limit int64, ok bool) {
 	apiErr, isAPIErr := errors.AsType[*parallelworks.APIError](err)
 	ok = (isAPIErr && apiErr.StatusCode == http.StatusRequestEntityTooLarge) ||
 		providerErrorCode(err) == "ai_request_too_large" ||
-		apierror.SaysRequestTooLarge(msg)
+		problems.SaysRequestTooLarge(msg)
 	if !ok {
 		return 0, false
 	}
@@ -1455,7 +1454,7 @@ func ApiErrorMessage(err error) string {
 		return ""
 	}
 	if d := problem.Problem.Detail; d != nil && *d != "" {
-		if *d == apierror.UnknownErrorMessage {
+		if *d == problems.UnknownErrorMessage {
 			return ""
 		}
 		return *d
@@ -1491,7 +1490,7 @@ func manualModelRejected(err error) bool {
 		return false
 	}
 	envelope, ok := readAIErrorEnvelope(problem.Body)
-	return ok && envelope.Error.Code == string(apierror.AIManualModelRejected.Code)
+	return ok && envelope.Error.Code == problems.AIManualModelRejectedCode
 }
 
 // sseEventPayload joins the data lines of an SSE-framed body: a streaming
@@ -3896,7 +3895,7 @@ func (a *Agent) reportUnsaved(err error) {
 		return
 	}
 	if a.logCtx != nil {
-		log := logger.Ctx(a.logCtx)
+		log := zerolog.Ctx(a.logCtx)
 		log.Warn().Err(err).Msg("Could not save a piko setting")
 		return
 	}

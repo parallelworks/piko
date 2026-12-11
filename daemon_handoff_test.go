@@ -20,7 +20,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/backend"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/httpheaders"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/require"
 )
@@ -230,7 +229,7 @@ func TestSuccessorAdoptsAHandedOverSessionAsItRan(t *testing.T) {
 	if code := postHandoff(t, srv.URL+"/v1/sessions/"+id+"/handoff", record, nil); code != http.StatusNotFound {
 		t.Fatalf("a record no daemon sent answered %d, want 404", code)
 	}
-	remote := http.Header{daemonForwardedHeader: {"1"}, httpheaders.UserHeader: {"someone"}}
+	remote := http.Header{daemonForwardedHeader: {"1"}, serverapi.UserHeader: {"someone"}}
 	if code := postHandoff(t, srv.URL+"/v1/sessions/"+id+"/handoff", record, remote); code == http.StatusNoContent {
 		t.Fatal("a remote origin's record was taken")
 	}

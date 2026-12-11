@@ -22,7 +22,6 @@ import (
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/auth/authtest"
 	"github.com/parallelworks/core/internal/client"
-	"github.com/parallelworks/core/internal/httpheaders"
 	sshwslib "github.com/parallelworks/core/internal/sshws"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/zalando/go-keyring"
@@ -121,14 +120,14 @@ func TestAgentdTunnelWantedOnlyWhileSomethingIsShared(t *testing.T) {
 func TestForceRemoteMarksTunnelRequests(t *testing.T) {
 	var got string
 	h := forceRemote(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		got = r.Header.Get(httpheaders.UserHeader)
+		got = r.Header.Get(serverapi.UserHeader)
 	}))
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/status", nil))
 	if got == "" {
 		t.Fatal("a tunnel request without X-PW-User must still be remote")
 	}
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/status", nil)
-	req.Header.Set(httpheaders.UserHeader, "alice")
+	req.Header.Set(serverapi.UserHeader, "alice")
 	h.ServeHTTP(httptest.NewRecorder(), req)
 	if got != "alice" {
 		t.Fatalf("the platform's stamp must be kept, got %q", got)

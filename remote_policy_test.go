@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
-	"github.com/parallelworks/core/internal/httpheaders"
 )
 
 // useSystemCode writes body as the machine-wide settings file, where setTestHome pointed it, owned by the user the
@@ -78,7 +78,7 @@ func TestManagedMachineHoldsEveryRequestToTheRemoteGate(t *testing.T) {
 	setTestHome(t)
 	var user string
 	handler := managedRemote(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		user = r.Header.Get(httpheaders.UserHeader)
+		user = r.Header.Get(serverapi.UserHeader)
 	}))
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/status", nil))
 	if user != "" {
@@ -90,7 +90,7 @@ func TestManagedMachineHoldsEveryRequestToTheRemoteGate(t *testing.T) {
 		t.Fatal("a managed machine's request without X-PW-User was served as the owner's")
 	}
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/status", nil)
-	req.Header.Set(httpheaders.UserHeader, "ana")
+	req.Header.Set(serverapi.UserHeader, "ana")
 	handler.ServeHTTP(httptest.NewRecorder(), req)
 	if user != "ana" {
 		t.Fatalf("the bridge's user became %q", user)

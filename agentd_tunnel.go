@@ -11,11 +11,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/client"
-	"github.com/parallelworks/core/internal/env"
-	"github.com/parallelworks/core/internal/httpheaders"
 	sshwslib "github.com/parallelworks/core/internal/sshws"
 )
 
@@ -378,8 +377,8 @@ const remoteTunnelMarker = "platform"
 // the remote gate applies whatever the platform sent.
 func forceRemote(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get(httpheaders.UserHeader) == "" {
-			r.Header.Set(httpheaders.UserHeader, remoteTunnelMarker)
+		if r.Header.Get(serverapi.UserHeader) == "" {
+			r.Header.Set(serverapi.UserHeader, remoteTunnelMarker)
 		}
 		r.Header.Del(daemonForwardedHeader)
 		next.ServeHTTP(w, r)

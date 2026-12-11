@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/httpheaders"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -171,7 +170,7 @@ func TestATranscriptsTailCrossesTheTunnelBeforeItsOlderHistory(t *testing.T) {
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, daemon.URL+"/v1/sessions/"+id+"/transcript?tail=4", nil)
 	require.NoError(t, err)
-	req.Header.Set(httpheaders.UserHeader, "owner")
+	req.Header.Set(serverapi.UserHeader, "owner")
 	req.Header.Set("Accept-Encoding", "gzip")
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)

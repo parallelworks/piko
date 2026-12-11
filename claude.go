@@ -22,10 +22,10 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/logger"
 	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/core/internal/pikolink"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/rs/zerolog"
 	"github.com/spf13/cobra"
 )
 
@@ -1697,7 +1697,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 	work.mu.Unlock()
 	if errors.Is(err, claudecode.ErrHookURLRefused) {
 		if a.logCtx != nil {
-			logger.Ctx(a.logCtx).Warn().Err(err).Msg("Claude Code refused piko's HTTP permission hook; later turns use command hooks")
+			zerolog.Ctx(a.logCtx).Warn().Err(err).Msg("Claude Code refused piko's HTTP permission hook; later turns use command hooks")
 		}
 		emit.notice("\n*" + claudeHookURLRefusedNotice + "*\n")
 	}
