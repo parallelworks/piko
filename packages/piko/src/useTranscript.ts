@@ -32,9 +32,11 @@ import type { PwCodeHistoryPage, PwCodeSessionHistory } from './transcriptRead'
 import type {
   PwCodeImage,
   PwCodeImageRef,
+  PwCodePendingMessage,
   PwCodeSessionDetail,
   PwCodeStreamEvent,
 } from './types'
+import { IMAGE_TYPES } from './useComposerImages'
 import type {
   ChatMessage,
   MessagePaste,
@@ -78,6 +80,8 @@ interface Unechoed {
   noteId?: string
   /** The first frame seen of the turn it started. */
   placedSeq?: number
+  /** Read from the machine's queue rather than sent from this window; it goes once a read no longer lists it. */
+  adopted?: boolean
 }
 
 // Bounds the frames kept for re-applying over a refetch; a turn's frames
@@ -221,12 +225,101 @@ function echoedSend(
     }
     const echoed = sent.turnId
       ? sent.turnId === ev.turnId
-      : sent.text === ev.content
+      : sent.noteId && ev.noteId
+        ? sent.noteId === ev.noteId
+        : sent.text === ev.content
     if (echoed) {
       return localId
     }
   }
   return undefined
+}
+
+/** Whether `sent` is `pending`: by the id the machine named it once known, by its words before. */
+function isPending(
+  sent: Unechoed,
+  pending: PwCodePendingMessage,
+  steered: boolean
+): boolean {
+  if (!!sent.steered !== steered) {
+    return false
+  }
+  const id = steered ? sent.noteId : sent.turnId
+  const named = steered ? pending.noteId : pending.turnId
+  return id ? id === named : sent.text === pending.text
+}
+
+/** A held message's uploads as a send names them; none unless every one is an image a send takes. */
+function sentImages(
+  refs: PwCodePendingMessage['imageRefs']
+): PwCodeImageRef[] | undefined {
+  const named = (refs ?? []).flatMap(({ placeholder, path, mime }) => {
+    const type = IMAGE_TYPES.find(t => t === mime)
+    return type ? [{ placeholder, path, mime: type }] : []
+  })
+  return named.length > 0 && named.length === refs?.length ? named : undefined
+}
+
+/** Adopts what the read holds that this window doesn't show or `replay` echoed, and drops adopted ones it no longer lists. */
+function adoptPending(
+  unechoed: Map<string, Unechoed>,
+  detail: PwCodeSessionDetail,
+  replay: readonly PwCodeStreamEvent[],
+  nextId: () => string
+): [string, Unechoed][] {
+  const echoed = (pending: PwCodePendingMessage, steered: boolean) =>
+    replay.some(ev =>
+      steered
+        ? ev.type === 'user_note' && ev.noteId === pending.noteId
+        : ev.type === 'user_message' && ev.turnId === pending.turnId
+    )
+  const listed = [
+    ...(detail.steered ?? []).map(pending => ({ pending, steered: true })),
+    ...(detail.queued ?? []).map(pending => ({ pending, steered: false })),
+  ].filter(
+    ({ pending, steered }) =>
+      (steered ? pending.noteId : pending.turnId) && !echoed(pending, steered)
+  )
+  for (const [localId, sent] of unechoed) {
+    if (
+      sent.adopted &&
+      !listed.some(({ pending, steered }) => isPending(sent, pending, steered))
+    ) {
+      unechoed.delete(localId)
+    }
+  }
+  const shown = [...unechoed.values()]
+  const adopted: [string, Unechoed][] = []
+  for (const { pending, steered } of listed) {
+    if (shown.some(sent => isPending(sent, pending, steered))) {
+      continue
+    }
+    const sent = adoptedSend(pending, steered)
+    const localId = nextId()
+    unechoed.set(localId, sent)
+    adopted.push([localId, sent])
+  }
+  return adopted
+}
+
+function adoptedSend(
+  pending: PwCodePendingMessage,
+  steered: boolean
+): Unechoed {
+  const sent: Unechoed = {
+    text: pending.text,
+    pastes: pending.pastes ?? undefined,
+    images: sentImages(pending.imageRefs),
+    previews: pending.images ?? undefined,
+    adopted: true,
+  }
+  if (steered && pending.noteId) {
+    sent.steered = true
+    sent.noteId = pending.noteId
+  } else if (pending.turnId) {
+    sent.turnId = pending.turnId
+  }
+  return sent
 }
 
 /** Discarded, or placed by an older daemon's turn end: no echo is coming. */
@@ -568,6 +661,24 @@ export function usePwCodeTranscript({
     []
   )
 
+  /** Follows what the read holds as this window's own sends, so a turn ending before the model reads one gives it back. */
+  const adopt = useCallback(
+    (read: PwCodeSessionDetail, replay: readonly PwCodeStreamEvent[]) => {
+      const nextId = () => {
+        ownSeq.current += 1
+        return `own-${ownSeq.current}`
+      }
+      const adopted = adoptPending(unechoed.current, read, replay, nextId)
+      for (const [localId, sent] of adopted) {
+        if (sent.turnId) {
+          ownTurnIds.current.add(sent.turnId)
+          unreadTurns.current.set(sent.turnId, { localId, sent })
+        }
+      }
+    },
+    []
+  )
+
   useEffect(() => {
     if (!detail) {
       return
@@ -624,13 +735,23 @@ export function usePwCodeTranscript({
         imageUrl: imageUrlRef.current,
       }).state
     }
+    if (!subagent) {
+      adopt(detail, replay)
+    }
+    // Queued as the machine says, even where the read shows no turn running, as while a session forks.
+    const queuedTurns = new Set(
+      detail.queued?.flatMap(p => (p.turnId ? [p.turnId] : []))
+    )
     for (const [localId, sent] of unechoed.current) {
       const { text, pastes, previews, steered } = sent
       if (steered) {
         next = appendSteeredMessage(next, text, localId, pastes, previews)
       } else if (!subagent) {
         const append =
-          commands.current.size > 0 ? queueOwnMessage : appendOwnMessage
+          (!!sent.turnId && queuedTurns.has(sent.turnId)) ||
+          commands.current.size > 0
+            ? queueOwnMessage
+            : appendOwnMessage
         next = append(next, text, localId, pastes, previews)
       }
     }
@@ -642,7 +763,7 @@ export function usePwCodeTranscript({
     const cursor = Math.max(next.cursor, transcriptRef.current?.cursor ?? 0)
     next = cursor === next.cursor ? next : { ...next, cursor }
     show(next)
-  }, [detail, subagent, history, reducePage, show])
+  }, [detail, subagent, history, reducePage, show, adopt])
 
   const apply = useCallback(
     (change: (state: TranscriptState) => TranscriptState) => {

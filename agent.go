@@ -5276,6 +5276,12 @@ func (a *Agent) hasPendingNotes() bool {
 	return len(a.pendingNotes) > 0
 }
 
+func (a *Agent) pendingUserNotes() []userNote {
+	a.notesMu.Lock()
+	defer a.notesMu.Unlock()
+	return slices.Clone(a.pendingNotes)
+}
+
 // skipCall is the outcome of a batch call that mustn't start, after a rejection that stopped the turn or a send now.
 func (a *Agent) skipCall(stop *toolCallOutcome) (toolCallOutcome, bool) {
 	switch {

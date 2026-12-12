@@ -1575,6 +1575,14 @@ func newTurnId() string {
 	return "tn-" + randomHex(8)
 }
 
+// shown is the prompt as its turn's user_message shows it: as typed, when a command expanded it.
+func (p turnPrompt) shown() string {
+	if p.label.typed {
+		return p.label.text
+	}
+	return p.text
+}
+
 func (p turnPrompt) value(ctx context.Context) string {
 	if p.resolve == nil {
 		return p.text
@@ -1644,6 +1652,47 @@ func (ls *liveSession) withdrawQueued(turnId string) bool {
 	return false
 }
 
+// queuedMessages is the messages in queued, as each turn's user_message will show it.
+func (ls *liveSession) queuedMessages(queued []turnPrompt) []serverapi.PendingMessage {
+	var out []serverapi.PendingMessage
+	for _, p := range queued {
+		// A schedule's prompt and a promptless continuation are nobody's message to show or take back.
+		if p.text == "" || p.scheduleID != "" {
+			continue
+		}
+		m := serverapi.PendingMessage{Text: p.shown(), Pastes: waitingPasteViews(p.pastes), Images: ls.agent.echoedImages.previews(p.images), TurnId: p.turnId}
+		m.ImageRefs = ls.resendable(p.images, m.Images)
+		out = append(out, m)
+	}
+	return out
+}
+
+// steeredMessages is the direction waiting for the model, as each user_note will show it.
+func (ls *liveSession) steeredMessages() []serverapi.PendingMessage {
+	var out []serverapi.PendingMessage
+	for _, n := range ls.agent.pendingUserNotes() {
+		ev := ls.agent.userNoteEvent(n)
+		out = append(out, serverapi.PendingMessage{Text: ev.Content, Pastes: ev.Pastes, Images: ev.Images, ImageRefs: ls.resendable(n.images, ev.Images), NoteId: n.id})
+	}
+	return out
+}
+
+// resendable is the uploads a message taken back sends again: none unless each image was an upload with a preview.
+func (ls *liveSession) resendable(images []ImageAttachment, previews []serverapi.ImageContent) []serverapi.ImageRef {
+	if len(images) == 0 || len(previews) != len(images) {
+		return nil
+	}
+	session := ls.currentId()
+	refs := make([]serverapi.ImageRef, 0, len(images))
+	for _, img := range images {
+		if uploaded, err := isUpload(session, img.Path); err != nil || !uploaded {
+			return nil
+		}
+		refs = append(refs, serverapi.ImageRef{Placeholder: img.Placeholder, Path: img.Path, Mime: img.Mime})
+	}
+	return refs
+}
+
 func (ls *liveSession) cancelScheduled(id string) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
@@ -1669,6 +1718,11 @@ func (ls *liveSession) enqueueScheduled(id, text string, remote bool) bool {
 	return err == nil
 }
 
+func isUpload(session, path string) (bool, error) {
+	expected, err := paths.CachePath("code-images", session, filepath.Base(path))
+	return err == nil && path == expected, err
+}
+
 // imageAttachments loads message image references from the session's own image
 // cache. Each ref must be exactly the path the upload route returned — the
 // cache file for this session and the ref's base name — so a message body can
@@ -1680,11 +1734,11 @@ func (ls *liveSession) imageAttachments(refs []serverapi.ImageRef) ([]ImageAttac
 	session := ls.currentId()
 	out := make([]ImageAttachment, 0, len(refs))
 	for _, ref := range refs {
-		expected, err := paths.CachePath("code-images", session, filepath.Base(ref.Path))
+		uploaded, err := isUpload(session, ref.Path)
 		if err != nil {
 			return nil, err
 		}
-		if ref.Path != expected {
+		if !uploaded {
 			return nil, invalid(problems.ImageInvalid, "image %q is not an attachment of this session", ref.Path)
 		}
 		data, err := os.ReadFile(ref.Path)
@@ -2173,10 +2227,7 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	// continuations have no text and echo nothing.
 	settle := func() {}
 	if p.text != "" {
-		shown := p.text
-		if p.label.typed {
-			shown = p.label.text
-		}
+		shown := p.shown()
 		ev := serverapi.StreamEvent{Type: serverapi.EventUserMessage, TurnId: p.turnId, Content: shown, Pastes: resolvedPasteViews(pastes), Images: ls.agent.echoedImages.previews(p.images), Scheduled: scheduledRun(p.scheduleID)}
 		// Announced before the event is numbered: a detail read in between
 		// replays the event as a duplicate rather than missing the prompt.

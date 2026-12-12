@@ -441,6 +441,21 @@ type SessionDetail struct {
 	// AddDirs and AllowedDirs are SessionState's at this read, for a client to show before a state event arrives.
 	AddDirs     []AddedDirectory   `json:"addDirs,omitempty"`
 	AllowedDirs []AllowedDirectory `json:"allowedDirs,omitempty"`
+	// Queued wait for turns of their own, in run order, and Steered for the running turn's next step; their echoes come past LastSeq.
+	Queued  []PendingMessage `json:"queued,omitempty"`
+	Steered []PendingMessage `json:"steered,omitempty"`
+}
+
+// PendingMessage is a message the session holds that the model has not been handed yet, as its echo will show it.
+type PendingMessage struct {
+	Text   string         `json:"text"`
+	Pastes []PasteView    `json:"pastes,omitempty"`
+	Images []ImageContent `json:"images,omitempty"`
+	// ImageRefs are the uploads Images show, in the same order, to send again once taken back.
+	ImageRefs []ImageRef `json:"imageRefs,omitempty"`
+	// TurnId takes back a queued message, and NoteId steered direction.
+	TurnId string `json:"turnId,omitempty"`
+	NoteId string `json:"noteId,omitempty"`
 }
 
 // HistoryEarlier is what the end of a session's history leaves out that its reader shows.

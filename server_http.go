@@ -1442,7 +1442,12 @@ func (s *appServer) sessionRead(id string, withHistory bool) (*serverapi.Session
 		detail.UsageLimitResumeAt = ls.usageLimitResumeAt
 		// Read with the seq: the feed past it carries the rest of the reply.
 		reply := ls.reply
+		// A message still queued at the seq starts its turn, and echoes, past it.
+		queued := slices.Clone(ls.queued)
 		ls.mu.Unlock()
+		detail.Queued = ls.queuedMessages(queued)
+		// Read after the seq, so a note listed is handed to the model past it.
+		detail.Steered = ls.steeredMessages()
 		detail.Goal = ls.agent.GoalStatus()
 		detail.AddDirs = ls.agent.addedDirectories()
 		detail.AllowedDirs = ls.agent.allowedDirectories()

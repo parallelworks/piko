@@ -2230,9 +2230,11 @@ export interface components {
                 [key: string]: string;
             };
             pullRequests?: string[] | null;
+            queued?: components["schemas"]["PendingMessage"][] | null;
             remoteControl?: boolean;
             /** @enum {string} */
             status: "idle" | "running" | "awaiting_approval" | "live_elsewhere";
+            steered?: components["schemas"]["PendingMessage"][] | null;
             turnId?: string;
             /** Format: date-time */
             turnStartedAt?: string;
@@ -2791,6 +2793,11 @@ export interface components {
             /** Format: int64 */
             width?: number;
         };
+        ImageRef: {
+            mime?: string;
+            path: string;
+            placeholder: string;
+        };
         MCPStatus: {
             err?: string;
             /** Format: int64 */
@@ -2941,6 +2948,14 @@ export interface components {
             lines: number;
             placeholder: string;
             text?: string;
+        };
+        PendingMessage: {
+            imageRefs?: components["schemas"]["ImageRef"][] | null;
+            images?: components["schemas"]["ImageContent"][] | null;
+            noteId?: string;
+            pastes?: components["schemas"]["PasteView"][] | null;
+            text: string;
+            turnId?: string;
         };
         Preview: {
             /** @description Indicates if the preview was enabled at a platform-wide level. */

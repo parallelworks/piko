@@ -1783,3 +1783,192 @@ describe('usePwCodeTranscript messaging a subagent the page thinks is running', 
     expect(effects).toEqual([{ type: 'refetch' }])
   })
 })
+
+describe('usePwCodeTranscript opened while messages wait on the machine', () => {
+  const pastes = [
+    { placeholder: '[Pasted text #1 +3 lines]', id: 1, lines: 3, bytes: 13 },
+  ]
+  const previews = [{ mime: 'image/png', data: 'iVBORw0KGgo=' }]
+  const images: PwCodeImageRef[] = [
+    { placeholder: '[Image #1]', path: '/c/image-1.png', mime: 'image/png' },
+  ]
+  const text = 'and then [Pasted text #1 +3 lines] [Image #1]'
+  const running: PwCodeSessionDetail = {
+    status: 'running',
+    turnId: 'tn-1',
+    turnStartedAt: '2026-12-11T17:00:00Z',
+    lastSeq: 4,
+    history: [{ kind: 'user', text: 'first', turnId: 'tn-1' }],
+    queued: [
+      { text, pastes, images: previews, imageRefs: images, turnId: 'tn-2' },
+    ],
+    steered: [{ text: 'also the docs', noteId: 'note-1' }],
+  }
+
+  function opened(detail = running) {
+    const withdraw = vi.fn(async (_turnId: string) => ({}))
+    const withdrawDirection = vi.fn(async (_noteId: string) => ({}))
+    const hook = renderHook(
+      ({ detail }: { detail: PwCodeSessionDetail }) =>
+        usePwCodeTranscript({
+          detail,
+          send: async () => ({ turnId: 'tn-3', queued: true }),
+          withdraw,
+          withdrawDirection,
+          onEffect: () => {},
+        }),
+      { initialProps: { detail } }
+    )
+    return { hook, withdraw, withdrawDirection }
+  }
+  type Hook = ReturnType<typeof opened>['hook']
+  const feed = (
+    hook: Hook,
+    ...events: Parameters<Hook['result']['current']['onEvent']>[0][]
+  ) =>
+    act(() => {
+      for (const ev of events) {
+        hook.result.current.onEvent(ev)
+      }
+    })
+  const waiting = (hook: Hook) => {
+    const { queued = [], steered = [] } = hook.result.current.transcript ?? {}
+    return {
+      queued: queued.map(m => m.content),
+      steered: steered.map(m => m.content),
+    }
+  }
+  const users = (hook: Hook) =>
+    hook.result.current.transcript?.messages
+      .filter(m => m.role === 'user')
+      .map(m => m.content)
+
+  it('shows what the machine holds, as it was sent', () => {
+    const { hook } = opened()
+    expect(waiting(hook)).toEqual({
+      queued: [text],
+      steered: ['also the docs'],
+    })
+    const queued = hook.result.current.transcript?.queued[0]
+    expect(queued?.pastes).toEqual(pastes)
+    expect(queued?.attachments).toHaveLength(1)
+    expect(turnRunning(hook.result.current.transcript)).toBe(true)
+  })
+
+  it('places each once where its echo says', () => {
+    const { hook } = opened()
+    feed(
+      hook,
+      { seq: 5, type: 'user_note', content: 'also the docs', noteId: 'note-1' },
+      { seq: 6, type: 'chunk', content: 'reading the docs', turnId: 'tn-1' },
+      { seq: 7, type: 'done', turnId: 'tn-1' },
+      { seq: 8, type: 'user_message', content: text, turnId: 'tn-2' }
+    )
+    expect(waiting(hook)).toEqual({ queued: [], steered: [] })
+    expect(users(hook)).toEqual(['first', 'also the docs', text])
+  })
+
+  it('takes them back from the machine with the uploads they were sent with', async () => {
+    const { hook, withdraw, withdrawDirection } = opened()
+    const queued = hook.result.current.transcript?.queued[0]?.id ?? ''
+    const steered = hook.result.current.transcript?.steered[0]?.id ?? ''
+    expect(hook.result.current.canRemoveQueued(queued)).toBe(true)
+    expect(hook.result.current.canRemoveQueued(steered)).toBe(true)
+    let result: Awaited<
+      ReturnType<typeof hook.result.current.takeBackPending>
+    > | null = null
+    await act(async () => {
+      result = await hook.result.current.takeBackPending()
+    })
+    expect(result).toEqual({
+      taken: [{ text: 'also the docs' }, { text, pastes, images, previews }],
+      refusal: null,
+    })
+    expect(withdraw).toHaveBeenCalledWith('tn-2')
+    expect(withdrawDirection).toHaveBeenCalledWith('note-1')
+    expect(waiting(hook)).toEqual({ queued: [], steered: [] })
+  })
+
+  it('shows none twice through a read that lists them again, its own sends included', async () => {
+    const { hook } = opened()
+    await act(async () => {
+      await hook.result.current.sendMessage('third', { steer: false })
+    })
+    hook.rerender({
+      detail: {
+        ...running,
+        queued: [...(running.queued ?? []), { text: 'third', turnId: 'tn-3' }],
+      },
+    })
+    expect(waiting(hook)).toEqual({
+      queued: [text, 'third'],
+      steered: ['also the docs'],
+    })
+  })
+
+  it('keeps its own message waiting through a read that shows no turn but lists it', async () => {
+    const { hook } = opened()
+    await act(async () => {
+      await hook.result.current.sendMessage('third', { steer: false })
+    })
+    hook.rerender({
+      detail: {
+        status: 'idle',
+        lastSeq: 4,
+        history: running.history ?? [],
+        queued: [{ text: 'third', turnId: 'tn-3' }],
+      },
+    })
+    expect(waiting(hook)).toEqual({ queued: ['third'], steered: [] })
+    expect(turnRunning(hook.result.current.transcript)).toBe(false)
+  })
+
+  it('lets go of what a later read no longer lists', () => {
+    const { hook } = opened()
+    hook.rerender({ detail: { ...running, queued: [], steered: [] } })
+    expect(waiting(hook)).toEqual({ queued: [], steered: [] })
+  })
+
+  it('leaves out one whose echo came after the read it is listed in', () => {
+    const { hook } = opened()
+    feed(
+      hook,
+      { seq: 5, type: 'done', turnId: 'tn-1' },
+      { seq: 6, type: 'user_message', content: text, turnId: 'tn-2' }
+    )
+    hook.rerender({ detail: { ...running } })
+    expect(waiting(hook).queued).toEqual([])
+    expect(users(hook)).toEqual(['first', text])
+  })
+
+  it('gives back one a stop hands back before the model read it', () => {
+    const { hook } = opened({ ...running, steered: [] })
+    feed(
+      hook,
+      { seq: 5, type: 'done', turnId: 'tn-1' },
+      { seq: 6, type: 'user_message', content: text, turnId: 'tn-2' },
+      {
+        seq: 7,
+        type: 'error',
+        content: 'context canceled',
+        turnId: 'tn-2',
+        interrupted: true,
+      }
+    )
+    expect(hook.result.current.handedBack).toBe(1)
+    expect(users(hook)).toEqual(['first'])
+  })
+
+  it('adopts nothing into a subagent, whose read holds no queue', () => {
+    const hook = renderHook(() =>
+      usePwCodeTranscript({
+        subagent: 'task-1',
+        detail: running,
+        send: async () => ({}),
+        onEffect: () => {},
+      })
+    )
+    expect(hook.result.current.transcript?.queued).toEqual([])
+    expect(hook.result.current.transcript?.steered).toEqual([])
+  })
+})

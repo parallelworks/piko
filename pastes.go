@@ -389,6 +389,19 @@ func pasteViews(text string, records []pasteRecord) []tui.PasteView {
 	return out
 }
 
+// waitingPasteViews describes the pastes of a message whose turn has not started; only the turn decides which go inline.
+func waitingPasteViews(pastes []sessionPaste) []serverapi.PasteView {
+	var out []serverapi.PasteView
+	for _, p := range pastes {
+		data, err := os.ReadFile(p.path)
+		if err != nil {
+			continue
+		}
+		out = append(out, serverapi.PasteView{Placeholder: p.placeholder, Id: p.id, Lines: serverapi.PasteLines(string(data)), Bytes: len(data)})
+	}
+	return out
+}
+
 func resolvedPasteViews(pastes []resolvedPaste) []serverapi.PasteView {
 	if len(pastes) == 0 {
 		return nil

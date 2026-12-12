@@ -253,6 +253,8 @@ export interface PwCodeStreamEvent {
   images?: PwCodeImage[] | null
   /** On a user_message a scheduled task sent rather than a person. */
   scheduled?: PwCodeScheduledRun
+  /** On a user_note: the id steering named the direction by. */
+  noteId?: string
   /** On a usage_limit_wait that starts a wait: when the limit resets. */
   resumeAt?: string
   /** On subagent_delivered: the line the main conversation was handed. */
@@ -293,6 +295,23 @@ export interface PwCodeSessionDetail {
   goal?: PwCodeGoalStatus
   addDirs?: PwCodeAddedDirectory[] | null
   allowedDirs?: PwCodeAllowedDirectory[] | null
+  /** Messages waiting for turns of their own, in the order they run. */
+  queued?: PwCodePendingMessage[] | null
+  /** Direction waiting for the running turn's next step. */
+  steered?: PwCodePendingMessage[] | null
+}
+
+/** A message the session holds that the model has not been handed yet, as its echo will show it. */
+export interface PwCodePendingMessage {
+  text: string
+  pastes?: PwCodePasteView[] | null
+  images?: PwCodeImage[] | null
+  /** The uploads `images` show, alike in order, to send again once it is taken back. */
+  imageRefs?: { placeholder: string; path: string; mime?: string }[] | null
+  /** Takes back a queued message. */
+  turnId?: string
+  /** Takes back steered direction. */
+  noteId?: string
 }
 
 /** A subagent's transcript, read at lastSeq of its session's feed. */
