@@ -44,10 +44,9 @@ Hooks are read from these files, from **lowest to highest priority**:
 | 4 (highest) | `<repository>/.agents/settings.local.json` | local, git-ignored, shared by the repository's worktrees |
 
 The pw-specific user file is `~/.config/pw/code.json`. On first access it is seeded from the
-vendor-neutral `~/.config/agents/settings.json` (or, older still, the `code` key of
-`~/.config/pw/settings.json`). For most settings only `code.json` is read after that seed, but
-hooks (plus `disableAllHooks` and `allowedEnvVars`) are always read live from the vendor-neutral
-file too, so a hooks block kept there keeps working.
+vendor-neutral `~/.config/agents/settings.json`. For most settings only `code.json` is read
+after that seed, but hooks (plus `disableAllHooks` and `allowedEnvVars`) are always read live
+from the vendor-neutral file too, so a hooks block kept there keeps working.
 
 `<workspace>/.mcp.json` is not a hooks layer: piko reads only `mcpServers` from it, so a
 `hooks` block there is ignored.

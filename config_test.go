@@ -951,7 +951,7 @@ func TestReadingStateCreatesNoDirectory(t *testing.T) {
 // Settings that have not moved into code.json yet still apply, read where they are.
 func TestLoadSettingsReadsLegacyUserSettings(t *testing.T) {
 	home := setTestHome(t)
-	writeJSON(t, filepath.Join(home, ".config", "pw", "settings.json"), map[string]any{"code": map[string]any{"subagentModel": "o:p/legacy"}})
+	writeJSON(t, filepath.Join(home, ".config", "agents", "settings.json"), map[string]any{"subagentModel": "o:p/legacy"})
 	if got := LoadSettings(t.TempDir()).SubagentModel; got != "o:p/legacy" {
 		t.Errorf("subagent model = %q, want the legacy one", got)
 	}
@@ -963,13 +963,13 @@ func TestLoadSettingsReadsLegacyUserSettings(t *testing.T) {
 // Until a save moves them, settings are named by the file they are read from.
 func TestUserSettingsNameTheFileTheyComeFrom(t *testing.T) {
 	home := setTestHome(t)
-	shared := filepath.Join(home, ".config", "pw", "settings.json")
-	writeJSON(t, shared, map[string]any{"code": map[string]any{"mcpServers": map[string]any{"s": map[string]any{"command": "x"}}}})
-	if got := soleMCPConfigPath(t, t.TempDir()); got != shared {
-		t.Errorf("MCPConfigPath = %q, want %q", got, shared)
+	agents := filepath.Join(home, ".config", "agents", "settings.json")
+	writeJSON(t, agents, map[string]any{"mcpServers": map[string]any{"s": map[string]any{"command": "x"}}})
+	if got := soleMCPConfigPath(t, t.TempDir()); got != agents {
+		t.Errorf("MCPConfigPath = %q, want %q", got, agents)
 	}
-	if got := userRulesLabel(); got != shared {
-		t.Errorf("user rules label = %q, want %q", got, shared)
+	if got := userRulesLabel(); got != agents {
+		t.Errorf("user rules label = %q, want %q", got, agents)
 	}
 	noSaveErr(t, settings.SaveCodeModel("o:p/m"))
 	want := filepath.Join(home, ".config", "pw", "code.json")
@@ -1204,40 +1204,6 @@ func TestSkillDirsAreCanonicalizedOutsideTheSettingsLock(t *testing.T) {
 	}
 }
 
-// Before code.json exists, /permissions names the older file the user's allow rules really come from.
-func TestRuleSourceLabelNamesTheFileTheRulesComeFrom(t *testing.T) {
-	home := setTestHome(t)
-	writeJSON(t, filepath.Join(home, ".config", "agents", "settings.json"), map[string]any{"model": "agents-model"})
-	shared := filepath.Join(home, ".config", "pw", "settings.json")
-	writeJSON(t, shared, map[string]any{"code": map[string]any{"permissions": map[string]any{"allow": []string{"Read"}}}})
-
-	if got, want := ruleSourceLabel(t.TempDir(), permissions.SourceUser), "user ("+shared+")"; got != want {
-		t.Errorf("label = %q, want %q", got, want)
-	}
-}
-
-// Allow rules an older pw saved under the shared key's allowedTools are named by that file, not by the agents dir's laid over it.
-func TestRuleSourceLabelNamesTheFileOfLegacyAllowedTools(t *testing.T) {
-	home := setTestHome(t)
-	writeJSON(t, filepath.Join(home, ".config", "agents", "settings.json"), map[string]any{"model": "agents-model"})
-	shared := filepath.Join(home, ".config", "pw", "settings.json")
-	writeJSON(t, shared, map[string]any{"code": map[string]any{"allowedTools": []string{"Read"}}})
-
-	if got, want := ruleSourceLabel(t.TempDir(), permissions.SourceUser), "user ("+shared+")"; got != want {
-		t.Errorf("label = %q, want %q", got, want)
-	}
-}
-
-// A stale code key in the shared file supplies no servers once code.json exists, so no file is named for them.
-func TestMCPConfigPathIgnoresAStaleSharedKey(t *testing.T) {
-	home := setTestHome(t)
-	writeJSON(t, filepath.Join(home, ".config", "pw", "settings.json"), map[string]any{"code": map[string]any{"mcpServers": map[string]any{"s": map[string]any{"command": "x"}}}})
-	writeJSON(t, filepath.Join(home, ".config", "pw", "code.json"), map[string]any{"model": "o:p/m"})
-	if got := soleMCPConfigPath(t, t.TempDir()); got != "" {
-		t.Errorf("MCPConfigPath = %q, want none", got)
-	}
-}
-
 // /mcp names code.json for its servers, not the agents dir's file, whose servers piko does not load once code.json exists.
 func TestMCPConfigPathNamesCodeJSONOverTheAgentsDir(t *testing.T) {
 	home := setTestHome(t)
@@ -1247,24 +1213,6 @@ func TestMCPConfigPathNamesCodeJSONOverTheAgentsDir(t *testing.T) {
 
 	if got := soleMCPConfigPath(t, t.TempDir()); got != codePath {
 		t.Errorf("MCPConfigPath = %q, want %q", got, codePath)
-	}
-}
-
-// Before code.json exists, /mcp names each server's own file, as pw piko mcp list does, and never an agents dir's file whose mcpServers is empty.
-func TestMCPConfigPathsNameTheFileEachServerComesFrom(t *testing.T) {
-	home := setTestHome(t)
-	agents := filepath.Join(home, ".config", "agents", "settings.json")
-	writeJSON(t, agents, map[string]any{"model": "agents-model", "mcpServers": map[string]any{"a": map[string]any{"command": "a"}}})
-	shared := filepath.Join(home, ".config", "pw", "settings.json")
-	writeJSON(t, shared, map[string]any{"code": map[string]any{"mcpServers": map[string]any{"ctx": map[string]any{"command": "c"}}}})
-
-	if got, want := MCPConfigPaths(t.TempDir()), map[string]string{"a": agents, "ctx": shared}; !maps.Equal(got, want) {
-		t.Errorf("MCPConfigPaths = %v, want %v", got, want)
-	}
-
-	writeJSON(t, agents, map[string]any{"model": "agents-model", "mcpServers": map[string]any{}})
-	if got, want := MCPConfigPaths(t.TempDir()), map[string]string{"ctx": shared}; !maps.Equal(got, want) {
-		t.Errorf("MCPConfigPaths beside an empty agents mcpServers = %v, want %v", got, want)
 	}
 }
 

@@ -430,9 +430,6 @@ func updateRawSettings(ctx context.Context, path string, read func(string) ([]by
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	if isCode {
-		return writeCode(path, out)
-	}
 	if privateSettingsFile(path) {
 		return writeFileAtomic(path, out, privateFileMode(path))
 	}

@@ -386,17 +386,17 @@ func ReadPath() (string, error) {
 	return paths.ConfigPath(codeSettingsFileName)
 }
 
-// ReadSource names the files ReadCode reads.
-func ReadSource() (CodeSource, error) {
+// ReadSource names the file ReadCode reads.
+func ReadSource() (string, error) {
 	_, source, err := ReadCode()
 	return source, err
 }
 
-// LoadCodeMCPServers returns the user's MCP servers with the files they come from, both from one read, and MCPServerErrors for any it skipped.
-func LoadCodeMCPServers() (map[string]MCPServerConfig, CodeSource, error) {
+// LoadCodeMCPServers returns the user's MCP servers with the file they come from, both from one read, and MCPServerErrors for any it skipped.
+func LoadCodeMCPServers() (map[string]MCPServerConfig, string, error) {
 	data, source, err := ReadCode()
-	if source.File == "" {
-		return nil, CodeSource{}, err
+	if source == "" {
+		return nil, "", err
 	}
 	// Like LoadCode, a file pw cannot read or decode yields no servers; only skipped entries are reported.
 	servers, err := ParseMCPServers(data)
@@ -406,78 +406,21 @@ func LoadCodeMCPServers() (map[string]MCPServerConfig, CodeSource, error) {
 	return servers, source, err
 }
 
-// CodeSource names the files the code settings come from.
-type CodeSource struct {
-	// File is code.json, or the older file standing in for it while code.json does not exist.
-	File   string
-	legacy legacyCode
-}
-
-// Of names the file the setting at keys, such as ("mcpServers", name), comes from.
-func (s CodeSource) Of(keys ...string) string {
-	file, _ := s.olderFileOf(keys...)
-	return file
-}
-
-// olderFileOf names the older file holding the setting at keys, File when none does.
-func (s CodeSource) olderFileOf(keys ...string) (file string, found bool) {
-	switch {
-	case s.legacy.seedFrom != "" && hasKeys(s.legacy.seed, keys):
-		return s.legacy.seedFrom, true
-	case s.legacy.shared != "" && hasKeys(s.legacy.code, keys):
-		return s.legacy.shared, true
-	}
-	return s.File, false
-}
-
-// AllowRulesFile names the file the allow rules come from, the pre-permissions allowedTools key included.
-func (s CodeSource) AllowRulesFile() string {
-	if file, ok := s.olderFileOf("permissions", "allow"); ok {
-		return file
-	}
-	return s.Of("allowedTools")
-}
-
-func hasKeys(data []byte, keys []string) bool {
-	for _, key := range keys {
-		var object map[string]json.RawMessage
-		if json.Unmarshal(data, &object) != nil {
-			return false
-		}
-		var ok bool
-		if data, ok = object[key]; !ok {
-			return false
-		}
-	}
-	return true
-}
-
-// betweenCodeReads runs between ReadCode's read of code.json and of the older files, for tests.
-var betweenCodeReads func()
-
-// ReadCode returns code.json, or what a fold would create it from, without writing.
-func ReadCode() (data []byte, source CodeSource, err error) {
+// ReadCode returns code.json, or the agents dir's settings a save would create it from, and the file they come from, without writing.
+func ReadCode() (data []byte, source string, err error) {
 	path, err := ReadPath()
 	if err != nil {
-		return nil, CodeSource{}, err
+		return nil, "", err
 	}
 	data, err = readCodeFile(path)
 	if !os.IsNotExist(err) {
-		return data, CodeSource{File: path}, err
+		return data, path, err
 	}
-	if betweenCodeReads != nil {
-		betweenCodeReads()
+	// A save landing after the read above leaves the agents dir's file as it was, so this is what a read just before that save returns.
+	if seed, from := agentsDirSettings(); seed != nil {
+		return seed, from, nil
 	}
-	legacy, legacyErr := readLegacyCode()
-	// A fold that landed after the first read wrote code.json before its marker hid the shared key.
-	data, err = readCodeFile(path)
-	if !os.IsNotExist(err) || (legacyErr == nil && legacy.data == nil) {
-		return data, CodeSource{File: path}, err
-	}
-	if legacyErr != nil {
-		return nil, CodeSource{File: legacy.source}, legacyErr
-	}
-	return legacy.data, CodeSource{File: legacy.source, legacy: legacy}, nil
+	return nil, path, err
 }
 
 // readCodeFile reads code.json, taking an empty one for a missing one so it never shadows the older settings.
@@ -490,108 +433,6 @@ func readCodeFile(path string) ([]byte, error) {
 		return nil, err
 	}
 	return data, nil
-}
-
-// foldedMarkerFileName, beside code.json, stops pw reading the shared `code` key that older pw versions keep.
-const foldedMarkerFileName = ".code-legacy-folded"
-
-func foldedMarkerPath() (string, error) {
-	return paths.ConfigPath(foldedMarkerFileName)
-}
-
-func legacyFolded() (bool, error) {
-	path, err := foldedMarkerPath()
-	if err != nil {
-		return false, err
-	}
-	_, err = os.Lstat(path)
-	if os.IsNotExist(err) {
-		return false, nil
-	}
-	return err == nil, err
-}
-
-// markLegacyFoldedOnce writes the marker unless it is there already.
-func markLegacyFoldedOnce() error {
-	if folded, err := legacyFolded(); folded || err != nil {
-		return err
-	}
-	path, err := foldedMarkerPath()
-	if err != nil {
-		return err
-	}
-	return writeFileAtomic(path, []byte("{}\n"), privateFilePerm)
-}
-
-// legacyCode is the agents dir's settings over the shared `code` key, which a missing code.json is created from.
-type legacyCode struct {
-	data     []byte
-	source   string
-	seed     []byte
-	seedFrom string
-	// code is the `code` key of shared.
-	code   []byte
-	shared string
-}
-
-func readLegacyCode() (legacyCode, error) {
-	seed, seedFrom := agentsDirSettings()
-	folded, err := legacyFolded()
-	if err != nil {
-		return legacyCode{}, err
-	}
-	var code []byte
-	var sharedFrom string
-	// FIXME(v7.130.0): remove the shared-key fold and its marker; anyone upgrading from v7.127.0 or earlier after that starts with default piko settings.
-	if !folded {
-		code, sharedFrom = sharedPWCode()
-	}
-	if code != nil {
-		if _, err := decodeSettingsStrict(code); err != nil {
-			return legacyCode{source: sharedFrom}, fmt.Errorf("the code settings in %s are not valid piko settings, so pw will not move them; fix or remove them: %w", sharedFrom, err)
-		}
-	}
-	switch {
-	case seed == nil && code == nil:
-		return legacyCode{}, nil
-	case seed == nil:
-		return legacyCode{data: code, source: sharedFrom, code: code, shared: sharedFrom}, nil
-	case code == nil:
-		return legacyCode{data: seed, source: seedFrom, seed: seed, seedFrom: seedFrom}, nil
-	}
-	var top, base map[string]json.RawMessage
-	if err := json.Unmarshal(seed, &top); err != nil {
-		return legacyCode{source: seedFrom}, err
-	}
-	if err := json.Unmarshal(code, &base); err != nil {
-		return legacyCode{source: sharedFrom}, err
-	}
-	// A `"code": null` key unmarshals to a nil map.
-	if base == nil {
-		base = map[string]json.RawMessage{}
-	}
-	for key, value := range top {
-		base[key] = layerEntries(value, base[key])
-	}
-	merged, err := json.MarshalIndent(base, "", "  ")
-	if err != nil {
-		return legacyCode{source: seedFrom}, err
-	}
-	return legacyCode{data: merged, source: seedFrom, seed: seed, seedFrom: seedFrom, code: code, shared: sharedFrom}, nil
-}
-
-// layerEntries merges two objects entry by entry, so a fold keeps both files' MCP servers; anything else is over's.
-func layerEntries(over, under json.RawMessage) json.RawMessage {
-	var top, base map[string]json.RawMessage
-	if json.Unmarshal(over, &top) != nil || top == nil || json.Unmarshal(under, &base) != nil || base == nil {
-		return over
-	}
-	maps.Copy(base, top)
-	merged, err := json.Marshal(base)
-	if err != nil {
-		return over
-	}
-	return merged
 }
 
 // foldLegacyCode returns what a locked write of code.json starts from.
@@ -610,16 +451,8 @@ func foldLegacyCode(path string) ([]byte, error) {
 	case !os.IsNotExist(err):
 		return nil, err
 	}
-	legacy, err := readLegacyCode()
-	return legacy.data, err
-}
-
-// writeCode writes code.json, then the marker that hides what it was folded from.
-func writeCode(path string, data []byte) error {
-	if err := writeFileAtomic(path, data, privateFileMode(path)); err != nil {
-		return err
-	}
-	return markLegacyFoldedOnce()
+	seed, _ := agentsDirSettings()
+	return seed, nil
 }
 
 // agentsDirSettings reads the agents dir's settings, nil when the file is empty or another tool's.
@@ -637,33 +470,6 @@ func agentsDirSettings() (data []byte, path string) {
 		return nil, ""
 	}
 	return data, path
-}
-
-// sharedPWCode reads the `code` section of the shared pw settings file, and the file's path.
-func sharedPWCode() (code []byte, from string) {
-	from, err := paths.ConfigPath(settingsFileName)
-	if err != nil {
-		return nil, ""
-	}
-	data, err := os.ReadFile(from)
-	if err != nil {
-		return nil, ""
-	}
-	var raw map[string]json.RawMessage
-	if json.Unmarshal(data, &raw) != nil {
-		return nil, ""
-	}
-	codeRaw, ok := raw["code"]
-	var object map[string]json.RawMessage
-	// A key that is not an object would fail every fold, and so every save.
-	if !ok || json.Unmarshal(codeRaw, &object) != nil {
-		return nil, ""
-	}
-	var pretty bytes.Buffer
-	if json.Indent(&pretty, codeRaw, "", "  ") != nil {
-		return nil, ""
-	}
-	return pretty.Bytes(), from
 }
 
 // LoadCode reads the global code settings; a missing or invalid file yields zero settings.
@@ -685,7 +491,7 @@ func loadCode() (CodeSettings, error) {
 	if err != nil {
 		return CodeSettings{}, err
 	}
-	return decodeCode(data, source.File)
+	return decodeCode(data, source)
 }
 
 func decodeCode(data []byte, source string) (CodeSettings, error) {
@@ -777,7 +583,7 @@ func saveCode(path string, data []byte, c CodeSettings) error {
 	// Write-and-rename: subagent spawns read this file mid-session, and a
 	// truncating in-place write would hand them a partial file that parses to
 	// zero settings. lockSettings created the parent dir.
-	return writeCode(path, out)
+	return writeFileAtomic(path, out, privateFileMode(path))
 }
 
 // sortPermissions writes the permissions block as it always has been: its members sorted, and none at all once it is empty.

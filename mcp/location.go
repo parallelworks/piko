@@ -3,6 +3,7 @@
 package mcp
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -24,9 +25,9 @@ const (
 type location struct {
 	Scope string
 	Path  string
-	// fileOf names the file a server comes from, when that is not always Path.
-	fileOf func(name string) string
-	// servers are the user location's, from the same read as fileOf.
+	// source names the file the servers come from, when that is not Path.
+	source string
+	// servers are the user location's, from the same read as source.
 	servers map[string]settings.MCPServerConfig
 	err     error
 }
@@ -35,7 +36,7 @@ type location struct {
 // the last nonempty mcpServers map wins at load time).
 func locations(workspace string) ([]location, error) {
 	user, source, userErr := settings.LoadCodeMCPServers()
-	if source.File == "" && userErr != nil {
+	if source == "" && userErr != nil {
 		return nil, userErr
 	}
 	// Writes go to code.json even while an older file still supplies the servers read here.
@@ -44,9 +45,7 @@ func locations(workspace string) ([]location, error) {
 		return nil, err
 	}
 	return []location{
-		{Scope: scopeUser, Path: global, servers: user, err: userErr, fileOf: func(name string) string {
-			return source.Of("mcpServers", name)
-		}},
+		{Scope: scopeUser, Path: global, source: source, servers: user, err: userErr},
 		{Scope: scopeProject, Path: filepath.Join(workspace, ".mcp.json")},
 		{Scope: scopeAgents, Path: settings.ProjectSettingsPath(workspace, "settings.json")},
 		{Scope: scopeLocal, Path: settings.ProjectSettingsPath(workspace, "settings.local.json")},
@@ -92,12 +91,9 @@ func loadAll(locs []location) (all []map[string]settings.MCPServerConfig, skippe
 	return all, skipped
 }
 
-// file names the file server name comes from.
-func (l location) file(name string) string {
-	if l.fileOf != nil {
-		return l.fileOf(name)
-	}
-	return l.Path
+// file names the file the location's servers come from.
+func (l location) file() string {
+	return cmp.Or(l.source, l.Path)
 }
 
 // effectiveIndex returns the index of the location that supplies the runtime

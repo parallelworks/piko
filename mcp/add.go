@@ -155,7 +155,7 @@ func existsError(name, file string) error {
 // existingServer names the file already defining name in scope; the user scope reads what the write folds, so servers code.json has not taken in yet count.
 func existingServer(scope, target, name string) (file string, exists bool, err error) {
 	var data []byte
-	source := settings.CodeSource{File: target}
+	source := target
 	if scope == scopeUser {
 		data, source, err = settings.ReadCode()
 	} else {
@@ -170,13 +170,13 @@ func existingServer(scope, target, name string) (file string, exists bool, err e
 	}
 	if len(bytes.TrimSpace(data)) > 0 {
 		if err := json.Unmarshal(data, &current); err != nil {
-			return "", false, fmt.Errorf("parsing %s: %w", source.File, err)
+			return "", false, fmt.Errorf("parsing %s: %w", source, err)
 		}
 	}
 	if _, exists = current.MCPServers[name]; !exists {
 		return "", false, nil
 	}
-	return source.Of("mcpServers", name), true, nil
+	return source, true, nil
 }
 
 // missingValues lists what a non-wizard invocation still needs: the name, and

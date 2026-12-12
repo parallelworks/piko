@@ -29,9 +29,7 @@ type settingsLayer struct {
 	// the vendor-neutral user file is only seeded into code.json once, so its
 	// hooks would otherwise be silently ignored after that first launch.
 	hooksOnly bool
-	// code names the files the user layer's settings come from, from the same read as load.
-	code settings.CodeSource
-	load func() layerSettings
+	load      func() layerSettings
 }
 
 // layerSettings is what a layer's file decoded to: with err set, settings holds at most its MCP servers.
@@ -45,8 +43,8 @@ const defaultUserSettingsLabel = "~/.config/pw/code.json"
 
 // Names the file piko reads the user's allow rules from: code.json, or the older file standing in until a save migrates it.
 func userRulesLabel() string {
-	if source, _ := settings.ReadSource(); source.File != "" {
-		return source.AllowRulesFile()
+	if source, _ := settings.ReadSource(); source != "" {
+		return source
 	}
 	return defaultUserSettingsLabel
 }
@@ -61,8 +59,7 @@ func userSettingsLabel() string {
 
 func settingsLayers(workspace string) []settingsLayer {
 	// One read, so the label and the settings come from the same file.
-	userData, source, userErr := settings.ReadCode()
-	userSource := source.File
+	userData, userSource, userErr := settings.ReadCode()
 	if userSource == "" {
 		userSource = defaultUserSettingsLabel
 	}
@@ -73,7 +70,7 @@ func settingsLayers(workspace string) []settingsLayer {
 		}})
 	}
 	layers = append(layers, settingsLayer{
-		source: userSource, userLevel: true, rules: permissions.SourceUser, code: source, load: func() layerSettings {
+		source: userSource, userLevel: true, rules: permissions.SourceUser, load: func() layerSettings {
 			// Not LoadCode: it returns empty settings for a malformed file, and every layer reports why.
 			return parseUserSettings(userData, userErr)
 		}},
@@ -264,7 +261,7 @@ func settingsParseWarnings(workspace string) []hooks.Warning {
 		// The agents dir's servers reach a session only through code.json's layer, which names any it skips.
 		if !layer.hooksOnly {
 			for _, name := range slices.Sorted(maps.Keys(loaded.skipped)) {
-				warns = append(warns, hooks.Warning{Source: layer.mcpServerFile(name),
+				warns = append(warns, hooks.Warning{Source: layer.source,
 					Message: fmt.Sprintf("MCP server %q is skipped: %v", name, loaded.skipped[name])})
 			}
 		}
@@ -373,7 +370,7 @@ func mcpConfigPaths(workspace string, trusted bool) map[string]string {
 		}
 		files := make(map[string]string, len(s.MCPServers))
 		for name := range s.MCPServers {
-			files[name] = layer.mcpServerFile(name)
+			files[name] = layer.source
 		}
 		return files
 	}
@@ -410,14 +407,6 @@ func mcpServersAt(dir, launch string) (map[string]settings.MCPServerConfig, map[
 		}
 	}
 	return loadSettings(user, dir, trusted).MCPServers, mcpConfigPaths(dir, trusted), true
-}
-
-// mcpServerFile names the file server name comes from as pw piko mcp list names it, since older files stand in until code.json exists.
-func (l settingsLayer) mcpServerFile(name string) string {
-	if l.code.File != "" {
-		return l.code.Of("mcpServers", name)
-	}
-	return l.source
 }
 
 // SaveLastModel persists the last-used model via the shared settings package.

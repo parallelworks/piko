@@ -116,35 +116,43 @@ func writeText(t *testing.T, path, contents string) {
 	}
 }
 
-func TestMigratesLegacyCodeKey(t *testing.T) {
-	home := xdgHome(t)
-	// Merged piko stored its config under the `code` key in the shared pw file.
-	pwFile := filepath.Join(home, ".config", "pw", "settings.json")
-	writeJSON(t, pwFile, map[string]any{
-		"code":  map[string]any{"model": "claude-opus-4-8", "permissionMode": "accept-edits"},
-		"other": map[string]any{"keep": true},
-	})
-
-	before, err := os.ReadFile(pwFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := LoadCode()
-	if got.Model != "claude-opus-4-8" || got.PermissionMode != "accept-edits" {
-		t.Fatalf("legacy code settings not read: %+v", got)
-	}
-	noSaveErr(t, SaveCodeAllocation("alloc-1"))
-
-	if got := LoadCode(); got.Model != "claude-opus-4-8" || got.Allocation != "alloc-1" {
-		t.Fatalf("settings after the first save = %+v, want the legacy ones and the save", got)
-	}
-	if _, err := os.Stat(filepath.Join(home, ".config", "pw", "code.json")); err != nil {
-		t.Fatalf("piko settings not created on migration: %v", err)
-	}
-
-	// Older pw versions sharing the home still read and write the code key.
-	if after, _ := os.ReadFile(pwFile); string(after) != string(before) {
-		t.Errorf("the shared pw file after the fold = %s, want it untouched: %s", after, before)
+// The code key older pw versions kept in the shared settings file is never read: with no code.json, settings are the agents dir's or the defaults, and a save writes code.json and nothing else.
+func TestTheSharedCodeKeyIsIgnored(t *testing.T) {
+	for name, seed := range map[string]map[string]any{"no agents dir settings": nil, "agents dir settings": {"allocation": "agents-alloc"}} {
+		t.Run(name, func(t *testing.T) {
+			home := xdgHome(t)
+			dir := filepath.Join(home, ".config", "pw")
+			writeJSON(t, filepath.Join(dir, settingsFileName), map[string]any{
+				"code": map[string]any{
+					"model":         "shared-model",
+					"permissions":   map[string]any{"allow": []string{"Bash(*)"}},
+					"mcpServers":    map[string]any{"shared": map[string]any{"command": "x"}},
+					"remoteControl": map[string]any{"start": true, "maxPermissionMode": "bypass-permissions"},
+				},
+				"other": true,
+			})
+			wantAllocation := ""
+			if seed != nil {
+				writeJSON(t, filepath.Join(home, ".config", agentsDirName, settingsFileName), seed)
+				wantAllocation = "agents-alloc"
+			}
+			check := func(when string) {
+				t.Helper()
+				got := LoadCode()
+				if got.Model != "" || got.Permissions != nil || got.MCPServers != nil || got.RemoteControl != nil || got.Allocation != wantAllocation {
+					t.Errorf("settings %s = %+v, want none of the shared key's and allocation %q", when, got, wantAllocation)
+				}
+			}
+			check("before a save")
+			noSaveErr(t, SaveCodeEffort("high"))
+			check("after a save")
+			if _, err := os.Stat(filepath.Join(dir, codeSettingsFileName)); err != nil {
+				t.Errorf("the save wrote no code.json: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, ".code-legacy-folded")); !os.IsNotExist(err) {
+				t.Errorf("the save wrote .code-legacy-folded (stat: %v)", err)
+			}
+		})
 	}
 }
 
@@ -210,21 +218,20 @@ func TestSaveWritesXDGAndPreservesUnmodeled(t *testing.T) {
 	}
 }
 
-// The two legacy user files overlay by key; a mode save must not turn its default into a user preference.
-func TestSandboxPreferenceSurvivesOverlayAndSave(t *testing.T) {
+// The agents dir's sandbox setting survives the save that seeds code.json from it, and a mode save must not turn its default into a user preference.
+func TestSandboxPreferenceSurvivesSeedAndSave(t *testing.T) {
 	for _, tc := range []struct {
-		name, lower, upper string
-		want               [2]bool // defaults off and on
+		name, seed string
+		want       [2]bool // defaults off and on
 	}{
-		{"absent", `{}`, `{}`, [2]bool{false, true}},
-		{"localhost only", `{}`, `{"sandbox":{"allowLocalhost":true}}`, [2]bool{false, true}},
-		{"lower false survives", `{"sandbox":{"enabled":false}}`, `{"sandbox":{"allowLocalhost":true}}`, [2]bool{}},
-		{"upper false wins", `{"sandbox":{"enabled":true}}`, `{"sandbox":{"enabled":false}}`, [2]bool{}},
+		{"absent", `{}`, [2]bool{false, true}},
+		{"localhost only", `{"sandbox":{"allowLocalhost":true}}`, [2]bool{false, true}},
+		{"off", `{"sandbox":{"enabled":false,"allowLocalhost":true}}`, [2]bool{}},
+		{"on", `{"sandbox":{"enabled":true}}`, [2]bool{true, true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := xdgHome(t)
-			writeText(t, filepath.Join(home, ".config", "pw", "settings.json"), `{"code":`+tc.lower+`}`)
-			writeText(t, filepath.Join(home, ".config", "agents", "settings.json"), tc.upper)
+			writeText(t, filepath.Join(home, ".config", "agents", "settings.json"), tc.seed)
 			check := func() {
 				t.Helper()
 				cfg := LoadCode()
@@ -302,7 +309,7 @@ func TestConcurrentSavesLeaveValidSettings(t *testing.T) {
 	}
 	for _, e := range entries {
 		// The lock file stays: removing it would let a waiter and a fresh acquirer each hold "the" lock.
-		if e.Name() != "code.json" && e.Name() != "code.json.lock" && e.Name() != foldedMarkerFileName {
+		if e.Name() != "code.json" && e.Name() != "code.json.lock" {
 			t.Errorf("temp file left behind: %s", e.Name())
 		}
 	}
@@ -530,8 +537,7 @@ func TestMigrateFromAgentsDir(t *testing.T) {
 }
 
 // The neutral dir is shared, so the file there may be empty, corrupt, or owned
-// by another tool. Adopting it anyway would report a successful migration and
-// strand the user's real settings in the shared pw file forever.
+// by another tool; such a file neither stands in for code.json nor seeds it.
 func TestMigrateFromAgentsDirIgnoresUnusableFile(t *testing.T) {
 	cases := []struct{ name, contents string }{
 		{"corrupt", "{not json"},
@@ -544,140 +550,33 @@ func TestMigrateFromAgentsDirIgnoresUnusableFile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := xdgHome(t)
 			writeText(t, filepath.Join(home, ".config", "agents", settingsFileName), tc.contents)
-			writeJSON(t, filepath.Join(home, ".config", "pw", settingsFileName),
-				map[string]any{"code": map[string]any{"allocation": "real-alloc"}})
+			codePath := filepath.Join(home, ".config", "pw", codeSettingsFileName)
 
-			if got := LoadCode(); got.Allocation != "real-alloc" {
-				t.Fatalf("shared pw settings lost to an unusable neutral file: %+v", got)
+			if source, _ := ReadSource(); source != codePath {
+				t.Errorf("source = %q, want %s", source, codePath)
+			}
+			noSaveErr(t, SaveCodeModel("o:p/m"))
+			if data, _ := os.ReadFile(codePath); strings.Contains(string(data), "theme") {
+				t.Errorf("code.json was seeded from an unusable neutral file: %s", data)
 			}
 		})
 	}
 }
 
-// With both sources present and the neutral one usable, it wins.
-func TestMigrateFromAgentsDirWinsOverSharedSettings(t *testing.T) {
-	home := xdgHome(t)
-	writeJSON(t, filepath.Join(home, ".config", "agents", settingsFileName),
-		map[string]any{"allocation": "neutral-alloc"})
-	writeJSON(t, filepath.Join(home, ".config", "pw", settingsFileName),
-		map[string]any{"code": map[string]any{"allocation": "shared-alloc"}})
-
-	if got := LoadCode(); got.Allocation != "neutral-alloc" {
-		t.Fatalf("neutral settings should take precedence: %+v", got)
-	}
-}
-
-// The original layout — a `code` key inside the shared pw settings file — still
-// migrates for users who never hit the neutral location.
-func TestMigrateFromSharedPWSettings(t *testing.T) {
-	home := xdgHome(t)
-	shared := filepath.Join(home, ".config", "pw", "settings.json")
-	writeJSON(t, shared, map[string]any{
-		"code":    map[string]any{"allocation": "legacy-alloc"},
-		"context": "keep-me",
-	})
-
-	before, _ := os.ReadFile(shared)
-	if got := LoadCode(); got.Allocation != "legacy-alloc" {
-		t.Fatalf("legacy code key not read: %+v", got)
-	}
-	noSaveErr(t, SaveCodeModel("o:p/m"))
-	if got := LoadCode(); got.Allocation != "legacy-alloc" || got.Model != "o:p/m" {
-		t.Fatalf("legacy code key not migrated: %+v", got)
-	}
-	if after, _ := os.ReadFile(shared); string(after) != string(before) {
-		t.Errorf("migration rewrote the shared pw settings file: %s", after)
-	}
-}
-
-// An existing code.json wins outright: a stale code key in the shared file never adds an allow rule, an MCP server or a remote control setting under it, and stays where it is.
-func TestAnExistingCodeJSONWinsOverAStaleSharedKey(t *testing.T) {
-	home := xdgHome(t)
-	shared := filepath.Join(home, ".config", "pw", settingsFileName)
-	codePath := filepath.Join(home, ".config", "pw", codeSettingsFileName)
-	writeJSON(t, shared, map[string]any{
-		"code": map[string]any{
-			"allocation":    "legacy-alloc",
-			"permissions":   map[string]any{"allow": []string{"Bash(*)"}},
-			"mcpServers":    map[string]any{"removed": map[string]any{"command": "x"}},
-			"remoteControl": map[string]any{"start": true, "maxPermissionMode": "bypass-permissions"},
-		},
-		"other": true,
-	})
-	writeJSON(t, codePath, map[string]any{"model": "hand-model", "mcpServers": map[string]any{"kept": map[string]any{"url": "https://kept"}}})
-
-	check := func(when string) {
-		t.Helper()
-		got := LoadCode()
-		if got.Model != "hand-model" || got.Allocation != "" || got.Permissions != nil || got.RemoteControl != nil {
-			t.Errorf("%s: settings = %+v, want code.json's alone", when, got)
-		}
-		if _, ok := got.MCPServers["removed"]; ok || got.MCPServers["kept"].URL != "https://kept" {
-			t.Errorf("%s: servers = %+v, want code.json's alone", when, got.MCPServers)
-		}
-		if source, err := ReadSource(); err != nil || source.File != codePath {
-			t.Errorf("%s: source = %q, %v; want %s", when, source, err, codePath)
-		}
-	}
-	sharedBefore, _ := os.ReadFile(shared)
-	check("before a save")
-	noSaveErr(t, SaveCodeEffort("high"))
-	check("after a save")
-	if after, _ := os.ReadFile(shared); string(after) != string(sharedBefore) {
-		t.Errorf("the shared file after a save beside an existing code.json = %s, want it untouched", after)
-	}
-	checkMarker(t, codePath, true)
-}
-
-func checkMarker(t *testing.T, codePath string, want bool) {
-	t.Helper()
-	_, err := os.Stat(filepath.Join(filepath.Dir(codePath), foldedMarkerFileName))
-	if got := err == nil; got != want {
-		t.Errorf("marker beside code.json = %v (stat: %v), want %v", got, err, want)
-	}
-}
-
-// A fold whose shared settings do not decode refuses before it writes anything, and names the file to fix.
-func TestAFoldRefusesSharedSettingsOfTheWrongType(t *testing.T) {
-	home := xdgHome(t)
-	shared := filepath.Join(home, ".config", "pw", settingsFileName)
-	codePath := filepath.Join(home, ".config", "pw", codeSettingsFileName)
-	writeText(t, shared, `{"code":{"model":"keep-me","subagentDepth":"3"},"other":1}`)
-	sharedBefore, _ := os.ReadFile(shared)
-
-	err := SaveCodeEffort("high")
-	if err == nil || !strings.Contains(err.Error(), shared) {
-		t.Errorf("a save that folds mistyped shared settings = %v, want an error naming %s", err, shared)
-	}
-	if _, err := os.Stat(codePath); !os.IsNotExist(err) {
-		t.Errorf("the refused fold wrote code.json (stat: %v)", err)
-	}
-	checkMarker(t, codePath, false)
-	if after, _ := os.ReadFile(shared); string(after) != string(sharedBefore) {
-		t.Errorf("the refused fold rewrote the shared file: %s", after)
-	}
-}
-
-// A user coming from the agents dir, with a code key still in the shared file, keeps the same settings across the first save, which leaves that key for older pw versions.
+// A user coming from the agents dir keeps the same settings across the first save, which leaves the agents dir's file where it is.
 func TestAgentsDirUserKeepsTheirSettingsAcrossTheFirstSave(t *testing.T) {
 	home := xdgHome(t)
 	agents := filepath.Join(home, ".config", agentsDirName, settingsFileName)
-	shared := filepath.Join(home, ".config", "pw", settingsFileName)
-	writeJSON(t, agents, map[string]any{"model": "agents-model", "allocation": "agents-alloc"})
-	writeJSON(t, shared, map[string]any{"code": map[string]any{"model": "shared-model", "effort": "low"}, "other": true})
-	sharedBefore, _ := os.ReadFile(shared)
+	writeJSON(t, agents, map[string]any{"model": "agents-model", "allocation": "agents-alloc", "effort": "low"})
 
 	before := LoadCode()
 	if before.Model != "agents-model" || before.Allocation != "agents-alloc" || before.Effort != "low" {
-		t.Fatalf("settings before a save = %+v, want the agents dir's over the shared file's", before)
+		t.Fatalf("settings before a save = %+v, want the agents dir's", before)
 	}
 	noSaveErr(t, SaveCodeReduceMotion(true))
 	after := LoadCode()
 	if after.Model != before.Model || after.Allocation != before.Allocation || after.Effort != before.Effort || !after.ReduceMotionEnabled() {
 		t.Fatalf("settings after the first save = %+v, want %+v and the save", after, before)
-	}
-	if data, _ := os.ReadFile(shared); string(data) != string(sharedBefore) {
-		t.Errorf("the shared file after the first save = %s, want it untouched", data)
 	}
 	if _, err := os.Stat(agents); err != nil {
 		t.Errorf("the agents dir's file must stay for the other tools that share it: %v", err)
@@ -688,7 +587,7 @@ func TestAgentsDirUserKeepsTheirSettingsAcrossTheFirstSave(t *testing.T) {
 func TestSavesRefuseACodeFileThatDoesNotParse(t *testing.T) {
 	home := xdgHome(t)
 	codePath := filepath.Join(home, ".config", "pw", codeSettingsFileName)
-	writeJSON(t, filepath.Join(home, ".config", "pw", settingsFileName), map[string]any{"code": map[string]any{"allocation": "legacy-alloc"}})
+	writeJSON(t, filepath.Join(home, ".config", agentsDirName, settingsFileName), map[string]any{"allocation": "legacy-alloc"})
 	writeText(t, codePath, "{not json")
 
 	err := SaveCodeModel("o:p/m")
@@ -704,7 +603,7 @@ func TestSavesRefuseACodeFileThatDoesNotParse(t *testing.T) {
 		t.Fatalf("a save over an empty code.json = %v, want it treated as no settings", err)
 	}
 	if got := LoadCode(); got.Model != "o:p/m" || got.Allocation != "legacy-alloc" {
-		t.Errorf("settings after a save over an empty code.json = %+v, want the save and the folded allocation", got)
+		t.Errorf("settings after a save over an empty code.json = %+v, want the save and the seeded allocation", got)
 	}
 }
 
@@ -735,32 +634,6 @@ func TestSavesRefuseCodeSettingsOfTheWrongType(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(codePath); string(data) != mistyped {
 		t.Errorf("the refused save rewrote code.json: %s", data)
-	}
-	checkMarker(t, codePath, false)
-}
-
-// A raw write that changes nothing in an existing code.json writes no fold marker either.
-func TestANoOpRawWriteMarksNothingFolded(t *testing.T) {
-	home := xdgHome(t)
-	codePath := filepath.Join(home, ".config", "pw", codeSettingsFileName)
-	writeJSON(t, codePath, map[string]any{"model": "keep-me"})
-
-	if removed, err := RemoveMCPServerAt(t.Context(), codePath, "missing"); err != nil || removed {
-		t.Fatalf("remove of a missing server = %v, %v; want nothing removed", removed, err)
-	}
-	checkMarker(t, codePath, false)
-}
-
-// A shared file whose code key is not an object has nothing to fold and must not block saves.
-func TestSharedCodeKeyThatIsNotAnObjectIsIgnored(t *testing.T) {
-	home := xdgHome(t)
-	writeText(t, filepath.Join(home, ".config", "pw", settingsFileName), `{"code":"x","other":1}`)
-
-	if err := SaveCodeEffort("high"); err != nil {
-		t.Fatalf("a save beside a shared code key that is not an object = %v", err)
-	}
-	if got := LoadCode().Effort; got != "high" {
-		t.Errorf("effort = %q, want high", got)
 	}
 }
 
@@ -810,136 +683,14 @@ func TestSettingsWritersWaitForTheSettingsLock(t *testing.T) {
 	}
 }
 
-// A fold that lands between ReadCode's reads loses nothing: the fold writes code.json before its marker, and the reader reads code.json again, even with the agents dir's file still there.
-func TestAFoldBetweenReadCodesReadsLosesNothing(t *testing.T) {
-	home := xdgHome(t)
-	writeJSON(t, filepath.Join(home, ".config", agentsDirName, settingsFileName), map[string]any{"model": "agents-model"})
-	writeJSON(t, filepath.Join(home, ".config", "pw", settingsFileName), map[string]any{"code": map[string]any{"allocation": "legacy-alloc"}})
-	betweenCodeReads = func() {
-		betweenCodeReads = nil
-		noSaveErr(t, SaveCodeEffort("high"))
-	}
-	t.Cleanup(func() { betweenCodeReads = nil })
-
-	if got := LoadCode(); got.Allocation != "legacy-alloc" || got.Model != "agents-model" || got.Effort != "high" {
-		t.Errorf("settings read across a fold = %+v, want the agents dir's model, the folded allocation and the save", got)
-	}
-}
-
-// A fold from both older files keeps each one's MCP servers.
-func TestAFoldKeepsBothOlderFilesServers(t *testing.T) {
+// The save that creates code.json from the agents dir's settings keeps their MCP servers.
+func TestTheSeedKeepsTheAgentsDirsServers(t *testing.T) {
 	home := xdgHome(t)
 	writeJSON(t, filepath.Join(home, ".config", agentsDirName, settingsFileName), map[string]any{"mcpServers": map[string]any{"agents": map[string]any{"command": "a"}}})
-	writeJSON(t, filepath.Join(home, ".config", "pw", settingsFileName), map[string]any{"code": map[string]any{"mcpServers": map[string]any{"shared": map[string]any{"command": "s"}}}})
 
 	noSaveErr(t, SaveCodeEffort("high"))
-	if got := LoadCode().MCPServers; got["agents"].Command != "a" || got["shared"].Command != "s" {
-		t.Errorf("servers after the fold = %+v, want both files'", got)
-	}
-}
-
-// A null code key in the shared file beside the agents dir's settings folds as nothing.
-func TestANullSharedCodeKeyFoldsAsNothing(t *testing.T) {
-	home := xdgHome(t)
-	writeJSON(t, filepath.Join(home, ".config", agentsDirName, settingsFileName), map[string]any{"model": "agents-model"})
-	writeText(t, filepath.Join(home, ".config", "pw", settingsFileName), `{"code":null}`)
-
-	if got := LoadCode(); got.Model != "agents-model" {
-		t.Errorf("settings = %+v, want the agents dir's", got)
-	}
-	noSaveErr(t, SaveCodeEffort("high"))
-	if got := LoadCode(); got.Model != "agents-model" || got.Effort != "high" {
-		t.Errorf("settings after a save = %+v, want the agents dir's and the save", got)
-	}
-}
-
-func staleSharedSettings(t *testing.T, home string) (shared, codePath string) {
-	t.Helper()
-	shared = filepath.Join(home, ".config", "pw", settingsFileName)
-	codePath = filepath.Join(home, ".config", "pw", codeSettingsFileName)
-	writeStaleSharedKey(t, shared, "legacy-alloc")
-	writeJSON(t, codePath, map[string]any{"model": "hand-model"})
-	return shared, codePath
-}
-
-func writeStaleSharedKey(t *testing.T, shared, allocation string) {
-	t.Helper()
-	writeJSON(t, shared, map[string]any{
-		"code": map[string]any{
-			"allocation":    allocation,
-			"permissions":   map[string]any{"allow": []string{"Bash(*)"}},
-			"mcpServers":    map[string]any{"removed": map[string]any{"command": "x"}},
-			"remoteControl": map[string]any{"start": true, "maxPermissionMode": "bypass-permissions"},
-		},
-		"other": true,
-	})
-}
-
-// checkStaleSharedKeyIgnored checks a write left the shared file as it was and that deleting code.json brings none of its stale key back, even after an older pw rewrites it.
-func checkStaleSharedKeyIgnored(t *testing.T, shared, codePath string, sharedBefore []byte) {
-	t.Helper()
-	if data, _ := os.ReadFile(shared); string(data) != string(sharedBefore) {
-		t.Errorf("the shared file = %s, want it untouched: %s", data, sharedBefore)
-	}
-	checkMarker(t, codePath, true)
-	if err := os.Remove(codePath); err != nil {
-		t.Fatal(err)
-	}
-	stale := func(when string) {
-		t.Helper()
-		if got := LoadCode(); got.Allocation != "" || got.Permissions != nil || got.RemoteControl != nil || got.MCPServers != nil {
-			t.Errorf("settings %s = %+v, want none of the stale shared key's", when, got)
-		}
-	}
-	stale("once code.json is deleted")
-	writeStaleSharedKey(t, shared, "rewritten-alloc")
-	stale("once an older pw rewrites the shared key")
-	noSaveErr(t, SaveCodeEffort("low"))
-	stale("after a save recreates code.json")
-}
-
-// Deleting code.json after a save brings back none of the stale shared key it shadowed.
-func TestDeletingCodeJSONAfterASaveBringsNoStaleSettingsBack(t *testing.T) {
-	shared, codePath := staleSharedSettings(t, xdgHome(t))
-	before, _ := os.ReadFile(shared)
-	noSaveErr(t, SaveCodeEffort("high"))
-	checkStaleSharedKeyIgnored(t, shared, codePath, before)
-}
-
-// Deleting code.json made by a fold brings back none of the settings folded into it, even after an older pw rewrites the shared key.
-func TestDeletingAFoldedCodeJSONBringsNoStaleSettingsBack(t *testing.T) {
-	home := xdgHome(t)
-	shared := filepath.Join(home, ".config", "pw", settingsFileName)
-	codePath := filepath.Join(home, ".config", "pw", codeSettingsFileName)
-	writeStaleSharedKey(t, shared, "legacy-alloc")
-	before, _ := os.ReadFile(shared)
-	noSaveErr(t, SaveCodeEffort("high"))
-	if got := LoadCode(); got.Allocation != "legacy-alloc" || got.Effort != "high" {
-		t.Fatalf("settings after the fold = %+v, want the shared key's and the save", got)
-	}
-	checkStaleSharedKeyIgnored(t, shared, codePath, before)
-}
-
-// The raw MCP writes leave a stale shared key alone and keep it from coming back like a save does.
-func TestRawCodeWritesIgnoreAStaleSharedKey(t *testing.T) {
-	cases := map[string]func(t *testing.T, codePath string){
-		"mcp add": func(t *testing.T, codePath string) {
-			noSaveErr(t, UpsertMCPServerAt(t.Context(), codePath, "srv", MCPServerConfig{Command: "srv"}))
-		},
-		"mcp remove": func(t *testing.T, codePath string) {
-			noSaveErr(t, UpsertMCPServerAt(t.Context(), codePath, "srv", MCPServerConfig{Command: "srv"}))
-			if removed, err := RemoveMCPServerAt(t.Context(), codePath, "srv"); err != nil || !removed {
-				t.Errorf("remove = %v, %v", removed, err)
-			}
-		},
-	}
-	for name, write := range cases {
-		t.Run(name, func(t *testing.T) {
-			shared, codePath := staleSharedSettings(t, xdgHome(t))
-			before, _ := os.ReadFile(shared)
-			write(t, codePath)
-			checkStaleSharedKeyIgnored(t, shared, codePath, before)
-		})
+	if got := LoadCode().MCPServers; got["agents"].Command != "a" {
+		t.Errorf("servers after the seed = %+v, want the agents dir's", got)
 	}
 }
 
@@ -966,7 +717,7 @@ func TestAnOlderPWsSharedKeySurvivesASave(t *testing.T) {
 // The fold writes nothing itself, so a save creating code.json writes it once.
 func TestTheFoldLeavesTheWriteToTheSave(t *testing.T) {
 	home := xdgHome(t)
-	writeJSON(t, filepath.Join(home, ".config", "pw", settingsFileName), map[string]any{"code": map[string]any{"allocation": "legacy-alloc"}})
+	writeJSON(t, filepath.Join(home, ".config", agentsDirName, settingsFileName), map[string]any{"allocation": "legacy-alloc"})
 	codePath, unlock, err := lockCode()
 	if err != nil {
 		t.Fatal(err)
@@ -978,12 +729,11 @@ func TestTheFoldLeavesTheWriteToTheSave(t *testing.T) {
 	}
 	var raw map[string]json.RawMessage
 	if json.Unmarshal(data, &raw) != nil || raw["allocation"] == nil {
-		t.Errorf("the fold = %s, want the shared key's settings", data)
+		t.Errorf("the fold = %s, want the agents dir's settings", data)
 	}
 	if _, err := os.Stat(codePath); !os.IsNotExist(err) {
 		t.Errorf("the fold wrote code.json itself (stat: %v)", err)
 	}
-	checkMarker(t, codePath, false)
 }
 
 // An empty code.json takes a raw write like a missing one.
@@ -1002,60 +752,19 @@ func TestARawWriteOverAnEmptyCodeJSON(t *testing.T) {
 	}
 }
 
-// Before code.json exists, each setting is named by the older file it comes from, not by the one layered over the other.
-func TestReadSourceNamesTheFileEachSettingComesFrom(t *testing.T) {
+// Before code.json exists, the settings are named by the agents dir's file standing in for it, and by code.json once a save creates it.
+func TestReadSourceNamesTheFileTheSettingsComeFrom(t *testing.T) {
 	home := xdgHome(t)
 	agents := filepath.Join(home, ".config", agentsDirName, settingsFileName)
-	shared := filepath.Join(home, ".config", "pw", settingsFileName)
 	writeJSON(t, agents, map[string]any{"model": "agents-model", "mcpServers": map[string]any{"a": map[string]any{"command": "a"}}})
-	writeJSON(t, shared, map[string]any{"code": map[string]any{
-		"mcpServers":  map[string]any{"s": map[string]any{"command": "s"}},
-		"permissions": map[string]any{"allow": []string{"Read"}},
-	}})
 
-	source, err := ReadSource()
-	if err != nil {
-		t.Fatal(err)
+	if source, err := ReadSource(); err != nil || source != agents {
+		t.Errorf("source before code.json exists = %q, %v; want %s", source, err, agents)
 	}
-	for _, c := range []struct {
-		keys []string
-		want string
-	}{
-		{[]string{"model"}, agents},
-		{[]string{"mcpServers", "a"}, agents},
-		{[]string{"mcpServers", "s"}, shared},
-		{[]string{"permissions", "allow"}, shared},
-		{[]string{"effort"}, agents},
-	} {
-		if got := source.Of(c.keys...); got != c.want {
-			t.Errorf("source of %v = %q, want %q", c.keys, got, c.want)
-		}
-	}
-
 	noSaveErr(t, SaveCodeEffort("high"))
 	codePath := filepath.Join(home, ".config", "pw", codeSettingsFileName)
-	source, err = ReadSource()
-	if err != nil || source.File != codePath {
-		t.Fatalf("source once code.json exists = %+v, %v; want %s", source, err, codePath)
-	}
-	if file := source.Of("mcpServers", "s"); file != codePath {
-		t.Errorf("source of a folded server = %q, want %s", file, codePath)
-	}
-}
-
-// Before code.json exists, rules in the agents dir's permissions block are named by it, not by a pre-permissions key in the shared file under it.
-func TestAllowRulesFileNamesTheAgentsDirsRules(t *testing.T) {
-	home := xdgHome(t)
-	agents := filepath.Join(home, ".config", agentsDirName, settingsFileName)
-	writeJSON(t, agents, map[string]any{"permissions": map[string]any{"allow": []string{"Read"}}})
-	writeJSON(t, filepath.Join(home, ".config", "pw", settingsFileName), map[string]any{"code": map[string]any{"allowedTools": []string{"Edit"}}})
-
-	source, err := ReadSource()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := source.AllowRulesFile(); got != agents {
-		t.Errorf("allow rules file = %q, want %s", got, agents)
+	if source, err := ReadSource(); err != nil || source != codePath {
+		t.Errorf("source once code.json exists = %q, %v; want %s", source, err, codePath)
 	}
 }
 
@@ -1066,29 +775,28 @@ func noSaveErr(t testing.TB, err error) {
 	}
 }
 
-// One malformed server in either older file hides no other: the seed, the fold and a remove all go ahead.
-func TestAMalformedServerInTheOlderFilesBlocksNothing(t *testing.T) {
+// One malformed server in the agents dir's file hides no other: the seed and a remove both go ahead.
+func TestAMalformedServerInTheSeedBlocksNothing(t *testing.T) {
 	home := xdgHome(t)
-	writeText(t, filepath.Join(home, ".config", agentsDirName, settingsFileName), `{"model":"agents-model","mcpServers":{"agents":{"command":"a"},"agentsBad":{"args":"x"}}}`)
-	writeText(t, filepath.Join(home, ".config", "pw", settingsFileName), `{"code":{"effort":"low","mcpServers":{"shared":{"command":"s"},"sharedBad":{"args":"x"}}}}`)
+	writeText(t, filepath.Join(home, ".config", agentsDirName, settingsFileName), `{"model":"agents-model","mcpServers":{"agents":{"command":"a"},"other":{"command":"o"},"agentsBad":{"args":"x"}}}`)
 	codePath := filepath.Join(home, ".config", "pw", codeSettingsFileName)
 
-	if got := LoadCode(); got.Model != "agents-model" || got.Effort != "low" || got.MCPServers["agents"].Command != "a" || got.MCPServers["shared"].Command != "s" {
-		t.Fatalf("settings before the fold = %+v, want both files' settings and good servers", got)
+	if got := LoadCode(); got.Model != "agents-model" || got.MCPServers["agents"].Command != "a" || got.MCPServers["other"].Command != "o" {
+		t.Fatalf("settings before the seed = %+v, want the agents dir's settings and good servers", got)
 	}
 	servers, _, err := LoadCodeMCPServers()
-	if bad, ok := errors.AsType[MCPServerErrors](err); !ok || bad["agentsBad"] == nil || bad["sharedBad"] == nil || len(servers) != 2 {
-		t.Errorf("LoadCodeMCPServers = %+v, %v; want both good servers and both bad ones named", servers, err)
+	if bad, ok := errors.AsType[MCPServerErrors](err); !ok || bad["agentsBad"] == nil || len(servers) != 2 {
+		t.Errorf("LoadCodeMCPServers = %+v, %v; want both good servers and the bad one named", servers, err)
 	}
-	removed, err := RemoveMCPServerAt(t.Context(), codePath, "shared")
+	removed, err := RemoveMCPServerAt(t.Context(), codePath, "other")
 	if err != nil || !removed {
-		t.Fatalf("remove across the fold = %v, %v", removed, err)
+		t.Fatalf("remove across the seed = %v, %v", removed, err)
 	}
-	if got := LoadCode(); got.Model != "agents-model" || got.Effort != "low" || got.MCPServers["agents"].Command != "a" || len(got.MCPServers) != 1 {
-		t.Errorf("settings after the folding remove = %+v, want the rest kept", got)
+	if got := LoadCode(); got.Model != "agents-model" || got.MCPServers["agents"].Command != "a" || len(got.MCPServers) != 1 {
+		t.Errorf("settings after the seeding remove = %+v, want the rest kept", got)
 	}
-	if data, _ := os.ReadFile(codePath); !strings.Contains(string(data), "agentsBad") || !strings.Contains(string(data), "sharedBad") {
-		t.Errorf("code.json after the fold = %s, want the malformed servers kept as written", data)
+	if data, _ := os.ReadFile(codePath); !strings.Contains(string(data), "agentsBad") {
+		t.Errorf("code.json after the seed = %s, want the malformed server kept as written", data)
 	}
 }
 

@@ -1,13 +1,11 @@
 package mcp
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
 	"slices"
-	"strings"
 	"text/tabwriter"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
@@ -50,12 +48,11 @@ func newListCmd() *cobra.Command {
 
 // serverEntry is one server with its source file, for get/list output.
 type serverEntry struct {
-	Name     string                   `json:"name"`
-	Scope    string                   `json:"scope"`
-	File     string                   `json:"file"`
-	Active   bool                     `json:"active"`
-	Config   settings.MCPServerConfig `json:"config"`
-	location int
+	Name   string                   `json:"name"`
+	Scope  string                   `json:"scope"`
+	File   string                   `json:"file"`
+	Active bool                     `json:"active"`
+	Config settings.MCPServerConfig `json:"config"`
 	// skipped marks a server that does not decode: only remove acts on it.
 	skipped bool
 }
@@ -80,17 +77,16 @@ func collectServers(workspace, scope string, warn io.Writer) ([]serverEntry, err
 		}
 		for _, n := range slices.Sorted(maps.Keys(all[i])) {
 			out = append(out, serverEntry{
-				Name:     n,
-				Scope:    loc.Scope,
-				File:     loc.file(n),
-				Active:   i == eff,
-				Config:   all[i][n],
-				location: i,
+				Name:   n,
+				Scope:  loc.Scope,
+				File:   loc.file(),
+				Active: i == eff,
+				Config: all[i][n],
 			})
 		}
 		for _, n := range slices.Sorted(maps.Keys(skipped[i])) {
-			fmt.Fprintf(warn, "warning: skipping MCP server %q in %s: %v\n", n, loc.file(n), skipped[i][n])
-			out = append(out, serverEntry{Name: n, Scope: loc.Scope, File: loc.file(n), location: i, skipped: true})
+			fmt.Fprintf(warn, "warning: skipping MCP server %q in %s: %v\n", n, loc.file(), skipped[i][n])
+			out = append(out, serverEntry{Name: n, Scope: loc.Scope, File: loc.file(), skipped: true})
 		}
 	}
 	return out, nil
@@ -128,10 +124,6 @@ func runList(cmd *cobra.Command, scope, workspaceFlag, output string) error {
 		fmt.Fprintln(cmd.OutOrStdout(), "No MCP servers configured. Add one with: "+auth.PikoCommand()+" mcp add")
 		return nil
 	}
-	// Each scope's servers grouped by file, since the listing heads each run of one file's servers.
-	slices.SortStableFunc(entries, func(a, b serverEntry) int {
-		return cmp.Or(cmp.Compare(a.location, b.location), strings.Compare(a.File, b.File), strings.Compare(a.Name, b.Name))
-	})
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
 	lastFile := ""
 	for _, e := range entries {

@@ -180,26 +180,24 @@ func TestAddCommandNonInteractive(t *testing.T) {
 	}
 }
 
-// A user server an older pw saved in the shared settings file blocks an add of the same name without --force, as one in code.json does.
-func TestAddRefusesAUserServerStillInTheSharedSettings(t *testing.T) {
+// A user server in the agents dir's settings, which code.json has not taken in yet, blocks an add of the same name without --force, as one in code.json does.
+func TestAddRefusesAUserServerStillInTheAgentsDirSettings(t *testing.T) {
 	config := t.TempDir()
 	isolatedConfig(t, config)
-	shared := filepath.Join(config, "pw", "settings.json")
-	if err := os.MkdirAll(filepath.Dir(shared), 0o700); err != nil {
+	agents := filepath.Join(config, "agents", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(agents), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(shared, []byte(`{"code":{"mcpServers":{"ctx":{"command":"old","env":{"K":"V"}}}}}`), 0o600); err != nil {
+	if err := os.WriteFile(agents, []byte(`{"mcpServers":{"ctx":{"command":"old","env":{"K":"V"}}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	err := execMCP(nil, "add", "-w", t.TempDir(), "--scope", "user", "ctx", "--", "new")
-	if err == nil || !strings.Contains(err.Error(), "already exists") || !strings.Contains(err.Error(), shared) {
-		t.Fatalf("add over a server in the shared settings = %v, want an already-exists error naming %s", err, shared)
+	if err == nil || !strings.Contains(err.Error(), "already exists") || !strings.Contains(err.Error(), agents) {
+		t.Fatalf("add over a server in the agents dir's settings = %v, want an already-exists error naming %s", err, agents)
 	}
-	for _, name := range []string{"code.json", ".code-legacy-folded"} {
-		if _, err := os.Stat(filepath.Join(config, "pw", name)); !os.IsNotExist(err) {
-			t.Errorf("the refused add wrote %s (stat: %v)", name, err)
-		}
+	if _, err := os.Stat(filepath.Join(config, "pw", "code.json")); !os.IsNotExist(err) {
+		t.Errorf("the refused add wrote code.json (stat: %v)", err)
 	}
 }
 

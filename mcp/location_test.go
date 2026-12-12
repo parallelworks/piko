@@ -97,15 +97,15 @@ func TestLocationsCreatesNoDirectory(t *testing.T) {
 	}
 }
 
-// The user location names code.json, which every write goes to, and each server still names the older file it is read from.
+// The user location names code.json, which every write goes to, and its servers still name the agents dir's file they are read from.
 func TestUserLocationNamesTheFileItWrites(t *testing.T) {
 	config := t.TempDir()
 	isolatedConfig(t, config)
-	shared := filepath.Join(config, "pw", "settings.json")
-	if err := os.MkdirAll(filepath.Dir(shared), 0o700); err != nil {
+	agents := filepath.Join(config, "agents", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(agents), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(shared, []byte(`{"code":{"mcpServers":{"s":{"command":"x"}}}}`), 0o600); err != nil {
+	if err := os.WriteFile(agents, []byte(`{"mcpServers":{"s":{"command":"x"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	locs, err := locations(t.TempDir())
@@ -115,24 +115,27 @@ func TestUserLocationNamesTheFileItWrites(t *testing.T) {
 	if want := filepath.Join(config, "pw", "code.json"); locs[0].Scope != scopeUser || locs[0].Path != want {
 		t.Errorf("user location = %+v, want %s", locs[0], want)
 	}
-	if got := locs[0].fileOf("s"); got != shared {
-		t.Errorf("file of a server read from the shared file = %q, want %s", got, shared)
+	if got := locs[0].file(); got != agents {
+		t.Errorf("file of the servers read from the agents dir = %q, want %s", got, agents)
 	}
 }
 
-// The user location's servers come from the same read as the files it names for them.
+// The user location's servers come from the same read as the file it names for them.
 func TestUserServersAndTheirFilesComeFromOneRead(t *testing.T) {
 	config := t.TempDir()
 	isolatedConfig(t, config)
-	shared := filepath.Join(config, "pw", "settings.json")
-	if err := os.MkdirAll(filepath.Dir(shared), 0o700); err != nil {
+	agents := filepath.Join(config, "agents", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(agents), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(shared, []byte(`{"code":{"mcpServers":{"s":{"command":"x"}}}}`), 0o600); err != nil {
+	if err := os.WriteFile(agents, []byte(`{"mcpServers":{"s":{"command":"x"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	locs, err := locations(t.TempDir())
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(config, "pw"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(config, "pw", "code.json"), []byte(`{"mcpServers":{"n":{"command":"y"}}}`), 0o600); err != nil {
@@ -141,6 +144,6 @@ func TestUserServersAndTheirFilesComeFromOneRead(t *testing.T) {
 	all, _ := loadAll(locs)
 	user := all[0]
 	if _, ok := user["s"]; !ok || len(user) != 1 {
-		t.Errorf("user servers = %v, want only s, which %s names", user, locs[0].fileOf("s"))
+		t.Errorf("user servers = %v, want only s, which %s names", user, locs[0].file())
 	}
 }

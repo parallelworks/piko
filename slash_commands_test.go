@@ -526,7 +526,7 @@ func TestPermissionRulesListEachRuleWithItsScopes(t *testing.T) {
 // Adding a user rule saves code.json, so the panel names it even while an older file still holds the rules.
 func TestPermissionRulesNameCodeJSONWhileAnOlderFileStandsIn(t *testing.T) {
 	home := setTestHome(t)
-	writeJSON(t, filepath.Join(home, ".config", "pw", "settings.json"), map[string]any{"code": map[string]any{"permissions": map[string]any{"allow": []string{"Bash(make:*)"}}}})
+	writeJSON(t, filepath.Join(home, ".config", "agents", "settings.json"), map[string]any{"permissions": map[string]any{"allow": []string{"Bash(make:*)"}}})
 	agent := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
 
 	want := serverapi.PermissionScope{Scope: "user", Path: filepath.Join(home, ".config", "pw", "code.json")}

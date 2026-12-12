@@ -687,7 +687,7 @@ func TestSaveWorkspaceRulesCarriesTrust(t *testing.T) {
 	}
 }
 
-// AddMCPServerAt refuses, under the settings lock, a server the file or what code.json would be folded from already defines.
+// AddMCPServerAt refuses, under the settings lock, a server the file or the agents dir's settings code.json would be seeded from already defines.
 func TestAddMCPServerAtRefusesAnExistingServer(t *testing.T) {
 	home := xdgHome(t)
 	local := filepath.Join(t.TempDir(), ".agents", "settings.json")
@@ -705,10 +705,10 @@ func TestAddMCPServerAtRefusesAnExistingServer(t *testing.T) {
 		t.Errorf("add of a new server = %v", err)
 	}
 
-	writeJSON(t, filepath.Join(home, ".config", "pw", settingsFileName), map[string]any{"code": map[string]any{"mcpServers": map[string]any{"ctx": map[string]any{"command": "old"}}}})
+	writeJSON(t, filepath.Join(home, ".config", agentsDirName, settingsFileName), map[string]any{"mcpServers": map[string]any{"ctx": map[string]any{"command": "old"}}})
 	codePath := filepath.Join(home, ".config", "pw", codeSettingsFileName)
 	if err := AddMCPServerAt(t.Context(), codePath, "ctx", MCPServerConfig{Command: "new"}); !errors.Is(err, ErrMCPServerExists) {
-		t.Errorf("add over a server in the shared key = %v, want ErrMCPServerExists", err)
+		t.Errorf("add over a server in the agents dir's settings = %v, want ErrMCPServerExists", err)
 	}
 	if _, err := os.Stat(codePath); !os.IsNotExist(err) {
 		t.Errorf("the refused add wrote code.json (stat: %v)", err)

@@ -147,22 +147,16 @@ func TestRemoveCommand(t *testing.T) {
 	}
 }
 
-// Before code.json exists, each user server lists the older file it really comes from, and the listing heads each file once.
+// Before code.json exists, the user servers list the agents dir's file they come from, and the listing heads it once.
 func TestCollectServersNamesTheFileEachUserServerComesFrom(t *testing.T) {
 	config := t.TempDir()
 	isolatedConfig(t, config)
 	agents := filepath.Join(config, "agents", "settings.json")
-	shared := filepath.Join(config, "pw", "settings.json")
-	for path, contents := range map[string]string{
-		agents: `{"mcpServers":{"a":{"command":"a"},"c":{"command":"c"}}}`,
-		shared: `{"code":{"mcpServers":{"b":{"command":"b"}}}}`,
-	} {
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(filepath.Dir(agents), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agents, []byte(`{"mcpServers":{"a":{"command":"a"},"c":{"command":"c"}}}`), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
 	ws := t.TempDir()
@@ -174,17 +168,15 @@ func TestCollectServersNamesTheFileEachUserServerComesFrom(t *testing.T) {
 	for _, e := range entries {
 		files[e.Name] = e.File
 	}
-	if files["a"] != agents || files["c"] != agents || files["b"] != shared {
-		t.Errorf("files = %v, want a and c from %s and b from %s", files, agents, shared)
+	if len(files) != 2 || files["a"] != agents || files["c"] != agents {
+		t.Errorf("files = %v, want a and c from %s", files, agents)
 	}
 	var out bytes.Buffer
 	if err := execMCP(&out, "list", "-w", ws, "--scope", scopeUser); err != nil {
 		t.Fatal(err)
 	}
-	for _, file := range []string{agents, shared} {
-		if n := strings.Count(out.String(), file); n != 1 {
-			t.Errorf("the listing names %s %d times, want once:\n%s", file, n, out.String())
-		}
+	if n := strings.Count(out.String(), agents); n != 1 {
+		t.Errorf("the listing names %s %d times, want once:\n%s", agents, n, out.String())
 	}
 }
 
@@ -195,37 +187,4 @@ func isolatedConfig(t *testing.T, config string) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", config)
-}
-
-// JSON, get and remove see servers by name; only the text listing groups a scope's servers by file.
-func TestServersAreOrderedByNameOutsideTheTextListing(t *testing.T) {
-	config := t.TempDir()
-	isolatedConfig(t, config)
-	for path, contents := range map[string]string{
-		filepath.Join(config, "agents", "settings.json"): `{"mcpServers":{"a":{"command":"a"},"c":{"command":"c"}}}`,
-		filepath.Join(config, "pw", "settings.json"):     `{"code":{"mcpServers":{"b":{"command":"b"}}}}`,
-	} {
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	ws := t.TempDir()
-	var out bytes.Buffer
-	if err := execMCP(&out, "list", "-w", ws, "--scope", scopeUser, "-o", "json"); err != nil {
-		t.Fatal(err)
-	}
-	var entries []serverEntry
-	if err := json.Unmarshal(out.Bytes(), &entries); err != nil {
-		t.Fatal(err)
-	}
-	var names []string
-	for _, e := range entries {
-		names = append(names, e.Name)
-	}
-	if strings.Join(names, ",") != "a,b,c" {
-		t.Errorf("JSON listing order = %v, want a, b, c", names)
-	}
 }
