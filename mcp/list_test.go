@@ -188,7 +188,7 @@ func TestCollectServersNamesTheFileEachUserServerComesFrom(t *testing.T) {
 	}
 }
 
-// isolatedConfig points HOME at a fresh dir too, so a write never moves a real pre-XDG ~/pw/settings.json.
+// isolatedConfig points HOME at a fresh dir too, so nothing reads or writes the real home.
 func isolatedConfig(t *testing.T, config string) {
 	t.Helper()
 	home := t.TempDir()

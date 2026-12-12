@@ -28,9 +28,9 @@ func (s *appServer) liveOnly(id string) (*liveSession, error) {
 }
 
 // workspacePalette lists what a session started in ws could take as its first prompt, which refuses interactive built-ins.
-func workspacePalette(ctx context.Context, ws, model string) serverapi.Palette {
+func workspacePalette(ws, model string) serverapi.Palette {
 	defs := definitionWorkspace(ws)
-	commands := LoadCustomCommands(ctx, defs)
+	commands := LoadCustomCommands(defs)
 	skills, _ := LoadSkillsWithDiagnostics(defs)
 	applySavedDisabledSkills(skills)
 	prompts := slashPromptNames(skills, commands, model)
@@ -234,7 +234,7 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		}}, nil
 	})
 
-	huma.Get(api, "/v1/palette", func(ctx context.Context, input *workspacePaletteInput) (*paletteOutput, error) {
+	huma.Get(api, "/v1/palette", func(_ context.Context, input *workspacePaletteInput) (*paletteOutput, error) {
 		if input.RemoteUser != "" && !loadRemotePolicy().remoteStart {
 			return nil, mapSessionErr(errRemoteStartOff)
 		}
@@ -245,7 +245,7 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
-		return &paletteOutput{Body: workspacePalette(ctx, ws, input.Model)}, nil
+		return &paletteOutput{Body: workspacePalette(ws, input.Model)}, nil
 	})
 
 	huma.Get(api, "/v1/directories", func(ctx context.Context, input *directoriesInput) (*directoriesOutput, error) {

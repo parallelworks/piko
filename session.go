@@ -3,7 +3,6 @@ package code
 import (
 	"bytes"
 	"cmp"
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -354,16 +353,6 @@ const sessionDirName = "code-sessions"
 // sessionDirPath resolves the sessions directory without creating it, for readers and removals.
 func sessionDirPath() (string, error) {
 	return paths.StatePath(sessionDirName)
-}
-
-func migrateSessionDir(ctx context.Context) {
-	dir, err := sessionDirPath()
-	if err != nil {
-		return
-	}
-	if home, herr := os.UserHomeDir(); herr == nil {
-		_, _ = paths.MigrateDirContext(ctx, filepath.Join(home, "pw", sessionDirName), dir)
-	}
 }
 
 // sessionFilePath resolves a transcript without creating its directory, which appendJSONL makes on the first write.

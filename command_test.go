@@ -97,7 +97,7 @@ func TestLoadCustomCommandsSourceAndHash(t *testing.T) {
 	writeCommand(filepath.Join(home, ".claude", "commands"), "mine", "user body")
 	writeCommand(filepath.Join(home, ".claude", "commands"), "dup", "user dup")
 
-	cmds := LoadCustomCommands(t.Context(), ws)
+	cmds := LoadCustomCommands(ws)
 	repo, mine, dup := cmds["repo"], cmds["mine"], cmds["dup"]
 	if repo.Source != SkillSourceProject || repo.ContentHash == "" {
 		t.Errorf("repo command source/hash = %q/%q", repo.Source, repo.ContentHash)
@@ -210,7 +210,7 @@ func TestLoadCustomCommandsRejectsUnrenderableNames(t *testing.T) {
 	if validCommandName(string([]byte{'c', 's', 'i', 0x9b})) {
 		t.Error("invalid UTF-8 command name was accepted")
 	}
-	cmds := LoadCustomCommands(t.Context(), ws)
+	cmds := LoadCustomCommands(ws)
 	if len(cmds) != 1 {
 		t.Errorf("LoadCustomCommands = %d commands (%v), want just good", len(cmds), cmds)
 	}

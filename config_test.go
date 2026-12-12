@@ -25,7 +25,7 @@ func TestLoadSettingsCreatesNoDirectory(t *testing.T) {
 	home := setTestHome(t)
 	LoadSettings(t.TempDir())
 	LoadAgentDefs("")
-	commandDirs(t.Context(), "")
+	commandDirs("")
 	if entries, _ := os.ReadDir(home); len(entries) != 0 {
 		t.Errorf("loading settings created %s", entries[0].Name())
 	}
@@ -602,7 +602,7 @@ func TestDefinitionsRequireWorkspaceTrust(t *testing.T) {
 	if _, ok := LoadAgentDefs(untrusted)["evil"]; ok {
 		t.Error("unapproved repo agent definition was registered")
 	}
-	if _, ok := LoadCustomCommands(t.Context(), untrusted)["clear"]; ok {
+	if _, ok := LoadCustomCommands(untrusted)["clear"]; ok {
 		t.Error("unapproved repo slash command was registered")
 	}
 	if _, ok := loadSkills(untrusted)["inject"]; ok {
@@ -614,7 +614,7 @@ func TestDefinitionsRequireWorkspaceTrust(t *testing.T) {
 	if _, ok := LoadAgentDefs(trusted)["evil"]; !ok {
 		t.Error("approved repo agent definition should load")
 	}
-	if _, ok := LoadCustomCommands(t.Context(), trusted)["clear"]; !ok {
+	if _, ok := LoadCustomCommands(trusted)["clear"]; !ok {
 		t.Error("approved repo slash command should load")
 	}
 	if _, ok := loadSkills(trusted)["inject"]; !ok {

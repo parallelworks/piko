@@ -899,7 +899,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		}
 		lease.Release()
 	}()
-	customCmds := LoadCustomCommands(s.ctx, defsWorkspace)
+	customCmds := LoadCustomCommands(defsWorkspace)
 	skills, skillDiags := LoadSkillsWithDiagnostics(defsWorkspace)
 	applySavedDisabledSkills(skills)
 

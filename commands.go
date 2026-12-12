@@ -1,7 +1,6 @@
 package code
 
 import (
-	"context"
 	"crypto/sha256"
 	"fmt"
 	"os"
@@ -33,24 +32,17 @@ type commandLocation struct {
 }
 
 // commandDirs returns the directories scanned for custom command files, in
-// precedence order: project, then user, then a Claude Code drop-in fallback. The
-// legacy ~/.config/pw/code/commands is migrated to the agents dir on first access;
-// the older .pw/code/commands dirs stay readable as fallbacks.
-func commandDirs(ctx context.Context, workspace string) []commandLocation {
+// precedence order: project, then user, then a Claude Code drop-in fallback.
+func commandDirs(workspace string) []commandLocation {
 	var dirs []commandLocation
 	if workspace != "" {
 		dirs = append(dirs, commandLocation{filepath.Join(workspace, ".agents", "commands"), SkillSourceProject})
 		dirs = append(dirs, commandLocation{filepath.Join(workspace, ".pw", "code", "commands"), SkillSourceProject})
 	}
-	home, homeErr := os.UserHomeDir()
-	if newDir, err := paths.ConfigPathFor("agents", "commands"); err == nil {
-		if oldDir, derr := paths.ConfigPath("code", "commands"); derr == nil {
-			_, _ = paths.MigrateDirContext(ctx, oldDir, newDir)
-		}
-		dirs = append(dirs, commandLocation{newDir, SkillSourceUser})
+	if dir, err := paths.ConfigPathFor("agents", "commands"); err == nil {
+		dirs = append(dirs, commandLocation{dir, SkillSourceUser})
 	}
-	if homeErr == nil {
-		dirs = append(dirs, commandLocation{filepath.Join(home, ".pw", "code", "commands"), SkillSourceUser})
+	if home, err := os.UserHomeDir(); err == nil {
 		dirs = append(dirs, commandLocation{filepath.Join(home, ".claude", "commands"), SkillSourceUser})
 	}
 	return dirs
@@ -71,9 +63,9 @@ func underWorkspace(workspace, dir string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
 }
 
-func LoadCustomCommands(ctx context.Context, workspace string) map[string]CustomCommand {
+func LoadCustomCommands(workspace string) map[string]CustomCommand {
 	cmds := map[string]CustomCommand{}
-	for _, location := range commandDirs(ctx, workspace) {
+	for _, location := range commandDirs(workspace) {
 		// Refuse a symlinked directory under the WORKSPACE only: os.ReadDir would
 		// follow it, but the workspace-trust scan (WalkDir) does not, so following a
 		// repo-controlled symlink here would load bodies the approval prompt never

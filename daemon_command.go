@@ -239,7 +239,6 @@ func newDaemonRunCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			migrateSessionDir(ctx)
 			// The daemon produces the garbage this sweep reclaims — a lease
 			// heartbeat publishes a write temp every 20s per hosted session — and
 			// on a machine driven only through the daemon nothing else ever runs

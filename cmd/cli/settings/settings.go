@@ -543,7 +543,7 @@ func readLegacyCode() (legacyCode, error) {
 	var sharedFrom string
 	// FIXME(v7.130.0): remove the shared-key fold and its marker; anyone upgrading from v7.127.0 or earlier after that starts with default piko settings.
 	if !folded {
-		code, sharedFrom = sharedPWCodeNow()
+		code, sharedFrom = sharedPWCode()
 	}
 	if code != nil {
 		if _, err := decodeSettingsStrict(code); err != nil {
@@ -595,9 +595,6 @@ func layerEntries(over, under json.RawMessage) json.RawMessage {
 
 // foldLegacyCode returns what a locked write of code.json starts from.
 func foldLegacyCode(path string) ([]byte, error) {
-	if current, legacy, err := sharedPWSettingsPaths(); err == nil && legacy != "" {
-		_, _ = paths.MigrateOnce(legacy, current)
-	}
 	data, err := readCodeFile(path)
 	switch {
 	case err == nil:
@@ -641,30 +638,13 @@ func agentsDirSettings() (data []byte, path string) {
 	return data, path
 }
 
-// sharedPWSettingsPaths returns the shared pw settings file and its pre-XDG ~/pw location.
-func sharedPWSettingsPaths() (current, legacy string, err error) {
-	current, err = paths.ConfigPath(settingsFileName)
+// sharedPWCode reads the `code` section of the shared pw settings file, and the file's path.
+func sharedPWCode() (code []byte, from string) {
+	from, err := paths.ConfigPath(settingsFileName)
 	if err != nil {
-		return "", "", err
+		return nil, ""
 	}
-	if home, herr := os.UserHomeDir(); herr == nil {
-		legacy = filepath.Join(home, "pw", settingsFileName)
-	}
-	return current, legacy, nil
-}
-
-// sharedPWCode reads the `code` section of the first shared pw settings file that exists, and which file it was.
-func sharedPWCode(candidates ...string) (code []byte, from string) {
-	var data []byte
-	err := os.ErrNotExist
-	for _, from = range candidates {
-		if from == "" {
-			continue
-		}
-		if data, err = os.ReadFile(from); !os.IsNotExist(err) {
-			break
-		}
-	}
+	data, err := os.ReadFile(from)
 	if err != nil {
 		return nil, ""
 	}
@@ -683,16 +663,6 @@ func sharedPWCode(candidates ...string) (code []byte, from string) {
 		return nil, ""
 	}
 	return pretty.Bytes(), from
-}
-
-// sharedPWCodeNow reads the shared pw settings file's `code` section wherever it is now.
-func sharedPWCodeNow() (code []byte, from string) {
-	current, legacy, err := sharedPWSettingsPaths()
-	if err != nil {
-		return nil, ""
-	}
-	// current again: a writer's move of the pre-XDG file can land between the first two reads.
-	return sharedPWCode(current, legacy, current)
 }
 
 // LoadCode reads the global code settings; a missing or invalid file yields zero settings.

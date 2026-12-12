@@ -148,44 +148,32 @@ func TestMigratesLegacyCodeKey(t *testing.T) {
 	}
 }
 
-// Reading leaves legacy settings where they are and creates nothing; only a save moves them.
+// Reading leaves the agents dir's settings where they are and creates nothing; only a save moves them.
 func TestReadingLegacySettingsWritesNothing(t *testing.T) {
-	cases := map[string]string{
-		"pre-XDG pw file": filepath.Join("pw", settingsFileName),
-		"agents dir":      filepath.Join(".config", agentsDirName, settingsFileName),
+	home := xdgHome(t)
+	legacy := filepath.Join(home, ".config", agentsDirName, settingsFileName)
+	writeJSON(t, legacy, map[string]any{"allocation": "legacy-alloc"})
+	before, err := os.ReadFile(legacy)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for name, rel := range cases {
-		t.Run(name, func(t *testing.T) {
-			home := xdgHome(t)
-			legacy := filepath.Join(home, rel)
-			contents := map[string]any{"allocation": "legacy-alloc"}
-			if filepath.Base(filepath.Dir(rel)) == "pw" {
-				contents = map[string]any{"code": contents}
-			}
-			writeJSON(t, legacy, contents)
-			before, err := os.ReadFile(legacy)
-			if err != nil {
-				t.Fatal(err)
-			}
 
-			if got := LoadCode().Allocation; got != "legacy-alloc" {
-				t.Fatalf("allocation = %q, want the legacy one", got)
-			}
-			if _, err := ReadPath(); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := os.Stat(filepath.Join(home, ".config", "pw")); !os.IsNotExist(err) {
-				t.Errorf("reading legacy settings created ~/.config/pw (stat: %v)", err)
-			}
-			if after, _ := os.ReadFile(legacy); string(after) != string(before) {
-				t.Errorf("reading rewrote the legacy file: %s", after)
-			}
+	if got := LoadCode().Allocation; got != "legacy-alloc" {
+		t.Fatalf("allocation = %q, want the legacy one", got)
+	}
+	if _, err := ReadPath(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "pw")); !os.IsNotExist(err) {
+		t.Errorf("reading legacy settings created ~/.config/pw (stat: %v)", err)
+	}
+	if after, _ := os.ReadFile(legacy); string(after) != string(before) {
+		t.Errorf("reading rewrote the legacy file: %s", after)
+	}
 
-			noSaveErr(t, SaveCodeModel("o:p/m"))
-			if got := LoadCode(); got.Allocation != "legacy-alloc" || got.Model != "o:p/m" {
-				t.Errorf("settings after the first save = %+v, want the legacy allocation and the saved model", got)
-			}
-		})
+	noSaveErr(t, SaveCodeModel("o:p/m"))
+	if got := LoadCode(); got.Allocation != "legacy-alloc" || got.Model != "o:p/m" {
+		t.Errorf("settings after the first save = %+v, want the legacy allocation and the saved model", got)
 	}
 }
 
@@ -693,42 +681,6 @@ func TestAgentsDirUserKeepsTheirSettingsAcrossTheFirstSave(t *testing.T) {
 	}
 	if _, err := os.Stat(agents); err != nil {
 		t.Errorf("the agents dir's file must stay for the other tools that share it: %v", err)
-	}
-}
-
-// Code settings an older pw kept in the pre-XDG ~/pw/settings.json are read, folded by a save, and stay folded once cleared, whether or not pw can move that file.
-func TestPreXDGSharedSettingsFoldAndStayFolded(t *testing.T) {
-	for name, movable := range map[string]bool{"movable": true, "unmovable": false} {
-		t.Run(name, func(t *testing.T) {
-			if !movable && os.Geteuid() == 0 {
-				t.Skip("root ignores the read-only directory this case relies on")
-			}
-			home := xdgHome(t)
-			legacyDir := filepath.Join(home, "pw")
-			legacy := filepath.Join(legacyDir, settingsFileName)
-			writeJSON(t, legacy, map[string]any{"code": map[string]any{"model": "legacy-model", "allocation": "legacy-alloc"}})
-			if !movable {
-				if err := os.Chmod(legacyDir, 0o500); err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = os.Chmod(legacyDir, 0o700) })
-			}
-
-			if got := LoadCode(); got.Allocation != "legacy-alloc" {
-				t.Fatalf("allocation = %q, want the pre-XDG one", got.Allocation)
-			}
-			noSaveErr(t, SaveCodeModel("new-model"))
-			if got := LoadCode(); got.Model != "new-model" || got.Allocation != "legacy-alloc" {
-				t.Fatalf("settings after the save = %+v, want the save over the folded allocation", got)
-			}
-			if _, err := os.Stat(legacy); movable == (err == nil) {
-				t.Fatalf("pre-XDG file after the save: stat %v, want it moved only when pw can move it", err)
-			}
-			noSaveErr(t, SaveCodeAllocation(""))
-			if got := LoadCode(); got.Allocation != "" {
-				t.Errorf("a cleared allocation came back from the shared file: %q", got.Allocation)
-			}
-		})
 	}
 }
 

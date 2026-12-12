@@ -7296,7 +7296,7 @@ func (a *Agent) ReloadSkills(ctx context.Context) string {
 	skillsDir, commandsDir := target.definitionDirs()
 	skills, diags := LoadSkillsWithDiagnostics(skillsDir)
 	applySavedDisabledSkills(skills)
-	commands := LoadCustomCommands(ctx, commandsDir)
+	commands := LoadCustomCommands(commandsDir)
 	target.replaceSkillState(skills, commands, diags, defsWorkspace)
 	for _, current := range target.skillStateAgents() {
 		records := current.skillRuntime.ActiveRecords()

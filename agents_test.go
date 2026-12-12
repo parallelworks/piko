@@ -189,7 +189,7 @@ func TestSanitizeNoticeFieldNeutralizesBrackets(t *testing.T) {
 // user-level dir, where a symlinked ~/.config dotfiles layout is legitimate.
 func TestLoadCustomCommandsFollowsSymlinkedUserDir(t *testing.T) {
 	setTestHome(t)
-	dirs := commandDirs(t.Context(), "")
+	dirs := commandDirs("")
 	if len(dirs) == 0 {
 		t.Skip("no user-level command dir")
 	}
@@ -205,7 +205,7 @@ func TestLoadCustomCommandsFollowsSymlinkedUserDir(t *testing.T) {
 		t.Skipf("symlink unsupported: %v", err)
 	}
 
-	if _, ok := LoadCustomCommands(t.Context(), "")["deploy"]; !ok {
+	if _, ok := LoadCustomCommands("")["deploy"]; !ok {
 		t.Error("a symlinked user-level command dir was wrongly ignored")
 	}
 }
