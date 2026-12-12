@@ -120,6 +120,18 @@ func TestAConfirmGoesOnTheTurnThatAsked(t *testing.T) {
 	}
 }
 
+// Only a history that ends in a thought was read while the turn streamed it, so only then does the window continue it.
+func TestAdoptedTurnSaysItsHistoryEndsMidThought(t *testing.T) {
+	for _, last := range []string{"thinking", "assistant", "tool_result"} {
+		p, runner := newTestPump(t)
+		p.opened = make(chan struct{})
+		p.start(&serverapi.SessionDetail{TurnId: "turn", History: []serverapi.HistoryItem{{Kind: "user"}, {Kind: last}}})
+		if started := awaitUI[tui.TurnStartedMsg](t, runner); started.Thinking != (last == "thinking") {
+			t.Errorf("history ending in %s: Thinking = %v", last, started.Thinking)
+		}
+	}
+}
+
 func newTestPump(t *testing.T) (*eventPump, *ClientRunner) {
 	t.Helper()
 	r := &ClientRunner{ctx: t.Context(), ui: make(chan any, 16)}

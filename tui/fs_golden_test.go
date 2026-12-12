@@ -1198,7 +1198,7 @@ func TestGoldenMentionAddressed(t *testing.T) {
 }
 
 // A thought between two calls folds into their run; the thoughts before and
-// after keep their own lines, each labelled by its heading.
+// after keep their own lines.
 func TestGoldenThinkingFoldsIntoRun(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}, Banner: "piko"})
 	m = sizedFS(t, m, 80, 24)

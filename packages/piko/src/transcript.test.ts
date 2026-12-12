@@ -1487,6 +1487,34 @@ describe('applyStreamEvent', () => {
     })
   })
 
+  it('times a thought the page opened partway through from when it began', () => {
+    let time = '12:03:00'
+    const now = () => `2026-11-11T${time}.000Z`
+    let state = initialTranscript(
+      {
+        status: 'running',
+        turnId: 't1',
+        lastSeq: 10,
+        history: [
+          item('user', { text: 'go' }),
+          item('thinking', { text: 'plan', durationMs: 180_000 }),
+        ],
+      },
+      { now }
+    )
+    const at = (t: string, e: PwCodeStreamEvent) => {
+      time = t
+      state = applyStreamEvent(state, e, { now }).state
+    }
+    at('12:03:00', ev(11, 'reasoning', { content: ' more' }))
+    at('12:03:05', ev(12, 'tool_start', { name: 'Bash', args: '{}' }))
+    expect(state.streaming?.parts?.[0]).toMatchObject({
+      kind: 'reasoning',
+      text: 'plan more',
+      durationMs: 185_000,
+    })
+  })
+
   // The response restreams from the start, so its text and thinking go; the
   // tool the turn already ran is not part of what is being replayed.
   it('retracts the in-flight text and thinking but keeps earlier tool calls', () => {

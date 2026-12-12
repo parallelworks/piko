@@ -160,6 +160,8 @@ func (p *eventPump) start(detail *serverapi.SessionDetail) {
 		if detail.TurnStartedAt != nil {
 			msg.StartedAt = *detail.TurnStartedAt
 		}
+		// A finished reply's text or calls follow its thought, so a thought ending the history is almost always streaming.
+		msg.Thinking = len(detail.History) > 0 && detail.History[len(detail.History)-1].Kind == "thinking"
 		p.runner.sendUI(msg)
 	}
 	for _, req := range detail.Approvals {

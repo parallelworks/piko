@@ -881,6 +881,19 @@ function settledPart(part: MessagePart, result: string): MessagePart {
   }
 }
 
+/** When the thought a running turn's history ends with began: the detail sends how long it has run. */
+function streamingThoughtStart(
+  message: ChatMessage,
+  now: () => string
+): string | null {
+  const thought = message.parts?.at(-1)
+  return thought?.kind === 'reasoning'
+    ? DateTime.fromISO(now())
+        .minus({ milliseconds: thought.durationMs ?? 0 })
+        .toISO()
+    : null
+}
+
 /** A session with no history resumes from the start: the daemon stamps a seq
  *  before the agent records it, so a prompt sent with `create` falls in that
  *  window, and replaying a session that seeded nothing can duplicate nothing. */
@@ -898,12 +911,14 @@ export function initialTranscript(
     imageUrl?: ImageUrl | undefined
     /** Pages of history read before the detail's, ending where it starts. */
     above?: HistoryPageMessages | undefined
+    /** The clock a thought the detail ends partway through is timed against. */
+    now?: (() => string) | undefined
   } = {}
 ): TranscriptState {
   // Only a turn the detail names is in flight: the status also reads running
   // between goal turns, and just after a done this snapshot already covers.
   const running = detail.status === 'awaiting_approval' || !!detail.turnId
-  const { above, ...read } = options
+  const { above, now = nowIso, ...read } = options
   const end = historyToMessages(detail.history ?? [], {
     ...read,
     historyStart: detail.historyStart,
@@ -912,11 +927,13 @@ export function initialTranscript(
   })
   const messages = above ? [...above.messages, ...end] : end
   let streaming: ChatMessage | null = null
+  let thoughtStartedAt: string | null = null
   // A turn in flight keeps its history-seeded parts so open calls can complete.
   const last = messages[messages.length - 1]
   if (running && last && last.role === 'assistant') {
     streaming = last
     messages.pop()
+    thoughtStartedAt = streamingThoughtStart(last, now)
   }
   if (detail.approvals && detail.approvals.length > 0) {
     const approvals = detail.approvals.map(req =>
@@ -950,6 +967,7 @@ export function initialTranscript(
         ? (detail.usageLimitResumeAt ?? null)
         : null,
     seededSeq: detail.lastSeq ?? 0,
+    thoughtStartedAt,
     todos: todosFromHistory(detail.history ?? [], detail.earlier?.todoArgs),
     ...(detail.historyStart !== undefined || above
       ? { start: above?.start ?? detail.historyStart }
@@ -1867,7 +1885,6 @@ function timeThought(
   if (
     !state.streaming ||
     last?.kind !== 'reasoning' ||
-    last.durationMs !== undefined ||
     !state.thoughtStartedAt
   ) {
     return opensStep

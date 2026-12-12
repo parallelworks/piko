@@ -546,7 +546,7 @@ func (t *thinkingItem) canCollapse(int) bool { return !t.streaming }
 
 func (t *thinkingItem) render(width int) []string {
 	if t.streaming {
-		return t.body(width)
+		return t.streamingRows(width)
 	}
 	// A thought with no text has nothing to open, and the activity line already showed it.
 	if strings.TrimSpace(t.raw) == "" {
@@ -557,6 +557,20 @@ func (t *thinkingItem) render(width int) []string {
 		return out
 	}
 	return append(out, t.body(width)...)
+}
+
+// streamingRows shows a summary that opens with a heading as its newest heading alone, as Codex shows its summaries,
+// so its parts replace one another instead of piling up until the thought folds.
+func (t *thinkingItem) streamingRows(width int) []string {
+	raw := strings.TrimSpace(t.raw)
+	if !opensWithHeading(raw) {
+		// An opening bold still streaming may close as a heading.
+		if first, _, more := strings.Cut(raw, "\n"); !more && strings.HasPrefix(first, "**") && !strings.Contains(first[2:], "**") {
+			return nil
+		}
+		return t.body(width)
+	}
+	return styledLines(thinkingStyle, strings.Repeat(" ", stepIndent), ansi.Wrap(newestThinkingHeading(raw), max(width-stepIndent, 1), ""))
 }
 
 func (t *thinkingItem) body(width int) []string {
@@ -576,18 +590,33 @@ func (t *thinkingItem) body(width int) []string {
 }
 
 func (t *thinkingItem) label() string {
-	if h := thinkingHeading(t.raw); h != "" {
-		return h
-	}
 	if t.duration > 0 {
 		return "Thought for " + formatThinkingDuration(t.duration)
 	}
 	return "Thought process"
 }
 
-// thinkingHeading labels a folded thought by its opening heading, as reasoning summaries write one.
-func thinkingHeading(raw string) string {
+// opensWithHeading reports a reasoning summary that opens with a heading, as Codex's do.
+func opensWithHeading(raw string) bool {
 	line, _, _ := strings.Cut(strings.TrimSpace(raw), "\n")
+	return headingText(line) != ""
+}
+
+// newestThinkingHeading is the last heading a summary has finished.
+func newestThinkingHeading(raw string) string {
+	for {
+		i := strings.LastIndexByte(raw, '\n')
+		if h := headingText(raw[i+1:]); h != "" {
+			return h
+		}
+		if i < 0 {
+			return ""
+		}
+		raw = raw[:i]
+	}
+}
+
+func headingText(line string) string {
 	line = strings.TrimSpace(line)
 	switch {
 	case strings.HasPrefix(line, "#"):

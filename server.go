@@ -382,8 +382,10 @@ type liveSession struct {
 	// held is a model, effort or allocation set mid-turn, for lockSettled to apply; replaced, never edited.
 	held *serverapi.SessionSettingsPatch
 	// reply is the main conversation's reply as far as its numbered chunks carry it, which no history holds until
-	// the reply is whole: a reader resuming the feed past those chunks finds the text only here.
+	// the reply is whole: a reader resuming the feed past those chunks finds its thinking and text only here.
 	reply streamedReply
+	// stepStartedAt is when the main conversation's model request under way began, which its thought is timed from.
+	stepStartedAt time.Time
 	// pumps counts live turn pumps. The agent releases its turn slot when the
 	// event channel closes, but the pump keeps running past that to release the
 	// slot and emit the boundary state event, which reads settings off disk.
@@ -2441,7 +2443,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 			ls.mu.Unlock()
 		}
 		switch {
-		case m.Type == "chunk":
+		case m.Type == "chunk" || m.Type == "reasoning":
 			ls.emitReplyChunk(ev, m.Replies)
 		case (m.Type == "tool_start" || m.Type == "tool_end") && m.InReply && m.ID == "":
 			ls.emitReplyCall(ev, m.Replies)
@@ -3048,7 +3050,7 @@ func (ls *liveSession) subagentDetail(subId string) (serverapi.SubagentDetail, b
 	detail.Subagent = subs[i]
 	detail.AwaitingApproval = len(detail.Approvals) > 0
 	live, replies := child.historyAfter(0)
-	detail.History = withStartLines(wireHistory(reply.withStreamedReply(live, replies)), child.cwd())
+	detail.History = withStartLines(wireHistory(reply.withStreamedReply(live, replies, time.Now())), child.cwd())
 	return detail, true
 }
 
@@ -3113,6 +3115,9 @@ func (ls *liveSession) emitEventLocked(ev serverapi.StreamEvent, touch bool) {
 		} else {
 			delete(ls.childReplies, ev.Id)
 		}
+	}
+	if ev.Id == "" && startsStep(ev.Type) {
+		ls.stepStartedAt = time.Now()
 	}
 	if ev.Type == serverapi.EventUserMessage {
 		ls.lastUserMessageAt = time.Now()

@@ -760,6 +760,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.turnStart = msg.StartedAt
 			s.continueSeededReply()
 		}
+		if msg.Thinking {
+			s.continueSeededThought()
+		}
 		// This window typed nothing that started the turn, so an error must not hand
 		// back its own earlier, already-answered message.
 		s.lastSent = ""
@@ -1900,6 +1903,18 @@ func (s *agentSession) continueSeededReply() {
 	}
 }
 
+// continueSeededThought makes the thought the history ended with the one in flight, so the turn's next reasoning
+// continues it rather than joining it as a part of its own.
+func (s *agentSession) continueSeededThought() {
+	if s.thinking != nil || len(s.items) == 0 {
+		return
+	}
+	if th, ok := s.items[len(s.items)-1].(*thinkingItem); ok {
+		th.streaming, th.started = true, time.Now()
+		s.thinking = th
+	}
+}
+
 func (m *FSModel) appendReasoningTo(s *agentSession, chunk string) {
 	if s.thinking == nil || !s.thinking.streaming {
 		started := s.requestStart
@@ -1974,7 +1989,8 @@ func (m *FSModel) refreshStreaming() {
 	if s.streaming != nil {
 		renderAssistant(s.streaming, m.contentWidth())
 	}
-	if s.thinking != nil && s.thinking.streaming {
+	// A thought that opens with a heading streams as its newest heading alone, so its markdown waits until it ends.
+	if s.thinking != nil && s.thinking.streaming && !opensWithHeading(s.thinking.raw) {
 		renderThinking(s.thinking, m.contentWidth())
 	}
 }

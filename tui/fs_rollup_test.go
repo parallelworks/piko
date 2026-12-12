@@ -1526,20 +1526,40 @@ func TestClickRollupClosesAnOpenedMember(t *testing.T) {
 	}
 }
 
+// A thought folds to how long it ran, whatever its summary opens with.
 func TestThinkingLabel(t *testing.T) {
-	cases := map[string]string{
-		"**Verifying route counts**\n\nmore": "Verifying route counts",
-		"## Planning the inventory":          "Planning the inventory",
-		"The user wants a list of routes":    "Thought process",
-		"":                                   "Thought process",
-	}
-	for raw, want := range cases {
-		if got := (&thinkingItem{raw: raw}).label(); got != want {
-			t.Errorf("label(%q) = %q, want %q", raw, got, want)
+	for _, raw := range []string{"**Verifying route counts**\n\nmore", "## Planning the inventory", "The user wants a list of routes"} {
+		if got := (&thinkingItem{raw: raw, duration: 5 * time.Second}).label(); got != "Thought for 5s" {
+			t.Errorf("timed label(%q) = %q", raw, got)
+		}
+		if got := (&thinkingItem{raw: raw}).label(); got != "Thought process" {
+			t.Errorf("untimed label(%q) = %q", raw, got)
 		}
 	}
-	if got := (&thinkingItem{raw: "prose", duration: 5 * time.Second}).label(); got != "Thought for 5s" {
-		t.Errorf("timed prose label = %q", got)
+}
+
+// A summary that opens with a heading streams as its newest heading alone, so its parts don't pile up; prose streams whole.
+func TestStreamingThinkingRows(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want []string
+	}{
+		{"**Designing favicon state sync**\n\n**Tuning favicon contrast**", []string{"Tuning favicon contrast"}},
+		{"**Designing favicon state sync**\n\nSync the icon with the clock.\n\n**Tuning fav", []string{"Designing favicon state sync"}},
+		{"**Designing fav", nil},
+		{"**Formulating** a plan", []string{"Formulating a plan"}},
+		{"Check the branch first.\n\nThen run the tests.", []string{"Check the branch first.", "", "Then run the tests."}},
+	}
+	for _, tc := range cases {
+		th := &thinkingItem{raw: tc.raw, streaming: true}
+		renderThinking(th, 80)
+		var got []string
+		for _, row := range th.render(80) {
+			got = append(got, strings.TrimSpace(ansi.Strip(row)))
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("streaming %q shows %q, want %q", tc.raw, got, tc.want)
+		}
 	}
 }
 
@@ -1550,7 +1570,7 @@ func TestAdjacentThinkingMerges(t *testing.T) {
 	if len(items) != 1 {
 		t.Fatalf("replay kept %d thoughts, want 1", len(items))
 	}
-	if th := items[0].(*thinkingItem); th.label() != "First" || !strings.Contains(th.raw, "Second") {
+	if th := items[0].(*thinkingItem); th.raw != "**First**\n\n**Second**" {
 		t.Errorf("merged thought = %+v", th)
 	}
 

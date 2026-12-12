@@ -2,6 +2,7 @@ package code
 
 import (
 	"slices"
+	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
@@ -9,16 +10,18 @@ import (
 // streamedReply is the main conversation's reply as far as its numbered chunks carry it, with the assistant
 // messages the conversation held when it began: once it holds more, the history has the whole reply.
 type streamedReply struct {
-	replies int64
-	// Only ever appended to, never truncated: a detail's copy shares its array outside the lock.
-	text []byte
+	replies       int64
+	thinkingSince time.Time
+	// Only ever appended to, never truncated: a detail's copy shares their arrays outside the lock.
+	thinking []byte
+	text     []byte
 	// calls are the reply's calls that started or ended before it was saved.
 	calls []serverapi.HistoryItem
 }
 
-// emitReplyChunk numbers a chunk of a reply, the main conversation's or the one a subagent gives a turn the user
-// prompted on it, and adds it to that streamed reply in one step, so a detail reads the reply exactly as far as
-// the cursor it gives.
+// emitReplyChunk numbers a chunk of a reply's thinking or text, the main conversation's reply or the one a subagent
+// gives a turn the user prompted on it, and adds it to that streamed reply in one step, so a detail reads the reply
+// exactly as far as the cursor it gives.
 func (ls *liveSession) emitReplyChunk(ev serverapi.StreamEvent, replies int64) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
@@ -29,7 +32,18 @@ func (ls *liveSession) emitReplyChunk(ev serverapi.StreamEvent, replies int64) {
 	if reply.replies != replies {
 		reply = streamedReply{replies: replies}
 	}
-	reply.text = append(reply.text, ev.Content...)
+	if ev.Type == "reasoning" {
+		if reply.thinkingSince.IsZero() {
+			// The clients time a thought from its request's start, before its first chunk; a subagent's reply has no step clock.
+			reply.thinkingSince = time.Now()
+			if ev.Id == "" && !ls.stepStartedAt.IsZero() {
+				reply.thinkingSince = ls.stepStartedAt
+			}
+		}
+		reply.thinking = append(reply.thinking, ev.Content...)
+	} else {
+		reply.text = append(reply.text, ev.Content...)
+	}
 	if ev.Id != "" {
 		ls.childReplies[ev.Id] = reply
 	} else {
@@ -55,20 +69,34 @@ func (ls *liveSession) emitReplyCall(ev serverapi.StreamEvent, replies int64) {
 	ls.emitEventLocked(ev, true)
 }
 
-// endsStreamedReply reports an event after which its conversation streams no reply: a retract takes the
-// text back, and a turn's start or end leaves none in flight.
+// endsStreamedReply reports an event after which its conversation streams no reply: a retract takes the reply
+// back, a steered note is handed over only between requests, and a turn's start or end leaves none in flight.
 func endsStreamedReply(eventType string) bool {
 	switch eventType {
-	case "retract", "done", "error", serverapi.EventUserMessage, serverapi.EventTurnStart, serverapi.EventCleared:
+	case "retract", "done", "error", serverapi.EventUserMessage, serverapi.EventUserNote, "subagent_user_note", serverapi.EventTurnStart, serverapi.EventCleared:
 		return true
 	}
 	return false
 }
 
-// withStreamedReply appends the reply still streaming, unless history already holds it.
-func (r streamedReply) withStreamedReply(history []serverapi.HistoryItem, replies int64) []serverapi.HistoryItem {
-	if len(r.text) == 0 && len(r.calls) == 0 || r.replies != replies {
+// startsStep reports an event after which the main conversation's next model request begins: a turn's opening, a
+// call's end, or a steered note, which is handed over between requests.
+func startsStep(eventType string) bool {
+	switch eventType {
+	case "tool_end", serverapi.EventUserMessage, serverapi.EventUserNote, serverapi.EventTurnStart:
+		return true
+	}
+	return false
+}
+
+// withStreamedReply ends history with the reply still streaming, its thinking timed up to now then its text and
+// calls, unless the history, holding replies, has it.
+func (r streamedReply) withStreamedReply(history []serverapi.HistoryItem, replies int64, now time.Time) []serverapi.HistoryItem {
+	if r.replies != replies {
 		return history
+	}
+	if len(r.thinking) > 0 {
+		history = append(history, serverapi.HistoryItem{Kind: "thinking", Text: string(r.thinking), DurationMs: now.Sub(r.thinkingSince).Milliseconds()})
 	}
 	if len(r.text) > 0 {
 		history = append(history, serverapi.HistoryItem{Kind: "assistant", Text: string(r.text)})

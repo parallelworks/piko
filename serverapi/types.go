@@ -358,7 +358,7 @@ type HistoryItem struct {
 	TurnEnd *TurnEnd `json:"turnEnd,omitempty"`
 	// StartLine is the 1-based line an EditFile call's hunk begins on, as a live tool_start carries it; 0 when unknown.
 	StartLine int `json:"startLine,omitempty"`
-	// DurationMs is how long a thinking item's thought took; 0 when it was not recorded.
+	// DurationMs is how long a thinking item's thought took, or has run while it still streams; 0 when it was not recorded.
 	DurationMs int64 `json:"durationMs,omitempty"`
 	// Scheduled is set on a user item a scheduled task sent rather than a person.
 	Scheduled *ScheduledRun `json:"scheduled,omitempty"`

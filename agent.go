@@ -5046,7 +5046,7 @@ type AgentStreamEvent struct {
 	Decision *serverapi.ToolDecision // on "decision" and "subagent_decision": who answered an approval, or a review starting
 	TurnEnd  *serverapi.TurnEnd      // on the "done" or "error" ending a main-conversation turn: the line it ends with
 	ResumeAt *time.Time              // on a "usage_limit_wait" that starts a wait: when the limit resets
-	// Replies is, on a "chunk", the assistant messages the conversation held when it streamed: the reply it belongs to is the next.
+	// Replies is, on a "chunk" or "reasoning", the assistant messages the conversation held when it streamed: the reply it belongs to is the next.
 	Replies int64
 	// InReply marks a tool_start or tool_end sent before its reply was saved; Replies then counts as on a chunk.
 	InReply bool
@@ -5482,7 +5482,7 @@ func (a *Agent) runTurnStreamingForOrigin(ctx context.Context, userPrompt string
 				send(AgentStreamEvent{Type: serverapi.EventPromptRead})
 			},
 			onReasoning: func(chunk string) {
-				send(AgentStreamEvent{Type: "reasoning", Content: chunk})
+				send(AgentStreamEvent{Type: "reasoning", Content: chunk, Replies: a.replies.Load()})
 			},
 			onNotice: func(notice string) {
 				send(a.turnNotice("notice", notice))

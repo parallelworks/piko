@@ -217,6 +217,8 @@ type TurnStartedMsg struct {
 	// StartedAt dates a turn that was already running when the window opened the session.
 	StartedAt            time.Time
 	WaitingForUsageLimit bool
+	// Thinking marks a turn whose history, read as the window opened the session, ends in the thought it streams.
+	Thinking bool
 }
 
 // HistoryChangedMsg reports the session's recorded conversation was rewritten

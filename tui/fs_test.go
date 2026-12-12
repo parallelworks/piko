@@ -5297,6 +5297,34 @@ func TestAdoptedTurnContinuesTheReplyItStreamed(t *testing.T) {
 	}
 }
 
+// A window opened mid-thought continues the thought its history ended with, with no seam, and counts the time it ran
+// before; a thought that had finished takes the next one as a part of its own.
+func TestAdoptedTurnContinuesTheThoughtItStreamed(t *testing.T) {
+	for _, tc := range []struct {
+		thinking bool
+		raw      string
+	}{
+		{thinking: true, raw: "**Designing favicon state sync**\n\n**Finishing the tab change**"},
+		{thinking: false, raw: "**Designing favicon state sync**\n\n**Finishing the tab\n\n change**"},
+	} {
+		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+		m.seedHistory([]HistoryItem{{Kind: "user", Text: "yes"}, {Kind: "thinking", Text: "**Designing favicon state sync**\n\n**Finishing the tab", DurationMs: 180_000}})
+		m, _ = updated(m, TurnStartedMsg{Session: RootSessionID, Events: make(chan any), Cancel: func() {}, StartedAt: time.Now(), Thinking: tc.thinking})
+		m, _ = updated(m, agentReasoningMsg{Content: " change**", Session: rootSessionID})
+		m, _ = updated(m, agentToolStartMsg{Name: "Bash", Args: `{"command":"pnpm test"}`, CallID: "c1", Session: rootSessionID})
+
+		var thoughts []*thinkingItem
+		for _, it := range m.cur().items {
+			if th, ok := it.(*thinkingItem); ok {
+				thoughts = append(thoughts, th)
+			}
+		}
+		if len(thoughts) != 1 || thoughts[0].streaming || thoughts[0].raw != tc.raw || thoughts[0].duration < 3*time.Minute {
+			t.Errorf("thinking=%v: thoughts %+v, want one finished thought %q", tc.thinking, thoughts, tc.raw)
+		}
+	}
+}
+
 // A turn already running when the window opened the session counts from when it began.
 func TestAdoptedTurnCountsFromWhenItBegan(t *testing.T) {
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
