@@ -545,6 +545,8 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	forceRebuild := false
 	limitWaits := 0
 	resumedWait := resumedLimitWait(ctx)
+	// The wait is the turn's own, so a tool call, an approval review or a subagent it starts doesn't wait on it again.
+	ctx = withoutResumedLimitWait(ctx)
 	var outages outageWait
 	for {
 		if reason := a.stopAtTokenBudget(work, emit); reason != "" {

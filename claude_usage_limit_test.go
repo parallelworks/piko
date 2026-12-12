@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -372,6 +373,31 @@ func TestClaudeUsageLimitWaitMovesToTheNextDaemon(t *testing.T) {
 	require.Contains(t, lines[1], "PW waited for the Claude usage limit to reset")
 	require.Equal(t, 1, promptCount(a, "keep working marker"), "the move lost or repeated the prompt")
 	require.Nil(t, a.handedOffWait.Load(), "a turn that finished left a wait to hand over")
+}
+
+// The usage-limit wait a handed-over turn resumes is the turn's own: an approval review one of its calls needs goes to
+// Claude rather than failing at once on that wait.
+func TestClaudeHandedOverTurnReviewsItsCallsWithoutItsLimitWait(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	writeUserCode(t, `{"sandbox":{"enabled":false}}`)
+	a.SetPermissionMode(t.Context(), permissions.ModeAuto)
+	waits := stubUsageLimitWait(t)
+	resetsAt := time.Now().Add(time.Hour).Truncate(time.Second)
+	t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"Bash","input":{"command":"printf hi > reviewed.txt"}}]`)
+	t.Setenv("PW_CLAUDE_SHARED_ONCE", filepath.Join(t.TempDir(), "calls-once"))
+
+	_, err := a.RunTurn(withResumedLimitWait(t.Context(), resetsAt, false), "write hi to reviewed.txt")
+	require.NoError(t, err)
+	require.Len(t, waits.at, 1, "the review waited on the handed-over limit again")
+	var results []string
+	for _, message := range a.snapshotMessages() {
+		if message.Role == "tool" {
+			results = append(results, contentText(message.Content))
+		}
+	}
+	require.Len(t, results, 1)
+	require.Contains(t, results[0], reviewFailurePrefix, "the call was not reviewed")
+	require.NotContains(t, results[0], errResumedLimitWait.Error(), "the review failed on the turn's handed-over limit instead of asking Claude")
 }
 
 func promptCountIn(messages []parallelworks.ChatMessage, prompt string) int {

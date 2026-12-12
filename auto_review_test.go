@@ -697,6 +697,23 @@ func TestAutoModeReviewerOutageWaitsStartAfreshEachTurn(t *testing.T) {
 	require.NoError(t, err, "the call did not run once the model asked again and a review got through")
 }
 
+// A turn another daemon handed over waits out the usage limit once, before its first request; the approval review
+// one of its calls needs asks the model at once instead of waiting on the turn's limit again.
+func TestAutoModeReviewsAHandedOverTurnsCallWithoutItsLimitWait(t *testing.T) {
+	env := newAutoReviewEnv(t, permissions.ModeAuto, `{"outcome":"allow"}`,
+		sseBashCall("printf hi > made.txt"), sseText("done"))
+	waits := stubUsageLimitWait(t)
+	resetsAt := time.Now().Add(time.Hour).Truncate(time.Second)
+
+	_, err := env.agent.RunTurn(withResumedLimitWait(t.Context(), resetsAt, false), "write hi to made.txt")
+	require.NoError(t, err)
+	require.Len(t, waits.at, 1, "the review waited on the handed-over limit again")
+	require.True(t, waits.at[0].Equal(resetsAt), "the turn waited until %v, want %v", waits.at[0], resetsAt)
+	require.Len(t, env.reviews, 1)
+	_, err = os.Stat(filepath.Join(env.ws, "made.txt"))
+	require.NoError(t, err, "the reviewed call did not run")
+}
+
 func TestAutoModeStopsTheTurnAfterRepeatedDenials(t *testing.T) {
 	env := newAutoReviewEnv(t, permissions.ModeAuto, `{"outcome":"deny","risk_level":"high","rationale":"no"}`,
 		sseBashCall("printf a > a.txt"))

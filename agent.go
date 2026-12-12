@@ -2645,6 +2645,8 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 
 	limitNoticeSent := false
 	resumedWait := resumedLimitWait(ctx)
+	// The wait is the turn's own, so a tool call, an approval review or a subagent it starts doesn't wait on it again.
+	ctx = withoutResumedLimitWait(ctx)
 	resumeFailure := ""
 	emptyNudgeSent := false
 	// A reply that ends without dispatching its calls cuts what it started.
