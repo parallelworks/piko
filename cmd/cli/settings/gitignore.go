@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
-	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/foundation/xdg"
 )
 
 const localSettingsIgnoreRule = "**/.agents/settings.local.json"
@@ -58,7 +58,7 @@ func globalExcludesFile(ctx context.Context) (string, error) {
 	if path := strings.TrimSpace(string(out)); err == nil && filepath.IsAbs(path) {
 		return path, nil
 	}
-	base, err := paths.ConfigBase()
+	base, err := xdg.ConfigBase()
 	if err != nil {
 		return "", err
 	}

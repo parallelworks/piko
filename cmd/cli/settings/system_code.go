@@ -8,7 +8,7 @@ import (
 	"os"
 	"sync/atomic"
 
-	"github.com/parallelworks/core/internal/fsutil"
+	"github.com/parallelworks/foundation/fsutil"
 )
 
 // systemCodeFile is the machine-wide piko settings file and the user who may write it: the machine's administrator.

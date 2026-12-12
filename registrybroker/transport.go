@@ -7,7 +7,7 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/parallelworks/core/internal/netguard"
+	"github.com/parallelworks/foundation/netguard"
 )
 
 func directDialer() *net.Dialer {

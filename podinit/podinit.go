@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/parallelworks/core/internal/fsutil"
 	"github.com/parallelworks/core/internal/pikolink"
+	"github.com/parallelworks/foundation/fsutil"
 )
 
 // Options are what Run takes from its caller; the zero value runs the daemon on this process's output with no

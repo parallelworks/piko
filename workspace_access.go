@@ -26,6 +26,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/core/internal/pikolink"
+	"github.com/parallelworks/foundation/xdg"
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/pattern"
 	"mvdan.cc/sh/v3/syntax"
@@ -557,7 +558,7 @@ func userConfigRoots(workspace string) []string {
 // userConfigPaths are the user's own pw and agents configuration folders, as pw spells them.
 func userConfigPaths() []string {
 	var user []string
-	if base, err := paths.ConfigBase(); err == nil {
+	if base, err := xdg.ConfigBase(); err == nil {
 		user = append(user, filepath.Join(base, "pw"), filepath.Join(base, "agents"))
 	}
 	if home, err := os.UserHomeDir(); err == nil {

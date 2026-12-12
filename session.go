@@ -21,8 +21,8 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/jsonkeep"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/fsutil"
 	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/foundation/fsutil"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 

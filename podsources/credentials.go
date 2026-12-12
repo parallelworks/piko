@@ -19,7 +19,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/internal/buckets"
-	"github.com/parallelworks/core/internal/fsutil"
+	"github.com/parallelworks/foundation/fsutil"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 

@@ -24,9 +24,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/configdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/jsonkeep"
-	"github.com/parallelworks/core/internal/fsutil"
 	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/foundation/fsutil"
 )
 
 const (
@@ -623,7 +624,7 @@ func writeCode(path string, data []byte) error {
 
 // agentsDirSettings reads the agents dir's settings, nil when the file is empty or another tool's.
 func agentsDirSettings() (data []byte, path string) {
-	path, err := paths.ConfigPathFor(agentsDirName, settingsFileName)
+	path, err := configdirs.UserSettings()
 	if err != nil {
 		return nil, ""
 	}

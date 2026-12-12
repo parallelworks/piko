@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
-	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/foundation/xdg"
 )
 
 // CustomCommand is a user-defined slash command loaded from a markdown file.
@@ -39,7 +39,7 @@ func commandDirs(workspace string) []commandLocation {
 		dirs = append(dirs, commandLocation{filepath.Join(workspace, ".agents", "commands"), SkillSourceProject})
 		dirs = append(dirs, commandLocation{filepath.Join(workspace, ".pw", "code", "commands"), SkillSourceProject})
 	}
-	if dir, err := paths.ConfigPathFor("agents", "commands"); err == nil {
+	if dir, err := xdg.New("agents").ConfigPath("commands"); err == nil {
 		dirs = append(dirs, commandLocation{dir, SkillSourceUser})
 	}
 	if home, err := os.UserHomeDir(); err == nil {

@@ -17,8 +17,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/credentialstore"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
-	"github.com/parallelworks/core/internal/fsutil"
 	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/foundation/fsutil"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/zalando/go-keyring"
 )

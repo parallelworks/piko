@@ -22,7 +22,7 @@ import (
 	downmarkhtml "github.com/giraffesyo/downmark/convert/html"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/netguard"
+	"github.com/parallelworks/foundation/netguard"
 )
 
 // WebFetchTool fetches content from a URL.

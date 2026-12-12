@@ -15,8 +15,8 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/settings"
-	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/foundation/xdg"
 	"gopkg.in/yaml.v3"
 )
 
@@ -101,7 +101,7 @@ func agentDefFiles(workspace string) (files []agentDefFile, overflowed []string)
 	if workspace != "" {
 		add(filepath.Join(workspace, ".agents", "agents"), true)
 	}
-	if dir, err := paths.ConfigPathFor("agents", "agents"); err == nil {
+	if dir, err := xdg.New("agents").ConfigPath("agents"); err == nil {
 		add(dir, false)
 	}
 	return files, overflowed
