@@ -982,6 +982,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/machines/{machine}/sessions/{id}/hooks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a piko session's hooks
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Returns what /hooks shows in the session: the hooks configured for each event, the settings file each comes from and whether it is trusted to run, and the session's recent hook activity. Opens the session first when the machine isn't running it, as a command does.
+         */
+        get: operations["get-agent-session-hooks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/sessions/{id}/images": {
         parameters: {
             query?: never;
@@ -1020,6 +1042,72 @@ export interface paths {
          *     Saves an image on the machine for a message to carry, as upload-agent-session-image does, sent as a multipart form with the image's own bytes rather than base64 in JSON, which is a third larger. Send the path it answers with in the message's images, and name the image in the text by its [Image #N] placeholder.
          */
         post: operations["upload-agent-session-image-file"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/sessions/{id}/mcp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a piko session's MCP servers
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Returns what /mcp shows in the session: each MCP server it loaded, whether it is connected, its transport, and its tools and prompts. How a server is started or reached stays on the machine. Opens the session first when the machine isn't running it, as a command does.
+         */
+        get: operations["list-agent-session-mcp-servers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/sessions/{id}/mcp/{name}/enabled": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Turn a piko session's MCP server on or off
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Turns one of the session's MCP servers on, which connects it, or off, which closes it and takes its tools away, for this session only. The session's event feed carries the outcome as an mcp_status event. The machine refuses it while the session runs in a mode its owner doesn't allow from a remote origin.
+         */
+        post: operations["set-agent-session-mcp-server-enabled"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/sessions/{id}/mcp/{name}/reconnect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reconnect a piko session's MCP server
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Reconnects one of the session's MCP servers, as /mcp does, and answers once the attempt ends. The session's event feed carries the outcome as an mcp_status event. The machine refuses it while the session runs in a mode its owner doesn't allow from a remote origin.
+         */
+        post: operations["reconnect-agent-session-mcp-server"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1084,6 +1172,28 @@ export interface paths {
          *     Lists the built-in commands, skills, custom commands, and MCP prompts the session can run, as the terminal's / palette shows them.
          */
         get: operations["get-agent-session-palette"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/sessions/{id}/permission-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a piko session's permission rules
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Returns what /permissions shows in the session: its allow, ask and deny rules with the settings files each is in, and the directories open to its file tools. Opens the session first when the machine isn't running it, as a command does.
+         */
+        get: operations["get-agent-session-permission-rules"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1230,6 +1340,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/machines/{machine}/sessions/{id}/review-denials": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the actions a piko session's reviewer denied
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Returns the actions auto mode's reviewer denied in the session that can still be approved, newest first. Opens the session first when the machine isn't running it, as a command does.
+         */
+        get: operations["list-agent-session-review-denials"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/sessions/{id}/review-denials/{denialId}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve an action a piko session's reviewer denied
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Approves one retry of the denied action, as /approve does: the approval joins the conversation, and the reviewer still reviews the retry. Answers 404 once the denial is gone. The machine refuses it while the session runs in a mode its owner doesn't allow from a remote origin, or when the session belongs to another account than the one the machine is signed in as.
+         */
+        post: operations["approve-agent-session-review-denial"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/sessions/{id}/search": {
         parameters: {
             query?: never;
@@ -1290,6 +1444,28 @@ export interface paths {
          *     Runs a command in the session's workspace, as typing ! in the terminal does, and answers with its output. The command and output join the conversation, and the session starts the model's reply to them. The machine refuses a command its owner could not approve from a remote origin or that its PreToolUse hooks deny, and stops one that runs longer than about 20 seconds.
          */
         post: operations["run-agent-session-shell"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/sessions/{id}/skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a piko session's skills
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Returns what /skills shows in the session: its skills and custom commands, where each comes from, whether it is on or active, who can run it, whether its shell and allowed tools are trusted, and the skill files that failed to load. Opens the session first when the machine isn't running it, as a command does.
+         */
+        get: operations["get-agent-session-skills"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1636,6 +1812,18 @@ export interface components {
             path: string;
             scopes?: string[] | null;
         };
+        AgentAddedDirectory: {
+            path: string;
+            /** @description The settings files listing it; none means this session only. */
+            scopes?: string[] | null;
+        };
+        AgentAllowedDirectory: {
+            /** @description The file tools may change files there, not only read them. */
+            edit?: boolean;
+            path: string;
+            /** @description Everything under it is open too. */
+            subtree?: boolean;
+        };
         AgentArchiveBody: {
             /** @description Archive once the running turn ends instead of stopping it. A message sent, the turn stopped, or the turn ending in an error cancels the archive. Archives at once when no turn is running. */
             afterTurn?: boolean;
@@ -1859,6 +2047,39 @@ export interface components {
             /** @description Items before the first of matches matched too, and were left out. */
             truncated: boolean;
         };
+        AgentHook: {
+            /** @description What the hook runs, such as its command. */
+            display?: string;
+            /** @description The settings file it comes from. */
+            source?: string;
+            /**
+             * Format: double
+             * @description Seconds; absent for the event's default.
+             */
+            timeout?: number;
+            type?: string;
+            /** @description It won't run until its settings file is trusted. */
+            untrusted?: boolean;
+        };
+        AgentHookEvent: {
+            description?: string;
+            /** @description piko doesn't fire the event yet. */
+            dormant?: boolean;
+            dormantNote?: string;
+            matchers?: components["schemas"]["AgentHookMatcher"][] | null;
+            name: string;
+        };
+        AgentHookMatcher: {
+            hooks?: components["schemas"]["AgentHook"][] | null;
+            matcher?: string;
+        };
+        AgentHooks: {
+            /** @description What the session's hooks did lately, oldest first. */
+            activity?: string[] | null;
+            /** @description The user's settings turn every hook off. */
+            disabled?: boolean;
+            events?: components["schemas"]["AgentHookEvent"][] | null;
+        };
         AgentImageBody: {
             /** @description The image, base64. Up to 6MiB. Left out when staged names it. */
             data?: string;
@@ -1893,6 +2114,24 @@ export interface components {
             remove?: boolean;
             /** @description With remove, the worktree's root as the session's worktree last showed it. Nothing changes when the session no longer works there. */
             worktreeRoot?: string;
+        };
+        AgentMCPEnabledBody: {
+            enabled: boolean;
+        };
+        AgentMCPEntry: {
+            description?: string;
+            name: string;
+        };
+        AgentMCPServer: {
+            connected?: boolean;
+            connecting?: boolean;
+            disabled?: boolean;
+            /** @description Why it last failed to connect. */
+            err?: string;
+            name: string;
+            prompts?: components["schemas"]["AgentMCPEntry"][] | null;
+            tools?: components["schemas"]["AgentMCPEntry"][] | null;
+            transport?: string;
         };
         AgentMachine: {
             agentVersion?: string;
@@ -1997,6 +2236,25 @@ export interface components {
             /** @description The pasted text, base64-encoded; at most 16MiB before encoding. */
             data: string;
         };
+        AgentPermissionRule: {
+            /** @description The deny rule that takes away the whole tool this allow rule names. */
+            blockedBy?: string;
+            /** @enum {string} */
+            kind: "allow" | "ask" | "deny";
+            rule: string;
+            /** @description Each scope the rule is in; cli is the session's --allowedTools. */
+            scopes?: string[] | null;
+            /** @description The ask rule on the whole tool this allow rule names, which asks before every call it would allow. Absent from a machine whose pw predates ask rules. */
+            shadowedBy?: string;
+        };
+        AgentPermissionRules: {
+            /** @description Directories approvals opened for the session. */
+            allowed?: components["schemas"]["AgentAllowedDirectory"][] | null;
+            /** @description Directories open to the file tools besides the working directory. */
+            directories?: components["schemas"]["AgentAddedDirectory"][] | null;
+            rules?: components["schemas"]["AgentPermissionRule"][] | null;
+            workingDirectory?: string;
+        };
         AgentPlanResult: {
             /**
              * @description What to do with the answer: show output, show the plan, send args as a turn, open the plan file (terminal only), or nothing.
@@ -2024,6 +2282,13 @@ export interface components {
         AgentRenameBody: {
             /** @description What to call the session in the list. */
             name: string;
+        };
+        AgentReviewDenial: {
+            /** @description What the agent tried to do. */
+            action: string;
+            id: string;
+            /** @description Why the reviewer denied it. */
+            rationale: string;
         };
         AgentSandbox: {
             /** @description Name of the Kubernetes cluster. */
@@ -2312,6 +2577,50 @@ export interface components {
             output: string;
             /** @description Why the owner's hook asked that the model not react to the run; the session starts no reply when it is set. */
             stop?: string;
+        };
+        AgentSkill: {
+            /** @description Invoked in this session, so its resources are open to the model. */
+            active?: boolean;
+            allowedTools?: string[] | null;
+            /** @description What to type after its /name. */
+            argumentHint?: string;
+            /** @description A custom command rather than a skill. */
+            command?: boolean;
+            description?: string;
+            disabled?: boolean;
+            /** @description The model may run it on its own. */
+            modelInvocable?: boolean;
+            name: string;
+            /** @description Left out of the skills the model is told about, which can hold only so many. */
+            overModelLimit?: boolean;
+            /** @description The skill's folder or the command's file on the machine; a built-in skill has none. */
+            path?: string;
+            /** @description A built-in command has its name, so nothing can run it. */
+            reserved?: boolean;
+            /** @description Where it was found: user, project or built-in. */
+            source?: string;
+            /**
+             * Format: int64
+             * @description About how much of the model's context its listing takes.
+             */
+            tokens?: number;
+            /**
+             * @description Whether its shell and allowed tools may run: implicit for a personal or built-in skill, saved once trusted, required until then. Absent when it declares neither.
+             * @enum {string}
+             */
+            trust?: "implicit" | "saved" | "required";
+            /** @description Its /name runs it. */
+            userInvocable?: boolean;
+        };
+        AgentSkillProblem: {
+            path: string;
+            reason: string;
+        };
+        AgentSkills: {
+            /** @description Skill files that failed to load. */
+            problems?: components["schemas"]["AgentSkillProblem"][] | null;
+            /** @description The session's skills, then the custom commands whose shell trust gates. */
+            skills?: components["schemas"]["AgentSkill"][] | null;
         };
         AgentSlashCommand: {
             description?: string;
@@ -5152,6 +5461,40 @@ export interface operations {
             };
         };
     };
+    "get-agent-session-hooks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentHooks"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "upload-agent-session-image": {
         parameters: {
             query?: never;
@@ -5227,6 +5570,112 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AgentImageSaved"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-agent-session-mcp-servers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentMCPServer"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "set-agent-session-mcp-server-enabled": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+                /** @description The server's name from the session's MCP servers. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentMCPEnabledBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "reconnect-agent-session-mcp-server": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+                /** @description The server's name from the session's MCP servers. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {
@@ -5334,6 +5783,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentPalette"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-agent-session-permission-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentPermissionRules"];
                 };
             };
             /** @description Error */
@@ -5585,6 +6068,74 @@ export interface operations {
             };
         };
     };
+    "list-agent-session-review-denials": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentReviewDenial"][] | null;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "approve-agent-session-review-denial": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+                /** @description The denial's id from the session's review denials. */
+                denialId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "search-agent-session-history": {
         parameters: {
             query: {
@@ -5689,6 +6240,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentShellOutput"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "get-agent-session-skills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSkills"];
                 };
             };
             /** @description Error */
