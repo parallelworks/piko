@@ -1040,6 +1040,17 @@ func TestBraceExpansionIsBounded(t *testing.T) {
 	if took := time.Since(start); took > 5*time.Second {
 		t.Fatalf("took %s", took)
 	}
+	// Copying the word once per group for each expansion would allocate gigabytes at the most groups a word may hold.
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got := namesProtectedConfig("echo "+strings.Repeat("{a,b}", maxWordBraces), ws, ws)
+	runtime.ReadMemStats(&after)
+	if got != uncheckedPathsReason {
+		t.Fatalf("the most groups a word may hold: %q, want %q", got, uncheckedPathsReason)
+	}
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 512<<20 {
+		t.Fatalf("the most groups a word may hold allocated %d MiB", alloc>>20)
+	}
 	if got := namesProtectedConfig("for i in {1..100}; do echo $i; done", ws, ws); got != "" {
 		t.Fatalf("a sequence within the cap: %q", got)
 	}

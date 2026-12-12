@@ -864,13 +864,26 @@ func namedPaths(read shellReading, workdir string) iter.Seq[string] {
 						continue
 					}
 					seen[candidate] = true
-					if resolved, _ := ResolveSandboxedPath(workdir, candidate); !yield(resolved) {
+					if !yield(read.resolve(workdir, candidate)) {
 						return
 					}
 				}
 			}
 		}
 	}
+}
+
+// resolve is candidate resolved against workdir, read from the filesystem once per reading.
+func (r shellReading) resolve(workdir, candidate string) string {
+	key := [2]string{workdir, candidate}
+	if resolved, ok := r.resolved[key]; ok {
+		return resolved
+	}
+	resolved, _ := ResolveSandboxedPath(workdir, candidate)
+	if r.resolved != nil {
+		r.resolved[key] = resolved
+	}
+	return resolved
 }
 
 // optionValues adds the path an option or an address carries, as in `--output=.mcp.json`, `cp -t.agents`, `curl -sSo.mcp.json` or socat's `UNIX-CONNECT:/path`.
@@ -979,6 +992,8 @@ type shellReading struct {
 	// unboundVars is set when the command reads a variable neither it nor its environment sets, as a for loop's, read's or printf -v's, which holds a value only known when it runs.
 	unboundVars bool
 	complete    bool
+	// resolved holds the paths resolved so far, by workdir and path; the copies without makes share it, so a guard resolves each path once.
+	resolved map[[2]string]string
 }
 
 // without leaves out the entries of named at these indexes, for a guard on what the command changes; a deny rule covers running a file too, so it reads them all.
@@ -1054,7 +1069,7 @@ func shellPaths(command, workdir string, overrides map[string]string) shellReadi
 	// What names a call, an assignment's value and a -c argument are read unglobbed; Literal would keep unquoted backslashes.
 	whole := *cfg
 	whole.ReadDir2 = nil
-	read := shellReading{dirs: []string{workdir}, complete: true}
+	read := shellReading{dirs: []string{workdir}, complete: true, resolved: map[[2]string]string{}}
 	spent := 0
 	// fields expands words, counting what they expand to against maxExpandedBytes.
 	fields := func(cfg *expand.Config, words ...*syntax.Word) ([]string, error) {
@@ -1719,7 +1734,57 @@ func wordAlternatives(cfg *expand.Config, word *syntax.Word) iter.Seq2[*syntax.W
 	if !syntax.SplitBraces(&split) {
 		return func(yield func(*syntax.Word, error) bool) { yield(word, nil) }
 	}
-	return expand.BracesSeq(cfg, &split)
+	return braceProduct(cfg, split.Parts)
+}
+
+// braceProduct yields expand.BracesSeq's words in its order, but expands each group once and joins one word per expansion, where BracesSeq copies a word once for each group in it.
+func braceProduct(cfg *expand.Config, parts []syntax.WordPart) iter.Seq2[*syntax.Word, error] {
+	return func(yield func(*syntax.Word, error) bool) {
+		groups := make([][][]syntax.WordPart, len(parts))
+		for i, part := range parts {
+			if _, ok := part.(*syntax.BraceExp); !ok {
+				groups[i] = [][]syntax.WordPart{{part}}
+				continue
+			}
+			for alt, err := range expand.BracesSeq(cfg, &syntax.Word{Parts: []syntax.WordPart{part}}) {
+				if err != nil {
+					yield(nil, err)
+					return
+				}
+				// A reader stops past maxPathFields words, and those use no more of any group than this.
+				if groups[i] = append(groups[i], alt.Parts); len(groups[i]) > maxPathFields {
+					break
+				}
+			}
+			if len(groups[i]) == 0 {
+				return
+			}
+		}
+		at := make([]int, len(groups))
+		for {
+			n := 0
+			for i, group := range groups {
+				n += len(group[at[i]])
+			}
+			word := make([]syntax.WordPart, 0, n)
+			for i, group := range groups {
+				word = append(word, group[at[i]]...)
+			}
+			if !yield(&syntax.Word{Parts: word}, nil) {
+				return
+			}
+			i := len(at) - 1
+			for ; i >= 0; i-- {
+				if at[i]++; at[i] < len(groups[i]) {
+					break
+				}
+				at[i] = 0
+			}
+			if i < 0 {
+				return
+			}
+		}
+	}
 }
 
 func printWord(word *syntax.Word) string {
