@@ -416,6 +416,8 @@ function openScreen(
         openPalette: composer.openPalette,
         notice: conversation.notice,
         detail: conversation.detail,
+        // As the listing's poll or socket reads the machines again.
+        relist: machineRead.recheck,
       }
     },
     { wrapper: intlWrapper() }
@@ -578,6 +580,75 @@ describe('usePwCodeSessionScreen', () => {
     act(() => screen.current.banner?.act())
     await waitFor(() => expect(reads(host, listing)).toBe(listed + 1))
     await waitFor(() => expect(reads(host, session)).toBe(read + 1))
+  })
+
+  it('reads the session again as soon as the listing finds its machine back, unasked', async () => {
+    const host = hostApi()
+    host.state.machine = machine({ status: 'unreachable' })
+    host.state.routes[`GET ${session}`] = {
+      status: 502,
+      body: { status: 502, code: 'agents_unreachable', message: '' },
+    }
+    const screen = openScreen(host)
+    await waitFor(() => expect(screen.current.banner?.kind).toBe('unreachable'))
+    await waitFor(() => expect(screen.current.failed).not.toBeNull())
+
+    host.state.machine = machine()
+    delete host.state.routes[`GET ${session}`]
+    const read = reads(host, session)
+    act(() => screen.current.relist())
+    await waitFor(() => expect(screen.current.banner).toBeNull())
+    await waitFor(() => expect(reads(host, session)).toBe(read + 1))
+    await waitFor(() => expect(screen.current.detail?.id).toBe('s1'))
+    expect(screen.current.failed).toBeNull()
+  })
+
+  it('reads the session again once a computer gone from the listing is back', async () => {
+    const host = hostApi()
+    host.state.machine = machine({ status: 'unreachable' })
+    host.state.routes[`GET ${session}`] = {
+      status: 502,
+      body: { status: 502, code: 'agents_unreachable', message: '' },
+    }
+    const screen = openScreen(host)
+    await waitFor(() => expect(screen.current.banner?.kind).toBe('unreachable'))
+    await waitFor(() => expect(screen.current.failed).not.toBeNull())
+
+    host.state.routes[`GET ${listing}`] = {
+      body: { machines: [], sessions: host.state.sessions },
+    }
+    const read = reads(host, session)
+    act(() => screen.current.relist())
+    await waitFor(() => expect(screen.current.banner).toBeNull())
+    await act(() => new Promise(resolve => setTimeout(resolve, 50)))
+    expect(reads(host, session)).toBe(read)
+
+    host.state.machine = machine()
+    delete host.state.routes[`GET ${listing}`]
+    delete host.state.routes[`GET ${session}`]
+    act(() => screen.current.relist())
+    await waitFor(() => expect(reads(host, session)).toBe(read + 1))
+    await waitFor(() => expect(screen.current.detail?.id).toBe('s1'))
+    expect(screen.current.failed).toBeNull()
+  })
+
+  it('leaves a session it has read to its feed once its machine is back', async () => {
+    const host = hostApi()
+    const screen = openScreen(host)
+    await waitFor(() => expect(feedSockets().length).toBeGreaterThan(0))
+    act(() => lastSocket().open())
+
+    host.state.machine = machine({ status: 'unreachable' })
+    act(() => lastSocket().close())
+    act(() => screen.current.relist())
+    await waitFor(() => expect(screen.current.banner?.kind).toBe('unreachable'))
+
+    host.state.machine = machine()
+    const read = reads(host, session)
+    act(() => screen.current.relist())
+    await waitFor(() => expect(screen.current.banner).toBeNull())
+    await act(() => new Promise(resolve => setTimeout(resolve, 50)))
+    expect(reads(host, session)).toBe(read)
   })
 
   it('reads a session live elsewhere again, without asking for its machine', async () => {

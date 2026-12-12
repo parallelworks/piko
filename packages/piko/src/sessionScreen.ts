@@ -350,6 +350,36 @@ export function claudeOnMachine(machine: Machine | undefined): {
   }
 }
 
+const sandboxKind = (kind: PwCodeSessionBanner['kind'] | undefined) =>
+  kind === 'sandboxStopped' || kind === 'sandboxStarting'
+
+/** Reads a refused session again once its sandbox, or its machine, listed and
+ *  answering, is back: the read's own backoff can be a minute from trying
+ *  again. A session already read catches up from its feed. */
+function useReadAgainWhenBack(
+  kind: PwCodeSessionBanner['kind'] | undefined,
+  listed: boolean,
+  refused: boolean,
+  refetch: () => unknown
+) {
+  const reach = sandboxKind(kind)
+    ? 'sandbox'
+    : kind === 'unreachable' || !listed
+      ? 'gone'
+      : 'back'
+  const was = useRef(reach)
+  useEffect(() => {
+    const before = was.current
+    was.current = reach
+    if (
+      reach === 'back' &&
+      (before === 'sandbox' || (before === 'gone' && refused))
+    ) {
+      void refetch()
+    }
+  }, [reach, refused, refetch])
+}
+
 /** An open session's screen around its transcript and composer: the banner,
  *  the activity line, the goal, what the transcript shows when it never
  *  loaded, the command menu and the settings row. The host reads the session
@@ -420,15 +450,8 @@ export function usePwCodeSessionScreen({
     t
   )
   const kind = banner?.kind
-  const sandboxDown = kind === 'sandboxStopped' || kind === 'sandboxStarting'
-  // The session was refused while its sandbox was down, so it is read again once it is back.
-  const wasDown = useRef(sandboxDown)
-  useEffect(() => {
-    if (wasDown.current && !sandboxDown) {
-      void refetch()
-    }
-    wasDown.current = sandboxDown
-  }, [sandboxDown, refetch])
+  const sandboxDown = sandboxKind(kind)
+  useReadAgainWhenBack(kind, !!info, read.error !== undefined, refetch)
   const [resuming, setResuming] = useState(false)
   const act = useCallback(() => {
     if (kind === 'sandboxStopped' && resume) {
