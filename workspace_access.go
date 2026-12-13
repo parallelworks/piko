@@ -21,11 +21,11 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/configdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/internal/pikolink"
 	"github.com/parallelworks/foundation/xdg"
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/pattern"
@@ -262,7 +262,7 @@ func runsPwSession(words []string) bool {
 		// A folder or package git, make, go or pnpm only reads runs nothing either, when that program comes first by name; any other piko counts.
 		case namesPiko(word) && !pwWord(words[0]) && !pikoOperand(words, i):
 			// The piko link beside pw runs pw piko, or pw itself when its arguments start with piko or code, which open a session too.
-			args = append([]string{pikolink.Name}, args...)
+			args = append([]string{"piko"}, args...)
 		default:
 			continue
 		}
@@ -285,11 +285,11 @@ func pwWord(word string) bool {
 
 // namesPiko reports a word naming piko, or holding a value that starts with it, such as -exec=piko or core.pager=piko, or a git alias's !line that runs it.
 func namesPiko(word string) bool {
-	if pikolink.Names(word) || runsShellLine(word) {
+	if host.Current().NamesPiko(word) || runsShellLine(word) {
 		return true
 	}
 	for _, value, found := strings.Cut(word, "="); found; _, value, found = strings.Cut(value, "=") {
-		if fields := strings.Fields(value); len(fields) > 0 && pikolink.Names(fields[0]) || runsShellLine(value) {
+		if fields := strings.Fields(value); len(fields) > 0 && host.Current().NamesPiko(fields[0]) || runsShellLine(value) {
 			return true
 		}
 	}

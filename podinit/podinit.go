@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/parallelworks/core/internal/pikolink"
 	"github.com/parallelworks/foundation/fsutil"
 )
 
@@ -56,18 +55,10 @@ func (o Options) stderr() *os.File {
 	return os.Stderr
 }
 
-// Install copies the running pw to dir/pw, and the gh beside it to dir/gh, so a container whose image has neither can
+// Install copies the pw at pw to dir/pw, and the gh beside it to dir/gh, so a container whose image has neither can
 // run them from a volume they share. Each copy is replaced in one rename, and only its owner can write it. An image
 // without gh installs pw alone.
-func Install(dir string) error {
-	self, err := pikolink.Executable()
-	if err != nil {
-		return err
-	}
-	return installWithGH(self, dir)
-}
-
-func installWithGH(pw, dir string) error {
+func Install(pw, dir string) error {
 	if err := install(pw, dir, "pw"); err != nil {
 		return err
 	}

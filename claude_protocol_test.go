@@ -21,6 +21,8 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host/hosttest"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testrace"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
@@ -30,7 +32,8 @@ import (
 
 func TestMain(m *testing.M) {
 	ossandbox.DispatchHelper()
-	if os.Getenv("PW_CLAUDE_PROTOCOL_HOOK") == "1" && len(os.Args) == 3 && os.Args[1] == "code" && os.Args[2] == "claude-hook" {
+	host.Set(hosttest.DevelopmentBuild)
+	if os.Getenv("PW_CLAUDE_PROTOCOL_HOOK") == "1" && slices.Equal(os.Args[1:], host.Current().Args("claude-hook")) {
 		ctx, cancel := context.WithTimeout(context.TODO(), 30*time.Second)
 		defer cancel()
 		var input io.Reader = os.Stdin
@@ -56,7 +59,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(handoffTestDaemonEnv) == "1" && slices.Equal(os.Args[1:], daemonRunArgs()) {
 		runHandoffTestDaemon()
 	}
-	if os.Getenv(handoffTestDaemonEnv) == "1" && slices.Equal(os.Args[1:], daemonBackendsArgs) {
+	if os.Getenv(handoffTestDaemonEnv) == "1" && slices.Equal(os.Args[1:], daemonBackendsArgs()) {
 		runHandoffTestBackends()
 	}
 	if os.Getenv(whereServerEnv) == "1" {

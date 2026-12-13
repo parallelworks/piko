@@ -26,7 +26,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/gorilla/websocket"
-	"github.com/parallelworks/core/cmd/cli/build"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/backend"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
@@ -321,7 +320,7 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		InferenceServers:        true,
 		ProtocolVersion:         serverapi.ProtocolVersion,
 		Version:                 s.version,
-		BuildVersion:            build.BuildVersion,
+		BuildVersion:            runningPw().build,
 		Pid:                     os.Getpid(),
 		Hostname:                currentHostname(),
 		Os:                      runtime.GOOS,

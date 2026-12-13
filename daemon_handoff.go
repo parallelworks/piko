@@ -852,7 +852,7 @@ func (ls *liveSession) backendsNeeded() []string {
 func replacementBackends(ctx context.Context, exe string) (serverapi.Status, error) {
 	ctx, cancel := context.WithTimeout(ctx, handoffReadyTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, daemonBackendsArgs...)
+	cmd := exec.CommandContext(ctx, exe, daemonBackendsArgs()...)
 	// A child left holding its output would otherwise hold up the daemon's shutdown, which waits for this.
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()

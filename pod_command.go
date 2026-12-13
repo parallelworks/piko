@@ -10,10 +10,10 @@ import (
 	"syscall"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/exitstatus"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/podinit"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/podsources"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/pikolink"
 	"github.com/spf13/cobra"
 )
 
@@ -37,7 +37,11 @@ func newPodCmd() *cobra.Command {
 		Args:        cobra.ExactArgs(1),
 		Annotations: noUpdateCheck,
 		RunE: func(_ *cobra.Command, args []string) error {
-			return podinit.Install(args[0])
+			self, err := host.Current().Executable()
+			if err != nil {
+				return err
+			}
+			return podinit.Install(self, args[0])
 		},
 	})
 	cmd.AddCommand(&cobra.Command{
@@ -46,7 +50,7 @@ func newPodCmd() *cobra.Command {
 		Args:        cobra.NoArgs,
 		Annotations: noUpdateCheck,
 		RunE: func(*cobra.Command, []string) error {
-			self, err := pikolink.Executable()
+			self, err := host.Current().Executable()
 			if err != nil {
 				return err
 			}
@@ -76,7 +80,7 @@ func newPodSourcesCmds(noUpdateCheck map[string]string) []*cobra.Command {
 			if err := json.NewDecoder(io.LimitReader(cmd.InOrStdin(), maxPodCredentials)).Decode(&creds); err != nil {
 				return fmt.Errorf("reading the credentials: %w", err)
 			}
-			self, err := pikolink.Executable()
+			self, err := host.Current().Executable()
 			if err != nil {
 				return err
 			}

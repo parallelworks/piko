@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/spf13/cobra"
 )
@@ -62,7 +63,7 @@ Select a model with inference-server/<name>/<model-id>.`,
 			if apiKey {
 				fmt.Fprintln(cmd.OutOrStdout(), "The token is saved in this machine's OS credential store.")
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Browse models with %[1]s or %[1]s inference-servers list.\n", auth.PikoCommand())
+			fmt.Fprintf(cmd.OutOrStdout(), "Browse models with %[1]s or %[1]s inference-servers list.\n", host.Current().PikoCommand())
 			return nil
 		},
 	}

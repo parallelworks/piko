@@ -20,10 +20,10 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/backend"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/pikolink"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/rs/zerolog"
 	"github.com/spf13/cobra"
@@ -919,7 +919,7 @@ func (r *claudeInferenceResult) observe(event claudecode.Event) {
 func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelworks.ChatMessage, emit turnEmitter, forceRebuild bool, compaction *claudeCompaction) (string, bool, error) {
 	ctx, work := a.withTurnWork(ctx)
 	finalizing := work.finalizing()
-	executable, err := pikolink.Executable()
+	executable, err := host.Current().Executable()
 	if err != nil {
 		return "", false, err
 	}
@@ -1234,7 +1234,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		transcript = claudecode.TranscriptPath(cfg, path)
 	}
 	cfg.SessionID, cfg.Resume = claudeID, resume
-	cfg.HookCommand = "'" + strings.ReplaceAll(executable, "'", "'\\''") + "' code claude-hook"
+	cfg.HookCommand = "'" + strings.ReplaceAll(executable, "'", "'\\''") + "' " + strings.Join(host.Current().Args("claude-hook"), " ")
 	cfg.Authorize = func(ctx context.Context, request claudecode.ToolRequest) (claudecode.Decision, error) {
 		unparkReply()
 		if finalizing {

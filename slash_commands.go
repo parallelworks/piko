@@ -15,15 +15,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/build"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
-	"github.com/parallelworks/core/internal/auth"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -628,12 +627,12 @@ func handleHelp(_ context.Context, _ *Agent, _ string) (string, error) {
 
 // handleUpgradeOutsideTheDaemon answers /upgrade where no daemon hosts the session; the daemon runs it itself (liveSession.runCommand).
 func handleUpgradeOutsideTheDaemon(context.Context, *Agent, string) (string, error) {
-	return "", problems.CommandUnavailable.Newf("/upgrade runs in piko's background service; run `%s upgrade` instead", auth.ProgramName())
+	return "", problems.CommandUnavailable.Newf("/upgrade runs in piko's background service; run `%s upgrade` instead", host.Current().ProgramName())
 }
 
 func handleStatus(ctx context.Context, agent *Agent, _ string) (string, error) {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Version:     %s\n", build.ReleaseVersion)
+	fmt.Fprintf(&b, "Version:     %s\n", runningPw().release)
 	if label := agent.SessionLabel(); label != "" {
 		fmt.Fprintf(&b, "Name:        %s\n", label)
 	}
@@ -1663,5 +1662,5 @@ func diffFileCounts(f serverapi.DiffFile) string {
 }
 
 func handleVersion(_ context.Context, _ *Agent, _ string) (string, error) {
-	return fmt.Sprintf("%s %s", auth.PikoCommand(), build.ReleaseVersion), nil
+	return fmt.Sprintf("%s %s", host.Current().PikoCommand(), runningPw().release), nil
 }

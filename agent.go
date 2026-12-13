@@ -26,6 +26,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/backend"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/inference"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/sleep"
@@ -2918,7 +2919,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 						return "", errors.New(message)
 					}
 					if auth.CredentialOverride() == "PW_API_KEY" && !a.HoldsOwnCredential() {
-						message := fmt.Sprintf("The PW_API_KEY in piko's environment was refused by %s: it is expired or invalid. Restart %s with a valid PW_API_KEY, or without it to use your saved sign-in. If you attached to this session from another machine, `/auth` there reauthenticates just this session.", a.currentClient().PlatformHost(), auth.PikoCommand())
+						message := fmt.Sprintf("The PW_API_KEY in piko's environment was refused by %s: it is expired or invalid. Restart %s with a valid PW_API_KEY, or without it to use your saved sign-in. If you attached to this session from another machine, `/auth` there reauthenticates just this session.", a.currentClient().PlatformHost(), host.Current().PikoCommand())
 						emit.notice("\n⚠️ " + message + "\n")
 						return "", fmt.Errorf("%s: %w", message, result.Err)
 					}

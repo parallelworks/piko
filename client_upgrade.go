@@ -5,10 +5,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/internal/auth"
-	"github.com/parallelworks/core/internal/pikolink"
 )
 
 var pwFollowInterval = 500 * time.Millisecond
@@ -19,7 +18,7 @@ var pwFollowInterval = 500 * time.Millisecond
 func (r *ClientRunner) UpgradePw(ctx context.Context) (tui.PwUpgradeResult, error) {
 	out, err := r.conn.upgrade(ctx)
 	if daemonRouteMissing(err) {
-		return tui.PwUpgradeResult{Answer: fmt.Sprintf("piko's background service on this computer predates /upgrade. Run `%s upgrade` instead.", auth.ProgramName())}, nil
+		return tui.PwUpgradeResult{Answer: fmt.Sprintf("piko's background service on this computer predates /upgrade. Run `%s upgrade` instead.", host.Current().ProgramName())}, nil
 	}
 	if err != nil {
 		// A pw already installed needs no platform to reopen on.
@@ -50,7 +49,7 @@ func (r *ClientRunner) reopenVersion(ctx context.Context) (string, bool) {
 	if r.remote {
 		return "", false
 	}
-	exe, err := pikolink.Executable()
+	exe, err := host.Current().Executable()
 	if err != nil {
 		return "", false
 	}

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/inference"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/internal/auth"
@@ -61,7 +62,7 @@ func (e *notSignedInError) Error() string {
 	if e.host != "" {
 		platform += " at " + e.host
 	}
-	return fmt.Sprintf("not signed in to %s: run /auth in this session, or `%s auth` on this machine, then try again", platform, auth.ProgramName())
+	return fmt.Sprintf("not signed in to %s: run /auth in this session, or `%s auth` on this machine, then try again", platform, host.Current().ProgramName())
 }
 
 func resolveInferenceTarget(client *parallelworks.Client, model, allocation string) (inferenceTarget, error) {

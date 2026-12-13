@@ -14,9 +14,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/browser"
 	"github.com/parallelworks/core/internal/auth"
-	"github.com/parallelworks/core/internal/pikolink"
 )
 
 // ErrPasteSignIn means the session cannot sign in through the browser, so /auth asks for a pasted credential.
@@ -46,13 +46,17 @@ type authResultMsg struct {
 	notes []string
 }
 
+// PromptSecretCommand reads a credential without echoing it and prints it, for /auth. Every program running piko
+// answers it at its root, where every pw since /auth does, so a pw on disk older or newer than this window runs it.
+const PromptSecretCommand = "__prompt-secret"
+
 var authPromptCmd = func(ctx context.Context, agent AgentRunner) tea.Cmd {
 	var credential bytes.Buffer
-	pw, err := pikolink.Executable()
+	pw, err := host.Current().Executable()
 	if err != nil {
 		return func() tea.Msg { return authResultMsg{err: err} }
 	}
-	cmd := exec.Command(pw, "__prompt-secret")
+	cmd := exec.Command(pw, PromptSecretCommand)
 	cmd.Stdout = &credential
 	return tea.ExecProcess(cmd, func(err error) tea.Msg {
 		if promptWasCancelled(err) {

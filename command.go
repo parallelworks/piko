@@ -24,7 +24,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/gorilla/websocket"
-	"github.com/parallelworks/core/cmd/cli/build"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/inference"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcp"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
@@ -35,7 +35,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/internal/auth"
-	"github.com/parallelworks/core/internal/pikolink"
 	parallelworks "github.com/parallelworks/sdk/go/v8" //nolint:revive // needed for ChatMessage type
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -572,7 +571,7 @@ func run(cmd *cobra.Command, args []string) error {
 			effectiveModel = mainAgentDef.Model
 		}
 		if spec.resumeId == "" && serverapi.IsOrgModel(effectiveModel) && flagAllocation == "" && settings.Allocation == "" {
-			return fmt.Errorf("an allocation is required for org provider models. Use --allocation to specify one. Run '%s' without --prompt to browse available allocations interactively.", auth.PikoCommand())
+			return fmt.Errorf("an allocation is required for org provider models. Use --allocation to specify one. Run '%s' without --prompt to browse available allocations interactively.", host.Current().PikoCommand())
 		}
 		return runOneShot(ctx, conn, spec)
 	}
@@ -639,13 +638,9 @@ type sessionSpec struct {
 }
 
 // resumeArgs are resumeCommand's arguments, with the platform and context this
-// process was given. They start with code unless this process runs as piko, so a
-// window reopened on them names piko as this one does.
+// process was given, so a window reopened on them names piko as this one does.
 func (s sessionSpec) resumeArgs(id string) []string {
 	var args []string
-	if !pikolink.Running() {
-		args = []string{"code"}
-	}
 	switch {
 	case s.resource != "":
 		args = append(args, "attach")
@@ -664,15 +659,15 @@ func (s sessionSpec) resumeArgs(id string) []string {
 	if s.resource != "" {
 		args = append(args, s.resource+"/"+id)
 	}
-	return args
+	return host.Current().ReopenArgs(args...)
 }
 
 // resumeCommand attaches a new TUI to session id where this one ran.
 func (s sessionSpec) resumeCommand(id string) string {
 	if s.resource != "" {
-		return fmt.Sprintf("%s attach %s/%s", auth.PikoCommand(), s.resource, id)
+		return fmt.Sprintf("%s attach %s/%s", host.Current().PikoCommand(), s.resource, id)
 	}
-	return fmt.Sprintf("%s -r %s", auth.PikoCommand(), id)
+	return fmt.Sprintf("%s -r %s", host.Current().PikoCommand(), id)
 }
 
 // ChatMessageAlias is re-exported for session loading.
@@ -1263,7 +1258,7 @@ func finishOneShot(ctx context.Context, conn *daemonConn, id string, done server
 		fmt.Fprintf(os.Stderr, "\n%s\n", state.UsageStatusLine)
 	}
 	fmt.Fprintf(os.Stderr, "Session: %s\n", id)
-	fmt.Fprintf(os.Stderr, "Resume:  %s -r %s -m %s\n", auth.PikoCommand(), id, turn.Model)
+	fmt.Fprintf(os.Stderr, "Resume:  %s -r %s -m %s\n", host.Current().PikoCommand(), id, turn.Model)
 	return nil
 }
 
@@ -1319,9 +1314,9 @@ func waitForMCPSettled(ctx context.Context, conn *daemonConn, id, workspace stri
 }
 
 // sessionBanner heads a session's transcript; hook and MCP startup output arrive as feed notices instead.
-func sessionBanner(workspace, host string, untrusted, remote bool) string {
+func sessionBanner(workspace, machine string, untrusted, remote bool) string {
 	var b strings.Builder
-	fmt.Fprintln(&b, tui.SessionHeader(build.ReleaseVersion, workspace, host))
+	fmt.Fprintln(&b, tui.SessionHeader(runningPw().release, workspace, machine))
 	if untrusted {
 		fmt.Fprintln(&b)
 		// The trust prompt only ever runs where piko launches, so the remedy
@@ -1329,7 +1324,7 @@ func sessionBanner(workspace, host string, untrusted, remote bool) string {
 		if remote {
 			fmt.Fprintln(&b, "Workspace configuration files are not yet approved and stay unloaded; run pw piko interactively in this workspace on the resource to decide.")
 		} else {
-			fmt.Fprintln(&b, "Workspace configuration files are not yet approved and stay unloaded; restart "+auth.PikoCommand()+" in this workspace to decide.")
+			fmt.Fprintln(&b, "Workspace configuration files are not yet approved and stay unloaded; restart "+host.Current().PikoCommand()+" in this workspace to decide.")
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
@@ -1525,12 +1520,12 @@ type windowReopen struct {
 }
 
 func (w *windowReopen) run(ctx context.Context) error {
-	exe, err := pikolink.Executable()
+	exe, err := host.Current().Executable()
 	if err != nil {
 		return fmt.Errorf("could not find pw to reopen this window on %s: %w", w.version, err)
 	}
 	fmt.Printf("Reopening on pw %s.\n", w.version)
-	return reopenProcess(ctx, exe, append([]string{os.Args[0]}, w.args...), pikolink.Environ())
+	return reopenProcess(ctx, exe, append([]string{os.Args[0]}, w.args...), host.Current().Environ())
 }
 
 // reopenArgs resume the session the window leaves, or repeat its command line when that session is gone.

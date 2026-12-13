@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	"github.com/MakeNowJust/heredoc/v2"
-	"github.com/parallelworks/core/cmd/cli/build"
 	"github.com/russross/blackfriday/v2"
 )
 
@@ -30,8 +29,12 @@ type normalizer struct {
 	string
 }
 
+// generatingDocs is set with -X by the docs generator, as commands normalize their help as their packages initialize,
+// before any program could say so at run time. ldflags can't set bools.
+var generatingDocs = "false"
+
 func (s normalizer) markdown() normalizer {
-	if build.GeneratingDocs {
+	if generatingDocs == "true" {
 		// Keep raw markdown for docs: converting here produces malformed HTML that breaks the MDX pipeline.
 		return s
 	}

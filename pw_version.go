@@ -7,7 +7,7 @@ import (
 	"os/exec"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/build"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/internal/updatecheck"
 )
@@ -17,7 +17,10 @@ import (
 type pwVersion struct{ release, build string }
 
 // runningPw is the pw this process started as, which may since have been replaced on disk.
-func runningPw() pwVersion { return pwVersion{build.ReleaseVersion, build.BuildVersion} }
+func runningPw() pwVersion {
+	v := host.Current().Version()
+	return pwVersion{v.Release, v.Build}
+}
 
 func daemonPw(status *serverapi.Status) pwVersion {
 	return pwVersion{status.Version, status.BuildVersion}

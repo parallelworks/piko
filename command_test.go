@@ -15,11 +15,11 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/internal/auth"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -540,7 +540,7 @@ func TestExitHintResumesAnIdleSession(t *testing.T) {
 		return err == nil && d.Status == serverapi.SessionStatusIdle
 	})
 
-	want := "\nResume this conversation:  " + auth.ProgramName() + " piko -r " + id + "\n"
+	want := "\nResume this conversation:  " + host.Current().PikoCommand() + " -r " + id + "\n"
 	if got := exitHint(t.Context(), conn, id, sessionSpec{}, false, ""); got != want {
 		t.Errorf("hint = %q, want %q", got, want)
 	}
@@ -558,7 +558,7 @@ func TestExitHintNamesTheCommandLeftRunning(t *testing.T) {
 	})
 
 	want := "\nLeft \"sleep 30 && make\" running in the background. The agent is notified when it finishes.\n" +
-		"Resume this conversation:  " + auth.ProgramName() + " piko -r " + id + "\n"
+		"Resume this conversation:  " + host.Current().PikoCommand() + " -r " + id + "\n"
 	if got := exitHint(t.Context(), conn, id, sessionSpec{}, false, "sleep 30 &&\n  make"); got != want {
 		t.Errorf("hint = %q, want %q", got, want)
 	}
@@ -574,7 +574,7 @@ func TestExitHintSaysRunningWorkContinues(t *testing.T) {
 	ls.mu.Unlock()
 
 	want := "\nDisconnected from this session. The agent will continue to work in the background.\n" +
-		"Resume this conversation:  " + auth.ProgramName() + " piko -r " + id + "\n" +
+		"Resume this conversation:  " + host.Current().PikoCommand() + " -r " + id + "\n" +
 		"To stop the current turn, resume it and press esc.\n"
 	conn := newDaemonConn(rig.dial)
 	if got := exitHint(t.Context(), conn, id, sessionSpec{}, false, ""); got != want {
@@ -619,7 +619,7 @@ func TestAwaitTurnEndWaitsForTheStoppedTurn(t *testing.T) {
 	ls.finishTurn()
 	<-done
 
-	want := "\nStopped the current turn.\nResume this conversation:  " + auth.ProgramName() + " piko -r " + id + "\n"
+	want := "\nStopped the current turn.\nResume this conversation:  " + host.Current().PikoCommand() + " -r " + id + "\n"
 	if got := exitHint(t.Context(), conn, id, sessionSpec{}, true, ""); got != want {
 		t.Errorf("hint = %q, want %q", got, want)
 	}
@@ -636,7 +636,7 @@ func TestExitHintOffersNoStopWhenOnlyAChildRuns(t *testing.T) {
 	t.Cleanup(func() { close(child.turnDone) })
 
 	want := "\nDisconnected from this session. The agent will continue to work in the background.\n" +
-		"Resume this conversation:  " + auth.ProgramName() + " piko -r " + id + "\n"
+		"Resume this conversation:  " + host.Current().PikoCommand() + " -r " + id + "\n"
 	if got := exitHint(t.Context(), newDaemonConn(rig.dial), id, sessionSpec{}, false, ""); got != want {
 		t.Errorf("hint = %q, want %q", got, want)
 	}
@@ -668,7 +668,7 @@ func TestExitHintAfterAStopSaysWhatKeepsRunning(t *testing.T) {
 	t.Cleanup(func() { close(child.turnDone) })
 
 	want := "\nStopped the current turn.\nDisconnected from this session. The agent will continue to work in the background.\n" +
-		"Resume this conversation:  " + auth.ProgramName() + " piko -r " + id + "\n"
+		"Resume this conversation:  " + host.Current().PikoCommand() + " -r " + id + "\n"
 	if got := exitHint(t.Context(), newDaemonConn(rig.dial), id, sessionSpec{}, true, ""); got != want {
 		t.Errorf("hint = %q, want %q", got, want)
 	}
@@ -677,7 +677,7 @@ func TestExitHintAfterAStopSaysWhatKeepsRunning(t *testing.T) {
 func TestExitHintStillResumesWhenTheDaemonIsUnreachable(t *testing.T) {
 	down := newDaemonConn(func(context.Context) (net.Conn, error) { return nil, errors.New("connection refused") })
 	id := "20240101-000000-1234"
-	want := "\nResume this conversation:  " + auth.ProgramName() + " piko -r " + id + "\n"
+	want := "\nResume this conversation:  " + host.Current().PikoCommand() + " -r " + id + "\n"
 	if got := exitHint(t.Context(), down, id, sessionSpec{}, false, ""); got != want {
 		t.Errorf("hint = %q, want %q", got, want)
 	}
@@ -697,7 +697,7 @@ func TestExitHintSaysAnApprovalWaits(t *testing.T) {
 	})
 
 	want := "\nDisconnected from this session. It's waiting for your approval.\n" +
-		"Resume this conversation:  " + auth.ProgramName() + " piko -r " + id + "\n"
+		"Resume this conversation:  " + host.Current().PikoCommand() + " -r " + id + "\n"
 	if got := exitHint(t.Context(), conn, id, sessionSpec{}, false, ""); got != want {
 		t.Errorf("hint = %q, want %q", got, want)
 	}
@@ -721,7 +721,7 @@ func TestExitHintAndListingSayAQuestionWaitsForAnAnswer(t *testing.T) {
 	})
 
 	want := "\nDisconnected from this session. It's waiting for your answer.\n" +
-		"Resume this conversation:  " + auth.ProgramName() + " piko -r " + id + "\n"
+		"Resume this conversation:  " + host.Current().PikoCommand() + " -r " + id + "\n"
 	if got := exitHint(t.Context(), conn, id, sessionSpec{}, false, ""); got != want {
 		t.Errorf("hint = %q, want %q", got, want)
 	}
@@ -778,10 +778,10 @@ func TestOneShotConfirmReachesTheAgentUnattended(t *testing.T) {
 
 func TestResumeCommandAttachesWhereTheSessionRuns(t *testing.T) {
 	id := "20240101-000000-1234"
-	if got, want := (sessionSpec{}).resumeCommand(id), auth.ProgramName()+" piko -r "+id; got != want {
+	if got, want := (sessionSpec{}).resumeCommand(id), host.Current().PikoCommand()+" -r "+id; got != want {
 		t.Errorf("local = %q, want %q", got, want)
 	}
-	if got, want := (sessionSpec{resource: "my-cluster"}).resumeCommand(id), auth.ProgramName()+" piko attach my-cluster/"+id; got != want {
+	if got, want := (sessionSpec{resource: "my-cluster"}).resumeCommand(id), host.Current().PikoCommand()+" attach my-cluster/"+id; got != want {
 		t.Errorf("attach = %q, want %q", got, want)
 	}
 }

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/build"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host/hosttest"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/internal/updatecheck"
 	"github.com/stretchr/testify/require"
@@ -21,9 +21,7 @@ import (
 // asRunningPw runs the test as the given pw build, which /upgrade compares against.
 func asRunningPw(t *testing.T, release, buildVersion string) {
 	t.Helper()
-	oldRelease, oldBuild := build.ReleaseVersion, build.BuildVersion
-	t.Cleanup(func() { build.ReleaseVersion, build.BuildVersion = oldRelease, oldBuild })
-	build.ReleaseVersion, build.BuildVersion = release, buildVersion
+	hosttest.Set(t, hosttest.Host{Release: release, Build: buildVersion})
 }
 
 // upgradeFake is a daemon whose /upgrade downloads only when the test releases it.

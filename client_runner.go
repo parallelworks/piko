@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/auth/login"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
@@ -1062,9 +1063,9 @@ func (r *ClientRunner) refuseSignIn() error {
 	switch src := auth.CredentialOverride(); src {
 	case "":
 	case "--context":
-		return fmt.Errorf("--context sets the credential this session uses, so a new sign-in won't apply to it; restart %s without --context", auth.PikoCommand())
+		return fmt.Errorf("--context sets the credential this session uses, so a new sign-in won't apply to it; restart %s without --context", host.Current().PikoCommand())
 	default:
-		return fmt.Errorf("%s sets the credential this session uses, so a new sign-in won't apply to it; unset it and restart %s", src, auth.PikoCommand())
+		return fmt.Errorf("%s sets the credential this session uses, so a new sign-in won't apply to it; unset it and restart %s", src, host.Current().PikoCommand())
 	}
 	// The daemon takes a credential only into a live session.
 	if r.remote && r.currentSession() == "" {

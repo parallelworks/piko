@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/internal/auth"
 )
 
 var (
@@ -50,7 +50,7 @@ func (r *ClientRunner) watchPwUpdates(ctx context.Context) {
 // pwUpdateNotice is what a window running pw window says about its daemon's
 // status, and a key that stays the same for as long as the news does.
 func pwUpdateNotice(window pwVersion, status *serverapi.Status) (key, text string) {
-	pw := auth.ProgramName()
+	pw := host.Current().ProgramName()
 	// Keyed by build, which is the release outside canary, as the daemon names the update it installs.
 	installed := func(id, version string) (string, string) {
 		return "installed:" + id, fmt.Sprintf("pw %s is installed. Type /upgrade to reopen this window on it; your session keeps running.", version)

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host/hosttest"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/auth"
@@ -60,6 +62,7 @@ func msgFrom[T tea.Msg](t *testing.T, cmd tea.Cmd) T {
 // the instant a dialog appears, so the suite zeroes it and the grace tests
 // opt back in.
 func TestMain(m *testing.M) {
+	host.Set(hosttest.DevelopmentBuild)
 	confirmKeyGrace = 0
 	SetToolHeaders(testToolHeaders)
 	os.Exit(m.Run())

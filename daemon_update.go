@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/build"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/core/cmd/cli/internal/agentsocket"
@@ -23,7 +23,6 @@ import (
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/cliupgrade"
 	"github.com/parallelworks/core/internal/paths"
-	"github.com/parallelworks/core/internal/pikolink"
 	"github.com/parallelworks/core/internal/pwagentservice"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -77,7 +76,8 @@ func newPwUpdater(s *appServer) *pwUpdater {
 		path:    s.execPath,
 		changed: s.lists.notifyStatus,
 		check: func(ctx context.Context) updatecheck.Result {
-			return updatecheck.Check(ctx, s.sdkClient(), build.ReleaseVersion, build.BuildVersion)
+			running := runningPw()
+			return updatecheck.Check(ctx, s.sdkClient(), running.release, running.build)
 		},
 		install: func(ctx context.Context, path string) error {
 			return installPw(ctx, s.sdkClient(), path)
@@ -161,7 +161,8 @@ func installPw(ctx context.Context, client *parallelworks.Client, path string) e
 	if err != nil {
 		return err
 	}
-	if err := updatecheck.InstallNewer(ctx, host, buildVersion, path, build.ReleaseVersion, build.BuildVersion); err != nil {
+	running := runningPw()
+	if err := updatecheck.InstallNewer(ctx, host, buildVersion, path, running.release, running.build); err != nil {
 		return err
 	}
 	linkPiko(path)
@@ -227,7 +228,7 @@ func (w *percentWriter) Write(p []byte) (int, error) {
 
 // releaseBuild reports a pw built for release, the only kind the platform has a newer one of.
 func releaseBuild() bool {
-	return build.BuildVersion != "" && build.BuildVersion != "development"
+	return !host.Current().Development()
 }
 
 // current is the update to report; one another pw upgrade got to first is no longer this daemon's to offer.
@@ -360,7 +361,7 @@ func (u *pwUpdater) upgradeNow(ctx context.Context, tell func(string)) (serverap
 		return serverapi.UpgradeResponse{Output: text}, nil
 	}
 	if !releaseBuild() {
-		return answer(fmt.Sprintf("This pw is a development build, so /upgrade leaves it as it is. Run `%s upgrade` to replace it with the platform's.", auth.ProgramName()))
+		return answer(fmt.Sprintf("This pw is a development build, so /upgrade leaves it as it is. Run `%s upgrade` to replace it with the platform's.", host.Current().ProgramName()))
 	}
 	if u.path == "" {
 		return serverapi.UpgradeResponse{}, errors.New("piko could not find the pw it runs from")
@@ -430,14 +431,14 @@ func installOutcome(update serverapi.PwUpdate, daemonOS string) string {
 	case serverapi.PwUpdateInstalled:
 		return fmt.Sprintf("Installed pw %s. %s", update.Version, movesOnto(daemonOS))
 	case serverapi.PwUpdateNeedsAdmin:
-		return fmt.Sprintf("Could not install pw %s: only an administrator can replace %s. %s", update.Version, update.Path, adminUpgradeHint(auth.ProgramName(), update.Canary, update.Host))
+		return fmt.Sprintf("Could not install pw %s: only an administrator can replace %s. %s", update.Version, update.Path, adminUpgradeHint(host.Current().ProgramName(), update.Canary, update.Host))
 	}
 	return fmt.Sprintf("Could not install pw %s: %s", update.Version, update.Error)
 }
 
 // linkPiko adds piko beside the pw the daemon installed, as pw upgrade does.
 func linkPiko(pw string) {
-	if path, err := pikolink.Link(pw); err != nil {
+	if path, err := host.Current().Link(pw); err != nil {
 		fmt.Fprintf(os.Stderr, "piko daemon: did not add piko beside %s: %v\n", pw, err)
 	} else if path != "" {
 		fmt.Fprintf(os.Stderr, "piko daemon: added %s, so piko runs pw piko\n", path)

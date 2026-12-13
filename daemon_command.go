@@ -19,12 +19,11 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
 
-	"github.com/parallelworks/core/cmd/cli/build"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/core/internal/auth"
-	"github.com/parallelworks/core/internal/pikolink"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/spf13/cobra"
 )
@@ -172,13 +171,13 @@ func runTrustedBridge(ctx context.Context, in io.Reader, out io.Writer) error {
 	conn, err := dialDaemon(dialCtx)
 	cancel()
 	if err != nil {
-		return writeRemoteProxyErr(out, remoteProxyErrNoDaemon, fmt.Sprintf("no piko daemon is reachable on this machine (%v); run `%s` on it to start one", err, auth.PikoCommand()))
+		return writeRemoteProxyErr(out, remoteProxyErrNoDaemon, fmt.Sprintf("no piko daemon is reachable on this machine (%v); run `%s` on it to start one", err, host.Current().PikoCommand()))
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	if err := checkRemoteProxyProtocol(ctx, conn); err != nil {
-		return writeRemoteProxyErr(out, remoteProxyErrDaemonOutdate, fmt.Sprintf("cannot verify the daemon protocol (%v); run `%s daemon stop` then `%s` to restart it", err, auth.PikoCommand(), auth.PikoCommand()))
+		return writeRemoteProxyErr(out, remoteProxyErrDaemonOutdate, fmt.Sprintf("cannot verify the daemon protocol (%v); run `%s daemon stop` then `%s` to restart it", err, host.Current().PikoCommand(), host.Current().PikoCommand()))
 	}
 	if _, err := io.WriteString(out, remoteProxyOK+"\n"); err != nil {
 		return err
@@ -261,7 +260,7 @@ func newDaemonRunCmd() *cobra.Command {
 					}
 				}
 			}()
-			server := newAppServer(ctx, client, build.ReleaseVersion)
+			server := newAppServer(ctx, client, runningPw().release)
 			server.newClient = platformClient
 			return server.serve(ctx)
 		},
@@ -424,7 +423,7 @@ func ensureDaemon(ctx context.Context) error {
 	switch {
 	case status != nil:
 		if status.Sessions > 0 {
-			return fmt.Errorf("%w (it hosts %d live session(s); finish them or run `%s daemon stop`)", err, status.Sessions, auth.PikoCommand())
+			return fmt.Errorf("%w (it hosts %d live session(s); finish them or run `%s daemon stop`)", err, status.Sessions, host.Current().PikoCommand())
 		}
 		if _, err := shutdownDaemon(ctx); err != nil {
 			return err
@@ -628,7 +627,7 @@ func daemonGone(err error) bool {
 // the re-exec must carry them or the daemon silently resolves credentials
 // against the default context.
 func daemonRunArgs() []string {
-	args := []string{"code", "daemon", "run"}
+	args := host.Current().Args("daemon", "run")
 	if auth.ContextOverride != "" {
 		args = append(args, "--context", auth.ContextOverride)
 	}
@@ -638,12 +637,12 @@ func daemonRunArgs() []string {
 	return args
 }
 
-var daemonBackendsArgs = []string{"code", "daemon", "backends"}
+func daemonBackendsArgs() []string { return host.Current().Args("daemon", "backends") }
 
 // StartDaemon forks the daemon into its own session (gpg-agent style) and
 // waits until it answers on the socket, returning the status that answered.
 func StartDaemon(ctx context.Context) (*serverapi.Status, error) {
-	exe, err := pikolink.Executable()
+	exe, err := host.Current().Executable()
 	if err != nil {
 		return nil, err
 	}

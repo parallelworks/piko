@@ -10,8 +10,8 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/internal/auth"
 	"github.com/spf13/cobra"
 )
 
@@ -121,7 +121,7 @@ func runList(cmd *cobra.Command, scope, workspaceFlag, output string) error {
 	}
 
 	if len(entries) == 0 {
-		fmt.Fprintln(cmd.OutOrStdout(), "No MCP servers configured. Add one with: "+auth.PikoCommand()+" mcp add")
+		fmt.Fprintln(cmd.OutOrStdout(), "No MCP servers configured. Add one with: "+host.Current().PikoCommand()+" mcp add")
 		return nil
 	}
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)

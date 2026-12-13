@@ -9,9 +9,9 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/format"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
-	"github.com/parallelworks/core/internal/auth"
 	"github.com/spf13/cobra"
 )
 
@@ -95,7 +95,7 @@ func run(cmd *cobra.Command, _ []string) error {
 		return format.PrintJSON(sessions)
 	}
 	if len(sessions) == 0 {
-		fmt.Println("No agent sessions on this machine. Start one with: " + auth.PikoCommand())
+		fmt.Println("No agent sessions on this machine. Start one with: " + host.Current().PikoCommand())
 		return nil
 	}
 	now := time.Now()
