@@ -132,6 +132,22 @@ it('chooses a signed-in account and closes, and opens sign-in for a signed-out o
   expect(onClose).toHaveBeenCalledTimes(1)
 })
 
+it('lets the user choose an account while another refreshes its usage', async () => {
+  const { result, onChange, onClose } = renderPanel(
+    [
+      { name: 'default', refreshing: true },
+      { name: 'work', email: 'work@example.test' },
+    ],
+    { selected: 'default' }
+  )
+  await waitFor(() => expect(result.current.accounts[0]?.refreshing).toBe(true))
+  const work = result.current.accounts[1]!
+  expect(result.current.isDisabled(work)).toBe(false)
+  act(() => result.current.choose(work))
+  expect(onChange).toHaveBeenCalledWith('work')
+  expect(onClose).toHaveBeenCalledTimes(1)
+})
+
 it('keeps signed-out accounts out of reach where the machine cannot sign in', async () => {
   const { result } = renderPanel(signedIn, { login: false })
   await waitFor(() => expect(result.current.loadedUsage).toBe(true))
@@ -752,6 +768,22 @@ describe('useClaudeAccountUsage', () => {
       en.claude.usageUnavailable
     )
     expect(usage({ name: 'w' }, false).status).toBe(en.claude.loadingUsage)
+  })
+
+  it('shows loading only until the refreshing account has usage to show', () => {
+    const account = { name: 'w', refreshing: true }
+    expect(usage(account)).toEqual({
+      status: en.claude.loadingUsage,
+      limits: [],
+    })
+
+    const { status, limits } = usage({
+      ...account,
+      fetchedAt: '2026-10-30T11:30:00Z',
+      fiveHourUsedPercent: 42,
+    })
+    expect(status).toBeNull()
+    expect(limits[0]?.used).toBe(42)
   })
 
   it('words each window’s use and when it resets', () => {

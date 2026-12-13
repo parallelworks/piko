@@ -50,6 +50,14 @@ function sessionModelOptions(
   }
 }
 
+function accountQuery(namesOnly: boolean, refresh: boolean) {
+  return {
+    namesOnly,
+    ...(!namesOnly && { cached: true }),
+    ...(refresh && { refresh }),
+  }
+}
+
 function hostAccountOptions(
   machine: string,
   namesOnly: boolean,
@@ -58,7 +66,7 @@ function hostAccountOptions(
   return {
     params: {
       path: { machine },
-      query: { namesOnly, ...(refresh && { refresh }) },
+      query: accountQuery(namesOnly, refresh),
     },
   }
 }
@@ -72,7 +80,7 @@ function sessionAccountOptions(
   return {
     params: {
       path: { machine, id },
-      query: { namesOnly, ...(refresh && { refresh }) },
+      query: accountQuery(namesOnly, refresh),
     },
   }
 }
@@ -240,19 +248,30 @@ export function claudeApi(client: PwCodeClient) {
     }, [fresh, reloadNames])
     const hostUsage = useQuery(
       hostAccountsPath,
-      enabled && machine && !sessionId && names.data
+      enabled && machine && !sessionId
         ? hostAccountOptions(machine, false)
         : null,
       cache
     )
     const sessionUsage = useQuery(
       sessionAccountsPath,
-      enabled && machine && sessionId && names.data
+      enabled && machine && sessionId
         ? sessionAccountOptions(machine, sessionId, false)
         : null,
       cache
     )
     const usage = sessionId ? sessionUsage : hostUsage
+    const pending = !usage.error && !!usage.data?.some(a => a.refreshing)
+    const poll = pending && !refreshing && !usage.isValidating
+    const reloadUsage = usage.mutate
+    // Revalidate past SWR's minute of deduplication without forcing another daemon refresh.
+    useEffect(() => {
+      if (!poll) {
+        return
+      }
+      const timer = setTimeout(() => void reloadUsage(), 200)
+      return () => clearTimeout(timer)
+    }, [poll, reloadUsage])
     const metadata = new Map(usage.data?.map(a => [a.name, a]))
     const refreshUsage = async () => {
       const { data, error } = sessionId
@@ -297,7 +316,8 @@ export function claudeApi(client: PwCodeClient) {
       loadedUsage: !!usage.data,
       loading: names.isLoading,
       error: names.error ?? usage.error,
-      refreshing: refreshing || names.isValidating || usage.isValidating,
+      refreshing:
+        refreshing || names.isValidating || usage.isValidating || pending,
       refresh,
     }
   }

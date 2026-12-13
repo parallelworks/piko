@@ -74,7 +74,7 @@ describe.each([
   const usageKey = [
     'api',
     route,
-    { params: { path: pathParams, query: { namesOnly: false } } },
+    { params: { path: pathParams, query: { namesOnly: false, cached: true } } },
   ]
 
   function renderAccounts(answer: (call: Call) => Reply | Promise<Reply>) {
@@ -87,10 +87,10 @@ describe.each([
       }),
       { wrapper }
     )
-    return { ...fake, result: hook.result }
+    return { ...fake, ...hook }
   }
 
-  it('loads names before usage without forcing either request', async () => {
+  it('asks for cached usage alongside names and lets names arrive first', async () => {
     const names = Promise.withResolvers<Reply>()
     const usage = Promise.withResolvers<Reply>()
     const { result, calls } = renderAccounts(call =>
@@ -99,21 +99,102 @@ describe.each([
 
     expect(result.current.catalog.loading).toBe(true)
     expect(result.current.catalog.loadedUsage).toBe(false)
-    await waitFor(() => expect(calls).toHaveLength(1))
-    expect(calls[0]).toMatchObject({ path, query: { namesOnly: 'true' } })
+    await waitFor(() => expect(calls).toHaveLength(2))
+    expect(calls.map(c => c.query)).toEqual([
+      { namesOnly: 'true' },
+      { namesOnly: 'false', cached: 'true' },
+    ])
 
     await act(async () => names.resolve({ body: [{ name: 'default' }] }))
     expect(result.current.catalog.loading).toBe(false)
     expect(result.current.catalog.loadedUsage).toBe(false)
     expect(result.current.catalog.refreshing).toBe(true)
     expect(result.current.catalog.accounts).toEqual([{ name: 'default' }])
-    await waitFor(() => expect(calls).toHaveLength(2))
-    expect(calls[1]).toMatchObject({ path, query: { namesOnly: 'false' } })
 
     await act(async () => usage.resolve({ body: initialAccounts }))
     expect(result.current.catalog.accounts).toEqual(initialAccounts)
     expect(result.current.catalog.loadedUsage).toBe(true)
     expect(result.current.catalog.refreshing).toBe(false)
+  })
+
+  describe('while the daemon refreshes usage', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+    })
+    afterEach(() => vi.useRealTimers())
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
+    const pending = { name: 'work', refreshing: true }
+
+    it('shows each ready row, polls only usage, and stops when all rows settle', async () => {
+      const { result, calls, answer } = renderAccounts(
+        accountsReply([{ name: 'default', refreshing: true }, pending])
+      )
+      await advance(0)
+      expect(result.current.catalog.loading).toBe(false)
+      expect(result.current.catalog.refreshing).toBe(true)
+      expect(calls).toHaveLength(2)
+
+      const partial = [...initialAccounts, pending]
+      answer(accountsReply(partial))
+      await advance(200)
+      expect(result.current.catalog.accounts).toEqual(partial)
+      expect(result.current.catalog.refreshing).toBe(true)
+      await advance(200)
+      expect(result.current.catalog.accounts).toEqual(partial)
+
+      answer(accountsReply(updatedAccounts))
+      await advance(200)
+      expect(result.current.catalog.accounts).toEqual(updatedAccounts)
+      expect(result.current.catalog.refreshing).toBe(false)
+      await advance(1000)
+      expect(calls.slice(2).map(c => c.query)).toEqual(
+        Array(3).fill({ namesOnly: 'false', cached: 'true' })
+      )
+    })
+
+    it('restarts polling after Refresh without forcing a second lookup', async () => {
+      const { result, calls, answer } = renderAccounts(
+        accountsReply(initialAccounts)
+      )
+      await advance(0)
+      await advance(500)
+      expect(calls).toHaveLength(2)
+      answer(accountsReply([...initialAccounts, pending]))
+      await act(async () => result.current.catalog.refresh())
+      expect(result.current.catalog.refreshing).toBe(true)
+      expect(result.current.catalog.accounts).toEqual([
+        ...initialAccounts,
+        pending,
+      ])
+
+      answer(accountsReply(updatedAccounts))
+      await advance(200)
+      expect(result.current.catalog.accounts).toEqual(updatedAccounts)
+      expect(result.current.catalog.refreshing).toBe(false)
+      expect(calls.slice(2).map(c => c.query)).toEqual([
+        { namesOnly: 'true' },
+        { namesOnly: 'false', cached: 'true', refresh: 'true' },
+        { namesOnly: 'false', cached: 'true' },
+      ])
+    })
+
+    it('does not overlap polls or keep polling after closing the panel', async () => {
+      const { calls, answer, unmount } = renderAccounts(
+        accountsReply([pending])
+      )
+      await advance(0)
+      const slow = Promise.withResolvers<Reply>()
+      answer(() => slow.promise)
+      await advance(1000)
+      expect(calls).toHaveLength(3)
+      await act(async () => slow.resolve({ body: [pending] }))
+      unmount()
+      await advance(1000)
+      expect(calls).toHaveLength(3)
+    })
   })
 
   it("takes each account's sessions from the names, which are read more often", async () => {
@@ -155,7 +236,7 @@ describe.each([
     expect(calls.map(c => c.query)).toEqual(
       expect.arrayContaining([
         { namesOnly: 'true' },
-        { namesOnly: 'false', refresh: 'true' },
+        { namesOnly: 'false', cached: 'true', refresh: 'true' },
       ])
     )
     expect(calls).toHaveLength(2)
@@ -166,7 +247,9 @@ describe.each([
 
     calls.length = 0
     await act(async () => result.current.mutate(usageKey))
-    expect(calls).toMatchObject([{ path, query: { namesOnly: 'false' } }])
+    expect(calls).toMatchObject([
+      { path, query: { namesOnly: 'false', cached: 'true' } },
+    ])
   })
 
   it('keeps refreshing until forced usage finishes, rejects failures, and can retry', async () => {

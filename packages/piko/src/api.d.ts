@@ -4539,6 +4539,8 @@ export interface operations {
                 account?: string;
                 refresh?: boolean;
                 namesOnly?: boolean;
+                /** @description Return cached usage immediately. Read again while any account is refreshing. */
+                cached?: boolean;
             };
             header?: never;
             path: {
@@ -4996,6 +4998,8 @@ export interface operations {
                 account?: string;
                 refresh?: boolean;
                 namesOnly?: boolean;
+                /** @description Return cached usage immediately. Read again while any account is refreshing. */
+                cached?: boolean;
             };
             header?: never;
             path: {

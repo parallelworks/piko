@@ -623,7 +623,7 @@ export function useClaudeAccountUsage(
     ? t('claude.signedOut')
     : account.error
       ? t('claude.usageUnavailable')
-      : !loaded
+      : !loaded || (account.refreshing && !account.fetchedAt)
         ? t('claude.loadingUsage')
         : null
   if (status) {
