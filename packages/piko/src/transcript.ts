@@ -723,10 +723,10 @@ function reduceHistory(
         if (te && words) {
           const waiting = at > lastSettledTurnEnd && (te.pendingAgents ?? 0) > 0
           append(
-            {
-              kind: 'notice',
-              text: words.turnEnd(te, turnVerb(te.endedAt), waiting),
-            },
+            turnEndLine(
+              words.turnEnd(te, turnVerb(te.endedAt), waiting),
+              waiting
+            ),
             index
           )
         }
@@ -1691,20 +1691,65 @@ function appendNotice(
   detail?: string,
   kind: 'notice' | 'warning' = 'notice'
 ): TranscriptState {
-  const notice: MessagePart = {
+  return appendPart(state, {
     kind,
     text,
     ...(detail ? { detail } : {}),
-  }
+  })
+}
+
+function appendPart(
+  state: TranscriptState,
+  part: MessagePart
+): TranscriptState {
   return state.streaming
     ? {
         ...state,
         streaming: {
           ...state.streaming,
-          parts: [...(state.streaming.parts ?? []), notice],
+          parts: [...(state.streaming.parts ?? []), part],
         },
       }
-    : { ...state, messages: [...state.messages, assistantMessage([notice])] }
+    : { ...state, messages: [...state.messages, assistantMessage([part])] }
+}
+
+type NoticePart = Extract<MessagePart, { kind: 'notice' | 'warning' | 'error' }>
+
+/** The line a turn ends with. One that waits on no agent is marked, so the
+ *  background commands still running can be noted on it. */
+function turnEndLine(text: string, waiting: boolean): MessagePart {
+  const line: NoticePart & { turnEnd?: true } = { kind: 'notice', text }
+  if (!waiting) {
+    line.turnEnd = true
+  }
+  return line
+}
+
+/** The conversation's messages, with `note` applied to the last turn's line
+ *  while nothing came after it; the same array when there is nothing to note. */
+export function noteOnLastTurnEnd(
+  messages: ChatMessage[],
+  note: ((line: string) => string) | null
+): ChatMessage[] {
+  const last = messages.at(-1)
+  const parts = last?.parts ?? []
+  const line = parts.at(-1)
+  if (
+    !note ||
+    !last ||
+    last.role !== 'assistant' ||
+    line?.kind !== 'notice' ||
+    !('turnEnd' in line)
+  ) {
+    return messages
+  }
+  return [
+    ...messages.slice(0, -1),
+    {
+      ...last,
+      parts: [...parts.slice(0, -1), { ...line, text: note(line.text) }],
+    },
+  ]
 }
 
 /** The session files its notice above the reply still streaming, which reaches the history when it ends. */
@@ -2353,17 +2398,18 @@ export function applyStreamEvent(
       break
     }
     case 'done': {
+      const waiting = (ev.turnEnd?.pendingAgents ?? 0) > 0
       const turnEnd =
         ev.turnEnd && options.words
           ? options.words.turnEnd(
               ev.turnEnd,
               turnVerb(ev.turnEnd.endedAt),
-              (ev.turnEnd.pendingAgents ?? 0) > 0
+              waiting
             )
           : null
       // The line ends the turn it closes, as the terminal draws it.
       if (turnEnd) {
-        next = appendNotice(next, turnEnd)
+        next = appendPart(next, turnEndLine(turnEnd, waiting))
       }
       next = finishTurn(next)
       // Daemons before user_note took the text without saying where it

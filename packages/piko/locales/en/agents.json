@@ -349,6 +349,7 @@
     "goalDetail": "Goal: {condition}\n\nReason: {reason}",
     "turnEnd": "✻ {verb, select, baked {Baked} brewed {Brewed} churned {Churned} cogitated {Cogitated} cooked {Cooked} crunched {Crunched} sauteed {Sautéed} other {Worked}} for {duration} · done {time}",
     "turnEndWaiting": "✻ Waiting for {count, plural, one {# background agent} other {# background agents}} to finish",
+    "turnEndShells": "{line} · {tasks} still running",
     "turnSeconds": "{seconds}s",
     "turnMinutes": "{minutes}m {seconds}s",
     "turnHours": "{hours}h {minutes}m",
@@ -410,6 +411,11 @@
     "archived": "This session is archived",
     "archivedHint": "Send a message in the main conversation to restore it",
     "transcriptLabel": "Agent transcript"
+  },
+  "shells": {
+    "count": "{kind, select, monitor {{count, plural, one {# monitor} other {# monitors}}} mixed {{count, plural, one {# background task} other {# background tasks}}} other {{count, plural, one {# shell} other {# shells}}}}",
+    "title": "Background commands",
+    "stop": "Stop {command}"
   },
   "tasks": {
     "progress": "{done} of {total} done",

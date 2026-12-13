@@ -27,9 +27,11 @@ import {
 import { isSession, sharedStoreCopy } from './session'
 import { changesSubagents } from './sessionEvents'
 import { pasteRefs, patchSessionNames } from './sessionsApi'
+import { shellCount, useShellsNote } from './shells'
 import {
   type GoalNotice,
   initialTranscript,
+  noteOnLastTurnEnd,
   pendingApprovals,
   pendingMessages,
   type StreamEffect,
@@ -48,6 +50,54 @@ type Session = Schemas['AgentSession']
 type SessionDetail = Schemas['AgentSessionDetail']
 type SessionsResponse = Schemas['AgentSessionsResponse']
 type StreamEvent = Schemas['AgentStreamEvent']
+
+const NO_SHELLS: Schemas['Shell'][] = []
+
+/** Reads the background commands again whenever a state frame's count of them
+ *  differs from the last one's, or for the first, from the list already held. */
+function useShellsFollow(
+  refresh: () => void,
+  shells: readonly Schemas['Shell'][]
+): (ev: StreamEvent) => void {
+  const held = useRef(shells)
+  held.current = shells
+  const last = useRef<string | null>(null)
+  return useCallback(
+    (ev: StreamEvent) => {
+      if (ev.type !== 'state' || !ev.state) {
+        return
+      }
+      const count = `${ev.state.backgroundShells ?? 0}/${ev.state.backgroundMonitors ?? 0}`
+      if (count !== (last.current ?? shellCount(held.current))) {
+        refresh()
+      }
+      last.current = count
+    },
+    [refresh]
+  )
+}
+
+/** `end` with `shells` noted on its last turn's line while the conversation is
+ *  `idle`; `end` itself when there is nothing to note. */
+function useShellsNoted(
+  end: ReturnType<typeof transcriptMessages>,
+  shells: readonly Schemas['Shell'][],
+  idle: boolean
+): ReturnType<typeof transcriptMessages> {
+  const note = useShellsNote(idle ? shells : NO_SHELLS)
+  const { messages } = end
+  const noted = useMemo(
+    () => noteOnLastTurnEnd(messages, note),
+    [messages, note]
+  )
+  return noted === messages
+    ? end
+    : {
+        ...end,
+        messages: noted,
+        all: [...noted, ...end.all.slice(messages.length)],
+      }
+}
 
 /** A word for the reader above the composer, until they dismiss it. */
 export interface PwCodeNotice {
@@ -504,11 +554,18 @@ export function usePwCodeConversation({
     [api, showError, resolveApproval, machine, sessionId]
   )
 
+  const notElsewhere = !!detail && detail.status !== 'live_elsewhere'
   const { subagents, refresh: refreshSubagents } = api.useSubagents(
     machine,
     sessionId,
-    !!detail && detail.status !== 'live_elsewhere'
+    notElsewhere
   )
+  const { shells, refresh: refreshShells } = api.useBackgroundShells(
+    machine,
+    sessionId,
+    notElsewhere
+  )
+  const followShells = useShellsFollow(refreshShells, shells)
   // A subagent's view reads the feed the main conversation does.
   const feedListeners = useRef(new Set<(ev: StreamEvent) => void>())
   const subscribe = useCallback((listener: (ev: StreamEvent) => void) => {
@@ -539,8 +596,20 @@ export function usePwCodeConversation({
       if (started || changesSubagents(ev)) {
         refreshSubagents()
       }
+      followShells(ev)
     },
-    [applyEvent, refreshSubagents]
+    [applyEvent, refreshSubagents, followShells]
+  )
+
+  const stopShell = useCallback(
+    async (shellId: string) => {
+      const refusal = await api.stopBackgroundShell(machine, sessionId, shellId)
+      if (refusal) {
+        showError(refusal)
+      }
+      refreshShells()
+    },
+    [api, machine, sessionId, showError, refreshShells]
   )
 
   const stopSubagent = useCallback(
@@ -599,6 +668,12 @@ export function usePwCodeConversation({
     words,
     imageUrl,
   })
+  // As in the terminal, the last turn's line says what it left running, until another turn starts.
+  const shown = useShellsNoted(
+    early ?? transcriptMessages(transcript),
+    shells,
+    mainState === 'idle'
+  )
   const replyStore = useEarlyReply(streamingStore, early?.streaming ?? null)
   const earlier = useEarlierHistory({ history, transcript, latest, detail })
   // What pages above the end hold, the end's own word on what came before it already says.
@@ -623,7 +698,7 @@ export function usePwCodeConversation({
     allowedDirs,
     refetch: mutate,
     transcript,
-    ...(early ?? transcriptMessages(transcript)),
+    ...shown,
     /** The reply being written as of the last frame, for `SessionView`'s `streamingStore`. */
     streamingStore: replyStore,
     /** Only the end of the conversation is drawn: the rest of its transcript is still arriving. */
@@ -669,6 +744,9 @@ export function usePwCodeConversation({
     stopSubagent,
     stopAllSubagents,
     dismissSubagent,
+    /** The background commands still running, oldest first. */
+    shells,
+    stopShell,
     mainState,
   }
 }

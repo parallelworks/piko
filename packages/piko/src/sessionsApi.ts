@@ -42,6 +42,7 @@ const PULL_REQUESTS_REFRESH_MS = 60_000
 const CLOSED_PULL_REQUESTS_REFRESH_MS = 60 * 60_000
 const SUBAGENTS_REFRESH_MS = 1000
 const NO_SUBAGENTS: Schemas['Subagent'][] = []
+const NO_SHELLS: Schemas['Shell'][] = []
 
 // A machine answers 404 for a session it no longer has loaded, whose subagents an earlier visit may still hold as running.
 function notLoaded(error: unknown): boolean {
@@ -649,6 +650,49 @@ export function sessionsApi(
     const { mutate } = read
     const refresh = useThrottled(() => mutate(), SUBAGENTS_REFRESH_MS)
     return { subagents, refresh }
+  }
+
+  /** The commands and monitors the session's model left running in the
+   *  background, as its machine lists them: none for a session its daemon has
+   *  not loaded. The feed's state frames say when to ask again, so nothing polls. */
+  function useBackgroundShells(
+    machine: string,
+    id: string,
+    enabled: boolean
+  ): { shells: Schemas['Shell'][]; refresh: () => void } {
+    const read = useQuery(
+      '/api/code/machines/{machine}/sessions/{id}/shells',
+      enabled ? { params: { path: { machine, id } } } : null,
+      { revalidateOnFocus: false, shouldRetryOnError: false }
+    )
+    const listed = read.data?.shells
+    const gone = !!listed?.length && notLoaded(read.error)
+    const shells = useMemo(
+      () => (listed && !gone ? listed : NO_SHELLS),
+      [listed, gone]
+    )
+    const { mutate } = read
+    const refresh = useThrottled(() => mutate(), SUBAGENTS_REFRESH_MS)
+    return { shells, refresh }
+  }
+
+  /** Resolves to the machine's refusal, or what was thrown when it did not
+   *  answer, or null once the command is no longer running. */
+  async function stopBackgroundShell(
+    machine: string,
+    id: string,
+    shellId: string
+  ): Promise<unknown> {
+    try {
+      const { error, response } = await client.POST(
+        '/api/code/machines/{machine}/sessions/{id}/shells/{shellId}/stop',
+        { params: { path: { machine, id, shellId } } }
+      )
+      // One that ended on its own meanwhile is what was asked for.
+      return error && response.status !== 409 ? error : null
+    } catch (thrown) {
+      return thrown
+    }
   }
 
   /** A subagent's transcript, read again on every visit: a copy an earlier visit
@@ -1330,6 +1374,8 @@ export function sessionsApi(
     stopSubagent,
     stopAllSubagents,
     dismissSubagent,
+    useBackgroundShells,
+    stopBackgroundShell,
     useSessionWorktree,
     leaveWorktree,
     useSessionMutations,

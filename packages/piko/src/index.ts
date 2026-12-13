@@ -672,6 +672,11 @@ export {
   usePwCodeAgentSwitcher,
 } from './agentSwitcher'
 export {
+  type PwCodeBackgroundShells,
+  type PwCodeShellRow,
+  usePwCodeBackgroundShells,
+} from './shells'
+export {
   IMAGE_MAX_BYTES,
   IMAGE_MAX_SIDE,
   IMAGE_READ_MAX_BYTES,

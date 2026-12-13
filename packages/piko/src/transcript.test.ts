@@ -23,6 +23,7 @@ import {
   initialTranscript,
   liveSessionStatus,
   markQueued,
+  noteOnLastTurnEnd,
   pendingApprovals,
   resolveApprovalEverywhere,
   resumeCursor,
@@ -3475,6 +3476,7 @@ describe('terminal parity', () => {
     expect(live.messages.at(-1)?.parts?.at(-1)).toEqual({
       kind: 'notice',
       text: 'brewed for 125000ms',
+      turnEnd: true,
     })
     const [replayed] = historyToMessages(
       [item('assistant', { text: 'done' }), item('turn_end', { turnEnd })],
@@ -3483,7 +3485,53 @@ describe('terminal parity', () => {
     expect(replayed?.parts?.at(-1)).toEqual({
       kind: 'notice',
       text: 'brewed for 125000ms',
+      turnEnd: true,
     })
+  })
+
+  it('notes what still runs on the last turn’s line alone, as the terminal does', () => {
+    const turnEnd = { durationMs: 1000, endedAt: '2026-11-11T21:04:05Z' }
+    const note = (line: string) => `${line} · 1 shell still running`
+    const lastLine = (messages: ChatMessage[]) => messages.at(-1)?.parts?.at(-1)
+    const live = run(
+      [ev(11, 'chunk', { content: 'done' }), ev(12, 'done', { turnEnd })],
+      empty,
+      { words }
+    ).messages
+    const replayed = historyToMessages(
+      [
+        item('turn_end', { turnEnd }),
+        item('assistant', { text: 'done' }),
+        item('turn_end', { turnEnd }),
+      ],
+      { words }
+    )
+    for (const messages of [live, replayed]) {
+      const noted = noteOnLastTurnEnd(messages, note)
+      expect(lastLine(noted)).toMatchObject({
+        text: 'brewed for 1000ms · 1 shell still running',
+      })
+      expect(noted.slice(0, -1)).toEqual(messages.slice(0, -1))
+      expect(lastLine(messages)).toMatchObject({ text: 'brewed for 1000ms' })
+      expect(noteOnLastTurnEnd(messages, null)).toBe(messages)
+    }
+
+    // A line still waiting on agents says so alone, and one something else followed is left as it was.
+    const waiting = historyToMessages(
+      [item('turn_end', { turnEnd: { ...turnEnd, pendingAgents: 1 } })],
+      { words }
+    )
+    expect(noteOnLastTurnEnd(waiting, note)).toBe(waiting)
+    const followed = run(
+      [
+        ev(11, 'chunk', { content: 'done' }),
+        ev(12, 'done', { turnEnd }),
+        ev(13, 'notice', { content: 'Compacted', recorded: true }),
+      ],
+      empty,
+      { words }
+    ).messages
+    expect(noteOnLastTurnEnd(followed, note)).toBe(followed)
   })
 
   it('reads a turn left waiting on background agents as waiting until a later turn ends with none', () => {

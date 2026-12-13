@@ -79,6 +79,8 @@ export const ROUTES = [
     'search',
     'settings',
     'shell',
+    'shells',
+    'shells/{shellId}/stop',
     'skills',
     'stop',
     'subagents',

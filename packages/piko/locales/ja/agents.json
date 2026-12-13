@@ -349,6 +349,7 @@
     "goalDetail": "目標: {condition}\n\n理由: {reason}",
     "turnEnd": "✻ {duration}{verb, select, baked {焼き上げました} brewed {醸しました} churned {かき混ぜました} cogitated {熟考しました} cooked {調理しました} crunched {噛み砕きました} sauteed {炒めました} other {作業しました}} · {time} に完了",
     "turnEndWaiting": "✻ {count, plural, other {# 個のバックグラウンドエージェント}}の完了を待っています",
+    "turnEndShells": "{line} · {tasks}が実行中",
     "turnSeconds": "{seconds}秒",
     "turnMinutes": "{minutes}分{seconds}秒",
     "turnHours": "{hours}時間{minutes}分",
@@ -410,6 +411,11 @@
     "archived": "このセッションはアーカイブされています",
     "archivedHint": "復元するには、メインの会話でメッセージを送信してください",
     "transcriptLabel": "エージェントのトランスクリプト"
+  },
+  "shells": {
+    "count": "{kind, select, monitor {{count, plural, other {# 個のモニター}}} mixed {{count, plural, other {# 個のバックグラウンドタスク}}} other {{count, plural, other {# 個のコマンド}}}}",
+    "title": "バックグラウンドコマンド",
+    "stop": "{command} を停止"
   },
   "tasks": {
     "progress": "{total} 件中 {done} 件完了",

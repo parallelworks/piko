@@ -349,6 +349,7 @@
     "goalDetail": "Objetivo: {condition}\n\nMotivo: {reason}",
     "turnEnd": "✻ {verb, select, baked {Horneó} brewed {Preparó} churned {Batió} cogitated {Caviló} cooked {Cocinó} crunched {Trituró} sauteed {Salteó} other {Trabajó}} durante {duration} · terminó {time}",
     "turnEndWaiting": "✻ {count, plural, one {Esperando a que termine # agente en segundo plano} other {Esperando a que terminen # agentes en segundo plano}}",
+    "turnEndShells": "{line} · {tasks} aún en ejecución",
     "turnSeconds": "{seconds} s",
     "turnMinutes": "{minutes} min {seconds} s",
     "turnHours": "{hours} h {minutes} min",
@@ -410,6 +411,11 @@
     "archived": "Esta sesión está archivada",
     "archivedHint": "Envía un mensaje en la conversación principal para restaurarla",
     "transcriptLabel": "Transcripción del agente"
+  },
+  "shells": {
+    "count": "{kind, select, monitor {{count, plural, one {# monitor} other {# monitores}}} mixed {{count, plural, one {# tarea en segundo plano} other {# tareas en segundo plano}}} other {{count, plural, one {# comando} other {# comandos}}}}",
+    "title": "Comandos en segundo plano",
+    "stop": "Detener {command}"
   },
   "tasks": {
     "progress": "{done} de {total} hechas",

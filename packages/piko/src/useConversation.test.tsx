@@ -507,6 +507,90 @@ describe('usePwCodeConversation queued messages', () => {
   })
 })
 
+describe('usePwCodeConversation and its background commands', () => {
+  const shells = '/api/code/machines/m1/sessions/s1/shells'
+  const checks = {
+    id: 'bash-4',
+    command: 'gh pr checks 25180 --watch',
+    started: '2026-12-11T19:38:23Z',
+  }
+  const turnEnd = { durationMs: 1000, endedAt: '2026-12-11T19:38:41Z' }
+
+  it('lists them, reads them again when a state frame moves their count, and notes them on the last turn’s line while it is idle', async () => {
+    const host = hostApi()
+    let listed = [checks]
+    host.state.routes[`GET ${shells}`] = () => ({ body: { shells: listed } })
+    host.state.detail = detail({
+      history: [
+        { kind: 'user', text: 'merge it once CI passes' },
+        { kind: 'assistant', text: 'Waiting for the last CI check.' },
+        { kind: 'turn_end', turnEnd },
+      ],
+    })
+    const open = await opened(openSession(host))
+    const reads = () =>
+      host.calls.filter(c => c.method === 'GET' && c.path === shells).length
+    const line = () => conversation(open).messages.at(-1)?.parts?.at(-1)
+    await waitFor(() => expect(conversation(open).shells).toEqual([checks]))
+    expect(line()).toMatchObject({
+      text: expect.stringMatching(/ · 1 shell still running$/),
+    })
+    expect(conversation(open).all.at(-1)).toBe(
+      conversation(open).messages.at(-1)
+    )
+
+    // A frame whose count the list held already says asks for nothing, nor does one moving only what else the session reports.
+    frames({
+      seq: 1,
+      type: 'state',
+      state: { model: 'm', backgroundShells: 1 },
+    })
+    frames({
+      seq: 2,
+      type: 'state',
+      state: { model: 'm', backgroundShells: 1, inputTokens: 900 },
+    })
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(reads()).toBe(1)
+
+    // The turn the command's end wakes is under way, so the line it left is no longer the latest word.
+    frames({ seq: 3, type: 'turn_start', turnId: 't2' })
+    expect(line()).toMatchObject({
+      text: expect.not.stringMatching(/still running/),
+    })
+    listed = []
+    frames({ seq: 4, type: 'state', state: { model: 'm' } })
+    await waitFor(() => expect(conversation(open).shells).toEqual([]))
+    expect(reads()).toBe(2)
+  })
+
+  it('stops one and reads the list again, saying nothing of one that ended meanwhile', async () => {
+    const host = hostApi()
+    host.state.routes[`POST ${shells}/bash-2/stop`] = {
+      status: 409,
+      body: { code: 'conflict' },
+    }
+    host.state.routes[`POST ${shells}/bash-3/stop`] = {
+      status: 502,
+      body: { code: 'agents_machine_unreachable' },
+    }
+    const open = await opened(openSession(host))
+    const reads = () =>
+      host.calls.filter(c => c.method === 'GET' && c.path === shells).length
+    await waitFor(() => expect(reads()).toBe(1))
+
+    await act(() => conversation(open).stopShell('bash-4'))
+    expect(host.posts(`${shells}/bash-4/stop`)).toHaveLength(1)
+    await waitFor(() => expect(reads()).toBe(2))
+    await act(() => conversation(open).stopShell('bash-2'))
+    expect(conversation(open).notice).toBeNull()
+    await act(() => conversation(open).stopShell('bash-3'))
+    expect(conversation(open).notice?.text).toBe(
+      'refused: agents_machine_unreachable'
+    )
+  })
+})
+
 describe('usePwCodeConversation and its subagents', () => {
   it('hands every frame to a subagent view until it leaves', async () => {
     const open = await opened(openSession(hostApi()))

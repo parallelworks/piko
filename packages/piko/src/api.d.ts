@@ -1450,6 +1450,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/machines/{machine}/sessions/{id}/shells": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a piko session's background commands
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Lists the commands and monitors the session's model left running in the background, in the order they started. One that exited or was stopped is not listed. The session's state events count them as backgroundShells, so read this again when that count changes. Only a session its machine is running answers: reading the list never opens a saved session, which answers 404.
+         */
+        get: operations["list-agent-session-shells"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/sessions/{id}/shells/{shellId}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop a piko session's background command
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Stops one background command or monitor and nothing else: the session's turn and its other commands keep running. The model learns it was stopped at its next turn, which this does not start. Like interrupt, it is not held to the remote permission ceiling. A command that already exited answers 409; a session its machine is not running answers as stopped.
+         */
+        post: operations["stop-agent-session-shell"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/sessions/{id}/skills": {
         parameters: {
             query?: never;
@@ -2578,6 +2622,10 @@ export interface components {
             /** @description Why the owner's hook asked that the model not react to the run; the session starts no reply when it is set. */
             stop?: string;
         };
+        AgentShells: {
+            /** @description The session's background commands still running, in the order they started. */
+            shells: components["schemas"]["Shell"][] | null;
+        };
         AgentSkill: {
             /** @description Invoked in this session, so its resources are open to the model. */
             active?: boolean;
@@ -3401,6 +3449,12 @@ export interface components {
             toolsDisabled?: boolean;
             usageStatusLine?: string;
             worktree?: string;
+        };
+        Shell: {
+            command: string;
+            id: string;
+            /** Format: date-time */
+            started: string;
         };
         ShellProgress: {
             /** Format: int64 */
@@ -6245,6 +6299,74 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AgentShellOutput"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "list-agent-session-shells": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentShells"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "stop-agent-session-shell": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+                /** @description Background command id from the session's shells. */
+                shellId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

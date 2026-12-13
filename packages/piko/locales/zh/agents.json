@@ -349,6 +349,7 @@
     "goalDetail": "目标：{condition}\n\n原因：{reason}",
     "turnEnd": "✻ {verb, select, baked {烘焙了} brewed {酝酿了} churned {搅拌了} cogitated {思考了} cooked {烹饪了} crunched {嚼碎了} sauteed {翻炒了} other {工作了}} {duration} · {time} 完成",
     "turnEndWaiting": "✻ 正在等待 {count, plural, other {# 个后台代理}}完成",
+    "turnEndShells": "{line} · {tasks}仍在运行",
     "turnSeconds": "{seconds} 秒",
     "turnMinutes": "{minutes} 分 {seconds} 秒",
     "turnHours": "{hours} 小时 {minutes} 分",
@@ -410,6 +411,11 @@
     "archived": "此会话已归档",
     "archivedHint": "要恢复它，请在主对话中发送消息",
     "transcriptLabel": "代理记录"
+  },
+  "shells": {
+    "count": "{kind, select, monitor {{count, plural, other {# 个监视器}}} mixed {{count, plural, other {# 个后台任务}}} other {{count, plural, other {# 个命令}}}}",
+    "title": "后台命令",
+    "stop": "停止 {command}"
   },
   "tasks": {
     "progress": "已完成 {done}/{total}",
