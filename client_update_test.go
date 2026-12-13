@@ -48,14 +48,14 @@ func TestPwUpdateNotice(t *testing.T) {
 			"admin:v7.64.0", "only an administrator can replace /usr/local/bin/pw",
 		},
 		{
-			"an administrator's upgrade names the platform, which root's credentials don't",
+			"an administrator's upgrade, as pw's host tells it",
 			serverapi.Status{Version: "v7.62.0", Update: &serverapi.PwUpdate{Version: "v7.64.0", State: serverapi.PwUpdateNeedsAdmin, Path: "/usr/local/bin/pw", Host: "platform.example.com"}},
-			"admin:v7.64.0", "pw upgrade --platform-host platform.example.com`",
+			"admin:v7.64.0", "/usr/local/bin/pw. Ask an administrator to install v7.64.0 from platform.example.com.",
 		},
 		{
 			"an administrator's canary upgrade",
 			serverapi.Status{Version: "v7.62.0", Update: &serverapi.PwUpdate{Version: "v7.62.0", Canary: true, State: serverapi.PwUpdateNeedsAdmin, Path: "/usr/local/bin/pw", Host: "canary.example.com"}},
-			"admin:v7.62.0", "pw upgrade --canary`",
+			"admin:v7.62.0", "Ask an administrator to install the canary build v7.62.0 from canary.example.com.",
 		},
 		{
 			"replaced under a daemon that cannot move yet",

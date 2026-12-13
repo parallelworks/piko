@@ -98,7 +98,7 @@ func TestUpgradeTellsTheWindowWhyTheInstallFailed(t *testing.T) {
 
 func TestUpgradeShowsTheDaemonsAnswerWhenThereIsNothingToInstall(t *testing.T) {
 	r, _, _, f := upgradeOverTheDaemon(t)
-	f.onDisk, f.newer = pwVersion{"v7.62.0", "v7.62.0"}, nil
+	f.onDisk, f.updates.Pending = pwVersion{"v7.62.0", "v7.62.0"}, nil
 	result, err := r.UpgradePw(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, tui.PwUpgradeResult{Answer: "pw v7.62.0 is the newest; there's nothing to install."}, result)

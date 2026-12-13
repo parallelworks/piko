@@ -5,59 +5,72 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net"
-	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host/hosttest"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/cmd/cli/internal/updatecheck"
-	"github.com/parallelworks/core/internal/climanifest"
-	"github.com/parallelworks/core/internal/cliupgrade"
-	"github.com/parallelworks/core/internal/paths"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/require"
 )
 
+// fakePwUpdates is the daemon's hourly check, finding and installing pw through updates.
 type fakePwUpdates struct {
-	result     updatecheck.Result
-	installErr error
-	enabled    bool
-	paused     bool
-	checks     int
-	installs   int
+	updates *hosttest.Updater
+	enabled bool
+	paused  bool
 }
 
 func (f *fakePwUpdates) updater() *pwUpdater {
 	return &pwUpdater{
-		path: "/opt/pw/bin/pw",
-		check: func(context.Context) updatecheck.Result {
-			f.checks++
-			return f.result
-		},
-		install: func(context.Context, string) error {
-			f.installs++
-			return f.installErr
-		},
+		path:    "/opt/pw/bin/pw",
+		updater: f.updates,
+		client:  func() *parallelworks.Client { return nil },
 		enabled: func(context.Context) bool { return f.enabled },
 		paused:  func() bool { return f.paused },
 	}
 }
 
+var (
+	errDeploying  = errors.New("the platform is partway through a deploy")
+	errMismatched = errors.New("the pw downloaded is another build's")
+)
+
+// retryAfter is unlike any wait piko has of its own, so a tick that waits it took it from the Updater.
+const retryAfter = 90 * time.Second
+
+// retrying fails its installs with installErr and retries them after retryAfter: errDeploying and ErrNotNewer ten times, errMismatched twice.
+func retrying(installErr error) *hosttest.Updater {
+	return &hosttest.Updater{
+		Found:      &host.Update{Version: "v8.3.0"},
+		Auto:       true,
+		InstallErr: installErr,
+		RetryAfter: retryAfter,
+		RetryTimes: map[error]int{errDeploying: 10, host.ErrNotNewer: 10, errMismatched: 2},
+	}
+}
+
 func TestPwUpdaterStates(t *testing.T) {
-	newer := updatecheck.Result{Available: true, Latest: "v7.64.0", Host: "platform.example.com"}
+	newer := &host.Update{Version: "v7.64.0", Host: "platform.example.com"}
+	installing := func(err error) *hosttest.Updater {
+		return &hosttest.Updater{Found: newer, Auto: true, InstallErr: err}
+	}
 	tests := []struct {
 		name        string
 		fake        fakePwUpdates
 		wantState   string
 		wantInstall bool
 	}{
-		{"up to date", fakePwUpdates{enabled: true}, "", false},
-		{"automatic updates off", fakePwUpdates{result: newer}, serverapi.PwUpdateAvailable, false},
-		{"installed", fakePwUpdates{result: newer, enabled: true}, serverapi.PwUpdateInstalled, true},
-		{"binary not writable", fakePwUpdates{result: newer, enabled: true, installErr: fmt.Errorf("create tmp in /opt/pw/bin: %w", fs.ErrPermission)}, serverapi.PwUpdateNeedsAdmin, true},
-		{"download failed", fakePwUpdates{result: newer, enabled: true, installErr: errors.New("download: status 502")}, serverapi.PwUpdateAvailable, true},
-		{"the platform serves no newer pw", fakePwUpdates{result: newer, enabled: true, installErr: fmt.Errorf("%w: the platform serves v7.62.0", updatecheck.ErrNotNewer)}, "", true},
+		{"up to date", fakePwUpdates{updates: &hosttest.Updater{Auto: true}, enabled: true}, "", false},
+		{"automatic updates off", fakePwUpdates{updates: installing(nil)}, serverapi.PwUpdateAvailable, false},
+		{"something else updates pw", fakePwUpdates{updates: &hosttest.Updater{Found: newer}, enabled: true}, serverapi.PwUpdateAvailable, false},
+		{"installed", fakePwUpdates{updates: installing(nil), enabled: true}, serverapi.PwUpdateInstalled, true},
+		{"binary not writable", fakePwUpdates{updates: installing(fmt.Errorf("create tmp in /opt/pw/bin: %w", fs.ErrPermission)), enabled: true}, serverapi.PwUpdateNeedsAdmin, true},
+		{"download failed", fakePwUpdates{updates: installing(errors.New("download: status 502")), enabled: true}, serverapi.PwUpdateAvailable, true},
+		{"the platform serves no newer pw", fakePwUpdates{updates: installing(fmt.Errorf("%w: the platform serves v7.62.0", host.ErrNotNewer)), enabled: true}, "", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -72,16 +85,16 @@ func TestPwUpdaterStates(t *testing.T) {
 			} else if got == nil || got.State != tt.wantState || got.Version != "v7.64.0" || got.Path != "/opt/pw/bin/pw" || got.Host != "platform.example.com" {
 				t.Fatalf("current() = %+v, want state %q for v7.64.0 from platform.example.com at /opt/pw/bin/pw", got, tt.wantState)
 			}
-			if (fake.installs > 0) != tt.wantInstall {
-				t.Fatalf("installs = %d, want install %v", fake.installs, tt.wantInstall)
+			if installs := fake.updates.Installs.Load(); (installs > 0) != tt.wantInstall {
+				t.Fatalf("installs = %d, want install %v", installs, tt.wantInstall)
 			}
 		})
 	}
 }
 
-// Canary builds share a release, so the update a window is told about names the build.
+// Canary builds share a release, so the update a window is told about names the build, as the Updater found it.
 func TestPwUpdaterNamesACanaryUpdateByBuild(t *testing.T) {
-	fake := fakePwUpdates{result: updatecheck.Result{Available: true, Canary: true, Latest: "v7.142.0", Build: "v7.142.0-build.4"}}
+	fake := fakePwUpdates{updates: &hosttest.Updater{Found: &host.Update{Version: "v7.142.0-build.4", Canary: true}}}
 	u := fake.updater()
 	u.tick(t.Context())
 	if got := u.current(); got == nil || got.Version != "v7.142.0-build.4" || !got.Canary {
@@ -91,7 +104,7 @@ func TestPwUpdaterNamesACanaryUpdateByBuild(t *testing.T) {
 
 func TestPwUpdaterNeedsNoAdministratorWhereItCanWrite(t *testing.T) {
 	// As Windows refuses the swap while an older pw still runs from the file moved aside.
-	fake := fakePwUpdates{result: updatecheck.Result{Available: true, Latest: "v7.64.0"}, enabled: true, installErr: fmt.Errorf("rename: %w", fs.ErrPermission)}
+	fake := fakePwUpdates{updates: &hosttest.Updater{Found: &host.Update{Version: "v7.64.0"}, Auto: true, InstallErr: fmt.Errorf("rename: %w", fs.ErrPermission)}, enabled: true}
 	u := fake.updater()
 	u.path = filepath.Join(t.TempDir(), "pw")
 	u.tick(t.Context())
@@ -101,52 +114,44 @@ func TestPwUpdaterNeedsNoAdministratorWhereItCanWrite(t *testing.T) {
 }
 
 func TestPwUpdaterStopsOnceInstalled(t *testing.T) {
-	fake := fakePwUpdates{result: updatecheck.Result{Available: true, Latest: "v7.64.0"}, enabled: true}
+	fake := fakePwUpdates{updates: &hosttest.Updater{Found: &host.Update{Version: "v7.64.0"}, Auto: true}, enabled: true}
 	u := fake.updater()
 	u.tick(t.Context())
 	// The new binary now sits at the daemon's path, which reads as replaced.
 	fake.paused = true
 	u.tick(t.Context())
-	if fake.checks != 1 || fake.installs != 1 {
-		t.Fatalf("checks = %d, installs = %d after installing; want 1 each", fake.checks, fake.installs)
+	if checks, installs := fake.updates.Checks.Load(), fake.updates.Installs.Load(); checks != 1 || installs != 1 {
+		t.Fatalf("checks = %d, installs = %d after installing; want 1 each", checks, installs)
 	}
 	if got := u.current(); got == nil || got.State != serverapi.PwUpdateInstalled {
 		t.Fatalf("current() = %+v, want the installed update", got)
 	}
 }
 
-// If the build, manifest or binary disagree, the installer should
-// retry soon instead of waiting for the next hourly check.
-func TestPwUpdaterTriesAgainSoonWhileThePlatformDeploys(t *testing.T) {
-	newer := updatecheck.Result{Available: true, Latest: "v8.3.0"}
-	for name, mismatch := range map[string]error{
-		"a manifest for another build": fmt.Errorf("%w: platform runs build v8.3.0-build.22 but its signed CLI manifest is for v8.3.0-build.21", climanifest.ErrVersionMismatch),
-		"another build's pw":           fmt.Errorf("%w: pw-linux-amd64 has sha256 aa, manifest lists bb", cliupgrade.ErrDigestMismatch),
-	} {
-		t.Run(name, func(t *testing.T) {
-			fake := fakePwUpdates{result: newer, enabled: true, installErr: mismatch}
-			u := fake.updater()
-			if wait := u.tick(t.Context()); wait != pwUpdateRetry {
-				t.Fatalf("tick() = %v after the platform's builds disagreed, want %v", wait, pwUpdateRetry)
-			}
-			if got := u.current(); got == nil || got.State != serverapi.PwUpdateAvailable {
-				t.Fatalf("current() = %+v, want the update still available", got)
-			}
+// An install the Updater says to try again soon, as one that found the platform partway through a deploy, does,
+// and one it doesn't waits for the next hourly check.
+func TestPwUpdaterTriesAgainSoonWhereTheUpdaterSays(t *testing.T) {
+	fake := fakePwUpdates{updates: retrying(fmt.Errorf("%w: platform runs build v8.3.0-build.22 but its signed CLI manifest is for v8.3.0-build.21", errDeploying)), enabled: true}
+	u := fake.updater()
+	if wait := u.tick(t.Context()); wait != retryAfter {
+		t.Fatalf("tick() = %v after the platform's builds disagreed, want %v", wait, retryAfter)
+	}
+	if got := u.current(); got == nil || got.State != serverapi.PwUpdateAvailable || got.Error == "" {
+		t.Fatalf("current() = %+v, want the update still available, saying why it failed", got)
+	}
 
-			fake.installErr = errors.New("download: status 502")
-			if wait := u.tick(t.Context()); wait != pwUpdateInterval {
-				t.Fatalf("tick() = %v after another failure, want %v", wait, pwUpdateInterval)
-			}
-		})
+	fake.updates.InstallErr = errors.New("download: status 502")
+	if wait := u.tick(t.Context()); wait != pwUpdateInterval {
+		t.Fatalf("tick() = %v after another failure, want %v", wait, pwUpdateInterval)
 	}
 }
 
 // The check can reach a pod on the new build and the install one still on the build pw already runs.
 func TestPwUpdaterTriesAgainSoonWhenTheInstallFindsNoNewerPw(t *testing.T) {
-	fake := fakePwUpdates{result: updatecheck.Result{Available: true, Latest: "v8.3.0"}, enabled: true, installErr: fmt.Errorf("%w: the platform serves v8.2.0", updatecheck.ErrNotNewer)}
+	fake := fakePwUpdates{updates: retrying(fmt.Errorf("%w: the platform serves v8.2.0", host.ErrNotNewer)), enabled: true}
 	u := fake.updater()
-	if wait := u.tick(t.Context()); wait != pwUpdateRetry {
-		t.Fatalf("tick() = %v after the install found no newer pw, want %v", wait, pwUpdateRetry)
+	if wait := u.tick(t.Context()); wait != retryAfter {
+		t.Fatalf("tick() = %v after the install found no newer pw, want %v", wait, retryAfter)
 	}
 	if got := u.current(); got != nil {
 		t.Fatalf("current() = %+v, want nil", got)
@@ -155,39 +160,37 @@ func TestPwUpdaterTriesAgainSoonWhenTheInstallFindsNoNewerPw(t *testing.T) {
 
 // A platform whose builds never agree is asked hourly again once the retries run out, and the next deploy gets its own.
 func TestPwUpdaterStopsTryingSoonOnceRetriesRunOut(t *testing.T) {
-	mismatch := fmt.Errorf("%w: platform runs build v8.3.0-build.22 but its signed CLI manifest is for v8.3.0-build.21", climanifest.ErrVersionMismatch)
-	fake := fakePwUpdates{result: updatecheck.Result{Available: true, Latest: "v8.3.0"}, enabled: true, installErr: mismatch}
+	fake := fakePwUpdates{updates: retrying(errDeploying), enabled: true}
 	u := fake.updater()
-	for i := range pwUpdateRetries {
-		if wait := u.tick(t.Context()); wait != pwUpdateRetry {
-			t.Fatalf("tick() #%d = %v, want %v", i+1, wait, pwUpdateRetry)
+	for i := range 10 {
+		if wait := u.tick(t.Context()); wait != retryAfter {
+			t.Fatalf("tick() #%d = %v, want %v", i+1, wait, retryAfter)
 		}
 	}
 	if wait := u.tick(t.Context()); wait != pwUpdateInterval {
 		t.Fatalf("tick() = %v once the retries ran out, want %v", wait, pwUpdateInterval)
 	}
-	if wait := u.tick(t.Context()); wait != pwUpdateRetry {
-		t.Fatalf("tick() = %v an hour later, want %v", wait, pwUpdateRetry)
+	if wait := u.tick(t.Context()); wait != retryAfter {
+		t.Fatalf("tick() = %v an hour later, want %v", wait, retryAfter)
 	}
 }
 
-// A pw whose bytes didn't match was downloaded whole, so only a few of those try again soon.
-func TestPwUpdaterDownloadsAgainSoonOnlyAFewTimes(t *testing.T) {
-	mismatch := fmt.Errorf("%w: pw-linux-amd64 has sha256 aa, manifest lists bb", cliupgrade.ErrDigestMismatch)
-	fake := fakePwUpdates{result: updatecheck.Result{Available: true, Latest: "v8.3.0"}, enabled: true, installErr: mismatch}
+// Each failure gets as many tries in a row as the Updater gives it, as a pw whose bytes didn't match gets only a few.
+func TestPwUpdaterTriesEachFailureAsOftenAsTheUpdaterSays(t *testing.T) {
+	fake := fakePwUpdates{updates: retrying(errMismatched), enabled: true}
 	u := fake.updater()
-	for i := range pwDownloadRetries {
-		if wait := u.tick(t.Context()); wait != pwUpdateRetry {
-			t.Fatalf("tick() #%d = %v, want %v", i+1, wait, pwUpdateRetry)
+	for i := range 2 {
+		if wait := u.tick(t.Context()); wait != retryAfter {
+			t.Fatalf("tick() #%d = %v, want %v", i+1, wait, retryAfter)
 		}
 	}
 	if wait := u.tick(t.Context()); wait != pwUpdateInterval {
-		t.Fatalf("tick() = %v after %d downloads that didn't match, want %v", wait, pwDownloadRetries+1, pwUpdateInterval)
+		t.Fatalf("tick() = %v after 3 downloads that didn't match, want %v", wait, pwUpdateInterval)
 	}
 }
 
 func TestPwUpdaterDropsAnOfferAnotherUpgradeAnswered(t *testing.T) {
-	fake := fakePwUpdates{result: updatecheck.Result{Available: true, Latest: "v7.64.0"}}
+	fake := fakePwUpdates{updates: &hosttest.Updater{Found: &host.Update{Version: "v7.64.0"}}}
 	u := fake.updater()
 	u.tick(t.Context())
 	fake.paused = true
@@ -225,78 +228,6 @@ func TestAutoUpdateWantedFollowsTheOrganization(t *testing.T) {
 				t.Fatalf("autoUpdateWanted() = %v, want %v", got, tt.want)
 			}
 		})
-	}
-}
-
-// noAgentInstalled keeps this computer's own pw agent services, if any, out of a test.
-func noAgentInstalled(t *testing.T) {
-	t.Helper()
-	installed := agentInstalled
-	t.Cleanup(func() { agentInstalled = installed })
-	agentInstalled = func() bool { return false }
-}
-
-func TestPwAgentHere(t *testing.T) {
-	setShortStateDir(t)
-	noAgentInstalled(t)
-	system := systemAgentDir
-	t.Cleanup(func() { systemAgentDir = system })
-	systemAgentDir = filepath.Join(t.TempDir(), "pw-agent")
-	dir, err := paths.AgentStateDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if pwAgentHere(t.Context()) {
-		t.Fatal("pwAgentHere() with no agent = true")
-	}
-
-	// A crashed agent leaves its socket file behind with nothing listening.
-	var listen net.ListenConfig
-	stale, err := listen.Listen(t.Context(), "unix", filepath.Join(dir, "crashed.sock"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	stale.(*net.UnixListener).SetUnlinkOnClose(false)
-	stale.Close()
-	if pwAgentHere(t.Context()) {
-		t.Fatal("pwAgentHere() with only a crashed agent's socket = true")
-	}
-
-	live, err := listen.Listen(t.Context(), "unix", filepath.Join(dir, "mycluster.sock"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { live.Close() })
-	if !pwAgentHere(t.Context()) {
-		t.Fatal("pwAgentHere() with an agent answering = false")
-	}
-}
-
-func TestPwAgentHereSeesANodesOwnAgent(t *testing.T) {
-	setShortStateDir(t)
-	noAgentInstalled(t)
-	system := systemAgentDir
-	t.Cleanup(func() { systemAgentDir = system })
-	systemAgentDir = t.TempDir()
-	if !pwAgentHere(t.Context()) {
-		t.Fatal("pwAgentHere() on a node whose own agent runs as root = false")
-	}
-}
-
-// An agent that is installed but stopped still has its pw updated by the platform.
-func TestPwAgentHereSeesAnAgentThatIsNotRunning(t *testing.T) {
-	setShortStateDir(t)
-	system := systemAgentDir
-	t.Cleanup(func() { systemAgentDir = system })
-	systemAgentDir = filepath.Join(t.TempDir(), "pw-agent")
-	installed := agentInstalled
-	t.Cleanup(func() { agentInstalled = installed })
-	agentInstalled = func() bool { return true }
-	if !pwAgentHere(t.Context()) {
-		t.Fatal("pwAgentHere() with an agent installed but not running = false")
 	}
 }
 

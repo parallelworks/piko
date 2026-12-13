@@ -14,12 +14,12 @@ import (
 	"strings"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/internal/paths"
 )
 
 // sandboxCacheDir holds the build caches sandboxed commands write instead of the user's, so a command can't leave something the user's own builds pick up.
@@ -177,7 +177,7 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 	}
 
 	// PW_CREDENTIALS_DIR can move the sign-in out of the configuration locked above.
-	if cred, err := paths.CredentialsFile(); err == nil {
+	if cred, err := host.Current().CredentialsFile(); err == nil {
 		spell = append(spell, cred)
 		for _, root := range rootsAroundWorkspace(ws, []string{filepath.Dir(cred)}) {
 			if !underRoot(root, p.StateDir) {

@@ -12,9 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/host/hosttest"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/internal/updatecheck"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/require"
 )
 
@@ -27,8 +28,7 @@ func asRunningPw(t *testing.T, release, buildVersion string) {
 // upgradeFake is a daemon whose /upgrade downloads only when the test releases it.
 type upgradeFake struct {
 	onDisk      pwVersion
-	newer       *pwInstall
-	prepareErr  error
+	updates     hosttest.Updater
 	downloadErr error
 	release     chan struct{}
 	told        chan string
@@ -36,24 +36,38 @@ type upgradeFake struct {
 
 func newUpgradeFake(t *testing.T) *upgradeFake {
 	f := &upgradeFake{release: make(chan struct{}), told: make(chan string, 1)}
-	f.newer = &pwInstall{version: "v7.64.0", host: "platform.example.com", download: func(ctx context.Context, progress func(int)) error {
-		progress(40)
-		select {
-		case <-f.release:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		return f.downloadErr
-	}}
+	f.updates.Pending = heldDownload{f}
 	return f
+}
+
+// heldDownload is the platform's v7.64.0, whose download reaches 40% and waits there for the test.
+type heldDownload struct{ f *upgradeFake }
+
+func (heldDownload) Update() host.Update {
+	return host.Update{Version: "v7.64.0", Host: "platform.example.com"}
+}
+
+func (d heldDownload) Install(ctx context.Context, _ string, progress func(int)) error {
+	progress(40)
+	select {
+	case <-d.f.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return d.f.downloadErr
 }
 
 func (f *upgradeFake) updater(t *testing.T) *pwUpdater {
 	return &pwUpdater{
-		life: t.Context(),
-		path: "/opt/pw/bin/pw",
-		prepare: func(context.Context) (pwVersion, *pwInstall, error) {
-			return f.onDisk, f.newer, f.prepareErr
+		life:    t.Context(),
+		path:    "/opt/pw/bin/pw",
+		updater: &f.updates,
+		client:  func() *parallelworks.Client { return nil },
+		onDisk: func(context.Context) (pwVersion, error) {
+			if f.onDisk == (pwVersion{}) {
+				return pwVersion{}, os.ErrNotExist
+			}
+			return f.onDisk, nil
 		},
 		paused: func() bool { return false },
 	}
@@ -110,22 +124,17 @@ func TestUpgradeNowSaysWhenAnInstallIsAlreadyRunning(t *testing.T) {
 	require.Equal(t, serverapi.UpgradeResponse{Output: "pw v7.64.0 is already being installed (40%).", Installing: "v7.64.0"}, again)
 
 	// The hourly check leaves the running install alone too.
-	u.check = func(context.Context) updatecheck.Result {
-		return updatecheck.Result{Available: true, Latest: "v7.64.0"}
-	}
+	f.updates.Found, f.updates.Auto = &host.Update{Version: "v7.64.0"}, true
 	u.enabled = func(context.Context) bool { return true }
-	u.install = func(context.Context, string) error {
-		t.Error("the hourly check installed over a running /upgrade")
-		return nil
-	}
 	u.tick(t.Context())
+	require.Zero(t, f.updates.Installs.Load(), "the hourly check installed over a running /upgrade")
 	waitForProgress(t, u, 40)
 
 	// Nor does it say an update is only available, or that there is none, where it doesn't install.
 	u.enabled = func(context.Context) bool { return false }
 	u.tick(t.Context())
 	require.Equal(t, serverapi.PwUpdateInstalling, u.current().State)
-	u.check = func(context.Context) updatecheck.Result { return updatecheck.Result{} }
+	f.updates.Found = nil
 	u.tick(t.Context())
 	require.NotNil(t, u.current())
 	require.Equal(t, serverapi.PwUpdateInstalling, u.current().State)
@@ -143,15 +152,12 @@ func TestUpgradeNowTellsTheSessionWhyItFailed(t *testing.T) {
 		wantTold  string
 	}{
 		{"only an administrator can replace pw", fmt.Errorf("create tmp in /opt/pw/bin: %w", fs.ErrPermission), serverapi.PwUpdateNeedsAdmin,
-			"Could not install pw v7.64.0: only an administrator can replace /opt/pw/bin/pw. Run `sudo pw upgrade --platform-host platform.example.com`."},
+			"Could not install pw v7.64.0: only an administrator can replace /opt/pw/bin/pw. Ask an administrator to install v7.64.0 from platform.example.com."},
 		{"the download failed", errors.New("download: status 502"), serverapi.PwUpdateAvailable,
 			"Could not install pw v7.64.0: download: status 502"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if runtime.GOOS == "windows" && tt.wantState == serverapi.PwUpdateNeedsAdmin {
-				t.Skip("the administrator hint names an administrator's terminal there")
-			}
 			f := newUpgradeFake(t)
 			f.downloadErr = tt.err
 			u := f.updater(t)
@@ -181,7 +187,7 @@ func TestUpgradeNowWhenNothingIsNewer(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			asRunningPw(t, "v7.62.0", "v7.62.0")
 			f := newUpgradeFake(t)
-			f.onDisk, f.newer = tt.onDisk, nil
+			f.onDisk, f.updates.Pending = tt.onDisk, nil
 			u := f.updater(t)
 			out, err := u.upgradeNow(t.Context(), func(string) { t.Error("told an outcome with nothing installed") })
 			require.NoError(t, err)
@@ -195,7 +201,7 @@ func TestUpgradeNowWhenNothingIsNewer(t *testing.T) {
 func TestUpgradeNowLetsGoWhenThePlatformCantBeRead(t *testing.T) {
 	asRunningPw(t, "v7.62.0", "v7.62.0")
 	f := newUpgradeFake(t)
-	f.prepareErr = errors.New("platform serves no CLI manifest")
+	f.updates.PrepareErr = errors.New("platform serves no CLI manifest")
 	u := f.updater(t)
 	_, err := u.upgradeNow(t.Context(), nil)
 	require.ErrorContains(t, err, "no CLI manifest")
@@ -204,27 +210,27 @@ func TestUpgradeNowLetsGoWhenThePlatformCantBeRead(t *testing.T) {
 
 func TestUpgradeNowLeavesADevelopmentBuildAlone(t *testing.T) {
 	asRunningPw(t, "development", "development")
-	u := newUpgradeFake(t).updater(t)
-	u.prepare = func(context.Context) (pwVersion, *pwInstall, error) {
-		t.Error("a development build looked for a newer pw")
-		return pwVersion{}, nil, nil
-	}
-	out, err := u.upgradeNow(t.Context(), nil)
+	f := newUpgradeFake(t)
+	out, err := f.updater(t).upgradeNow(t.Context(), nil)
 	require.NoError(t, err)
 	require.Contains(t, out.Output, "development build")
+	require.Zero(t, f.updates.Asked, "a development build looked for a newer pw")
 }
 
-func TestPercentWriterReportsEachWholePercentOnce(t *testing.T) {
-	var got []int
-	w := &percentWriter{total: 200, report: func(p int) { got = append(got, p) }}
-	for range 4 {
-		_, _ = w.Write(make([]byte, 50))
-	}
-	_, _ = w.Write(make([]byte, 10))
-	require.Equal(t, []int{25, 50, 75, 100}, got)
+// /upgrade asks for a pw newer than the one on disk, which may be newer than the one running, or else the running one.
+func TestUpgradeNowAsksForAPwNewerThanTheOneOnDisk(t *testing.T) {
+	asRunningPw(t, "v7.62.0", "v7.62.0")
+	f := newUpgradeFake(t)
+	f.updates.Pending = nil
+	f.onDisk = pwVersion{"v7.63.0", "v7.63.0-build.2"}
+	_, err := f.updater(t).upgradeNow(t.Context(), nil)
+	require.NoError(t, err)
+	require.Equal(t, host.Version{Release: "v7.63.0", Build: "v7.63.0-build.2"}, f.updates.Asked)
 
-	unknown := &percentWriter{report: func(int) { t.Error("reported a download of unknown size") }}
-	_, _ = unknown.Write(make([]byte, 10))
+	f.onDisk = pwVersion{}
+	_, err = f.updater(t).upgradeNow(t.Context(), nil)
+	require.NoError(t, err)
+	require.Equal(t, host.Version{Release: "v7.62.0", Build: "v7.62.0"}, f.updates.Asked, "a pw on disk that can't say its version")
 }
 
 func TestPwAtReadsTheVersionOfThePwOnDisk(t *testing.T) {
@@ -242,4 +248,22 @@ echo '{"releaseVersion":"v7.142.0","buildVersion":"v7.142.0-build.5","sourceComm
 	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho 'pw version v7.1.0'\n"), 0o755))
 	_, err = pwAt(t.Context(), path)
 	require.ErrorContains(t, err, "could not read the version")
+}
+
+func TestIsOlder(t *testing.T) {
+	for _, tt := range []struct {
+		a, b string
+		want bool
+	}{
+		{"v7.62.0", "v7.63.0", true},
+		{"v7.62.0", "v7.62.0", false},
+		{"v7.63.0", "v7.62.0", false},
+		{"v7.142.0-build.3", "v7.142.0-build.4", true},
+		{"v7.142.0-build.4", "v7.142.0", true},
+		{"development", "v7.63.0", false},
+		{"v7.62.0", "development", false},
+		{"", "v7.63.0", false},
+	} {
+		require.Equal(t, tt.want, isOlder(tt.a, tt.b), "isOlder(%q, %q)", tt.a, tt.b)
+	}
 }

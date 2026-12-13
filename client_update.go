@@ -4,12 +4,10 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
@@ -50,7 +48,6 @@ func (r *ClientRunner) watchPwUpdates(ctx context.Context) {
 // pwUpdateNotice is what a window running pw window says about its daemon's
 // status, and a key that stays the same for as long as the news does.
 func pwUpdateNotice(window pwVersion, status *serverapi.Status) (key, text string) {
-	pw := host.Current().ProgramName()
 	// Keyed by build, which is the release outside canary, as the daemon names the update it installs.
 	installed := func(id, version string) (string, string) {
 		return "installed:" + id, fmt.Sprintf("pw %s is installed. Type /upgrade to reopen this window on it; your session keeps running.", version)
@@ -69,7 +66,7 @@ func pwUpdateNotice(window pwVersion, status *serverapi.Status) (key, text strin
 	case serverapi.PwUpdateInstalled:
 		return installed(update.Version, update.Version)
 	case serverapi.PwUpdateNeedsAdmin:
-		return "admin:" + update.Version, fmt.Sprintf("pw %s is available, but only an administrator can replace %s. %s", update.Version, update.Path, adminUpgradeHint(pw, update.Canary, update.Host))
+		return "admin:" + update.Version, fmt.Sprintf("pw %s is available, but only an administrator can replace %s. %s", update.Version, update.Path, adminHint(*update))
 	case serverapi.PwUpdateAvailable:
 		if update.Canary {
 			return "available:" + update.Version, "A newer canary build of pw is available. Type /upgrade to install it."
@@ -77,22 +74,6 @@ func pwUpdateNotice(window pwVersion, status *serverapi.Status) (key, text strin
 		return "available:" + update.Version, fmt.Sprintf("pw %s is available. Type /upgrade to install it.", update.Version)
 	}
 	return "", ""
-}
-
-// adminUpgradeHint names the platform outright: sudo on Linux resets HOME, so
-// pw would find no credentials to learn it from.
-func adminUpgradeHint(pw string, canary bool, host string) string {
-	command := pw + " upgrade"
-	switch {
-	case canary:
-		command += " --canary"
-	case host != "":
-		command += " --platform-host " + host
-	}
-	if runtime.GOOS == "windows" {
-		return fmt.Sprintf("Run `%s` in a terminal opened as administrator.", command)
-	}
-	return fmt.Sprintf("Run `sudo %s`.", command)
 }
 
 // statusUpdateLines are the lines /status adds under the daemon's version for this window.

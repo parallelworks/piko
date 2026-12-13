@@ -7,9 +7,9 @@ import (
 	"os/exec"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/internal/updatecheck"
 )
 
 // pwVersion is one pw's release and build. Canary builds share a release, so
@@ -32,17 +32,30 @@ func (v pwVersion) sameRelease(o pwVersion) bool {
 
 func (v pwVersion) olderThan(o pwVersion) bool {
 	if v.sameRelease(o) {
-		return updatecheck.IsOlder(v.build, o.build)
+		return isOlder(v.build, o.build)
 	}
-	return updatecheck.IsOlder(v.release, o.release)
+	return isOlder(v.release, o.release)
 }
 
 // behind reports v older than the pw update names: by build on canary, whose builds share a release.
 func (v pwVersion) behind(update *serverapi.PwUpdate) bool {
 	if update.Canary {
-		return updatecheck.IsOlder(v.build, update.Version)
+		return isOlder(v.build, update.Version)
 	}
-	return updatecheck.IsOlder(v.release, update.Version)
+	return isOlder(v.release, update.Version)
+}
+
+// isOlder reports a older than b; a version that fails to parse is never older.
+func isOlder(a, b string) bool {
+	av, err := semver.NewVersion(a)
+	if err != nil {
+		return false
+	}
+	bv, err := semver.NewVersion(b)
+	if err != nil {
+		return false
+	}
+	return av.LessThan(bv)
 }
 
 // beside is how a line names v next to o: by its build where its release alone wouldn't tell them apart.
