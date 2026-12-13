@@ -936,6 +936,22 @@ describe('usePwCodeComposer sending what was typed', () => {
     expect(notice(open)).toBe('refused: TypeError: Failed to fetch')
     expect(host.posts(messages)).toHaveLength(0)
   })
+
+  it("reads the palette again when the session's skills change", async () => {
+    const host = hostApi()
+    const open = await opened(openSession(host))
+    const reads = () =>
+      host.calls.filter(
+        c =>
+          c.method === 'GET' &&
+          c.path === '/api/code/machines/m1/sessions/s1/palette'
+      )
+    await send(open, '/status')
+    expect(reads()).toHaveLength(1)
+
+    frames({ seq: 1, type: 'skills_changed' })
+    await waitFor(() => expect(reads()).toHaveLength(2))
+  })
 })
 
 describe('usePwCodeComposer /archive', () => {

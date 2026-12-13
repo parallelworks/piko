@@ -351,6 +351,22 @@ describe('usePalette', () => {
     const { result } = renderHook(() => other.api.usePalette('m4', 's1'))
     expect(result.current.palette).toBeNull()
   })
+
+  it('reloads a palette only once it was read', async () => {
+    const before = { commands: [{ name: 'status' }, { name: 'deploy' }] }
+    const after = { commands: [{ name: 'status' }] }
+    const { api, calls } = answering({ body: before }, { body: after })
+    const { result } = renderHook(() => api.usePalette('m5', 's1'))
+    act(() => result.current.reload())
+    expect(calls).toHaveLength(0)
+
+    await act(async () => {
+      await result.current.load()
+    })
+    act(() => result.current.reload())
+    await waitFor(() => expect(result.current.palette).toEqual(after))
+    expect(calls).toHaveLength(2)
+  })
 })
 
 describe('useBackgroundCommands', () => {

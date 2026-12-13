@@ -2,7 +2,12 @@
 import { act, renderHook } from '@testing-library/react'
 import { type PwCodePanel, usePanelHost } from './panels'
 
-const session: readonly PwCodePanel[] = ['models', 'claude', 'changes']
+const session: readonly PwCodePanel[] = [
+  'models',
+  'claude',
+  'changes',
+  'skills',
+]
 const start: readonly PwCodePanel[] = ['models', 'claude']
 
 describe('usePanelHost', () => {
@@ -15,7 +20,8 @@ describe('usePanelHost', () => {
     ['/claude-code login', null],
     ['/diff --stat', null],
     ['/model sonnet', null],
-    ['/skills', null],
+    ['/skills', 'skills'],
+    ['/skills reload', null],
   ])('%s opens %s', (typed, panel) => {
     const { result } = renderHook(() => usePanelHost(session))
     act(() => {

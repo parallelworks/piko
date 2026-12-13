@@ -226,7 +226,18 @@ export function usePwCodeComposer({
     palette,
     loading: paletteLoading,
     load: loadPalette,
+    reload: reloadPalette,
   } = api.usePalette(machine, sessionId)
+  // A skill turned off leaves the menu, and one turned on joins it.
+  useEffect(
+    () =>
+      subscribe(ev => {
+        if (ev.type === 'skills_changed') {
+          reloadPalette()
+        }
+      }),
+    [subscribe, reloadPalette]
+  )
   // The menu asks again whenever this changes; a send reports a failed load.
   // Loading attaches the session, which would restore an archived one before anything is sent.
   const openPalette = useCallback(() => {

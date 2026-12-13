@@ -276,6 +276,8 @@ export function commandsApi(client: PwCodeClient) {
     palette: Palette | null
     loading: boolean
     load: () => Promise<Palette | null>
+    /** Drops the kept palette, and reads it again if it was read. */
+    reload: () => void
   } {
     const key = `${machine}/${sessionId}`
     const [palette, setPalette] = useState(() => palettes.get(key) ?? null)
@@ -324,8 +326,16 @@ export function commandsApi(client: PwCodeClient) {
       return loading.current
     }, [key, machine, sessionId])
 
+    const reload = useCallback(() => {
+      palettes.delete(key)
+      if (loading.current) {
+        loading.current = null
+        void load().catch(() => {})
+      }
+    }, [key, load])
+
     // A palette kept from before stands while it refreshes.
-    return { palette, loading: fetching && !palette, load }
+    return { palette, loading: fetching && !palette, load, reload }
   }
 
   /** What a session started in workspace could run first, loaded once the composer reads as a command. */

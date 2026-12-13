@@ -26,6 +26,7 @@ import {
   whenListed,
 } from './sessionsListing'
 import { settingsApi } from './settingsApi'
+import { skillsApi } from './skillsApi'
 
 export type PwCodeApiOptions = PwCodeSocketOptions &
   PwCodeAccountOptions &
@@ -86,6 +87,7 @@ export function createPwCodeApi<P extends {}>(
     ...settingsApi(routes),
     ...accountApi(routes, options),
     ...sandboxesApi(routes),
+    ...skillsApi(routes),
     useMachines,
     useSessionEvents,
     useChatHandoff,

@@ -161,6 +161,12 @@ export {
   usePanelHost,
 } from './panels'
 export {
+  type PwCodeSkillGroup,
+  type PwCodeSkillProblem,
+  type PwCodeSkillRow,
+  useSkillsPanel,
+} from './skills'
+export {
   allowedAccess,
   cutSpacing,
   cutToFit,
