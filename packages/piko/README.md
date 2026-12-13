@@ -11,6 +11,9 @@ platform's address and signs each request, and a way to open its sockets; it
 renders the messages this package turns the session into, worded in the
 reader's language, with its own components.
 
+It isn't on npm under this name yet; releases up to 0.8.0 are
+`@parallelworks/code`.
+
 ```bash
 pnpm add @parallelworks/piko @parallelworks/ui @parallelworks/problem react openapi-fetch swr use-intl
 ```

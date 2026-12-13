@@ -5,8 +5,10 @@ tarball regardless of the `files` allowlist, so anything written there reaches
 consumers. `verify:pack` fails the build if a file outside the allowlist lands
 in the tarball.
 
-The package is public on npm. Its source comments ship in the declarations, so
-keep anything about how the platform is run out of them.
+The package is public: releases up to 0.8.0 are on npm as
+`@parallelworks/code`, and it will be published as `@parallelworks/piko` from
+piko's own repository. Its source comments ship in the declarations, so keep
+anything about how the platform is run out of them.
 
 ## What belongs here
 
@@ -124,13 +126,9 @@ longer shows, fails it and is listed under it.
 
 ## Releasing
 
-Merging a version bump to `canary` is the release: a push touching
-`packages/code/package.json` runs the **Publish code** workflow, which
-publishes only when that version is not yet on npm. release-please opens the
-bump as a `chore(code): release x.y.z` pull request once a `feat` or `fix`
-that touches the package reaches `canary`; changes under `scripts/` alone
-don't count. Dispatch the workflow manually with `dry_run` (on by default) to
-rehearse everything up to the publish call.
-
-The workflow holds no npm token; it authenticates over OIDC trusted publishing.
-It refuses to republish a version that already exists.
+The package will be released from
+[`parallelworks/piko`](https://github.com/parallelworks/piko) once piko moves
+there. Until then this repository doesn't release it: release-please opens no
+version bumps for it, and no workflow here publishes it to npm. The README
+ships in the tarball, so the first release drops its note that the package
+isn't on npm under this name yet.
