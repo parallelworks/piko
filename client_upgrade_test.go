@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host/hosttest"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/internal/auth"
 	"github.com/stretchr/testify/require"
 )
 
@@ -189,17 +189,11 @@ func TestReopenOnlyOnANewerPwOnDisk(t *testing.T) {
 }
 
 func TestResumeArgsReopenTheSessionOnTheSamePlatform(t *testing.T) {
-	oldContext, oldHost := auth.ContextOverride, auth.PlatformHostOverride
-	t.Cleanup(func() { auth.ContextOverride, auth.PlatformHostOverride = oldContext, oldHost })
 	id := "20261123-151500-1a2b3c4d"
-
-	auth.ContextOverride, auth.PlatformHostOverride = "", ""
 	require.Equal(t, []string{"code", "--resume=" + id}, sessionSpec{}.resumeArgs(id))
+	require.Equal(t, []string{"code", "--resume=" + id, "--dangerously-skip-permissions"}, sessionSpec{bypassCycle: true}.resumeArgs(id), "the reopened window lost bypass from its shift+tab cycle")
 
-	auth.ContextOverride, auth.PlatformHostOverride = "work", "canary.example.com"
+	hosttest.UsePlatform(t, &hosttest.Platform{Flags: []string{"--context", "work", "--platform-host", "canary.example.com"}})
 	require.Equal(t, []string{"code", "--resume=" + id, "--context", "work", "--platform-host", "canary.example.com"}, sessionSpec{}.resumeArgs(id))
 	require.Equal(t, []string{"code", "attach", "--context", "work", "--platform-host", "canary.example.com", "mycluster/" + id}, sessionSpec{resource: "mycluster"}.resumeArgs(id))
-
-	auth.ContextOverride, auth.PlatformHostOverride = "", ""
-	require.Equal(t, []string{"code", "--resume=" + id, "--dangerously-skip-permissions"}, sessionSpec{bypassCycle: true}.resumeArgs(id), "the reopened window lost bypass from its shift+tab cycle")
 }

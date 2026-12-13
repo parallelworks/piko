@@ -35,7 +35,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/internal/auth"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/rs/zerolog"
 )
@@ -1529,14 +1528,18 @@ func (a *Agent) CurrentClient() *parallelworks.Client {
 // path, preserving normal Ctrl-C behavior during password entry.
 func (a *Agent) ReauthenticateWithCredential(ctx context.Context, credential string) (string, error) {
 	credential = strings.TrimSpace(credential)
-	subject, err := auth.AuthenticateWithCredential(ctx, credential, "")
-	override := auth.CredentialOverride()
+	if credential == "" {
+		return "Re-authentication cancelled.", nil
+	}
+	platform := host.Current()
+	subject, err := platform.Save(ctx, credential, nil)
+	override := platform.PinnedBy()
 	// Saving it may have renewed the very context PW_CONTEXT or --context pins, which every session then follows.
-	if err != nil || override == "" || auth.ResolvesCredential(credential) {
+	if err != nil || override == "" || platform.Resolves(credential) {
 		return a.finishReauthentication(ctx, subject, nil, err)
 	}
 	// The saved credential is not what this process resolves, so only this session takes it.
-	client, err := auth.CredentialClient(credential)
+	client, err := platform.ClientFor(credential)
 	if err != nil {
 		return "", err
 	}
@@ -1551,7 +1554,7 @@ func (a *Agent) ReauthenticateWithCredential(ctx context.Context, credential str
 // swaps it across the session, for a daemon told the store just changed; the
 // daemon has no stdin to prompt on.
 func (a *Agent) ReauthenticateFromStore(ctx context.Context) (string, error) {
-	auth.ResetSDKClient()
+	host.Current().Reset()
 	return a.finishReauthentication(ctx, "", nil, nil)
 }
 
@@ -1566,16 +1569,13 @@ func (a *Agent) HoldsOwnCredential() bool {
 // finishReauthentication swaps newClient across the session, or the client the
 // process resolves when newClient is nil.
 func (a *Agent) finishReauthentication(ctx context.Context, subject string, newClient *parallelworks.Client, err error) (string, error) {
-	if errors.Is(err, auth.ErrNoCredentialProvided) {
-		return "Re-authentication cancelled.", nil
-	}
 	if err != nil {
 		return "", err
 	}
 
 	ownCredential := newClient != nil
 	if newClient == nil {
-		newClient, err = auth.GetSDKClient(ctx)
+		newClient, err = host.Current().Client(ctx)
 		if err != nil {
 			return "", fmt.Errorf("failed to rebuild client after re-authentication: %w", err)
 		}
@@ -2918,7 +2918,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 						emit.notice("\n" + message + "\n")
 						return "", errors.New(message)
 					}
-					if auth.CredentialOverride() == "PW_API_KEY" && !a.HoldsOwnCredential() {
+					if host.Current().PinnedBy() == "PW_API_KEY" && !a.HoldsOwnCredential() {
 						message := fmt.Sprintf("The PW_API_KEY in piko's environment was refused by %s: it is expired or invalid. Restart %s with a valid PW_API_KEY, or without it to use your saved sign-in. If you attached to this session from another machine, `/auth` there reauthenticates just this session.", a.currentClient().PlatformHost(), host.Current().PikoCommand())
 						emit.notice("\n⚠️ " + message + "\n")
 						return "", fmt.Errorf("%s: %w", message, result.Err)
@@ -2937,8 +2937,8 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 					}
 					return "", &providerMessageError{msg: msg, err: result.Err}
 				}
-				if signInErr, ok := errors.AsType[*auth.SignInError](result.Err); ok {
-					return "", signInErr.Err
+				if cause := host.Current().SignInFailure(result.Err); cause != nil {
+					return "", cause
 				}
 				return "", fmt.Errorf("stream error: %w", result.Err)
 			}

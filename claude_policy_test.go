@@ -10,17 +10,15 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host/hosttest"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/internal/auth"
-	"github.com/parallelworks/core/internal/auth/authtest"
 	"github.com/parallelworks/foundation/problem"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/assert"
@@ -181,11 +179,10 @@ func TestClaudePolicyNeverFallsBackOnAnotherIdentitysAnswer(t *testing.T) {
 // it under the same context, which an older client then sends, does not inherit it.
 func TestClaudePolicyFollowsTheSignInRatherThanItsAccessToken(t *testing.T) {
 	setTestHome(t)
-	signInTestEnv(t)
 	var up atomic.Bool
 	var mu sync.Mutex
 	var sent string
-	srv := authtest.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		sent = r.Header.Get("Authorization")
 		mu.Unlock()
@@ -196,25 +193,9 @@ func TestClaudePolicyFollowsTheSignInRatherThanItsAccessToken(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"settings":{"disableClaudeCode":false}}`))
 	}))
-	usePlatform(t, srv)
-	claudePolicyAnswers.Clear()
-	t.Cleanup(claudePolicyAnswers.Clear)
-	host := strings.TrimPrefix(srv.URL, "https://")
-	login := func(user, organization, token string) *parallelworks.Client {
-		t.Helper()
-		require.NoError(t, auth.UpdateCredentials(t.Context(), func(creds *auth.CredentialFileFormat) error {
-			creds.Identities = map[string]auth.Identity{"work": {
-				Server: host, Name: "work", CanonicalName: "user:" + user + "@" + host, Organization: organization, Token: token,
-				OAuth: &auth.OAuthSession{ClientId: auth.OAuthClientId, SignInId: user + "-login", ExpiresAt: time.Now().Add(time.Hour), RefreshToken: "pwor_" + user},
-			}}
-			creds.CurrentIdentity = "work"
-			return nil
-		}))
-		auth.ResetSDKClient()
-		sdk, err := codePlatformClient(t.Context())
-		require.NoError(t, err)
-		return sdk
-	}
+	t.Cleanup(srv.Close)
+	signIn := hosttest.NewSignIn("ada-login", "pwoa_ada_1")
+	first := newPolicyTestClient(t, srv.URL, parallelworks.WithAuth(signIn))
 	lastSent := func() string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -222,13 +203,13 @@ func TestClaudePolicyFollowsTheSignInRatherThanItsAccessToken(t *testing.T) {
 	}
 
 	up.Store(true)
-	first := login("ada", "acme", "pwoa_ada_1")
 	disabled, err := claudeCodeDisabled(t.Context(), first)
 	require.NoError(t, err)
 	require.False(t, disabled)
 
 	up.Store(false)
-	renewed := login("ada", "acme", "pwoa_ada_2")
+	signIn.Set("ada-login", "pwoa_ada_2")
+	renewed := parallelworks.NewClient(srv.URL, parallelworks.WithAuth(signIn))
 	for name, sdk := range map[string]*parallelworks.Client{"the client built after the renewal": renewed, "the client built before it": first} {
 		disabled, err = claudeCodeDisabled(t.Context(), sdk)
 		require.NoError(t, err, "%s lost the sign-in's last answer", name)
@@ -236,63 +217,42 @@ func TestClaudePolicyFollowsTheSignInRatherThanItsAccessToken(t *testing.T) {
 		require.Equal(t, "Bearer pwoa_ada_2", lastSent(), name)
 	}
 
-	login("grace", "initech", "pwoa_grace")
+	signIn.Set("grace-login", "pwoa_grace")
 	_, err = claudeCodeDisabled(t.Context(), first)
 	require.Equal(t, "Bearer pwoa_grace", lastSent())
 	require.ErrorContains(t, err, "could not reach the platform", "the login that replaced the context ran on the previous login's answer")
 }
 
 // Another shell can save a credential into the sign-in's context after the policy check named who it asks, and the
-// request then carries that credential.
+// platform then answers for that credential.
 func TestClaudePolicyKeepsNoAnswerForALoginSavedDuringTheLookup(t *testing.T) {
 	setTestHome(t)
-	signInTestEnv(t)
-	var up atomic.Bool
-	srv := authtest.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var up, saveDuringLookup atomic.Bool
+	signIn := hosttest.NewSignIn("acme", "pwt_acme")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if !up.Load() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
+		if saveDuringLookup.CompareAndSwap(true, false) {
+			signIn.Set("initech", "pwt_initech")
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"settings":{"disableClaudeCode":%t}}`, r.Header.Get("Authorization") == "Bearer pwt_acme")
+		_, _ = fmt.Fprintf(w, `{"settings":{"disableClaudeCode":%t}}`, signIn.Who() == "acme")
 	}))
-	usePlatform(t, srv)
-	claudePolicyAnswers.Clear()
-	t.Cleanup(claudePolicyAnswers.Clear)
-	host := strings.TrimPrefix(srv.URL, "https://")
-	save := func(token, organization string) {
-		t.Helper()
-		require.NoError(t, auth.UpdateCredentials(t.Context(), func(creds *auth.CredentialFileFormat) error {
-			creds.Identities = map[string]auth.Identity{"work": {Server: host, Name: "work", CanonicalName: "user:ada@" + host, Organization: organization, Token: token}}
-			creds.CurrentIdentity = "work"
-			return nil
-		}))
-	}
-	save("pwt_acme", "acme")
-	auth.ResetSDKClient()
-	sdk, err := codePlatformClient(t.Context())
-	require.NoError(t, err)
+	t.Cleanup(srv.Close)
+	sdk := newPolicyTestClient(t, srv.URL, parallelworks.WithAuth(signIn))
 	up.Store(true)
 	disabled, err := claudeCodeDisabled(t.Context(), sdk)
 	require.NoError(t, err)
 	require.True(t, disabled)
 
-	read := auth.GetCredentialsFromFilesystem
-	t.Cleanup(func() { auth.GetCredentialsFromFilesystem = read })
-	var saved atomic.Bool
-	auth.GetCredentialsFromFilesystem = func() (*auth.CredentialFileFormat, error) {
-		credentials, err := read()
-		if saved.CompareAndSwap(false, true) {
-			save("pwt_initech", "initech")
-		}
-		return credentials, err
-	}
+	saveDuringLookup.Store(true)
 	disabled, err = claudeCodeDisabled(t.Context(), sdk)
 	require.NoError(t, err)
-	require.False(t, disabled, "the lookup did not send the login saved during it")
-	auth.GetCredentialsFromFilesystem = read
+	require.False(t, disabled, "the lookup did not answer for the login saved during it")
 
-	save("pwt_acme", "acme")
+	signIn.Set("acme", "pwt_acme")
 	up.Store(false)
 	disabled, err = claudeCodeDisabled(t.Context(), sdk)
 	require.NoError(t, err)

@@ -3,8 +3,8 @@ package code
 import (
 	"fmt"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/internal/auth"
 	"github.com/spf13/cobra"
 )
 
@@ -17,7 +17,7 @@ func NewPromptSecretCmd() *cobra.Command {
 			"skipUpdateCheck": "true",
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			secret, err := auth.PromptCredential()
+			secret, err := host.Current().PromptCredential()
 			if err != nil {
 				return err
 			}

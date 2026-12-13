@@ -80,6 +80,9 @@ type Host interface {
 	Build
 	Install
 	Updater
+	Platform
+	Selection
+	Login
 }
 
 var current atomic.Pointer[Host]

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -196,7 +197,7 @@ func (c *childRunner) RecordCommandOutput(name, args, output string) {
 func (c *childRunner) ResolveCustomCommand(ctx context.Context, name, args string) (string, bool) {
 	return c.root.ResolveCustomCommand(ctx, name, args)
 }
-func (c *childRunner) SignIn(ctx context.Context, prompt tui.SignInPrompt) (string, error) {
+func (c *childRunner) SignIn(ctx context.Context, prompt host.SignInPrompt) (string, error) {
 	return c.root.SignIn(ctx, prompt)
 }
 func (c *childRunner) ReauthenticateWithCredential(ctx context.Context, credential string) (string, error) {

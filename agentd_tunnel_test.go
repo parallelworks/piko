@@ -16,15 +16,13 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/hashicorp/yamux"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host/hosttest"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/internal/auth"
-	"github.com/parallelworks/core/internal/auth/authtest"
 	"github.com/parallelworks/core/internal/client"
 	sshwslib "github.com/parallelworks/core/internal/sshws"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
-	"github.com/zalando/go-keyring"
 )
 
 func TestLoadMachineIdIsStableAndRepairsAGarbledFile(t *testing.T) {
@@ -142,7 +140,7 @@ func TestAgentdTunnelServesTheDaemonAPIAsRemote(t *testing.T) {
 
 	sessions := make(chan *yamux.Session, 1)
 	upgrader := websocket.Upgrader{}
-	platform := authtest.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	platform := newTLSPlatform(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != sshwslib.AgentdTunnelPath || r.Header.Get("Authorization") != "Bearer test-token" {
 			http.Error(w, "no", http.StatusUnauthorized)
 			return
@@ -254,7 +252,7 @@ func TestAgentdTunnelSaysGoodbyeUnlessHandingOver(t *testing.T) {
 			}
 			tunnels := make(chan tunnel, 1)
 			upgrader := websocket.Upgrader{}
-			platform := authtest.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			platform := newTLSPlatform(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				conn, err := upgrader.Upgrade(w, r, nil)
 				if err != nil {
 					return
@@ -329,7 +327,7 @@ func TestAgentdTunnelRetriesARefusal(t *testing.T) {
 	t.Cleanup(func() { agentdRetryDelay = prevDelay })
 
 	var dials atomic.Int32
-	platform := authtest.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	platform := newTLSPlatform(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		dials.Add(1)
 		http.Error(w, "no", http.StatusUnauthorized)
 	}))
@@ -368,10 +366,38 @@ func TestAgentdTunnelRetriesARefusal(t *testing.T) {
 	}
 }
 
-// runTunnel runs the tunnel until the test ends, joined before the earlier
-// cleanups restore the globals it reads.
 func staticLink(host, token string) agentdLink {
 	return agentdLink{host: host, key: host + "\x00" + token, token: sshwslib.StaticToken(token)}
+}
+
+// newTLSPlatform starts handler as a platform over TLS until the test ends.
+func newTLSPlatform(t *testing.T, handler http.Handler) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewTLSServer(handler)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// useRenewedSignIn signs this process in to platform with signIn, whose access token is read as each dial goes out.
+func useRenewedSignIn(t *testing.T, platform *httptest.Server, signIn *hosttest.SignIn) {
+	t.Helper()
+	t.Setenv("PW_API_KEY", "")
+	t.Setenv("PW_CONTEXT", "")
+	prevInsecure := client.InsecureTLS
+	client.InsecureTLS = true
+	t.Cleanup(func() { client.InsecureTLS = prevInsecure })
+	path, err := parallelworks.DefaultCredentialConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _ := signIn.Token(t.Context())
+	credentials := parallelworks.CredentialConfig{CurrentIdentity: "ada", Identities: map[string]parallelworks.Identity{"ada": {
+		Server: strings.TrimPrefix(platform.URL, "https://"), Name: "ada", Token: token,
+	}}}
+	if err := credentials.SaveTo(path); err != nil {
+		t.Fatal(err)
+	}
+	hosttest.UsePlatform(t, &hosttest.Platform{Renewed: signIn})
 }
 
 // A `pw auth login` access token lasts an hour, so a tunnel that redials after
@@ -379,56 +405,27 @@ func staticLink(host, token string) agentdLink {
 func TestAgentdTunnelRedialsWithARenewedSignIn(t *testing.T) {
 	s, _ := newTestServer(t)
 	noSaveErr(t, settings.SaveCodeRemoteStart(true))
-	keyring.MockInit()
-	t.Setenv("PW_API_KEY", "")
-	t.Setenv("PW_CONTEXT", "")
+	signIn := hosttest.NewSignIn("ada-login", "pwoa_first")
 
 	dials := make(chan string, 4)
 	upgrader := websocket.Upgrader{}
-	platform := authtest.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case authtest.OpenIDConfigurationPath:
-			authtest.ServeOpenIDConfiguration(w, r)
-		case "/api/oidc/token":
-			if r.PostFormValue("grant_type") != "refresh_token" || r.PostFormValue("refresh_token") != "pwor_first" {
-				w.WriteHeader(http.StatusBadRequest)
-				_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"access_token":"pwoa_renewed","refresh_token":"pwor_second","expires_in":3600,"token_type":"Bearer"}`)
-		case sshwslib.AgentdTunnelPath:
-			dials <- r.Header.Get("Authorization")
-			conn, err := upgrader.Upgrade(w, r, nil)
-			if err != nil {
-				return
-			}
-			// The access token expires while this connection is up; closing it makes the daemon redial.
-			expireSignIn(t)
-			ack, _ := json.Marshal(sshwslib.TunnelAckMessage{Success: true})
-			_ = conn.WriteMessage(websocket.BinaryMessage, append([]byte{sshwslib.MessageTypeTunnelAck}, ack...))
-			_ = conn.Close()
-		default:
+	platform := newTLSPlatform(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != sshwslib.AgentdTunnelPath {
 			http.NotFound(w, r)
+			return
 		}
+		dials <- r.Header.Get("Authorization")
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		// The access token is renewed while this connection is up; closing it makes the daemon redial.
+		signIn.Set("ada-login", "pwoa_renewed")
+		ack, _ := json.Marshal(sshwslib.TunnelAckMessage{Success: true})
+		_ = conn.WriteMessage(websocket.BinaryMessage, append([]byte{sshwslib.MessageTypeTunnelAck}, ack...))
+		_ = conn.Close()
 	}))
-	prevHTTP := auth.HTTPClientOverride
-	auth.HTTPClientOverride = platform.Client()
-	t.Cleanup(func() { auth.HTTPClientOverride = prevHTTP })
-	prevInsecure := client.InsecureTLS
-	client.InsecureTLS = true
-	t.Cleanup(func() { client.InsecureTLS = prevInsecure })
-
-	host := strings.TrimPrefix(platform.URL, "https://")
-	if err := auth.CreateOrUpdateCredentialsFile(&auth.CredentialFileFormat{
-		CurrentIdentity: "ada",
-		Identities: map[string]auth.Identity{"ada": {
-			Server: host, Name: "ada", CanonicalName: "user:ada@" + host, Organization: "acme", Token: "pwoa_first",
-			OAuth: &auth.OAuthSession{ClientId: auth.OAuthClientId, ExpiresAt: time.Now().Add(time.Hour), RefreshToken: "pwor_first"},
-		}},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	useRenewedSignIn(t, platform, signIn)
 
 	runTunnel(t, s)
 	for i, want := range []string{"Bearer pwoa_first", "Bearer pwoa_renewed"} {
@@ -448,49 +445,18 @@ func TestAgentdTunnelRedialsWithARenewedSignIn(t *testing.T) {
 func TestAgentdTunnelRedialsAtOnceAfterSigningInAgain(t *testing.T) {
 	s, _ := newTestServer(t)
 	noSaveErr(t, settings.SaveCodeRemoteStart(true))
-	keyring.MockInit()
-	t.Setenv("PW_API_KEY", "")
-	t.Setenv("PW_CONTEXT", "")
 	prevDelay := agentdRetryDelay
 	// Longer than the test can run, so a second dial can only be one that skipped the delay; no stopwatch to outrun.
 	agentdRetryDelay = time.Hour
 	t.Cleanup(func() { agentdRetryDelay = prevDelay })
 
 	var dials atomic.Int32
-	platform := authtest.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == authtest.OpenIDConfigurationPath {
-			authtest.ServeOpenIDConfiguration(w, r)
-			return
-		}
-		if r.URL.Path == "/api/oidc/token" {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"access_token":"pwoa_renewed","refresh_token":"pwor_second","expires_in":3600}`)
-			return
-		}
+	platform := newTLSPlatform(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		dials.Add(1)
 		http.Error(w, "no", http.StatusUnauthorized)
 	}))
-	prevHTTP := auth.HTTPClientOverride
-	auth.HTTPClientOverride = platform.Client()
-	t.Cleanup(func() { auth.HTTPClientOverride = prevHTTP })
-	prevInsecure := client.InsecureTLS
-	client.InsecureTLS = true
-	t.Cleanup(func() { client.InsecureTLS = prevInsecure })
-
-	host := strings.TrimPrefix(platform.URL, "https://")
-	saveSignIn := func(signInId, token string, expiresAt time.Time) {
-		t.Helper()
-		if err := auth.CreateOrUpdateCredentialsFile(&auth.CredentialFileFormat{
-			CurrentIdentity: "ada",
-			Identities: map[string]auth.Identity{"ada": {
-				Server: host, Name: "ada", CanonicalName: "user:ada@" + host, Organization: "acme", Token: token,
-				OAuth: &auth.OAuthSession{ClientId: auth.OAuthClientId, SignInId: signInId, ExpiresAt: expiresAt, RefreshToken: "pwor_first"},
-			}},
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	saveSignIn("first", "pwoa_first", time.Now().Add(time.Hour))
+	signIn := hosttest.NewSignIn("first", "pwoa_first")
+	useRenewedSignIn(t, platform, signIn)
 
 	runTunnel(t, s)
 	testwait.For(t, "the refusal to surface", func() bool {
@@ -498,35 +464,17 @@ func TestAgentdTunnelRedialsAtOnceAfterSigningInAgain(t *testing.T) {
 		return st.State == serverapi.RemoteTunnelOff && st.Detail != ""
 	})
 
-	saveSignIn("first", "pwoa_first", time.Now().Add(-time.Minute))
-	if token, err := (auth.SignIn{ContextName: "ada"}).Token(t.Context()); err != nil || token != "pwoa_renewed" {
-		t.Fatalf("renewal gave %q (%v)", token, err)
-	}
+	signIn.Set("first", "pwoa_renewed")
 	s.tunnel.nudge(false)
 	testwait.Never(t, 200*time.Millisecond, "a renewed token to skip the retry delay", func() bool { return dials.Load() > 1 })
 
-	saveSignIn("second", "pwoa_again", time.Now().Add(time.Hour))
+	signIn.Set("second", "pwoa_again")
 	s.tunnel.nudge(false)
 	testwait.For(t, "the new sign-in to dial without waiting out the refused one's delay", func() bool { return dials.Load() == 2 })
 }
 
-func expireSignIn(t *testing.T) {
-	credentials, err := auth.GetCredentialsFromFilesystem()
-	if err != nil {
-		t.Error(err)
-		return
-	}
-	identity := credentials.Identities["ada"]
-	if identity.OAuth == nil || identity.Token != "pwoa_first" {
-		return
-	}
-	identity.OAuth.ExpiresAt = time.Now().Add(-time.Minute)
-	credentials.Identities["ada"] = identity
-	if err := auth.CreateOrUpdateCredentialsFile(credentials); err != nil {
-		t.Error(err)
-	}
-}
-
+// runTunnel runs the tunnel until the test ends, joined before the earlier
+// cleanups restore the globals it reads.
 func runTunnel(t *testing.T, s *appServer) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())

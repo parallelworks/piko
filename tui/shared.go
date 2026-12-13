@@ -3,25 +3,17 @@ package tui
 import (
 	"context"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/auth"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
-
-// SignInPrompt shows what a sign-in asks of the person; anything else it says arrives through Write.
-type SignInPrompt interface {
-	io.Writer
-	BrowserURL(auth.BrowserPrompt)
-	DeviceCode(auth.DeviceCodePrompt)
-}
 
 type (
 	RewindMode          = serverapi.RewindMode
@@ -141,8 +133,8 @@ type AgentRunner interface {
 	// command, or ok=false if name is a built-in / unknown command.
 	ResolveCustomCommand(ctx context.Context, name, args string) (string, bool)
 
-	// SignIn hands the browser link or device code to prompt, or returns ErrPasteSignIn when only a paste can sign in.
-	SignIn(ctx context.Context, prompt SignInPrompt) (string, error)
+	// SignIn hands the browser link or device code to prompt, or returns host.ErrPasteSignIn when only a paste can sign in.
+	SignIn(ctx context.Context, prompt host.SignInPrompt) (string, error)
 	// ReauthenticateWithCredential applies a token/API key captured by the
 	// secure prompt subprocess.
 	ReauthenticateWithCredential(ctx context.Context, credential string) (string, error)

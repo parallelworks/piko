@@ -7,7 +7,6 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
-	"github.com/parallelworks/core/internal/auth"
 	"github.com/spf13/cobra"
 )
 
@@ -49,7 +48,7 @@ Select a model with inference-server/<name>/<model-id>.`,
 			}
 			if apiKey {
 				var token string
-				token, err = auth.ReadStdinSecret(auth.PromptInferenceToken)
+				token, err = readToken()
 				if err == nil {
 					err = AddWithKey(args[0], endpoint, token)
 				}
@@ -97,7 +96,7 @@ Select a model with inference-server/<name>/<model-id>.`,
 	cmd.AddCommand(add, list, &cobra.Command{
 		Use: "auth <name>", Short: "Save or rotate an inference server token in this machine's OS credential store", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			token, err := auth.ReadStdinSecret(auth.PromptInferenceToken)
+			token, err := readToken()
 			if err != nil {
 				return err
 			}

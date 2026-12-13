@@ -26,7 +26,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/foundation/problem"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/rs/zerolog"
@@ -1345,11 +1344,12 @@ func resolvePlatformIdentity() (*parallelworks.Identity, error) {
 		return nil, err
 	}
 	var opts []parallelworks.ResolveOption
-	if c := auth.GetEffectiveContext(); c != "" {
-		opts = append(opts, parallelworks.WithContext(c))
+	contextName, platformHost := host.Current().Selected()
+	if contextName != "" {
+		opts = append(opts, parallelworks.WithContext(contextName))
 	}
-	if host := auth.GetEffectivePlatformHost(); host != "" {
-		opts = append(opts, parallelworks.WithPlatformHost(host))
+	if platformHost != "" {
+		opts = append(opts, parallelworks.WithPlatformHost(platformHost))
 	}
 	identity, err := cfg.ResolveIdentity(opts...)
 	if err != nil {

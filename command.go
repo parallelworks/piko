@@ -34,7 +34,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/internal/auth"
 	parallelworks "github.com/parallelworks/sdk/go/v8" //nolint:revive // needed for ChatMessage type
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -650,12 +649,7 @@ func (s sessionSpec) resumeArgs(id string) []string {
 	default:
 		args = append(args, "--resume="+id)
 	}
-	if auth.ContextOverride != "" {
-		args = append(args, "--context", auth.ContextOverride)
-	}
-	if auth.PlatformHostOverride != "" {
-		args = append(args, "--platform-host", auth.PlatformHostOverride)
-	}
+	args = append(args, host.Current().SelectionArgs()...)
 	if s.resource != "" {
 		args = append(args, s.resource+"/"+id)
 	}

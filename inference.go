@@ -13,7 +13,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/inference"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
-	"github.com/parallelworks/core/internal/auth"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -68,7 +67,8 @@ func (e *notSignedInError) Error() string {
 func resolveInferenceTarget(client *parallelworks.Client, model, allocation string) (inferenceTarget, error) {
 	if !inference.IsModel(model) {
 		if client == nil || client.PlatformHost() == "" {
-			return inferenceTarget{}, &notSignedInError{host: auth.GetEffectivePlatformHost()}
+			_, platformHost := host.Current().Selected()
+			return inferenceTarget{}, &notSignedInError{host: platformHost}
 		}
 		return inferenceTarget{client: client, model: model, prefix: "/api/openai/v1", headers: aiRequestHeaders(allocation)}, nil
 	}
@@ -81,7 +81,7 @@ func resolveInferenceTarget(client *parallelworks.Client, model, allocation stri
 
 // An unconfigured platform must not prevent a host-only inference session from starting.
 func codePlatformClient(ctx context.Context) (*parallelworks.Client, error) {
-	client, err := auth.GetSDKClient(ctx)
+	client, err := host.Current().Client(ctx)
 	if errors.Is(err, parallelworks.ErrNoContextConfigured) || errors.Is(err, parallelworks.ErrNoCredentials) || errors.Is(err, parallelworks.ErrNoContextsAvailable) {
 		return parallelworks.NewClient(""), nil
 	}

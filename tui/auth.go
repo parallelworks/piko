@@ -16,11 +16,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/browser"
-	"github.com/parallelworks/core/internal/auth"
 )
-
-// ErrPasteSignIn means the session cannot sign in through the browser, so /auth asks for a pasted credential.
-var ErrPasteSignIn = errors.New("browser sign-in is unavailable")
 
 const signInCancelled = "Sign-in cancelled."
 
@@ -84,8 +80,8 @@ func promptWasCancelled(err error) bool {
 // signInEvent is one thing the sign-in reports: a line it prints, the page or code it waits on, or how it ended.
 type signInEvent struct {
 	note    string
-	browser *auth.BrowserPrompt
-	device  *auth.DeviceCodePrompt
+	browser *host.BrowserPrompt
+	device  *host.DeviceCodePrompt
 	done    bool
 	result  string
 	err     error
@@ -118,8 +114,8 @@ type signInSurface struct {
 	cancel  context.CancelFunc
 	events  chan signInEvent
 	notes   []string
-	browser *auth.BrowserPrompt
-	device  *auth.DeviceCodePrompt
+	browser *host.BrowserPrompt
+	device  *host.DeviceCodePrompt
 	failed  error
 	// copied names what the last copy took; copyLanded says the system clipboard has it, not just an OSC 52 request.
 	copied     string
@@ -147,10 +143,10 @@ func (s *signInSurface) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (s *signInSurface) BrowserURL(p auth.BrowserPrompt) { s.send(signInEvent{browser: &p}) }
+func (s *signInSurface) BrowserURL(p host.BrowserPrompt) { s.send(signInEvent{browser: &p}) }
 
 // DeviceCode strips control characters from the platform's code and page, which the panel draws inside a link.
-func (s *signInSurface) DeviceCode(p auth.DeviceCodePrompt) {
+func (s *signInSurface) DeviceCode(p host.DeviceCodePrompt) {
 	p.VerificationUri, p.UserCode = sanitizeLabel(p.VerificationUri), sanitizeLabel(p.UserCode)
 	s.send(signInEvent{device: &p})
 }
@@ -409,7 +405,7 @@ func (m FSModel) handleSignIn(msg signInMsg) (tea.Model, tea.Cmd) {
 		s.apply(msg.signInEvent)
 		return m, s.next()
 	}
-	if errors.Is(msg.err, ErrPasteSignIn) {
+	if errors.Is(msg.err, host.ErrPasteSignIn) {
 		m.host.close(s)
 		reason := msg.err.Error()
 		m.addNotice(strings.ToUpper(reason[:1])+reason[1:]+". Paste an API key or token instead.", dimStyle)
@@ -444,12 +440,12 @@ func (m FSModel) applyAuthResult(msg authResultMsg) (tea.Model, tea.Cmd) {
 	return m.drainQueue(nil)
 }
 
-// authFailureText points at /auth where internal/auth's message names the pw auth command.
+// authFailureText points at /auth where the host's message names its own sign-in command.
 func authFailureText(err error) string {
 	switch {
-	case errors.Is(err, auth.ErrSignInCodeExpired):
+	case errors.Is(err, host.ErrSignInCodeExpired):
 		return "the sign-in code expired before it was approved; run /auth again"
-	case errors.Is(err, auth.ErrSignInExpired):
+	case errors.Is(err, host.ErrSignInExpired):
 		return "your sign-in has expired or was signed out; run /auth again"
 	}
 	return err.Error()

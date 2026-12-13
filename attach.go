@@ -12,10 +12,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
 	"github.com/parallelworks/core/cmd/cli/internal/sshconn"
-	"github.com/parallelworks/core/internal/auth"
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/ssh"
 )
@@ -63,7 +63,7 @@ func newAttachCmd() *cobra.Command {
 				return errors.New("the remote workspace must be an absolute path")
 			}
 
-			sdkClient, err := auth.GetSDKClient(cmd.Context())
+			sdkClient, err := host.Current().Client(cmd.Context())
 			if err != nil {
 				return err
 			}

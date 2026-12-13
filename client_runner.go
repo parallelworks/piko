@@ -12,15 +12,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/auth/login"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/internal/auth"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
-	"github.com/rs/zerolog"
 )
 
 // ClientRunner drives a daemon-hosted session as the TUI's AgentRunner: the
@@ -1007,36 +1004,17 @@ func slashInvocationText(name, args string) string {
 
 // --- Auth ---
 
-// platformLogin is replaced in tests.
-var platformLogin = auth.Login
-
 var errSignInOnResource = errors.New("the resource hosting this session keeps its own sign-in, and the session has not started there yet; run 'pw auth' on the resource")
 
-// SignIn signs in to the current context's platform the way `pw auth` does.
-func (r *ClientRunner) SignIn(ctx context.Context, prompt tui.SignInPrompt) (string, error) {
+// SignIn signs in to the current context's platform the way the program running piko does.
+func (r *ClientRunner) SignIn(ctx context.Context, prompt host.SignInPrompt) (string, error) {
 	if err := r.refuseSignIn(); err != nil {
 		return "", err
 	}
 	if r.remote {
-		return "", fmt.Errorf("%w: the resource hosting this session keeps its own sign-in", tui.ErrPasteSignIn)
+		return "", fmt.Errorf("%w: the resource hosting this session keeps its own sign-in", host.ErrPasteSignIn)
 	}
-	host := auth.LoginHost(nil)
-	if host == "" {
-		return "", fmt.Errorf("%w: no platform host is known", tui.ErrPasteSignIn)
-	}
-	opts := login.Options(host, "", false, prompt)
-	opts.OnBrowserURL = prompt.BrowserURL
-	opts.OnDeviceCode = prompt.DeviceCode
-	subject, err := platformLogin(authLogContext(ctx, prompt), opts)
-	if errors.Is(err, auth.ErrSignInDisabled) {
-		return "", fmt.Errorf("%w: a platform administrator turned off signing in through the pw CLI", tui.ErrPasteSignIn)
-	}
-	if notAPlatform, ok := errors.AsType[*auth.NotAPlatformError](err); ok {
-		return "", fmt.Errorf("%w: %s is not an ACTIVATE platform", tui.ErrPasteSignIn, notAPlatform.Host)
-	}
-	if _, ok := errors.AsType[*auth.SignInBlockedError](err); ok || errors.Is(err, auth.ErrUnusableSignIn) {
-		return "", fmt.Errorf("%w: %w", tui.ErrPasteSignIn, err)
-	}
+	subject, err := host.Current().SignIn(ctx, prompt)
 	// Once the sign-in is saved, a cancel must not leave the daemon and this client on the old one.
 	return r.finishReauthentication(context.WithoutCancel(ctx), subject, err)
 }
@@ -1045,8 +1023,11 @@ func (r *ClientRunner) ReauthenticateWithCredential(ctx context.Context, credent
 	if err := r.refuseSignIn(); err != nil {
 		return "", err
 	}
-	ctx = authLogContext(ctx, io.Discard)
-	subject, err := auth.AuthenticateWithCredential(ctx, credential, "")
+	credential = strings.TrimSpace(credential)
+	if credential == "" {
+		return "Re-authentication cancelled.", nil
+	}
+	subject, err := host.Current().Save(ctx, credential, io.Discard)
 	if err == nil && r.remote {
 		// The credential was persisted to this machine's store; the daemon's
 		// host has its own, so hand the credential across the attach bridge.
@@ -1060,7 +1041,7 @@ func (r *ClientRunner) ReauthenticateWithCredential(ctx context.Context, credent
 
 // refuseSignIn explains a sign-in this session would never use, before anything is saved.
 func (r *ClientRunner) refuseSignIn() error {
-	switch src := auth.CredentialOverride(); src {
+	switch src := host.Current().PinnedBy(); src {
 	case "":
 	case "--context":
 		return fmt.Errorf("--context sets the credential this session uses, so a new sign-in won't apply to it; restart %s without --context", host.Current().PikoCommand())
@@ -1074,14 +1055,8 @@ func (r *ClientRunner) refuseSignIn() error {
 	return nil
 }
 
-// authLogContext sends the sign-in's warnings to w; the global logger would write to stderr over the full-screen TUI.
-func authLogContext(ctx context.Context, w io.Writer) context.Context {
-	out := zerolog.ConsoleWriter{Out: w, NoColor: true, PartsExclude: []string{zerolog.TimestampFieldName, zerolog.LevelFieldName}}
-	return zerolog.New(out).Level(zerolog.WarnLevel).WithContext(ctx)
-}
-
 func (r *ClientRunner) finishReauthentication(ctx context.Context, subject string, err error) (string, error) {
-	if errors.Is(err, auth.ErrNoCredentialProvided) || errors.Is(err, auth.ErrSignInCancelled) {
+	if errors.Is(err, host.ErrSignInCancelled) {
 		return "Re-authentication cancelled.", nil
 	}
 	if err != nil {
@@ -1099,7 +1074,7 @@ func (r *ClientRunner) finishReauthentication(ctx context.Context, subject strin
 }
 
 func (r *ClientRunner) finishLocalClientSwap(ctx context.Context, subject string) (string, error) {
-	client, err := auth.GetSDKClient(ctx)
+	client, err := host.Current().Client(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to rebuild client after re-authentication: %w", err)
 	}

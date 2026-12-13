@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host/hosttest"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/inference"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/internal/auth"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -76,10 +76,7 @@ func TestEndpointStreamsUseHostDestinationAndCredentials(t *testing.T) {
 
 func TestEndpointAgentRunsToolsWithoutPlatformLogin(t *testing.T) {
 	setTestHome(t)
-	t.Setenv("PW_API_KEY", "")
-	t.Setenv("PW_CONTEXT", "")
-	auth.ResetSDKClient()
-	t.Cleanup(auth.ResetSDKClient)
+	hosttest.UsePlatform(t, nil)
 	client, err := codePlatformClient(t.Context())
 	require.NoError(t, err)
 	require.Empty(t, client.PlatformHost())
@@ -131,11 +128,7 @@ func TestEndpointAgentRunsToolsWithoutPlatformLogin(t *testing.T) {
 // With no sign-in, an ACTIVATE model fails the turn at once, naming the platform, instead of retrying an empty URL.
 func TestPlatformModelWithoutSignInFailsAtOnce(t *testing.T) {
 	setTestHome(t)
-	t.Setenv("PW_API_KEY", "")
-	t.Setenv("PW_CONTEXT", "")
-	t.Setenv("PW_PLATFORM_HOST", "activate.example.com")
-	auth.ResetSDKClient()
-	t.Cleanup(auth.ResetSDKClient)
+	hosttest.UsePlatform(t, &hosttest.Platform{PlatformHost: "activate.example.com"})
 	client, err := codePlatformClient(t.Context())
 	require.NoError(t, err)
 	agent := NewAgent(AgentConfig{Client: client, Model: "o:p/m", Workspace: t.TempDir(), DisableTools: true})

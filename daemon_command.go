@@ -23,7 +23,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/internal/auth"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/spf13/cobra"
 )
@@ -267,10 +266,10 @@ func newDaemonRunCmd() *cobra.Command {
 	}
 }
 
-// daemonPlatformClient refreshes GetSDKClient's cache, whose own key never changes inside the daemon, so a `pw auth login` in another shell reaches it.
+// daemonPlatformClient refreshes the host's client, whose selection never changes inside the daemon, so a sign-in in another shell reaches it.
 func daemonPlatformClient(ctx context.Context) func() (*parallelworks.Client, error) {
 	return func() (*parallelworks.Client, error) {
-		auth.RefreshSDKClient()
+		host.Current().Refresh()
 		return codePlatformClient(ctx)
 	}
 }
@@ -622,19 +621,10 @@ func daemonGone(err error) bool {
 	return errors.As(err, &opErr) && opErr.Op == "dial" && daemonUnreachable(err)
 }
 
-// daemonRunArgs runs the daemon. The root command's --context and
-// --platform-host land in process-global overrides, not the environment, so
-// the re-exec must carry them or the daemon silently resolves credentials
-// against the default context.
+// daemonRunArgs runs the daemon with this process's selection, or it would silently resolve credentials against the
+// default context.
 func daemonRunArgs() []string {
-	args := host.Current().Args("daemon", "run")
-	if auth.ContextOverride != "" {
-		args = append(args, "--context", auth.ContextOverride)
-	}
-	if auth.PlatformHostOverride != "" {
-		args = append(args, "--platform-host", auth.PlatformHostOverride)
-	}
-	return args
+	return append(host.Current().Args("daemon", "run"), host.Current().SelectionArgs()...)
 }
 
 func daemonBackendsArgs() []string { return host.Current().Args("daemon", "backends") }

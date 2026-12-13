@@ -25,13 +25,14 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host/hosttest"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/internal/auth"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -1132,15 +1133,21 @@ func waitFor(t *testing.T, d time.Duration, cond func() bool, msg string) {
 	testwait.Within(t, d, msg, cond)
 }
 
+// useAPIKeyPlatform signs this process in to a platform with an API key.
+func useAPIKeyPlatform(t *testing.T) {
+	t.Helper()
+	platform := &hosttest.Platform{URL: "https://platform.test"}
+	platform.Resolve("test-api-key")
+	hosttest.UsePlatform(t, platform)
+}
+
 // A bare subject renders in the TUI as a lone username with no sign anything happened.
 func TestClientRunnerReauthReportsMessage(t *testing.T) {
 	rig := newClientTestRig(t)
 	id := rig.newSession(t)
 	runner := rig.runner(t, id)
 	runner.username = "impersonated"
-	t.Setenv("PW_PLATFORM_HOST", "platform.test")
-	t.Setenv("PW_API_KEY", "test-api-key")
-	auth.ResetSDKClient()
+	useAPIKeyPlatform(t)
 
 	msg, err := runner.finishReauthentication(t.Context(), "bob", nil)
 	if err != nil {
@@ -1159,13 +1166,18 @@ func TestClientRunnerReauthCancelled(t *testing.T) {
 	id := rig.newSession(t)
 	runner := rig.runner(t, id)
 
-	for _, cancelled := range []error{auth.ErrNoCredentialProvided, auth.ErrSignInCancelled} {
+	for _, cancelled := range []error{host.ErrSignInCancelled, fmt.Errorf("the sign-in was cancelled in the browser: %w", host.ErrSignInCancelled)} {
 		msg, err := runner.finishReauthentication(t.Context(), "", cancelled)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if msg != "Re-authentication cancelled." {
 			t.Fatalf("unexpected cancellation message for %v: %q", cancelled, msg)
+		}
+	}
+	for name, reauth := range map[string]func(context.Context, string) (string, error){"the TUI": runner.ReauthenticateWithCredential, "the daemon": (&Agent{}).ReauthenticateWithCredential} {
+		if msg, err := reauth(t.Context(), " \n"); err != nil || msg != "Re-authentication cancelled." {
+			t.Errorf("%s took an empty credential as %q, %v, want it cancelled", name, msg, err)
 		}
 	}
 }
@@ -1188,9 +1200,7 @@ func TestReauthRotatesEveryLiveSession(t *testing.T) {
 	rig := newClientTestRig(t)
 	target := rig.newSession(t)
 	other := rig.newSession(t)
-	t.Setenv("PW_PLATFORM_HOST", "platform.test")
-	t.Setenv("PW_API_KEY", "test-api-key")
-	auth.ResetSDKClient()
+	useAPIKeyPlatform(t)
 
 	before := rig.server.get(other).agent.CurrentClient()
 	if _, err := newDaemonConn(rig.dial).reauthenticate(t.Context(), target, ""); err != nil {
@@ -1237,9 +1247,7 @@ func TestAccountSwitchPausesForeignSessions(t *testing.T) {
 	prevSubject := currentPlatformSubject
 	t.Cleanup(func() { currentPlatformSubject = prevSubject })
 	currentPlatformSubject = func() string { return "user:bob@platform-a.example.com" }
-	t.Setenv("PW_PLATFORM_HOST", "platform.test")
-	t.Setenv("PW_API_KEY", "test-api-key")
-	auth.ResetSDKClient()
+	useAPIKeyPlatform(t)
 
 	id := rig.newSession(t)
 	ls := rig.server.get(id)

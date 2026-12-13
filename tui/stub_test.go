@@ -14,7 +14,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/host/hosttest"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/auth"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -137,8 +136,8 @@ type stubAgent struct {
 	worktreeDir      string
 	reauthCount      int                    // captures SignIn and ReauthenticateWithCredential calls
 	signInLines      []string               // SignIn writes these, as the platform login prints its other lines
-	signInBrowser    *auth.BrowserPrompt    // SignIn shows this browser link, when set
-	signInDevice     *auth.DeviceCodePrompt // SignIn shows this device code, when set
+	signInBrowser    *host.BrowserPrompt    // SignIn shows this browser link, when set
+	signInDevice     *host.DeviceCodePrompt // SignIn shows this device code, when set
 	signInResult     string                 // returned by SignIn
 	signInErr        error                  // returned by SignIn
 	signInWait       bool                   // SignIn waits for its context, as a sign-in left unanswered does
@@ -471,7 +470,7 @@ func (s *stubAgent) RecordCommandOutput(name, args, output string) {
 func (s *stubAgent) ResolveCustomCommand(context.Context, string, string) (string, bool) {
 	return "", false
 }
-func (s *stubAgent) SignIn(ctx context.Context, prompt SignInPrompt) (string, error) {
+func (s *stubAgent) SignIn(ctx context.Context, prompt host.SignInPrompt) (string, error) {
 	if s.signInEnded != nil {
 		defer close(s.signInEnded)
 	}

@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/internal/auth"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"golang.org/x/sync/singleflight"
 )
@@ -63,17 +63,17 @@ func managedClaudePolicy(context.Context) error {
 }
 
 // claudePolicyAnswers holds each identity's last answer, so a lookup the platform doesn't answer, such as one stalled on
-// a dropped connection, keeps that answer rather than failing every Claude turn. It is keyed by auth.IdentityFingerprint
-// rather than the host, since one daemon can hold clients of several organizations on a host.
+// a dropped connection, keeps that answer rather than failing every Claude turn. It is keyed by IdentityFingerprint
+// rather than the platform host, since one daemon can hold clients of several organizations on a host.
 var claudePolicyAnswers sync.Map
 
 func claudeCodeDisabled(ctx context.Context, client *parallelworks.Client) (bool, error) {
-	identity, named := auth.IdentityFingerprint(client)
+	identity, named := host.Current().IdentityFingerprint(client)
 	lookupCtx, cancel := context.WithTimeout(ctx, orgSettingsTimeout)
 	defer cancel()
 	config, err := client.GetCodeSettings(lookupCtx)
 	// A sign-in's token is read as the request goes out, so a login saved into its context meanwhile was asked instead.
-	if after, _ := auth.IdentityFingerprint(client); after != identity {
+	if after, _ := host.Current().IdentityFingerprint(client); after != identity {
 		named = false
 	}
 	if err == nil {

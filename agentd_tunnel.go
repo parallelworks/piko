@@ -11,9 +11,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/client"
 	sshwslib "github.com/parallelworks/core/internal/sshws"
 )
@@ -321,22 +321,18 @@ var resolveAgentdLink = func() (agentdLink, error) {
 	if err != nil {
 		return agentdLink{}, err
 	}
-	host := platformAddr(identity.Server)
-	if host == "" {
+	platform := platformAddr(identity.Server)
+	if platform == "" {
 		return agentdLink{}, errors.New("no platform credential")
 	}
-	if signIn, ok := auth.CurrentOAuthSignIn(); ok {
-		login := signIn.Id
-		if login == "" {
-			login = signIn.ContextName
-		}
-		return agentdLink{host: host, key: host + "\x00oauth\x00" + login, token: signIn.Token}, nil
+	if login, token, ok := host.Current().RenewedSignIn(); ok {
+		return agentdLink{host: platform, key: platform + "\x00oauth\x00" + login, token: token}, nil
 	}
 	token := identity.Credential()
 	if token == "" {
 		return agentdLink{}, errors.New("no platform credential")
 	}
-	return agentdLink{host: host, key: host + "\x00" + token, token: sshwslib.StaticToken(token)}, nil
+	return agentdLink{host: platform, key: platform + "\x00" + token, token: sshwslib.StaticToken(token)}, nil
 }
 
 func (s *appServer) remoteTunnelSnapshot() *serverapi.RemoteTunnel {

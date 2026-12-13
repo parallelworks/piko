@@ -11,7 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/parallelworks/core/internal/auth"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 )
 
 const testAuthorizeURL = "https://platform.test/api/oidc/authorize?client_id=pw-cli&redirect_uri=http%3A%2F%2F127.0.0.1%3A5000%2Fcallback&response_type=code&state=abcdefghijklmnop&code_challenge=0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"
@@ -103,7 +103,7 @@ func stubClipboard(t *testing.T) *[]string {
 }
 
 func TestFSAuthShowsTheBrowserLinkInItsOwnPanel(t *testing.T) {
-	agent := &stubAgent{signInBrowser: &auth.BrowserPrompt{Host: "platform.test", URL: testAuthorizeURL}}
+	agent := &stubAgent{signInBrowser: &host.BrowserPrompt{Host: "platform.test", URL: testAuthorizeURL}}
 	m, s := openWaitingSignIn(t, agent, 80)
 
 	shown := panelText(s, 80)
@@ -121,7 +121,7 @@ func TestFSAuthShowsTheBrowserLinkInItsOwnPanel(t *testing.T) {
 func TestFSAuthPanelLinksTheWholeWrappedURL(t *testing.T) {
 	for _, width := range []int{40, 80, 120} {
 		copied := stubClipboard(t)
-		agent := &stubAgent{signInBrowser: &auth.BrowserPrompt{Host: "platform.test", URL: testAuthorizeURL}}
+		agent := &stubAgent{signInBrowser: &host.BrowserPrompt{Host: "platform.test", URL: testAuthorizeURL}}
 		m, s := openWaitingSignIn(t, agent, width)
 		pressCopy(t, m, 'c')
 		if len(*copied) != 1 {
@@ -190,7 +190,7 @@ func stubOSC52(t *testing.T) *[]string {
 
 func TestFSAuthCopiesTheBrowserLink(t *testing.T) {
 	copied := stubClipboard(t)
-	agent := &stubAgent{signInBrowser: &auth.BrowserPrompt{Host: "platform.test", URL: testAuthorizeURL}}
+	agent := &stubAgent{signInBrowser: &host.BrowserPrompt{Host: "platform.test", URL: testAuthorizeURL}}
 	m, s := openWaitingSignIn(t, agent, 80)
 
 	m = pressCopy(t, m, 'c')
@@ -223,7 +223,7 @@ func TestFSAuthCopyOnlyRequestedWithoutTheNativeClipboard(t *testing.T) {
 			stubClipboard(t)
 			requested := stubOSC52(t)
 			setup(t)
-			agent := &stubAgent{signInBrowser: &auth.BrowserPrompt{Host: "platform.test", URL: testAuthorizeURL}}
+			agent := &stubAgent{signInBrowser: &host.BrowserPrompt{Host: "platform.test", URL: testAuthorizeURL}}
 			m, s := openWaitingSignIn(t, agent, 80)
 
 			pressCopy(t, m, 'c')
@@ -242,7 +242,7 @@ func TestFSAuthShowsAndCopiesTheDeviceCode(t *testing.T) {
 	copied := stubClipboard(t)
 	agent := &stubAgent{
 		signInLines:  []string{"Could not open a browser, so signing in with a code instead."},
-		signInDevice: &auth.DeviceCodePrompt{Host: "platform.test", VerificationUri: "https://platform.test/device", UserCode: "BCDF-GHJK"},
+		signInDevice: &host.DeviceCodePrompt{Host: "platform.test", VerificationUri: "https://platform.test/device", UserCode: "BCDF-GHJK"},
 	}
 	m, s := openWaitingSignIn(t, agent, 80)
 
@@ -286,7 +286,7 @@ func TestFSAuthClickOpensTheLink(t *testing.T) {
 		return true
 	}
 	t.Cleanup(func() { openSignInLink = orig })
-	agent := &stubAgent{signInBrowser: &auth.BrowserPrompt{Host: "platform.test", URL: testAuthorizeURL}}
+	agent := &stubAgent{signInBrowser: &host.BrowserPrompt{Host: "platform.test", URL: testAuthorizeURL}}
 	_, s := openWaitingSignIn(t, agent, 80)
 
 	s.view(80, 100)
@@ -319,7 +319,7 @@ func TestFSAuthDeviceLinkClickOpensNothingHere(t *testing.T) {
 		return true
 	}
 	t.Cleanup(func() { openSignInLink = orig })
-	agent := &stubAgent{signInDevice: &auth.DeviceCodePrompt{Host: "platform.test", VerificationUri: "https://platform.test/device", UserCode: "BCDF-GHJK"}}
+	agent := &stubAgent{signInDevice: &host.DeviceCodePrompt{Host: "platform.test", VerificationUri: "https://platform.test/device", UserCode: "BCDF-GHJK"}}
 	_, s := openWaitingSignIn(t, agent, 80)
 
 	s.view(80, 100)
@@ -341,7 +341,7 @@ func TestFSAuthSignsInAndClosesThePanel(t *testing.T) {
 	agent := &stubAgent{
 		mode:          "accept-edits",
 		signInLines:   []string{"No OS credential store is available, so the sign-in is saved in plain text in the credentials file."},
-		signInBrowser: &auth.BrowserPrompt{Host: "platform.test", URL: testAuthorizeURL},
+		signInBrowser: &host.BrowserPrompt{Host: "platform.test", URL: testAuthorizeURL},
 		signInResult:  "Re-authenticated as bob. You can continue chatting.",
 	}
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
@@ -372,7 +372,7 @@ func TestFSAuthReportsAFailedSignIn(t *testing.T) {
 	agent := &stubAgent{
 		mode:         "accept-edits",
 		signInLines:  []string{"Could not sign the unsaved login out on the platform"},
-		signInDevice: &auth.DeviceCodePrompt{Host: "platform.test", VerificationUri: "https://platform.test/device", UserCode: "BCDF-GHJK"},
+		signInDevice: &host.DeviceCodePrompt{Host: "platform.test", VerificationUri: "https://platform.test/device", UserCode: "BCDF-GHJK"},
 		signInErr:    errors.New("the sign-in was denied"),
 	}
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
@@ -412,9 +412,9 @@ func TestFSAuthReportsAFailedSignIn(t *testing.T) {
 	}
 }
 
-// internal/auth names pw auth for these; inside piko the way to sign in again is /auth.
+// The host's messages name its own sign-in command; inside piko the way to sign in again is /auth.
 func TestFSAuthFailurePointsAtAuthAgain(t *testing.T) {
-	for _, err := range []error{auth.ErrSignInCodeExpired, auth.ErrSignInExpired} {
+	for _, err := range []error{fmt.Errorf("%w; run 'pw auth --device' again", host.ErrSignInCodeExpired), fmt.Errorf("%w; run 'pw auth' again", host.ErrSignInExpired)} {
 		agent := &stubAgent{mode: "accept-edits", signInErr: err}
 		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
 
@@ -436,7 +436,7 @@ func TestFSAuthFailurePointsAtAuthAgain(t *testing.T) {
 
 func TestFSAuthFallsBackToPasteWithoutBrowserSignIn(t *testing.T) {
 	withInlineAuthPrompt(t)
-	agent := &stubAgent{mode: "accept-edits", signInErr: fmt.Errorf("%w: no platform host is known", ErrPasteSignIn)}
+	agent := &stubAgent{mode: "accept-edits", signInErr: fmt.Errorf("%w: no platform host is known", host.ErrPasteSignIn)}
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
 
 	mm, cmd := m.submitMessage("/auth")
@@ -476,7 +476,7 @@ func withInlineAuthPrompt(t *testing.T) {
 func TestFSAuthCancelAbandonsTheSignIn(t *testing.T) {
 	for _, k := range []tea.KeyPressMsg{{Code: tea.KeyEscape}, {Code: 'c', Mod: tea.ModCtrl}} {
 		ended := make(chan struct{})
-		agent := &stubAgent{signInEnded: ended, signInBrowser: &auth.BrowserPrompt{Host: "platform.test", URL: testAuthorizeURL}}
+		agent := &stubAgent{signInEnded: ended, signInBrowser: &host.BrowserPrompt{Host: "platform.test", URL: testAuthorizeURL}}
 		m, s := openWaitingSignIn(t, agent, 80)
 
 		m = fsKey(t, m, k)
