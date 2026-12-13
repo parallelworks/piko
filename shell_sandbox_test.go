@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/exitstatus"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
-	"github.com/parallelworks/core/internal/paths"
 )
 
 func TestShellSandboxPolicy(t *testing.T) {
@@ -27,8 +27,8 @@ func TestShellSandboxPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, _ := paths.StatePath()
-	cache, _ := paths.CachePath(sandboxCacheDir)
+	state, _ := appdirs.StatePath()
+	cache, _ := appdirs.CachePath(sandboxCacheDir)
 	contains := func(name string, list []string, want ...string) {
 		t.Helper()
 		for _, w := range want {
@@ -127,7 +127,7 @@ func TestShellSandboxPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = forceRemoveSubagentWorktree(context.WithoutCancel(t.Context()), main, wt.dir) })
-		subagents, err := paths.StatePath(subagentWorktreesDir)
+		subagents, err := appdirs.StatePath(subagentWorktreesDir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -389,7 +389,7 @@ func TestShellSandboxPolicyIgnoresGitInTempAndCache(t *testing.T) {
 	setTestHome(t)
 	tmp := canonicalizePath(t.TempDir())
 	t.Setenv("TMPDIR", tmp)
-	cache, err := paths.CachePath(sandboxCacheDir)
+	cache, err := appdirs.CachePath(sandboxCacheDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -609,7 +609,7 @@ func TestShellSandboxPolicyIgnoresPlantedGitDirs(t *testing.T) {
 	gitInit(t, ws)
 	codeFile := filepath.Join(home, ".config", "pw", "code.json")
 	writeTestFile(t, codeFile, "{}")
-	state, err := paths.StatePath()
+	state, err := appdirs.StatePath()
 	if err != nil {
 		t.Fatal(err)
 	}

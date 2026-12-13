@@ -8,7 +8,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	sshwslib "github.com/parallelworks/core/internal/sshws"
 )
 
@@ -19,7 +19,7 @@ func machineIdPath() (string, error) {
 }
 
 func machineIdPathFor(key string) (string, error) {
-	return paths.StatePath("code-" + key + ".machine-id")
+	return appdirs.StatePath("code-" + key + ".machine-id")
 }
 
 // loadMachineId returns this machine's stable id, minting it on first use. The
@@ -70,7 +70,7 @@ func readMachineId(path string) (string, error) {
 }
 
 func saveMachineId(path, id string) error {
-	if err := paths.EnsureParent(path); err != nil {
+	if err := appdirs.EnsureParent(path); err != nil {
 		return err
 	}
 	return writeFileAtomic(path, []byte(id+"\n"), 0o600)

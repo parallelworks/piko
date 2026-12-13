@@ -27,11 +27,11 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/core/cmd/cli/build"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/backend"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/foundation/problem/humaproblem"
 )
@@ -57,7 +57,7 @@ func DaemonSocketPath() (string, error) {
 }
 
 func daemonSocketPathFor(key string) (string, error) {
-	path, err := paths.StatePath("code-" + key + ".sock")
+	path, err := appdirs.StatePath("code-" + key + ".sock")
 	if err != nil {
 		return "", err
 	}
@@ -146,7 +146,7 @@ const strayDaemonWait = time.Second
 
 // stateDirSockets lists the piko sockets in the state dir, whoever bound them.
 func stateDirSockets() []string {
-	dir, err := paths.StatePath()
+	dir, err := appdirs.StatePath()
 	if err != nil {
 		return nil
 	}
@@ -1938,11 +1938,11 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 func acquireSocketLock(ctx context.Context, socketPath string) (func(), error) {
 	deadline := time.Now().Add(daemonExitWait)
 	for {
-		unlock, err := paths.AcquireFileLock(socketPath)
+		unlock, err := appdirs.AcquireFileLock(socketPath)
 		if err == nil {
 			return unlock, nil
 		}
-		if _, probeErr := paths.ProbeFileLock(socketPath); probeErr != nil || ctx.Err() != nil || time.Now().After(deadline) {
+		if _, probeErr := appdirs.ProbeFileLock(socketPath); probeErr != nil || ctx.Err() != nil || time.Now().After(deadline) {
 			return nil, err
 		}
 	}
@@ -1959,7 +1959,7 @@ func (s *appServer) serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := paths.EnsureParent(socketPath); err != nil {
+	if err := appdirs.EnsureParent(socketPath); err != nil {
 		return err
 	}
 	inherited, err := inheritTakeover()
@@ -2147,7 +2147,7 @@ func listenDaemonSocket(ctx context.Context, socketPath string) (net.Listener, e
 // over one named another way, and holds its lock like a daemon started on it.
 // It fails while another daemon has either.
 func claimDaemonSocket(ctx context.Context, socketPath string) (net.Listener, func(), error) {
-	unlock, err := paths.AcquireFileLock(socketPath)
+	unlock, err := appdirs.AcquireFileLock(socketPath)
 	if err != nil {
 		return nil, nil, err
 	}

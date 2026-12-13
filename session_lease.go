@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
-	"github.com/parallelworks/core/internal/paths"
 )
 
 // Session stores can be shared across hosts (cluster home directories), so a
@@ -202,7 +202,7 @@ func AcquireSessionLease(sessionId string) (*HeldSessionLease, error) {
 	if err := refuseIfLiveHolder(path); err != nil {
 		return nil, err
 	}
-	if err := paths.EnsureParent(path); err != nil {
+	if err := appdirs.EnsureParent(path); err != nil {
 		return nil, err
 	}
 

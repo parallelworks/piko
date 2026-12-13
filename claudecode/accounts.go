@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
-	"github.com/parallelworks/core/internal/paths"
 )
 
 var (
@@ -41,7 +41,7 @@ func accountDirectory(name string) (string, error) {
 	if len(name) > 64 || name == "." || name == ".." || strings.HasSuffix(name, ".lock") || strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.@") != "" {
 		return "", ErrInvalidAccountName
 	}
-	return paths.ConfigPath("claude-code", "accounts", name)
+	return appdirs.ConfigPath("claude-code", "accounts", name)
 }
 
 func AccountConfig(name string, create bool) (Config, error) {
@@ -79,7 +79,7 @@ func AccountConfig(name string, create bool) (Config, error) {
 }
 
 func Accounts() ([]string, error) {
-	root, err := paths.ConfigPath("claude-code", "accounts")
+	root, err := appdirs.ConfigPath("claude-code", "accounts")
 	if err != nil {
 		return nil, err
 	}

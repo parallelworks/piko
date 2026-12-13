@@ -23,6 +23,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/clipimage"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/backend"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/inference"
@@ -34,7 +35,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/core/internal/auth"
-	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/rs/zerolog"
 )
@@ -3562,7 +3562,7 @@ func (a *Agent) SaveImageAttachment(seq int, data []byte, mime string) (string, 
 	if session == "" {
 		session = "unsaved"
 	}
-	path, err := paths.CacheFile("code-images", session, fmt.Sprintf("image-%d.%s", seq, imageExt(mime)))
+	path, err := appdirs.CacheFile("code-images", session, fmt.Sprintf("image-%d.%s", seq, imageExt(mime)))
 	if err != nil {
 		return "", err
 	}

@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
-	"github.com/parallelworks/core/internal/paths"
 )
 
 // A client uploads an image while its reader is still typing, before there is
@@ -43,7 +43,7 @@ func stageImage(data []byte) (string, error) {
 	if err := makeRoomForStagedImage(int64(len(data)), time.Now()); err != nil {
 		return "", err
 	}
-	path, err := paths.CacheFile("code-images", stagedImagesDir, token)
+	path, err := appdirs.CacheFile("code-images", stagedImagesDir, token)
 	if err != nil {
 		return "", err
 	}
@@ -62,7 +62,7 @@ func stagedImage(token string) ([]byte, error) {
 	if !stagedTokenPattern.MatchString(token) {
 		return nil, invalid(problems.ImageInvalid, "staged must be the token an image staging answered with")
 	}
-	path, err := paths.CachePath("code-images", stagedImagesDir, token)
+	path, err := appdirs.CachePath("code-images", stagedImagesDir, token)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +87,7 @@ func reclaimStagedImages() {
 // makeRoomForStagedImage removes staged images past their hour, then the
 // oldest until size more fits. A client whose image went sends its data.
 func makeRoomForStagedImage(size int64, now time.Time) error {
-	dir, err := paths.CachePath("code-images", stagedImagesDir)
+	dir, err := appdirs.CachePath("code-images", stagedImagesDir)
 	if err != nil {
 		return err
 	}

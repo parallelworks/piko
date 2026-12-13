@@ -25,10 +25,10 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
@@ -884,7 +884,7 @@ func TestUpdatedDaemonServesTheSocketItTookOver(t *testing.T) {
 		for _, path := range []string{socket, own} {
 			testwait.Within(t, 10*time.Second, what+" serves and locks "+filepath.Base(path), func() bool {
 				status, ok := askDaemon[serverapi.Status](t.Context(), path, "/v1/status")
-				held, err := paths.ProbeFileLock(path)
+				held, err := appdirs.ProbeFileLock(path)
 				return ok && status.Pid == pid && err == nil && held
 			})
 		}

@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -51,7 +51,7 @@ func TestServeHoldsSocketLockUntilShutdownComplete(t *testing.T) {
 	if !socketAccepting(t.Context(), socketPath) {
 		t.Fatal("daemon never started serving")
 	}
-	if held, err := paths.ProbeFileLock(socketPath); err != nil || !held {
+	if held, err := appdirs.ProbeFileLock(socketPath); err != nil || !held {
 		t.Fatalf("a serving daemon must hold its socket lock (held=%v err=%v)", held, err)
 	}
 	if daemonFullyStopped(t.Context()) {
@@ -82,11 +82,11 @@ func TestServeHoldsSocketLockUntilShutdownComplete(t *testing.T) {
 	if _, ok := ReadSessionLease(ls.id); ok {
 		t.Error("the session's lease must be released before the lock frees")
 	}
-	if held, err := paths.ProbeFileLock(socketPath); err != nil || held {
+	if held, err := appdirs.ProbeFileLock(socketPath); err != nil || held {
 		t.Fatalf("the lock must be free once teardown completes (held=%v err=%v)", held, err)
 	}
 	if !daemonFullyStopped(t.Context()) {
-		held, err := paths.ProbeFileLock(socketPath)
+		held, err := appdirs.ProbeFileLock(socketPath)
 		t.Fatalf("a fully stopped daemon must read as stopped (accepting=%v held=%v err=%v)", socketAccepting(t.Context(), socketPath), held, err)
 	}
 }
@@ -107,10 +107,10 @@ func TestAwaitDaemonExitWaitsForTeardown(t *testing.T) {
 	t.Cleanup(func() { daemonExitWait = old })
 
 	// Socket gone, lock held: a daemon mid-teardown.
-	if err := paths.EnsureParent(socketPath); err != nil {
+	if err := appdirs.EnsureParent(socketPath); err != nil {
 		t.Fatal(err)
 	}
-	unlock, err := paths.AcquireFileLock(socketPath)
+	unlock, err := appdirs.AcquireFileLock(socketPath)
 	if err != nil {
 		t.Fatal(err)
 	}

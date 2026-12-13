@@ -14,10 +14,10 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -177,7 +177,7 @@ func TestForkPreservesIndependentConversationState(t *testing.T) {
 			t.Cleanup(func() { fork.Close(t.Context()) })
 			fork.ResumeLoadedSession(t.Context(), header, messages, activations)
 			skipModelMetadata(fork)
-			forkImage, err := paths.CachePath("code-images", copy.Id, filepath.Base(imagePath))
+			forkImage, err := appdirs.CachePath("code-images", copy.Id, filepath.Base(imagePath))
 			require.NoError(t, err)
 			require.Contains(t, promptText(messages[0]), forkImage)
 			_, err = fork.SaveImageAttachment(1, []byte("replacement"), "image/png")
@@ -278,7 +278,7 @@ func TestClaudeHistoryCopiesStayBounded(t *testing.T) {
 	a, _ := claudeCompletionAgent(t)
 	_, err := a.RunTurn(t.Context(), "base-history-marker")
 	require.NoError(t, err)
-	dir, err := paths.CachePath("code-claude", a.SessionId())
+	dir, err := appdirs.CachePath("code-claude", a.SessionId())
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(dir, 0700))
 	note := filepath.Join(dir, "keep-notes.jsonl")

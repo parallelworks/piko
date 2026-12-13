@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/paths"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -226,7 +226,7 @@ if [ -f "$dir/glab-cli/config.yml" ]; then echo "$1 read $dir" >> ` + seen + `; 
 			require.True(t, empty, got[0])
 			assert.Equal(t, []string{"config in " + dir + ":", "api in " + dir + ":", "api in " + dir + ":"}, got, "one empty directory for the lookup")
 			assert.NoDirExists(t, dir)
-			state, err := paths.StatePath("code-glab")
+			state, err := appdirs.StatePath("code-glab")
 			require.NoError(t, err)
 			assert.True(t, underRoot(canonicalizeAncestor(dir), canonicalizeAncestor(state)), "%s isn't in pw's state, out of a sandboxed command's reach", dir)
 		})

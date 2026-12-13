@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -218,7 +218,7 @@ func TestEndpointKeychainCredentialsNeverEnterTheRegistryOrCatalog(t *testing.T)
 	require.NoError(t, err)
 	account := configured["lab"].KeychainAccount
 	require.NotEmpty(t, account)
-	path, err := paths.ConfigPath(configName)
+	path, err := appdirs.ConfigPath(configName)
 	require.NoError(t, err)
 	body, err := os.ReadFile(path)
 	require.NoError(t, err)

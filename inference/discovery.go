@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -75,7 +75,7 @@ func (c *Cache) Load(ctx context.Context, refresh bool) (Catalog, error) {
 	if err != nil {
 		return Catalog{}, err
 	}
-	config, err := paths.ConfigPath(configName)
+	config, err := appdirs.ConfigPath(configName)
 	if err != nil {
 		return Catalog{}, err
 	}

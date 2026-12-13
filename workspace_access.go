@@ -18,13 +18,13 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/configdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/core/internal/pikolink"
 	"github.com/parallelworks/foundation/xdg"
 	"mvdan.cc/sh/v3/expand"
@@ -589,7 +589,7 @@ func userStatePaths() []string {
 	if p, err := hooksTrustPath(); err == nil {
 		out = append(out, p)
 	}
-	if p, err := paths.StatePath(gitSwitchOffDir); err == nil {
+	if p, err := appdirs.StatePath(gitSwitchOffDir); err == nil {
 		out = append(out, p)
 	}
 	if p, err := sessionDirPath(); err == nil {
@@ -626,7 +626,7 @@ func userSettingsHolders(workspace string) []string {
 		}
 	}
 	var dirs []string
-	if dir, err := paths.StatePath(); err == nil {
+	if dir, err := appdirs.StatePath(); err == nil {
 		dirs = append(dirs, dir)
 	}
 	if p, err := settings.ReadPath(); err == nil {

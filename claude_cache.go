@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 )
 
 func (a *Agent) pruneClaudeHistory(keep ...string) {
@@ -16,7 +16,7 @@ func (a *Agent) pruneClaudeHistory(keep ...string) {
 	if a.SessionId() == "" {
 		return
 	}
-	dir, err := paths.CachePath("code-claude", a.SessionId())
+	dir, err := appdirs.CachePath("code-claude", a.SessionId())
 	if err != nil {
 		return
 	}

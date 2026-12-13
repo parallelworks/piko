@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	sshwslib "github.com/parallelworks/core/internal/sshws"
 )
 
@@ -18,7 +18,7 @@ const storeIdRetry = time.Minute
 
 // No hostname, unlike machineIdPath: login nodes sharing a home share the store it names.
 func storeIdPath() (string, error) {
-	return paths.StatePath("code-sessions.store-id")
+	return appdirs.StatePath("code-sessions.store-id")
 }
 
 // The hard link fails for every daemon but the first to mint, so nodes starting at once agree.
@@ -34,7 +34,7 @@ func loadStoreId() (string, error) {
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
 	}
-	if err := paths.EnsureParent(path); err != nil {
+	if err := appdirs.EnsureParent(path); err != nil {
 		return "", err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+writeTempMarker+"*")

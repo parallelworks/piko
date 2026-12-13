@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
@@ -31,17 +32,17 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 		return ossandbox.Policy{}, err
 	}
 	ws := canonicalizePath(spelled)
-	state, err := paths.StatePath()
+	state, err := appdirs.StatePath()
 	if err != nil {
 		return ossandbox.Policy{}, err
 	}
-	cache, err := paths.CachePath(sandboxCacheDir)
+	cache, err := appdirs.CachePath(sandboxCacheDir)
 	if err != nil {
 		return ossandbox.Policy{}, err
 	}
 	goCache, npmCache := filepath.Join(cache, "go-build"), filepath.Join(cache, "npm")
 	for _, dir := range []string{goCache, npmCache} {
-		if err := paths.EnsureDir(dir); err != nil {
+		if err := appdirs.EnsureDir(dir); err != nil {
 			return ossandbox.Policy{}, err
 		}
 	}
@@ -199,7 +200,7 @@ func pwWorktreesDir(ws string) string {
 	if err != nil {
 		return ""
 	}
-	subagents, err := paths.StatePath(subagentWorktreesDir)
+	subagents, err := appdirs.StatePath(subagentWorktreesDir)
 	if err != nil {
 		return ""
 	}

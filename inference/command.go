@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/internal/auth"
-	"github.com/parallelworks/core/internal/paths"
 	"github.com/spf13/cobra"
 )
 
@@ -42,7 +42,7 @@ Select a model with inference-server/<name>/<model-id>.`,
 			if err := Validate(args[0], endpoint); err != nil {
 				return err
 			}
-			path, err := paths.ConfigPath(configName)
+			path, err := appdirs.ConfigPath(configName)
 			if err != nil {
 				return err
 			}

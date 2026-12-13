@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"os"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
-	"github.com/parallelworks/core/internal/paths"
 )
 
 // Project settings ship with the repo, so their hooks are arbitrary code from
@@ -20,7 +20,7 @@ type hooksTrustStore struct {
 }
 
 func hooksTrustPath() (string, error) {
-	return paths.StatePath("code-hooks-trust.json")
+	return appdirs.StatePath("code-hooks-trust.json")
 }
 
 func loadHooksTrust() hooksTrustStore {
@@ -51,7 +51,7 @@ func saveTrustedHooksFingerprint(workspace, fingerprint string) error {
 	if err != nil {
 		return err
 	}
-	if err := paths.EnsureParent(path); err != nil {
+	if err := appdirs.EnsureParent(path); err != nil {
 		return err
 	}
 	// Atomic replace so a concurrent reader never sees a torn write. Two

@@ -17,12 +17,12 @@ import (
 	"unicode"
 
 	"github.com/google/uuid"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/backend"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/core/internal/pikolink"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/rs/zerolog"
@@ -1215,7 +1215,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 	}
 	if !resume {
 		if len(history) > 0 {
-			transcript, err = paths.CachePath("code-claude", a.SessionId(), claudeID+".jsonl")
+			transcript, err = appdirs.CachePath("code-claude", a.SessionId(), claudeID+".jsonl")
 			if err != nil {
 				return "", false, err
 			}

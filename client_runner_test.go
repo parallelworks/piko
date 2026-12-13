@@ -24,6 +24,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
@@ -31,7 +32,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/internal/auth"
-	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -2153,7 +2153,7 @@ func TestEmptyRemotePolicyPatchWritesNothing(t *testing.T) {
 	if status, body := do(t, http.MethodPatch, local.URL+"/v1/remote-policy", strings.NewReader("{}")); status != http.StatusOK {
 		t.Fatalf("empty patch: %d %s", status, body)
 	}
-	codePath, err := paths.ConfigPath("code.json")
+	codePath, err := appdirs.ConfigPath("code.json")
 	if err != nil {
 		t.Fatal(err)
 	}

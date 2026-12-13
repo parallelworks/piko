@@ -8,8 +8,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
-	"github.com/parallelworks/core/internal/paths"
 )
 
 const (
@@ -59,7 +59,7 @@ func (r *ToolRegistry) writeToolOutput(content string) (string, error) {
 	defer r.toolOutputMu.Unlock()
 
 	if r.toolOutputDir == "" {
-		stateDir, err := paths.StateDir()
+		stateDir, err := appdirs.StateDir()
 		if err != nil {
 			return "", err
 		}

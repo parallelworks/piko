@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
@@ -25,7 +26,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/core/internal/auth"
-	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/core/internal/pikolink"
 	"github.com/parallelworks/foundation/problem"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -1721,7 +1721,7 @@ func (ls *liveSession) enqueueScheduled(id, text string, remote bool) bool {
 }
 
 func isUpload(session, path string) (bool, error) {
-	expected, err := paths.CachePath("code-images", session, filepath.Base(path))
+	expected, err := appdirs.CachePath("code-images", session, filepath.Base(path))
 	return err == nil && path == expected, err
 }
 

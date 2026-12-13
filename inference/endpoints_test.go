@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/stretchr/testify/require"
 	"github.com/zalando/go-keyring"
 )
@@ -38,7 +38,7 @@ func TestRegistryCLIAndCredentialRotation(t *testing.T) {
 	require.NoError(t, os.WriteFile(keyFile, []byte("file-secret\n"), 0o600))
 	run("add", "--url", server.URL+"/v1", "--model", "org/coder", "--api-key-file", keyFile, "cluster")
 	require.Equal(t, "inference-server/cluster/org/coder\ninference-server/lab/org/coder\n", run("list"))
-	path, err := paths.ConfigPath(configName)
+	path, err := appdirs.ConfigPath(configName)
 	require.NoError(t, err)
 	stored, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -83,7 +83,7 @@ func TestRegistryRejectsInvalidConfigurationWithoutOverwriting(t *testing.T) {
 		require.Error(t, err)
 		require.NotContains(t, err.Error(), "secret")
 	}
-	path, err := paths.ConfigPath(configName)
+	path, err := appdirs.ConfigPath(configName)
 	require.NoError(t, err)
 	broken := []byte(`{"lab":{"url":`)
 	require.NoError(t, os.WriteFile(path, broken, 0o600))

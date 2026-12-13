@@ -13,9 +13,9 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
-	"github.com/parallelworks/core/internal/paths"
 )
 
 var errNotGitWorktree = errors.New("not a Git worktree")
@@ -79,7 +79,7 @@ func newGitView(ctx context.Context, dir string) (*gitView, error) {
 		return nil, err
 	}
 	// pw's sandbox can write the system temp directory, even in another session.
-	state, err := paths.StateDir()
+	state, err := appdirs.StateDir()
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +91,7 @@ func newGitView(ctx context.Context, dir string) (*gitView, error) {
 		// A dotfiles worktree can contain pw state, including concurrent views. Never enumerate it for display.
 		v.excludeState = ":(top,literal,exclude)" + filepath.ToSlash(rel)
 	}
-	private, err := paths.MkdirStateTemp("code-git-view", "")
+	private, err := appdirs.MkdirStateTemp("code-git-view", "")
 	if err != nil {
 		return nil, err
 	}

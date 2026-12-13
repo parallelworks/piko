@@ -18,14 +18,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
-	"github.com/parallelworks/core/internal/paths"
 	"golang.org/x/sync/singleflight"
 )
 
 // privateDir is a new folder for a Claude Code process's own files, such as the settings naming its hooks and the token reaching pw's server, under pw's state directory: a sandboxed command can write the temp folder, and on macOS read it.
 func privateDir(prefix string) (string, error) {
-	return paths.MkdirStateTemp("code-claude", prefix)
+	return appdirs.MkdirStateTemp("code-claude", prefix)
 }
 
 type Decision struct {

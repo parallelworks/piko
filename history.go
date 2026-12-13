@@ -7,9 +7,9 @@ import (
 	"os"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/internal/paths"
 )
 
 // maxInputHistory caps prompts kept in memory and on load.
@@ -20,7 +20,7 @@ const historyDirName = "code-history"
 // historyFilePath returns the per-workspace history file, keyed by a hash of the workspace path.
 func historyFilePath(workspace string) (string, error) {
 	sum := sha256.Sum256([]byte(workspace))
-	return paths.StatePath(historyDirName, hex.EncodeToString(sum[:8])+".jsonl")
+	return appdirs.StatePath(historyDirName, hex.EncodeToString(sum[:8])+".jsonl")
 }
 
 // historyLine is an entry naming saved pastes; one naming none stays a bare string older builds read.
@@ -82,7 +82,7 @@ func AppendInputHistory(workspace string, e tui.InputEntry) error {
 	if err != nil {
 		return err
 	}
-	if err := paths.EnsureParent(path); err != nil {
+	if err := appdirs.EnsureParent(path); err != nil {
 		return err
 	}
 	return appendJSONL(path, historyRecord(e))

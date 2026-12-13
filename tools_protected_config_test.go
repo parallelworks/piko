@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/configdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/internal/paths"
 )
 
 func TestConfigFileWritesConfirm(t *testing.T) {
@@ -475,7 +475,7 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	const original = `{"remoteControl":{"maxPermissionMode":"auto"},"sandbox":{"enabled":false}}`
-	state, err := paths.StatePath()
+	state, err := appdirs.StatePath()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -676,7 +676,7 @@ func TestRemoteTurnCantChangeUserSettings(t *testing.T) {
 		refused(t, out)
 	})
 	t.Run("an isolated subagent's worktree", func(t *testing.T) {
-		subagents, err := paths.StatePath(subagentWorktreesDir)
+		subagents, err := appdirs.StatePath(subagentWorktreesDir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -953,7 +953,7 @@ func TestRemoteConfigWritesAreReviewed(t *testing.T) {
 	if err := os.MkdirAll(projects, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	state, err := paths.StatePath()
+	state, err := appdirs.StatePath()
 	if err != nil {
 		t.Fatal(err)
 	}

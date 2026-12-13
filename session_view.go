@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 )
 
 // SessionView is how the agents list shows a session. It lives in its own
@@ -113,7 +113,7 @@ func updateSessionView(id string, change func(*SessionView)) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if err := paths.EnsureParent(path); err != nil {
+	if err := appdirs.EnsureParent(path); err != nil {
 		return false, err
 	}
 	return true, writeFileAtomic(path, data, 0o600)

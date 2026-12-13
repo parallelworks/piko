@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
-	"github.com/parallelworks/core/internal/paths"
 )
 
 // subagentWorktree is a temporary git worktree an isolated child runs in.
@@ -100,7 +100,7 @@ func addSubagentWorktree(ctx context.Context, workspace, baseRef string) (subage
 		return subagentWorktree{}, fmt.Errorf("not a git repository (or no commits): %s", workspace)
 	}
 	// In pw's state, not the temp folder, where a sandboxed command could rewrite the worktree's .git to point git at hooks it wrote.
-	parent, err := paths.MkdirStateTemp(subagentWorktreesDir, subagentWorktreeTempPrefix+"*")
+	parent, err := appdirs.MkdirStateTemp(subagentWorktreesDir, subagentWorktreeTempPrefix+"*")
 	if err != nil {
 		return subagentWorktree{}, err
 	}

@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -137,7 +137,7 @@ func TestARenamedMachineKeepsAndStopsItsDaemon(t *testing.T) {
 	if !stopped || err != nil {
 		t.Fatalf("shutdownDaemon() = %v, %v; want the daemon stopped", stopped, err)
 	}
-	if held, err := paths.ProbeFileLock(old); err != nil || held {
+	if held, err := appdirs.ProbeFileLock(old); err != nil || held {
 		t.Fatalf("stop returned with the daemon's lock held=%v (%v)", held, err)
 	}
 	select {
@@ -174,7 +174,7 @@ func TestStopWaitsOutADaemonFoundUnderAnotherName(t *testing.T) {
 		case <-t.Context().Done():
 		}
 	}()
-	unlock, err := paths.AcquireFileLock(stray)
+	unlock, err := appdirs.AcquireFileLock(stray)
 	if err != nil {
 		t.Fatal(err)
 	}

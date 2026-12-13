@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/foundation/fsutil"
 )
 
@@ -79,7 +79,7 @@ func RecordContextWindow(account, model string, window int64) error {
 	if err != nil {
 		return err
 	}
-	path, err := paths.CacheFile("claude-code", "context-windows.json")
+	path, err := appdirs.CacheFile("claude-code", "context-windows.json")
 	if err != nil {
 		return err
 	}
@@ -88,7 +88,7 @@ func RecordContextWindow(account, model string, window int64) error {
 
 func readContextWindowCache() contextWindowCache {
 	cache := contextWindowCache{}
-	path, err := paths.CachePath("claude-code", "context-windows.json")
+	path, err := appdirs.CachePath("claude-code", "context-windows.json")
 	if err != nil {
 		return cache
 	}

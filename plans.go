@@ -10,10 +10,10 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/slug"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/paths"
 )
 
 const (
@@ -31,7 +31,7 @@ const (
 // permissions.IsPlanFile recognizes a plan file by that path segment, which is
 // what lets plan mode write here without an allow rule.
 func PlanDir() (string, error) {
-	return paths.StatePath("plans")
+	return appdirs.StatePath("plans")
 }
 
 // PlanFilePath returns this session's plan file, assigning one on first call.
@@ -272,7 +272,7 @@ func (a *Agent) WritePlanFile(plan string) (string, error) {
 		return "", errors.New("no plan directory available")
 	}
 	// A resumed header can name a plan under an older state dir, which EnsureParent refuses.
-	if err := paths.EnsureParent(path); err != nil {
+	if err := appdirs.EnsureParent(path); err != nil {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return "", fmt.Errorf("create plan dir: %w", err)
 		}

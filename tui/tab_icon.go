@@ -12,8 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
-	"github.com/parallelworks/core/internal/paths"
 )
 
 //go:embed tab_icon.png
@@ -57,7 +57,7 @@ func SetTabIcon(w io.Writer) (restore func()) {
 // changed icon written under the old name would keep showing the old picture.
 func tabIconFile() (string, error) {
 	sum := sha256.Sum256(tabIconPNG)
-	path, err := paths.CacheFile("code", fmt.Sprintf("tab_icon-%x.png", sum[:4]))
+	path, err := appdirs.CacheFile("code", fmt.Sprintf("tab_icon-%x.png", sum[:4]))
 	if err != nil {
 		return "", err
 	}

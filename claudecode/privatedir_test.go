@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 )
 
 // A session's settings and token stay out of the temp folder, which a sandboxed command can write.
@@ -15,7 +15,7 @@ func TestPrivateDirIsInPwsState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parent, err := paths.StatePath("code-claude")
+	parent, err := appdirs.StatePath("code-claude")
 	if err != nil {
 		t.Fatal(err)
 	}

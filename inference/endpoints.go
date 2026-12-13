@@ -15,9 +15,9 @@ import (
 
 	"github.com/gofrs/flock"
 	"github.com/google/uuid"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/credentialstore"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
-	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/foundation/fsutil"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/zalando/go-keyring"
@@ -114,7 +114,7 @@ func Validate(name string, endpoint Endpoint) error {
 
 // Load reads only the host user's registry, independently of workspace settings and remote requests.
 func Load() (map[string]Endpoint, error) {
-	path, err := paths.ConfigPath(configName)
+	path, err := appdirs.ConfigPath(configName)
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +252,7 @@ func removeKey(account string) error {
 }
 
 func update(mutate func(map[string]Endpoint) error) error {
-	path, err := paths.ConfigFile(configName)
+	path, err := appdirs.ConfigFile(configName)
 	if err != nil {
 		return err
 	}

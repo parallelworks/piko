@@ -5,8 +5,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/paths"
 	sshwslib "github.com/parallelworks/core/internal/sshws"
 )
 
@@ -40,7 +40,7 @@ func TestGarbledStoreIdIsNotReplaced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := paths.EnsureParent(path); err != nil {
+	if err := appdirs.EnsureParent(path); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, []byte("not-an-id\n"), 0o600); err != nil {

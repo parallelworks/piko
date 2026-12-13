@@ -20,10 +20,10 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
 
 	"github.com/parallelworks/core/cmd/cli/build"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/core/internal/auth"
-	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/core/internal/pikolink"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/spf13/cobra"
@@ -281,7 +281,7 @@ func newDaemonRunCmd() *cobra.Command {
 // second node's start rotate the file out from under the first daemon's
 // inherited fd.
 func daemonLogPath() (string, error) {
-	return paths.StateFile("code-daemon-" + hostKey() + ".log")
+	return appdirs.StateFile("code-daemon-" + hostKey() + ".log")
 }
 
 // maxDaemonLogBytes caps the daemon log, which carries every session's hook and
@@ -588,7 +588,7 @@ func daemonFullyStopped(ctx context.Context) bool {
 				continue
 			}
 		}
-		held, err := paths.ProbeFileLock(path)
+		held, err := appdirs.ProbeFileLock(path)
 		// With the state dir gone there is no lock left for a successor to contend for.
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -707,7 +707,7 @@ func StartDaemon(ctx context.Context) (*serverapi.Status, error) {
 		// launch that is about to succeed. Extend while a live process holds
 		// the lock, up to that teardown budget.
 		if time.Since(start) < daemonExitWait+15*time.Second && socketPathErr == nil {
-			if held, err := paths.ProbeFileLock(socketPath); err == nil && held {
+			if held, err := appdirs.ProbeFileLock(socketPath); err == nil && held {
 				continue
 			}
 		}

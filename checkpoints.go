@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/foundation/fsutil"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -89,7 +89,7 @@ func (s *checkpointStore) dir() (string, error) {
 		return "", err
 	}
 	// Every Write and Edit lands here, and walking the tree each time is slow on a network home.
-	if err := paths.EnsureDirOnce(filepath.Join(path, "blobs")); err != nil {
+	if err := appdirs.EnsureDirOnce(filepath.Join(path, "blobs")); err != nil {
 		return "", err
 	}
 	if _, walked := tightenedCheckpointTrees.LoadOrStore(path, true); !walked {

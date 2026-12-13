@@ -16,9 +16,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/foundation/problem"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -89,7 +89,7 @@ func (a *Agent) pasteSession() string {
 func (a *Agent) ownsSessionFile(path string) bool {
 	session := a.subagentRoot().pasteSession()
 	for _, cache := range []string{"code-pastes", "code-images"} {
-		dir, err := paths.CachePath(cache, session)
+		dir, err := appdirs.CachePath(cache, session)
 		if err == nil && pathWithin(canonicalizePath(dir), canonicalizePath(path)) {
 			return true
 		}
@@ -106,7 +106,7 @@ func (a *Agent) SaveTextAttachment(text string) (tui.TextAttachment, error) {
 	a.pasteMu.Lock()
 	defer a.pasteMu.Unlock()
 	session := a.pasteSession()
-	dir, err := paths.CachePath("code-pastes", session)
+	dir, err := appdirs.CachePath("code-pastes", session)
 	if err != nil {
 		return tui.TextAttachment{}, err
 	}
@@ -131,7 +131,7 @@ func (a *Agent) SaveTextAttachment(text string) (tui.TextAttachment, error) {
 		return tui.TextAttachment{}, errPasteQuota
 	}
 	id := last + 1
-	path, err := paths.CacheFile("code-pastes", session, fmt.Sprintf("paste-%d.txt", id))
+	path, err := appdirs.CacheFile("code-pastes", session, fmt.Sprintf("paste-%d.txt", id))
 	if err != nil {
 		return tui.TextAttachment{}, err
 	}
@@ -207,7 +207,7 @@ func (a *Agent) sessionPastes(refs []serverapi.PasteRef, text string, remote boo
 				return nil, err
 			}
 		}
-		path, err := paths.CachePath("code-pastes", session, fmt.Sprintf("paste-%d.txt", ref.Id))
+		path, err := appdirs.CachePath("code-pastes", session, fmt.Sprintf("paste-%d.txt", ref.Id))
 		var info fs.FileInfo
 		if err == nil {
 			info, err = os.Stat(path)
@@ -486,7 +486,7 @@ func mapTextParts(msg parallelworks.ChatMessage, fn func(text string, prompt boo
 }
 
 func copySessionAttachments(cache, parent, fork string) (fromDir, toDir string, err error) {
-	src, err := paths.CachePath(cache, parent)
+	src, err := appdirs.CachePath(cache, parent)
 	if err != nil {
 		return "", "", err
 	}
@@ -497,7 +497,7 @@ func copySessionAttachments(cache, parent, fork string) (fromDir, toDir string, 
 	if err != nil {
 		return "", "", err
 	}
-	dst, err := paths.CachePath(cache, fork)
+	dst, err := appdirs.CachePath(cache, fork)
 	if err != nil {
 		return "", "", err
 	}

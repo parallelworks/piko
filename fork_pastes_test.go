@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -41,9 +41,9 @@ func TestForkKeepsItsPastes(t *testing.T) {
 	forked, err := forkSavedSession(parent.sessionId, "")
 	require.NoError(t, err)
 	forkId := forked.Id
-	forkPaste, err := paths.CachePath("code-pastes", forkId, "paste-1.txt")
+	forkPaste, err := appdirs.CachePath("code-pastes", forkId, "paste-1.txt")
 	require.NoError(t, err)
-	parentPaste, err := paths.CachePath("code-pastes", parent.sessionId, "paste-1.txt")
+	parentPaste, err := appdirs.CachePath("code-pastes", parent.sessionId, "paste-1.txt")
 	require.NoError(t, err)
 	linked, err := os.Stat(forkPaste)
 	require.NoError(t, err)
@@ -131,7 +131,7 @@ func TestForkPointsChildTranscriptsAtItsPastes(t *testing.T) {
 	_, msgs, _, err := LoadSession(SubagentSessionId(forkId, "task-1"))
 	require.NoError(t, err)
 	require.Len(t, msgs, 1)
-	forkPaste, err := paths.CachePath("code-pastes", forkId, "paste-1.txt")
+	forkPaste, err := appdirs.CachePath("code-pastes", forkId, "paste-1.txt")
 	require.NoError(t, err)
 	assert.Contains(t, promptText(msgs[0]), forkPaste)
 	assert.Equal(t, typed, displayText(promptText(msgs[0]), messagePasteRecords(msgs[0])))
@@ -173,7 +173,7 @@ func TestForkPromptSendsItsPaste(t *testing.T) {
 		return err == nil && len(msgs) == 2
 	})
 	assert.Contains(t, rig.lastBody(t), "pasted line 00200", "the copy's model did not get the paste")
-	dir, err := paths.CachePath("code-pastes", res.Id)
+	dir, err := appdirs.CachePath("code-pastes", res.Id)
 	require.NoError(t, err)
 	copies, err := os.ReadDir(dir)
 	require.NoError(t, err)

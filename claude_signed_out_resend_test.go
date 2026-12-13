@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/paths"
 	"github.com/stretchr/testify/require"
 )
 
@@ -22,7 +22,7 @@ func lapsedSession(t *testing.T) (*clientTestRig, *liveSession) {
 		_, err := claudecode.AccountConfig(name, true)
 		require.NoError(t, err)
 	}
-	lapsed, err := paths.ConfigPath("claude-code", "accounts", "lapsed")
+	lapsed, err := appdirs.ConfigPath("claude-code", "accounts", "lapsed")
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(lapsed, "signed-out"), nil, 0600))
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default", ClaudeAccount: "lapsed"}, false, false)

@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/require"
 )
@@ -361,7 +361,7 @@ func TestDisplayHistoryRejectedOnlyForkKeepsAttachmentsOutOfProviderContext(t *t
 	require.Empty(t, fork.snapshotMessages())
 	require.Equal(t, expected, fork.ConversationHistory())
 	requireDisplayHistoryRefetch(t, fork, expected)
-	pastePath, err := paths.CachePath("code-pastes", forked.Id, "paste-1.txt")
+	pastePath, err := appdirs.CachePath("code-pastes", forked.Id, "paste-1.txt")
 	require.NoError(t, err)
 	paste, err := os.ReadFile(pastePath)
 	require.NoError(t, err)

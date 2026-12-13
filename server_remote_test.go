@@ -22,11 +22,11 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -248,7 +248,7 @@ func TestEnsureDaemonSocketNamesTheSocketItChecked(t *testing.T) {
 	if err != nil {
 		t.Skipf("socket path unusable in this environment: %v", err)
 	}
-	if err := paths.EnsureParent(mainPath); err != nil {
+	if err := appdirs.EnsureParent(mainPath); err != nil {
 		t.Fatal(err)
 	}
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", mainPath)
@@ -278,7 +278,7 @@ func TestDaemonBusyAsksARunningDaemonOnly(t *testing.T) {
 	if err != nil {
 		t.Skipf("socket path unusable in this environment: %v", err)
 	}
-	if err := paths.EnsureParent(mainPath); err != nil {
+	if err := appdirs.EnsureParent(mainPath); err != nil {
 		t.Fatal(err)
 	}
 	busy := func(t *testing.T) string {
@@ -321,7 +321,7 @@ func TestRunTrustedBridgeStatusLines(t *testing.T) {
 	if err != nil {
 		t.Skipf("socket path unusable in this environment: %v", err)
 	}
-	if err := paths.EnsureParent(mainPath); err != nil {
+	if err := appdirs.EnsureParent(mainPath); err != nil {
 		t.Fatal(err)
 	}
 

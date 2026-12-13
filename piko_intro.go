@@ -7,13 +7,13 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"golang.org/x/term"
 )
 
 // pikoIntroPath marks that this user has been told pw code is now piko; login nodes sharing a home share it.
 func pikoIntroPath() (string, error) {
-	return paths.StatePath("code-piko-introduced")
+	return appdirs.StatePath("code-piko-introduced")
 }
 
 // stdioIsTerminal reports that the window reads keys from a terminal and draws on one.
@@ -39,7 +39,7 @@ func introducesPiko(spec sessionSpec, created string) bool {
 
 // usedPwCodeBefore reports whether this machine kept anything of pw code's from before: a prompt typed in its window, or a session.
 func usedPwCodeBefore(created string) bool {
-	if dir, err := paths.StatePath(historyDirName); err == nil {
+	if dir, err := appdirs.StatePath(historyDirName); err == nil {
 		if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 {
 			return true
 		}
@@ -59,7 +59,7 @@ func usedPwCodeBefore(created string) bool {
 
 func markPikoIntroduced() {
 	path, err := pikoIntroPath()
-	if err != nil || paths.EnsureParent(path) != nil {
+	if err != nil || appdirs.EnsureParent(path) != nil {
 		return
 	}
 	_ = os.WriteFile(path, nil, 0o600)

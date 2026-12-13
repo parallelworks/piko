@@ -8,8 +8,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
-	"github.com/parallelworks/core/internal/paths"
 )
 
 var pinned struct {
@@ -50,7 +50,7 @@ func avoided() avoid {
 	for _, dir := range []string{os.TempDir(), "/tmp"} {
 		a.trees = append(a.trees, resolved(dir))
 	}
-	if cache, err := paths.CachePath(); err == nil {
+	if cache, err := appdirs.CachePath(); err == nil {
 		a.trees = append(a.trees, resolved(cache))
 	}
 	if home, err := os.UserHomeDir(); err == nil {

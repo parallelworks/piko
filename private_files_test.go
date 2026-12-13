@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/internal/paths"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -22,7 +22,7 @@ func TestSessionDirIsPrivate(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
 
-	state, err := paths.StateDir()
+	state, err := appdirs.StateDir()
 	require.NoError(t, err)
 	stateInfo, err := os.Stat(state)
 	require.NoError(t, err)
@@ -70,7 +70,7 @@ func TestSessionTranscriptTightensWorldReadableFile(t *testing.T) {
 	id := NewSessionId()
 	path, err := sessionFilePath(id)
 	require.NoError(t, err)
-	require.NoError(t, paths.EnsureParent(path))
+	require.NoError(t, appdirs.EnsureParent(path))
 	require.NoError(t, os.WriteFile(path, nil, 0o644))
 	require.NoError(t, os.Chmod(path, 0o644))
 
@@ -121,7 +121,7 @@ func TestInputHistoryTightensWorldReadableFile(t *testing.T) {
 	ws := t.TempDir()
 	path, err := historyFilePath(ws)
 	require.NoError(t, err)
-	require.NoError(t, paths.EnsureParent(path))
+	require.NoError(t, appdirs.EnsureParent(path))
 	require.NoError(t, os.WriteFile(path, []byte("\"old prompt\"\n"), 0o644))
 	require.NoError(t, os.Chmod(path, 0o644))
 
@@ -137,7 +137,7 @@ func TestRewriteHistoryStaysPrivateOverStaleTmpFile(t *testing.T) {
 	ws := t.TempDir()
 	path, err := historyFilePath(ws)
 	require.NoError(t, err)
-	require.NoError(t, paths.EnsureParent(path))
+	require.NoError(t, appdirs.EnsureParent(path))
 	require.NoError(t, os.WriteFile(path, []byte("\"old prompt\"\n"), 0o644))
 	require.NoError(t, os.Chmod(path, 0o644))
 	require.NoError(t, os.WriteFile(path+".tmp", nil, 0o644))
@@ -156,7 +156,7 @@ func TestSessionTranscriptAppendPersistsWithoutRechmod(t *testing.T) {
 	id := NewSessionId()
 	path, err := sessionFilePath(id)
 	require.NoError(t, err)
-	require.NoError(t, paths.EnsureParent(path))
+	require.NoError(t, appdirs.EnsureParent(path))
 	require.NoError(t, os.WriteFile(path, nil, 0o600))
 	require.NoError(t, os.Chmod(path, 0o600))
 

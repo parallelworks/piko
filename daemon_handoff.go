@@ -24,10 +24,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/foundation/problem"
 	"github.com/rs/zerolog"
 )
@@ -74,7 +74,7 @@ func peerSocketPath(pid int) (string, error) {
 }
 
 func peerSocketPathFor(key string, pid int) (string, error) {
-	path, err := paths.StatePath(fmt.Sprintf("code-%s.peer-%d.sock", key, pid))
+	path, err := appdirs.StatePath(fmt.Sprintf("code-%s.peer-%d.sock", key, pid))
 	if err != nil {
 		return "", err
 	}
@@ -950,8 +950,8 @@ func lockWhenFree(ctx context.Context, socketPath string) func() {
 	go func() {
 		defer close(done)
 		for ctx.Err() == nil {
-			if held, err := paths.ProbeFileLock(socketPath); err == nil && !held {
-				if acquired, err := paths.AcquireFileLockContext(ctx, socketPath); err == nil {
+			if held, err := appdirs.ProbeFileLock(socketPath); err == nil && !held {
+				if acquired, err := appdirs.AcquireFileLockContext(ctx, socketPath); err == nil {
 					unlock = acquired
 					return
 				}

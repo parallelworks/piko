@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 )
 
 func openGitView(t *testing.T, dir string) *gitView {
@@ -151,7 +151,7 @@ func TestGitViewReadsSplitIndex(t *testing.T) {
 func TestGitViewHomeWorktreeOmitsPrivateState(t *testing.T) {
 	home := setTestHome(t)
 	gitInit(t, home)
-	state, err := paths.StateDir()
+	state, err := appdirs.StateDir()
 	if err != nil {
 		t.Fatal(err)
 	}

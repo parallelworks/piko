@@ -19,9 +19,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/jsonkeep"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/foundation/fsutil"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -342,7 +342,7 @@ func SessionDir() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("get state dir: %w", err)
 	}
-	if err := paths.EnsureDir(dir); err != nil {
+	if err := appdirs.EnsureDir(dir); err != nil {
 		return "", fmt.Errorf("create session dir: %w", err)
 	}
 	return dir, nil
@@ -352,7 +352,7 @@ const sessionDirName = "code-sessions"
 
 // sessionDirPath resolves the sessions directory without creating it, for readers and removals.
 func sessionDirPath() (string, error) {
-	return paths.StatePath(sessionDirName)
+	return appdirs.StatePath(sessionDirName)
 }
 
 // sessionFilePath resolves a transcript without creating its directory, which appendJSONL makes on the first write.
@@ -599,7 +599,7 @@ func reclaimOrphanLeases(dir string, entries []os.DirEntry, leases map[string]*S
 // sweepStateDirTemps reclaims writeFileAtomic scratch files in the state dir
 // root (hook-trust records land there), which no session-store sweep visits.
 func sweepStateDirTemps() {
-	dir, err := paths.StatePath()
+	dir, err := appdirs.StatePath()
 	if err != nil {
 		return
 	}
@@ -638,7 +638,7 @@ func removeSessionAttachments(id string) error {
 		return nil
 	}
 	for _, cache := range sessionAttachmentCaches {
-		dir, err := paths.CachePath(cache, id)
+		dir, err := appdirs.CachePath(cache, id)
 		if err != nil {
 			return err
 		}
@@ -651,7 +651,7 @@ func removeSessionAttachments(id string) error {
 
 func reclaimUnsavedAttachments() {
 	for _, cache := range sessionAttachmentCaches {
-		dir, err := paths.CachePath(cache, "unsaved")
+		dir, err := appdirs.CachePath(cache, "unsaved")
 		if err != nil {
 			continue
 		}

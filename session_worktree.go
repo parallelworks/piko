@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
-	"github.com/parallelworks/core/internal/paths"
 )
 
 // sessionWorktree is a worktree piko made: dir is the checkout root, parent the topmost folder made to hold it and
@@ -25,7 +25,7 @@ type sessionWorktree struct {
 
 // sessionWorktreesDir is where earlier releases' agents list w made worktrees; sessions made then still work there.
 func sessionWorktreesDir() (string, error) {
-	return paths.StatePath("code-worktrees")
+	return appdirs.StatePath("code-worktrees")
 }
 
 // gitAddWorktree checks out base in a new worktree at dir: on a new branch without an upstream when branch is set,

@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -346,7 +346,7 @@ func TestPasteUploadToADaemonWithoutTheRoute(t *testing.T) {
 func TestSessionPasteQuota(t *testing.T) {
 	setTestHome(t)
 	a := &Agent{sessionId: NewSessionId(), approvedReadDirs: newApprovedDirectories(nil)}
-	path, err := paths.CacheFile("code-pastes", a.sessionId, "paste-1.txt")
+	path, err := appdirs.CacheFile("code-pastes", a.sessionId, "paste-1.txt")
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(path, nil, 0o600))
 	require.NoError(t, os.Truncate(path, maxSessionPasteBytes))
@@ -518,7 +518,7 @@ func TestRecalledPasteFromADeletedSessionIsRefused(t *testing.T) {
 	require.NoError(t, err)
 	_, err = runner.HandleSlashCommand(t.Context(), "clear", "")
 	require.NoError(t, err)
-	dir, err := paths.CachePath("code-pastes", id)
+	dir, err := appdirs.CachePath("code-pastes", id)
 	require.NoError(t, err)
 	require.NoError(t, os.RemoveAll(dir))
 
@@ -568,7 +568,7 @@ func TestPasteThatCannotBeCopiedInRecordsNoId(t *testing.T) {
 	pastes, err := a.sessionPastes([]serverapi.PasteRef{{Placeholder: saved.Placeholder, Id: saved.Id}}, saved.Placeholder, false)
 	require.NoError(t, err)
 	a.sessionId = NewSessionId()
-	full, err := paths.CacheFile("code-pastes", a.sessionId, "paste-1.txt")
+	full, err := appdirs.CacheFile("code-pastes", a.sessionId, "paste-1.txt")
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(full, nil, 0o600))
 	require.NoError(t, os.Truncate(full, maxSessionPasteBytes))

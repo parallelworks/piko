@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/clipimage"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -340,7 +340,7 @@ func (a *Agent) imageNote(url string) string {
 	if !ok {
 		return "[Image not shown]"
 	}
-	path, err := paths.CacheFile("code-images", a.subagentRoot().pasteSession(), "image-"+serverapi.ImageDigest(img.Data)+"."+imageExt(http.DetectContentType(img.Data)))
+	path, err := appdirs.CacheFile("code-images", a.subagentRoot().pasteSession(), "image-"+serverapi.ImageDigest(img.Data)+"."+imageExt(http.DetectContentType(img.Data)))
 	if err == nil {
 		err = writeNewFile(path, img.Data)
 	}

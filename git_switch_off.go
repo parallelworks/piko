@@ -12,8 +12,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
-	"github.com/parallelworks/core/internal/paths"
 	"github.com/rs/zerolog"
 )
 
@@ -270,11 +270,11 @@ func gitIncludeCondition(condition, from string) string {
 
 // writeGitSwitchOff writes the file the agent's shell has git include for a repository under the workspace other than its own, and returns its path.
 func writeGitSwitchOff(ctx context.Context) (string, error) {
-	dir, err := paths.StatePath(gitSwitchOffDir)
+	dir, err := appdirs.StatePath(gitSwitchOffDir)
 	if err != nil {
 		return "", err
 	}
-	if err := paths.EnsureDir(dir); err != nil {
+	if err := appdirs.EnsureDir(dir); err != nil {
 		return "", err
 	}
 	w := gitSwitchOffWriter{dir: dir}

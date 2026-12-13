@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/internal/paths"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -88,7 +88,7 @@ func TestStagedImagesExpireAndTheOldestMakesRoom(t *testing.T) {
 	}
 	age := func(token string, by time.Duration) {
 		t.Helper()
-		path, err := paths.CachePath("code-images", stagedImagesDir, token)
+		path, err := appdirs.CachePath("code-images", stagedImagesDir, token)
 		require.NoError(t, err)
 		at := time.Now().Add(-by)
 		require.NoError(t, os.Chtimes(path, at, at))
@@ -116,7 +116,7 @@ func TestStagedImagesExpireAndTheOldestMakesRoom(t *testing.T) {
 	age(left, stagedImageTTL+time.Minute)
 	assert.False(t, kept(left), "a token past its hour is refused though no later staging swept it")
 	reclaimStagedImages()
-	leftPath, err := paths.CachePath("code-images", stagedImagesDir, left)
+	leftPath, err := appdirs.CachePath("code-images", stagedImagesDir, left)
 	require.NoError(t, err)
 	assert.NoFileExists(t, leftPath, "the daemon's housekeeping removes it though nothing was staged after")
 
@@ -135,7 +135,7 @@ func TestAStagedImageLeavesWhenItsHourIsUp(t *testing.T) {
 	token, err := stageImage([]byte{1, 2, 3})
 	require.NoError(t, err)
 	require.Len(t, sweeps, 1, "staging schedules its own removal")
-	path, err := paths.CachePath("code-images", stagedImagesDir, token)
+	path, err := appdirs.CachePath("code-images", stagedImagesDir, token)
 	require.NoError(t, err)
 
 	hourAgo := time.Now().Add(-stagedImageTTL - time.Second)

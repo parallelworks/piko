@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -174,7 +174,7 @@ func TestBashRefusedWhenTheSandboxCantBeBuilt(t *testing.T) {
 	available := shellSandboxAvailable
 	shellSandboxAvailable = func(ctx context.Context) (ossandbox.Method, error) { return ossandbox.MethodSeatbelt, nil }
 	t.Cleanup(func() { shellSandboxAvailable = available })
-	cache, err := paths.CachePath(sandboxCacheDir, "go-build")
+	cache, err := appdirs.CachePath(sandboxCacheDir, "go-build")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +348,7 @@ func TestSandboxBuiltAgainOnceAnswered(t *testing.T) {
 	}
 	writeUserCode(t, `{"sandbox":{"enabled":true}}`)
 	ws := canonicalizePath(t.TempDir())
-	cache, err := paths.CachePath(sandboxCacheDir, "go-build")
+	cache, err := appdirs.CachePath(sandboxCacheDir, "go-build")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -24,9 +24,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/configdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/jsonkeep"
-	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/foundation/fsutil"
 )
 
@@ -316,16 +316,16 @@ func (c CodeSettings) ReduceMotionEnabled() bool {
 
 // FilePath returns ~/.config/pw/code.json for a writer, creating its directory.
 func FilePath() (string, error) {
-	return paths.ConfigFile(codeSettingsFileName)
+	return appdirs.ConfigFile(codeSettingsFileName)
 }
 
 // lockSettings takes the cross-process pw settings lock and returns code.json's path.
 func lockSettings() (path string, unlock func(), err error) {
-	path, err = paths.ConfigFile(codeSettingsFileName)
+	path, err = appdirs.ConfigFile(codeSettingsFileName)
 	if err != nil {
 		return "", nil, err
 	}
-	unlock, err = paths.AcquireFileLock(path)
+	unlock, err = appdirs.AcquireFileLock(path)
 	// An NFS home with no lock manager has no flock at all; saving unlocked beats never saving.
 	if errors.Is(err, syscall.ENOLCK) || errors.Is(err, errors.ErrUnsupported) {
 		return path, func() {}, nil
@@ -383,7 +383,7 @@ func lockSettingsWrite(path string) (data []byte, isCode bool, unlock func(), er
 
 // ReadPath resolves code.json without creating or migrating anything.
 func ReadPath() (string, error) {
-	return paths.ConfigPath(codeSettingsFileName)
+	return appdirs.ConfigPath(codeSettingsFileName)
 }
 
 // ReadSource names the file ReadCode reads.
