@@ -3,7 +3,7 @@ package code
 import (
 	"context"
 
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 // helperBackend answers the stateless, tool-less requests piko makes besides turns.

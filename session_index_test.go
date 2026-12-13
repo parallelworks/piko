@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 func seedSession(t *testing.T, id, prompt string) {

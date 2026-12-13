@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 // TodoWriteTool holds no state: every call replaces the whole list, and the TUI

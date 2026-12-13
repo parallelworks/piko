@@ -24,7 +24,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 	"github.com/parallelworks/core/internal/auth"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 // SlashCommand represents a built-in slash command.

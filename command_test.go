@@ -20,7 +20,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/internal/auth"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 // Repo-controlled text must not redraw the prompt, forge a list entry, or show a different rule.

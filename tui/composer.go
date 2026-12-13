@@ -10,7 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/format"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 const (

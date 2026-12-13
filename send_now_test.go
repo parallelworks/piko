@@ -18,7 +18,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 // sendNowAgent's model runs command once, then answers in text; started appears once the command runs.

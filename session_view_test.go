@@ -15,7 +15,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 func listedSession(t *testing.T, url, id string) (serverapi.Session, bool) {

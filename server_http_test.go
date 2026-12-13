@@ -11,7 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2/humatest"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 // The web relays Stop with no body; a 404 for the unknown session proves the

@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 func stallTestAgents(t *testing.T, budget time.Duration, handler http.HandlerFunc) (*Agent, *Agent) {

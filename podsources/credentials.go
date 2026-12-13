@@ -20,7 +20,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/internal/buckets"
 	"github.com/parallelworks/foundation/fsutil"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 // githubFile, in the credentials directory, is the token GitCredential hands git.

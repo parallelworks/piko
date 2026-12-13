@@ -17,7 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 // notebookDoc keeps every field of the .ipynb it was read from, so a cell edit

@@ -14,7 +14,7 @@ import (
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/auth/authtest"
 	"github.com/parallelworks/core/internal/client"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 // daemonPlatform is a platform the daemon reaches over its own transport, counting the TLS handshakes made to it.

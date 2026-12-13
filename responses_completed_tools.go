@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/openai/openai-go/v3/responses"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 func completedResponseToolCalls(output []responses.ResponseOutputItemUnion) []parallelworks.ToolCall {

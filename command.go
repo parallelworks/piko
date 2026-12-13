@@ -36,7 +36,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/pikolink"
-	parallelworks "github.com/parallelworks/sdk/go/v7" //nolint:revive // needed for ChatMessage type
+	parallelworks "github.com/parallelworks/sdk/go/v8" //nolint:revive // needed for ChatMessage type
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )

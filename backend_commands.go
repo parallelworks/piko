@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 // commandBackend decides which built-in slash commands a session on it runs, and adds its own to every session's.

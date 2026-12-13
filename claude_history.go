@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 // claudeResumedReplyNote answers the "No response requested." reply Claude Code adds when it resumes a transcript that ends on a user message.

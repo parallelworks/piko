@@ -23,7 +23,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/jsonkeep"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/foundation/fsutil"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 // Session represents a persistent agent session stored as JSONL.

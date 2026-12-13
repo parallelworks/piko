@@ -20,7 +20,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/client"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/rs/zerolog"
 	"github.com/zalando/go-keyring"
 )

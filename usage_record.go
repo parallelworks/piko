@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/rs/zerolog"
 )
 

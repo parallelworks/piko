@@ -23,7 +23,7 @@ import (
 	"github.com/parallelworks/core/internal/auth/authtest"
 	"github.com/parallelworks/core/internal/client"
 	sshwslib "github.com/parallelworks/core/internal/sshws"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/zalando/go-keyring"
 )
 

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 // UsageTracker accumulates token usage and cost; written from the agent goroutine and read from the TUI, all access under a mutex.

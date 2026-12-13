@@ -19,7 +19,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/credentialstore"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 	"github.com/parallelworks/foundation/fsutil"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/zalando/go-keyring"
 )
 

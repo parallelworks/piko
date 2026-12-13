@@ -6,7 +6,7 @@ import (
 	"slices"
 
 	tea "charm.land/bubbletea/v2"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
 type unifiedModelPicker interface{ UsesUnifiedModelPicker() bool }
