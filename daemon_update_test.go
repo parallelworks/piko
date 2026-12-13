@@ -13,6 +13,8 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/core/cmd/cli/internal/updatecheck"
+	"github.com/parallelworks/core/internal/climanifest"
+	"github.com/parallelworks/core/internal/cliupgrade"
 	"github.com/parallelworks/core/internal/paths"
 	"github.com/stretchr/testify/require"
 )
@@ -110,6 +112,77 @@ func TestPwUpdaterStopsOnceInstalled(t *testing.T) {
 	}
 	if got := u.current(); got == nil || got.State != serverapi.PwUpdateInstalled {
 		t.Fatalf("current() = %+v, want the installed update", got)
+	}
+}
+
+// If the build, manifest or binary disagree, the installer should
+// retry soon instead of waiting for the next hourly check.
+func TestPwUpdaterTriesAgainSoonWhileThePlatformDeploys(t *testing.T) {
+	newer := updatecheck.Result{Available: true, Latest: "v8.3.0"}
+	for name, mismatch := range map[string]error{
+		"a manifest for another build": fmt.Errorf("%w: platform runs build v8.3.0-build.22 but its signed CLI manifest is for v8.3.0-build.21", climanifest.ErrVersionMismatch),
+		"another build's pw":           fmt.Errorf("%w: pw-linux-amd64 has sha256 aa, manifest lists bb", cliupgrade.ErrDigestMismatch),
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := fakePwUpdates{result: newer, enabled: true, installErr: mismatch}
+			u := fake.updater()
+			if wait := u.tick(t.Context()); wait != pwUpdateRetry {
+				t.Fatalf("tick() = %v after the platform's builds disagreed, want %v", wait, pwUpdateRetry)
+			}
+			if got := u.current(); got == nil || got.State != serverapi.PwUpdateAvailable {
+				t.Fatalf("current() = %+v, want the update still available", got)
+			}
+
+			fake.installErr = errors.New("download: status 502")
+			if wait := u.tick(t.Context()); wait != pwUpdateInterval {
+				t.Fatalf("tick() = %v after another failure, want %v", wait, pwUpdateInterval)
+			}
+		})
+	}
+}
+
+// The check can reach a pod on the new build and the install one still on the build pw already runs.
+func TestPwUpdaterTriesAgainSoonWhenTheInstallFindsNoNewerPw(t *testing.T) {
+	fake := fakePwUpdates{result: updatecheck.Result{Available: true, Latest: "v8.3.0"}, enabled: true, installErr: fmt.Errorf("%w: the platform serves v8.2.0", updatecheck.ErrNotNewer)}
+	u := fake.updater()
+	if wait := u.tick(t.Context()); wait != pwUpdateRetry {
+		t.Fatalf("tick() = %v after the install found no newer pw, want %v", wait, pwUpdateRetry)
+	}
+	if got := u.current(); got != nil {
+		t.Fatalf("current() = %+v, want nil", got)
+	}
+}
+
+// A platform whose builds never agree is asked hourly again once the retries run out, and the next deploy gets its own.
+func TestPwUpdaterStopsTryingSoonOnceRetriesRunOut(t *testing.T) {
+	mismatch := fmt.Errorf("%w: platform runs build v8.3.0-build.22 but its signed CLI manifest is for v8.3.0-build.21", climanifest.ErrVersionMismatch)
+	fake := fakePwUpdates{result: updatecheck.Result{Available: true, Latest: "v8.3.0"}, enabled: true, installErr: mismatch}
+	u := fake.updater()
+	for i := range pwUpdateRetries {
+		if wait := u.tick(t.Context()); wait != pwUpdateRetry {
+			t.Fatalf("tick() #%d = %v, want %v", i+1, wait, pwUpdateRetry)
+		}
+	}
+	if wait := u.tick(t.Context()); wait != pwUpdateInterval {
+		t.Fatalf("tick() = %v once the retries ran out, want %v", wait, pwUpdateInterval)
+	}
+	if wait := u.tick(t.Context()); wait != pwUpdateRetry {
+		t.Fatalf("tick() = %v an hour later, want %v", wait, pwUpdateRetry)
+	}
+}
+
+// A pw whose bytes didn't match was downloaded whole, so only a few of those try again soon.
+func TestPwUpdaterDownloadsAgainSoonOnlyAFewTimes(t *testing.T) {
+	mismatch := fmt.Errorf("%w: pw-linux-amd64 has sha256 aa, manifest lists bb", cliupgrade.ErrDigestMismatch)
+	fake := fakePwUpdates{result: updatecheck.Result{Available: true, Latest: "v8.3.0"}, enabled: true, installErr: mismatch}
+	u := fake.updater()
+	for i := range pwDownloadRetries {
+		if wait := u.tick(t.Context()); wait != pwUpdateRetry {
+			t.Fatalf("tick() #%d = %v, want %v", i+1, wait, pwUpdateRetry)
+		}
+	}
+	if wait := u.tick(t.Context()); wait != pwUpdateInterval {
+		t.Fatalf("tick() = %v after %d downloads that didn't match, want %v", wait, pwDownloadRetries+1, pwUpdateInterval)
 	}
 }
 

@@ -28,7 +28,15 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
-var pwUpdateInterval = updatecheck.Interval
+var (
+	pwUpdateInterval = updatecheck.Interval
+	// pwUpdateRetry is how soon an install that found the platform partway through a deploy tries again.
+	pwUpdateRetry = time.Minute
+	// pwUpdateRetries bounds those in a row, so a platform whose builds never agree is asked hourly, not every minute.
+	pwUpdateRetries = 10
+	// pwDownloadRetries bounds them after a pw whose bytes didn't match, as each of those downloaded all of it.
+	pwDownloadRetries = 2
+)
 
 // pwUpdater checks the platform for a newer pw and, where automatic updates
 // apply, installs it over the daemon's binary, which the handoff then moves
@@ -43,6 +51,8 @@ type pwUpdater struct {
 	busy atomic.Bool
 	// life bounds an install /upgrade starts, which outlives the request that asked.
 	life context.Context
+	// retries counts the checks in a row that tried again soon, which only tick touches.
+	retries int
 
 	path    string
 	check   func(ctx context.Context) updatecheck.Result
@@ -189,7 +199,7 @@ func preparePw(ctx context.Context, client *parallelworks.Client, path string) (
 			if err := updatecheck.Replace(ctx, resolved, path, cliupgrade.WithProgress(func(total int64) io.Writer {
 				return &percentWriter{total: total, report: progress}
 			})); err != nil {
-				return err
+				return updatecheck.ExplainDeploying(host, err)
 			}
 			linkPiko(path)
 			return nil
@@ -266,35 +276,36 @@ func worthTelling(was, now *serverapi.PwUpdate) bool {
 func (u *pwUpdater) run(ctx context.Context) {
 	defer recoverDaemonGoroutine("checking for a newer pw")
 	for {
-		u.tick(ctx)
+		wait := u.tick(ctx)
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(pwUpdateInterval):
+		case <-time.After(wait):
 		}
 	}
 }
 
-func (u *pwUpdater) tick(ctx context.Context) {
+// tick checks once, and says when to check next.
+func (u *pwUpdater) tick(ctx context.Context) time.Duration {
 	if u.paused() {
-		return
+		return pwUpdateInterval
 	}
 	if current := u.current(); current != nil && current.State == serverapi.PwUpdateInstalled {
-		return
+		return pwUpdateInterval
 	}
 	result := u.check(ctx)
 	install := result.Available && u.path != "" && u.enabled(ctx)
 	// An /upgrade that started while this checked owns the update; one that has since installed paused the check.
 	if !u.busy.CompareAndSwap(false, true) {
-		return
+		return pwUpdateInterval
 	}
 	defer u.busy.Store(false)
 	if u.paused() {
-		return
+		return pwUpdateInterval
 	}
 	if !result.Available {
 		u.set(nil)
-		return
+		return pwUpdateInterval
 	}
 	version := result.Latest
 	if result.Canary && result.Build != "" {
@@ -303,24 +314,41 @@ func (u *pwUpdater) tick(ctx context.Context) {
 	update := serverapi.PwUpdate{Version: version, Canary: result.Canary, Path: u.path, Host: result.Host, State: serverapi.PwUpdateAvailable}
 	if !install {
 		u.set(&update)
-		return
+		return pwUpdateInterval
 	}
 	update.State = serverapi.PwUpdateInstalling
 	u.set(&update)
 	err := u.install(ctx, u.path)
+	// The version check, manifest and binary can briefly disagree.
+	// Retry soon, but bound the retries if the mismatch persists.
+	limit := pwUpdateRetries
+	if errors.Is(err, cliupgrade.ErrDigestMismatch) {
+		limit = pwDownloadRetries
+	}
+	retry := (updatecheck.Deploying(err) || errors.Is(err, updatecheck.ErrNotNewer)) && u.retries < limit
+	wait := pwUpdateInterval
+	if retry {
+		u.retries++
+		wait = pwUpdateRetry
+	} else {
+		u.retries = 0
+	}
 	switch {
 	case err == nil:
 		update.State = serverapi.PwUpdateInstalled
 	case errors.Is(err, updatecheck.ErrNotNewer):
 		u.set(nil)
-		return
+		return wait
 	case needsAdmin(err, u.path):
 		update.State = serverapi.PwUpdateNeedsAdmin
+	case retry:
+		update.State, update.Error = serverapi.PwUpdateAvailable, err.Error()
 	default:
 		fmt.Fprintf(os.Stderr, "piko daemon: could not update pw to %s: %v\n", result.Latest, err)
 		update.State, update.Error = serverapi.PwUpdateAvailable, err.Error()
 	}
 	u.set(&update)
+	return wait
 }
 
 // upgradeNow is /upgrade: it installs the platform's newer pw whatever the
