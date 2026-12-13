@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -357,6 +358,12 @@ func grantingPlatform(t *testing.T, token string) {
 			http.NotFound(w, r)
 		}
 	}))
+	usePlatform(t, srv)
+}
+
+// usePlatform sends this process's sign-ins and platform requests to srv.
+func usePlatform(t *testing.T, srv *httptest.Server) {
+	t.Helper()
 	prevHTTP, prevHost, prevInsecure := auth.HTTPClientOverride, auth.PlatformHostOverride, client.InsecureTLS
 	auth.HTTPClientOverride, auth.PlatformHostOverride, client.InsecureTLS = srv.Client(), strings.TrimPrefix(srv.URL, "https://"), true
 	t.Cleanup(func() {
@@ -412,6 +419,106 @@ func TestDaemonReauthenticateWithCredentialUnderAPIKey(t *testing.T) {
 	}
 	if _, err := resolved.GetWhoami(t.Context()); !isUnauthorizedError(err) {
 		t.Errorf("new sessions' credential got %v, want PW_API_KEY's 401", err)
+	}
+}
+
+// /usage in a session given its own key reads the key's organization, not the one the process's pinned credential is in.
+func TestUsageOfASessionWithItsOwnCredentialAsksItsOrganization(t *testing.T) {
+	cases := []struct {
+		name     string
+		pin      func(t *testing.T)
+		model    string
+		provider string
+		wantPath string
+	}{{
+		name:     "PW_CONTEXT, an organization's provider",
+		pin:      func(t *testing.T) { t.Setenv("PW_CONTEXT", "ada") },
+		model:    "org:openai/gpt-test",
+		wantPath: "/api/organizations/globex/ai-providers/openai/usage",
+	}, {
+		name:     "PW_API_KEY, a user's provider",
+		pin:      func(t *testing.T) { t.Setenv("PW_API_KEY", "pwoa_ada") },
+		model:    "grace:openai/gpt-test",
+		provider: "grace",
+		wantPath: "/api/organizations/globex/users/grace/ai-providers/openai/usage",
+	}}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setTestHome(t)
+			signInTestEnv(t)
+			members := map[string]struct{ subject, org string }{
+				"Bearer pwoa_ada":   {"user:ada", "acme"},
+				"Bearer pwoa_grace": {"user:grace", "globex"},
+			}
+			var mu sync.Mutex
+			var asked []string
+			srv := authtest.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				member, ok := members[r.Header.Get("Authorization")]
+				if !ok {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.URL.Path == "/api/auth/whoami":
+					_ = json.NewEncoder(w).Encode(member.subject)
+				case r.URL.Path == "/api/auth/whoami/organization":
+					_ = json.NewEncoder(w).Encode(member.org)
+				case r.URL.Path == "/api/openai/v1/models":
+					_ = json.NewEncoder(w).Encode(parallelworks.ModelsResponse{Object: "list", Data: []parallelworks.ModelEntry{{
+						ID: tc.model, SupportsUsage: new(true), ProviderName: new("openai"), ProviderOwner: &tc.provider,
+					}}})
+				case strings.HasPrefix(r.URL.Path, "/api/organizations/"):
+					mu.Lock()
+					asked = append(asked, r.URL.Path)
+					mu.Unlock()
+					if !strings.HasPrefix(r.URL.Path, "/api/organizations/"+member.org+"/") {
+						w.WriteHeader(http.StatusForbidden)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(parallelworks.AiProviderUsage{Plan: new("team")})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			usePlatform(t, srv)
+			host := strings.TrimPrefix(srv.URL, "https://")
+			if err := auth.CreateOrUpdateCredentialsFile(&auth.CredentialFileFormat{
+				CurrentIdentity: "ada",
+				Identities: map[string]auth.Identity{"ada": {
+					Server: host, Name: "ada", CanonicalName: "user:ada@" + host, Organization: "acme", Token: "pwoa_ada",
+				}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			tc.pin(t)
+			auth.ResetSDKClient()
+			resolved, err := auth.GetSDKClient(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			agent := NewAgent(AgentConfig{Client: resolved, Model: tc.model, Workspace: t.TempDir(), DisableTools: true})
+			t.Cleanup(func() { _ = agent.Close(t.Context()) })
+
+			if _, err := agent.ReauthenticateWithCredential(t.Context(), "pwoa_grace"); err != nil {
+				t.Fatal(err)
+			}
+			if !agent.HoldsOwnCredential() {
+				t.Fatal("the session does not hold the key it was given")
+			}
+			out, err := agent.HandleSlashCommand(t.Context(), "usage", "")
+			if err != nil {
+				t.Fatalf("/usage: %v", err)
+			}
+			if !strings.Contains(out, "Provider usage (team plan)") {
+				t.Errorf("/usage = %q, want the provider's usage", out)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(asked, []string{tc.wantPath}) {
+				t.Errorf("/usage asked for %q, want %q alone", asked, tc.wantPath)
+			}
+		})
 	}
 }
 

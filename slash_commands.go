@@ -874,15 +874,17 @@ func (nativeBackend) usage(ctx context.Context, agent *Agent, _ bool) (string, e
 	if !ok {
 		return "This model's provider doesn't report usage.", nil
 	}
-	organization, _, err := auth.ResolveOrgAndUser(ctx)
+	// Not the process's organization: the session may hold its own credential, from another one.
+	client := agent.currentClient()
+	organization, err := client.GetWhoamiOrganization(ctx)
 	if err != nil {
 		return "", err
 	}
 	var usage *parallelworks.AiProviderUsage
 	if target.owner == "" {
-		usage, err = agent.currentClient().GetOrgAiProviderUsage(ctx, organization, target.name)
+		usage, err = client.GetOrgAiProviderUsage(ctx, *organization, target.name)
 	} else {
-		usage, err = agent.currentClient().GetAiProviderUsage(ctx, organization, target.owner, target.name)
+		usage, err = client.GetAiProviderUsage(ctx, *organization, target.owner, target.name)
 	}
 	if err != nil {
 		return "", err
