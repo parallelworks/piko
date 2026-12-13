@@ -235,7 +235,8 @@ func newDaemonRunCmd() *cobra.Command {
 			hostKey()
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			client, err := codePlatformClient(ctx)
+			platformClient := daemonPlatformClient(ctx)
+			client, err := platformClient()
 			if err != nil {
 				return err
 			}
@@ -261,18 +262,17 @@ func newDaemonRunCmd() *cobra.Command {
 				}
 			}()
 			server := newAppServer(ctx, client, build.ReleaseVersion)
-			// Re-resolved per session build: the daemon outlives credential
-			// rotations that a per-invocation CLI never sees. GetSDKClient caches
-			// on inputs (context, platform host, PW_API_KEY) that never change
-			// inside the daemon, so the cache is dropped first — otherwise a
-			// `pw auth login` in another shell never reaches the daemon and every
-			// session built after the rotation runs on the dead token.
-			server.newClient = func() (*parallelworks.Client, error) {
-				auth.ResetSDKClient()
-				return codePlatformClient(ctx)
-			}
+			server.newClient = platformClient
 			return server.serve(ctx)
 		},
+	}
+}
+
+// daemonPlatformClient refreshes GetSDKClient's cache, whose own key never changes inside the daemon, so a `pw auth login` in another shell reaches it.
+func daemonPlatformClient(ctx context.Context) func() (*parallelworks.Client, error) {
+	return func() (*parallelworks.Client, error) {
+		auth.RefreshSDKClient()
+		return codePlatformClient(ctx)
 	}
 }
 
