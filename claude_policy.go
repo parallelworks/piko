@@ -13,6 +13,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/core/internal/auth"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"golang.org/x/sync/singleflight"
 )
@@ -61,24 +62,31 @@ func managedClaudePolicy(context.Context) error {
 	return nil
 }
 
-// claudePolicyAnswers holds each platform host's last answer, so a lookup it doesn't answer, such as one stalled on a
-// dropped connection, keeps that answer rather than failing every Claude turn.
+// claudePolicyAnswers holds each identity's last answer, so a lookup the platform doesn't answer, such as one stalled on
+// a dropped connection, keeps that answer rather than failing every Claude turn. It is keyed by auth.IdentityFingerprint
+// rather than the host, since one daemon can hold clients of several organizations on a host.
 var claudePolicyAnswers sync.Map
 
 func claudeCodeDisabled(ctx context.Context, client *parallelworks.Client) (bool, error) {
-	host := client.PlatformHost()
+	identity, named := auth.IdentityFingerprint(client)
 	lookupCtx, cancel := context.WithTimeout(ctx, orgSettingsTimeout)
 	defer cancel()
 	config, err := client.GetCodeSettings(lookupCtx)
+	// A sign-in's token is read as the request goes out, so a login saved into its context meanwhile was asked instead.
+	if after, _ := auth.IdentityFingerprint(client); after != identity {
+		named = false
+	}
 	if err == nil {
 		disabled := config.Settings.DisableClaudeCode != nil && *config.Settings.DisableClaudeCode
-		claudePolicyAnswers.Store(host, disabled)
+		if named {
+			claudePolicyAnswers.Store(identity, disabled)
+		}
 		return disabled, nil
 	}
 	if ctx.Err() != nil || platformAnswered(err) {
 		return false, err
 	}
-	if disabled, ok := claudePolicyAnswers.Load(host); ok {
+	if disabled, ok := claudePolicyAnswers.Load(identity); named && ok {
 		return disabled.(bool), nil
 	}
 	return false, fmt.Errorf("could not reach the platform to check the organization's Claude Code policy: %w", err)

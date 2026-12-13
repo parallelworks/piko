@@ -41,13 +41,12 @@ func orgSettingsServer(t *testing.T, status int, body string) *parallelworks.Cli
 	return newPolicyTestClient(t, srv.URL)
 }
 
-// newPolicyTestClient forgets the policy answer an earlier server on the same address gave.
-func newPolicyTestClient(t *testing.T, url string) *parallelworks.Client {
+// newPolicyTestClient forgets the policy answers an earlier server on the same address gave.
+func newPolicyTestClient(t *testing.T, url string, opts ...parallelworks.ClientOption) *parallelworks.Client {
 	t.Helper()
-	sdk := parallelworks.NewClient(url)
-	claudePolicyAnswers.Delete(sdk.PlatformHost())
-	t.Cleanup(func() { claudePolicyAnswers.Delete(sdk.PlatformHost()) })
-	return sdk
+	claudePolicyAnswers.Clear()
+	t.Cleanup(claudePolicyAnswers.Clear)
+	return parallelworks.NewClient(url, opts...)
 }
 
 // resetOrgSettings starts the test with no organization settings and clears what it leaves once its reads end.
