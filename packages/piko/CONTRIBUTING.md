@@ -88,10 +88,29 @@ package never declares use-intl's `AppConfig`, which belongs to each host.
 The monorepo consumes the package directly from `src/`.
 
 `src/api.d.ts`, the types of the routes the package calls, is generated from
-`sdk/openapi.json`, pruned to the routes in `scripts/generate-api.ts`. After
-the spec changes run `pnpm -F @parallelworks/piko generate-api`
-(`./sdk/generate.sh` runs it too); `src/api.test.ts` fails until then. A route
-the package starts calling goes in that list first.
+`openapi/piko.json`: the platform's OpenAPI spec, pruned to the routes in
+`scripts/generate-api.ts` and the components they reach. A route the package
+starts calling goes in that list first. `pnpm -F @parallelworks/piko sync-api`
+rewrites both files from the platform's spec:
+
+```bash
+pnpm -F @parallelworks/piko sync-api                 # the monorepo's sdk/openapi.json
+pnpm -F @parallelworks/piko sync-api path/to/openapi.json
+pnpm -F @parallelworks/piko sync-api --ref go/v8.2.0 # parallelworks/sdk at a branch, tag or commit
+pnpm -F @parallelworks/piko sync-api --check         # writes nothing; fails if either file differs
+```
+
+`parallelworks/sdk` takes the spec on each stable release, so it lacks routes
+added since; the sync refuses a spec missing a listed route and names them.
+
+While the package lives in the monorepo, `./sdk/generate.sh` runs the sync, so
+a pull request that changes the platform's routes updates the package's types
+too, and CI's `--check` fails one that doesn't. `src/api.test.ts` fails until
+`src/api.d.ts` and `openapi/piko.json` agree and hold just the listed routes;
+`pnpm -F @parallelworks/piko generate-api` rewrites `src/api.d.ts` alone.
+`openapi/` is a private workspace package too: it installs `openapi-typescript`
+on the TypeScript 6 API it needs, apart from the TypeScript 7 this package
+builds with.
 
 ```bash
 pnpm -F @parallelworks/piko test

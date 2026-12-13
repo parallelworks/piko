@@ -19,7 +19,6 @@
 import { execFileSync } from 'node:child_process'
 import {
   cpSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -86,16 +85,8 @@ const run = (cmd, args, cwd) => {
 }
 const json = file => JSON.parse(readFileSync(file, 'utf8'))
 
-const installedVersion = (name, dir = pkgDir) =>
-  json(path.join(dir, 'node_modules', name, 'package.json')).version
-
-/** The version of @parallelworks/ui the web installs, which the package is used with. */
-function webUiVersion() {
-  const web = path.join(pkgDir, '../web')
-  return existsSync(path.join(web, 'node_modules/@parallelworks/ui'))
-    ? installedVersion('@parallelworks/ui', web)
-    : installedVersion('@parallelworks/ui')
-}
+const installedVersion = name =>
+  json(path.join(pkgDir, 'node_modules', name, 'package.json')).version
 
 function packageSpec(work, wanted) {
   if (!wanted) {
@@ -133,7 +124,7 @@ try {
   const code = json(
     path.join(app, 'node_modules/@parallelworks/piko/package.json')
   )
-  const ui = options.ui ?? webUiVersion()
+  const ui = options.ui ?? installedVersion('@parallelworks/ui')
   const react = json(path.join(app, 'node_modules/react/package.json')).version
   const expo = json(path.join(app, 'node_modules/expo/package.json'))
   run(

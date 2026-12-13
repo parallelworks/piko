@@ -1,3 +1,4 @@
 dist/
+node_modules/
 # publint and `pnpm pack` leave a tarball here
 *.tgz

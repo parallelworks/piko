@@ -21,6 +21,7 @@
     "clean": "rm -rf dist",
     "check-types": "tsc --noEmit",
     "generate-api": "node scripts/generate-api.ts",
+    "sync-api": "node scripts/sync-api.ts",
     "test": "vitest run",
     "prepublishOnly": "pnpm clean && pnpm build",
     "lint:package": "publint --strict",
