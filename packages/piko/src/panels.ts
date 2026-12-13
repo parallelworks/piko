@@ -5,6 +5,7 @@ const panels = {
   claude: { commands: ['/claude-code', '/claude-code use'] },
   changes: { commands: ['/diff'] },
   skills: { commands: ['/skills'] },
+  mcp: { commands: ['/mcp'] },
 } satisfies Record<string, { commands: readonly string[] }>
 
 /** A panel a composer's command opens in place of being sent. */

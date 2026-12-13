@@ -3,6 +3,7 @@ import { useFormatter } from 'use-intl'
 import type { Schemas } from './apiClient'
 import type { PwCodeApi } from './createPwCodeApi'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
+import { useRefreshOn } from './sessionEvents'
 
 type StreamEvent = Schemas['AgentStreamEvent']
 
@@ -366,17 +367,7 @@ export function useSkillsPanel(
   }, [open])
 
   // A skill another window changed, or the session reloaded, reads again.
-  useEffect(
-    () =>
-      open
-        ? subscribe(event => {
-            if (event.type === 'skills_changed') {
-              void mutate()
-            }
-          })
-        : undefined,
-    [open, subscribe, mutate]
-  )
+  useRefreshOn(open, subscribe, ['skills_changed'], mutate)
 
   const run = useCallback(
     async (args: string) => {

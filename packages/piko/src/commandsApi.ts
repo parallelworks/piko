@@ -129,6 +129,17 @@ export function commandsApi(client: PwCodeClient) {
   const useQuery = createQuery(client)
   // Kept for the visit, so a session opened again lists its commands at once while they refresh.
   const palettes = new Map<string, Palette>()
+  // Each session's latest palette read; an older one that answers after it would keep a stale menu.
+  const newestPalettes = new Map<string, Promise<Palette | null>>()
+  const keepPalette = (
+    key: string,
+    request: Promise<Palette | null>,
+    data: Palette | undefined
+  ) => {
+    if (data && newestPalettes.get(key) === request) {
+      palettes.set(key, data)
+    }
+  }
 
   /** Runs /goal with the terminal's arguments, answering with the goal as the
    *  call left it. A bare `edit` only reads it. */
@@ -299,9 +310,7 @@ export function commandsApi(client: PwCodeClient) {
           })
           .then(
             ({ data }) => {
-              if (data) {
-                palettes.set(key, data)
-              }
+              keepPalette(key, request, data)
               if (loading.current === request) {
                 setFetching(false)
                 if (data) {
@@ -322,6 +331,7 @@ export function commandsApi(client: PwCodeClient) {
             }
           )
         loading.current = request
+        newestPalettes.set(key, request)
       }
       return loading.current
     }, [key, machine, sessionId])

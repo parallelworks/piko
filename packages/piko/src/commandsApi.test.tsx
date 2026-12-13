@@ -367,6 +367,26 @@ describe('usePalette', () => {
     await waitFor(() => expect(result.current.palette).toEqual(after))
     expect(calls).toHaveLength(2)
   })
+
+  it('keeps the newest palette when an older read answers last', async () => {
+    const older = { commands: [{ name: 'status' }] }
+    const newer = { commands: [{ name: 'status' }, { name: 'mcp__gh__fix' }] }
+    const { api, calls, answer } = answering()
+    const held: ((reply: Reply) => void)[] = []
+    answer(() => new Promise(resolve => held.push(resolve)))
+    const first = renderHook(() => api.usePalette('m6', 's1'))
+    act(() => void first.result.current.load())
+    act(() => first.result.current.reload())
+    await waitFor(() => expect(calls).toHaveLength(2))
+
+    await act(async () => held[1]?.({ body: newer }))
+    await act(async () => held[0]?.({ body: older }))
+    expect(first.result.current.palette).toEqual(newer)
+    first.unmount()
+
+    const { result } = renderHook(() => api.usePalette('m6', 's1'))
+    expect(result.current.palette).toEqual(newer)
+  })
 })
 
 describe('useBackgroundCommands', () => {

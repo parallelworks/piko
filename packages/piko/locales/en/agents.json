@@ -93,6 +93,20 @@
     "locked": "Skills can be turned on or off once the session's turn ends.",
     "switch": "Skill /{name}"
   },
+  "mcp": {
+    "title": "MCP servers",
+    "description": "Reconnecting a server or turning it on or off applies to this session only.",
+    "status": "{status, select, connected {Connected} connecting {Connecting} off {Off} failed {Failed} other {}}",
+    "counts": "{tools, plural, one {# tool} other {# tools}}{prompts, plural, =0 {} one { · # prompt} other { · # prompts}}",
+    "transport": "Transport",
+    "error": "Couldn't connect",
+    "tools": "Tools",
+    "prompts": "Prompts",
+    "reconnect": "Reconnect",
+    "switch": "MCP server {name}",
+    "empty": "No MCP servers are set up for this session.",
+    "addInTerminal": "Run this in its project on the machine, and the server loads in the next session started there."
+  },
   "start": {
     "heading": "Start a piko session",
     "subheading": "Choose a machine and directory, then describe the task.",

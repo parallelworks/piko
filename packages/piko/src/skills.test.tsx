@@ -1,13 +1,12 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { type Call, fakeApi, heldAnswers, type Reply } from '../test/fakeApi'
+import { feed } from '../test/feed'
 import { intlWrapper } from '../test/sessionHost'
 import type { Schemas } from './apiClient'
 import { createPwCodeApi } from './createPwCodeApi'
 import en from './locales/en'
 import { useSkillsPanel } from './skills'
-
-type StreamEvent = Schemas['AgentStreamEvent']
 
 const skillsPath = '/api/code/machines/m1/sessions/s1/skills'
 const commandsPath = '/api/code/machines/m1/sessions/s1/commands'
@@ -82,24 +81,6 @@ const listing: Schemas['AgentSkills'] = {
     },
     { path: '/repo/.agents/skills/broken/SKILL.md', reason: 'missing name' },
   ],
-}
-
-function feed() {
-  const listeners = new Set<(event: StreamEvent) => void>()
-  return {
-    subscribe: (listener: (event: StreamEvent) => void) => {
-      listeners.add(listener)
-      return () => {
-        listeners.delete(listener)
-      }
-    },
-    emit: (event: StreamEvent) => {
-      for (const listener of listeners) {
-        listener(event)
-      }
-    },
-    listening: () => listeners.size,
-  }
 }
 
 function renderSkills(

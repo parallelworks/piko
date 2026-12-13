@@ -93,6 +93,20 @@
     "locked": "スキルのオン／オフは、セッションのターンが終わってから切り替えられます。",
     "switch": "スキル /{name}"
   },
+  "mcp": {
+    "title": "MCP サーバー",
+    "description": "サーバーの再接続やオン・オフの切り替えは、このセッションにのみ適用されます。",
+    "status": "{status, select, connected {接続済み} connecting {接続中} off {オフ} failed {失敗} other {}}",
+    "counts": "{tools, plural, other {ツール #個}}{prompts, plural, =0 {} other { · プロンプト #個}}",
+    "transport": "トランスポート",
+    "error": "接続できませんでした",
+    "tools": "ツール",
+    "prompts": "プロンプト",
+    "reconnect": "再接続",
+    "switch": "MCP サーバー {name}",
+    "empty": "このセッションには MCP サーバーが設定されていません。",
+    "addInTerminal": "マシン上のプロジェクトでこれを実行すると、そこで次に開始するセッションでサーバーが読み込まれます。"
+  },
   "start": {
     "heading": "piko セッションを開始",
     "subheading": "マシンとディレクトリを選択して、タスクを説明してください。",

@@ -93,6 +93,20 @@
     "locked": "会话的这一轮结束后才能开启或关闭技能。",
     "switch": "技能 /{name}"
   },
+  "mcp": {
+    "title": "MCP 服务器",
+    "description": "重新连接服务器或开启、关闭服务器只影响此会话。",
+    "status": "{status, select, connected {已连接} connecting {正在连接} off {已关闭} failed {失败} other {}}",
+    "counts": "{tools, plural, other {# 个工具}}{prompts, plural, =0 {} other { · # 个提示词}}",
+    "transport": "传输方式",
+    "error": "无法连接",
+    "tools": "工具",
+    "prompts": "提示词",
+    "reconnect": "重新连接",
+    "switch": "MCP 服务器 {name}",
+    "empty": "此会话未设置 MCP 服务器。",
+    "addInTerminal": "在该机器上的项目中运行此命令，服务器会在那里下次启动的会话中加载。"
+  },
   "start": {
     "heading": "启动 piko 会话",
     "subheading": "选择机器和目录，然后描述任务。",

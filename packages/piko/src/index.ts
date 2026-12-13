@@ -166,6 +166,7 @@ export {
   type PwCodeSkillRow,
   useSkillsPanel,
 } from './skills'
+export { type PwCodeMcpRow, useMcpPanel } from './mcp'
 export {
   allowedAccess,
   cutSpacing,

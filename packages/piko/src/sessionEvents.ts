@@ -74,6 +74,30 @@ export function changesSubagents(ev: StreamEvent): boolean {
   )
 }
 
+/** Calls `refresh` on each event of `types` the session's feed sends while `on`, except one `skip` holds back. */
+export function useRefreshOn(
+  on: boolean,
+  subscribe: (listener: (event: StreamEvent) => void) => () => void,
+  types: readonly StreamEvent['type'][],
+  refresh: () => unknown,
+  skip?: (event: StreamEvent) => boolean
+) {
+  const latest = useRef({ types, refresh, skip })
+  latest.current = { types, refresh, skip }
+  useEffect(
+    () =>
+      on
+        ? subscribe(event => {
+            const now = latest.current
+            if (now.types.includes(event.type) && !now.skip?.(event)) {
+              void now.refresh()
+            }
+          })
+        : undefined,
+    [on, subscribe]
+  )
+}
+
 /** `machines` with each one in `fed` that the listing lost counted as connected. */
 export function reachedByFeed(
   machines: Machine[],

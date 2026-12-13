@@ -19,6 +19,7 @@ import {
   reachedByFeed,
   sessionEvents,
 } from './sessionEvents'
+import { mcpApi } from './mcpApi'
 import { type PwCodeSessionOptions, sessionsApi } from './sessionsApi'
 import {
   createPwCodeSessions,
@@ -88,6 +89,7 @@ export function createPwCodeApi<P extends {}>(
     ...accountApi(routes, options),
     ...sandboxesApi(routes),
     ...skillsApi(routes),
+    ...mcpApi(routes),
     useMachines,
     useSessionEvents,
     useChatHandoff,
