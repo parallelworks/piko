@@ -91,6 +91,13 @@ func recapDue(conversation []parallelworks.ChatMessage) bool {
 	return total >= recapMinMessages && since >= recapMinMessagesSince
 }
 
+func hasRecapContent(msg parallelworks.ChatMessage) bool {
+	if msg.Role == "assistant" {
+		return strings.TrimSpace(contentText(msg.Content)) != ""
+	}
+	return isCompactSummaryMessage(msg) || isPersonsMessage(msg)
+}
+
 func isPersonsMessage(msg parallelworks.ChatMessage) bool {
 	if msg.Role != "user" {
 		return false

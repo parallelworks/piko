@@ -850,7 +850,7 @@ func formatProviderUsageValue(value float64, unit *string) string {
 
 func handleRecap(ctx context.Context, agent *Agent, _ string) (string, error) {
 	conversation := agent.snapshotMessages()
-	if !slices.ContainsFunc(conversation, isPersonsMessage) {
+	if !slices.ContainsFunc(conversation, hasRecapContent) {
 		return "Nothing to recap yet. Send a message first.", nil
 	}
 	recap, err := agent.generateRecap(ctx, conversation)

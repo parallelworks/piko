@@ -311,13 +311,26 @@ func TestRequestedRecapReachesEveryWindow(t *testing.T) {
 }
 
 func TestRecapCommandAnswersWithoutKeepingTheRecap(t *testing.T) {
+	const empty = "Nothing to recap yet. Send a message first."
 	for _, tc := range []struct {
 		name         string
 		conversation []parallelworks.ChatMessage
 		want         string
 	}{
 		{name: "a conversation", conversation: recapTestConversation(), want: testRecap},
-		{name: "nothing said yet", conversation: recapTestConversation()[:1], want: "Nothing to recap yet. Send a message first."},
+		{name: "a goal without a typed prompt", conversation: []parallelworks.ChatMessage{
+			{Role: "user", Content: goalTurnPrompt("run the tests", "")},
+			{Role: "assistant", Content: "All tests passed."},
+		}, want: testRecap},
+		{name: "the prompt was compacted away", conversation: []parallelworks.ChatMessage{
+			{Role: "user", Content: compactSummaryMarker + "\n\nThe user asked to run the tests."},
+		}, want: testRecap},
+		{name: "nothing said yet", conversation: recapTestConversation()[:1], want: empty},
+		{name: "only reminders and tool activity", conversation: []parallelworks.ChatMessage{
+			{Role: "user", Content: systemReminder("context")},
+			{Role: "assistant", ToolCalls: recapTestConversation()[2].ToolCalls},
+			{Role: "tool", Content: "tool output"},
+		}, want: empty},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ls, _ := newRecapSession(t, func(string) (int, string) { return http.StatusOK, sseText(testRecap) })
