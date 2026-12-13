@@ -14,7 +14,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
-	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/foundation/xdg"
 	"gopkg.in/yaml.v3"

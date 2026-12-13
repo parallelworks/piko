@@ -22,8 +22,8 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/builtinskills"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
-	"github.com/parallelworks/core/cmd/cli/settings"
 	"gopkg.in/yaml.v3"
 )
 

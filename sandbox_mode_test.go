@@ -13,7 +13,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 

@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/core/internal/paths"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

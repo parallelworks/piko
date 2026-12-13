@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/cmd/cli/settings"
 )
 
 func TestPwUpdateNotice(t *testing.T) {

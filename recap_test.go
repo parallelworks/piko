@@ -13,8 +13,8 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/cmd/cli/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 

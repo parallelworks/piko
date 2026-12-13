@@ -23,7 +23,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/core/internal/pikolink"
 	"github.com/parallelworks/foundation/xdg"

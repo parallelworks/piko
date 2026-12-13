@@ -15,7 +15,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 )
 
 const (

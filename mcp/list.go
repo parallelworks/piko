@@ -10,7 +10,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
 
-	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/spf13/cobra"
 )

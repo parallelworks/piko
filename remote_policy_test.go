@@ -11,7 +11,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 )
 
 // useSystemCode writes body as the machine-wide settings file, where setTestHome pointed it, owned by the user the

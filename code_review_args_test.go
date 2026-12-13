@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 

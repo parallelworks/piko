@@ -15,7 +15,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/configdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/core/internal/paths"
 )
 

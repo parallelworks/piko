@@ -6,7 +6,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 )
 
 const codeReviewSkillName = "code-review"

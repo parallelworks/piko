@@ -17,9 +17,9 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/build"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/core/cmd/cli/internal/agentsocket"
 	"github.com/parallelworks/core/cmd/cli/internal/updatecheck"
-	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/cliupgrade"
 	"github.com/parallelworks/core/internal/paths"

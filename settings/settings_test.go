@@ -79,7 +79,6 @@ func xdgHome(t *testing.T) string {
 func TestLoadingSettingsCreatesNoDirectory(t *testing.T) {
 	home := xdgHome(t)
 	LoadCode()
-	LoadWorkflowSettings()
 	if _, err := ReadPath(); err != nil {
 		t.Fatal(err)
 	}
@@ -637,7 +636,7 @@ func TestSavesRefuseCodeSettingsOfTheWrongType(t *testing.T) {
 	}
 }
 
-// Every writer of code.json or the shared pw settings file waits for the settings lock, whichever process holds it.
+// Every writer of code.json waits for the settings lock, whichever process holds it.
 func TestSettingsWritersWaitForTheSettingsLock(t *testing.T) {
 	xdgHome(t)
 	_, unlock, err := lockSettings()
@@ -648,7 +647,7 @@ func TestSettingsWritersWaitForTheSettingsLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved := make(chan string, 3)
+	saved := make(chan string, 2)
 	go func() { noSaveErr(t, SaveCodeModel("o:p/m")); saved <- "code save" }()
 	go func() {
 		if err := UpsertMCPServerAt(t.Context(), codePath, "srv", MCPServerConfig{Command: "srv"}); err != nil {
@@ -656,19 +655,13 @@ func TestSettingsWritersWaitForTheSettingsLock(t *testing.T) {
 		}
 		saved <- "MCP server add"
 	}()
-	go func() {
-		if _, err := TrustRepo("o/r", []string{"V"}, nil); err != nil {
-			t.Error(err)
-		}
-		saved <- "workflow trust"
-	}()
 	select {
 	case who := <-saved:
 		t.Fatalf("the %s finished while another holder had the settings lock", who)
 	case <-time.After(300 * time.Millisecond):
 	}
 	unlock()
-	for range 3 {
+	for range 2 {
 		select {
 		case <-saved:
 		case <-time.After(10 * time.Second):
@@ -677,9 +670,6 @@ func TestSettingsWritersWaitForTheSettingsLock(t *testing.T) {
 	}
 	if got := LoadCode(); got.Model != "o:p/m" || got.MCPServers["srv"].Command != "srv" {
 		t.Errorf("the code save and the MCP server add did not both land: %+v", got)
-	}
-	if _, ok := TrustedRepo("o/r"); !ok {
-		t.Error("the workflow trust did not land")
 	}
 }
 

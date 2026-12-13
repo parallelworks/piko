@@ -215,18 +215,3 @@ func TestUpsertMCPServerDoesNotFollowSymlinkedSharedSettings(t *testing.T) {
 		t.Errorf(".mcp.json still a symlink: %v, %v", info, err)
 	}
 }
-
-// The workflow-trust store lives in the shared pw settings file, so saving it
-// must not narrow that file's mode.
-func TestTrustRepoKeepsSharedSettingsMode(t *testing.T) {
-	home := xdgHome(t)
-	path := filepath.Join(home, ".config", "pw", settingsFileName)
-	writeJSON(t, path, map[string]any{"other": map[string]any{"keep": true}})
-	chmodExact(t, path, 0o644)
-
-	if _, err := TrustRepo("github.com/org/repo", nil, nil); err != nil {
-		t.Fatal(err)
-	}
-
-	assertPerm(t, path, 0o644)
-}

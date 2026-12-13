@@ -7,7 +7,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
 
 	"charm.land/huh/v2"
-	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/spf13/cobra"
 )
 

@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/cmd/cli/settings"
 )
 
 // launchAnnouncement picks this launch's announcement; from names the organization when the announcements are its.

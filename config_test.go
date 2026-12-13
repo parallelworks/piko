@@ -15,8 +15,8 @@ import (
 
 	"github.com/gofrs/flock"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/rs/zerolog"
 )
 
