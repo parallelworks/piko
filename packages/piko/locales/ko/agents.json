@@ -400,7 +400,8 @@
     "xhigh": "매우 높음",
     "max": "최대",
     "faster": "빠르게",
-    "smarter": "똑똑하게"
+    "smarter": "똑똑하게",
+    "sliderFailed": "슬라이더를 불러오지 못했습니다."
   },
   "permission": {
     "read-only": "읽기 전용",

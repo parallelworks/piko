@@ -400,7 +400,8 @@
     "xhigh": "muy alto",
     "max": "máximo",
     "faster": "Más rápido",
-    "smarter": "Más inteligente"
+    "smarter": "Más inteligente",
+    "sliderFailed": "No se pudo cargar el control deslizante."
   },
   "permission": {
     "read-only": "Solo lectura",

@@ -29,6 +29,7 @@ function chatStrings(
         t('transcript.backgroundLaunched', { count }),
       argsRewritten: t('transcript.argsRewritten'),
       noOutput: t('transcript.noOutput'),
+      outputViewerFailed: t('transcript.outputViewerFailed'),
       diffTruncated: t('transcript.diffTruncated'),
       moreLines: (count: number) => t('transcript.moreLines', { count }),
       allowOnce: t('transcript.allowOnce'),
@@ -204,6 +205,7 @@ function chatStrings(
       max: tAgents('effort.max'),
       faster: tAgents('effort.faster'),
       smarter: tAgents('effort.smarter'),
+      sliderFailed: tAgents('effort.sliderFailed'),
     },
   }
 }

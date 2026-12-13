@@ -400,7 +400,8 @@
     "xhigh": "超高",
     "max": "最高",
     "faster": "更快",
-    "smarter": "更智能"
+    "smarter": "更智能",
+    "sliderFailed": "无法加载滑块。"
   },
   "permission": {
     "read-only": "只读",

@@ -71,7 +71,8 @@
     "argsRewritten": "(훅이 인수를 다시 씀)",
     "interruptedReason": "중단됨",
     "reviewing": "{count, plural, =1 {작업 자동 검토 중} other {작업 #개 자동 검토 중}}",
-    "backgroundLaunched": "백그라운드 에이전트 {count, plural, other {#개}} 시작됨"
+    "backgroundLaunched": "백그라운드 에이전트 {count, plural, other {#개}} 시작됨",
+    "outputViewerFailed": "출력 뷰어를 불러오지 못했습니다."
   },
   "tools": {
     "noOutput": "(출력 없음)",

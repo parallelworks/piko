@@ -400,7 +400,8 @@
     "xhigh": "超高",
     "max": "最大",
     "faster": "高速",
-    "smarter": "高精度"
+    "smarter": "高精度",
+    "sliderFailed": "スライダーを読み込めませんでした。"
   },
   "permission": {
     "read-only": "読み取り専用",

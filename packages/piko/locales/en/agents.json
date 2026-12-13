@@ -400,7 +400,8 @@
     "xhigh": "xhigh",
     "max": "max",
     "faster": "Faster",
-    "smarter": "Smarter"
+    "smarter": "Smarter",
+    "sliderFailed": "Couldn't load the slider."
   },
   "permission": {
     "read-only": "Read only",

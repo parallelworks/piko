@@ -71,7 +71,8 @@
     "argsRewritten": "(args rewritten by hook)",
     "interruptedReason": "interrupted",
     "reviewing": "{count, plural, =1 {Auto-reviewing an action} other {Auto-reviewing # actions}}",
-    "backgroundLaunched": "{count, plural, one {# background agent} other {# background agents}} launched"
+    "backgroundLaunched": "{count, plural, one {# background agent} other {# background agents}} launched",
+    "outputViewerFailed": "Couldn't load the output viewer."
   },
   "tools": {
     "noOutput": "(no output)",

@@ -71,7 +71,8 @@
     "argsRewritten": "(argumentos reescritos por un hook)",
     "interruptedReason": "interrumpido",
     "reviewing": "{count, plural, =1 {Revisando automáticamente una acción} other {Revisando automáticamente # acciones}}",
-    "backgroundLaunched": "{count, plural, one {Se inició # agente en segundo plano} other {Se iniciaron # agentes en segundo plano}}"
+    "backgroundLaunched": "{count, plural, one {Se inició # agente en segundo plano} other {Se iniciaron # agentes en segundo plano}}",
+    "outputViewerFailed": "No se pudo cargar el visor de salida."
   },
   "tools": {
     "noOutput": "(sin salida)",
