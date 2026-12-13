@@ -15,7 +15,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
-	"github.com/parallelworks/core/cmd/cli/internal/sshconn"
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/ssh"
 )
@@ -72,17 +71,13 @@ func newAttachCmd() *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM)
 			defer stop()
 
-			resolved, err := sshconn.ResolveResourceName(ctx, sdkClient, resource)
+			sshClient, closeSSH, err := host.Current().ConnectSSH(ctx, sdkClient, resource, 30*time.Second)
 			if err != nil {
 				return err
 			}
-			conn, err := sshconn.ConnectSSH(ctx, sdkClient, resolved, 30)
-			if err != nil {
-				return err
-			}
-			defer conn.Close()
+			defer closeSSH()
 
-			dial := sshExecDialer(conn.Client, remoteProxyCommand())
+			dial := sshExecDialer(sshClient, remoteProxyCommand())
 			// One probe validates the whole chain — remote pw present, daemon up,
 			// protocol compatible — before the TUI takes the screen.
 			if _, err := newDaemonConn(dial).status(ctx); err != nil {

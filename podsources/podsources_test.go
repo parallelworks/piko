@@ -11,20 +11,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host/hosttest"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/internal/buckets"
-	"github.com/parallelworks/core/internal/auth"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func sandbox(t *testing.T) (credentials, ghConfig string) {
+func sandbox(t *testing.T) (credentials, ghConfig string, resources *hosttest.Resources) {
 	t.Helper()
 	credentials, ghConfig = t.TempDir(), filepath.Join(t.TempDir(), "gh")
 	t.Setenv(serverapi.PodCredentialsDirEnv, credentials)
 	t.Setenv(serverapi.PodGitHubConfigDirEnv, ghConfig)
 	t.Setenv(serverapi.PodBucketCatalogEnv, filepath.Join(credentials, "buckets.json"))
-	return credentials, ghConfig
+	resources = &hosttest.Resources{}
+	h := hosttest.DevelopmentBuild
+	h.Resources = resources
+	hosttest.Set(t, h)
+	return credentials, ghConfig, resources
 }
 
 var github = &serverapi.PodGitHubCredential{
@@ -37,7 +41,7 @@ var github = &serverapi.PodGitHubCredential{
 }
 
 func TestTheGitHubTokenReachesGitAndGhOnlyForItsHost(t *testing.T) {
-	dir, ghConfig := sandbox(t)
+	dir, ghConfig, _ := sandbox(t)
 	require.NoError(t, Write(t.Context(), serverapi.PodCredentials{GitHub: github}, "/opt/pw/pw"))
 
 	for _, f := range []string{filepath.Join(dir, githubFile), filepath.Join(dir, serverapi.PodGitConfigFile), filepath.Join(ghConfig, "hosts.yml")} {
@@ -67,7 +71,7 @@ func TestTheGitHubTokenReachesGitAndGhOnlyForItsHost(t *testing.T) {
 }
 
 func TestAnExpiredOrRemovedTokenIsNotOffered(t *testing.T) {
-	dir, ghConfig := sandbox(t)
+	dir, ghConfig, _ := sandbox(t)
 	stale := *github
 	stale.ExpiresAt = time.Now().Add(-time.Minute)
 	require.NoError(t, Write(t.Context(), serverapi.PodCredentials{GitHub: &stale}, "/opt/pw/pw"))
@@ -85,7 +89,7 @@ func TestASessionWithoutAGitHubTokenStillCommitsAsTheUser(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git isn't installed")
 	}
-	dir, ghConfig := sandbox(t)
+	dir, ghConfig, _ := sandbox(t)
 	identity := &serverapi.PodGitIdentity{Name: "Ana Ruiz", Email: "ana@users.noreply.activate.example.com"}
 	require.NoError(t, Write(t.Context(), serverapi.PodCredentials{Identity: identity}, "/opt/pw/pw"))
 	config, err := os.ReadFile(filepath.Join(dir, serverapi.PodGitConfigFile))
@@ -134,8 +138,8 @@ func TestCredentialsThatWouldInjectAreRefused(t *testing.T) {
 	assert.Error(t, Write(t.Context(), serverapi.PodCredentials{Identity: &serverapi.PodGitIdentity{Name: "Ana\n[core]"}}, "/opt/pw/pw"))
 }
 
-func TestBucketsReachPwBucketsFromTheCatalogAndCache(t *testing.T) {
-	sandbox(t)
+func TestBucketsReachTheHostAsTheCatalogListsThem(t *testing.T) {
+	dir, _, resources := sandbox(t)
 	expires := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second)
 	credentials, err := json.Marshal(map[string]any{
 		"type": "aws-bucket", "accessKeyId": "AKIA", "secretAccessKey": "secret", "sessionToken": "token",
@@ -146,30 +150,21 @@ func TestBucketsReachPwBucketsFromTheCatalogAndCache(t *testing.T) {
 		ID: "b1", Namespace: "octo", Name: "data", BucketName: "acme-data", Csp: "aws", Credentials: credentials,
 	}}}, "/opt/pw/pw"))
 
-	listed, err := buckets.ListBuckets(t.Context(), nil)
-	require.NoError(t, err)
-	require.Len(t, listed, 1)
-	parsed, err := buckets.ParseURI("pw://octo/data/raw", listed)
-	require.NoError(t, err)
-	assert.Equal(t, "acme-data", parsed.BucketName)
-	assert.Equal(t, "aws", parsed.CSP)
-	require.NotNil(t, listed[0].Region)
-	assert.Equal(t, "us-west-2", *listed[0].Region, "S3 signs for the bucket's region")
-	assert.Equal(t, "pw://octo/data/raw/a.txt", parsed.ObjectURI("acme-data", "raw/a.txt"))
-	byBucket, err := buckets.ParseURI("s3://acme-data/raw", listed)
-	require.NoError(t, err)
-	assert.Equal(t, "octo", byBucket.Namespace)
-	assert.Equal(t, "data", byBucket.StorageName)
-	token, err := buckets.GetPotentiallyCachedBucketToken[auth.AwsBucketCredential](t.Context(), nil, "octo", "data")
-	require.NoError(t, err, "pw buckets asked the platform, which the sandbox's key can't")
-	assert.Equal(t, "AKIA", token.AwsAccessKey)
+	catalog, given := resources.SandboxBuckets()
+	assert.Equal(t, filepath.Join(dir, "buckets.json"), catalog)
+	require.Len(t, given, 1)
+	assert.Equal(t, parallelworks.StorageListItem{
+		ID: "b1", User: "octo", Name: "data", DisplayName: "data", Csp: "aws", Category: "buckets", Type: "bucket",
+		Status: "provisioned", Tags: []string{}, BucketName: new("acme-data"), Region: new("us-west-2"),
+	}, given[0].Storage, "S3 signs for the bucket's region, which only its credential carries")
+	assert.Equal(t, parallelworks.AwsBucketToken{
+		Type: "aws-bucket", AccessKeyID: "AKIA", SecretAccessKey: "secret", SessionToken: "token", BucketName: "acme-data",
+		ExpiresAt: expires, Region: "us-west-2",
+	}, given[0].Credentials.Value)
 
 	require.NoError(t, Write(t.Context(), serverapi.PodCredentials{}, "/opt/pw/pw"))
-	listed, err = buckets.ListBuckets(t.Context(), nil)
-	require.NoError(t, err)
-	assert.Empty(t, listed)
-	_, err = buckets.GetPotentiallyCachedBucketToken[auth.AwsBucketCredential](t.Context(), nil, "octo", "data")
-	assert.ErrorContains(t, err, "no credential for octo/data", "a removed bucket's credential")
+	_, given = resources.SandboxBuckets()
+	assert.Empty(t, given, "a removed bucket")
 }
 
 func TestCloneMakesTheSessionsBranchAndLeavesARepeatAlone(t *testing.T) {

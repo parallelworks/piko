@@ -17,12 +17,13 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
-// Host is a pw built as Release and Build, never run through the piko link, whose updates are its Updater's and whose
-// sign-in is its Platform's.
+// Host is a pw built as Release and Build, never run through the piko link, whose updates are its Updater's, whose
+// sign-in is its Platform's and whose resources are its Resources'.
 type Host struct {
 	Release, Build string
 	*Updater
 	*Platform
+	*Resources
 }
 
 // DevelopmentBuild is a pw built without release flags, as a test binary is.

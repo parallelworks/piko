@@ -81,6 +81,7 @@ type Host interface {
 	Install
 	Updater
 	Platform
+	Resources
 	Selection
 	Login
 }

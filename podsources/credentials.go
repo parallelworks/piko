@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/internal/buckets"
 	"github.com/parallelworks/foundation/fsutil"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -188,7 +188,7 @@ func writeBuckets(ctx context.Context, added []serverapi.PodBucket) error {
 		}
 		return fmt.Errorf("%s isn't set: pw code pod credentials runs in a piko sandbox", serverapi.PodBucketCatalogEnv)
 	}
-	sandbox := make([]buckets.SandboxBucket, 0, len(added))
+	sandbox := make([]host.SandboxBucket, 0, len(added))
 	for _, b := range added {
 		var creds parallelworks.StorageCredentials
 		if err := json.Unmarshal(b.Credentials, &creds); err != nil {
@@ -218,9 +218,9 @@ func writeBuckets(ctx context.Context, added []serverapi.PodBucket) error {
 		if token, ok := creds.Value.(parallelworks.AwsBucketToken); ok && token.Region != "" {
 			item.Region = &token.Region
 		}
-		sandbox = append(sandbox, buckets.SandboxBucket{Storage: item, Credentials: creds})
+		sandbox = append(sandbox, host.SandboxBucket{Storage: item, Credentials: creds})
 	}
-	return buckets.SetSandboxBuckets(ctx, catalog, sandbox)
+	return host.Current().SetSandboxBuckets(ctx, catalog, sandbox)
 }
 
 // expired reports whether a token is past use, with a minute's grace for a clock that runs ahead.
