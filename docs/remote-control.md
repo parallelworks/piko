@@ -45,6 +45,13 @@ answered. Only the host's local client may change them, so the web is refused wi
 | Allow remote session start | Off | Allows the owner to create sessions remotely. Those sessions start with remote control enabled unless explicitly disabled in the create request. |
 | Remote permission ceiling | `auto` | Caps the permission mode remote clients may use. |
 
+After the ceiling, `/rc setup` asks whether to open existing sessions to the web app.
+**No** (the default) leaves them unchanged. **Yes** is a one-time action, independent of the
+new-session default. It includes listed sessions across workspaces, even archived sessions
+and those closed with `/rc off`. It doesn't unarchive them or change their order. Sessions
+held by another process or stamped with a different account are skipped. The terminal
+reports how many sessions it opened and how many it couldn't change.
+
 These settings come only from the host user's settings file and the machine's own (below),
 never workspace settings. They are changed through the host's local client, including an
 owner-authenticated SSH attachment. In this contract, “local” means a direct owner client
@@ -71,8 +78,9 @@ With `"managed": true` beside `remoteControl`, the machine's administrator decid
 alone. This is for a machine whose only rightful client is the platform, such as the pod a piko
 session runs in on Kubernetes:
 
-- The user's settings file can't change remote control, and `/settings` and
-  `PATCH /v1/remote-policy` refuse with `machine_managed`. A root-owned file that pw can't
+- The user's settings file can't change remote control. The daemon refuses both
+  `PATCH /v1/remote-policy` and `POST /v1/remote-policy/enable-existing` with
+  `machine_managed`. A root-owned file that pw can't
   read or parse, or a managed one whose `remoteControl` doesn't parse, counts as managed at
   the defaults, so a mistake in it closes the machine rather than opening it.
 - Every request to the daemon counts as remote, whether or not it carries `X-PW-User`. Anything

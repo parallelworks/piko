@@ -2190,25 +2190,26 @@ func (ls *liveSession) endFork() {
 	}
 }
 
-// rename relabels a hosted session through its agent, which caches the header
-// and rewrites it at the end of every turn; the agent stamps the new name into
-// that cached header, so a turn in flight keeps it. The fork window still
-// excludes /clear and fork, which swap or copy the session underneath. It is
-// taken without the session lock held across the save: the header save can
-// wait on a slow disk, and the idle sweep takes this lock under the registry
-// lock, so one hung write would wedge every route.
-func (ls *liveSession) rename(name string) error {
+// beginHeaderChange excludes /clear and fork, which swap or copy the session
+// underneath, but permits a turn in flight. Don't hold the session lock across
+// a disk write: the idle sweep takes it under the registry lock.
+func (ls *liveSession) beginHeaderChange() error {
 	ls.mu.Lock()
+	defer ls.mu.Unlock()
 	if ls.closed {
-		ls.mu.Unlock()
 		return errSessionClosed
 	}
 	if ls.forking {
-		ls.mu.Unlock()
 		return ErrTurnBusy
 	}
 	ls.forking = true
-	ls.mu.Unlock()
+	return nil
+}
+
+func (ls *liveSession) rename(name string) error {
+	if err := ls.beginHeaderChange(); err != nil {
+		return err
+	}
 	defer ls.endFork()
 	if err := ls.agent.RenameSavedSession(ls.currentId(), name); err != nil {
 		return err

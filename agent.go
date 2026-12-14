@@ -4330,8 +4330,10 @@ func (a *Agent) RemoteControl() bool { return a.remoteControl.Load() }
 // SetRemoteControl opens or closes the session to remote drive and records the
 // choice in the header, so it survives eviction and a daemon restart.
 func (a *Agent) SetRemoteControl(enabled bool) {
-	a.remoteControl.Store(enabled)
-	a.updateSessionHeader(func(*Session) {})
+	a.updateSessionHeader(func(header *Session) {
+		a.remoteControl.Store(enabled)
+		header.RemoteControl = enabled
+	})
 	// Only turning it on asks for a connection the platform turned away.
 	a.remoteLink.nudge(enabled)
 }
