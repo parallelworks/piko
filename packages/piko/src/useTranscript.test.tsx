@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react'
+import type { PwCodeSessionHistory } from './transcriptRead'
 import {
   type StreamEffect,
   type TranscriptState,
@@ -132,6 +133,214 @@ describe('usePwCodeTranscript', () => {
     expect(current().transcript?.messages.map(m => m.content)).toEqual([
       'again',
     ])
+  })
+
+  describe('reopening a session during a send', () => {
+    const before: PwCodeSessionDetail = {
+      status: 'idle',
+      lastSeq: 4,
+      history: [{ kind: 'user', text: 'again' }],
+    }
+    const echo = {
+      type: 'user_message',
+      turnId: 't2',
+      content: 'again',
+      seq: 5,
+    }
+
+    async function sending(withdraw?: () => Promise<PwCodeWithdrawResult>) {
+      const history: PwCodeSessionHistory = {
+        pagesAbove: () => [],
+        start: () => undefined,
+        loadPage: async () => null,
+        findEarlier: async () => false,
+        subscribe: () => () => {},
+      }
+      const held = Promise.withResolvers<PwCodeSendResult>()
+      const send = vi.fn(() => held.promise)
+      const open = (detail = before) =>
+        renderHook(() =>
+          usePwCodeTranscript({
+            detail,
+            history,
+            send,
+            ...(withdraw && { withdraw }),
+            onEffect: () => {},
+          })
+        )
+      const first = open()
+      let sent: Promise<string | null> | undefined
+      await act(async () => {
+        sent = first.result.current.sendMessage('again')
+      })
+      return { first, open, held, sent, send }
+    }
+
+    it('keeps the optimistic copy until the new feed echoes it, even if the reply gets lost', async () => {
+      const { first, open, held, sent, send } = await sending()
+      first.unmount()
+      const second = open()
+      const shown = () =>
+        second.result.current.transcript?.messages.map(m => m.content)
+      expect(shown()).toEqual(['again', 'again'])
+      act(() => second.result.current.onEvent(echo))
+      await act(async () => {
+        held.resolve({ error: 'no answer', lost: true })
+        expect(await sent).toBeNull()
+      })
+      expect(shown()).toEqual(['again', 'again'])
+      expect(second.result.current.handedBack).toBe(0)
+      expect(send).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps an accepted message until its echo when the reply arrived while away', async () => {
+      const { first, open, held, sent } = await sending()
+      first.unmount()
+      held.resolve({ turnId: echo.turnId })
+      expect(await sent).toBeNull()
+      const second = open()
+      expect(second.result.current.sending).toBe(false)
+      expect(second.result.current.transcript?.messages).toHaveLength(2)
+      act(() => second.result.current.onEvent(echo))
+      expect(second.result.current.transcript?.messages).toHaveLength(2)
+      act(() =>
+        second.result.current.onEvent({
+          type: 'error',
+          turnId: echo.turnId,
+          seq: 6,
+          interrupted: true,
+        })
+      )
+      expect(second.result.current.handedBack).toBe(1)
+    })
+
+    it('does not give back a prompt read before reopening when the reply arrives late', async () => {
+      const { first, open, held, sent } = await sending()
+      act(() => {
+        first.result.current.onEvent(echo)
+        first.result.current.onEvent({
+          type: 'prompt_read',
+          turnId: echo.turnId,
+          seq: 6,
+        })
+      })
+      first.unmount()
+      const second = open({
+        status: 'running',
+        turnId: echo.turnId,
+        lastSeq: 6,
+        history: [...(before.history ?? []), { kind: 'user', text: 'again' }],
+      })
+      await act(async () => {
+        held.resolve({ turnId: echo.turnId })
+        await sent
+      })
+      act(() =>
+        second.result.current.onEvent({
+          type: 'error',
+          turnId: echo.turnId,
+          seq: 7,
+          interrupted: true,
+        })
+      )
+      expect(second.result.current.handedBack).toBe(0)
+    })
+
+    it('does not mistake an older copy for acceptance when the machine refuses the new one', async () => {
+      const { first, open, held, sent } = await sending()
+      first.unmount()
+      const second = open({ ...before, lastSeq: 5 })
+      expect(second.result.current.transcript?.messages).toHaveLength(2)
+      await act(async () => {
+        held.resolve({ error: 'refused' })
+        expect(await sent).toBe('refused')
+      })
+      expect(second.result.current.transcript?.messages).toHaveLength(1)
+      expect(turnRunning(second.result.current.transcript)).toBe(false)
+    })
+
+    it('returns a definite refusal even if another sender used the same words', async () => {
+      const { first, held, sent } = await sending()
+      act(() => first.result.current.onEvent(echo))
+      await act(async () => {
+        held.resolve({ error: 'invalid image' })
+        expect(await sent).toBe('invalid image')
+      })
+      expect(first.result.current.transcript?.messages).toHaveLength(2)
+    })
+
+    it('does not repeat a prompt read from history just before the echo was numbered', async () => {
+      const { first, open, held, sent } = await sending()
+      first.unmount()
+      held.resolve({ turnId: echo.turnId })
+      await sent
+      const second = open({
+        ...before,
+        status: 'running',
+        turnId: echo.turnId,
+        history: [...(before.history ?? []), { kind: 'user', text: 'again' }],
+      })
+      act(() => second.result.current.onEvent(echo))
+      expect(second.result.current.transcript?.messages).toHaveLength(2)
+    })
+
+    it.each([false, true])(
+      'does not keep an interrupted queue after a newer idle read (late reply: %s)',
+      async late => {
+        const { first, open, held, sent } = await sending()
+        first.unmount()
+        const reopen = () => open({ ...before, lastSeq: 7 })
+        const returned = late ? reopen() : undefined
+        await act(async () => {
+          held.resolve({ turnId: echo.turnId, queued: true })
+          await sent
+        })
+        const second = returned ?? reopen()
+        expect(second.result.current.transcript?.queued).toEqual([])
+        expect(second.result.current.transcript?.messages).toHaveLength(1)
+      }
+    )
+
+    it('removes a withdrawal completed after reopening from the visible queue', async () => {
+      const withdrawal = Promise.withResolvers<PwCodeWithdrawResult>()
+      const { first, open, held, sent } = await sending(
+        () => withdrawal.promise
+      )
+      await act(async () => {
+        held.resolve({ turnId: echo.turnId, queued: true })
+        await sent
+      })
+      const id = first.result.current.transcript?.queued[0]?.id ?? ''
+      const removed = first.result.current.removeQueued(id)
+      first.unmount()
+      const second = open({
+        ...before,
+        queued: [{ turnId: echo.turnId, text: 'again' }],
+      })
+      expect(second.result.current.transcript?.queued).toMatchObject([{ id }])
+      await act(async () => {
+        withdrawal.resolve({})
+        expect(await removed).toBeNull()
+      })
+      expect(second.result.current.transcript?.queued).toEqual([])
+    })
+
+    it('shows no extra copy when the new read already holds the message', async () => {
+      const { first, open, held, sent } = await sending()
+      first.unmount()
+      const second = open({
+        status: 'running',
+        turnId: echo.turnId,
+        lastSeq: echo.seq,
+        history: [...(before.history ?? []), { kind: 'user', text: 'again' }],
+      })
+      expect(second.result.current.transcript?.queued).toEqual([])
+      expect(second.result.current.transcript?.messages).toHaveLength(2)
+      await act(async () => {
+        held.resolve({ error: 'no answer', lost: true })
+        expect(await sent).toBeNull()
+      })
+    })
   })
 
   it('reports the last applied seq as the resume cursor', () => {
@@ -2009,6 +2218,27 @@ describe('usePwCodeTranscript opened while messages wait on the machine', () => 
     })
     expect(waiting(hook)).toEqual({ queued: ['third'], steered: [] })
     expect(turnRunning(hook.result.current.transcript)).toBe(false)
+  })
+
+  it('keeps a queued turn between leaving the queue and echoing its prompt', async () => {
+    const { hook } = opened()
+    await act(async () => {
+      await hook.result.current.sendMessage('third', { steer: false })
+    })
+    hook.rerender({
+      detail: { ...running, queued: [{ text: 'third', turnId: 'tn-3' }] },
+    })
+    hook.rerender({
+      detail: { ...running, turnId: 'tn-3', queued: [], lastSeq: 5 },
+    })
+    feed(hook, {
+      seq: 6,
+      type: 'user_message',
+      turnId: 'tn-3',
+      content: 'third',
+    })
+    expect(waiting(hook).queued).toEqual([])
+    expect(users(hook)).toEqual(['first', 'third'])
   })
 
   it('lets go of what a later read no longer lists', () => {

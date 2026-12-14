@@ -1386,6 +1386,9 @@ export function sessionsApi(
     useHeldSessions,
     useWaitingSessionCount,
     useSessionDetail,
+    // A lost send can need confirmation after the view and its SWR fetcher are gone.
+    readSessionDetail: (machine: string, id: string) =>
+      readDetail(machine, id, detailName(detailInit(machine, id)), undefined),
     preloadSessionDetail,
     seedSessionDetail,
     sessionHistory,

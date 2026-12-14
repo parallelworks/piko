@@ -187,6 +187,7 @@ export function usePwCodeComposer({
     showError,
     reached,
     deliver,
+    delivering,
     noteShellRun,
     showCommand,
     subscribe,
@@ -214,8 +215,6 @@ export function usePwCodeComposer({
       }),
     [subscribe]
   )
-  // A stop the machine gets before the message it would stop finds nothing running, and the message's turn runs anyway.
-  const delivering = useRef<Promise<unknown> | null>(null)
   const postNow = useCallback(
     () => api.sendDirectionNow(machine, sessionId),
     [api, machine, sessionId]
@@ -409,14 +408,12 @@ export function usePwCodeComposer({
       } = await takeMessageImages(text, takeImages)
       // A command that resolved to a prompt (/plan's turn) runs as a turn of
       // its own, as it does when typed into a busy terminal.
-      const delivery = deliver(message, {
+      const refusal = await deliver(message, {
         ...resolvedDelivery(text, typed),
         pastes,
         images: refs,
         previews,
       })
-      delivering.current = delivery
-      const refusal = await delivery
       if (refusal === 'withdrawn') {
         settle(true)
         return 'withdrawn'
@@ -510,7 +507,7 @@ export function usePwCodeComposer({
     if (refusal) {
       showError(refusal)
     }
-  }, [showError, session, stopSession])
+  }, [delivering, showError, session, stopSession])
 
   const takenBack = useTakeBackImages(images?.restore)
   const backWithImages = takenBack.back
