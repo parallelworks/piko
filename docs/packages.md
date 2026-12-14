@@ -43,10 +43,11 @@ and keep tests for host interaction and persistence at the call site.
    and times. [Lint](../.golangci.yaml) limits this package to the standard library. The root
    still owns the clock, locks, `SessionCron` JSON, missed-run policy and the check that an
    early one-shot won't fire in the past. See the [scheduler test commands](skills.md#testing-your-skills).
-2. **Next candidate: review arguments.** Separate token parsing and default resolution in
-   [`code_review_args.go`](../code_review_args.go) from skill selection and locked settings
-   updates. Test precedence and preservation of the user's remaining text.
-3. **Separate candidate: notebook documents.** Isolate `.ipynb` encoding and cell operations
+2. **Review arguments:** [`internal/reviewargs`](../internal/reviewargs) resolves `/code-review`
+   arguments, returning the expanded text, typed changes and reviewer effort override.
+   [`code_review_args.go`](../code_review_args.go) selects the built-in skill and reads defaults.
+   Only user invocations save changes, applying them to the latest settings under lock.
+3. **Next candidate: notebook documents.** Isolate `.ipynb` encoding and cell operations
    in [`tools_notebook.go`](../tools_notebook.go). Test unknown-field round trips and cell IDs;
    keep approvals, workspace I/O and kernel execution in the tools.
 
