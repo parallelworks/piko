@@ -13,9 +13,11 @@ reader's language, with its own components.
 
 ## Install
 
+<!-- x-release-please-start-version -->
 ```bash
-pnpm add @parallelworks/piko@0.9.0-rc.0 @parallelworks/ui @parallelworks/problem react openapi-fetch swr use-intl
+pnpm add @parallelworks/piko@0.9.0 @parallelworks/ui @parallelworks/problem react openapi-fetch swr use-intl
 ```
+<!-- x-release-please-end -->
 
 If you're migrating from `@parallelworks/code` (through 0.8.0), change your
 imports, including locale paths, to `@parallelworks/piko`. Upgrade

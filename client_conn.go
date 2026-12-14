@@ -776,6 +776,15 @@ func (c *daemonConn) remotePolicy(ctx context.Context) (*serverapi.RemotePolicy,
 	return &out, nil
 }
 
+func (c *daemonConn) enableExistingRemoteControl(ctx context.Context) (serverapi.EnableExistingResult, error) {
+	var out serverapi.EnableExistingResult
+	err := c.call(ctx, http.MethodPost, "/v1/remote-policy/enable-existing", nil, &out)
+	if daemonRouteMissing(err) {
+		return out, errors.New("restart the daemon to enable remote control for existing sessions")
+	}
+	return out, err
+}
+
 func (c *daemonConn) patchRemotePolicy(ctx context.Context, patch serverapi.RemotePolicyPatch) (*serverapi.RemotePolicy, error) {
 	var out serverapi.RemotePolicy
 	if err := c.call(ctx, http.MethodPatch, "/v1/remote-policy", patch, &out); err != nil {

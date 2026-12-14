@@ -173,6 +173,7 @@ export interface PwCodeSessionState {
    *  cannot store pastes. */
   pasteInlineMaxBytes?: number
   goal?: PwCodeGoalStatus
+  remoteControl?: boolean
   /** The directories open to the file tools besides the working directory. */
   addDirs?: PwCodeAddedDirectory[] | null
   /** The directories approvals opened for the session. */

@@ -71,6 +71,8 @@ type Status struct {
 	// it may drive.
 	RemoteStart             bool   `json:"remoteStart"`
 	RemoteMaxPermissionMode string `json:"remoteMaxPermissionMode"`
+	// RemoteRewindCode reports that remote file restores enforce the session's current edit permissions and workspace.
+	RemoteRewindCode bool `json:"remoteRewindCode,omitempty"`
 	// PermissionModes are the modes this daemon accepts; a daemon that predates
 	// the list accepts LegacyPermissionModes.
 	PermissionModes []string `json:"permissionModes,omitempty"`
@@ -296,8 +298,7 @@ type CreateSessionRequest struct {
 	// (the --allowedTools flag). Refused for remote origins: it pre-approves
 	// commands, the same class of standing grant as an approval's allowDir.
 	AllowedTools []string `json:"allowedTools,omitempty"`
-	// AddDirs pre-approves extra directories (--add-dir). Remote-refused for
-	// the same reason as AllowedTools.
+	// AddDirs pre-approves extra directories for this session only (--add-dir), including for remote callers.
 	AddDirs []string `json:"addDirs,omitempty"`
 	// Notebook pairs the session with a notebook and the kernel it runs on
 	// (--notebook, --kernel), enabling the notebook tools.
@@ -548,6 +549,8 @@ type ReviewDenial struct {
 	Id        string `json:"id"`
 	Action    string `json:"action"`
 	Rationale string `json:"rationale"`
+	// OutsideSandbox is always sent, so a client can tell false from a daemon that predates it.
+	OutsideSandbox bool `json:"outsideSandbox"`
 }
 
 // PermissionRules are the session's allow, ask and deny rules, and the settings files /permissions add saves a rule to.
@@ -595,6 +598,8 @@ type PermissionRule struct {
 	BlockedBy string `json:"blockedBy,omitempty"`
 	// ShadowedBy is the ask rule on the whole tool an allow rule names, which asks before every call it would allow.
 	ShadowedBy string `json:"shadowedBy,omitempty"`
+	// Unenforceable says why an ask or deny rule can match no call, so it protects nothing.
+	Unenforceable string `json:"unenforceable,omitempty"`
 }
 
 type PermissionScope struct {
@@ -1229,6 +1234,12 @@ type RemotePolicyPatch struct {
 	NewSessions       *bool   `json:"newSessions,omitempty"`
 	Start             *bool   `json:"start,omitempty"`
 	MaxPermissionMode *string `json:"maxPermissionMode,omitempty" enum:",read-only,accept-edits,auto,bypass-permissions,plan"`
+}
+
+// EnableExistingResult counts newly opened sessions and those that could not be changed.
+type EnableExistingResult struct {
+	Enabled int `json:"enabled"`
+	Skipped int `json:"skipped"`
 }
 
 // RemoteTunnel states. Off carries the reason in Detail.

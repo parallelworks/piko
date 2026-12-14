@@ -235,6 +235,18 @@ func TestMentionDirectsWorkingChild(t *testing.T) {
 	}
 }
 
+func TestMentionWaitsBehindTheChildsQueuedMessage(t *testing.T) {
+	m, root := mentionModel(t, &stubAgent{mode: "accept-edits"}, "")
+	root.directDelivered = true
+	child := m.sessionByID["task-1"]
+	child.queued = []string{"first"}
+	m = submitFS(t, m, "@task-1 second")
+
+	if got := m.sessionByID["task-1"].queued; len(root.directed) != 0 || len(got) != 2 || got[0] != "first" || got[1] != "second" {
+		t.Fatalf("directed %q, queued %q; want both messages queued in order", root.directed, got)
+	}
+}
+
 func TestMentionQueuesWhenChildBusyLocally(t *testing.T) {
 	childAgent := &stubAgent{mode: "accept-edits", convHistory: []HistoryItem{{Kind: "user", Text: "task prompt"}}}
 	m, root := mentionModel(t, childAgent, "")

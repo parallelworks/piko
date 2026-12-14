@@ -25,9 +25,11 @@ func (s *appServer) archive(id string, origin archiveOrigin) error {
 	if err := requireNotLiveElsewhere(id); err != nil {
 		return err
 	}
+	pending, _ := s.peekUnload(id)
 	if err := archiveSessionView(id, origin); err != nil {
 		return err
 	}
+	s.forgetTaskHandoff(id, pending.taskHandoff)
 	// A window open on the session redials its closed feed, which then opens with the archive.
 	s.closePending(id)
 	// An archived session is shut down, not just hidden, so nothing keeps running where nobody sees it.

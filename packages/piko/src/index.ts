@@ -87,6 +87,7 @@ export {
   sessionLinkNotice,
   shortlistMark,
   startCommands,
+  startFolderCommand,
   startShortlist,
   useSessionLink,
   useStartScreen,
@@ -162,12 +163,19 @@ export {
   usePanelHost,
 } from './panels'
 export {
+  type PwCodeDenialRow,
+  type PwCodePermissionsPanel,
+  type PwCodeRuleRow,
+  usePermissionsPanel,
+} from './permissions'
+export {
   type PwCodeSkillGroup,
   type PwCodeSkillProblem,
   type PwCodeSkillRow,
   useSkillsPanel,
 } from './skills'
 export { type PwCodeMcpRow, useMcpPanel } from './mcp'
+export { useRewind, useRewindKey } from './rewind'
 export {
   allowedAccess,
   cutSpacing,
@@ -193,6 +201,7 @@ export {
   isPathText,
   isUnlistedDirectory,
   joinDirectory,
+  folderProblem,
   listedText,
   matchingFolders,
   type PathCompletion,

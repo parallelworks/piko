@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useFormatter } from 'use-intl'
 import { useCompactAgo } from './ago'
 import type { Schemas } from './apiClient'
-import { paletteOptions } from './command'
+import { folderCommands, paletteOptions } from './command'
+import { folderCommand, folderProblem, supportsAddDir } from './directories'
 import { goalMark, type PwCodeGoalMark } from './goal'
 import { loadFailure } from './loadError'
 import { canStartHere, isReconnecting, machineUnreachable } from './machine'
@@ -380,6 +381,60 @@ function useReadAgainWhenBack(
   }, [reach, refused, refetch])
 }
 
+function sessionFolders(
+  enabled: boolean,
+  conversation: PwCodeConversation,
+  composer: PwCodeComposer,
+  machine: Machine | undefined,
+  t: Translate
+) {
+  const { detail, liveState, addDirs, warn } = conversation
+  const canControl = !!(
+    enabled &&
+    machine &&
+    detail &&
+    !composer.sessionLock &&
+    !composer.composer.locked &&
+    !conversation.endOnly &&
+    (liveState?.remoteControl ?? detail.remoteControl)
+  )
+  const hasCommand = (palette: PwCodeComposer['palette']) =>
+    !!palette?.commands?.some(c => c.name === 'add-dir')
+  const canAddDirectory =
+    canControl &&
+    (composer.palette ? hasCommand(composer.palette) : supportsAddDir(machine))
+  // Reading the palette attaches a saved session. Probe only on explicit submission.
+  const available = async () =>
+    canAddDirectory ||
+    (!composer.palette &&
+      hasCommand(await composer.loadPalette().catch(() => null)))
+  const send: PwCodeComposer['send'] = async (typed, pastes, options) => {
+    const folder = enabled && folderCommand(typed)
+    if (!folder) {
+      return composer.send(typed, pastes, options)
+    }
+    if (!canControl || !detail || !(await available())) {
+      warn(t('start.addFolderUnavailable'))
+      return false
+    }
+    if (!folder.args) {
+      return composer.send('/add-dir')
+    }
+    const present = [detail.workspace, ...(addDirs ?? []).map(d => d.path)]
+    const problem = folderProblem(folder.path, present, t)
+    if (problem) {
+      warn(problem)
+      return false
+    }
+    return composer.runAddDir(folder.args)
+  }
+  return {
+    canAddDirectory,
+    send,
+    addDirectory: (path: string) => composer.runAddDir(`"${path}"`),
+  }
+}
+
 /** An open session's screen around its transcript and composer: the banner,
  *  the activity line, the goal, what the transcript shows when it never
  *  loaded, the command menu and the settings row. The host reads the session
@@ -394,7 +449,9 @@ export function usePwCodeSessionScreen({
   settings,
   images,
   describeError,
+  directoryPicker = false,
 }: {
+  directoryPicker?: boolean
   conversation: PwCodeConversation
   composer: PwCodeComposer
   /** The session, as `api.useSessionDetail` reads it. */
@@ -427,6 +484,18 @@ export function usePwCodeSessionScreen({
   const claude = claudeOnMachine(info)
   const format = useFormatter()
   const known = detail ?? read.preview ?? conversation.session
+  const commands = paletteOptions(
+    composer.palette,
+    claude.available ? t('claude.choose') : undefined,
+    t('detail.archiveCommand')
+  )
+  const folders = sessionFolders(
+    directoryPicker,
+    conversation,
+    composer,
+    info,
+    t
+  )
 
   const retry = useCallback(() => void refetch(), [refetch])
   const deleteAt = info?.sandbox?.deleteAt
@@ -531,10 +600,11 @@ export function usePwCodeSessionScreen({
      *  `useClaudeAccountPanel`'s `waitingAtLimit`. */
     waitingAtLimit: activity?.kind === 'usageLimit',
     goal: goalLabel(conversation.goal, t),
-    commands: paletteOptions(
-      composer.palette,
-      claude.available ? t('claude.choose') : undefined,
-      t('detail.archiveCommand')
+    ...folders,
+    commands: folderCommands(
+      commands,
+      t('start.addFolderCommand'),
+      directoryPicker ? folders.canAddDirectory : undefined
     ),
     showAuthor: conversation.all.some(m => m.author),
     /** A message may go without text while images go with it. */
@@ -545,6 +615,8 @@ export function usePwCodeSessionScreen({
       loading: !liveState && !known,
       mode: liveState?.permissionMode ?? known?.permissionMode,
       ceiling: info?.remoteMaxPermissionMode,
+      /** The machine has been read, so an unset `ceiling` means it sets none. */
+      ceilingKnown: !!info,
       accepted: info?.permissionModes ?? undefined,
       // A change would attach the session, restoring an archived one; as in the terminal, only sending does.
       disabled:

@@ -182,7 +182,6 @@ export function usePwCodeComposer({
     detail,
     transcript,
     goal,
-    sending,
     refetch,
     warn,
     showError,
@@ -308,7 +307,10 @@ export function usePwCodeComposer({
 
   const takeImages = images?.take
   const sendTyped = useCallback(
-    async (typed: string, pastes?: MessagePaste[]): Promise<boolean> => {
+    async (
+      typed: string,
+      pastes?: MessagePaste[]
+    ): Promise<boolean | 'withdrawn'> => {
       // The machine refuses a `!` command mid-turn; this says so without the
       // round trip, and the machine catches a turn the reader has not seen yet.
       const command = shellCommand(typed)
@@ -415,6 +417,10 @@ export function usePwCodeComposer({
       })
       delivering.current = delivery
       const refusal = await delivery
+      if (refusal === 'withdrawn') {
+        settle(true)
+        return 'withdrawn'
+      }
       settle(!refusal)
       if (refusal) {
         warn(refusal.text, refusal.unreachable)
@@ -472,6 +478,9 @@ export function usePwCodeComposer({
         }
       }
       const sent = await sendTyped(typed, pastes)
+      if (sent === 'withdrawn') {
+        return true
+      }
       if (sent && options?.now && running) {
         void sendItNow()
       }
@@ -550,6 +559,28 @@ export function usePwCodeComposer({
       setRetrying(false)
     }
   }, [api, machine, sessionId, showError])
+  // A failed palette load must never turn a directory grant into a chat message.
+  const runAddDir = async (args: string) => {
+    try {
+      const outcome = await api.runSlashAction(
+        machine,
+        sessionId,
+        { kind: 'command', name: 'add-dir', args },
+        path => path
+      )
+      if (outcome.kind === 'refused') {
+        showError(outcome.error)
+        return false
+      }
+      if (outcome.kind === 'output' && outcome.text) {
+        commandOutputs.add(`/add-dir ${args}`, outcome.text)
+      }
+      return true
+    } catch (error) {
+      showError(error)
+      return false
+    }
+  }
   const background = api.useBackgroundCommands({
     machine,
     sessionId,
@@ -572,9 +603,16 @@ export function usePwCodeComposer({
     t,
   })
 
+  const idle =
+    status === 'idle' && !unreachable && !archived && !feed.disconnected
+  // The end of a conversation still arriving is drawn, but nothing is live yet.
+  const disabled =
+    restoring || !!images?.taking || state.locked || conversation.endOnly
+
   return {
     /** Sends what was typed; false hands it back to the composer. */
     send,
+    runAddDir,
     turn: {
       running: (running || checkingGoal) && !unreachable,
       stop,
@@ -583,13 +621,7 @@ export function usePwCodeComposer({
     composer: {
       ...state,
       ...(sandboxLock ? { placeholder: sandboxLock } : {}),
-      // The end of a conversation still arriving is drawn, but nothing is live yet.
-      disabled:
-        sending ||
-        restoring ||
-        !!images?.taking ||
-        state.locked ||
-        conversation.endOnly,
+      disabled,
     },
     /** For what goes to the session ahead of a message, such as a large
      *  paste: restores it while archived, as sending does. */
@@ -644,7 +676,16 @@ export function usePwCodeComposer({
     checkingGoal,
     usageLimit: { retry: retryUsageLimit, busy: retrying },
     /** The session rests between turns and can be reached. */
-    idle: status === 'idle' && !unreachable && !archived && !feed.disconnected,
+    idle,
+    canRewind:
+      idle &&
+      feed.connected &&
+      !disabled &&
+      !conversation.sending &&
+      !running &&
+      !checkingGoal &&
+      !queued.length &&
+      !runningCommands.length,
     /** Ends the transcript while the machine cannot be reached. */
     endNote: unreachable
       ? t('detail.transcriptEnds', { machine: machineName })

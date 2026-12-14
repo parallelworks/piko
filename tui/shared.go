@@ -283,6 +283,8 @@ type SettingsService interface {
 	RemoteControlStatus() RemoteControlStatus
 	// SetRemoteControlNewSessions sets whether new sessions on this machine start with remote control on.
 	SetRemoteControlNewSessions(enabled bool)
+	// EnableExistingRemoteControl opens saved sessions once, without changing the default.
+	EnableExistingRemoteControl() (serverapi.EnableExistingResult, error)
 	// SetRemoteStart sets whether the web app may start sessions here.
 	SetRemoteStart(enabled bool)
 	// CycleRemoteCeiling advances the widest mode the web app may drive and returns its name.

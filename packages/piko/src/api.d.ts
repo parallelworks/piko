@@ -712,6 +712,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/code/machines/{machine}/sessions/{id}/checkpoints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a piko session's rewind checkpoints
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Lists the checkpoints available for /rewind, newest first. A summarized turn can only restore code. Opens the session first when the machine isn't running it.
+         */
+        get: operations["list-agent-session-checkpoints"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/code/machines/{machine}/sessions/{id}/claude-code/accounts": {
         parameters: {
             query?: never;
@@ -769,7 +791,7 @@ export interface paths {
          * Run a built-in slash command in a piko session
          * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
          *
-         *     Runs a built-in command such as /status, /model, or /cost and answers with its output. /clear, /compact, /goal, and /plan have routes of their own; skills and custom commands are sent as messages.
+         *     Runs a built-in command such as /status, /model, or /cost and answers with its output. /clear, /compact, /goal, /plan, and /rewind have routes of their own; skills and custom commands are sent as messages.
          */
         post: operations["run-agent-session-command"];
         delete?: never;
@@ -1378,6 +1400,28 @@ export interface paths {
          *     Approves one retry of the denied action, as /approve does: the approval joins the conversation, and the reviewer still reviews the retry. Answers 404 once the denial is gone. The machine refuses it while the session runs in a mode its owner doesn't allow from a remote origin, or when the session belongs to another account than the one the machine is signed in as.
          */
         post: operations["approve-agent-session-review-denial"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/code/machines/{machine}/sessions/{id}/rewind": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rewind a piko session to a checkpoint
+         * @description > This is a user-centric route, so the response will always be in the context of the currently authenticated user.
+         *
+         *     Restores the conversation, the files the session changed, or both to just before the selected turn. Refused while a turn runs. Restoring files requires permission to edit them remotely.
+         */
+        post: operations["rewind-agent-session"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2290,6 +2334,8 @@ export interface components {
             scopes?: string[] | null;
             /** @description The ask rule on the whole tool this allow rule names, which asks before every call it would allow. Absent from a machine whose pw predates ask rules. */
             shadowedBy?: string;
+            /** @description Why this ask or deny rule can match no call, so it protects nothing. Absent from a machine whose pw predates it. */
+            unenforceable?: string;
         };
         AgentPermissionRules: {
             /** @description Directories approvals opened for the session. */
@@ -2331,8 +2377,24 @@ export interface components {
             /** @description What the agent tried to do. */
             action: string;
             id: string;
+            /** @description A command that asked to run outside the OS sandbox, which approving it lets its retry do. Absent from a machine whose pw predates it. */
+            outsideSandbox?: boolean;
             /** @description Why the reviewer denied it. */
             rationale: string;
+        };
+        AgentRewindBody: {
+            /** @description Id from the session's list of checkpoints. */
+            checkpointId: string;
+            /** @enum {string} */
+            mode: "code_and_conversation" | "conversation" | "code";
+        };
+        AgentRewindResult: {
+            /** Format: int64 */
+            filesRestored: number;
+            /** @enum {string} */
+            mode: "code_and_conversation" | "conversation" | "code";
+            /** @description The selected turn's prompt, ready to edit and resend. */
+            prompt: string;
         };
         AgentSandbox: {
             /** @description Name of the Kubernetes cluster. */
@@ -3019,6 +3081,8 @@ export interface components {
             updatedAt: string | null;
         };
         CreateSessionBody: {
+            /** @description Extra directories the file tools may read, search, and edit for this session only. Relative paths resolve against the workspace. */
+            addDirs?: string[] | null;
             /** @description Allocation to bill the session to. Required for org provider models. */
             allocation?: string;
             /** @description An existing Claude Code account on the machine; used for subscription models. */
@@ -3368,6 +3432,14 @@ export interface components {
             detail?: string;
             /** @enum {string} */
             state: "connected" | "connecting" | "off";
+        };
+        RewindCheckpoint: {
+            /** Format: date-time */
+            createdAt: string;
+            hasChanges: boolean;
+            id: string;
+            prompt: string;
+            summarized?: boolean;
         };
         SandboxSourceBody: {
             /** @description The branch a repository is cloned from; its default when empty. */
@@ -5046,6 +5118,40 @@ export interface operations {
             };
         };
     };
+    "list-agent-session-checkpoints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RewindCheckpoint"][];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     "get-agent-session-claude-accounts": {
         parameters: {
             query?: {
@@ -6182,6 +6288,44 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    "rewind-agent-session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Machine id from the machines list. */
+                machine: string;
+                /** @description Session id as the daemon reports it. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentRewindBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRewindResult"];
+                };
             };
             /** @description Error */
             default: {

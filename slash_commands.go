@@ -268,6 +268,12 @@ func SlashCommands() map[string]SlashCommand {
 			Usage:       "/auth",
 			Handler:     handleAuth,
 		},
+		"web": {
+			Name:        "web",
+			Description: "Get a link to continue this session in the web app",
+			Usage:       "/web",
+			Handler:     handleWeb,
+		},
 		"remote-control": {
 			Name:        "remote-control",
 			Description: "Let this session be viewed and driven from the web app; setup sets up the machine for it",
@@ -563,6 +569,10 @@ func onOff(b bool) string {
 		return "on"
 	}
 	return "off"
+}
+
+func handleWeb(_ context.Context, _ *Agent, _ string) (string, error) {
+	return "Run /web in the piko terminal to get a link to this session.", nil
 }
 
 func handleRemote(_ context.Context, agent *Agent, args string) (string, error) {
@@ -1096,6 +1106,9 @@ func permissionRules(agent *Agent) serverapi.PermissionRules {
 				} else {
 					rule.ShadowedBy = over.Raw
 				}
+			}
+			if kind != permissions.KindAllow {
+				rule.Unenforceable = permissions.Unenforceable(r.raw)
 			}
 			out.Rules = append(out.Rules, rule)
 		}

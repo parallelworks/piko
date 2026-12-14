@@ -372,9 +372,12 @@ func (s *stubAgent) RemoteControlStatus() RemoteControlStatus {
 	return RemoteControlStatus{Enabled: s.remoteControl, URL: s.remoteURL, Ceiling: "accept-edits", Managed: s.remoteManaged, Tunnel: s.remoteTunnel}
 }
 func (s *stubAgent) SetRemoteControlNewSessions(bool) {}
-func (s *stubAgent) SetRemoteStart(bool)              {}
-func (s *stubAgent) CycleRemoteCeiling() string       { return "accept-edits" }
-func (s *stubAgent) SetRemoteCeiling(string)          {}
+func (s *stubAgent) EnableExistingRemoteControl() (serverapi.EnableExistingResult, error) {
+	return serverapi.EnableExistingResult{}, nil
+}
+func (s *stubAgent) SetRemoteStart(bool)        {}
+func (s *stubAgent) CycleRemoteCeiling() string { return "accept-edits" }
+func (s *stubAgent) SetRemoteCeiling(string)    {}
 func (s *stubAgent) CyclePermissionMode(context.Context) string {
 	m, _ := permissions.ParseMode(s.mode)
 	s.mode = m.Cycle(false).String()
@@ -714,6 +717,7 @@ type stubSettings struct {
 	retentionDays  int
 	autoCompactWin int64
 	remote         RemoteControlStatus
+	enableExisting func() (serverapi.EnableExistingResult, error)
 	ceilingCycles  int
 }
 
@@ -750,7 +754,10 @@ func (s *stubSettings) AutoCompactWindow() int64                 { return s.auto
 func (s *stubSettings) SetAutoCompactWindow(n int64)             { s.autoCompactWin = n }
 func (s *stubSettings) RemoteControlStatus() RemoteControlStatus { return s.remote }
 func (s *stubSettings) SetRemoteControlNewSessions(v bool)       { s.remote.NewSessions = v }
-func (s *stubSettings) SetRemoteStart(v bool)                    { s.remote.RemoteStart = v }
+func (s *stubSettings) EnableExistingRemoteControl() (serverapi.EnableExistingResult, error) {
+	return s.enableExisting()
+}
+func (s *stubSettings) SetRemoteStart(v bool) { s.remote.RemoteStart = v }
 func (s *stubSettings) CycleRemoteCeiling() string {
 	s.ceilingCycles++
 	return s.remote.Ceiling

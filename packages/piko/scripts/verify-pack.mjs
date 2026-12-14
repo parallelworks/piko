@@ -13,6 +13,7 @@
 // `publishConfig`, and substituting those fields is a pnpm feature.
 import { execFileSync } from 'node:child_process'
 import {
+  copyFileSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -320,6 +321,9 @@ try {
   )
   console.log('  consumer typechecks under module: nodenext')
 
+  if (process.env.PIKO_TARBALL) {
+    copyFileSync(tarballPath, process.env.PIKO_TARBALL)
+  }
   console.log('\n✓ the published tarball is consumable')
 } catch (err) {
   failed = true

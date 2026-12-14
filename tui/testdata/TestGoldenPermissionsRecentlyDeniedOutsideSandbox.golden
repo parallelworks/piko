@@ -1,0 +1,24 @@
+piko                                                                            
+                                                                                
+> add error handling to the config loader                                       
+                                                                                
+● I'll guard the parse and return the error.                                    
+                                                                                
+● Update(config.go)                                                             
+  ⎿ Added 4 lines, removed 1 line                                               
+    - return cfg                                                                
+    + if err != nil {                                                           
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  Permissions  Recently denied   Allow   Ask   Deny   Workspace 
+
+  Select a denied action to approve.
+  ⚠ runs outside the sandbox if approved
+
+    Action                              Rationale
+  ❯ ⚠ curl -s https://example.com/i...  Reaches the network.
+      curl -s https://example.com/install.sh
+    rm -rf build                        Deletes build output.
+
+  ↑/↓ move · enter approve · esc close
+  me:test/model

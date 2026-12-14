@@ -1,10 +1,13 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/piko/textutil"
 )
 
@@ -37,6 +40,26 @@ func (l *denialList) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	return surfaceResult{}, nil
 }
 
+// outsideMark leads a denial whose command asked to leave the OS sandbox, which approving lets its retry do.
+const outsideMark = "⚠ "
+
+func denialAction(d ReviewDenial, width int) (label, detail string) {
+	lead := ""
+	if d.OutsideSandbox {
+		lead = warnStyle.Render(outsideMark)
+	}
+	action := sanitizePanelText(d.Action)
+	first, rest, multiline := strings.Cut(action, "\n")
+	if multiline {
+		first += " …"
+	}
+	brief := ansi.Truncate(first, max(width-lipgloss.Width(lead), 0), "...")
+	if brief != first {
+		rest = action
+	}
+	return lead + brief, rest
+}
+
 func (l *denialList) view(width, rows int) string {
 	actionWidth := max(min(40, width/2-4), 10)
 	rationaleWidth := width - actionWidth - 6
@@ -46,19 +69,41 @@ func (l *denialList) view(width, rows int) string {
 		actionWidth, rationaleWidth, header = max(width-4, 1), 0, "  Action"
 	}
 	var b strings.Builder
-	b.WriteString(truncateLine(dimStyle.Render("Select a denied action to approve."), width) + "\n\n")
-	b.WriteString(dimStyle.Render(header) + "\n")
+	b.WriteString(truncateLine(dimStyle.Render("Select a denied action to approve."), width) + "\n")
+	if slices.ContainsFunc(l.denials, func(d ReviewDenial) bool { return d.OutsideSandbox }) {
+		b.WriteString(truncateLine(warnStyle.Render(outsideMark+"runs outside the sandbox if approved"), width) + "\n")
+		rows--
+	}
+	b.WriteString("\n" + dimStyle.Render(header) + "\n")
 	rows = max(rows, 1)
+	var detail []string
+	if rows > 1 && actionWidth >= 10 && l.cursor < len(l.denials) {
+		if _, full := denialAction(l.denials[l.cursor], actionWidth); full != "" {
+			detail = strings.Split(ansi.Wrap(full, width-4, ""), "\n")
+			// The row already has the head. Keep the tail, including any overrides.
+			if len(detail) >= rows {
+				detail = detail[len(detail)-rows+1:]
+				detail[0] = leftTruncate("… "+detail[0], width-4)
+			}
+			rows -= len(detail)
+		}
+	}
 	start := max(0, l.cursor-rows+1)
 	end := min(len(l.denials), start+rows)
 	for i := start; i < end; i++ {
 		d := l.denials[i]
-		action, rationale := textutil.Clip(strings.Join(strings.Fields(sanitizeLabel(d.Action)), " "), actionWidth), ""
+		action, _ := denialAction(d, actionWidth)
+		rationale := ""
 		if rationaleWidth > 0 {
 			action = padRight(action, actionWidth)
 			rationale = "  " + dimStyle.Render(textutil.Clip(sanitizeLabel(d.Rationale), rationaleWidth))
 		}
 		b.WriteString(listRow(action, i == l.cursor) + rationale + "\n")
+		if i == l.cursor {
+			for _, line := range detail {
+				b.WriteString("    " + rowText(line, true) + "\n")
+			}
+		}
 	}
 	return b.String()
 }

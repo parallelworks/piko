@@ -58,6 +58,18 @@ type bashArgs struct {
 	DangerouslyDisableSandbox *bool             `json:"dangerouslyDisableSandbox,omitempty"`
 }
 
+// overrideSummary names only the variables, never their potentially sensitive values.
+func (args bashArgs) overrideSummary(workdir string) string {
+	var parts []string
+	if args.Workdir != "" {
+		parts = append(parts, "(workdir: "+workdir+")")
+	}
+	if len(args.Env) > 0 {
+		parts = append(parts, "(env: "+strings.Join(slices.Sorted(maps.Keys(args.Env)), ", ")+")")
+	}
+	return strings.Join(parts, " ")
+}
+
 type boundedCommandOutput struct {
 	buf       bytes.Buffer
 	truncated bool
@@ -361,11 +373,10 @@ func (t *BashTool) authorize(ctx context.Context, tool string, rawArgs json.RawM
 		needConfirm, reason, askRule = true, strings.TrimPrefix(reason+"; "+askReason, "; "), true
 	}
 	// Last, so every prompt, an ask rule's too, says where the command runs and what it overrides, which the prompt's command alone doesn't.
-	if needConfirm && args.Workdir != "" {
-		reason += fmt.Sprintf(" (workdir: %s)", workdir)
-	}
-	if needConfirm && len(args.Env) > 0 {
-		reason += " (env: " + strings.Join(slices.Sorted(maps.Keys(args.Env)), ", ") + ")"
+	if needConfirm {
+		if overrides := args.overrideSummary(workdir); overrides != "" {
+			reason += " " + overrides
+		}
 	}
 
 	asked := needConfirm

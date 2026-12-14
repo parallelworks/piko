@@ -37,7 +37,7 @@ import {
   type StreamEffect,
   type TranscriptState,
 } from './transcript'
-import type { PwCodeImage, PwCodeImageRef, PwCodeSessionState } from './types'
+import type { PwCodeImageRef, PwCodeSessionState } from './types'
 import { typedPrompts } from './useComposer'
 import { useEarlierHistory } from './useEarlierHistory'
 import {
@@ -350,8 +350,6 @@ export function usePwCodeConversation({
     () => setNotice(current => (current?.unreachable ? null : current)),
     []
   )
-  // The transcript hands back only the text of a send's refusal.
-  const sendUnreachable = useRef(false)
 
   const runEffect = useCallback(
     (effect: StreamEffect) => {
@@ -401,7 +399,6 @@ export function usePwCodeConversation({
       pastes?: MessagePaste[],
       images?: PwCodeImageRef[]
     ) => {
-      // A lost connection throws, and a send left unanswered holds the composer shut.
       try {
         const { data, error } = await api.sendMessage(machine, sessionId, {
           text,
@@ -409,8 +406,10 @@ export function usePwCodeConversation({
           ...(images ? { images } : {}),
         })
         if (error) {
-          sendUnreachable.current = isUnreachableError(error)
-          return { error: describeError(error) }
+          return {
+            error: describeError(error),
+            unreachable: isUnreachableError(error),
+          }
         }
         return { turnId: data?.turnId, queued: data?.queued }
       } catch (error) {
@@ -475,13 +474,14 @@ export function usePwCodeConversation({
     streamingStore,
     sending,
     onEvent: applyEvent,
-    sendMessage: sendToTranscript,
+    deliver,
     resolveApproval,
     noteShellRun,
     showCommand,
     canRemoveQueued,
     removeQueued: removeFromTranscript,
     takeBackPending,
+    restorePrompt,
     handedBack,
     handedBackShown,
     dropShownHandedBack,
@@ -503,28 +503,6 @@ export function usePwCodeConversation({
     imageUrl,
     replyApart,
   })
-
-  /** Resolves to the refusal and whether it was the machine not answering, or null once the session took the message. */
-  const deliver = useCallback(
-    async (
-      text: string,
-      options: {
-        steer?: boolean
-        /** What was typed, when the text is what a command resolved it to. */
-        typed?: string | undefined
-        pastes?: MessagePaste[] | undefined
-        images?: PwCodeImageRef[] | undefined
-        previews?: PwCodeImage[] | undefined
-      }
-    ): Promise<{ text: string; unreachable: boolean } | null> => {
-      sendUnreachable.current = false
-      const refusal = await sendToTranscript(text, options)
-      return refusal === null
-        ? null
-        : { text: refusal, unreachable: sendUnreachable.current }
-    },
-    [sendToTranscript]
-  )
 
   const removeQueued = useCallback(
     async (id: string) => {
@@ -729,6 +707,7 @@ export function usePwCodeConversation({
     removeQueued,
     /** Takes back every message the machine still holds, with the first refusal. */
     takeBackPending,
+    restorePrompt,
     /** Messages a turn failed or stopped on before the model read them, which go back to the composer. */
     handedBack,
     /** A message waiting to come back is one a failed turn left drawn where it was sent. */

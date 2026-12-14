@@ -97,6 +97,43 @@ describe('usePwCodeTranscript', () => {
     expect(turnRunning(hook.result.current.transcript)).toBe(true)
   })
 
+  it('takes back a follow-up locally without mistaking the earlier echo for it', async () => {
+    const held = Promise.withResolvers<PwCodeSendResult>()
+    const send = vi.fn(() => held.promise)
+    const { hook } = setup(send)
+    const current = () => hook.result.current
+    let sent: Promise<(string | null)[]>
+    await act(async () => {
+      sent = Promise.all([
+        current().sendMessage('again'),
+        current().sendMessage('again', { typed: '/plan again' }),
+      ])
+    })
+    act(() =>
+      current().onEvent({
+        seq: 1,
+        type: 'user_message',
+        content: 'again',
+        turnId: 't1',
+      })
+    )
+    const id = current().transcript?.queued[0]?.id ?? ''
+    expect(current().canRemoveQueued(id)).toBe(true)
+    await act(async () => {
+      const { taken } = await current().takeBackPending()
+      expect(taken).toMatchObject([{ text: '/plan again' }])
+    })
+    expect(current().transcript?.queued).toEqual([])
+    await act(async () => {
+      held.resolve({ turnId: 't1' })
+      await sent
+    })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(current().transcript?.messages.map(m => m.content)).toEqual([
+      'again',
+    ])
+  })
+
   it('reports the last applied seq as the resume cursor', () => {
     const { hook } = setup(async () => ({}))
     expect(hook.result.current.cursor()).toBe(0)
@@ -498,6 +535,30 @@ describe('usePwCodeTranscript while a turn runs', () => {
     })
     expect(steer).not.toHaveBeenCalled()
     expect(send).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps a follow-up behind a command even when both were sent before the reply', async () => {
+    const steer = vi.fn(async () => ({ delivered: true }))
+    const { hook, send } = running(steer)
+    const held = Promise.withResolvers<PwCodeSendResult>()
+    send.mockReturnValueOnce(held.promise)
+    let sent: Promise<(string | null)[]>
+    await act(async () => {
+      sent = Promise.all([
+        hook.result.current.sendMessage('/compact'),
+        hook.result.current.sendMessage('also the docs'),
+      ])
+    })
+    expect(send).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      held.resolve({ turnId: 't1', queued: true })
+      await sent
+    })
+    expect(steer).not.toHaveBeenCalled()
+    expect(send.mock.calls.map(([text]) => text)).toEqual([
+      '/compact',
+      'also the docs',
+    ])
   })
 
   it('steers the images a message names along with its text', async () => {
@@ -1041,17 +1102,17 @@ describe('usePwCodeTranscript taking back everything pending', () => {
     expect(result).toEqual({
       taken: [
         { text: 'also the docs', pastes, images, previews },
-        { text: 'and the tests' },
         { text: '/compact' },
+        { text: 'and the tests' },
       ],
       refusal: null,
     })
     // Newest first and one at a time, so what the model reads meanwhile is older than what comes back.
     expect(log).toEqual([
+      'start tn-2',
+      'end tn-2',
       'start tn-1',
       'end tn-1',
-      'start note-2',
-      'end note-2',
       'start note-1',
       'end note-1',
     ])
@@ -1842,6 +1903,33 @@ describe('usePwCodeTranscript opened while messages wait on the machine', () => 
     hook.result.current.transcript?.messages
       .filter(m => m.role === 'user')
       .map(m => m.content)
+
+  it('queues follow-ups until the last waiting message starts its turn', async () => {
+    const steer = vi.fn(async () => ({ delivered: true }))
+    const send = vi.fn(async () => ({ turnId: 'tn-3', queued: true }))
+    const hook = renderHook(() =>
+      usePwCodeTranscript({ detail: running, send, steer, onEffect: () => {} })
+    )
+    await act(async () => {
+      await hook.result.current.sendMessage('third')
+    })
+    expect(steer).not.toHaveBeenCalled()
+    expect(send).toHaveBeenCalledWith('third', undefined, undefined)
+    expect(waiting(hook).queued).toEqual([text, 'third'])
+
+    feed(
+      hook,
+      { seq: 5, type: 'done', turnId: 'tn-1' },
+      { seq: 6, type: 'user_message', content: text, turnId: 'tn-2' },
+      { seq: 7, type: 'done', turnId: 'tn-2' },
+      { seq: 8, type: 'user_message', content: 'third', turnId: 'tn-3' }
+    )
+    await act(async () => {
+      await hook.result.current.sendMessage('also the tests')
+    })
+    expect(steer).toHaveBeenCalledWith('also the tests', undefined, undefined)
+    expect(send).toHaveBeenCalledTimes(1)
+  })
 
   it('shows what the machine holds, as it was sent', () => {
     const { hook } = opened()

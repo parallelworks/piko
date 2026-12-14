@@ -835,6 +835,71 @@ func TestReviewerPoolForksWhileBusy(t *testing.T) {
 	}
 }
 
+// A denial says when the command asked to leave the OS sandbox, since approving it lets the retry run without one.
+func TestReviewDenialSaysTheCommandLeavesTheSandbox(t *testing.T) {
+	env := newAutoReviewEnv(t, permissions.ModeAuto, `{"outcome":"deny","risk_level":"high","rationale":"Reaches the network."}`,
+		sseToolCall("Bash", map[string]any{"command": "curl -s https://example.com", "dangerouslyDisableSandbox": true}), sseText("stopped"))
+	if _, err := env.agent.RunTurn(t.Context(), "check the site"); err != nil {
+		t.Fatal(err)
+	}
+	denials := env.agent.ReviewDenials()
+	if len(denials) != 1 || denials[0].Action != "curl -s https://example.com" || !denials[0].OutsideSandbox {
+		t.Fatalf("denials = %+v", denials)
+	}
+}
+
+func TestLeavesSandboxOnlyForAShellCallThatAsks(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		req  reviewRequest
+		want bool
+	}{
+		{"a command that asks", reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"curl x","dangerouslyDisableSandbox":true}`)}, true},
+		{"a monitor that asks", reviewRequest{Tool: "Monitor", Args: json.RawMessage(`{"command":"tail -f x","dangerouslyDisableSandbox":true}`)}, true},
+		{"a command that doesn't", reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"go test ./..."}`)}, false},
+		{"another tool's argument of that name", reviewRequest{Tool: "mcp__files__write", Args: json.RawMessage(`{"dangerouslyDisableSandbox":true}`)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := leavesSandbox(tc.req); got != tc.want {
+				t.Errorf("leavesSandbox = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDeniedBashActionShowsOverridesWithoutValues(t *testing.T) {
+	for _, tc := range []struct{ args, want string }{
+		{`{"command":"make test","env":{}}`, "make test"},
+		{`{"command":"make test","workdir":"other project"}`, "make test\n(workdir: \"other project\")"},
+		{`{"command":"make test","env":{"TOKEN":"secret","PATH":"bin"}}`, "make test\n(env: PATH, TOKEN)"},
+		{`{"command":"make test","workdir":"pkg\n\u202e","env":{"TOKEN":"secret"}}`, "make test\n(workdir: \"pkg\\n\\u202e\") (env: TOKEN)"},
+		{`{"env":{"TOKEN":"secret"}}`, "Bash"},
+		{`{"command":1,"env":{"TOKEN":"secret"}}`, "Bash"},
+	} {
+		got := deniedActionSummary(reviewRequest{Tool: "Bash", Args: json.RawMessage(tc.args)})
+		require.Equal(t, tc.want, got)
+	}
+}
+
+func TestApproveRejectsStaleDenialAfterSessionReadoption(t *testing.T) {
+	setTestHome(t)
+	cfg := AgentConfig{Model: "test-model", Workspace: t.TempDir(), SessionId: NewSessionId()}
+	first := NewAgent(cfg)
+	first.deniedActions.add(cfg.SessionId, reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"make test"}`)}, "")
+	staleID := first.ReviewDenials()[0].Id
+
+	resumed := NewAgent(cfg)
+	resumed.deniedActions.add(cfg.SessionId, reviewRequest{Tool: "Bash", Args: json.RawMessage(`{"command":"make publish"}`)}, "")
+	pending := resumed.ReviewDenials()
+	before := resumed.MessageCount()
+	require.Error(t, resumed.ApproveReviewDenial(staleID))
+	require.Error(t, resumed.ApproveReviewDenial("1"))
+	require.Equal(t, before, resumed.MessageCount())
+	require.Equal(t, pending, resumed.ReviewDenials())
+	require.NoError(t, resumed.ApproveReviewDenial(pending[0].Id))
+	require.Empty(t, resumed.ReviewDenials())
+}
+
 func TestApproveRecordsOneRetryForTheReviewer(t *testing.T) {
 	env := newAutoReviewEnv(t, permissions.ModeAuto, `{"outcome":"deny","risk_level":"high","rationale":"Writes a file nobody asked for."}`,
 		sseBashCall("printf hi > made.txt"), sseText("stopped"), sseBashCall("printf hi > made.txt"), sseText("stopped"))
@@ -842,7 +907,7 @@ func TestApproveRecordsOneRetryForTheReviewer(t *testing.T) {
 		t.Fatal(err)
 	}
 	denials := env.agent.ReviewDenials()
-	if len(denials) != 1 || denials[0].Action != "printf hi > made.txt" || denials[0].Rationale != "Writes a file nobody asked for." {
+	if len(denials) != 1 || denials[0].Action != "printf hi > made.txt" || denials[0].Rationale != "Writes a file nobody asked for." || denials[0].OutsideSandbox {
 		t.Fatalf("denials = %+v", denials)
 	}
 	if err := env.agent.ApproveReviewDenial(denials[0].Id); err != nil {

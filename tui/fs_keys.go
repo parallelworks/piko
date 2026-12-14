@@ -377,12 +377,12 @@ func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
 				return m.runInlineCommand(cmdName, cmdArgs)
 			}
 		}
-		// Plain text steers the turn in flight at its next boundary; other slash and `!` commands queue behind it.
-		// Everything queues behind a `!`, a command's round trip, a compaction or a stopped turn, which no model reads.
-		if m.cur().phase() != phaseShell && m.cur().command == nil && m.cur().compaction == nil && !m.cur().stopping() && !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "!") {
+		// Steering would put this message ahead of anything waiting for its own turn.
+		s := m.cur()
+		if len(s.queued) == 0 && s.phase() != phaseShell && s.command == nil && s.compaction == nil && !s.stopping() && !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "!") {
 			return m.steerCurrent(text)
 		}
-		m.cur().queued = append(m.cur().queued, text)
+		s.queued = append(s.queued, text)
 		return m, nil
 	}
 	if m.cur().phase() != phaseIdle {

@@ -1,0 +1,99 @@
+name: Release Please
+on:
+  push:
+    branches: [canary]
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+permissions: {}
+
+jobs:
+  release:
+    if: github.ref_protected && github.repository == 'parallelworks/piko'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      created: ${{ steps.release.outputs.release_created }}
+      tag: ${{ steps.release.outputs.tag_name }}
+      sha: ${{ steps.release.outputs.sha }}
+    steps:
+      # PRs opened by GITHUB_TOKEN would not trigger canary's required checks.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: token
+        with:
+          client-id: Iv23liIFcMGZGQbm7GzF
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+      - uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
+        id: release
+        with:
+          token: ${{ steps.token.outputs.token }}
+          target-branch: canary
+
+  build:
+    needs: release
+    if: needs.release.outputs.created == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.release.outputs.tag }}
+          persist-credentials: false
+      - name: Check the Go tag points to the release commit
+        env:
+          RELEASE_SHA: ${{ needs.release.outputs.sha }}
+        run: test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.29.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.13.1
+      - run: pnpm i --frozen-lockfile
+      - run: pnpm -F @parallelworks/piko verify:pack
+        env:
+          PIKO_TARBALL: ${{ runner.temp }}/piko.tgz
+      - run: pnpm -F @parallelworks/piko lint:package
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: piko-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/piko.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [release, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: npm
+    permissions:
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.13.1
+      - name: Download the verified tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.build.outputs.artifact }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > piko.zip
+          unzip piko.zip piko.tgz
+      - name: Publish @parallelworks/piko with npm trusted publishing
+        env:
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          tar -xOf piko.tgz package/package.json | jq -e --arg tag "$RELEASE_TAG" \
+            '.name == "@parallelworks/piko" and "v\(.version)" == $tag'
+          tag=latest
+          if [[ "$RELEASE_TAG" == *-* ]]; then tag=next; fi
+          npm publish ./piko.tgz --access public --provenance --tag "$tag"
