@@ -14,7 +14,7 @@ on:
       - 'go.sum'
       - '.github/workflows/windows.yml'
   push:
-    branches: [main]
+    branches: [canary]
   workflow_dispatch:
 concurrency:
   group: windows-${{ github.event.pull_request.number || github.ref }}

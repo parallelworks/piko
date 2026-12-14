@@ -9,7 +9,7 @@ on:
       - 'docs/claude*.md'
       - '.github/workflows/claude-protocol.yml'
   push:
-    branches: [main]
+    branches: [canary]
     paths:
       - '**.go'
       - 'go.mod'

@@ -8,7 +8,7 @@ on:
       - 'go.sum'
       - '.github/workflows/govulncheck.yml'
   push:
-    branches: [main]
+    branches: [canary]
   schedule:
     - cron: '17 6 * * 1'
   workflow_dispatch:

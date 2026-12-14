@@ -12,7 +12,7 @@ on:
       - 'biome.json'
       - '.github/workflows/npm.yml'
   push:
-    branches: [main]
+    branches: [canary]
   merge_group:
     types: [checks_requested]
 concurrency:
