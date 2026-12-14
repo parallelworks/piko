@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	sshwslib "github.com/parallelworks/core/internal/sshws"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tunnel"
 )
 
 // machineIdPath carries the machine for the same reason the socket does: a
@@ -60,7 +60,7 @@ func readMachineId(path string) (string, error) {
 	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:
-		if id := strings.TrimSpace(string(data)); sshwslib.AgentdMachineIDPattern.MatchString(id) {
+		if id := strings.TrimSpace(string(data)); tunnel.AgentdMachineIDPattern.MatchString(id) {
 			return id, nil
 		}
 	case !errors.Is(err, fs.ErrNotExist):

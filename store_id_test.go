@@ -7,7 +7,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	sshwslib "github.com/parallelworks/core/internal/sshws"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tunnel"
 )
 
 func TestStoreIdIsSharedByDaemonsStartingAtOnce(t *testing.T) {
@@ -24,7 +24,7 @@ func TestStoreIdIsSharedByDaemonsStartingAtOnce(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if !sshwslib.AgentdMachineIDPattern.MatchString(ids[0]) {
+	if !tunnel.AgentdMachineIDPattern.MatchString(ids[0]) {
 		t.Fatalf("store id %q does not match the wire pattern", ids[0])
 	}
 	for _, id := range ids {

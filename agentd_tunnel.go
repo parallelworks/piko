@@ -14,8 +14,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/internal/client"
-	sshwslib "github.com/parallelworks/core/internal/sshws"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tunnel"
 )
 
 // agentdEvaluateInterval paces the check of whether anything here is still
@@ -65,7 +64,7 @@ type agentdTunnel struct {
 type agentdLink struct {
 	host  string
 	key   string
-	token sshwslib.TokenSource
+	token tunnel.TokenSource
 }
 
 type agentdRun struct {
@@ -208,7 +207,7 @@ func (t *agentdTunnel) run(ctx context.Context) {
 			// machine id, and redialing would displace it in turn. Anything else,
 			// a refused credential included, is retried on the next evaluation.
 			switch {
-			case end.reason == sshwslib.TunnelExitReasonReplaced || end.reason == sshwslib.TunnelDisplaceReasonOwnerChanged:
+			case end.reason == tunnel.TunnelExitReasonReplaced || end.reason == tunnel.TunnelDisplaceReasonOwnerChanged:
 				halted = end.run.key
 				t.setStatus(serverapi.RemoteTunnelOff, "another connection took over this machine")
 			case end.reason != "":
@@ -250,29 +249,30 @@ func (t *agentdTunnel) start(ctx context.Context, link agentdLink, machineId str
 }
 
 func (t *agentdTunnel) serve(ctx context.Context, run *agentdRun, link agentdLink, machineId string) (string, error) {
+	dial, insecureTLS := host.Current().PlatformDialer()
 	quicEnabled := false
 	if sdk := t.server.sdkClient(); sdk != nil {
 		settings, err := sdk.GetPlatformSettings(ctx)
 		advertised := err == nil && settings.QuicTunnelEnabled
-		quicEnabled = sshwslib.ResolveShouldTryQUIC(env.TunnelQUIC(), advertised) && strings.TrimSpace(env.PlatformProxyHost()) == ""
+		quicEnabled = tunnel.ResolveShouldTryQUIC(env.TunnelQUIC(), advertised) && strings.TrimSpace(env.PlatformProxyHost()) == ""
 	}
-	cfg := sshwslib.AgentdServeConfig{
+	cfg := tunnel.AgentdServeConfig{
 		MachineID:      machineId,
 		Hostname:       currentHostname(),
 		ClientVersion:  t.server.version,
-		NetDialContext: client.PlatformProxyNetDial(),
+		NetDialContext: dial,
 		HandleStream:   t.streams.push,
-		OnState: func(ev sshwslib.AgentdEvent) {
+		OnState: func(ev tunnel.AgentdEvent) {
 			// A run already stopped finishes its handshake on its own goroutine;
 			// its events would paint over the status of what replaced it.
 			if ctx.Err() != nil {
 				return
 			}
 			switch ev.State {
-			case sshwslib.AgentdConnected:
+			case tunnel.AgentdConnected:
 				run.connected.Store(true)
 				t.setStatus(serverapi.RemoteTunnelConnected, "")
-			case sshwslib.AgentdReconnecting:
+			case tunnel.AgentdReconnecting:
 				t.setStatus(serverapi.RemoteTunnelConnecting, "reconnecting")
 			default:
 				t.setStatus(serverapi.RemoteTunnelConnecting, "")
@@ -281,7 +281,7 @@ func (t *agentdTunnel) serve(ctx context.Context, run *agentdRun, link agentdLin
 		// An updated daemon taking over dials this machine's tunnel itself.
 		Goodbye: func() bool { return t.server.handoff.Load() == nil },
 	}
-	return sshwslib.ServeAgentd(ctx, link.host, link.token, cfg, client.InsecureTLS, quicEnabled)
+	return tunnel.ServeAgentd(ctx, link.host, link.token, cfg, insecureTLS, quicEnabled)
 }
 
 // wanted reports whether anything here is open to remote drive: the owner lets
@@ -332,7 +332,7 @@ var resolveAgentdLink = func() (agentdLink, error) {
 	if token == "" {
 		return agentdLink{}, errors.New("no platform credential")
 	}
-	return agentdLink{host: platform, key: platform + "\x00" + token, token: sshwslib.StaticToken(token)}, nil
+	return agentdLink{host: platform, key: platform + "\x00" + token, token: tunnel.StaticToken(token)}, nil
 }
 
 func (s *appServer) remoteTunnelSnapshot() *serverapi.RemoteTunnel {

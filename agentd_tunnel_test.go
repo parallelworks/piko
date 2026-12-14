@@ -20,8 +20,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/internal/client"
-	sshwslib "github.com/parallelworks/core/internal/sshws"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tunnel"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -31,7 +30,7 @@ func TestLoadMachineIdIsStableAndRepairsAGarbledFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !sshwslib.AgentdMachineIDPattern.MatchString(first) {
+	if !tunnel.AgentdMachineIDPattern.MatchString(first) {
 		t.Fatalf("machine id %q does not match the wire pattern", first)
 	}
 	again, err := loadMachineId()
@@ -57,7 +56,7 @@ func TestLoadMachineIdIsStableAndRepairsAGarbledFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if repaired == first || !sshwslib.AgentdMachineIDPattern.MatchString(repaired) {
+	if repaired == first || !tunnel.AgentdMachineIDPattern.MatchString(repaired) {
 		t.Fatalf("a garbled file should be replaced by a fresh valid id, got %q", repaired)
 	}
 }
@@ -141,7 +140,7 @@ func TestAgentdTunnelServesTheDaemonAPIAsRemote(t *testing.T) {
 	sessions := make(chan *yamux.Session, 1)
 	upgrader := websocket.Upgrader{}
 	platform := newTLSPlatform(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != sshwslib.AgentdTunnelPath || r.Header.Get("Authorization") != "Bearer test-token" {
+		if r.URL.Path != tunnel.AgentdTunnelPath || r.Header.Get("Authorization") != "Bearer test-token" {
 			http.Error(w, "no", http.StatusUnauthorized)
 			return
 		}
@@ -149,11 +148,11 @@ func TestAgentdTunnelServesTheDaemonAPIAsRemote(t *testing.T) {
 		if err != nil {
 			return
 		}
-		ack, _ := json.Marshal(sshwslib.TunnelAckMessage{Success: true})
-		if err := conn.WriteMessage(websocket.BinaryMessage, append([]byte{sshwslib.MessageTypeTunnelAck}, ack...)); err != nil {
+		ack, _ := json.Marshal(tunnel.TunnelAckMessage{Success: true})
+		if err := conn.WriteMessage(websocket.BinaryMessage, append([]byte{tunnel.MessageTypeTunnelAck}, ack...)); err != nil {
 			return
 		}
-		sess, err := yamux.Client(sshwslib.NewWsNetConn(conn), sshwslib.TunnelYamuxConfig())
+		sess, err := yamux.Client(tunnel.NewWsNetConn(conn), tunnel.TunnelYamuxConfig())
 		if err != nil {
 			return
 		}
@@ -169,9 +168,12 @@ func TestAgentdTunnelServesTheDaemonAPIAsRemote(t *testing.T) {
 		return staticLink(strings.TrimPrefix(platform.URL, "https://"), "test-token"), nil
 	}
 	t.Cleanup(func() { resolveAgentdLink = prevLink })
-	prevInsecure := client.InsecureTLS
-	client.InsecureTLS = true
-	t.Cleanup(func() { client.InsecureTLS = prevInsecure })
+	// A platform reached only through a proxy needs the tunnel to dial as the host does.
+	var dialedThroughHost atomic.Bool
+	hosttest.UsePlatform(t, &hosttest.Platform{InsecureTLS: true, Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialedThroughHost.Store(true)
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}})
 
 	tunnelServer := &http.Server{Handler: forceRemote(s.handler()), ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = tunnelServer.Serve(s.tunnel.streams) }()
@@ -184,6 +186,9 @@ func TestAgentdTunnelServesTheDaemonAPIAsRemote(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatalf("the daemon never dialed the platform; tunnel %+v", s.tunnel.snapshot())
 	}
+	if !dialedThroughHost.Load() {
+		t.Fatal("the tunnel dialed the platform around the host's dialer")
+	}
 	testwait.For(t, "the tunnel to report connected", func() bool {
 		return s.tunnel.snapshot().State == serverapi.RemoteTunnelConnected
 	})
@@ -195,12 +200,12 @@ func TestAgentdTunnelServesTheDaemonAPIAsRemote(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { stream.Close() })
-		if _, err := io.WriteString(stream, sshwslib.ConnectPWCodeHeader+"alice\n"+raw); err != nil {
+		if _, err := io.WriteString(stream, tunnel.ConnectPWCodeHeader+"alice\n"+raw); err != nil {
 			t.Fatal(err)
 		}
 		reader := bufio.NewReader(stream)
 		status, err := reader.ReadString('\n')
-		if err != nil || status != sshwslib.StreamStatusOK+"\n" {
+		if err != nil || status != tunnel.StreamStatusOK+"\n" {
 			t.Fatalf("status line %q (%v)", status, err)
 		}
 		resp, err := http.ReadResponse(reader, nil)
@@ -246,22 +251,22 @@ func TestAgentdTunnelSaysGoodbyeUnlessHandingOver(t *testing.T) {
 			s, _ := newTestServer(t)
 			noSaveErr(t, settings.SaveCodeRemoteStart(true))
 
-			type tunnel struct {
+			type dialedTunnel struct {
 				sess    *yamux.Session
 				control net.Conn
 			}
-			tunnels := make(chan tunnel, 1)
+			tunnels := make(chan dialedTunnel, 1)
 			upgrader := websocket.Upgrader{}
 			platform := newTLSPlatform(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				conn, err := upgrader.Upgrade(w, r, nil)
 				if err != nil {
 					return
 				}
-				ack, _ := json.Marshal(sshwslib.TunnelAckMessage{Success: true, Capabilities: []string{sshwslib.TunnelCapabilityGoodbye}})
-				if err := conn.WriteMessage(websocket.BinaryMessage, append([]byte{sshwslib.MessageTypeTunnelAck}, ack...)); err != nil {
+				ack, _ := json.Marshal(tunnel.TunnelAckMessage{Success: true, Capabilities: []string{tunnel.TunnelCapabilityGoodbye}})
+				if err := conn.WriteMessage(websocket.BinaryMessage, append([]byte{tunnel.MessageTypeTunnelAck}, ack...)); err != nil {
 					return
 				}
-				sess, err := yamux.Client(sshwslib.NewWsNetConn(conn), sshwslib.TunnelYamuxConfig())
+				sess, err := yamux.Client(tunnel.NewWsNetConn(conn), tunnel.TunnelYamuxConfig())
 				if err != nil {
 					return
 				}
@@ -269,7 +274,7 @@ func TestAgentdTunnelSaysGoodbyeUnlessHandingOver(t *testing.T) {
 				if err != nil {
 					return
 				}
-				tunnels <- tunnel{sess, control}
+				tunnels <- dialedTunnel{sess, control}
 				t.Cleanup(func() { sess.Close() })
 			}))
 			prevLink := resolveAgentdLink
@@ -277,12 +282,10 @@ func TestAgentdTunnelSaysGoodbyeUnlessHandingOver(t *testing.T) {
 				return staticLink(strings.TrimPrefix(platform.URL, "https://"), "test-token"), nil
 			}
 			t.Cleanup(func() { resolveAgentdLink = prevLink })
-			prevInsecure := client.InsecureTLS
-			client.InsecureTLS = true
-			t.Cleanup(func() { client.InsecureTLS = prevInsecure })
+			hosttest.UsePlatform(t, &hosttest.Platform{InsecureTLS: true})
 
 			runTunnel(t, s)
-			var dialed tunnel
+			var dialed dialedTunnel
 			select {
 			case dialed = <-tunnels:
 			case <-time.After(10 * time.Second):
@@ -308,7 +311,7 @@ func TestAgentdTunnelSaysGoodbyeUnlessHandingOver(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || sshwslib.ControlMessageType(said) != sshwslib.MessageTypeTunnelGoodbye {
+			if err != nil || tunnel.ControlMessageType(said) != tunnel.MessageTypeTunnelGoodbye {
 				t.Fatalf("turning remote drive off said %s (%v), want a goodbye", said, err)
 			}
 			dialed.sess.Close()
@@ -338,9 +341,7 @@ func TestAgentdTunnelRetriesARefusal(t *testing.T) {
 		return staticLink(strings.TrimPrefix(platform.URL, "https://"), *token.Load()), nil
 	}
 	t.Cleanup(func() { resolveAgentdLink = prevLink })
-	prevInsecure := client.InsecureTLS
-	client.InsecureTLS = true
-	t.Cleanup(func() { client.InsecureTLS = prevInsecure })
+	hosttest.UsePlatform(t, &hosttest.Platform{InsecureTLS: true})
 
 	runTunnel(t, s)
 	testwait.For(t, "the refusal to surface", func() bool {
@@ -367,7 +368,7 @@ func TestAgentdTunnelRetriesARefusal(t *testing.T) {
 }
 
 func staticLink(host, token string) agentdLink {
-	return agentdLink{host: host, key: host + "\x00" + token, token: sshwslib.StaticToken(token)}
+	return agentdLink{host: host, key: host + "\x00" + token, token: tunnel.StaticToken(token)}
 }
 
 // newTLSPlatform starts handler as a platform over TLS until the test ends.
@@ -383,9 +384,6 @@ func useRenewedSignIn(t *testing.T, platform *httptest.Server, signIn *hosttest.
 	t.Helper()
 	t.Setenv("PW_API_KEY", "")
 	t.Setenv("PW_CONTEXT", "")
-	prevInsecure := client.InsecureTLS
-	client.InsecureTLS = true
-	t.Cleanup(func() { client.InsecureTLS = prevInsecure })
 	path, err := parallelworks.DefaultCredentialConfigPath()
 	if err != nil {
 		t.Fatal(err)
@@ -397,7 +395,7 @@ func useRenewedSignIn(t *testing.T, platform *httptest.Server, signIn *hosttest.
 	if err := credentials.SaveTo(path); err != nil {
 		t.Fatal(err)
 	}
-	hosttest.UsePlatform(t, &hosttest.Platform{Renewed: signIn})
+	hosttest.UsePlatform(t, &hosttest.Platform{Renewed: signIn, InsecureTLS: true})
 }
 
 // A `pw auth login` access token lasts an hour, so a tunnel that redials after
@@ -410,7 +408,7 @@ func TestAgentdTunnelRedialsWithARenewedSignIn(t *testing.T) {
 	dials := make(chan string, 4)
 	upgrader := websocket.Upgrader{}
 	platform := newTLSPlatform(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != sshwslib.AgentdTunnelPath {
+		if r.URL.Path != tunnel.AgentdTunnelPath {
 			http.NotFound(w, r)
 			return
 		}
@@ -421,8 +419,8 @@ func TestAgentdTunnelRedialsWithARenewedSignIn(t *testing.T) {
 		}
 		// The access token is renewed while this connection is up; closing it makes the daemon redial.
 		signIn.Set("ada-login", "pwoa_renewed")
-		ack, _ := json.Marshal(sshwslib.TunnelAckMessage{Success: true})
-		_ = conn.WriteMessage(websocket.BinaryMessage, append([]byte{sshwslib.MessageTypeTunnelAck}, ack...))
+		ack, _ := json.Marshal(tunnel.TunnelAckMessage{Success: true})
+		_ = conn.WriteMessage(websocket.BinaryMessage, append([]byte{tunnel.MessageTypeTunnelAck}, ack...))
 		_ = conn.Close()
 	}))
 	useRenewedSignIn(t, platform, signIn)

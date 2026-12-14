@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	sshwslib "github.com/parallelworks/core/internal/sshws"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tunnel"
 )
 
 const storeIdRetry = time.Minute
@@ -65,7 +65,7 @@ func readStoreId(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if id := strings.TrimSpace(string(data)); sshwslib.AgentdMachineIDPattern.MatchString(id) {
+	if id := strings.TrimSpace(string(data)); tunnel.AgentdMachineIDPattern.MatchString(id) {
 		return id, nil
 	}
 	return "", nil

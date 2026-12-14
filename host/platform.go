@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
@@ -28,6 +29,9 @@ type Platform interface {
 	// RenewedSignIn names the sign-in this process resolves when its access token is renewed as requests go out, and
 	// reads that token; false for any other credential.
 	RenewedSignIn() (name string, token func(context.Context) (string, error), ok bool)
+	// PlatformDialer is how this process reaches the platform host: dial, through its proxy where it has one or nil to
+	// dial directly, and insecureTLS to skip verifying the platform's certificate.
+	PlatformDialer() (dial func(ctx context.Context, network, addr string) (net.Conn, error), insecureTLS bool)
 }
 
 // Selection is the credential and platform this process was told to use.

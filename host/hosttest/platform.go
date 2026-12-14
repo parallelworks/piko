@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -31,6 +32,10 @@ type Platform struct {
 	SignInWith func(ctx context.Context, prompt host.SignInPrompt) (string, error)
 	// Renewed is the sign-in RenewedSignIn names.
 	Renewed *SignIn
+	// InsecureTLS is whether PlatformDialer skips verifying the platform's certificate, as a test platform's is not.
+	InsecureTLS bool
+	// Dial is the dial PlatformDialer gives, as a platform proxy's; nil dials directly.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 
 	mu                    sync.Mutex
 	credential, builtFrom string
@@ -144,6 +149,13 @@ func (p *Platform) RenewedSignIn() (string, func(context.Context) (string, error
 		return "", nil, false
 	}
 	return p.Renewed.Who(), p.Renewed.Token, true
+}
+
+func (p *Platform) PlatformDialer() (func(ctx context.Context, network, addr string) (net.Conn, error), bool) {
+	if p == nil {
+		return nil, false
+	}
+	return p.Dial, p.InsecureTLS
 }
 
 func (p *Platform) Selected() (string, string) {
