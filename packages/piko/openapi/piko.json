@@ -6450,6 +6450,10 @@
           "dormantNote": {
             "type": "string"
           },
+          "matcherField": {
+            "description": "The input field the event's matchers test, such as tool_name. Absent from an event that takes no matcher, whose hooks all run.",
+            "type": "string"
+          },
           "matchers": {
             "items": {
               "$ref": "#/components/schemas/AgentHookMatcher"

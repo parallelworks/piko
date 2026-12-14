@@ -93,6 +93,25 @@
     "locked": "세션의 턴이 끝나면 스킬을 켜거나 끌 수 있습니다.",
     "switch": "스킬 /{name}"
   },
+  "hooks": {
+    "title": "훅",
+    "description": "세션에서 이벤트가 발생하면 훅이 실행됩니다. 이 요약에는 명령 인수와 MCP 도구 입력값이 표시되지 않으며 긴 프롬프트는 일부만 표시됩니다.",
+    "group": "{group, select, configured {훅 있음} unconfigured {훅 없음} other {}}",
+    "count": "{count, plural, other {훅 #개}}",
+    "untrustedCount": "{count, plural, other {#개 신뢰되지 않음}}",
+    "dormant": "휴면",
+    "matchers": "{field} 매처",
+    "fact": "{fact, select, type {유형} timeout {시간 제한} source {설정 파일} other {}}",
+    "body": "{type, select, command {명령} http {URL} mcp_tool {도구} prompt {프롬프트} agent {프롬프트} other {요약}}",
+    "defaultTimeout": "기본값",
+    "untrustedHook": "이 프로젝트의 훅이 신뢰될 때까지 실행되지 않습니다.",
+    "disabled": "모든 훅이 꺼져 있습니다: 사용자 설정에 disableAllHooks가 설정되어 있습니다.",
+    "untrusted": "이 프로젝트의 훅은 신뢰하기 전까지 실행되지 않습니다. 신뢰하기 전에 표시된 설정 파일에서 각 훅의 전체 정의를 확인하세요.",
+    "trustInTerminal": "신뢰하려면 해당 머신의 터미널에서 piko로 이 세션을 열고 다음을 실행하세요:",
+    "howToAdd": "훅을 추가하려면 사용자 설정 또는 프로젝트의 .agents/settings.json에서 \"hooks\" 항목에 훅을 넣은 뒤 /hooks reload를 실행하세요.",
+    "activity": "최근 활동",
+    "unavailable": "이 세션에서는 훅이 동작하지 않습니다."
+  },
   "mcp": {
     "title": "MCP 서버",
     "description": "서버를 다시 연결하거나 켜고 끄는 것은 이 세션에만 적용됩니다.",

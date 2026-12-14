@@ -9,6 +9,7 @@ const session: readonly PwCodePanel[] = [
   'rewind',
   'permissions',
   'skills',
+  'hooks',
   'mcp',
   'addDirectory',
 ]
@@ -28,6 +29,8 @@ describe('usePanelHost', () => {
     ['/model sonnet', null],
     ['/skills', 'skills'],
     ['/skills reload', null],
+    ['/hooks', 'hooks'],
+    ['/hooks trust', null],
     ['/mcp', 'mcp'],
     [' /add-dir ', 'addDirectory'],
     ['/add-dir ../docs', null],

@@ -174,6 +174,12 @@ export {
   type PwCodeSkillRow,
   useSkillsPanel,
 } from './skills'
+export {
+  type PwCodeHookEventGroup,
+  type PwCodeHookEventRow,
+  type PwCodeHookItem,
+  useHooksPanel,
+} from './hooks'
 export { type PwCodeMcpRow, useMcpPanel } from './mcp'
 export { useRewind, useRewindKey } from './rewind'
 export {

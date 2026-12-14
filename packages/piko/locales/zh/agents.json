@@ -93,6 +93,25 @@
     "locked": "会话的这一轮结束后才能开启或关闭技能。",
     "switch": "技能 /{name}"
   },
+  "hooks": {
+    "title": "钩子",
+    "description": "会话事件会触发钩子。这里的摘要省略了命令参数和 MCP 工具的输入，较长的提示词也只显示一部分。",
+    "group": "{group, select, configured {有钩子} unconfigured {无钩子} other {}}",
+    "count": "{count, plural, other {# 个钩子}}",
+    "untrustedCount": "{count, plural, other {# 个未受信任}}",
+    "dormant": "休眠",
+    "matchers": "{field} 的匹配器",
+    "fact": "{fact, select, type {类型} timeout {超时} source {设置文件} other {}}",
+    "body": "{type, select, command {命令} http {URL} mcp_tool {工具} prompt {提示词} agent {提示词} other {摘要}}",
+    "defaultTimeout": "默认值",
+    "untrustedHook": "在此项目的钩子受信任之前不会运行。",
+    "disabled": "所有钩子都已关闭：你的用户设置中设置了 disableAllHooks。",
+    "untrusted": "此项目的钩子只有在你信任后才会运行。信任之前，请在列出的设置文件中查看每个钩子的完整定义。",
+    "trustInTerminal": "要信任它们，请在该机器的终端中通过 piko 打开此会话并运行：",
+    "howToAdd": "要添加钩子，请将其写入用户设置或项目的 .agents/settings.json 中的 \"hooks\"，然后运行 /hooks reload。",
+    "activity": "最近活动",
+    "unavailable": "此会话未启用钩子。"
+  },
   "mcp": {
     "title": "MCP 服务器",
     "description": "重新连接服务器或开启、关闭服务器只影响此会话。",

@@ -93,6 +93,25 @@
     "locked": "Las habilidades se pueden activar o desactivar cuando termine el turno de la sesión.",
     "switch": "Habilidad /{name}"
   },
+  "hooks": {
+    "title": "Hooks",
+    "description": "Los hooks se ejecutan cuando ocurren eventos en la sesión. Estos resúmenes omiten los argumentos de los comandos y las entradas de las herramientas MCP, y pueden acortar los prompts.",
+    "group": "{group, select, configured {Con hooks} unconfigured {Sin hooks} other {}}",
+    "count": "{count, plural, one {# hook} other {# hooks}}",
+    "untrustedCount": "{count, plural, other {# sin confianza}}",
+    "dormant": "Inactivo",
+    "matchers": "Coincidencias en {field}",
+    "fact": "{fact, select, type {Tipo} timeout {Tiempo límite} source {Archivo de configuración} other {}}",
+    "body": "{type, select, command {Comando} http {URL} mcp_tool {Herramienta} prompt {Prompt} agent {Prompt} other {Resumen}}",
+    "defaultTimeout": "Predeterminado",
+    "untrustedHook": "No se ejecuta hasta que se confíe en los hooks de este proyecto.",
+    "disabled": "Todos los hooks están desactivados: disableAllHooks está definido en tu configuración de usuario.",
+    "untrusted": "Los hooks de este proyecto no se ejecutarán hasta que confíes en ellos. Antes de hacerlo, revisa las definiciones completas de los hooks en los archivos de configuración indicados.",
+    "trustInTerminal": "Para confiar en ellos, abre esta sesión en piko en una terminal de la máquina y ejecuta:",
+    "howToAdd": "Para añadir un hook, ponlo en \"hooks\" en tu configuración de usuario o en .agents/settings.json del proyecto, y luego ejecuta /hooks reload.",
+    "activity": "Actividad reciente",
+    "unavailable": "Los hooks no están activos en esta sesión."
+  },
   "mcp": {
     "title": "Servidores MCP",
     "description": "Reconectar un servidor, o activarlo o desactivarlo, solo afecta a esta sesión.",

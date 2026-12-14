@@ -7,6 +7,7 @@ const panels = {
   rewind: { commands: ['/rewind'] },
   permissions: { commands: ['/permissions', '/approve'] },
   skills: { commands: ['/skills'] },
+  hooks: { commands: ['/hooks'] },
   mcp: { commands: ['/mcp'] },
   addDirectory: { commands: ['/add-dir'] },
 } satisfies Record<string, { commands: readonly string[] }>
