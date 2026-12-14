@@ -968,13 +968,14 @@ export function usePwCodeTranscript({
   )
 
   /** True once the running turn took the text, or the refusal if it may have.
-   *  Commands and shell escapes change the next turn, so like the TUI they wait. */
+   *  Commands and shell escapes wait for their own turn, as does anything sent after them. */
   const trySteer = useCallback(
     async (text: string, { typed, pastes, images, previews }: SendOptions) => {
       const steerTo = steerRef.current
       if (
         !steerTo ||
         !turnRunning(transcriptRef.current) ||
+        transcriptRef.current?.queued.length ||
         commands.current.size > 0 ||
         /^[/!]/.test(text.trimStart())
       ) {

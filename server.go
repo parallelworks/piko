@@ -1683,12 +1683,15 @@ func (ls *liveSession) withdrawQueued(turnId string) bool {
 	return false
 }
 
+func (p turnPrompt) isUserMessage() bool {
+	return p.text != "" && p.scheduleID == ""
+}
+
 // queuedMessages is the messages in queued, as each turn's user_message will show it.
 func (ls *liveSession) queuedMessages(queued []turnPrompt) []serverapi.PendingMessage {
 	var out []serverapi.PendingMessage
 	for _, p := range queued {
-		// A schedule's prompt and a promptless continuation are nobody's message to show or take back.
-		if p.text == "" || p.scheduleID != "" {
+		if !p.isUserMessage() {
 			continue
 		}
 		m := serverapi.PendingMessage{Text: p.shown(), Pastes: waitingPasteViews(p.pastes), Images: ls.agent.echoedImages.previews(p.images), TurnId: p.turnId}

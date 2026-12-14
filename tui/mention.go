@@ -106,22 +106,24 @@ func (m FSModel) mentionedSession(text string) (*agentSession, string, bool) {
 
 func (m FSModel) sendToSubagent(s *agentSession, text string) (tea.Model, tea.Cmd) {
 	m.idleGen++
-	images := m.composer.referencedImages(text)
-	_, delivered, err := m.sessions[0].agent.DirectSubagent(m.ctx, s.id, text, m.composer.pasteRefs(text), images)
-	if err != nil {
-		m.addNotice("Error: "+err.Error(), errorStyle)
-		m.rebuild()
-		return m, nil
-	}
-	if delivered {
-		m.composer.takeImages(text)
-		s.dirty = true
-		m.addNotice(mentionSentLine(s, "direction sent to", text), plainStyle)
-		m.rebuild()
-		return m, nil
-	}
-	if s == m.cur() && !s.turnInFlight() {
-		return m.submitMessage(text)
+	if len(s.queued) == 0 {
+		images := m.composer.referencedImages(text)
+		_, delivered, err := m.sessions[0].agent.DirectSubagent(m.ctx, s.id, text, m.composer.pasteRefs(text), images)
+		if err != nil {
+			m.addNotice("Error: "+err.Error(), errorStyle)
+			m.rebuild()
+			return m, nil
+		}
+		if delivered {
+			m.composer.takeImages(text)
+			s.dirty = true
+			m.addNotice(mentionSentLine(s, "direction sent to", text), plainStyle)
+			m.rebuild()
+			return m, nil
+		}
+		if s == m.cur() && !s.turnInFlight() {
+			return m.submitMessage(text)
+		}
 	}
 	s.queued = append(s.queued, text)
 	if cmd := m.startQueuedTurn(s); cmd != nil {
