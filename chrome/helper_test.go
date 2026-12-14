@@ -171,6 +171,13 @@ func TestHelperNumbersEachDaemonsMessages(t *testing.T) {
 	assert.NotEqual(t, got["client"], second)
 }
 
+func TestHelperRelaysADaemonsTextUnescaped(t *testing.T) {
+	got, err := withClient([]byte(`{"type":"tool_use","code":"a && b < c"}`), 7)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"client":7,"code":"a && b < c","type":"tool_use"}`, string(got))
+	assert.Contains(t, string(got), `"a && b < c"`, "escaping the daemon's text grows its message")
+}
+
 func TestExtensionRepliesReachOnlyTheirDaemon(t *testing.T) {
 	b := startHelper(t)
 	first, firstID := b.connected()
