@@ -10,16 +10,17 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/skillmeta"
 	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/textutil"
 )
 
 // applyExecutionFrontmatter reads the context, agent, background, model and effort fields; a non-empty result is why the skill is invalid.
-func applyExecutionFrontmatter(s *Skill, meta skillFrontmatter, keys map[string]int) string {
+func applyExecutionFrontmatter(s *Skill, meta skillmeta.Frontmatter) string {
 	switch value := strings.TrimSpace(meta.Context); value {
 	case "":
-		if keys["context"] > 0 {
+		if meta.HasContext {
 			return `frontmatter field "context" must be "fork" when provided`
 		}
 	case "fork":

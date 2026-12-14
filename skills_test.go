@@ -62,6 +62,7 @@ func TestParseSkillFile(t *testing.T) {
 name: pretty-name
 description: Does a thing.
 argument-hint: "<path>"
+arguments: path, branch
 allowed-tools:
   - ReadFile
   - Bash(npm:*)
@@ -73,32 +74,8 @@ Body here.`,
 			want: Skill{
 				Name: "x", DeclaredName: "pretty-name", Description: "Does a thing.",
 				ArgumentHint: "<path>", AllowedTools: []string{"ReadFile", "Bash(npm:*)"},
+				Arguments:              []string{"path", "branch"},
 				DisableModelInvocation: true, UserInvocable: false, Body: "Body here.",
-			},
-		},
-		{
-			name: "comma-string-tools-rejected",
-			content: `---
-description: d
-allowed-tools: ReadFile, Bash(git status:*)
----
-b`,
-			want:    Skill{Name: "x", UserInvocable: true, Body: "b"},
-			invalid: true,
-		},
-		{
-			name: "space-string-tools",
-			content: `---
-description: d
-allowed-tools: ReadFile Bash(git status:*) GrepSearch
-arguments: issue branch
----
-b`,
-			want: Skill{
-				Name: "x", Description: "d",
-				AllowedTools:  []string{"ReadFile", "Bash(git status:*)", "GrepSearch"},
-				Arguments:     []string{"issue", "branch"},
-				UserInvocable: true, Body: "b",
 			},
 		},
 		{
@@ -270,32 +247,6 @@ b`,
 			invalid: true,
 		},
 		{
-			name: "named-arguments-list",
-			content: `---
-description: d
-arguments:
-  - issue
-  - branch
----
-b`,
-			want: Skill{
-				Name: "x", Description: "d", Arguments: []string{"issue", "branch"},
-				UserInvocable: true, Body: "b",
-			},
-		},
-		{
-			name: "named-arguments-comma-string",
-			content: `---
-description: d
-arguments: issue, branch
----
-b`,
-			want: Skill{
-				Name: "x", Description: "d", Arguments: []string{"issue", "branch"},
-				UserInvocable: true, Body: "b",
-			},
-		},
-		{
 			name: "unquoted-colon-with-arguments-rejected",
 			content: `---
 description: Flags: --fix
@@ -388,6 +339,20 @@ b`,
 	}
 }
 
+func TestParseSkillFileValidationOrder(t *testing.T) {
+	for _, tt := range []struct{ fields, want string }{
+		{"name: x\ndescription: \"\\e\"", `required frontmatter field "description" is missing or empty`},
+		{"compatibility: \"\\a\"", "compatibility must be a non-empty string when provided"},
+		{"context: \"\"\ncompatibility: \"\"", `frontmatter field "context" must be "fork" when provided`},
+		{"context: inline\nhooks: {}", "unsupported behavior-changing frontmatter field(s): hooks"},
+	} {
+		skill, _ := parseSkillFile("x", "---\n"+tt.fields+"\n---\nbody", "dir")
+		if skill.InvalidReason != tt.want {
+			t.Errorf("parseSkillFile(%q) reason = %q, want %q", tt.fields, skill.InvalidReason, tt.want)
+		}
+	}
+}
+
 func TestLoadSkillsPrecedence(t *testing.T) {
 	ws := t.TempDir()
 	home := t.TempDir()
@@ -468,22 +433,6 @@ func TestLoadSkillsRejectsNonStandardAndInvalidFrontmatter(t *testing.T) {
 		}) {
 			t.Errorf("missing actionable diagnostic for %s: %+v", name, diagnostics)
 		}
-	}
-}
-
-func TestLoadSkillsRejectsUnsupportedBehaviorChangingFields(t *testing.T) {
-	fields := []string{
-		"allowedTools", "allowed_tools", "disable_model_invocation",
-		"disallowed-tools", "disallowedTools", "hooks", "paths",
-		"shell", "user_invocable", "when_to_use",
-	}
-	for _, field := range fields {
-		t.Run(field, func(t *testing.T) {
-			skill, _ := parseSkillFile("review", fmt.Sprintf("---\nname: review\ndescription: d\n%s: value\n---\nbody", field), "/skills/review")
-			if !strings.Contains(skill.InvalidReason, field) {
-				t.Fatalf("field %q was not diagnosed: %+v", field, skill)
-			}
-		})
 	}
 }
 

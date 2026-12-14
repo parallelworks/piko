@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/parallelworks/foundation/xdg"
+	"github.com/parallelworks/piko/internal/skillmeta"
 	"github.com/parallelworks/piko/problems"
 )
 
@@ -129,14 +130,15 @@ func lenientListValue(val string, rest []string) []string {
 	if val != "" {
 		if inner, found := strings.CutPrefix(val, "["); found {
 			if inner, closed := strings.CutSuffix(inner, "]"); closed {
-				items := splitScalarList(inner)
+				items, _ := skillmeta.SplitScalarList(inner)
 				for i, item := range items {
 					items[i] = strings.Trim(item, `"'`)
 				}
 				return items
 			}
 		}
-		return splitScalarList(val)
+		items, _ := skillmeta.SplitScalarList(val)
+		return items
 	}
 	var items []string
 	for _, line := range rest {
@@ -161,11 +163,7 @@ func parseCommandFile(name, content, path string) CustomCommand {
 	if ok {
 		lines := strings.Split(frontmatter, "\n")
 		for i, line := range lines {
-			// Indented lines are nested under another key, never top-level fields.
-			if isIndentedLine(line) {
-				continue
-			}
-			key, val, found := cutFrontmatterLine(line)
+			key, val, found := skillmeta.CutField(line)
 			if !found {
 				continue
 			}
