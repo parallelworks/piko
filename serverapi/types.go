@@ -116,6 +116,8 @@ type Status struct {
 	Update *PwUpdate `json:"update,omitempty"`
 	// Upgrade reports that a session's /upgrade command installs the platform's newest pw; an older daemon refuses it.
 	Upgrade bool `json:"upgrade,omitempty"`
+	// HandoffTaskWaits reports that a session handed to this daemon goes on with its background tasks' handed-over waits.
+	HandoffTaskWaits bool `json:"handoffTaskWaits,omitempty"`
 }
 
 func (s *Status) HasBackend(name string) bool {

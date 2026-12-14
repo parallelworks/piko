@@ -52,6 +52,26 @@ func (w *turnWork) stepCount() int {
 	return w.steps
 }
 
+// A handed-over task starts a new turn, so keep it here if that would replenish a spent budget.
+func (a *Agent) taskBudgetInUse() bool {
+	w := a.currentWork.Load()
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	// The platform counts the request still waiting for a reply; Claude counts replies only.
+	if w.maxSteps > 0 && (w.steps > 1 || w.steps == 1 && runsOnClaudeCode(a.Model())) {
+		return true
+	}
+	return w.maxTokens > 0 && w.tokensSpentLocked() > 0
+}
+
+func (w *turnWork) tokensSpentLocked() int64 {
+	input, output := w.agent.usage.ownSnapshot()
+	return input + output - w.startTokens + w.inflightIn + w.inflightOut
+}
+
 func (w *turnWork) remainingSteps() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -76,8 +96,7 @@ func (w *turnWork) tokenMessage() string {
 	if w.maxTokens <= 0 {
 		return ""
 	}
-	input, output := w.agent.usage.ownSnapshot()
-	if input+output-w.startTokens+w.inflightIn+w.inflightOut > w.maxTokens {
+	if w.tokensSpentLocked() > w.maxTokens {
 		return fmt.Sprintf("Turn stopped: per-turn token budget of %d reached.", w.maxTokens)
 	}
 	return ""

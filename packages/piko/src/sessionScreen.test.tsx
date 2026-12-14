@@ -604,6 +604,26 @@ describe('usePwCodeSessionScreen', () => {
     expect(screen.current.failed).toBeNull()
   })
 
+  it('reads the session again once a computer reconnecting is back', async () => {
+    const host = hostApi()
+    host.state.machine = machine({ status: 'reconnecting' })
+    host.state.routes[`GET ${session}`] = {
+      status: 502,
+      body: { status: 502, code: 'agents_unreachable', message: '' },
+    }
+    const screen = openScreen(host)
+    await waitFor(() => expect(screen.current.failed).not.toBeNull())
+    expect(screen.current.banner).toBeNull()
+
+    host.state.machine = machine()
+    delete host.state.routes[`GET ${session}`]
+    const read = reads(host, session)
+    act(() => screen.current.relist())
+    await waitFor(() => expect(reads(host, session)).toBe(read + 1))
+    await waitFor(() => expect(screen.current.detail?.id).toBe('s1'))
+    expect(screen.current.failed).toBeNull()
+  })
+
   it('reads the session again once a computer gone from the listing is back', async () => {
     const host = hostApi()
     host.state.machine = machine({ status: 'unreachable' })

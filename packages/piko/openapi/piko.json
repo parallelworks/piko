@@ -6718,12 +6718,13 @@
             "type": "boolean"
           },
           "status": {
-            "description": "starting, stopped and failed are a session sandbox's, which then lists the sessions it had when it last stopped.",
+            "description": "reconnecting is a computer whose piko daemon dropped seconds ago and is dialing back in; a request for it waits for that. starting, stopped and failed are a session sandbox's, which then lists the sessions it had when it last stopped.",
             "enum": [
               "connected",
               "no_daemon",
               "no_agent",
               "unreachable",
+              "reconnecting",
               "unsupported_agent",
               "starting",
               "stopped",

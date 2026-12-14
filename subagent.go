@@ -133,6 +133,10 @@ type SubagentRequest struct {
 	// epoch is snapshotted with rootSessionId: /clear advances it before
 	// cancelling, so a detached spawn reading it later could adopt the new one.
 	epoch int
+	// resumeWait, set on a follow-up with no prompt, goes on with a task whose wait another daemon handed over.
+	resumeWait *waitHandoff
+	// started, set with resumeWait, is when that task began.
+	started time.Time
 }
 
 func (req SubagentRequest) remoteOutcome() bool {
@@ -212,16 +216,7 @@ func (a *Agent) queueSubagentOutcome(r subagentOutcome, epoch int) bool {
 		a.subagentsMu.Unlock()
 		return false
 	}
-	if !r.interim {
-		delete(a.backgroundRuns, r.id)
-		stopped := a.stoppedRuns[r.id]
-		delete(a.stoppedRuns, r.id)
-		if stopped && errors.Is(r.err, context.Canceled) {
-			a.subagentsMu.Unlock()
-			return true
-		}
-	}
-	a.pendingResults = append(a.pendingResults, r)
+	a.recordSubagentOutcomeLocked(r)
 	uiSend := a.uiSend
 	a.subagentsMu.Unlock()
 	// Nudge the daemon so an idle session can continue on this result instead of
@@ -234,6 +229,24 @@ func (a *Agent) queueSubagentOutcome(r subagentOutcome, epoch int) bool {
 	return true
 }
 
+func (a *Agent) recordSubagentOutcomeLocked(r subagentOutcome) {
+	if !r.interim {
+		delete(a.backgroundRuns, r.id)
+		stopped := a.stoppedRuns[r.id]
+		delete(a.stoppedRuns, r.id)
+		if child := a.subagents[r.id]; child != nil && child.betweenTaskTurns.Swap(false) {
+			// A stop before the continuation takes its slot leaves no turn to update the task's status.
+			if run := a.subagentRuns[r.id]; run != nil && run.active == 0 {
+				run.status, run.ended = endedAs(r.err != nil, errors.Is(r.err, context.Canceled)), time.Now()
+			}
+		}
+		if stopped && errors.Is(r.err, context.Canceled) {
+			return
+		}
+	}
+	a.pendingResults = append(a.pendingResults, r)
+}
+
 // PendingSubagentWork reports whether queued completions or interim messages
 // await delivery to the model. User-canceled outcomes don't count: the user
 // stopped that work, so it must not wake the session; the cancellation notice
@@ -241,6 +254,10 @@ func (a *Agent) queueSubagentOutcome(r subagentOutcome, epoch int) bool {
 func (a *Agent) PendingSubagentWork() bool {
 	a.subagentsMu.Lock()
 	defer a.subagentsMu.Unlock()
+	return a.pendingSubagentWorkLocked()
+}
+
+func (a *Agent) pendingSubagentWorkLocked() bool {
 	for _, r := range a.pendingResults {
 		if !errors.Is(r.err, context.Canceled) {
 			return true
@@ -625,7 +642,7 @@ func (a *Agent) runMovableSubagent(ctx context.Context, req SubagentRequest, run
 	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, Name: req.Description, Args: req.Prompt, Background: true, AgentType: root.subagentAgentType(req)})
 	task.finish(func(o outcome) {
 		root.dropCancelIfUnregistered(req.ID)
-		a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, remote: req.remoteOutcome(), content: o.content, err: o.err, elapsed: time.Since(start)}, epoch)
+		a.endBackgroundRun(ctx, req, o.content, o.err, time.Since(start), epoch)
 	})
 	return fmt.Sprintf("The user sent a message while subagent %s (%s) ran, so it moved to the background and keeps working. Its result will be delivered to you when it completes; answer the message now, and do not wait or poll. Pass %s as task_id to send it follow-up work.", req.ID, req.Description, req.ID), true, nil
 }
@@ -739,9 +756,10 @@ func (a *Agent) liveSubagents() []*Agent {
 
 // preservePartialOutput converts a provider failure that cut the child off
 // after it already produced text into a partial result with a note, so the
-// work isn't discarded. Cancellation (interrupt/stop) keeps its error.
+// work isn't discarded. Cancellation (interrupt/stop) and a wait handed to the next daemon keep their error.
 func preservePartialOutput(ctx context.Context, content string, err error, partial *strings.Builder, background bool) (string, error) {
-	if err == nil || endedByUserStop(ctx) || strings.TrimSpace(partial.String()) == "" {
+	_, handedOff := errors.AsType[*waitHandoff](err)
+	if err == nil || handedOff || endedByUserStop(ctx) || strings.TrimSpace(partial.String()) == "" {
 		return content, err
 	}
 	content = partial.String() + "\n\n[subagent cut off by an error before finishing its task: " + err.Error() + "]"
@@ -774,7 +792,7 @@ func (a *Agent) resumeTargetMidTask(id string) bool {
 	root.subagentsMu.Lock()
 	child := root.subagents[id]
 	root.subagentsMu.Unlock()
-	return child != nil && child.turnActive()
+	return child != nil && child.takingDirection()
 }
 
 // startBackgroundSubagent runs the task without the calling turn's cancellation:
@@ -789,7 +807,13 @@ func (a *Agent) startBackgroundSubagent(parentCtx context.Context, req SubagentR
 	// concurrency cap or worktree setup, and x / ctrl+x must reach it there
 	// too — not let it start running after the user stopped everything.
 	root.registerBackgroundRun(req.ID, cancel, epoch)
-	start := time.Now()
+	a.launchBackgroundRun(ctx, cancel, req, run)
+	return fmt.Sprintf("%s %s (%s). Its result will be delivered to you when it completes; continue with other work or end your turn — do not wait or poll. Pass %s as task_id to send it follow-up work.", backgroundStartedPrefix, req.ID, req.Description, req.ID)
+}
+
+func (a *Agent) launchBackgroundRun(ctx context.Context, cancel context.CancelFunc, req SubagentRequest, run func(context.Context, SubagentRequest) (string, error)) {
+	root, epoch := a.subagentRoot(), req.epoch
+	start := cmp.Or(req.started, time.Now())
 	go func() {
 		defer cancel()
 		defer root.dropCancelIfUnregistered(req.ID)
@@ -800,9 +824,157 @@ func (a *Agent) startBackgroundSubagent(parentCtx context.Context, req SubagentR
 			}
 		}()
 		content, err := run(ctx, req)
-		a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, remote: req.remoteOutcome(), content: content, err: err, elapsed: time.Since(start)}, epoch)
+		a.endBackgroundRun(ctx, req, content, err, time.Since(start), epoch)
 	}()
-	return fmt.Sprintf("%s %s (%s). Its result will be delivered to you when it completes; continue with other work or end your turn — do not wait or poll. Pass %s as task_id to send it follow-up work.", backgroundStartedPrefix, req.ID, req.Description, req.ID)
+}
+
+// endBackgroundRun queues a background task's outcome, or keeps the wait it ended for a handoff for the session's next daemon to resume.
+func (a *Agent) endBackgroundRun(ctx context.Context, req SubagentRequest, content string, err error, elapsed time.Duration, epoch int) {
+	if handoff, ok := errors.AsType[*waitHandoff](err); ok {
+		a.keepTaskWait(ctx, handedOffTaskWait{
+			Task: req.ID, Description: req.Description, Started: time.Now().Add(-elapsed),
+			ResumeAt: handoff.resumeAt, Outage: handoff.outage, Remote: req.remoteOutcome(), Retry: handoff.retry,
+		}, epoch)
+		return
+	}
+	a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, remote: req.remoteOutcome(), content: content, err: err, elapsed: elapsed}, epoch)
+}
+
+// handedOffTaskWait is the usage-limit or outage wait a background task ended so its daemon could hand the session over.
+type handedOffTaskWait struct {
+	Task        string  `json:"task"`
+	Description string  `json:"description,omitempty"`
+	Model       string  `json:"model,omitempty"`
+	Backend     string  `json:"backend,omitempty"`
+	BuiltInType string  `json:"builtInType,omitempty"`
+	Effort      string  `json:"effort,omitempty"`
+	Allocation  *string `json:"allocation,omitempty"`
+	// Started is when the task began, which the run resuming it reports its time from.
+	Started time.Time `json:"started,omitzero"`
+	handedOffLimitWait
+}
+
+// taskWaitKeptMsg tells the daemon a background task ended its wait for a handoff, which it resumes itself once the handoff no longer runs.
+type taskWaitKeptMsg struct{}
+
+type taskWait struct {
+	handedOffTaskWait
+	claimed bool // A daemon resuming this wait must not hand it over again.
+}
+
+func (a *Agent) keepTaskWait(ctx context.Context, wait handedOffTaskWait, epoch int) {
+	a.subagentsMu.Lock()
+	if epoch != a.subagentEpoch {
+		a.subagentsMu.Unlock()
+		return
+	}
+	if _, stopped := a.stoppedRuns[wait.Task]; stopped {
+		a.stopTaskWaitLocked(wait)
+		a.subagentsMu.Unlock()
+		return
+	}
+	// Direction the task took as its wait ended is held only here, so it waits on here rather than move without it.
+	child := a.subagents[wait.Task]
+	here := child != nil && child.hasPendingNotes()
+	a.stageTaskWaitLocked(wait, here)
+	uiSend := a.uiSend
+	a.subagentsMu.Unlock()
+	if here {
+		a.resumeTaskWaits(ctx, []handedOffTaskWait{wait}, epoch)
+	} else if uiSend != nil {
+		uiSend(taskWaitKeptMsg{})
+	}
+}
+
+// Stage before publishing the adopted session, so a stop or clear can reach every wait before its turn starts.
+func (a *Agent) stageTaskWaits(waits []handedOffTaskWait) int {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	for _, wait := range waits {
+		a.stageTaskWaitLocked(wait, true)
+	}
+	return a.subagentEpoch
+}
+
+func (a *Agent) stageTaskWaitLocked(wait handedOffTaskWait, claimed bool) {
+	if a.taskWaits == nil {
+		a.taskWaits = map[string]taskWait{}
+	}
+	if a.backgroundRuns == nil {
+		a.backgroundRuns = map[string]bool{}
+	}
+	a.backgroundRuns[wait.Task] = true
+	a.taskWaits[wait.Task] = taskWait{wait, claimed}
+	if child := a.subagents[wait.Task]; child != nil {
+		child.betweenTaskTurns.Store(true)
+		a.subagentRunLocked(wait.Task).started = wait.Started
+	}
+}
+
+func (a *Agent) handedOffTaskWaits() []handedOffTaskWait {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	return a.unclaimedTaskWaitsLocked()
+}
+
+func (a *Agent) unclaimedTaskWaitsLocked() []handedOffTaskWait {
+	var waits []handedOffTaskWait
+	for _, wait := range a.taskWaits {
+		if wait.claimed {
+			continue
+		}
+		// A command may have changed the child since the wait was filed.
+		if child := a.subagents[wait.Task]; child != nil {
+			wait.Model, wait.Effort, wait.Allocation = child.Model(), child.Effort(), new(child.Allocation())
+			wait.Backend = backends.ForModel(wait.Model).Name()
+			if !child.hasCustomTaskType() {
+				wait.BuiltInType = child.agentType
+			}
+		}
+		waits = append(waits, wait.handedOffTaskWait)
+	}
+	slices.SortFunc(waits, func(x, y handedOffTaskWait) int { return compareTaskIds(x.Task, y.Task) })
+	return waits
+}
+
+func (a *Agent) takeTaskWaits() ([]handedOffTaskWait, int) {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	waits := a.unclaimedTaskWaitsLocked()
+	for _, wait := range waits {
+		a.taskWaits[wait.Task] = taskWait{wait, true}
+	}
+	return waits, a.subagentEpoch
+}
+
+// errTaskWaitLost is the outcome of a task whose handed-over wait found no subagent to go on in.
+var errTaskWaitLost = errors.New("piko updated while this task waited out a usage limit or an outage, and could not revive it to go on; start the task again")
+
+// resumeTaskWaits starts a background run that waits on, then goes on, for each handed-over task of conversation epoch.
+func (a *Agent) resumeTaskWaits(ctx context.Context, waits []handedOffTaskWait, epoch int) {
+	for _, wait := range waits {
+		a.subagentsMu.Lock()
+		if epoch != a.subagentEpoch {
+			a.subagentsMu.Unlock()
+			return
+		}
+		if !a.taskWaits[wait.Task].claimed {
+			a.subagentsMu.Unlock()
+			continue // stopped before its turn started
+		}
+		delete(a.taskWaits, wait.Task)
+		if a.subagents[wait.Task] == nil {
+			a.subagentsMu.Unlock()
+			a.queueSubagentOutcome(subagentOutcome{id: wait.Task, description: wait.Description, remote: wait.Remote, err: errTaskWaitLost}, epoch)
+			continue
+		}
+		// Swap the wait for its continuation's cancel under the same lock a stop takes.
+		runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		a.replaceSubagentCancelLocked(wait.Task, cancel)
+		a.subagentsMu.Unlock()
+		req := SubagentRequest{ID: wait.Task, Description: wait.Description, Background: true, Resume: true, remote: wait.Remote, resultRemote: new(bool), epoch: epoch, resumeWait: &waitHandoff{resumeAt: wait.ResumeAt, outage: wait.Outage, retry: wait.Retry}, started: wait.Started}
+		a.launchBackgroundRun(runCtx, cancel, req, a.resumeSubagentBlocking)
+	}
 }
 
 // resumeSubagentBlocking runs a follow-up turn on a live child, reusing its
@@ -811,6 +983,10 @@ func (a *Agent) startBackgroundSubagent(parentCtx context.Context, req SubagentR
 func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest) (string, error) {
 	root := a.subagentRoot()
 	root.subagentsMu.Lock()
+	if req.resumeWait != nil && req.epoch != root.subagentEpoch {
+		root.subagentsMu.Unlock()
+		return "", context.Canceled
+	}
 	child := root.subagents[req.ID]
 	// A child may resume only the children it spawned, never an arbitrary
 	// sibling in the flat root registry: the id list it can see and the target
@@ -834,8 +1010,11 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 	// A follow-up to a child that is mid-task is course correction, not a new
 	// turn: it injects at the child's next model-call boundary and this call
 	// returns immediately, so the sender isn't serialized behind the whole task.
-	if _, delivered := root.directSubagent(child, req.ID, userNote{text: mainAuthoredPrompt(directionFromMainMarker, req), remote: req.remote}); delivered {
-		return fmt.Sprintf("Subagent %s is mid-task; your message was delivered as course correction at its next step (if its turn finishes first, it leads off the follow-up turn instead). Its result still arrives via the original call (or as a background completion).", req.ID), nil
+	// A resumed wait has nothing to say, and goes on behind whatever the child is doing.
+	if req.resumeWait == nil {
+		if _, delivered := root.directSubagent(child, req.ID, userNote{text: mainAuthoredPrompt(directionFromMainMarker, req), remote: req.remote}); delivered {
+			return fmt.Sprintf("Subagent %s is mid-task; your message was delivered as course correction at its next step (if its turn finishes first, it leads off the follow-up turn instead). Its result still arrives via the original call (or as a background completion).", req.ID), nil
+		}
 	}
 
 	// Nested resumers ride the parent's slot for the same reason spawns do
@@ -851,6 +1030,9 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 			return "", ctx.Err()
 		}
 		defer func() { <-slots }()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 
 	childCtx, cancel := context.WithCancel(ctx)
@@ -868,7 +1050,9 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 	// (runChildTurn's setup hook) — otherwise a queued resume would overwrite the
 	// running turn's cancel and Stop would miss the turn actually in flight.
 	content, err := runChildTurn(root, child, childCtx, req, followUpFromMainMarker, func(turnCtx context.Context) {
-		root.replaceSubagentCancel(req.ID, cancel)
+		if req.resumeWait == nil {
+			root.replaceSubagentCancel(req.ID, cancel)
+		}
 		child.SetInteractiveCallbacks(a.subagentConfirmFunc(turnCtx, req, child), nil, nil)
 		if req.Model != "" {
 			// A per-invocation model sticks: the child stays on it for later turns.
@@ -903,6 +1087,7 @@ type childSpec struct {
 	agentType    string // subagent_type name ("" for the default); the subagent hooks' matcher value
 	model        string
 	effort       string
+	allocation   *string // An explicit empty allocation must not pick up the parent's new one.
 	forkedSkill  string
 	remote       bool
 	workspace    string
@@ -916,15 +1101,15 @@ type childSpec struct {
 	sessionId    string
 	epoch        int // the subagent epoch this child belongs to; a stale one's results are dropped
 	mcpServers   map[string]settings.MCPServerConfig
-	mcpSource    string
+	agentSource  string
 	isolated     bool // runs in a worktree of its own
 }
 
-// mcpConfigPaths names mcpSource, the agent definition, for each of its servers.
+// mcpConfigPaths names agentSource, the agent definition, for each of its servers.
 func (spec childSpec) mcpConfigPaths() map[string]string {
 	files := make(map[string]string, len(spec.mcpServers))
 	for name := range spec.mcpServers {
-		files[name] = spec.mcpSource
+		files[name] = spec.agentSource
 	}
 	return files
 }
@@ -940,6 +1125,10 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		// Its inline servers only serve tools it can never call.
 		spec.mcpServers = nil
 	}
+	allocation := a.Allocation()
+	if spec.allocation != nil {
+		allocation = *spec.allocation
+	}
 	var child *Agent
 	child = NewAgent(AgentConfig{
 		Client:                 a.currentClient(),
@@ -947,7 +1136,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		ClaudeAccount:          a.ClaudeAccount(),
 		ClaudeUsage:            a.claudeUsage,
 		Effort:                 cmp.Or(spec.effort, a.Effort()),
-		Allocation:             a.Allocation(),
+		Allocation:             allocation,
 		Workspace:              spec.workspace,
 		Mode:                   spec.mode,
 		DisableTools:           disableTools,
@@ -997,6 +1186,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 	child.onTurnPanic = root.onTurnPanic
 	child.taskId = spec.taskId
 	child.agentType = spec.agentType
+	child.agentSource = spec.agentSource
 	// Children share the session's hook engine: their tool calls fire
 	// Pre/PostToolUse and their turn ends fire SubagentStop, never Stop.
 	child.AttachHooks(child.checkerHooks(root.hooks))
@@ -1042,11 +1232,15 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 	defer func() { emitEnd(true, nil) }()
 
 	prev, release := child.beginTurn()
+	if req.resumeWait != nil {
+		child.betweenTaskTurns.Store(false)
+	}
 	if prev != nil {
 		<-prev
 	}
 	defer release()
 	defer child.hibernate()
+	defer child.taskHasOutput.Store(false)
 	child.engine.SetRemoteTurn(child.spawnedRemotely || req.remote)
 	defer func() {
 		if req.resultRemote != nil {
@@ -1071,6 +1265,7 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 	if setup != nil {
 		setup(childCtx)
 	}
+	hasReport := false
 	// Every callback touches the stall watchdog. OnStreamProgress is the one
 	// that matters: it fires for events that render nothing, so a request
 	// streaming only reasoning or tool-call arguments still counts as working.
@@ -1078,6 +1273,9 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 		OnContent: func(chunk string) {
 			touch()
 			partial.WriteString(chunk)
+			if strings.TrimSpace(chunk) != "" {
+				child.taskHasOutput.Store(true)
+			}
 		},
 		OnNotice: func(notice string) {
 			touch()
@@ -1088,11 +1286,14 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 			if kept, ok := strings.CutSuffix(partial.String(), streamed); ok {
 				partial.Reset()
 				partial.WriteString(kept)
+				child.taskHasOutput.Store(hasReport || strings.TrimSpace(kept) != "")
 			}
 			return true
 		},
 		OnToolStart: func(name, args, _ string) {
 			touch()
+			// Tool narration is in the transcript, not the final report.
+			child.taskHasOutput.Store(hasReport)
 			toolUses++
 			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, Content: name, Args: args})
 		},
@@ -1100,10 +1301,15 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 		OnStreamProgress: touch,
 	})
 	prompt := mainAuthoredPrompt(marker, req)
+	turnCtx := childCtx
+	if req.resumeWait != nil {
+		prompt = ""
+		turnCtx = withResumedWait(childCtx, *req.resumeWait)
+	}
 	if child.unreadTask != "" {
 		prompt = child.unreadTask + "\n\n" + prompt
 	}
-	content, err := child.RunTurn(childCtx, prompt)
+	content, err := child.RunTurn(turnCtx, prompt)
 	child.unreadTask = ""
 	unread := err != nil && child.promptDropped
 	if unread {
@@ -1114,10 +1320,14 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 	// further turn. Continue on the empty prompt until the child has consumed
 	// them; each continuation drains before it responds, so this terminates.
 	for err == nil && !child.turnHitLimit && child.hasPendingNotes() {
+		hasReport = strings.TrimSpace(content) != ""
+		if hasReport {
+			child.taskHasOutput.Store(true)
+		}
 		var more string
 		more, err = child.RunTurn(childCtx, "")
 		if s := strings.TrimSpace(more); s != "" {
-			if strings.TrimSpace(content) == "" {
+			if !hasReport {
 				content = more
 			} else {
 				content += "\n\n" + more
@@ -1146,7 +1356,12 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 	if strings.TrimSpace(content) != "" {
 		content = scanSubagentReport(content)
 	}
-	emitEnd(err != nil, err)
+	// A wait moved to the next daemon goes on there, so the run here ends without failing.
+	_, handedOff := errors.AsType[*waitHandoff](err)
+	if handedOff {
+		child.betweenTaskTurns.Store(true)
+	}
+	emitEnd(err != nil && !handedOff, err)
 	if unread && err != nil {
 		err = unreadTaskError{err}
 	}
@@ -1178,6 +1393,10 @@ func subagentFailureReason(err error, timeout time.Duration) string {
 func (a *Agent) replaceSubagentCancel(id string, cancel context.CancelFunc) {
 	a.subagentsMu.Lock()
 	defer a.subagentsMu.Unlock()
+	a.replaceSubagentCancelLocked(id, cancel)
+}
+
+func (a *Agent) replaceSubagentCancelLocked(id string, cancel context.CancelFunc) {
 	if a.subagentCancels == nil {
 		a.subagentCancels = map[string]context.CancelFunc{}
 	}
@@ -1358,7 +1577,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		sessionId:    childSessionId,
 		epoch:        epoch,
 		mcpServers:   inlineMCP,
-		mcpSource:    def.Source,
+		agentSource:  def.Source,
 		isolated:     isolated != nil,
 	})
 	child.rootSessionId = req.rootSessionId
@@ -1466,9 +1685,13 @@ func sanitizeForkSeed(msgs []parallelworks.ChatMessage) []parallelworks.ChatMess
 // session: each transcript under its subagents directory becomes a live idle
 // child again — resumable via task_id and promptable from the switcher — with
 // its conversation intact. Runs on the session root only.
-func (a *Agent) rehydrateSubagents(ctx context.Context) {
+func (a *Agent) rehydrateSubagents(ctx context.Context, waits ...handedOffTaskWait) {
 	if a.parentRoot != nil || a.sessionId == "" {
 		return
+	}
+	waiting := make(map[string]handedOffTaskWait, len(waits))
+	for _, wait := range waits {
+		waiting[wait.Task] = wait
 	}
 	epoch := a.currentSubagentEpoch()
 	var usageSessions []*Session
@@ -1493,30 +1716,29 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 			continue
 		}
 
-		mode := a.engine.Mode()
+		wait, handedOff := waiting[taskId]
+		if handedOff && wait.BuiltInType != hdr.AgentType {
+			continue // An unverified type must not auto-resume; report errTaskWaitLost instead.
+		}
 		var def AgentDef
-		ceiling := childModeCeiling(def)
 		lostDef := false
 		if hdr.AgentType != "" && hdr.AgentType != "fork" {
-			if e, ok := a.agents.lookup(hdr.AgentType); ok && !e.pending {
+			if handedOff {
+				// The successor's catalog may shadow the running built-in with a broader definition.
+				var ok bool
+				if def, ok = builtInAgentDefs()[hdr.AgentType]; !ok {
+					continue
+				}
+			} else if e, ok := a.agents.lookup(hdr.AgentType); ok && !e.pending {
 				def = e.def
-				mode, _ = clampChildMode(mode, def)
-				ceiling = childModeCeiling(def)
 			} else {
-				// The child ran as a typed agent whose definition is gone (renamed,
-				// or its session resumed in another workspace) or awaits approval:
-				// its restrictions are unknown, so fail safe to read-only rather than
-				// reviving it at the session's full authority.
-				mode = clampMode(mode, permissions.ModeReadOnly)
-				ceiling = permissions.ModeReadOnly
 				lostDef = true
 			}
 		}
-		if hdr.Depth > 1 {
-			// A nested child persisted flat under the root, so its intermediate
-			// parent's (narrower) scope is unrecoverable here. Reviving it from the
-			// definition against the ROOT would hand it authority its real parent
-			// withheld, so fail safe to read-only with the capability tools denied.
+		mode, _ := clampChildMode(a.engine.Mode(), def)
+		ceiling := childModeCeiling(def)
+		if lostDef || hdr.Depth > 1 {
+			// A missing or pending definition and a nested child's absent parent both leave its scope unknown.
 			mode = clampMode(mode, permissions.ModeReadOnly)
 			ceiling = permissions.ModeReadOnly
 			lostDef = true
@@ -1554,7 +1776,8 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 			mode = clampMode(mode, permissions.ModeReadOnly)
 			ceiling = permissions.ModeReadOnly
 		}
-		model := hdr.Model
+		// A follow-up can change model and hit a wait before its next header save.
+		model := cmp.Or(wait.Model, hdr.Model)
 		if model == "" {
 			model = a.Model()
 			if m := a.SubagentModel(); m != "" && hdr.AgentType != "fork" {
@@ -1578,11 +1801,14 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 			}
 		}
 		inlineMCP, _ := resolveAgentMCPServers(a.hasMCPServer, def.MCPServers)
+		// Restore the task's origin before framing: a preloaded skill can run shell commands.
 		child := a.newChildAgent(a, childSpec{
 			taskId:       taskId,
 			description:  hdr.Description,
 			agentType:    hdr.AgentType,
-			remote:       a.engine.RemoteTurn(),
+			effort:       wait.Effort,
+			allocation:   wait.Allocation,
+			remote:       wait.Remote || a.engine.RemoteTurn(),
 			model:        model,
 			workspace:    workspace,
 			mode:         mode,
@@ -1596,7 +1822,7 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 			sessionId:    childId,
 			epoch:        epoch,
 			mcpServers:   inlineMCP,
-			mcpSource:    def.Source,
+			agentSource:  def.Source,
 			isolated:     isolated,
 		})
 		child.isFork = hdr.AgentType == "fork"
@@ -1611,7 +1837,15 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 		// cheap on memory.
 		child.messagesMu.Lock()
 		child.messages = []parallelworks.ChatMessage{{Role: "system", Content: sys}}
-		child.hibernated = true
+		if wait.Model != "" && wait.Model != hdr.Model {
+			// Don't reload the previous model's cached output or runtime after SetModel dropped them.
+			child.messages = append(child.messages, withoutResponsesOutput(dropLeadingSystem(msgs))...)
+			if backends.ForModel(hdr.Model).Name() != backends.ForModel(wait.Model).Name() {
+				hdr.clearClaudeRuntime()
+			}
+		} else {
+			child.hibernated = true
+		}
 		child.messagesMu.Unlock()
 		child.usage.restoreUsage(hdr, true)
 		child.SeedSessionHeader(hdr)
@@ -1884,6 +2118,9 @@ func (a *Agent) subagentList(withDismissed bool) []serverapi.Subagent {
 		if run := root.subagentRuns[id]; run != nil {
 			run.describe(&info)
 		}
+		if child.betweenTaskTurns.Load() {
+			info.Status, info.EndedAt = serverapi.SubagentRunning, nil
+		}
 		if u, ok := usage[id]; ok {
 			info.Usage = &u
 		}
@@ -1922,6 +2159,16 @@ func endedAs(failed, interrupted bool) serverapi.SubagentStatus {
 	return serverapi.SubagentDone
 }
 
+func (a *Agent) subagentRunLocked(id string) *subagentRun {
+	if a.subagentRuns == nil {
+		a.subagentRuns = map[string]*subagentRun{}
+	}
+	if a.subagentRuns[id] == nil {
+		a.subagentRuns[id] = &subagentRun{}
+	}
+	return a.subagentRuns[id]
+}
+
 // beginSubagentRun marks a registered child running, and listed again if it was dismissed. It is called before the
 // run's start is announced, so a list read on that event already says so.
 func (a *Agent) beginSubagentRun(id string) {
@@ -1933,16 +2180,12 @@ func (a *Agent) beginSubagentRun(id string) {
 		a.subagentsMu.Unlock()
 		return
 	}
-	run := a.subagentRuns[id]
-	if run == nil {
-		if a.subagentRuns == nil {
-			a.subagentRuns = map[string]*subagentRun{}
-		}
-		run = &subagentRun{}
-		a.subagentRuns[id] = run
-	}
+	run := a.subagentRunLocked(id)
 	run.active++
-	run.started, run.ended = time.Now(), time.Time{}
+	if !child.betweenTaskTurns.Load() {
+		run.started = time.Now()
+	}
+	run.ended = time.Time{}
 	dismissed := a.subagentDismissed[id]
 	delete(a.subagentDismissed, id)
 	a.subagentsMu.Unlock()
@@ -1968,7 +2211,7 @@ func (a *Agent) DismissSubagent(id string) error {
 		a.subagentsMu.Unlock()
 		return errNoSuchSubagent
 	}
-	if run := a.subagentRuns[id]; run != nil && run.active > 0 {
+	if run := a.subagentRuns[id]; child.betweenTaskTurns.Load() || run != nil && run.active > 0 {
 		a.subagentsMu.Unlock()
 		return errSubagentRunning
 	}
@@ -2054,11 +2297,35 @@ func (a *Agent) SubagentUsage() map[string]serverapi.SubagentUsage {
 	return out
 }
 
+// A stop can race the turn winding down, before it files its wait, or find a filed wait with no goroutine to cancel.
+func (a *Agent) stopBackgroundRunLocked(id string, byModel bool) {
+	if !a.backgroundRuns[id] {
+		return
+	}
+	if a.stoppedRuns == nil {
+		a.stoppedRuns = map[string]bool{}
+	}
+	a.stoppedRuns[id] = byModel || a.stoppedRuns[id]
+	if wait, ok := a.taskWaits[id]; ok {
+		a.stopTaskWaitLocked(wait.handedOffTaskWait)
+	}
+}
+
+func (a *Agent) stopTaskWaitLocked(wait handedOffTaskWait) {
+	delete(a.taskWaits, wait.Task)
+	a.recordSubagentOutcomeLocked(subagentOutcome{id: wait.Task, description: wait.Description, remote: wait.Remote, err: context.Canceled})
+}
+
 // StopSubagent cancels the child's in-flight work: its delegated task and the
 // turn the user prompted on it.
 func (a *Agent) StopSubagent(id string) {
 	a = a.subagentRoot()
 	a.subagentsMu.Lock()
+	a.stopSubagentLocked(id, false)
+}
+
+func (a *Agent) stopSubagentLocked(id string, byModel bool) {
+	a.stopBackgroundRunLocked(id, byModel)
 	cancels := []context.CancelFunc{a.subagentCancels[id], a.promptedCancels[id]}
 	a.subagentsMu.Unlock()
 	for _, cancel := range cancels {
@@ -2089,13 +2356,8 @@ func (a *Agent) stopTaskForModel(id string) string {
 		}
 		return fmt.Sprintf("Error: no running subagent with id %s. Running subagents: %s", id, strings.Join(running, ", "))
 	}
-	if a.stoppedRuns == nil {
-		a.stoppedRuns = map[string]bool{}
-	}
-	a.stoppedRuns[id] = true
 	label, started := a.taskLabelLocked(id), a.subagents[id] != nil
-	a.subagentsMu.Unlock()
-	a.StopSubagent(id)
+	a.stopSubagentLocked(id, true)
 	if !started {
 		return fmt.Sprintf("Stopped %s before it started, so it delivers no result; start the work again with Task if it is still needed.", label)
 	}
@@ -2121,6 +2383,9 @@ func (a *Agent) taskDescriptionLocked(id string) string {
 func (a *Agent) StopAllSubagents() {
 	a = a.subagentRoot()
 	a.subagentsMu.Lock()
+	for id := range a.backgroundRuns {
+		a.stopBackgroundRunLocked(id, false)
+	}
 	cancels := a.stopCancelsLocked()
 	a.subagentsMu.Unlock()
 	for _, c := range cancels {
@@ -2148,6 +2413,7 @@ func (a *Agent) ClearSubagents(ctx context.Context) {
 	a.pendingResults = nil
 	a.backgroundRuns = nil
 	a.stoppedRuns = nil
+	a.taskWaits = nil
 	a.subagentWorktrees = nil
 	a.subagentEpoch++
 	a.subagentsMu.Unlock()

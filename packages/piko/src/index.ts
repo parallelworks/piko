@@ -75,6 +75,7 @@ export {
 } from './platformDefaults'
 export {
   chatHandoffStart,
+  heldCard,
   machineChip,
   machineMenu,
   type PwCodeMachineChoice,
