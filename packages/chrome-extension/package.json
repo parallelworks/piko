@@ -5,12 +5,13 @@
   "scripts": {
     "build": "vite build && vite build -c vite.content.config.ts",
     "check-types": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run src/",
+    "test:browser": "pnpm build && vitest run test/",
     "zip": "pnpm build && cd dist && rm -f ../piko-chrome-extension.zip && zip -qrX ../piko-chrome-extension.zip ."
   },
   "devDependencies": {
     "@types/chrome": "^0.3.10",
-    "jsdom": "^26.1.0",
+    "@types/node": "^26.6.6",
     "typescript": "^7.0.2",
     "vite": "^8.3.8",
     "vitest": "^5.0.5"
