@@ -334,21 +334,16 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/rewind", func(ctx context.Context, input *rewindInput) (*rewindOutput, error) {
-		ls, err := s.liveOnly(input.Id)
+		remote := input.RemoteUser != ""
+		ls, err := s.steeredSession(input.Id, remote)
 		if err != nil {
 			return nil, err
-		}
-		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
-			return nil, mapSessionErr(err)
-		}
-		if err := ls.refuseForeignOwner(); err != nil {
-			return nil, mapSessionErr(err)
 		}
 		if err := ls.claimQuietWindow(); err != nil {
 			return nil, problems.SessionBusy.New("session is mid-turn; retry once it settles")
 		}
 		defer ls.endFork()
-		result, err := ls.agent.Rewind(ctx, input.Body.CheckpointId, input.Body.Mode)
+		result, err := ls.agent.rewindForOrigin(ctx, input.Body.CheckpointId, input.Body.Mode, remote)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}

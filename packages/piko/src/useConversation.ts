@@ -481,6 +481,7 @@ export function usePwCodeConversation({
     canRemoveQueued,
     removeQueued: removeFromTranscript,
     takeBackPending,
+    restorePrompt,
     handedBack,
     handedBackShown,
     dropShownHandedBack,
@@ -706,6 +707,7 @@ export function usePwCodeConversation({
     removeQueued,
     /** Takes back every message the machine still holds, with the first refusal. */
     takeBackPending,
+    restorePrompt,
     /** Messages a turn failed or stopped on before the model read them, which go back to the composer. */
     handedBack,
     /** A message waiting to come back is one a failed turn left drawn where it was sent. */

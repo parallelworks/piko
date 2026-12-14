@@ -178,6 +178,38 @@ describe('useStartLocation', () => {
     expect(result.current.directory).toBe('/home/carol/core')
   })
 
+  it('can grant paths on a daemon that predates browsing, but not one that refuses remote --add-dir', () => {
+    const { result, rerender } = renderLocation([
+      { ...m1, pwVersion: 'v7.139.0' },
+    ])
+    expect(result.current.canAddDirectory).toBe(false)
+    rerender({ machines: [{ ...m1, pwVersion: 'v7.140.0' }] })
+    expect(result.current.canAddDirectory).toBe(true)
+    act(() => result.current.addDirectory('../docs'))
+    expect(result.current.addDirs).toEqual(['/home/carol/docs'])
+    act(() => result.current.pickDirectory('/another/project'))
+    expect(result.current.addDirs).toEqual(['/home/carol/docs'])
+  })
+
+  it('keeps additional folders separate from the workspace and on their machine', () => {
+    const { result, rerender } = renderLocation([{ ...m1, directories: true }])
+    act(() => {
+      result.current.addDirectory('/home/carol/core')
+      result.current.addDirectory('/home/carol/docs')
+      result.current.addDirectory('/home/carol/docs')
+      result.current.addDirectory('/shared data')
+    })
+    expect(result.current.directory).toBe('/home/carol/core')
+    expect(result.current.addDirs).toEqual(['/home/carol/docs', '/shared data'])
+    act(() => result.current.pickDirectory('/home/carol/docs'))
+    expect(result.current.addDirs).toEqual(['/shared data'])
+    act(() => result.current.removeDirectory('/shared data'))
+    expect(result.current.addDirs).toEqual([])
+    act(() => result.current.addDirectory('/home/carol/core'))
+    rerender({ machines: [{ ...m2, directories: true }] })
+    expect(result.current.addDirs).toEqual([])
+  })
+
   it('needs a machine picked when several allow it', () => {
     const { result } = renderLocation([m1, m2])
     expect(result.current.machine).toBeUndefined()
@@ -1056,6 +1088,7 @@ describe('useStartSession', () => {
 
   it('creates the session with what was chosen and hands it to the host', async () => {
     const { result, posts, listings, onStarted } = renderStart({
+      addDirs: ['/home/carol/docs', '/shared data'],
       model: 'org:openai/gpt-5',
       effort: 'max',
       allocation: 'research',
@@ -1072,6 +1105,7 @@ describe('useStartSession', () => {
         created,
         {
           workspace: '/home/carol/core',
+          addDirs: ['/home/carol/docs', '/shared data'],
           model: 'org:openai/gpt-5',
           effort: 'max',
           allocation: 'research',

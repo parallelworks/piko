@@ -10,6 +10,8 @@ import {
   browseStart,
   directoryChip,
   FOLDER_LIMIT,
+  folderProblem,
+  folderCommand,
   isUnlistedDirectory,
   joinDirectory,
   listedText,
@@ -33,6 +35,31 @@ const t = createTranslator({
   messages: en,
   namespace: 'agents',
 }) as unknown as PwCodeTranslator<'agents'>
+
+describe('additional folders', () => {
+  it('keeps the launch shortcut separate from the bare picker command and other prompts', () => {
+    expect(folderCommand('/add-dir')).toEqual({ args: '', path: '' })
+    expect(folderCommand('/add-directory /docs')).toBeNull()
+    expect(folderCommand('use /add-dir /docs')).toBeNull()
+    expect(folderCommand(' /add-dir "/shared data" ')?.path).toBe(
+      '/shared data'
+    )
+    expect(folderCommand('/add-dir ../docs')?.path).toBe('../docs')
+    expect(folderCommand('\u0085/add-dir\u0085/docs')?.path).toBe('/docs')
+    expect(folderCommand('/add-dir \uFEFF/docs')?.path).toBe('\uFEFF/docs')
+    expect(folderCommand('/add-dir --remember /docs')?.path).toBe('')
+    expect(folderCommand('/add-dir --ReMeMbEr /docs')?.path).toBe('')
+    expect(folderCommand('/add-dir --remembered')?.path).toBe('--remembered')
+  })
+
+  it('rejects empty, unsafe or duplicate paths without closing the picker', () => {
+    for (const path of [' ', '/data\nother', '/data\u0000']) {
+      expect(folderProblem(path, [], t)).toBe(t('start.invalidFolder'))
+    }
+    expect(folderProblem('/docs', ['/docs'], t)).toBe(t('start.alreadyAdded'))
+    expect(folderProblem('/data files', ['/docs'], t)).toBeNull()
+  })
+})
 
 const describeError = (error: unknown) =>
   `refused: ${(error as { code?: string } | null)?.code}`
@@ -532,10 +559,11 @@ describe('usePathCompletion', () => {
   function renderCompletion(
     typed: string,
     answer: Parameters<typeof fakeApi>[0] = () => ({ body: dev }),
-    machine: { id: string; directories?: boolean } = {
+    machine: { id: string; directories?: boolean; remoteStart?: boolean } = {
       id: 'm1',
       directories: true,
-    }
+    },
+    addingTo?: string
   ) {
     const fake = fakeApi(answer)
     const api = createPwCodeApi(fake.client)
@@ -543,6 +571,7 @@ describe('usePathCompletion', () => {
       ({ typed }: { typed: string }) =>
         api.usePathCompletion({
           machine,
+          addingTo,
           typed,
           untouched: false,
           recents,
@@ -552,6 +581,20 @@ describe('usePathCompletion', () => {
     )
     return { ...fake, ...hook }
   }
+
+  it('completes an additional relative path from the workspace rather than home', async () => {
+    const { result, calls, rerender } = renderCompletion(
+      '../core',
+      undefined,
+      { id: 'm1', directories: true, remoteStart: true },
+      '/home/carol/dev/app'
+    )
+    await waitFor(() => expect(result.current.listing).toEqual(dev))
+    expect(calls[0]?.query).toEqual({ path: '/home/carol/dev' })
+    expect(result.current.rows[0]?.path).toBe('/home/carol/dev/core')
+    rerender({ typed: '../' })
+    expect(result.current.rows[0]?.path).toBe('/home/carol/dev')
+  })
 
   it('lists the directory the text points at, once for every name typed in it', async () => {
     const { result, rerender, calls } = renderCompletion('/home/carol/dev/')

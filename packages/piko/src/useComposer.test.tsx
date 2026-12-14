@@ -153,11 +153,13 @@ describe('usePwCodeComposer sending what was typed', () => {
     }
     const open = await opened(openSession(host))
     const conversation = () => open.hook.result.current.conversation
+    expect(composer(open).canRewind).toBe(true)
     let first: Promise<boolean>
     await act(async () => {
       first = composer(open).send('one')
     })
     expect(composer(open).composer.disabled).toBe(false)
+    expect(composer(open).canRewind).toBe(false)
     let second: Promise<boolean>
     let third: Promise<boolean>
     await act(async () => {
