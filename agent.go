@@ -7309,7 +7309,7 @@ func (a *Agent) ResolveSkill(ctx context.Context, name, args string) (string, bo
 	a.notePendingCommand(name, args)
 	s, skillArgs, remember := withCodeReviewDefaults(s, args, a.Effort())
 	if remember != nil {
-		a.persistGlobal(func() error { return settings.SaveCodeReview(remember.applyTo) })
+		a.persistGlobal(func() error { return settings.SaveCodeReview(remember) })
 	}
 	if s.Fork {
 		return a.stageForkedSkill(s, skillArgs, true), true
