@@ -11,6 +11,7 @@ embedding program, look in [`host`](../host) first.
 | Standalone command and host setup | [`cmd/piko`](../cmd/piko) configures `piko.Cmd`, installs a `host.Host` and adds [`agents.Cmd`](../agents). Keep standalone-only flags and overrides here. |
 | Turn execution and tool registration | [`agent.go`](../agent.go) runs turns; [`tools.go`](../tools.go) wires tools to the session and workspace. See [`backend`](../backend) for provider interfaces and [`permissions`](../permissions) for policy. |
 | Daemon and session lifecycle | [`server.go`](../server.go) owns live sessions and queues; [`session.go`](../session.go) defines saved session data. |
+| Pull request links | [`internal/prdetect`](../internal/prdetect) matches Bash commands to the pull or merge request URLs they print. [`pull_request.go`](../pull_request.go) records the links on the session. |
 | Client/server protocol | [`serverapi`](../serverapi) defines wire types shared by the daemon and [`tui`](../tui) without importing the agent. Check the [npm client](../packages/piko/CONTRIBUTING.md) for corresponding types and reducers. |
 | Scheduled prompts | [`cron.go`](../cron.go) owns the scheduler and saved jobs. [`internal/cronspec`](../internal/cronspec) parses expressions and calculates times. |
 
