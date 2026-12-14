@@ -69,7 +69,11 @@ async function handle(msg: Incoming): Promise<void> {
         id: msg.id,
       } as const
       try {
-        const result = await runTool(msg, { sessions, syncBlocking })
+        // A tool fails closed if the browser refuses the rules.
+        const result = await runTool(msg, {
+          sessions,
+          syncBlocking: rebuildBlocking,
+        })
         connection.send({ ...reply, result })
       } catch (e) {
         const error = e instanceof Error ? e.message : String(e)
@@ -204,22 +208,25 @@ async function openChat(tabId: number) {
 let blocking = Promise.resolve()
 
 /** Rules are rebuilt whole, one rebuild at a time, as groups gain and lose tabs. */
-function syncBlocking(): Promise<void> {
-  blocking = blocking
-    .then(async () => {
-      const entries = []
-      for (const s of sessions.all()) {
-        if (s.groupId !== undefined && s.blockedSites.length > 0) {
-          entries.push({
-            sites: s.blockedSites,
-            tabIds: idsOf(await groupTabs(s.groupId)),
-          })
-        }
+function rebuildBlocking(): Promise<void> {
+  const run = blocking.then(async () => {
+    const entries = []
+    for (const s of sessions.all()) {
+      if (s.groupId !== undefined && s.blockedSites.length > 0) {
+        entries.push({
+          sites: s.blockedSites,
+          tabIds: idsOf(await groupTabs(s.groupId)),
+        })
       }
-      await applyBlockRules(blockRules(entries))
-    })
-    .catch(console.error)
-  return blocking
+    }
+    await applyBlockRules(blockRules(entries))
+  })
+  blocking = run.catch(() => undefined)
+  return run
+}
+
+function syncBlocking(): Promise<void> {
+  return rebuildBlocking().catch(console.error)
 }
 
 chrome.tabs.onUpdated.addListener((tabId, change, tab) => {

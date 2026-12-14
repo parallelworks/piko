@@ -315,7 +315,8 @@ describe.skipIf(!CI && !existsSync(chromePath))(
       }
       helper?.close()
       web?.close()
-      rmSync(dir, { recursive: true, force: true })
+      // The browser's helper processes can still write to the profile after it exits.
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
     })
 
     it('says hello once the helper runs', async () => {

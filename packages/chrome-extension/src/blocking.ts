@@ -83,5 +83,10 @@ export async function applyBlockRules(
  * other extensions and local files. A session's tab never shows one.
  */
 export function isHighRisk(url: string): boolean {
-  return !isWebUrl(url) && !isNewTabUrl(url)
+  return !isWebUrl(url) && !isWebBlob(url) && !isNewTabUrl(url)
+}
+
+// A web page's blob: URL, such as a PDF it made, holds only that page's data.
+function isWebBlob(url: string): boolean {
+  return url.startsWith('blob:') && isWebUrl(url.slice('blob:'.length))
 }
