@@ -2,12 +2,8 @@ name: Claude Code protocol
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - '**.go'
-      - 'go.mod'
-      - 'go.sum'
-      - 'docs/claude*.md'
-      - '.github/workflows/claude-protocol.yml'
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [canary]
     paths:
@@ -38,6 +34,7 @@ jobs:
     timeout-minutes: 20
     env:
       CLAUDE_CODE_VERSION: 2.1.312
+      CLAUDE_CODE_SHA256: 4f4178ce41d83e23341ebfbaecdbcf8ea6bf7baea0690025abe49eeec3a5d01d
       DISABLE_AUTOUPDATER: '1'
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
       GOFIPS140: v1.26.0
@@ -49,9 +46,13 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Install the pinned official Claude executable
+        shell: bash
         run: |
-          curl -fsSL --retry 3 https://claude.ai/install.sh -o "$RUNNER_TEMP/claude-install.sh"
-          bash "$RUNNER_TEMP/claude-install.sh" "$CLAUDE_CODE_VERSION"
+          curl -fsSL --retry 3 --proto '=https' \
+            "https://downloads.claude.ai/claude-code-releases/$CLAUDE_CODE_VERSION/linux-x64/claude" \
+            -o "$RUNNER_TEMP/claude"
+          echo "$CLAUDE_CODE_SHA256  $RUNNER_TEMP/claude" | sha256sum -c -
+          install -Dm755 "$RUNNER_TEMP/claude" "$HOME/.local/bin/claude"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/claude" --version | tee "$RUNNER_TEMP/claude-version.log"
           grep -Fx "$CLAUDE_CODE_VERSION (Claude Code)" "$RUNNER_TEMP/claude-version.log"
