@@ -49,24 +49,28 @@ var staticActivityGlyph = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).R
 // word, elapsed seconds, ↑/↓ token counts, and an interrupt hint. When
 // reduceMotion is set the spinner frame is a static glyph instead of the
 // animated one.
-func renderActivity(spinner string, reduceMotion bool, start time.Time, word string, in, out int64, queued int, interruptKey, todoHint string, waitingForUsageLimit bool, width int) string {
+func (s *agentSession) renderActivity(spinner string, reduceMotion bool, word string, in, out int64, interruptKey, todoHint string, width int) string {
 	if word == "" {
 		word = activityWords[0]
 	}
 	if reduceMotion {
 		spinner = staticActivityGlyph
 	}
-	if waitingForUsageLimit {
-		start, in, out = time.Time{}, 0, 0
-	}
 	var meta []string
-	if !start.IsZero() {
-		meta = append(meta, time.Since(start).Truncate(time.Second).String())
+	waitingForUsageLimit := s.waitingForUsageLimit && !s.stopping()
+	if waitingForUsageLimit {
+		if s.id == rootSessionID {
+			meta = append(meta, "/retry to resume now")
+		}
+	} else {
+		if start := s.activityStart(); !start.IsZero() {
+			meta = append(meta, time.Since(start).Truncate(time.Second).String())
+		}
+		if in > 0 || out > 0 {
+			meta = append(meta, fmt.Sprintf("↑%s ↓%s tokens", compactCount(in), compactCount(out)))
+		}
 	}
-	if in > 0 || out > 0 {
-		meta = append(meta, fmt.Sprintf("↑%s ↓%s tokens", compactCount(in), compactCount(out)))
-	}
-	if queued > 0 {
+	if queued := s.pendingCount(); queued > 0 {
 		meta = append(meta, fmt.Sprintf("%d queued", queued))
 	}
 	if interruptKey != "" {

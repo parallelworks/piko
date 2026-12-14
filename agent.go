@@ -125,6 +125,8 @@ type Agent struct {
 	unreadTask string
 	// limitWaitHandoff, set by a daemon handing its sessions over, ends this agent's usage-limit or outage wait so the session can move.
 	limitWaitHandoff atomic.Bool
+	// /retry cancels only the current usage-limit sleep, never the turn or a later wait.
+	retryUsageLimit atomic.Pointer[context.CancelFunc]
 	// handedOffWait is the wait the last main turn handed over, for the daemon to send its successor.
 	handedOffWait atomic.Pointer[waitHandoff]
 	// outageWaiting is set while the main turn waits out an outage, which, like a usage-limit wait, applies held settings at once and can move to the next daemon.
@@ -2167,8 +2169,14 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 }
 
 // waitOutUsageLimit shows the usage-limit notice and sleeps until resumeAt. A nil cause resumes a wait another daemon already announced.
-// waiting, when set, marks the turn as waiting with nothing in flight.
-func waitOutUsageLimit(ctx context.Context, emit turnEmitter, cause error, resumeAt time.Time, wait time.Duration, waiting *atomic.Bool, keepWaiting ...func() bool) error {
+// A manual retry does not spend one of the turn's automatic waits.
+func waitOutUsageLimit(ctx context.Context, emit turnEmitter, cause error, resumeAt time.Time, waiting *atomic.Bool, keepWaiting func() bool) (retried bool, err error) {
+	waitCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if emit.retryUsageLimit != nil {
+		emit.retryUsageLimit.Store(&cancel)
+		defer emit.retryUsageLimit.Store(nil)
+	}
 	if emit.onUsageLimit != nil {
 		emit.onUsageLimit(resumeAt)
 		defer emit.onUsageLimit(time.Time{})
@@ -2182,27 +2190,31 @@ func waitOutUsageLimit(ctx context.Context, emit turnEmitter, cause error, resum
 		if msg := ApiErrorMessage(cause); msg != "" {
 			headline = strings.TrimSuffix(msg, ".")
 		}
-		emit.warning(fmt.Sprintf("\n%s.\nResuming at %s (in about %s). Stop the turn to cancel.\n\n", headline, resumeAt.Format(usageLimitTimeLayout), formatLimitWait(wait)))
+		emit.warning(fmt.Sprintf("\n%s.\nResuming at %s (in about %s). Stop the turn to cancel.\n\n", headline, resumeAt.Format(usageLimitTimeLayout), formatLimitWait(time.Until(resumeAt))))
 	}
 	// A delegated turn's stall watchdog would otherwise read the wait as a stall.
-	return waitForUsageLimit(ctx, resumeAt, func() bool {
+	err = waitForUsageLimit(waitCtx, resumeAt, func() bool {
 		if emit.onProgress != nil {
 			emit.onProgress()
 		}
-		for _, check := range keepWaiting {
-			if !check() {
-				return false
-			}
-		}
-		return true
+		return keepWaiting()
 	})
+	if waitCtx.Err() != nil && ctx.Err() == nil {
+		// Honor a concurrent switch or handoff without spending an automatic retry.
+		keepWaiting()
+		return true, ctx.Err()
+	}
+	return false, err
 }
 
 // waitOutStreamLimit waits out a platform request's usage limit, returning errMovedDuringWait or a waitHandoff for a wait cut short.
 func waitOutStreamLimit(ctx context.Context, emit turnEmitter, cause error, resumeAt time.Time, retryState *streamRetryState) error {
 	return waitOutStreamPause(retryState, waitHandoff{resumeAt: resumeAt}, func(keepWaiting func() bool) error {
-		retryState.limitWaits++
-		return waitOutUsageLimit(ctx, emit, cause, resumeAt, time.Until(resumeAt), retryState.waitingAtLimit, keepWaiting)
+		retried, err := waitOutUsageLimit(ctx, emit, cause, resumeAt, retryState.waitingAtLimit, keepWaiting)
+		if !retried {
+			retryState.limitWaits++
+		}
+		return err
 	})
 }
 
@@ -2385,8 +2397,9 @@ type turnEmitter struct {
 	onNotice func(string)
 	// onWarning carries notices the TUI renders in the warning style; unset
 	// falls back onto onNotice.
-	onWarning    func(string)
-	onUsageLimit func(time.Time)
+	onWarning       func(string)
+	onUsageLimit    func(time.Time)
+	retryUsageLimit *atomic.Pointer[context.CancelFunc]
 	// onRetract takes back text already handed to the surface and reports
 	// whether it is gone. Unset means the text cannot be taken back — piped
 	// stdout — so an interrupted response is preserved rather than replayed.
@@ -2545,6 +2558,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 		emit.notice(notice)
 	}
 	if a.parentRoot == nil {
+		emit.retryUsageLimit = &a.retryUsageLimit
 		a.publishAgentTypes(emit)
 	}
 	for {

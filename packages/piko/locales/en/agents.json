@@ -282,6 +282,7 @@
     "reconnecting": "Live updates disconnected. Reconnecting…",
     "waitingForUsageLimit": "Waiting for the usage limit to reset",
     "waitingForUsageLimitUntil": "Waiting for the usage limit to reset at {time}",
+    "retryNow": "Retry now",
     "switchClaudeAccount": "Switch account",
     "cleared": "The session was cleared; showing the new session.",
     "dismiss": "Dismiss",

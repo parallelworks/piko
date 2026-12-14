@@ -530,6 +530,26 @@ export function usePwCodeComposer({
       reached()
     }
   }, [unreachable, feed.disconnected, reached])
+  const [retrying, setRetrying] = useState(false)
+  const retryUsageLimit = useCallback(async () => {
+    setRetrying(true)
+    try {
+      // Go straight to /commands: a missing palette must never turn /retry into a prompt.
+      const outcome = await api.runSlashAction(
+        machine,
+        sessionId,
+        { kind: 'command', name: 'retry', args: '' },
+        path => path
+      )
+      if (outcome.kind === 'refused') {
+        showError(outcome.error)
+      }
+    } catch (error) {
+      showError(error)
+    } finally {
+      setRetrying(false)
+    }
+  }, [api, machine, sessionId, showError])
   const background = api.useBackgroundCommands({
     machine,
     sessionId,
@@ -622,6 +642,7 @@ export function usePwCodeComposer({
     /** A turn is under way on a machine that answers. */
     working,
     checkingGoal,
+    usageLimit: { retry: retryUsageLimit, busy: retrying },
     /** The session rests between turns and can be reached. */
     idle: status === 'idle' && !unreachable && !archived && !feed.disconnected,
     /** Ends the transcript while the machine cannot be reached. */

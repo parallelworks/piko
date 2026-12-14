@@ -282,6 +282,7 @@
     "reconnecting": "실시간 업데이트 연결이 끊겼습니다. 재연결 중…",
     "waitingForUsageLimit": "사용량 한도가 초기화되기를 기다리는 중",
     "waitingForUsageLimitUntil": "사용량 한도가 {time}에 초기화되기를 기다리는 중",
+    "retryNow": "지금 다시 시도",
     "switchClaudeAccount": "계정 전환",
     "cleared": "세션이 지워졌습니다. 새 세션을 표시합니다.",
     "dismiss": "닫기",

@@ -282,6 +282,7 @@
     "reconnecting": "ライブ更新が切断されました。再接続中…",
     "waitingForUsageLimit": "使用量の上限のリセットを待っています",
     "waitingForUsageLimitUntil": "使用量の上限が {time} にリセットされるのを待っています",
+    "retryNow": "今すぐ再試行",
     "switchClaudeAccount": "アカウントを切り替え",
     "cleared": "セッションがクリアされました。新しいセッションを表示しています。",
     "dismiss": "閉じる",

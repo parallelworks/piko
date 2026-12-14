@@ -614,20 +614,22 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 			// Claude does not retry once a usage limit is reached, so even a short wait is waited out here, and as on a
 			// platform model a weekly one days off is too; the turn continues on an account picked during the wait.
 			if watch.switched || limitWaits < maxUsageLimitWaits {
-				started := !watch.ended()
-				if started {
+				countWait := false
+				if !watch.ended() {
 					cause := limited.err
 					if resumed {
 						cause = nil
 					}
-					if waitErr := waitOutUsageLimit(ctx, emit, cause, limited.resetsAt, time.Until(limited.resetsAt), a.waitFlag(false), watch.keepWaiting); waitErr != nil {
+					retried, waitErr := waitOutUsageLimit(ctx, emit, cause, limited.resetsAt, a.waitFlag(false), watch.keepWaiting)
+					if waitErr != nil {
 						return endWait(waitErr)
 					}
+					countWait = !retried
 				}
 				if waitErr := a.goOnAfterClaudeWait(watch, waitHandoff{resumeAt: limited.resetsAt}, "PW waited for the Claude usage limit to reset. Continue the existing task.", &userMessage, emit); waitErr != nil {
 					return endWait(waitErr)
 				}
-				if started {
+				if countWait {
 					limitWaits++
 				}
 				forceRebuild = true

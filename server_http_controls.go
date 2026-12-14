@@ -886,7 +886,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		}
 		name := canonicalSlashName(strings.TrimPrefix(strings.TrimSpace(input.Body.Name), "/"))
 		switch name {
-		case "clear", "compact", "goal", "plan", "fork":
+		case "clear", "compact", "goal", "plan", "fork", "retry":
 			return nil, problems.CommandUnavailable.Newf("/%s is not available on a subagent", name)
 		}
 		if input.RemoteUser != "" && mutatesStandingGrants(name, input.Body.Args) {

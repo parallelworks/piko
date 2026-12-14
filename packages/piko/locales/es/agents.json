@@ -282,6 +282,7 @@
     "reconnecting": "Actualizaciones en vivo desconectadas. Reconectando…",
     "waitingForUsageLimit": "Esperando a que se restablezca el límite de uso",
     "waitingForUsageLimitUntil": "Esperando a que se restablezca el límite de uso a las {time}",
+    "retryNow": "Reintentar ahora",
     "switchClaudeAccount": "Cambiar de cuenta",
     "cleared": "La sesión se borró; mostrando la nueva sesión.",
     "dismiss": "Descartar",

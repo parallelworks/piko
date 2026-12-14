@@ -282,6 +282,7 @@
     "reconnecting": "实时更新已断开，正在重新连接…",
     "waitingForUsageLimit": "正在等待用量上限重置",
     "waitingForUsageLimitUntil": "正在等待用量上限于 {time} 重置",
+    "retryNow": "立即重试",
     "switchClaudeAccount": "切换账户",
     "cleared": "会话已清空，正在显示新会话。",
     "dismiss": "关闭",
