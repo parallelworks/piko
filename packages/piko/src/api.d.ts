@@ -2290,6 +2290,8 @@ export interface components {
             scopes?: string[] | null;
             /** @description The ask rule on the whole tool this allow rule names, which asks before every call it would allow. Absent from a machine whose pw predates ask rules. */
             shadowedBy?: string;
+            /** @description Why this ask or deny rule can match no call, so it protects nothing. Absent from a machine whose pw predates it. */
+            unenforceable?: string;
         };
         AgentPermissionRules: {
             /** @description Directories approvals opened for the session. */
@@ -2331,6 +2333,8 @@ export interface components {
             /** @description What the agent tried to do. */
             action: string;
             id: string;
+            /** @description A command that asked to run outside the OS sandbox, which approving it lets its retry do. Absent from a machine whose pw predates it. */
+            outsideSandbox?: boolean;
             /** @description Why the reviewer denied it. */
             rationale: string;
         };

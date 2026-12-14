@@ -545,6 +545,8 @@ export function usePwCodeSessionScreen({
       loading: !liveState && !known,
       mode: liveState?.permissionMode ?? known?.permissionMode,
       ceiling: info?.remoteMaxPermissionMode,
+      /** The machine has been read, so an unset `ceiling` means it sets none. */
+      ceilingKnown: !!info,
       accepted: info?.permissionModes ?? undefined,
       // A change would attach the session, restoring an archived one; as in the terminal, only sending does.
       disabled:

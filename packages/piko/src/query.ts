@@ -34,7 +34,7 @@ type Reader = {
   GET: (
     path: string,
     init: unknown
-  ) => Promise<{ data?: unknown; error?: unknown }>
+  ) => Promise<{ data?: unknown; error?: unknown; response?: Response }>
 }
 
 /** What a read given up rejects with. It is no answer, so it is never shown
@@ -119,12 +119,15 @@ export function createQuery(client: PwCodeClient) {
           if (readWith) {
             return readWith(name, signal)
           }
-          const { data, error } = await reader.GET(
+          const { data, error, response } = await reader.GET(
             route,
             signal ? { ...(options as object), signal } : options
           )
           if (error) {
             throw error
+          }
+          if (response?.ok === false) {
+            throw new Error(`HTTP ${response.status}`)
           }
           return data as ReadData<P>
         }

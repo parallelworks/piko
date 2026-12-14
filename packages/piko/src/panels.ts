@@ -4,6 +4,7 @@ const panels = {
   models: { commands: ['/model'] },
   claude: { commands: ['/claude-code', '/claude-code use'] },
   changes: { commands: ['/diff'] },
+  permissions: { commands: ['/permissions', '/approve'] },
   skills: { commands: ['/skills'] },
   mcp: { commands: ['/mcp'] },
 } satisfies Record<string, { commands: readonly string[] }>

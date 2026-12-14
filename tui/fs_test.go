@@ -783,6 +783,17 @@ func TestFSConfirmRuleFieldEditsAndSaves(t *testing.T) {
 	}
 }
 
+func TestFSConfirmRuleFieldRefusesARuleCopiedFromAHiddenCharactersName(t *testing.T) {
+	filler := string(rune(0x3164))
+	m, res := ruleRowFS(t, "make --version"+filler)
+	confirmShown(m).rules.SetValue("make --version‹U+3164›")
+	model, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = model.(FSModel)
+	if confirmShown(m) == nil || len(res) != 0 {
+		t.Fatal("a rule matching the command as shown, not as it runs, must keep the dialog open")
+	}
+}
+
 func TestFSConfirmRuleFieldRefusesRulesThatMissTheCommand(t *testing.T) {
 	m, res := ruleRowFS(t, "make --version")
 	confirmShown(m).rules.SetValue("git status *")
@@ -4955,6 +4966,18 @@ func TestConfirmViewSanitizesHostileCommand(t *testing.T) {
 	}
 	if !strings.Contains(p.command, "rm -rf ~") {
 		t.Errorf("sanitizing hid part of the command: %q", p.command)
+	}
+}
+
+func TestConfirmNamesHiddenCharacters(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	rlo := string(rune(0x202e))
+	next, _ := m.Update(ConfirmRequestMsg{Command: "rm -rf ./build/" + rlo + "gnp.daolpu", Reason: "shell", Result: make(chan ConfirmResult, 1)})
+	m = next.(FSModel)
+
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "rm -rf ./build/‹U+202E›gnp.daolpu") {
+		t.Errorf("want the override named so the command reads in the order it runs:\n%s", view)
 	}
 }
 

@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -919,15 +918,14 @@ type deniedAction struct {
 // deniedActions are the session's recent reviewer denials, newest first, that /approve can approve one retry of.
 type deniedActions struct {
 	mu      sync.Mutex
-	next    int
 	entries []deniedAction
 }
 
 func (d *deniedActions) add(session string, req reviewRequest, rationale string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.next++
-	entry := deniedAction{id: strconv.Itoa(d.next), session: session, req: req, rationale: rationale}
+	// A client can still hold a denial from before another agent adopted this session.
+	entry := deniedAction{id: uuid.NewString(), session: session, req: req, rationale: rationale}
 	d.entries = append([]deniedAction{entry}, d.entries[:min(len(d.entries), maxDeniedActions-1)]...)
 }
 
@@ -960,12 +958,24 @@ func (a *Agent) ReviewDenials() []serverapi.ReviewDenial {
 	var out []serverapi.ReviewDenial
 	for _, e := range a.deniedActions.list(a.sessionId) {
 		out = append(out, serverapi.ReviewDenial{
-			Id:        e.id,
-			Action:    deniedActionSummary(e.req),
-			Rationale: cmp.Or(e.rationale, "The auto-reviewer gave no reason."),
+			Id:             e.id,
+			Action:         deniedActionSummary(e.req),
+			Rationale:      cmp.Or(e.rationale, "The auto-reviewer gave no reason."),
+			OutsideSandbox: leavesSandbox(e.req),
 		})
 	}
 	return out
+}
+
+// leavesSandbox reports whether a shell call asked to run outside the OS sandbox, so an approval lets its retry run without one.
+func leavesSandbox(req reviewRequest) bool {
+	if req.Tool != "Bash" && req.Tool != "Monitor" {
+		return false
+	}
+	var args struct {
+		DangerouslyDisableSandbox bool `json:"dangerouslyDisableSandbox"`
+	}
+	return json.Unmarshal(req.Args, &args) == nil && args.DangerouslyDisableSandbox
 }
 
 // ApproveReviewDenial records the person's approval of one denied action in the conversation; the retry is still reviewed.
@@ -980,6 +990,16 @@ func (a *Agent) ApproveReviewDenial(id string) error {
 }
 
 func deniedActionSummary(req reviewRequest) string {
+	if req.Tool == "Bash" {
+		args, err := parseArgs[bashArgs](req.Args)
+		if err != nil || args.Command == "" {
+			return req.Tool // Never fall back to raw arguments containing env values.
+		}
+		if overrides := args.overrideSummary(fmt.Sprintf("%q", args.Workdir)); overrides != "" {
+			return args.Command + "\n" + overrides
+		}
+		return args.Command
+	}
 	var args struct {
 		Command string `json:"command"`
 		Path    string `json:"path"`
