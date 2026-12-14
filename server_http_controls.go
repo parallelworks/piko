@@ -216,6 +216,22 @@ type childStopInput struct {
 	RemoteUser string `header:"X-PW-User"`
 }
 
+// A handoff can claim the session after lookup; the create claim would also block a stop during adoption.
+func claimTaskControl(ls *liveSession, err error) (*liveSession, func(), error) {
+	if err != nil {
+		return nil, nil, err
+	}
+	ls.taskControls.RLock()
+	ls.mu.Lock()
+	closed := ls.closed
+	ls.mu.Unlock()
+	if closed {
+		ls.taskControls.RUnlock()
+		return nil, nil, mapSessionErr(errSessionClosed)
+	}
+	return ls, ls.taskControls.RUnlock, nil
+}
+
 func (s *appServer) registerControlRoutes(api huma.API) {
 	huma.Get(api, "/v1/sessions/{id}/checkpoints", func(ctx context.Context, input *clearInput) (*struct{ Body []serverapi.RewindCheckpoint }, error) {
 		ls, err := s.liveOnly(input.Id)
@@ -805,16 +821,11 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/direction", func(ctx context.Context, input *childDirectionInput) (*directionOutput, error) {
 		remote := input.RemoteUser != ""
-		ls, err := s.liveOnly(input.Id)
+		ls, release, err := claimTaskControl(s.steeredSession(input.Id, remote))
 		if err != nil {
 			return nil, err
 		}
-		if err := ls.refuseRemoteDrive(remote); err != nil {
-			return nil, mapSessionErr(err)
-		}
-		if err := ls.refuseForeignOwner(); err != nil {
-			return nil, mapSessionErr(err)
-		}
+		defer release()
 		child := ls.agent.subagentById(input.SubId)
 		if child == nil {
 			return nil, problem.Status(http.StatusNotFound, "no such subagent")
@@ -834,10 +845,11 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 	}, func(op *huma.Operation) { op.MaxBodyBytes = serverapi.MaxMessageBodyBytes })
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/direction/withdraw", func(ctx context.Context, input *childDirectionWithdrawInput) (*directionWithdrawOutput, error) {
-		ls, err := s.liveOnly(input.Id)
+		ls, release, err := claimTaskControl(s.liveOnly(input.Id))
 		if err != nil {
 			return nil, err
 		}
+		defer release()
 		child := ls.agent.subagentById(input.SubId)
 		if child == nil {
 			return nil, problem.Status(http.StatusNotFound, "no such subagent")
@@ -846,10 +858,11 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/direction/now", func(ctx context.Context, input *childStopInput) (*struct{}, error) {
-		ls, err := s.steeredSession(input.Id, input.RemoteUser != "")
+		ls, release, err := claimTaskControl(s.steeredSession(input.Id, input.RemoteUser != ""))
 		if err != nil {
 			return nil, err
 		}
+		defer release()
 		child := ls.agent.subagentById(input.SubId)
 		if child == nil {
 			return nil, problem.Status(http.StatusNotFound, "no such subagent")
@@ -859,10 +872,11 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/commands", func(ctx context.Context, input *childCommandInput) (*commandOutput, error) {
-		ls, err := s.liveOnly(input.Id)
+		ls, release, err := claimTaskControl(s.liveOnly(input.Id))
 		if err != nil {
 			return nil, err
 		}
+		defer release()
 		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
 			return nil, mapSessionErr(err)
 		}
@@ -890,10 +904,11 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/stop", func(ctx context.Context, input *childStopInput) (*struct{}, error) {
-		ls, err := s.liveOnly(input.Id)
+		ls, release, err := claimTaskControl(s.liveOnly(input.Id))
 		if err != nil {
 			return nil, err
 		}
+		defer release()
 		// Deliberately outside the remote ceiling, like interrupt: stopping only
 		// ever ends work.
 		ls.agent.StopSubagent(input.SubId)
@@ -901,10 +916,11 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/dismiss", func(ctx context.Context, input *childStopInput) (*struct{}, error) {
-		ls, err := s.liveOnly(input.Id)
+		ls, release, err := claimTaskControl(s.liveOnly(input.Id))
 		if err != nil {
 			return nil, err
 		}
+		defer release()
 		// Outside the remote ceiling like a stop: it only takes a row off the list.
 		switch err := ls.agent.DismissSubagent(input.SubId); {
 		case errors.Is(err, errNoSuchSubagent):
@@ -933,19 +949,21 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/stop-all", func(ctx context.Context, input *clearInput) (*struct{}, error) {
-		ls, err := s.liveOnly(input.Id)
+		ls, release, err := claimTaskControl(s.liveOnly(input.Id))
 		if err != nil {
 			return nil, err
 		}
+		defer release()
 		ls.agent.StopAllSubagents()
 		return &struct{}{}, nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/clear", func(ctx context.Context, input *clearInput) (*struct{}, error) {
-		ls, err := s.liveOnly(input.Id)
+		ls, release, err := claimTaskControl(s.liveOnly(input.Id))
 		if err != nil {
 			return nil, err
 		}
+		defer release()
 		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
 			return nil, mapSessionErr(err)
 		}

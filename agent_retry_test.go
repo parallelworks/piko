@@ -561,7 +561,7 @@ func TestUsageLimitWaitClearsOnCancellation(t *testing.T) {
 	at := time.Now().Add(time.Hour)
 	err := waitOutUsageLimit(ctx, turnEmitter{
 		onUsageLimit: func(at time.Time) { states = append(states, at) },
-	}, rateLimited(3600), at, time.Hour)
+	}, rateLimited(3600), at, time.Hour, nil)
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, []time.Time{at, {}}, states)
 }

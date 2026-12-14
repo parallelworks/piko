@@ -220,6 +220,9 @@ type unloadedSession struct {
 	addDirs []string
 	// limitWait is the usage-limit or outage wait the main turn handed over, which adoption resumes.
 	limitWait *handedOffLimitWait
+	// taskWaits are the waits background tasks handed over, which adoption resumes in their subagents.
+	taskWaits   []handedOffTaskWait
+	taskHandoff string
 	// sessionEnded records that SessionEnd fired at unload (a panic drop, not an
 	// idle eviction), so re-adoption runs SessionStart again instead of
 	// suppressing it as an idle gap.
@@ -362,6 +365,7 @@ type liveSession struct {
 	// stance; clients print the notice from it.
 	untrustedDefs bool
 
+	taskControls  sync.RWMutex // Acknowledged stops and direction must precede the handoff snapshot.
 	mu            sync.Mutex
 	turnCancel    context.CancelCauseFunc
 	turnActive    bool
@@ -370,7 +374,10 @@ type liveSession struct {
 	turnEnded            bool
 	waitingForUsageLimit bool
 	usageLimitResumeAt   *time.Time
-	timing               turnTiming
+	// heldSince is when the handoff first found the session unable to move, zero while it can.
+	heldSince       time.Time
+	rejectedHandoff *daemonHandoff // Don't interrupt the same wait again on every drain tick.
+	timing          turnTiming
 	// recapCancel stops the recap being written, and recapGen tells whose it is; recapFailures counts the failed ones since the last turn.
 	recapCancel   context.CancelFunc
 	recapGen      int64
@@ -710,13 +717,16 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	// it. The in-memory record is freshest; the header's copy (written with
 	// every header save) is what survives a daemon restart.
 	prev, unloaded := s.peekUnload(id)
+	taskHandoff := prev.taskHandoff
 	recorded := resumeSession != nil && resumeSession.PermissionMode != ""
 	// A header written after the unload is another process's doing — the lease
 	// was free the whole time — and what it recorded outranks the memory of what
 	// ran here before it. Idle eviction's own header save preserves UpdatedAt,
 	// so it never outranks its own record.
-	if unloaded && recorded && resumeSession.UpdatedAt.After(prev.at) {
-		unloaded = false
+	// Without the matching header the sender didn't get our reply and kept the waits itself.
+	uncommitted := prev.taskHandoff != "" && (resumeSession == nil || resumeSession.TaskHandoff != prev.taskHandoff)
+	if uncommitted || unloaded && recorded && resumeSession.UpdatedAt.After(prev.at) {
+		prev, unloaded = unloadedSession{}, false
 	}
 
 	// A hand-edited settings value falls back to the default level rather than
@@ -900,6 +910,19 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		}
 		lease.Release()
 	}()
+	// A handoff can commit between LoadSession and the lease claim. Retry rather than spend its record on a stale build.
+	if current, _ := s.peekUnload(id); current.taskHandoff != taskHandoff {
+		return nil, leaseHeld("session changed during handoff; try again")
+	}
+	if uncommitted {
+		header, err := lastSessionHeader(id)
+		if err != nil {
+			return nil, err
+		}
+		if header != nil && header.TaskHandoff == taskHandoff {
+			return nil, leaseHeld("session changed during handoff; try again")
+		}
+	}
 	customCmds := LoadCustomCommands(defsWorkspace)
 	skills, skillDiags := LoadSkillsWithDiagnostics(defsWorkspace)
 	applySavedDisabledSkills(skills)
@@ -1111,7 +1134,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 
 	rebuildPrompt := resumeSession == nil
 	if resumeSession != nil {
-		agent.ResumeLoadedSession(s.ctx, resumeSession, resumeMessages, resumeActivations)
+		agent.resumeLoadedSession(s.ctx, resumeSession, resumeMessages, resumeActivations, prev.taskWaits)
 		if notice := agent.TakeWorktreeNotice(); notice != "" {
 			agent.announceOnLoad("notice", notice)
 		}
@@ -1205,6 +1228,11 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	delete(s.unloaded, id)
 	// A cleared conversation resumed under its own id is no longer the way to the session that replaced it.
 	delete(s.clearedTo, id)
+	// Stop and clear can reach the session while metadata loads, before the waits resume.
+	var waitEpoch int
+	if unloaded && len(prev.taskWaits) > 0 {
+		waitEpoch = agent.stageTaskWaits(prev.taskWaits)
+	}
 	s.sessions[id] = ls
 	s.adoptPendingLocked(ls)
 	s.mu.Unlock()
@@ -1233,6 +1261,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	ls.armGoalCheck()
 	if unloaded && prev.limitWait != nil {
 		ls.resumeLimitWait(*prev.limitWait)
+	}
+	if unloaded && len(prev.taskWaits) > 0 {
+		agent.resumeTaskWaits(ls.ctx, prev.taskWaits, waitEpoch)
 	}
 	return ls, nil
 }
@@ -1568,9 +1599,7 @@ type turnPrompt struct {
 	// label names a prompt expanded before its turn, carried with it so no other queued turn takes it.
 	label      turnLabel
 	unattended bool
-	// resumeLimitAt starts a promptless turn by waiting out a usage limit, or an outage when resumeOutage is set, until then, for a wait another daemon handed over.
-	resumeLimitAt time.Time
-	resumeOutage  bool
+	resumeWait waitHandoff
 }
 
 func newTurnId() string {
@@ -2237,7 +2266,7 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 		ls.emit(ev)
 	}
 	text, records := ls.agent.expandTurnPastes(p.value(ctx), pastes)
-	ch := ls.beginTurnStream(withScheduledTurn(withResumedLimitWait(withUnattendedTurn(withTurnLabel(ctx, p.label), p.unattended), p.resumeLimitAt, p.resumeOutage), p.scheduleID, p.label.text), text, records, p.images)
+	ch := ls.beginTurnStream(withScheduledTurn(withResumedWait(withUnattendedTurn(withTurnLabel(ctx, p.label), p.unattended), p.resumeWait), p.scheduleID, p.label.text), text, records, p.images)
 	if ch == nil {
 		settle()
 		// A goal turn cancelled before the agent ran still owes its loop the
@@ -2469,6 +2498,8 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 		ls.emitSubagentUsage()
 	case subagentWorkQueuedMsg:
 		ls.scheduleAutoWake()
+	case taskWaitKeptMsg:
+		ls.keepLimitWait()
 	case sessionNameMsg, worktreeChangedMsg:
 		ls.maybeEmitState()
 	case shellsChangedMsg:
@@ -3481,7 +3512,8 @@ func (ls *liveSession) heartbeatLoop(ctx context.Context) {
 			lease := ls.lease
 			ls.mu.Unlock()
 			if closed {
-				return
+				// A rejected handoff reopens the session. Only teardown cancels ctx.
+				continue
 			}
 			err := lease.Renew()
 			switch {
@@ -3670,15 +3702,17 @@ func (ls *liveSession) unloadRecord() unloadedSession {
 	}
 	if wait := ls.agent.handedOffWait.Load(); wait != nil {
 		ls.mu.Lock()
-		record.limitWait = &handedOffLimitWait{ResumeAt: wait.resumeAt, Outage: wait.outage, Remote: ls.lastRemote}
+		record.limitWait = &handedOffLimitWait{ResumeAt: wait.resumeAt, Outage: wait.outage, Remote: ls.lastRemote, Retry: wait.retry}
 		ls.mu.Unlock()
 	}
+	record.taskWaits = ls.agent.handedOffTaskWaits()
 	return record
 }
 
 // handedOffLimitWait is a usage-limit or outage wait the main turn ended so its daemon could hand the session over.
 type handedOffLimitWait struct {
-	ResumeAt time.Time `json:"resumeAt"`
+	ResumeAt time.Time        `json:"resumeAt"`
+	Retry    waitRetryHistory `json:"retry,omitzero"`
 	// Outage marks a wait for the provider to recover rather than for a usage limit to reset.
 	Outage bool `json:"outage,omitempty"`
 	// Remote is the origin of the turn that waited, whose ceiling the turn resuming it keeps.
@@ -3690,16 +3724,26 @@ func (ls *liveSession) resumeLimitWait(wait handedOffLimitWait) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 	if !ls.closed {
-		ls.startIfIdleLocked(turnPrompt{remote: wait.Remote, turnId: newTurnId(), resumeLimitAt: wait.ResumeAt, resumeOutage: wait.Outage})
+		ls.startIfIdleLocked(turnPrompt{remote: wait.Remote, turnId: newTurnId(), resumeWait: waitHandoff{resumeAt: wait.ResumeAt, outage: wait.Outage, retry: wait.Retry}})
 	}
 }
 
-// keepLimitWait resumes here a wait the main turn handed over for a handoff that no longer runs.
+// keepLimitWait resumes here the waits the main turn and background tasks handed over for a handoff that no longer runs.
 func (ls *liveSession) keepLimitWait() {
 	if ls.server == nil || ls.server.handoff.Load() != nil {
 		return
 	}
+	ls.keepHandedOffWaits()
+}
+
+// keepHandedOffWaits resumes here every wait the session handed over, and lets its next waits run their course.
+func (ls *liveSession) keepHandedOffWaits() {
 	ls.agent.limitWaitHandoff.Store(false)
+	for _, child := range ls.agent.liveSubagents() {
+		child.limitWaitHandoff.Store(false)
+	}
+	waits, epoch := ls.agent.takeTaskWaits()
+	ls.agent.resumeTaskWaits(ls.ctx, waits, epoch)
 	wait := ls.agent.handedOffWait.Swap(nil)
 	if wait == nil {
 		return
@@ -3707,7 +3751,7 @@ func (ls *liveSession) keepLimitWait() {
 	ls.mu.Lock()
 	remote := ls.lastRemote
 	ls.mu.Unlock()
-	ls.resumeLimitWait(handedOffLimitWait{ResumeAt: wait.resumeAt, Outage: wait.outage, Remote: remote})
+	ls.resumeLimitWait(handedOffLimitWait{ResumeAt: wait.resumeAt, Outage: wait.outage, Remote: remote, Retry: wait.retry})
 }
 
 // teardown releases everything the session holds; the caller has already won

@@ -43,6 +43,7 @@ type Session struct {
 
 	CreatedAt            time.Time                  `json:"created_at"`
 	UpdatedAt            time.Time                  `json:"updated_at"`
+	TaskHandoff          string                     `json:"task_handoff,omitempty"`
 	Model                string                     `json:"model"`
 	ClaudeAccount        string                     `json:"claude_account,omitempty"`
 	ClaudeTranscriptPath string                     `json:"claude_transcript_path,omitempty"`
