@@ -1041,17 +1041,17 @@ describe('usePwCodeTranscript taking back everything pending', () => {
     expect(result).toEqual({
       taken: [
         { text: 'also the docs', pastes, images, previews },
-        { text: 'and the tests' },
         { text: '/compact' },
+        { text: 'and the tests' },
       ],
       refusal: null,
     })
     // Newest first and one at a time, so what the model reads meanwhile is older than what comes back.
     expect(log).toEqual([
+      'start tn-2',
+      'end tn-2',
       'start tn-1',
       'end tn-1',
-      'start note-2',
-      'end note-2',
       'start note-1',
       'end note-1',
     ])
@@ -1842,6 +1842,33 @@ describe('usePwCodeTranscript opened while messages wait on the machine', () => 
     hook.result.current.transcript?.messages
       .filter(m => m.role === 'user')
       .map(m => m.content)
+
+  it('queues follow-ups until the last waiting message starts its turn', async () => {
+    const steer = vi.fn(async () => ({ delivered: true }))
+    const send = vi.fn(async () => ({ turnId: 'tn-3', queued: true }))
+    const hook = renderHook(() =>
+      usePwCodeTranscript({ detail: running, send, steer, onEffect: () => {} })
+    )
+    await act(async () => {
+      await hook.result.current.sendMessage('third')
+    })
+    expect(steer).not.toHaveBeenCalled()
+    expect(send).toHaveBeenCalledWith('third', undefined, undefined)
+    expect(waiting(hook).queued).toEqual([text, 'third'])
+
+    feed(
+      hook,
+      { seq: 5, type: 'done', turnId: 'tn-1' },
+      { seq: 6, type: 'user_message', content: text, turnId: 'tn-2' },
+      { seq: 7, type: 'done', turnId: 'tn-2' },
+      { seq: 8, type: 'user_message', content: 'third', turnId: 'tn-3' }
+    )
+    await act(async () => {
+      await hook.result.current.sendMessage('also the tests')
+    })
+    expect(steer).toHaveBeenCalledWith('also the tests', undefined, undefined)
+    expect(send).toHaveBeenCalledTimes(1)
+  })
 
   it('shows what the machine holds, as it was sent', () => {
     const { hook } = opened()
