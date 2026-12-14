@@ -1,7 +1,11 @@
 # piko
 
-piko is Parallel Works' AI coding agent: a terminal UI, a session daemon and the session protocol that the
-Parallel Works ACTIVATE web app and the `pw` CLI host.
+**Prompt in, Knowledge Out.**
+
+piko is an AI coding agent from Parallel Works. Ask it to trace a failing test, fix the bug,
+and run the suite again. It works where your code lives, from your laptop to a remote cluster.
+
+piko stands for *Parallel Interactive Knowledge Orchestrator*.
 
 ## Install
 
