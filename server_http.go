@@ -308,11 +308,18 @@ type interruptInput struct {
 }
 
 func (s *appServer) daemonStatus() serverapi.Status {
-	s.mu.Lock()
-	sessions := slices.Collect(maps.Values(s.sessions))
-	s.mu.Unlock()
 	policy := loadRemotePolicy()
-	busy, lastActivity := s.activity(time.Now())
+	health := s.daemonHealth()
+	// A client restart also stops draining peers. Check them before counting the sessions they can still send us.
+	if health == serverapi.HealthExecutableReplaced {
+		for _, socket := range peerSockets() {
+			if socketAccepting(s.ctx, socket) {
+				health = ""
+				break
+			}
+		}
+	}
+	busy, lastActivity, sessions := s.activity(time.Now())
 	home, _ := os.UserHomeDir()
 	status := serverapi.Status{
 		Busy:                    busy,
@@ -324,8 +331,8 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		Pid:                     os.Getpid(),
 		Hostname:                currentHostname(),
 		Os:                      runtime.GOOS,
-		Sessions:                len(sessions),
-		Health:                  s.daemonHealth(),
+		Sessions:                sessions,
+		Health:                  health,
 		RemoteStart:             policy.remoteStart,
 		RemoteMaxPermissionMode: policy.ceiling.String(),
 		PermissionModes:         permissionModeNames(),
