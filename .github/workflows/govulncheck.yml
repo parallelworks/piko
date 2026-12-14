@@ -2,13 +2,10 @@ name: govulncheck
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - '**.go'
-      - 'go.mod'
-      - 'go.sum'
-      - '.github/workflows/govulncheck.yml'
   push:
     branches: [canary]
+  merge_group:
+    types: [checks_requested]
   schedule:
     - cron: '17 6 * * 1'
   workflow_dispatch:
