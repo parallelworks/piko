@@ -23,6 +23,13 @@ export interface PopupState {
   sessions: { name: string; state: SessionState }[]
 }
 
+export const stateLabels: Record<SessionState, string> = {
+  working: 'working',
+  needs_input: 'needs input',
+  done: 'done',
+  stopped: 'stopped',
+}
+
 export function indicatorText(state: SessionState): string {
   switch (state) {
     case 'working':

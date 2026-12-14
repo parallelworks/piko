@@ -9,7 +9,6 @@ export interface Session {
   readonly chatUrl?: string
   readonly blockedSites: readonly string[]
   readonly groupId?: number
-  readonly windowId?: number
 }
 
 const storageKey = 'sessions'
@@ -50,9 +49,7 @@ export class Sessions {
       state: msg.state,
       blockedSites: msg.blockedSites ?? [],
       ...(msg.chatUrl === undefined ? {} : { chatUrl: msg.chatUrl }),
-      ...(previous?.groupId === undefined
-        ? {}
-        : { groupId: previous.groupId, windowId: previous.windowId! }),
+      ...(previous?.groupId === undefined ? {} : { groupId: previous.groupId }),
     })
     return previous?.state
   }
@@ -77,17 +74,17 @@ export class Sessions {
     return session
   }
 
-  setGroup(id: string, groupId: number, windowId: number): void {
+  setGroup(id: string, groupId: number): void {
     const session = this.#byId.get(id)
     if (session) {
-      this.#put({ ...session, groupId, windowId })
+      this.#put({ ...session, groupId })
     }
   }
 
   forgetGroup(groupId: number): void {
     const session = this.byGroup(groupId)
     if (session) {
-      const { groupId: _, windowId: __, ...rest } = session
+      const { groupId: _, ...rest } = session
       this.#put(rest)
     }
   }

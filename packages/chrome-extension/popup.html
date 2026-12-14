@@ -12,8 +12,12 @@
         color: #111827;
       }
       h1 {
-        margin: 0 0 8px;
+        margin: 0;
         font-size: 14px;
+      }
+      .browser {
+        margin: 0 0 8px;
+        color: #6b7280;
       }
       .status {
         margin: 0 0 10px;
@@ -37,6 +41,7 @@
   </head>
   <body>
     <h1>piko in this browser</h1>
+    <p class="browser" id="browser"></p>
     <p class="status" id="status">Connecting…</p>
     <ul id="sessions"></ul>
     <script type="module" src="/src/popup.ts"></script>

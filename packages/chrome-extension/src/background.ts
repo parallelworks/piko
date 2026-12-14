@@ -1,7 +1,12 @@
-import { applyBlockRules, blockRules, isHighRisk } from './blocking'
+import {
+  applyBlockRules,
+  blockRules,
+  isDeniedUrl,
+  isHighRisk,
+} from './blocking'
 import { describeBrowser } from './browser'
 import { HelperConnection, reconnectAlarm } from './connection'
-import { Debuggers } from './debugger'
+import { detachDebugger, watchDebugger } from './debugger'
 import {
   closeGroup,
   groupExists,
@@ -21,12 +26,12 @@ import { runTool } from './tools'
 
 const sessions = new Sessions()
 const loaded = sessions.load()
-const debuggers = new Debuggers(tabId => void stopFromTab(tabId))
-const connection = new HelperConnection(
-  msg => void loaded.then(() => handle(msg)),
-  describeBrowser
-)
+// Each session's messages run one at a time, so parallel tool calls don't each
+// open a group or load into the same new tab.
+const queues = new Map<string, Promise<void>>()
+const connection = new HelperConnection(receive, describeBrowser)
 connection.connect()
+watchDebugger(tabId => void stopFromTab(tabId))
 
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === reconnectAlarm) {
@@ -34,10 +39,17 @@ chrome.alarms.onAlarm.addListener(alarm => {
   }
 })
 
-const toolContext = {
-  sessions,
-  debuggers,
-  syncBlocking,
+function receive(msg: Incoming): void {
+  const key = 'session' in msg ? msg.session : ''
+  const run = (queues.get(key) ?? loaded)
+    .then(() => handle(msg))
+    .catch(console.error)
+  queues.set(key, run)
+  void run.then(() => {
+    if (queues.get(key) === run) {
+      queues.delete(key)
+    }
+  })
 }
 
 async function handle(msg: Incoming): Promise<void> {
@@ -49,24 +61,18 @@ async function handle(msg: Incoming): Promise<void> {
       await endSession(msg.session, msg.reason)
       return
     case 'tool_use': {
+      const reply = {
+        type: 'tool_result',
+        client: msg.client,
+        id: msg.id,
+      } as const
       try {
-        const result = await runTool(msg, toolContext)
-        connection.send({
-          type: 'tool_result',
-          client: msg.client,
-          id: msg.id,
-          result,
-        })
+        const result = await runTool(msg, { sessions, syncBlocking })
+        connection.send({ ...reply, result })
       } catch (e) {
         const error = e instanceof Error ? e.message : String(e)
-        connection.send({
-          type: 'tool_result',
-          client: msg.client,
-          id: msg.id,
-          error,
-        })
+        connection.send({ ...reply, error })
       }
-      await syncBlocking()
       return
     }
     case 'client_closed':
@@ -102,7 +108,7 @@ async function endSession(id: string, reason: 'clear' | 'leave') {
   }
   if (session.groupId !== undefined && (await groupExists(session.groupId))) {
     for (const tabId of idsOf(await groupTabs(session.groupId))) {
-      await debuggers.detach(tabId)
+      await detachDebugger(tabId)
       await removeIndicator(tabId)
     }
     await (reason === 'clear' ? closeGroup : releaseGroup)(session.groupId)
@@ -152,6 +158,14 @@ async function removeIndicator(tabId: number) {
   await chrome.tabs.sendMessage(tabId, command).catch(() => undefined)
 }
 
+async function sessionWindow(session: Session): Promise<number | undefined> {
+  if (session.groupId === undefined) {
+    return undefined
+  }
+  const group = await chrome.tabGroups.get(session.groupId).catch(() => null)
+  return group?.windowId
+}
+
 /** Opens the session in the web app, in a window that holds no session's group. */
 async function openChat(tabId: number) {
   const url = sessionOfTab(
@@ -160,7 +174,9 @@ async function openChat(tabId: number) {
   if (!url) {
     return
   }
-  const sessionWindows = new Set(sessions.all().map(s => s.windowId))
+  const sessionWindows = new Set(
+    await Promise.all(sessions.all().map(sessionWindow))
+  )
   const windows = await chrome.windows.getAll({ windowTypes: ['normal'] })
   const other = windows.find(
     w => w.id !== undefined && !sessionWindows.has(w.id)
@@ -190,7 +206,7 @@ function syncBlocking(): Promise<void> {
       }
       await applyBlockRules(blockRules(entries))
     })
-    .catch(() => undefined)
+    .catch(console.error)
   return blocking
 }
 
@@ -202,7 +218,12 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
       return
     }
     if (change.groupId !== undefined) {
-      await (session ? sendIndicator(tabId, session) : removeIndicator(tabId))
+      if (session) {
+        await sendIndicator(tabId, session)
+      } else {
+        await removeIndicator(tabId)
+        await detachDebugger(tabId)
+      }
       await syncBlocking()
     } else if (change.status === 'complete' && session) {
       await sendIndicator(tabId, session)
@@ -210,14 +231,26 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   })
 })
 
-// A page in a session's tab can open another tab into the group. Its first
-// load starts as the browser creates it, so cover it as soon as it exists.
-chrome.tabs.onCreated.addListener(() => {
+// A page in a session's tab can open a tab into the group. Its first page
+// loads before the rules cover the tab, so a denied one is sent away.
+chrome.tabs.onCreated.addListener(tab => {
   void loaded.then(() => {
-    if (sessions.all().some(s => s.blockedSites.length > 0)) {
+    if (sessionOfTab(tab)?.blockedSites.length) {
       return syncBlocking()
     }
     return undefined
+  })
+})
+
+chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, url }) => {
+  if (frameId !== 0) {
+    return
+  }
+  void loaded.then(async () => {
+    const session = sessionOfTab(await chrome.tabs.get(tabId).catch(() => null))
+    if (session && isDeniedUrl(url, session.blockedSites)) {
+      await chrome.tabs.update(tabId, { url: 'about:blank' })
+    }
   })
 })
 
@@ -228,8 +261,9 @@ chrome.tabGroups.onRemoved.addListener(group => {
 chrome.notifications.onClicked.addListener(id => {
   void loaded.then(async () => {
     const session = sessions.all().find(s => sessionNotification(s.id) === id)
-    if (session?.windowId !== undefined) {
-      await chrome.windows.update(session.windowId, { focused: true })
+    const windowId = session && (await sessionWindow(session))
+    if (windowId !== undefined) {
+      await chrome.windows.update(windowId, { focused: true })
     }
   })
 })
@@ -248,6 +282,10 @@ chrome.runtime.onMessage.addListener((msg: WorkerRequest, sender, reply) => {
       }
       return false
     case 'popup':
+      // Only the popup, which has no tab, may list the sessions.
+      if (sender.tab) {
+        return false
+      }
       void loaded.then(() =>
         reply({
           status: connection.status,

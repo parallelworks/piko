@@ -1,3 +1,4 @@
+import { stateLabels } from './messages'
 import type { SessionState } from './protocol'
 
 type Color = `${chrome.tabGroups.Color}`
@@ -13,13 +14,6 @@ const colors: Color[] = [
   'red',
   'grey',
 ]
-
-const stateLabels: Record<SessionState, string> = {
-  working: 'working',
-  needs_input: 'needs input',
-  done: 'done',
-  stopped: 'stopped',
-}
 
 export function groupTitle(name: string, state: SessionState): string {
   return `${name} · ${stateLabels[state]}`
@@ -69,10 +63,7 @@ export async function groupExists(groupId: number): Promise<boolean> {
 }
 
 /** Opens a window that holds the new group and one new tab. */
-export async function openGroup(
-  title: string,
-  color: Color
-): Promise<{ groupId: number; windowId: number }> {
+export async function openGroup(title: string, color: Color): Promise<number> {
   const window = await chrome.windows.create({ focused: true })
   const tabId = window?.tabs?.[0]?.id
   if (window?.id === undefined || tabId === undefined) {
@@ -83,7 +74,7 @@ export async function openGroup(
     createProperties: { windowId: window.id },
   })
   await chrome.tabGroups.update(groupId, { title, color })
-  return { groupId, windowId: window.id }
+  return groupId
 }
 
 export async function closeGroup(groupId: number): Promise<void> {

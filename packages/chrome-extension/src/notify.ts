@@ -1,13 +1,7 @@
 import type { SessionState } from './protocol'
 
-/** The notification a session's change of state shows, if any. */
-export function stateNotice(
-  state: SessionState,
-  previous: SessionState | undefined
-): string | undefined {
-  if (state === previous) {
-    return undefined
-  }
+/** The notification a session shows on entering a state, if any. */
+export function stateNotice(state: SessionState): string | undefined {
   switch (state) {
     case 'needs_input':
       return 'piko needs your input'
@@ -28,7 +22,7 @@ export async function notifyState(
     return
   }
   const id = sessionNotification(session.id)
-  const title = stateNotice(session.state, previous)
+  const title = stateNotice(session.state)
   if (!title) {
     await chrome.notifications.clear(id)
     return

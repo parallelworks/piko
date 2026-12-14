@@ -1,4 +1,4 @@
-import { blockRules, isHighRisk } from './blocking'
+import { blockRules, isDeniedUrl, isHighRisk, siteHost } from './blocking'
 import { browserName } from './browser'
 import { retryDelayMinutes } from './connection'
 import { acceptsDialog } from './debugger'
@@ -77,6 +77,7 @@ describe('blockRules', () => {
         },
         { sites: [], tabIds: [6] },
         { sites: ['other.example'], tabIds: [] },
+        { sites: ['https://bank.example'], tabIds: [7] },
       ])
     ).toEqual([
       {
@@ -90,6 +91,34 @@ describe('blockRules', () => {
         },
       },
     ])
+  })
+})
+
+describe('siteHost', () => {
+  it.each([
+    ['Bank.Example', 'bank.example'],
+    ['*.bank.example', 'bank.example'],
+    ['bücher.example', 'xn--bcher-kva.example'],
+    ['bank.example:8443', undefined],
+    ['https://bank.example', undefined],
+    ['bank.example/login', undefined],
+    ['*', undefined],
+    ['', undefined],
+  ])('%s is %s', (site, want) => {
+    expect(siteHost(site)).toBe(want)
+  })
+})
+
+describe('isDeniedUrl', () => {
+  it.each([
+    ['https://bank.example/login', true],
+    ['https://www.bank.example/', true],
+    ['https://BANK.example/', true],
+    ['https://notbank.example/', false],
+    ['https://bank.example.other/', false],
+    ['about:blank', false],
+  ])('%s is denied: %s', (url, want) => {
+    expect(isDeniedUrl(url, ['Bank.Example'])).toBe(want)
   })
 })
 
@@ -123,11 +152,10 @@ describe('acceptsDialog', () => {
 })
 
 describe('stateNotice', () => {
-  it('notifies when a session needs input or finishes, once', () => {
-    expect(stateNotice('needs_input', 'working')).toBe('piko needs your input')
-    expect(stateNotice('done', 'working')).toBe('piko finished')
-    expect(stateNotice('done', 'done')).toBeUndefined()
-    expect(stateNotice('working', 'needs_input')).toBeUndefined()
+  it('notifies only when a session needs input or finishes', () => {
+    expect(
+      (['working', 'needs_input', 'done', 'stopped'] as const).map(stateNotice)
+    ).toEqual([undefined, 'piko needs your input', 'piko finished', undefined])
   })
 })
 

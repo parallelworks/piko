@@ -1,5 +1,4 @@
-import type { Debuggers } from './debugger'
-import { isWebUrl } from './debugger'
+import { attachDebugger, isWebUrl } from './debugger'
 import {
   groupExists,
   groupTabs,
@@ -13,7 +12,6 @@ import type { Session, Sessions } from './sessions'
 
 export interface ToolContext {
   sessions: Sessions
-  debuggers: Debuggers
   /** Covers the tabs now in sessions' groups with the sites they deny. */
   syncBlocking(): Promise<void>
 }
@@ -61,11 +59,11 @@ async function ensureGroup(
       }
     }
   }
-  const { groupId, windowId } = await openGroup(
+  const groupId = await openGroup(
     groupTitle(session.name, session.state),
     pickColor(used, session.id)
   )
-  ctx.sessions.setGroup(session.id, groupId, windowId)
+  ctx.sessions.setGroup(session.id, groupId)
   return groupId
 }
 
@@ -94,34 +92,33 @@ async function open(
   }
   const groupId = await ensureGroup(session, ctx)
   const tabs = await groupTabs(groupId)
-  const blank = tabs.length === 1 && isNewTab(tabs[0]!) ? tabs[0] : undefined
-  let tab: chrome.tabs.Tab | undefined
-  let shown: Promise<void>
-  if (blank?.id !== undefined) {
-    shown = loaded(blank.id)
-    tab = await chrome.tabs.update(blank.id, { url, active: true })
-  } else {
-    tab = await chrome.tabs.create({
-      active: true,
-      ...(tabs[0] ? { windowId: tabs[0].windowId } : {}),
-    })
-    await chrome.tabs.group({ groupId, tabIds: [tab.id!] })
-    await ctx.syncBlocking()
-    shown = loaded(tab.id!)
-    await chrome.tabs.update(tab.id!, { url })
-  }
-  if (tab?.id === undefined) {
+  const blank =
+    tabs.length === 1 && isNewTab(tabs[0]!) ? tabs[0]!.id : undefined
+  const tabId = blank ?? (await newTabIn(groupId, tabs[0]?.windowId))
+  // The rules must cover the tab before its first request.
+  await ctx.syncBlocking()
+  await Promise.all([
+    nextCommit(tabId),
+    chrome.tabs.update(tabId, { url, active: true }),
+  ])
+  await attachDebugger(tabId)
+  const tab = await chrome.tabs.get(tabId)
+  return { tabId, title: tab.title ?? '', url: tab.url ?? url, active: true }
+}
+
+async function newTabIn(
+  groupId: number,
+  windowId: number | undefined
+): Promise<number> {
+  const tab = await chrome.tabs.create({
+    active: true,
+    ...(windowId === undefined ? {} : { windowId }),
+  })
+  if (tab.id === undefined) {
     throw new Error('The browser gave no tab for the page.')
   }
-  await shown
-  await ctx.debuggers.attach(tab.id)
-  const shownTab = await chrome.tabs.get(tab.id)
-  return {
-    tabId: tab.id,
-    title: shownTab.title ?? '',
-    url: shownTab.url ?? url,
-    active: true,
-  }
+  await chrome.tabs.group({ groupId, tabIds: [tab.id] })
+  return tab.id
 }
 
 async function close(session: Session, tabId: number): Promise<string> {
@@ -138,10 +135,10 @@ async function close(session: Session, tabId: number): Promise<string> {
 }
 
 /**
- * Settles when the tab's next page commits, as the debugger can't attach while
- * the tab still shows the new tab page, or fails as that page did.
+ * Settles when a web page commits in the tab, or fails as that page does. The
+ * debugger can't attach while the tab still shows the new tab page.
  */
-function loaded(tabId: number): Promise<void> {
+function nextCommit(tabId: number): Promise<void> {
   return new Promise((resolve, reject) => {
     const stop = () => {
       clearTimeout(timer)

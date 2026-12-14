@@ -28,7 +28,10 @@ export interface SessionMessage {
   blockedSites?: string[]
 }
 
-/** `clear` closes the session's tabs; `leave` hands back all but new tabs. */
+/**
+ * `clear` closes the session's tabs. `leave` ungroups them, or closes them if
+ * they're all new tabs.
+ */
 export interface SessionEndMessage {
   type: 'session_end'
   client: number
@@ -43,8 +46,6 @@ export interface ToolUseMessage {
   session: string
   tool: string
   input: Record<string, unknown>
-  /** A short description of the action, which the indicator shows. */
-  summary?: string
 }
 
 /** The helper's first message. */

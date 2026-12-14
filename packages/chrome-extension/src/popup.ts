@@ -1,4 +1,5 @@
-import type { PopupState, WorkerRequest } from './messages'
+import { thisBrowser } from './browser'
+import { type PopupState, stateLabels, type WorkerRequest } from './messages'
 
 const statusText: Record<PopupState['status'], string> = {
   connected: 'Connected to piko on this computer.',
@@ -8,14 +9,8 @@ const statusText: Record<PopupState['status'], string> = {
   disconnected: "Lost the connection to piko's helper. Reconnecting…",
 }
 
-const stateText: Record<PopupState['sessions'][number]['state'], string> = {
-  working: 'working',
-  needs_input: 'needs input',
-  done: 'done',
-  stopped: 'stopped',
-}
-
 async function render(): Promise<void> {
+  document.getElementById('browser')!.textContent = thisBrowser()
   const request: WorkerRequest = { type: 'popup' }
   const state: PopupState = await chrome.runtime.sendMessage(request)
   const status = document.getElementById('status')!
@@ -31,7 +26,7 @@ async function render(): Promise<void> {
       name.textContent = session.name
       const label = document.createElement('span')
       label.className = 'state'
-      label.textContent = stateText[session.state]
+      label.textContent = stateLabels[session.state]
       item.append(name, label)
       return item
     })

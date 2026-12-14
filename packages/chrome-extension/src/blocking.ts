@@ -15,15 +15,17 @@ export function blockRules(
   sessions: BlockedTabs[]
 ): chrome.declarativeNetRequest.Rule[] {
   return sessions
-    .filter(s => s.sites.length > 0 && s.tabIds.length > 0)
+    .map(s => ({
+      domains: [...new Set(s.sites.flatMap(site => siteHost(site) ?? []))],
+      tabIds: s.tabIds,
+    }))
+    .filter(s => s.domains.length > 0 && s.tabIds.length > 0)
     .map((s, i) => ({
       id: i + 1,
       priority: 1,
       action: { type: 'block' as chrome.declarativeNetRequest.RuleActionType },
       condition: {
-        requestDomains: [
-          ...new Set(s.sites.map(site => site.replace(/^\*\./, ''))),
-        ],
+        requestDomains: s.domains,
         resourceTypes: [
           'main_frame' as chrome.declarativeNetRequest.ResourceType,
           'sub_frame' as chrome.declarativeNetRequest.ResourceType,
@@ -31,6 +33,34 @@ export function blockRules(
         tabIds: s.tabIds,
       },
     }))
+}
+
+/**
+ * The host a site names, in the lowercase ASCII form that rules take, if the
+ * site is a bare host. One malformed host would make the browser refuse every
+ * session's rules.
+ */
+export function siteHost(site: string): string | undefined {
+  const host = site.replace(/^\*\./, '')
+  const url = `http://${host}/`
+  if (!host || /[\s/\\:@?#[\]*]/.test(host) || !URL.canParse(url)) {
+    return undefined
+  }
+  return new URL(url).hostname
+}
+
+/** Whether the URL is on one of the sites, or on a subdomain of one. */
+export function isDeniedUrl(url: string, sites: readonly string[]): boolean {
+  if (!URL.canParse(url)) {
+    return false
+  }
+  const { hostname } = new URL(url)
+  return sites.some(site => {
+    const host = siteHost(site)
+    return (
+      host !== undefined && (hostname === host || hostname.endsWith(`.${host}`))
+    )
+  })
 }
 
 export async function applyBlockRules(

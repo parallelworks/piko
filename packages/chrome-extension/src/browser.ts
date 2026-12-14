@@ -12,16 +12,20 @@ export function browserName(brands: readonly Brand[] | undefined): string {
   return named ?? 'Chromium'
 }
 
+export function thisBrowser(): string {
+  const { userAgentData } = navigator as Navigator & {
+    userAgentData?: { brands: Brand[] }
+  }
+  return browserName(userAgentData?.brands)
+}
+
 export async function describeBrowser(): Promise<
   Omit<HelloMessage, 'type' | 'protocol'>
 > {
   const { os } = await chrome.runtime.getPlatformInfo()
-  const brands = (
-    navigator as Navigator & { userAgentData?: { brands: Brand[] } }
-  ).userAgentData?.brands
   return {
     extension: chrome.runtime.getManifest().version,
-    browser: browserName(brands),
+    browser: thisBrowser(),
     os,
   }
 }
