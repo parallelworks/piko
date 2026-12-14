@@ -38,11 +38,8 @@ jobs:
       - name: Install ripgrep and bubblewrap on Linux
         if: runner.os == 'Linux'
         run: |
-          # Ubuntu 24.04's ripgrep 14 miscounts lines in named binary files.
-          curl -fsSL --retry 3 https://github.com/BurntSushi/ripgrep/releases/download/15.1.0/ripgrep_15.1.0-1_amd64.deb -o "$RUNNER_TEMP/ripgrep.deb"
-          echo "62ce186675c71edbc7c48a67dc36f986974551354d6ce63726adc2d85aad802c  $RUNNER_TEMP/ripgrep.deb" | sha256sum -c -
           sudo apt-get update
-          sudo apt-get install -y apparmor bubblewrap "$RUNNER_TEMP/ripgrep.deb"
+          sudo apt-get install -y apparmor bubblewrap ripgrep
           rg --version
 
           # Allow only the packaged bwrap to create user namespaces without changing Ubuntu's system-wide restriction.
