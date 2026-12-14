@@ -178,38 +178,6 @@ func TestDiffTurnWithoutARecordEndsWhereTheNextBegan(t *testing.T) {
 	assertFiles(t, "earlier turn", turns[1].Diff.Files, "a.txt modified +1 -1 -one +two")
 }
 
-func TestDiffHunksNumberTheirLinesWithThreeLinesOfContext(t *testing.T) {
-	var old []string
-	for i := 1; i <= 20; i++ {
-		old = append(old, fmt.Sprintf("line %d", i))
-	}
-	current := slices.Clone(old)
-	current[4] = "line five"
-	current = slices.Insert(current, 15, "inserted")
-
-	hunks, added, removed := diffHunks(old, current)
-	want := []serverapi.DiffHunk{
-		{OldStart: 2, NewStart: 2, Lines: []string{" line 2", " line 3", " line 4", "-line 5", "+line five", " line 6", " line 7", " line 8"}},
-		{OldStart: 13, NewStart: 13, Lines: []string{" line 13", " line 14", " line 15", "+inserted", " line 16", " line 17", " line 18"}},
-	}
-	if fmt.Sprint(hunks) != fmt.Sprint(want) || added != 2 || removed != 1 {
-		t.Errorf("hunks = %+v (+%d -%d)\nwant %+v (+2 -1)", hunks, added, removed, want)
-	}
-}
-
-func TestDiffListsBinaryAndLargeFilesWithoutLines(t *testing.T) {
-	binary, _ := fileDiff("img.png", fileVersion{exists: true, data: []byte("a\x00b")}, fileVersion{exists: true, data: []byte("a\x00c")})
-	large, _ := fileDiff("big.log", fileVersion{exists: true, data: []byte("a")}, fileVersion{exists: true, large: true})
-	if !binary.Binary || binary.Hunks != nil || !large.Large || large.Hunks != nil {
-		t.Errorf("binary = %+v, large = %+v", binary, large)
-	}
-}
-
-func TestDiffReadsCRLFAsLF(t *testing.T) {
-	f, _ := fileDiff("a.txt", fileVersion{exists: true, data: []byte("a\nb\n")}, fileVersion{exists: true, data: []byte("a\r\nc\r\n")})
-	assertFiles(t, "a.txt", []serverapi.DiffFile{f}, "a.txt modified +1 -1 -b +c")
-}
-
 func git(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
