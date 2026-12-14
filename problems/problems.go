@@ -56,6 +56,8 @@ var (
 		"The daemon is not hosting the session right now. Open it again to load it.")
 	SessionArchived = define("session_archived", http.StatusConflict, "Session archived",
 		"The session is archived. Open it from the resume picker to restore it.")
+	RewindReadOnly = define("rewind_read_only", http.StatusForbidden, "File restore refused",
+		"This session can't restore those files remotely. Rewind only the conversation, or restore the files on the computer.")
 	WorktreeChanged = define("worktree_changed", http.StatusConflict, "Worktree changed",
 		"The session is not working in the worktree you asked to remove: it is in a different one, or in none. Nothing was deleted. Check the session's worktree and choose again.")
 	WorktreeInUse = define("worktree_in_use", http.StatusConflict, "Worktree in use",

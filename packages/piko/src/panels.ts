@@ -4,9 +4,11 @@ const panels = {
   models: { commands: ['/model'] },
   claude: { commands: ['/claude-code', '/claude-code use'] },
   changes: { commands: ['/diff'] },
+  rewind: { commands: ['/rewind'] },
   permissions: { commands: ['/permissions', '/approve'] },
   skills: { commands: ['/skills'] },
   mcp: { commands: ['/mcp'] },
+  addDirectory: { commands: ['/add-dir'] },
 } satisfies Record<string, { commands: readonly string[] }>
 
 /** A panel a composer's command opens in place of being sent. */
@@ -17,7 +19,7 @@ function panelCommand(
   text: string,
   offered: readonly PwCodePanel[]
 ): PwCodePanel | null {
-  const typed = text.trim()
+  const typed = text.replace(/^[\s\u0085]+|[\s\u0085]+$/g, '')
   return offered.find(id => panels[id].commands.includes(typed)) ?? null
 }
 
@@ -33,7 +35,7 @@ export interface PwCodePanelHost {
   addsToTranscript: (typed: string) => boolean
 }
 
-/** The panel host for a page offering `offered`, which should not change between renders. */
+/** The panel host for a page offering `offered`. */
 export function usePanelHost(offered: readonly PwCodePanel[]): PwCodePanelHost {
   const [current, setCurrent] = useState<PwCodePanel | null>(null)
   const close = useCallback(

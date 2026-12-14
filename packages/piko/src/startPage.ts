@@ -7,9 +7,11 @@ import { type PwCodeHandoffChat, chatHandoffPrompt } from './chatHandoff'
 import {
   type PwCodePalette,
   type PwCodeSlashCommand,
+  folderCommands,
   paletteOptions,
 } from './command'
 import type { PwCodeApi } from './createPwCodeApi'
+import { folderCommand, folderPath, folderProblem } from './directories'
 import { loadErrorMessage } from './loadError'
 import {
   isComputer,
@@ -220,12 +222,43 @@ export function sessionLinkNotice(
 export function startCommands(
   palette: PwCodePalette | null,
   machine: Parameters<typeof runsClaude>[0],
-  t: Translate
+  t: Translate,
+  canAddDirectory?: boolean
 ): PwCodeSlashCommand[] {
-  return paletteOptions(
+  const commands = paletteOptions(
     palette,
     runsClaude(machine) ? t('claude.choose') : undefined
   )
+  return folderCommands(commands, t('start.addFolderCommand'), canAddDirectory)
+}
+
+/** Undefined leaves the prompt to the session starter; false keeps it in the composer. */
+export function startFolderCommand(
+  prompt: string,
+  location: PwCodeStartLocation<PwCodeStartMachine> | undefined,
+  t: Translate,
+  warn: (problem: string) => void
+): boolean | undefined {
+  const folder = folderCommand(prompt)
+  if (!folder) {
+    return undefined
+  }
+  if (!location?.canAddDirectory) {
+    warn(t('start.addFolderUnavailable'))
+    return false
+  }
+  const path = folderPath(folder.path, location.directory)
+  const problem = folderProblem(
+    path,
+    [location.directory, ...location.addDirs],
+    t
+  )
+  if (problem) {
+    warn(problem)
+    return false
+  }
+  location.addDirectory(path)
+  return true
 }
 
 /** A machine as the start page's menu offers it. */
