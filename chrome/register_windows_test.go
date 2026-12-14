@@ -5,7 +5,9 @@ package chrome
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,9 +15,33 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
+// printArgs makes the test binary print its arguments and exit, so a test can use it as the launcher's command.
+const printArgs = "PIKO_CHROME_TEST_PRINT_ARGS"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(printArgs) != "" {
+		fmt.Print(strings.Join(os.Args[1:], "\n"))
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
 func TestLauncherQuotesTheCommandAndPassesTheBrowsersArguments(t *testing.T) {
 	got := launcherScript([]string{`C:\Program Files\pw\pw.exe`, "piko", "chrome-host", "--dir", `C:\Users\a%b & c\chrome`})
-	assert.Equal(t, "@echo off\r\n"+`"C:\Program Files\pw\pw.exe" "piko" "chrome-host" "--dir" "C:\Users\a%%b & c\chrome" %*`+"\r\n", string(got))
+	assert.Equal(t, "@echo off\r\nchcp 65001 >nul\r\n"+`"C:\Program Files\pw\pw.exe" "piko" "chrome-host" "--dir" "C:\Users\a%%b & c\chrome" %*`+"\r\n", string(got))
+}
+
+func TestLauncherKeepsNonASCIIPathsAndPrintsNothingElse(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "田中 José")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	launcher := filepath.Join(dir, launcherName)
+	require.NoError(t, os.WriteFile(launcher, launcherScript([]string{os.Args[0], "--dir", dir}), 0o700))
+	t.Setenv(printArgs, "1")
+
+	// The browser starts the launcher through cmd.
+	out, err := exec.CommandContext(t.Context(), "cmd.exe", "/d", "/c", launcher, "chrome-extension://"+extensionID+"/", "--parent-window=0").Output()
+	require.NoError(t, err)
+	assert.Equal(t, "--dir\n"+dir+"\nchrome-extension://"+extensionID+"/\n--parent-window=0", string(out))
 }
 
 func TestRegisterNamesTheManifestInInstalledBrowsersKeysOnly(t *testing.T) {

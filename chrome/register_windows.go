@@ -14,10 +14,11 @@ import (
 const launcherName = "chrome-host.bat"
 
 // launcherScript passes on the browser's arguments, the extension's origin and --parent-window. Echo is off, as
-// anything else on stdout breaks the messages.
+// anything else on stdout breaks the messages. cmd reads each line of a batch file in the console's code page, so
+// chcp switches to UTF-8 before the line with the paths, which can hold any character.
 func launcherScript(command []string) []byte {
 	var b strings.Builder
-	b.WriteString("@echo off\r\n")
+	b.WriteString("@echo off\r\nchcp 65001 >nul\r\n")
 	for _, arg := range command {
 		// Quotes keep cmd's special characters literal, except %, which only doubling does.
 		b.WriteString(`"` + strings.ReplaceAll(arg, "%", "%%") + `" `)
