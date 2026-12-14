@@ -64,6 +64,12 @@ linters:
               desc: piko links into pw, which talks to providers' REST APIs
             - pkg: 'github.com/Azure/azure-storage-blob-go'
               desc: piko links into pw, which talks to providers' REST APIs
+        # Cron calculations must run without the agent, session storage or a host.
+        cronspec-stdlib:
+          files:
+            - '**/internal/cronspec/*.go'
+          allow:
+            - $gostd
         # piko is its own module now; core imports piko, never the other way.
         no-core:
           files:
