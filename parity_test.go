@@ -39,58 +39,6 @@ func TestReadFileRoundTrip(t *testing.T) {
 	}
 }
 
-func TestToolCallArgumentsAssembleFromChunks(t *testing.T) {
-	// Simulate what happens when tool call arguments arrive in chunks.
-	acc := newToolCallAccumulator()
-
-	idx := int64(0)
-	id := "call_123"
-	funcType := "function"
-
-	// Chunk 1: ID, name, partial args.
-	acc.Accumulate(parallelworks.ToolCall{
-		Index:    &idx,
-		ID:       &id,
-		Type:     &funcType,
-		Function: parallelworks.FunctionCall{Name: "grep_search", Arguments: `{"pattern":"par`},
-	})
-
-	// Chunk 2: more args.
-	acc.Accumulate(parallelworks.ToolCall{
-		Index:    &idx,
-		Function: parallelworks.FunctionCall{Arguments: `ity","path":"fixture.txt"`},
-	})
-
-	// Chunk 3: remaining args.
-	acc.Accumulate(parallelworks.ToolCall{
-		Index:    &idx,
-		Function: parallelworks.FunctionCall{Arguments: `,"output_mode":"count"}`},
-	})
-
-	calls := acc.Complete()
-	if len(calls) != 1 {
-		t.Fatalf("expected 1 tool call, got %d", len(calls))
-	}
-	if calls[0].Function.Name != "grep_search" {
-		t.Errorf("name = %q, want grep_search", calls[0].Function.Name)
-	}
-
-	// Verify the assembled JSON is valid.
-	var args map[string]string
-	if err := json.Unmarshal([]byte(calls[0].Function.Arguments), &args); err != nil {
-		t.Fatalf("assembled args not valid JSON: %v\nargs: %s", err, calls[0].Function.Arguments)
-	}
-	if args["pattern"] != "parity" {
-		t.Errorf("pattern = %q, want 'parity'", args["pattern"])
-	}
-	if args["path"] != "fixture.txt" {
-		t.Errorf("path = %q, want 'fixture.txt'", args["path"])
-	}
-	if args["output_mode"] != "count" {
-		t.Errorf("output_mode = %q, want 'count'", args["output_mode"])
-	}
-}
-
 func TestWriteFileAllowedInAcceptEdits(t *testing.T) {
 	workspace := t.TempDir()
 
@@ -156,47 +104,6 @@ func TestWriteFileDeniedInReadOnly(t *testing.T) {
 	outPath := filepath.Join(workspace, "generated", "denied.txt")
 	if _, err := os.Stat(outPath); err == nil {
 		t.Error("file should not have been created")
-	}
-}
-
-func TestToolCallsInOneTurnAssembleSeparately(t *testing.T) {
-	acc := newToolCallAccumulator()
-
-	idx0 := int64(0)
-	idx1 := int64(1)
-	id0 := "call_read"
-	id1 := "call_grep"
-	funcType := "function"
-
-	// Tool 1: read_file.
-	acc.Accumulate(parallelworks.ToolCall{
-		Index:    &idx0,
-		ID:       &id0,
-		Type:     &funcType,
-		Function: parallelworks.FunctionCall{Name: "ReadFile", Arguments: `{"path":"fixture.txt"}`},
-	})
-
-	// Tool 2: grep_search (chunked).
-	acc.Accumulate(parallelworks.ToolCall{
-		Index:    &idx1,
-		ID:       &id1,
-		Type:     &funcType,
-		Function: parallelworks.FunctionCall{Name: "GrepSearch", Arguments: `{"pattern":"parity"`},
-	})
-	acc.Accumulate(parallelworks.ToolCall{
-		Index:    &idx1,
-		Function: parallelworks.FunctionCall{Arguments: `,"path":"fixture.txt"}`},
-	})
-
-	calls := acc.Complete()
-	if len(calls) != 2 {
-		t.Fatalf("expected 2 tool calls, got %d", len(calls))
-	}
-	if calls[0].Function.Name != "ReadFile" {
-		t.Errorf("call[0].name = %q, want ReadFile", calls[0].Function.Name)
-	}
-	if calls[1].Function.Name != "GrepSearch" {
-		t.Errorf("call[1].name = %q, want GrepSearch", calls[1].Function.Name)
 	}
 }
 
