@@ -182,7 +182,6 @@ export function usePwCodeComposer({
     detail,
     transcript,
     goal,
-    sending,
     refetch,
     warn,
     showError,
@@ -308,7 +307,10 @@ export function usePwCodeComposer({
 
   const takeImages = images?.take
   const sendTyped = useCallback(
-    async (typed: string, pastes?: MessagePaste[]): Promise<boolean> => {
+    async (
+      typed: string,
+      pastes?: MessagePaste[]
+    ): Promise<boolean | 'withdrawn'> => {
       // The machine refuses a `!` command mid-turn; this says so without the
       // round trip, and the machine catches a turn the reader has not seen yet.
       const command = shellCommand(typed)
@@ -415,6 +417,10 @@ export function usePwCodeComposer({
       })
       delivering.current = delivery
       const refusal = await delivery
+      if (refusal === 'withdrawn') {
+        settle(true)
+        return 'withdrawn'
+      }
       settle(!refusal)
       if (refusal) {
         warn(refusal.text, refusal.unreachable)
@@ -472,6 +478,9 @@ export function usePwCodeComposer({
         }
       }
       const sent = await sendTyped(typed, pastes)
+      if (sent === 'withdrawn') {
+        return true
+      }
       if (sent && options?.now && running) {
         void sendItNow()
       }
@@ -585,11 +594,7 @@ export function usePwCodeComposer({
       ...(sandboxLock ? { placeholder: sandboxLock } : {}),
       // The end of a conversation still arriving is drawn, but nothing is live yet.
       disabled:
-        sending ||
-        restoring ||
-        !!images?.taking ||
-        state.locked ||
-        conversation.endOnly,
+        restoring || !!images?.taking || state.locked || conversation.endOnly,
     },
     /** For what goes to the session ahead of a message, such as a large
      *  paste: restores it while archived, as sending does. */
