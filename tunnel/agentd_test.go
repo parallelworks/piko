@@ -439,8 +439,8 @@ func TestServeAgentdSaysGoodbyeOnlyWhenGoingAway(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, MessageTypeTunnelGoodbye, ControlMessageType(raw))
 				select {
-				case <-done:
-					t.Fatal("the daemon closed its tunnel before the platform read its goodbye")
+				case err := <-done:
+					t.Fatalf("the daemon closed its tunnel before the platform read its goodbye: %v", err)
 				case <-time.After(100 * time.Millisecond):
 				}
 				sess.Close()

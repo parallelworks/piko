@@ -509,6 +509,8 @@
     "auto": "自动",
     "bypass-permissions": "绕过权限",
     "plan": "计划",
+    "planAboveCeiling": "权限模式上限为“{ceiling}”时，无法使用计划模式。",
+    "planUnsupported": "此处无法选择计划模式。",
     "hint": {
       "read-only": "工作区可以被读取，但不能被更改。",
       "accept-edits": "文件编辑会在不询问的情况下被应用。工作区可能在未经你审查的情况下被更改。",

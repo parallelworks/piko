@@ -538,13 +538,25 @@ describe('useStartPermissionMode', () => {
     rerender({ on: machine({ permissionModes: null }) })
     expect(result.current).toMatchObject({
       ceiling: 'accept-edits',
-      accepted: undefined,
+      accepted: ['read-only', 'accept-edits', 'bypass-permissions'],
     })
     rerender({ on: undefined })
     expect(result.current).toMatchObject({
       ceiling: undefined,
-      accepted: undefined,
+      accepted: ['read-only', 'accept-edits', 'bypass-permissions'],
     })
+  })
+
+  it('keeps plan out of the platform start picker even if the daemon lists it', () => {
+    const saved = preference('plan')
+    const { result } = renderHook(() =>
+      useStartPermissionMode(saved, {
+        ...open,
+        permissionModes: ['read-only', 'plan', 'accept-edits'],
+      })
+    )
+    expect(result.current.accepted).toEqual(['read-only', 'accept-edits'])
+    expect(result.current.mode).toBe('read-only')
   })
 })
 
@@ -1117,6 +1129,12 @@ describe('useStartSession', () => {
     expect(onStarted).toHaveBeenCalledWith('m1', 'new-id')
     // The listing is read again so the new session shows at once.
     await waitFor(() => expect(listings()).toBe(2))
+  })
+
+  it('starts read-only if the host passes an unsupported plan mode', async () => {
+    const { result, posts } = renderStart({ mode: 'plan' })
+    await act(() => result.current.start('review the changes'))
+    expect(posts()[0]?.body).toMatchObject({ permissionMode: 'read-only' })
   })
 
   it('bills no allocation to a Claude model, and names the account only where Claude Code is allowed', async () => {

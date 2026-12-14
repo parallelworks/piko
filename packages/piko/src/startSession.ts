@@ -23,6 +23,7 @@ import {
 } from './machine'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import { canRunModel, isClaudeModel, runsClaude } from './models'
+import { startWireMode, wirePermissionModes } from './permissions'
 import { type PwCodeSandboxTarget, sandboxTargetKey } from './sandboxes'
 import {
   type PwCodeSession,
@@ -95,11 +96,13 @@ export function startingMode(
     | Pick<PwCodeStartMachine, 'remoteMaxPermissionMode' | 'permissionModes'>
     | undefined
 ): PermissionMode {
-  const accepted = machine?.permissionModes ?? undefined
-  return clampPermissionMode(
-    clampPermissionMode(mode, mode, accepted),
-    machine?.remoteMaxPermissionMode,
-    accepted
+  const accepted = wirePermissionModes(machine?.permissionModes)
+  return startWireMode(
+    clampPermissionMode(
+      clampPermissionMode(mode, mode, accepted),
+      machine?.remoteMaxPermissionMode,
+      accepted
+    )
   )
 }
 
@@ -276,11 +279,14 @@ export function useStartPermissionMode(
   return {
     mode: startingMode(picked ?? preference.saved, machine),
     pick: mode => {
+      if (mode === 'plan') {
+        return
+      }
       setPicked(mode)
       preference.remember(mode)
     },
     ceiling: machine?.remoteMaxPermissionMode,
-    accepted: machine?.permissionModes ?? undefined,
+    accepted: wirePermissionModes(machine?.permissionModes),
   }
 }
 
@@ -673,7 +679,7 @@ function sessionBody(
     ...(effort ? { effort } : {}),
     ...(!isClaudeModel(model) && allocation ? { allocation } : {}),
     ...(machine.claudeCodeAllowed && account ? { claudeAccount: account } : {}),
-    permissionMode: mode,
+    permissionMode: startWireMode(mode),
     ...(prompt ? { prompt } : {}),
   }
 }

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -10,7 +11,8 @@ import (
 	"testing"
 
 	"charm.land/lipgloss/v2"
-	"github.com/alecthomas/chroma/v2"
+	"github.com/alecthomas/chroma/v3"
+	"github.com/alecthomas/chroma/v3/styles"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -332,6 +334,26 @@ func TestLiftHexMovesAwayFromBackground(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPerRuneHexDiscardsTokensOnLexingFailure(t *testing.T) {
+	lexer := chroma.MustNewLexer(&chroma.Config{Name: "test"}, func() chroma.Rules {
+		return chroma.Rules{
+			"root": {
+				{Pattern: "a", Type: chroma.Keyword},
+				{Pattern: "b", Mutator: chroma.MutatorFunc(func(*chroma.LexerState) error {
+					return errors.New("lexing failed")
+				})},
+			},
+		}
+	})
+	style := styles.Get("monokai")
+	if got := perRuneHex(lexer, style, "a"); len(got) != 1 || got[0] == "" {
+		t.Fatalf("the first token should be highlighted, got %v", got)
+	}
+	if got := perRuneHex(lexer, style, "ab"); got != nil {
+		t.Errorf("failed lexing should fall back to plain text, got %v", got)
 	}
 }
 

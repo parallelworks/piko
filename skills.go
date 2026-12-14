@@ -24,7 +24,7 @@ import (
 	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/settings"
 	"github.com/parallelworks/piko/textutil"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 type SkillSource string

@@ -509,6 +509,8 @@
     "auto": "자동",
     "bypass-permissions": "권한 무시",
     "plan": "계획",
+    "planAboveCeiling": "최대 권한 모드가 {ceiling}이면 계획 모드를 사용할 수 없습니다.",
+    "planUnsupported": "여기서는 계획 모드를 선택할 수 없습니다.",
     "hint": {
       "read-only": "작업 공간을 읽을 수는 있지만 변경할 수는 없습니다.",
       "accept-edits": "파일 편집이 확인 없이 적용됩니다. 작업 공간이 검토 없이 변경될 수 있습니다.",

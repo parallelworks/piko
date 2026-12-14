@@ -87,7 +87,10 @@ func TestSharedSocketAnswersToTheOwnersSettings(t *testing.T) {
 	t.Cleanup(func() {
 		cancel()
 		select {
-		case <-served:
+		case err := <-served:
+			if err != nil {
+				t.Errorf("serve: %v", err)
+			}
 		case <-time.After(15 * time.Second):
 			t.Error("serve never returned after shutdown")
 		}

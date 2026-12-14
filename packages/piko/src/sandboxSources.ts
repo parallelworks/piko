@@ -408,11 +408,7 @@ export function useSandboxUpload<F extends { name: string }>({
 }
 
 export type PwCodeSourceView =
-  | 'list'
-  | 'repository'
-  | 'bucket'
-  | 'volume'
-  | 'upload'
+  'list' | 'repository' | 'bucket' | 'volume' | 'upload'
 
 /** A source as the list offers it: what it says, where its folder downloads from, and whether it can come off. */
 export interface PwCodeSourceItem {
