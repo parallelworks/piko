@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useRef } from 'react'
 import type { PwCodeApiError, Schemas } from './apiClient'
 import type { PwCodeApi } from './createPwCodeApi'
-import { isConnected, isMachineDown, type PwCodeMachine } from './machine'
+import {
+  isConnected,
+  isMachineDown,
+  isReachable,
+  isReconnecting,
+  type PwCodeMachine,
+} from './machine'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import { pastedPullRequestLabel, pullRequestLabel } from './pullRequest'
 import {
@@ -16,6 +22,7 @@ import {
   sessionVariant,
   spansMachines,
   waitsOnUsageLimit,
+  withoutStoreCopies,
 } from './session'
 import {
   DELETE_KEYS,
@@ -382,11 +389,15 @@ export function sessionMark(
 
 /** The server stores nothing, so a dropped machine contributes no sessions to
  *  the next poll; without this its sessions vanish instead of explaining themselves. */
-export function useRetainedSessions<S extends Pick<PwCodeSession, 'machineId'>>(
-  machines: readonly Pick<PwCodeMachine, 'id' | 'status'>[],
+export function useRetainedSessions<
+  S extends Pick<PwCodeSession, 'machineId' | 'id' | 'status' | 'liveHost'>,
+>(
+  machines: readonly Pick<PwCodeMachine, 'id' | 'status' | 'storeId'>[],
   sessions: S[]
 ): S[] {
-  const lastSeen = useRef<Map<string, S[]>>(new Map())
+  const lastSeen = useRef<
+    Map<string, { rows: S[]; store: string | undefined }>
+  >(new Map())
   // Recorded after the render, not during it: a render React throws away must
   // not be what a later poll remembers.
   useEffect(() => {
@@ -407,18 +418,39 @@ export function useRetainedSessions<S extends Pick<PwCodeSession, 'machineId'>>(
     }
     for (const machine of machines) {
       if (isConnected(machine)) {
-        lastSeen.current.set(machine.id, byMachine.get(machine.id) ?? [])
+        lastSeen.current.set(machine.id, {
+          rows: byMachine.get(machine.id) ?? [],
+          store: machine.storeId,
+        })
       }
     }
   }, [machines, sessions])
   return useMemo(() => {
+    const listed = new Set(sessions.map(s => s.machineId))
     const retained: S[] = []
+    const stores = new Map(machines.map(m => [m.id, m.storeId]))
+    // The listing keeps a reconnecting computer's rows only when it answered just before.
     for (const machine of machines) {
-      if (!isConnected(machine)) {
-        retained.push(...(lastSeen.current.get(machine.id) ?? []))
+      const seen = lastSeen.current.get(machine.id)
+      if (
+        !seen ||
+        isConnected(machine) ||
+        (isReconnecting(machine) && listed.has(machine.id))
+      ) {
+        continue
       }
+      retained.push(...seen.rows)
+      stores.set(machine.id, seen.store)
     }
-    return retained.length > 0 ? [...sessions, ...retained] : sessions
+    if (retained.length === 0) {
+      return sessions
+    }
+    const reconnecting = new Set(machines.filter(isReconnecting).map(m => m.id))
+    return withoutStoreCopies(
+      [...sessions, ...retained],
+      id => reconnecting.has(id),
+      id => stores.get(id)
+    )
   }, [machines, sessions])
 }
 
@@ -651,7 +683,7 @@ export function useSessionList<R = unknown>({
     openSession,
     rail: listedSessions.filter(
       s =>
-        (isActiveSession(s) && isConnected(machineById.get(s.machineId))) ||
+        (isActiveSession(s) && isReachable(machineById.get(s.machineId))) ||
         s === openSession
     ),
     folded,

@@ -166,6 +166,8 @@ export function machineHint(
       return { text: t('machine.stoppedHint') }
     case 'failed':
       return { text: t('machine.failedHint'), ...detail }
+    case 'reconnecting':
+      return { text: t('machine.reconnectingHint') }
     default:
       return { text: t('machine.unreachableHint'), ...detail }
   }

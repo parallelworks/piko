@@ -6,7 +6,7 @@ import type { Schemas } from './apiClient'
 import { paletteOptions } from './command'
 import { goalMark, type PwCodeGoalMark } from './goal'
 import { loadFailure } from './loadError'
-import { canStartHere, machineUnreachable } from './machine'
+import { canStartHere, isReconnecting, machineUnreachable } from './machine'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import { isClaudeModel, runsClaude } from './models'
 import type { PwCodeSessionSettingsOptions } from './settingsApi'
@@ -358,13 +358,13 @@ const sandboxKind = (kind: PwCodeSessionBanner['kind'] | undefined) =>
  *  again. A session already read catches up from its feed. */
 function useReadAgainWhenBack(
   kind: PwCodeSessionBanner['kind'] | undefined,
-  listed: boolean,
+  listed: Pick<Machine, 'status'> | undefined,
   refused: boolean,
   refetch: () => unknown
 ) {
   const reach = sandboxKind(kind)
     ? 'sandbox'
-    : kind === 'unreachable' || !listed
+    : kind === 'unreachable' || !listed || isReconnecting(listed)
       ? 'gone'
       : 'back'
   const was = useRef(reach)
@@ -451,7 +451,7 @@ export function usePwCodeSessionScreen({
   )
   const kind = banner?.kind
   const sandboxDown = sandboxKind(kind)
-  useReadAgainWhenBack(kind, !!info, read.error !== undefined, refetch)
+  useReadAgainWhenBack(kind, info, read.error !== undefined, refetch)
   const [resuming, setResuming] = useState(false)
   const act = useCallback(() => {
     if (kind === 'sandboxStopped' && resume) {

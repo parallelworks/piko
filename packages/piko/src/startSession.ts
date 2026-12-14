@@ -14,7 +14,7 @@ import {
   canStartHere,
   isComputer,
   isConnected,
-  isMachineDown,
+  isReconnecting,
   isStarting,
   isWorkspace,
   type PwCodeMachine,
@@ -77,7 +77,7 @@ export function startMachines<M extends PwCodeStartMachine>(
   return {
     startable: ordered(machines.filter(canStartHere)),
     down: ordered(
-      machines.filter(m => m.status !== 'no_agent' && isMachineDown(m))
+      machines.filter(m => m.status !== 'no_agent' && !isConnected(m))
     ),
     closed: machines.filter(
       m => isComputer(m) && isConnected(m) && !canStartHere(m)
@@ -112,7 +112,7 @@ export interface PwCodeStartLocation<M> {
   closed: M[]
   /** The machine picked, else the one picked last time, else the workspace or the only one a session can start on. */
   machine: M | undefined
-  /** The workspace a start waits for while it starts, when it is the machine the start would be on. */
+  /** Wait for the chosen computer to reconnect or the workspace to start. */
   pending: M | undefined
   pickMachine: (id: string) => void
   /** The directories the machine's sessions worked in, newest first. */
@@ -147,8 +147,29 @@ export function useStartLocation<M extends PwCodeStartMachine>(
   const wanted = machineId || preference?.saved
   const chosen = startable.find(m => m.id === wanted)
   const starting = down.find(m => isWorkspace(m) && isStarting(m))
-  // A start waits for the workspace it would be on rather than falling to another machine.
-  const pending = chosen ? undefined : starting
+  const settledOn = useRef<string | undefined>(undefined)
+  // A reconnect won't help a computer that last answered with remote start off.
+  const answeredClosed = useRef(new Set<string>())
+  useEffect(() => {
+    for (const m of closed) {
+      answeredClosed.current.add(m.id)
+    }
+    for (const m of startable) {
+      answeredClosed.current.delete(m.id)
+    }
+  }, [closed, startable])
+  // A retained version distinguishes a known remote-start setting from a bare lease.
+  const reconnectingOne = (id: string | undefined) =>
+    down.find(
+      m =>
+        isReconnecting(m) &&
+        m.id === id &&
+        !answeredClosed.current.has(m.id) &&
+        !(m.pwVersion && !m.remoteStart)
+    )
+  const reconnecting =
+    reconnectingOne(wanted) ?? reconnectingOne(settledOn.current)
+  const pending = chosen ? undefined : (reconnecting ?? starting)
   // The reader's own workspace needs no choosing, nor does a lone machine.
   const machine =
     chosen ??
@@ -166,15 +187,16 @@ export function useStartLocation<M extends PwCodeStartMachine>(
   const [typing, setTyping] = useState(false)
   // A path belongs to the machine it was chosen on, and the machine can change
   // without being picked: the chosen one stops answering and one other is left.
-  const settledOn = useRef<string | undefined>(undefined)
+  // One waited for keeps it.
+  const settled = (machine ?? pending)?.id
   useEffect(() => {
-    if (settledOn.current === machine?.id) {
+    if (settledOn.current === settled) {
       return
     }
-    settledOn.current = machine?.id
+    settledOn.current = settled
     setDir('')
     setTyping(false)
-  }, [machine?.id])
+  }, [settled])
   const directory = typing
     ? dir
     : dir || directories[0]?.path || machine?.home || ''
@@ -364,8 +386,8 @@ export interface PwCodeStartModel {
 }
 
 /** What a start's picks hold for: a new sandbox's namespace, else the machine
- *  chosen or the workspace the start waits for, which keeps a pick made while
- *  it starts once it answers. */
+ *  chosen or the one the start waits for, which keeps a pick made while it
+ *  waits once it answers. */
 export function startTarget(
   location: {
     machine?: Pick<PwCodeMachine, 'id'> | undefined
@@ -939,9 +961,8 @@ export function useStartSession(
     if (held?.state !== 'waiting') {
       return
     }
-    // A workspace that stopped starting without answering won't take it, nor
-    // is it sent to another machine the start falls to or that was picked meanwhile.
-    if (machine ? machine.id !== held.on : !options.pending) {
+    // Never send a held prompt to a fallback machine.
+    if ((machine?.id ?? options.pending) !== held.on) {
       setHeld({ ...held, state: 'failed' })
       return
     }
