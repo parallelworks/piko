@@ -56,8 +56,7 @@ type DialSpec struct {
 
 // Dial establishes one client-initiated tunnel connection, trying QUIC first when
 // opted in and falling back to the websocket transport. A non-nil control conn means the
-// transport already established the control stream (QUIC's hello stream); nil means the
-// caller accepts it as the first inbound stream (websocket).
+// control stream was established at dial time (QUIC or portunus); on yamux the caller accepts it.
 func Dial(ctx context.Context, platformHost string, spec DialSpec, insecureTLS bool, quicAvail *QUICAvailability) (Session, net.Conn, string, TunnelAckMessage, error) {
 	log := zerolog.Ctx(ctx)
 	if quicAvail.Usable() {
@@ -137,7 +136,7 @@ func Dial(ctx context.Context, platformHost string, spec DialSpec, insecureTLS b
 
 	netConn := NewWsNetConn(conn)
 	if spec.OffersPortunus && ack.Supports(TunnelCapabilityPortunus) {
-		session, control, err := openPortunusTunnel(ctx, netConn)
+		session, control, err := OpenPortunusTunnel(ctx, netConn)
 		if err != nil {
 			conn.Close()
 			return nil, nil, "", ack, fmt.Errorf("establishing %s: %w", spec.Label, err)
