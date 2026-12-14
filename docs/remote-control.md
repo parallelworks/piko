@@ -29,6 +29,10 @@ a bare `/rc` while the web app can drive the session, and `/rc connecting`, `/rc
 `/rc view-only` when it can't. `/rc ?` means the link's state isn't known: a new session before
 its first message, or an older daemon.
 
+Run `/web` in the terminal to get a link to the current session, even during a turn. If remote
+control is off, piko asks before turning it on for that session. Enter on the default choice
+or Escape leaves it off. The link uses the same permission ceiling as `/rc`.
+
 `/rc off` blocks subsequent remote access to the session and disconnects its remote event
 feeds. It leaves local clients attached. Work already accepted by the daemon, including queued
 messages and goals, can continue; disconnection does not cancel that work or undo its effects.

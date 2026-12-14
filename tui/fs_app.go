@@ -465,6 +465,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.host.apply(msg.from, res)
 		return m.applySurfaceResult(res, nil)
 
+	case enableWebMsg:
+		return m.enableWeb(msg)
+
 	case addDirMsg:
 		return m, runCommandCmd(m.ctx, m.agent, "add-dir", msg.args, func(result string, err error) tea.Msg {
 			return dirAddedMsg{result: result, err: err}
@@ -2905,6 +2908,9 @@ func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 		s := newShellsSurface(m.ctx, m.agent, args)
 		m.openSurface(s)
 		return m, s.open(), true
+	case name == "web":
+		model, cmd := m.handleWebCommand(args)
+		return model, cmd, true
 	case name == "resume":
 		// Sessions are the root's; a child adopting one would append its transcript to it.
 		root := m.sessions[0].agent
