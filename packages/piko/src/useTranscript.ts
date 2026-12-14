@@ -45,7 +45,9 @@ import type {
 
 export type PwCodeSendResult =
   | { turnId?: string | undefined; queued?: boolean | undefined }
-  | { error: string }
+  | { error: string; unreachable?: boolean }
+
+type Delivery = 'withdrawn' | { text: string; unreachable: boolean } | null
 
 /** lost: no answer came, so the direction may have reached the turn. id takes
  *  a delivered direction back; older machines name none. */
@@ -359,7 +361,7 @@ function forgetPlaced(
   }
 }
 
-interface SendOptions {
+export interface SendOptions {
   steer?: boolean
   /** What was typed, when the text is what a command resolved it to, such as /plan's prompt; taken back, it returns as typed. */
   typed?: string | undefined
@@ -514,6 +516,7 @@ export function usePwCodeTranscript({
   onEvent: (ev: PwCodeStreamEvent) => void
   /** Resolves to the refusal, or null once accepted; `steer: false` queues it. */
   sendMessage: (text: string, options?: SendOptions) => Promise<string | null>
+  deliver: (text: string, options?: SendOptions) => Promise<Delivery>
   resolveApproval: (approvalId: string) => void
   noteShellRun: (command: string, output: string) => void
   /** Shows a command as typed while the machine runs it, until the call it
@@ -581,6 +584,10 @@ export function usePwCodeTranscript({
     }
   }, [])
   const [sending, setSending] = useState(false)
+  const delivery = useRef<Promise<Delivery> | null>(null)
+  // A local follow-up can be taken back, but no echo or refetch can place it yet.
+  const waiting = useRef(new Map<string, Unechoed>())
+  const [outbox, setOutbox] = useState<[string, Unechoed][]>([])
   // The daemon echoes our own send back, and the echo can beat the response
   // that names the turn, so the text is remembered as well as the id.
   const ownTurnIds = useRef<Set<string>>(new Set())
@@ -967,22 +974,27 @@ export function usePwCodeTranscript({
     [apply, sessionId, subagent, settleTurn]
   )
 
-  /** True once the running turn took the text, or the refusal if it may have.
-   *  Commands and shell escapes wait for their own turn, as does anything sent after them. */
+  // Commands and shell escapes wait for their own turn, as does anything sent after them.
+  const steerTarget = useCallback(
+    (text: string, options: SendOptions) =>
+      options.steer !== false &&
+      turnRunning(transcriptRef.current) &&
+      !transcriptRef.current?.queued.length &&
+      commands.current.size === 0 &&
+      !/^[/!]/.test(text.trimStart())
+        ? steerRef.current
+        : undefined,
+    []
+  )
+
+  /** True once the running turn took the text, or the refusal if it may have. */
   const trySteer = useCallback(
-    async (text: string, { typed, pastes, images, previews }: SendOptions) => {
-      const steerTo = steerRef.current
-      if (
-        !steerTo ||
-        !turnRunning(transcriptRef.current) ||
-        transcriptRef.current?.queued.length ||
-        commands.current.size > 0 ||
-        /^[/!]/.test(text.trimStart())
-      ) {
+    async (localId: string, text: string, options: SendOptions) => {
+      const { typed, pastes, images, previews } = options
+      const steerTo = steerTarget(text, options)
+      if (!steerTo) {
         return false
       }
-      ownSeq.current += 1
-      const localId = `own-${ownSeq.current}`
       unechoed.current.set(localId, {
         text,
         typed,
@@ -1010,21 +1022,17 @@ export function usePwCodeTranscript({
       // A turn of its own could run a direction that did land a second time.
       return 'lost' in result ? result.lost : false
     },
-    [apply]
+    [apply, steerTarget]
   )
 
-  const sendMessage = useCallback(
-    async (text: string, options: SendOptions = {}) => {
+  const dispatch = useCallback(
+    async (localId: string, text: string, options: SendOptions) => {
       const { typed, pastes, images, previews } = options
-      setSending(true)
-      const steered = options.steer !== false && (await trySteer(text, options))
+      const steered = await trySteer(localId, text, options)
       if (steered) {
-        setSending(false)
-        return steered === true ? null : steered
+        return steered === true ? null : { text: steered, unreachable: false }
       }
       ownTexts.current.add(text)
-      ownSeq.current += 1
-      const localId = `own-${ownSeq.current}`
       unechoed.current.set(localId, { text, typed, pastes, images, previews })
       const append = subagent
         ? appendTurnMessage
@@ -1034,7 +1042,6 @@ export function usePwCodeTranscript({
       apply(state => append(state, text, localId, pastes, previews))
       const gapsBefore = feedGaps.current
       const result = await sendRef.current(text, pastes, images)
-      setSending(false)
       if ('error' in result) {
         // No echo is coming, and the text left in the set would swallow the
         // echo of the same words typed later in the terminal.
@@ -1045,7 +1052,7 @@ export function usePwCodeTranscript({
         if (subagent) {
           onEffectRef.current({ type: 'refetch' })
         }
-        return result.error
+        return { text: result.error, unreachable: result.unreachable ?? false }
       }
       // An echo that beat this response already placed the message.
       if (result.queued && unechoed.current.has(localId)) {
@@ -1068,6 +1075,49 @@ export function usePwCodeTranscript({
       return null
     },
     [apply, trySteer, subagent, trackUnread]
+  )
+
+  const deliver = useCallback(
+    (text: string, options: SendOptions = {}) => {
+      const localId = `own-${++ownSeq.current}`
+      const previous = delivery.current
+      if (previous) {
+        waiting.current.set(localId, {
+          text,
+          ...options,
+          steered: !!steerTarget(text, options),
+        })
+        setOutbox([...waiting.current])
+      }
+      const run = async (): Promise<Delivery> => {
+        if (previous) {
+          if (!waiting.current.delete(localId)) {
+            return 'withdrawn'
+          }
+          setOutbox([...waiting.current])
+        }
+        // The earlier send may have failed, or its turn ended, while this one waited.
+        return dispatch(localId, text, options)
+      }
+      setSending(true)
+      const next = (previous ? previous.then(run, run) : run()).finally(() => {
+        if (delivery.current === next) {
+          delivery.current = null
+          setSending(false)
+        }
+      })
+      delivery.current = next
+      return next
+    },
+    [dispatch, steerTarget]
+  )
+
+  const sendMessage = useCallback(
+    async (text: string, options?: SendOptions) => {
+      const result = await deliver(text, options)
+      return result && result !== 'withdrawn' ? result.text : null
+    },
+    [deliver]
   )
 
   const resolveApproval = useCallback(
@@ -1123,13 +1173,22 @@ export function usePwCodeTranscript({
       : undefined
   }
 
-  const canRemoveQueued = useCallback((id: string) => !!withdrawal(id), [])
+  const canRemoveQueued = useCallback(
+    (id: string) => waiting.current.has(id) || !!withdrawal(id),
+    []
+  )
 
   /** The message as it was sent once the machine gave it back, or the refusal. */
   const withdrawMessage = useCallback(
     async (
       id: string
     ): Promise<{ sent: Unechoed } | { refusal: string } | null> => {
+      const local = waiting.current.get(id)
+      if (local) {
+        waiting.current.delete(id)
+        setOutbox([...waiting.current])
+        return { sent: local }
+      }
       const withdrawIt = withdrawal(id)
       const sent = unechoed.current.get(id)
       if (!withdrawIt || !sent) {
@@ -1173,6 +1232,7 @@ export function usePwCodeTranscript({
       const ids = state
         ? [...state.steered, ...state.queued].map(m => m.id)
         : []
+      ids.push(...waiting.current.keys())
       // Newest first, one at a time: what the model reads or starts meanwhile is then
       // always older than what comes back, as the terminal's single withdrawal keeps it.
       const outcomes: Awaited<ReturnType<typeof withdrawMessage>>[] = []
@@ -1204,12 +1264,21 @@ export function usePwCodeTranscript({
   const cursor = useCallback(() => transcriptRef.current?.cursor ?? 0, [])
   const latest = useCallback(() => transcriptRef.current, [])
 
+  let shown = transcript
+  for (const [id, { text, steered, pastes, previews }] of outbox) {
+    if (shown) {
+      const append = steered ? appendSteeredMessage : queueOwnMessage
+      shown = append(shown, text, id, pastes, previews)
+    }
+  }
+
   return {
-    transcript,
+    transcript: shown,
     streamingStore,
     sending,
     onEvent,
     sendMessage,
+    deliver,
     resolveApproval,
     noteShellRun,
     showCommand,

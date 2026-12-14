@@ -144,6 +144,54 @@ describe('useCommandOutputs', () => {
 })
 
 describe('usePwCodeComposer sending what was typed', () => {
+  it('keeps follow-ups editable and sends them in order even if the first message fails', async () => {
+    const host = hostApi()
+    const held = heldAnswers()
+    host.state.routes[`POST ${messages}`] = held.answer
+    host.state.routes[`POST ${direction}`] = {
+      body: { delivered: true, id: 'note' },
+    }
+    const open = await opened(openSession(host))
+    const conversation = () => open.hook.result.current.conversation
+    let first: Promise<boolean>
+    await act(async () => {
+      first = composer(open).send('one')
+    })
+    expect(composer(open).composer.disabled).toBe(false)
+    let second: Promise<boolean>
+    let third: Promise<boolean>
+    await act(async () => {
+      second = composer(open).send('two')
+      third = composer(open).send('three')
+    })
+    expect(conversation().queued.map(m => m.content)).toEqual(['two', 'three'])
+    expect(host.posts(direction)).toHaveLength(0)
+    expect(host.posts(messages)).toHaveLength(1)
+
+    await act(async () => {
+      held.release({ status: 502, body: { code: 'agents_unreachable' } })
+      expect(await first).toBe(false)
+    })
+    expect(conversation().notice?.unreachable).toBe(true)
+    expect(conversation().sending).toBe(true)
+    expect(host.posts(messages).map(p => p.body)).toMatchObject([
+      { text: 'one' },
+      { text: 'two' },
+    ])
+    expect(host.posts(direction)).toHaveLength(0)
+    await act(async () => {
+      held.release({ body: { turnId: 't2' } })
+      expect(await second).toBe(true)
+      expect(await third).toBe(true)
+    })
+    expect(host.posts(direction).map(p => p.body)).toMatchObject([
+      { text: 'three' },
+    ])
+    expect(conversation().sending).toBe(false)
+    expect(conversation().notice).toBeNull()
+    expect(conversation().all.map(m => m.content)).toEqual(['two', 'three'])
+  })
+
   it('sends a message with the images waiting to go with it', async () => {
     const host = hostApi()
     host.state.routes[`POST ${messages}`] = { body: { turnId: 't1' } }
@@ -383,6 +431,45 @@ describe('usePwCodeComposer sending what was typed', () => {
     expect(await send(open, 'also the docs')).toBe(true)
     await act(() => composer(open).sendNow.send())
     expect(notice(open)).toBe('refused: forbidden')
+  })
+
+  it('keeps a recalled follow-up’s image and never sends it now', async () => {
+    const host = hostApi()
+    const held = heldAnswers()
+    host.state.routes[`POST ${messages}`] = held.answer
+    host.state.routes[`POST ${direction}`] = { body: { delivered: true } }
+    host.state.routes['POST /api/code/machines/m1/sessions/s1/images'] = {
+      body: { path: '/cache/s1/image-1.png' },
+    }
+    const open = await opened(openSession(host))
+    let first: Promise<boolean>
+    await act(async () => {
+      first = composer(open).send('one')
+    })
+    act(() => open.hook.result.current.images.add([png()]))
+    await waitFor(() =>
+      expect(open.hook.result.current.images.images[0]?.saved).toBe(true)
+    )
+    let second: Promise<boolean>
+    await act(async () => {
+      second = composer(open).send('compare', undefined, { now: true })
+    })
+    await act(async () => {
+      expect(await composer(open).recall.take()).toMatchObject([
+        { text: 'compare' },
+      ])
+    })
+    await act(async () => {
+      held.release({ body: { turnId: 't1' } })
+      await Promise.all([first, second])
+    })
+    expect(host.posts(`${direction}/now`)).toHaveLength(0)
+    expect(host.posts(direction)).toHaveLength(0)
+    expect(await send(open, 'compare again')).toBe(true)
+    expect(host.posts(direction)[0]?.body).toMatchObject({
+      text: 'compare again [Image #1]',
+      images: [{ path: '/cache/s1/image-1.png' }],
+    })
   })
 
   it('takes back what waits into the composer, its images as chips again, as ↑ does', async () => {

@@ -97,6 +97,43 @@ describe('usePwCodeTranscript', () => {
     expect(turnRunning(hook.result.current.transcript)).toBe(true)
   })
 
+  it('takes back a follow-up locally without mistaking the earlier echo for it', async () => {
+    const held = Promise.withResolvers<PwCodeSendResult>()
+    const send = vi.fn(() => held.promise)
+    const { hook } = setup(send)
+    const current = () => hook.result.current
+    let sent: Promise<(string | null)[]>
+    await act(async () => {
+      sent = Promise.all([
+        current().sendMessage('again'),
+        current().sendMessage('again', { typed: '/plan again' }),
+      ])
+    })
+    act(() =>
+      current().onEvent({
+        seq: 1,
+        type: 'user_message',
+        content: 'again',
+        turnId: 't1',
+      })
+    )
+    const id = current().transcript?.queued[0]?.id ?? ''
+    expect(current().canRemoveQueued(id)).toBe(true)
+    await act(async () => {
+      const { taken } = await current().takeBackPending()
+      expect(taken).toMatchObject([{ text: '/plan again' }])
+    })
+    expect(current().transcript?.queued).toEqual([])
+    await act(async () => {
+      held.resolve({ turnId: 't1' })
+      await sent
+    })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(current().transcript?.messages.map(m => m.content)).toEqual([
+      'again',
+    ])
+  })
+
   it('reports the last applied seq as the resume cursor', () => {
     const { hook } = setup(async () => ({}))
     expect(hook.result.current.cursor()).toBe(0)
@@ -498,6 +535,30 @@ describe('usePwCodeTranscript while a turn runs', () => {
     })
     expect(steer).not.toHaveBeenCalled()
     expect(send).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps a follow-up behind a command even when both were sent before the reply', async () => {
+    const steer = vi.fn(async () => ({ delivered: true }))
+    const { hook, send } = running(steer)
+    const held = Promise.withResolvers<PwCodeSendResult>()
+    send.mockReturnValueOnce(held.promise)
+    let sent: Promise<(string | null)[]>
+    await act(async () => {
+      sent = Promise.all([
+        hook.result.current.sendMessage('/compact'),
+        hook.result.current.sendMessage('also the docs'),
+      ])
+    })
+    expect(send).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      held.resolve({ turnId: 't1', queued: true })
+      await sent
+    })
+    expect(steer).not.toHaveBeenCalled()
+    expect(send.mock.calls.map(([text]) => text)).toEqual([
+      '/compact',
+      'also the docs',
+    ])
   })
 
   it('steers the images a message names along with its text', async () => {
