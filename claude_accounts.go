@@ -414,7 +414,7 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		if err := s.requireClaudeAccounts(ctx); err != nil {
 			return nil, err
 		}
-		if in.RemoteUser != "" && !loadRemotePolicy().remoteStart {
+		if in.RemoteUser != "" && !loadRemotePolicy().startAllowed(ctx) {
 			return nil, mapSessionErr(errRemoteStartOff)
 		}
 		accounts, err := s.readClaudeAccounts(ctx, in.NamesOnly, in.Cached, in.Refresh, in.RemoteUser != "")

@@ -85,10 +85,8 @@ export interface PwCodeStartScreen {
    *  empty one would read as having no sessions: why, or undefined for the
    *  host's own line. */
   failed: { message: string | undefined } | null
-  /** Otherwise no machine lets a session start here and no sandbox is
-   *  offered. A machine not answering keeps it: such a machine reports
-   *  starting off, so the menu says why rather than sending the reader to
-   *  that setting. */
+  /** Keep the composer while loading, when a session or sandbox can start,
+   *  or when the menu can explain why a machine is unavailable. */
   showComposer: boolean
   /** The host shows `machineSetupGuide` under the composer while no computer
    *  of the reader's lets a session start from here, until they hide it,
@@ -232,17 +230,16 @@ export function startCommands(
 export interface PwCodeMachineChoice {
   id: string
   label: string
-  /** A computer or a resource, or for one not answering, why. */
+  /** The kind of machine, or why it is unavailable. */
   description: string | undefined
   checked: boolean
   disabled: boolean
 }
 
-/** The machines a session can start on, then the ones not answering, each
- *  saying why, so a missing machine can be traced. With both, the ones not
- *  answering go under `downLabel`; with one kind only, it stands alone.
- *  `closed` are the computers that answer but don't let a session start
- *  from here, each saying how to let it. */
+/** The machines a session can start on, then unavailable machines, each
+ *  saying why. With both, `downLabel` heads the unavailable machines; with
+ *  one kind only, it stands alone. `closed` lists connected computers that
+ *  don't let a session start from here, each saying how to let it. */
 export interface PwCodeMachineMenu {
   startable: PwCodeMachineChoice[]
   down: PwCodeMachineChoice[]
@@ -294,7 +291,7 @@ export function machineMenu<M extends PwCodeStartMachine>(
     })),
     downLabel:
       startable.length > 0 && down.length > 0
-        ? t('start.notAnswering', { count: down.length })
+        ? t('start.unavailable', { count: down.length })
         : undefined,
     pick: id => {
       if (id !== picked) {

@@ -42,7 +42,7 @@ answered. Only the host's local client may change them, so the web is refused wi
 | Setting | Default | Effect |
 | --- | --- | --- |
 | Remote control for new sessions | Off | Enables remote control for newly created local sessions. Resumed sessions keep their recorded choice. |
-| Allow remote session start | Off | Allows the owner to create sessions remotely. Those sessions start with remote control enabled unless explicitly disabled in the create request. |
+| Allow remote session start | Only through a pw agent | Turn this on to also allow remote starts without an agent login, including over self-connect. |
 | Remote permission ceiling | `auto` | Caps the permission mode remote clients may use. |
 
 These settings come only from the host user's settings file and the machine's own (below),
@@ -50,6 +50,20 @@ never workspace settings. They are changed through the host's local client, incl
 owner-authenticated SSH attachment. In this contract, “local” means a direct owner client
 without the platform bridge's origin marker, not physical presence at the machine. An attached
 client's settings apply to the host running the daemon.
+
+### Starting a session remotely
+
+If you can log in to a resource through a `pw agent`, you can start a session through that
+connection when piko is already running. You don't need to turn on remote start separately.
+An administrator's managed policy still takes precedence. A reachable resource without a
+compatible daemon appears under **Unavailable**. Run `piko` (or `pw piko`) in a terminal on
+that resource and try again. Choosing a resource doesn't launch the daemon.
+
+`remoteStart` in `GET /v1/status` and the session list's status header describes the current
+connection, not a change to the saved setting. The same permission covers choosing a directory
+and model, managing Claude Code accounts before starting, and staging images. Account ownership
+checks and the remote permission ceiling still apply. Remotely created sessions start with remote
+control enabled unless the request disables it. Existing sessions keep their own `/rc` choice.
 
 ### The machine's settings
 
@@ -113,6 +127,9 @@ Before forwarding HTTP or WebSocket traffic, the platform integration must:
   headers, then set a nonempty `X-PW-User` from the authenticated owner on every forwarded
   HTTP request and WebSocket handshake. Stamp it after removing hop-by-hop headers. Never
   expose a raw tunnel that lets browser clients omit or replace this marker.
+- Always strip incoming `X-PW-Via-Agent`. Set `X-PW-Via-Agent: 1` alongside `X-PW-User` only
+  for a `pw agent` connection authorized for login as that Unix user. Omit it for self-connect,
+  workspace and sandbox connections. Self-connect also discards this header at the daemon.
 - Bind a tunnel to its platform subject and disconnect it when that identity changes. Session
   opt-in must not transfer a prior owner's sessions to the newly signed-in account.
 - Preserve the daemon's policy errors and use authenticated, encrypted transport.

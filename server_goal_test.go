@@ -374,14 +374,14 @@ func TestDaemonStatusIsBusyWhileASessionWorks(t *testing.T) {
 		handler, _, held := holdFirstCheck(release, `{"ok": true, "reason": "done"}`)
 		rig := newGoalRigWithHandler(t, handler)
 		ls := rig.server.get(rig.newSession(t))
-		if rig.server.daemonStatus().Busy {
+		if rig.server.daemonStatus(t.Context()).Busy {
 			t.Fatal("an idle session made the daemon busy")
 		}
 
 		ls.agent.subagentsMu.Lock()
 		ls.agent.backgroundRuns = map[string]bool{"agent-1": true}
 		ls.agent.subagentsMu.Unlock()
-		if !rig.server.daemonStatus().Busy {
+		if !rig.server.daemonStatus(t.Context()).Busy {
 			t.Fatal("a background agent left the daemon idle")
 		}
 		ls.agent.subagentsMu.Lock()
@@ -391,7 +391,7 @@ func TestDaemonStatusIsBusyWhileASessionWorks(t *testing.T) {
 		ls.mu.Lock()
 		ls.queued = append(ls.queued, turnPrompt{text: "next"})
 		ls.mu.Unlock()
-		if !rig.server.daemonStatus().Busy {
+		if !rig.server.daemonStatus(t.Context()).Busy {
 			t.Fatal("a queued message left the daemon idle")
 		}
 		ls.mu.Lock()
@@ -403,12 +403,12 @@ func TestDaemonStatusIsBusyWhileASessionWorks(t *testing.T) {
 		}
 		ls.armGoalCheck()
 		testwait.Within(t, 20*time.Second, "the goal check to reach the model", held)
-		if !rig.server.daemonStatus().Busy {
+		if !rig.server.daemonStatus(t.Context()).Busy {
 			t.Fatal("a goal between turns left the daemon idle")
 		}
 		close(release)
 		awaitGoalReported(t, ls)
-		if rig.server.daemonStatus().Busy {
+		if rig.server.daemonStatus(t.Context()).Busy {
 			t.Fatal("the daemon stayed busy once the goal was met")
 		}
 	})

@@ -405,7 +405,7 @@ function sandboxAway(m: Pick<PwCodeMachine, 'kind' | 'status'>): boolean {
 }
 
 /** The start page's machine menu, with the reader's sandboxes that are
- *  starting, stopped or failed listed apart from the machines not answering,
+ *  starting, stopped or failed listed apart from other unavailable machines,
  *  each saying which; choosing one opens its own page, where it can be
  *  followed, started again or deleted. */
 export interface PwCodeStartMachineMenu extends PwCodeMachineMenu {
@@ -436,7 +436,7 @@ export function startMachineMenu<M extends PwCodeStartMachine>(
     downLabel:
       menu.downLabel ??
       (sandboxes.length > 0 && menu.down.length > 0
-        ? t('start.notAnswering', { count: menu.down.length })
+        ? t('start.unavailable', { count: menu.down.length })
         : undefined),
   }
 }

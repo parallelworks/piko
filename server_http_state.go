@@ -234,8 +234,8 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		}}, nil
 	})
 
-	huma.Get(api, "/v1/palette", func(_ context.Context, input *workspacePaletteInput) (*paletteOutput, error) {
-		if input.RemoteUser != "" && !loadRemotePolicy().remoteStart {
+	huma.Get(api, "/v1/palette", func(ctx context.Context, input *workspacePaletteInput) (*paletteOutput, error) {
+		if input.RemoteUser != "" && !loadRemotePolicy().startAllowed(ctx) {
 			return nil, mapSessionErr(errRemoteStartOff)
 		}
 		if !filepath.IsAbs(input.Workspace) {
@@ -249,7 +249,7 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 	})
 
 	huma.Get(api, "/v1/directories", func(ctx context.Context, input *directoriesInput) (*directoriesOutput, error) {
-		if input.RemoteUser != "" && !loadRemotePolicy().remoteStart {
+		if input.RemoteUser != "" && !loadRemotePolicy().startAllowed(ctx) {
 			return nil, mapSessionErr(errRemoteStartOff)
 		}
 		listing, err := listDirectories(input.Path, input.Filter)

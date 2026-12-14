@@ -52,16 +52,17 @@ func settingsType(s *settingsListTab, text string) {
 func TestSettingsRowsShowLiveValues(t *testing.T) {
 	s := loadedSettings(t, &stubSettings{mode: "accept-edits", subConcurrency: 10, subDepth: 1, autoScrollOff: true, reduceMotion: true, mouseClicks: true}, 80, 24)
 	want := map[string]string{
-		"Permission mode":        "accept-edits",
-		"Auto-scroll":            "off",
-		"Reduce motion":          "on",
-		"Mouse clicks":           "on",
-		"Subagents":              "on",
-		"Subagent concurrency":   "10",
-		"Subagent nesting depth": "1",
-		"Subagent model":         "inherit session",
-		"Session retention":      "off",
-		"Auto-compact window":    "auto",
+		"Permission mode":            "accept-edits",
+		"Auto-scroll":                "off",
+		"Reduce motion":              "on",
+		"Mouse clicks":               "on",
+		"Subagents":                  "on",
+		"Subagent concurrency":       "10",
+		"Subagent nesting depth":     "1",
+		"Subagent model":             "inherit session",
+		"Session retention":          "off",
+		"Auto-compact window":        "auto",
+		"Allow remote session start": "only through a pw agent",
 	}
 	for _, r := range s.filtered() {
 		if w, ok := want[r.label]; ok && r.value != w {

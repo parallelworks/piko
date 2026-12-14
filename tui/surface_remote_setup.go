@@ -42,8 +42,8 @@ func (s *remoteSetupSurface) ask() {
 	switch s.step {
 	case 0:
 		q.subject = "Let the web app start sessions on this machine?"
-		q.prompt = "On the piko page you pick this machine and a directory, and the session runs here as you."
-		q.options = yesNoOptions(rc.RemoteStart, "Start sessions here from the web", "Only sessions you open here show on the web", SettingsService.SetRemoteStart)
+		q.prompt = "Sessions run here as you. If you can log in through a pw agent, you can already start sessions that way."
+		q.options = yesNoOptions(rc.RemoteStart, "Also allow direct connections", "Only allow starts through a pw agent", SettingsService.SetRemoteStart)
 	case 1:
 		q.subject = "Open new sessions to the web app?"
 		q.prompt = "Each session you start in a terminal here shows up on the web, where you can follow it and answer what it asks."
@@ -127,7 +127,7 @@ func (s *remoteSetupSurface) stopped() string {
 func remoteSetupSummary(rc RemoteControlStatus) string {
 	var b strings.Builder
 	b.WriteString("Remote control on this machine:\n")
-	fmt.Fprintf(&b, "  Allow remote session start       %s\n", boolOnOff(rc.RemoteStart))
+	fmt.Fprintf(&b, "  Allow remote session start       %s\n", remoteStartValue(rc))
 	fmt.Fprintf(&b, "  Remote control for new sessions  %s\n", boolOnOff(rc.NewSessions))
 	fmt.Fprintf(&b, "  Remote permission ceiling        %s\n", rc.Ceiling)
 	if rc.RemoteStart {

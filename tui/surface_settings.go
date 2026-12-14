@@ -165,6 +165,13 @@ func (s *settingsListTab) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.C
 	return surfaceResult{}, nil, took
 }
 
+func remoteStartValue(rc RemoteControlStatus) string {
+	if !rc.RemoteStart && !rc.Managed {
+		return "only through a pw agent"
+	}
+	return boolOnOff(rc.RemoteStart)
+}
+
 // items builds the rows from the current values, so a change made in the menu shows at once.
 func (s *settingsListTab) items() []settingRow {
 	remote := s.svc.RemoteControlStatus()
@@ -185,7 +192,7 @@ func (s *settingsListTab) items() []settingRow {
 		{kind: rowLaunchModel, label: "Model", value: s.svc.Model(), arrow: true},
 		{kind: rowLaunchAllocation, label: "Allocation", value: s.svc.EffectiveAllocation(), arrow: serverapi.IsOrgModel(s.svc.Model())},
 		{kind: rowToggleRemoteNewSessions, label: "Remote control for new sessions", value: boolOnOff(remote.NewSessions)},
-		{kind: rowToggleRemoteStart, label: "Allow remote session start", value: boolOnOff(remote.RemoteStart)},
+		{kind: rowToggleRemoteStart, label: "Allow remote session start", value: remoteStartValue(remote)},
 		{kind: rowCycleRemoteCeiling, label: "Remote permission ceiling", value: remote.Ceiling},
 	}
 }

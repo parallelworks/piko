@@ -32,6 +32,11 @@ import (
 
 func newTestRemoteBridge(t *testing.T, daemon *httptest.Server) *httptest.Server {
 	t.Helper()
+	return newTestBridge(t, daemon, false)
+}
+
+func newTestBridge(t *testing.T, daemon *httptest.Server, viaAgent bool) *httptest.Server {
+	t.Helper()
 	target, err := url.Parse(daemon.URL)
 	if err != nil {
 		t.Fatal(err)
@@ -39,6 +44,10 @@ func newTestRemoteBridge(t *testing.T, daemon *httptest.Server) *httptest.Server
 	proxy := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
 		r.SetURL(target)
 		r.Out.Header.Set(serverapi.UserHeader, "owner")
+		r.Out.Header.Del(serverapi.ViaAgentHeader)
+		if viaAgent {
+			r.Out.Header.Set(serverapi.ViaAgentHeader, "1")
+		}
 	}}
 	bridge := httptest.NewServer(proxy)
 	t.Cleanup(bridge.Close)
@@ -448,6 +457,106 @@ func TestRemoteStartDoesNotRequireNewSessionsDefault(t *testing.T) {
 	}
 	if local.agent.RemoteControl() {
 		t.Fatal("allowing remote starts must not open locally created sessions")
+	}
+}
+
+func TestRemoteStartDependsOnConnection(t *testing.T) {
+	s, srv := newTestServer(t)
+	agent, direct := newTestBridge(t, srv, true), newTestRemoteBridge(t, srv)
+	ws := t.TempDir()
+	create := serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m"}
+	closed, err := s.createSession(NewSessionId(), create, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, body := do(t, http.MethodGet, agent.URL+"/v1/sessions/"+closed.currentId(), nil); status != http.StatusForbidden || !strings.Contains(string(body), string(problems.RemoteControlOff.Code)) {
+		t.Fatalf("closed session through an agent: %d %s; want remote_control_off", status, body)
+	}
+	if status, body := postJSON(t, direct.URL+"/v1/sessions", create); status != http.StatusForbidden || !strings.Contains(string(body), string(problems.RemoteStartOff.Code)) {
+		t.Fatalf("direct create: %d %s; want remote_start_off", status, body)
+	}
+	if status, body := postJSON(t, agent.URL+"/v1/sessions", create); status != http.StatusOK || !bytes.Contains(body, []byte(`"remoteControl":true`)) {
+		t.Fatalf("create through an agent: %d %s; want 200 with remote control on", status, body)
+	}
+	create.PermissionMode = "bypass-permissions"
+	if status, body := postJSON(t, agent.URL+"/v1/sessions", create); status != http.StatusForbidden || !strings.Contains(string(body), string(problems.AboveRemoteCeiling.Code)) {
+		t.Fatalf("bypass through an agent: %d %s; want above_remote_ceiling", status, body)
+	}
+	image := serverapi.StagedImageRequest{Mime: "image/png", Data: encodedPNG(t, 2, 2)}
+	if status, body := postJSON(t, agent.URL+"/v1/images", image); status != http.StatusOK {
+		t.Fatalf("stage through an agent: %d %s; want 200", status, body)
+	}
+	for _, path := range []string{
+		"/v1/directories?" + url.Values{"path": {ws}}.Encode(),
+		"/v1/palette?" + url.Values{"workspace": {ws}, "model": {"o:p/m"}}.Encode(),
+		"/v1/inference/models",
+	} {
+		if status, body := do(t, http.MethodGet, direct.URL+path, nil); status != http.StatusForbidden {
+			t.Errorf("direct GET %s: %d %s; want 403", path, status, body)
+		}
+		if status, body := do(t, http.MethodGet, agent.URL+path, nil); status != http.StatusOK {
+			t.Errorf("agent GET %s: %d %s; want 200", path, status, body)
+		}
+	}
+}
+
+func TestRemoteStartStatusIsPerConnection(t *testing.T) {
+	_, srv := newTestServer(t)
+	agent, direct := newTestBridge(t, srv, true), newTestRemoteBridge(t, srv)
+	for _, c := range []struct {
+		name string
+		url  string
+		want bool
+	}{{"agent", agent.URL, true}, {"direct", direct.URL, false}, {"local", srv.URL, false}} {
+		if got := getJSON[serverapi.Status](t, c.url+"/v1/status").RemoteStart; got != c.want {
+			t.Errorf("%s status reports remoteStart %v, want %v", c.name, got, c.want)
+		}
+	}
+	if getJSON[serverapi.RemotePolicy](t, agent.URL+"/v1/remote-policy").Start {
+		t.Fatal("agent login changed the host's policy")
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, agent.URL+"/v1/sessions", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if listed, ok := serverapi.DecodeStatusHeader(resp.Header.Get(serverapi.StatusHeader)); !ok || !listed.RemoteStart {
+		t.Fatalf("session listing through an agent: %+v (sent %v); want remoteStart", listed, ok)
+	}
+}
+
+func TestSelfConnectIgnoresViaAgentHeader(t *testing.T) {
+	s, _ := newTestServer(t)
+	tunnel := httptest.NewServer(forceRemote(s.handler()))
+	t.Cleanup(tunnel.Close)
+	forged := newTestBridge(t, tunnel, true)
+	create := serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}
+	if status, body := postJSON(t, forged.URL+"/v1/sessions", create); status != http.StatusForbidden || !strings.Contains(string(body), string(problems.RemoteStartOff.Code)) {
+		t.Fatalf("create with forged marker: %d %s; want remote_start_off", status, body)
+	}
+	if getJSON[serverapi.Status](t, forged.URL+"/v1/status").RemoteStart {
+		t.Fatal("self-connect reported remote start enabled with a forged marker")
+	}
+}
+
+func TestViaAgentRespectsManagedPolicy(t *testing.T) {
+	_, srv := newTestServer(t)
+	agent := newTestBridge(t, srv, true)
+	useSystemCode(t, `{"managed":true,"remoteControl":{"start":false}}`)
+	if getJSON[serverapi.Status](t, agent.URL+"/v1/status").RemoteStart {
+		t.Fatal("an agent login overrode the administrator's policy")
+	}
+	create := serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}
+	if status, body := postJSON(t, agent.URL+"/v1/sessions", create); status != http.StatusForbidden || !strings.Contains(string(body), string(problems.RemoteStartOff.Code)) {
+		t.Fatalf("managed refusal through an agent: %d %s; want remote_start_off", status, body)
+	}
+	useSystemCode(t, managedMachine)
+	if !getJSON[serverapi.Status](t, agent.URL+"/v1/status").RemoteStart {
+		t.Fatal("the administrator enabled remote start but the agent cannot start")
 	}
 }
 

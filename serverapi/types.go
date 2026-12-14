@@ -66,9 +66,7 @@ type Status struct {
 	// Health is empty for a serviceable daemon, else the reason it should be
 	// replaced; clients act on it (see the Health* constants).
 	Health string `json:"health,omitempty"`
-	// RemoteStart reports whether a remote origin may start sessions here (the
-	// owner's remoteStart setting), and RemoteMaxPermissionMode the widest mode
-	// it may drive.
+	// RemoteStart includes permission granted by this connection; RemoteMaxPermissionMode still caps it.
 	RemoteStart             bool   `json:"remoteStart"`
 	RemoteMaxPermissionMode string `json:"remoteMaxPermissionMode"`
 	// PermissionModes are the modes this daemon accepts; a daemon that predates
