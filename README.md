@@ -2,15 +2,16 @@
 
 **Prompt In, Knowledge Out.**
 
-piko (*Parallel Interactive Knowledge Orchestrator*) is an open-source AI coding agent from Parallel Works.
+piko (*Parallel Interactive Knowledge Orchestrator*) is an open-source AI coding agent from Parallel Works
+built for massively parallel software development. From one session, you can put dozens of agents to
+work on the same [goal](docs/goal.md):
 
-Run piko on your laptop or a remote cluster. Give it a [goal](docs/goal.md):
+> Our new solver is faster on average. Run all 10,000 simulations on the cluster. Find the cases
+> that got slower, fix the regressions, and verify that the answers still match.
 
-> Cut this simulation’s runtime from six hours to three. Verify that the results match and show me
-> the benchmarks.
-
-piko can run several agents in parallel. While one profiles the solver, another traces disk I/O.
-piko uses their findings to optimize the code and benchmark each change against the original.
+piko can submit the runs through your cluster’s scheduler, divide the regressions among agents,
+and test competing fixes in isolated Git worktrees. Review the patch and the before-and-after
+benchmarks in the same session.
 
 Close your terminal and piko keeps working. With [remote control](docs/remote-control.md) enabled,
 you can steer the same session from your phone through Parallel Works ACTIVATE.
