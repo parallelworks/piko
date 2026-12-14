@@ -543,11 +543,17 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	}
 	var output strings.Builder
 	forceRebuild := false
-	limitWaits := 0
 	resumedWait := resumedLimitWait(ctx)
+	limitWaits := resumedWait.retry.LimitWaits
+	outages := resumedWait.retry.Outage.restore()
+	endWait := func(err error) (string, error) {
+		if handoff, ok := errors.AsType[*waitHandoff](err); ok {
+			handoff.retry = waitRetryHistory{LimitWaits: limitWaits, Outage: outages.history()}
+		}
+		return output.String(), err
+	}
 	// The wait is the turn's own, so a tool call, an approval review or a subagent it starts doesn't wait on it again.
 	ctx = withoutResumedLimitWait(ctx)
-	var outages outageWait
 	for {
 		if reason := a.stopAtTokenBudget(work, emit); reason != "" {
 			return reason, ctx.Err()
@@ -607,19 +613,24 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 			watch := a.watchClaudeWait(requestAccount, requestModel)
 			// Claude does not retry once a usage limit is reached, so even a short wait is waited out here, and as on a
 			// platform model a weekly one days off is too; the turn continues on an account picked during the wait.
-			if watch.ended() || limitWaits < maxUsageLimitWaits {
+			if watch.switched || limitWaits < maxUsageLimitWaits {
+				countWait := false
 				if !watch.ended() {
-					limitWaits++
 					cause := limited.err
 					if resumed {
 						cause = nil
 					}
-					if waitErr := waitOutUsageLimit(ctx, emit, cause, limited.resetsAt, time.Until(limited.resetsAt), watch.keepWaiting); waitErr != nil {
-						return output.String(), waitErr
+					retried, waitErr := waitOutUsageLimit(ctx, emit, cause, limited.resetsAt, a.waitFlag(false), watch.keepWaiting)
+					if waitErr != nil {
+						return endWait(waitErr)
 					}
+					countWait = !retried
 				}
 				if waitErr := a.goOnAfterClaudeWait(watch, waitHandoff{resumeAt: limited.resetsAt}, "PW waited for the Claude usage limit to reset. Continue the existing task.", &userMessage, emit); waitErr != nil {
-					return output.String(), waitErr
+					return endWait(waitErr)
+				}
+				if countWait {
+					limitWaits++
 				}
 				forceRebuild = true
 				continue
@@ -638,7 +649,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 			}
 			if waiting {
 				if waitErr := a.waitOutClaudeOutage(ctx, emit, requestAccount, requestModel, failure, resumeAt, "PW waited for Claude's API to recover. Continue the existing task.", &userMessage); waitErr != nil {
-					return output.String(), waitErr
+					return endWait(waitErr)
 				}
 				forceRebuild = true
 				continue
@@ -681,12 +692,12 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 					compaction.overflowRetried = false
 					watch := a.watchClaudeWait(requestAccount, requestModel)
 					if !watch.ended() {
-						if waitErr := waitOutOutage(ctx, emit, overflowCompactionFailure(failure), resumeAt, a.outageFlag(), watch.keepWaiting); waitErr != nil {
-							return output.String(), waitErr
+						if waitErr := waitOutOutage(ctx, emit, overflowCompactionFailure(failure), resumeAt, a.waitFlag(true), watch.keepWaiting); waitErr != nil {
+							return endWait(waitErr)
 						}
 					}
 					if waitErr := a.goOnAfterClaudeWait(watch, waitHandoff{resumeAt: resumeAt, outage: true}, "PW waited for Claude's API to recover. Continue the existing task.", &userMessage, emit); waitErr != nil {
-						return output.String(), waitErr
+						return endWait(waitErr)
 					}
 					forceRebuild = true
 					continue
@@ -706,7 +717,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 		// A review the model's outage failed is waited out before the next exchange, where the model asks for the call again.
 		if pending := a.takeReviewOutage(); pending != nil {
 			if waitErr := a.waitOutClaudeOutage(ctx, emit, requestAccount, requestModel, reviewOutageFailure(pending.err), pending.resumeAt, "PW waited for the approval reviewer's model to recover. Make the call it couldn't review again.", &userMessage); waitErr != nil {
-				return output.String(), waitErr
+				return endWait(waitErr)
 			}
 			forceRebuild = true
 			continue
@@ -828,7 +839,7 @@ func (a *Agent) goOnAfterClaudeWait(w *claudeWaitWatch, handoff waitHandoff, wai
 func (a *Agent) waitOutClaudeOutage(ctx context.Context, emit turnEmitter, account, model, failure string, resumeAt time.Time, waited string, userMessage **parallelworks.ChatMessage) error {
 	watch := a.watchClaudeWait(account, model)
 	if !watch.ended() {
-		if err := waitOutOutage(ctx, emit, failure, resumeAt, a.outageFlag(), watch.keepWaiting); err != nil {
+		if err := waitOutOutage(ctx, emit, failure, resumeAt, a.waitFlag(true), watch.keepWaiting); err != nil {
 			return err
 		}
 	}

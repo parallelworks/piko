@@ -24,6 +24,7 @@ describe('useUsageLimitWait', () => {
   it('says when the limit resets once that is known', () => {
     expect(waitIn('en', '2026-11-13T21:30:00Z')).toEqual({
       waiting: 'Waiting for the usage limit to reset at Nov 13, 2026, 9:30 PM',
+      retryNow: 'Retry now',
       switchAccount: 'Switch account',
     })
   })

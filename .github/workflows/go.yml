@@ -32,10 +32,25 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      # Grep tests cover ripgrep, and ossandbox bubblewrap, when they are installed and skip them otherwise.
-      - name: Install ripgrep and bubblewrap
+      - name: Install ripgrep on macOS
+        if: runner.os == 'macOS'
+        run: brew install ripgrep
+      - name: Install ripgrep and bubblewrap on Linux
+        if: runner.os == 'Linux'
         run: |
-          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y ripgrep bubblewrap; else brew install ripgrep; fi
+          sudo apt-get update
+          sudo apt-get install -y apparmor bubblewrap ripgrep
+          rg --version
+
+          # Allow only the packaged bwrap to create user namespaces without changing Ubuntu's system-wide restriction.
+          sudo apparmor_parser -r <<'PROFILE'
+          abi <abi/4.0>,
+          profile piko-ci-bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          /usr/bin/bwrap --new-session --die-with-parent --unshare-user --unshare-pid --unshare-ipc --unshare-net \
+            --ro-bind / / --dev /dev --proc /proc -- /usr/bin/true
       - name: Build
         run: go build ./...
       - name: Vet

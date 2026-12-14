@@ -4,6 +4,7 @@ import { useResumeTime } from './notices'
 export interface UsageLimitWait {
   /** That the turn waits for the limit to reset, and when once that is known. */
   waiting: string
+  retryNow: string
   /** What offers another Claude Code account, which takes the turn over at once. */
   switchAccount: string
 }
@@ -18,6 +19,7 @@ export function useUsageLimitWait(
     waiting: resumeAt
       ? t('detail.waitingForUsageLimitUntil', { time: resumeTime(resumeAt) })
       : t('detail.waitingForUsageLimit'),
+    retryNow: t('detail.retryNow'),
     switchAccount: t('detail.switchClaudeAccount'),
   }
 }

@@ -2,7 +2,7 @@ import {
   isNamedPermissionMode,
   type NamedPermissionMode,
 } from '@parallelworks/ui/ai/headless'
-import { canStartHere, isComputer, isConnected, isMachineDown } from './machine'
+import { canStartHere, isComputer, isConnected } from './machine'
 import type { PwCodeTranslator } from './messages'
 import type { PwCodeStartMachine } from './startSession'
 
@@ -56,7 +56,7 @@ export function setupGuideShown(
   >[]
 ): boolean {
   return !machines.some(
-    m => isComputer(m) && (canStartHere(m) || isMachineDown(m))
+    m => isComputer(m) && (canStartHere(m) || !isConnected(m))
   )
 }
 
