@@ -4,8 +4,16 @@
 
 piko (*Parallel Interactive Knowledge Orchestrator*) is an open-source AI coding agent from Parallel Works.
 
-Ask it to trace a failing test, fix the bug, and run the suite again. It works where your code lives,
-from your laptop to a remote cluster.
+Run piko on your laptop or a remote cluster. Give it a [goal](docs/goal.md):
+
+> Cut this simulation’s runtime from six hours to three. Verify that the results match and show me
+> the benchmarks.
+
+piko can run several agents in parallel. While one profiles the solver, another traces disk I/O.
+piko uses their findings to optimize the code and benchmark each change against the original.
+
+Close your terminal and piko keeps working. With [remote control](docs/remote-control.md) enabled,
+you can steer the same session from your phone through Parallel Works ACTIVATE.
 
 ## Install
 
