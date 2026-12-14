@@ -3,7 +3,8 @@
 //
 // The extension and piko daemons exchange JSON objects, each with a "type", in native messaging frames: a uint32
 // length in native byte order, then that many bytes. The helper relays them between the browser, on its stdin and
-// stdout, and the daemons connected to its socket, and reads only two fields:
+// stdout, and the daemons connected to its socket. Its own first message, {"type":"helper","version":V}, tells the
+// extension that it runs and which build it is. It reads only two fields:
 //   - "type": the extension's latest "hello", which describes the browser, goes to each daemon when it connects.
 //   - "client": the helper sets it on each message from a daemon, to a number for that daemon's connection. A message
 //     from the extension that has one goes to that daemon only, and the others go to every daemon. When a daemon

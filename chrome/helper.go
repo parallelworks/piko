@@ -67,13 +67,20 @@ func removeStaleSockets(dir, hostKey string) {
 }
 
 // Serve relays messages between the extension, on in and out, and the daemons that connect to ln, until the
-// extension closes in or ctx ends. It closes ln, which removes its socket.
-func Serve(ctx context.Context, in io.Reader, out io.Writer, ln net.Listener) error {
+// extension closes in or ctx ends. It closes ln, which removes its socket. version names this build to the extension.
+func Serve(ctx context.Context, in io.Reader, out io.Writer, ln net.Listener, version string) error {
 	r := &relay{out: out, clients: map[int64]*client{}}
+	announce, err := json.Marshal(struct {
+		Type    string `json:"type"`
+		Version string `json:"version"`
+	}{"helper", version})
+	if err != nil {
+		return err
+	}
+	r.toExtension(announce)
 	ended := make(chan error, 2)
 	go func() { ended <- r.accept(ln) }()
 	go func() { ended <- r.readExtension(in) }()
-	var err error
 	select {
 	case err = <-ended:
 	case <-ctx.Done():

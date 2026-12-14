@@ -54,12 +54,13 @@ func startHelper(t *testing.T) *browser {
 		served: make(chan error, 1),
 	}
 	// t.Context ends before cleanup closes the pipe, which is what each test expects to end the helper.
-	go func() { b.served <- Serve(context.WithoutCancel(t.Context()), inRead, outWrite, ln) }()
+	go func() { b.served <- Serve(context.WithoutCancel(t.Context()), inRead, outWrite, ln, "1.2.3") }()
 	t.Cleanup(func() {
 		_ = outRead.Close()
 		_ = inWrite.Close()
 		assert.NoError(t, <-b.served)
 	})
+	require.Equal(t, map[string]any{"type": "helper", "version": "1.2.3"}, b.next(), "the helper's first message announces it")
 	return b
 }
 

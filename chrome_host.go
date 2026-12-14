@@ -2,6 +2,7 @@ package piko
 
 import (
 	"github.com/parallelworks/piko/chrome"
+	"github.com/parallelworks/piko/host"
 	"github.com/spf13/cobra"
 )
 
@@ -22,7 +23,7 @@ func newChromeHostCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return chrome.Serve(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), ln)
+			return chrome.Serve(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), ln, host.Current().Version().Release)
 		},
 	}
 	// The browser starts the helper in its own environment, not the terminal's, so the launcher names the folder.
