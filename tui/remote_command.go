@@ -8,7 +8,7 @@ import (
 
 // handleRemoteCommand is /remote-control (/rc): it opens this session to the
 // web app and says where to find it. /rc setup walks through the machine-wide
-// switches, which /settings also lists.
+// switches, then offers to open existing sessions.
 func (m FSModel) handleRemoteCommand(args string) (tea.Model, tea.Cmd) {
 	// /rc runs mid-turn, and a notice behind open streaming draws above the rest of the reply.
 	m.finalizeStreamingFor(m.cur())

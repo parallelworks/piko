@@ -1229,6 +1229,12 @@ type RemotePolicyPatch struct {
 	MaxPermissionMode *string `json:"maxPermissionMode,omitempty" enum:",read-only,accept-edits,auto,bypass-permissions,plan"`
 }
 
+// EnableExistingResult counts newly opened sessions and those that could not be changed.
+type EnableExistingResult struct {
+	Enabled int `json:"enabled"`
+	Skipped int `json:"skipped"`
+}
+
 // RemoteTunnel states. Off carries the reason in Detail.
 const (
 	RemoteTunnelConnected  = "connected"

@@ -15,6 +15,18 @@ import (
 	"github.com/parallelworks/piko/serverapi"
 )
 
+func TestEnableExistingOnOlderDaemon(t *testing.T) {
+	srv := httptest.NewTestServer(t, http.NotFoundHandler())
+	dial := srv.Client().Transport.(*http.Transport).DialContext
+	conn := newDaemonConn(func(ctx context.Context) (net.Conn, error) {
+		return dial(ctx, "tcp", "daemon")
+	})
+	t.Cleanup(conn.http.CloseIdleConnections)
+	if _, err := conn.enableExistingRemoteControl(t.Context()); err == nil || !strings.Contains(err.Error(), "restart the daemon") {
+		t.Fatalf("missing route should suggest a daemon restart, got %v", err)
+	}
+}
+
 func TestDecodeDaemonError(t *testing.T) {
 	tests := []struct {
 		name string

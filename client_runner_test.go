@@ -2135,6 +2135,21 @@ func TestClientRunnerRemotePolicyUsesDaemon(t *testing.T) {
 	}
 }
 
+func TestDeferredRunnerOpensSavedSessionsWithoutChangingDefaults(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := NewSessionId()
+	seedSession(t, id, "saved work")
+	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws}, rig.ws, true)
+	t.Cleanup(runner.Close)
+	result, err := runner.EnableExistingRemoteControl()
+	if err != nil || result != (serverapi.EnableExistingResult{Enabled: 1}) {
+		t.Fatalf("open existing sessions: %+v, %v", result, err)
+	}
+	if runner.currentSession() != "" || runner.RemoteControl() || runner.RemoteControlStatus().NewSessions {
+		t.Fatal("opening existing sessions changed the pending session or its default")
+	}
+}
+
 func TestRemotePolicyPatchesRequireLocalOrigin(t *testing.T) {
 	_, local := newTestServer(t)
 	remote := newTestRemoteBridge(t, local)
