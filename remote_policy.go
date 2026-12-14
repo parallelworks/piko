@@ -158,16 +158,39 @@ type remotePolicyInput struct {
 	Body       serverapi.RemotePolicyPatch
 }
 
+func requireLocalRemoteSetup(remoteUser string) error {
+	if loadRemotePolicy().managed {
+		return problems.MachineManaged.New(msgMachineManaged)
+	}
+	if remoteUser != "" {
+		return mapSessionErr(errRemoteControlLocal)
+	}
+	return nil
+}
+
 func (s *appServer) registerRemotePolicyRoutes(api huma.API) {
 	huma.Get(api, "/v1/remote-policy", func(ctx context.Context, _ *struct{}) (*remotePolicyOutput, error) {
 		return &remotePolicyOutput{Body: s.refreshRemotePolicy()}, nil
 	})
-	huma.Patch(api, "/v1/remote-policy", func(ctx context.Context, input *remotePolicyInput) (*remotePolicyOutput, error) {
-		if loadRemotePolicy().managed {
-			return nil, problems.MachineManaged.New(msgMachineManaged)
+	huma.Post(api, "/v1/remote-policy/enable-existing", func(ctx context.Context, input *struct {
+		RemoteUser string `header:"X-PW-User"`
+	}) (*struct {
+		Body serverapi.EnableExistingResult
+	}, error) {
+		if err := requireLocalRemoteSetup(input.RemoteUser); err != nil {
+			return nil, err
 		}
-		if input.RemoteUser != "" {
-			return nil, mapSessionErr(errRemoteControlLocal)
+		result, err := s.enableExistingRemoteControl(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return &struct {
+			Body serverapi.EnableExistingResult
+		}{result}, nil
+	})
+	huma.Patch(api, "/v1/remote-policy", func(ctx context.Context, input *remotePolicyInput) (*remotePolicyOutput, error) {
+		if err := requireLocalRemoteSetup(input.RemoteUser); err != nil {
+			return nil, err
 		}
 		p := input.Body
 		if p.MaxPermissionMode != nil {

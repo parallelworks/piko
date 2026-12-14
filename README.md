@@ -1,7 +1,20 @@
 # piko
 
-piko is Parallel Works' AI coding agent: a terminal UI, a session daemon and the session protocol that the
-Parallel Works ACTIVATE web app and the `pw` CLI host.
+**Prompt In, Knowledge Out.**
+
+piko (*Parallel Interactive Knowledge Orchestrator*) is an open-source AI coding agent from Parallel Works
+built for massively parallel software development. From one session, you can put dozens of agents to
+work on the same [goal](docs/goal.md):
+
+> Our new solver is faster on average. Run all 10,000 simulations on the cluster. Find the cases
+> that got slower, fix the regressions, and verify that the answers still match.
+
+piko can submit the runs through your cluster’s scheduler, divide the regressions among agents,
+and test competing fixes in isolated Git worktrees. Review the patch and the before-and-after
+benchmarks in the same session.
+
+Close your terminal and piko keeps working. With [remote control](docs/remote-control.md) enabled,
+you can steer the same session from your phone through Parallel Works ACTIVATE.
 
 ## Install
 
@@ -31,6 +44,7 @@ go build -o piko ./cmd/piko
 - Go module: `github.com/parallelworks/piko` (the agent, its TUI and daemon; `host` is the interface a host program
   such as `pw` implements)
 - npm package: [`@parallelworks/piko`](packages/piko), the session wire types and transcript reducers web clients share
+- [Go package map and compatibility boundaries](docs/packages.md)
 - Docs: [docs/](docs)
 
 Licensed under the Apache License 2.0; see [LICENSE](LICENSE).

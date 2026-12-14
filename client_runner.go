@@ -685,6 +685,10 @@ func (r *ClientRunner) patchRemotePolicy(p serverapi.RemotePolicyPatch) {
 	r.mu.Unlock()
 }
 
+func (r *ClientRunner) EnableExistingRemoteControl() (serverapi.EnableExistingResult, error) {
+	return r.conn.enableExistingRemoteControl(r.ctx)
+}
+
 func (r *ClientRunner) SetRemoteControlNewSessions(enabled bool) {
 	r.patchRemotePolicy(serverapi.RemotePolicyPatch{NewSessions: &enabled})
 }

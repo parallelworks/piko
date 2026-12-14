@@ -9,8 +9,8 @@ import (
 	"github.com/parallelworks/piko/permissions"
 )
 
-// remoteSetupSteps are /rc setup's questions: remote session start, remote control for new sessions, and the ceiling.
-const remoteSetupSteps = 3
+// Three settings followed by a one-time choice for saved sessions.
+const remoteSetupSteps = 4
 
 const remoteSetupHint = "↑/↓ choose · enter select · esc stop"
 
@@ -19,7 +19,10 @@ const msgRemoteManaged = "This machine's administrator sets remote control, so /
 // remoteSetupAnswer is an intent to save one answer to /rc setup.
 type remoteSetupAnswer struct{ apply func(SettingsService) }
 
-// remoteSetupSurface is /rc setup: the machine-wide remote control settings asked one at a time, each saved once answered.
+// The last answer runs once and is never saved as a preference.
+type existingSessionsAnswer bool
+
+// remoteSetupSurface asks about each remote control setting before offering to open saved sessions.
 type remoteSetupSurface struct {
 	choiceSurface
 	svc  SettingsService
@@ -48,10 +51,18 @@ func (s *remoteSetupSurface) ask() {
 		q.subject = "Open new sessions to the web app?"
 		q.prompt = "Each session you start in a terminal here shows up on the web, where you can follow it and answer what it asks."
 		q.options = yesNoOptions(rc.NewSessions, "Every new session shows on the web", "Open one at a time with /rc", SettingsService.SetRemoteControlNewSessions)
-	default:
+	case 2:
 		q.subject = "What may sessions driven from the web do?"
 		q.prompt = "The most the web app may let a session do here. piko in a terminal isn't limited by it."
 		q.options, q.cursor = ceilingOptions(rc.Ceiling)
+	case 3:
+		q.subject = "Open existing sessions to the web app?"
+		q.prompt = "This includes saved conversations in every workspace on this machine, even archived sessions and ones you closed with /rc off."
+		q.options = []choiceOption{
+			{label: "Yes", description: "Open saved sessions now", intent: existingSessionsAnswer(true)},
+			{label: "No", description: "Leave existing sessions as they are", intent: existingSessionsAnswer(false)},
+		}
+		q.cursor = 1
 	}
 	s.choiceSurface = q
 }
@@ -104,16 +115,38 @@ func (s *remoteSetupSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	if !res.close {
 		return res, cmd
 	}
-	answer, ok := res.intent.(remoteSetupAnswer)
-	if !ok {
-		return surfaceResult{close: true, intent: noticeMsg{text: s.stopped(), style: dimStyle}}, nil
-	}
-	answer.apply(s.svc)
-	if s.step++; s.step < remoteSetupSteps {
+	switch answer := res.intent.(type) {
+	case remoteSetupAnswer:
+		answer.apply(s.svc)
+		s.step++
 		s.ask()
 		return surfaceResult{}, nil
+	case existingSessionsAnswer:
+		if answer {
+			cmd = openExistingSessions(s.svc)
+		}
+		summary := remoteSetupSummary(s.svc.RemoteControlStatus(), bool(answer))
+		return surfaceResult{close: true, intent: noticeMsg{text: summary, style: dimStyle}}, cmd
+	default:
+		return surfaceResult{close: true, intent: noticeMsg{text: s.stopped(), style: dimStyle}}, nil
 	}
-	return surfaceResult{close: true, intent: noticeMsg{text: remoteSetupSummary(s.svc.RemoteControlStatus()), style: dimStyle}}, nil
+}
+
+func openExistingSessions(svc SettingsService) tea.Cmd {
+	return func() tea.Msg {
+		result, err := svc.EnableExistingRemoteControl()
+		if err != nil {
+			return noticeMsg{text: "Could not open existing sessions: " + err.Error(), style: errorStyle}
+		}
+		text := "No additional sessions to open."
+		if result.Enabled > 0 || result.Skipped > 0 {
+			text = "Opened " + plural(result.Enabled, "session") + " to the web app."
+		}
+		if result.Skipped > 0 {
+			text += " Skipped " + plural(result.Skipped, "session") + ". Run /rc setup again to retry."
+		}
+		return noticeMsg{text: text, style: dimStyle}
+	}
 }
 
 func (s *remoteSetupSurface) stopped() string {
@@ -124,7 +157,7 @@ func (s *remoteSetupSurface) stopped() string {
 }
 
 // remoteSetupSummary reads the settings back under their /settings names, so a save that failed shows as it stands.
-func remoteSetupSummary(rc RemoteControlStatus) string {
+func remoteSetupSummary(rc RemoteControlStatus, openingExisting bool) string {
 	var b strings.Builder
 	b.WriteString("Remote control on this machine:\n")
 	fmt.Fprintf(&b, "  Allow remote session start       %s\n", boolOnOff(rc.RemoteStart))
@@ -133,7 +166,9 @@ func remoteSetupSummary(rc RemoteControlStatus) string {
 	if rc.RemoteStart {
 		b.WriteString("It shows up on the piko page on the web within a few seconds.\n")
 	}
-	if rc.NewSessions && !rc.Enabled {
+	if openingExisting {
+		b.WriteString("Opening existing sessions to the web app…\n")
+	} else if rc.NewSessions && !rc.Enabled {
 		b.WriteString("This session is not open to the web yet; /rc opens it.\n")
 	}
 	b.WriteString("Run /rc setup again, or /settings, to change these.")

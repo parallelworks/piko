@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestApproveApprovesTheChosenDenial(t *testing.T) {
@@ -33,6 +34,44 @@ func TestApproveApprovesTheChosenDenial(t *testing.T) {
 	}
 	if view := next.(FSModel).View().Content; !strings.Contains(view, "Approved one retry of the selected denied action") {
 		t.Errorf("approval notice missing:\n%s", view)
+	}
+}
+
+func TestDenialListShowsSelectedActionContext(t *testing.T) {
+	l := denialList{denials: []ReviewDenial{
+		{Action: "make test\n(workdir: \"first\")"},
+		{Action: "make test\n(workdir: \"pkg\u202e\") (env: GIT_DIR, PATH)", OutsideSandbox: true},
+	}}
+	l.update(tea.KeyPressMsg{Code: tea.KeyDown})
+	view := ansi.Strip(l.view(64, 4))
+	for _, want := range []string{outsideMark + "make test", `workdir: "pkg‹U+202E›"`, "env: GIT_DIR, PATH"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Count(view, "\n") > 7 {
+		t.Errorf("detail exceeded row budget:\n%s", view)
+	}
+}
+
+func TestDenialListKeepsTheTailOfALongSelectedCommand(t *testing.T) {
+	l := denialList{denials: []ReviewDenial{
+		{Action: "make test " + strings.Repeat("file ", 30) + "--force"},
+		{Action: "other action"},
+	}}
+	view := ansi.Strip(l.view(40, 2))
+	if !strings.Contains(view, "make test") || !strings.Contains(view, "--force") || strings.Count(view, "\n") != 5 {
+		t.Errorf("expected the selected command's head and tail within two rows:\n%s", view)
+	}
+}
+
+func TestDenialListDrawsOutsideSandboxMarkAtAnyWidth(t *testing.T) {
+	l := denialList{denials: []ReviewDenial{{Id: "1", Action: "curl -s https://example.com", OutsideSandbox: true}}}
+	for width := 1; width <= 12; width++ {
+		lines := strings.Split(strings.TrimRight(ansi.Strip(l.view(width, 4)), "\n"), "\n")
+		if row := lines[len(lines)-1]; !strings.Contains(row, outsideMark) {
+			t.Errorf("width %d: denial row %q lacks the outside-sandbox mark", width, row)
+		}
 	}
 }
 

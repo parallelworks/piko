@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -576,4 +577,23 @@ func TestCompactTellsTheAskingWindowWhenItStarts(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.Equal(t, "compact", got[0].Name)
 	assert.Equal(t, "web-1", got[0].Client)
+}
+
+// A summary that never comes ends at the cap, and the history stays as it was.
+func TestACompactionStopsAtItsCap(t *testing.T) {
+	release := make(chan struct{})
+	ls, _ := newRecapSession(t, func(string) (int, string) {
+		<-release
+		return http.StatusServiceUnavailable, ""
+	})
+	t.Cleanup(func() { close(release) })
+	prev := compactTimeout
+	compactTimeout = time.Millisecond
+	t.Cleanup(func() { compactTimeout = prev })
+	before := ls.agent.snapshotMessages()
+
+	_, compacted, err := ls.compact(t.Context(), "", "web-1")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.False(t, compacted)
+	assert.Equal(t, before, ls.agent.snapshotMessages())
 }

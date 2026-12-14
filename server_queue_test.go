@@ -116,6 +116,34 @@ func TestSessionDetailListsQueuedMessages(t *testing.T) {
 	require.Empty(t, getJSON[serverapi.SessionDetail](t, session).Queued)
 }
 
+func TestDirectionCannotPassAQueuedMessage(t *testing.T) {
+	s, srv := newTestServer(t)
+	id := NewSessionId()
+	ls, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	require.NoError(t, err)
+	_, release := ls.agent.beginTurn()
+	defer release()
+	ls.mu.Lock()
+	ls.turnActive = true
+	ls.mu.Unlock()
+	require.True(t, ls.enqueueScheduled("job00001", "scheduled check", false))
+
+	session := srv.URL + "/v1/sessions/" + id
+	first := postFor[serverapi.MessageResponse](t, session+"/messages", serverapi.MessageRequest{Text: "first"})
+	require.True(t, first.Queued)
+	direction := postFor[serverapi.DirectionResponse](t, session+"/direction", serverapi.DirectionRequest{Text: "second"})
+	require.False(t, direction.Delivered)
+	second := postFor[serverapi.MessageResponse](t, session+"/messages", serverapi.MessageRequest{Text: "second"})
+	detail := getJSON[serverapi.SessionDetail](t, session)
+	require.Empty(t, detail.Steered)
+	require.Equal(t, []serverapi.PendingMessage{{Text: "first", TurnId: first.TurnId}, {Text: "second", TurnId: second.TurnId}}, detail.Queued)
+
+	require.True(t, ls.withdrawQueued(first.TurnId))
+	require.True(t, ls.withdrawQueued(second.TurnId))
+	direction = postFor[serverapi.DirectionResponse](t, session+"/direction", serverapi.DirectionRequest{Text: "just the tests"})
+	require.True(t, direction.Delivered, "scheduled work alone must not block steering")
+}
+
 // Direction the running turn has yet to hand the model is listed until it is.
 func TestSessionDetailListsSteeredMessages(t *testing.T) {
 	s, srv := newTestServer(t)

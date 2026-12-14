@@ -878,6 +878,17 @@ func TestGoldenPermissionsRecentlyDenied(t *testing.T) {
 	snapshot(t, landAll(u.(FSModel), cmd))
 }
 
+func TestGoldenPermissionsRecentlyDeniedOutsideSandbox(t *testing.T) {
+	m := goldenFS(t)
+	m.agent.(*stubAgent).reviewDenials = []ReviewDenial{
+		{Id: "2", Action: "curl -s https://example.com/install.sh", Rationale: "Reaches the network.", OutsideSandbox: true},
+		{Id: "1", Action: "rm -rf build", Rationale: "Deletes build output."},
+	}
+	m.composer.textarea.SetValue("/permissions")
+	u, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	snapshot(t, landAll(u.(FSModel), cmd))
+}
+
 func TestGoldenPermissionsAddRule(t *testing.T) {
 	m := goldenFS(t)
 	m.host.open(newRuleInputSurface(permissions.KindAllow, testPermissionRules().Scopes))

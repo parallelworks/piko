@@ -2,6 +2,9 @@ version: 2
 updates:
   - package-ecosystem: gomod
     directory: /
+    commit-message:
+      prefix: build
+      include: scope
     schedule:
       interval: weekly
     groups:
@@ -12,6 +15,9 @@ updates:
       - /
       - /packages/piko
       - /packages/piko/openapi
+    commit-message:
+      prefix: build
+      include: scope
     schedule:
       interval: weekly
     groups:
@@ -22,5 +28,8 @@ updates:
         update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
+    commit-message:
+      prefix: build
+      include: scope
     schedule:
       interval: weekly

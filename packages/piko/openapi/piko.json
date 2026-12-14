@@ -2176,6 +2176,64 @@
         "x-internal": true
       }
     },
+    "/api/code/machines/{machine}/sessions/{id}/checkpoints": {
+      "get": {
+        "description": "> This is a user-centric route, so the response will always be in the context of the currently authenticated user.\n\nLists the checkpoints available for /rewind, newest first. A summarized turn can only restore code. Opens the session first when the machine isn't running it.",
+        "operationId": "list-agent-session-checkpoints",
+        "parameters": [
+          {
+            "description": "Machine id from the machines list.",
+            "in": "path",
+            "name": "machine",
+            "required": true,
+            "schema": {
+              "description": "Machine id from the machines list.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Session id as the daemon reports it.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Session id as the daemon reports it.",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RewindCheckpoint"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List a piko session's rewind checkpoints",
+        "tags": [
+          "Agents"
+        ],
+        "x-internal": true
+      }
+    },
     "/api/code/machines/{machine}/sessions/{id}/claude-code/accounts": {
       "get": {
         "description": "> This is a user-centric route, so the response will always be in the context of the currently authenticated user.\n\nList Claude Code accounts on a session's machine. Uses the machine's existing Claude Code login. The daemon enforces its remote start or session control policy.",
@@ -2324,7 +2382,7 @@
     },
     "/api/code/machines/{machine}/sessions/{id}/commands": {
       "post": {
-        "description": "> This is a user-centric route, so the response will always be in the context of the currently authenticated user.\n\nRuns a built-in command such as /status, /model, or /cost and answers with its output. /clear, /compact, /goal, and /plan have routes of their own; skills and custom commands are sent as messages.",
+        "description": "> This is a user-centric route, so the response will always be in the context of the currently authenticated user.\n\nRuns a built-in command such as /status, /model, or /cost and answers with its output. /clear, /compact, /goal, /plan, and /rewind have routes of their own; skills and custom commands are sent as messages.",
         "operationId": "run-agent-session-command",
         "parameters": [
           {
@@ -4165,6 +4223,71 @@
           }
         },
         "summary": "Approve an action a piko session's reviewer denied",
+        "tags": [
+          "Agents"
+        ],
+        "x-internal": true
+      }
+    },
+    "/api/code/machines/{machine}/sessions/{id}/rewind": {
+      "post": {
+        "description": "> This is a user-centric route, so the response will always be in the context of the currently authenticated user.\n\nRestores the conversation, the files the session changed, or both to just before the selected turn. Refused while a turn runs. Restoring files requires permission to edit them remotely.",
+        "operationId": "rewind-agent-session",
+        "parameters": [
+          {
+            "description": "Machine id from the machines list.",
+            "in": "path",
+            "name": "machine",
+            "required": true,
+            "schema": {
+              "description": "Machine id from the machines list.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Session id as the daemon reports it.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Session id as the daemon reports it.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentRewindBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRewindResult"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Rewind a piko session to a checkpoint",
         "tags": [
           "Agents"
         ],
@@ -6347,6 +6470,10 @@
           "dormantNote": {
             "type": "string"
           },
+          "matcherField": {
+            "description": "The input field the event's matchers test, such as tool_name. Absent from an event that takes no matcher, whose hooks all run.",
+            "type": "string"
+          },
           "matchers": {
             "items": {
               "$ref": "#/components/schemas/AgentHookMatcher"
@@ -6923,6 +7050,10 @@
           "shadowedBy": {
             "description": "The ask rule on the whole tool this allow rule names, which asks before every call it would allow. Absent from a machine whose pw predates ask rules.",
             "type": "string"
+          },
+          "unenforceable": {
+            "description": "Why this ask or deny rule can match no call, so it protects nothing. Absent from a machine whose pw predates it.",
+            "type": "string"
           }
         },
         "required": [
@@ -7066,6 +7197,10 @@
           "id": {
             "type": "string"
           },
+          "outsideSandbox": {
+            "description": "A command that asked to run outside the OS sandbox, which approving it lets its retry do. Absent from a machine whose pw predates it.",
+            "type": "boolean"
+          },
           "rationale": {
             "description": "Why the reviewer denied it.",
             "type": "string"
@@ -7075,6 +7210,58 @@
           "id",
           "action",
           "rationale"
+        ],
+        "type": "object"
+      },
+      "AgentRewindBody": {
+        "additionalProperties": false,
+        "properties": {
+          "checkpointId": {
+            "description": "Id from the session's list of checkpoints.",
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "code_and_conversation",
+              "conversation",
+              "code"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "checkpointId",
+          "mode"
+        ],
+        "type": "object"
+      },
+      "AgentRewindResult": {
+        "additionalProperties": false,
+        "properties": {
+          "filesRestored": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "code_and_conversation",
+              "conversation",
+              "code"
+            ],
+            "type": "string"
+          },
+          "prompt": {
+            "description": "The selected turn's prompt, ready to edit and resend.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt",
+          "filesRestored",
+          "mode"
         ],
         "type": "object"
       },
@@ -9073,6 +9260,16 @@
       "CreateSessionBody": {
         "additionalProperties": false,
         "properties": {
+          "addDirs": {
+            "description": "Extra directories the file tools may read, search, and edit for this session only. Relative paths resolve against the workspace.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "allocation": {
             "description": "Allocation to bill the session to. Required for org provider models.",
             "type": "string"
@@ -10128,6 +10325,34 @@
         },
         "required": [
           "state"
+        ],
+        "type": "object"
+      },
+      "RewindCheckpoint": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "hasChanges": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "summarized": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "prompt",
+          "createdAt",
+          "hasChanges"
         ],
         "type": "object"
       },

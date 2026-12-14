@@ -58,12 +58,18 @@ func TestSteerLeavesCommandsQueued(t *testing.T) {
 	for _, text := range []string{"/compact", "!ls -la"} {
 		stub := &stubAgent{mode: "accept-edits", steerDelivered: true}
 		m := submitFS(t, tailFS(t, stub), text)
+		m = submitFS(t, m, "then run the tests")
 
 		if len(stub.steered) != 0 {
-			t.Errorf("%q steered the running turn: %v", text, stub.steered)
+			t.Errorf("steered past %q: %v", text, stub.steered)
 		}
-		if want := []string{text}; !slices.Equal(m.cur().queued, want) {
+		if want := []string{text, "then run the tests"}; !slices.Equal(m.cur().queued, want) {
 			t.Errorf("%q queued = %v, want %v", text, m.cur().queued, want)
+		}
+		m.takeBackPending(m.cur())
+		submitFS(t, m, "check the docs")
+		if !slices.Equal(stub.steered, []string{"check the docs"}) {
+			t.Errorf("steered after taking back the queue = %v", stub.steered)
 		}
 	}
 }

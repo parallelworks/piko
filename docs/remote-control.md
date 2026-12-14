@@ -29,6 +29,10 @@ a bare `/rc` while the web app can drive the session, and `/rc connecting`, `/rc
 `/rc view-only` when it can't. `/rc ?` means the link's state isn't known: a new session before
 its first message, or an older daemon.
 
+Run `/web` in the terminal to get a link to the current session, even during a turn. If remote
+control is off, piko asks before turning it on for that session. Enter on the default choice
+or Escape leaves it off. The link uses the same permission ceiling as `/rc`.
+
 `/rc off` blocks subsequent remote access to the session and disconnects its remote event
 feeds. It leaves local clients attached. Work already accepted by the daemon, including queued
 messages and goals, can continue; disconnection does not cancel that work or undo its effects.
@@ -44,6 +48,13 @@ answered. Only the host's local client may change them, so the web is refused wi
 | Remote control for new sessions | Off | Enables remote control for newly created local sessions. Resumed sessions keep their recorded choice. |
 | Allow remote session start | Off | Allows the owner to create sessions remotely. Those sessions start with remote control enabled unless explicitly disabled in the create request. |
 | Remote permission ceiling | `auto` | Caps the permission mode remote clients may use. |
+
+After the ceiling, `/rc setup` asks whether to open existing sessions to the web app.
+**No** (the default) leaves them unchanged. **Yes** is a one-time action, independent of the
+new-session default. It includes listed sessions across workspaces, even archived sessions
+and those closed with `/rc off`. It doesn't unarchive them or change their order. Sessions
+held by another process or stamped with a different account are skipped. The terminal
+reports how many sessions it opened and how many it couldn't change.
 
 These settings come only from the host user's settings file and the machine's own (below),
 never workspace settings. They are changed through the host's local client, including an
@@ -71,8 +82,9 @@ With `"managed": true` beside `remoteControl`, the machine's administrator decid
 alone. This is for a machine whose only rightful client is the platform, such as the pod a piko
 session runs in on Kubernetes:
 
-- The user's settings file can't change remote control, and `/settings` and
-  `PATCH /v1/remote-policy` refuse with `machine_managed`. A root-owned file that pw can't
+- The user's settings file can't change remote control. The daemon refuses both
+  `PATCH /v1/remote-policy` and `POST /v1/remote-policy/enable-existing` with
+  `machine_managed`. A root-owned file that pw can't
   read or parse, or a managed one whose `remoteControl` doesn't parse, counts as managed at
   the defaults, so a mistake in it closes the machine rather than opening it.
 - Every request to the daemon counts as remote, whether or not it carries `X-PW-User`. Anything

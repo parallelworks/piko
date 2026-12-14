@@ -7,8 +7,12 @@ const session: readonly PwCodePanel[] = [
   'claude',
   'status',
   'changes',
+  'rewind',
+  'permissions',
   'skills',
+  'hooks',
   'mcp',
+  'addDirectory',
 ]
 const start: readonly PwCodePanel[] = ['models', 'claude']
 
@@ -19,6 +23,8 @@ describe('usePanelHost', () => {
     ['/claude-code', 'claude'],
     ['/claude-code use', 'claude'],
     ['/diff', 'changes'],
+    ['/rewind', 'rewind'],
+    ['/rewind 1', null],
     ['/claude-code login', null],
     ['/diff --stat', null],
     ['/model sonnet', null],
@@ -28,7 +34,15 @@ describe('usePanelHost', () => {
     ['/usage refresh', null],
     ['/skills', 'skills'],
     ['/skills reload', null],
+    ['/hooks', 'hooks'],
+    ['/hooks trust', null],
     ['/mcp', 'mcp'],
+    [' /add-dir ', 'addDirectory'],
+    ['/add-dir ../docs', null],
+    ['/permissions', 'permissions'],
+    ['/approve', 'permissions'],
+    ['/permissions add Bash(ls *)', null],
+    ['/permissions remove deny 1', null],
   ])('%s opens %s', (typed, panel) => {
     const { result } = renderHook(() => usePanelHost(session))
     act(() => {
@@ -37,7 +51,7 @@ describe('usePanelHost', () => {
     expect(result.current.current).toBe(panel)
   })
 
-  it.each(['/usage', '/cost'])(
+  it.each(['/usage', '/cost', '\u0085/usage\u0085'])(
     '%s switches to Usage and /status returns to the first tab',
     typed => {
       const { result } = renderHook(() => usePanelHost(session))

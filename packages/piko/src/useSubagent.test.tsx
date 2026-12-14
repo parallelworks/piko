@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, waitFor } from '@testing-library/react'
 import en from '../locales/en/agents.json'
+import { heldAnswers } from '../test/fakeApi'
 import { lastSocket } from '../test/fakeSocket'
 import { switcherAgent } from './agentSwitcher'
 import { promptHistory } from './useComposer'
@@ -56,6 +57,27 @@ describe('usePwCodeSubagent', () => {
     expect(open.onSent).toHaveBeenCalled()
     expect(view(open).running).toBe(true)
     expect(view(open).composer.hint).toBe(en.switcher.steerHint)
+  })
+
+  it('keeps the composer open while the subagent takes a direction', async () => {
+    const host = hostApi()
+    const held = heldAnswers()
+    host.state.subagent = subagentDetail({
+      status: 'running',
+      startedAt: '2026-11-13T10:00:00Z',
+    })
+    host.state.routes[`POST ${sub}/direction`] = held.answer
+    const open = await shown(host)
+    let sent: Promise<boolean>
+    await act(async () => {
+      sent = view(open).send('also check the tests')
+    })
+    expect(held.held).toHaveLength(1)
+    expect(view(open).composer.disabled).toBe(false)
+    await act(async () => {
+      held.release({ body: { delivered: true, id: 'note' } })
+      expect(await sent).toBe(true)
+    })
   })
 
   it('shows a subagent as running as soon as it takes a message, before its list says so', async () => {

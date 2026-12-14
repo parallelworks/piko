@@ -1,11 +1,13 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 var (
@@ -22,7 +24,7 @@ func TestRemoteSetupEnterThroughTurnsRemoteControlOn(t *testing.T) {
 	s := newRemoteSetupSurface(svc)
 
 	v := setupView(s)
-	for _, want := range []string{"Set up remote control · 1 of 3", "Let the web app start sessions on this machine?", "No (current)", "esc stop"} {
+	for _, want := range []string{"Set up remote control · 1 of 4", "Let the web app start sessions on this machine?", "No (current)", "esc stop"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("first question is missing %q:\n%s", want, v)
 		}
@@ -34,7 +36,7 @@ func TestRemoteSetupEnterThroughTurnsRemoteControlOn(t *testing.T) {
 		t.Fatal("Yes to the first question did not allow remote session start")
 	}
 
-	if v := setupView(s); !strings.Contains(v, "2 of 3") || !strings.Contains(v, "Open new sessions to the web app?") {
+	if v := setupView(s); !strings.Contains(v, "2 of 4") || !strings.Contains(v, "Open new sessions to the web app?") {
 		t.Fatalf("second question not shown:\n%s", v)
 	}
 	s.update(setupEnter)
@@ -49,9 +51,21 @@ func TestRemoteSetupEnterThroughTurnsRemoteControlOn(t *testing.T) {
 	if line := lineWith(v, "auto"); !strings.Contains(line, pickerPointer) {
 		t.Errorf("the ceiling question does not start on auto:\n%s", v)
 	}
-	res, _ := s.update(setupEnter)
-	if !res.close || svc.remote.Ceiling != "auto" {
-		t.Fatalf("enter on the last question: close %v, ceiling %q", res.close, svc.remote.Ceiling)
+	if res, _ := s.update(setupEnter); res.close || svc.remote.Ceiling != "auto" {
+		t.Fatalf("enter on the ceiling: close %v, ceiling %q", res.close, svc.remote.Ceiling)
+	}
+	v = setupView(s)
+	for _, want := range []string{"4 of 4", "Open existing sessions to the web app?", "archived", "/rc off"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("last question is missing %q:\n%s", want, v)
+		}
+	}
+	if strings.Contains(v, "(current)") || !strings.Contains(lineWith(v, "2. No"), pickerPointer) {
+		t.Fatalf("one-time choice must start on No without a saved preference:\n%s", v)
+	}
+	res, cmd := s.update(setupEnter)
+	if !res.close || cmd != nil {
+		t.Fatalf("enter on No must finish without opening sessions: %+v", res)
 	}
 	notice, ok := res.intent.(noticeMsg)
 	if !ok {
@@ -75,6 +89,40 @@ func TestRemoteSetupTakesNumberedAnswers(t *testing.T) {
 	}
 }
 
+func TestRemoteSetupOpensExistingOnlyOnYes(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		result serverapi.EnableExistingResult
+		err    error
+		want   string
+	}{
+		{"success", serverapi.EnableExistingResult{Enabled: 1}, nil, "Opened 1 session to the web app."},
+		{"partial", serverapi.EnableExistingResult{Enabled: 2, Skipped: 1}, nil, "Opened 2 sessions to the web app. Skipped 1 session."},
+		{"none", serverapi.EnableExistingResult{}, nil, "No additional sessions to open."},
+		{"failure", serverapi.EnableExistingResult{}, errors.New("daemon offline"), "Could not open existing sessions: daemon offline"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			svc := &stubSettings{enableExisting: func() (serverapi.EnableExistingResult, error) {
+				calls++
+				return tt.result, tt.err
+			}}
+			s := newRemoteSetupSurface(svc)
+			s.update(setupEnter)
+			s.update(tea.KeyPressMsg{Code: '2', Text: "2"}) // Leave new sessions off.
+			s.update(setupEnter)
+			res, cmd := s.update(tea.KeyPressMsg{Code: '1', Text: "1"})
+			if !res.close || cmd == nil || calls != 0 {
+				t.Fatal("Yes should close setup and schedule the one-time action")
+			}
+			notice, ok := cmd().(noticeMsg)
+			if !ok || !strings.Contains(notice.text, tt.want) || calls != 1 || svc.remote.NewSessions {
+				t.Fatalf("result %q, calls %d, settings %+v", notice.text, calls, svc.remote)
+			}
+		})
+	}
+}
+
 // Esc stops the setup where it is: what was answered stays saved, and the rest stays as it was.
 func TestRemoteSetupEscKeepsTheAnswersSoFar(t *testing.T) {
 	svc := &stubSettings{remote: RemoteControlStatus{Ceiling: "read-only"}}
@@ -92,6 +140,15 @@ func TestRemoteSetupEscKeepsTheAnswersSoFar(t *testing.T) {
 	}
 	if !svc.remote.RemoteStart || svc.remote.NewSessions || svc.remote.Ceiling != "read-only" {
 		t.Fatalf("esc changed the unanswered settings: %+v", svc.remote)
+	}
+
+	s = newRemoteSetupSurface(svc)
+	for range 3 {
+		s.update(setupEnter)
+	}
+	res, cmd := s.update(setupEsc)
+	if !res.close || cmd != nil || !svc.remote.NewSessions || svc.remote.Ceiling != "auto" {
+		t.Fatalf("esc on the last question should keep settings without opening sessions: %+v", svc.remote)
 	}
 }
 

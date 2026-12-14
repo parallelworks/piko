@@ -1,0 +1,27 @@
+name: PR title
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
+permissions: {}
+jobs:
+  validate:
+    name: Conventional-commit title
+    # Merge groups have no PR title; the skipped job still reports the required check.
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Validate the PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        shell: python
+        run: |
+          import os
+          import re
+          import sys
+
+          types = 'feat|fix|docs|chore|refactor|test|ci|perf|build|style|revert'
+          if not re.fullmatch(rf'({types})(\([^()\s][^()\r\n]*\))?!?: \S.*', os.environ['PR_TITLE']):
+              sys.exit('Use a conventional commit title, e.g. "fix(cli): describe the change" or "feat!: breaking change".')

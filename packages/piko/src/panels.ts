@@ -11,8 +11,12 @@ const panels = {
     tabs: { '/usage': 'usage', '/cost': 'usage' },
   },
   changes: { commands: ['/diff'] },
+  rewind: { commands: ['/rewind'] },
+  permissions: { commands: ['/permissions', '/approve'] },
   skills: { commands: ['/skills'] },
+  hooks: { commands: ['/hooks'] },
   mcp: { commands: ['/mcp'] },
+  addDirectory: { commands: ['/add-dir'] },
 } satisfies Record<string, PanelDefinition>
 
 /** The commands that open a panel, and the tab any of them opens it on in place of its first. */
@@ -34,7 +38,7 @@ function panelCommand(
   text: string,
   offered: readonly PwCodePanel[]
 ): Shown | null {
-  const typed = text.trim()
+  const typed = text.replace(/^[\s\u0085]+|[\s\u0085]+$/g, '')
   const panel = offered.find(id => panels[id].commands.includes(typed))
   if (!panel) {
     return null
@@ -57,7 +61,7 @@ export interface PwCodePanelHost {
   addsToTranscript: (typed: string) => boolean
 }
 
-/** The panel host for a page offering `offered`, which should not change between renders. */
+/** The panel host for a page offering `offered`. */
 export function usePanelHost(offered: readonly PwCodePanel[]): PwCodePanelHost {
   const [shown, setShown] = useState<Shown | null>(null)
   const open = useCallback(

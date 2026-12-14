@@ -132,6 +132,9 @@ func (c *childRunner) SetRemoteControl(enabled bool) { c.root.SetRemoteControl(e
 func (c *childRunner) RemoteControlStatus() tui.RemoteControlStatus {
 	return c.root.RemoteControlStatus()
 }
+func (c *childRunner) EnableExistingRemoteControl() (serverapi.EnableExistingResult, error) {
+	return c.root.EnableExistingRemoteControl()
+}
 func (c *childRunner) SetRemoteControlNewSessions(enabled bool) {
 	c.root.SetRemoteControlNewSessions(enabled)
 }
