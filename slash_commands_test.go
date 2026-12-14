@@ -17,6 +17,8 @@ import (
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func rawAllowRules(a *Agent) []string {
@@ -358,6 +360,62 @@ func TestUsageSaysWhenTheProviderReportsNone(t *testing.T) {
 	if err != nil || out != "This model's provider doesn't report usage." {
 		t.Errorf("/usage = %q, %v; want it to say the provider reports none", out, err)
 	}
+	ctx, answer := withCommandAnswer(t.Context())
+	if _, err := agent.HandleSlashCommand(ctx, "usage", ""); err != nil || answer.Usage == nil || answer.Usage.Provider != "" || len(answer.Usage.Limits) != 0 {
+		t.Errorf("/usage's answer = %+v, %v; want usage as data with no provider and no limits", answer.Usage, err)
+	}
+}
+
+func TestStatusAndCostAnswerWithWhatTheyPrintAsData(t *testing.T) {
+	rig := newClientTestRig(t)
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "o:p/model", PermissionMode: "accept-edits"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls.agent.usage.AddUsage("o:p/model", &parallelworks.Usage{PromptTokens: 1_200, CompletionTokens: 300})
+	conn := newDaemonConn(rig.dial)
+
+	status, err := conn.command(t.Context(), ls.id, "status", "")
+	require.NoError(t, err)
+	require.NotNil(t, status.Status)
+	assert.Equal(t, canonicalizePath(rig.ws), status.Status.Workspace)
+	assert.Equal(t, ls.id, status.Status.Session)
+	assert.Equal(t, "o:p/model", status.Status.Model)
+	assert.Equal(t, "accept-edits", status.Status.PermissionMode)
+	assert.Equal(t, int64(1_200), status.Status.Usage.InputTokens)
+	assert.Equal(t, describeShellSandbox(status.Status.Sandbox), status.ShellSandboxDefault)
+	assert.Equal(t, formatStatus(*status.Status), status.Output, "the output prints the data")
+
+	cost, err := conn.command(t.Context(), ls.id, "cost", "")
+	require.NoError(t, err)
+	require.Equal(t, &status.Status.Usage, cost.Cost)
+	assert.Equal(t, usageSummary(*cost.Cost), cost.Output, "the output prints the data")
+}
+
+func TestStatusSaysHowTheModelRunsTheEffort(t *testing.T) {
+	setTestHome(t)
+	agent := NewAgent(AgentConfig{Model: "org:prov/model-a"})
+	agent.SetModelCatalog([]parallelworks.ModelEntry{
+		{ID: "org:prov/model-a", ReasoningEfforts: []string{"low", "medium", "high"}},
+		{ID: "org:prov/fixed", ReasoningEfforts: []string{"none"}},
+	})
+	effortLine := func() string {
+		for line := range strings.Lines(formatStatus(statusReport(t.Context(), agent))) {
+			if strings.HasPrefix(line, "Effort:") {
+				return line
+			}
+		}
+		return ""
+	}
+
+	agent.SetEffort("high")
+	assert.Equal(t, "Effort:      high\n", effortLine())
+	agent.SetEffort("xhigh")
+	assert.Equal(t, "Effort:      xhigh (applied as high)\n", effortLine())
+	agent.setEffortDropped()
+	assert.Equal(t, "Effort:      xhigh (not applied by this model)\n", effortLine(), "a level the gateway dropped")
+	agent.SetModel("org:prov/fixed")
+	assert.Equal(t, "Effort:      xhigh (not applied by this model)\n", effortLine(), "a model that takes none of piko's levels")
 }
 
 func TestEffectiveAllocationFollowsModel(t *testing.T) {
@@ -417,6 +475,20 @@ func TestGoldenProviderUsage(t *testing.T) {
 		},
 	}, reset.Add(-(2*24*time.Hour + 3*time.Hour + 20*time.Minute)))
 	golden.RequireEqual(t, out)
+}
+
+func TestProviderUsageLimitsAsDataCarryTheirIDAndTheProvidersOwnName(t *testing.T) {
+	reset := time.Date(2026, time.July, 19, 12, 30, 0, 0, time.UTC)
+	limits := usageLimits(&parallelworks.AiProviderUsage{Limits: []parallelworks.AiProviderUsageLimit{
+		{ID: "requests_per_minute", UsedPercent: new(25.5), WindowMinutes: new(int64(1)), ResetsAt: &reset},
+		{ID: "tokens_per_minute", UsedPercent: new(80.0), WindowMinutes: new(int64(1))},
+		{ID: "monthly_credits", Used: new(123.0), Limit: new(1000.0), Unit: new("credits")},
+	}}, nil)
+	assert.Equal(t, []serverapi.UsageLimit{
+		{ID: "requests_per_minute", Name: "Requests per minute", WindowMinutes: 1, UsedPercent: new(25.5), ResetsAt: &reset},
+		{ID: "tokens_per_minute", Name: "Tokens per minute", WindowMinutes: 1, UsedPercent: new(80.0)},
+		{ID: "monthly_credits", Name: "Monthly credits", Used: new(123.0), Limit: new(1000.0), Unit: "credits"},
+	}, limits)
 }
 
 func newScopedPermissionsAgent(t *testing.T, project, local []string) *Agent {

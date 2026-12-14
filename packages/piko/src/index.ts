@@ -158,6 +158,7 @@ export {
 export {
   type PwCodePanel,
   type PwCodePanelHost,
+  type PwCodePanelTab,
   usePanelHost,
 } from './panels'
 export {
@@ -167,6 +168,12 @@ export {
   useSkillsPanel,
 } from './skills'
 export { type PwCodeMcpRow, useMcpPanel } from './mcp'
+export {
+  type PwCodeStatusBlock,
+  type PwCodeStatusItem,
+  type PwCodeStatusSection,
+  useStatusPanel,
+} from './statusPanel'
 export {
   allowedAccess,
   cutSpacing,

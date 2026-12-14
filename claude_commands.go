@@ -45,8 +45,12 @@ func (claudeCodeBackend) filterPalette(ctx context.Context, client *parallelwork
 	return claudeCodeCommands(ctx, policy, commands)
 }
 
-func (claudeCodeBackend) statusLines(a *Agent) []string {
-	return []string{"Account:     " + a.ClaudeAccount()}
+func (claudeCodeBackend) addStatus(a *Agent, r *serverapi.StatusReport) {
+	r.ClaudeAccount = a.ClaudeAccount()
+}
+
+func (claudeCodeBackend) statusLines(r serverapi.StatusReport) []string {
+	return []string{"Account:     " + r.ClaudeAccount}
 }
 
 func (claudeCodeBackend) usage(ctx context.Context, a *Agent, refresh bool) (string, error) {

@@ -1945,12 +1945,22 @@ export interface components {
             name: string;
         };
         AgentCommandOutput: {
+            /** @description The answer comes from a cache the machine keeps current, so asking again keeps it current. */
+            cached?: boolean;
+            /** @description What /cost printed, as data. A machine running an older pw sends only the output. */
+            cost?: components["schemas"]["SessionUsage"];
             /** @description A passing condition the command hit, such as subscription limits Claude Code has not reported yet. Running the command again may clear it. */
             note?: string;
             /** @description What the command printed. */
             output: string;
+            /** @description The machine is reading the cached answer again, so asking again soon shows the new read. */
+            refreshing?: boolean;
             /** @description The shell sandbox /status reports for this caller by default, not the sandbox a particular command ran under. */
             shellSandboxDefault?: string;
+            /** @description What /status printed, as data. A machine running an older pw sends only the output. */
+            status?: components["schemas"]["StatusReport"];
+            /** @description What /usage printed, as data: no limits when the provider reports none. A machine running an older pw sends only the output. */
+            usage?: components["schemas"]["ProviderUsage"];
         };
         AgentCompactBody: {
             /** @description Names this request on the session's event feed, whose command_started event carries it once the compaction begins. */
@@ -3155,6 +3165,16 @@ export interface components {
             path: string;
             placeholder: string;
         };
+        MCPServerCounts: {
+            /** Format: int64 */
+            connected?: number;
+            /** Format: int64 */
+            connecting?: number;
+            /** Format: int64 */
+            disabled?: number;
+            /** Format: int64 */
+            failed?: number;
+        };
         MCPStatus: {
             err?: string;
             /** Format: int64 */
@@ -3347,6 +3367,14 @@ export interface components {
              */
             status: "unauthorized" | "unreachable";
         };
+        ProviderUsage: {
+            account?: string;
+            /** Format: date-time */
+            fetchedAt?: string;
+            limits: components["schemas"]["UsageLimit"][] | null;
+            plan?: string;
+            provider?: string;
+        };
         PwUpdate: {
             canary?: boolean;
             error?: string;
@@ -3450,6 +3478,26 @@ export interface components {
             usageStatusLine?: string;
             worktree?: string;
         };
+        SessionUsage: {
+            /** Format: int64 */
+            cachedTokens?: number;
+            contextEstimated?: boolean;
+            /** Format: int64 */
+            contextLimit?: number;
+            contextLimitEstimated?: boolean;
+            /** Format: int64 */
+            contextTokens: number;
+            /** Format: double */
+            cost?: number;
+            estimated?: boolean;
+            incomplete?: boolean;
+            /** Format: int64 */
+            inputTokens: number;
+            /** Format: int64 */
+            outputTokens: number;
+            /** Format: int64 */
+            turns: number;
+        };
         Shell: {
             command: string;
             id: string;
@@ -3460,6 +3508,15 @@ export interface components {
             /** Format: int64 */
             lines: number;
             tail: string[] | null;
+        };
+        ShellSandbox: {
+            method?: string;
+            mode?: string;
+            network?: string;
+            off?: string;
+            reason?: string;
+            sockets?: boolean;
+            state: string;
         };
         SpendWindow: {
             /**
@@ -3500,6 +3557,28 @@ export interface components {
             size?: string;
             /** @description Repositories, buckets and shared volumes to put in the work directory before the session starts. With one repository and nothing else, the session works in its folder. */
             sources?: components["schemas"]["SandboxSourceBody"][] | null;
+        };
+        StatusReport: {
+            allocation?: string;
+            /** Format: int64 */
+            backgroundCommands?: number;
+            claudeAccount?: string;
+            effort?: string;
+            effortApplied?: string;
+            mcpServers: components["schemas"]["MCPServerCounts"];
+            /** Format: int64 */
+            messages: number;
+            model: string;
+            name?: string;
+            permissionMode: string;
+            platform?: string;
+            remoteControl: boolean;
+            sandbox: components["schemas"]["ShellSandbox"];
+            session?: string;
+            transcript?: string;
+            usage: components["schemas"]["SessionUsage"];
+            version: string;
+            workspace: string;
         };
         StorageListItem: {
             /** @description Whether the storage is currently attached to a cluster. */
@@ -3723,6 +3802,25 @@ export interface components {
              * @description Total tokens used
              */
             total_tokens: number;
+        };
+        UsageLimit: {
+            id: string;
+            kind?: string;
+            /** Format: double */
+            limit?: number;
+            model?: string;
+            name?: string;
+            /** Format: double */
+            remaining?: number;
+            /** Format: date-time */
+            resetsAt?: string;
+            unit?: string;
+            /** Format: double */
+            used?: number;
+            /** Format: double */
+            usedPercent?: number;
+            /** Format: int64 */
+            windowMinutes?: number;
         };
         UserPreferencesBody: {
             /** @description The user's saved UI preferences keyed by view id. Values are opaque JSON owned by the client. */

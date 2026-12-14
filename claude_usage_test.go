@@ -44,6 +44,16 @@ func TestClaudeUsageCommand(t *testing.T) {
 	if strings.Count(output, "5-hour limit") != 1 || strings.Contains(output, "50.0% used") {
 		t.Fatalf("legacy windows duplicated structured limits: %s", output)
 	}
+	if answer.Usage == nil || answer.Usage.FetchedAt == nil {
+		t.Fatalf("the answer carries no usage as data, or not when it was read: %+v", answer.Usage)
+	}
+	answer.Usage.FetchedAt = nil
+	require.Equal(t, &serverapi.ProviderUsage{Account: "default", Limits: []serverapi.UsageLimit{
+		{ID: "claude_session_0", WindowMinutes: 300, UsedPercent: new(0.0), ResetsAt: new(time.Date(2099, 10, 29, 2, 0, 0, 0, time.UTC))},
+		{ID: "claude_weekly_all_1", WindowMinutes: 10080, UsedPercent: new(99.0), ResetsAt: new(time.Date(2099, 10, 30, 17, 0, 0, 0, time.UTC))},
+		{ID: "claude_weekly_scoped_2", Kind: "weekly_scoped", WindowMinutes: 10080, Model: "Fable", UsedPercent: new(12.0)},
+		{ID: "extra_usage", Kind: "extra_usage", UsedPercent: new(25.0)},
+	}}, answer.Usage, "usage as data is the limits the output prints")
 	if headerCopy(ls.agent).ClaudeSessionID != "" {
 		t.Fatal("usage query started a conversation")
 	}
@@ -69,8 +79,8 @@ func TestClaudeUsageCommand(t *testing.T) {
 		t.Fatalf("an answer with no limits replaced the last ones: %+v %v", kept, err)
 	}
 	rig.server.claudeUsage.forget("default")
-	if none, err := newDaemonConn(rig.dial).command(t.Context(), ls.id, "usage", ""); err != nil || none.Note != serverapi.ClaudeUsageLimitsUnavailable || strings.Contains(none.Output, none.Note) {
-		t.Fatalf("with no limits known the route should carry the note apart from the output: %+v %v", none, err)
+	if none, err := newDaemonConn(rig.dial).command(t.Context(), ls.id, "usage", ""); err != nil || none.Note != serverapi.ClaudeUsageLimitsUnavailable || strings.Contains(none.Output, none.Note) || none.Usage == nil || len(none.Usage.Limits) != 0 {
+		t.Fatalf("with no limits known the route should carry the note apart from the output, and no limits: %+v %v", none, err)
 	}
 	t.Setenv("PW_CLAUDE_USAGE_JSON", `{"rate_limits_available":false,"rate_limits":null}`)
 	_, err = newDaemonConn(rig.dial).command(t.Context(), ls.id, "usage", "refresh")

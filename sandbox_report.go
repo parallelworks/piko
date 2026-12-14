@@ -8,18 +8,37 @@ import (
 )
 
 func sandboxDescription(method ossandbox.Method, p ossandbox.Policy) string {
-	text := string(method) + ": " + method.Summary()
+	return describeSandboxOn(sandboxOn(method, p))
+}
+
+// sandboxOn is what a command running under method and p may reach.
+func sandboxOn(method ossandbox.Method, p ossandbox.Policy) serverapi.ShellSandbox {
+	s := serverapi.ShellSandbox{State: "on", Method: string(method), Sockets: len(p.Sockets) > 0}
 	switch {
 	case p.Network:
-		text += "; IP network allowed"
+		s.Network = "all"
 	case method == ossandbox.MethodSeatbelt && p.Localhost:
-		text += "; host loopback allowed"
+		s.Network = "loopback"
 	case method == ossandbox.MethodSeatbelt:
-		text += "; IP network blocked"
+		s.Network = "none"
 	case method == ossandbox.MethodBwrap:
-		text += "; private loopback only"
+		s.Network = "private"
 	}
-	if len(p.Sockets) > 0 {
+	return s
+}
+
+func describeSandboxOn(s serverapi.ShellSandbox) string {
+	method := ossandbox.Method(s.Method)
+	text := string(method) + ": " + method.Summary()
+	if network := map[string]string{
+		"all":      "IP network allowed",
+		"loopback": "host loopback allowed",
+		"none":     "IP network blocked",
+		"private":  "private loopback only",
+	}[s.Network]; network != "" {
+		text += "; " + network
+	}
+	if s.Sockets {
 		text += "; selected Unix sockets allowed"
 	}
 	return text

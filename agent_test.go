@@ -2037,7 +2037,7 @@ func TestRunTurnEstimatesUsageWhenProviderOmitsIt(t *testing.T) {
 	if line := agent.usage.StatusLine(); !strings.HasPrefix(line, "~") {
 		t.Errorf("locally estimated live context should be labeled, got %q", line)
 	}
-	if line := agent.usage.TokensLine(); !strings.HasPrefix(line, "~") || !strings.Contains(line, "· ~") {
+	if line := tokensLine(agent.usage.Report()); !strings.HasPrefix(line, "~") || !strings.Contains(line, "· ~") {
 		t.Errorf("locally estimated totals should be labeled, got %q", line)
 	}
 }

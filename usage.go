@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
@@ -216,12 +217,6 @@ func (u *UsageTracker) addTokens(usage *parallelworks.Usage) {
 	u.TotalCachedTokens += cachedTokens(usage)
 }
 
-func (u *UsageTracker) incompleteHistory() bool {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	return u.historyIncomplete
-}
-
 // SetRollup mirrors every future AddUsage into parent, so a subagent's spend —
 // including turns the user prompts on it after its task — counts toward the
 // session's totals as it happens.
@@ -265,59 +260,77 @@ func (u *UsageTracker) EstimateCost() float64 {
 	return u.recordedCost
 }
 
+// Report is the session's tokens, context and estimated cost.
+func (u *UsageTracker) Report() serverapi.SessionUsage {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	limit, limitEstimated := u.contextLimit, u.contextLimitEstimated
+	if u.contextCap > 0 && u.contextCap < limit {
+		limit, limitEstimated = u.contextCap, false // a typed cap is exact even when the window is a guess
+	}
+	return serverapi.SessionUsage{
+		InputTokens:           u.TotalInputTokens,
+		OutputTokens:          u.TotalOutputTokens,
+		CachedTokens:          u.TotalCachedTokens,
+		Turns:                 u.Turns,
+		Estimated:             u.totalsEstimated,
+		Incomplete:            u.historyIncomplete,
+		Cost:                  u.recordedCost,
+		ContextTokens:         u.LastInputTokens,
+		ContextEstimated:      u.lastInputEstimated,
+		ContextLimit:          limit,
+		ContextLimitEstimated: limitEstimated,
+	}
+}
+
 // Summary returns a human-readable usage summary.
 func (u *UsageTracker) Summary() string {
-	in, out, turns := u.snapshot()
-	u.mu.Lock()
-	estimated := u.totalsEstimated
-	incomplete := u.historyIncomplete
-	u.mu.Unlock()
+	return usageSummary(u.Report())
+}
+
+// TokensLine returns the cumulative token counts shown by /status.
+func (u *UsageTracker) TokensLine() string {
+	return tokensLine(u.Report())
+}
+
+// usageSummary is /cost's answer.
+func usageSummary(r serverapi.SessionUsage) string {
 	prefix := ""
-	if estimated {
+	if r.Estimated {
 		prefix = "~"
 	}
-	u.mu.Lock()
-	cached := u.TotalCachedTokens
-	u.mu.Unlock()
 	var b strings.Builder
 	fmt.Fprintf(&b, "Token Usage:\n")
-	if incomplete {
+	if r.Incomplete {
 		b.WriteString("  Historical usage is unavailable for part of this session; totals cover recorded requests only.\n")
 	}
-	if cached > 0 {
-		fmt.Fprintf(&b, "  Input:  %s%s tokens (%s served from the prompt cache)\n", prefix, formatTokens(in), formatTokens(cached))
+	if r.CachedTokens > 0 {
+		fmt.Fprintf(&b, "  Input:  %s%s tokens (%s served from the prompt cache)\n", prefix, formatTokens(r.InputTokens), formatTokens(r.CachedTokens))
 	} else {
-		fmt.Fprintf(&b, "  Input:  %s%s tokens\n", prefix, formatTokens(in))
+		fmt.Fprintf(&b, "  Input:  %s%s tokens\n", prefix, formatTokens(r.InputTokens))
 	}
-	fmt.Fprintf(&b, "  Output: %s%s tokens\n", prefix, formatTokens(out))
-	fmt.Fprintf(&b, "  Turns: %d\n", turns)
-
-	cost := u.EstimateCost()
-	if cost > 0 {
-		fmt.Fprintf(&b, "  Estimated cost: $%.4f\n", cost)
+	fmt.Fprintf(&b, "  Output: %s%s tokens\n", prefix, formatTokens(r.OutputTokens))
+	fmt.Fprintf(&b, "  Turns: %d\n", r.Turns)
+	if r.Cost > 0 {
+		fmt.Fprintf(&b, "  Estimated cost: $%.4f\n", r.Cost)
 	}
 	return b.String()
 }
 
-// TokensLine is the cumulative count for /status: input, its cached share,
+// tokensLine is the cumulative count for /status: input, its cached share,
 // and output. It is kept off the status bar, where a session-long sum reads as
 // a size and alarms for nothing.
-func (u *UsageTracker) TokensLine() string {
-	in, out, _ := u.snapshot()
-	u.mu.Lock()
-	cached := u.TotalCachedTokens
-	estimated := u.totalsEstimated
-	u.mu.Unlock()
+func tokensLine(r serverapi.SessionUsage) string {
 	prefix := ""
-	if estimated {
+	if r.Estimated {
 		prefix = "~"
 	}
-	line := fmt.Sprintf("%s%s in", prefix, formatTokens(in))
-	if cached > 0 {
-		line += fmt.Sprintf(" (%s cached)", formatTokens(cached))
+	line := fmt.Sprintf("%s%s in", prefix, formatTokens(r.InputTokens))
+	if r.CachedTokens > 0 {
+		line += fmt.Sprintf(" (%s cached)", formatTokens(r.CachedTokens))
 	}
-	line += fmt.Sprintf(" · %s%s out", prefix, formatTokens(out))
-	if u.incompleteHistory() {
+	line += fmt.Sprintf(" · %s%s out", prefix, formatTokens(r.OutputTokens))
+	if r.Incomplete {
 		line += " (recorded usage only)"
 	}
 	return line
@@ -325,32 +338,25 @@ func (u *UsageTracker) TokensLine() string {
 
 // StatusLine returns a compact one-line summary: live context size (what compaction shrinks) and estimated cost.
 func (u *UsageTracker) StatusLine() string {
-	live := u.LiveContextTokens()
-	cost := u.EstimateCost()
+	return contextLine(u.Report())
+}
 
-	u.mu.Lock()
-	limit := u.contextLimit
-	limitEstimated := u.contextLimitEstimated
-	if u.contextCap > 0 && u.contextCap < limit {
-		limit, limitEstimated = u.contextCap, false // a typed cap is exact even when the window is a guess
-	}
-	liveEstimated := u.lastInputEstimated
-	u.mu.Unlock()
-	liveText := formatTokens(live)
-	if liveEstimated {
+func contextLine(r serverapi.SessionUsage) string {
+	liveText := formatTokens(r.ContextTokens)
+	if r.ContextEstimated {
 		liveText = "~" + liveText
 	}
 	ctx := liveText + " ctx"
-	if limit > 0 {
-		limitText := formatTokens(limit)
-		if limitEstimated {
+	if r.ContextLimit > 0 {
+		limitText := formatTokens(r.ContextLimit)
+		if r.ContextLimitEstimated {
 			limitText = "~" + limitText
 		}
 		ctx = fmt.Sprintf("%s/%s ctx", liveText, limitText)
 	}
 
-	if cost > 0.001 {
-		return fmt.Sprintf("%s · ~$%.4f", ctx, cost)
+	if r.Cost > 0.001 {
+		return fmt.Sprintf("%s · ~$%.4f", ctx, r.Cost)
 	}
 	return ctx
 }

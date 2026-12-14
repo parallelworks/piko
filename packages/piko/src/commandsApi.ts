@@ -154,6 +154,18 @@ export function commandsApi(client: PwCodeClient) {
     })
   }
 
+  function runCommand(
+    machine: string,
+    id: string,
+    name: string,
+    args: string
+  ): Promise<PwCodeResult<Schemas['AgentCommandOutput']>> {
+    return client.POST('/api/code/machines/{machine}/sessions/{id}/commands', {
+      params: { path: { machine, id } },
+      body: { name, args },
+    })
+  }
+
   /** Runs a command against the session's daemon, answering with what the
    *  host owes next. /plan's actions follow the terminal's, except that opening
    *  the plan file needs the machine's own editor. */
@@ -207,9 +219,11 @@ export function commandsApi(client: PwCodeClient) {
           : planOutcome(data, action.args, planOnMachine)
       }
       case 'command': {
-        const { data, error } = await client.POST(
-          '/api/code/machines/{machine}/sessions/{id}/commands',
-          { ...path, body: { name: action.name, args: action.args } }
+        const { data, error } = await runCommand(
+          machine,
+          id,
+          action.name,
+          action.args
         )
         return error
           ? { kind: 'refused', error }
@@ -427,6 +441,7 @@ export function commandsApi(client: PwCodeClient) {
 
   return {
     runGoal,
+    runCommand,
     runSlashAction,
     resolveTyped,
     usePalette,

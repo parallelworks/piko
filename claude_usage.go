@@ -26,8 +26,11 @@ func handleClaudeUsage(ctx context.Context, agent *Agent, refresh bool) (string,
 	origin, local := ctx.Value(skillCommandOriginKey{}).(skillCommandOrigin)
 	text, note, err := formatClaudeUsageAnswer(read, time.Now(), !local || origin.remote)
 	// A caller with no place for a note gets it printed instead.
-	if answer, routed := ctx.Value(commandAnswerKey{}).(*serverapi.CommandResponse); routed {
+	if answer := commandAnswer(ctx); answer != nil {
 		answer.Note, answer.Refreshing, answer.Cached = note, read.account.Refreshing, agent.claudeUsage != nil
+		if err == nil {
+			answer.Usage = claudeUsageReport(read)
+		}
 	} else if note != "" {
 		text += "\n\n" + note
 	}
@@ -100,68 +103,130 @@ func withCommandAnswer(ctx context.Context) (context.Context, *serverapi.Command
 	return context.WithValue(ctx, commandAnswerKey{}, answer), answer
 }
 
+// commandAnswer is the answer withCommandAnswer set up, nil when the caller has none.
+func commandAnswer(ctx context.Context) *serverapi.CommandResponse {
+	answer, _ := ctx.Value(commandAnswerKey{}).(*serverapi.CommandResponse)
+	return answer
+}
+
+// claudeUsageReport is an account's limits as data, with none while Claude Code reports none.
+func claudeUsageReport(read claudeUsageRead) *serverapi.ProviderUsage {
+	report := &serverapi.ProviderUsage{Account: read.account.Name, Plan: read.account.Plan, FetchedAt: read.account.FetchedAt, Limits: []serverapi.UsageLimit{}}
+	if read.info != nil {
+		if usage, named, err := claudeProviderUsage(read.info); err == nil {
+			report.Limits = usageLimits(usage, named)
+		}
+	}
+	return report
+}
+
+// usageLimits is a provider's limits as data, Claude Code's named as piko names them.
+func usageLimits(usage *parallelworks.AiProviderUsage, claude map[string]claudeLimit) []serverapi.UsageLimit {
+	limits := make([]serverapi.UsageLimit, 0, len(usage.Limits))
+	for _, l := range usage.Limits {
+		c := claude[l.ID]
+		limit := serverapi.UsageLimit{ID: l.ID, Kind: c.kind, Model: c.model, UsedPercent: l.UsedPercent, Used: l.Used, Limit: l.Limit, Remaining: l.Remaining, ResetsAt: l.ResetsAt}
+		if l.WindowMinutes != nil {
+			limit.WindowMinutes = *l.WindowMinutes
+		}
+		switch {
+		case claude == nil:
+			limit.Name = providerLimitName(l)
+		case c.kind == "" && limit.WindowMinutes == 0:
+			limit.Name = c.label
+		}
+		if l.Unit != nil {
+			limit.Unit = *l.Unit
+		}
+		limits = append(limits, limit)
+	}
+	return limits
+}
+
 func formatClaudeUsage(info *claudecode.UsageInfo, resets func(time.Time) string) (string, error) {
-	usage := &parallelworks.AiProviderUsage{}
-	labels := map[string]string{}
-	appendLimit := func(id, label string, percent *float64, reset *time.Time, minutes int64) {
+	usage, limits, err := claudeProviderUsage(info)
+	if err != nil {
+		return "", err
+	}
+	labels := make(map[string]string, len(limits))
+	for id, l := range limits {
+		labels[id] = l.label
+		if l.model != "" {
+			labels[id] += " (" + l.model + ")"
+		}
+	}
+	return formatProviderUsageWithLabels(usage, labels, resets), nil
+}
+
+// claudeLimit is how piko names one of Claude Code's limits.
+type claudeLimit struct {
+	label, model, kind string
+}
+
+// claudeProviderUsage puts Claude Code's limits in a provider's shape, with how piko names each.
+func claudeProviderUsage(info *claudecode.UsageInfo) (*parallelworks.AiProviderUsage, map[string]claudeLimit, error) {
+	usage, named := &parallelworks.AiProviderUsage{}, map[string]claudeLimit{}
+	appendLimit := func(id string, name claudeLimit, percent *float64, reset *time.Time, minutes int64) {
 		if percent == nil && reset == nil {
 			return
 		}
 		usage.Limits = append(usage.Limits, parallelworks.AiProviderUsageLimit{ID: id, Kind: "rate_limit", UsedPercent: percent, ResetsAt: reset, WindowMinutes: new(minutes)})
-		labels[id] = label
+		named[id] = name
 	}
 	limits := info.RateLimits
 	if limits == nil {
-		return "", claudecode.ErrNoUsageLimits
+		return nil, nil, claudecode.ErrNoUsageLimits
 	}
 	if len(limits.Limits) > 0 {
 		for i, limit := range limits.Limits {
-			label, minutes := strings.ReplaceAll(limit.Kind, "_", " "), int64(0)
+			name, minutes := claudeLimit{label: strings.ReplaceAll(limit.Kind, "_", " ")}, int64(0)
 			switch limit.Kind {
 			case "session":
-				label, minutes = "5-hour limit", 300
+				name.label, minutes = "5-hour limit", 300
 			case "weekly_all":
-				label, minutes = "Weekly limit", 10080
+				name.label, minutes = "Weekly limit", 10080
 			case "weekly_scoped":
-				label, minutes = "Weekly scoped limit", 10080
+				name, minutes = claudeLimit{label: "Weekly scoped limit", kind: "weekly_scoped"}, 10080
 			}
 			if limit.Scope != nil && limit.Scope.Model != nil {
-				name := limit.Scope.Model.DisplayName
-				if name == "" && limit.Scope.Model.ID != nil {
-					name = *limit.Scope.Model.ID
-				}
-				if name != "" {
-					label += " (" + name + ")"
+				name.model = limit.Scope.Model.DisplayName
+				if name.model == "" && limit.Scope.Model.ID != nil {
+					name.model = *limit.Scope.Model.ID
 				}
 			}
-			appendLimit(fmt.Sprintf("claude_%s_%d", limit.Kind, i), label, limit.Percent, limit.ResetsAt, minutes)
+			appendLimit(fmt.Sprintf("claude_%s_%d", limit.Kind, i), name, limit.Percent, limit.ResetsAt, minutes)
 		}
 	} else {
 		for _, window := range []struct {
-			id, label string
+			id, model string
 			value     *claudecode.UsageWindow
 			minutes   int64
 		}{
-			{"five_hour", "5-hour limit", limits.FiveHour, 300},
-			{"seven_day", "Weekly limit", limits.SevenDay, 10080},
-			{"seven_day_opus", "Weekly limit (Opus)", limits.SevenDayOpus, 10080},
-			{"seven_day_sonnet", "Weekly limit (Sonnet)", limits.SevenDaySonnet, 10080},
+			{"five_hour", "", limits.FiveHour, 300},
+			{"seven_day", "", limits.SevenDay, 10080},
+			{"seven_day_opus", "Opus", limits.SevenDayOpus, 10080},
+			{"seven_day_sonnet", "Sonnet", limits.SevenDaySonnet, 10080},
 		} {
 			if window.value != nil {
-				appendLimit(window.id, window.label, window.value.Utilization, window.value.ResetsAt, window.minutes)
+				label := "Weekly limit"
+				if window.minutes == 300 {
+					label = "5-hour limit"
+				}
+				appendLimit(window.id, claudeLimit{label: label, model: window.model}, window.value.Utilization, window.value.ResetsAt, window.minutes)
 			}
 		}
 		for i, window := range limits.ModelScoped {
-			appendLimit(fmt.Sprintf("model_scoped_%d", i), "Weekly limit ("+window.DisplayName+")", window.Utilization, window.ResetsAt, 10080)
+			appendLimit(fmt.Sprintf("model_scoped_%d", i), claudeLimit{label: "Weekly limit", model: window.DisplayName}, window.Utilization, window.ResetsAt, 10080)
 		}
 	}
+	extra := claudeLimit{label: "Extra usage", kind: "extra_usage"}
 	if limits.Spend != nil && limits.Spend.Enabled && limits.Spend.Percent != nil {
-		appendLimit("extra_usage", "Extra usage", limits.Spend.Percent, nil, 0)
+		appendLimit("extra_usage", extra, limits.Spend.Percent, nil, 0)
 	} else if limits.ExtraUsage != nil && limits.ExtraUsage.Enabled {
-		appendLimit("extra_usage", "Extra usage", limits.ExtraUsage.Utilization, nil, 0)
+		appendLimit("extra_usage", extra, limits.ExtraUsage.Utilization, nil, 0)
 	}
 	if len(usage.Limits) == 0 {
-		return "", claudecode.ErrNoUsageLimits
+		return nil, nil, claudecode.ErrNoUsageLimits
 	}
-	return formatProviderUsageWithLabels(usage, labels, resets), nil
+	return usage, named, nil
 }
