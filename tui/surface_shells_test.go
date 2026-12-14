@@ -9,7 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 var shellsEpoch = time.Date(2026, 10, 12, 9, 0, 0, 0, time.UTC)

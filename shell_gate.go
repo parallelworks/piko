@@ -1,10 +1,10 @@
-package code
+package piko
 
 import (
 	"cmp"
 	"encoding/json"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/piko/permissions"
 )
 
 // shellVerdict is the Bash tool's checks applied to a command run outside a tool call.

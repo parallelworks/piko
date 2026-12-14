@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"bytes"
@@ -20,9 +20,9 @@ import (
 
 	"github.com/giraffesyo/downmark"
 	downmarkhtml "github.com/giraffesyo/downmark/convert/html"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/foundation/netguard"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // WebFetchTool fetches content from a URL.

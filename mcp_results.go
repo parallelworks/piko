@@ -1,10 +1,10 @@
-package code
+package piko
 
 import (
 	"context"
 	"encoding/json"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
+	"github.com/parallelworks/piko/mcpclient"
 )
 
 type mcpResultTool struct {

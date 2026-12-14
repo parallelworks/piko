@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"bytes"
@@ -14,8 +14,8 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

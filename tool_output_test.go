@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"fmt"
@@ -7,7 +7,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/piko/tui"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

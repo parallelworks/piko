@@ -16,7 +16,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/pmezard/go-difflib/difflib"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 const (

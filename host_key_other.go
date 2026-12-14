@@ -1,6 +1,6 @@
 //go:build !darwin
 
-package code
+package piko
 
 // hardwareHostKey has nothing steadier than the hostname to offer here: a
 // cluster's nodes keep theirs, and booting many of them from one image can

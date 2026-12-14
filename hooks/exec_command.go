@@ -8,8 +8,8 @@ import (
 	"os/exec"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
+	"github.com/parallelworks/piko/procgroup"
+	"github.com/parallelworks/piko/textutil"
 )
 
 const maxHookOutputBytes = 100 * 1024

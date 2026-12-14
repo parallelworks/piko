@@ -110,13 +110,15 @@ func TestBwrapArgsHoldFolders(t *testing.T) {
 
 // pw's state directory is held like the rest: a command able to rename a folder above it could put a state of its own in its place.
 func TestBwrapArgsHoldsTheStateDirectory(t *testing.T) {
-	p := Policy{Writable: []string{"/home/u/.local"}, StateDir: "/home/u/.local/state/pw"}
+	p := Policy{Writable: []string{"/home/u/.local"}, StateDir: "/home/u/.local/state/pw", OtherStateDir: "/home/u/.local/state/piko"}
 	joined := strings.Join(mustBwrapArgs(t, p, "/ws", existing()), " ")
+	argIndex(t, joined, "--tmpfs /home/u/.local/state/piko --remount-ro /home/u/.local/state/piko")
 	if order := []int{argIndex(t, joined, "--bind /home/u/.local /home/u/.local"), argIndex(t, joined, "--bind /home/u/.local/state /home/u/.local/state"), argIndex(t, joined, "--tmpfs /home/u/.local/state/pw")}; !slices.IsSorted(order) {
 		t.Errorf("the folder above pw's state isn't held: %s", joined)
 	}
-	joined = strings.Join(mustBwrapArgs(t, p, "/ws", existing(p.StateDir)), " ")
+	joined = strings.Join(mustBwrapArgs(t, p, "/ws", existing(p.StateDir, p.OtherStateDir)), " ")
 	argIndex(t, joined, "--tmpfs /home/u/.local/state/pw --remount-ro /home/u/.local/state/pw")
+	argIndex(t, joined, "--tmpfs /home/u/.local/state/piko --remount-ro /home/u/.local/state/piko")
 }
 
 // A .git file a command wrote can name any folder as its git directory; mounting the host's there would bring back its /proc, over the command's own, or pw's state.

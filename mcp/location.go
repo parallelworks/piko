@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/settings"
 	"golang.org/x/term"
 )
 

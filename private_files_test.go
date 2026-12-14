@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"os"
@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/tui"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

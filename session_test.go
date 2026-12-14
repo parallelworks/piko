@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"fmt"
@@ -10,8 +10,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

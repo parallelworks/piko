@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -11,10 +11,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/configdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/configdirs"
+	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/settings"
 )
 
 // settingsLayer is one settings source, low-to-high precedence for scalars.

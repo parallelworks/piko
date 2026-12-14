@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"io"
@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // worktreeSession starts a session in a new repository and moves it into a worktree EnterWorktree creates, with a

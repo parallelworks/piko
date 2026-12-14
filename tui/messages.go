@@ -7,7 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // exitConfirmTimeout is how long the "press ctrl+c again to exit" prompt stays

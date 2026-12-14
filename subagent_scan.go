@@ -1,11 +1,11 @@
-package code
+package piko
 
 import (
 	"fmt"
 	"regexp"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // scanNoticeHeaderPrefix opens the harness-authored header scanSubagentReport

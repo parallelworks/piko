@@ -1,11 +1,11 @@
-package code
+package piko
 
 import (
 	"errors"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
 )
 
 // A saved org model with no saved allocation must not lock the local client out

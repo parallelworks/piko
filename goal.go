@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -11,9 +11,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/problems"
+	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

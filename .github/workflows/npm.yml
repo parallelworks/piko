@@ -1,0 +1,55 @@
+name: npm package
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'packages/piko/**'
+      - 'registrybroker/npmci/**'
+      - 'tui/emoji_data_gen.go'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'biome.json'
+      - '.github/workflows/npm.yml'
+  push:
+    branches: [main]
+  merge_group:
+    types: [checks_requested]
+concurrency:
+  group: npm-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  check:
+    name: '@parallelworks/piko'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.29.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.13.1
+          cache: pnpm
+      - run: pnpm i --frozen-lockfile
+      - name: Format
+        run: pnpm format:check
+      - name: Lint
+        run: pnpm lint
+      - name: Check types
+        run: pnpm -F @parallelworks/piko check-types
+      - name: Test
+        run: pnpm -F @parallelworks/piko test
+      - name: Validate locales
+        run: pnpm -F @parallelworks/piko validate-locales
+      - name: Build and verify the tarball
+        run: pnpm -F @parallelworks/piko verify:pack
+      - name: Lint the package manifest
+        run: pnpm -F @parallelworks/piko lint:package
+      - name: Test the npm ci registry broker's lock reader
+        run: node --test registrybroker/npmci/*.test.ts

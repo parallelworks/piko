@@ -204,6 +204,7 @@ pw ssh worker/<worker-id> 'uptime; ls -la ~/'
 | Job ended cleanly, possibly days ago, but the session still lists `running` and its monitoring step errored | The resource stopped reporting to the platform, so the platform never observed the job ending and never marked the session stopped. | The session is a zombie. Stop it and relaunch. |
 | `State=CANCELLED`, `Elapsed` far short of `Timelimit`, cancelled by the session owner's own account rather than an admin, with a transient scheduler error in the monitoring step's log just before | The session's own monitor read a momentary scheduler hiccup as the job exiting and cleaned up a healthy job. | Relaunch. If it recurs, this is worth reporting to support with the run slug and job id. |
 | Worker `status: error` with an `errorMessage`, or a job that never started | The job was rejected or never scheduled. | Read the message; it is usually a partition, account, or resource-limit problem. |
+| A `pw workers wait` step failed with `didn't connect within`, or was stopped by the step's or job's `timeout` | The workflow took a worker still queued (`include-queued: true`), and its job waited in the scheduler longer than the command's `--timeout` (24h by default) or that `timeout`. | Check the job's place in the queue (`squeue -j` or `qstat`), then rerun with a longer `--timeout` (or `--timeout 0` to wait as long as it takes) and a step or job `timeout` that allows it. |
 
 Resolve a cancelling uid before blaming the framework:
 

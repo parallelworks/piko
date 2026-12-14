@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/settings"
 )
 
 func TestScopePath(t *testing.T) {

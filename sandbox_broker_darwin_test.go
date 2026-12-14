@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"bytes"
@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/registrybroker"
+	"github.com/parallelworks/piko/ossandbox"
+	"github.com/parallelworks/piko/registrybroker"
 )
 
 func TestSandboxBrokerDirectories(t *testing.T) {

@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"maps"
@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/settings"
 )
 
 func writeAgentDef(t *testing.T, dir, name, content string) {

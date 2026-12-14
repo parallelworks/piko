@@ -1,6 +1,6 @@
 //go:build !windows
 
-package code
+package piko
 
 import "syscall"
 

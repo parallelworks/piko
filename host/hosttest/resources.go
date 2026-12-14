@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
+	"github.com/parallelworks/piko/host"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"golang.org/x/crypto/ssh"
 )

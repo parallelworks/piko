@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/piko/permissions"
 )
 
 // An archive the agent unpacks over the workspace's own repository, approved, replaces its config without naming .git; the agent's next command, a script that runs git, asks about the fsmonitor it brought and, declined, never runs it.

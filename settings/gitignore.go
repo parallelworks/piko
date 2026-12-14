@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
 	"github.com/parallelworks/foundation/xdg"
+	"github.com/parallelworks/piko/owngit"
 )
 
 const localSettingsIgnoreRule = "**/.agents/settings.local.json"

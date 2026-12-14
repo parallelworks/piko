@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // AskAnswer answers an AskUserQuestion, one answer per question; Chat means "Chat about this", and no answers without Chat a dismissal.

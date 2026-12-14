@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/piko/permissions"
 )
 
 // Reading a nested repository's config asks only about a setting git runs a program from, not the ordinary ones a write is still asked about.

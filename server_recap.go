@@ -1,9 +1,9 @@
-package code
+package piko
 
 import (
 	"context"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // recap writes the recap a window asked for while its user is away; the request's context is its lifetime, so the window closing or turning recaps off stops it.

@@ -1,9 +1,9 @@
-package code
+package piko
 
 import (
 	"slices"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 const (

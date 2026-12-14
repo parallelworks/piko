@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"bytes"
@@ -13,11 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
+	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/procgroup"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/textutil"
 )
 
 // BashTool executes shell commands in the workspace directory.

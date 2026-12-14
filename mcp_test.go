@@ -1,10 +1,10 @@
-package code
+package piko
 
 import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 func TestMCPServersAndHandler(t *testing.T) {

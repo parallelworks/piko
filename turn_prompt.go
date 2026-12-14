@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"cmp"
@@ -6,7 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
+	"github.com/parallelworks/piko/hooks"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

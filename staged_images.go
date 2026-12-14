@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"cmp"
@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/problems"
 )
 
 // A client uploads an image while its reader is still typing, before there is

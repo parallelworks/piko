@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"errors"
@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
+	"github.com/parallelworks/piko/appdirs"
 	"golang.org/x/term"
 )
 

@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/ossandbox"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/settings"
 )
 
 func TestRequiredSandboxSelection(t *testing.T) {

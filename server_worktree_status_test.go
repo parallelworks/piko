@@ -1,12 +1,12 @@
-package code
+package piko
 
 import (
 	"path/filepath"
 	"slices"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 func TestWorktreeStatusUsesRequestOrigin(t *testing.T) {

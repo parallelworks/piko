@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -12,9 +12,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

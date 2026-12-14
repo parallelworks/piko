@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -15,12 +15,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/owngit"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
 )
 
 // SessionWorktree is the worktree EnterWorktree moved a session or subagent into.

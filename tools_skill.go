@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -7,8 +7,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // SkillTool lets the model self-invoke a skill: the expansion is returned as

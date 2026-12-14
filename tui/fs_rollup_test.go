@@ -16,8 +16,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/browser"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/internal/browser"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // runTools drives a turn's worth of tool calls through the live event path.

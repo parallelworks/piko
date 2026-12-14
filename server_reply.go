@@ -1,10 +1,10 @@
-package code
+package piko
 
 import (
 	"slices"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // streamedReply is the main conversation's reply as far as its numbered chunks carry it, with the assistant

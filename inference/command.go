@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/host"
 	"github.com/spf13/cobra"
 )
 

@@ -1,6 +1,6 @@
 //go:build !windows
 
-package code
+package piko
 
 import (
 	"context"
@@ -14,8 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/serverapi"
 	"golang.org/x/sys/unix"
 )
 
@@ -69,6 +70,10 @@ func inheritTakeover() (*takeover, error) {
 // the handoff, so it never holds a socket it would not answer on.
 func takeoverValue(aliases int) string {
 	value := strconv.Itoa(serverapi.ProtocolVersion)
+	// Keep the same key so even an older pw rejects a standalone daemon's sockets.
+	if appdirs.Standalone() {
+		value = "piko:" + value
+	}
 	if aliases > 0 {
 		value += "+" + strconv.Itoa(aliases)
 	}
@@ -79,8 +84,8 @@ func takeoverValue(aliases int) string {
 // this build cannot take over.
 func parseTakeover(value string) (aliases int, err error) {
 	protocol, passed, found := strings.Cut(value, "+")
-	if protocol != strconv.Itoa(serverapi.ProtocolVersion) {
-		return 0, fmt.Errorf("the daemon handing over speaks protocol v%s, this build v%d", protocol, serverapi.ProtocolVersion)
+	if want := takeoverValue(0); protocol != want {
+		return 0, fmt.Errorf("the daemon handing over uses takeover protocol %q, this build %q", protocol, want)
 	}
 	if !found {
 		return 0, nil

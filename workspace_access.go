@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"cmp"
@@ -18,15 +18,15 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/configdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/foundation/xdg"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/configdirs"
+	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/pattern"
 	"mvdan.cc/sh/v3/syntax"
@@ -550,16 +550,26 @@ func workspaceConfigRoots(workspace string) []string {
 	return roots
 }
 
-// userConfigRoots are the user's own pw and agents configuration, apart from one holding the workspace.
+func productConfigPaths() []string {
+	var paths []string
+	if dir, err := appdirs.ConfigPath(); err == nil {
+		paths = append(paths, dir)
+	}
+	if dir, err := appdirs.OtherConfigPath(); err == nil {
+		paths = append(paths, dir)
+	}
+	return paths
+}
+
+// userConfigRoots are the user's own pw, piko and agents configuration, apart from one holding the workspace.
 func userConfigRoots(workspace string) []string {
 	return rootsAroundWorkspace(canonicalizePath(workspace), userConfigPaths())
 }
 
-// userConfigPaths are the user's own pw and agents configuration folders, as pw spells them.
 func userConfigPaths() []string {
-	var user []string
+	user := productConfigPaths()
 	if base, err := xdg.ConfigBase(); err == nil {
-		user = append(user, filepath.Join(base, "pw"), filepath.Join(base, "agents"))
+		user = append(user, filepath.Join(base, "agents"))
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		user = append(user, filepath.Join(home, ".agents"))
@@ -571,12 +581,8 @@ func userSettingsRoots(workspace string) []string {
 	return rootsAroundWorkspace(canonicalizePath(workspace), userSettingsPaths())
 }
 
-// userSettingsPaths are pw's directory, with code.json and the credentials beside it, the file the user's hooks load from, and what of pw's state directory widens a turn's reach, as the shell names them.
 func userSettingsPaths() []string {
-	var user []string
-	if p, err := settings.ReadPath(); err == nil {
-		user = append(user, filepath.Dir(p))
-	}
+	user := productConfigPaths()
 	if p, err := configdirs.UserSettings(); err == nil {
 		user = append(user, p)
 	}
@@ -586,6 +592,10 @@ func userSettingsPaths() []string {
 // userStatePaths are the daemon's sockets, whose API changes the user's settings, the hooks the user trusted, the git config that keeps nested repositories' programs switched off, and the session store, whose transcripts and records the reviewer trusts.
 func userStatePaths() []string {
 	out := stateDirSockets()
+	// Only the active product has worktrees or tool output this turn needs.
+	if dir, err := appdirs.OtherStatePath(); err == nil {
+		out = append(out, dir)
+	}
 	if p, err := hooksTrustPath(); err == nil {
 		out = append(out, p)
 	}
@@ -598,7 +608,7 @@ func userStatePaths() []string {
 	return out
 }
 
-// userSettingsHolders are pw's state and config directories, the folder of the user's hooks file, and their parents below the home directory, which hold the user's settings: a move, copy or extraction into one reaches them, and moving one moves them. One holding the workspace is left out, as rootsAroundWorkspace leaves out a root, or every command naming it would be refused.
+// A move, copy or extraction into a parent directory can change either product's settings, even without naming the file.
 func userSettingsHolders(workspace string) []string {
 	var homes []string
 	if home, err := os.UserHomeDir(); err == nil {
@@ -625,12 +635,12 @@ func userSettingsHolders(workspace string) []string {
 			}
 		}
 	}
-	var dirs []string
+	dirs := productConfigPaths()
 	if dir, err := appdirs.StatePath(); err == nil {
 		dirs = append(dirs, dir)
 	}
-	if p, err := settings.ReadPath(); err == nil {
-		dirs = append(dirs, filepath.Dir(p))
+	if dir, err := appdirs.OtherStatePath(); err == nil {
+		dirs = append(dirs, dir)
 	}
 	if p, err := configdirs.UserSettings(); err == nil {
 		dirs = append(dirs, filepath.Dir(p))

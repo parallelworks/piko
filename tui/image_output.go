@@ -17,7 +17,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/ansi/kitty"
 	"github.com/charmbracelet/x/ansi/sixel"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
+	"github.com/parallelworks/piko/internal/env"
 	"golang.org/x/image/draw"
 )
 

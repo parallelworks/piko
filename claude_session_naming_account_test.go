@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"net/http"
@@ -8,9 +8,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/internal/testwait"
+	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

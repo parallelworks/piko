@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"bytes"
@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

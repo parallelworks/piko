@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"errors"
@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/problems"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
 )
 
 func TestRemoteClaudeAccountsAndModelsRespectSessionPolicy(t *testing.T) {

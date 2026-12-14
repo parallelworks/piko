@@ -1,12 +1,12 @@
-package code
+package piko
 
 import (
 	"math/rand/v2"
 	"slices"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/piko/settings"
+	"github.com/parallelworks/piko/tui"
 )
 
 // launchAnnouncement picks this launch's announcement; from names the organization when the announcements are its.

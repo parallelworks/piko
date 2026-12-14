@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
+	"github.com/parallelworks/piko/ossandbox"
 	"golang.org/x/net/netutil"
 )
 

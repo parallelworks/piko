@@ -1,9 +1,9 @@
-package code
+package piko
 
 import (
 	"sync"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 func takeHeldClaudeAccount(mu *sync.Mutex, held **serverapi.SessionSettingsPatch) (serverapi.SessionSettingsPatch, func()) {

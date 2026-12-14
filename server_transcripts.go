@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"bytes"
@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // maxKeptReadBytes bounds what each keptReads holds, by the size of the files read; one let go is read again when next wanted.

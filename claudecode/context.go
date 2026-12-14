@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
 	"github.com/parallelworks/foundation/fsutil"
+	"github.com/parallelworks/piko/appdirs"
 )
 
 // ContextWindow asks Claude Code for cfg.Model's context window without running a prompt.

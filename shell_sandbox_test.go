@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"bytes"
@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/exitstatus"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/exitstatus"
+	"github.com/parallelworks/piko/ossandbox"
+	"github.com/parallelworks/piko/owngit"
 )
 
 func TestShellSandboxPolicy(t *testing.T) {

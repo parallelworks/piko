@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
+	"github.com/parallelworks/piko/internal/env"
 )
 
 // childEnv is the environment for subprocesses (shell, git, rg), with the

@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"crypto/sha256"
@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"os"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/hooks"
 )
 
 // Project settings ship with the repo, so their hooks are arbitrary code from

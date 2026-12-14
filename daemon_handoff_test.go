@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"bytes"
@@ -17,10 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/backend"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/backend"
+	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/testwait"
+	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/stretchr/testify/require"
 )

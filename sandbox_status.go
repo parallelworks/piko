@@ -1,9 +1,9 @@
-package code
+package piko
 
 import (
 	"context"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/piko/permissions"
 )
 
 // /status selects for the caller's origin without building a command policy, which can create cache directories.

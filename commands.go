@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"crypto/sha256"
@@ -10,8 +10,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/foundation/xdg"
+	"github.com/parallelworks/piko/problems"
 )
 
 // CustomCommand is a user-defined slash command loaded from a markdown file.

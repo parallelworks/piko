@@ -58,7 +58,7 @@ pass" works because the agent runs the tests and the result lands in the transcr
 A condition that survives many turns usually has:
 
 - **One measurable end state**: a test result, an exit code, a file count, an empty queue.
-- **A stated check**: how to prove it, such as "`go test ./cmd/cli/...` exits 0".
+- **A stated check**: how to prove it, such as "`go test ./cmd/piko` exits 0".
 - **The constraints that matter**: anything that must not change on the way there.
 
 The loop is unbounded, so bound it in the condition itself: `… or stop after 20 turns`. The

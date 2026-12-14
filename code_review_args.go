@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"slices"
@@ -6,7 +6,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/settings"
 )
 
 const codeReviewSkillName = "code-review"

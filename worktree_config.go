@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -7,9 +7,9 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
 )
 
 // followProjectConfig rereads the project configuration where the session now works: its settings' permission rules

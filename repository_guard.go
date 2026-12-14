@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"cmp"
@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/piko/permissions"
 )
 
 // unprotectedRepositoryReason confirms a git call that would use a repository outside any .git directory, whose config could name a program to run that no review saw written.

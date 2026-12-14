@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -10,10 +10,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/exitstatus"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/registrybroker"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
+	"github.com/parallelworks/piko/exitstatus"
+	"github.com/parallelworks/piko/ossandbox"
+	"github.com/parallelworks/piko/registrybroker"
+	"github.com/parallelworks/piko/templates"
 	"github.com/spf13/cobra"
 )
 

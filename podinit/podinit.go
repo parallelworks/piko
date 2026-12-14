@@ -41,13 +41,6 @@ func PathFirst(environ []string, dir string) []string {
 	return append(out, "PATH="+strings.Join(path, string(os.PathListSeparator)))
 }
 
-func (o Options) stdout() *os.File {
-	if o.Stdout != nil {
-		return o.Stdout
-	}
-	return os.Stdout
-}
-
 func (o Options) stderr() *os.File {
 	if o.Stderr != nil {
 		return o.Stderr

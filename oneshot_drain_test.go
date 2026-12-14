@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"net/http"
@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // drainFeed runs a -p drain following turnId over a feed that sends events, and returns its stdout and stderr.

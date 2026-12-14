@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"fmt"
@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/tui"
 )
 
 func inputTexts(entries []tui.InputEntry) []string {

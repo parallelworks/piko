@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"cmp"
@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/owngit"
 )
 
 // sessionWorktree is a worktree piko made: dir is the checkout root, parent the topmost folder made to hold it and

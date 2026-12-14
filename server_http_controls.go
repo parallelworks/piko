@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -8,9 +8,9 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/problems"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 type clearInput struct {

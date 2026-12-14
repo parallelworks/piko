@@ -1,10 +1,10 @@
-package code
+package piko
 
 import (
 	"fmt"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/tui"
 	"github.com/spf13/cobra"
 )
 

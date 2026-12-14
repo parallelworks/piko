@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/piko/permissions"
 )
 
 func planTool(t *testing.T, mode permissions.Mode, approve PlanApprovalFunc) (*ExitPlanModeTool, *Agent) {

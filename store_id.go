@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"crypto/rand"
@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tunnel"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/tunnel"
 )
 
 const storeIdRetry = time.Minute

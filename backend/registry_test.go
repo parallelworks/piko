@@ -3,8 +3,8 @@ package backend_test
 import (
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/backend"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/backend/backendtest"
+	"github.com/parallelworks/piko/backend"
+	"github.com/parallelworks/piko/backend/backendtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

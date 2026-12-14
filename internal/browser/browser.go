@@ -4,8 +4,6 @@ import (
 	"context"
 	"os/exec"
 	"runtime"
-
-	"github.com/rs/zerolog/log"
 )
 
 // Open opens the given URL in the default browser.
@@ -25,9 +23,7 @@ func Open(ctx context.Context, url string) bool {
 	}
 
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), name, url)
-	log.Debug().Str("cmd", name).Str("url", url).Msg("Opening browser")
 	if err := cmd.Start(); err != nil {
-		log.Debug().Err(err).Msg("Failed to open browser")
 		return false
 	}
 	go func() { _ = cmd.Wait() }()

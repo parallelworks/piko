@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/serverapi"
 	"golang.org/x/sync/singleflight"
 )
 

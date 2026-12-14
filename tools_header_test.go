@@ -1,10 +1,10 @@
-package code
+package piko
 
 import (
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 func headerRegistry(t *testing.T) *ToolRegistry {

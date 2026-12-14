@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"crypto/rand"
@@ -8,8 +8,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tunnel"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/tunnel"
 )
 
 // machineIdPath carries the machine for the same reason the socket does: a

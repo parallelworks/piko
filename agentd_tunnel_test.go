@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"bufio"
@@ -16,11 +16,11 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/hashicorp/yamux"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host/hosttest"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tunnel"
+	"github.com/parallelworks/piko/host/hosttest"
+	"github.com/parallelworks/piko/internal/testwait"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
+	"github.com/parallelworks/piko/tunnel"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

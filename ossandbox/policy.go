@@ -55,9 +55,9 @@ type Policy struct {
 	Links []string
 	// Dirs are the Locked, Protected and Git folders bubblewrap makes, empty, where one is missing in a writable folder, so it can mount over it.
 	Dirs []string
-	// StateDir is pw's state directory: no command writes it, reaches the daemon's sockets in it, or reads it but StateReadable and the Unlocked in it, as the session tokens pw keeps there would reach its own servers.
-	StateDir      string
-	StateReadable []string
+	// Only the active state directory permits read and worktree exceptions. Neither daemon's sockets are reachable.
+	StateDir, OtherStateDir string
+	StateReadable           []string
 	// Sockets are the only Unix sockets a command may connect to under Seatbelt. bubblewrap can't tell sockets apart, so it refuses making any, and a policy listing one.
 	Sockets []string
 	// Network allows IP networking; Localhost allows only loopback, which bubblewrap gives every command a private one of.

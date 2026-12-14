@@ -1,12 +1,12 @@
-package code
+package piko
 
 import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
+	"github.com/parallelworks/piko/tui"
 )
 
 func TestPwUpdateNotice(t *testing.T) {

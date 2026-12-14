@@ -9,13 +9,13 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/browser"
+	"github.com/parallelworks/piko/internal/browser"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
+	"github.com/parallelworks/piko/internal/env"
 )
 
 var (

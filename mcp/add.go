@@ -11,8 +11,8 @@ import (
 	"strings"
 
 	"charm.land/huh/v2"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
+	"github.com/parallelworks/piko/settings"
+	"github.com/parallelworks/piko/templates"
 	"github.com/spf13/cobra"
 )
 

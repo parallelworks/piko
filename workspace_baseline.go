@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"cmp"
@@ -12,8 +12,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/textutil"
 )
 
 // workspaceRepositoryChangedReason confirms a command once the workspace's own repository names a program for git to run that it didn't when the session started, such as config an archive unpacked over it brought: git that the command runs, itself or through make or a script, would run it.

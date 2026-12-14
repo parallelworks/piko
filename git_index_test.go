@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/piko/permissions"
 )
 
 // addGitlink records path as a submodule at commit in repo's index, or in index when it isn't "".

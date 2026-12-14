@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -13,13 +13,13 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/ossandbox"
+	"github.com/parallelworks/piko/owngit"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/settings"
 )
 
 // sandboxCacheDir holds the build caches sandboxed commands write instead of the user's, so a command can't leave something the user's own builds pick up.
@@ -36,6 +36,10 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 	if err != nil {
 		return ossandbox.Policy{}, err
 	}
+	otherState, err := appdirs.OtherStatePath()
+	if err != nil {
+		return ossandbox.Policy{}, err
+	}
 	cache, err := appdirs.CachePath(sandboxCacheDir)
 	if err != nil {
 		return ossandbox.Policy{}, err
@@ -47,9 +51,10 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 		}
 	}
 	p := ossandbox.Policy{
-		StateDir:  canonicalizeAncestor(state),
-		Localhost: localhost,
-		Env:       map[string]string{"GOCACHE": goCache, "npm_config_cache": npmCache},
+		StateDir:      canonicalizeAncestor(state),
+		OtherStateDir: canonicalizeAncestor(otherState),
+		Localhost:     localhost,
+		Env:           map[string]string{"GOCACHE": goCache, "npm_config_cache": npmCache},
 	}
 	add := func(list *[]string, path string) {
 		if path != "" && !slices.Contains(*list, path) {
@@ -137,14 +142,17 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 		}
 	}
 
-	// The state directory is handled whole: its sockets hidden, nothing in it writable.
+	// Only the active state can have worktree exceptions.
+	if underRoot(p.StateDir, p.OtherStateDir) || underRoot(p.OtherStateDir, p.StateDir) {
+		return ossandbox.Policy{}, errors.New("pw and piko state directories overlap")
+	}
 	configRoots := userConfigRoots(ws)
 	for _, root := range slices.Concat(configRoots, userSettingsRoots(ws)) {
-		if !underRoot(root, p.StateDir) {
+		if !underRoot(root, p.StateDir) && !underRoot(root, p.OtherStateDir) {
 			add(&p.Locked, root)
 		}
 	}
-	spell = slices.Concat(spell, []string{state}, userSettingsPaths(), userConfigPaths())
+	spell = slices.Concat(spell, []string{state, otherState}, userSettingsPaths(), userConfigPaths())
 	for _, root := range configRoots {
 		add(&p.Dirs, root)
 	}
@@ -180,7 +188,7 @@ func shellSandboxPolicy(ctx context.Context, workspace string, writable []string
 	if cred, err := host.Current().CredentialsFile(); err == nil {
 		spell = append(spell, cred)
 		for _, root := range rootsAroundWorkspace(ws, []string{filepath.Dir(cred)}) {
-			if !underRoot(root, p.StateDir) {
+			if !underRoot(root, p.StateDir) && !underRoot(root, p.OtherStateDir) {
 				add(&p.Locked, root)
 				add(&p.Dirs, root)
 			}

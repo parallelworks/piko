@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -11,10 +11,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tunnel"
+	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/tunnel"
 )
 
 // agentdEvaluateInterval paces the check of whether anything here is still
@@ -317,6 +317,17 @@ func (t *agentdTunnel) wanted() (bool, string, error) {
 }
 
 var resolveAgentdLink = func() (agentdLink, error) {
+	if source, ok := host.Current().(host.TunnelCredentialSource); ok {
+		server, key, token, err := source.TunnelCredential()
+		if err != nil {
+			return agentdLink{}, err
+		}
+		platform := platformAddr(server)
+		if platform == "" || key == "" || token == nil {
+			return agentdLink{}, errors.New("no platform credential")
+		}
+		return agentdLink{host: platform, key: platform + "\x00" + key, token: token}, nil
+	}
 	identity, err := resolvePlatformIdentity()
 	if err != nil {
 		return agentdLink{}, err

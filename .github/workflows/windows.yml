@@ -1,0 +1,46 @@
+name: Windows
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'conpty/**'
+      - 'appdirs/**'
+      - 'claudecode/**'
+      - 'procgroup/**'
+      - 'internal/env/**'
+      - '**_windows.go'
+      - '**_windows_test.go'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/windows.yml'
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: windows-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  windows:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # Server 2022 exercises the blocking ClosePseudoConsole behavior before Windows 11 24H2.
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Vet
+        run: go vet ./...
+      - name: Test pseudo console shutdown and draining
+        run: go test -v -p 2 -count=1 ./conpty
+      - name: Test the Claude Code sign-in terminal
+        run: go test -v -p 2 -count=1 -run 'TestLoginTerminalWindows' ./claudecode
+      # core never ran piko's whole suite on Windows; run it, without blocking, to find out what it needs.
+      - name: Test everything else (informational)
+        continue-on-error: true
+        run: go test -p 2 -count=1 ./...

@@ -12,8 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/env"
 )
 
 //go:embed tab_icon.png

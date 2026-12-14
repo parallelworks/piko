@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
+	"github.com/parallelworks/piko/procgroup"
 	"golang.org/x/sys/unix"
 )
 

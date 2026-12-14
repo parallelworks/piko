@@ -1,11 +1,11 @@
-package code
+package piko
 
 import (
 	"context"
 	"encoding/json"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/permissions"
 )
 
 // uncheckedAskPathsReason confirms a command whose paths piko can't all read while an ask rule on paths could cover one.

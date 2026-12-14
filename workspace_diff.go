@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"bufio"
@@ -18,7 +18,7 @@ import (
 
 	"github.com/pmezard/go-difflib/difflib"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 const (

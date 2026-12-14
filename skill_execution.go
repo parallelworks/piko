@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"cmp"
@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/textutil"
 )
 
 // applyExecutionFrontmatter reads the context, agent, background, model and effort fields; a non-empty result is why the skill is invalid.

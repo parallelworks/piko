@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/format"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/format"
+	"github.com/parallelworks/piko/serverapi"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"

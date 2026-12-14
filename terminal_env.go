@@ -1,10 +1,10 @@
-package code
+package piko
 
 import (
 	"strings"
 	"sync"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
+	"github.com/parallelworks/piko/internal/env"
 )
 
 // terminalEnvNames identify the terminal a session is driven from; the daemon's

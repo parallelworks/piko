@@ -8,8 +8,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/env"
 )
 
 var pinned struct {
@@ -17,7 +17,7 @@ var pinned struct {
 	byPath map[string]string
 }
 
-// Path is the git pw runs for itself: the first on PATH, through an absolute folder, outside the folders a command piko sandboxes can write, where one could leave a git for pw to run unsandboxed. Those are the temp folders, pw's cache, a git work tree but the home folder's own and a Homebrew prefix's, a Python virtualenv and node_modules. It is found once for each PATH, through symlinks, and again once the git found is gone, as an upgrade removes Homebrew's old version; it is "git", for exec to look up, where none is found or on Windows.
+// Path is the git pw runs for itself: the first on PATH, through an absolute folder, outside the folders a command piko sandboxes can write, where one could leave a git for pw to run unsandboxed. Those are the temp folders, both products' caches, a git work tree but the home folder's own and a Homebrew prefix's, a Python virtualenv and node_modules. It is found once for each PATH, through symlinks, and again once the git found is gone, as an upgrade removes Homebrew's old version; it is "git", for exec to look up, where none is found or on Windows.
 func Path() string {
 	if runtime.GOOS == "windows" {
 		return "git"
@@ -51,6 +51,9 @@ func avoided() avoid {
 		a.trees = append(a.trees, resolved(dir))
 	}
 	if cache, err := appdirs.CachePath(); err == nil {
+		a.trees = append(a.trees, resolved(cache))
+	}
+	if cache, err := appdirs.OtherCachePath(); err == nil {
 		a.trees = append(a.trees, resolved(cache))
 	}
 	if home, err := os.UserHomeDir(); err == nil {

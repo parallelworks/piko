@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -13,8 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/piko/internal/testwait"
+	"github.com/parallelworks/piko/permissions"
 )
 
 func waitShellExit(t *testing.T, exited chan *shellTask) *shellTask {

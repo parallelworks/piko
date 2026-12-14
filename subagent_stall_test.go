@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"errors"
@@ -13,7 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/piko/permissions"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"io"
@@ -6,8 +6,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/registrybroker"
+	"github.com/parallelworks/piko/ossandbox"
+	"github.com/parallelworks/piko/registrybroker"
 )
 
 type fixtureBroker struct {

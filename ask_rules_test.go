@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"cmp"
@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/ossandbox"
+	"github.com/parallelworks/piko/permissions"
 )
 
 func askRule(raw string) permissions.Rule {

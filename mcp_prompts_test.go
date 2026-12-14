@@ -1,11 +1,11 @@
-package code
+package piko
 
 import (
 	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
+	"github.com/parallelworks/piko/mcpclient"
 )
 
 // Server-supplied prompt metadata is untrusted terminal-facing text: escapes

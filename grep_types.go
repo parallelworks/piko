@@ -1,4 +1,4 @@
-package code
+package piko
 
 // rgFileTypes are ripgrep 16.0.0's file types (crates/ignore/src/default_types.rs), aliases included.
 var rgFileTypes = map[string][]string{

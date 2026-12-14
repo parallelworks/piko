@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
+	"github.com/parallelworks/piko/procgroup"
 )
 
 // minHTTPHookVersion is the first Claude Code that honors onFailure, without which an HTTP hook that can't reach PW lets the tool run.

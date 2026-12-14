@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
+	"github.com/parallelworks/piko/internal/env"
 )
 
 const maxLoopPromptBytes = 25_000

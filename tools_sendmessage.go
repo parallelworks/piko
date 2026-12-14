@@ -1,11 +1,11 @@
-package code
+package piko
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // SendMessageTool lets a subagent surface an interim message to the main

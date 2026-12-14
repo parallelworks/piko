@@ -1,0 +1,149 @@
+version: '2'
+
+run:
+  allow-parallel-runners: true
+  concurrency: 0
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  exclusions:
+    generated: lax
+  settings:
+    gofmt:
+      simplify: true
+      rewrite-rules:
+        - pattern: 'interface{}'
+          replacement: 'any'
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - depguard
+    - errcheck
+    - errorlint
+    - forbidigo
+    - gocritic
+    - govet
+    - ineffassign
+    - modernize
+    - nilerr
+    - noctx
+    - perfsprint
+    - revive
+    - testifylint
+    - unconvert
+    - usestdlibvars
+    - staticcheck
+    - unused
+  settings:
+    depguard:
+      rules:
+        # piko links into pw, which must stay small: no generated cloud SDKs.
+        no-cloud-sdks:
+          files:
+            - '**/*.go'
+          deny:
+            - pkg: 'github.com/aws/aws-sdk-go-v2/service'
+              desc: piko links into pw, which talks to providers' REST APIs
+            - pkg: 'github.com/aws/aws-sdk-go-v2/config'
+              desc: piko links into pw, which talks to providers' REST APIs
+            - pkg: 'github.com/aws/aws-sdk-go-v2/credentials'
+              desc: piko links into pw, which talks to providers' REST APIs
+            - pkg: 'github.com/aws/aws-sdk-go-v2/feature'
+              desc: piko links into pw, which talks to providers' REST APIs
+            - pkg: 'github.com/aws/aws-sdk-go/'
+              desc: piko links into pw, which talks to providers' REST APIs
+            - pkg: 'cloud.google.com/go'
+              desc: piko links into pw, which talks to providers' REST APIs
+            - pkg: 'google.golang.org/api'
+              desc: piko links into pw, which talks to providers' REST APIs
+            - pkg: 'github.com/Azure/azure-sdk-for-go'
+              desc: piko links into pw, which talks to providers' REST APIs
+            - pkg: 'github.com/Azure/azure-storage-blob-go'
+              desc: piko links into pw, which talks to providers' REST APIs
+        # piko is its own module now; core imports piko, never the other way.
+        no-core:
+          files:
+            - '**/*.go'
+          deny:
+            - pkg: 'github.com/parallelworks/core'
+              desc: piko must not import core; move what it needs into piko or a public module
+    forbidigo:
+      forbid:
+        - pattern: '^panic$'
+          msg: "Don't panic; return an error instead."
+        - pattern: '^context\.(Background|TODO)$'
+          msg: 'Thread the caller''s ctx through instead of a placeholder context; context.Background belongs only in main.go.'
+        - pattern: '^os\.Setenv$'
+          msg: 'Use t.Setenv, which restores the previous value when the test ends.'
+        - pattern: '^time\.Sleep$'
+          msg: 'Wait for the thing itself with internal/testwait. If the delay IS the test, keep it with //nolint:forbidigo and say which.'
+    gocritic:
+      disable-all: true
+      enabled-checks:
+        - ruleguard
+      settings:
+        ruleguard:
+          failOn: all
+          rules: '${base-path}/gorules/rules.go'
+    perfsprint:
+      integer-format: true
+      int-conversion: true
+      error-format: true
+      err-error: false
+      errorf: true
+      string-format: true
+      sprintf1: true
+      strconcat: false
+      concat-loop: true
+      bool-format: true
+      hex-format: true
+    staticcheck:
+      checks:
+        - all
+        - -ST1000
+        - -ST1003
+        - -ST1005
+        - -ST1016
+        - -ST1020
+        - -ST1021
+        - -ST1022
+        - -QF1005
+        - -QF1008
+    testifylint:
+      enable-all: true
+    revive:
+      rules:
+        - name: filename-format
+          arguments:
+            - '^[a-z][a-z0-9_]*\.go$'
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - std-error-handling
+    rules:
+      - linters:
+          - forbidigo
+        text: 'context\.(Background|TODO)'
+        path: '(^|/)main\.go$'
+      - linters:
+          - forbidigo
+        text: 'panic|context\.(Background|TODO)'
+        path: '_test\.go'
+      - linters:
+          - forbidigo
+        text: 'time\.Sleep'
+        path-except: '_test\.go'
+      - linters:
+          - forbidigo
+        text: 'os\.Setenv'
+        path-except: '_test\.go'
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

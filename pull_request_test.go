@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"encoding/json"
@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/piko/permissions"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

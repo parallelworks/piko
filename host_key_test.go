@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"errors"
@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
+	"github.com/parallelworks/piko/internal/env"
 )
 
 // setMachine gives the test's machine a key and a hostname. The key holds

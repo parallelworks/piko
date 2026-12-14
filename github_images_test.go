@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
+	"github.com/parallelworks/piko/problems"
 	"github.com/stretchr/testify/require"
 )
 

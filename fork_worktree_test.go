@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"encoding/json"
@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 func forkSessionThrough(t *testing.T, srvURL, id, remoteUser string) serverapi.ForkResponse {

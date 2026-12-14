@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"cmp"
@@ -12,11 +12,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
+	"github.com/parallelworks/piko/tui"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

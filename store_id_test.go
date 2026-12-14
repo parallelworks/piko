@@ -1,13 +1,13 @@
-package code
+package piko
 
 import (
 	"os"
 	"sync"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tunnel"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/tunnel"
 )
 
 func TestStoreIdIsSharedByDaemonsStartingAtOnce(t *testing.T) {

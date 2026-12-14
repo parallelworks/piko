@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
+	"github.com/parallelworks/piko/appdirs"
 )
 
 // A session's settings and token stay out of the temp folder, which a sandboxed command can write.

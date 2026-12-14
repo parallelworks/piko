@@ -1,6 +1,6 @@
-package code
+package piko
 
-import "github.com/parallelworks/core/cmd/cli/cmd/code/host"
+import "github.com/parallelworks/piko/host"
 
 func aiRequestHeaders(allocation string) map[string]string {
 	headers := map[string]string{

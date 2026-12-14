@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"bytes"
@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/piko/permissions"
 )
 
 // TestReadFileReturnsImage verifies ReadFile returns an image file as viewable

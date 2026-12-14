@@ -24,10 +24,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/configdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/jsonkeep"
 	"github.com/parallelworks/foundation/fsutil"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/configdirs"
+	"github.com/parallelworks/piko/jsonkeep"
 )
 
 const (

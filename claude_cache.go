@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"os"
@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
+	"github.com/parallelworks/piko/appdirs"
 )
 
 func (a *Agent) pruneClaudeHistory(keep ...string) {

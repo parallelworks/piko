@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -10,8 +10,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/tui"
 )
 
 // Two goroutines reaching deliver for one turn, which the pump and a submit

@@ -5,7 +5,7 @@ import (
 	"math/rand"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/petname"
+	"github.com/parallelworks/piko/internal/petname"
 )
 
 // PetNameWords is the number of words in a generated petname slug

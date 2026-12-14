@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"os"
@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/settings"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 )

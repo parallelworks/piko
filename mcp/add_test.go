@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/settings"
 )
 
 func TestBuildServerConfig(t *testing.T) {

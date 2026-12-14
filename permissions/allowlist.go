@@ -9,7 +9,7 @@ import (
 	"sync"
 	"unicode"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
+	"github.com/parallelworks/piko/problems"
 )
 
 type RuleSource string

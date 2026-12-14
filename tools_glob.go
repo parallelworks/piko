@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"cmp"
@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // GlobTool searches for files matching a glob pattern.

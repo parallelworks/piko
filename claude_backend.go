@@ -1,6 +1,6 @@
-package code
+package piko
 
-import "github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+import "github.com/parallelworks/piko/serverapi"
 
 const backendClaudeCode = "claude-code"
 

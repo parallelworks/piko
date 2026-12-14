@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -8,8 +8,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // WriteFileTool writes content to a file, creating parent directories as needed.

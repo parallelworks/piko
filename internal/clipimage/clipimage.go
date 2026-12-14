@@ -17,7 +17,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
+	"github.com/parallelworks/piko/internal/env"
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp" // register WebP decoder
 )

@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"cmp"
@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // workspaceBranch reads the branch checked out at workspace from the git HEAD

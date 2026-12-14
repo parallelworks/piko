@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -20,10 +20,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/builtinskills"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
+	"github.com/parallelworks/piko/builtinskills"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/settings"
+	"github.com/parallelworks/piko/textutil"
 	"gopkg.in/yaml.v3"
 )
 

@@ -78,6 +78,16 @@ func bwrapArgs(p Policy, dir string, seccompFD int, stat func(string) (fs.FileIn
 	bind(true, outside)
 	bind(false, p.Protected)
 	bind(true, p.Unprotected)
+	// No worktree or read exceptions apply to the other daemon's state.
+	if path := p.OtherStateDir; path != "" {
+		if present := exists(path); present || writableAt(mounts, path) {
+			state = append(state, path)
+			if !present {
+				path = topMissing(path, exists)
+			}
+			mounts = append(mounts, mount{args: []string{"--tmpfs", path, "--remount-ro", path}, path: path, hides: true})
+		}
+	}
 	bind(false, p.Git)
 	bind(false, p.Programs)
 

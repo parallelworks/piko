@@ -1,6 +1,6 @@
 //go:build windows
 
-package code
+package piko
 
 // pidAlive errs on the side of "alive" on Windows, where signal 0 probing is
 // unavailable; takeover then relies on heartbeat expiry alone.

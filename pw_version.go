@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/Masterminds/semver/v3"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // pwVersion is one pw's release and build. Canary builds share a release, so

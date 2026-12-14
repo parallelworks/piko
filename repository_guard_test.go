@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/piko/permissions"
 )
 
 // makeGitDir lays out what git takes for a repository: a HEAD naming a branch, beside objects and refs.

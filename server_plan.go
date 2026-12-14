@@ -1,9 +1,9 @@
-package code
+package piko
 
 import (
 	"context"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // planCommand runs /plan and files what it answered. Filed here for the reason

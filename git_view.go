@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -13,9 +13,9 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/owngit"
 )
 
 var errNotGitWorktree = errors.New("not a Git worktree")

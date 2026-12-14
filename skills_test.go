@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"fmt"
@@ -11,8 +11,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/builtinskills"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/piko/builtinskills"
+	"github.com/parallelworks/piko/permissions"
 )
 
 func loadSkills(workspace string) map[string]Skill {

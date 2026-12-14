@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"bytes"
@@ -24,15 +24,15 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host/hosttest"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/host/hosttest"
+	"github.com/parallelworks/piko/internal/testwait"
+	"github.com/parallelworks/piko/mcpclient"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
+	"github.com/parallelworks/piko/tui"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

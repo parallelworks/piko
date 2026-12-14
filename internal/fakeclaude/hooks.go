@@ -14,7 +14,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/piko/claudecode"
 )
 
 // Version is the Claude Code the fake reports unless PW_CLAUDE_VERSION names another.

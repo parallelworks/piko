@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"bufio"
@@ -13,7 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // ReadFileTool reads file contents with optional offset and limit.

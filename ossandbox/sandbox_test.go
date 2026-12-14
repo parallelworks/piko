@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
+	"github.com/parallelworks/piko/internal/testwait"
 )
 
 // TestMain runs the test binary as a helper inside the sandbox when asked to, so the checks need no python or nc.

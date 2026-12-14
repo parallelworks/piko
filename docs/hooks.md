@@ -54,7 +54,7 @@ from the vendor-neutral file too, so a hooks block kept there keeps working.
 **Hooks are additive across all layers** — every layer's hooks for an event run; higher-priority
 layers do not replace lower ones. Priority only decides the order hooks are listed in and which
 value wins for the scalar keys below. (This differs from `mcpServers`, where the single
-highest-priority file wins outright — see [`pw-code-mcp.md`](pw-code-mcp.md).) There is no
+highest-priority file wins outright — see [`mcp.md`](mcp.md).) There is no
 per-hook opt-out: a higher layer cannot disable one hook from a lower layer — the only levers are
 user-level `disableAllHooks` and leaving a project's hooks untrusted.
 

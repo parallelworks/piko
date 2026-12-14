@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -17,12 +17,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
+	"github.com/parallelworks/piko/templates"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/spf13/cobra"
 )

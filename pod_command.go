@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"encoding/json"
@@ -9,11 +9,11 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/exitstatus"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/podinit"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/podsources"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/exitstatus"
+	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/podinit"
+	"github.com/parallelworks/piko/podsources"
+	"github.com/parallelworks/piko/serverapi"
 	"github.com/spf13/cobra"
 )
 

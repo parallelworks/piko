@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"crypto/sha256"
@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/piko/claudecode"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"unsafe"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
+	"github.com/parallelworks/piko/ossandbox"
 	"golang.org/x/sys/unix"
 )
 
@@ -34,6 +34,9 @@ func makeBrokerDir(ctx context.Context, p *ossandbox.Policy) (string, error) {
 
 func privateBrokerDir(base string, p *ossandbox.Policy) (string, error) {
 	roots := slices.Concat(p.Writable, p.Unlocked, p.Unprotected, []string{p.StateDir})
+	if p.OtherStateDir != "" {
+		roots = append(roots, p.OtherStateDir)
+	}
 	if !filepath.IsAbs(base) || filepath.Clean(base) != base {
 		return "", errors.New("invalid broker directory")
 	}

@@ -4,7 +4,7 @@ import { generate, OUTPUT, prune, readSpec } from '../scripts/generate-api'
 describe('api.d.ts', () => {
   const spec = readSpec()
 
-  it('is typed from a spec holding just the routes the package calls; run pnpm -F @parallelworks/piko sync-api after changing them', () => {
+  it('is typed from a spec holding just the routes the package calls; run pnpm -F @parallelworks/piko sync-api <openapi.json> after changing them', () => {
     expect(prune(spec)).toEqual(spec)
   })
 

@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"bufio"
@@ -24,16 +24,16 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/gorilla/websocket"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/inference"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/mcp"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/inference"
+	"github.com/parallelworks/piko/mcp"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/problems"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
+	"github.com/parallelworks/piko/templates"
+	"github.com/parallelworks/piko/textutil"
+	"github.com/parallelworks/piko/tui"
 	parallelworks "github.com/parallelworks/sdk/go/v8" //nolint:revive // needed for ChatMessage type
 	"github.com/spf13/cobra"
 	"golang.org/x/term"

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/sleep"
+	"github.com/parallelworks/piko/internal/sleep"
 	"github.com/stretchr/testify/require"
 )
 

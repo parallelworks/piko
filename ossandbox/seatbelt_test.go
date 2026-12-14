@@ -164,7 +164,9 @@ func TestSeatbeltNetwork(t *testing.T) {
 }
 
 func TestSeatbeltStateReadsAndGitNames(t *testing.T) {
-	profile, params := profileOf(t, seatbeltArgs(testPolicy()))
+	p := testPolicy()
+	p.OtherStateDir = "/other/state"
+	profile, params := profileOf(t, seatbeltArgs(p))
 	lines := strings.Split(profile, "\n")
 	find := func(prefix, path string) int {
 		t.Helper()
@@ -188,6 +190,11 @@ func TestSeatbeltStateReadsAndGitNames(t *testing.T) {
 	if find("(allow file-read-data", "/state/code-worktrees/a/repo") < hide {
 		t.Error("a workspace in pw's state isn't readable")
 	}
+	if find("(deny file-read-data file-write*", p.OtherStateDir) < show ||
+		find("(deny network-outbound (remote unix-socket", p.OtherStateDir) < find("(allow network-outbound", p.Sockets[0]) {
+		t.Error("an exception reopens the other daemon's state or socket")
+	}
+	find("(deny file-write-unlink", "/other")
 	gitNames := find("(deny file-write* (require-all (subpath", "/ws")
 	if !strings.Contains(lines[gitNames], `(regex #"/\.[gG][iI][tT](/|$)")`) {
 		t.Errorf("the .git name rule is %q", lines[gitNames])

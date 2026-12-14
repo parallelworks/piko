@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -10,9 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
+	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/textutil"
 )
 
 // loadHookConfig reads, gates, and parses the hook config from all settings

@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -15,9 +15,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
+	"github.com/parallelworks/piko/procgroup"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/textutil"
 	"github.com/rs/zerolog"
 )
 

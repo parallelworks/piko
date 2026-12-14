@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // goalCheckDebounce lets a finished turn settle — its last events, a hook, an

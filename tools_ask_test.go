@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // The window replays a chat pick by the result's opening, so the result must keep it.

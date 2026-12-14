@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
+	"github.com/parallelworks/piko/appdirs"
 	"github.com/stretchr/testify/require"
 	"github.com/zalando/go-keyring"
 )

@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"charm.land/huh/v2"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/settings"
 )
 
 // runAddWizard prompts for every value the flags didn't supply. Pre-filled

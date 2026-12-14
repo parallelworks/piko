@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -8,10 +8,10 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/problems"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // liveOnly resolves a control-surface route's session: these serve the hosted

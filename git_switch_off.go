@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -12,8 +12,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/owngit"
 	"github.com/rs/zerolog"
 )
 

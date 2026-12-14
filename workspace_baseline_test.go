@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // baselineWorkspace is a repository with the user's own setup: an fsmonitor, a pre-commit hook in .git/hooks, and husky's hooks in the working tree.

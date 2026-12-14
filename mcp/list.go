@@ -8,10 +8,10 @@ import (
 	"slices"
 	"text/tabwriter"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
+	"github.com/parallelworks/piko/templates"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/settings"
 	"github.com/spf13/cobra"
 )
 

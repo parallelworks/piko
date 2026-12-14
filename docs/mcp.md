@@ -282,8 +282,7 @@ func main() {
 ```
 
 In piko the prompt appears as `/mcp__example__pr_review <pr> [focus]`. A handler can also do
-real work before rendering — see `cmd/dev/mcp/server.go`, where `diagnose_service` embeds a
-service's recent logs into the returned prompt.
+work before rendering, such as reading a service's recent logs and including them in the prompt.
 
 Build a binary, then point `command` at it (a stdio server should be a built binary, not `go run`,
 so build logs never leak into the protocol stream):

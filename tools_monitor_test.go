@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -11,9 +11,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/internal/testwait"
+	"github.com/parallelworks/piko/permissions"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

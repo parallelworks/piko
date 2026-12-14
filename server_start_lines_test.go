@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"os"
@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"
 )
 

@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/textutil"
 )
 
 const (

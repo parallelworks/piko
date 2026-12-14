@@ -47,7 +47,15 @@ func Path() string { return os.Getenv("PATH") }
 // GitConfigCount is how many GIT_CONFIG_KEY_n entries the environment hands git.
 func GitConfigCount() string { return os.Getenv("GIT_CONFIG_COUNT") }
 
-func WaylandDisplay() string { return os.Getenv("WAYLAND_DISPLAY") }
+func WaylandDisplay() string     { return os.Getenv("WAYLAND_DISPLAY") }
+func Display() string            { return os.Getenv("DISPLAY") }
+func DBusSessionAddress() string { return os.Getenv("DBUS_SESSION_BUS_ADDRESS") }
+func RuntimeDir() string         { return os.Getenv("XDG_RUNTIME_DIR") }
+
+func PlatformContext() string { return os.Getenv("PW_CONTEXT") }
+func PlatformHost() string    { return os.Getenv("PW_PLATFORM_HOST") }
+func HasAPIKey() bool         { return os.Getenv("PW_API_KEY") != "" }
+func InsecureTLS() bool       { return os.Getenv("PW_INSECURE_TLS") == "1" }
 
 func CredentialsDir() string    { return os.Getenv("PW_CREDENTIALS_DIR") }
 func TunnelQUIC() string        { return os.Getenv("PW_TUNNEL_QUIC") }

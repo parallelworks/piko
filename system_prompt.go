@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/osinfo"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/piko/internal/osinfo"
+	"github.com/parallelworks/piko/owngit"
+	"github.com/parallelworks/piko/permissions"
 )
 
 // buildSystemPrompt advertises no tools when chatOnly, as a model told of tools it cannot call writes the call as text.

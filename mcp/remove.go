@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
+	"github.com/parallelworks/piko/templates"
 
 	"charm.land/huh/v2"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/settings"
 	"github.com/spf13/cobra"
 )
 

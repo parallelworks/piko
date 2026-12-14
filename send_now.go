@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // errSentNow is why a reply was cut: the user sent a message past it.

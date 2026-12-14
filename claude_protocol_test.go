@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"bytes"
@@ -19,13 +19,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host/hosttest"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testrace"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/host/hosttest"
+	"github.com/parallelworks/piko/internal/testrace"
+	"github.com/parallelworks/piko/ossandbox"
+	"github.com/parallelworks/piko/permissions"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

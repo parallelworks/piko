@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // lookupPullRequestState reads a pull request's state; tests swap it so listing a session never runs gh or glab.

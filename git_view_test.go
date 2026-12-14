@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"bytes"
@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
+	"github.com/parallelworks/piko/appdirs"
 )
 
 func openGitView(t *testing.T, dir string) *gitView {

@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
+	"github.com/parallelworks/piko/owngit"
 )
 
 // branchPattern keeps a branch name an argument git can't take for an option.

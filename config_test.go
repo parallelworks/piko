@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"bytes"
@@ -14,9 +14,9 @@ import (
 	"testing"
 
 	"github.com/gofrs/flock"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/settings"
+	"github.com/parallelworks/piko/tui"
 	"github.com/rs/zerolog"
 )
 

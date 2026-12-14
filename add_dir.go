@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -12,10 +12,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/problems"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
 )
 
 const (

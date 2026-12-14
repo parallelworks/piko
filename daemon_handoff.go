@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"bytes"
@@ -24,11 +24,11 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/problems"
+	"github.com/parallelworks/piko/serverapi"
 	"github.com/rs/zerolog"
 )
 

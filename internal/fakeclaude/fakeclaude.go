@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/piko/claudecode"
 )
 
 // LimitSummaryEnv carries the instruction piko adds to a turn that hit its limit, which marks the finalizing request.

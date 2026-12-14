@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.test
+*.out
+/coverage.*
+/piko
+/piko.exe
+.DS_Store

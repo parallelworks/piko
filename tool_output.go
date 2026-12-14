@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"fmt"
@@ -8,8 +8,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/textutil"
 )
 
 const (

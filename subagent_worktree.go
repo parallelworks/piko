@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"bytes"
@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/owngit"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/owngit"
 )
 
 // subagentWorktree is a temporary git worktree an isolated child runs in.

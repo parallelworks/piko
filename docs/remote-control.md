@@ -4,8 +4,8 @@ Remote control lets the owner continue the same session running on the host from
 The daemon keeps the conversation, tools, files, credentials, and running work on the host;
 attached clients send instructions, answer approvals, and watch the same session.
 
-This document defines the daemon's remote-control contract. The platform's authenticated
-tunnel and web interface are separate integration work in the [Agents Web UI epic](agents-web-ui-epic.md).
+This document defines the daemon's remote-control contract. The platform provides
+the authenticated tunnel and web interface.
 
 ## Owner authority and approvals
 

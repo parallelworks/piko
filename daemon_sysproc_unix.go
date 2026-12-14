@@ -1,6 +1,6 @@
 //go:build !windows
 
-package code
+package piko
 
 import (
 	"context"
@@ -10,8 +10,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/loginpath"
+	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/internal/loginpath"
 	"github.com/rs/zerolog"
 )
 

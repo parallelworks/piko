@@ -1,12 +1,12 @@
 //go:build !darwin
 
-package code
+package piko
 
 import (
 	"context"
 	"errors"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
+	"github.com/parallelworks/piko/ossandbox"
 )
 
 func makeBrokerDir(context.Context, *ossandbox.Policy) (string, error) {

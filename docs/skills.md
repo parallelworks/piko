@@ -504,11 +504,11 @@ it to chase down a flaky test — no slash command needed.
 
 ## Testing your skills
 
-Fast local smoke test against a scratch workspace (no real config touched):
+From the repository root, build piko and test a skill in a scratch workspace:
 
 ```bash
-go build -o /tmp/pw ./cmd/cli
 WS=$(mktemp -d)
+go build -o "$WS/piko" ./cmd/piko
 mkdir -p "$WS/.agents/skills/hello"
 cat > "$WS/.agents/skills/hello/SKILL.md" <<'EOF'
 ---
@@ -519,7 +519,7 @@ allowed-tools: Bash(git status *)
 ---
 Say hello to $ARGUMENTS, then run git status.
 EOF
-/tmp/pw piko --workspace "$WS"
+"$WS/piko" --workspace "$WS"
 ```
 
 In the TUI: type `/` and confirm `hello` appears; run `/hello world` and confirm the body
@@ -530,7 +530,7 @@ The skill machinery is covered by unit tests in this package (`skills_test.go`,
 `tools_skill_test.go`, `system_prompt_test.go`, and the parity tests). Run them with:
 
 ```bash
-go test ./cmd/cli/cmd/code/ -run 'Skill|LoadSkills|ParseSkill' -v
+go test . -run 'Skill|LoadSkills|ParseSkill' -v
 ```
 
 ## Troubleshooting

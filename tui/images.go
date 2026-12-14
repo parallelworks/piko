@@ -13,8 +13,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/clipimage"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/internal/clipimage"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 var nextImageID atomic.Uint32

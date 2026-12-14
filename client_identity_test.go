@@ -1,9 +1,9 @@
-package code
+package piko
 
 import (
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
+	"github.com/parallelworks/piko/host"
 	"github.com/stretchr/testify/assert"
 )
 

@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"encoding/base64"
@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/clipimage"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/clipimage"
+	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

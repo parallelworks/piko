@@ -3,7 +3,7 @@ package permissions
 import (
 	"fmt"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // RemoteControlStatus is what /rc reports and /settings toggles.

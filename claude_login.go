@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -6,10 +6,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/problems"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 const claudeLoginLifetime = 10 * time.Minute

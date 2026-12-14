@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
+	"github.com/parallelworks/piko/textutil"
 )
 
 // Layer is one settings source's raw hooks config, low-to-high precedence.

@@ -34,6 +34,11 @@ type Platform interface {
 	PlatformDialer() (dial func(ctx context.Context, network, addr string) (net.Conn, error), insecureTLS bool)
 }
 
+// TunnelCredentialSource optionally binds a tunnel's destination and redial token to one login. Errors forbid fallback.
+type TunnelCredentialSource interface {
+	TunnelCredential() (server, key string, token func(context.Context) (string, error), err error)
+}
+
 // Selection is the credential and platform this process was told to use.
 type Selection interface {
 	// Selected is the context and platform host this process was told to use, by flag or environment, "" for each it

@@ -11,14 +11,19 @@ platform's address and signs each request, and a way to open its sockets; it
 renders the messages this package turns the session into, worded in the
 reader's language, with its own components.
 
-It isn't on npm under this name yet; releases up to 0.8.0 are
-`@parallelworks/code`.
+## Install
 
 ```bash
-pnpm add @parallelworks/piko @parallelworks/ui @parallelworks/problem react openapi-fetch swr use-intl
+pnpm add @parallelworks/piko@0.9.0-rc.0 @parallelworks/ui @parallelworks/problem react openapi-fetch swr use-intl
 ```
 
-`@parallelworks/ui` (0.152.0 or newer), `@parallelworks/problem`, `react`,
+If you're migrating from `@parallelworks/code` (through 0.8.0), change your
+imports, including locale paths, to `@parallelworks/piko`. Upgrade
+`@parallelworks/ui` to at least 0.160.0 and regenerate your host's API types
+for the new session routes. Use `usePanelHost` and `PwCodePanel` in place of
+`useSessionPicker`, `pickerCommand` and `PwCodePicker`.
+
+`@parallelworks/ui` (`>=0.160.0 <1`), `@parallelworks/problem`, `react`,
 `openapi-fetch`, `swr` and `use-intl` are peer dependencies. Only the ui
 package's two entries without a DOM are imported:
 `@parallelworks/ui/ai/headless`, for the message and part types, the reducers
@@ -122,8 +127,9 @@ showing a toast, wording an error. Types are exported beside each.
 - `usePwCodeComposer`, what the composer can do and how the session stands
   for it: typed text goes out as a message, a direction to the running turn,
   a command or a `!` shell run, and the composer locks while the machine is
-  unreachable, the session is archived or live elsewhere, or it waits on an
-  approval. Its `recall` takes back what waits into the composer, as ↑ or
+  unreachable, the session is live elsewhere, or it waits on an approval.
+  Sending a message restores an archived session. Its `recall` takes back
+  what waits into the composer, as ↑ or
   Edit under the queue does on the web: `available` says whether anything
   can come back, and `take` resolves to each message's text and pastes, in
   the order they would have reached the model (to none while another `take`
@@ -795,9 +801,8 @@ test. Nor does it use what Hermes lacks, such as `URL.canParse`,
 `structuredClone` or `Intl.Segmenter`. It opens sockets only through the
 host's `openSocket`. The reducers need no React at all.
 
-The emoji shortcodes in a session's name are piko's own table, which
-`go generate` in `cmd/cli/cmd/code/tui` writes for the terminal and for this
-package alike.
+The terminal and this package use the same emoji shortcodes in session names.
+Run `go generate ./tui` from the repository root to regenerate both tables.
 
 ## Versions
 
@@ -835,8 +840,9 @@ change them.
   `@parallelworks/ui` needs 0.148.0 or newer, up from 0.132.0, so its
   composer calls `recall.placed`. A host drawing its own composer calls
   `placed` too, or a failed message it takes back comes without its images.
-- `@parallelworks/ui` needs 0.152.0 or newer, up from 0.148.0, for the
-  `createTakeBack` that `usePwCodeTakeBack` returns.
+- `@parallelworks/ui` 0.152.0 added the `createTakeBack` that
+  `usePwCodeTakeBack` returns. The minimum is now 0.160.0 for
+  `SessionView`'s `streamingStore`.
 - The host's API types must include eight more routes, which
   `createPwCodeApi` now calls: `/api/allocations`, `/api/openai/v1/models`,
   `/api/previews`, `/api/user/preferences`,

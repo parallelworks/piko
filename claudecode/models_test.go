@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/testwait"
+	"github.com/parallelworks/piko/internal/testwait"
 )
 
 func runModelDiscoverySubprocess(t *testing.T, scenario string, flag func(string) string) {

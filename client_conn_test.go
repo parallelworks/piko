@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -11,8 +11,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/humatest"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/foundation/problem/humaproblem"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 func TestDecodeDaemonError(t *testing.T) {

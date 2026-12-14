@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"bytes"
@@ -20,12 +20,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/sleep"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/internal/sleep"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
+	"github.com/parallelworks/piko/textutil"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

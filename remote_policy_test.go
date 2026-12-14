@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"net/http"
@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
 )
 
 // useSystemCode writes body as the machine-wide settings file, where setTestHome pointed it, owned by the user the

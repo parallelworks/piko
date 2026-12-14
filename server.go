@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"cmp"
@@ -18,15 +18,15 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/problems"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/rs/zerolog"
 )

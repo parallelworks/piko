@@ -1,11 +1,11 @@
-package code
+package piko
 
 import (
 	"encoding/json"
 	"net/http"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/piko/claudecode"
 	"github.com/stretchr/testify/require"
 )
 

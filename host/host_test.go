@@ -3,8 +3,8 @@ package host_test
 import (
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host/hosttest"
+	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/host/hosttest"
 	"github.com/stretchr/testify/require"
 )
 

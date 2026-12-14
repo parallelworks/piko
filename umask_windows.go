@@ -1,6 +1,6 @@
 //go:build windows
 
-package code
+package piko
 
 func restrictiveUmask() (restore func()) {
 	return func() {}

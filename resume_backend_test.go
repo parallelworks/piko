@@ -1,11 +1,11 @@
-package code
+package piko
 
 import (
 	"fmt"
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 func TestResumeSessionBackendFlag(t *testing.T) {

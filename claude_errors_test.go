@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"errors"
@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/backend"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/backend"
+	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/problems"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

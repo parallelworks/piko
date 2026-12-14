@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"errors"
@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/problems"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // listDirectories lists the folders in path, which is absolute or starts at ~; an empty path is the home directory. filter keeps the names that hold it, in any case, those starting with it first.

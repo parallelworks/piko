@@ -1,11 +1,7 @@
 // Rewrites openapi/piko.json from the platform's OpenAPI spec, pruned to the
 // routes in scripts/generate-api.ts, and src/api.d.ts from it:
 //
-//   node scripts/sync-api.ts [--check] [--ref <ref> | <openapi.json>]
-//
-// The spec is the file given, by default the monorepo's sdk/openapi.json, or
-// with --ref the one github.com/parallelworks/sdk publishes at that branch,
-// tag or commit. --check writes nothing, and fails if either file differs.
+//   node scripts/sync-api.ts [--check] (--ref <ref> | <openapi.json>)
 /// <reference types="node" />
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
@@ -20,9 +16,8 @@ import {
 } from './generate-api.ts'
 
 const root = join(import.meta.dirname, '..')
-const MONOREPO_SPEC = join(root, '../../sdk/openapi.json')
 const usage =
-  'usage: node scripts/sync-api.ts [--check] [--ref <ref> | <openapi.json>]'
+  'usage: node scripts/sync-api.ts [--check] (--ref <ref> | <openapi.json>)'
 
 function args() {
   try {
@@ -39,10 +34,7 @@ function args() {
   }
 }
 const { values, positionals } = args()
-if (
-  positionals.length > 1 ||
-  (values.ref !== undefined && positionals.length > 0)
-) {
+if (positionals.length !== (values.ref === undefined ? 1 : 0)) {
   console.error(usage)
   process.exit(2)
 }
@@ -61,10 +53,7 @@ async function platformSpec(): Promise<{ from: string; spec: Spec }> {
     return { from: url, spec: (await response.json()) as Spec }
   }
   // pnpm runs the script in the package; a path is the caller's.
-  const file = resolve(
-    process.env.INIT_CWD ?? process.cwd(),
-    positionals[0] ?? MONOREPO_SPEC
-  )
+  const file = resolve(process.env.INIT_CWD ?? process.cwd(), positionals[0])
   return { from: file, spec: JSON.parse(readFileSync(file, 'utf8')) as Spec }
 }
 

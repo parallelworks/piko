@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -6,7 +6,7 @@ import (
 	"os"
 	"os/exec"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/exitstatus"
+	"github.com/parallelworks/piko/exitstatus"
 )
 
 // reopenProcess runs exe in this console until it exits, as Windows can't replace a running process, and exits as it did.

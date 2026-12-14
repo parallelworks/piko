@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host/hosttest"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/piko/host/hosttest"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/tui"
 	"github.com/stretchr/testify/require"
 )
 

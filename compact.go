@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
+	"github.com/parallelworks/piko/textutil"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

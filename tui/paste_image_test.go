@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/clipimage"
+	"github.com/parallelworks/piko/internal/clipimage"
 
 	tea "charm.land/bubbletea/v2"
 )

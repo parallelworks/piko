@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
+	"github.com/parallelworks/piko/appdirs"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

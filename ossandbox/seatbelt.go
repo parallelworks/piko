@@ -81,6 +81,10 @@ func seatbeltArgs(p Policy) []string {
 	rule("deny", "file-write*", p.Protected)
 	rule("allow", "file-write*", p.Unprotected)
 	// Past every allowance, a carve-out such as .agents/worktrees included.
+	if p.OtherStateDir != "" {
+		rule("deny", "file-read-data file-write*", []string{p.OtherStateDir})
+		locked = append([]string{p.OtherStateDir}, locked...)
+	}
 	rule("deny", "file-write*", p.Git)
 	rule("deny", "file-write*", p.Programs)
 	for _, dir := range p.NoGit {
@@ -100,9 +104,11 @@ func seatbeltArgs(p Policy) []string {
 	for _, socket := range p.Sockets {
 		fmt.Fprintf(&b, "(allow network-outbound (remote unix-socket (literal (param %q))))\n", param(socket))
 	}
-	if p.StateDir != "" {
-		// After every allowance: no grant reopens the daemon, whose API changes the user's settings.
-		fmt.Fprintf(&b, "(deny network-outbound (remote unix-socket (subpath (param %q))))\n", param(p.StateDir))
+	// After every allowance: no grant reopens either daemon.
+	for _, state := range []string{p.StateDir, p.OtherStateDir} {
+		if state != "" {
+			fmt.Fprintf(&b, "(deny network-outbound (remote unix-socket (subpath (param %q))))\n", param(state))
+		}
 	}
 	// After every allowance: an XPC service runs outside its caller's sandbox.
 	b.WriteString("(deny mach-lookup (xpc-service-name-regex #\"\"))\n")

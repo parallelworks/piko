@@ -6,12 +6,12 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/format"
+	"github.com/parallelworks/piko/format"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
+	"github.com/parallelworks/piko"
+	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/templates"
 	"github.com/spf13/cobra"
 )
 
@@ -75,12 +75,12 @@ func run(cmd *cobra.Command, _ []string) error {
 	outputFormat = format.ResolveOutputFormat(cmd, outputFormat)
 	switch outputFormat {
 	case "interactive":
-		return code.RunAgentsInteractive(cmd.Context())
+		return piko.RunAgentsInteractive(cmd.Context())
 	case "text", "json":
 	default:
 		return fmt.Errorf("invalid output format %q. Must be: interactive, text, json", outputFormat)
 	}
-	sessions, err := code.ListAgentSessions(cmd.Context())
+	sessions, err := piko.ListAgentSessions(cmd.Context())
 	if err != nil {
 		return err
 	}

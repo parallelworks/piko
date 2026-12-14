@@ -1,10 +1,10 @@
-package code
+package piko
 
 import (
 	"path/filepath"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/piko/permissions"
 	"github.com/stretchr/testify/require"
 )
 

@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/ossandbox"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/registrybroker/npmci"
+	"github.com/parallelworks/piko/ossandbox"
+	"github.com/parallelworks/piko/registrybroker/npmci"
 )
 
 const (

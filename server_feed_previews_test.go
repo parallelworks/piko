@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"io"
@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 	"github.com/stretchr/testify/require"
 )
 

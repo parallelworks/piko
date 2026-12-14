@@ -1,12 +1,12 @@
-package code
+package piko
 
 import (
 	"context"
 	"strings"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 const claudeContextLookupTimeout = 10 * time.Second

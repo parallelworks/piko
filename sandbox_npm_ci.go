@@ -1,10 +1,10 @@
-package code
+package piko
 
 import (
 	"errors"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/registrybroker/npmci"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/templates"
+	"github.com/parallelworks/piko/registrybroker/npmci"
+	"github.com/parallelworks/piko/templates"
 	"github.com/spf13/cobra"
 )
 

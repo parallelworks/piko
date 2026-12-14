@@ -1,6 +1,6 @@
-package code
+package piko
 
-import "github.com/parallelworks/core/cmd/cli/cmd/code/backend"
+import "github.com/parallelworks/piko/backend"
 
 const backendNative = "native"
 

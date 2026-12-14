@@ -1,0 +1,235 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.4/schema.json",
+  "vcs": {
+    "enabled": true,
+    "clientKind": "git",
+    "useIgnoreFile": true
+  },
+  "files": {
+    "ignoreUnknown": true,
+    "maxSize": 10485760,
+    "includes": [
+      "**/*.ts",
+      "**/*.tsx",
+      "**/*.js",
+      "**/*.jsx",
+      "**/*.json",
+      "**/*.jsonc",
+      "**/*.mjs",
+      "**/*.cjs",
+      "!**/*.d.ts",
+      "!**/testdata",
+      "!.agents",
+      "!packages/piko/openapi/piko.json"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "formatWithErrors": false,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 80,
+    "lineEnding": "lf",
+    "includes": ["**"]
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "a11y": {
+        "noSvgWithoutTitle": "error",
+        "noStaticElementInteractions": "error",
+        "noAriaHiddenOnFocusable": "error",
+        "useKeyWithClickEvents": "error",
+        "useSemanticElements": "error",
+        "noRedundantRoles": "error",
+        "useValidAnchor": "error",
+        "useButtonType": "error",
+        "noAutofocus": "off",
+        "useAltText": "error",
+        "noNoninteractiveTabindex": "error",
+        "noLabelWithoutControl": {
+          "level": "error",
+          "options": {
+            "inputComponents": ["Switch", "Radio", "Checkbox"]
+          }
+        },
+        "useAnchorContent": "error",
+        "noRedundantAlt": "error",
+        "useHtmlLang": "error",
+        "useValidAriaRole": "error",
+        "useIframeTitle": "error"
+      },
+      "complexity": {
+        "noExcessiveCognitiveComplexity": "warn",
+        "noForEach": "warn",
+        "noUselessUndefinedInitialization": "error",
+        "useLiteralKeys": "warn"
+      },
+      "correctness": {
+        "noUnusedVariables": "error",
+        "noUnusedImports": "error",
+        "noUnusedFunctionParameters": "warn",
+        "useExhaustiveDependencies": "off",
+        "useHookAtTopLevel": "off",
+        "noConstructorReturn": "off",
+        "noUnreachableSuper": "off",
+        "noSwitchDeclarations": "off",
+        "noUnreachable": "warn",
+        "noSelfAssign": "warn"
+      },
+      "performance": {
+        "noImgElement": "off"
+      },
+      "style": {
+        "noNonNullAssertion": "off",
+        "useConst": "off",
+        "useTemplate": "off",
+        "useBlockStatements": "error",
+        "useConsistentCurlyBraces": "error",
+        "noRestrictedImports": {
+          "level": "error",
+          "options": {
+            "patterns": [
+              {
+                "group": [
+                  "@parallelworks/*/build",
+                  "@parallelworks/*/build/**"
+                ],
+                "message": "Import from the package's public exports, not its build/ folder."
+              }
+            ]
+          }
+        }
+      },
+      "suspicious": {
+        "noTemplateCurlyInString": "off",
+        "noExplicitAny": "off",
+        "noArrayIndexKey": "off",
+        "useIterableCallbackReturn": "off",
+        "noShadowRestrictedNames": "off",
+        "noAsyncPromiseExecutor": "off",
+        "noImplicitAnyLet": "off",
+        "noDoubleEquals": "warn",
+        "noAssignInExpressions": "off",
+        "noPrototypeBuiltins": "off",
+        "noThenProperty": "off"
+      },
+      "security": {
+        "noBlankTarget": "off",
+        "noDangerouslySetInnerHtml": "off",
+        "noGlobalEval": "off"
+      }
+    }
+  },
+  "javascript": {
+    "jsxRuntime": "transparent",
+    "parser": {
+      "jsxEverywhere": false
+    },
+    "formatter": {
+      "quoteStyle": "single",
+      "jsxQuoteStyle": "single",
+      "semicolons": "asNeeded",
+      "arrowParentheses": "asNeeded",
+      "trailingCommas": "es5"
+    }
+  },
+  "json": {
+    "formatter": {
+      "trailingCommas": "none"
+    }
+  },
+  "assist": {
+    "actions": {
+      "source": {
+        "organizeImports": {
+          "level": "off",
+          "options": {
+            "groups": [
+              {
+                "type": false
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["packages/piko/**/*.ts", "packages/piko/**/*.tsx"],
+      "linter": {
+        "rules": {
+          "correctness": {
+            "useExhaustiveDependencies": "warn",
+            "useHookAtTopLevel": "error"
+          },
+          "suspicious": {
+            "noImplicitAnyLet": "error",
+            "noDoubleEquals": {
+              "level": "error",
+              "options": {
+                "ignoreNull": false
+              }
+            }
+          },
+          "style": {
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "fetch": "Use the typed OpenAPI client for product API calls. Add a targeted suppression for external resources, static assets, and raw streaming or proxy requests."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/piko/**/*.ts", "packages/piko/**/*.tsx"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@parallelworks/ui": "This package also loads in apps with no DOM, and this entry reaches React components. Take formatters, strings and the clock from @parallelworks/ui/headless, and chat types and logic from @parallelworks/ui/ai/headless."
+                },
+                "patterns": [
+                  {
+                    "group": [
+                      "@parallelworks/ui/**",
+                      "!@parallelworks/ui/headless",
+                      "!@parallelworks/ui/ai/headless"
+                    ],
+                    "message": "This package also loads in apps with no DOM. Of @parallelworks/ui it takes only @parallelworks/ui/headless and @parallelworks/ui/ai/headless."
+                  },
+                  {
+                    "group": [
+                      "@parallelworks/*/build",
+                      "@parallelworks/*/build/**"
+                    ],
+                    "message": "Import from the package's public exports, not its build/ folder."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/piko/**/*.ts", "packages/piko/**/*.tsx"],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noExplicitAny": "error"
+          }
+        }
+      }
+    }
+  ]
+}

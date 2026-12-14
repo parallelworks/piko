@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"bytes"
@@ -19,10 +19,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/jsonkeep"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/foundation/fsutil"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/jsonkeep"
+	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

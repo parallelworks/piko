@@ -11,7 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
+	"github.com/parallelworks/piko/host"
 )
 
 const testAuthorizeURL = "https://platform.test/api/oidc/authorize?client_id=pw-cli&redirect_uri=http%3A%2F%2F127.0.0.1%3A5000%2Fcallback&response_type=code&state=abcdefghijklmnop&code_challenge=0123456789abcdefghijklmnopqrstuvwxyzABCDEFG"

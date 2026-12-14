@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/configdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/settings"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/configdirs"
+	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/settings"
 )
 
 func TestConfigFileWritesConfirm(t *testing.T) {

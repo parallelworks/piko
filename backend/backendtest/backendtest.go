@@ -3,7 +3,7 @@ package backendtest
 import (
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/backend"
+	"github.com/parallelworks/piko/backend"
 )
 
 type prefixBackend struct{ name, prefix string }

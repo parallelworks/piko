@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"cmp"
@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // claudeUsageFresh spaces out the `claude -p` process a usage read costs per account; limits move over hours, not seconds.

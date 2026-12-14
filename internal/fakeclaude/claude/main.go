@@ -4,7 +4,7 @@ package main
 import (
 	"context"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/fakeclaude"
+	"github.com/parallelworks/piko/internal/fakeclaude"
 )
 
 func main() {

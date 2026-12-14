@@ -1,11 +1,11 @@
-package code
+package piko
 
 import (
 	"os"
 	"strings"
 	"sync"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
+	"github.com/parallelworks/piko/internal/env"
 )
 
 // The state dir can be a cluster home shared across nodes, so the files only

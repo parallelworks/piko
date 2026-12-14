@@ -1,0 +1,19 @@
+minimumReleaseAge: 1440
+# The delay and the trust check guard against a compromised third-party
+# release. First-party packages are published from our own CI with
+# provenance, so they skip both.
+minimumReleaseAgeExclude:
+  - '@parallelworks/*'
+trustPolicyExclude:
+  - '@parallelworks/*'
+blockExoticSubdeps: true
+trustPolicy: no-downgrade
+verifyDepsBeforeRun: warn
+
+allowBuilds:
+  '@parcel/watcher': false
+  esbuild: false
+
+packages:
+  - packages/piko
+  - packages/piko/openapi

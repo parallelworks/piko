@@ -1,12 +1,12 @@
-package code
+package piko
 
 import (
 	"context"
 	"errors"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/tui"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

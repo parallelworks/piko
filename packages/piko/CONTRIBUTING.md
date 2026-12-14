@@ -5,15 +5,14 @@ tarball regardless of the `files` allowlist, so anything written there reaches
 consumers. `verify:pack` fails the build if a file outside the allowlist lands
 in the tarball.
 
-The package is public: releases up to 0.8.0 are on npm as
-`@parallelworks/code`, and it will be published as `@parallelworks/piko` from
-piko's own repository. Its source comments ship in the declarations, so keep
-anything about how the platform is run out of them.
+The public package is `@parallelworks/piko` (formerly `@parallelworks/code`
+through 0.8.0). Its source comments ship in the declarations, so keep anything
+about how the platform is run out of them.
 
 ## What belongs here
 
-The web app's `/code` pages use this package, and it lives outside
-`packages/web` so the mobile app and ACTIVATE Studio take the same code.
+The web app's `/code` pages, the mobile app and ACTIVATE Studio share this
+package. Paths under `packages/web` below refer to ACTIVATE's core repository.
 
 piko's rules start here, not in the web app: what a screen shows and when,
 the words it says, what input it accepts, and state derived from the data,
@@ -63,11 +62,11 @@ Code moves here only when it runs the same in every host:
   here, as `packages/web/routes/_main/_ai/code/-agentsApi.test.ts` does, so a
   change to the daemon's wire fails type-checking in every host.
 
-`cmd/cli/cmd/code` is the spec for the wire and for how a session is drawn, so
-change this package with it. `@parallelworks/ui/ai`'s agent rendering
-(`agent/toolfmt`, `diff`, `transcript`, `classifier` and `ActivityLine`)
-reproduces piko's TUI: `cmd/cli/cmd/code/tui`'s `toolfmt.go`, `diff.go`,
-`fs_app.go` and `shared.go`, and `cmd/cli/cmd/code/compact.go`, are its spec.
+The Go package at the repository root defines the wire protocol. Change this
+package with it. `@parallelworks/ui/ai`'s agent rendering (`agent/toolfmt`,
+`diff`, `transcript`, `classifier` and `ActivityLine`) follows piko's TUI:
+see `toolfmt.go`, `diff.go`, `fs_app.go` and `shared.go` in `tui/`, and
+`compact.go` at the repository root.
 
 ## Messages
 
@@ -76,8 +75,14 @@ in every language the package lists in `pwCodeLocales`. Change a key in every
 language, not just English. A new namespace needs a file in each language and
 a line in each `src/locales/<lang>.ts`; `pnpm locales:index` regenerates
 `locales/en/index.ts`, which `pnpm validate-locales` checks along with the
-keys, ICU syntax and arguments of every language. `pnpm find-dead-locale-keys`
-looks for keys neither this package nor the web app reads.
+keys, ICU syntax and arguments of every language.
+
+Some keys are read only by the web app. To check for unused keys, run this
+from `packages/piko`, passing the path to the web app's source:
+
+```bash
+pnpm exec parallelworks-i18n unused --dir locales --src src --src /path/to/core/packages/web
+```
 
 Keys are type-checked from the English catalogs: take a translator with
 `usePwCodeTranslations`, or type one passed in as `PwCodeTranslator`. The
@@ -85,28 +90,23 @@ package never declares use-intl's `AppConfig`, which belongs to each host.
 
 ## Development
 
-The monorepo consumes the package directly from `src/`.
-
-`src/api.d.ts`, the types of the routes the package calls, is generated from
-`openapi/piko.json`: the platform's OpenAPI spec, pruned to the routes in
-`scripts/generate-api.ts` and the components they reach. A route the package
-starts calling goes in that list first. `pnpm -F @parallelworks/piko sync-api`
-rewrites both files from the platform's spec:
+`src/api.d.ts` is generated from `openapi/piko.json`, the platform's OpenAPI
+spec pruned to the routes in `scripts/generate-api.ts` and the components they
+reach. Add new routes to that list first. To update both files, pass the full
+spec or a branch, tag or commit of `parallelworks/sdk` to `sync-api`:
 
 ```bash
-pnpm -F @parallelworks/piko sync-api                 # the monorepo's sdk/openapi.json
 pnpm -F @parallelworks/piko sync-api path/to/openapi.json
-pnpm -F @parallelworks/piko sync-api --ref go/v8.2.0 # parallelworks/sdk at a branch, tag or commit
-pnpm -F @parallelworks/piko sync-api --check         # writes nothing; fails if either file differs
+pnpm -F @parallelworks/piko sync-api --ref canary
+pnpm -F @parallelworks/piko sync-api --check path/to/openapi.json
 ```
 
-`parallelworks/sdk` takes the spec on each stable release, so it lacks routes
-added since; the sync refuses a spec missing a listed route and names them.
+`--check` compares both files to the supplied spec without writing them.
+`parallelworks/sdk` receives the spec on stable releases, so it may lack new
+routes. The sync lists missing routes and stops if any are absent.
 
-While the package lives in the monorepo, `./sdk/generate.sh` runs the sync, so
-a pull request that changes the platform's routes updates the package's types
-too, and CI's `--check` fails one that doesn't. `src/api.test.ts` fails until
-`src/api.d.ts` and `openapi/piko.json` agree and hold just the listed routes;
+CI checks the committed spec, not the upstream version. `src/api.test.ts`
+fails until `src/api.d.ts` and `openapi/piko.json` agree and hold just the listed routes;
 `pnpm -F @parallelworks/piko generate-api` rewrites `src/api.d.ts` alone.
 `openapi/` is a private workspace package too: it installs `openapi-typescript`
 on the TypeScript 6 API it needs, apart from the TypeScript 7 this package
@@ -145,9 +145,9 @@ longer shows, fails it and is listed under it.
 
 ## Releasing
 
-The package will be released from
-[`parallelworks/piko`](https://github.com/parallelworks/piko) once piko moves
-there. Until then this repository doesn't release it: release-please opens no
-version bumps for it, and no workflow here publishes it to npm. The README
-ships in the tarball, so the first release drops its note that the package
-isn't on npm under this name yet.
+No workflow in this repository publishes to npm. Before a release, update
+`packages/piko/package.json` and the README's install command. Run
+`pnpm verify:pack` and `pnpm lint:package` from `packages/piko`. Inspect the
+output of `pnpm pack`, including the README and the `dist` exports. Don't
+pack the source directory with npm: only pnpm applies the `publishConfig`
+exports. Use the `next` tag for prereleases.

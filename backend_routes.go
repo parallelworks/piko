@@ -1,9 +1,9 @@
-package code
+package piko
 
 import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // routeBackend serves its own routes from the daemon and says in /v1/status what it offers.

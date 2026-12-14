@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/procgroup"
 )
 
 var (

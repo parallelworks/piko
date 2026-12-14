@@ -16,6 +16,6 @@ Limits: a 2 MiB lockfile, 256 distinct tarballs (the broker's per-command reques
 
 ## Tests
 
-`node --test cmd/cli/cmd/code/registrybroker/npmci/npmCi.test.ts` checks how the lock maps to tarballs. On macOS, `go test ./cmd/cli/cmd/code/registrybroker -run TestSeatbeltOfflineNpmCi` runs the adapter, stock npm and the broker's real handler under Seatbelt against a mock upstream, and `go test ./cmd/cli/cmd/code -run TestSandboxNpmCi` runs the `pw piko sandbox-npm-ci` command end to end. Each installs `is-number@7.0.0` and checks the installed `index.js` hash, an unchanged lockfile and that a root lifecycle script didn't run, then checks that a mismatched tarball fails before anything is installed. Neither reaches a public registry.
+From the repository root, `node --test registrybroker/npmci/npmCi.test.ts` checks how the lock maps to tarballs. On macOS, `go test ./registrybroker -run TestSeatbeltOfflineNpmCi` runs the adapter, stock npm and the broker's real handler under Seatbelt against a mock upstream, and `go test . -run TestSandboxNpmCi` runs the `pw piko sandbox-npm-ci` command end to end. Each installs `is-number@7.0.0` and checks the installed `index.js` hash, an unchanged lockfile and that a root lifecycle script didn't run, then checks that a mismatched tarball fails before anything is installed. Neither reaches a public registry.
 
-`testdata/is-number-7.0.0.tgz` is the published MIT-licensed package archive (Jon Schlinkert; its license is inside the archive). It matches the SHA-512 for `is-number@7.0.0` in this repository's `pnpm-lock.yaml`.
+`testdata/is-number-7.0.0.tgz` is the published MIT-licensed package archive (Jon Schlinkert; its license is inside the archive). Its SHA-512 matches the integrity value in both Go tests' lockfiles.

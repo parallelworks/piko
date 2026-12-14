@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/piko/serverapi"
 )
 
 // agentSession is the root agent or a subagent, the sole owner of its transcript and turn state.

@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"context"
@@ -10,9 +10,9 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/host"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/inference"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
+	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/inference"
+	"github.com/parallelworks/piko/problems"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 

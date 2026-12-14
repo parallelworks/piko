@@ -15,10 +15,10 @@ import (
 
 	"github.com/gofrs/flock"
 	"github.com/google/uuid"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/credentialstore"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/internal/env"
 	"github.com/parallelworks/foundation/fsutil"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/credentialstore"
+	"github.com/parallelworks/piko/internal/env"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/zalando/go-keyring"
 )

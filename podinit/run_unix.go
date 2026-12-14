@@ -5,9 +5,17 @@ package podinit
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"syscall"
 )
+
+func (o Options) stdout() *os.File {
+	if o.Stdout != nil {
+		return o.Stdout
+	}
+	return os.Stdout
+}
 
 // Run starts argv as the container's daemon and stands in for init: it passes the daemon the signals it receives,
 // reaps every process orphaned to it so none is left a zombie, and returns the daemon's exit code once it exits.

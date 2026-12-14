@@ -1,4 +1,4 @@
-package code
+package piko
 
 import (
 	"crypto/sha256"
@@ -7,9 +7,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/appdirs"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/tui"
 )
 
 // maxInputHistory caps prompts kept in memory and on load.
