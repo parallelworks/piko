@@ -379,6 +379,10 @@ describe('pathSections', () => {
     ])
   })
 
+  it('restores the initial sections when the field is cleared', () => {
+    expect(outline('')).toEqual(outline('', { untouched: true }))
+  })
+
   it('heads the folders as the home directory below recent directories found by name', () => {
     const home = { ...dev, path: '/home/carol', entries: [{ name: 'apps' }] }
     expect(outline('app', { listing: home })).toEqual([
@@ -581,6 +585,36 @@ describe('usePathCompletion', () => {
     )
     return { ...fake, ...hook }
   }
+
+  it('filters recent directories by name alongside folders in the workspace', async () => {
+    const { result, calls } = renderCompletion(
+      'APP',
+      () => ({ body: { path: '/work', entries: [{ name: 'apps' }] } }),
+      { id: 'm1', directories: true, remoteStart: true },
+      '/work'
+    )
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(calls[0]?.query).toEqual({ path: '/work' })
+    expect(result.current.rows.map(row => [row.kind, row.path])).toEqual([
+      ['recent', '/srv/app'],
+      ['folder', '/work/apps'],
+    ])
+  })
+
+  it('brings recent directories back when the additional path is cleared', () => {
+    const { result, rerender } = renderCompletion(
+      'missing',
+      undefined,
+      { id: 'm1' },
+      '/work'
+    )
+    expect(result.current.rows.map(row => row.path)).toEqual(['/work/missing'])
+    rerender({ typed: '' })
+    expect(result.current.rows.map(row => row.path)).toEqual([
+      '/home/carol/dev/core',
+      '/srv/app',
+    ])
+  })
 
   it('completes an additional relative path from the workspace rather than home', async () => {
     const { result, calls, rerender } = renderCompletion(

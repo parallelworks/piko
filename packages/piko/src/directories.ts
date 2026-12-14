@@ -204,15 +204,17 @@ export const isPathText = (typed: string): boolean => /^\s*[/~]/.test(typed)
 
 /** The rows under a path field, and whether they leave folders out, which
  *  typing a name reaches. `listing` is the listing of the directory `typed`
- *  points at, once loaded; `untouched` holds until the text is edited, which
- *  is when the recent directories lead. */
+ *  points at, once loaded. `recentQuery` is the text before resolving a
+ *  relative path against the workspace. */
 export function pathCompletions({
   typed,
+  recentQuery = typed,
   untouched,
   listing,
   recents,
 }: {
   typed: string
+  recentQuery?: string
   untouched: boolean
   listing: PwCodeDirectories | undefined
   recents: readonly RecentDirectory[]
@@ -226,17 +228,18 @@ export function pathCompletions({
     rows.push({ kind: 'use', path: unlisted, listed: false })
   }
   const offered = rows[0]?.path
-  if (untouched) {
+  const wanted = recentQuery.trim().toLowerCase()
+  if (untouched || !wanted) {
     rows.push(
       ...recents
         .filter(recent => recent.path !== offered)
         .slice(0, RECENT_LIMIT)
         .map(recent => ({ kind: 'recent' as const, ...named(recent) }))
     )
-  } else if (!isPathText(typed) && typed.trim()) {
-    const wanted = typed.trim().toLowerCase()
-    const found = recents.filter(recent =>
-      recent.path.toLowerCase().includes(wanted)
+  } else if (!isPathText(recentQuery)) {
+    const found = recents.filter(
+      recent =>
+        recent.path !== offered && recent.path.toLowerCase().includes(wanted)
     )
     const byName = (recent: RecentDirectory) =>
       recent.name.toLowerCase().includes(wanted)
@@ -335,7 +338,7 @@ export function pathSections(
       key: 'folders',
       label:
         recent.length > 0
-          ? untouched || isPathText(typed)
+          ? untouched || !typed.trim() || isPathText(typed)
             ? t('start.inThisDirectory')
             : t('start.inHomeDirectory')
           : undefined,
@@ -524,6 +527,7 @@ export function directoriesApi(client: PwCodeClient) {
     const error = whole.error
     const { rows, cut } = pathCompletions({
       typed,
+      recentQuery: input,
       untouched,
       listing,
       recents,
