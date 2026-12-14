@@ -6367,7 +6367,11 @@ func (a *Agent) RewindCheckpoints() []serverapi.RewindCheckpoint {
 	return out
 }
 
-func (a *Agent) Rewind(_ context.Context, checkpointID string, mode serverapi.RewindMode) (serverapi.RewindResponse, error) {
+func (a *Agent) Rewind(ctx context.Context, checkpointID string, mode serverapi.RewindMode) (serverapi.RewindResponse, error) {
+	return a.rewindForOrigin(ctx, checkpointID, mode, false)
+}
+
+func (a *Agent) rewindForOrigin(ctx context.Context, checkpointID string, mode serverapi.RewindMode, remote bool) (serverapi.RewindResponse, error) {
 	a.messagesMu.Lock()
 	a.wakeLocked()
 	messages := slices.Clone(a.messages)
@@ -6375,7 +6379,16 @@ func (a *Agent) Rewind(_ context.Context, checkpointID string, mode serverapi.Re
 
 	retainedOrder := a.checkpoints.retainedOrder(checkpointID)
 	expanded := a.checkpoints.expanded(checkpointID)
-	newMessages, activations, prompt, restored, err := a.checkpoints.rewind(checkpointID, mode, messages)
+	restore := restoreCheckpointFiles
+	if remote && (mode == serverapi.RewindCode || mode == serverapi.RewindCodeAndConversation) {
+		if remoteCantEdit(a.engine.Mode()) {
+			return serverapi.RewindResponse{}, problems.RewindReadOnly.New("this session can't change files remotely")
+		}
+		restore = func(dir string, states map[string]checkpointFile) (int, error) {
+			return a.restoreRemoteCheckpointFiles(ctx, dir, states)
+		}
+	}
+	newMessages, activations, prompt, restored, err := a.checkpoints.rewindWith(checkpointID, mode, messages, restore)
 	if err != nil {
 		return serverapi.RewindResponse{}, err
 	}
@@ -7296,7 +7309,7 @@ func (a *Agent) ResolveSkill(ctx context.Context, name, args string) (string, bo
 	a.notePendingCommand(name, args)
 	s, skillArgs, remember := withCodeReviewDefaults(s, args, a.Effort())
 	if remember != nil {
-		a.persistGlobal(func() error { return settings.SaveCodeReview(remember.applyTo) })
+		a.persistGlobal(func() error { return settings.SaveCodeReview(remember) })
 	}
 	if s.Fork {
 		return a.stageForkedSkill(s, skillArgs, true), true

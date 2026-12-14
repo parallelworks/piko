@@ -6,9 +6,11 @@ const session: readonly PwCodePanel[] = [
   'models',
   'claude',
   'changes',
+  'rewind',
   'permissions',
   'skills',
   'mcp',
+  'addDirectory',
 ]
 const start: readonly PwCodePanel[] = ['models', 'claude']
 
@@ -19,12 +21,16 @@ describe('usePanelHost', () => {
     ['/claude-code', 'claude'],
     ['/claude-code use', 'claude'],
     ['/diff', 'changes'],
+    ['/rewind', 'rewind'],
+    ['/rewind 1', null],
     ['/claude-code login', null],
     ['/diff --stat', null],
     ['/model sonnet', null],
     ['/skills', 'skills'],
     ['/skills reload', null],
     ['/mcp', 'mcp'],
+    [' /add-dir ', 'addDirectory'],
+    ['/add-dir ../docs', null],
     ['/permissions', 'permissions'],
     ['/approve', 'permissions'],
     ['/permissions add Bash(ls *)', null],

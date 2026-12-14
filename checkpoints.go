@@ -7,10 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -461,7 +461,7 @@ func (s *checkpointStore) selected(id string) ([]sessionCheckpoint, int, error) 
 	return nil, 0, errors.New("checkpoint no longer exists")
 }
 
-func restoreCheckpointFiles(dir string, checkpoints []sessionCheckpoint, start int) (int, error) {
+func checkpointStates(checkpoints []sessionCheckpoint, start int) map[string]checkpointFile {
 	states := map[string]checkpointFile{}
 	for i := start; i < len(checkpoints); i++ {
 		for path, state := range checkpoints[i].Files {
@@ -470,13 +470,14 @@ func restoreCheckpointFiles(dir string, checkpoints []sessionCheckpoint, start i
 			}
 		}
 	}
-	paths := make([]string, 0, len(states))
-	for path := range states {
-		paths = append(paths, path)
-	}
-	sort.Strings(paths)
+	return states
+}
+
+type checkpointRestore func(dir string, states map[string]checkpointFile) (int, error)
+
+func restoreCheckpointFiles(dir string, states map[string]checkpointFile) (int, error) {
 	restored := 0
-	for _, path := range paths {
+	for _, path := range slices.Sorted(maps.Keys(states)) {
 		state := states[path]
 		if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
 			continue
@@ -534,6 +535,10 @@ func (s *checkpointStore) expanded(id string) string {
 }
 
 func (s *checkpointStore) rewind(id string, mode serverapi.RewindMode, messages []parallelworks.ChatMessage) ([]parallelworks.ChatMessage, []SessionSkillActivation, string, int, error) {
+	return s.rewindWith(id, mode, messages, restoreCheckpointFiles)
+}
+
+func (s *checkpointStore) rewindWith(id string, mode serverapi.RewindMode, messages []parallelworks.ChatMessage, restore checkpointRestore) ([]parallelworks.ChatMessage, []SessionSkillActivation, string, int, error) {
 	if s == nil {
 		return nil, nil, "", 0, errors.New("this session has no checkpoints")
 	}
@@ -556,7 +561,7 @@ func (s *checkpointStore) rewind(id string, mode serverapi.RewindMode, messages 
 	}
 	restored := 0
 	if mode == serverapi.RewindCode || mode == serverapi.RewindCodeAndConversation {
-		restored, err = restoreCheckpointFiles(dir, checkpoints, idx)
+		restored, err = restore(dir, checkpointStates(checkpoints, idx))
 		if err != nil {
 			return nil, nil, "", restored, err
 		}

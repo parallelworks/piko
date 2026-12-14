@@ -177,7 +177,7 @@ export function usePwCodeSubagent({
     streamingStore,
     sending,
     onEvent,
-    sendMessage: sendToTranscript,
+    deliver,
     resolveApproval,
     canRemoveQueued,
     removeQueued: removeFromTranscript,
@@ -267,15 +267,19 @@ export function usePwCodeSubagent({
         previews,
         settle,
       } = await takeMessageImages(typed, takeImages)
-      const delivery = sendToTranscript(text, {
+      const delivery = deliver(text, {
         pastes: sent,
         images: refs,
         previews,
       })
       delivering.current = delivery
       const refusal = await delivery
+      if (refusal === 'withdrawn') {
+        settle(true)
+        return true
+      }
       settle(!refusal)
-      setNotice(refusal)
+      setNotice(refusal?.text ?? null)
       if (!refusal) {
         onSent()
         if (options?.now && running) {
@@ -284,12 +288,13 @@ export function usePwCodeSubagent({
       }
       return !refusal
     },
-    [loadPalette, onSent, running, sendItNow, sendToTranscript, t, takeImages]
+    [deliver, loadPalette, onSent, running, sendItNow, t, takeImages]
   )
 
   const [stopping, setStopping] = useState(false)
   const stop = useCallback(async () => {
     setStopping(true)
+    await delivering.current
     const refusal = await api.stopSubagent(machine, sessionId, subId)
     setStopping(false)
     setNotice(refusal ? describeError(refusal) : null)
@@ -405,7 +410,7 @@ export function usePwCodeSubagent({
     answerApproval,
     composer: {
       ...composer,
-      disabled: sending || !!images?.taking || composer.locked || !data,
+      disabled: !!images?.taking || composer.locked || !data,
     },
   }
 }

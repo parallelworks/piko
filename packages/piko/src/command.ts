@@ -70,6 +70,24 @@ export function slashAction(
   return { kind: 'message' }
 }
 
+export function folderCommands(
+  options: PwCodePaletteOption[],
+  description: string,
+  available: boolean | undefined
+): PwCodePaletteOption[] {
+  if (available === undefined) {
+    return options
+  }
+  if (!available) {
+    return options.filter(c => c.name !== 'add-dir')
+  }
+  // The daemon's terminal usage offers --remember, which remote clients cannot use.
+  const folder = { name: 'add-dir', description, usage: '/add-dir' }
+  return options.some(c => c.name === folder.name)
+    ? options.map(c => (c.name === folder.name ? folder : c))
+    : [folder, ...options]
+}
+
 export function paletteOptions(
   palette: PwCodePalette | null,
   claudeAccountDescription?: string,

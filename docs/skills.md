@@ -533,6 +533,13 @@ The skill machinery is covered by unit tests in this package (`skills_test.go`,
 go test . -run 'Skill|LoadSkills|ParseSkill' -v
 ```
 
+For `/loop`, test the cron calculations separately from the session scheduler:
+
+```bash
+go test ./internal/cronspec
+go test -run '^Test(Cron|Schedule|SelfPaced|OneShotJitter|Loop)' .
+```
+
 ## Troubleshooting
 
 Skills and custom commands are discovered at startup; after adding, editing, or removing

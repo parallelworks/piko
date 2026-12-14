@@ -144,6 +144,56 @@ describe('useCommandOutputs', () => {
 })
 
 describe('usePwCodeComposer sending what was typed', () => {
+  it('keeps follow-ups editable and sends them in order even if the first message fails', async () => {
+    const host = hostApi()
+    const held = heldAnswers()
+    host.state.routes[`POST ${messages}`] = held.answer
+    host.state.routes[`POST ${direction}`] = {
+      body: { delivered: true, id: 'note' },
+    }
+    const open = await opened(openSession(host))
+    const conversation = () => open.hook.result.current.conversation
+    expect(composer(open).canRewind).toBe(true)
+    let first: Promise<boolean>
+    await act(async () => {
+      first = composer(open).send('one')
+    })
+    expect(composer(open).composer.disabled).toBe(false)
+    expect(composer(open).canRewind).toBe(false)
+    let second: Promise<boolean>
+    let third: Promise<boolean>
+    await act(async () => {
+      second = composer(open).send('two')
+      third = composer(open).send('three')
+    })
+    expect(conversation().queued.map(m => m.content)).toEqual(['two', 'three'])
+    expect(host.posts(direction)).toHaveLength(0)
+    expect(host.posts(messages)).toHaveLength(1)
+
+    await act(async () => {
+      held.release({ status: 502, body: { code: 'agents_unreachable' } })
+      expect(await first).toBe(false)
+    })
+    expect(conversation().notice?.unreachable).toBe(true)
+    expect(conversation().sending).toBe(true)
+    expect(host.posts(messages).map(p => p.body)).toMatchObject([
+      { text: 'one' },
+      { text: 'two' },
+    ])
+    expect(host.posts(direction)).toHaveLength(0)
+    await act(async () => {
+      held.release({ body: { turnId: 't2' } })
+      expect(await second).toBe(true)
+      expect(await third).toBe(true)
+    })
+    expect(host.posts(direction).map(p => p.body)).toMatchObject([
+      { text: 'three' },
+    ])
+    expect(conversation().sending).toBe(false)
+    expect(conversation().notice).toBeNull()
+    expect(conversation().all.map(m => m.content)).toEqual(['two', 'three'])
+  })
+
   it('sends a message with the images waiting to go with it', async () => {
     const host = hostApi()
     host.state.routes[`POST ${messages}`] = { body: { turnId: 't1' } }
@@ -194,6 +244,30 @@ describe('usePwCodeComposer sending what was typed', () => {
       open.hook.result.current.images.images.map(i => i.placeholder)
     ).toEqual(['[Image #1]'])
   })
+
+  it.each([false, true])(
+    'checks for a new copy after losing the reply while away (accepted: %s)',
+    async accepted => {
+      const host = hostApi()
+      const held = heldAnswers()
+      host.state.routes[`POST ${messages}`] = held.answer
+      const prompt = item('user', { text: 'try again' })
+      host.state.detail = detail({ history: [prompt] })
+      const open = await opened(openSession(host))
+      let sent: Promise<boolean> = Promise.resolve(false)
+      act(() => {
+        sent = composer(open).send('try again')
+      })
+      await waitFor(() => expect(held.held).toHaveLength(1))
+      open.hook.unmount()
+      if (accepted) {
+        host.state.detail = detail({ history: [prompt, prompt], lastSeq: 4 })
+      }
+      held.release({ status: 504, body: { code: 'upstream_no_answer' } })
+      expect(await sent).toBe(accepted)
+      expect(host.posts(messages)).toHaveLength(1)
+    }
+  )
 
   it('takes back word that the machine cannot be reached once a message gets through', async () => {
     const host = hostApi()
@@ -343,31 +417,40 @@ describe('usePwCodeComposer sending what was typed', () => {
     expect(host.posts(`${direction}/now`)).toHaveLength(0)
   })
 
-  it('asks for the steered message now only once the machine has it', async () => {
-    const host = hostApi()
-    const held = heldAnswers()
-    host.state.routes[`POST ${direction}`] = held.answer
-    const open = await opened(openSession(host))
-    turnRuns()
-    let sent: Promise<boolean> = Promise.resolve(false)
-    act(() => {
-      sent = composer(open).send('also the docs')
-    })
-    await waitFor(() => expect(composer(open).sendNow.available).toBe(true))
-    let now: Promise<void> = Promise.resolve()
-    act(() => {
-      now = composer(open).sendNow.send()
-    })
-    await waitFor(() => expect(held.held).toHaveLength(1))
-    expect(host.posts(`${direction}/now`)).toHaveLength(0)
+  it.each([false, true])(
+    'asks for the steered message now only once the machine has it (reopened: %s)',
+    async reopened => {
+      const host = hostApi()
+      const held = heldAnswers()
+      host.state.routes[`POST ${direction}`] = held.answer
+      let open = await opened(openSession(host))
+      turnRuns()
+      let sent: Promise<boolean> = Promise.resolve(false)
+      act(() => {
+        sent = composer(open).send('also the docs')
+      })
+      await waitFor(() => expect(composer(open).sendNow.available).toBe(true))
+      if (reopened) {
+        open.hook.unmount()
+        host.state.detail = detail({ status: 'running', turnId: 't0' })
+        open = await opened(openSession(host))
+        expect(composer(open).sendNow.available).toBe(true)
+      }
+      let now: Promise<void> = Promise.resolve()
+      act(() => {
+        now = composer(open).sendNow.send()
+      })
+      await waitFor(() => expect(held.held).toHaveLength(1))
+      expect(host.posts(`${direction}/now`)).toHaveLength(0)
 
-    await act(async () =>
-      held.release({ body: { delivered: true, id: 'note-1' } })
-    )
-    await act(() => now)
-    expect(await sent).toBe(true)
-    expect(host.posts(`${direction}/now`)).toHaveLength(1)
-  })
+      await act(async () =>
+        held.release({ body: { delivered: true, id: 'note-1' } })
+      )
+      await act(() => now)
+      expect(await sent).toBe(true)
+      expect(host.posts(`${direction}/now`)).toHaveLength(1)
+    }
+  )
 
   it('says why the machine refused to send now', async () => {
     const host = hostApi()
@@ -383,6 +466,45 @@ describe('usePwCodeComposer sending what was typed', () => {
     expect(await send(open, 'also the docs')).toBe(true)
     await act(() => composer(open).sendNow.send())
     expect(notice(open)).toBe('refused: forbidden')
+  })
+
+  it('keeps a recalled follow-up’s image and never sends it now', async () => {
+    const host = hostApi()
+    const held = heldAnswers()
+    host.state.routes[`POST ${messages}`] = held.answer
+    host.state.routes[`POST ${direction}`] = { body: { delivered: true } }
+    host.state.routes['POST /api/code/machines/m1/sessions/s1/images'] = {
+      body: { path: '/cache/s1/image-1.png' },
+    }
+    const open = await opened(openSession(host))
+    let first: Promise<boolean>
+    await act(async () => {
+      first = composer(open).send('one')
+    })
+    act(() => open.hook.result.current.images.add([png()]))
+    await waitFor(() =>
+      expect(open.hook.result.current.images.images[0]?.saved).toBe(true)
+    )
+    let second: Promise<boolean>
+    await act(async () => {
+      second = composer(open).send('compare', undefined, { now: true })
+    })
+    await act(async () => {
+      expect(await composer(open).recall.take()).toMatchObject([
+        { text: 'compare' },
+      ])
+    })
+    await act(async () => {
+      held.release({ body: { turnId: 't1' } })
+      await Promise.all([first, second])
+    })
+    expect(host.posts(`${direction}/now`)).toHaveLength(0)
+    expect(host.posts(direction)).toHaveLength(0)
+    expect(await send(open, 'compare again')).toBe(true)
+    expect(host.posts(direction)[0]?.body).toMatchObject({
+      text: 'compare again [Image #1]',
+      images: [{ path: '/cache/s1/image-1.png' }],
+    })
   })
 
   it('takes back what waits into the composer, its images as chips again, as ↑ does', async () => {
@@ -1108,33 +1230,40 @@ describe('usePwCodeComposer sending to an archived session', () => {
 })
 
 describe('usePwCodeComposer stopping a turn', () => {
-  it('is offered as soon as a message is sent, and waits for the machine to take it', async () => {
-    const host = hostApi()
-    const held = heldAnswers()
-    host.state.routes[`POST ${messages}`] = held.answer
-    const open = await opened(openSession(host))
-    expect(composer(open).turn.running).toBe(false)
-    let sent: Promise<boolean> = Promise.resolve(false)
-    act(() => {
-      sent = composer(open).send('hello')
-    })
-    await waitFor(() => expect(held.held).toHaveLength(1))
-    expect(composer(open).turn.running).toBe(true)
+  it.each([false, true])(
+    'waits for the machine to take the message before stopping it (reopened: %s)',
+    async reopened => {
+      const host = hostApi()
+      const held = heldAnswers()
+      host.state.routes[`POST ${messages}`] = held.answer
+      let open = await opened(openSession(host))
+      expect(composer(open).turn.running).toBe(false)
+      let sent: Promise<boolean> = Promise.resolve(false)
+      act(() => {
+        sent = composer(open).send('hello')
+      })
+      await waitFor(() => expect(held.held).toHaveLength(1))
+      if (reopened) {
+        open.hook.unmount()
+        open = await opened(openSession(host))
+      }
+      expect(composer(open).turn.running).toBe(true)
 
-    act(() => {
-      void composer(open).turn.stop()
-    })
-    expect(composer(open).turn.stopping).toBe(true)
-    await act(async () => {})
-    expect(host.posts(stop)).toHaveLength(0)
+      act(() => {
+        void composer(open).turn.stop()
+      })
+      expect(composer(open).turn.stopping).toBe(true)
+      await act(async () => {})
+      expect(host.posts(stop)).toHaveLength(0)
 
-    await act(async () => {
-      held.release({ body: { turnId: 't1' } })
-      await sent
-    })
-    await waitFor(() => expect(host.posts(stop)).toHaveLength(1))
-    await waitFor(() => expect(composer(open).turn.stopping).toBe(false))
-  })
+      await act(async () => {
+        held.release({ body: { turnId: 't1' } })
+        await sent
+      })
+      await waitFor(() => expect(host.posts(stop)).toHaveLength(1))
+      await waitFor(() => expect(composer(open).turn.stopping).toBe(false))
+    }
+  )
 })
 
 describe('stopTurn', () => {

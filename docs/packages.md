@@ -1,0 +1,56 @@
+# Go package map
+
+Piko is one Go module, `github.com/parallelworks/piko`. Both the standalone CLI and `pw` embed
+its root package. Core imports Piko, never the reverse. When Piko needs a capability from the
+embedding program, look in [`host`](../host) first.
+
+## Where to start
+
+| Change | Entry points |
+| --- | --- |
+| Standalone command and host setup | [`cmd/piko`](../cmd/piko) configures `piko.Cmd`, installs a `host.Host` and adds [`agents.Cmd`](../agents). Keep standalone-only flags and overrides here. |
+| Turn execution and tool registration | [`agent.go`](../agent.go) runs turns; [`tools.go`](../tools.go) wires tools to the session and workspace. See [`backend`](../backend) for provider interfaces and [`permissions`](../permissions) for policy. |
+| Daemon and session lifecycle | [`server.go`](../server.go) owns live sessions and queues; [`session.go`](../session.go) defines saved session data. |
+| Client/server protocol | [`serverapi`](../serverapi) defines wire types shared by the daemon and [`tui`](../tui) without importing the agent. Check the [npm client](../packages/piko/CONTRIBUTING.md) for corresponding types and reducers. |
+| Scheduled prompts | [`cron.go`](../cron.go) owns the scheduler and saved jobs. [`internal/cronspec`](../internal/cronspec) parses expressions and calculates times. |
+
+## Compatibility checklist
+
+- Keep existing public import paths and exported signatures. At v0.9.0 Core uses `piko.Cmd`,
+  `piko.NewPromptSecretCmd` and `piko.ApiErrorMessage`, plus `agents`, `appdirs`, `conpty`,
+  `exitstatus`, `host`, `ossandbox`, `owngit`, `podsources`, `problems`, `procgroup`, `serverapi`,
+  `settings`, `tui` and `tunnel`. This is a consumer snapshot, not a list of the only public APIs.
+  Core's development tooling also builds `./internal/fakeclaude/claude` as a command.
+- Check both ways of running the CLI. The standalone target is `./cmd/piko`; `pw` registers
+  commands directly. Preserve command names, flags, defaults and exit behavior.
+- Keep wire and storage formats stable, including JSON names, omitted fields and how older
+  sessions resume. A Go-only move should not require a protocol bump or a client update.
+- Preserve the `@parallelworks/piko` root entry point, declarations and `./locales/*.json` exports.
+  Keep the [coordinated Go and npm release](../.github/workflows/release-please.yml) intact;
+  internal packages need neither a new module nor a separate version.
+
+## Extracting code from the root
+
+Moving whole files can introduce import cycles. For example, `NewToolRegistry` registers the
+cron tools, their scheduler queues work on a `liveSession`, and the agent persists the jobs.
+Moving the scheduler as a unit would pull those dependencies with it.
+
+Instead, move one calculation at a time into a named `internal` package. Pass values in and
+return results; don't pass the agent or import the root. Move unit tests with the calculation
+and keep tests for host interaction and persistence at the call site.
+
+1. **Cron timing:** `cronspec.Parse`, `Schedule.Next` and `cronspec.Jitter` take expressions, IDs
+   and times. [Lint](../.golangci.yaml) limits this package to the standard library. The root
+   still owns the clock, locks, `SessionCron` JSON, missed-run policy and the check that an
+   early one-shot won't fire in the past. See the [scheduler test commands](skills.md#testing-your-skills).
+2. **Review arguments:** [`internal/reviewargs`](../internal/reviewargs) resolves `/code-review`
+   arguments, returning the expanded text, typed changes and reviewer effort override.
+   [`code_review_args.go`](../code_review_args.go) selects the built-in skill and reads defaults.
+   Only user invocations save changes, applying them to the latest settings under lock.
+3. **Next candidate: notebook documents.** Isolate `.ipynb` encoding and cell operations
+   in [`tools_notebook.go`](../tools_notebook.go). Test unknown-field round trips and cell IDs;
+   keep approvals, workspace I/O and kernel execution in the tools.
+
+Each candidate can ship in its own PR. Run tests for the new package and its callers, then
+`go build ./...`, `go vet ./...` and `golangci-lint run ./...`. The [Go workflow](../.github/workflows/go.yml)
+already includes nested packages in its race tests and cross-builds.

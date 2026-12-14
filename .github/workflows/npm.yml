@@ -2,15 +2,6 @@ name: npm package
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - 'packages/piko/**'
-      - 'registrybroker/npmci/**'
-      - 'tui/emoji_data_gen.go'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
-      - 'biome.json'
-      - '.github/workflows/npm.yml'
   push:
     branches: [canary]
   merge_group:

@@ -71,6 +71,8 @@ type Status struct {
 	// it may drive.
 	RemoteStart             bool   `json:"remoteStart"`
 	RemoteMaxPermissionMode string `json:"remoteMaxPermissionMode"`
+	// RemoteRewindCode reports that remote file restores enforce the session's current edit permissions and workspace.
+	RemoteRewindCode bool `json:"remoteRewindCode,omitempty"`
 	// PermissionModes are the modes this daemon accepts; a daemon that predates
 	// the list accepts LegacyPermissionModes.
 	PermissionModes []string `json:"permissionModes,omitempty"`
@@ -296,8 +298,7 @@ type CreateSessionRequest struct {
 	// (the --allowedTools flag). Refused for remote origins: it pre-approves
 	// commands, the same class of standing grant as an approval's allowDir.
 	AllowedTools []string `json:"allowedTools,omitempty"`
-	// AddDirs pre-approves extra directories (--add-dir). Remote-refused for
-	// the same reason as AllowedTools.
+	// AddDirs pre-approves extra directories for this session only (--add-dir), including for remote callers.
 	AddDirs []string `json:"addDirs,omitempty"`
 	// Notebook pairs the session with a notebook and the kernel it runs on
 	// (--notebook, --kernel), enabling the notebook tools.
@@ -1694,6 +1695,9 @@ const MaxImageBodyBytes = (MaxImageBytes+2)/3*4 + 4096
 
 // RecapTimeout bounds the model call a recap makes, and so how long a request asking for one stays open.
 const RecapTimeout = time.Minute
+
+// CompactTimeout bounds a manual compaction, and so how long a request asking for one stays open.
+const CompactTimeout = 5 * time.Minute
 
 // MaxPasteBodyBytes bounds a paste upload: the largest paste, base64-encoded, plus its JSON.
 const MaxPasteBodyBytes = (MaxPasteBytes+2)/3*4 + 4096

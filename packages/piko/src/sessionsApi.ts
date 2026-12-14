@@ -1314,6 +1314,29 @@ export function sessionsApi(
     return error ?? null
   }
 
+  function useCheckpoints(machine: string, id: string, enabled: boolean) {
+    return useQuery(
+      '/api/code/machines/{machine}/sessions/{id}/checkpoints',
+      enabled ? { params: { path: { machine, id } } } : null,
+      {
+        revalidateOnFocus: false,
+        dedupingInterval: 0,
+        shouldRetryOnError: false,
+      }
+    )
+  }
+
+  function rewindSession(
+    machine: string,
+    id: string,
+    body: Schemas['AgentRewindBody']
+  ): Promise<PwCodeResult<Schemas['AgentRewindResult']>> {
+    return client.POST('/api/code/machines/{machine}/sessions/{id}/rewind', {
+      params: { path: { machine, id } },
+      body,
+    })
+  }
+
   /** Runs /upgrade on the session, which installs the newest pw on its machine
    *  in the background; resolves to what the daemon answered, or its refusal. */
   async function upgradePw(
@@ -1363,6 +1386,9 @@ export function sessionsApi(
     useHeldSessions,
     useWaitingSessionCount,
     useSessionDetail,
+    // A lost send can need confirmation after the view and its SWR fetcher are gone.
+    readSessionDetail: (machine: string, id: string) =>
+      readDetail(machine, id, detailName(detailInit(machine, id)), undefined),
     preloadSessionDetail,
     seedSessionDetail,
     sessionHistory,
@@ -1393,6 +1419,8 @@ export function sessionsApi(
     stageImage,
     answerApproval,
     removeSessionDirectory,
+    useCheckpoints,
+    rewindSession,
     upgradePw,
     uploadPaste,
   }
