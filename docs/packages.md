@@ -8,6 +8,7 @@ embedding program, look in [`host`](../host) first.
 
 | Change | Entry points |
 | --- | --- |
+| File content search | [`tools_grep.go`](../tools_grep.go) selects allowed paths and runs ripgrep. [`internal/grep`](../internal/grep) decodes ripgrep results and searches approved files in Go. |
 | Standalone command and host setup | [`cmd/piko`](../cmd/piko) configures `piko.Cmd`, installs a `host.Host` and adds [`agents.Cmd`](../agents). Keep standalone-only flags and overrides here. |
 | Turn execution and tool registration | [`agent.go`](../agent.go) runs turns; [`tools.go`](../tools.go) wires tools to the session and workspace. See [`backend`](../backend) for provider interfaces and [`permissions`](../permissions) for policy. |
 | Daemon and session lifecycle | [`server.go`](../server.go) owns live sessions and queues; [`session.go`](../session.go) defines saved session data. |

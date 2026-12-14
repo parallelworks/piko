@@ -68,6 +68,7 @@ linters:
         stdlib-only:
           files:
             - '**/internal/cronspec/*.go'
+            - '**/internal/grep/*.go'
             - '**/internal/reviewargs/*.go'
           allow:
             - $gostd
