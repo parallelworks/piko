@@ -36,9 +36,9 @@ import (
 // from the new binary on the same listening socket, so no client sees a gap,
 // and keeps only the sessions it cannot move mid-turn. It releases each one
 // once it settles, while the successor forwards their requests to it on a
-// socket of its own, and exits when it holds none. A turn doing nothing but
-// waiting out a usage limit ends its wait so its session moves, and the
-// successor waits on in a turn of its own.
+// socket of its own, and exits when it holds none. A turn or background task
+// doing nothing but waiting out a usage limit ends its wait so its session
+// moves, and the successor waits on in a turn or task run of its own.
 
 // daemonForwardedHeader marks a request another daemon forwarded, which the
 // receiver serves itself rather than forwarding again.
@@ -51,6 +51,8 @@ var (
 	// handoffDrainWait lets requests the old daemon relays to its successor
 	// finish before it exits; a `!` command runs for as long as its request.
 	handoffDrainWait = 10 * time.Minute
+	// A turn ending its wait for the handoff is briefly at work, so only a session held this long takes its waits back.
+	handoffHoldGrace = 5 * time.Second
 	// lockPollInterval bounds how long the socket lock sits free between the
 	// daemon handing over letting go of it and its successor taking it.
 	lockPollInterval = 100 * time.Millisecond
@@ -62,6 +64,8 @@ type daemonHandoff struct {
 	// mainSocket is where the successor accepts, and where this daemon sends
 	// every request for a session it no longer runs.
 	mainSocket string
+	// keepsTaskWaits marks a successor that would drop the waits background tasks hand over, so they wait on here.
+	keepsTaskWaits bool
 	// complete is set once nothing is left here, so the exit that follows
 	// leaves the daemons this one handed over to running.
 	complete atomic.Bool
@@ -259,6 +263,14 @@ func daemonsOn(ctx context.Context, sockets []string) map[string]serverapi.Statu
 	return out
 }
 
+// successorTakesTaskWaits reports that the daemon on socket says it goes on with the waits background tasks hand over.
+func successorTakesTaskWaits(ctx context.Context, socket string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	status, ok := askDaemon[serverapi.Status](ctx, socket, "/v1/status")
+	return ok && status.HandoffTaskWaits
+}
+
 // askDaemon reads path from the daemon on socket, marked so that daemon
 // answers it itself.
 func askDaemon[T any](ctx context.Context, socket, path string) (T, bool) {
@@ -328,7 +340,7 @@ func (ls *liveSession) handoffSettledLocked() bool {
 
 // quietBesidesTurnLocked reports nothing but a turn could keep the session from moving.
 func (ls *liveSession) quietBesidesTurnLocked() bool {
-	if ls.closed || ls.forking || ls.goalPending || len(ls.queued) > 0 {
+	if ls.closed || ls.forking || ls.goalPending || len(ls.queued) > 0 || len(ls.childTurns) > 0 || ls.localShells > 0 {
 		return false
 	}
 	for _, p := range ls.approvals {
@@ -339,28 +351,63 @@ func (ls *liveSession) quietBesidesTurnLocked() bool {
 	return true
 }
 
-// handoffMovable checks what lives outside the session lock, before it is taken.
+// handoffMovable checks what lives outside the session lock, before it is taken. A background task still counts between
+// its turn and its outcome, so a wait it ended for the handoff is in the session's record.
 func (ls *liveSession) handoffMovable() bool {
-	return !ls.agent.busy() && ls.agent.shellTasks.Running() == 0 && !ls.agent.GoalStatus().Active
+	return ls.agent.readyForHandoff() && !ls.agent.GoalStatus().Active
 }
 
-// handOffLimitWait ends the main turn's usage-limit or outage wait when that wait is all the session is doing, so
-// the session can move and its successor waits on; anything else at work keeps it here until it settles.
+// handOffLimitWait ends the usage-limit and outage waits of the main turn and background subagents when they are all the
+// session is doing, so it can move; a session held here for handoffHoldGrace takes back the waits it handed over.
 func (ls *liveSession) handOffLimitWait() {
-	if ls.agent.GoalStatus().Active || !ls.agent.onlyMainTurn() {
-		return
+	goal := ls.agent.GoalStatus().Active
+	children, ok := ls.agent.waitingSubagents()
+	if len(children) > 0 && !ls.taskWaitsMove() {
+		ok = false
 	}
 	outage := ls.agent.outageWaiting.Load()
 	ls.mu.Lock()
-	waiting := ls.turnActive && (ls.waitingForUsageLimit || outage) && ls.quietBesidesTurnLocked()
+	closed := ls.closed
+	turnWaits := ls.turnActive && (ls.waitingForUsageLimit || outage)
+	movable := ok && !goal && ls.quietBesidesTurnLocked() && (!ls.turnActive || turnWaits)
+	if movable {
+		ls.heldSince = time.Time{}
+	} else if ls.heldSince.IsZero() {
+		ls.heldSince = time.Now()
+	}
+	held := !movable && time.Since(ls.heldSince) >= handoffHoldGrace
 	ls.mu.Unlock()
-	if waiting {
+	if held && !closed {
+		ls.keepHandedOffWaits()
+	}
+	if !movable {
+		return
+	}
+	for _, child := range children {
+		child.limitWaitHandoff.Store(true)
+	}
+	if turnWaits {
 		ls.agent.limitWaitHandoff.Store(true)
 	}
 }
 
+// taskWaitsMove reports that the session's successor goes on with the waits its background tasks hand over.
+func (ls *liveSession) taskWaitsMove() bool {
+	if ls.server == nil {
+		return true
+	}
+	h := ls.server.handoff.Load()
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	return h == nil || !h.keepsTaskWaits && ls.rejectedHandoff != h
+}
+
 // claimHandoff closes a session that can move to the successor.
 func (ls *liveSession) claimHandoff() bool {
+	if !ls.taskControls.TryLock() {
+		return false
+	}
+	defer ls.taskControls.Unlock()
 	if !ls.handoffMovable() {
 		return false
 	}
@@ -395,25 +442,82 @@ func (s *appServer) releaseForHandoff(ctx context.Context, h *daemonHandoff, ls 
 	adopt, released := func() (bool, bool) {
 		release := s.beginCreate(id)
 		defer release()
-		if !s.claimForUnload(ls, ls.claimHandoff) {
+		var aliases []string
+		if !s.claimForUnload(ls, func() bool {
+			if ls.id != id || !ls.claimHandoff() {
+				return false
+			}
+			for old, held := range s.clearedTo {
+				if held == ls {
+					aliases = append(aliases, old)
+				}
+			}
+			return true
+		}) {
+			return false, false
+		}
+		record := ls.unloadRecord()
+		if len(record.taskWaits) > 0 {
+			record.taskHandoff = randomHex(16)
+		}
+		ack := h.toSuccessor(ctx, id, "handoff", handedOver(record))
+		if record.taskHandoff != "" && (ack != record.taskHandoff || s.handoff.Load() != h || !ls.agent.commitTaskHandoff(ack)) {
+			s.retainTaskWaits(ls, aliases, h)
 			return false, false
 		}
 		scheduled := ls.schedules != nil && ls.schedules.active()
 		if ls.schedules != nil {
 			ls.schedules.unbind()
 		}
-		record := ls.unloadRecord()
-		h.toSuccessor(ctx, id, "handoff", handedOver(record))
 		watchers := ls.takeWatchers()
 		ls.teardown(reasonIdle)
 		for ch := range watchers {
 			close(ch)
 		}
-		return scheduled || record.limitWait != nil || len(watchers) > 0, true
+		return scheduled || record.limitWait != nil || len(record.taskWaits) > 0 || len(watchers) > 0, true
 	}()
 	if released && adopt {
 		h.toSuccessor(ctx, id, "adopt", nil)
 	}
+}
+
+// A lost reply leaves a record on the successor; only the acknowledged one gets a matching transcript header.
+func (a *Agent) commitTaskHandoff(token string) bool {
+	a.headerMu.Lock()
+	defer a.headerMu.Unlock()
+	if a.session == nil {
+		return false
+	}
+	a.session.TaskHandoff = token
+	if err := a.saveHeaderPreservingUpdatedAtLocked(); err != nil {
+		a.session.TaskHandoff = ""
+		return false
+	}
+	return true
+}
+
+// The create claim still excludes adoption. The lease, feeds and scheduler never left this session.
+func (s *appServer) retainTaskWaits(ls *liveSession, aliases []string, h *daemonHandoff) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		ls.teardown(reasonOther)
+		return
+	}
+	ls.mu.Lock()
+	ls.closed = false
+	ls.rejectedHandoff = h
+	ls.mu.Unlock()
+	s.sessions[ls.id] = ls
+	for _, old := range aliases {
+		if s.sessions[old] == nil && s.clearedTo[old] == nil {
+			s.clearedTo[old] = ls
+		}
+	}
+	s.adoptPendingLocked(ls)
+	s.lists.notify(ls.id)
+	s.mu.Unlock()
+	ls.keepHandedOffWaits()
 }
 
 // releaseSettled releases every session that can move and reports whether
@@ -468,6 +572,9 @@ type handedOverSession struct {
 	AddDirs       []string          `json:"addDirs,omitempty"`
 	// LimitWait is the usage-limit or outage wait the main turn ended to move, which the successor resumes.
 	LimitWait *handedOffLimitWait `json:"limitWait,omitempty"`
+	// TaskWaits are the waits background tasks ended to move, which the successor resumes in their subagents.
+	TaskWaits   []handedOffTaskWait `json:"taskWaits,omitempty"`
+	TaskHandoff string              `json:"taskHandoff,omitempty"`
 }
 
 func handedOver(record unloadedSession) handedOverSession {
@@ -480,26 +587,34 @@ func handedOver(record unloadedSession) handedOverSession {
 		SelfWake:      record.selfWake,
 		AddDirs:       record.addDirs,
 		LimitWait:     record.limitWait,
+		TaskWaits:     record.taskWaits,
+		TaskHandoff:   record.taskHandoff,
 	}
 }
 
-// toSuccessor posts action for session id to the successor. It is best
-// effort: a successor that misses the record adopts the session from its
-// header, and one that misses the adoption adopts it on its next request.
-func (h *daemonHandoff) toSuccessor(ctx context.Context, id, action string, body any) {
+const taskHandoffAck = "X-Pw-Task-Handoff"
+
+// Older successors return 204 even when they ignore task waits.
+func (h *daemonHandoff) toSuccessor(ctx context.Context, id, action string, body any) string {
 	payload, err := json.Marshal(body)
 	if err != nil {
-		return
+		return ""
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://daemon/v1/sessions/"+url.PathEscape(id)+"/"+action, bytes.NewReader(payload))
 	if err != nil {
-		return
+		return ""
 	}
 	req.Header.Set(daemonForwardedHeader, "1")
 	req.Header.Set("Content-Type", "application/json")
-	if resp, err := peerClient(h.mainSocket).Do(req); err == nil {
-		resp.Body.Close()
+	resp, err := peerClient(h.mainSocket).Do(req)
+	if err != nil {
+		return ""
 	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return ""
+	}
+	return resp.Header.Get(taskHandoffAck)
 }
 
 // handoffRequest is the session a daemon handing over names, or false for a
@@ -530,6 +645,13 @@ func (s *appServer) handleHandoffRecord(w http.ResponseWriter, r *http.Request) 
 		problem.Write(w, problem.Status(http.StatusBadRequest, fmt.Sprintf("invalid permission mode %q", in.Mode)))
 		return
 	}
+	// A task can start after preflight, and a build missing its backend would fall back to native.
+	for _, wait := range in.TaskWaits {
+		if wait.Backend != "" && backends.ForModel(wait.Model).Name() != wait.Backend {
+			problem.Write(w, problem.Status(http.StatusConflict, fmt.Sprintf("cannot resume task %q on backend %q", wait.Task, wait.Backend)))
+			return
+		}
+	}
 	s.rememberUnload(id, unloadedSession{
 		mode:          mode,
 		effort:        in.Effort,
@@ -539,7 +661,12 @@ func (s *appServer) handleHandoffRecord(w http.ResponseWriter, r *http.Request) 
 		selfWake:      in.SelfWake,
 		addDirs:       in.AddDirs,
 		limitWait:     in.LimitWait,
+		taskWaits:     in.TaskWaits,
+		taskHandoff:   in.TaskHandoff,
 	})
+	if len(in.TaskWaits) > 0 && in.TaskHandoff != "" {
+		w.Header().Set(taskHandoffAck, in.TaskHandoff)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -830,12 +957,17 @@ func (s *appServer) backendNeeds() map[string]int {
 	return needs
 }
 
-// backendsNeeded are the backends ls may run on: its model's, that of a model
-// held for its next turn, and Claude Code's while its header keeps a Claude
-// Code transcript to resume.
+// A background task can resume on a different backend from its parent's.
 func (ls *liveSession) backendsNeeded() []string {
 	a := ls.agent
 	names := []string{backends.ForModel(a.Model()).Name(), backends.ForModel(a.nextModel()).Name()}
+	a.subagentsMu.Lock()
+	for id := range a.backgroundRuns {
+		if child := a.subagents[id]; child != nil {
+			names = append(names, backends.ForModel(child.Model()).Name())
+		}
+	}
+	a.subagentsMu.Unlock()
 	a.headerMu.Lock()
 	if a.session != nil && a.session.hasClaudeRuntime() {
 		names = append(names, backendClaudeCode)
@@ -911,7 +1043,8 @@ func (s *appServer) handOver(ctx context.Context, server *http.Server, main *mai
 		return nil
 	default:
 	}
-	h := &daemonHandoff{mainSocket: main.socket}
+	// Asked once this daemon no longer accepts on the socket, so only the successor answers.
+	h := &daemonHandoff{mainSocket: main.socket, keepsTaskWaits: !successorTakesTaskWaits(ctx, main.socket)}
 	s.handoff.Store(h)
 	s.tunnel.nudge(false)
 	go func() { _ = server.Serve(peer) }()

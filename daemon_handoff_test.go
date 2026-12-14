@@ -147,6 +147,14 @@ func TestHandoffCountsTheBackendsInUse(t *testing.T) {
 	resumable.agent.headerMu.Unlock()
 	require.Equal(t, map[string]int{backendNative: 3, backendClaudeCode: 3}, s.backendNeeds())
 
+	root := hostedSession(t, s).agent
+	child := root.newChildAgent(root, childSpec{taskId: "task-1", model: serverapi.ClaudeModelPrefix + "sonnet", workspace: root.workspace, mode: root.engine.Mode()})
+	require.True(t, root.registerSubagent(t.Context(), child.taskId, child, func() {}, root.currentSubagentEpoch()))
+	require.Equal(t, map[string]int{backendNative: 4, backendClaudeCode: 3}, s.backendNeeds())
+	root.registerBackgroundRun(child.taskId, func() {}, root.currentSubagentEpoch())
+	child.subagentWaiting.Store(true)
+	require.Equal(t, map[string]int{backendNative: 4, backendClaudeCode: 4}, s.backendNeeds())
+
 	idle := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
 	t.Cleanup(func() { idle.shutdownAll(reasonOther) })
 	finish := signInToClaude(t, idle)
@@ -188,6 +196,16 @@ func postHandoff(t *testing.T, url string, body any, header http.Header) int {
 	}
 	resp.Body.Close()
 	return resp.StatusCode
+}
+
+func TestHandoffRejectsTaskOnAnotherBackend(t *testing.T) {
+	s, srv := newTestServer(t)
+	id := NewSessionId()
+	record := handedOverSession{Mode: "read-only", TaskWaits: []handedOffTaskWait{{Task: "task-1", Model: "other/sonnet", Backend: "other"}}}
+	code := postHandoff(t, srv.URL+"/v1/sessions/"+id+"/handoff", record, http.Header{daemonForwardedHeader: {"1"}})
+	require.Equal(t, http.StatusConflict, code)
+	_, kept := s.peekUnload(id)
+	require.False(t, kept)
 }
 
 // The successor adopts a session handed over to it as the old daemon ran it:

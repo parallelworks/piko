@@ -93,6 +93,17 @@ describe('startMachines', () => {
     expect(ids(down)).toEqual(['laptop', 'cluster'])
   })
 
+  // A computer reconnecting is back within seconds, so it stays in the menu, with what it is doing.
+  it('lists a computer that is reconnecting beside those not answering', () => {
+    const { startable, down, closed } = startMachines([
+      machine({ id: 'laptop', status: 'reconnecting' }),
+      machine({ id: 'up' }),
+    ])
+    expect(ids(startable)).toEqual(['up'])
+    expect(ids(down)).toEqual(['laptop'])
+    expect(closed).toEqual([])
+  })
+
   it('puts the workspace before every other machine', () => {
     const workspace = machine({ id: 'workspace', kind: 'workspace' })
     const { startable, down } = startMachines([
@@ -249,6 +260,132 @@ describe('useStartLocation', () => {
     )
     expect(result.current.machine).toBe(m1)
     expect(result.current.pending).toBeUndefined()
+  })
+
+  it('waits for the computer picked while it reconnects, keeping the folder typed for it', () => {
+    const workspace = machine({
+      id: 'workspace',
+      kind: 'workspace',
+      home: '/home/carol',
+    })
+    const { result, rerender } = renderLocation([m1, workspace])
+    act(() => result.current.pickMachine('m1'))
+    act(() => result.current.typeDirectory('/home/carol/new'))
+
+    const reconnecting = machine({ status: 'reconnecting', remoteStart: false })
+    rerender({ machines: [reconnecting, workspace] })
+    expect(result.current.machine).toBeUndefined()
+    expect(result.current.pending).toBe(reconnecting)
+
+    rerender({ machines: [m1, workspace] })
+    expect(result.current.machine).toBe(m1)
+    expect(result.current.directory).toBe('/home/carol/new')
+  })
+
+  it('waits for the only computer it was on while it reconnects, though none was picked', () => {
+    const { result, rerender } = renderLocation([m1])
+    act(() => result.current.typeDirectory('/home/carol/new'))
+
+    const reconnecting = machine({ status: 'reconnecting', remoteStart: false })
+    rerender({ machines: [reconnecting] })
+    expect(result.current.machine).toBeUndefined()
+    expect(result.current.pending).toBe(reconnecting)
+
+    rerender({ machines: [m1] })
+    expect(result.current.machine).toBe(m1)
+    expect(result.current.directory).toBe('/home/carol/new')
+  })
+
+  it('waits for the computer picked while it reconnects, though it read as down a moment before', () => {
+    const workspace = machine({ id: 'workspace', kind: 'workspace' })
+    const { result, rerender } = renderLocation([m1, workspace])
+    act(() => result.current.pickMachine('m1'))
+
+    const down = machine({ status: 'unreachable', remoteStart: false })
+    rerender({ machines: [down, workspace] })
+    expect(result.current.machine).toBe(workspace)
+
+    const reconnecting = machine({ status: 'reconnecting', remoteStart: false })
+    rerender({ machines: [reconnecting, workspace] })
+    expect(result.current.machine).toBeUndefined()
+    expect(result.current.pending).toBe(reconnecting)
+  })
+
+  it('starts elsewhere once the computer picked is not back from reconnecting', () => {
+    const workspace = machine({ id: 'workspace', kind: 'workspace' })
+    const { result, rerender } = renderHook(
+      ({ machines }: { machines: Machine[] }) =>
+        useStartLocation(machines, sessions, {
+          saved: 'm1',
+          remember: vi.fn(),
+        }),
+      {
+        initialProps: {
+          machines: [
+            machine({ status: 'reconnecting', remoteStart: false }),
+            workspace,
+          ],
+        },
+      }
+    )
+    expect(result.current.pending?.id).toBe('m1')
+
+    rerender({
+      machines: [
+        machine({ status: 'unreachable', remoteStart: false }),
+        workspace,
+      ],
+    })
+    expect(result.current.pending).toBeUndefined()
+    expect(result.current.machine).toBe(workspace)
+  })
+
+  it('does not wait for the computer picked last time while it reconnects when it answered without letting a session start', () => {
+    const workspace = machine({ id: 'workspace', kind: 'workspace' })
+    const { result, rerender } = renderHook(
+      ({ machines }: { machines: Machine[] }) =>
+        useStartLocation(machines, sessions, {
+          saved: 'm1',
+          remember: vi.fn(),
+        }),
+      {
+        initialProps: {
+          machines: [machine({ remoteStart: false }), workspace],
+        },
+      }
+    )
+    expect(result.current.machine).toBe(workspace)
+    act(() => result.current.typeDirectory('/home/carol/new'))
+
+    rerender({
+      machines: [
+        machine({ status: 'reconnecting', remoteStart: false }),
+        workspace,
+      ],
+    })
+    expect(result.current.pending).toBeUndefined()
+    expect(result.current.machine).toBe(workspace)
+    expect(result.current.directory).toBe('/home/carol/new')
+  })
+
+  it('skips a reconnecting saved computer when the last listing had remote start off', () => {
+    const workspace = machine({ id: 'workspace', kind: 'workspace' })
+    const { result } = renderHook(() =>
+      useStartLocation(
+        [
+          machine({
+            status: 'reconnecting',
+            remoteStart: false,
+            pwVersion: '2.7.1',
+          }),
+          workspace,
+        ],
+        sessions,
+        { saved: 'm1', remember: vi.fn() }
+      )
+    )
+    expect(result.current.pending).toBeUndefined()
+    expect(result.current.machine).toBe(workspace)
   })
 
   it('starts on the machine picked last time, and remembers a new pick', () => {
@@ -882,6 +1019,18 @@ describe('useStartSession', () => {
       directory: '/home/carol',
       pending: undefined,
     })
+    await waitFor(() => expect(result.current.heldFailed).toBe(true))
+    expect(posts()).toEqual([])
+  })
+
+  it('gives a held prompt back once the start waits for another machine', async () => {
+    const { result, rerender, posts } = renderStart({
+      machine: undefined,
+      directory: '',
+      pending: 'm1',
+    })
+    await act(() => result.current.start('hello'))
+    rerender({ machine: undefined, directory: '', pending: 'workspace' })
     await waitFor(() => expect(result.current.heldFailed).toBe(true))
     expect(posts()).toEqual([])
   })

@@ -300,6 +300,28 @@ describe('sharedStoreCopy', () => {
     expect(copy?.machineId).toBe('login2')
   })
 
+  it('stays on a computer reconnecting, which lists none of its sessions', () => {
+    const machines = [
+      { id: 'login1', storeId: 'home', status: 'reconnecting' },
+      { id: 'login2', storeId: 'home', status: 'connected' },
+    ]
+    const sessions = [{ id: 's1', machineId: 'login2' }]
+    expect(sharedStoreCopy(list(machines, sessions), 'login1', 's1')).toBe(
+      undefined
+    )
+  })
+
+  it('does not redirect to a copy retained for a reconnecting computer', () => {
+    const machines = [
+      { id: 'login1', storeId: 'home', status: 'connected' },
+      { id: 'login2', storeId: 'home', status: 'reconnecting' },
+    ]
+    const sessions = [{ id: 's1', machineId: 'login2' }]
+    expect(sharedStoreCopy(list(machines, sessions), 'login1', 's1')).toBe(
+      undefined
+    )
+  })
+
   it('stays when this machine reports no store', () => {
     const machines = [{ id: 'login1' }, { id: 'login2', storeId: 'home' }]
     const sessions = [{ id: 's1', machineId: 'login2' }]

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { type PwCodeMachine, terminalHandoff } from './machine'
+import {
+  isMachineDown,
+  machineUnreachable,
+  type PwCodeMachine,
+  terminalHandoff,
+} from './machine'
 
 const machine = (over: Partial<PwCodeMachine> = {}): PwCodeMachine => ({
   id: 'm1',
@@ -70,5 +75,15 @@ describe('terminalHandoff', () => {
       command: `pw piko -r ${id}`,
       args: ['code', '-r', id],
     })
+  })
+})
+
+// A computer reconnecting is answered once it is back, so nothing says it is down meanwhile.
+describe('a computer reconnecting', () => {
+  it('is neither down nor unreachable', () => {
+    const laptop = machine({ status: 'reconnecting' })
+    expect(isMachineDown(laptop)).toBe(false)
+    expect(machineUnreachable(laptop, false)).toBe(false)
+    expect(isMachineDown(machine({ status: 'unreachable' }))).toBe(true)
   })
 })

@@ -139,12 +139,25 @@ export function isConnected(
   return machine?.status === 'connected'
 }
 
-/** A machine the listing does not know is not down: only one that reports a
- *  status other than connected is. */
+/** Requests wait while the daemon reconnects. */
+export function isReconnecting(
+  machine: Pick<PwCodeMachine, 'status'> | undefined
+): boolean {
+  return machine?.status === 'reconnecting'
+}
+
+/** A machine a request reaches: connected, or reconnecting. */
+export function isReachable(
+  machine: Pick<PwCodeMachine, 'status'> | undefined
+): boolean {
+  return isConnected(machine) || isReconnecting(machine)
+}
+
+/** Missing from the listing doesn't mean down. */
 export function isMachineDown<M extends Pick<PwCodeMachine, 'status'>>(
   machine: M | undefined
 ): machine is M {
-  return !!machine && !isConnected(machine)
+  return !!machine && !isConnected(machine) && !isReconnecting(machine)
 }
 
 /** An open feed is the machine answering: the polled listing can lose one a

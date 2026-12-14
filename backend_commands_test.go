@@ -19,7 +19,7 @@ import (
 var everyBuiltinCommand = []string{
 	"add-dir", "agents", "allocation", "approve", "archive", "auth", "autocompact", "claude-code", "clear", "compact",
 	"cost", "diff", "effort", "fork", "goal", "help", "hooks", "loop", "mcp", "model", "permissions", "plan", "recap",
-	"remote-control", "rename", "resume", "rewind", "settings", "skills", "status", "subtask", "tasks", "upgrade",
+	"remote-control", "rename", "resume", "retry", "rewind", "settings", "skills", "status", "subtask", "tasks", "upgrade",
 	"usage", "version",
 }
 
@@ -139,7 +139,10 @@ func TestSlashCommandsOnEachBackend(t *testing.T) {
 			foreign := command("claude-code")
 			require.Equal(t, http.StatusForbidden, foreign.Code, foreign.Body.String())
 			require.Contains(t, foreign.Body.String(), problems.OwnerMismatch.Code)
-			require.Equal(t, http.StatusOK, command("version").Code, "only /claude-code asks a remote caller to own the session")
+			retry := command("retry")
+			require.Equal(t, http.StatusForbidden, retry.Code, retry.Body.String())
+			require.Contains(t, retry.Body.String(), problems.OwnerMismatch.Code)
+			require.Equal(t, http.StatusOK, command("version").Code, "/version does not require ownership")
 		})
 	}
 }
