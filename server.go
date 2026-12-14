@@ -129,8 +129,7 @@ type appServer struct {
 	// handoff is set while this daemon hands its sessions to a successor
 	// started from an updated binary.
 	handoff atomic.Pointer[daemonHandoff]
-	// handingOver is set from the moment a successor is started until a
-	// handoff fails, so this daemon stops reading as one to replace.
+	// Set before preflight so a late handoff cannot add a backend the successor wasn't checked for.
 	handingOver atomic.Bool
 	// handoffRefused is the binary a successor failed to start from; the
 	// handoff waits for the next update rather than retrying it.
@@ -221,8 +220,9 @@ type unloadedSession struct {
 	// limitWait is the usage-limit or outage wait the main turn handed over, which adoption resumes.
 	limitWait *handedOffLimitWait
 	// taskWaits are the waits background tasks handed over, which adoption resumes in their subagents.
-	taskWaits   []handedOffTaskWait
-	taskHandoff string
+	taskWaits      []handedOffTaskWait
+	taskHandoff    string
+	taskLeaseToken string
 	// sessionEnded records that SessionEnd fired at unload (a panic drop, not an
 	// idle eviction), so re-adoption runs SessionStart again instead of
 	// suppressing it as an idle gap.
@@ -232,13 +232,20 @@ type unloadedSession struct {
 	at time.Time
 }
 
-// rememberUnload records a session released by idle eviction. forgetUnload
-// consumes it, so only the next adoption inherits it.
-func (s *appServer) rememberUnload(id string, prev unloadedSession) {
+func (prev unloadedSession) hasTaskHandoff() bool {
+	return prev.taskHandoff != "" && len(prev.taskWaits) > 0
+}
+
+func (s *appServer) rememberUnload(id string, prev unloadedSession) bool {
 	prev.at = time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A request already past forwarding must not acknowledge a wait after our last drain check.
+	if prev.hasTaskHandoff() && (s.handingOver.Load() || s.closed) {
+		return false
+	}
 	s.unloaded[id] = prev
+	return true
 }
 
 // peekUnload reads the record without consuming it: an adoption that fails part
@@ -249,6 +256,14 @@ func (s *appServer) peekUnload(id string) (unloadedSession, bool) {
 	defer s.mu.Unlock()
 	prev, ok := s.unloaded[id]
 	return prev, ok
+}
+
+func (s *appServer) forgetTaskHandoff(id, token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if token != "" && s.unloaded[id].taskHandoff == token {
+		delete(s.unloaded, id)
+	}
 }
 
 func (s *appServer) forgetUnload(id string) {
@@ -556,6 +571,12 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	var resumeActivations []SessionSkillActivation
 	var err error
 	if resume {
+		// Another host can archive the session without clearing our pending handoff.
+		pending, _ := s.peekUnload(id)
+		if readSessionView(id).ArchivedAt != nil {
+			s.forgetTaskHandoff(id, pending.taskHandoff)
+			return nil, errSessionArchived
+		}
 		resumeSession, resumeMessages, resumeActivations, err = LoadSession(id)
 		if err != nil {
 			// The caller's existence check ran before this build won the per-id
@@ -1307,9 +1328,6 @@ func (s *appServer) adopt(id string, req serverapi.CreateSessionRequest, remote 
 		return nil, err
 	} else if !exists {
 		return nil, errSessionNotFound
-	}
-	if readSessionView(id).ArchivedAt != nil {
-		return nil, errSessionArchived
 	}
 	return s.createSession(id, req, true, remote)
 }
@@ -2112,9 +2130,12 @@ func (ls *liveSession) busy(now time.Time) bool {
 
 // activity reports whether any session the daemon hosts is busy, and when one last did or took anything: what keeps a
 // session from idle eviction counts, a message, a turn's events or a window opening it among them.
-func (s *appServer) activity(now time.Time) (busy bool, last time.Time) {
+func (s *appServer) activity(now time.Time) (busy bool, last time.Time, hosted int) {
 	s.mu.Lock()
 	sessions := slices.Collect(maps.Values(s.sessions))
+	// A client may replace a daemon that reports zero sessions, even while /adopt is being retried.
+	pending := s.pendingTaskHandoffsLocked()
+	busy = pending > 0
 	last = time.Unix(0, s.lastActivity)
 	s.mu.Unlock()
 	for _, ls := range sessions {
@@ -2125,7 +2146,7 @@ func (s *appServer) activity(now time.Time) (busy bool, last time.Time) {
 		}
 		ls.mu.Unlock()
 	}
-	return busy, last
+	return busy, last, len(sessions) + pending
 }
 
 // worktreeInUse reports whether an agent this daemon hosts works under root, other than skip and, when skipChildren

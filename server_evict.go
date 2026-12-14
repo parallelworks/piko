@@ -57,7 +57,7 @@ func (s *appServer) sweepIdle(now time.Time) {
 	// plain staleness, for a panic drop) is the better record anyway.
 	var handoffs []string
 	for id, prev := range s.unloaded {
-		if prev.taskHandoff != "" && len(prev.taskWaits) > 0 {
+		if prev.hasTaskHandoff() {
 			handoffs = append(handoffs, id)
 		} else if now.Sub(prev.at) > unloadedRecordTTL {
 			delete(s.unloaded, id)
@@ -101,12 +101,27 @@ func (s *appServer) sweepIdle(now time.Time) {
 	wg.Wait()
 }
 
+// A sender stops heartbeating while it commits, so a stale heartbeat alone doesn't rule out a later commit.
+func taskHandoffSenderGone(id, senderToken string) bool {
+	path, err := leaseFilePath(id)
+	if err != nil {
+		return false
+	}
+	lease, err := readLeaseFile(path)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	return lease.Token != senderToken || lease.local() && !pidAlive(lease.Pid)
+}
+
 // The sender can no longer resume a committed wait if its /adopt request failed.
 func (s *appServer) retryTaskAdoption(id string, now time.Time) {
 	prev, ok := s.peekUnload(id)
-	if !ok || prev.taskHandoff == "" || len(prev.taskWaits) == 0 {
+	if !ok || !prev.hasTaskHandoff() {
 		return
 	}
+	// Check the lease before the header: the sender commits before releasing it.
+	expired := now.Sub(prev.at) > leaseStaleAfter && taskHandoffSenderGone(id, prev.taskLeaseToken)
 	header, err := lastSessionHeader(id)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return
@@ -117,12 +132,8 @@ func (s *appServer) retryTaskAdoption(id string, now time.Time) {
 		}
 		return
 	}
-	if now.Sub(prev.at) > unloadedRecordTTL {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.unloaded[id].taskHandoff == prev.taskHandoff {
-			delete(s.unloaded, id)
-		}
+	if expired {
+		s.forgetTaskHandoff(id, prev.taskHandoff)
 	}
 }
 

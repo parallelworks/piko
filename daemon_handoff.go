@@ -540,7 +540,17 @@ func (s *appServer) releaseSettled(ctx context.Context, h *daemonHandoff) (remai
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.sessions) > 0 || len(s.creating) > 0
+	return len(s.sessions) > 0 || len(s.creating) > 0 || s.pendingTaskHandoffsLocked() > 0
+}
+
+func (s *appServer) pendingTaskHandoffsLocked() int {
+	pending := 0
+	for _, prev := range s.unloaded {
+		if prev.hasTaskHandoff() {
+			pending++
+		}
+	}
+	return pending
 }
 
 // drainForHandoff releases sessions as they settle, then shuts this daemon down.
@@ -652,7 +662,7 @@ func (s *appServer) handleHandoffRecord(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	s.rememberUnload(id, unloadedSession{
+	record := unloadedSession{
 		mode:          mode,
 		effort:        in.Effort,
 		allocation:    in.Allocation,
@@ -663,8 +673,20 @@ func (s *appServer) handleHandoffRecord(w http.ResponseWriter, r *http.Request) 
 		limitWait:     in.LimitWait,
 		taskWaits:     in.TaskWaits,
 		taskHandoff:   in.TaskHandoff,
-	})
-	if len(in.TaskWaits) > 0 && in.TaskHandoff != "" {
+	}
+	if record.hasTaskHandoff() {
+		lease, ok := ReadSessionLease(id)
+		if !ok || !lease.local() || lease.Token == "" {
+			problem.Write(w, problem.Status(http.StatusServiceUnavailable, "cannot verify the task sender's lease"))
+			return
+		}
+		record.taskLeaseToken = lease.Token
+	}
+	if !s.rememberUnload(id, record) {
+		problem.Write(w, problem.Status(http.StatusServiceUnavailable, "daemon is handing over or shutting down"))
+		return
+	}
+	if record.hasTaskHandoff() {
 		w.Header().Set(taskHandoffAck, in.TaskHandoff)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -874,6 +896,17 @@ func unlinkOnClose(listeners []net.Listener, unlink bool) {
 	}
 }
 
+// A new daemon could take the lease before we adopt the waits only we have. Exclude new acknowledgements under the same lock.
+func (s *appServer) beginHandoff() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.pendingTaskHandoffsLocked() > 0 {
+		return false
+	}
+	s.handingOver.Store(true)
+	return true
+}
+
 // watchForUpdate hands the daemon over once pw is updated under it.
 func (s *appServer) watchForUpdate(ctx context.Context, server *http.Server, main *mainListener) {
 	if !handoffSupported {
@@ -892,11 +925,16 @@ func (s *appServer) watchForUpdate(ctx context.Context, server *http.Server, mai
 		if s.handoff.Load() != nil || !s.executableReplaced() || s.refusedBinary() || s.claudeLogins.running() {
 			continue
 		}
+		if !s.beginHandoff() {
+			continue
+		}
 		if s.replacementLacksBackends(ctx) {
+			s.handingOver.Store(false)
 			s.refuseBinary()
 			continue
 		}
 		if err := s.handOver(ctx, server, main); err != nil {
+			s.handingOver.Store(false)
 			s.refuseBinary()
 			fmt.Fprintf(os.Stderr, "piko daemon: staying on this build until it is idle: %v\n", err)
 		}
@@ -1020,11 +1058,9 @@ func (s *appServer) handOver(ctx context.Context, server *http.Server, main *mai
 	// whatever ends it, must not unlink the path the successor serves. A
 	// client reading this daemon as outdated meanwhile would try to replace it.
 	unlinkOnClose(sockets, false)
-	s.handingOver.Store(true)
 	exited, err := startSuccessor(ctx, s.execPath, ln.Listener, aliases)
 	if err != nil {
 		unlinkOnClose(sockets, true)
-		s.handingOver.Store(false)
 		_ = peer.Close()
 		return err
 	}
