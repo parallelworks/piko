@@ -59,6 +59,12 @@ describe('setupGuideShown', () => {
       ])
     ).toBe(true)
   })
+
+  it('waits while one of the reader’s computers is reconnecting', () => {
+    expect(
+      setupGuideShown([workspace, machine({ status: 'reconnecting' })])
+    ).toBe(false)
+  })
 })
 
 describe('machineSetupGuide', () => {

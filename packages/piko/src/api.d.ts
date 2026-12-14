@@ -2240,10 +2240,10 @@ export interface components {
             /** @description The daemon takes an image uploaded before a session starts, by upload-agent-machine-image, and a session's image upload names it by its staged token. */
             stagedImages?: boolean;
             /**
-             * @description starting, stopped and failed are a session sandbox's, which then lists the sessions it had when it last stopped.
+             * @description reconnecting is a computer whose piko daemon dropped seconds ago and is dialing back in; a request for it waits for that. starting, stopped and failed are a session sandbox's, which then lists the sessions it had when it last stopped.
              * @enum {string}
              */
-            status: "connected" | "no_daemon" | "no_agent" | "unreachable" | "unsupported_agent" | "starting" | "stopped" | "failed";
+            status: "connected" | "no_daemon" | "no_agent" | "unreachable" | "reconnecting" | "unsupported_agent" | "starting" | "stopped" | "failed";
             /** @description Session store the piko daemon reported, when it answered. Machines with the same store list the same sessions, which are listed once. */
             storeId?: string;
         };

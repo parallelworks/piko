@@ -2,12 +2,14 @@ package tunnel
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/giraffesyo/portunus"
 	"github.com/gorilla/websocket"
 	"github.com/hashicorp/yamux"
+	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -71,7 +74,7 @@ func TestAPortunusTunnelOutlivesItsContextUntilClosed(t *testing.T) {
 	require.NoError(t, err)
 	defer platform.Close()
 	ctx, cancel := context.WithCancel(t.Context())
-	machine, _, err := openPortunusTunnel(ctx, machineConn)
+	machine, _, err := OpenPortunusTunnel(ctx, machineConn)
 	require.NoError(t, err)
 
 	accepted := make(chan error, 1)
@@ -89,6 +92,276 @@ func TestAPortunusTunnelOutlivesItsContextUntilClosed(t *testing.T) {
 	require.Error(t, <-accepted)
 }
 
+// portunusPair is a platform's and a daemon's end of one portunus tunnel, with the control stream
+// already accepted.
+func portunusPair(t *testing.T) (platform, machine Session) {
+	t.Helper()
+	platformConn, machineConn := tcpPair(t)
+	machine, _, err := OpenPortunusTunnel(t.Context(), machineConn)
+	require.NoError(t, err)
+	t.Cleanup(func() { machine.Close() })
+	platform, err = PortunusClient(t.Context(), platformConn)
+	require.NoError(t, err)
+	t.Cleanup(func() { platform.Close() })
+	_, err = platform.Accept()
+	require.NoError(t, err)
+	return platform, machine
+}
+
+func liveStreams(s Session) uint64 {
+	return s.(*portunusSession).sess.Stats().StreamsLive
+}
+
+// A stream the platform opens, which the daemon answers and closes before reading to its end, is let
+// go as soon as the platform is done with it too, as yamux lets it go, rather than holding a stream
+// slot and its window for streamCloseTimeout.
+func TestAnAnsweredPortunusStreamIsLetGoOnceBothSidesAreDone(t *testing.T) {
+	platform, machine := portunusPair(t)
+	go func() {
+		stream, err := machine.Accept()
+		if err != nil {
+			return
+		}
+		defer stream.Close()
+		if _, err := bufio.NewReader(stream).ReadString('\n'); err != nil {
+			return
+		}
+		_, _ = io.WriteString(stream, "reply\n")
+	}()
+
+	stream, err := platform.Open()
+	require.NoError(t, err)
+	_, err = io.WriteString(stream, "DATA kind\n")
+	require.NoError(t, err)
+	reply, err := io.ReadAll(stream)
+	require.NoError(t, err)
+	assert.Equal(t, "reply\n", string(reply))
+	require.NoError(t, stream.Close())
+
+	require.Eventually(t, func() bool { return liveStreams(machine) == 1 && liveStreams(platform) == 1 },
+		5*time.Second, 10*time.Millisecond, "only the control stream is left")
+}
+
+// Closing a stream the peer opened ends only this side's writing: what the peer sends after it still
+// arrives whole and in order, and the stream is let go once it has.
+func TestAPortunusStreamClosedByItsAcceptorStillReadsItsPeer(t *testing.T) {
+	platform, machine := portunusPair(t)
+	stream, err := platform.Open()
+	require.NoError(t, err)
+	_, err = io.WriteString(stream, "first\n")
+	require.NoError(t, err)
+	accepted, err := machine.Accept()
+	require.NoError(t, err)
+	require.NoError(t, accepted.Close())
+
+	rest := bytes.Repeat([]byte("0123456789"), 10<<10)
+	go func() {
+		_, _ = stream.Write(rest)
+		_ = stream.Close()
+	}()
+	var got bytes.Buffer
+	_, err = io.Copy(&got, accepted)
+	require.NoError(t, err)
+	assert.Equal(t, append([]byte("first\n"), rest...), got.Bytes())
+
+	require.Eventually(t, func() bool { return liveStreams(machine) == 1 }, 5*time.Second, 10*time.Millisecond)
+}
+
+// A stream each side closes before reading all the other sent is let go once both have finished, as
+// yamux lets it go, rather than holding its window until streamCloseTimeout.
+func TestAPortunusStreamClosedWithDataUnreadIsLetGoOnceBothSidesAreDone(t *testing.T) {
+	platform, machine := portunusPair(t)
+	stream, err := platform.Open()
+	require.NoError(t, err)
+	_, err = stream.Write(append([]byte("req\n"), bytes.Repeat([]byte("b"), 8<<10)...))
+	require.NoError(t, err)
+	require.NoError(t, stream.Close())
+
+	accepted, err := machine.Accept()
+	require.NoError(t, err)
+	_, err = io.ReadFull(accepted, make([]byte, 4))
+	require.NoError(t, err)
+	_, err = accepted.Write(bytes.Repeat([]byte("r"), 64<<10))
+	require.NoError(t, err)
+	require.NoError(t, accepted.Close())
+
+	require.Eventually(t, func() bool { return liveStreams(machine) == 1 && liveStreams(platform) == 1 },
+		5*time.Second, 10*time.Millisecond, "only the control stream is left")
+}
+
+// Closing a stream ends a Write waiting for credit its peer will not grant, as yamux's Close does,
+// rather than waiting behind it.
+func TestClosingAPortunusStreamEndsAWriteWaitingForCredit(t *testing.T) {
+	platform, machine := portunusPair(t)
+	stream, err := platform.Open()
+	require.NoError(t, err)
+	written := make(chan error, 1)
+	go func() {
+		_, err := stream.Write(bytes.Repeat([]byte("a"), 8<<20))
+		written <- err
+	}()
+	accepted, err := machine.Accept()
+	require.NoError(t, err)
+	defer accepted.Close()
+	require.Eventually(t, func() bool { return machine.(*portunusSession).sess.Stats().WindowStalls > 0 },
+		5*time.Second, 10*time.Millisecond, "the write never ran out of credit")
+
+	closed := make(chan error, 1)
+	go func() { closed <- stream.Close() }()
+	select {
+	case err := <-closed:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close waited behind the write")
+	}
+	select {
+	case err := <-written:
+		require.Error(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the write still waits for credit")
+	}
+	// As yamux's Close does, the peer still reads what reached it, then the end.
+	received, err := io.ReadAll(accepted)
+	require.NoError(t, err)
+	assert.NotEmpty(t, received)
+	assert.Equal(t, bytes.Repeat([]byte("a"), len(received)), received)
+}
+
+// What a peer sends past the read-ahead's bound once the stream is closed here still arrives whole
+// when read, and the stream is let go after it.
+func TestAPortunusStreamClosedHereReadsPastItsReadAheadBound(t *testing.T) {
+	platform, machine := portunusPair(t)
+	stream, err := platform.Open()
+	require.NoError(t, err)
+	_, err = io.WriteString(stream, "first\n")
+	require.NoError(t, err)
+	accepted, err := machine.Accept()
+	require.NoError(t, err)
+	require.NoError(t, accepted.Close())
+	ahead := accepted.(*halfClosingStream)
+	testwait.For(t, "the short first read", func() bool {
+		ahead.mu.Lock()
+		defer ahead.mu.Unlock()
+		return len(ahead.ahead) == len("first\n")
+	})
+
+	rest := bytes.Repeat([]byte("0123456789abcdef"), 64<<10)
+	go func() {
+		_, _ = stream.Write(rest)
+		_ = stream.Close()
+	}()
+	var buffered int
+	testwait.For(t, "the read-ahead to stop at its bound", func() bool {
+		ahead.mu.Lock()
+		defer ahead.mu.Unlock()
+		buffered = len(ahead.ahead)
+		return !ahead.readingAhead
+	})
+	require.Equal(t, maxReadAhead, buffered)
+
+	got, err := io.ReadAll(accepted)
+	require.NoError(t, err)
+	assert.Equal(t, append([]byte("first\n"), rest...), got)
+	require.Eventually(t, func() bool { return liveStreams(machine) == 1 }, 5*time.Second, 10*time.Millisecond)
+}
+
+// A stream its peer resets is let go once closed here, whether the reset arrives before the close or
+// after it, as yamux lets a reset stream go at once.
+func TestAPortunusStreamResetByItsPeerIsLetGoOnceClosed(t *testing.T) {
+	for _, closedFirst := range []bool{false, true} {
+		t.Run(map[bool]string{false: "reset, then closed", true: "closed, then reset"}[closedFirst], func(t *testing.T) {
+			platform, machine := portunusPair(t)
+			stream, err := platform.Open()
+			require.NoError(t, err)
+			_, err = io.WriteString(stream, "req\n")
+			require.NoError(t, err)
+			accepted, err := machine.Accept()
+			require.NoError(t, err)
+			_, err = io.ReadFull(accepted, make([]byte, 4))
+			require.NoError(t, err)
+
+			if closedFirst {
+				require.NoError(t, accepted.Close())
+			}
+			stream.(*halfClosingStream).CancelWrite(portunus.CodeCanceled)
+			if !closedFirst {
+				_, err = accepted.Read(make([]byte, 1))
+				require.Error(t, err)
+				require.NoError(t, accepted.Close())
+			}
+			_ = stream.Close()
+
+			require.Eventually(t, func() bool { return liveStreams(machine) == 1 && liveStreams(platform) == 1 },
+				5*time.Second, 10*time.Millisecond, "only the control stream is left")
+		})
+	}
+}
+
+// A stream closed here once its caller's read deadline has passed is still let go when its peer
+// finishes, as yamux's is: the deadline bounds the caller's reads, not the wait for the peer. What
+// arrives meanwhile is kept for a read with a later deadline.
+func TestAPortunusStreamClosedPastItsReadDeadlineIsLetGoOnceItsPeerIsDone(t *testing.T) {
+	platform, machine := portunusPair(t)
+	stream, err := platform.Open()
+	require.NoError(t, err)
+	_, err = io.WriteString(stream, "req\n")
+	require.NoError(t, err)
+	accepted, err := machine.Accept()
+	require.NoError(t, err)
+	require.NoError(t, accepted.SetReadDeadline(time.Now().Add(-time.Second)))
+	_, err = accepted.Read(make([]byte, 64))
+	require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+
+	require.NoError(t, accepted.Close())
+	_, err = io.WriteString(stream, "more\n")
+	require.NoError(t, err)
+	require.NoError(t, stream.Close())
+
+	require.Eventually(t, func() bool { return liveStreams(machine) == 1 }, 5*time.Second, 10*time.Millisecond,
+		"only the control stream is left")
+	_, err = accepted.Read(make([]byte, 64))
+	require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+	require.NoError(t, accepted.SetReadDeadline(time.Time{}))
+	rest, err := io.ReadAll(accepted)
+	require.NoError(t, err)
+	assert.Equal(t, "req\nmore\n", string(rest))
+}
+
+// A read deadline set on a stream once it is closed here bounds a read that waits for the peer,
+// though the stream is reading ahead toward the peer's end meanwhile.
+func TestAPortunusStreamClosedHereHonorsALaterReadDeadline(t *testing.T) {
+	platform, machine := portunusPair(t)
+	stream, err := platform.Open()
+	require.NoError(t, err)
+	defer stream.Close()
+	_, err = io.WriteString(stream, "req\n")
+	require.NoError(t, err)
+	accepted, err := machine.Accept()
+	require.NoError(t, err)
+	_, err = io.ReadFull(accepted, make([]byte, 4))
+	require.NoError(t, err)
+	require.NoError(t, accepted.Close())
+	ahead := accepted.(*halfClosingStream)
+	testwait.For(t, "the read-ahead to take the stream's reading over", func() bool {
+		ahead.mu.Lock()
+		defer ahead.mu.Unlock()
+		return ahead.takenOver && ahead.readingAhead
+	})
+
+	require.NoError(t, accepted.SetReadDeadline(time.Now().Add(50*time.Millisecond)))
+	read := make(chan error, 1)
+	go func() {
+		_, err := accepted.Read(make([]byte, 1))
+		read <- err
+	}()
+	select {
+	case err := <-read:
+		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the read outlived its deadline")
+	}
+}
+
 // A reply that takes several keepalive timeouts to cross a machine's slow uplink arrives whole, and
 // the tunnel stays up: what arrives keeps it alive. yamux, which times a ping's round trip, takes
 // the same link for dead as soon as an answer to a ping waits behind the reply longer than its
@@ -98,7 +371,7 @@ func TestAPortunusTunnelBusyOnASlowUplinkStaysUp(t *testing.T) {
 	scalePortunusKeepalive(t, keepalive)
 	const rate, reply = 64 << 10, 128 << 10
 	platformConn, machineConn := tcpPair(t)
-	machine, machineControl, err := openPortunusTunnel(t.Context(), &slowUplink{Conn: machineConn, rate: rate})
+	machine, machineControl, err := OpenPortunusTunnel(t.Context(), &slowUplink{Conn: machineConn, rate: rate})
 	require.NoError(t, err)
 	defer machine.Close()
 	platform, err := PortunusClient(t.Context(), platformConn)
@@ -165,7 +438,7 @@ func TestAWebsocketUpgradesOverATunnelStream(t *testing.T) {
 	}{
 		{"portunus", func(t *testing.T) (Session, Session) {
 			platformConn, machineConn := tcpPair(t)
-			machine, _, err := openPortunusTunnel(t.Context(), machineConn)
+			machine, _, err := OpenPortunusTunnel(t.Context(), machineConn)
 			require.NoError(t, err)
 			platform, err := PortunusClient(t.Context(), platformConn)
 			require.NoError(t, err)

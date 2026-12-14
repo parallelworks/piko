@@ -476,6 +476,735 @@ func TestHandoffMovesAPlatformOutageWaitToTheSuccessor(t *testing.T) {
 	}
 }
 
+// backgroundTaskModel plays a model whose session delegates "check the build" to one background task, which a usage
+// limit refuses while limited is set, and records the bodies of the task's requests.
+func backgroundTaskModel(t *testing.T) (url string, limited *atomic.Bool, taskRequests func() []string) {
+	t.Helper()
+	limited = &atomic.Bool{}
+	limited.Store(true)
+	var mu sync.Mutex
+	var task []string
+	var sessionTurns int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			_, _ = io.WriteString(w, `{"input_tokens":10}`)
+			return
+		}
+		data, _ := io.ReadAll(r.Body)
+		body := string(data)
+		isTask := strings.Contains(body, "You are a subagent handling one delegated task.")
+		mu.Lock()
+		if isTask {
+			task = append(task, body)
+		} else if !strings.Contains(body, "Give this coding session a title") {
+			sessionTurns++
+		}
+		turn := sessionTurns
+		mu.Unlock()
+		switch {
+		case isTask && limited.Load():
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write(codexUsageLimit.Body)
+			return
+		case isTask:
+			streamModelText(w, "the build passes")
+		case turn == 1:
+			call := map[string]any{"index": 0, "id": "delegate", "type": "function", "function": map[string]string{"name": "Task", "arguments": `{"description":"Check the build","prompt":"check the build","background":true}`}}
+			chunk, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": []any{call}}}}})
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: "+string(chunk)+"\n\n")
+		default:
+			streamModelText(w, "noted")
+		}
+		_, _ = io.WriteString(w, modelStreamEnd)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, limited, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(task)
+	}
+}
+
+// backgroundReports are the reports of background tasks the session's model was given.
+func backgroundReports(a *Agent) []string {
+	var reports []string
+	for _, message := range a.snapshotMessages() {
+		if text := contentText(message.Content); message.Role == "user" && strings.HasPrefix(text, "[Background subagent ") {
+			reports = append(reports, text)
+		}
+	}
+	return reports
+}
+
+// taskWaitingAtALimit starts a session on a daemon handing over whose background task waits at a usage limit until the
+// handoff ends its wait, calling ended then if set; the task's next wait lifts the limit and returns at once.
+func taskWaitingAtALimit(t *testing.T, ended func(*liveSession)) (ls *liveSession, waits func() []time.Time, taskRequests func() []string) {
+	t.Helper()
+	url, limited, taskRequests := backgroundTaskModel(t)
+	rig := newClientTestRigWithModel(t, url)
+	id := rig.newSession(t)
+	ls = rig.server.get(id)
+	suppressAutoName(ls.agent)
+	rig.server.handoff.Store(&daemonHandoff{mainSocket: filepath.Join(t.TempDir(), "unused.sock")})
+	var mu sync.Mutex
+	var at []time.Time
+	stub := waitForUsageLimit
+	t.Cleanup(func() { waitForUsageLimit = stub })
+	waitForUsageLimit = func(_ context.Context, resumeAt time.Time, keepWaiting func() bool) error {
+		mu.Lock()
+		at = append(at, resumeAt)
+		first := len(at) == 1
+		mu.Unlock()
+		if !first {
+			limited.Store(false)
+			return nil
+		}
+		testwait.Within(t, 10*time.Second, "the handoff to end the task's wait", func() bool { return !keepWaiting() })
+		if ended != nil {
+			ended(ls)
+		}
+		return nil
+	}
+	waits = func() []time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(at)
+	}
+	sent, err := rig.server.sendMessage(t.Context(), id, serverapi.MessageRequest{Text: "delegate a build check"}, false)
+	require.NoError(t, err)
+	testwait.Within(t, 10*time.Second, "the turn to end with its task waiting at the limit", func() bool {
+		ls.mu.Lock()
+		settled := !ls.turnActive
+		ls.mu.Unlock()
+		return settled && endOfTurn(ls, sent.TurnId) != nil && len(waits()) == 1
+	})
+	return ls, waits, taskRequests
+}
+
+// awaitFiledTaskWait waits until the session's task has ended its run, keeping its wait for the handoff.
+func awaitFiledTaskWait(t *testing.T, ls *liveSession) {
+	t.Helper()
+	testwait.Within(t, 10*time.Second, "the task to keep its wait for the handoff", func() bool {
+		return len(ls.agent.handedOffTaskWaits()) == 1 && ls.agent.readyForHandoff()
+	})
+}
+
+// fakeBackgroundTask registers a background task in root's session whose subagent is mid-turn until the test ends.
+func fakeBackgroundTask(t *testing.T, root *Agent, id string) *Agent {
+	t.Helper()
+	c := root.newChildAgent(root, childSpec{taskId: id, model: root.Model(), workspace: root.workspace, mode: root.engine.Mode()})
+	require.True(t, root.registerSubagent(t.Context(), id, c, func() {}, root.currentSubagentEpoch()))
+	root.registerBackgroundRun(id, func() {}, root.currentSubagentEpoch())
+	_, finish := c.beginTurn()
+	t.Cleanup(finish)
+	return c
+}
+
+func setHoldGrace(t *testing.T, grace time.Duration) {
+	t.Helper()
+	was := handoffHoldGrace
+	handoffHoldGrace = grace
+	t.Cleanup(func() { handoffHoldGrace = was })
+}
+
+// A background task doing nothing but waiting out a usage limit doesn't keep its session on the daemon handing over: the
+// wait ends, and the session moves with it in its record for the successor to adopt at once. The successor waits on
+// in a run of the task's own until the same reset, goes on with the task, and delivers its result to the session.
+func TestHandoffMovesABackgroundTaskWaitingAtAUsageLimit(t *testing.T) {
+	url, limited, taskRequests := backgroundTaskModel(t)
+	rig := newClientTestRigWithModel(t, url)
+	setShortStateDir(t)
+	main, err := DaemonSocketPath()
+	if err != nil {
+		t.Skipf("socket path unusable in this environment: %v", err)
+	}
+	successor := newAppServer(t.Context(), rig.sdk, "test")
+	t.Cleanup(func() { successor.shutdownAll(reasonOther) })
+	serveUnix(t, main, successor.handler())
+
+	old := rig.server
+	id := rig.newSession(t)
+	ls := old.get(id)
+	suppressAutoName(ls.agent)
+	var mu sync.Mutex
+	var waits []time.Time
+	stub := waitForUsageLimit
+	t.Cleanup(func() { waitForUsageLimit = stub })
+	waitForUsageLimit = func(_ context.Context, at time.Time, keepWaiting func() bool) error {
+		mu.Lock()
+		waits = append(waits, at)
+		first := len(waits) == 1
+		mu.Unlock()
+		if first {
+			testwait.Within(t, 10*time.Second, "the handoff to end the task's wait", func() bool { return !keepWaiting() })
+		} else {
+			limited.Store(false)
+		}
+		return nil
+	}
+
+	sent, err := old.sendMessage(t.Context(), id, serverapi.MessageRequest{Text: "delegate a build check"}, false)
+	require.NoError(t, err)
+	testwait.Within(t, 10*time.Second, "the turn to end with its task waiting at the limit", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return endOfTurn(ls, sent.TurnId) != nil && len(waits) == 1
+	})
+	children := ls.agent.liveSubagents()
+	require.Len(t, children, 1)
+	task := children[0].taskId
+
+	h := &daemonHandoff{mainSocket: main}
+	old.handoff.Store(h)
+	testwait.Within(t, 10*time.Second, "the session to move", func() bool {
+		old.releaseSettled(t.Context(), h)
+		return old.get(id) == nil
+	})
+	var moved *liveSession
+	testwait.Within(t, 10*time.Second, "the successor to adopt the session", func() bool {
+		moved = successor.get(id)
+		return moved != nil
+	})
+	testwait.Within(t, 10*time.Second, "the task's result to reach the session", func() bool { return len(backgroundReports(moved.agent)) > 0 })
+
+	mu.Lock()
+	require.Len(t, waits, 2, "the successor did not wait on")
+	require.True(t, waits[1].Equal(waits[0]), "the successor waited until %v, want the old daemon's %v", waits[1], waits[0])
+	mu.Unlock()
+	reports := backgroundReports(moved.agent)
+	require.Len(t, reports, 1, "the task reported %d times", len(reports))
+	require.Contains(t, reports[0], "[Background subagent "+task+" (Check the build) completed")
+	require.Contains(t, reports[0], "the build passes")
+	requests := taskRequests()
+	require.Len(t, requests, 2, "want the request the limit refused, then one from the successor after the wait")
+	require.Contains(t, requests[1], "check the build")
+	_, saved, _, err := LoadSession(SubagentSessionId(id, task))
+	require.NoError(t, err)
+	require.Equal(t, 1, promptCountIn(saved, "check the build"), "the move lost or repeated the task's prompt")
+}
+
+// A background task on Claude Code waiting out its account's usage limit moves with its session too: the successor
+// waits on until the same reset, then goes on with the task's conversation and delivers its result to the session.
+func TestHandoffMovesABackgroundClaudeTaskWaitingAtAUsageLimit(t *testing.T) {
+	rig := newClientTestRig(t)
+	setShortStateDir(t)
+	main, err := DaemonSocketPath()
+	if err != nil {
+		t.Skipf("socket path unusable in this environment: %v", err)
+	}
+	installClaudeTestBinary(t)
+	_, err = claudecode.AccountConfig("work", true)
+	require.NoError(t, err)
+	successor := newAppServer(t.Context(), rig.sdk, "test")
+	t.Cleanup(func() { successor.shutdownAll(reasonOther) })
+	serveUnix(t, main, successor.handler())
+
+	old := rig.server
+	ls, err := old.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/sonnet", ClaudeAccount: "work", PermissionMode: "bypass-permissions"}, false, false)
+	require.NoError(t, err)
+	suppressAutoName(ls.agent)
+	t.Setenv("PW_DELEGATED_USAGE_HELPER", "1")
+	t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"Task","input":{"description":"Check the build","prompt":"check the build","background":true}}]`)
+	t.Setenv("PW_CLAUDE_SHARED_ONCE", filepath.Join(t.TempDir(), "task-once"))
+	exchanges := filepath.Join(t.TempDir(), "exchanges.jsonl")
+	t.Setenv("PW_CLAUDE_EXCHANGE_LOG", exchanges)
+	var mu sync.Mutex
+	var waits []time.Time
+	reset := make(chan struct{})
+	stub := waitForUsageLimit
+	t.Cleanup(func() { waitForUsageLimit = stub })
+	waitForUsageLimit = func(ctx context.Context, at time.Time, keepWaiting func() bool) error {
+		mu.Lock()
+		waits = append(waits, at)
+		first := len(waits) == 1
+		mu.Unlock()
+		if first {
+			testwait.Within(t, 10*time.Second, "the handoff to end the task's wait", func() bool { return !keepWaiting() })
+			return nil
+		}
+		select {
+		case <-reset:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	sent, err := old.sendMessage(t.Context(), ls.id, serverapi.MessageRequest{Text: "delegate a build check"}, false)
+	require.NoError(t, err)
+	testwait.Within(t, 15*time.Second, "the turn to end with its task waiting at the limit", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return endOfTurn(ls, sent.TurnId) != nil && len(waits) == 1
+	})
+	children := ls.agent.liveSubagents()
+	require.Len(t, children, 1)
+	task := children[0].taskId
+
+	h := &daemonHandoff{mainSocket: main}
+	old.handoff.Store(h)
+	testwait.Within(t, 10*time.Second, "the session to move", func() bool {
+		old.releaseSettled(t.Context(), h)
+		return old.get(ls.id) == nil
+	})
+	var moved *liveSession
+	testwait.Within(t, 10*time.Second, "the successor to adopt the session", func() bool {
+		moved = successor.get(ls.id)
+		return moved != nil
+	})
+	testwait.Within(t, 10*time.Second, "the successor to wait on", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(waits) == 2
+	})
+	t.Setenv("PW_DELEGATED_USAGE_HELPER", "")
+	close(reset)
+	testwait.Within(t, 15*time.Second, "the task's result to reach the session", func() bool { return len(backgroundReports(moved.agent)) > 0 })
+
+	mu.Lock()
+	require.True(t, waits[1].Equal(waits[0]), "the successor waited until %v, want the old daemon's %v", waits[1], waits[0])
+	mu.Unlock()
+	reports := backgroundReports(moved.agent)
+	require.Len(t, reports, 1, "the task reported %d times", len(reports))
+	require.Contains(t, reports[0], "[Background subagent "+task+" (Check the build) completed")
+	require.True(t, slices.ContainsFunc(exchangeLog(t, exchanges), func(line string) bool {
+		return strings.Contains(line, "PW waited for the Claude usage limit to reset")
+	}), "the task did not go on after the wait")
+	_, saved, _, err := LoadSession(SubagentSessionId(ls.id, task))
+	require.NoError(t, err)
+	require.Equal(t, 1, promptCountIn(saved, "check the build"), "the move lost or repeated the task's prompt")
+}
+
+// A background task that ended its wait for a handoff that then fell through waits on in the daemon that kept its
+// session, until the same reset, and delivers its result there.
+func TestBackgroundTaskWaitResumesWhereAnAbandonedHandoffLeftIt(t *testing.T) {
+	ls, waits, taskRequests := taskWaitingAtALimit(t, nil)
+	ls.handOffLimitWait()
+	awaitFiledTaskWait(t, ls)
+	require.Empty(t, backgroundReports(ls.agent), "a task whose wait moved reported")
+
+	// The successor exited, so this daemon serves the session again.
+	ls.server.handoff.Store(nil)
+	ls.keepLimitWait()
+	testwait.Within(t, 10*time.Second, "the task's result to reach the session", func() bool { return len(backgroundReports(ls.agent)) > 0 })
+	at := waits()
+	require.Len(t, at, 2, "the task did not wait on")
+	require.True(t, at[1].Equal(at[0]), "the task waited on until %v, want %v", at[1], at[0])
+	reports := backgroundReports(ls.agent)
+	require.Len(t, reports, 1, "the task reported %d times", len(reports))
+	require.Contains(t, reports[0], "the build passes")
+	require.Len(t, taskRequests(), 2, "want the request the limit refused, then one after the wait")
+	require.Empty(t, ls.agent.handedOffTaskWaits())
+}
+
+func TestHandoffFiledTaskSurvivesIdleEviction(t *testing.T) {
+	ls, _, _ := taskWaitingAtALimit(t, nil)
+	ls.handOffLimitWait()
+	awaitFiledTaskWait(t, ls)
+	ls.server.evictIfIdle(ls, time.Now().Add(2*sessionIdleTimeout))
+	require.Same(t, ls, ls.server.get(ls.id))
+	require.Equal(t, serverapi.SessionStatusRunning, ls.status())
+	require.True(t, ls.handoffMovable())
+}
+
+func TestHandoffStopsAWaitingTask(t *testing.T) {
+	for _, stop := range []string{"one", "all", "TaskStop", "winding down", "about to resume"} {
+		t.Run(stop, func(t *testing.T) {
+			ls, _, _ := taskWaitingAtALimit(t, func(ls *liveSession) {
+				if stop == "winding down" {
+					ls.agent.StopAllSubagents()
+				}
+			})
+			root := ls.agent
+			id := root.liveSubagents()[0].taskId
+			ls.handOffLimitWait()
+			if stop == "winding down" {
+				testwait.Within(t, 10*time.Second, "the stopped task to end", func() bool { return root.pendingBackgroundAgents() == 0 })
+			} else {
+				awaitFiledTaskWait(t, ls)
+			}
+			switch stop {
+			case "one":
+				root.StopSubagent(id)
+			case "all":
+				root.StopAllSubagents()
+			case "TaskStop":
+				require.Contains(t, root.stopTaskForModel(id), "Stopped "+id)
+			case "about to resume":
+				waits, epoch := root.takeTaskWaits()
+				root.StopSubagent(id)
+				root.resumeTaskWaits(ls.ctx, waits, epoch)
+			}
+			require.Empty(t, root.handedOffTaskWaits())
+			require.Zero(t, root.pendingBackgroundAgents())
+			require.False(t, root.PendingSubagentWork())
+		})
+	}
+}
+
+func TestHandoffFollowUpDirectsTheFiledTask(t *testing.T) {
+	ls, _, requests := taskWaitingAtALimit(t, nil)
+	ls.handOffLimitWait()
+	awaitFiledTaskWait(t, ls)
+	id := ls.agent.liveSubagents()[0].taskId
+	out, detached, err := ls.agent.runSubagent(t.Context(), SubagentRequest{ID: id, Background: true, Resume: true, Prompt: "check the tests too"})
+	require.NoError(t, err)
+	require.False(t, detached, "follow-up launched a second run: %s", out)
+	require.Contains(t, out, "course correction")
+	require.False(t, ls.handoffMovable())
+	ls.keepHandedOffWaits()
+	testwait.Within(t, 10*time.Second, "the directed task to report", func() bool { return len(backgroundReports(ls.agent)) > 0 })
+	require.Contains(t, requests()[1], "check the tests too")
+	require.Len(t, backgroundReports(ls.agent), 1)
+}
+
+func TestHandoffKeepsTaskWhenSuccessorMissesItsWait(t *testing.T) {
+	for _, code := range []int{http.StatusBadRequest, http.StatusNoContent} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			ls, _, requests := taskWaitingAtALimit(t, nil)
+			ls.handOffLimitWait()
+			awaitFiledTaskWait(t, ls)
+			setShortStateDir(t)
+			socket, err := DaemonSocketPath()
+			require.NoError(t, err)
+			// An older daemon on the same socket accepts the record but ignores unknown fields.
+			serveUnix(t, socket, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }))
+			h := &daemonHandoff{mainSocket: socket}
+			ls.server.handoff.Store(h)
+			ls.server.releaseForHandoff(t.Context(), h, ls)
+			require.Same(t, ls, ls.server.get(ls.id))
+			testwait.Within(t, 10*time.Second, "the old daemon to finish the task", func() bool { return len(backgroundReports(ls.agent)) > 0 })
+			require.Len(t, requests(), 2)
+		})
+	}
+}
+
+// A main turn that starts after a background task ended its wait for a handoff keeps the session on the daemon handing
+// over, so the task waits on there, though not at once: a main turn ending its own handed-off wait is at work briefly too.
+func TestBackgroundTaskWaitResumesWhileTheSessionCannotMove(t *testing.T) {
+	setHoldGrace(t, 100*time.Millisecond)
+	ls, waits, taskRequests := taskWaitingAtALimit(t, nil)
+	ls.handOffLimitWait()
+	awaitFiledTaskWait(t, ls)
+
+	setTurnActive(ls, true)
+	defer setTurnActive(ls, false)
+	ls.handOffLimitWait()
+	require.Len(t, ls.agent.handedOffTaskWaits(), 1, "a main turn at work for a moment took the task's wait back")
+	testwait.Within(t, 10*time.Second, "the task to wait on beside the main turn", func() bool {
+		ls.handOffLimitWait()
+		return len(taskRequests()) == 2
+	})
+	at := waits()
+	require.Len(t, at, 2, "the task did not wait on")
+	require.True(t, at[1].Equal(at[0]), "the task waited on until %v, want %v", at[1], at[0])
+	require.Empty(t, ls.agent.handedOffTaskWaits(), "the wait stayed filed for a session that cannot move")
+}
+
+// A task's wait that ended for a handoff waits on here once another task keeps the session here by going back to work
+// rather than handing its own wait over.
+func TestBackgroundTaskWaitResumesBesideATaskAtWork(t *testing.T) {
+	setHoldGrace(t, 100*time.Millisecond)
+	ls, waits, taskRequests := taskWaitingAtALimit(t, nil)
+	ls.handOffLimitWait()
+	awaitFiledTaskWait(t, ls)
+
+	fakeBackgroundTask(t, ls.agent, "task-working")
+	ls.handOffLimitWait()
+	require.Len(t, ls.agent.handedOffTaskWaits(), 1, "a task at work for a moment took the wait back")
+	testwait.Within(t, 10*time.Second, "the task to wait on beside the task at work", func() bool {
+		ls.handOffLimitWait()
+		return len(taskRequests()) == 2
+	})
+	at := waits()
+	require.Len(t, at, 2, "the task did not wait on")
+	require.True(t, at[1].Equal(at[0]), "the task waited on until %v, want %v", at[1], at[0])
+	require.Empty(t, ls.agent.handedOffTaskWaits(), "the wait stayed filed beside a task at work")
+}
+
+// The main turn's wait, ended for a handoff beside a waiting task, waits on here once that task keeps the session here
+// by going back to work.
+func TestUsageLimitWaitResumesBesideATaskAtWork(t *testing.T) {
+	setHoldGrace(t, 100*time.Millisecond)
+	url, limited, requests := usageLimitedModel(t)
+	rig := newClientTestRigWithModel(t, url)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	suppressAutoName(ls.agent)
+	rig.server.handoff.Store(&daemonHandoff{mainSocket: filepath.Join(t.TempDir(), "unused.sock")})
+	waits := stubUsageLimitWait(t)
+	stub := waitForUsageLimit
+	waitForUsageLimit = func(ctx context.Context, at time.Time, keepWaiting func() bool) error {
+		if len(waits.at) == 0 {
+			awaitShownWait(t, ls)
+			ls.handOffLimitWait()
+			testwait.Within(t, 10*time.Second, "the handoff to end the turn's wait", func() bool { return !keepWaiting() })
+		} else {
+			limited.Store(false)
+		}
+		return stub(ctx, at, keepWaiting)
+	}
+
+	sent, err := rig.server.sendMessage(t.Context(), id, serverapi.MessageRequest{Text: "summarize the build log"}, false)
+	require.NoError(t, err)
+	testwait.Within(t, 10*time.Second, "the waiting turn to end", func() bool { return endOfTurn(ls, sent.TurnId) != nil })
+	require.NotNil(t, ls.agent.handedOffWait.Load(), "the turn did not hand its wait over")
+
+	fakeBackgroundTask(t, ls.agent, "task-working")
+	ls.handOffLimitWait()
+	require.NotNil(t, ls.agent.handedOffWait.Load(), "a task at work for a moment took the turn's wait back")
+	var resumed *serverapi.StreamEvent
+	testwait.Within(t, 10*time.Second, "the turn's wait to go on beside the task at work", func() bool {
+		ls.handOffLimitWait()
+		resumed = endOfTurn(ls, "!"+sent.TurnId)
+		return resumed != nil
+	})
+	require.Equal(t, "done", resumed.Type, "the resumed turn ended with %q", resumed.Content)
+	require.Len(t, waits.at, 2, "the turn did not wait on")
+	require.True(t, waits.at[1].Equal(waits.at[0]), "the turn waited on until %v, want %v", waits.at[1], waits.at[0])
+	require.Len(t, requests(), 2, "want the request the limit refused, then one after the wait")
+}
+
+// Direction that reaches a background task as its wait ends for a handoff lives only in this daemon, so the task waits
+// on here rather than move without it, and goes on with it once the limit resets.
+func TestDirectionToATaskEndingItsWaitKeepsTheTaskHere(t *testing.T) {
+	var delivered atomic.Bool
+	ls, waits, taskRequests := taskWaitingAtALimit(t, func(ls *liveSession) {
+		_, ok := ls.agent.DirectSubagent(ls.agent.liveSubagents()[0].taskId, "check the tests too")
+		delivered.Store(ok)
+	})
+	ls.handOffLimitWait()
+	testwait.Within(t, 10*time.Second, "the task's result to reach the session", func() bool { return len(backgroundReports(ls.agent)) > 0 })
+
+	require.True(t, delivered.Load(), "the direction was not taken while the task's turn ran")
+	require.Empty(t, ls.agent.handedOffTaskWaits(), "the task kept its wait for the handoff with direction only this daemon holds")
+	at := waits()
+	require.Len(t, at, 2, "the task did not wait on")
+	require.True(t, at[1].Equal(at[0]), "the task waited on until %v, want %v", at[1], at[0])
+	require.True(t, slices.ContainsFunc(taskRequests()[1:], func(body string) bool { return strings.Contains(body, "check the tests too") }), "the task went on without its direction")
+	require.Len(t, backgroundReports(ls.agent), 1)
+}
+
+// A wait taken to resume as the conversation is cleared belongs to no task of the new one, so it reports nothing there.
+func TestATaskWaitFromAClearedConversationReportsNothing(t *testing.T) {
+	ls, _, _ := taskWaitingAtALimit(t, nil)
+	ls.handOffLimitWait()
+	awaitFiledTaskWait(t, ls)
+
+	waits, epoch := ls.agent.takeTaskWaits()
+	ls.agent.ClearSubagents(t.Context())
+	ls.agent.resumeTaskWaits(ls.ctx, waits, epoch)
+	require.False(t, ls.agent.PendingSubagentWork(), "a cleared conversation's task reported into the new one")
+	require.Zero(t, ls.agent.pendingBackgroundAgents())
+}
+
+// A foreground task send now moved to the background keeps the wait it ends for a handoff, as a background task does,
+// though it wrote something earlier in its turn, rather than reporting that text as its result.
+func TestHandoffKeepsTheWaitOfATaskSendNowMoved(t *testing.T) {
+	var mu sync.Mutex
+	var taskRequests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			_, _ = io.WriteString(w, `{"input_tokens":10}`)
+			return
+		}
+		data, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(data), "You are a subagent handling one delegated task.") {
+			streamModelText(w, "noted")
+			_, _ = io.WriteString(w, modelStreamEnd)
+			return
+		}
+		mu.Lock()
+		taskRequests++
+		first := taskRequests == 1
+		mu.Unlock()
+		if !first {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write(codexUsageLimit.Body)
+			return
+		}
+		streamModelText(w, "Looking for the build log first.")
+		call := map[string]any{"index": 0, "id": "look", "type": "function", "function": map[string]string{"name": "GlobSearch", "arguments": `{"pattern":"*.log"}`}}
+		chunk, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": []any{call}}}}})
+		_, _ = io.WriteString(w, "data: "+string(chunk)+"\n\n"+modelStreamEnd)
+	}))
+	t.Cleanup(srv.Close)
+	rig := newClientTestRigWithModel(t, srv.URL)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	suppressAutoName(ls.agent)
+	rig.server.handoff.Store(&daemonHandoff{mainSocket: filepath.Join(t.TempDir(), "unused.sock")})
+	stub := waitForUsageLimit
+	t.Cleanup(func() { waitForUsageLimit = stub })
+	waitForUsageLimit = func(_ context.Context, _ time.Time, keepWaiting func() bool) error {
+		testwait.Within(t, 10*time.Second, "the handoff to end the task's wait", func() bool { return !keepWaiting() })
+		return nil
+	}
+
+	root := ls.agent
+	req := SubagentRequest{ID: mintSubagentId(), Description: "Check the build", Prompt: "check the build", rootSessionId: root.sessionId, epoch: root.currentSubagentEpoch(), resultRemote: new(bool)}
+	moved := make(chan struct{})
+	close(moved)
+	_, backgrounded, err := root.runMovableSubagent(t.Context(), req, root.runSubagentBlocking, moved)
+	require.NoError(t, err)
+	require.True(t, backgrounded, "the task did not move to the background")
+	testwait.Within(t, 10*time.Second, "the moved task to wait at the limit", func() bool {
+		child := root.subagentById(req.ID)
+		return child != nil && child.subagentWaiting.Load()
+	})
+	ls.handOffLimitWait()
+	testwait.Within(t, 10*time.Second, "the moved task's run to end", func() bool {
+		return root.readyForHandoff() || root.PendingSubagentWork()
+	})
+
+	require.False(t, root.PendingSubagentWork(), "the moved task reported instead of keeping its wait")
+	waits := root.handedOffTaskWaits()
+	require.Len(t, waits, 1, "the moved task's wait was not kept for the successor")
+	require.Equal(t, req.ID, waits[0].Task)
+}
+
+// A task's wait keeps when the task began, so the result of the run that resumes it, in this daemon or the next,
+// reports how long the whole task took rather than how long since the resume.
+func TestAResumedTaskWaitReportsTheWholeTask(t *testing.T) {
+	before := time.Now()
+	ls, _, _ := taskWaitingAtALimit(t, nil)
+	ls.handOffLimitWait()
+	awaitFiledTaskWait(t, ls)
+	kept, epoch := ls.agent.takeTaskWaits()
+	require.False(t, kept[0].Started.Before(before) || kept[0].Started.After(time.Now()), "the wait kept %v as the task's start, delegated after %v", kept[0].Started, before)
+
+	kept[0].Started = time.Now().Add(-3 * time.Hour)
+	ls.agent.resumeTaskWaits(ls.ctx, kept, epoch)
+	testwait.Within(t, 10*time.Second, "the task's result to reach the session", func() bool { return len(backgroundReports(ls.agent)) > 0 })
+	require.Contains(t, backgroundReports(ls.agent)[0], "(Check the build) completed after 3h0m")
+}
+
+// A subagent's handoff flag holds only for the wait it was set on: one the daemon set as that wait ended on its own
+// doesn't end the wait of a later turn on it, which nothing would resume, such as a turn the user prompts on it.
+func TestAHandoffFlagLeftOnASubagentDoesNotEndItsNextTurnsWait(t *testing.T) {
+	url, limited, taskRequests := backgroundTaskModel(t)
+	limited.Store(false)
+	rig := newClientTestRigWithModel(t, url)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	suppressAutoName(ls.agent)
+	rig.server.handoff.Store(&daemonHandoff{mainSocket: filepath.Join(t.TempDir(), "unused.sock")})
+	_, err := rig.server.sendMessage(t.Context(), id, serverapi.MessageRequest{Text: "delegate a build check"}, false)
+	require.NoError(t, err)
+	testwait.Within(t, 10*time.Second, "the task's result to reach the session", func() bool {
+		return len(backgroundReports(ls.agent)) == 1 && !ls.agent.busy()
+	})
+	children := ls.agent.liveSubagents()
+	require.Len(t, children, 1)
+	child := children[0]
+
+	limited.Store(true)
+	child.limitWaitHandoff.Store(true)
+	var waits atomic.Int32
+	stub := waitForUsageLimit
+	t.Cleanup(func() { waitForUsageLimit = stub })
+	waitForUsageLimit = func(context.Context, time.Time, func() bool) error {
+		waits.Add(1)
+		limited.Store(false)
+		return nil
+	}
+	turnId, err := ls.submitChildTurn(child.taskId, "check it again", nil, nil, false)
+	require.NoError(t, err)
+	testwait.Within(t, 10*time.Second, "the prompted turn to end", func() bool {
+		return slices.ContainsFunc(sessionEvents(ls), func(ev serverapi.StreamEvent) bool {
+			return ev.Id == child.taskId && ev.TurnId == turnId && (ev.Type == "done" || ev.Type == "error")
+		})
+	})
+	require.Equal(t, int32(1), waits.Load(), "the prompted turn did not wait out the limit")
+	require.Len(t, taskRequests(), 3, "want the task's request, then the prompted turn's refused one and one after the wait")
+}
+
+// The daemon handing over ends the waits of background tasks only while waiting is all they and the main turn do:
+// a task at work, or a main turn at work, keeps every wait, and the session, where it is.
+func TestHandoffEndsBackgroundTaskWaitsOnlyWhenNothingElseRuns(t *testing.T) {
+	setTestHome(t)
+	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+	t.Cleanup(func() { s.shutdownAll(reasonOther) })
+	ls := hostedSession(t, s)
+	root := ls.agent
+	waiting, working := fakeBackgroundTask(t, root, "task-waiting"), fakeBackgroundTask(t, root, "task-working")
+	waiting.subagentWaiting.Store(true)
+	ended := func() bool { return waiting.limitWaitHandoff.Load() || working.limitWaitHandoff.Load() }
+
+	ls.handOffLimitWait()
+	require.False(t, ended(), "the handoff ended a wait beside a task at work")
+
+	working.subagentWaiting.Store(true)
+	setTurnActive(ls, true)
+	ls.handOffLimitWait()
+	require.False(t, ended(), "the handoff ended a task's wait beside a main turn at work")
+
+	setTurnActive(ls, false)
+	ls.handOffLimitWait()
+	require.True(t, waiting.limitWaitHandoff.Load() && working.limitWaitHandoff.Load(), "the handoff left the waits of tasks doing nothing else")
+	require.False(t, root.limitWaitHandoff.Load(), "the handoff ended a main turn that was not waiting")
+}
+
+// A turn the user prompted on a task's subagent is not the task's to move, so the handoff leaves its wait, and the
+// session, where they are.
+func TestHandoffLeavesTheWaitOfATurnPromptedOnATask(t *testing.T) {
+	setTestHome(t)
+	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+	t.Cleanup(func() { s.shutdownAll(reasonOther) })
+	ls := hostedSession(t, s)
+	child := fakeBackgroundTask(t, ls.agent, "task-prompted")
+	child.subagentWaiting.Store(true)
+	ls.agent.beginPromptedTurn("task-prompted", func() {})
+
+	ls.handOffLimitWait()
+	require.False(t, child.limitWaitHandoff.Load(), "the handoff ended the wait of a turn the user prompted")
+}
+
+// A successor that predates the waits background tasks hand over would drop them, so a handoff to it ends neither a
+// waiting task's wait nor the main turn's beside it, and the session waits on here as it did before.
+func TestHandoffToAnOlderSuccessorLeavesBackgroundTaskWaits(t *testing.T) {
+	setTestHome(t)
+	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+	t.Cleanup(func() { s.shutdownAll(reasonOther) })
+	ls := hostedSession(t, s)
+	s.handoff.Store(&daemonHandoff{keepsTaskWaits: true})
+	waiting := fakeBackgroundTask(t, ls.agent, "task-waiting")
+	waiting.subagentWaiting.Store(true)
+	ls.mu.Lock()
+	ls.turnActive, ls.waitingForUsageLimit = true, true
+	ls.mu.Unlock()
+	defer setTurnActive(ls, false)
+
+	ls.handOffLimitWait()
+	require.False(t, waiting.limitWaitHandoff.Load(), "the handoff ended a task's wait its successor would drop")
+	require.False(t, ls.agent.limitWaitHandoff.Load(), "the handoff ended the main turn's wait beside a task that stays")
+}
+
+// The daemon handing over asks its successor whether it goes on with background tasks' waits: this build does, and
+// one that predates them says nothing of them.
+func TestSuccessorSaysWhetherItTakesTaskWaits(t *testing.T) {
+	setTestHome(t)
+	setShortStateDir(t)
+	current, err := DaemonSocketPath()
+	if err != nil {
+		t.Skipf("socket path unusable in this environment: %v", err)
+	}
+	successor := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+	t.Cleanup(func() { successor.shutdownAll(reasonOther) })
+	serveUnix(t, current, successor.handler())
+	older := filepath.Join(filepath.Dir(current), "older.sock")
+	serveUnix(t, older, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(serverapi.Status{ProtocolVersion: serverapi.ProtocolVersion})
+	}))
+
+	require.True(t, successorTakesTaskWaits(t.Context(), current), "this build's daemon did not say it takes task waits")
+	require.False(t, successorTakesTaskWaits(t.Context(), older), "a daemon that says nothing of task waits read as taking them")
+	require.False(t, successorTakesTaskWaits(t.Context(), filepath.Join(filepath.Dir(current), "gone.sock")), "a daemon that did not answer read as taking task waits")
+}
+
 // A window's feed redials to the successor, which doesn't adopt the session,
 // so the successor adopts every session a window is open on: otherwise the
 // window's commands and settings find it not live.

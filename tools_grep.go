@@ -196,8 +196,8 @@ func (t *GrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 }
 
 func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepArgs, searchPath, outputMode string, headLimit, offset int, denied pathRules) (string, error) {
-	// Hidden files are searched and version control folders aren't.
-	rgArgs := []string{"--color=never", "--hidden"}
+	// Buffered reads count NULs as line breaks like the fallback; mmap does not.
+	rgArgs := []string{"--color=never", "--hidden", "--no-mmap"}
 	for _, dir := range vcsDirs {
 		rgArgs = append(rgArgs, "--glob", "!"+dir)
 	}

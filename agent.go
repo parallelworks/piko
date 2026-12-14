@@ -123,12 +123,19 @@ type Agent struct {
 	promptDropped bool
 	// unreadTask is a subagent's prompt that its last turn dropped unread, sent again ahead of its next follow-up; touched only in its turn window.
 	unreadTask string
-	// limitWaitHandoff, set by a daemon handing its sessions over, ends the main turn's usage-limit or outage wait so the session can move.
+	// limitWaitHandoff, set by a daemon handing its sessions over, ends this agent's usage-limit or outage wait so the session can move.
 	limitWaitHandoff atomic.Bool
+	// /retry cancels only the current usage-limit sleep, never the turn or a later wait.
+	retryUsageLimit atomic.Pointer[context.CancelFunc]
 	// handedOffWait is the wait the last main turn handed over, for the daemon to send its successor.
 	handedOffWait atomic.Pointer[waitHandoff]
 	// outageWaiting is set while the main turn waits out an outage, which, like a usage-limit wait, applies held settings at once and can move to the next daemon.
 	outageWaiting atomic.Bool
+	// subagentWaiting is set while a subagent's turn waits out a usage limit or an outage with nothing in flight.
+	subagentWaiting atomic.Bool
+	// Between ending a wait for handoff and starting its continuation, the child still takes direction.
+	betweenTaskTurns atomic.Bool
+	taskHasOutput    atomic.Bool // The task's accumulated report lives only in runChildTurn.
 	// reviewOutage is an approval review the model's outage failed in the running turn, waited out before its next
 	// request; reviewOutages spaces those waits out.
 	reviewOutageMu sync.Mutex
@@ -161,6 +168,7 @@ type Agent struct {
 	forkedSkill            string // the context: fork skill this child was started to run; "" otherwise
 	taskId                 string // a child's task id (agent_id in subagent hook payloads); "" on the root
 	agentType              string // a child's agent-type name; the SubagentStart/SubagentStop matcher value
+	agentSource            string // the definition used to create this child, even if the catalog has since changed
 
 	agents       *agentCatalog // subagent types selectable via subagent_type; children share the root's
 	agentColor   string        // agent-type display color
@@ -300,7 +308,7 @@ type Agent struct {
 	// maxRetries caps a failed request's retries; zero keeps maxStreamRetries.
 	maxRetries int
 
-	subagentsMu       sync.Mutex                    // guards subagents, subagentCancels, promptedCancels, subagentRuns, subagentDismissed, subagentsSpawned, pendingResults, backgroundRuns, stoppedRuns, detachedCalls
+	subagentsMu       sync.Mutex                    // guards subagents, subagentCancels, promptedCancels, subagentRuns, subagentDismissed, subagentsSpawned, pendingResults, backgroundRuns, stoppedRuns, taskWaits, detachedCalls
 	dismissMu         sync.Mutex                    // orders a dismissal and a rerun's undoing of it, each with its header write
 	skillMutationMu   sync.Mutex                    // serializes session-wide skill mutations with child registration
 	skillMutations    atomic.Uint64                 // finished skill mutations; a child framed before one re-renders its preloads when it registers
@@ -314,7 +322,8 @@ type Agent struct {
 	subagentSlots     chan struct{}                 // semaphore bounding concurrent subagent tasks
 	pendingResults    []subagentOutcome             // finished background tasks awaiting delivery to the model
 	backgroundRuns    map[string]bool               // background tasks whose outcome is still to queue
-	stoppedRuns       map[string]bool               // background tasks TaskStop stopped, whose cancellation queues no notice: the tool's result told the model
+	stoppedRuns       map[string]bool               // a stop is pending; true for TaskStop, whose result replaces the cancellation notice
+	taskWaits         map[string]taskWait           // background tasks between ending their wait and registering a continuation
 	detachedCalls     map[string]string             // the root's calls send now left running (id → tool), until they end: they hold a goal's check and could change the workspace's repository while a `!` runs
 	subagentWorktrees map[string]subagentWorktree   // isolated children's worktrees, reaped when clean on /clear
 	subagentEpoch     int                           // bumped by ClearSubagents; a stale spawn may not register into the new conversation
@@ -1803,8 +1812,8 @@ type streamRetryState struct {
 	resumeFailure string
 	// outage spaces out the tries once the retries run out on an outage.
 	outage outageWait
-	// waitingOut, when set, marks the main turn as waiting out an outage.
-	waitingOut *atomic.Bool
+	// waitingOut and waitingAtLimit, when set, mark the turn as waiting out an outage or a usage limit.
+	waitingOut, waitingAtLimit *atomic.Bool
 	// oversized reports whether the request may be too big for the provider's
 	// per-minute window; nil keeps retrying rate limits to the end.
 	oversized func() bool
@@ -1830,13 +1839,45 @@ func isRateLimitError(err error) bool {
 // errMovedDuringWait ends a request whose usage-limit or outage wait the user cut short by switching models.
 var errMovedDuringWait = errors.New("the model changed while the request waited to retry")
 
-// waitHandoff ends a main turn waiting out a usage limit, or an outage, so the daemon can hand its session to its successor, which waits on until resumeAt.
+// waitHandoff ends a turn waiting out a usage limit, or an outage, so the daemon can hand its session to its successor, which waits on until resumeAt.
 type waitHandoff struct {
 	resumeAt time.Time
 	outage   bool
+	retry    waitRetryHistory
 }
 
 func (e *waitHandoff) Error() string { return "the wait moved to the updated daemon" }
+
+type waitRetryHistory struct {
+	// The resumed wait charges itself, so count only earlier usage-limit waits.
+	LimitWaits    int           `json:"limitWaits,omitempty"`
+	Retries       int           `json:"retries,omitempty"`
+	RateLimits    int           `json:"rateLimits,omitempty"`
+	RateLimitSpan time.Duration `json:"rateLimitSpan,omitempty"`
+	Outage        outageHistory `json:"outage,omitzero"`
+	Compaction    outageHistory `json:"compaction,omitzero"`
+	Review        outageHistory `json:"review,omitzero"`
+}
+
+// A timestamp crossing the wire loses its monotonic clock and counts time the machine slept.
+type outageHistory struct {
+	Elapsed time.Duration `json:"elapsed"`
+	Tries   int           `json:"tries"`
+}
+
+func (o outageWait) history() outageHistory {
+	if o.since.IsZero() {
+		return outageHistory{}
+	}
+	return outageHistory{Elapsed: time.Since(o.since), Tries: o.tries}
+}
+
+func (h outageHistory) restore() outageWait {
+	if h.Tries <= 0 {
+		return outageWait{}
+	}
+	return outageWait{since: time.Now().Add(-max(0, h.Elapsed)), tries: h.Tries}
+}
 
 // providerRetryAfter reads the wait the gateway relays from a rate-limited
 // provider; the SDK's error carries the body but not the Retry-After header.
@@ -2128,37 +2169,52 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 }
 
 // waitOutUsageLimit shows the usage-limit notice and sleeps until resumeAt. A nil cause resumes a wait another daemon already announced.
-func waitOutUsageLimit(ctx context.Context, emit turnEmitter, cause error, resumeAt time.Time, wait time.Duration, keepWaiting ...func() bool) error {
+// A manual retry does not spend one of the turn's automatic waits.
+func waitOutUsageLimit(ctx context.Context, emit turnEmitter, cause error, resumeAt time.Time, waiting *atomic.Bool, keepWaiting func() bool) (retried bool, err error) {
+	waitCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if emit.retryUsageLimit != nil {
+		emit.retryUsageLimit.Store(&cancel)
+		defer emit.retryUsageLimit.Store(nil)
+	}
 	if emit.onUsageLimit != nil {
 		emit.onUsageLimit(resumeAt)
 		defer emit.onUsageLimit(time.Time{})
+	}
+	if waiting != nil {
+		waiting.Store(true)
+		defer waiting.Store(false)
 	}
 	if cause != nil {
 		headline := fmt.Sprintf("Usage limit reached (%v)", cause)
 		if msg := ApiErrorMessage(cause); msg != "" {
 			headline = strings.TrimSuffix(msg, ".")
 		}
-		emit.warning(fmt.Sprintf("\n%s.\nResuming at %s (in about %s). Stop the turn to cancel.\n\n", headline, resumeAt.Format(usageLimitTimeLayout), formatLimitWait(wait)))
+		emit.warning(fmt.Sprintf("\n%s.\nResuming at %s (in about %s). Stop the turn to cancel.\n\n", headline, resumeAt.Format(usageLimitTimeLayout), formatLimitWait(time.Until(resumeAt))))
 	}
 	// A delegated turn's stall watchdog would otherwise read the wait as a stall.
-	return waitForUsageLimit(ctx, resumeAt, func() bool {
+	err = waitForUsageLimit(waitCtx, resumeAt, func() bool {
 		if emit.onProgress != nil {
 			emit.onProgress()
 		}
-		for _, check := range keepWaiting {
-			if !check() {
-				return false
-			}
-		}
-		return true
+		return keepWaiting()
 	})
+	if waitCtx.Err() != nil && ctx.Err() == nil {
+		// Honor a concurrent switch or handoff without spending an automatic retry.
+		keepWaiting()
+		return true, ctx.Err()
+	}
+	return false, err
 }
 
 // waitOutStreamLimit waits out a platform request's usage limit, returning errMovedDuringWait or a waitHandoff for a wait cut short.
 func waitOutStreamLimit(ctx context.Context, emit turnEmitter, cause error, resumeAt time.Time, retryState *streamRetryState) error {
 	return waitOutStreamPause(retryState, waitHandoff{resumeAt: resumeAt}, func(keepWaiting func() bool) error {
-		retryState.limitWaits++
-		return waitOutUsageLimit(ctx, emit, cause, resumeAt, time.Until(resumeAt), keepWaiting)
+		retried, err := waitOutUsageLimit(ctx, emit, cause, resumeAt, retryState.waitingAtLimit, keepWaiting)
+		if !retried {
+			retryState.limitWaits++
+		}
+		return err
 	})
 }
 
@@ -2173,6 +2229,7 @@ func waitOutStreamOutage(ctx context.Context, emit turnEmitter, failure string, 
 // waitOutStreamPause runs a wait, unless the turn has already moved on, and ends it once the turn moves to another
 // model or the daemon hands the session over.
 func waitOutStreamPause(retryState *streamRetryState, handoff waitHandoff, wait func(keepWaiting func() bool) error) error {
+	priorWaits := retryState.limitWaits
 	moved, handedOff := false, false
 	keepWaiting := func() bool {
 		moved = retryState.moved != nil && retryState.moved()
@@ -2188,6 +2245,10 @@ func waitOutStreamPause(retryState *streamRetryState, handoff waitHandoff, wait 
 	case moved:
 		return errMovedDuringWait
 	case handedOff:
+		handoff.retry = waitRetryHistory{
+			LimitWaits: priorWaits, Retries: retryState.retries, Outage: retryState.outage.history(),
+			RateLimits: retryState.rateLimits, RateLimitSpan: retryState.rateLimitSpan,
+		}
 		return &handoff
 	}
 	return nil
@@ -2336,8 +2397,9 @@ type turnEmitter struct {
 	onNotice func(string)
 	// onWarning carries notices the TUI renders in the warning style; unset
 	// falls back onto onNotice.
-	onWarning    func(string)
-	onUsageLimit func(time.Time)
+	onWarning       func(string)
+	onUsageLimit    func(time.Time)
+	retryUsageLimit *atomic.Pointer[context.CancelFunc]
 	// onRetract takes back text already handed to the surface and reports
 	// whether it is gone. Unset means the text cannot be taken back — piped
 	// stdout — so an interrupted response is preserved rather than replayed.
@@ -2434,10 +2496,14 @@ type resumedLimitWaitKey struct{}
 
 // withResumedLimitWait starts a continuation turn by waiting, until resumeAt, on the usage limit or outage a turn handed over from another daemon waited on.
 func withResumedLimitWait(ctx context.Context, resumeAt time.Time, outage bool) context.Context {
-	if resumeAt.IsZero() {
+	return withResumedWait(ctx, waitHandoff{resumeAt: resumeAt, outage: outage})
+}
+
+func withResumedWait(ctx context.Context, wait waitHandoff) context.Context {
+	if wait.resumeAt.IsZero() {
 		return ctx
 	}
-	return context.WithValue(context.WithValue(ctx, resumedTurnKey{}, true), resumedLimitWaitKey{}, waitHandoff{resumeAt: resumeAt, outage: outage})
+	return context.WithValue(context.WithValue(ctx, resumedTurnKey{}, true), resumedLimitWaitKey{}, wait)
 }
 
 func resumedLimitWait(ctx context.Context) waitHandoff {
@@ -2474,9 +2540,15 @@ const switchedModelReminder = "PW switched models while the turn waited. Continu
 // can show the message as typed.
 func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
 	ctx, _ = a.withTurnWork(ctx)
-	// A review an outage failed in an earlier turn has nothing left to wait for, and the next outage's waits start afresh.
-	a.takeReviewOutage()
-	a.resetReviewOutages()
+	if a.parentRoot != nil {
+		// A handoff flag set as an earlier wait ended on its own would end this turn's first wait.
+		a.limitWaitHandoff.Store(false)
+	}
+	// A review's pending wait belongs only to its turn. A continuation has the wait in ctx already.
+	a.reviewOutageMu.Lock()
+	a.reviewOutage = nil
+	a.reviewOutages = resumedLimitWait(ctx).retry.Review.restore()
+	a.reviewOutageMu.Unlock()
 	defer a.clearSkillEffort()
 	// Here rather than with the checkpoint's start, so a turn handed to the other runtime keeps recording into it.
 	if a.depth == 0 {
@@ -2486,6 +2558,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 		emit.notice(notice)
 	}
 	if a.parentRoot == nil {
+		emit.retryUsageLimit = &a.retryUsageLimit
 		a.publishAgentTypes(emit)
 	}
 	for {
@@ -2494,6 +2567,11 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 			run = a.runClaudeTurn
 		}
 		text, err := run(ctx, userPrompt, pastes, emit, images)
+		if handoff, ok := errors.AsType[*waitHandoff](err); ok {
+			a.reviewOutageMu.Lock()
+			handoff.retry.Review = a.reviewOutages.history()
+			a.reviewOutageMu.Unlock()
+		}
 		if !errors.Is(err, errSwitchedRuntime) {
 			return text, err
 		}
@@ -2563,8 +2641,6 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 	// Each request of the turn would otherwise decode and shrink the same images again.
 	shrunkImages := map[string]string{}
 	compactFailed := false
-	// compactOutages spaces out the tries at a compaction a context overflow needs while the provider is down.
-	var compactOutages outageWait
 	userMsg := prepared.message
 	activation, isSkillInvocation := prepared.activation, prepared.skill
 	userMsgIndex := -1
@@ -2575,6 +2651,9 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 		a.checkpoints.startTurn(emit, prepared.rewindLabel(), prepared.rewindExpanded(), turnStart, messageId(userMsg), a.skillRuntime.ActiveRecords(), a.retained.nextOrder())
 	}
 	stageUserMessage := func() {
+		if continuation {
+			return
+		}
 		a.messagesMu.Lock()
 		userMsgIndex = len(a.messages)
 		a.messages = append(a.messages, userMsg)
@@ -2646,6 +2725,8 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 
 	limitNoticeSent := false
 	resumedWait := resumedLimitWait(ctx)
+	// Compaction has its own outage budget, independent of the request it retries.
+	compactOutages := resumedWait.retry.Compaction.restore()
 	// The wait is the turn's own, so a tool call, an approval review or a subagent it starts doesn't wait on it again.
 	ctx = withoutResumedLimitWait(ctx)
 	resumeFailure := ""
@@ -2696,18 +2777,26 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 		effort := a.requestEffort()
 		recorder := a.usageRecorder(ctx, "conversation")
 		outgoingTokens := estimateMessagesTokens(outgoing)
-		retryState := streamRetryState{limit: a.maxRetries, unattended: unattendedTurn(ctx), resumeAt: resumedWait.resumeAt, resumeOutage: resumedWait.outage, resumeFailure: resumeFailure, waitingOut: a.outageFlag(), onResult: func(result StreamResult) {
-			recorder.record(requestModel, result, outgoing, toolDefs)
-		}, oversized: func() bool {
-			return !contextLimitRetried && a.outgrewAcceptedRequests(requestModel, outgoingTokens)
-		}}
+		history := resumedWait.retry
+		retryState := streamRetryState{
+			retries: history.Retries, limitWaits: history.LimitWaits, outage: history.Outage.restore(),
+			rateLimits: history.RateLimits, rateLimitSpan: history.RateLimitSpan,
+			limit: a.maxRetries, unattended: unattendedTurn(ctx),
+			resumeAt: resumedWait.resumeAt, resumeOutage: resumedWait.outage, resumeFailure: resumeFailure,
+			waitingOut: a.waitFlag(true), waitingAtLimit: a.waitFlag(false), handedOff: a.handingOffLimitWait,
+			onResult: func(result StreamResult) {
+				recorder.record(requestModel, result, outgoing, toolDefs)
+			},
+			oversized: func() bool {
+				return !contextLimitRetried && a.outgrewAcceptedRequests(requestModel, outgoingTokens)
+			},
+		}
 		resumedWait, resumeFailure = waitHandoff{}, ""
 		if a.parentRoot == nil {
 			retryState.moved = func() bool {
 				a.applyHeldAtUsageLimit()
 				return a.Model() != requestModel
 			}
-			retryState.handedOff = a.handingOffLimitWait
 		}
 		replyCtx, cutReply := context.WithCancelCause(ctx)
 		var result StreamResult
@@ -2831,7 +2920,9 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 						}
 					}
 					stageUserMessage()
-					waitErr := waitOutStreamOutage(ctx, emit, overflowCompactionFailure(compactErr), resumeAt, &retryState)
+					// After compaction the loop starts a fresh request, even across a handoff.
+					pause := streamRetryState{moved: retryState.moved, handedOff: retryState.handedOff, waitingOut: retryState.waitingOut}
+					waitErr := waitOutStreamOutage(ctx, emit, overflowCompactionFailure(compactErr), resumeAt, &pause)
 					if waitErr == nil {
 						a.iterations = work.retryStep()
 						continue
@@ -2860,6 +2951,7 @@ func (a *Agent) runPlatformTurn(ctx context.Context, userPrompt string, pastes [
 				keepStartedCalls()
 			}
 			if handoff, ok := errors.AsType[*waitHandoff](result.Err); ok {
+				handoff.retry.Compaction = compactOutages.history()
 				// Kept, so the turn the session's next daemon resumes answers it.
 				acceptUserMessage()
 				return "", handoff
@@ -4121,13 +4213,8 @@ func (a *Agent) holdForTurn(p serverapi.SessionSettingsPatch) bool {
 	}
 	a.turnMu.Lock()
 	defer a.turnMu.Unlock()
-	if a.turnDone == nil {
+	if !a.turnActiveLocked() {
 		return false
-	}
-	select {
-	case <-a.turnDone:
-		return false
-	default:
 	}
 	a.held = mergeHeld(a.held, p)
 	return true
@@ -5083,12 +5170,8 @@ func (a *Agent) beginTurn() (prev <-chan struct{}, release func()) {
 func (a *Agent) tryBeginTurn() (release func(), ok bool) {
 	a.turnMu.Lock()
 	defer a.turnMu.Unlock()
-	if a.turnDone != nil {
-		select {
-		case <-a.turnDone:
-		default:
-			return nil, false
-		}
+	if a.turnActiveLocked() {
+		return nil, false
 	}
 	done := make(chan struct{})
 	a.turnDone = done
@@ -5103,13 +5186,16 @@ func (a *Agent) hasTool(name string) bool {
 // turnActive reports whether a turn is currently running on this agent.
 func (a *Agent) turnActive() bool {
 	a.turnMu.Lock()
-	done := a.turnDone
-	a.turnMu.Unlock()
-	if done == nil {
+	defer a.turnMu.Unlock()
+	return a.turnActiveLocked()
+}
+
+func (a *Agent) turnActiveLocked() bool {
+	if a.turnDone == nil {
 		return false
 	}
 	select {
-	case <-done:
+	case <-a.turnDone:
 		return false
 	default:
 		return true
@@ -5121,31 +5207,78 @@ func (a *Agent) turnActive() bool {
 // subagent outlives the turn that spawned it, so an idle main turn alone does
 // not mean the session can be torn down.
 func (a *Agent) busy() bool {
-	return a.PendingSubagentWork() || !a.turnsSettled()
+	a.subagentsMu.Lock()
+	busy := len(a.backgroundRuns) != 0 || a.pendingSubagentWorkLocked()
+	a.subagentsMu.Unlock()
+	return busy || !a.turnsSettled()
 }
 
-// onlyMainTurn reports that nothing but the main conversation's own turn is at work: no child mid-turn, nothing in the background, and nothing waiting to be delivered.
-func (a *Agent) onlyMainTurn() bool {
-	if a.PendingSubagentWork() || len(a.runningBackgroundWork()) > 0 || a.hasPendingNotes() {
-		return false
+// A filed wait is busy for eviction, but can move with its session until claimed for resume.
+func (a *Agent) readyForHandoff() bool {
+	waiting, ok := a.waitingSubagents()
+	return ok && len(waiting) == 0 && !a.turnActive()
+}
+
+// waitingSubagents lists the background subagents waiting out a usage limit or an outage, and reports whether, beside the main turn, those waits are all that is at work.
+func (a *Agent) waitingSubagents() ([]*Agent, bool) {
+	if a.hasPendingNotes() || a.shellTasks.Running() != 0 {
+		return nil, false
 	}
 	a.subagentsMu.Lock()
-	children := slices.Collect(maps.Values(a.subagents))
-	a.subagentsMu.Unlock()
-	return !slices.ContainsFunc(children, (*Agent).turnActive)
-}
-
-// handingOffLimitWait reports the daemon wants the main turn's usage-limit or outage wait ended, unless direction a release would drop is waiting.
-func (a *Agent) handingOffLimitWait() bool {
-	return a.limitWaitHandoff.Load() && !a.hasPendingNotes()
-}
-
-// outageFlag marks the main turn's outage wait; a subagent's wait, which the daemon neither applies settings in nor hands over, has none.
-func (a *Agent) outageFlag() *atomic.Bool {
-	if a.parentRoot != nil {
-		return nil
+	defer a.subagentsMu.Unlock()
+	if a.pendingSubagentWorkLocked() || len(a.detachedCalls) != 0 || len(a.promptedCancels) != 0 {
+		return nil, false
 	}
-	return &a.outageWaiting
+	var waiting []*Agent
+	for id := range a.backgroundRuns {
+		child := a.subagents[id]
+		if child == nil || child.hasPendingNotes() || child.taskWaitNeedsLocalState() {
+			return nil, false
+		}
+		if wait, ok := a.taskWaits[id]; ok {
+			if wait.claimed || child.turnActive() {
+				return nil, false
+			}
+			continue
+		}
+		if !child.turnActive() || !child.subagentWaiting.Load() || child.taskBudgetInUse() {
+			return nil, false
+		}
+		waiting = append(waiting, child)
+	}
+	for id, child := range a.subagents {
+		if !a.backgroundRuns[id] && child.turnActive() {
+			return nil, false
+		}
+	}
+	return waiting, true
+}
+
+// A successor can resolve the same custom name to a different, less restrictive definition.
+func (a *Agent) hasCustomTaskType() bool {
+	return a.agentType != "" && a.agentType != "fork" && a.agentSource != "built-in"
+}
+
+// Teardown may reap an isolated checkout, and child transcripts don't restore skill state or grants.
+func (a *Agent) taskWaitNeedsLocalState() bool {
+	return a.hasCustomTaskType() || a.taskHasOutput.Load() || a.isolatedChild || a.forkedSkill != "" ||
+		len(a.skillRuntime.ActiveRecords()) != 0 || len(a.engine.SkillAllowedTools()) != 0
+}
+
+// Recheck at the wait itself: the handoff request can outlast the wait it targeted.
+func (a *Agent) handingOffLimitWait() bool {
+	return a.limitWaitHandoff.Load() && !a.hasPendingNotes() && (a.parentRoot == nil || !a.taskWaitNeedsLocalState() && !a.taskBudgetInUse())
+}
+
+// waitFlag marks a wait with nothing in flight: the main turn's outage wait and any subagent's; the main turn's usage-limit wait is marked by its event.
+func (a *Agent) waitFlag(outage bool) *atomic.Bool {
+	switch {
+	case a.parentRoot != nil:
+		return &a.subagentWaiting
+	case outage:
+		return &a.outageWaiting
+	}
+	return nil
 }
 
 // turnsSettled reports that neither the main conversation nor any child is
@@ -5187,9 +5320,15 @@ func (a *Agent) Steer(text string) (id string, delivered bool) {
 	return a.steer(userNote{text: text})
 }
 
+func (a *Agent) takingDirection() bool {
+	a.turnMu.Lock()
+	defer a.turnMu.Unlock()
+	return a.turnActiveLocked() || a.betweenTaskTurns.Load()
+}
+
 // steer is Steer for direction whose text already expands the session's saved pastes.
 func (a *Agent) steer(note userNote) (id string, delivered bool) {
-	if !a.turnActive() {
+	if !a.takingDirection() {
 		return "", false
 	}
 	// A delivered note joins history at once, so images the model refuses would stay there; a turn of its own rolls them back.
@@ -5200,7 +5339,7 @@ func (a *Agent) steer(note userNote) (id string, delivered bool) {
 	// The turn can end between the check and the queue; if the note is still
 	// unclaimed, pull it back so the caller runs a real follow-up turn rather
 	// than reporting a delivery that would never happen.
-	if !a.turnActive() && len(a.withdrawUserNotes([]string{note.id})) > 0 {
+	if !a.takingDirection() && len(a.withdrawUserNotes([]string{note.id})) > 0 {
 		return "", false
 	}
 	words := note
@@ -6173,6 +6312,10 @@ func (a *Agent) startFreshSession(id string) {
 // ResumeLoadedSession adopts an already-loaded session and its messages, so a
 // caller that just read the file (e.g. the resume path) doesn't parse it twice.
 func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messages []parallelworks.ChatMessage, activations []SessionSkillActivation) {
+	a.resumeLoadedSession(ctx, session, messages, activations, nil)
+}
+
+func (a *Agent) resumeLoadedSession(ctx context.Context, session *Session, messages []parallelworks.ChatMessage, activations []SessionSkillActivation, waits []handedOffTaskWait) {
 	a.WaitForTurn()
 	a.engine.ResetSkillAllowedTools()
 	skills := a.skillsSnapshot()
@@ -6209,7 +6352,7 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 	a.historyReplaced()
 	a.unsentShellRecord.Store(false)
 	a.refreshLiveContextEstimate()
-	a.rehydrateSubagents(ctx)
+	a.rehydrateSubagents(ctx, waits...)
 	a.restoreGoal(session.Goal)
 }
 

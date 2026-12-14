@@ -10,6 +10,7 @@ import type { PwCodeTranslator } from './messages'
 import { triageSessions } from './session'
 import {
   chatHandoffStart,
+  heldCard,
   machineChip,
   machineMenu,
   START_SHORTLIST,
@@ -435,6 +436,46 @@ describe('machineChip', () => {
       dot: null,
       waiting: true,
     })
+    expect(
+      machineChip(
+        undefined,
+        t,
+        false,
+        machine({ kind: 'workspace', status: 'starting' })
+      ).text
+    ).toBe('start.workspaceStarting')
+  })
+
+  it('names the computer a start waits for while it reconnects', () => {
+    expect(
+      machineChip(
+        undefined,
+        t,
+        false,
+        machine({ name: 'laptop', status: 'reconnecting' })
+      )
+    ).toEqual({
+      text: 'start.waitingFor:laptop',
+      label: 'start.chooseMachine',
+      dot: null,
+      waiting: true,
+    })
+  })
+})
+
+describe('heldCard', () => {
+  it('says a held prompt goes once the machine it waits for is back', () => {
+    const laptop = machine({ name: 'laptop' })
+    expect(heldCard({ pending: machine({ kind: 'workspace' }) }, t)).toBe(
+      'start.heldCard'
+    )
+    expect(heldCard({}, t)).toBe('start.heldCard')
+    expect(heldCard({ pending: laptop }, t)).toBe(
+      'start.heldCardMachine:laptop'
+    )
+    expect(heldCard({ machine: laptop }, t)).toBe(
+      'start.heldCardMachine:laptop'
+    )
   })
 })
 

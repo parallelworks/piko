@@ -11,9 +11,9 @@ import type {
   Schemas,
 } from './apiClient'
 import { keepUnchanged } from './keepUnchanged'
-import { machinesById } from './machine'
+import { isReachable, isReconnecting, machinesById } from './machine'
 import { createQuery } from './query'
-import { triageSessions } from './session'
+import { newestFirst, triageSessions, withoutStoreCopies } from './session'
 import type { PwCodeSocketOptions } from './sessionEvents'
 import { sessionsFeed } from './sessionsFeed'
 
@@ -34,6 +34,40 @@ const listeners = new WeakMap<
   PwCodeSessions,
   Set<(machines: Machine[]) => void>
 >()
+
+/** `next` over `previous`; a computer reconnecting keeps what it last said of itself and its sessions. */
+function keptListing(
+  previous: SessionsResponse | undefined,
+  next: SessionsResponse
+): SessionsResponse {
+  const before = machinesById(previous?.machines ?? [])
+  const kept = new Set<string>()
+  const machines = next.machines?.map(m => {
+    const was = before.get(m.id)
+    if (!isReconnecting(m) || !was || !isReachable(was)) {
+      return m
+    }
+    kept.add(m.id)
+    const { error: _, ...said } = was
+    return { ...said, status: m.status, ...(m.error ? { error: m.error } : {}) }
+  })
+  if (!machines || kept.size === 0) {
+    return keepUnchanged(previous, next)
+  }
+  const rows = (previous?.sessions ?? []).filter(s => kept.has(s.machineId))
+  const byId = machinesById(machines)
+  const sessions =
+    rows.length > 0
+      ? newestFirst(
+          withoutStoreCopies(
+            [...(next.sessions ?? []), ...rows],
+            id => kept.has(id),
+            id => byId.get(id)?.storeId
+          )
+        )
+      : next.sessions
+  return keepUnchanged(previous, { ...next, machines, sessions })
+}
 
 /** Tells `listener` the machines of each listing `sessions` reads. */
 export function whenListed(
@@ -97,7 +131,7 @@ export function createPwCodeSessions<P extends {}>(
         if (error) {
           throw error
         }
-        return keepUnchanged(cache.get(name)?.data, data)
+        return keptListing(cache.get(name)?.data, data)
       },
       [cache]
     )
@@ -115,7 +149,7 @@ export function createPwCodeSessions<P extends {}>(
       }
       return feed.read(
         listing =>
-          void mutate(current => keepUnchanged(current, listing), {
+          void mutate(current => keptListing(current, listing), {
             revalidate: false,
           })
       )

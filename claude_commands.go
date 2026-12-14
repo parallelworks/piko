@@ -9,7 +9,7 @@ import (
 
 func claudeCommandSupported(name string) bool {
 	switch name {
-	case "claude-code", "help", "status", "recap", "diff", "version", "upgrade", "settings", "agents", "hooks", "mcp", "tasks", "skills", "cost", "usage", "context", "model", "effort", "permissions", "add-dir", "plan", "approve", "clear", "compact", "autocompact", "goal", "loop", "resume", "archive", "rename", "rewind", "fork", "subtask", "rc", "remote-control", "auth", "quit", "exit":
+	case "claude-code", "help", "status", "recap", "diff", "version", "upgrade", "settings", "agents", "hooks", "mcp", "tasks", "skills", "cost", "usage", "retry", "context", "model", "effort", "permissions", "add-dir", "plan", "approve", "clear", "compact", "autocompact", "goal", "loop", "resume", "archive", "rename", "rewind", "fork", "subtask", "rc", "remote-control", "auth", "quit", "exit":
 		return true
 	}
 	return false
