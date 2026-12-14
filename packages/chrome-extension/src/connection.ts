@@ -34,7 +34,8 @@ export class HelperConnection {
     private readonly onMessage: (msg: Incoming) => void,
     private readonly hello: () => Promise<
       Omit<HelloMessage, 'type' | 'protocol'>
-    >
+    >,
+    private readonly onClose: () => void
   ) {}
 
   get status(): ConnectionStatus {
@@ -67,6 +68,7 @@ export class HelperConnection {
       const error = chrome.runtime.lastError?.message ?? ''
       this.#port = undefined
       this.#status = error.includes('not found') ? 'no_helper' : 'disconnected'
+      this.onClose()
       this.#failures++
       void chrome.alarms.create(reconnectAlarm, {
         delayInMinutes: retryDelayMinutes(this.#failures),

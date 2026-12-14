@@ -10,8 +10,9 @@ export const helperName = 'com.parallelworks.piko'
 export type SessionState = 'working' | 'needs_input' | 'done' | 'stopped'
 
 /**
- * A session's name, state and settings. piko sends one whenever any of them
- * changes, with every field: each replaces the one before.
+ * A session's name, state and settings. piko sends one before the session's
+ * first tool call, after it reconnects, and whenever any of them changes, with
+ * every field: each replaces the one before.
  */
 export interface SessionMessage {
   type: 'session'
@@ -32,7 +33,7 @@ export interface SessionMessage {
  * `clear` closes the session's tabs. `leave` ungroups them, or closes them if
  * they're all new tabs.
  */
-export interface SessionEndMessage {
+interface SessionEndMessage {
   type: 'session_end'
   client: number
   session: string
@@ -49,13 +50,13 @@ export interface ToolUseMessage {
 }
 
 /** The helper's first message. */
-export interface HelperMessage {
+interface HelperMessage {
   type: 'helper'
   version: string
 }
 
 /** The helper's notice that a piko disconnected. */
-export interface ClientClosedMessage {
+interface ClientClosedMessage {
   type: 'client_closed'
   client: number
 }
@@ -75,14 +76,14 @@ export interface HelloMessage {
   os: string
 }
 
-export type ToolResultMessage = {
+type ToolResultMessage = {
   type: 'tool_result'
   client: number
   id: string
 } & ({ result: unknown } | { error: string })
 
 /** The user stopped the session's turn, from the indicator or the browser. */
-export interface StopMessage {
+interface StopMessage {
   type: 'stop'
   client: number
   session: string

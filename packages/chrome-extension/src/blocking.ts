@@ -1,7 +1,7 @@
 import { isWebUrl } from './debugger'
 import { isNewTabUrl } from './groups'
 
-export interface BlockedTabs {
+interface BlockedTabs {
   sites: readonly string[]
   tabIds: number[]
 }
@@ -46,7 +46,12 @@ export function siteHost(site: string): string | undefined {
   if (!host || /[\s/\\:@?#[\]*]/.test(host) || !URL.canParse(url)) {
     return undefined
   }
-  return new URL(url).hostname
+  return withoutRootDot(new URL(url).hostname) || undefined
+}
+
+// bank.example. is the same site as bank.example.
+function withoutRootDot(hostname: string): string {
+  return hostname.replace(/\.$/, '')
 }
 
 /** Whether the URL is on one of the sites, or on a subdomain of one. */
@@ -54,7 +59,7 @@ export function isDeniedUrl(url: string, sites: readonly string[]): boolean {
   if (!URL.canParse(url)) {
     return false
   }
-  const { hostname } = new URL(url)
+  const hostname = withoutRootDot(new URL(url).hostname)
   return sites.some(site => {
     const host = siteHost(site)
     return (

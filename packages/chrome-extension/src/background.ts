@@ -29,7 +29,12 @@ const loaded = sessions.load()
 // Each session's messages run one at a time, so parallel tool calls don't each
 // open a group or load into the same new tab.
 const queues = new Map<string, Promise<void>>()
-const connection = new HelperConnection(receive, describeBrowser)
+const connection = new HelperConnection(
+  msg => enqueue('session' in msg ? msg.session : '', () => handle(msg)),
+  describeBrowser,
+  // Every piko reached the extension through the helper.
+  () => enqueue('', () => showStopped(sessions.stop(() => true)))
+)
 connection.connect()
 watchDebugger(tabId => void stopFromTab(tabId))
 
@@ -39,11 +44,8 @@ chrome.alarms.onAlarm.addListener(alarm => {
   }
 })
 
-function receive(msg: Incoming): void {
-  const key = 'session' in msg ? msg.session : ''
-  const run = (queues.get(key) ?? loaded)
-    .then(() => handle(msg))
-    .catch(console.error)
+function enqueue(key: string, work: () => Promise<void>): void {
+  const run = (queues.get(key) ?? loaded).then(work).catch(console.error)
   queues.set(key, run)
   void run.then(() => {
     if (queues.get(key) === run) {
@@ -76,9 +78,7 @@ async function handle(msg: Incoming): Promise<void> {
       return
     }
     case 'client_closed':
-      for (const session of sessions.stopClient(msg.client)) {
-        await showState(session.id, session.state)
-      }
+      await showStopped(sessions.stop(s => s.client === msg.client))
       return
     case 'helper':
       return
@@ -87,6 +87,7 @@ async function handle(msg: Incoming): Promise<void> {
 
 /** Shows a session's state in its group's title, its pages and a notification. */
 async function showState(id: string, previous: SessionState | undefined) {
+  await syncBlocking()
   const session = sessions.get(id)
   if (session?.groupId === undefined || !(await groupExists(session.groupId))) {
     return
@@ -98,7 +99,18 @@ async function showState(id: string, previous: SessionState | undefined) {
     await sendIndicator(id, session)
   }
   await notifyState(session, previous)
-  await syncBlocking()
+}
+
+/** Shows that the sessions' piko is gone, and lets go of their tabs. */
+async function showStopped(previous: Session[]) {
+  for (const session of previous) {
+    if (session.groupId !== undefined) {
+      for (const tabId of idsOf(await groupTabs(session.groupId))) {
+        await detachDebugger(tabId)
+      }
+    }
+    await showState(session.id, session.state)
+  }
 }
 
 async function endSession(id: string, reason: 'clear' | 'leave') {

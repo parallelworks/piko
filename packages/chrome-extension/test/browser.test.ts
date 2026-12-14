@@ -94,6 +94,10 @@ class Piko {
     return this.next(m => m.type === 'tool_result' && m.id === id)
   }
 
+  close(): void {
+    this.socket.destroy()
+  }
+
   /** Sends the session's state, with rules that deny `localhost`. */
   session(session: string, state: string): void {
     this.send({
@@ -244,6 +248,13 @@ describe.skipIf(!CI && !existsSync(chromePath))(
       )
 
       web = createHttpServer((req, res) => {
+        if (req.url === '/to-denied') {
+          res.writeHead(302, {
+            location: `http://localhost:${port}/page2.html`,
+          })
+          res.end()
+          return
+        }
         const page = pages[req.url ?? '']
         res.writeHead(page ? 200 : 404, { 'content-type': 'text/html' })
         res.end(page ?? '')
@@ -390,18 +401,6 @@ describe.skipIf(!CI && !existsSync(chromePath))(
       ])
     })
 
-    it("doesn't load a site piko denies in the session's tabs", async () => {
-      const result = await piko.tool('s1', '3', 'BrowserOpen', {
-        url: `http://localhost:${port}/page2.html`,
-      })
-      expect(result.error).toBe(denied)
-      expect(
-        await inWorker(
-          `fetch('http://localhost:${port}/page2.html').then(r => r.status)`
-        )
-      ).toBe(200)
-    })
-
     it("sends away a denied site that a session's page opens in a new tab", async () => {
       const page = await devtools.attach(
         t => t.type === 'page' && t.url === `${site}/index.html`
@@ -429,6 +428,28 @@ describe.skipIf(!CI && !existsSync(chromePath))(
         waitLong
       )
       await inWorker(`chrome.tabs.remove(${opened.id}).then(() => true)`)
+    })
+
+    it("doesn't load a site piko denies in the session's tabs", async () => {
+      const result = await piko.tool('s1', '3', 'BrowserOpen', {
+        url: `http://localhost:${port}/page2.html`,
+      })
+      expect(result.error).toBe(denied)
+      const page = await devtools.attach(
+        t => t.type === 'page' && t.url === `${site}/index.html`
+      )
+      expect(
+        await devtools.send(
+          'Page.navigate',
+          { url: `http://localhost:${port}/page2.html` },
+          page
+        )
+      ).toMatchObject({ errorText: 'net::ERR_BLOCKED_BY_CLIENT' })
+      expect(
+        await inWorker(
+          `fetch('http://localhost:${port}/page2.html').then(r => r.status)`
+        )
+      ).toBe(200)
     })
 
     it("keeps the session's tabs off the browser's own pages", async () => {
@@ -459,10 +480,10 @@ describe.skipIf(!CI && !existsSync(chromePath))(
       )
     })
 
-    it("doesn't load a denied site as a session's first page", async () => {
+    it("doesn't follow a session's first page into a denied site", async () => {
       piko.session('s2', 'working')
       const result = await piko.tool('s2', '4', 'BrowserOpen', {
-        url: `http://localhost:${port}/page2.html`,
+        url: `${site}/to-denied`,
       })
       expect(result.error).toBe(denied)
     })
@@ -488,13 +509,33 @@ describe.skipIf(!CI && !existsSync(chromePath))(
       ).toBe(1)
     })
 
+    it("refuses a tool call for a session piko hasn't described", async () => {
+      const result = await piko.tool('s3', '6', 'BrowserTabs')
+      expect(result.error).toBe(
+        'piko sent no state for session s3 before its tool call.'
+      )
+      expect(await groupTitles()).toEqual([])
+    })
+
     it("says which tools this version doesn't run", async () => {
-      const result = await piko.tool('s3', '6', 'BrowserNavigate', {
+      piko.session('s3', 'working')
+      const result = await piko.tool('s3', '7', 'BrowserNavigate', {
         url: `${site}/index.html`,
       })
       expect(result.error).toBe(
         "This version of the extension doesn't run BrowserNavigate. Update the extension."
       )
+    })
+
+    it('stops every session and lets go of its tabs when the helper exits', async () => {
+      await piko.tool('s3', '8', 'BrowserOpen', { url: `${site}/index.html` })
+      expect(await debuggedTabs()).toEqual([`${site}/index.html`])
+      piko.close()
+      await vi.waitFor(
+        async () => expect(await groupTitles()).toEqual(['s3 · stopped']),
+        waitLong
+      )
+      expect(await debuggedTabs()).toEqual([])
     })
   }
 )

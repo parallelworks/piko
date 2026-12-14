@@ -98,7 +98,9 @@ describe('siteHost', () => {
   it.each([
     ['Bank.Example', 'bank.example'],
     ['*.bank.example', 'bank.example'],
+    ['bank.example.', 'bank.example'],
     ['bücher.example', 'xn--bcher-kva.example'],
+    ['.', undefined],
     ['bank.example:8443', undefined],
     ['https://bank.example', undefined],
     ['bank.example/login', undefined],
@@ -114,6 +116,8 @@ describe('isDeniedUrl', () => {
     ['https://bank.example/login', true],
     ['https://www.bank.example/', true],
     ['https://BANK.example/', true],
+    ['https://bank.example./', true],
+    ['https://www.bank.example./', true],
     ['https://notbank.example/', false],
     ['https://bank.example.other/', false],
     ['about:blank', false],

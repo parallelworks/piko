@@ -54,26 +54,6 @@ export class Sessions {
     return previous?.state
   }
 
-  /** A tool call can arrive before its session's first message. */
-  ensure(id: string, client: number): Session {
-    const known = this.#byId.get(id)
-    if (known) {
-      if (known.client !== client) {
-        this.#put({ ...known, client })
-      }
-      return this.#byId.get(id)!
-    }
-    const session: Session = {
-      id,
-      client,
-      name: 'piko',
-      state: 'working',
-      blockedSites: [],
-    }
-    this.#put(session)
-    return session
-  }
-
   setGroup(id: string, groupId: number): void {
     const session = this.#byId.get(id)
     if (session) {
@@ -89,13 +69,13 @@ export class Sessions {
     }
   }
 
-  /** Marks every session of a disconnected piko stopped. */
-  stopClient(client: number): Session[] {
-    const stopped = this.all().filter(s => s.client === client)
-    for (const session of stopped) {
+  /** Marks the matching sessions stopped, and returns them as they were. */
+  stop(match: (s: Session) => boolean): Session[] {
+    const stopping = this.all().filter(s => s.state !== 'stopped' && match(s))
+    for (const session of stopping) {
       this.#put({ ...session, state: 'stopped' })
     }
-    return stopped
+    return stopping
   }
 
   remove(id: string): void {

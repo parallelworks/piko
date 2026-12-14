@@ -1,3 +1,4 @@
+import { isDeniedUrl } from './blocking'
 import { attachDebugger, isWebUrl } from './debugger'
 import {
   groupExists,
@@ -10,13 +11,13 @@ import {
 import type { ToolUseMessage } from './protocol'
 import type { Session, Sessions } from './sessions'
 
-export interface ToolContext {
+interface ToolContext {
   sessions: Sessions
   /** Covers the tabs now in sessions' groups with the sites they deny. */
   syncBlocking(): Promise<void>
 }
 
-export interface TabInfo {
+interface TabInfo {
   tabId: number
   title: string
   url: string
@@ -27,7 +28,13 @@ export async function runTool(
   msg: ToolUseMessage,
   ctx: ToolContext
 ): Promise<unknown> {
-  const session = ctx.sessions.ensure(msg.session, msg.client)
+  // Without the session's message, its denied sites aren't known.
+  const session = ctx.sessions.get(msg.session)
+  if (!session) {
+    throw new Error(
+      `piko sent no state for session ${msg.session} before its tool call.`
+    )
+  }
   switch (msg.tool) {
     case 'BrowserTabs':
       return listTabs(await ensureGroup(session, ctx))
@@ -90,6 +97,9 @@ async function open(
   if (!isWebUrl(url) || !URL.canParse(url)) {
     throw new Error('BrowserOpen takes an http or https URL.')
   }
+  if (isDeniedUrl(url, session.blockedSites)) {
+    throw new Error(deniedSite)
+  }
   const groupId = await ensureGroup(session, ctx)
   const tabs = await groupTabs(groupId)
   const blank =
@@ -151,12 +161,18 @@ function nextCommit(tabId: number): Promise<void> {
         resolve()
       }
     }
-    // An abort is the new tab page's own load giving way to this one.
-    const failed = (d: { tabId: number; frameId: number; error: string }) => {
+    // The new tab page's own load aborts as this one starts. A web page's
+    // abort, such as a download, means no page will commit.
+    const failed = (d: {
+      tabId: number
+      frameId: number
+      url: string
+      error: string
+    }) => {
       if (
         d.tabId === tabId &&
         d.frameId === 0 &&
-        d.error !== 'net::ERR_ABORTED'
+        (d.error !== 'net::ERR_ABORTED' || isWebUrl(d.url))
       ) {
         stop()
         reject(new Error(pageError(d.error)))
@@ -171,9 +187,11 @@ function nextCommit(tabId: number): Promise<void> {
   })
 }
 
+const deniedSite = "piko's rules deny this site, so the browser didn't load it."
+
 export function pageError(error: string): string {
   return error === 'net::ERR_BLOCKED_BY_CLIENT'
-    ? "piko's rules deny this site, so the browser didn't load it."
+    ? deniedSite
     : `The page didn't load: ${error}.`
 }
 
