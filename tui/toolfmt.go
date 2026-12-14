@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -412,7 +413,7 @@ func agentTypeLabel(t string) string {
 // tabs flatten to spaces, and remaining control/escape characters are stripped
 // so the text cannot move the cursor or spoof other rows.
 func sanitizeLabel(s string) string {
-	return strings.Map(func(r rune) rune {
+	return nameHiddenRunes(strings.Map(func(r rune) rune {
 		switch {
 		case r == '\n' || r == '\t':
 			return ' '
@@ -420,7 +421,7 @@ func sanitizeLabel(s string) string {
 			return -1
 		}
 		return r
-	}, s)
+	}, s))
 }
 
 // sanitizePanelText makes model-controlled multi-line text safe for footer
@@ -428,7 +429,7 @@ func sanitizeLabel(s string) string {
 // other control/escape character is stripped so a hostile command cannot move
 // the cursor, overwrite rendered rows, or hide its own tail from the user.
 func sanitizePanelText(s string) string {
-	return strings.Map(func(r rune) rune {
+	return nameHiddenRunes(strings.Map(func(r rune) rune {
 		switch {
 		case r == '\t':
 			return ' '
@@ -438,7 +439,104 @@ func sanitizePanelText(s string) string {
 			return -1
 		}
 		return r
-	}, s)
+	}, s))
+}
+
+// hiddenRunes are bidi controls and invisible characters, which can make a command read as another; the web marks the same ones.
+var hiddenRunes = &unicode.RangeTable{
+	R16: []unicode.Range16{
+		{Lo: 0x00ad, Hi: 0x00ad, Stride: 1},
+		{Lo: 0x034f, Hi: 0x034f, Stride: 1},
+		{Lo: 0x061c, Hi: 0x061c, Stride: 1},
+		{Lo: 0x115f, Hi: 0x1160, Stride: 1},
+		{Lo: 0x17b4, Hi: 0x17b5, Stride: 1},
+		{Lo: 0x180e, Hi: 0x180e, Stride: 1},
+		{Lo: 0x200b, Hi: 0x200b, Stride: 1},
+		{Lo: 0x200e, Hi: 0x200f, Stride: 1},
+		{Lo: 0x202a, Hi: 0x202e, Stride: 1},
+		{Lo: 0x2060, Hi: 0x206f, Stride: 1},
+		{Lo: 0x3164, Hi: 0x3164, Stride: 1},
+		{Lo: 0xfeff, Hi: 0xfeff, Stride: 1},
+		{Lo: 0xffa0, Hi: 0xffa0, Stride: 1},
+		{Lo: 0xfff0, Hi: 0xfffc, Stride: 1},
+	},
+	R32: []unicode.Range32{
+		{Lo: 0x1bca0, Hi: 0x1bca3, Stride: 1},
+		{Lo: 0x1d173, Hi: 0x1d17a, Stride: 1},
+		{Lo: 0xe0000, Hi: 0xe0fff, Stride: 1},
+	},
+	LatinOffset: 1,
+}
+
+func isHiddenRune(r rune) bool { return unicode.Is(hiddenRunes, r) }
+
+// subdivisionFlags are the flags of England, Scotland and Wales: a black flag, its region's tag characters, and a cancel tag.
+var subdivisionFlags = func() [][]rune {
+	var flags [][]rune
+	for _, region := range []string{"gbeng", "gbsct", "gbwls"} {
+		flag := []rune{0x1f3f4}
+		for _, c := range region {
+			flag = append(flag, 0xe0000+c)
+		}
+		flags = append(flags, append(flag, 0xe007f))
+	}
+	return flags
+}()
+
+// flagLength is how many runes from rs[0] a subdivision flag takes, or 0.
+func flagLength(rs []rune) int {
+	for _, flag := range subdivisionFlags {
+		if len(rs) >= len(flag) && slices.Equal(rs[:len(flag)], flag) {
+			return len(flag)
+		}
+	}
+	return 0
+}
+
+var ideographs = &unicode.RangeTable{
+	R16: []unicode.Range16{
+		{Lo: 0x3005, Hi: 0x3007, Stride: 1},
+		{Lo: 0x3021, Hi: 0x3029, Stride: 1},
+		{Lo: 0x3038, Hi: 0x303b, Stride: 1},
+		{Lo: 0x3400, Hi: 0x4dbf, Stride: 1},
+		{Lo: 0x4e00, Hi: 0x9fff, Stride: 1},
+		{Lo: 0xf900, Hi: 0xfaff, Stride: 1},
+	},
+	R32: []unicode.Range32{
+		{Lo: 0x20000, Hi: 0x3347f, Stride: 1},
+	},
+}
+
+// ideographicSelectorShows reports whether r is an ideographic variation selector right after an ideograph, which picks its glyph.
+func ideographicSelectorShows(r, before rune) bool {
+	return r >= 0xe0100 && r <= 0xe01ef && unicode.Is(ideographs, before)
+}
+
+// nameHiddenRunes shows each hidden rune as its code point, except a subdivision flag's tags and a glyph's variation selector, as the web does.
+func nameHiddenRunes(s string) string {
+	if !strings.ContainsFunc(s, isHiddenRune) {
+		return s
+	}
+	rs := []rune(s)
+	var b strings.Builder
+	before := rune(-1)
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		if n := flagLength(rs[i:]); n > 0 {
+			b.WriteString(string(rs[i : i+n]))
+			before = rs[i+n-1]
+			i += n - 1
+			continue
+		}
+		if isHiddenRune(r) && !ideographicSelectorShows(r, before) {
+			fmt.Fprintf(&b, "‹U+%04X›", r)
+			before = -1
+			continue
+		}
+		b.WriteRune(r)
+		before = r
+	}
+	return b.String()
 }
 
 // SummarizeToolArgs renders a compact one-line tool-argument summary, for the

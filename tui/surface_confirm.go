@@ -187,7 +187,7 @@ func (c *confirmPrompt) choose() (surfaceResult, tea.Cmd) {
 		if len(rules) == 0 {
 			return c.decide(ConfirmResult{Allowed: true, AllowRules: rules}, "")
 		}
-		if err := permissions.CheckRulesForCommand(rules, c.command); err != nil {
+		if err := permissions.CheckRulesForCommand(rules, c.req.Command); err != nil {
 			c.ruleErr = err.Error()
 			return surfaceResult{}, nil
 		}

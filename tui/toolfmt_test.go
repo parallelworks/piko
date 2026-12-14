@@ -39,6 +39,40 @@ func TestSummarizeToolArgs(t *testing.T) {
 	}
 }
 
+func TestSanitizeNamesHiddenRunes(t *testing.T) {
+	runes := func(rs ...rune) string { return string(rs) }
+	joined := runes(0x1f469, 0x200d, 0x1f4bb, ' ', 0x645, 0x6cc, 0x200c, 0x62e, 0x648)
+	tests := []struct {
+		name, in, label, panel string
+	}{
+		{"a bidi control shows the order the command runs in", "rm -rf ./build/" + runes(0x202e) + "gnp.daolpu" + runes(0x202c), "rm -rf ./build/‹U+202E›gnp.daolpu‹U+202C›", "rm -rf ./build/‹U+202E›gnp.daolpu‹U+202C›"},
+		{"an isolate keeps the panel's newline", "echo " + runes(0x2067) + "ok" + runes(0x2069) + "\nls", "echo ‹U+2067›ok‹U+2069› ls", "echo ‹U+2067›ok‹U+2069›\nls"},
+		{"an invisible character never makes two commands look the same", "curl example" + runes(0x200b) + ".com", "curl example‹U+200B›.com", "curl example‹U+200B›.com"},
+		{"tag characters can't carry text no one sees", "ls" + runes(0xe0041, 0xe0042), "ls‹U+E0041›‹U+E0042›", "ls‹U+E0041›‹U+E0042›"},
+		{"a soft hyphen is named", "rm" + runes(0xad) + " -rf", "rm‹U+00AD› -rf", "rm‹U+00AD› -rf"},
+		{"a grapheme joiner is named", "make" + runes(0x34f), "make‹U+034F›", "make‹U+034F›"},
+		{"a variation selector past the tags can't carry text either", "ls" + runes(0xe0100), "ls‹U+E0100›", "ls‹U+E0100›"},
+		{"a specials block character is named", "ls" + runes(0xfff0), "ls‹U+FFF0›", "ls‹U+FFF0›"},
+		{"C1 controls are still dropped", "a" + runes(0x9b) + "31mb", "a31mb", "a31mb"},
+		{"the joiners emoji and other scripts need stay", joined, joined, joined},
+		{"a subdivision flag keeps its tags", "go \U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F", "go \U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F", "go \U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F"},
+		{"a tag outside a flag is named", "go \U0001F3F4\U000E0067", "go \U0001F3F4‹U+E0067›", "go \U0001F3F4‹U+E0067›"},
+		{"an ideographic variation selector stays after an ideograph", "葛\U000E0100城", "葛\U000E0100城", "葛\U000E0100城"},
+		{"an ideographic variation selector after a Latin letter is named", "a\U000E0100", "a‹U+E0100›", "a‹U+E0100›"},
+		{"a second variation selector after an ideograph is named", "葛\U000E0100\U000E0101", "葛\U000E0100‹U+E0101›", "葛\U000E0100‹U+E0101›"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := sanitizeLabel(tt.in); got != tt.label {
+				t.Errorf("sanitizeLabel(%q) = %q, want %q", tt.in, got, tt.label)
+			}
+			if got := sanitizePanelText(tt.in); got != tt.panel {
+				t.Errorf("sanitizePanelText(%q) = %q, want %q", tt.in, got, tt.panel)
+			}
+		})
+	}
+}
+
 // The bare form has no %q to neutralise control characters, so it must sanitize.
 func TestSummarizeToolArgsBareSanitizes(t *testing.T) {
 	// \u001b keeps the JSON valid; the decoded value carries a real escape.

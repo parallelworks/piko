@@ -1097,6 +1097,9 @@ func permissionRules(agent *Agent) serverapi.PermissionRules {
 					rule.ShadowedBy = over.Raw
 				}
 			}
+			if kind != permissions.KindAllow {
+				rule.Unenforceable = permissions.Unenforceable(r.raw)
+			}
 			out.Rules = append(out.Rules, rule)
 		}
 	}

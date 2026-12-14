@@ -548,6 +548,8 @@ type ReviewDenial struct {
 	Id        string `json:"id"`
 	Action    string `json:"action"`
 	Rationale string `json:"rationale"`
+	// OutsideSandbox is always sent, so a client can tell false from a daemon that predates it.
+	OutsideSandbox bool `json:"outsideSandbox"`
 }
 
 // PermissionRules are the session's allow, ask and deny rules, and the settings files /permissions add saves a rule to.
@@ -595,6 +597,8 @@ type PermissionRule struct {
 	BlockedBy string `json:"blockedBy,omitempty"`
 	// ShadowedBy is the ask rule on the whole tool an allow rule names, which asks before every call it would allow.
 	ShadowedBy string `json:"shadowedBy,omitempty"`
+	// Unenforceable says why an ask or deny rule can match no call, so it protects nothing.
+	Unenforceable string `json:"unenforceable,omitempty"`
 }
 
 type PermissionScope struct {

@@ -1519,6 +1519,28 @@ func TestMutatesStandingGrants(t *testing.T) {
 	}
 }
 
+// An ask or deny rule that can match no call says so, as the terminal's panel does.
+func TestPermissionRulesSayWhichRulesProtectNothing(t *testing.T) {
+	setTestHome(t)
+	agent := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, Rules: []permissions.Rule{
+		{Raw: "Read", Source: permissions.SourceUser, Kind: permissions.KindDeny},
+		{Raw: "Bash(git push *)", Source: permissions.SourceProject, Kind: permissions.KindAsk},
+		{Raw: "Reed", Source: permissions.SourceUser, Kind: permissions.KindAllow},
+	}})
+	got := map[string]string{}
+	for _, r := range permissionRules(agent).Rules {
+		got[r.Kind+" "+r.Rule] = r.Unenforceable
+	}
+	want := map[string]string{
+		"deny Read":            permissions.Unenforceable("Read"),
+		"ask Bash(git push *)": "",
+		"allow Reed":           "",
+	}
+	if !maps.Equal(got, want) || want["deny Read"] == "" {
+		t.Errorf("unenforceable = %v, want %v", got, want)
+	}
+}
+
 // The panel's rules carry their kind, and an allow rule names the bare deny rule that takes its tool away, else the bare ask rule that asks before it.
 func TestPermissionRulesCarryKindAndOverrides(t *testing.T) {
 	setTestHome(t)

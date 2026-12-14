@@ -6903,6 +6903,10 @@
           "shadowedBy": {
             "description": "The ask rule on the whole tool this allow rule names, which asks before every call it would allow. Absent from a machine whose pw predates ask rules.",
             "type": "string"
+          },
+          "unenforceable": {
+            "description": "Why this ask or deny rule can match no call, so it protects nothing. Absent from a machine whose pw predates it.",
+            "type": "string"
           }
         },
         "required": [
@@ -7045,6 +7049,10 @@
           },
           "id": {
             "type": "string"
+          },
+          "outsideSandbox": {
+            "description": "A command that asked to run outside the OS sandbox, which approving it lets its retry do. Absent from a machine whose pw predates it.",
+            "type": "boolean"
           },
           "rationale": {
             "description": "Why the reviewer denied it.",

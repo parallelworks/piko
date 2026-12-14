@@ -12,6 +12,7 @@ import { claudeApi } from './claudeApi'
 import { commandsApi } from './commandsApi'
 import { directoriesApi } from './directories'
 import { keptTranscripts, TRANSCRIPTS_KEPT } from './keptTranscripts'
+import { permissionsApi } from './permissionsApi'
 import { createQuery } from './query'
 import { sandboxesApi } from './sandboxes'
 import {
@@ -90,6 +91,7 @@ export function createPwCodeApi<P extends {}>(
     ...sandboxesApi(routes),
     ...skillsApi(routes),
     ...mcpApi(routes),
+    ...permissionsApi(routes),
     useMachines,
     useSessionEvents,
     useChatHandoff,

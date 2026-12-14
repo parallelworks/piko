@@ -462,6 +462,7 @@ describe('usePwCodeSessionScreen', () => {
         loading: false,
         mode: 'accept-edits',
         ceiling: 'auto',
+        ceilingKnown: true,
         accepted: ['read-only', 'accept-edits', 'auto'],
         disabled: false,
       },

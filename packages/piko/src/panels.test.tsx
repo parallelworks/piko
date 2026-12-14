@@ -6,6 +6,7 @@ const session: readonly PwCodePanel[] = [
   'models',
   'claude',
   'changes',
+  'permissions',
   'skills',
   'mcp',
 ]
@@ -24,6 +25,10 @@ describe('usePanelHost', () => {
     ['/skills', 'skills'],
     ['/skills reload', null],
     ['/mcp', 'mcp'],
+    ['/permissions', 'permissions'],
+    ['/approve', 'permissions'],
+    ['/permissions add Bash(ls *)', null],
+    ['/permissions remove deny 1', null],
   ])('%s opens %s', (typed, panel) => {
     const { result } = renderHook(() => usePanelHost(session))
     act(() => {
