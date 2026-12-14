@@ -20,7 +20,7 @@ var everyBuiltinCommand = []string{
 	"add-dir", "agents", "allocation", "approve", "archive", "auth", "autocompact", "claude-code", "clear", "compact",
 	"cost", "diff", "effort", "fork", "goal", "help", "hooks", "loop", "mcp", "model", "permissions", "plan", "recap",
 	"remote-control", "rename", "resume", "retry", "rewind", "settings", "skills", "status", "subtask", "tasks", "upgrade",
-	"usage", "version",
+	"usage", "version", "web",
 }
 
 func commandNames(commands []serverapi.SlashCommand) []string {
@@ -59,6 +59,11 @@ func TestSlashCommandsOnEachBackend(t *testing.T) {
 			offered = append(offered, "activate", "code-review", "diagnose-run", "security-review")
 
 			require.Equal(t, offered, commandNames(agent.PaletteCommands()))
+			require.Contains(t, agent.PaletteCommands(), serverapi.SlashCommand{
+				Name:        "web",
+				Description: "Get a link to continue this session in the web app",
+				Usage:       "/web",
+			})
 			require.Contains(t, agent.PaletteCommands(), serverapi.SlashCommand{
 				Name:        "claude-code",
 				Description: "Manage local Claude Code accounts and subscription usage",

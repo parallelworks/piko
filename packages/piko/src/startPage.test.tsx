@@ -186,6 +186,21 @@ describe('startCommands', () => {
     mcpPrompts: [{ name: 'mcp__docs__search', description: 'Search' }],
   }
 
+  it('offers the picker once and never advertises a persistent grant', () => {
+    const withFolder = {
+      commands: [{ name: 'add-dir', usage: '/add-dir [--remember] [path]' }],
+    }
+    for (const source of [null, withFolder]) {
+      expect(startCommands(source, machine(), t, true)).toEqual([
+        {
+          name: 'add-dir',
+          description: 'start.addFolderCommand',
+          usage: '/add-dir',
+        },
+      ])
+    }
+  })
+
   it('leads with the Claude Code account choice where Claude Code runs', () => {
     expect(
       startCommands(

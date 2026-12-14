@@ -44,6 +44,7 @@ go build -o piko ./cmd/piko
 - Go module: `github.com/parallelworks/piko` (the agent, its TUI and daemon; `host` is the interface a host program
   such as `pw` implements)
 - npm package: [`@parallelworks/piko`](packages/piko), the session wire types and transcript reducers web clients share
+- [Go package map and compatibility boundaries](docs/packages.md)
 - Docs: [docs/](docs)
 
 Licensed under the Apache License 2.0; see [LICENSE](LICENSE).

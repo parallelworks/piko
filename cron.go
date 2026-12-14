@@ -3,18 +3,16 @@ package piko
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/parallelworks/piko/internal/cronspec"
 	"github.com/parallelworks/piko/internal/env"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -87,25 +85,6 @@ func scheduledRun(id string) *serverapi.ScheduledRun {
 
 func cronDisabled() bool { return env.CronDisabled() }
 
-func cronJitter(id string, recurring bool, scheduled, following time.Time) time.Duration {
-	sum := sha256.Sum256([]byte(id))
-	value := binary.BigEndian.Uint64(sum[:8])
-	if !recurring {
-		if scheduled.Minute() != 0 && scheduled.Minute() != 30 {
-			return 0
-		}
-		return -time.Duration(value%91) * time.Second
-	}
-	maximum := 30 * time.Minute
-	if !following.IsZero() {
-		interval := following.Sub(scheduled)
-		if interval > 0 && interval < time.Hour {
-			maximum = interval / 2
-		}
-	}
-	return time.Duration(value % uint64(maximum+1))
-}
-
 type SessionCron struct {
 	ID         string    `json:"id"`
 	Expression string    `json:"expression"`
@@ -115,120 +94,6 @@ type SessionCron struct {
 	CreatedAt  time.Time `json:"created_at"`
 	ExpiresAt  time.Time `json:"expires_at,omitzero"`
 	Next       time.Time `json:"next"`
-}
-
-type cronField struct {
-	any    bool
-	values map[int]bool
-}
-type cronSchedule struct{ minute, hour, dom, month, dow cronField }
-
-func parseCron(expr string) (cronSchedule, error) {
-	parts := strings.Fields(expr)
-	if len(parts) != 5 {
-		return cronSchedule{}, errors.New("cron expression must have exactly five fields: minute hour day-of-month month day-of-week")
-	}
-	bounds := [][2]int{{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 7}}
-	fields := make([]cronField, 5)
-	for i, p := range parts {
-		f, err := parseCronField(p, bounds[i][0], bounds[i][1], i == 4)
-		if err != nil {
-			return cronSchedule{}, fmt.Errorf("invalid cron field %q: %w", p, err)
-		}
-		fields[i] = f
-	}
-	return cronSchedule{fields[0], fields[1], fields[2], fields[3], fields[4]}, nil
-}
-
-func parseCronField(text string, min, max int, sunday bool) (cronField, error) {
-	f := cronField{any: text == "*", values: map[int]bool{}}
-	if text == "" {
-		return f, errors.New("empty field")
-	}
-	for item := range strings.SplitSeq(text, ",") {
-		if item == "" {
-			return f, errors.New("empty list item")
-		}
-		base, stepText, stepped := strings.Cut(item, "/")
-		step := 1
-		if stepped {
-			if strings.Contains(stepText, "/") || stepText == "" {
-				return f, errors.New("invalid step")
-			}
-			var err error
-			step, err = strconv.Atoi(stepText)
-			if err != nil || step <= 0 {
-				return f, errors.New("step must be a positive integer")
-			}
-		}
-		lo, hi := min, max
-		switch {
-		case base == "*":
-		case strings.Contains(base, "-"):
-			a, b, ok := strings.Cut(base, "-")
-			if !ok || strings.Contains(b, "-") {
-				return f, errors.New("invalid range")
-			}
-			var err error
-			lo, err = strconv.Atoi(a)
-			if err != nil {
-				return f, errors.New("values must be integers")
-			}
-			hi, err = strconv.Atoi(b)
-			if err != nil {
-				return f, errors.New("values must be integers")
-			}
-			if lo > hi {
-				return f, errors.New("range start exceeds end")
-			}
-		default:
-			if stepped {
-				return f, errors.New("steps require a wildcard or range")
-			}
-			v, err := strconv.Atoi(base)
-			if err != nil {
-				return f, errors.New("values must be integers")
-			}
-			lo, hi = v, v
-		}
-		if lo < min || hi > max {
-			return f, fmt.Errorf("value must be between %d and %d", min, max)
-		}
-		for v := lo; v <= hi; v += step {
-			if sunday && v == 7 {
-				f.values[0] = true
-			} else {
-				f.values[v] = true
-			}
-		}
-	}
-	return f, nil
-}
-
-func (s cronSchedule) matches(t time.Time) bool {
-	dom, dow := s.dom.values[t.Day()], s.dow.values[int(t.Weekday())]
-	day := dom || dow
-	if s.dom.any {
-		day = dow
-	}
-	if s.dow.any {
-		day = dom
-	}
-	if s.dom.any && s.dow.any {
-		day = true
-	}
-	return s.minute.values[t.Minute()] && s.hour.values[t.Hour()] && s.month.values[int(t.Month())] && day
-}
-func (s cronSchedule) next(after time.Time) time.Time {
-	t := after.Truncate(time.Minute).Add(time.Minute)
-	limit := t.AddDate(8, 0, 0)
-	for !t.After(limit) {
-		if s.matches(t) {
-			return t
-		}
-		t = t.Add(time.Minute)
-	}
-	return time.Time{}
 }
 
 type scheduleManager struct {
@@ -271,15 +136,15 @@ func (m *scheduleManager) bind(ls *liveSession, saved []SessionCron) {
 		} else if !j.Next.After(now) {
 			continue
 		}
-		s, err := parseCron(j.Expression)
+		s, err := cronspec.Parse(j.Expression)
 		if err != nil {
 			continue
 		}
 		// Runs missed while nothing hosted the session (archived, unloaded or the
 		// daemon down) are skipped, not fired the moment it is opened again.
 		if j.Recurring && !j.Next.After(now) {
-			nominal := s.next(now)
-			j.Next = nominal.Add(cronJitter(j.ID, true, nominal, s.next(nominal)))
+			nominal := s.Next(now)
+			j.Next = nominal.Add(cronspec.Jitter(j.ID, true, nominal, s.Next(nominal)))
 		}
 		m.jobs[j.ID] = j
 	}
@@ -348,7 +213,7 @@ func (m *scheduleManager) create(expr, prompt string, recurring bool) (SessionCr
 	if strings.TrimSpace(prompt) == "" {
 		return SessionCron{}, errors.New("prompt is required")
 	}
-	s, err := parseCron(expr)
+	s, err := cronspec.Parse(expr)
 	if err != nil {
 		return SessionCron{}, err
 	}
@@ -356,13 +221,13 @@ func (m *scheduleManager) create(expr, prompt string, recurring bool) (SessionCr
 	// time, so it stays outside the lock: a task the model can ask for and that
 	// never matches must not stall the tick loop.
 	now := m.now()
-	nominal := s.next(now)
+	nominal := s.Next(now)
 	if nominal.IsZero() {
 		return SessionCron{}, errors.New("cron expression has no future occurrence")
 	}
 	following := time.Time{}
 	if recurring {
-		following = s.next(nominal)
+		following = s.Next(nominal)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -370,7 +235,7 @@ func (m *scheduleManager) create(expr, prompt string, recurring bool) (SessionCr
 		return SessionCron{}, fmt.Errorf("scheduled task limit (%d) reached", maxCronJobs)
 	}
 	id := cronID()
-	next := nominal.Add(cronJitter(id, recurring, nominal, following))
+	next := nominal.Add(cronspec.Jitter(id, recurring, nominal, following))
 	if next.Before(nominal) && next.Before(now) {
 		next = nominal
 	}
@@ -448,12 +313,12 @@ func (m *scheduleManager) complete(id string) {
 	if !j.Recurring || !j.ExpiresAt.After(m.now()) {
 		delete(m.jobs, id)
 	} else {
-		s, err := parseCron(j.Expression)
+		s, err := cronspec.Parse(j.Expression)
 		if err != nil {
 			delete(m.jobs, id)
 		} else {
-			nominal := s.next(m.now())
-			j.Next = nominal.Add(cronJitter(j.ID, true, nominal, s.next(nominal)))
+			nominal := s.Next(m.now())
+			j.Next = nominal.Add(cronspec.Jitter(j.ID, true, nominal, s.Next(nominal)))
 			m.jobs[id] = j
 		}
 	}

@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Schemas } from './apiClient'
 import { type SlashAction, slashAction } from './command'
 import type { PwCodeApi } from './createPwCodeApi'
+import { folderPath, supportsAddDir } from './directories'
 import {
   canStartHere,
   isComputer,
@@ -122,6 +123,10 @@ export interface PwCodeStartLocation<M> {
   /** The directory is typed rather than picked from the recent ones. */
   typing: boolean
   pickDirectory: (path: string) => void
+  canAddDirectory: boolean
+  addDirs: string[]
+  addDirectory: (path: string) => void
+  removeDirectory: (path: string) => void
   typeDirectory: (path: string) => void
   /** Turns to typing a directory, keeping what was typed so far. */
   typeOtherDirectory: () => void
@@ -182,6 +187,7 @@ export function useStartLocation<M extends PwCodeStartMachine>(
     [sessions, machine]
   )
   const [dir, setDir] = useState('')
+  const [extra, setExtra] = useState<string[]>([])
   // Typing a path owns the field outright: falling back to a recent directory
   // would refill it the moment the last character is deleted.
   const [typing, setTyping] = useState(false)
@@ -195,11 +201,15 @@ export function useStartLocation<M extends PwCodeStartMachine>(
     }
     settledOn.current = settled
     setDir('')
+    setExtra([])
     setTyping(false)
   }, [settled])
   const directory = typing
     ? dir
     : dir || directories[0]?.path || machine?.home || ''
+  const canAddDirectory = supportsAddDir(machine)
+  const removeDirectory = (path: string) =>
+    setExtra(paths => paths.filter(p => p !== path))
   const typeDirectory = (path: string) => {
     setTyping(true)
     setDir(path)
@@ -218,8 +228,21 @@ export function useStartLocation<M extends PwCodeStartMachine>(
     },
     directories,
     directory,
+    canAddDirectory,
+    addDirs:
+      canAddDirectory && settled === settledOn.current
+        ? extra.filter(path => path !== directory)
+        : [],
+    addDirectory: input => {
+      const path = folderPath(input, directory)
+      if (canAddDirectory && path && path !== directory) {
+        setExtra(paths => (paths.includes(path) ? paths : [...paths, path]))
+      }
+    },
+    removeDirectory,
     typing,
     pickDirectory: path => {
+      removeDirectory(path)
       setDir(path)
       setTyping(false)
     },
@@ -622,6 +645,7 @@ export interface PwCodeStartSession {
 
 type StartChoices = {
   directory: string
+  addDirs?: string[]
   mode: PermissionMode
   model: string | null | undefined
   effort: EffortLevel | ''
@@ -631,11 +655,20 @@ type StartChoices = {
 
 function sessionBody(
   machine: Pick<PwCodeStartMachine, 'claudeCodeAllowed'>,
-  { directory, mode, model, effort, allocation, account }: StartChoices,
+  {
+    directory,
+    addDirs,
+    mode,
+    model,
+    effort,
+    allocation,
+    account,
+  }: StartChoices,
   prompt: string
 ): Schemas['CreateSessionBody'] {
   return {
     workspace: directory,
+    ...(addDirs?.length ? { addDirs } : {}),
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
     ...(!isClaudeModel(model) && allocation ? { allocation } : {}),
@@ -683,6 +716,7 @@ export function useStartSession(
           Partial<Pick<PwCodeStartMachine, 'name'>>)
       | undefined
     directory: string
+    addDirs?: string[]
     mode: PermissionMode
     model: string | null | undefined
     /** Empty starts at the machine's own level. */

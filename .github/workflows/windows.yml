@@ -2,19 +2,10 @@ name: Windows
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - 'conpty/**'
-      - 'appdirs/**'
-      - 'claudecode/**'
-      - 'procgroup/**'
-      - 'internal/env/**'
-      - '**_windows.go'
-      - '**_windows_test.go'
-      - 'go.mod'
-      - 'go.sum'
-      - '.github/workflows/windows.yml'
   push:
     branches: [canary]
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 concurrency:
   group: windows-${{ github.event.pull_request.number || github.ref }}

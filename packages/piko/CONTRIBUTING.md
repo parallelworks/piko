@@ -145,9 +145,16 @@ longer shows, fails it and is listed under it.
 
 ## Releasing
 
-No workflow in this repository publishes to npm. Before a release, update
-`packages/piko/package.json` and the README's install command. Run
-`pnpm verify:pack` and `pnpm lint:package` from `packages/piko`. Inspect the
-output of `pnpm pack`, including the README and the `dist` exports. Don't
-pack the source directory with npm: only pnpm applies the `publishConfig`
-exports. Use the `next` tag for prereleases.
+Go and npm share one version. Release Please opens or updates a PR against
+`canary` with the changelog, release manifest, `packages/piko/package.json`
+and the README's install command. Review those changes and the required CI
+checks before merging. Merging that PR creates the Go `vX.Y.Z` tag and a
+GitHub release, then publishes `@parallelworks/piko` from the same commit.
+Stable versions go to `latest` and prereleases to `next`.
+
+To inspect the artifact locally, run `PIKO_TARBALL=/tmp/piko.tgz pnpm verify:pack`
+and `pnpm lint:package` in `packages/piko`. Only `pnpm pack` applies the
+`publishConfig` exports. The `npm` environment publishes the verified tarball
+with trusted publishing, without an npm token. If publishing fails after the
+tag is created, check npm for that version and re-run only the failed jobs
+of the original `release-please.yml` run if the version is missing.

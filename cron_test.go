@@ -13,25 +13,6 @@ import (
 	"time"
 )
 
-func TestCronParserSyntaxAndVixieDays(t *testing.T) {
-	s, err := parseCron("*/15 9-17 1,15 * 1-5")
-	if err != nil {
-		t.Fatal(err)
-	}
-	loc := time.FixedZone("local", -7*60*60)
-	if !s.matches(time.Date(2026, 9, 15, 9, 15, 0, 0, loc)) {
-		t.Fatal("expected DOM match")
-	}
-	if !s.matches(time.Date(2026, 9, 14, 9, 15, 0, 0, loc)) {
-		t.Fatal("expected DOW match under Vixie OR")
-	}
-	for _, bad := range []string{"* * * *", "0 24 * * *", "0 0 * JAN *", "0 0 * * ?", "*/0 * * * *"} {
-		if _, err := parseCron(bad); err == nil {
-			t.Errorf("parseCron(%q) succeeded", bad)
-		}
-	}
-}
-
 func TestCronToolsCreateListDeleteAndLimit(t *testing.T) {
 	now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.Local)
 	m := newScheduleManager(func() time.Time { return now })
@@ -410,21 +391,6 @@ func TestCronDisableWithholdsToolsSkillAndFiring(t *testing.T) {
 	m.tick()
 	if len(ls.queued) != 0 || len(m.jobs) != 1 || m.active() {
 		t.Fatalf("disabled scheduler fired or pinned: queued=%+v jobs=%+v", ls.queued, m.jobs)
-	}
-}
-
-func TestCronJitterIsDeterministicAndBounded(t *testing.T) {
-	top := time.Date(2026, 9, 10, 12, 0, 0, 0, time.Local)
-	oneShot := cronJitter("job00001", false, top, time.Time{})
-	if oneShot != cronJitter("job00001", false, top, time.Time{}) || oneShot > 0 || oneShot < -90*time.Second {
-		t.Fatalf("one-shot jitter = %s", oneShot)
-	}
-	if got := cronJitter("job00001", false, top.Add(5*time.Minute), time.Time{}); got != 0 {
-		t.Fatalf("non-boundary one-shot jitter = %s", got)
-	}
-	recurring := cronJitter("job00001", true, top, top.Add(10*time.Minute))
-	if recurring != cronJitter("job00001", true, top, top.Add(10*time.Minute)) || recurring < 0 || recurring > 5*time.Minute {
-		t.Fatalf("recurring jitter = %s", recurring)
 	}
 }
 

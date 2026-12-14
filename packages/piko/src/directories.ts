@@ -52,8 +52,84 @@ export function typedDirectory(
   return null
 }
 
+// v7.140 supported remote --add-dir and /add-dir one release before folder listings.
+export function supportsAddDir(
+  machine:
+    | { directories?: boolean | undefined; pwVersion?: string | undefined }
+    | undefined
+): boolean {
+  return (
+    machine?.directories === true ||
+    /^v?7\.140\.\d+\b/.test(machine?.pwVersion ?? '')
+  )
+}
+
+export function folderCommand(
+  typed: string
+): { args: string; path: string } | null {
+  // Go's unicode.IsSpace includes U+0085 but not U+FEFF, which can be part of a name.
+  const match = /^[\s\u0085]*\/add-dir(?:\p{White_Space}+([\s\S]*))?$/u.exec(
+    typed
+  )
+  if (!match) {
+    return null
+  }
+  const args = match[1]?.replace(/\p{White_Space}+$/u, '') ?? ''
+  // Match the daemon's unquotePath: paired quotes only, with no shell expansion.
+  const path = /^--remember(?:\p{White_Space}|$)/iu.test(args)
+    ? ''
+    : args.replace(/^(["'])([\s\S]*)\1$/, '$2')
+  return { args, path }
+}
+
+const invalidFolder = (path: string) => !path.trim() || /\p{Cc}/u.test(path)
+
+export function folderProblem(
+  path: string,
+  present: readonly string[],
+  t: Translate
+): string | null {
+  if (invalidFolder(path)) {
+    return t('start.invalidFolder')
+  }
+  return present.includes(path) ? t('start.alreadyAdded') : null
+}
+
 export const joinDirectory = (parent: string, name: string): string =>
   parent.endsWith('/') ? `${parent}${name}` : `${parent}/${name}`
+
+// Bind relative grants when chosen, before a different recent workspace can become the default.
+export function folderPath(path: string, workspace: string): string {
+  if (invalidFolder(path)) {
+    return ''
+  }
+  if (path.startsWith('/') || path === '~' || path.startsWith('~/')) {
+    return path
+  }
+  if (!workspace.startsWith('/')) {
+    return ''
+  }
+  const parts: string[] = []
+  for (const part of joinDirectory(workspace, path).split('/')) {
+    if (part === '..') {
+      parts.pop()
+    } else if (part && part !== '.') {
+      parts.push(part)
+    }
+  }
+  return `/${parts.join('/')}`
+}
+
+function folderCompletion(input: string, workspace: string): string {
+  const text = input.trimStart()
+  const path = folderPath(text, workspace)
+  if (!path) {
+    return text
+  }
+  return text.endsWith('/') || /^(?:.*\/)?\.{1,2}$/.test(text)
+    ? listedText(path)
+    : path
+}
 
 /** The directory that holds `path`; null at the root. */
 export function parentDirectory(path: string): string | null {
@@ -128,15 +204,17 @@ export const isPathText = (typed: string): boolean => /^\s*[/~]/.test(typed)
 
 /** The rows under a path field, and whether they leave folders out, which
  *  typing a name reaches. `listing` is the listing of the directory `typed`
- *  points at, once loaded; `untouched` holds until the text is edited, which
- *  is when the recent directories lead. */
+ *  points at, once loaded. `recentQuery` is the text before resolving a
+ *  relative path against the workspace. */
 export function pathCompletions({
   typed,
+  recentQuery = typed,
   untouched,
   listing,
   recents,
 }: {
   typed: string
+  recentQuery?: string
   untouched: boolean
   listing: PwCodeDirectories | undefined
   recents: readonly RecentDirectory[]
@@ -150,17 +228,18 @@ export function pathCompletions({
     rows.push({ kind: 'use', path: unlisted, listed: false })
   }
   const offered = rows[0]?.path
-  if (untouched) {
+  const wanted = recentQuery.trim().toLowerCase()
+  if (untouched || !wanted) {
     rows.push(
       ...recents
         .filter(recent => recent.path !== offered)
         .slice(0, RECENT_LIMIT)
         .map(recent => ({ kind: 'recent' as const, ...named(recent) }))
     )
-  } else if (!isPathText(typed) && typed.trim()) {
-    const wanted = typed.trim().toLowerCase()
-    const found = recents.filter(recent =>
-      recent.path.toLowerCase().includes(wanted)
+  } else if (!isPathText(recentQuery)) {
+    const found = recents.filter(
+      recent =>
+        recent.path !== offered && recent.path.toLowerCase().includes(wanted)
     )
     const byName = (recent: RecentDirectory) =>
       recent.name.toLowerCase().includes(wanted)
@@ -259,7 +338,7 @@ export function pathSections(
       key: 'folders',
       label:
         recent.length > 0
-          ? untouched || isPathText(typed)
+          ? untouched || !typed.trim() || isPathText(typed)
             ? t('start.inThisDirectory')
             : t('start.inHomeDirectory')
           : undefined,
@@ -397,12 +476,16 @@ export function directoriesApi(client: PwCodeClient) {
    *  folders, an older one, still offers those, and the path as typed. */
   function usePathCompletion({
     machine,
-    typed,
+    typed: input,
     untouched,
     recents,
     describeError,
+    addingTo,
   }: {
-    machine: Pick<Schemas['AgentMachine'], 'id' | 'directories'> | undefined
+    machine:
+      | Pick<Schemas['AgentMachine'], 'id' | 'directories' | 'remoteStart'>
+      | undefined
+    addingTo?: string | undefined
     typed: string
     untouched: boolean
     recents: readonly RecentDirectory[]
@@ -427,8 +510,11 @@ export function directoriesApi(client: PwCodeClient) {
     error: unknown
   } {
     const t = usePwCodeTranslations('agents')
+    const typed =
+      addingTo === undefined ? input : folderCompletion(input, addingTo)
     const { parent, partial } = splitTypedPath(typed)
-    const listable = machine?.directories === true
+    const startOff = addingTo !== undefined && !machine?.remoteStart
+    const listable = machine?.directories === true && !startOff
     const whole = useDirectories(machine?.id, listable ? parent : null)
     // Past what one answer lists, only the machine can find a name.
     const narrowed = useDirectories(
@@ -441,6 +527,7 @@ export function directoriesApi(client: PwCodeClient) {
     const error = whole.error
     const { rows, cut } = pathCompletions({
       typed,
+      recentQuery: input,
       untouched,
       listing,
       recents,
@@ -449,11 +536,13 @@ export function directoriesApi(client: PwCodeClient) {
     return {
       rows: sections.flatMap(section => section.rows),
       sections,
-      note: pathNote(
-        { typed, listable, loading, error, listing, rows, cut },
-        t,
-        describeError
-      ),
+      note: startOff
+        ? t('start.browseUnavailable')
+        : pathNote(
+            { typed, listable, loading, error, listing, rows, cut },
+            t,
+            describeError
+          ),
       canBrowse: listable,
       browseFrom: browseStart(typed, listing),
       cut,

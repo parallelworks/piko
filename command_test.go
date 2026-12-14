@@ -793,6 +793,19 @@ func TestSlashCommandAliasIsReserved(t *testing.T) {
 	}
 }
 
+func TestWebCommandRequiresInteractiveConsent(t *testing.T) {
+	if !isReservedSlashName("web") {
+		t.Fatal("a skill could take /web")
+	}
+	agent := &Agent{}
+	for _, args := range []string{"", "on"} {
+		result, err := SlashCommands()["web"].Handler(t.Context(), agent, args)
+		if err != nil || !strings.Contains(result, "terminal") || agent.RemoteControl() {
+			t.Fatalf("noninteractive /web %s: %q, %v, enabled=%v", args, result, err, agent.RemoteControl())
+		}
+	}
+}
+
 func TestPaletteListsAnAliasOnItsCommandsRow(t *testing.T) {
 	var rows []tui.SlashCommandInfo
 	for _, c := range slashCommandInfos(nil, nil) {

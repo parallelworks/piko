@@ -659,9 +659,8 @@ export function useComposerImages<F extends PwCodeImageFile>({
     }
     setImages([])
     setTaking(true)
-    const results = await Promise.all(
-      taken.map(i => uploads.current.get(i.key))
-    )
+    const jobs = taken.map(i => uploads.current.get(i.key))
+    const results = await Promise.all(jobs)
     setTaking(false)
     return {
       saved: results.filter(
@@ -678,9 +677,12 @@ export function useComposerImages<F extends PwCodeImageFile>({
           ])
           return
         }
-        for (const image of taken) {
+        for (const [index, image] of taken.entries()) {
           releasePreview(image.previewUrl)
-          uploads.current.delete(image.key)
+          // Recall can already have restored the same placeholder under a new job.
+          if (uploads.current.get(image.key) === jobs[index]) {
+            uploads.current.delete(image.key)
+          }
         }
       },
     }
