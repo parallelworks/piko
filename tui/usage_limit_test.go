@@ -37,6 +37,9 @@ func TestFSUsageLimitWaitIsStaticAndResumes(t *testing.T) {
 			t.Fatal("wait transition ended the turn")
 		}
 		line := ansi.Strip(m.activityView())
+		if strings.Contains(line, "/retry") != waiting {
+			t.Fatalf("retry hint does not match waiting=%t: %q", waiting, line)
+		}
 		if !strings.Contains(line, "ctrl+c to interrupt") {
 			t.Fatalf("wait lost the interrupt hint: %q", line)
 		}
@@ -57,6 +60,34 @@ func TestFSUsageLimitWaitIsStaticAndResumes(t *testing.T) {
 		if _, ok := msg.(agentUsageLimitWaitMsg); ok {
 			t.Fatal("model-owned usage wait reached the open surface")
 		}
+	}
+}
+
+func TestFSUsageLimitWaitOnChildDoesNotOfferRetry(t *testing.T) {
+	m, _ := viewedChildFS(t)
+	next, _ := m.Update(TurnStartedMsg{Session: m.cur().id, Events: make(chan any), Cancel: func() {}})
+	m = next.(FSModel)
+	next, _ = m.Update(agentUsageLimitWaitMsg{Session: m.cur().id, Waiting: true})
+	line := ansi.Strip(next.(FSModel).activityView())
+	if !strings.Contains(line, "Waiting for usage limit reset") || strings.Contains(line, "/retry") {
+		t.Fatalf("expected the wait without a retry hint on a subagent: %q", line)
+	}
+}
+
+func TestFSRetryRunsDuringUsageLimitWait(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := tailFS(t, stub)
+	events := m.cur().events
+	next, _ := m.Update(agentUsageLimitWaitMsg{Session: rootSessionID, Waiting: true})
+	m = submitFS(t, next.(FSModel), "/retry")
+	if len(stub.slashCalls) != 1 || stub.slashCalls[0] != "retry " {
+		t.Fatalf("slash calls = %q, want /retry immediately", stub.slashCalls)
+	}
+	if len(m.cur().queued) != 0 || len(stub.steered) != 0 || len(stub.turnPrompts) != 0 {
+		t.Fatalf("/retry sent a prompt: queued %q, steered %q, turns %q", m.cur().queued, stub.steered, stub.turnPrompts)
+	}
+	if m.cur().events != events || !m.cur().waitingForUsageLimit {
+		t.Fatal("/retry replaced the turn or cleared the wait before the daemon did")
 	}
 }
 

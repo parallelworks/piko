@@ -15,7 +15,8 @@ import {
 } from '../test/fakeSocket'
 import type { Schemas } from './apiClient'
 import { createPwCodeApi } from './createPwCodeApi'
-import { createPwCodeSessions } from './sessionsListing'
+import { sharedStoreCopy } from './session'
+import { createPwCodeSessions, SESSIONS_REFRESH_MS } from './sessionsListing'
 
 type Listing = Schemas['AgentSessionsResponse']
 
@@ -30,23 +31,19 @@ const machine = {
   claudeCodeAllowed: false,
 } satisfies Schemas['AgentMachine']
 const asked: Listing = { machines: [], sessions: [] }
-const sent: Listing = {
-  machines: [machine],
-  sessions: [
-    {
-      machineId: 'm1',
-      id: 's1',
-      status: 'awaiting_approval',
-      name: 'n',
-      preview: 'p',
-      createdAt: '2026-12-07T10:00:00Z',
-      updatedAt: '2026-12-07T10:05:00Z',
-      workspace: '/home/carol/core',
-      model: 'sonnet',
-      messages: 1,
-    },
-  ],
-}
+const approval = {
+  machineId: 'm1',
+  id: 's1',
+  status: 'awaiting_approval',
+  name: 'n',
+  preview: 'p',
+  createdAt: '2026-12-07T10:00:00Z',
+  updatedAt: '2026-12-07T10:05:00Z',
+  workspace: '/home/carol/core',
+  model: 'sonnet',
+  messages: 1,
+} satisfies Schemas['AgentSession']
+const sent: Listing = { machines: [machine], sessions: [approval] }
 
 const frame = (listing: Listing) =>
   JSON.stringify({ type: 'sessions', listing })
@@ -61,8 +58,8 @@ describe('the listing built apart from the rest of the API', () => {
   })
   afterEach(() => vi.useRealTimers())
 
-  function page() {
-    const { client, calls } = fakeApi(() => ({ body: asked }))
+  function page(polled: () => Listing = () => asked) {
+    const { client, calls } = fakeApi(() => ({ body: polled() }))
     const sessions = createPwCodeSessions(client, {
       openSocket: openFakeSocket,
     })
@@ -126,6 +123,174 @@ describe('the listing built apart from the rest of the API', () => {
     act(() => socket().open())
     act(() => socket().message(frame(sent)))
     expect(feedSockets()).toHaveLength(2)
+  })
+
+  it('keeps what a computer reconnecting said of itself until it is back', async () => {
+    const said = {
+      ...machine,
+      remoteStart: true,
+      forkMidTurn: true,
+      archiveAfterTurn: true,
+      claudeInstalled: true,
+      claudeCodeAllowed: true,
+    } satisfies Schemas['AgentMachine']
+    const reconnecting = {
+      ...machine,
+      status: 'reconnecting',
+      error: 'reconnecting',
+    } satisfies Schemas['AgentMachine']
+    const listing = (m: Schemas['AgentMachine']): Listing => ({
+      machines: [m],
+      sessions: [],
+    })
+    let polled = listing(said)
+    const { api, wrapper } = page(() => polled)
+    const { result } = renderHook(() => api.useMachine('m1').machine, {
+      wrapper,
+    })
+    await act(() => vi.advanceTimersByTimeAsync(100))
+    expect(result.current).toEqual(said)
+
+    polled = listing(reconnecting)
+    await act(() => vi.advanceTimersByTimeAsync(SESSIONS_REFRESH_MS))
+    const kept = { ...said, status: 'reconnecting', error: 'reconnecting' }
+    expect(result.current).toEqual(kept)
+
+    act(() => socket().open())
+    act(() => socket().message(frame(listing(reconnecting))))
+    expect(result.current).toEqual(kept)
+
+    const down = { ...machine, status: 'unreachable' } as const
+    act(() => socket().message(frame(listing(down))))
+    expect(result.current).toEqual(down)
+  })
+
+  // A machine sharing the computer's store lists its sessions while the computer lists none.
+  it('keeps a session on a computer reconnecting where it is, not on a copy from the store it shares', async () => {
+    const laptop = {
+      ...machine,
+      storeId: 'store',
+    } satisfies Schemas['AgentMachine']
+    const login = {
+      ...machine,
+      id: 'c1',
+      kind: 'existing',
+      storeId: 'store',
+    } satisfies Schemas['AgentMachine']
+    let polled: Listing = { machines: [laptop, login], sessions: [approval] }
+    const { api, wrapper } = page(() => polled)
+    const { result } = renderHook(() => api.useSessions().data, { wrapper })
+    await act(() => vi.advanceTimersByTimeAsync(100))
+
+    polled = {
+      machines: [{ ...machine, status: 'reconnecting' }, login],
+      sessions: [{ ...approval, machineId: 'c1', status: 'live_elsewhere' }],
+    }
+    await act(() => vi.advanceTimersByTimeAsync(SESSIONS_REFRESH_MS))
+    expect(sharedStoreCopy(result.current, 'm1', 's1')).toBeUndefined()
+  })
+
+  it('lists a session on a computer reconnecting once, not again as the copy a machine sharing its store lists', async () => {
+    const laptop = { ...machine, storeId: 'store' }
+    const login = { ...machine, id: 'c1', name: 'login', storeId: 'store' }
+    const copied = { ...machine, id: 'c2', name: 'copy', storeId: 'other' }
+    const elsewhere = {
+      ...approval,
+      machineId: 'c2',
+      status: 'idle',
+      updatedAt: '2026-12-07T09:00:00Z',
+    } satisfies Schemas['AgentSession']
+    let polled: Listing = {
+      machines: [laptop, login, copied],
+      sessions: [approval, elsewhere],
+    }
+    const { sessions, api, wrapper } = page(() => polled)
+    const { result } = renderHook(() => api.useSessions().data, { wrapper })
+    const count = renderHook(() => sessions.useWaitingSessionCount(true), {
+      wrapper,
+    })
+    await act(() => vi.advanceTimersByTimeAsync(100))
+
+    polled = {
+      machines: [{ ...machine, status: 'reconnecting' }, login, copied],
+      sessions: [
+        { ...approval, machineId: 'c1', status: 'live_elsewhere' },
+        elsewhere,
+      ],
+    }
+    await act(() => vi.advanceTimersByTimeAsync(SESSIONS_REFRESH_MS))
+    expect(result.current?.sessions).toEqual([approval, elsewhere])
+    expect(count.result.current).toBe(1)
+
+    await act(() => vi.advanceTimersByTimeAsync(SESSIONS_REFRESH_MS))
+    expect(result.current?.sessions).toEqual([approval, elsewhere])
+  })
+
+  it('lists a session on its computer once it is back, not on the copy a machine reconnecting kept while it was away', async () => {
+    const laptop = { ...machine, storeId: 'store' }
+    const login = { ...machine, id: 'c1', name: 'login', storeId: 'store' }
+    const copy = {
+      ...approval,
+      machineId: 'c1',
+      status: 'live_elsewhere',
+    } satisfies Schemas['AgentSession']
+    let polled: Listing = { machines: [laptop, login], sessions: [approval] }
+    const { api, wrapper } = page(() => polled)
+    const { result } = renderHook(() => api.useSessions().data, { wrapper })
+    await act(() => vi.advanceTimersByTimeAsync(100))
+
+    polled = {
+      machines: [{ ...machine, status: 'unreachable' }, login],
+      sessions: [copy],
+    }
+    await act(() => vi.advanceTimersByTimeAsync(SESSIONS_REFRESH_MS))
+    polled = {
+      machines: [
+        laptop,
+        { ...machine, id: 'c1', name: 'login', status: 'reconnecting' },
+      ],
+      sessions: [approval],
+    }
+    await act(() => vi.advanceTimersByTimeAsync(SESSIONS_REFRESH_MS))
+    expect(result.current?.sessions).toEqual([approval])
+    expect(sharedStoreCopy(result.current, 'm1', 's1')).toBeUndefined()
+  })
+
+  it('stays on a computer reconnecting for a session it had not listed yet that a machine sharing its store lists', async () => {
+    const laptop = { ...machine, storeId: 'store' }
+    const login = { ...machine, id: 'c1', name: 'login', storeId: 'store' }
+    let polled: Listing = { machines: [laptop, login], sessions: [] }
+    const { api, wrapper } = page(() => polled)
+    const { result } = renderHook(() => api.useSessions().data, { wrapper })
+    await act(() => vi.advanceTimersByTimeAsync(100))
+
+    polled = {
+      machines: [{ ...machine, status: 'reconnecting' }, login],
+      sessions: [{ ...approval, machineId: 'c1', status: 'live_elsewhere' }],
+    }
+    await act(() => vi.advanceTimersByTimeAsync(SESSIONS_REFRESH_MS))
+    expect(sharedStoreCopy(result.current, 'm1', 's1')).toBeUndefined()
+  })
+
+  it('counts an approval on a computer reconnecting as still waiting', async () => {
+    let polled = sent
+    const { sessions, wrapper } = page(() => polled)
+    const count = renderHook(() => sessions.useWaitingSessionCount(true), {
+      wrapper,
+    })
+    await act(() => vi.advanceTimersByTimeAsync(100))
+    expect(count.result.current).toBe(1)
+
+    polled = {
+      machines: [{ ...machine, status: 'reconnecting' }],
+      sessions: [],
+    }
+    await act(() => vi.advanceTimersByTimeAsync(30_000))
+    expect(count.result.current).toBe(1)
+
+    polled = { machines: [{ ...machine, status: 'unreachable' }], sessions: [] }
+    await act(() => vi.advanceTimersByTimeAsync(30_000))
+    expect(count.result.current).toBe(0)
   })
 })
 

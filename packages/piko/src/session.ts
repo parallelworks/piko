@@ -1,7 +1,8 @@
 import { DateTime } from 'luxon'
 import {
-  isConnected,
   isMachineDown,
+  isReachable,
+  isReconnecting,
   machinesById,
   type PwCodeMachine,
 } from './machine'
@@ -70,14 +71,17 @@ export function isSession(
   return s.machineId === machine && s.id === id
 }
 
-/** A computer listed only as the resource reaching its daemon matches by daemonId. */
+/** Match a resource by daemonId, but never redirect to or from a reconnecting computer. */
 export function sharedStoreCopy<
   S extends Pick<PwCodeSession, 'machineId' | 'id'>,
 >(
   list:
     | {
         machines?:
-          | readonly Pick<PwCodeMachine, 'id' | 'daemonId' | 'storeId'>[]
+          | readonly Pick<
+              PwCodeMachine,
+              'id' | 'status' | 'daemonId' | 'storeId'
+            >[]
           | null
           | undefined
         sessions?: readonly S[] | null | undefined
@@ -88,16 +92,63 @@ export function sharedStoreCopy<
 ): S | undefined {
   const machines = list?.machines ?? []
   const sessions = list?.sessions ?? []
-  const store = machines.find(
-    m => m.id === machine || m.daemonId === machine
-  )?.storeId
-  if (!store || sessions.some(s => isSession(s, machine, id))) {
+  const here = machines.find(m => m.id === machine || m.daemonId === machine)
+  const store = here?.storeId
+  if (
+    !store ||
+    isReconnecting(here) ||
+    sessions.some(s => isSession(s, machine, id))
+  ) {
     return undefined
   }
   const byId = machinesById(machines)
-  return sessions.find(
-    s => s.id === id && byId.get(s.machineId)?.storeId === store
-  )
+  return sessions.find(s => {
+    const on = byId.get(s.machineId)
+    return s.id === id && on?.storeId === store && !isReconnecting(on)
+  })
+}
+
+// As the platform ranks a store's copies of a session: only the lease holder drives it.
+function leaseRank(s: Pick<PwCodeSession, 'status' | 'liveHost'>): number {
+  if (s.status === 'live_elsewhere') {
+    return 0
+  }
+  return s.status === 'idle' && !s.liveHost ? 1 : 2
+}
+
+/** `sessions` with each session a machine `holds` in a store listed once, by its copy that drives it best, a holder's on a tie, as the platform lists a store's sessions. */
+export function withoutStoreCopies<
+  S extends Pick<PwCodeSession, 'machineId' | 'id' | 'status' | 'liveHost'>,
+>(
+  sessions: S[],
+  holds: (machineId: string) => boolean,
+  storeOf: (machineId: string) => string | undefined
+): S[] {
+  const key = (s: S) => {
+    const store = storeOf(s.machineId)
+    return store ? `${store}/${s.id}` : undefined
+  }
+  const best = new Map<string, S>()
+  for (const s of sessions) {
+    const k = key(s)
+    if (k !== undefined && !best.has(k) && holds(s.machineId)) {
+      best.set(k, s)
+    }
+  }
+  if (best.size === 0) {
+    return sessions
+  }
+  for (const s of sessions) {
+    const k = key(s)
+    const kept = k === undefined ? undefined : best.get(k)
+    if (k !== undefined && kept && leaseRank(s) > leaseRank(kept)) {
+      best.set(k, s)
+    }
+  }
+  return sessions.filter(s => {
+    const k = key(s)
+    return k === undefined || (best.get(k) ?? s) === s
+  })
 }
 
 /** A session held only by its questions wants an answer, not an approval. */
@@ -172,7 +223,7 @@ export function needsYou(
   machine: Pick<PwCodeMachine, 'status'> | undefined
 ): boolean {
   return (
-    !isArchived(s) && s.status === 'awaiting_approval' && isConnected(machine)
+    !isArchived(s) && s.status === 'awaiting_approval' && isReachable(machine)
   )
 }
 

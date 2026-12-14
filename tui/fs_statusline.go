@@ -39,7 +39,7 @@ func (m FSModel) activityView() string {
 			interruptKey = "ctrl+c"
 		}
 	}
-	return renderActivity(m.spinner.View(), m.reduceMotion, s.activityStart(), word, in, out, s.pendingCount(), interruptKey, m.todoToggleHint(), s.waitingForUsageLimit && !s.stopping(), m.lineW())
+	return s.renderActivity(m.spinner.View(), m.reduceMotion, word, in, out, interruptKey, m.todoToggleHint(), m.lineW())
 }
 
 // permissionLine is the mode row, which says what the keys do instead while the caret browses the agent rows.

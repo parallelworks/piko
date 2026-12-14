@@ -2526,10 +2526,9 @@ var readOnlySlashCommands = map[string]bool{
 	"recap":   true,
 }
 
-// midTurnSlashCommands change state a running turn tolerates: a label, the
-// hooks and allow rules it reads afresh at each tool call, and a model, effort
-// or allocation the agent holds until the turn ends.
+// midTurnSlashCommands can change session state without waiting for the running turn to finish.
 var midTurnSlashCommands = map[string]bool{
+	"retry":       true,
 	"rename":      true,
 	"hooks":       true,
 	"permissions": true,

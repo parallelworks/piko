@@ -221,6 +221,16 @@ describe('sessionSections', () => {
     )
     expect(sections.map(s => s.kind)).toEqual(['active'])
   })
+
+  it('keeps an approval on a computer reconnecting in what needs you', () => {
+    const sections = sessionSections(
+      [session({ machineId: 'm3', status: 'awaiting_approval' })],
+      [],
+      machinesById([machine({ id: 'm3', status: 'reconnecting' })]),
+      t
+    )
+    expect(sections.map(s => s.kind)).toEqual(['needsYou'])
+  })
 })
 
 describe('withArchiveSection', () => {
@@ -506,6 +516,79 @@ describe('useRetainedSessions', () => {
     rerender({ machines: [machine()], sessions: [a] })
     expect(result.current).toEqual([a])
   })
+
+  it('lists once what a computer reconnecting still has listed', () => {
+    const a = session({ id: 'a' })
+    const { result, rerender } = renderHook(
+      ({ machines, sessions }) => useRetainedSessions(machines, sessions),
+      { initialProps: { machines: [machine()], sessions: [a] } }
+    )
+    rerender({ machines: [machine({ status: 'reconnecting' })], sessions: [a] })
+    expect(result.current).toEqual([a])
+  })
+
+  it('keeps what a computer listed last while it reconnects after reading as down', () => {
+    const a = session({ id: 'a' })
+    const { result, rerender } = renderHook(
+      ({ machines, sessions }) => useRetainedSessions(machines, sessions),
+      { initialProps: { machines: [machine()], sessions: [a] } }
+    )
+    rerender({ machines: [machine({ status: 'unreachable' })], sessions: [] })
+    rerender({ machines: [machine({ status: 'reconnecting' })], sessions: [] })
+    expect(result.current).toEqual([a])
+  })
+
+  it('lists once a session a computer reconnecting kept that a machine sharing its store lists', () => {
+    const a = session({ id: 'a', status: 'awaiting_approval' })
+    const copy = session({ id: 'a', machineId: 'm2', status: 'live_elsewhere' })
+    const login = machine({ id: 'm2', storeId: 'home' })
+    const { result, rerender } = renderHook(
+      ({ machines, sessions }) => useRetainedSessions(machines, sessions),
+      {
+        initialProps: {
+          machines: [machine({ storeId: 'home' }), login],
+          sessions: [a],
+        },
+      }
+    )
+    rerender({
+      machines: [machine({ status: 'unreachable' }), login],
+      sessions: [copy],
+    })
+    rerender({
+      machines: [machine({ status: 'reconnecting' }), login],
+      sessions: [copy],
+    })
+    expect(result.current).toEqual([a])
+  })
+
+  it('lists once a session two computers sharing a store kept while both reconnect', () => {
+    const a = session({ id: 'a', status: 'awaiting_approval' })
+    const copy = session({ id: 'a', machineId: 'm2', status: 'live_elsewhere' })
+    const b = session({ id: 'b', machineId: 'm2' })
+    const login = machine({ id: 'm2', storeId: 'home' })
+    const { result, rerender } = renderHook(
+      ({ machines, sessions }) => useRetainedSessions(machines, sessions),
+      {
+        initialProps: {
+          machines: [machine({ storeId: 'home' }), login],
+          sessions: [a, b],
+        },
+      }
+    )
+    rerender({
+      machines: [machine({ status: 'unreachable' }), login],
+      sessions: [copy, b],
+    })
+    rerender({
+      machines: [
+        machine({ status: 'reconnecting' }),
+        machine({ id: 'm2', status: 'reconnecting' }),
+      ],
+      sessions: [],
+    })
+    expect(result.current).toEqual([a, b])
+  })
 })
 
 describe('useSessionList', () => {
@@ -634,6 +717,15 @@ describe('useSessionList', () => {
     expect(result.current.list.openSession?.id).toBe('open')
     expect(result.current.list.rail.map(s => s.id)).toEqual(['run', 'open'])
     expect(result.current.list.multiMachine).toBe(false)
+  })
+
+  it('keeps what is live on a computer reconnecting on the rail', async () => {
+    const { result } = setup({
+      sessions: [session({ id: 'run', status: 'running' })],
+      machines: [machine({ status: 'reconnecting' })],
+    })
+    await loaded(result)
+    expect(result.current.list.rail.map(s => s.id)).toEqual(['run'])
   })
 
   it('moves a session into a group made from its menu, and names the group', async () => {

@@ -345,6 +345,7 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		Home:                    home,
 		Update:                  s.updates.current(),
 		Upgrade:                 true,
+		HandoffTaskWaits:        true,
 	}
 	for _, b := range registeredBackends[routeBackend]() {
 		b.reportStatus(&status)
