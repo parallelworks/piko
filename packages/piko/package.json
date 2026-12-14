@@ -54,7 +54,7 @@
     "@parallelworks/ui": "^0.166.1",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.12",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "jsdom": "^26.1.0",
@@ -64,9 +64,9 @@
     "react-dom": "19.3.1",
     "swr": "^2.5.1",
     "typescript": "^7.0.2",
-    "use-intl": "^4.14.9",
-    "vite": "^8.3.8",
-    "vitest": "^5.0.5"
+    "use-intl": "^4.16.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
   },
   "publishConfig": {
     "access": "public",
