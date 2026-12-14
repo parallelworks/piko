@@ -93,6 +93,25 @@
     "locked": "スキルのオン／オフは、セッションのターンが終わってから切り替えられます。",
     "switch": "スキル /{name}"
   },
+  "hooks": {
+    "title": "フック",
+    "description": "フックはセッションのイベントに応じて実行されます。この概要ではコマンドの引数と MCP ツールへの入力を省略し、長いプロンプトは一部のみ表示します。",
+    "group": "{group, select, configured {フックあり} unconfigured {フックなし} other {}}",
+    "count": "{count, plural, other {# 件のフック}}",
+    "untrustedCount": "{count, plural, other {# 件が未信頼}}",
+    "dormant": "休止中",
+    "matchers": "{field} のマッチャー",
+    "fact": "{fact, select, type {種類} timeout {タイムアウト} source {設定ファイル} other {}}",
+    "body": "{type, select, command {コマンド} http {URL} mcp_tool {ツール} prompt {プロンプト} agent {プロンプト} other {概要}}",
+    "defaultTimeout": "既定値",
+    "untrustedHook": "このプロジェクトのフックが信頼されるまで実行されません。",
+    "disabled": "すべてのフックがオフです: ユーザー設定で disableAllHooks が設定されています。",
+    "untrusted": "このプロジェクトのフックは信頼されるまで実行されません。信頼する前に、表示されている設定ファイルで各フックの定義をすべて確認してください。",
+    "trustInTerminal": "信頼するには、マシンのターミナルで piko からこのセッションを開き、次を実行してください:",
+    "howToAdd": "フックを追加するには、ユーザー設定またはプロジェクトの .agents/settings.json の \"hooks\" に記述してから /hooks reload を実行してください。",
+    "activity": "最近のアクティビティ",
+    "unavailable": "このセッションではフックが動作していません。"
+  },
   "mcp": {
     "title": "MCP サーバー",
     "description": "サーバーの再接続やオン・オフの切り替えは、このセッションにのみ適用されます。",

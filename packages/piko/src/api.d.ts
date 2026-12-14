@@ -2110,6 +2110,8 @@ export interface components {
             /** @description piko doesn't fire the event yet. */
             dormant?: boolean;
             dormantNote?: string;
+            /** @description The input field the event's matchers test, such as tool_name. Absent from an event that takes no matcher, whose hooks all run. */
+            matcherField?: string;
             matchers?: components["schemas"]["AgentHookMatcher"][] | null;
             name: string;
         };

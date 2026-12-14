@@ -93,6 +93,25 @@
     "locked": "Skills can be turned on or off once the session's turn ends.",
     "switch": "Skill /{name}"
   },
+  "hooks": {
+    "title": "Hooks",
+    "description": "Hooks run on session events. These summaries omit command arguments and MCP tool inputs, and may shorten prompts.",
+    "group": "{group, select, configured {With hooks} unconfigured {No hooks} other {}}",
+    "count": "{count, plural, one {# hook} other {# hooks}}",
+    "untrustedCount": "{count, plural, other {# untrusted}}",
+    "dormant": "Dormant",
+    "matchers": "Matchers on {field}",
+    "fact": "{fact, select, type {Type} timeout {Timeout} source {Settings file} other {}}",
+    "body": "{type, select, command {Command} http {URL} mcp_tool {Tool} prompt {Prompt} agent {Prompt} other {Summary}}",
+    "defaultTimeout": "Default",
+    "untrustedHook": "Doesn't run until this project's hooks are trusted.",
+    "disabled": "Every hook is off: disableAllHooks is set in your user settings.",
+    "untrusted": "This project's hooks won't run until you trust them. Before trusting them, review the full hook definitions in the listed settings files.",
+    "trustInTerminal": "To trust them, open this session in piko in a terminal on the machine and run:",
+    "howToAdd": "To add a hook, put it under \"hooks\" in your user settings or the project's .agents/settings.json, then run /hooks reload.",
+    "activity": "Recent activity",
+    "unavailable": "Hooks aren't running in this session."
+  },
   "mcp": {
     "title": "MCP servers",
     "description": "Reconnecting a server or turning it on or off applies to this session only.",
