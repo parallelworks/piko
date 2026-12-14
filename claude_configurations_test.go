@@ -20,6 +20,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/internal/notebookdoc"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -216,10 +217,10 @@ func TestWorkflowNotebookReadEditRunAndRestart(t *testing.T) {
 			require.EqualValues(t, 1, notebook.runs.Load())
 			require.EqualValues(t, 1, notebook.writes.Load())
 			notebook.mu.Lock()
-			_, cells, err := decodeNotebook("demo.ipynb", notebook.document)
+			doc, err := decodeNotebook("demo.ipynb", notebook.document)
 			notebook.mu.Unlock()
 			require.NoError(t, err)
-			require.Equal(t, "print('kernel-workflow-evidence')", nbText(cells[1]["source"]))
+			require.Equal(t, "print('kernel-workflow-evidence')", notebookdoc.Text(doc.Cells[1]["source"]))
 			fork, _, err := rig.server.copySession(ls.id, "")
 			require.NoError(t, err)
 			require.Equal(t, ls.agent.notebook, fork.Notebook)

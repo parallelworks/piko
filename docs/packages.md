@@ -47,9 +47,9 @@ and keep tests for host interaction and persistence at the call site.
    arguments, returning the expanded text, typed changes and reviewer effort override.
    [`code_review_args.go`](../code_review_args.go) selects the built-in skill and reads defaults.
    Only user invocations save changes, applying them to the latest settings under lock.
-3. **Next candidate: notebook documents.** Isolate `.ipynb` encoding and cell operations
-   in [`tools_notebook.go`](../tools_notebook.go). Test unknown-field round trips and cell IDs;
-   keep approvals, workspace I/O and kernel execution in the tools.
+3. **Notebook documents:** [`internal/notebookdoc`](../internal/notebookdoc) edits `.ipynb` cells,
+   preserves unknown fields and renders notebook outputs. [`tools_notebook.go`](../tools_notebook.go)
+   handles approvals, local and remote file access and kernel execution.
 
 Each candidate can ship in its own PR. Run tests for the new package and its callers, then
 `go build ./...`, `go vet ./...` and `golangci-lint run ./...`. The [Go workflow](../.github/workflows/go.yml)
