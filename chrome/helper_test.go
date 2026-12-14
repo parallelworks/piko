@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -145,6 +146,19 @@ func TestHelloReachesDaemonsThatConnectLater(t *testing.T) {
 	assert.Equal(t, map[string]any{"type": "hello", "browser": "Chrome"}, late.next())
 }
 
+func TestDaemonThatDoesNotReadLetsOthersConnect(t *testing.T) {
+	b := startHelper(t)
+	hello := map[string]any{"type": "hello", "pad": strings.Repeat("x", 8<<20)}
+	b.send(hello)
+	require.Equal(t, hello, b.connect().next(), "the helper keeps the hello for daemons that connect later")
+	b.connect()
+
+	next := b.connect()
+	next.send(`{"type":"ping"}`)
+	assert.Equal(t, hello, next.next())
+	assert.Equal(t, "ping", b.next()["type"])
+}
+
 func TestHelperNumbersEachDaemonsMessages(t *testing.T) {
 	b := startHelper(t)
 	first := b.connect()
@@ -234,6 +248,22 @@ func TestListenRemovesOnlyThisMachinesDeadHelpersSockets(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 	}
+}
+
+func TestListenClosesAnExistingFolderToOthers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no mode bits")
+	}
+	dir := shortDir(t)
+	require.NoError(t, os.Chmod(dir, 0o755))
+
+	ln, err := Listen(t.Context(), dir, testHostKey)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	info, err := os.Stat(dir)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
 }
 
 func TestFramesUseNativeByteOrder(t *testing.T) {

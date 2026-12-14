@@ -23,10 +23,16 @@ const maxSocketPath = 103
 // clientWriteTimeout drops a daemon that stops reading, so it can't stall the browser's messages to the others.
 const clientWriteTimeout = 10 * time.Second
 
+const acceptRetryDelay = 100 * time.Millisecond
+
 // Listen binds the helper's socket in dir. The name carries the machine and the process: dir can be in a home folder
 // that several machines share, and a socket only connects on the machine that bound it.
 func Listen(ctx context.Context, dir, hostKey string) (net.Listener, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	// The folder guards the socket until the chmod below, and MkdirAll keeps an existing folder's mode.
+	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, err
 	}
 	removeStaleSockets(dir, hostKey)
@@ -171,8 +177,13 @@ func (r *relay) fromExtension(msg []byte) {
 func (r *relay) accept(ln net.Listener) error {
 	for {
 		conn, err := ln.Accept()
-		if err != nil {
+		if errors.Is(err, net.ErrClosed) {
 			return fmt.Errorf("accept daemon connections: %w", err)
+		}
+		// Errors such as running out of file descriptors pass, and must not end the helper.
+		if err != nil {
+			<-time.After(acceptRetryDelay)
+			continue
 		}
 		r.add(conn)
 	}
@@ -193,16 +204,17 @@ func (r *relay) add(conn net.Conn) {
 	c.writeMu.Lock()
 	r.serving.Add(1)
 	r.mu.Unlock()
+	go r.serve(c, hello)
+}
+
+// serve writes hello off the accept loop, so a daemon that doesn't read can't hold up the next, then unlocks writeMu.
+func (r *relay) serve(c *client, hello []byte) {
+	defer r.serving.Done()
+	defer r.remove(c)
 	if hello != nil {
 		c.write(hello)
 	}
 	c.writeMu.Unlock()
-	go r.serve(c)
-}
-
-func (r *relay) serve(c *client) {
-	defer r.serving.Done()
-	defer r.remove(c)
 	for {
 		msg, err := readFrame(c.conn, maxToExtension)
 		if err != nil {
