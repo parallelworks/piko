@@ -409,11 +409,12 @@ export function usePwCodeConversation({
           return {
             error: describeError(error),
             unreachable: isUnreachableError(error),
+            lost: steerMayHaveLanded(error),
           }
         }
         return { turnId: data?.turnId, queued: data?.queued }
       } catch (error) {
-        return { error: describeError(error) }
+        return { error: describeError(error), lost: true }
       }
     },
     [api, describeError, machine, sessionId]
@@ -469,12 +470,17 @@ export function usePwCodeConversation({
     () => api.sessionHistory(machine, sessionId),
     [api, machine, sessionId]
   )
+  const checkDelivery = useCallback(
+    () => api.readSessionDetail(machine, sessionId),
+    [api, machine, sessionId]
+  )
   const {
     transcript,
     streamingStore,
     sending,
     onEvent: applyEvent,
     deliver,
+    delivering,
     resolveApproval,
     noteShellRun,
     showCommand,
@@ -491,6 +497,7 @@ export function usePwCodeConversation({
     sessionId,
     detail,
     history,
+    checkDelivery,
     send: postMessage,
     steer: postDirection,
     withdraw: withdrawQueued,
@@ -701,6 +708,7 @@ export function usePwCodeConversation({
     /** Takes back a notice that the machine could not be reached, once it answers. */
     reached,
     deliver,
+    delivering,
     noteShellRun,
     showCommand,
     canRemoveQueued,
