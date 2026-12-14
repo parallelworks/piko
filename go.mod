@@ -3,7 +3,8 @@ module github.com/parallelworks/piko
 go 1.27.5
 
 require (
-	charm.land/bubbles/v2 v2.2.2
+	// v2.2.2 regresses mouse selection and word navigation on long input.
+	charm.land/bubbles/v2 v2.2.1
 	charm.land/bubbletea/v2 v2.3.0
 	charm.land/glamour/v2 v2.1.0
 	charm.land/huh/v2 v2.0.3
@@ -83,7 +84,7 @@ require (
 	github.com/microcosm-cc/bluemonday v1.0.27 // indirect
 	github.com/mitchellh/hashstructure/v2 v2.0.2 // indirect
 	github.com/muesli/cancelreader v0.2.2 // indirect
-	github.com/rivo/uniseg v0.4.8-0.20261110175422-3a370411ca06 // indirect
+	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
 	github.com/spf13/pflag v1.1.0 // indirect
