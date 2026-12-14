@@ -1696,6 +1696,9 @@ const MaxImageBodyBytes = (MaxImageBytes+2)/3*4 + 4096
 // RecapTimeout bounds the model call a recap makes, and so how long a request asking for one stays open.
 const RecapTimeout = time.Minute
 
+// CompactTimeout bounds a manual compaction, and so how long a request asking for one stays open.
+const CompactTimeout = 5 * time.Minute
+
 // MaxPasteBodyBytes bounds a paste upload: the largest paste, base64-encoded, plus its JSON.
 const MaxPasteBodyBytes = (MaxPasteBytes+2)/3*4 + 4096
 
