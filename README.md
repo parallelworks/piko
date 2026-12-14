@@ -1,11 +1,11 @@
 # piko
 
-**Prompt in, Knowledge Out.**
+**Prompt In, Knowledge Out.**
 
-piko is an AI coding agent from Parallel Works. Ask it to trace a failing test, fix the bug,
-and run the suite again. It works where your code lives, from your laptop to a remote cluster.
+piko (*Parallel Interactive Knowledge Orchestrator*) is an open-source AI coding agent from Parallel Works.
 
-piko stands for *Parallel Interactive Knowledge Orchestrator*.
+Ask it to trace a failing test, fix the bug, and run the suite again. It works where your code lives,
+from your laptop to a remote cluster.
 
 ## Install
 
