@@ -183,10 +183,13 @@ func strayDaemonSocket(ctx context.Context, named []string) (string, bool) {
 	return found, found != ""
 }
 
-// Trusted bridges must overwrite X-PW-User on every request to this owner-only socket.
+// Trusted bridges must strip caller-supplied identity and login markers on every request.
 func (s *appServer) remoteMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(serverapi.UserHeader) != "" {
+			if r.Header.Get(serverapi.ViaAgentHeader) == "1" {
+				r = r.WithContext(context.WithValue(r.Context(), viaAgentKey{}, true))
+			}
 			if err := s.remoteGate(r); err != nil {
 				writeStatusError(w, err)
 				return
@@ -196,20 +199,15 @@ func (s *appServer) remoteMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// remoteGate refuses what the owner has not opened to remote drive: starting a
-// session needs the remoteStart setting, and touching one needs remote control
-// on in it. The listing is not gated; it hides closed sessions.
+// Permission to start a session never opens an existing one to remote control.
 func (s *appServer) remoteGate(r *http.Request) error {
-	// Staging an image is the first half of starting a session.
-	if r.URL.Path == "/v1/images" && r.Method == http.MethodPost && !loadRemotePolicy().remoteStart {
-		return errRemoteStartOff
-	}
 	id, ok := sessionPath(r.URL.Path)
-	if !ok {
+	if !ok && r.URL.Path != "/v1/images" {
 		return nil
 	}
 	if id == "" {
-		if r.Method == http.MethodPost && !loadRemotePolicy().remoteStart {
+		// Staging an image is the first half of starting a session.
+		if r.Method == http.MethodPost && !loadRemotePolicy().startAllowed(r.Context()) {
 			return errRemoteStartOff
 		}
 		return nil
@@ -307,7 +305,7 @@ type interruptInput struct {
 	Body *serverapi.InterruptRequest
 }
 
-func (s *appServer) daemonStatus() serverapi.Status {
+func (s *appServer) daemonStatus(ctx context.Context) serverapi.Status {
 	s.mu.Lock()
 	sessions := slices.Collect(maps.Values(s.sessions))
 	s.mu.Unlock()
@@ -326,7 +324,7 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		Os:                      runtime.GOOS,
 		Sessions:                len(sessions),
 		Health:                  s.daemonHealth(),
-		RemoteStart:             policy.remoteStart,
+		RemoteStart:             policy.startAllowed(ctx),
 		RemoteMaxPermissionMode: policy.ceiling.String(),
 		PermissionModes:         permissionModeNames(),
 		Backends:                backends.Names(),
@@ -368,7 +366,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 	})
 
 	huma.Get(api, "/v1/status", func(ctx context.Context, _ *struct{}) (*statusOutput, error) {
-		return &statusOutput{Body: s.daemonStatus()}, nil
+		return &statusOutput{Body: s.daemonStatus(ctx)}, nil
 	})
 
 	huma.Get(api, "/v1/sessions", func(ctx context.Context, input *listSessionsInput) (*sessionsOutput, error) {
@@ -427,7 +425,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		s.pullRequests.watch(out)
 		listed := &sessionsOutput{Status: http.StatusOK, Body: out}
 		if remote {
-			listed.DaemonStatus = new(serverapi.EncodeStatusHeader(s.daemonStatus()))
+			listed.DaemonStatus = new(serverapi.EncodeStatusHeader(s.daemonStatus(ctx)))
 			tag := serverapi.ListTag(out)
 			listed.ETag = serverapi.QuoteTag(tag)
 			// The status still goes with it: it is not part of what the tag names.

@@ -8,9 +8,9 @@ export interface PwCodeMachine {
   /** `local` for a computer, `workspace` for the reader's own workspace,
    *  `pod` for a session sandbox; anything else is a resource. */
   kind: string
-  /** `connected`, or why the machine cannot be reached. */
+  /** `connected`, or why piko is unavailable even if the machine is reachable. */
   status: string
-  /** What reaching the machine failed with, in its own words. */
+  /** What went wrong, in the machine's own words. */
   error?: string | undefined
   /** The version of the pw agent the machine runs. */
   agentVersion?: string | undefined
@@ -24,6 +24,7 @@ export interface PwCodeMachine {
   directories?: boolean | undefined
   /** The daemon forks a session while a turn runs; an older one refuses. */
   forkMidTurn?: boolean | undefined
+  /** Whether this connection allows starting a session on the machine. */
   remoteStart?: boolean | undefined
   /** Where a session starts when the machine has no recent directory. */
   home?: string | undefined
@@ -178,8 +179,7 @@ export function machinesById<M extends Pick<PwCodeMachine, 'id'>>(
   return new Map(machines.map(m => [m.id, m]))
 }
 
-/** Only a machine whose owner turned on starting from another client lets one
- *  start a session; every other machine only shows what its owner opened. */
+/** A session can start only if the current connection allows it. */
 export function canStartHere(
   machine: Pick<PwCodeMachine, 'status' | 'remoteStart'>
 ): boolean {

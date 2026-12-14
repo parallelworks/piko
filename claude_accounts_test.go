@@ -610,9 +610,13 @@ func TestRemoteCallerRemovesAClaudeAccountUnderRemoteStartPolicy(t *testing.T) {
 	t.Cleanup(func() { currentPlatformSubject = previous })
 	_, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/sonnet", ClaudeAccount: "work"}, false, false)
 	require.NoError(t, err)
+	viaAgent := false
 	remove := func(name string) *httptest.ResponseRecorder {
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/v1/claude-code/accounts/"+name, nil)
-		request.Header.Set("X-PW-User", "owner")
+		request.Header.Set(serverapi.UserHeader, "owner")
+		if viaAgent {
+			request.Header.Set(serverapi.ViaAgentHeader, "1")
+		}
 		response := httptest.NewRecorder()
 		rig.server.handler().ServeHTTP(response, request)
 		return response
@@ -625,8 +629,14 @@ func TestRemoteCallerRemovesAClaudeAccountUnderRemoteStartPolicy(t *testing.T) {
 	}
 
 	refused("spare", "remote_start_off")
-	noSaveErr(t, settings.SaveCodeRemoteStart(true))
+	viaAgent = true
+	busy := remove("work")
+	require.Equal(t, http.StatusConflict, busy.Code, busy.Body.String())
+	require.Contains(t, busy.Body.String(), "claude_account_in_use")
 	subject = ""
+	refused("spare", "owner_mismatch")
+	viaAgent = false
+	noSaveErr(t, settings.SaveCodeRemoteStart(true))
 	refused("spare", "owner_mismatch")
 	subject = "user:owner@platform.test"
 

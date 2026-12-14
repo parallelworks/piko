@@ -307,13 +307,14 @@ describe('machineHint', () => {
     ).toBe('starting')
   })
 
-  it('says a running workspace whose daemon did not start is not running piko', () => {
-    expect(
-      machineHint({ kind: 'workspace', status: 'no_daemon' }, english)?.text
-    ).toBe(
-      'piko is not running on this machine. Run pw piko in a terminal there to start it.'
-    )
-  })
+  it.each(['cloud', 'workspace'])(
+    'says how to run piko on a reachable %s machine without a current daemon',
+    kind => {
+      expect(machineHint({ kind, status: 'no_daemon' }, english)?.text).toBe(
+        "This machine is reachable, but piko isn't running or is out of date. Run piko or pw piko in a terminal there."
+      )
+    }
+  )
 
   // The platform's own words for a sandbox's state are English only.
   it('says what a sandbox is doing, and why one failed', () => {

@@ -388,6 +388,8 @@ func forceRemote(next http.Handler) http.Handler {
 			r.Header.Set(serverapi.UserHeader, remoteTunnelMarker)
 		}
 		r.Header.Del(daemonForwardedHeader)
+		// Self-connect never grants agent login, even across a daemon handoff.
+		r.Header.Del(serverapi.ViaAgentHeader)
 		next.ServeHTTP(w, r)
 	})
 }

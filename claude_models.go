@@ -173,7 +173,7 @@ func (s *appServer) registerClaudeModelRoutes(api huma.API) {
 		if err := requireClaudeCode(ctx, client); err != nil {
 			return nil, err
 		}
-		if in.RemoteUser != "" && !loadRemotePolicy().remoteStart {
+		if in.RemoteUser != "" && !loadRemotePolicy().startAllowed(ctx) {
 			return nil, mapSessionErr(errRemoteStartOff)
 		}
 		account := in.Account

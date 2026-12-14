@@ -294,8 +294,13 @@ describe('machineMenu', () => {
     ])
   })
 
-  it('puts the ones not answering under a heading, each saying why', () => {
-    const { down, downLabel } = menu([laptop, away])
+  it('groups unavailable machines under one heading and says why each is disabled', () => {
+    const { startable, down, downLabel } = menu([
+      laptop,
+      away,
+      { ...cluster, status: 'no_daemon', remoteStart: false },
+    ])
+    expect(startable.map(m => [m.id, m.disabled])).toEqual([['laptop', false]])
     expect(down).toEqual([
       {
         id: 'away',
@@ -304,16 +309,23 @@ describe('machineMenu', () => {
         checked: false,
         disabled: true,
       },
+      {
+        id: 'cluster',
+        label: 'cluster',
+        description: 'machine.noDaemonHint',
+        checked: false,
+        disabled: true,
+      },
     ])
-    expect(downLabel).toBe('start.notAnswering:1')
+    expect(downLabel).toBe('start.unavailable:2')
   })
 
-  it('lists the ones not answering alone when none can start', () => {
+  it('omits the heading when only unavailable machines are listed', () => {
     expect(menu([away]).downLabel).toBeUndefined()
   })
 
   // Its own page is the only place a sandbox that failed before any session can be reached.
-  it('offers a sandbox that starts, stopped or failed, saying which, apart from the ones not answering', () => {
+  it('lists starting, stopped or failed sandboxes apart from unavailable machines', () => {
     const sandbox = (id: string, status: Machine['status']) =>
       machine({ id, name: id, kind: 'pod', status, remoteStart: false })
     const lost = sandbox('lost', 'unreachable')
@@ -344,9 +356,9 @@ describe('machineMenu', () => {
       }))
     )
     expect(down.map(m => [m.id, m.disabled])).toEqual([['lost', true]])
-    expect(downLabel).toBe('start.notAnswering:1')
+    expect(downLabel).toBe('start.unavailable:1')
     expect(startMenu([sandbox('stopped', 'stopped'), lost]).downLabel).toBe(
-      'start.notAnswering:1'
+      'start.unavailable:1'
     )
   })
 

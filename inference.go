@@ -130,7 +130,7 @@ func (s *appServer) registerInferenceRoutes(api huma.API) {
 		return &output{Body: models}, nil
 	}
 	huma.Get(api, "/v1/inference/models", func(ctx context.Context, in *catalogInput) (*output, error) {
-		if in.RemoteUser != "" && !loadRemotePolicy().remoteStart {
+		if in.RemoteUser != "" && !loadRemotePolicy().startAllowed(ctx) {
 			return nil, mapSessionErr(errRemoteStartOff)
 		}
 		return catalog(ctx, in.Refresh)

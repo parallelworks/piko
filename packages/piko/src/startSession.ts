@@ -58,11 +58,10 @@ export function startUploadAheadTo(
   return machine?.stagedImages ? machine.id : undefined
 }
 
-/** The machines a session can start on, then those listed but not answering,
- *  each with the workspace first, then computers, then resources. A resource
- *  with no agent on it is one the reader has not touched, so it is not
- *  counted as down. `closed` are the computers that answer but don't let a
- *  session start from here, which the menu lists to say why. */
+/** Startable and unavailable machines, each with the workspace first, then
+ *  computers, then resources. `down` includes reachable machines reporting
+ *  `no_daemon` but excludes those with `no_agent`. `closed` lists connected
+ *  computers that don't let a session start from here. */
 export function startMachines<M extends PwCodeStartMachine>(
   machines: readonly M[]
 ): { startable: M[]; down: M[]; closed: M[] } {
@@ -106,7 +105,7 @@ export function startingMode(
 export interface PwCodeStartLocation<M> {
   /** The machines a session can start on, the workspace then computers first. */
   startable: M[]
-  /** The machines listed but not answering, the workspace then computers first, so a missing one can be traced. */
+  /** Unavailable machines, the workspace then computers first, so the menu can explain why. */
   down: M[]
   /** The computers that answer but don't let a session start from here. */
   closed: M[]
@@ -165,7 +164,7 @@ export function useStartLocation<M extends PwCodeStartMachine>(
   // would refill it the moment the last character is deleted.
   const [typing, setTyping] = useState(false)
   // A path belongs to the machine it was chosen on, and the machine can change
-  // without being picked: the chosen one stops answering and one other is left.
+  // without being picked: the chosen one becomes unavailable and one other is left.
   const settledOn = useRef<string | undefined>(undefined)
   useEffect(() => {
     if (settledOn.current === machine?.id) {

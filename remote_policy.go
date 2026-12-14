@@ -20,7 +20,7 @@ type remotePolicy struct {
 	// newSessionsOn starts new sessions with remote control on; a resumed
 	// session keeps the reach its owner gave it.
 	newSessionsOn bool
-	// remoteStart lets a remote origin start sessions here.
+	// remoteStart allows remote starts without an authorized agent login.
 	remoteStart bool
 	// ceiling is the widest mode a remote origin may drive.
 	ceiling permissions.Mode
@@ -74,6 +74,14 @@ func managedRemote(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+type viaAgentKey struct{}
+
+// Agent login substitutes for the owner's opt-in, never for an administrator's policy.
+func (p remotePolicy) startAllowed(ctx context.Context) bool {
+	viaAgent, _ := ctx.Value(viaAgentKey{}).(bool)
+	return p.remoteStart || (!p.managed && viaAgent)
 }
 
 func remoteCeiling() permissions.Mode { return loadRemotePolicy().ceiling }

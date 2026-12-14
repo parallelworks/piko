@@ -318,7 +318,7 @@ func (s *appServer) authorizeClaudeAccounts(ctx context.Context, session, actor 
 		return "", problems.OwnerMismatch.New("this computer's pw signed in as a different user while its Claude Code policy was checked; sign in there as yourself with /auth, then try again")
 	}
 	if session == "" {
-		if actor != "" && !loadRemotePolicy().remoteStart {
+		if actor != "" && !loadRemotePolicy().startAllowed(ctx) {
 			return "", mapSessionErr(errRemoteStartOff)
 		}
 	} else {
