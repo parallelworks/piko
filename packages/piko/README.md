@@ -313,7 +313,8 @@ showing a toast, wording an error. Types are exported beside each.
   (`useStartLocation`, `startMachines`, `machineMenu`, and the chip naming
   the machine, `machineChip`, whose `dot` has the `success` tone once one is
   chosen, and which says the machines are still being found while
-  `finding`), the permission mode it
+  `finding`, and which machine a start waits for while `pending`, with
+  `heldCard` saying where a prompt held for it goes), the permission mode it
   starts in and the machine's bounds on its picker (`useStartPermissionMode`,
   a `PwCodeStartPermission`, `startingMode`), its model, allocation and
   Claude Code account (`useStartModel`), the group it starts in, of the

@@ -248,6 +248,15 @@ describe('machineHint', () => {
     expect(machineHint({ status: 'connected' }, english)).toBeNull()
   })
 
+  it('says a computer reconnecting is back in a moment', () => {
+    expect(
+      machineHint(
+        { status: 'reconnecting', error: 'daemon is reconnecting' },
+        english
+      )
+    ).toEqual({ text: 'Reconnecting. Its sessions are back in a moment.' })
+  })
+
   it('names the agent version that is too old, with what went wrong', () => {
     expect(
       machineHint(

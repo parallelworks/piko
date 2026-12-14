@@ -87,6 +87,13 @@ func SlashCommands() map[string]SlashCommand {
 			Usage:       "/usage [refresh]",
 			Handler:     handleUsage,
 		},
+		"retry": {
+			Name:        "retry",
+			Description: "Retry the current turn if your usage limit has reset",
+			Usage:       "/retry",
+			Handler:     handleRetryUsageLimit,
+			remote:      handleRetryUsageLimit,
+		},
 		"recap": {
 			Name:        "recap",
 			Description: "Recap the session in a sentence or two",
@@ -868,6 +875,18 @@ func handleRecap(ctx context.Context, agent *Agent, _ string) (string, error) {
 		err = errors.New("the model wrote no recap")
 	}
 	return recap, err
+}
+
+func handleRetryUsageLimit(_ context.Context, agent *Agent, args string) (string, error) {
+	if strings.TrimSpace(args) != "" {
+		return "Usage: /retry", nil
+	}
+	cancel := agent.retryUsageLimit.Swap(nil)
+	if cancel == nil {
+		return "", problems.CommandUnavailable.New("This turn isn't waiting for a usage limit to reset.")
+	}
+	(*cancel)()
+	return "", nil
 }
 
 func handleUsage(ctx context.Context, agent *Agent, args string) (string, error) {

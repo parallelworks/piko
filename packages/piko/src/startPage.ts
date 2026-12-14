@@ -261,7 +261,7 @@ export function machineMenu<M extends PwCodeStartMachine>(
   t: Translate
 ): PwCodeMachineMenu {
   const { pending } = location
-  // The workspace a start waits for is the choice already made, saying it is on its way.
+  // The machine a start waits for is the choice already made, saying why it waits.
   const picked = location.machine?.id ?? pending?.id
   const startable = [...(pending ? [pending] : []), ...location.startable].map(
     m => ({
@@ -328,14 +328,17 @@ function machineDescription(
  *  `machineMenu`: the machine's name after a dot in the `success` tone, since
  *  only a machine that answers can be chosen, or, until one is, a call to
  *  choose one and no dot. While the machines are still being listed
- *  (`finding`), it says so and opens nothing; while the workspace a start
- *  waits for starts (`pending`), it says so and still opens the menu.
- *  `label` names the chip's action. */
+ *  (`finding`), it says so and opens nothing; while a start waits for a
+ *  machine (`pending`), it says for which and still opens the menu; `true`
+ *  is the workspace. `label` names the chip's action. */
 export function machineChip(
   machine: Pick<PwCodeStartMachine, 'name'> | undefined,
   t: Translate,
   finding = false,
-  pending = false
+  pending:
+    | boolean
+    | Pick<PwCodeStartMachine, 'name' | 'kind'>
+    | undefined = false
 ): { text: string; label: string; dot: 'success' | null; waiting: boolean } {
   if (finding) {
     const text = t('start.findingMachines')
@@ -347,13 +350,30 @@ export function machineChip(
   }
   if (pending) {
     return {
-      text: t('start.workspaceStarting'),
+      text:
+        pending === true || isWorkspace(pending)
+          ? t('start.workspaceStarting')
+          : t('start.waitingFor', { machine: pending.name }),
       label: choose,
       dot: null,
       waiting: true,
     }
   }
   return { text: choose, label: choose, dot: null, waiting: false }
+}
+
+/** Name the destination so the reader knows where the held prompt will go. */
+export function heldCard(
+  location: {
+    machine?: Pick<PwCodeStartMachine, 'name' | 'kind'> | undefined
+    pending?: Pick<PwCodeStartMachine, 'name' | 'kind'> | undefined
+  },
+  t: Translate
+): string {
+  const on = location.machine ?? location.pending
+  return on && !isWorkspace(on)
+    ? t('start.heldCardMachine', { machine: on.name })
+    : t('start.heldCard')
 }
 
 /** A chat handed to a new session, while it loads or once it failed to. */

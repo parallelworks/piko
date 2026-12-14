@@ -2,6 +2,8 @@ package piko
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -53,8 +55,11 @@ func (s *appServer) sweepIdle(now time.Time) {
 	// Unload records for sessions never re-adopted would otherwise accumulate
 	// for the daemon's life; past this age the header idle eviction saved (or
 	// plain staleness, for a panic drop) is the better record anyway.
+	var handoffs []string
 	for id, prev := range s.unloaded {
-		if now.Sub(prev.at) > unloadedRecordTTL {
+		if prev.taskHandoff != "" && len(prev.taskWaits) > 0 {
+			handoffs = append(handoffs, id)
+		} else if now.Sub(prev.at) > unloadedRecordTTL {
 			delete(s.unloaded, id)
 		}
 	}
@@ -71,7 +76,7 @@ func (s *appServer) sweepIdle(now time.Time) {
 		}
 	}
 	s.mu.Unlock()
-	if len(candidates) == 0 {
+	if len(candidates) == 0 && len(handoffs) == 0 {
 		return
 	}
 
@@ -79,6 +84,12 @@ func (s *appServer) sweepIdle(now time.Time) {
 	// subprocesses, as in shutdownAll; serialized, one sweep of a machine with a
 	// handful of idle sessions outlasts the interval between sweeps.
 	var wg sync.WaitGroup
+	for _, id := range handoffs {
+		wg.Go(func() {
+			defer recoverDaemonGoroutine("task handoff adoption")
+			s.retryTaskAdoption(id, now)
+		})
+	}
 	for _, ls := range candidates {
 		wg.Go(func() {
 			// Teardown runs the user's SessionEnd hooks; unguarded, a panic there
@@ -88,6 +99,31 @@ func (s *appServer) sweepIdle(now time.Time) {
 		})
 	}
 	wg.Wait()
+}
+
+// The sender can no longer resume a committed wait if its /adopt request failed.
+func (s *appServer) retryTaskAdoption(id string, now time.Time) {
+	prev, ok := s.peekUnload(id)
+	if !ok || prev.taskHandoff == "" || len(prev.taskWaits) == 0 {
+		return
+	}
+	header, err := lastSessionHeader(id)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if header != nil && header.TaskHandoff == prev.taskHandoff && !header.UpdatedAt.After(prev.at) {
+		if current, ok := s.peekUnload(id); ok && current.taskHandoff == prev.taskHandoff {
+			_, _ = s.ensureLive(id, "", false)
+		}
+		return
+	}
+	if now.Sub(prev.at) > unloadedRecordTTL {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.unloaded[id].taskHandoff == prev.taskHandoff {
+			delete(s.unloaded, id)
+		}
+	}
 }
 
 // evictIfIdle unloads one session if nothing is using it. It is its own function
