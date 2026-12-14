@@ -401,7 +401,7 @@ describe.skipIf(!CI && !existsSync(chromePath))(
       ])
     })
 
-    it("sends away a denied site that a session's page opens in a new tab", async () => {
+    it("doesn't keep a denied site that a session's page opens in a new tab", async () => {
       const page = await devtools.attach(
         t => t.type === 'page' && t.url === `${site}/index.html`
       )
@@ -420,13 +420,17 @@ describe.skipIf(!CI && !existsSync(chromePath))(
         expect(tab).toBeDefined()
         return tab!
       }, waitLong)
-      await vi.waitFor(
-        async () =>
-          expect(
-            await inWorker(`chrome.tabs.get(${opened.id}).then(t => t.url)`)
-          ).toBe('about:blank'),
-        waitLong
-      )
+      // The rules block the page if they cover the tab in time, and otherwise
+      // the extension sends the tab away once the page commits.
+      await vi.waitFor(async () => {
+        const frame = await inWorker<{ url: string; errorOccurred: boolean }>(
+          `chrome.webNavigation.getFrame({tabId: ${opened.id}, frameId: 0})`
+        )
+        expect(
+          frame.url === 'about:blank' || frame.errorOccurred,
+          JSON.stringify(frame)
+        ).toBe(true)
+      }, waitLong)
       await inWorker(`chrome.tabs.remove(${opened.id}).then(() => true)`)
     })
 
