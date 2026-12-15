@@ -19,8 +19,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parallelworks/foundation/fsutil"
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/jsonkeep"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -519,19 +519,18 @@ func CleanupOldSessions(retentionDays int, keepId string) {
 	}
 }
 
-// writeTempStaleAfter is how long a writeFileAtomic temp file has to sit before
+// writeTempStaleAfter is how long an atomic write's temp file has to sit before
 // it is treated as abandoned rather than as a publish still in flight.
 const writeTempStaleAfter = time.Hour
 
-// reclaimWriteTemps removes writeFileAtomic scratch files a killed process left
-// between create and rename. Nothing else ever matches them — a
-// ".<id>.lease.pw-tmp-1234" is not a ".lease" — so with a lease heartbeat
-// publishing one every 20 seconds per live session they would accumulate for
-// good, and every listing scans past them.
+// reclaimWriteTemps removes scratch files a killed process left between create
+// and rename. Nothing else ever matches them — a ".<id>.lease.pw-tmp-1234" is
+// not a ".lease" — so with a lease heartbeat publishing one every 20 seconds
+// per live session they would accumulate, and every listing scans past them.
 func reclaimWriteTemps(dir string, entries []os.DirEntry) {
 	cutoff := time.Now().Add(-writeTempStaleAfter)
 	for _, e := range entries {
-		if e.IsDir() || !isWriteTempName(e.Name()) {
+		if e.IsDir() || !atomicfile.IsTempName(e.Name()) {
 			continue
 		}
 		info, err := e.Info()
@@ -548,7 +547,7 @@ func reclaimWriteTemps(dir string, entries []os.DirEntry) {
 // per-write sweep would put a full ReadDir on every Write/Edit tool call.
 var sweptTempDirs sync.Map
 
-// reclaimStaleSiblingTemps removes abandoned writeFileAtomic scratch files
+// reclaimStaleSiblingTemps removes abandoned atomic-write scratch files
 // around one target path, for writes into directories no store sweep ever
 // visits (the user's workspace). The age guard keeps a concurrent writer's
 // in-flight temp safe.
@@ -562,21 +561,6 @@ func reclaimStaleSiblingTemps(path string) {
 		return
 	}
 	reclaimWriteTemps(dir, entries)
-}
-
-// writeTempMarker brands writeFileAtomic's scratch files so the reclaim sweeps
-// can recognize them. A bare ".<name>-<digits>" shape would also match files
-// this code has no claim on — a user's ".config-2" next to a "config" target.
-const writeTempMarker = ".pw-tmp-"
-
-// isWriteTempName matches writeFileAtomic's scratch shape — os.CreateTemp
-// appends a random decimal run to ".<basename>.pw-tmp-".
-func isWriteTempName(name string) bool {
-	_, random, ok := strings.CutLast(name, writeTempMarker)
-	if !strings.HasPrefix(name, ".") || !ok {
-		return false
-	}
-	return random != "" && strings.IndexFunc(random, func(r rune) bool { return r < '0' || r > '9' }) < 0
 }
 
 // reclaimOrphanLeases removes lease files whose transcript is gone and whose
@@ -603,7 +587,7 @@ func reclaimOrphanLeases(dir string, entries []os.DirEntry, leases map[string]*S
 	}
 }
 
-// sweepStateDirTemps reclaims writeFileAtomic scratch files in the state dir
+// sweepStateDirTemps reclaims atomic-write scratch files in the state dir
 // root (hook-trust records land there), which no session-store sweep visits.
 func sweepStateDirTemps() {
 	dir, err := appdirs.StatePath()
@@ -686,48 +670,6 @@ func removeSessionFiles(dir, id string) error {
 		return err
 	}
 	if err := os.Remove(filepath.Join(dir, id+sessionViewSuffix)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
-}
-
-var chmodTemp = (*os.File).Chmod
-
-// writeFileAtomic publishes data through a temp file in the same directory, so
-// a reader (possibly on another host over a shared filesystem) never sees a
-// torn record.
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	tmp, err := fsutil.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+writeTempMarker, perm)
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := func(err error) error {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		return cleanup(err)
-	}
-	// Only a mode the umask narrowed needs a chmod; where it is refused, as GPFS and some FUSE mounts do, that narrower mode stands.
-	if info, err := tmp.Stat(); err != nil || info.Mode().Perm() != perm {
-		if err := chmodTemp(tmp, perm); err != nil && (info == nil || info.Mode().Perm()&^perm != 0) {
-			return cleanup(err)
-		}
-	}
-	// Rename is ordered against the data only after a flush; without this a
-	// crash can publish an empty lease, which reads as "no lease" and lets
-	// another host adopt a session that is still running.
-	if err := tmp.Sync(); err != nil {
-		return cleanup(err)
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
 		return err
 	}
 	return nil

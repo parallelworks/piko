@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/parallelworks/piko/internal/atomicfile"
 )
 
 // The index caches per-session summaries keyed by the transcript's size+mtime,
@@ -136,5 +138,5 @@ func saveSessionIndex(dir string, idx sessionIndex) {
 	if err != nil {
 		return
 	}
-	_ = writeFileAtomic(filepath.Join(dir, sessionIndexFile), data, 0o600)
+	_ = atomicfile.WriteFile(filepath.Join(dir, sessionIndexFile), data, 0o600)
 }

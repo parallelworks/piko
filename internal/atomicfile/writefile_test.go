@@ -1,6 +1,7 @@
-package piko
+package atomicfile
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -24,7 +25,7 @@ func TestWriteFileAtomicNeedsNoChmodForTheModeItCreatesWith(t *testing.T) {
 		created := createdMode(t, perm)
 		chmodded = 0
 		path := filepath.Join(dir, perm.String())
-		if err := writeFileAtomic(path, []byte("data"), perm); err != nil {
+		if err := WriteFile(path, []byte("data"), perm); err != nil {
 			t.Fatalf("write at %v where chmod is refused = %v", perm, err)
 		}
 		info, err := os.Stat(path)
@@ -41,6 +42,46 @@ func TestWriteFileAtomicNeedsNoChmodForTheModeItCreatesWith(t *testing.T) {
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != len(perms) {
 		t.Errorf("dir holds %d entries, want the %d files and no temps", len(entries), len(perms))
+	}
+}
+
+func TestIsTempName(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		want bool
+	}{
+		{".index.json.pw-tmp-123", true},
+		{"..config.pw-tmp-0", true},
+		{".file.pw-tmp-name.pw-tmp-123", true},
+		{".pw-tmp-123", true},
+		{"index.json.pw-tmp-123", false},
+		{".config-2", false},
+		{".index.json.pw-tmp-", false},
+		{".index.json.pw-tmp-123.bak", false},
+		{".index.json.pw-tmp-１２３", false},
+	} {
+		if got := IsTempName(test.name); got != test.want {
+			t.Errorf("IsTempName(%q) = %t, want %t", test.name, got, test.want)
+		}
+	}
+}
+
+func TestWriteFileCleansUpAfterFailedRename(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err := WriteFile(target, []byte("data"), 0o600)
+	if linkErr, ok := errors.AsType[*os.LinkError](err); !ok || linkErr.Op != "rename" {
+		t.Fatalf("write over directory returned %v, want a rename error", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "target" || !entries[0].IsDir() {
+		t.Errorf("directory holds %v, want only the original target directory", entries)
 	}
 }
 

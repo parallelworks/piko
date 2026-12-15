@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/atomicfile"
 	"github.com/parallelworks/piko/tunnel"
 )
 
@@ -37,7 +38,7 @@ func loadStoreId() (string, error) {
 	if err := appdirs.EnsureParent(path); err != nil {
 		return "", err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+writeTempMarker+"*")
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+atomicfile.TempMarker+"*")
 	if err != nil {
 		return "", err
 	}

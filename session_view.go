@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/atomicfile"
 )
 
 // SessionView is how the agents list shows a session. It lives in its own
@@ -116,7 +117,7 @@ func updateSessionView(id string, change func(*SessionView)) (bool, error) {
 	if err := appdirs.EnsureParent(path); err != nil {
 		return false, err
 	}
-	return true, writeFileAtomic(path, data, 0o600)
+	return true, atomicfile.WriteFile(path, data, 0o600)
 }
 
 // archiveOrigin is who archived a session, which a window still open on it says. The zero value is no archive.

@@ -8,6 +8,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/internal/atomicfile"
 )
 
 // Project settings ship with the repo, so their hooks are arbitrary code from
@@ -56,7 +57,7 @@ func saveTrustedHooksFingerprint(workspace, fingerprint string) error {
 	}
 	// Atomic replace so a concurrent reader never sees a torn write. Two
 	// sessions racing can still last-write-win, but only ever toward un-trust.
-	return writeFileAtomic(path, data, 0o600)
+	return atomicfile.WriteFile(path, data, 0o600)
 }
 
 // unmarshalableFingerprint marks a config that could not be hashed; it never
