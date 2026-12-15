@@ -124,15 +124,6 @@ func TestRequiredSandboxCheckerKeepsRestrictionsNotGrants(t *testing.T) {
 	}
 }
 
-func TestRequiredSandboxOrgOnlyTightens(t *testing.T) {
-	s := settings.CodeSettings{Sandbox: &settings.SandboxSettings{RequireFullForWeb: true}}
-	o := orgSettings{keys: map[string]json.RawMessage{"sandbox": json.RawMessage(`{"required":true,"requireFullForWeb":false,"enabled":true,"allowLocalhost":true}`)}}
-	o.apply(&s)
-	if !s.Sandbox.Required || !s.Sandbox.RequireFullForWeb || s.SandboxAllowsApproval(false) || s.SandboxLocalhost() {
-		t.Fatalf("org sandbox=%+v", s.Sandbox)
-	}
-}
-
 func TestRequiredSandboxRefusesBeforeStartingWork(t *testing.T) {
 	s, _ := newTestServer(t)
 	writeUserCode(t, `{"sandbox":{"requireFullForWeb":true}}`)

@@ -13,10 +13,10 @@ import (
 func announcementAtLaunch(t *testing.T, sdk *parallelworks.Client, own ...string) tui.AnnouncementMsg {
 	t.Helper()
 	resetOrgSettings(t)
-	orgLayer.fetch(t.Context(), sdk)
+	orgLayer.Fetch(t.Context(), sdk)
 	s := settings.CodeSettings{Announcements: own}
-	orgLayer.apply(&s)
-	return launchAnnouncement(s, orgLayer.creditFor("announcements"))
+	orgLayer.Apply(&s)
+	return launchAnnouncement(s, orgLayer.CreditFor("announcements"))
 }
 
 func TestTheOrganizationsAnnouncementsReplaceTheUsersOwn(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/parallelworks/piko/configdirs"
 	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/internal/orgsettings"
 	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/settings"
 )
@@ -40,6 +41,12 @@ type layerSettings struct {
 }
 
 const defaultUserSettingsLabel = "~/.config/pw/code.json"
+
+// The independent Claude policy lookup uses the same deadline for the Code settings endpoint.
+const orgSettingsTimeout = orgsettings.Timeout
+
+// orgLayer holds the organization's piko settings, which replace the member's own key by key.
+var orgLayer orgsettings.Layer
 
 // Names the file piko reads the user's allow rules from: code.json, or the older file standing in until a save migrates it.
 func userRulesLabel() string {
@@ -135,7 +142,7 @@ func loadSettings(user settings.CodeSettings, workspace string, trusted bool) se
 	}
 	base.ClaudeAccount = user.ClaudeAccount
 	base.DisableClaudeCode = user.DisableClaudeCode
-	orgLayer.apply(&base)
+	orgLayer.Apply(&base)
 	base.TightenSandbox(settings.LoadSystemCode().Sandbox)
 	return base
 }
@@ -143,7 +150,7 @@ func loadSettings(user settings.CodeSettings, workspace string, trusted bool) se
 // userLevelSettings is the user's own settings with the organization's over them, for keys no workspace file sets.
 func userLevelSettings() settings.CodeSettings {
 	s := settings.LoadCode()
-	orgLayer.apply(&s)
+	orgLayer.Apply(&s)
 	return s
 }
 

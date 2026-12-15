@@ -840,7 +840,7 @@ func (r *ClientRunner) SetRecap(enabled bool) { r.warnUnsaved(settings.SaveCodeR
 func (r *ClientRunner) AutoUpdateEnabled() bool { return userLevelSettings().AutoUpdateEnabled() }
 
 func (r *ClientRunner) SetAutoUpdate(enabled bool) {
-	if orgLayer.sets("autoUpdate") {
+	if orgLayer.Sets("autoUpdate") {
 		r.sendUI(tui.AmbientNoticeMsg{Text: "Your organization sets whether pw updates automatically.", Warn: true})
 		return
 	}
