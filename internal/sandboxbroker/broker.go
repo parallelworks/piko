@@ -1,4 +1,5 @@
-package piko
+// Package sandboxbroker manages a command-scoped Unix socket for a sandbox.
+package sandboxbroker
 
 import (
 	"context"
@@ -17,12 +18,13 @@ import (
 
 const sandboxBrokerSocket = "PW_SANDBOX_BROKER_SOCKET"
 
-type sandboxBrokerHandler interface {
+type Handler interface {
 	http.Handler
 	CloseIdleConnections()
 }
 
-func startSandboxBroker(parent context.Context, method ossandbox.Method, p *ossandbox.Policy, h sandboxBrokerHandler) (context.Context, func() error, error) {
+// Start grants p a private socket and returns a context and a cleanup function for the command.
+func Start(parent context.Context, method ossandbox.Method, p *ossandbox.Policy, h Handler, listenOwnerOnly func(context.Context, string) (net.Listener, error), maxUnixSocketPath int) (context.Context, func() error, error) {
 	if method != ossandbox.MethodSeatbelt || p.StateDir == "" || p.Network || p.Localhost || len(p.Sockets) != 0 {
 		return nil, nil, errors.New("registry access requires an isolated macOS Seatbelt policy")
 	}
