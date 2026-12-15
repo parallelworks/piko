@@ -26,6 +26,8 @@
     "keepWorktreeBody": "ブランチとともにコンピューター上に残り、引き続き作業することも、後で削除することもできます。",
     "removeWorktree": "ワークツリーを削除",
     "removeWorktreeBody": "ワークツリーとそのブランチを、中身ごと削除します。",
+    "deleteAndRemoveWorktree": "ワークツリーごと削除",
+    "leaveAndRemoveWorktree": "離れてワークツリーを削除",
     "worktreeStays": "このワークツリーはコンピューター上に残ります。不要になったら、コンピューター上で削除してください。",
     "worktreeUnchecked": "git がワークツリー内の作業を確認できなかったため、削除すると変更が失われる可能性があります。",
     "worktreeFiles": "削除すると、コミットされていないファイル {count, plural, other {# 件}}が失われます:",
