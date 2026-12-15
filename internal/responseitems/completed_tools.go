@@ -1,4 +1,5 @@
-package piko
+// Package responseitems normalizes function calls from terminal Responses API output.
+package responseitems
 
 import (
 	"encoding/json"
@@ -7,7 +8,10 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
-func completedResponseToolCalls(output []responses.ResponseOutputItemUnion) []parallelworks.ToolCall {
+// CompletedToolCalls returns function calls in response order. Read the raw
+// item to distinguish wrong-typed arguments from missing or null arguments.
+// The argument string itself stays opaque.
+func CompletedToolCalls(output []responses.ResponseOutputItemUnion) []parallelworks.ToolCall {
 	var calls []parallelworks.ToolCall
 	for _, item := range output {
 		if item.Type != "function_call" {

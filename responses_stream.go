@@ -12,6 +12,7 @@ import (
 	"github.com/openai/openai-go/v4/packages/param"
 	"github.com/openai/openai-go/v4/responses"
 	"github.com/openai/openai-go/v4/shared"
+	"github.com/parallelworks/piko/internal/responseitems"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 	"github.com/rs/zerolog/log"
 )
@@ -456,7 +457,7 @@ func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
 		case "response.completed", "response.incomplete":
 			evt := streamEvent{
 				ResponsesOutput:    rawOutputItems(event.Response.Output),
-				CompletedToolCalls: completedResponseToolCalls(event.Response.Output),
+				CompletedToolCalls: responseitems.CompletedToolCalls(event.Response.Output),
 				FinishReason:       strings.TrimPrefix(event.Type, "response."),
 			}
 			switch event.Response.IncompleteDetails.Reason {
