@@ -531,6 +531,40 @@ describe('a history read a page at a time', () => {
     expect(prependHistory(once, page)).toBe(once)
     expect(once.start).toBe(0)
   })
+
+  it('joins many pages looking at each message a few times, not once per page below it', () => {
+    let looks = 0
+    const pages = Array.from({ length: 100 }, (_, p) => {
+      const at = p * 4
+      const reduced = reduceHistoryPage(
+        [
+          item('assistant', { text: 'and more', replyId: `r${p - 1}` }),
+          item('user', { text: 'ask', messageId: `r${p}`, replyId: `r${p}` }),
+          item('assistant', { text: 'said', replyId: `r${p}` }),
+        ],
+        { ...options, historyStart: at }
+      )
+      return {
+        start: at,
+        ...reduced,
+        messages: reduced.messages.map(
+          m =>
+            new Proxy(m, {
+              get: (target, key) => {
+                if (key === 'id') {
+                  looks++
+                }
+                return Reflect.get(target, key)
+              },
+            })
+        ),
+      }
+    })
+    const joined = joinHistoryPages(pages)
+    expect(joined?.messages.at(-1)?.id).toBe('a:r99')
+    expect(joined?.messages.filter(m => m.id === 'a:r50~')).toHaveLength(1)
+    expect(looks).toBeLessThan(pages.length * 3 * 10)
+  })
 })
 
 const delivered = (n: number) =>

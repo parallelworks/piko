@@ -199,21 +199,31 @@ function withEchoed(
 
 const unsplit = (id: string) => id.replace(/~+$/, '')
 
+/** How many halves of each split reply `below` holds, by the name they share. */
+function halvesOf(below: ReadonlySet<string>): Map<string, number> {
+  const halves = new Map<string, number>()
+  for (const id of below) {
+    halves.set(unsplit(id), (halves.get(unsplit(id)) ?? 0) + 1)
+  }
+  return halves
+}
+
+function apart(m: ChatMessage, under: number): ChatMessage {
+  return { ...m, id: `${m.id}${'~'.repeat(under)}` }
+}
+
 /** A split reply keeps its name in its lowest half; each half above takes one ~ per half below, so any join order names them alike. */
 function renamedApart(
   above: ChatMessage[],
   below: ReadonlySet<string>
 ): ChatMessage[] {
-  const halves = new Map<string, number>()
-  for (const id of below) {
-    halves.set(unsplit(id), (halves.get(unsplit(id)) ?? 0) + 1)
-  }
+  const halves = halvesOf(below)
   if (!above.some(m => halves.has(unsplit(m.id)))) {
     return above
   }
   return above.map(m => {
     const under = halves.get(unsplit(m.id))
-    return under ? { ...m, id: `${m.id}${'~'.repeat(under)}` } : m
+    return under ? apart(m, under) : m
   })
 }
 
@@ -916,25 +926,44 @@ function sameReply(last: ChatMessage | undefined, first: ChatMessage): boolean {
 export function joinHistoryPages(
   pages: readonly HistoryPageMessages[]
 ): HistoryPageMessages | undefined {
-  let joined: HistoryPageMessages | undefined
-  for (const page of pages) {
-    if (!joined) {
-      joined = page
-      continue
-    }
-    const [first, ...rest] = page.messages
-    const settled = settleGuess(first, joined.open, joined.messages.at(-1))
-    const below = settled ? [settled, ...rest] : []
-    joined = {
-      start: joined.start,
-      messages: [
-        ...renamedApart(joined.messages, new Set(below.map(m => m.id))),
-        ...below,
-      ],
-      open: page.messages.length > 0 ? page.open : page.open && joined.open,
+  const [top, ...lower] = pages
+  if (!top || lower.length === 0) {
+    return top
+  }
+  const messages: ChatMessage[] = []
+  // Where each reply's halves are so far, by the name they share: a page renames only those of a reply it continues,
+  // as a pass over every message above it for each page is quadratic in a long session.
+  const placed = new Map<string, number[]>()
+  const add = (added: readonly ChatMessage[]) => {
+    for (const m of added) {
+      const name = unsplit(m.id)
+      const at = placed.get(name)
+      if (at) {
+        at.push(messages.length)
+      } else {
+        placed.set(name, [messages.length])
+      }
+      messages.push(m)
     }
   }
-  return joined
+  add(top.messages)
+  let open = top.open
+  for (const page of lower) {
+    const [first, ...rest] = page.messages
+    const settled = settleGuess(first, open, messages.at(-1))
+    const below = settled ? [settled, ...rest] : []
+    for (const [name, under] of halvesOf(new Set(below.map(m => m.id)))) {
+      for (const at of placed.get(name) ?? []) {
+        const m = messages[at]
+        if (m) {
+          messages[at] = apart(m, under)
+        }
+      }
+    }
+    add(below)
+    open = page.messages.length > 0 ? page.open : page.open && open
+  }
+  return { start: top.start, messages, open }
 }
 
 /** The transcript with the page of history before its start drawn above it.

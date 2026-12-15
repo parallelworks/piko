@@ -158,20 +158,23 @@ func drawnAsTheirMessage(item serverapi.HistoryItem) bool {
 	return false
 }
 
-// What the feed draws in a reply, a read of the history draws in the same one: a wake or goal step goes on the reply before it, a command closes it.
+// What the feed draws in a reply, a read of the history draws in the same one: a wake or a goal's line goes on the reply
+// before it, a command closes it, and a goal step, whose prompt nobody is shown, begins its own.
 func TestTheFeedAndTheHistoryNameEveryReplyAlike(t *testing.T) {
 	s := newReplySession(t)
 	s.submit(turnPrompt{text: "map the routes"})
 	s.wake("task-1")
 	require.True(t, s.ls.agent.RecordCommandOutput("fork", "", "Forked as a new session"))
 	s.ls.emitGoal(serverapi.GoalProgress{Turns: 1, Condition: "the docs build", Reason: "not yet"})
-	s.submit(turnPrompt{})
+	// As startGoalTurn starts a step.
+	s.submit(turnPrompt{resolve: func(context.Context) string { return goalTurnPrompt("the docs build", "not yet") }})
 	s.wake("task-2")
 	s.submit(turnPrompt{text: "now the docs"})
 
 	read := requireFeedNamesRepliesAsTheHistory(t, s.ls)
-	require.Len(t, read.order, 3, "a prompt's reply goes on through the wake; the command closes it, and the goal step begins the next")
+	require.Len(t, read.order, 4, "a prompt's reply goes on through the wake; the command closes it, the goal's line begins the next, and the goal step its own")
 	require.Equal(t, "reply 1. reply 2. ", read.words[read.order[0]])
+	require.Equal(t, "reply 3. reply 4. ", read.words[read.order[2]])
 }
 
 // A /compact, which a read draws as the person's message, closes the reply it kept: a wake after it begins another.

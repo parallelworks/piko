@@ -98,7 +98,7 @@ func (r streamedReply) withStreamedReply(history []serverapi.HistoryItem, replie
 		return history
 	}
 	if len(r.thinking) > 0 {
-		history = append(history, serverapi.HistoryItem{Kind: "thinking", Text: string(r.thinking), DurationMs: now.Sub(r.thinkingSince).Milliseconds()})
+		history = append(history, serverapi.HistoryItem{Kind: "thinking", Text: string(r.thinking), DurationMs: now.Sub(r.thinkingSince).Milliseconds(), ReplyId: r.replyId})
 	}
 	if len(r.text) > 0 {
 		history = append(history, serverapi.HistoryItem{Kind: "assistant", Text: string(r.text), ReplyId: r.replyId})

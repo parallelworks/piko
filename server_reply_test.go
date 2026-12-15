@@ -163,6 +163,8 @@ func TestDetailCarriesTheThoughtStreamingNow(t *testing.T) {
 	last := detail.History[len(detail.History)-1]
 	require.Equal(t, "thinking", last.Kind, "the thought streamed so far ends the history")
 	require.Equal(t, "**Designing favicon state sync**", last.Text)
+	require.NotEmpty(t, last.ReplyId, "a thought read mid-stream names its reply, or a reader draws the rest of it in another row")
+	require.Equal(t, []string{last.ReplyId}, userMessageIds(detail.History))
 
 	open()
 	awaitTurnsSettled(t, ls)
@@ -173,6 +175,7 @@ func TestDetailCarriesTheThoughtStreamingNow(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{whole}, textsOfKind(after.History, "thinking"))
 	require.Equal(t, []string{"Done."}, assistantTexts(after.History))
+	require.Equal(t, []string{last.ReplyId}, assistantReplyIds(after.History))
 }
 
 // On the Claude Code backend the reply streams as partial messages, which reach the history only whole.
