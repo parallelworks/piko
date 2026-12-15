@@ -285,7 +285,7 @@ func fakeClaudeBinary(t *testing.T) string {
 				}
 			}
 		}
-		cmd := exec.CommandContext(t.Context(), b.goTool, append(args, "./internal/fakeclaude/claude")...)
+		cmd := exec.CommandContext(t.Context(), b.goTool, append(args, "github.com/parallelworks/piko/internal/fakeclaude/claude")...)
 		cmd.Dir, cmd.Env = b.workdir, b.env
 		if out, err := cmd.CombinedOutput(); err != nil {
 			b.err = fmt.Errorf("build the fake claude CLI: %w\n%s", err, out)
