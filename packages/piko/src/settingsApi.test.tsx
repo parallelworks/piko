@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { fakeApi, heldAnswers, type Reply } from '../test/fakeApi'
+import type { ReactNode } from 'react'
+import { SWRConfig } from 'swr'
+import { type Call, fakeApi, heldAnswers, type Reply } from '../test/fakeApi'
 import { createPwCodeApi } from './createPwCodeApi'
 import type { PwCodeSessionSettingsOptions } from './settingsApi'
 
@@ -9,7 +11,21 @@ type Props = Partial<PwCodeSessionSettingsOptions> &
 
 const ORG = 'org:acme/claude'
 
-function setup(answer: () => Reply | Promise<Reply> = () => ({})) {
+function wrapper({ children }: { children: ReactNode }) {
+  return (
+    <SWRConfig
+      value={{
+        provider: () => new Map(),
+        shouldRetryOnError: false,
+        dedupingInterval: 0,
+      }}
+    >
+      {children}
+    </SWRConfig>
+  )
+}
+
+function setup(answer: (call: Call) => Reply | Promise<Reply> = () => ({})) {
   const fake = fakeApi(answer)
   const api = createPwCodeApi(fake.client)
   const onError = vi.fn()
@@ -30,9 +46,10 @@ function setup(answer: () => Reply | Promise<Reply> = () => ({})) {
           onAccountSaved,
           ...p,
         }),
-      { initialProps: initial }
+      { initialProps: initial, wrapper }
     )
-  const bodies = () => fake.calls.map(call => call.body)
+  const bodies = () =>
+    fake.calls.filter(call => call.method === 'PATCH').map(call => call.body)
   return {
     ...fake,
     api,
@@ -210,6 +227,66 @@ describe('useSessionSettings', () => {
     await waitFor(() =>
       expect(bodies()).toEqual([{ model: ORG, allocation: 'misc' }])
     )
+  })
+
+  it.each(['josh:local/qwen', 'claude-code/sonnet'])(
+    'bills a switch from %s to the first allocation AI usage can, when neither the session nor the host names one',
+    async from => {
+      const { api, bodies, calls } = setup(call =>
+        call.path === '/api/allocations'
+          ? {
+              body: [
+                { name: 'folder', total: 0, nonChargeable: true },
+                {
+                  name: 'spent',
+                  total: 10,
+                  usable: false,
+                  unusableReason: 'budget-spent',
+                },
+                { name: 'research', total: 100 },
+              ],
+            }
+          : {}
+      )
+      const { result } = renderHook(
+        () => ({
+          settings: api.useSessionSettings({
+            machine: 'm1',
+            sessionId: 's1',
+            model: from,
+            allocation: '',
+            locked: false,
+            live: true,
+            onPatched: () => {},
+            onError: () => {},
+          }),
+          // The page's allocation picker reads the same list once it shows.
+          listed: api.useAllocations().data,
+        }),
+        { wrapper }
+      )
+      await waitFor(() => expect(result.current.listed).toHaveLength(3))
+      act(() => result.current.settings.model.onChange(ORG))
+      await waitFor(() =>
+        expect(bodies()).toEqual([{ model: ORG, allocation: 'research' }])
+      )
+      expect(calls.some(c => c.path === '/api/allocations')).toBe(true)
+    }
+  )
+
+  it('reads no allocations when the host names one', async () => {
+    const { render, bodies, calls } = setup()
+    const { result } = render({
+      model: 'josh:local/qwen',
+      allocation: '',
+      nativeAllocation: 'misc',
+      live: true,
+    })
+    act(() => result.current.model.onChange(ORG))
+    await waitFor(() =>
+      expect(bodies()).toEqual([{ model: ORG, allocation: 'misc' }])
+    )
+    expect(calls.map(c => c.path)).not.toContain('/api/allocations')
   })
 
   it('bills the fallback allocation the host learns after the session opens', async () => {

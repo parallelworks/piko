@@ -1,10 +1,12 @@
 // biome-ignore-all lint/correctness/noComponentHookFactories: a host builds these hooks once per API client, at module level
-import type {
-  BoundSetting,
-  PermissionMode,
+import {
+  type BoundSetting,
+  defaultAllocation,
+  type PermissionMode,
 } from '@parallelworks/ui/ai/headless'
 import { useCallback, useMemo, useRef, useState } from 'react'
-import { billsAllocation } from './allocations'
+import type { accountApi } from './accountApi'
+import { billsAllocation, chatAllocations } from './allocations'
 import type { PwCodeClient, PwCodeResult, Schemas } from './apiClient'
 
 type SettingsBody = Schemas['AgentSessionSettingsBody']
@@ -19,9 +21,8 @@ export interface PwCodeSessionSettingsOptions {
   claudeAccount?: string | undefined
   /** Billed by a switch to a model the platform bills, while the session has
    *  had no allocation of its own: the host's selected one, such as its
-   *  chat's, or `usePlatformDefaults`'s. A session started on a model that
-   *  bills none is sent none, so this may be the only one such a switch
-   *  has; without any, the machine refuses it. */
+   *  chat's, or `usePlatformDefaults`'s. Without one, such a switch bills the
+   *  first allocation AI usage can, as the chat picks one. */
   nativeAllocation?: string | null | undefined
   locked: boolean
   live: boolean
@@ -74,7 +75,10 @@ function useBoundSetting(
   )
 }
 
-export function settingsApi(client: PwCodeClient) {
+export function settingsApi(
+  client: PwCodeClient,
+  { useAllocations }: Pick<ReturnType<typeof accountApi>, 'useAllocations'>
+) {
   /** Changes what a live session runs as, answering with its new state. */
   function updateSessionSettings(
     machine: string,
@@ -116,6 +120,10 @@ export function settingsApi(client: PwCodeClient) {
     if (allocation) {
       platformAllocation.current = allocation
     }
+    // A session started on a model that bills none was sent none, and the machine refuses a switch to one that does without it.
+    const { data: allocations } = useAllocations(
+      !!model && !platformAllocation.current && !nativeAllocation
+    )
     // A pick shows at once, until the session reports a value of its own.
     const [picked, setPicked] = useState<(Picked & { over: string }) | null>(
       null
@@ -161,6 +169,11 @@ export function settingsApi(client: PwCodeClient) {
         ? shownAllocation ||
           platformAllocation.current ||
           nativeAllocation ||
+          defaultAllocation({
+            model: next,
+            allocations: allocations ? chatAllocations(allocations) : undefined,
+            current: null,
+          }) ||
           ''
         : ''
       pickNext({ model: next, allocation: nextAllocation })
