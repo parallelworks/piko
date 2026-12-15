@@ -1091,12 +1091,13 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	agent.SetInteractiveCallbacks(
 		func(ctx context.Context, tool, command, reason string) ConfirmResult {
 			answer, ok, stopped := ls.awaitApproval(s.ctx, serverapi.ApprovalRequest{
-				Kind:     serverapi.ApprovalKindConfirm,
-				Tool:     tool,
-				Command:  command,
-				Reason:   reason,
-				Mode:     agent.PermissionModeString(),
-				AllowDir: confirmAllowDir(command, reason),
+				Kind:      serverapi.ApprovalKindConfirm,
+				Tool:      tool,
+				Command:   command,
+				Reason:    reason,
+				Mode:      agent.PermissionModeString(),
+				AllowDir:  confirmAllowDir(command, reason),
+				AllowSite: permissions.ConfirmSite(reason),
 			}, nil)
 			r := ConfirmResult{withdrawn: true, stopped: stopped}
 			if ok {
@@ -2935,6 +2936,7 @@ func (ls *liveSession) bridgeConfirm(m confirmRequestMsg) {
 		CallId:     m.CallId,
 		Mode:       mode,
 		AllowDir:   confirmAllowDir(m.Command, m.Reason),
+		AllowSite:  permissions.ConfirmSite(m.Reason),
 	}, m.Done)
 	if !ok {
 		// The call's end can take the prompt down before the stop's takedown names why.
@@ -2948,7 +2950,7 @@ func (ls *liveSession) bridgeConfirm(m confirmRequestMsg) {
 }
 
 func confirmResult(answer serverapi.ApprovalAnswer) ConfirmResult {
-	return ConfirmResult{Allowed: answer.Allowed, AllowDir: answer.AllowDir, AllowRules: answer.AllowRules, DenyMessage: answer.DenyMessage, AnsweredBy: answer.AnsweredBy, Unattended: answer.Unattended}
+	return ConfirmResult{Allowed: answer.Allowed, AllowDir: answer.AllowDir, AllowSite: answer.AllowSite, AllowRules: answer.AllowRules, DenyMessage: answer.DenyMessage, AnsweredBy: answer.AnsweredBy, Unattended: answer.Unattended}
 }
 
 // requestApproval broadcasts an approval envelope and blocks for the first

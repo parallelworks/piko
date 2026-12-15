@@ -1073,6 +1073,9 @@ type ApprovalRequest struct {
 	PlanPath string `json:"planPath,omitempty"`
 	// AllowDir is the directory a confirm's allowDir answer opens for the session, set only where one can.
 	AllowDir *AllowedDirectory `json:"allowDir,omitempty"`
+	// AllowSite is the site whose browser actions a confirm's allowSite answer allows for the session, set only where
+	// one can.
+	AllowSite string `json:"allowSite,omitempty"`
 }
 
 const OutsideFileConfirmReason = "file is outside the workspace"
@@ -1218,6 +1221,7 @@ const UnattendedHeader = "X-PW-Unattended"
 type ApprovalAnswer struct {
 	Allowed     bool     `json:"allowed,omitempty"`
 	AllowDir    bool     `json:"allowDir,omitempty"`
+	AllowSite   bool     `json:"allowSite,omitempty"`
 	AllowRules  []string `json:"allowRules,omitempty"`
 	DenyMessage string   `json:"denyMessage,omitempty"`
 	// Answers line up with the ask's Questions; Chat asks the model to talk them through instead.

@@ -5918,6 +5918,7 @@ func (a *Agent) FetchUsername(ctx context.Context) {
 type ConfirmResult struct {
 	Allowed     bool
 	AllowDir    bool // true = whitelist this directory for the session
+	AllowSite   bool // true = allow all browser actions on the call's site for the session
 	AllowRules  []string
 	DenyMessage string
 	// AnsweredBy is the remote user who answered; empty when the session's owner did.
