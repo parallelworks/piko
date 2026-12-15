@@ -6,6 +6,8 @@ import {
   historyToMessages,
   initialTranscript,
   joinHistoryPages,
+  liveSessionStatus,
+  pendingApprovals,
   prependHistory,
   reduceHistoryPage,
   settlesTurns,
@@ -743,6 +745,21 @@ function watched(seed: number) {
     lastSeq: seq,
   })
   let state = initialTranscript(detail(), options)
+  // The page waits on every request the daemon waits on, wherever it was asked, and reads as waiting while one does.
+  const waitsAlike = () => {
+    const label = `seed ${seed} at ${seq}`
+    expect(
+      pendingApprovals(state)
+        .map(p => p.id)
+        .sort(),
+      label
+    ).toEqual(waiting.map(w => w.id).sort())
+    expect(
+      liveSessionStatus(running ? 'running' : 'idle', state) ===
+        'awaiting_approval',
+      label
+    ).toBe(waiting.length > 0)
+  }
   const reread = () => {
     state = initialTranscript(detail(), options)
     if (running) {
@@ -751,9 +768,11 @@ function watched(seed: number) {
     if (thought || words) {
       seen.rereadsMidReply++
     }
+    waitsAlike()
   }
   // A read with nothing new to bring draws every row the feed drew, under the same names and with the same words.
   const sometimesReread = () => {
+    waitsAlike()
     if (r.chance(0.1)) {
       const drawn = rows(state)
       reread()

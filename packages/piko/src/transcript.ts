@@ -1352,18 +1352,18 @@ export function subagentFrame(
   return ev.type.startsWith('subagent_') ? 'refetch' : frame
 }
 
-/** Approvals still waiting: on the streaming reply, or between turns on the reply drawn last. */
+/** Approvals still waiting: on the streaming reply, and a subagent's in the reply it was asked in. */
 export function pendingApprovals(transcript: TranscriptState): ApprovalPart[] {
   const waiting = (p: MessagePart): p is ApprovalPart =>
     p.kind === 'approval' && !p.resolved
-  if (transcript.streaming) {
-    return (transcript.streaming.parts ?? []).filter(waiting)
-  }
-  // A turn's own requests end with it; only a subagent's can wait between turns, in the reply it was asked in, which
-  // messages, commands and turns since can follow.
-  return transcript.messages.flatMap(m =>
-    (m.parts ?? []).filter((p): p is ApprovalPart => waiting(p) && !!p.agent)
-  )
+  // A turn's own requests end with it; a subagent's can outlive it, in the reply it was asked in, which messages,
+  // commands and turns since can follow, one still running among them.
+  return [
+    ...transcript.messages.flatMap(m =>
+      (m.parts ?? []).filter((p): p is ApprovalPart => waiting(p) && !!p.agent)
+    ),
+    ...(transcript.streaming?.parts ?? []).filter(waiting),
+  ]
 }
 
 /** Status as the live feed shows it; `detail.status` is only the fetch moment. */

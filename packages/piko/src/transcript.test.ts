@@ -1792,6 +1792,58 @@ describe('the names of the messages the daemon names', () => {
     }
   })
 
+  it("still waits on a subagent's request above the reply streaming or drawn last, read mid-turn or between turns", () => {
+    const asked = { ...approval, replyId: 'msg_p' }
+    const later = {
+      ...approval,
+      id: 'ap2',
+      subagentId: 'task-2',
+      replyId: 'msg_q',
+    }
+    const prompted = [
+      ...shippedRecord,
+      item('user', { text: 'more', messageId: 'msg_q', replyId: 'msg_q' }),
+    ]
+    const midTurn = read(
+      [
+        ...prompted,
+        item('assistant', { text: 'Lo', replyId: 'msg_q', turnId: 't2' }),
+      ],
+      {
+        status: 'awaiting_approval',
+        turnId: 't2',
+        turnStartedAt: '2026-12-02T10:00:00Z',
+        approvals: [asked],
+        replyId: 'msg_q',
+        lastSeq: 6,
+      }
+    )
+    expect(pendingApprovals(midTurn).map(p => p.id)).toEqual(['ap1'])
+    expect(liveSessionStatus('awaiting_approval', midTurn)).toBe(
+      'awaiting_approval'
+    )
+    const between = read(
+      [
+        ...prompted,
+        item('assistant', { text: 'done', replyId: 'msg_q' }),
+        item('turn_end', { turnEnd: ended, replyId: 'msg_q' }),
+      ],
+      {
+        status: 'awaiting_approval',
+        approvals: [asked, later],
+        replyId: 'msg_q',
+        lastSeq: 7,
+      }
+    )
+    const answeredLater = apply(between, [
+      ev(8, 'approval_resolved', { approvalId: 'ap2' }),
+    ])
+    expect(pendingApprovals(answeredLater).map(p => p.id)).toEqual(['ap1'])
+    expect(liveSessionStatus('awaiting_approval', answeredLater)).toBe(
+      'awaiting_approval'
+    )
+  })
+
   it("keeps a subagent's waiting request in the reply it was asked in when read as a later turn streams, and the turn's words whole", () => {
     const asked = { ...approval, replyId: 'msg_p' }
     const words = ev(7, 'chunk', { content: 'oking', turnId: 't2' })
