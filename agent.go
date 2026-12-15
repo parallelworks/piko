@@ -147,6 +147,9 @@ type Agent struct {
 	onPullRequest func(sessionId string)
 	// onDirsChanged, which the daemon installs on the main conversation, hears that an approval opened a directory.
 	onDirsChanged func()
+	// onUsersWork, which the daemon installs on the main conversation, hears that the running turn took the user's direction or
+	// own finished work. It takes the session's lock, so it runs outside the agent's.
+	onUsersWork func()
 
 	disableTools      bool // set to true if model doesn't support tool calling
 	disableToolsCfg   bool // chat-only mode requested at startup; survives model switches
@@ -331,8 +334,6 @@ type Agent struct {
 	schedules         *scheduleManager
 	// scheduledWork marks the running turn as a scheduled run's, so the background work it starts reports as one.
 	scheduledWork atomic.Bool
-	// deliveredUsersWork is set once the running turn hands the model the user's direction or own work, which no wake then reports.
-	deliveredUsersWork atomic.Bool
 
 	sendToMain func(message string) bool // child-only: queues an interim message for the root session, false = it was dropped
 	decisions  toolDecisions
@@ -5454,20 +5455,26 @@ func (a *Agent) deliverBetweenRequests(notes []userNote, emit turnEmitter) {
 // takePendingNotes claims the notes waiting for the model, so none can be taken back while they're handed over.
 func (a *Agent) takePendingNotes() []userNote {
 	a.notesMu.Lock()
-	defer a.notesMu.Unlock()
 	notes := a.pendingNotes
 	// Direction that outlived its original turn still runs at its sender's ceiling.
 	if slices.ContainsFunc(notes, func(note userNote) bool { return note.remote }) {
 		a.engine.SetRemoteTurn(true)
 	}
+	a.pendingNotes = nil
+	a.sendNowAsked = false
+	a.notesMu.Unlock()
 	// Only a person directs the main session, which makes its turn theirs; a child's notes may be the main model's.
 	if len(notes) > 0 && a.parentRoot == nil {
 		a.scheduledWork.Store(false)
-		a.deliveredUsersWork.Store(true)
+		a.tookUsersWork()
 	}
-	a.pendingNotes = nil
-	a.sendNowAsked = false
 	return notes
+}
+
+func (a *Agent) tookUsersWork() {
+	if a.onUsersWork != nil {
+		a.onUsersWork()
+	}
 }
 
 func (a *Agent) deliverPendingUserNotes(emit turnEmitter) int {

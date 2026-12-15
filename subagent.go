@@ -330,15 +330,15 @@ func (a *Agent) runningBackgroundWork() []backgroundTask {
 
 func (a *Agent) takePendingSubagentResults() []subagentOutcome {
 	a.subagentsMu.Lock()
-	defer a.subagentsMu.Unlock()
 	pending := a.pendingResults
 	if slices.ContainsFunc(pending, func(r subagentOutcome) bool { return r.remote }) {
 		a.engine.SetRemoteTurn(true)
 	}
-	if slices.ContainsFunc(pending, subagentOutcome.usersWork) {
-		a.deliveredUsersWork.Store(true)
-	}
 	a.pendingResults = nil
+	a.subagentsMu.Unlock()
+	if slices.ContainsFunc(pending, subagentOutcome.usersWork) {
+		a.tookUsersWork()
+	}
 	return pending
 }
 

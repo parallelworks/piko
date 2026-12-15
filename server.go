@@ -290,6 +290,8 @@ func newAppServer(ctx context.Context, client *parallelworks.Client, version str
 	s.githubImages = newGitHubImages(ghPullRequestBody, fetchSignedAttachment)
 	s.pullRequests = newPullRequestWatcher(ctx, s.pullRequestStatus.state, s.lists.notify)
 	s.attention = newAttentionNotifier(s)
+	// Minted now rather than by a push, which no shutdown waits for.
+	s.storeId()
 	s.claudeUsagePolicy = newClaudeUsagePolicy(s.sdkClient)
 	s.claudeUsage = newClaudeUsageCache(ctx, func(ctx context.Context, name string) claudeUsageRead {
 		return readClaudeAccountUsage(ctx, s.claudeUsagePolicy.allow, name)
@@ -391,9 +393,10 @@ type liveSession struct {
 	turnEnded bool
 	// turnOutcome is the attention kind the running turn's end calls for, empty for a turn someone stopped.
 	turnOutcome string
-	// turnScheduled is set for a scheduled run, and for a wake delivering only a scheduled run's background work or a monitor's events.
+	// turnScheduled is set while the running or last turn's success notifies no one: a scheduled run's, or a wake delivering only a
+	// scheduled run's background work or a monitor's events, until it takes the user's direction or own work.
 	turnScheduled bool
-	// turnGen counts the turns started other than scheduled runs, which don't supersede the user's reply unless they took the user's work.
+	// turnGen counts the turns of the user's, which supersede the push for the one before; a quiet turn becomes one when it takes their work.
 	turnGen int64
 	// nextTurn closes when turnGen moves, ending waits on the last turn's end; nil until one waits.
 	nextTurn chan struct{}
@@ -1094,6 +1097,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		}
 	}
 	agent.onDirsChanged = func() { ls.maybeEmitState() }
+	agent.onUsersWork = ls.tookUsersWork
 
 	agent.SetInteractiveCallbacks(
 		func(ctx context.Context, tool, command, reason string) ConfirmResult {
@@ -2253,7 +2257,6 @@ func (ls *liveSession) startTurnLocked(p turnPrompt) {
 	}
 	ls.turnScheduled = p.scheduleID != "" || workQuiet || p.quiet
 	ls.agent.scheduledWork.Store(p.scheduleID != "" || p.scheduled || workScheduled)
-	ls.agent.deliveredUsersWork.Store(false)
 	ls.turnActive, ls.turnEnded, ls.turnOutcome = true, false, ""
 	if !ls.turnScheduled {
 		ls.supersedeTurnEndLocked()
@@ -2418,26 +2421,26 @@ func (ls *liveSession) finishTurn() {
 		go ls.archiveAtTurnEnd(ls.id, archive)
 		return
 	}
-	scheduled := ls.quietTurnLocked()
-	if ls.turnScheduled && !scheduled {
-		// The quiet turn took the user's own work, so it reports in the wake's place, and in that of the reply it supersedes.
-		ls.supersedeTurnEndLocked()
+	gen, outcome, scheduled := ls.turnGen, ls.turnOutcome, ls.turnScheduled
+	// A turn that handed its wait over goes on in the next daemon, or in a turn resuming it here, whose end reports.
+	if ls.agent.handedOffWait.Load() != nil {
+		outcome = ""
 	}
-	gen, outcome := ls.turnGen, ls.turnOutcome
 	ls.nextTurnLocked()
 	if ls.turnGen == gen && ls.server != nil {
 		ls.server.attention.turnEndedLocked(ls, outcome, scheduled)
 	}
 }
 
-// quietTurnLocked reports whether the running or last turn's success notifies no one: a quiet turn that took neither the user's direction nor their own work.
-func (ls *liveSession) quietTurnLocked() bool {
-	return ls.turnScheduled && !ls.agent.deliveredUsersWork.Load()
-}
-
-// supersededLocked reports whether a turn of the user's started since gen: a newer one, or a quiet one running now that took the user's direction or work and reports at its end.
-func (ls *liveSession) supersededLocked(gen int64) bool {
-	return ls.turnGen != gen || ls.turnActive && ls.turnScheduled && !ls.quietTurnLocked()
+// tookUsersWork makes the running quiet turn the user's once it takes their direction or own work, so it reports at its end in
+// place of the wake that would have and of the reply before it.
+func (ls *liveSession) tookUsersWork() {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if ls.turnActive && ls.turnScheduled {
+		ls.turnScheduled = false
+		ls.supersedeTurnEndLocked()
+	}
 }
 
 // supersedeTurnEndLocked ends the waits to report the last turn of the user's, which a newer one replaces.
@@ -3824,7 +3827,7 @@ type handedOffLimitWait struct {
 
 // handedOffLimitWaitLocked is the main turn's handed-off wait, with the origin of the turn that waited; the caller holds ls.mu.
 func (ls *liveSession) handedOffLimitWaitLocked(wait *waitHandoff) handedOffLimitWait {
-	return handedOffLimitWait{ResumeAt: wait.resumeAt, Outage: wait.outage, Remote: ls.lastRemote, Scheduled: ls.agent.scheduledWork.Load(), Quiet: ls.quietTurnLocked(), Retry: wait.retry}
+	return handedOffLimitWait{ResumeAt: wait.resumeAt, Outage: wait.outage, Remote: ls.lastRemote, Scheduled: ls.agent.scheduledWork.Load(), Quiet: ls.turnScheduled, Retry: wait.retry}
 }
 
 // resumeLimitWait starts the turn that waits on until the limit resets, or the outage's next try, and then goes on with the task, unless the session is already busy.

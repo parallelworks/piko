@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -676,6 +677,15 @@ func TestAttentionWhenBackgroundWorkWakesTheSession(t *testing.T) {
 		defer ls.agent.subagentsMu.Unlock()
 		ls.agent.pendingResults = append(ls.agent.pendingResults, r)
 	}
+	// awaitTakesUsersWork holds until the running scheduled run has taken the user's work and the session counts it as theirs.
+	awaitTakesUsersWork := func(t *testing.T, ls *liveSession) {
+		t.Helper()
+		testwait.Within(t, 10*time.Second, "the scheduled run to take the work", func() bool {
+			ls.mu.Lock()
+			defer ls.mu.Unlock()
+			return !ls.turnScheduled
+		})
+	}
 	for name, r := range map[string]subagentOutcome{"a scheduled run's work": scheduledWork, "a monitor's events": monitorEvents} {
 		t.Run("the user's reply with only "+name+" waiting pushes done", func(t *testing.T) {
 			s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
@@ -743,7 +753,7 @@ func TestAttentionWhenBackgroundWorkWakesTheSession(t *testing.T) {
 		if _, err := ls.submit(turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()}); err != nil {
 			t.Fatal(err)
 		}
-		testwait.Within(t, 10*time.Second, "the scheduled run to take the work", func() bool { return !ls.agent.PendingSubagentWork() })
+		awaitTakesUsersWork(t, ls)
 		leave()
 		attentionSettled(t, s)
 		if len(got) > 0 {
@@ -757,19 +767,20 @@ func TestAttentionWhenBackgroundWorkWakesTheSession(t *testing.T) {
 		noAttention(t, s, got)
 	})
 	t.Run("a scheduled run that took the user's work and resumes its usage-limit wait pushes done", func(t *testing.T) {
-		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		url, limited, _ := usageLimitedModel(t)
+		s, _ := newTestServerFor(t, url)
 		got := recordAttention(s, 0)
 		ls := attentionSession(t, s, true)
 		queueUnwoken(ls, usersWork)
-		// The run ends for a handoff, which reports nothing.
-		s.handingOver.Store(true)
+		handOverFirstWait(t, s, ls, limited)
+		// The run that hands its wait over reports nothing.
 		runPrompt(t, ls, turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()})
 		noAttention(t, s, got)
-		// As the run leaves it when it hands its wait over for a handoff that then doesn't run.
-		ls.agent.handedOffWait.Store(&waitHandoff{resumeAt: time.Now()})
+		// The handoff falls through, so this daemon goes on with the wait.
 		s.handingOver.Store(false)
-		if wait := ls.unloadRecord().limitWait; !wait.Scheduled || wait.Quiet {
-			t.Fatalf("handed-off wait = %+v, want a scheduled run's work that reports", *wait)
+		s.handoff.Store(nil)
+		if wait := ls.unloadRecord().limitWait; wait == nil || !wait.Scheduled || wait.Quiet {
+			t.Fatalf("handed-off wait = %+v, want a scheduled run's work that reports", wait)
 		}
 		ls.keepHandedOffWaits()
 		if req := awaitAttention(t, got); req.Kind != attentionDone {
@@ -790,7 +801,7 @@ func TestAttentionWhenBackgroundWorkWakesTheSession(t *testing.T) {
 		if _, err := ls.submit(turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()}); err != nil {
 			t.Fatal(err)
 		}
-		testwait.Within(t, 10*time.Second, "the scheduled run to take the work", func() bool { return !ls.agent.PendingSubagentWork() })
+		awaitTakesUsersWork(t, ls)
 		ls.goalEnded(attentionDone)
 		attentionSettled(t, s)
 		release()
@@ -846,6 +857,49 @@ func TestAttentionWhenBackgroundWorkWakesTheSession(t *testing.T) {
 		}
 		waitTurnFlagCleared(t, ls)
 		noAttention(t, s, got)
+	})
+}
+
+// handOverFirstWait has ls's daemon hand over, ending ls's first usage-limit wait for it as it does a turn doing nothing else;
+// later waits pass at once, the limit reset.
+func handOverFirstWait(t *testing.T, s *appServer, ls *liveSession, limited *atomic.Bool) {
+	t.Helper()
+	s.handingOver.Store(true)
+	s.handoff.Store(&daemonHandoff{mainSocket: filepath.Join(t.TempDir(), "unused.sock")})
+	waits := stubUsageLimitWait(t)
+	stub := waitForUsageLimit
+	waitForUsageLimit = func(ctx context.Context, at time.Time, keepWaiting func() bool) error {
+		if len(waits.at) == 0 {
+			awaitShownWait(t, ls)
+			ls.handOffLimitWait()
+		} else {
+			limited.Store(false)
+		}
+		return stub(ctx, at, keepWaiting)
+	}
+}
+
+// A session still busy stays on the daemon handing over until it settles, so what it asks or finishes meanwhile still pushes.
+func TestAttentionWhileTheDaemonHandsOver(t *testing.T) {
+	t.Run("a session still here pushes its approval", func(t *testing.T) {
+		s, _ := newTestServer(t)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		s.handingOver.Store(true)
+		askApproval(t, ls, serverapi.ApprovalKindConfirm)
+		if req := awaitAttention(t, got); req.Kind != attentionApproval {
+			t.Fatalf("push = %+v, want the approval", req)
+		}
+	})
+	t.Run("a session still here pushes its turn's end", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		s.handingOver.Store(true)
+		runTurn(t, ls)
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want done", req)
+		}
 	})
 }
 

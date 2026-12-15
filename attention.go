@@ -219,7 +219,7 @@ func (n *attentionNotifier) turnEndedLocked(ls *liveSession, kind string, schedu
 		for {
 			ls.mu.Lock()
 			// An approval still waiting gets its own push, and "done" over it would tell the user nothing is left to do.
-			current := !ls.supersededLocked(gen) && !ls.closed && !ls.awaitingApprovalLocked()
+			current := ls.turnGen == gen && !ls.closed && !ls.awaitingApprovalLocked()
 			settled := n.settledLocked(ls)
 			id = ls.id
 			ls.mu.Unlock()
@@ -253,8 +253,7 @@ func (ls *liveSession) awaitingApprovalLocked() bool {
 // push runs off the session lock: it reads the agent and the store, then waits on the platform.
 func (n *attentionNotifier) push(ls *liveSession, id, kind string) {
 	s := n.server
-	// A daemon handing over ends its turns for the successor to carry on.
-	if s.handingOver.Load() || ls.agent == nil || !ls.agent.RemoteControl() {
+	if ls.agent == nil || !ls.agent.RemoteControl() {
 		return
 	}
 	client := ls.agent.currentClient()
