@@ -19,7 +19,9 @@ export interface PwCodeSessionSettingsOptions {
   claudeAccount?: string | undefined
   /** Billed by a switch to a model the platform bills, while the session has
    *  had no allocation of its own: the host's selected one, such as its
-   *  chat's, or `usePlatformDefaults`'s. */
+   *  chat's, or `usePlatformDefaults`'s. A session started on a model that
+   *  bills none is sent none, so this may be the only one such a switch
+   *  has; without any, the machine refuses it. */
   nativeAllocation?: string | null | undefined
   locked: boolean
   live: boolean
@@ -109,8 +111,9 @@ export function settingsApi(client: PwCodeClient) {
     // Effort saves while another save is in flight, so one ending doesn't mean all have.
     const [inFlight, setInFlight] = useState(0)
     const saving = inFlight > 0
-    const platformAllocation = useRef(allocation || '')
-    if (billsAllocation(model) && allocation) {
+    // Kept from any model: a session can hold one while on a model that bills none, and a switch clears it.
+    const platformAllocation = useRef('')
+    if (allocation) {
       platformAllocation.current = allocation
     }
     // A pick shows at once, until the session reports a value of its own.

@@ -175,6 +175,29 @@ describe('useSessionSettings', () => {
     )
   })
 
+  it.each(['ana:lab/llama', 'claude-code/sonnet'])(
+    "restores the allocation a session on the reader's own provider loaded with, after %s clears it",
+    async through => {
+      const { render, bodies } = setup()
+      const { result, rerender } = render({
+        model: undefined,
+        allocation: undefined,
+        live: true,
+      })
+      rerender({ model: 'josh:local/qwen', allocation: 'research', live: true })
+      act(() => result.current.model.onChange(through))
+      await waitFor(() => expect(bodies()).toHaveLength(1))
+      rerender({ model: through, allocation: '', live: true })
+      act(() => result.current.model.onChange(ORG))
+      await waitFor(() =>
+        expect(bodies()).toEqual([
+          { model: through, allocation: '' },
+          { model: ORG, allocation: 'research' },
+        ])
+      )
+    }
+  )
+
   it('bills a platform model to the fallback allocation when the session has none', async () => {
     const { render, bodies } = setup()
     const { result } = render({
