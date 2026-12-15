@@ -366,6 +366,37 @@ describe('a history read a page at a time', () => {
     }
   })
 
+  it("draws an automatic compaction's line in the reply it cut, where the feed drew it, a page starting there or not", () => {
+    const items = [
+      item('user', { text: 'map the routes', messageId: 'p', replyId: 'p' }),
+      item('compaction', { text: '# Sum', replyId: 'p' }),
+      item('assistant', { text: 'There are 21.', replyId: 'p' }),
+    ]
+    const live = applyStreamEvent(
+      initialTranscript(
+        { status: 'running', turnId: 't1', history: items.slice(0, 1) },
+        options
+      ),
+      {
+        seq: 1,
+        type: 'notice',
+        content: 'Compacted',
+        recorded: true,
+        replyId: 'p',
+      },
+      options
+    ).state
+    expect(all(live).map(m => m.id)).toEqual(['u:p', 'a:p'])
+    expect(historyToMessages(items, options).map(m => m.id)).toEqual([
+      'u:p',
+      'a:p',
+    ])
+    expect(joined(all(scrolledUp(items, [1], false))).map(m => m.id)).toEqual([
+      'u:p',
+      'a:p',
+    ])
+  })
+
   it('takes a reply that begins at a page start for one of its own when the reply open above it is another', () => {
     const items = [
       item('user', { text: 'ship it' }),
@@ -573,10 +604,12 @@ const delivered = (n: number) =>
 /** A session as a page watching it draws it from the feed, with the history
  *  the machine records, step by step; a read between steps holds every step
  *  before it. The machine names each reply as the daemon does: a prompt, a
- *  note or a ! run begins one, a typed command ends it, and every other record
- *  and the frames drawn with it join the last. The page reads the session
- *  again where it would: after a command, whose record only a read brings, and
- *  now and then besides. History an older pw recorded can come first. */
+ *  note, a ! run or a goal step's hidden prompt begins one, a typed command
+ *  ends it, and every other record and the frames drawn with it join the last;
+ *  a read mid-batch serves the results it holds naming no reply. The page reads
+ *  the session again where it would: after a command, whose record only a read
+ *  brings, and now and then besides. History an older pw recorded can come
+ *  first. */
 // The turn's own frames, on which the daemon leaves out a reply the feed named last.
 const turnFrames = new Set([
   'chunk',
@@ -585,6 +618,9 @@ const turnFrames = new Set([
   'tool_start',
   'tool_end',
 ])
+
+const rows = (state: TranscriptState) =>
+  [...all(state), ...state.notes].map(m => m.id)
 
 function watched(seed: number) {
   const r = random(seed * 17 + 3)
@@ -595,14 +631,29 @@ function watched(seed: number) {
   let running: string | undefined
   let turns = 0
   let calls = 0
-  const seen = { rereadsMidTurn: 0, lateRuns: 0 }
+  const seen = {
+    rereadsMidTurn: 0,
+    lateRuns: 0,
+    unnamedResults: 0,
+    goalSteps: 0,
+    compactions: 0,
+  }
   // The reply the feed named last, which, as the daemon does, it leaves out of the frames after it until it changes.
   let feedReply: string | undefined
+  // Results the batch running holds until it joins the conversation, which a read meanwhile serves naming no reply.
+  const settled = new Set<PwCodeHistoryItem>()
   const detail = (): PwCodeSessionDetail => ({
     status: running ? 'running' : 'idle',
     ...(running ? { turnId: running } : {}),
     ...(feedReply ? { replyId: feedReply } : {}),
-    history: [...items],
+    history: items.map(it => {
+      if (!settled.has(it)) {
+        return it
+      }
+      seen.unnamedResults++
+      const { replyId: _held, ...result } = it
+      return result
+    }),
     lastSeq: seq,
   })
   let state = initialTranscript(detail(), options)
@@ -612,9 +663,12 @@ function watched(seed: number) {
       seen.rereadsMidTurn++
     }
   }
+  // A read with nothing new to bring draws every row the feed drew, under the same names.
   const sometimesReread = () => {
     if (r.chance(0.1)) {
+      const drawn = rows(state)
       reread()
+      expect(rows(state), `seed ${seed} at ${seq}`).toEqual(drawn)
     }
   }
 
@@ -716,8 +770,13 @@ function watched(seed: number) {
         return
       case 3:
       case 4:
-        // A turn no message started, as a goal's next step.
+        // A turn no message started: a wake goes on with the reply before it, and a goal's next step begins its own
+        // under a prompt nobody is shown.
         send('turn_start')
+        if (r.chance(0.5)) {
+          reply = `goal_${seq}`
+          seen.goalSteps++
+        }
         return
       default:
         send('user_message', { content: `ask ${turns}`, messageId: id })
@@ -726,7 +785,7 @@ function watched(seed: number) {
   }
 
   const step = () => {
-    switch (r.below(9)) {
+    switch (r.below(10)) {
       case 0:
         drawn('reasoning', { content: 'plan' })
         joins('thinking', { text: 'plan' })
@@ -749,12 +808,30 @@ function watched(seed: number) {
         if (r.chance(0.3)) {
           approval(ids[0] ? { callId: ids[0] } : {})
         }
+        const shot = { mime: 'image/png', data: 'iVBORw0KGgo=' }
         for (const callId of ids) {
+          // A call's pictures, a frame that names no reply.
+          const images = r.chance(0.2) ? [shot] : undefined
+          if (images) {
+            send('images', { callId, images })
+          }
           drawn('tool_end', { name: 'Bash', callId, result: 'a.txt' })
-          joins('tool_result', { text: 'a.txt' })
+          joins('tool_result', { text: 'a.txt', ...(images ? { images } : {}) })
+          const result = items.at(-1)
+          if (result) {
+            settled.add(result)
+          }
+          sometimesReread()
         }
+        settled.clear()
         return
       }
+      case 8:
+        // An automatic compaction, whose line a read draws in the reply it cut, which the turn goes on with.
+        drawn('notice', { content: 'Compacted it', recorded: true })
+        joins('compaction', { text: '# Sum' })
+        seen.compactions++
+        return
       case 3:
         line('notice')
         return
@@ -888,14 +965,17 @@ function watched(seed: number) {
 describe('a session streamed live and read again', () => {
   it('names and orders its rows alike live and read again, whole and a page at a time', () => {
     let split = 0
-    let rereadsMidTurn = 0
-    let lateRuns = 0
+    const seen = {
+      rereadsMidTurn: 0,
+      lateRuns: 0,
+      unnamedResults: 0,
+      goalSteps: 0,
+      compactions: 0,
+    }
     for (const seed of SEEDS) {
       const session = watched(seed)
       const named = `seed ${seed}`
-      const live = [...all(session.state), ...session.state.notes].map(
-        m => m.id
-      )
+      const live = rows(session.state)
       expect(
         all(initialTranscript(session.detail, options)).map(m => m.id),
         named
@@ -914,12 +994,15 @@ describe('a session streamed live and read again', () => {
           named
         ).toEqual(live)
       }
-      rereadsMidTurn += session.seen.rereadsMidTurn
-      lateRuns += session.seen.lateRuns
+      for (const [key, count] of Object.entries(session.seen)) {
+        seen[key as keyof typeof seen] += count
+      }
     }
-    // The sessions read pages that split a reply, read again mid-turn, and drew a ! run after its reply began.
+    // The sessions read pages that split a reply, read again mid-turn, drew a ! run after its reply began, read a
+    // batch's results before it joined the conversation, began goal steps and compacted as a turn ran.
     expect(split).toBeGreaterThan(0)
-    expect(rereadsMidTurn).toBeGreaterThan(0)
-    expect(lateRuns).toBeGreaterThan(0)
+    for (const count of Object.values(seen)) {
+      expect(count).toBeGreaterThan(0)
+    }
   })
 })

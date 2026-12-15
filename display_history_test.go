@@ -514,7 +514,7 @@ func TestDisplayHistoryCompactedRewindDropsProviderTurnsWithTrailingErrors(t *te
 
 			_, err = a.Rewind(t.Context(), checkpointFor(t, a, "kept accepted prompt"), serverapi.RewindConversation)
 			require.NoError(t, err)
-			expected = append(expected, serverapi.HistoryItem{Kind: "compaction", Text: "summary"})
+			expected = append(expected, serverapi.HistoryItem{Kind: "compaction", Text: "summary", ReplyId: expected[len(expected)-1].ReplyId})
 			requireDisplayHistoryRefetch(t, a, expected)
 			_, messages, _, err = LoadSession(a.SessionId())
 			require.NoError(t, err)
@@ -538,7 +538,7 @@ func TestDisplayHistoryCompactedRewindKeepsNewRejectedTurnOnce(t *testing.T) {
 	a.SeedSessionHeader(header)
 	rejectedDisplayTurn(t, a)
 	rejected := a.ConversationHistory()[len(expected):]
-	expected = append(expected, serverapi.HistoryItem{Kind: "compaction", Text: "summary"})
+	expected = append(expected, serverapi.HistoryItem{Kind: "compaction", Text: "summary", ReplyId: expected[len(expected)-1].ReplyId})
 	expected = append(expected, rejected...)
 	t.Setenv("PW_CLAUDE_CONTEXT_ERROR", "")
 	_, err = a.RunTurn(t.Context(), "accepted after rejected turn")

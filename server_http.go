@@ -1692,8 +1692,15 @@ func compactedHistory(spans []compactedSpan, decisions map[string]serverapi.Tool
 	return items
 }
 
+// spanHistory ends the span with the compaction's line, in the reply it cut, as the live line was: a read starting at
+// the line, which names no message of its own, still draws it there.
 func spanHistory(span compactedSpan, decisions map[string]serverapi.ToolDecision) []serverapi.HistoryItem {
-	return append(messagesToHistory(entriesToTranscriptMessages(span.messages), decisions), serverapi.HistoryItem{Kind: "compaction", Text: span.marker.Summary, ToolName: span.marker.Command})
+	messages := entriesToTranscriptMessages(span.messages)
+	line := serverapi.HistoryItem{Kind: "compaction", Text: span.marker.Summary, ToolName: span.marker.Command}
+	if n := len(messages); n > 0 {
+		line.ReplyId = messageReplyId(messages[n-1])
+	}
+	return append(messagesToHistory(messages, decisions), line)
 }
 
 // wireHistory keeps an empty conversation "history":[] rather than null, which a client reads as not yet loaded.

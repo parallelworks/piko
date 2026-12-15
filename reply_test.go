@@ -205,6 +205,12 @@ func TestATurnGoesOnInTheReplyAnAutoCompactionCut(t *testing.T) {
 	require.True(t, compacted)
 
 	require.Equal(t, cut, s.ls.agent.currentReply())
+	// The line a read draws for it, which no message records, names that reply too, as the feed's line did.
+	detail, err := s.ls.server.sessionDetail(s.ls.id)
+	require.NoError(t, err)
+	at := slices.IndexFunc(detail.History, func(item serverapi.HistoryItem) bool { return item.Kind == "compaction" })
+	require.GreaterOrEqual(t, at, 0)
+	require.Equal(t, cut, detail.History[at].ReplyId)
 }
 
 // A compaction that kept nothing hands the reply it cut on through its summary.

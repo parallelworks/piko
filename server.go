@@ -1709,7 +1709,7 @@ func (ls *liveSession) withdrawQueued(turnId string) bool {
 }
 
 func (p turnPrompt) isUserMessage() bool {
-	return p.text != "" && p.scheduleID == ""
+	return !p.promptless() && p.scheduleID == ""
 }
 
 // queuedMessages is the messages in queued, as each turn's user_message will show it.

@@ -602,6 +602,7 @@ function reduceHistory(
   const ranCommand = (
     command: string | undefined,
     index: number,
+    replyId: string | undefined,
     answer: CommandAnswer
   ) => {
     if (!command) {
@@ -614,7 +615,7 @@ function reduceHistory(
               ...(answer.detail ? { detail: answer.detail } : {}),
             },
         index,
-        undefined
+        replyId
       )
       return
     }
@@ -794,7 +795,7 @@ function reduceHistory(
       case 'plan_view': {
         // The record names the file; its body is the plan as the file reads now, if it is still there.
         const path = item.text ?? ''
-        ranCommand(item.toolName, index, {
+        ranCommand(item.toolName, index, replyId, {
           text: words
             ? words.planAnswer(path, item.toolName === '/plan open')
             : path,
@@ -838,7 +839,7 @@ function reduceHistory(
         append({ kind: 'error', text: item.text ?? '' }, index, replyId)
         return
       case 'goal_view':
-        ranCommand(item.toolName, index, { text: item.text ?? '' })
+        ranCommand(item.toolName, index, replyId, { text: item.text ?? '' })
         return
       case 'compaction': {
         const notice = options.compactionNotice
@@ -847,7 +848,7 @@ function reduceHistory(
           flush(true)
         }
         if (notice) {
-          ranCommand(item.toolName, index, {
+          ranCommand(item.toolName, index, replyId, {
             text: item.toolName ? notice.command : notice.automatic,
             ...(item.text ? { detail: item.text } : {}),
           })
@@ -1130,9 +1131,13 @@ export function initialTranscript(
     const approvals = detail.approvals.map(req =>
       approvalToPart(req, options.words)
     )
+    // With nothing streaming, they wait in the reply the feed named last, which their own request named.
     streaming = streaming
       ? { ...streaming, parts: [...(streaming.parts ?? []), ...approvals] }
-      : assistantMessage(approvals)
+      : assistantMessage(
+          approvals,
+          namedId('a', detail.replyId, id => messages.some(m => m.id === id))
+        )
   }
   const terminal = (streaming ?? messages.at(-1))?.parts?.at(-1)
   const seededTerminalTurnId = detail.history?.findLast(
@@ -1224,8 +1229,10 @@ export function pendingApprovals(transcript: TranscriptState): ApprovalPart[] {
   if (transcript.streaming) {
     return (transcript.streaming.parts ?? []).filter(waiting)
   }
-  // A turn's own requests end with it; only a subagent's can wait between turns.
-  return (transcript.messages.at(-1)?.parts ?? []).filter(
+  // A turn's own requests end with it; only a subagent's can wait between turns, in the reply drawn last, which a
+  // message sent or a command run since can follow.
+  const reply = transcript.messages.findLast(m => m.role === 'assistant')
+  return (reply?.parts ?? []).filter(
     (p): p is ApprovalPart => waiting(p) && !!p.agent
   )
 }

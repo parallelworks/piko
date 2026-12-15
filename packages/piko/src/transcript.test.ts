@@ -9,6 +9,7 @@ import type {
   PwCodeTurnEnd,
 } from './types'
 import {
+  appendCommand,
   appendOwnMessage,
   appendShellRun,
   appendSteeredMessage,
@@ -1567,6 +1568,41 @@ describe('the names of the messages the daemon names', () => {
     )
     expect(ids(live)).toEqual(['u:msg_p', 'a:msg_p'])
     expect(ids(reread)).toEqual(ids(live))
+  })
+
+  it("draws a subagent's request a read finds before the turn's first words in the reply they go on", () => {
+    const opened = [
+      ev(1, 'user_message', { content: 'map', turnId: 't1', messageId: 'm' }),
+      ev(2, 'approval_request', { approval, replyId: 'm' }),
+    ]
+    const words = ev(3, 'chunk', { content: 'on it', turnId: 't1' })
+    const live = apply(read(), [...opened, words])
+    const reread = apply(
+      read([item('user', { text: 'map', messageId: 'm', replyId: 'm' })], {
+        status: 'awaiting_approval',
+        turnId: 't1',
+        lastSeq: 2,
+        replyId: 'm',
+        approvals: [approval],
+      }),
+      [words]
+    )
+    expect(ids(live)).toEqual(['u:m', 'a:m'])
+    expect(ids(reread)).toEqual(ids(live))
+  })
+
+  it("still waits on a subagent's request between turns once a command run here is drawn below its reply", () => {
+    const running = appendCommand(apply(read(), shipped), '/compact', 'cmd-1')
+    const asked = apply(running, [
+      ev(4, 'approval_request', { approval, replyId: 'msg_p' }),
+    ])
+    expect(asked.messages.map(m => m.id)).toEqual([
+      'u:msg_p',
+      'a:msg_p',
+      'cmd-1',
+    ])
+    expect(pendingApprovals(asked).map(p => p.id)).toEqual(['ap1'])
+    expect(liveSessionStatus('idle', asked)).toBe('awaiting_approval')
   })
 
   it("opens the reply a subagent's request names after a typed command, and goes on with it when a turn wakes", () => {
