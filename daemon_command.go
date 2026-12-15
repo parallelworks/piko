@@ -22,6 +22,7 @@ import (
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/host"
 	"github.com/parallelworks/piko/internal/process"
+	"github.com/parallelworks/piko/internal/stagedimage"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -251,7 +252,7 @@ func newDaemonRunCmd() *cobra.Command {
 						defer recoverDaemonGoroutine("store housekeeping")
 						CleanupOldSessions(settings.LoadCode().SessionRetentionDays, "")
 						sweepStateDirTemps()
-						reclaimStagedImages()
+						stagedimage.Reclaim()
 					}()
 					select {
 					case <-ctx.Done():

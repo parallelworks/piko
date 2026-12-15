@@ -1,7 +1,10 @@
-package piko
+// Package stagedimage caches images uploaded before a session exists.
+package stagedimage
 
 import (
 	"cmp"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"io/fs"
 	"os"
@@ -12,7 +15,11 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/appdirs"
-	"github.com/parallelworks/piko/problems"
+)
+
+var (
+	ErrInvalidToken = errors.New("invalid staged image token")
+	ErrGone         = errors.New("staged image is missing or expired")
 )
 
 // A client uploads an image while its reader is still typing, before there is
@@ -35,9 +42,16 @@ var (
 	afterStagedImageTTL = func(sweep func()) { time.AfterFunc(stagedImageTTL+time.Second, sweep) }
 )
 
-// stageImage keeps data until a session takes it, answering the token that names it.
-func stageImage(data []byte) (string, error) {
-	token := randomHex(16)
+// newToken keeps the 128-bit cache token independent of session ID generation.
+func newToken() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// Stage caches data and returns the token that names it.
+func Stage(data []byte) (string, error) {
+	token := newToken()
 	stagedImagesMu.Lock()
 	defer stagedImagesMu.Unlock()
 	if err := makeRoomForStagedImage(int64(len(data)), time.Now()); err != nil {
@@ -53,32 +67,31 @@ func stageImage(data []byte) (string, error) {
 	if err := os.Chmod(path, 0o600); err != nil {
 		return "", err
 	}
-	afterStagedImageTTL(reclaimStagedImages)
+	afterStagedImageTTL(Reclaim)
 	return token, nil
 }
 
-// stagedImage reads the image stageImage kept under token.
-func stagedImage(token string) ([]byte, error) {
+// Read returns a staged image without consuming its token.
+func Read(token string) ([]byte, error) {
 	if !stagedTokenPattern.MatchString(token) {
-		return nil, invalid(problems.ImageInvalid, "staged must be the token an image staging answered with")
+		return nil, ErrInvalidToken
 	}
 	path, err := appdirs.CachePath("code-images", stagedImagesDir, token)
 	if err != nil {
 		return nil, err
 	}
-	gone := invalid(problems.ImageInvalid, "the staged image is gone; send its data instead")
 	if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) > stagedImageTTL {
-		return nil, gone
+		return nil, ErrGone
 	}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, gone
+		return nil, ErrGone
 	}
 	return data, err
 }
 
-// reclaimStagedImages removes those past their hour that no later staging swept.
-func reclaimStagedImages() {
+// Reclaim removes expired images and enforces the cache budget.
+func Reclaim() {
 	stagedImagesMu.Lock()
 	defer stagedImagesMu.Unlock()
 	_ = makeRoomForStagedImage(0, time.Now())

@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/piko/internal/stagedimage"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
 )
@@ -495,8 +496,15 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			if len(data) > 0 {
 				return nil, problems.ImageInvalid.New("send an image's data or its staged token, not both")
 			}
-			if data, err = stagedImage(input.Body.Staged); err != nil {
-				return nil, mapSessionErr(err)
+			if data, err = stagedimage.Read(input.Body.Staged); err != nil {
+				switch {
+				case errors.Is(err, stagedimage.ErrInvalidToken):
+					return nil, invalid(problems.ImageInvalid, "staged must be the token an image staging answered with")
+				case errors.Is(err, stagedimage.ErrGone):
+					return nil, invalid(problems.ImageInvalid, "the staged image is gone; send its data instead")
+				default:
+					return nil, mapSessionErr(err)
+				}
 			}
 		}
 		if len(data) == 0 {
@@ -524,7 +532,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if len(input.Body.Data) > serverapi.MaxImageBytes {
 			return nil, problems.ImageTooLarge.New("image exceeds the 6MiB attachment limit")
 		}
-		token, err := stageImage(input.Body.Data)
+		token, err := stagedimage.Stage(input.Body.Data)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
