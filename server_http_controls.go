@@ -1094,6 +1094,18 @@ func (s *appServer) steeredSession(id string, remote bool) (*liveSession, error)
 	return ls, nil
 }
 
+// catalogSession is steeredSession without the remote ceiling, since listing drives nothing; the owner check stays.
+func (s *appServer) catalogSession(id, subject string) (*liveSession, error) {
+	ls, err := s.liveOnly(id)
+	if err != nil {
+		return nil, err
+	}
+	if err := ls.refuseOwnerOtherThan(subject); err != nil {
+		return nil, mapSessionErr(err)
+	}
+	return ls, nil
+}
+
 func (ls *liveSession) runCommand(ctx context.Context, agent *Agent, name, args string, remote bool) (string, error) {
 	if name == "upgrade" {
 		// It replaces this computer's pw, so a remote origin needs the session to be the signed-in owner's.

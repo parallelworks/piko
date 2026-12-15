@@ -172,7 +172,8 @@ func claudeAccountCommand(ctx context.Context, a *Agent, args string, persist bo
 	return "Use /claude-code to manage accounts, /claude-code login <name> to sign in, /claude-code use <name> to select an account, or /claude-code remove <name> to remove one.", nil
 }
 
-func (s *appServer) readClaudeAccounts(ctx context.Context, namesOnly, cached, refresh, remote bool) ([]serverapi.ClaudeAccount, error) {
+// readClaudeAccounts lists a remote caller only subject's sessions, refusing if the sign-in changed meanwhile.
+func (s *appServer) readClaudeAccounts(ctx context.Context, subject string, namesOnly, cached, refresh, remote bool) ([]serverapi.ClaudeAccount, error) {
 	if !claudecode.Installed() {
 		return nil, errClaudeNotInstalled()
 	}
@@ -193,15 +194,20 @@ func (s *appServer) readClaudeAccounts(ctx context.Context, namesOnly, cached, r
 		if remote && accounts[i].ErrorCode != "" {
 			accounts[i].Error = claudeUsageFailureDetail(problem.Code(accounts[i].ErrorCode))
 		}
-		for _, ls := range s.claudeAccountSessions(accounts[i].Name, remote) {
+		for _, ls := range s.claudeAccountSessions(accounts[i].Name, subject, remote) {
 			accounts[i].Sessions = append(accounts[i].Sessions, ls.currentId())
+		}
+	}
+	if remote {
+		if err := refuseSignInChange(subject, "its Claude Code accounts were read"); err != nil {
+			return nil, err
 		}
 	}
 	return accounts, nil
 }
 
 // claudeAccountSessions are the live sessions running Claude Code on name, after any switch held for their turn, that a caller may move off it.
-func (s *appServer) claudeAccountSessions(name string, remote bool) []*liveSession {
+func (s *appServer) claudeAccountSessions(name, subject string, remote bool) []*liveSession {
 	s.mu.Lock()
 	live := slices.Collect(maps.Values(s.sessions))
 	s.mu.Unlock()
@@ -214,7 +220,9 @@ func (s *appServer) claudeAccountSessions(name string, remote bool) []*liveSessi
 		if !sameClaudeAccount(account, name) || !serverapi.IsClaudeModel(agent.nextModel()) {
 			return true
 		}
-		return remote && (!agent.RemoteControl() || ls.refuseRemoteDrive(true) != nil || ls.refuseForeignOwner() != nil)
+		// Unlike refuseOwnerOtherThan, a sign-in with no name (as with PW_API_KEY) matches only unowned sessions.
+		owner := agent.Owner()
+		return remote && (!agent.RemoteControl() || ls.refuseRemoteDrive(true) != nil || (owner != "" && owner != subject))
 	})
 	slices.SortFunc(live, func(a, b *liveSession) int { return strings.Compare(a.currentId(), b.currentId()) })
 	return live
@@ -226,7 +234,7 @@ func (s *appServer) moveClaudeAccountSessions(ctx context.Context, from, to, exc
 	if sameClaudeAccount(from, to) {
 		return moved, nil
 	}
-	sessions := slices.DeleteFunc(s.claudeAccountSessions(from, remote), func(ls *liveSession) bool { return ls.currentId() == except })
+	sessions := slices.DeleteFunc(s.claudeAccountSessions(from, currentPlatformSubject(), remote), func(ls *liveSession) bool { return ls.currentId() == except })
 	ids, errs := make([]string, len(sessions)), make([]error, len(sessions))
 	// Together, the switches share one load of the account's models rather than each starting Claude Code again.
 	var switches errgroup.Group
@@ -411,13 +419,15 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		return &struct{ Body []string }{Body: names}, nil
 	})
 	huma.Get(api, "/v1/claude-code/accounts", func(ctx context.Context, in *input) (*output, error) {
+		// Read before the policy lookup, which can wait on the platform, so a sign-in switch during it is refused.
+		subject := currentPlatformSubject()
 		if err := s.requireClaudeAccounts(ctx); err != nil {
 			return nil, err
 		}
 		if in.RemoteUser != "" && !loadRemotePolicy().remoteStart {
 			return nil, mapSessionErr(errRemoteStartOff)
 		}
-		accounts, err := s.readClaudeAccounts(ctx, in.NamesOnly, in.Cached, in.Refresh, in.RemoteUser != "")
+		accounts, err := s.readClaudeAccounts(ctx, subject, in.NamesOnly, in.Cached, in.Refresh, in.RemoteUser != "")
 		if err != nil {
 			return nil, err
 		}
@@ -431,13 +441,14 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		Refresh    bool   `query:"refresh"`
 	}
 	huma.Get(api, "/v1/sessions/{id}/claude-code/accounts", func(ctx context.Context, in *sessionInput) (*output, error) {
+		subject := currentPlatformSubject()
 		if err := s.requireClaudeAccounts(ctx); err != nil {
 			return nil, err
 		}
-		if _, err := s.steeredSession(in.Id, in.RemoteUser != ""); err != nil {
+		if _, err := s.catalogSession(in.Id, subject); err != nil {
 			return nil, err
 		}
-		accounts, err := s.readClaudeAccounts(ctx, in.NamesOnly, in.Cached, in.Refresh, in.RemoteUser != "")
+		accounts, err := s.readClaudeAccounts(ctx, subject, in.NamesOnly, in.Cached, in.Refresh, in.RemoteUser != "")
 		if err != nil {
 			return nil, err
 		}

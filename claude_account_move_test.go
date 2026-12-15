@@ -37,7 +37,7 @@ func TestMovingAClaudeAccountsSessionsSwitchesEveryOtherOne(t *testing.T) {
 		return out
 	}
 
-	accounts, err := rig.server.readClaudeAccounts(t.Context(), true, true, false, false)
+	accounts, err := rig.server.readClaudeAccounts(t.Context(), currentPlatformSubject(), true, true, false, false)
 	require.NoError(t, err)
 	listed := map[string][]string{}
 	for _, a := range accounts {
@@ -45,7 +45,7 @@ func TestMovingAClaudeAccountsSessionsSwitchesEveryOtherOne(t *testing.T) {
 	}
 	require.Equal(t, ids(self, other, remote), listed["work"])
 	require.Equal(t, ids(spare), listed["spare"])
-	require.Equal(t, ids(remote), ids(rig.server.claudeAccountSessions("work", true)...), "a remote caller sees sessions it may not drive")
+	require.Equal(t, ids(remote), ids(rig.server.claudeAccountSessions("work", currentPlatformSubject(), true)...), "a remote caller sees sessions it may not drive")
 
 	move := func(from, body, user string) serverapi.ClaudeAccountMoveResponse {
 		t.Helper()
