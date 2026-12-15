@@ -8,6 +8,7 @@ import {
   applyStreamEvent,
   dropMessage,
   type HistoryPageMessages,
+  historyUserIds,
   initialTranscript,
   joinHistoryPages,
   markQueued,
@@ -347,9 +348,10 @@ function openingMessageId(
     detail.history?.findIndex(
       item => item.kind === 'user' && item.turnId === prompt.turnId
     ) ?? -1
-  if (index >= 0) {
-    const id = `h-u-${(detail.historyStart ?? 0) + index}`
-    return state.messages.some(message => message.id === id) ? id : undefined
+  const item = detail.history?.[index]
+  if (item) {
+    const ids = historyUserIds(item, (detail.historyStart ?? 0) + index)
+    return state.messages.find(message => ids.includes(message.id))?.id
   }
   // Older daemons omit the turn ID from the announced prompt.
   if (detail.turnId === prompt.turnId) {

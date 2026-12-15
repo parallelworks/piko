@@ -170,6 +170,15 @@ function namedId(
   return id && !taken(id) ? id : undefined
 }
 
+/** What a read can call the person's message at `index` of the history: its messageId's name, or with that taken, its place. */
+export function historyUserIds(
+  item: PwCodeHistoryItem,
+  index: number
+): string[] {
+  const id = named('u', item.messageId)
+  return id ? [id, `h-u-${index}`] : [`h-u-${index}`]
+}
+
 function heldMessages(state: TranscriptState): ChatMessage[] {
   return [
     ...state.messages,

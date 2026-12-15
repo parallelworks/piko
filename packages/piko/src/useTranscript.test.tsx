@@ -1477,6 +1477,63 @@ describe('usePwCodeTranscript giving back a message its turn left unread', () =>
     }
   )
 
+  it.each([
+    { recorded: true, stoppedBeforeTheRead: true },
+    { recorded: true, stoppedBeforeTheRead: false },
+    { recorded: false, stoppedBeforeTheRead: false },
+  ])(
+    'takes back an opening prompt the machine named, stopped unread (named in the read: $recorded, stop before the read: $stoppedBeforeTheRead)',
+    async ({ recorded, stoppedBeforeTheRead }) => {
+      const opening: PwCodeHistoryItem = {
+        kind: 'user',
+        text: prompt,
+        turnId: 't1',
+        ...(recorded ? { messageId: 'm1', replyId: 'm1' } : {}),
+      }
+      const detail: PwCodeSessionDetail = {
+        status: 'running',
+        turnId: 't1',
+        lastSeq: 3,
+        history: [opening],
+      }
+      const openingPrompt = { turnId: 't1', text: prompt }
+      const hook = renderHook(
+        ({ detail }) =>
+          usePwCodeTranscript({
+            detail,
+            openingPrompt,
+            send: async () => ({}),
+            onEffect: () => {},
+          }),
+        { initialProps: { detail } }
+      )
+      feed(
+        hook,
+        {
+          seq: 1,
+          type: 'user_message',
+          content: prompt,
+          turnId: 't1',
+          messageId: 'm1',
+        },
+        {
+          seq: 4,
+          type: 'error',
+          turnId: 't1',
+          content: 'context canceled',
+          interrupted: true,
+        }
+      )
+      if (stoppedBeforeTheRead) {
+        hook.rerender({ detail: { ...detail, lastSeq: 2 } })
+      }
+      expect(
+        hook.result.current.transcript?.messages.filter(m => m.role === 'user')
+      ).toEqual([])
+      expect(await takeBack(hook)).toEqual([prompt])
+    }
+  )
+
   it('does not remove a later prompt with the same text when replaying the opening stop', async () => {
     const detail: PwCodeSessionDetail = {
       status: 'running',
