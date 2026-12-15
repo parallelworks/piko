@@ -45,12 +45,9 @@ function hostStrings(
       text: t('replyActions.text'),
     },
     sentMessage: {
-      /** Heads what a long press on a sent message offers. */
+      /** Heads what a long press on a sent message offers, beside ui's Copy and Cancel. */
       actionsTitle: t('messageActions.title'),
-      copy: t('ui.copy'),
       selectText: t('replyActions.selectText'),
-      cancel: t('ui.cancel'),
-      copied: t('ui.copied'),
     },
     markdown: {
       /** In place of a picture in a reply that loads from nowhere. */
@@ -92,18 +89,6 @@ function hostStrings(
       failed: tAgents('detail.lastLeftFailed'),
       /** On a request in it, which can be answered once the read has arrived. */
       answerLater: tAgents('detail.lastLeftAnswerLater'),
-    },
-    /** Why a new sandbox's session would refuse its first prompt. */
-    sandboxStart: {
-      /** A command other than /loop and piko's skills. */
-      unsupportedCommand: (command: string) =>
-        tAgents('start.sandboxUnsupportedCommand', { command }),
-      /** One of those commands following another, as `/loop /code-review`. */
-      secondCommand: (command: string, next: string) =>
-        tAgents('start.sandboxSecondCommand', { command, next }),
-      /** Shell given to the command, which a session started remotely doesn't run. */
-      noShell: (command: string) =>
-        tAgents('start.sandboxNoShell', { command }),
     },
     sandboxSources: {
       adding: (folder: string) => tAgents('sources.adding', { folder }),

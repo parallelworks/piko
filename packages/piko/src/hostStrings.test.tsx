@@ -84,23 +84,14 @@ describe('usePwCodeHostStrings', () => {
     expect(s.lastLeft.answerLater).toBe(
       'You can answer once the latest has loaded.'
     )
-    expect(s.sandboxStart.secondCommand('/loop', '/code-review')).toBe(
-      "/code-review can't follow /loop to start a sandbox. Start it with one, then run the other in its session."
-    )
     expect(s.sandboxSources.addFailed('docs')).toBe("Couldn't add docs.")
   })
 
-  it('keeps the shell markers a sandbox refuses as they are typed', () => {
-    expect(
-      inLocale('en', usePwCodeHostStrings).sandboxStart.noShell('/loop')
-    ).toBe(
-      "A new sandbox's session won't run shell (!` or ```!) given to /loop. Remove it to start the sandbox."
-    )
-    expect(
-      inLocale('ja', usePwCodeHostStrings).sandboxStart.noShell('/loop')
-    ).toBe(
-      '新しいサンドボックスのセッションは、/loop に渡されたシェル（!` または ```!）を実行しません。削除してからサンドボックスを起動してください。'
-    )
+  it("leaves a sent message's Copy, Copied and Cancel to ui's words", () => {
+    const { sentMessage } = inLocale('en', usePwCodeHostStrings)
+    for (const word of ['copy', 'copied', 'cancel']) {
+      expect(sentMessage).not.toHaveProperty(word)
+    }
   })
 
   it("says it in the reader's language", () => {
