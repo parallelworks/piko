@@ -160,21 +160,21 @@ func TestDisplayHistoryShowsARejectedSkillTurnAsTyped(t *testing.T) {
 	}
 }
 
-// submitWatched submits text as a turn and returns its user_message's seq, with
-// a wait for a later event of the turn.
-func submitWatched(t *testing.T, ls *liveSession, text string) (int64, func(kind string)) {
+// submitWatched submits text as a turn and waits for its user_message.
+func submitWatched(t *testing.T, ls *liveSession, text string) (serverapi.StreamEvent, func(kind string) serverapi.StreamEvent) {
 	t.Helper()
 	events, _, unwatch := ls.watch(0, false)
 	t.Cleanup(unwatch)
-	await := func(kind string) int64 {
+	turnId := newTurnId()
+	await := func(kind string) serverapi.StreamEvent {
 		t.Helper()
-		var seq int64
+		var event serverapi.StreamEvent
 		testwait.For(t, "the turn's "+kind+" event", func() bool {
 			for {
 				select {
 				case ev := <-events:
-					if ev.Type == kind {
-						seq = ev.Seq
+					if ev.Type == kind && ev.TurnId == turnId {
+						event = ev
 						return true
 					}
 				default:
@@ -182,11 +182,11 @@ func submitWatched(t *testing.T, ls *liveSession, text string) (int64, func(kind
 				}
 			}
 		})
-		return seq
+		return event
 	}
-	_, err := ls.submit(turnPrompt{text: text})
+	_, err := ls.submit(turnPrompt{text: text, turnId: turnId})
 	require.NoError(t, err)
-	return await(serverapi.EventUserMessage), func(kind string) { await(kind) }
+	return await(serverapi.EventUserMessage), await
 }
 
 // A page opened after the feed announced a turn's prompt resumes the feed past
@@ -211,15 +211,26 @@ func TestDisplayHistoryServesTheAnnouncedPromptUntilClaudeReadsIt(t *testing.T) 
 			} else {
 				testwait.For(t, "Claude to start its reply", func() bool { _, err := os.Stat(started); return err == nil })
 			}
-			detail, err := ls.server.sessionDetail(ls.id)
+			conn := newDaemonConn(rig.dial)
+			detail, err := conn.sessionDetail(t.Context(), ls.id)
 			require.NoError(t, err)
-			require.GreaterOrEqual(t, detail.LastSeq, announced)
-			require.Equal(t, []string{"thats merged."}, userTexts(detail.History))
+			require.GreaterOrEqual(t, detail.LastSeq, announced.Seq)
+			users := userItems(detail.History)
+			require.Len(t, users, 1)
+			require.Equal(t, "thats merged.", users[0].Text)
+			if read {
+				require.Empty(t, users[0].TurnId, "only the transient prompt carries its live turn ID")
+			} else {
+				require.Equal(t, announced.TurnId, users[0].TurnId)
+			}
 
 			ls.interrupt()
-			awaitTurnsSettled(t, ls)
-			detail, err = ls.server.sessionDetail(ls.id)
+			ended := await("error")
+			require.True(t, ended.Interrupted)
+			detail, err = conn.sessionDetail(t.Context(), ls.id)
 			require.NoError(t, err)
+			require.GreaterOrEqual(t, detail.LastSeq, ended.Seq)
+			require.Empty(t, detail.TurnId)
 			if read {
 				require.Equal(t, []string{"thats merged."}, userTexts(detail.History))
 			} else {
@@ -249,7 +260,7 @@ func TestDisplayHistoryServesAStagedPromptOnce(t *testing.T) {
 	testwait.For(t, "the model request", func() bool { return requests.Load() > 0 })
 	detail, err := ls.server.sessionDetail(ls.id)
 	require.NoError(t, err)
-	require.GreaterOrEqual(t, detail.LastSeq, announced)
+	require.GreaterOrEqual(t, detail.LastSeq, announced.Seq)
 	require.Equal(t, []string{"thats merged."}, userTexts(detail.History))
 
 	open()

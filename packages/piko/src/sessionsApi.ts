@@ -32,6 +32,7 @@ import { isSession } from './session'
 import { approvalAnswerBody } from './transcript'
 import type { PwCodeSessions } from './sessionsListing'
 import { createTranscriptReads } from './transcriptRead'
+import type { PwCodeOpeningPrompt } from './useTranscript'
 
 type Session = Schemas['AgentSession']
 type SessionDetail = Schemas['AgentSessionDetail']
@@ -399,14 +400,26 @@ export function sessionsApi(
     return reading
   }
 
+  const openingPrompts = new Map<string, PwCodeOpeningPrompt>()
+
   /** Shows `detail` as the session's end until a read of it settles, so a
    *  session just started opens on its first message rather than on nothing. */
   function seedSessionDetail(
     machine: string,
     id: string,
-    detail: SessionDetail
+    detail: SessionDetail,
+    prompt?: PwCodeOpeningPrompt
   ): void {
-    transcripts.seed(detailName(detailInit(machine, id)), detail)
+    const name = detailName(detailInit(machine, id))
+    if (prompt) {
+      openingPrompts.set(name, prompt)
+      setTimeout(() => {
+        if (openingPrompts.get(name) === prompt) {
+          openingPrompts.delete(name)
+        }
+      }, 60_000)
+    }
+    transcripts.seed(name, detail)
   }
 
   /** By the name of the session's key, until a `useSessionDetail` takes it over. */
@@ -481,6 +494,7 @@ export function sessionsApi(
     /** The session with only the end of its history, while the rest of the
      *  transcript is still arriving and there is nothing else to show. */
     preview: SessionDetail | undefined
+    openingPrompt: PwCodeOpeningPrompt | undefined
     error: PwCodeApiError | undefined
     isLoading: boolean
     mutate: KeyedMutator<SessionDetail>
@@ -502,6 +516,7 @@ export function sessionsApi(
       read
     )
     const name = useMemo(() => detailName(init), [init])
+    const [openingPrompt] = useState(() => openingPrompts.get(name))
     useKept(machine, id, name, true)
     // In the commit that starts its read, so a preload after it never reads again.
     useLayoutEffect(() => {
@@ -529,6 +544,7 @@ export function sessionsApi(
     return {
       data: shown,
       preview: shown === undefined ? tail : undefined,
+      openingPrompt,
       error,
       isLoading: isLoading || hidden,
       mutate,

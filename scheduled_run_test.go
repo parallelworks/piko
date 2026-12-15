@@ -182,21 +182,32 @@ func TestScheduledPromptStoppedBeforeItsAgentRanStays(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
 			require.NoError(t, err)
+			turnId := newTurnId()
 			ls.mu.Lock()
 			ls.turnActive = true
+			ls.turnId = turnId
 			ls.mu.Unlock()
+			ls.agent.announcePrompt(serverapi.HistoryItem{Kind: "user", Text: "check the open PRs", TurnId: turnId, Scheduled: tc.want})
 			ctx, cancel := context.WithCancel(withScheduledTurn(t.Context(), tc.id, tc.sent))
 			cancel()
 
 			require.Nil(t, ls.beginTurnStream(ctx, "check the open PRs", nil, nil))
-			history := ls.agent.ConversationHistory()
+			done := feedEvents(ls, "done")
+			require.Len(t, done, 1)
+			assert.Equal(t, turnId, done[0].TurnId)
+			assert.True(t, done[0].Interrupted)
+			detail, err := s.sessionDetail(ls.id)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, detail.LastSeq, done[0].Seq)
+			assert.Empty(t, detail.TurnId)
 			if tc.want == nil {
-				assert.Empty(t, history)
+				assert.Empty(t, detail.History, "a snapshot past done must not show a prompt that was handed back")
 				return
 			}
-			require.Len(t, history, 1)
-			assert.Equal(t, tc.shown, history[0].Text)
-			assert.Equal(t, tc.want, history[0].Scheduled)
+			require.Len(t, detail.History, 1)
+			assert.Equal(t, tc.shown, detail.History[0].Text)
+			assert.Equal(t, tc.want, detail.History[0].Scheduled)
+			assert.Empty(t, detail.History[0].TurnId, "the schedule was kept, not announced")
 		})
 	}
 }
