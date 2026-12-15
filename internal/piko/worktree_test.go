@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/parallelworks/piko/configdirs"
 	"github.com/parallelworks/piko/hooks"
+	"github.com/parallelworks/piko/internal/configdirs"
 	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
