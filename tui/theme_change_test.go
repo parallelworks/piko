@@ -299,3 +299,22 @@ func TestThemeSwitchRedrawsACappedDiffsNote(t *testing.T) {
 		t.Errorf("after a switch to another dark palette, note = %q, want its muted color", line)
 	}
 }
+
+// The agent center keeps its details pane's last message rendered by width, which a theme change doesn't move.
+func TestThemeSwitchRedrawsAgentCenterDetails(t *testing.T) {
+	useTestColors(t, "#eeeeee", "#1e3a4a")
+	const darkCode, lightCode = "38;5;117", "38;5;31" // markdownStyle's inline code colors
+	c := openCenter(&stubSessions{sessions: centerSessions(), histories: map[string][]HistoryItem{
+		"a": {{Kind: "user", Text: "go"}, {Kind: "assistant", Text: "Run `go test` before the merge."}},
+	}})
+	if line := rawLineWith(c.view(140, 30), "go test"); !strings.Contains(line, darkCode) {
+		t.Fatalf("details = %q, want the reply's code in the dark palette's color", line)
+	}
+	m := goldenFS(t)
+	m.host.open(c)
+	next, _ := m.Update(tea.ForegroundColorMsg{Color: lipgloss.Color("#000000")})
+	next.(FSModel).Update(tea.BackgroundColorMsg{Color: lipgloss.Color("#ffffff")})
+	if line := rawLineWith(c.view(140, 30), "go test"); strings.Contains(line, darkCode) || !strings.Contains(line, lightCode) {
+		t.Errorf("after a switch to light, details = %q, want the reply's code in the light palette's color", line)
+	}
+}
