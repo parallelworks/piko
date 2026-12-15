@@ -204,8 +204,8 @@ func (n *attentionNotifier) turnEndedLocked(ls *liveSession, kind string, schedu
 	if scheduled && kind == attentionDone {
 		return
 	}
-	// The check that ends a goal still pursued reports it, whether or not another turn follows.
-	if kind == attentionDone && ls.agent.GoalStatus().Active {
+	// The check that ends a goal of the user's still pursued reports it, whether or not another turn follows.
+	if kind == attentionDone && ls.agent.GoalStatus().Active && !ls.agent.goalScheduled() {
 		return
 	}
 	if ls.nextTurn == nil {
@@ -219,7 +219,7 @@ func (n *attentionNotifier) turnEndedLocked(ls *liveSession, kind string, schedu
 		for {
 			ls.mu.Lock()
 			// An approval still waiting gets its own push, and "done" over it would tell the user nothing is left to do.
-			current := ls.turnGen == gen && !ls.closed && !ls.awaitingApprovalLocked()
+			current := !ls.supersededLocked(gen) && !ls.closed && !ls.awaitingApprovalLocked()
 			settled := n.settledLocked(ls)
 			id = ls.id
 			ls.mu.Unlock()

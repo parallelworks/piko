@@ -111,8 +111,8 @@ func (ls *liveSession) goalEnded(kind string) {
 	if kind == attentionFailed && ls.turnOutcome == attentionFailed {
 		return
 	}
-	// Quiet only when a scheduled run set the goal and ran last: a scheduled run between the user's goal turns doesn't make the goal its own.
-	ls.server.attention.turnEndedLocked(ls, kind, ls.agent.scheduledWork.Load() && ls.agent.goalScheduled())
+	// A goal a scheduled run set notifies only of its failure: the turns of the user's under it report themselves.
+	ls.server.attention.turnEndedLocked(ls, kind, ls.agent.goalScheduled())
 }
 
 // runGoalCheck evaluates outside the session lock, the check being a model call;
@@ -368,10 +368,12 @@ func (ls *liveSession) startGoalTurn(gen int64, prompt string) bool {
 	}
 	ls.lastActive = time.Now()
 	ls.goalPending = false
+	scheduled := ls.agent.goalScheduled()
 	ls.startTurnLocked(turnPrompt{
 		resolve:   func(context.Context) string { return prompt },
 		remote:    ls.agent.goalRemote(),
-		scheduled: ls.agent.goalScheduled(),
+		scheduled: scheduled,
+		quiet:     scheduled,
 		turnId:    newTurnId(),
 	})
 	return true

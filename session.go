@@ -111,11 +111,12 @@ func (s Session) MarshalJSON() ([]byte, error) {
 	return jsonkeep.Marshal(sessionFields(s), s.unknown)
 }
 
-// SessionGoal preserves a goal's condition, state and permission origin across runs.
+// SessionGoal preserves a goal's condition, state, permission origin and whether a scheduled run set it across runs.
 type SessionGoal struct {
 	Condition string `json:"condition"`
 	State     string `json:"state"`
 	Remote    *bool  `json:"remote,omitempty"`
+	Scheduled bool   `json:"scheduled,omitempty"`
 }
 
 // SessionMessage is a single message entry in the session JSONL file.

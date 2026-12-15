@@ -331,7 +331,7 @@ type Agent struct {
 	schedules         *scheduleManager
 	// scheduledWork marks the running turn as a scheduled run's, so the background work it starts reports as one.
 	scheduledWork atomic.Bool
-	// deliveredUsersWork is set once the running turn hands the model the user's own work, which no wake then reports.
+	// deliveredUsersWork is set once the running turn hands the model the user's direction or own work, which no wake then reports.
 	deliveredUsersWork atomic.Bool
 
 	sendToMain func(message string) bool // child-only: queues an interim message for the root session, false = it was dropped
@@ -5459,6 +5459,11 @@ func (a *Agent) takePendingNotes() []userNote {
 	// Direction that outlived its original turn still runs at its sender's ceiling.
 	if slices.ContainsFunc(notes, func(note userNote) bool { return note.remote }) {
 		a.engine.SetRemoteTurn(true)
+	}
+	// Only a person directs the main session, which makes its turn theirs; a child's notes may be the main model's.
+	if len(notes) > 0 && a.parentRoot == nil {
+		a.scheduledWork.Store(false)
+		a.deliveredUsersWork.Store(true)
 	}
 	a.pendingNotes = nil
 	a.sendNowAsked = false

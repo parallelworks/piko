@@ -370,6 +370,7 @@ func (a *Agent) restoreGoal(saved *SessionGoal) {
 		condition: saved.Condition,
 		state:     goalState(saved.State),
 		remote:    saved.Remote == nil || *saved.Remote,
+		scheduled: saved.Scheduled,
 		startedAt: now,
 		baseIn:    in,
 		baseOut:   out,
@@ -718,7 +719,7 @@ func (a *Agent) persistGoal() {
 	goal := a.goal
 	var saved *SessionGoal
 	if goal != nil {
-		saved = &SessionGoal{Condition: goal.condition, State: string(goal.state), Remote: new(goal.remote)}
+		saved = &SessionGoal{Condition: goal.condition, State: string(goal.state), Remote: new(goal.remote), Scheduled: goal.scheduled}
 	}
 	a.goalMu.Unlock()
 	a.updateSessionHeader(func(header *Session) { header.Goal = saved })
