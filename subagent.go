@@ -130,7 +130,8 @@ type SubagentRequest struct {
 	remote    bool
 	scheduled bool
 	// Written before the child returns, so a completion carries any direction received mid-turn.
-	resultRemote *bool
+	resultRemote    *bool
+	resultScheduled *bool
 	// epoch is snapshotted with rootSessionId: /clear advances it before
 	// cancelling, so a detached spawn reading it later could adopt the new one.
 	epoch int
@@ -142,6 +143,22 @@ type SubagentRequest struct {
 
 func (req SubagentRequest) remoteOutcome() bool {
 	return req.remote || req.resultRemote != nil && *req.resultRemote
+}
+
+// scheduledOutcome reports a scheduled run's task that no person directed.
+func (req SubagentRequest) scheduledOutcome() bool {
+	return req.scheduled && (req.resultScheduled == nil || *req.resultScheduled)
+}
+
+// tookTaskOrigin carries what direction made a foreground task into the turn that waited on it.
+func (a *Agent) tookTaskOrigin(req SubagentRequest) {
+	if req.remoteOutcome() {
+		a.engine.SetRemoteTurn(true)
+	}
+	if req.scheduled && !req.scheduledOutcome() {
+		a.scheduledWork.Store(false)
+		a.tookUsersWork()
+	}
 }
 
 // Markers prefixed to model-authored prompts sent to a child, so the child (and
@@ -617,7 +634,7 @@ func (a *Agent) runSubagent(ctx context.Context, req SubagentRequest) (string, b
 	req.remote, _ = a.preloadOrigin(ctx)
 	// /subtask runs between turns, where the flag is still the last turn's.
 	req.scheduled = !req.FromUser && a.scheduledWork.Load()
-	req.resultRemote = new(bool)
+	req.resultRemote, req.resultScheduled = new(bool), new(req.scheduled)
 	run := a.runSubagentBlocking
 	if req.Resume {
 		run = a.resumeSubagentBlocking
@@ -645,9 +662,7 @@ func (a *Agent) runSubagent(ctx context.Context, req SubagentRequest) (string, b
 		return a.runMovableSubagent(ctx, req, run, moved)
 	}
 	out, err := run(ctx, req)
-	if req.remoteOutcome() {
-		a.engine.SetRemoteTurn(true)
-	}
+	a.tookTaskOrigin(req)
 	return out, false, err
 }
 
@@ -666,9 +681,7 @@ func (a *Agent) runMovableSubagent(ctx context.Context, req SubagentRequest, run
 	}, func(p any) outcome { return outcome{err: fmt.Errorf("subagent panicked: %v", p)} })
 	o, letGo := task.wait(moved)
 	if !letGo {
-		if req.remoteOutcome() {
-			a.engine.SetRemoteTurn(true)
-		}
+		a.tookTaskOrigin(req)
 		return o.content, false, o.err
 	}
 	root.registerBackgroundRun(req.ID, func() { task.cancel(context.Canceled) }, epoch)
@@ -853,7 +866,7 @@ func (a *Agent) launchBackgroundRun(ctx context.Context, cancel context.CancelFu
 		// A panic in a detached child must not take down the whole session.
 		defer func() {
 			if r := recover(); r != nil {
-				a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, remote: req.remoteOutcome(), scheduled: req.scheduled, err: fmt.Errorf("subagent panicked: %v", r), elapsed: time.Since(start)}, epoch)
+				a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, remote: req.remoteOutcome(), scheduled: req.scheduledOutcome(), err: fmt.Errorf("subagent panicked: %v", r), elapsed: time.Since(start)}, epoch)
 			}
 		}()
 		content, err := run(ctx, req)
@@ -866,11 +879,11 @@ func (a *Agent) endBackgroundRun(ctx context.Context, req SubagentRequest, conte
 	if handoff, ok := errors.AsType[*waitHandoff](err); ok {
 		a.keepTaskWait(ctx, handedOffTaskWait{
 			Task: req.ID, Description: req.Description, Started: time.Now().Add(-elapsed),
-			ResumeAt: handoff.resumeAt, Outage: handoff.outage, Remote: req.remoteOutcome(), Retry: handoff.retry, Scheduled: req.scheduled,
+			ResumeAt: handoff.resumeAt, Outage: handoff.outage, Remote: req.remoteOutcome(), Retry: handoff.retry, Scheduled: req.scheduledOutcome(),
 		}, epoch)
 		return
 	}
-	a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, remote: req.remoteOutcome(), scheduled: req.scheduled, content: content, err: err, elapsed: elapsed}, epoch)
+	a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, remote: req.remoteOutcome(), scheduled: req.scheduledOutcome(), content: content, err: err, elapsed: elapsed}, epoch)
 }
 
 // handedOffTaskWait is the usage-limit or outage wait a background task ended so its daemon could hand the session over.
@@ -1005,7 +1018,7 @@ func (a *Agent) resumeTaskWaits(ctx context.Context, waits []handedOffTaskWait, 
 		runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 		a.replaceSubagentCancelLocked(wait.Task, cancel)
 		a.subagentsMu.Unlock()
-		req := SubagentRequest{ID: wait.Task, Description: wait.Description, Background: true, Resume: true, remote: wait.Remote, scheduled: wait.Scheduled, resultRemote: new(bool), epoch: epoch, resumeWait: &waitHandoff{resumeAt: wait.ResumeAt, outage: wait.Outage, retry: wait.Retry}, started: wait.Started}
+		req := SubagentRequest{ID: wait.Task, Description: wait.Description, Background: true, Resume: true, remote: wait.Remote, scheduled: wait.Scheduled, resultRemote: new(bool), resultScheduled: new(wait.Scheduled), epoch: epoch, resumeWait: &waitHandoff{resumeAt: wait.ResumeAt, outage: wait.Outage, retry: wait.Retry}, started: wait.Started}
 		a.launchBackgroundRun(runCtx, cancel, req, a.resumeSubagentBlocking)
 	}
 }
@@ -1279,6 +1292,9 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 	defer func() {
 		if req.resultRemote != nil {
 			*req.resultRemote = child.engine.RemoteTurn()
+		}
+		if req.resultScheduled != nil {
+			*req.resultScheduled = child.scheduledWork.Load()
 		}
 		child.engine.SetRemoteTurn(child.spawnedRemotely)
 	}()

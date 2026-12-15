@@ -5470,10 +5470,16 @@ func (a *Agent) takePendingNotes() []userNote {
 	a.pendingNotes = nil
 	a.sendNowAsked = false
 	a.notesMu.Unlock()
-	if len(notes) > 0 && a.parentRoot == nil {
+	if len(notes) > 0 && (a.parentRoot == nil || slices.ContainsFunc(notes, userNote.byPerson)) {
 		a.scheduledWork.Store(false)
 	}
 	return notes
+}
+
+// byPerson reports direction a person gave, which a task reads unmarked; the main session's carries its marker.
+func (n userNote) byPerson() bool {
+	_, main := splitMainMarker(n.text)
+	return !main
 }
 
 func (a *Agent) tookUsersWork() {

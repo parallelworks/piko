@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -146,24 +147,36 @@ func heldModel(t *testing.T) (url string, release func()) {
 // heldModelFor holds only the chat requests that carry prompt, answering the rest at once.
 func heldModelFor(t *testing.T, prompt string) (url string, release func()) {
 	t.Helper()
-	held := make(chan struct{})
+	url, releases := heldModelForEach(t, prompt)
+	return url, releases[0]
+}
+
+// heldModelForEach holds a chat request carrying one of prompts until that prompt's release, answering the rest at once.
+func heldModelForEach(t *testing.T, prompts ...string) (url string, releases []func()) {
+	t.Helper()
+	held := make([]chan struct{}, len(prompts))
+	for i := range prompts {
+		held[i] = make(chan struct{})
+		releases = append(releases, sync.OnceFunc(func() { close(held[i]) }))
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, `{"data":[]}`)
 			return
 		}
-		if body, _ := io.ReadAll(r.Body); strings.Contains(string(body), prompt) {
-			<-held
+		body, _ := io.ReadAll(r.Body)
+		if i := slices.IndexFunc(prompts, func(p string) bool { return strings.Contains(string(body), p) }); i >= 0 {
+			<-held[i]
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"on it\"}}]}\n\ndata: [DONE]\n\n")
 	}))
 	t.Cleanup(srv.Close)
-	var once sync.Once
-	release = func() { once.Do(func() { close(held) }) }
-	t.Cleanup(release)
-	return srv.URL, release
+	for _, release := range releases {
+		t.Cleanup(release)
+	}
+	return srv.URL, releases
 }
 
 // stepLimitedModel answers prompt's first request with a call, so at a step limit of 1 the turn's next request is its last,
@@ -1099,6 +1112,99 @@ func TestAttentionCountsASubtaskAsTheUsers(t *testing.T) {
 	}
 }
 
+func TestAttentionCountsYourDirectionToAScheduledRunsTask(t *testing.T) {
+	// scheduledTask has a scheduled run, held at the model, start a task held there too, as the run's Task call does.
+	scheduledTask := func(t *testing.T, background bool) (s *appServer, ls *liveSession, got <-chan attentionRequest, endRun, endTask func(), returned <-chan struct{}) {
+		t.Helper()
+		url, releases := heldModelForEach(t, "check the deploy", "inspect the logs")
+		s, _ = newTestServerFor(t, url)
+		got = recordAttention(s, 0)
+		ls = attentionSession(t, s, true)
+		if _, err := ls.submit(turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 10*time.Second, "the scheduled run to start", ls.agent.takingDirection)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if _, _, err := ls.agent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "inspect the logs", Prompt: "inspect the logs", Background: background}); err != nil {
+				t.Error(err)
+			}
+		}()
+		testwait.Within(t, 10*time.Second, "the task to take direction", func() bool {
+			child := ls.agent.subagentById("task-1")
+			return child != nil && child.takingDirection()
+		})
+		return s, ls, got, releases[0], releases[1], done
+	}
+	awaitReturned := func(t *testing.T, returned <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-returned:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the task never returned to the run")
+		}
+	}
+	t.Run("a foreground one makes the run's end push done", func(t *testing.T) {
+		s, ls, got, endRun, endTask, returned := scheduledTask(t, false)
+		if _, delivered := ls.agent.DirectSubagent("task-1", "skip the vendored code"); !delivered {
+			t.Fatal("the direction did not reach the task")
+		}
+		endTask()
+		awaitReturned(t, returned)
+		endRun()
+		waitTurnFlagCleared(t, ls)
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want the run you directed done", req)
+		}
+		if ls.agent.scheduledWork.Load() {
+			t.Fatal("work the run starts after your direction to its task counts as the scheduled run's")
+		}
+		noAttention(t, s, got)
+	})
+	for _, c := range []struct {
+		name   string
+		direct func(*testing.T, *liveSession) bool
+		pushes int
+	}{
+		{"yours makes its result push done", func(_ *testing.T, ls *liveSession) bool {
+			_, delivered := ls.agent.DirectSubagent("task-1", "skip the vendored code")
+			return delivered
+		}, 1},
+		{"the main session's leaves it quiet", func(t *testing.T, ls *liveSession) bool {
+			out, _, err := ls.agent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Prompt: "skip the vendored code", Resume: true})
+			return err == nil && strings.Contains(out, "mid-task")
+		}, 0},
+	} {
+		t.Run("direction to a background one: "+c.name, func(t *testing.T) {
+			s, ls, got, endRun, endTask, returned := scheduledTask(t, true)
+			awaitReturned(t, returned)
+			endRun()
+			testwait.Within(t, 10*time.Second, "the scheduled run to end with its task still running", func() bool {
+				ls.mu.Lock()
+				defer ls.mu.Unlock()
+				return !ls.turnActive
+			})
+			noAttention(t, s, got)
+			if !c.direct(t, ls) {
+				t.Fatal("the direction did not reach the task")
+			}
+			endTask()
+			testwait.Within(t, 10*time.Second, "the task's result to be read", func() bool { return ls.agent.pendingBackgroundAgents() == 0 })
+			waitTurnFlagCleared(t, ls)
+			attentionSettled(t, s)
+			if len(got) != c.pushes {
+				t.Fatalf("pushed %d times, want %d", len(got), c.pushes)
+			}
+			for range c.pushes {
+				if req := <-got; req.Kind != attentionDone {
+					t.Fatalf("push = %+v, want the task's wake done", req)
+				}
+			}
+		})
+	}
+}
+
 func TestAttentionWaitEndsWithTheSession(t *testing.T) {
 	s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
 	got := recordAttention(s, 0)
@@ -1314,32 +1420,35 @@ func TestAttentionWhenTheMainTurnEnds(t *testing.T) {
 		}
 		noAttention(t, s, got)
 	})
-	t.Run("your message queued behind a scheduled run pushes once, at its own end", func(t *testing.T) {
-		url, release := heldModelFor(t, "check the deploy")
-		s, _ := newTestServerFor(t, url)
-		got := recordAttention(s, 0)
-		ls := attentionSession(t, s, true)
-		leave := watchAttention(t, ls)
-		runTurn(t, ls)
-		awaitWaitingForWatchers(t, ls)
-		if _, err := ls.submit(turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()}); err != nil {
-			t.Fatal(err)
-		}
-		if queued, err := ls.submit(turnPrompt{text: "and update the docs", turnId: newTurnId()}); err != nil || !queued {
-			t.Fatalf("submit = %v, %v; want your message queued behind the scheduled run", queued, err)
-		}
-		leave()
-		attentionSettled(t, s)
-		if len(got) > 0 {
-			t.Fatalf("pushed %+v while your message still waited", <-got)
-		}
-		release()
-		waitTurnFlagCleared(t, ls)
-		if req := awaitAttention(t, got); req.Kind != attentionDone {
-			t.Fatalf("push = %+v, want your message's turn done", req)
-		}
-		noAttention(t, s, got)
-	})
+	// A promptless message, as after a `!` command, starts a turn of yours too.
+	for name, text := range map[string]string{"message": "and update the docs", "promptless message": ""} {
+		t.Run("your "+name+" queued behind a scheduled run pushes once, at its own end", func(t *testing.T) {
+			url, release := heldModelFor(t, "check the deploy")
+			s, _ := newTestServerFor(t, url)
+			got := recordAttention(s, 0)
+			ls := attentionSession(t, s, true)
+			leave := watchAttention(t, ls)
+			runTurn(t, ls)
+			awaitWaitingForWatchers(t, ls)
+			if _, err := ls.submit(turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()}); err != nil {
+				t.Fatal(err)
+			}
+			if queued, err := ls.submit(turnPrompt{text: text, turnId: newTurnId()}); err != nil || !queued {
+				t.Fatalf("submit = %v, %v; want your message queued behind the scheduled run", queued, err)
+			}
+			leave()
+			attentionSettled(t, s)
+			if len(got) > 0 {
+				t.Fatalf("pushed %+v while your message still waited", <-got)
+			}
+			release()
+			waitTurnFlagCleared(t, ls)
+			if req := awaitAttention(t, got); req.Kind != attentionDone {
+				t.Fatalf("push = %+v, want your message's turn done", req)
+			}
+			noAttention(t, s, got)
+		})
+	}
 	t.Run("a reply with a scheduled run queued behind it", func(t *testing.T) {
 		url, release := heldModel(t)
 		s, _ := newTestServerFor(t, url)
