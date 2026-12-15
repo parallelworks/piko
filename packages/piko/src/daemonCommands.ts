@@ -9,6 +9,7 @@ export const DAEMON_COMMANDS: readonly string[] = [
   'archive',
   'auth',
   'autocompact',
+  'branch',
   'claude-code',
   'clear',
   'compact',

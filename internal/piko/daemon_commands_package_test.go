@@ -15,7 +15,7 @@ import (
 
 // The npm package checks a new sandbox's first prompt against this table, since its session refuses one only once
 // the sandbox runs.
-var packageDaemonCommands = filepath.Join("packages", "piko", "src", "daemonCommands.ts")
+var packageDaemonCommands = filepath.Join("..", "..", "packages", "piko", "src", "daemonCommands.ts")
 
 func TestPackageDaemonCommandsAreCurrent(t *testing.T) {
 	want := daemonCommandsTS()
@@ -26,7 +26,7 @@ func TestPackageDaemonCommandsAreCurrent(t *testing.T) {
 	got, err := os.ReadFile(packageDaemonCommands)
 	require.NoError(t, err)
 	// A Windows checkout can turn its line endings into CRLF.
-	require.Equal(t, want, strings.ReplaceAll(string(got), "\r\n", "\n"), "%s is out of date: run go test -run %s -update .", packageDaemonCommands, t.Name())
+	require.Equal(t, want, strings.ReplaceAll(string(got), "\r\n", "\n"), "%s is out of date: run go test -run %s ./internal/piko -args -update", packageDaemonCommands, t.Name())
 }
 
 func daemonCommandsTS() string {
