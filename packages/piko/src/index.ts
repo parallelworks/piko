@@ -170,18 +170,25 @@ export {
   usePermissionsPanel,
 } from './permissions'
 export {
+  createPwCodePermissionsApi,
+  type PwCodePermissionsApi,
+} from './permissionsApi'
+export {
   type PwCodeSkillGroup,
   type PwCodeSkillProblem,
   type PwCodeSkillRow,
   useSkillsPanel,
 } from './skills'
+export { createPwCodeSkillsApi, type PwCodeSkillsApi } from './skillsApi'
 export {
   type PwCodeHookEventGroup,
   type PwCodeHookEventRow,
   type PwCodeHookItem,
   useHooksPanel,
 } from './hooks'
+export { createPwCodeHooksApi, type PwCodeHooksApi } from './hooksApi'
 export { type PwCodeMcpRow, useMcpPanel } from './mcp'
+export { createPwCodeMcpApi, type PwCodeMcpApi } from './mcpApi'
 export { useRewind, useRewindKey } from './rewind'
 export {
   type PwCodeStatusBlock,

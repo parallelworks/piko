@@ -7,7 +7,7 @@ import {
 } from '@parallelworks/ui/ai/headless'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Schemas } from './apiClient'
-import type { PwCodeApi } from './createPwCodeApi'
+import type { PwCodePermissionsApi } from './permissionsApi'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import { useRefreshOn } from './sessionEvents'
 
@@ -206,12 +206,7 @@ function deniedSection(
 
 /** The session's permission rules and the reviewer's denials, as /permissions shows them, each denial approvable for one retry. */
 export function usePermissionsPanel(
-  api: Pick<
-    PwCodeApi,
-    | 'useSessionPermissionRules'
-    | 'useSessionReviewDenials'
-    | 'approveReviewDenial'
-  >,
+  api: PwCodePermissionsApi,
   {
     machine,
     sessionId,

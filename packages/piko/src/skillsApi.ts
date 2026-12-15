@@ -1,8 +1,12 @@
 // biome-ignore-all lint/correctness/noComponentHookFactories: a host builds these hooks once per API client, at module level
-import type { PwCodeClient } from './apiClient'
+import type { PwCodeApi } from './createPwCodeApi'
 import { createQuery } from './query'
 
-export function skillsApi(client: PwCodeClient) {
+/** The skills panel's calls, built apart from `createPwCodeApi` so a host loads them with the panel. */
+export function createPwCodeSkillsApi({
+  client,
+  runSlashAction,
+}: Pick<PwCodeApi, 'client' | 'runSlashAction'>) {
   const useQuery = createQuery(client)
 
   /** What /skills shows in the session, read when `enabled`. */
@@ -14,5 +18,7 @@ export function skillsApi(client: PwCodeClient) {
     )
   }
 
-  return { useSessionSkills }
+  return { useSessionSkills, runSlashAction }
 }
+
+export type PwCodeSkillsApi = ReturnType<typeof createPwCodeSkillsApi>
