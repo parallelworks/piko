@@ -21,10 +21,13 @@ import {
   approvalToPart,
   historyToMessages,
   initialTranscript,
+  joinHistoryPages,
   liveSessionStatus,
   markQueued,
   noteOnLastTurnEnd,
   pendingApprovals,
+  prependHistory,
+  reduceHistoryPage,
   resolveApprovalEverywhere,
   resumeCursor,
   reviewingCount,
@@ -912,6 +915,1142 @@ describe('the names a transcript gives its history', () => {
     const tail = read({ history: history.slice(at), historyStart: at })
     expect(tail.messages).toEqual(whole.messages.slice(-tail.messages.length))
     expect(tail.streaming?.id).toBe(whole.streaming?.id)
+  })
+})
+
+describe('the names of the messages the daemon names', () => {
+  const ids = (state: TranscriptState) =>
+    [...state.messages, ...(state.streaming ? [state.streaming] : [])].map(
+      m => m.id
+    )
+  const apply = (
+    state: TranscriptState,
+    events: PwCodeStreamEvent[],
+    options: Parameters<typeof applyStreamEvent>[2] = {}
+  ) => events.reduce((s, e) => applyStreamEvent(s, e, options).state, state)
+  const read = (
+    history: PwCodeHistoryItem[] = [],
+    rest: Partial<PwCodeSessionDetail> = {}
+  ) => initialTranscript({ status: 'idle', history, lastSeq: 0, ...rest })
+  const ended = { durationMs: 900, endedAt: '2026-12-02T10:00:00Z' }
+  const ranLs = '<shell-input>ls</shell-input><shell-stdout>a</shell-stdout>'
+  const kinds = (state: TranscriptState) =>
+    [...state.messages, ...(state.streaming ? [state.streaming] : [])].map(
+      m => m.parts?.map(p => p.kind) ?? 'user'
+    )
+  const approval = {
+    id: 'ap1',
+    kind: 'confirm' as const,
+    createdAt: '2026-12-02T10:00:00Z',
+    tool: 'Bash',
+    command: 'ls',
+    agent: 'Map the routes',
+    subagentId: 'task-1',
+  }
+
+  // A turn as the feed streams it, steered once, and as the history records it.
+  const prompt = ev(1, 'user_message', {
+    content: 'map the routes',
+    turnId: 't1',
+    messageId: 'msg_p',
+  })
+  const reply = [
+    ev(2, 'reasoning', { content: 'plan', turnId: 't1', replyId: 'msg_p' }),
+    ev(3, 'tool_start', {
+      name: 'Bash',
+      args: '{}',
+      callId: 'c1',
+      turnId: 't1',
+      replyId: 'msg_p',
+    }),
+    ev(4, 'tool_end', {
+      name: 'Bash',
+      callId: 'c1',
+      result: 'routes.go',
+      turnId: 't1',
+      replyId: 'msg_p',
+    }),
+  ]
+  const note = ev(5, 'user_note', {
+    content: 'and the tests',
+    turnId: 't1',
+    messageId: 'msg_n',
+  })
+  const answer = [
+    ev(6, 'chunk', {
+      content: 'There are 21.',
+      turnId: 't1',
+      replyId: 'msg_n',
+    }),
+    ev(7, 'done', { turnId: 't1', turnEnd: ended, replyId: 'msg_n' }),
+  ]
+  const streamed = [prompt, ...reply, note, ...answer]
+  const recorded: PwCodeHistoryItem[] = [
+    item('user', {
+      text: 'map the routes',
+      messageId: 'msg_p',
+      replyId: 'msg_p',
+    }),
+    item('thinking', { text: 'plan', replyId: 'msg_p' }),
+    item('tool_call', {
+      toolName: 'Bash',
+      toolArgs: '{}',
+      callId: 'c1',
+      replyId: 'msg_p',
+    }),
+    item('tool_result', { text: 'routes.go', replyId: 'msg_p' }),
+    item('user', {
+      text: 'and the tests',
+      messageId: 'msg_n',
+      replyId: 'msg_n',
+    }),
+    item('assistant', { text: 'There are 21.', replyId: 'msg_n' }),
+    item('turn_end', { turnEnd: ended, replyId: 'msg_n' }),
+  ]
+  const named = ['u:msg_p', 'a:msg_p', 'u:msg_n', 'a:msg_n']
+
+  // A finished turn, the reply a turn no message started goes on with.
+  const shipped = [
+    ev(1, 'user_message', {
+      content: 'ship it',
+      turnId: 't1',
+      messageId: 'msg_p',
+    }),
+    ev(2, 'chunk', { content: 'step one', turnId: 't1', replyId: 'msg_p' }),
+    ev(3, 'done', { turnId: 't1', replyId: 'msg_p' }),
+  ]
+  const shippedRecord: PwCodeHistoryItem[] = [
+    item('user', { text: 'ship it', messageId: 'msg_p', replyId: 'msg_p' }),
+    item('assistant', { text: 'step one', replyId: 'msg_p' }),
+    item('turn_end', { turnEnd: ended, replyId: 'msg_p' }),
+  ]
+
+  it('keeps the names a turn streamed with when the session is read again', () => {
+    const live = apply(read(), streamed)
+    expect(ids(live)).toEqual(named)
+    expect(ids(read(recorded, { lastSeq: 7 }))).toEqual(named)
+  })
+
+  it('names an own message as its echo does, and takes it back by the id it was sent under', () => {
+    let state = appendOwnMessage(read(), 'map the routes', 'own-1')
+    state = applyStreamEvent(state, prompt, { echoOf: 'own-1' }).state
+    state = apply(state, reply)
+    state = appendSteeredMessage(state, 'and the tests', 'own-2')
+    state = applyStreamEvent(state, note, { echoOf: 'own-2' }).state
+    state = apply(state, answer)
+    expect(ids(state)).toEqual(named)
+    expect(ids(dropMessage(state, 'own-1'))).toEqual(named.slice(1))
+  })
+
+  it('keeps the names of what a rewritten history kept, wherever it now sits', () => {
+    const first = [
+      item('user', { text: 'first', messageId: 'msg_0', replyId: 'msg_0' }),
+      item('assistant', { text: 'One.', replyId: 'msg_0' }),
+    ]
+    const before = read([...first, ...recorded], { lastSeq: 7 })
+    const compacted = read(
+      [item('compaction', { text: '# Summary' }), ...recorded],
+      { lastSeq: 8 }
+    )
+    expect(ids(before)).toEqual(['u:msg_0', 'a:msg_0', ...named])
+    expect(ids(compacted)).toEqual(named)
+  })
+
+  it('names messages by where they sit when the daemon names none', () => {
+    const unnamed = <T extends { messageId?: string; replyId?: string }>({
+      messageId: _m,
+      replyId: _r,
+      ...rest
+    }: T) => rest
+    const live = apply(read(), streamed.map(unnamed))
+    expect(ids(live)).toEqual([
+      expect.stringMatching(/^u-\d+$/),
+      expect.stringMatching(/^a-\d+$/),
+      expect.stringMatching(/^u-\d+$/),
+      expect.stringMatching(/^a-\d+$/),
+    ])
+    expect(ids(read(recorded.map(unnamed), { lastSeq: 7 }))).toEqual([
+      'h-u-0',
+      'h-a-1',
+      'h-u-4',
+      'h-a-5',
+    ])
+    const tail = read(recorded.slice(2).map(unnamed), { historyStart: 2 })
+    expect(ids(tail)).toEqual(['h-a-2', 'h-u-4', 'h-a-5'])
+  })
+
+  it('names a reply the end of a history begins partway through by its items, and the start of it above apart', () => {
+    const end: PwCodeSessionDetail = {
+      status: 'idle',
+      history: recorded.slice(2),
+      historyStart: 2,
+      lastSeq: 7,
+    }
+    const tail = initialTranscript(end)
+    expect(ids(tail)).toEqual(named.slice(1))
+    expect(tail.messages[0]).toMatchObject({ continues: true })
+    const page = {
+      start: 0,
+      ...reduceHistoryPage(recorded.slice(0, 2), { historyStart: 0 }),
+    }
+    const scrolled = prependHistory(tail, page)
+    expect(ids(scrolled)).toEqual(['u:msg_p', 'a:msg_p~', ...named.slice(1)])
+    expect(scrolled.messages[2]).toBe(tail.messages[0])
+    expect(
+      ids(initialTranscript(end, { above: joinHistoryPages([page]) }))
+    ).toEqual(ids(scrolled))
+  })
+
+  it('names the halves of a reply three pages split alike, whichever order the pages are joined in', () => {
+    const long: PwCodeHistoryItem[] = [
+      item('user', { text: 'go', messageId: 'msg_p', replyId: 'msg_p' }),
+      item('assistant', { text: 'one', replyId: 'msg_p' }),
+      item('assistant', { text: 'two', replyId: 'msg_p' }),
+      item('assistant', { text: 'three', replyId: 'msg_p' }),
+    ]
+    const page = (start: number, end: number) => ({
+      start,
+      ...reduceHistoryPage(long.slice(start, end), { historyStart: start }),
+    })
+    const end: PwCodeSessionDetail = {
+      status: 'idle',
+      history: long.slice(3),
+      historyStart: 3,
+      lastSeq: 4,
+    }
+    const scrolled = prependHistory(
+      prependHistory(initialTranscript(end), page(2, 3)),
+      page(0, 2)
+    )
+    const halves = ['u:msg_p', 'a:msg_p~~', 'a:msg_p~', 'a:msg_p']
+    expect(ids(scrolled)).toEqual(halves)
+    expect(
+      ids(
+        initialTranscript(end, {
+          above: joinHistoryPages([page(0, 2), page(2, 3)]),
+        })
+      )
+    ).toEqual(halves)
+    expect(
+      historyToMessages(long, { boundaries: [2, 3] }).map(m => m.id)
+    ).toEqual(halves)
+  })
+
+  it('names a reply the history has yet to begin for the prompt it ends on', () => {
+    const asked = read(recorded.slice(0, 1), {
+      status: 'running',
+      turnId: 't1',
+    })
+    expect(ids(apply(asked, reply))).toEqual(named.slice(0, 2))
+  })
+
+  it('draws a note leading off a turn ahead of the prompt it is recorded ahead of, and the reply after the prompt', () => {
+    const asked = ev(1, 'user_message', {
+      content: 'now the docs',
+      turnId: 't2',
+      messageId: 'msg_p2',
+    })
+    const leading = ev(2, 'user_note', {
+      content: 'and the tests',
+      turnId: 't2',
+      messageId: 'msg_n',
+      before: 'msg_p2',
+    })
+    const answered = [
+      ev(3, 'chunk', { content: 'Done.', turnId: 't2', replyId: 'msg_p2' }),
+      ev(4, 'done', { turnId: 't2', turnEnd: ended, replyId: 'msg_p2' }),
+    ]
+    const live = apply(read(), [asked, leading, ...answered])
+    const reread = read(
+      [
+        item('user', {
+          text: 'and the tests',
+          messageId: 'msg_n',
+          replyId: 'msg_n',
+        }),
+        item('user', {
+          text: 'now the docs',
+          messageId: 'msg_p2',
+          replyId: 'msg_p2',
+        }),
+        item('assistant', { text: 'Done.', replyId: 'msg_p2' }),
+        item('turn_end', { turnEnd: ended, replyId: 'msg_p2' }),
+      ],
+      { lastSeq: 4 }
+    )
+    expect(ids(reread)).toEqual(['u:msg_n', 'u:msg_p2', 'a:msg_p2'])
+    expect(ids(live)).toEqual(ids(reread))
+  })
+
+  it('draws its own leftover note ahead of the prompt it leads off, under the name its echo gave it', () => {
+    const steered = appendSteeredMessage(read(), 'and the tests', 'note-1')
+    let live = apply(steered, [
+      ev(1, 'user_message', {
+        content: 'now the docs',
+        turnId: 't2',
+        messageId: 'msg_p2',
+      }),
+    ])
+    live = applyStreamEvent(
+      live,
+      ev(2, 'user_note', {
+        content: 'and the tests',
+        turnId: 't2',
+        messageId: 'msg_n',
+        before: 'msg_p2',
+      }),
+      { echoOf: 'note-1' }
+    ).state
+    expect(ids(live)).toEqual(['u:msg_n', 'u:msg_p2'])
+    expect(live.steered).toEqual([])
+    expect(live.notes).toEqual([])
+  })
+
+  it.each([
+    [
+      'a turn no message started',
+      [ev(4, 'turn_start', { turnId: 't2' })],
+      'msg_p',
+      ['u:msg_p'],
+    ],
+    [
+      'a prompted turn',
+      [
+        ev(4, 'user_message', {
+          content: 'now the docs',
+          turnId: 't2',
+          messageId: 'msg_p2',
+        }),
+      ],
+      'msg_p2',
+      ['u:msg_p', 'a:msg_p', 'u:msg_p2'],
+    ],
+  ])(
+    'draws a subagent’s card that opens %s in the reply it names, streaming',
+    (_, opening, replyId, above) => {
+      const live = apply(read(), [
+        ...shipped,
+        ...opening,
+        ev(5, 'subagent_start', {
+          id: 'task-1',
+          name: 'Map',
+          turnId: 't2',
+          replyId,
+        }),
+      ])
+      expect(live.messages.map(m => m.id)).toEqual(above)
+      expect(live.streaming?.id).toBe(`a:${replyId}`)
+      expect(live.streaming?.parts?.at(-1)?.kind).toBe('subagent')
+    }
+  )
+
+  it('fills in a reply the feed left out only on the turn’s own frames, leaving a frame never named out of the reply before', () => {
+    const live = apply(read(), [
+      ...shipped,
+      ev(4, 'error', { content: 'The pasted text is gone' }),
+    ])
+    const kinds = (id: string) =>
+      [...live.messages, ...(live.streaming ? [live.streaming] : [])]
+        .find(m => m.id === id)
+        ?.parts?.map(p => p.kind)
+    expect(kinds('a:msg_p')).toEqual(['text'])
+    expect(ids(live).at(-1)).not.toBe('a:msg_p')
+  })
+
+  it('draws a result delivered as a turn begins in the reply it names, above the prompt, as the history records it', () => {
+    const delivered =
+      '[Background subagent task-1 (Map routes) completed]\nThere are 21.\n(pass task-1 as task_id for follow-up work in the same context)'
+    const live = apply(read(), [
+      ...shipped,
+      ev(4, 'user_message', {
+        content: 'now the docs',
+        turnId: 't2',
+        messageId: 'msg_p2',
+      }),
+      ev(5, 'subagent_delivered', {
+        id: 'task-1',
+        notice: delivered,
+        turnId: 't2',
+        replyId: 'msg_p',
+        before: 'msg_p2',
+      }),
+      ev(6, 'chunk', {
+        content: 'Writing the docs.',
+        turnId: 't2',
+        replyId: 'msg_p2',
+      }),
+      ev(7, 'done', { turnId: 't2', turnEnd: ended, replyId: 'msg_p2' }),
+    ])
+    const reread = read(
+      [
+        ...shippedRecord,
+        item('notice', { text: delivered, replyId: 'msg_p' }),
+        item('user', {
+          text: 'now the docs',
+          messageId: 'msg_p2',
+          replyId: 'msg_p2',
+        }),
+        item('assistant', { text: 'Writing the docs.', replyId: 'msg_p2' }),
+        item('turn_end', { turnEnd: ended, replyId: 'msg_p2' }),
+      ],
+      { lastSeq: 7 }
+    )
+    expect(ids(reread)).toEqual(['u:msg_p', 'a:msg_p', 'u:msg_p2', 'a:msg_p2'])
+    expect(ids(live)).toEqual(ids(reread))
+    expect(kinds(live)).toEqual(kinds(reread))
+    expect(live.streaming).toBeNull()
+  })
+
+  it.each([
+    [
+      'a typed command',
+      [
+        ...shippedRecord,
+        item('user', {
+          text: '<command-input>/status</command-input>\n<command-stdout>Model: test</command-stdout>',
+        }),
+      ],
+      'r_new',
+    ],
+    [
+      'a prompt that drew nothing',
+      [item('user', { text: 'ship it', messageId: 'msg_p', replyId: 'msg_p' })],
+      'msg_p',
+    ],
+  ])(
+    'draws a result delivered as a turn begins after %s above the prompt, as the history records it',
+    (_, before, replyId) => {
+      const delivered =
+        '[Background subagent task-1 (Map routes) completed]\nThere are 21.\n(pass task-1 as task_id for follow-up work in the same context)'
+      const live = apply(read(before, { lastSeq: 3 }), [
+        ev(4, 'user_message', {
+          content: 'now the docs',
+          turnId: 't2',
+          messageId: 'msg_p2',
+        }),
+        ev(5, 'subagent_delivered', {
+          id: 'task-1',
+          notice: delivered,
+          turnId: 't2',
+          replyId,
+          before: 'msg_p2',
+        }),
+        ev(6, 'chunk', {
+          content: 'Writing the docs.',
+          turnId: 't2',
+          replyId: 'msg_p2',
+        }),
+        ev(7, 'done', { turnId: 't2', turnEnd: ended, replyId: 'msg_p2' }),
+      ])
+      const reread = read(
+        [
+          ...before,
+          item('notice', { text: delivered, replyId }),
+          item('user', {
+            text: 'now the docs',
+            messageId: 'msg_p2',
+            replyId: 'msg_p2',
+          }),
+          item('assistant', { text: 'Writing the docs.', replyId: 'msg_p2' }),
+          item('turn_end', { turnEnd: ended, replyId: 'msg_p2' }),
+        ],
+        { lastSeq: 7 }
+      )
+      expect(ids(reread).slice(-3)).toEqual([
+        `a:${replyId}`,
+        'u:msg_p2',
+        'a:msg_p2',
+      ])
+      expect(ids(live)).toEqual(ids(reread))
+      expect(kinds(live)).toEqual(kinds(reread))
+    }
+  )
+
+  it('draws a note leading off a scheduled run ahead of the run, as the history records it', () => {
+    const scheduled = { taskId: 'nightly' }
+    const live = apply(read(), [
+      ev(1, 'user_message', {
+        content: 'check the build',
+        turnId: 't3',
+        messageId: 'msg_s',
+        scheduled,
+      }),
+      ev(2, 'user_note', {
+        content: 'and the tests',
+        turnId: 't3',
+        messageId: 'msg_n',
+        before: 'msg_s',
+      }),
+      ev(3, 'chunk', { content: 'All green.', turnId: 't3', replyId: 'msg_s' }),
+      ev(4, 'done', { turnId: 't3', turnEnd: ended, replyId: 'msg_s' }),
+    ])
+    const reread = read(
+      [
+        item('user', {
+          text: 'and the tests',
+          messageId: 'msg_n',
+          replyId: 'msg_n',
+        }),
+        item('user', {
+          text: 'check the build',
+          messageId: 'msg_s',
+          replyId: 'msg_s',
+          scheduled,
+        }),
+        item('assistant', { text: 'All green.', replyId: 'msg_s' }),
+        item('turn_end', { turnEnd: ended, replyId: 'msg_s' }),
+      ],
+      { lastSeq: 4 }
+    )
+    expect(ids(reread)).toEqual(['u:msg_n', 'a:msg_s'])
+    expect(ids(live)).toEqual(ids(reread))
+    expect(kinds(live)).toEqual(kinds(reread))
+  })
+
+  it('goes on with the reply a turn no message started names, as a read of the history draws it', () => {
+    const live = apply(read(), [
+      ...shipped,
+      ev(4, 'turn_start', { turnId: 't2' }),
+      ev(5, 'chunk', { content: 'step two', turnId: 't2', replyId: 'msg_p' }),
+      ev(6, 'done', { turnId: 't2', replyId: 'msg_p' }),
+    ])
+    const reread = read(
+      [
+        ...shippedRecord,
+        item('assistant', { text: 'step two', replyId: 'msg_p' }),
+        item('turn_end', { turnEnd: ended, replyId: 'msg_p' }),
+      ],
+      { lastSeq: 6 }
+    )
+    expect(ids(live)).toEqual(['u:msg_p', 'a:msg_p'])
+    expect(ids(reread)).toEqual(ids(live))
+    expect(
+      live.messages[1]?.parts?.filter(p => p.kind === 'text').map(p => p.text)
+    ).toEqual(['step one', 'step two'])
+  })
+
+  describe('a turn that goes on with the reply before it', () => {
+    const opened = apply(read(), [
+      ...shipped,
+      ev(4, 'turn_start', { turnId: 't2' }),
+    ])
+    const shown = (state: TranscriptState) =>
+      (state.streaming ?? state.messages.at(-1))?.parts?.map(p =>
+        'text' in p ? `${p.kind}:${p.text}` : p.kind
+      )
+
+    it("takes back only its own words, leaving the reply before's answer", () => {
+      const retried = (first: PwCodeStreamEvent) =>
+        apply(opened, [
+          first,
+          ev(6, 'retract', { turnId: 't2', replyId: 'msg_p' }),
+          ev(7, 'chunk', {
+            content: 'step two',
+            turnId: 't2',
+            replyId: 'msg_p',
+          }),
+        ])
+      expect(
+        shown(
+          retried(
+            ev(5, 'reasoning', {
+              content: 'hmm',
+              turnId: 't2',
+              replyId: 'msg_p',
+            })
+          )
+        )
+      ).toEqual(['text:step one', 'text:step two'])
+      expect(
+        shown(
+          retried(
+            ev(5, 'chunk', {
+              content: 'step tw',
+              turnId: 't2',
+              replyId: 'msg_p',
+            })
+          )
+        )
+      ).toEqual(['text:step one', 'text:step two'])
+    })
+
+    it("files the session's notice under the reply before's answer, as the history records it", () => {
+      const live = apply(opened, [
+        ev(5, 'chunk', { content: 'step two', turnId: 't2', replyId: 'msg_p' }),
+        ev(6, 'notice', {
+          content: 'Goal: not yet',
+          recorded: true,
+          replyId: 'msg_p',
+        }),
+        ev(7, 'done', { turnId: 't2', replyId: 'msg_p' }),
+      ])
+      const reread = read(
+        [
+          ...shippedRecord.slice(0, 2),
+          item('notice', { text: 'Goal: not yet', replyId: 'msg_p' }),
+          item('assistant', { text: 'step two', replyId: 'msg_p' }),
+        ],
+        { lastSeq: 7 }
+      )
+      expect(shown(live)).toEqual([
+        'text:step one',
+        'notice:Goal: not yet',
+        'text:step two',
+      ])
+      expect(shown(live)).toEqual(shown(reread))
+    })
+  })
+
+  it("goes on with the reply before it though a line came between the turns, as a goal step's does", () => {
+    const live = apply(read(), [
+      ...shipped,
+      ev(4, 'notice', {
+        content: 'Goal: not yet',
+        recorded: true,
+        replyId: 'msg_p',
+      }),
+      ev(5, 'turn_start', { turnId: 't2' }),
+      ev(6, 'chunk', { content: 'step two', turnId: 't2', replyId: 'msg_p' }),
+      ev(7, 'done', { turnId: 't2', replyId: 'msg_p' }),
+    ])
+    const reread = read(
+      [
+        ...shippedRecord,
+        item('notice', { text: 'Goal: not yet', replyId: 'msg_p' }),
+        item('assistant', { text: 'step two', replyId: 'msg_p' }),
+        item('turn_end', { turnEnd: ended, replyId: 'msg_p' }),
+      ],
+      { lastSeq: 7 }
+    )
+    expect(ids(live)).toEqual(['u:msg_p', 'a:msg_p'])
+    expect(ids(reread)).toEqual(ids(live))
+    expect(kinds(live)).toEqual(kinds(reread))
+  })
+
+  it("holds a subagent's request between turns in the reply it names, streaming nothing, and goes on with that reply when a turn wakes", () => {
+    const asked = apply(read(), [
+      ...shipped,
+      ev(4, 'approval_request', { approval, replyId: 'msg_p' }),
+    ])
+    expect(asked.streaming).toBeNull()
+    expect(asked.messages.at(-1)?.parts?.at(-1)).toMatchObject({
+      kind: 'approval',
+      id: 'ap1',
+    })
+    expect(pendingApprovals(asked).map(p => p.id)).toEqual(['ap1'])
+    expect(liveSessionStatus('idle', asked)).toBe('awaiting_approval')
+    expect(turnRunning(asked)).toBe(false)
+
+    const answered = apply(asked, [
+      ev(5, 'approval_resolved', { approvalId: 'ap1' }),
+    ])
+    // Answered, nothing here runs.
+    expect(answered.streaming).toBeNull()
+    expect(pendingApprovals(answered)).toEqual([])
+    expect(liveSessionStatus('idle', answered)).toBe('idle')
+    const live = apply(answered, [
+      ev(6, 'turn_start', { turnId: 't2' }),
+      ev(7, 'chunk', {
+        content: 'the review is in',
+        turnId: 't2',
+        replyId: 'msg_p',
+      }),
+      ev(8, 'done', { turnId: 't2', replyId: 'msg_p' }),
+    ])
+    const reread = read(
+      [
+        ...shippedRecord,
+        item('assistant', { text: 'the review is in', replyId: 'msg_p' }),
+        item('turn_end', { turnEnd: ended, replyId: 'msg_p' }),
+      ],
+      { lastSeq: 8 }
+    )
+    expect(ids(live)).toEqual(['u:msg_p', 'a:msg_p'])
+    expect(ids(reread)).toEqual(ids(live))
+  })
+
+  it("opens the reply a subagent's request names after a typed command, and goes on with it when a turn wakes", () => {
+    const goal = item('goal_view', { toolName: '/goal', text: 'Goal: ship' })
+    const before = [...shippedRecord, goal]
+    const live = apply(read(before, { lastSeq: 4 }), [
+      ev(5, 'approval_request', { approval, replyId: 'r2' }),
+      ev(6, 'approval_resolved', { approvalId: 'ap1' }),
+      ev(7, 'turn_start', { turnId: 't2' }),
+      ev(8, 'chunk', { content: 'step one', turnId: 't2', replyId: 'r2' }),
+      ev(9, 'done', { turnId: 't2', replyId: 'r2' }),
+    ])
+    const reread = read(
+      [
+        ...before,
+        item('assistant', { text: 'step one', replyId: 'r2' }),
+        item('turn_end', { turnEnd: ended, replyId: 'r2' }),
+      ],
+      { lastSeq: 9 }
+    )
+    expect(ids(live)).toEqual(['u:msg_p', 'a:msg_p', 'h-u-3', 'a:r2'])
+    expect(ids(reread)).toEqual(ids(live))
+  })
+
+  it('names a line drawn after a typed command by the reply it opens, as a read of the history does', () => {
+    const goal = item('goal_view', { toolName: '/goal', text: 'Goal: ship' })
+    const live = apply(read([goal], { lastSeq: 0 }), [
+      ev(1, 'notice', {
+        content: 'Goal: started',
+        recorded: true,
+        replyId: 'r1',
+      }),
+      ev(2, 'turn_start', { turnId: 't1' }),
+      ev(3, 'chunk', { content: 'step one', turnId: 't1', replyId: 'r1' }),
+      ev(4, 'done', { turnId: 't1', replyId: 'r1' }),
+    ])
+    const reread = read(
+      [
+        goal,
+        item('notice', { text: 'Goal: started', replyId: 'r1' }),
+        item('assistant', { text: 'step one', replyId: 'r1' }),
+        item('turn_end', { turnEnd: ended, replyId: 'r1' }),
+      ],
+      { lastSeq: 4 }
+    )
+    expect(ids(live)).toEqual(['h-u-0', 'a:r1'])
+    expect(ids(reread)).toEqual(ids(live))
+    expect(kinds(live)).toEqual(kinds(reread))
+  })
+
+  it.each([
+    ['a ! run', { text: ranLs, replyId: 'r_run' }],
+    [
+      'a recorded command',
+      {
+        text: '<command-input>/status</command-input>\n<command-stdout>Model: test</command-stdout>',
+      },
+    ],
+  ])(
+    'names the reply after %s another window ran, read before the reply starts, as a read after it does',
+    (_, ran) => {
+      const before: PwCodeHistoryItem[] = [...shippedRecord, item('user', ran)]
+      const live = apply(read(before, { lastSeq: 4 }), [
+        ev(5, 'turn_start', { turnId: 't2' }),
+        ev(6, 'chunk', { content: 'one file', turnId: 't2', replyId: 'r_run' }),
+        ev(7, 'done', { turnId: 't2', replyId: 'r_run' }),
+      ])
+      const reread = read(
+        [
+          ...before,
+          item('assistant', { text: 'one file', replyId: 'r_run' }),
+          item('turn_end', { turnEnd: ended, replyId: 'r_run' }),
+        ],
+        { lastSeq: 7 }
+      )
+      expect(ids(live).at(-1)).toBe('a:r_run')
+      expect(ids(reread)).toEqual(ids(live))
+      expect(kinds(live)).toEqual(kinds(reread))
+    }
+  )
+
+  it.each([
+    ['before', false],
+    ['after', true],
+  ])(
+    'draws a ! run this page ran first in the reply the machine names, its answer coming %s the reply starts',
+    (_, late) => {
+      const turn = [
+        ev(1, 'turn_start', { turnId: 't2' }),
+        ev(2, 'chunk', { content: 'one file', turnId: 't2', replyId: 'r_run' }),
+        ev(3, 'done', { turnId: 't2', replyId: 'r_run' }),
+      ]
+      const live = late
+        ? appendShellRun(apply(read(), turn.slice(0, 2)), 'ls', 'a', 'r_run')
+        : apply(appendShellRun(read(), 'ls', 'a', 'r_run'), turn.slice(0, 2))
+      const done = apply(live, turn.slice(2))
+      const reread = read(
+        [
+          item('user', { text: ranLs, replyId: 'r_run' }),
+          item('assistant', { text: 'one file', replyId: 'r_run' }),
+          item('turn_end', { turnEnd: ended, replyId: 'r_run' }),
+        ],
+        { lastSeq: 3 }
+      )
+      expect(ids(live)).toEqual(['a:r_run'])
+      expect(ids(done)).toEqual(ids(reread))
+      expect(kinds(done)).toEqual(kinds(reread))
+      expect(done.messages[0]?.parts?.[0]).toMatchObject({ text: '! ls' })
+    }
+  )
+
+  it('draws a ! run this page ran by its place when the machine names no reply for it', () => {
+    const ran = appendShellRun(read(), 'ls', 'a')
+    expect(ids(ran)).toEqual([expect.stringMatching(/^a-\d+$/)])
+  })
+
+  it('names a ! run by its reply when a newer daemon serves a history an older one wrote', () => {
+    const goal = item('goal_view', { toolName: '/goal', text: 'Goal: ship' })
+    const before: PwCodeHistoryItem[] = [
+      goal,
+      item('assistant', { text: 'step one' }),
+      item('turn_end', { turnEnd: ended }),
+    ]
+    const live = apply(
+      appendShellRun(read(before, { lastSeq: 3 }), 'ls', 'a', 'r_run'),
+      [
+        ev(4, 'turn_start', { turnId: 't2' }),
+        ev(5, 'chunk', { content: 'one file', turnId: 't2', replyId: 'r_run' }),
+        ev(6, 'done', { turnId: 't2', replyId: 'r_run' }),
+      ]
+    )
+    const reread = read(
+      [
+        ...before,
+        item('user', { text: ranLs, replyId: 'r_run' }),
+        item('assistant', { text: 'one file', replyId: 'r_run' }),
+        item('turn_end', { turnEnd: ended, replyId: 'r_run' }),
+      ],
+      { lastSeq: 6 }
+    )
+    expect(ids(live)).toEqual(['h-u-0', 'h-a-1', 'a:r_run'])
+    expect(ids(reread)).toEqual(ids(live))
+  })
+
+  it('names the reply of a turn read while it runs by its place under an older daemon, as a read after it ends does', () => {
+    const history: PwCodeHistoryItem[] = [
+      item('user', { text: 'ship it' }),
+      item('assistant', { text: 'shipped' }),
+      item('turn_end', { turnEnd: ended }),
+      item('goal_view', { toolName: '/goal', text: 'Goal: ship' }),
+      item('assistant', { text: 'step one' }),
+    ]
+    const live = apply(
+      read(history, { status: 'running', turnId: 't2', lastSeq: 5 }),
+      [
+        ev(6, 'chunk', { content: ' and two', turnId: 't2' }),
+        ev(7, 'done', { turnId: 't2', turnEnd: ended }),
+      ]
+    )
+    const reread = read([...history, item('turn_end', { turnEnd: ended })], {
+      lastSeq: 7,
+    })
+    expect(ids(live).at(-1)).toBe('h-a-4')
+    expect(ids(reread)).toEqual(ids(live))
+  })
+
+  it('names the reply of a turn that failed under an older daemon by its place, live, read again and read as a page', () => {
+    const history: PwCodeHistoryItem[] = [
+      item('user', { text: 'ship it' }),
+      item('assistant', { text: 'shipped' }),
+      item('turn_end', { turnEnd: ended }),
+      item('goal_view', { toolName: '/goal', text: 'Goal: ship' }),
+      item('assistant', { text: 'step one' }),
+    ]
+    const failed = item('error', { text: 'model unavailable', turnId: 't2' })
+    const live = apply(
+      read(history, { status: 'running', turnId: 't2', lastSeq: 5 }),
+      [ev(6, 'error', { content: 'model unavailable', turnId: 't2' })]
+    )
+    const reread = read([...history, failed], { lastSeq: 6 })
+    expect(ids(live).at(-1)).toBe('h-a-4')
+    expect(ids(reread)).toEqual(ids(live))
+    expect(
+      reduceHistoryPage([...history, failed], {
+        historyStart: 0,
+      }).messages.map(m => m.id)
+    ).toEqual(ids(reread))
+  })
+
+  it('names the reply a tail begins partway through by its items, as the turn that goes on with it does', () => {
+    const tail = [item('notice', { text: 'Goal: paused', replyId: 'r_run' })]
+    const live = apply(read(tail, { historyStart: 5, lastSeq: 9 }), [
+      ev(10, 'turn_start', { turnId: 't2' }),
+      ev(11, 'chunk', { content: 'one file', turnId: 't2', replyId: 'r_run' }),
+      ev(12, 'done', { turnId: 't2', replyId: 'r_run' }),
+    ])
+    const reread = read(
+      [
+        ...tail,
+        item('assistant', { text: 'one file', replyId: 'r_run' }),
+        item('turn_end', { turnEnd: ended, replyId: 'r_run' }),
+      ],
+      { historyStart: 5, lastSeq: 12 }
+    )
+    expect(ids(live)).toEqual(['a:r_run'])
+    expect(ids(reread)).toEqual(ids(live))
+  })
+
+  it('names the reply a tail goes on with from a ! run in the page above, and the half above apart', () => {
+    const recordedRun: PwCodeHistoryItem[] = [
+      ...shippedRecord,
+      item('user', { text: ranLs, replyId: 'r_run' }),
+      item('notice', { text: 'Goal: paused', replyId: 'r_run' }),
+    ]
+    const page = {
+      start: 0,
+      ...reduceHistoryPage(recordedRun.slice(0, 4), { historyStart: 0 }),
+    }
+    const end = (
+      history: PwCodeHistoryItem[],
+      lastSeq: number
+    ): PwCodeSessionDetail => ({
+      status: 'idle',
+      history,
+      historyStart: 4,
+      lastSeq,
+    })
+    const live = apply(
+      initialTranscript(end(recordedRun.slice(4), 9), {
+        above: joinHistoryPages([page]),
+      }),
+      [
+        ev(10, 'turn_start', { turnId: 't2' }),
+        ev(11, 'chunk', {
+          content: 'one file',
+          turnId: 't2',
+          replyId: 'r_run',
+        }),
+        ev(12, 'done', { turnId: 't2', replyId: 'r_run' }),
+      ]
+    )
+    const reread = initialTranscript(
+      end(
+        [
+          ...recordedRun.slice(4),
+          item('assistant', { text: 'one file', replyId: 'r_run' }),
+          item('turn_end', { turnEnd: ended, replyId: 'r_run' }),
+        ],
+        12
+      ),
+      { above: joinHistoryPages([page]) }
+    )
+    expect(ids(live)).toEqual(['u:msg_p', 'a:msg_p', 'a:r_run~', 'a:r_run'])
+    expect(ids(reread)).toEqual(ids(live))
+  })
+
+  it("goes on with a ! run's reply another window ran when a subagent's request held the read open", () => {
+    const before: PwCodeHistoryItem[] = [
+      ...shippedRecord,
+      item('user', { text: ranLs, replyId: 'r_run' }),
+    ]
+    const held = read(before, {
+      status: 'awaiting_approval',
+      approvals: [approval],
+      lastSeq: 4,
+    })
+    const turn = [
+      ev(6, 'turn_start', { turnId: 't2' }),
+      ev(7, 'chunk', { content: 'one file', turnId: 't2', replyId: 'r_run' }),
+      ev(8, 'done', { turnId: 't2', replyId: 'r_run' }),
+    ]
+    const reread = read(
+      [
+        ...before,
+        item('assistant', { text: 'one file', replyId: 'r_run' }),
+        item('turn_end', { turnEnd: ended, replyId: 'r_run' }),
+      ],
+      { lastSeq: 8 }
+    )
+    for (const live of [
+      apply(held, turn),
+      apply(held, [ev(5, 'approval_resolved', { approvalId: 'ap1' }), ...turn]),
+    ]) {
+      expect(ids(live).at(-1)).toBe('a:r_run')
+      expect(ids(reread)).toEqual(ids(live))
+    }
+  })
+
+  it('names the reply of a turn running after a typed command, read before it wrote anything, by its frames', () => {
+    const goal = item('goal_view', { toolName: '/goal', text: 'Goal: ship' })
+    const live = apply(
+      read([goal], { status: 'running', turnId: 't1', lastSeq: 1 }),
+      [
+        ev(2, 'chunk', { content: 'step one', turnId: 't1', replyId: 'r1' }),
+        ev(3, 'done', { turnId: 't1', replyId: 'r1' }),
+      ]
+    )
+    const reread = read(
+      [
+        goal,
+        item('assistant', { text: 'step one', replyId: 'r1' }),
+        item('turn_end', { turnEnd: ended, replyId: 'r1' }),
+      ],
+      { lastSeq: 3 }
+    )
+    expect(ids(live)).toEqual(['h-u-0', 'a:r1'])
+    expect(ids(reread)).toEqual(ids(live))
+  })
+
+  it('closes the reply before a typed /compact a reader draws no line for, as one that draws it does', () => {
+    const history = [
+      item('user', { text: 'ship it' }),
+      item('assistant', { text: 'shipped' }),
+      item('compaction', { toolName: '/compact', text: '# Summary' }),
+      item('assistant', { text: 'after it' }),
+    ]
+    const replies = (messages: ChatMessage[]) =>
+      messages.filter(m => m.role === 'assistant').map(m => m.id)
+    expect(replies(historyToMessages(history))).toEqual(['h-a-1', 'h-a-3'])
+    expect(
+      replies(
+        historyToMessages(history, {
+          compactionNotice: { command: 'Compacted', automatic: 'Compacted' },
+        })
+      )
+    ).toEqual(['h-a-1', 'h-a-3'])
+  })
+
+  it('names the replies of turns no message started after a typed command by their frames, live, read again and read while running', () => {
+    const goal = item('goal_view', { toolName: '/goal', text: 'Goal: ship' })
+    const live = apply(read([goal], { lastSeq: 0 }), [
+      ev(1, 'turn_start', { turnId: 't1' }),
+      ev(2, 'chunk', { content: 'step one', turnId: 't1', replyId: 'r1' }),
+      ev(3, 'done', { turnId: 't1', replyId: 'r1' }),
+      ev(4, 'turn_start', { turnId: 't2' }),
+      ev(5, 'chunk', { content: 'step two', turnId: 't2', replyId: 'r1' }),
+      ev(6, 'done', { turnId: 't2', replyId: 'r1' }),
+    ])
+    const stepOne = item('assistant', { text: 'step one', replyId: 'r1' })
+    const reread = read(
+      [
+        goal,
+        stepOne,
+        item('turn_end', { turnEnd: ended, replyId: 'r1' }),
+        item('assistant', { text: 'step two', replyId: 'r1' }),
+        item('turn_end', { turnEnd: ended, replyId: 'r1' }),
+      ],
+      { lastSeq: 6 }
+    )
+    expect(ids(live)).toEqual(['h-u-0', 'a:r1'])
+    expect(ids(reread)).toEqual(ids(live))
+    const running = read([goal, stepOne], {
+      status: 'running',
+      turnId: 't1',
+      lastSeq: 2,
+    })
+    expect(ids(running)).toEqual(['h-u-0', 'a:r1'])
+    const end = read([stepOne], {
+      status: 'running',
+      turnId: 't1',
+      historyStart: 1,
+      lastSeq: 2,
+    })
+    expect(ids(end)).toEqual(['a:r1'])
+  })
+
+  it('moves the reply streaming above the reply a steered note opens, with the note between them, before the model speaks', () => {
+    const live = apply(read(), [
+      prompt,
+      ...reply,
+      note,
+      ev(6, 'notice', {
+        content: 'Context is 80% full',
+        recorded: true,
+        turnId: 't1',
+        replyId: 'msg_n',
+      }),
+    ])
+    expect(ids(live)).toEqual(named)
+    expect(live.notes).toEqual([])
+    expect(live.streaming?.parts).toEqual([
+      { kind: 'notice', text: 'Context is 80% full' },
+    ])
+  })
+
+  it('puts what a reply that has finished is handed in its row, wherever it sits, streaming nothing', () => {
+    const recapped = apply(
+      read(),
+      [
+        ...shipped,
+        ev(4, 'user_message', {
+          content: 'now the docs',
+          turnId: 't2',
+          messageId: 'msg_p2',
+        }),
+        ev(5, 'chunk', {
+          content: 'Writing.',
+          turnId: 't2',
+          replyId: 'msg_p2',
+        }),
+        ev(6, 'recap', { content: 'Shipped.', replyId: 'msg_p' }),
+        ev(7, 'notice', {
+          content: 'Goal: met',
+          recorded: true,
+          replyId: 'msg_p',
+        }),
+      ],
+      { recapNotice }
+    )
+    expect(recapped.streaming?.id).toBe('a:msg_p2')
+    expect(recapped.streaming?.parts?.map(p => p.kind)).toEqual(['text'])
+    expect(recapped.messages[1]).toMatchObject({
+      id: 'a:msg_p',
+      parts: [
+        { kind: 'text', text: 'step one' },
+        { kind: 'notice', text: 'Recap: Shipped.' },
+        { kind: 'notice', text: 'Goal: met' },
+      ],
+    })
+  })
+
+  it('draws a scheduled run a read already holds once, when its echo comes after', () => {
+    const scheduled = { taskId: 'nightly' }
+    const announced = read(
+      [
+        item('user', {
+          text: 'check the build',
+          messageId: 'msg_s',
+          replyId: 'msg_s',
+          scheduled,
+        }),
+      ],
+      { status: 'running', turnId: 't3', lastSeq: 2 }
+    )
+    const state = apply(announced, [
+      ev(3, 'user_message', {
+        content: 'check the build',
+        turnId: 't3',
+        messageId: 'msg_s',
+        scheduled,
+      }),
+      ev(4, 'chunk', { content: 'All green.', turnId: 't3', replyId: 'msg_s' }),
+    ])
+    expect(ids(state)).toEqual(['a:msg_s'])
+    expect(state.streaming?.parts?.map(p => p.kind)).toEqual(
+      announced.streaming?.parts?.map(p => p.kind).concat('text')
+    )
+  })
+
+  it('takes back its own copy of a message a read already holds, when the echo arrives', () => {
+    const held = appendOwnMessage(
+      read(recorded.slice(0, 1), {
+        status: 'running',
+        turnId: 't1',
+        lastSeq: 1,
+      }),
+      'map the routes',
+      'own-1'
+    )
+    let state = applyStreamEvent(
+      held,
+      { ...prompt, seq: 2 },
+      { echoOf: 'own-1' }
+    ).state
+    state = apply(
+      state,
+      reply.map(e => ({ ...e, seq: e.seq + 1 }))
+    )
+    expect(ids(state)).toEqual(['u:msg_p', 'a:msg_p'])
+  })
+
+  it('gives every message a name of its own, whatever the daemon names twice', () => {
+    const twice = read([...recorded, ...recorded], { lastSeq: 7 })
+    expect(ids(twice).slice(0, 4)).toEqual(named)
+    const replayed = apply(
+      twice,
+      streamed.map(e => ({ ...e, seq: e.seq + 100 }))
+    )
+    for (const state of [twice, replayed]) {
+      const all = [...ids(state), ...pendingMessages(state).map(m => m.id)]
+      expect(new Set(all).size).toBe(all.length)
+    }
+    // A frame naming a message the transcript holds draws it once.
+    expect(replayed.messages.filter(m => m.role === 'user')).toHaveLength(4)
   })
 })
 
@@ -2040,8 +3179,8 @@ describe('live turn seeding', () => {
     const between = initialTranscript({
       status: 'running',
       history: [
-        item('user', { text: 'go' }),
-        item('assistant', { text: 'step one' }),
+        item('user', { text: 'go', messageId: 'msg_g', replyId: 'msg_g' }),
+        item('assistant', { text: 'step one', replyId: 'msg_g' }),
       ],
       lastSeq: 10,
       goal: { active: true, checking: true },
@@ -2056,12 +3195,13 @@ describe('live turn seeding', () => {
     ).state
     next = applyStreamEvent(
       next,
-      ev(12, 'chunk', { content: 'step two' })
+      ev(12, 'chunk', { content: 'step two', replyId: 'msg_g' })
     ).state
-    expect(next.messages.at(-1)?.parts).toEqual([
-      expect.objectContaining({ kind: 'text', text: 'step one' }),
-    ])
+    // The next step goes on the reply it names, as a read of the history draws it.
+    expect(next.messages.at(-1)?.content).toBe('go')
+    expect(next.streaming?.id).toBe('a:msg_g')
     expect(next.streaming?.parts).toEqual([
+      expect.objectContaining({ kind: 'text', text: 'step one' }),
       expect.objectContaining({ kind: 'text', text: 'step two' }),
     ])
   })
@@ -3258,7 +4398,7 @@ describe('terminal parity', () => {
 
   it('keeps a subagent no turn started running through the next turn, until its own end', () => {
     const card = (state: TranscriptState) =>
-      state.messages
+      [...state.messages, ...(state.streaming ? [state.streaming] : [])]
         .flatMap(m => m.parts ?? [])
         .find(p => p.kind === 'subagent')
     const resumed = run([
@@ -3835,9 +4975,10 @@ describe('recap events', () => {
       { recapNotice }
     ).state
     expect(state.streaming).toBeNull()
+    // It joins the reply it follows, as a read of the history draws it.
     expect(state.messages.map(m => m.parts)).toEqual([
-      [{ kind: 'text', text: 'Done.' }],
       [
+        { kind: 'text', text: 'Done.' },
         {
           kind: 'notice',
           text: 'Recap: Adding a session recap; next, run tests.',
@@ -4203,6 +5344,41 @@ describe('a subagent’s frames', () => {
     expect(subagentFrame(asks(), 'task-1')).toBe(null)
     const resolved = ev(13, 'approval_resolved', { approvalId: 'ap-1' })
     expect(subagentFrame(resolved, 'task-1')).toBe(resolved)
+  })
+
+  it('draws an approval it asked for in its own reply, not the main conversation’s', () => {
+    let child = initialTranscript({ status: 'running', history: [] })
+    for (const frame of [
+      ev(1, 'chunk', {
+        id: 'task-1',
+        turnId: 'c1',
+        content: 'Checking.',
+        replyId: 'r_child',
+      }),
+      ev(2, 'approval_request', {
+        turnId: 'c1',
+        replyId: 'msg_main',
+        approval: {
+          id: 'ap-1',
+          kind: 'confirm',
+          createdAt: '2026-11-13T10:00:00Z',
+          tool: 'Bash',
+          command: 'ls',
+          subagentId: 'task-1',
+        },
+      }),
+    ]) {
+      const own = subagentFrame(frame, 'task-1')
+      if (own && own !== 'refetch') {
+        child = applyStreamEvent(child, own).state
+      }
+    }
+    expect(child.messages.map(m => m.id)).toEqual([])
+    expect(child.streaming?.id).toBe('a:r_child')
+    expect(child.streaming?.parts?.map(p => p.kind)).toEqual([
+      'text',
+      'approval',
+    ])
   })
 })
 

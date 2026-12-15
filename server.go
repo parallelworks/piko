@@ -425,6 +425,8 @@ type liveSession struct {
 	events      []serverapi.StreamEvent
 	eventBytes  int
 	seq         int64
+	// feedReply is the reply the feed last named; a frame naming it again leaves it out.
+	feedReply string
 	// seqBase is the sequence this generation started at. createSession seeds
 	// it from nextSeqSeed so each re-adoption numbers above the last: a stale
 	// cursor from an earlier generation then lands below the window and is
@@ -1492,7 +1494,7 @@ func (ls *liveSession) runRemoteShell(command string) (serverapi.ShellResponse, 
 	if errors.Is(err, ErrTurnBusy) {
 		return serverapi.ShellResponse{}, false, problems.SessionBusy.New(msgShellBusy)
 	}
-	return serverapi.ShellResponse{Output: res.output, Stop: stop}, res.recorded, err
+	return serverapi.ShellResponse{Output: res.output, Stop: stop, ReplyId: res.replyId}, res.recorded, err
 }
 
 // shellRefused is a remote `!` command only the hosting machine may run; the reason reaches the web in its own language's sentence.
@@ -1622,6 +1624,11 @@ type turnPrompt struct {
 
 func newTurnId() string {
 	return "tn-" + randomHex(8)
+}
+
+// promptless is a turn no message started, as a /goal step or an auto-wake.
+func (p turnPrompt) promptless() bool {
+	return p.text == "" && len(p.images) == 0
 }
 
 // shown is the prompt as its turn's user_message shows it: as typed, when a command expanded it.
@@ -2238,7 +2245,7 @@ func (ls *liveSession) startTurnLocked(p turnPrompt) {
 	ls.notifyList()
 	// Sent before the pump starts, so it leads every frame of the turn. A message's
 	// turn opens with the user_message the pump sends.
-	if p.text == "" {
+	if p.promptless() {
 		ls.emitEventLocked(serverapi.StreamEvent{Type: serverapi.EventTurnStart, TurnId: p.turnId}, true)
 	}
 	// Counted under the session lock, which claimClose also takes, so a teardown
@@ -2280,14 +2287,17 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	}
 	// Emitted before expansion (which can run skill shell) so watchers show the
 	// message as it was typed, at the moment the turn starts. Auto-wake
-	// continuations have no text and echo nothing.
+	// continuations have no message and echo nothing.
 	settle := func() {}
-	if p.text != "" {
+	if !p.promptless() {
 		shown := p.shown()
-		ev := serverapi.StreamEvent{Type: serverapi.EventUserMessage, TurnId: p.turnId, Content: shown, Pastes: resolvedPasteViews(pastes), Images: ls.agent.echoedImages.previews(p.images), Scheduled: scheduledRun(p.scheduleID)}
+		// Named here, before the agent records the prompt, so the event and the record name it alike.
+		messageId := newMessageId()
+		ctx = withPromptMessageId(ctx, messageId)
+		ev := serverapi.StreamEvent{Type: serverapi.EventUserMessage, TurnId: p.turnId, Content: shown, Pastes: resolvedPasteViews(pastes), Images: ls.agent.echoedImages.previews(p.images), Scheduled: scheduledRun(p.scheduleID), MessageId: messageId}
 		// Announced before the event is numbered: a detail read in between
 		// replays the event as a duplicate rather than missing the prompt.
-		settle = ls.agent.announcePrompt(serverapi.HistoryItem{Kind: "user", Text: shown, Pastes: ev.Pastes, Images: ev.Images, Scheduled: ev.Scheduled})
+		settle = ls.agent.announcePrompt(serverapi.HistoryItem{Kind: "user", Text: shown, Pastes: ev.Pastes, Images: ev.Images, Scheduled: ev.Scheduled, MessageId: messageId, ReplyId: messageId})
 		ls.emit(ev)
 	}
 	text, records := ls.agent.expandTurnPastes(p.value(ctx), pastes)
@@ -2475,7 +2485,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 			Result: m.Result, IsError: m.IsError, Iters: m.Iters, Id: m.ID,
 			Background: m.Background, Color: m.Color, AgentType: m.AgentType,
 			Notice: m.Notice, StartLine: m.StartLine, TurnId: turnId,
-			Interrupted: m.Interrupted, Pastes: m.Pastes, NoteId: m.NoteID, Decision: m.Decision, CallId: m.CallID,
+			Interrupted: m.Interrupted, Pastes: m.Pastes, NoteId: m.NoteID, MessageId: m.MessageID, Before: m.Before, ReplyId: m.ReplyID, Decision: m.Decision, CallId: m.CallID,
 			TurnEnd: m.TurnEnd, ResumeAt: m.ResumeAt, Recorded: m.Recorded,
 		}
 		if m.OutsideTurns {
@@ -2518,7 +2528,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 			Type: m.Type, Id: m.ID, Name: m.Description, Content: m.Action, Args: m.Args,
 			Result: m.Summary, IsError: m.IsError, Background: m.Background,
 			Color: m.Color, AgentType: m.AgentType, Notice: m.Notice, TurnId: turnId,
-			NoteId: m.NoteID, Decision: m.Decision, Interrupted: m.Interrupted,
+			NoteId: m.NoteID, Decision: m.Decision, Interrupted: m.Interrupted, ReplyId: m.ReplyID, Before: m.Before,
 		})
 		ls.emitSubagentUsage()
 	case subagentWorkQueuedMsg:
@@ -2545,7 +2555,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 		if m.warn {
 			kind = "warning"
 		}
-		ls.emit(serverapi.StreamEvent{Type: kind, Content: m.text, Recorded: true})
+		ls.emit(serverapi.StreamEvent{Type: kind, Content: m.text, Recorded: true, ReplyId: m.replyId})
 	}
 	return true
 }
@@ -2939,6 +2949,10 @@ func (ls *liveSession) awaitApproval(ctx context.Context, req serverapi.Approval
 		selfCancels: done != nil,
 	}
 
+	var replyId string
+	if ls.agent != nil {
+		replyId = ls.agent.frameReply()
+	}
 	ls.mu.Lock()
 	if ls.closed {
 		ls.mu.Unlock()
@@ -2953,7 +2967,7 @@ func (ls *liveSession) awaitApproval(ctx context.Context, req serverapi.Approval
 		turnId = ls.turnId
 	}
 	// Numbered as it starts pending, so a read of the pending approvals at a cursor never holds one the feed past that cursor announces again.
-	ls.emitEventLocked(serverapi.StreamEvent{Type: serverapi.EventApprovalRequest, Approval: &req, TurnId: turnId}, true)
+	ls.emitEventLocked(serverapi.StreamEvent{Type: serverapi.EventApprovalRequest, Approval: &req, TurnId: turnId, ReplyId: replyId}, true)
 	ls.mu.Unlock()
 
 	viaAnswer := false
@@ -3153,6 +3167,12 @@ func (ls *liveSession) emitEventLocked(ev serverapi.StreamEvent, touch bool) {
 		ls.lastActive = time.Now()
 	}
 	ev.Seq = ls.seq
+	if ev.Id == "" && ev.ReplyId != "" {
+		if ev.ReplyId == ls.feedReply && elidesReply(ev.Type) {
+			ev.ReplyId = ""
+		}
+		ls.feedReply = cmp.Or(ev.ReplyId, ls.feedReply)
+	}
 	if ev.At == nil && (ev.Type == "tool_start" || ev.Type == serverapi.EventApprovalResolved) {
 		at := time.Now()
 		ev.At = &at

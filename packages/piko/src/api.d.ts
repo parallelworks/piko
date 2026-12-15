@@ -2615,6 +2615,7 @@ export interface components {
             pullRequests?: string[] | null;
             queued?: components["schemas"]["PendingMessage"][] | null;
             remoteControl?: boolean;
+            replyId?: string;
             /** @enum {string} */
             status: "idle" | "running" | "awaiting_approval" | "live_elsewhere";
             steered?: components["schemas"]["PendingMessage"][] | null;
@@ -2693,6 +2694,8 @@ export interface components {
         AgentShellOutput: {
             /** @description What the command printed, stdout and stderr together. */
             output: string;
+            /** @description The reply the run is drawn in, as the session's history and feed name it. */
+            replyId?: string;
             /** @description Why the owner's hook asked that the model not react to the run; the session starts no reply when it is set. */
             stop?: string;
         };
@@ -2764,6 +2767,7 @@ export interface components {
             /** Format: date-time */
             at?: string;
             background?: boolean;
+            before?: string;
             callId?: string;
             client?: string;
             color?: string;
@@ -2777,12 +2781,14 @@ export interface components {
             /** Format: int64 */
             iters?: number;
             mcp?: components["schemas"]["MCPStatus"];
+            messageId?: string;
             name?: string;
             newId?: string;
             noteId?: string;
             notice?: string;
             pastes?: components["schemas"]["PasteView"][] | null;
             recorded?: boolean;
+            replyId?: string;
             result?: string;
             /** Format: date-time */
             resumeAt?: string;
@@ -3203,8 +3209,10 @@ export interface components {
             images?: components["schemas"]["ImageContent"][] | null;
             /** @enum {string} */
             kind: "user" | "assistant" | "thinking" | "tool_call" | "tool_result" | "notice" | "warning" | "error" | "plan_view" | "goal_view" | "goal_progress" | "turn_end" | "recap" | "compaction";
+            messageId?: string;
             pastes?: components["schemas"]["PasteView"][] | null;
             planBody?: string;
+            replyId?: string;
             scheduled?: components["schemas"]["ScheduledRun"];
             /** Format: int64 */
             startLine?: number;

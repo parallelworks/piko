@@ -1446,6 +1446,7 @@ func (s *appServer) sessionRead(id string, withHistory bool) (*serverapi.Session
 		ls.mu.Lock()
 		detail.LastSeq = ls.seq
 		detail.TurnId = ls.turnId
+		detail.ReplyId = ls.feedReply
 		detail.WaitingForUsageLimit = ls.waitingForUsageLimit
 		detail.UsageLimitResumeAt = ls.usageLimitResumeAt
 		// Read with the seq: the feed past it carries the rest of the reply.

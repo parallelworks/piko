@@ -662,13 +662,13 @@ const goalProgressTag = "goal-progress"
 // them. Only the steps a client renders are recorded: a stopped outcome carrying
 // no error is a control signal, and filing it would put a line in a resumed
 // transcript that the live one never showed.
-func (a *Agent) recordGoalProgress(p serverapi.GoalProgress) {
+func (a *Agent) recordGoalProgress(p serverapi.GoalProgress) (replyId string) {
 	if p.Outcome == serverapi.GoalOutcomeStopped && p.Err == "" {
-		return
+		return ""
 	}
 	body, err := json.Marshal(p)
 	if err != nil {
-		return
+		return ""
 	}
 	record := parallelworks.ChatMessage{
 		Role:    "user",
@@ -677,10 +677,9 @@ func (a *Agent) recordGoalProgress(p serverapi.GoalProgress) {
 	// An outage can pause the check every few minutes for hours, and a pause tells the model nothing, so it is filed
 	// in the transcript but kept out of the conversation the model reads.
 	if p.ResumeAt != nil && p.Err != "" {
-		a.appendDisplayMessage(record, goalPauseDisplayKind)
-		return
+		return a.appendDisplayMessage(record, goalPauseDisplayKind)
 	}
-	a.appendMessage(record)
+	return a.appendMessage(record)
 }
 
 // goalPauseDisplayKind files a goal check an outage held back, shown like any step but never sent to the model.

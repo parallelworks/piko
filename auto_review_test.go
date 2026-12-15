@@ -1441,6 +1441,13 @@ func TestTakingBackANoteDropsWhatItSaid(t *testing.T) {
 	}
 }
 
+// markMessageId gives m an id of its own, as the session does a prompt or note.
+func markMessageId(m *parallelworks.ChatMessage) {
+	if messageId(*m) == "" {
+		setMessageProperty(m, messageIdProperty, newMessageId())
+	}
+}
+
 func TestRewindDropsANoteSentBeforeItsTurnsPrompt(t *testing.T) {
 	agent := NewAgent(AgentConfig{Model: "test-model", Workspace: t.TempDir(), Mode: permissions.ModeAuto})
 	earlier := parallelworks.ChatMessage{Role: "user", Content: "never push to main"}

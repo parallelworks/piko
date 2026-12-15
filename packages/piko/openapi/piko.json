@@ -7897,6 +7897,9 @@
           "remoteControl": {
             "type": "boolean"
           },
+          "replyId": {
+            "type": "string"
+          },
           "status": {
             "enum": [
               "idle",
@@ -8135,6 +8138,10 @@
             "description": "What the command printed, stdout and stderr together.",
             "type": "string"
           },
+          "replyId": {
+            "description": "The reply the run is drawn in, as the session's history and feed name it.",
+            "type": "string"
+          },
           "stop": {
             "description": "Why the owner's hook asked that the model not react to the run; the session starts no reply when it is set.",
             "type": "string"
@@ -8351,6 +8358,9 @@
           "background": {
             "type": "boolean"
           },
+          "before": {
+            "type": "string"
+          },
           "callId": {
             "type": "string"
           },
@@ -8394,6 +8404,9 @@
           "mcp": {
             "$ref": "#/components/schemas/MCPStatus"
           },
+          "messageId": {
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -8417,6 +8430,9 @@
           },
           "recorded": {
             "type": "boolean"
+          },
+          "replyId": {
+            "type": "string"
           },
           "result": {
             "type": "string"
@@ -9559,6 +9575,9 @@
             ],
             "type": "string"
           },
+          "messageId": {
+            "type": "string"
+          },
           "pastes": {
             "items": {
               "$ref": "#/components/schemas/PasteView"
@@ -9569,6 +9588,9 @@
             ]
           },
           "planBody": {
+            "type": "string"
+          },
+          "replyId": {
             "type": "string"
           },
           "scheduled": {

@@ -115,10 +115,12 @@ func TestDisplayHistoryInterruptionKeepsSourceTurn(t *testing.T) {
 	require.Equal(t, "error", closing[0].Type)
 	require.True(t, closing[0].Interrupted)
 	history := a.ConversationHistory()
+	require.NotEmpty(t, history)
+	require.NotEmpty(t, history[0].MessageId)
 	require.Equal(t, []serverapi.HistoryItem{
-		{Kind: "user", Text: "write a story"},
-		{Kind: "assistant", Text: "Once upon"},
-		{Kind: "assistant", Text: serverapi.InterruptedMarker, TurnId: "interrupted-turn"},
+		{Kind: "user", Text: "write a story", MessageId: history[0].MessageId, ReplyId: history[0].MessageId},
+		{Kind: "assistant", Text: "Once upon", ReplyId: history[0].MessageId},
+		{Kind: "assistant", Text: serverapi.InterruptedMarker, TurnId: "interrupted-turn", ReplyId: history[0].MessageId},
 	}, history)
 	requireTerminalTurnHistory(t, a, history)
 }

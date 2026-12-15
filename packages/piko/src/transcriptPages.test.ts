@@ -1,9 +1,11 @@
 import type { ChatMessage, SubagentNotice } from '@parallelworks/ui/ai/headless'
 import { describe, expect, it } from 'vitest'
 import {
+  appendShellRun,
   applyStreamEvent,
   historyToMessages,
   initialTranscript,
+  joinHistoryPages,
   prependHistory,
   reduceHistoryPage,
   settlesTurns,
@@ -13,6 +15,7 @@ import type {
   PwCodeAllowedDirectory,
   PwCodeHistoryItem,
   PwCodeSessionDetail,
+  PwCodeStreamEvent,
   PwCodeTurnEnd,
 } from './types'
 
@@ -40,6 +43,8 @@ const item = (
 const skillLine = (name: string) =>
   `⚡ activated skill /${name} · project skill`
 
+const ranLs = '<shell-input>ls</shell-input><shell-stdout>a</shell-stdout>'
+
 // A small deterministic PRNG, so a failure names the seed that found it.
 function random(seed: number) {
   let s = seed >>> 0
@@ -57,84 +62,103 @@ function random(seed: number) {
 }
 
 /** A session's history as a machine records it: turns of a prompt and a reply
- *  of thoughts, text and calls, some left waiting on background agents. */
-function history(seed: number): PwCodeHistoryItem[] {
+ *  of thoughts, text and calls, some left waiting on background agents. From
+ *  the turn `upgradedAt` on, items name their reply as the daemon names it: a
+ *  prompt or a ! run begins one, a typed command ends it, and the rest join
+ *  it. Turns an older pw recorded before then name nothing. */
+function history(seed: number, upgradedAt?: number): PwCodeHistoryItem[] {
   const r = random(seed)
   const out: PwCodeHistoryItem[] = []
   let call = 0
-  for (let turn = 0, turns = 2 + r.below(6); turn < turns; turn++) {
+  const turns = 2 + r.below(6)
+  const upgraded = r.below(turns + 1)
+  let named = false
+  let reply: string | undefined
+  const joins = (
+    kind: PwCodeHistoryItem['kind'],
+    rest: Partial<PwCodeHistoryItem> = {}
+  ) => {
+    reply ??= `r_${out.length}`
+    out.push(item(kind, named ? { ...rest, replyId: reply } : rest))
+  }
+  const opens = (rest: Partial<PwCodeHistoryItem>, id: string) => {
+    reply = id
+    out.push(item('user', named ? { ...rest, replyId: id } : rest))
+  }
+  const prompt = (rest: Partial<PwCodeHistoryItem>) => {
+    const id = `msg_${out.length}`
+    opens(named ? { ...rest, messageId: id } : rest, id)
+  }
+  for (let turn = 0; turn < turns; turn++) {
+    named = turn >= (upgradedAt ?? upgraded)
     if (r.chance(0.15)) {
-      out.push(item('user', { text: '/tidy', turnId: `t${turn}` }))
-      out.push(item('notice', { text: skillLine('tidy') }))
+      prompt({ text: '/tidy', turnId: `t${turn}` })
+      joins('notice', { text: skillLine('tidy') })
     } else if (r.chance(0.1)) {
-      out.push(item('user', { text: 'wake', scheduled: { taskId: 'k' } }))
+      prompt({ text: 'wake', scheduled: { taskId: 'k' } })
     } else {
-      out.push(item('user', { text: `ask ${turn}`, turnId: `t${turn}` }))
+      prompt({ text: `ask ${turn}`, turnId: `t${turn}` })
     }
     for (let step = 0, steps = r.below(12); step < steps; step++) {
       switch (r.below(9)) {
         case 0:
-          out.push(item('thinking', { text: `plan ${step}`, durationMs: 9 }))
+          joins('thinking', { text: `plan ${step}`, durationMs: 9 })
           break
         case 1:
         case 2: {
           const calls = 1 + r.below(3)
           for (let c = 0; c < calls; c++) {
-            out.push(
-              item('tool_call', {
-                toolName: r.chance(0.2) ? 'Task' : 'Bash',
-                toolArgs: `{"command":"ls ${call}","description":"d${call}"}`,
-                callId: `c${call++}`,
-              })
-            )
+            joins('tool_call', {
+              toolName: r.chance(0.2) ? 'Task' : 'Bash',
+              toolArgs: `{"command":"ls ${call}","description":"d${call}"}`,
+              callId: `c${call++}`,
+            })
           }
           for (let c = 0; c < calls; c++) {
-            out.push(item('tool_result', { text: `out ${c}` }))
+            joins('tool_result', { text: `out ${c}` })
           }
           break
         }
         case 3:
-          out.push(
-            item('tool_call', {
-              toolName: 'TodoWrite',
-              toolArgs: `{"todos":[{"content":"step ${step}","status":"pending"}]}`,
-            }),
-            item('tool_result', { text: 'ok' })
-          )
+          joins('tool_call', {
+            toolName: 'TodoWrite',
+            toolArgs: `{"todos":[{"content":"step ${step}","status":"pending"}]}`,
+          })
+          joins('tool_result', { text: 'ok' })
           break
         case 4:
-          out.push(item('notice', { text: `note ${step}` }))
+          joins('notice', { text: `note ${step}` })
           break
         case 5:
-          out.push(item('warning', { text: `careful ${step}` }))
+          joins('warning', { text: `careful ${step}` })
           break
         case 6:
-          out.push(
-            item('user', {
+          opens(
+            {
               text: `<shell-input>ls</shell-input><shell-stdout>${step}</shell-stdout>`,
-            })
+            },
+            `run_${out.length}`
           )
           break
         case 7:
+          reply = undefined
           out.push(item('compaction', { toolName: '/compact', text: '# Sum' }))
           break
         default:
-          out.push(item('assistant', { text: `said ${turn}.${step}` }))
+          joins('assistant', { text: `said ${turn}.${step}` })
       }
     }
     if (r.chance(0.8)) {
-      out.push(
-        item('turn_end', {
-          turnEnd: {
-            durationMs: turn,
-            endedAt: '2026-12-01T10:00:00Z',
-            ...(r.chance(0.4) ? { pendingAgents: 2 } : {}),
-          },
-        })
-      )
+      joins('turn_end', {
+        turnEnd: {
+          durationMs: turn,
+          endedAt: '2026-12-01T10:00:00Z',
+          ...(r.chance(0.4) ? { pendingAgents: 2 } : {}),
+        },
+      })
     }
     if (r.chance(0.2)) {
-      out.push(item('recap', { text: `recap ${turn}` }))
+      joins('recap', { text: `recap ${turn}` })
     }
   }
   return out
@@ -167,6 +191,8 @@ const all = (state: TranscriptState) => [
   ...(state.streaming ? [state.streaming] : []),
 ]
 
+const unsplit = (id: string) => id.replace(/~+$/, '')
+
 /** The end of `items` from `at` as a machine answers it, idle or mid-turn. */
 const tail = (
   items: PwCodeHistoryItem[],
@@ -178,6 +204,16 @@ const tail = (
   history: items.slice(at),
   historyStart: at,
   lastSeq: 50,
+})
+
+/** The page of `items` from `start` up to `end`, as it is prepended to what follows it. */
+const page = (items: PwCodeHistoryItem[], start: number, end: number) => ({
+  start,
+  ...reduceHistoryPage(items.slice(start, end), {
+    ...options,
+    historyStart: start,
+    settledLater: settlesTurns(items.slice(end)),
+  }),
 })
 
 /** The end, then each page above it, as a reader scrolling up loads them. */
@@ -192,21 +228,33 @@ function scrolledUp(
     options
   )
   for (let i = starts.length - 2; i >= 0; i--) {
-    const start = starts[i] ?? 0
-    const end = starts[i + 1] ?? items.length
-    state = prependHistory(state, {
-      start,
-      ...reduceHistoryPage(items.slice(start, end), {
-        ...options,
-        historyStart: start,
-        settledLater: settlesTurns(items.slice(end)),
-      }),
-    })
+    state = prependHistory(
+      state,
+      page(items, starts[i] ?? 0, starts[i + 1] ?? items.length)
+    )
   }
   return state
 }
 
-/** A reply the pages split, drawn back as one message. */
+/** The end read again under the pages above it it had loaded, as a read after a gap in the feed draws it. */
+function readUnderPages(
+  items: PwCodeHistoryItem[],
+  boundaries: number[],
+  running: boolean
+): TranscriptState {
+  const starts = [0, ...boundaries]
+  const above = joinHistoryPages(
+    starts
+      .slice(0, -1)
+      .map((start, i) => page(items, start, starts[i + 1] ?? items.length))
+  )
+  return initialTranscript(tail(items, starts.at(-1) ?? 0, running), {
+    ...options,
+    above,
+  })
+}
+
+/** A reply the pages split, drawn back as one message: under the name its halves share, which the lowest keeps, or else the first's. */
 function joined(messages: ChatMessage[]): ChatMessage[] {
   const out: ChatMessage[] = []
   for (const m of messages) {
@@ -214,6 +262,7 @@ function joined(messages: ChatMessage[]): ChatMessage[] {
     if (m.continues && prev) {
       out[out.length - 1] = {
         ...prev,
+        id: unsplit(prev.id) === unsplit(m.id) ? unsplit(m.id) : prev.id,
         parts: [...(prev.parts ?? []), ...(m.parts ?? [])],
       }
     } else {
@@ -241,8 +290,35 @@ describe('a history read a page at a time', () => {
           all(scrolledUp(items, boundaries, running)),
           `seed ${seed}`
         ).toEqual(whole)
+        expect(
+          all(readUnderPages(items, boundaries, running)),
+          `seed ${seed}`
+        ).toEqual(whole)
       }
     }
+  })
+
+  it('names every message apart when the machine names its replies, page by page from an end named by its items', () => {
+    let apart = 0
+    for (const seed of SEEDS) {
+      const items = history(seed, 0)
+      const boundaries = cuts(seed, items)
+      for (const running of [false, true]) {
+        const ids = all(scrolledUp(items, boundaries, running)).map(m => m.id)
+        expect(new Set(ids).size, `seed ${seed}`).toBe(ids.length)
+        const first = ids[0] ?? ''
+        expect(unsplit(first), `seed ${seed}`).toMatch(/^[ua]:msg_0$/)
+        // A reply's half above a page start takes a ~ for each half below it.
+        const below =
+          ids.filter(id => unsplit(id) === unsplit(first)).length - 1
+        expect(first, `seed ${seed}`).toBe(
+          `${unsplit(first)}${'~'.repeat(below)}`
+        )
+        apart += ids.filter(id => id.endsWith('~')).length
+      }
+    }
+    // Some ends begin partway through a reply whose start a page above holds.
+    expect(apart).toBeGreaterThan(0)
   })
 
   it('splits a reply only where a page starts, marking the half that continues it', () => {
@@ -290,6 +366,30 @@ describe('a history read a page at a time', () => {
     }
   })
 
+  it('takes a reply that begins at a page start for one of its own when the reply open above it is another', () => {
+    const items = [
+      item('user', { text: 'ship it' }),
+      item('assistant', { text: 'shipped' }),
+      item('assistant', { text: 'step one', replyId: 'r1' }),
+      item('assistant', { text: 'step two', replyId: 'r1' }),
+    ]
+    const whole = historyToMessages(items, { ...options, boundaries: [2] })
+    expect(whole.map(m => [m.id, !!m.continues])).toEqual([
+      ['h-u-0', false],
+      ['h-a-1', false],
+      ['a:r1', false],
+    ])
+    expect(all(scrolledUp(items, [2], false))).toEqual(whole)
+    expect(all(readUnderPages(items, [2], false))).toEqual(whole)
+    const split = historyToMessages(items, { ...options, boundaries: [3] })
+    expect(split.map(m => [m.id, !!m.continues])).toEqual([
+      ['h-u-0', false],
+      ['h-a-1', false],
+      ['a:r1~', false],
+      ['a:r1', true],
+    ])
+    expect(all(scrolledUp(items, [3], false))).toEqual(split)
+  })
   it('draws a reply that crosses where a page starts as two that continue one another', () => {
     const items = [
       item('user', { text: 'map the routes' }),
@@ -430,5 +530,362 @@ describe('a history read a page at a time', () => {
     )
     expect(prependHistory(once, page)).toBe(once)
     expect(once.start).toBe(0)
+  })
+})
+
+const delivered = (n: number) =>
+  `[Background subagent task-${n} (Map routes) completed]\nThere are ${n}.\n(pass task-${n} as task_id for follow-up work in the same context)`
+
+/** A session as a page watching it draws it from the feed, with the history
+ *  the machine records, step by step; a read between steps holds every step
+ *  before it. The machine names each reply as the daemon does: a prompt, a
+ *  note or a ! run begins one, a typed command ends it, and every other record
+ *  and the frames drawn with it join the last. The page reads the session
+ *  again where it would: after a command, whose record only a read brings, and
+ *  now and then besides. History an older pw recorded can come first. */
+// The turn's own frames, on which the daemon leaves out a reply the feed named last.
+const turnFrames = new Set([
+  'chunk',
+  'reasoning',
+  'retract',
+  'tool_start',
+  'tool_end',
+])
+
+function watched(seed: number) {
+  const r = random(seed * 17 + 3)
+  const items: PwCodeHistoryItem[] = r.chance(0.3)
+    ? history(seed, Number.POSITIVE_INFINITY)
+    : []
+  let seq = 0
+  let running: string | undefined
+  let turns = 0
+  let calls = 0
+  const seen = { rereadsMidTurn: 0, lateRuns: 0 }
+  // The reply the feed named last, which, as the daemon does, it leaves out of the frames after it until it changes.
+  let feedReply: string | undefined
+  const detail = (): PwCodeSessionDetail => ({
+    status: running ? 'running' : 'idle',
+    ...(running ? { turnId: running } : {}),
+    ...(feedReply ? { replyId: feedReply } : {}),
+    history: [...items],
+    lastSeq: seq,
+  })
+  let state = initialTranscript(detail(), options)
+  const reread = () => {
+    state = initialTranscript(detail(), options)
+    if (running) {
+      seen.rereadsMidTurn++
+    }
+  }
+  const sometimesReread = () => {
+    if (r.chance(0.1)) {
+      reread()
+    }
+  }
+
+  let reply: string | undefined
+  // The reply a recorded command names for what follows it, before anything is drawn in it.
+  let next: string | undefined
+  let fresh = 0
+  const current = () => {
+    reply ??= next ?? `r${fresh++}`
+    next = undefined
+    return reply
+  }
+  const send = (type: string, rest: Partial<PwCodeStreamEvent> = {}) => {
+    seq += 1
+    const { replyId, ...frame } = rest
+    const repeated = !frame.id && replyId === feedReply && turnFrames.has(type)
+    if (!frame.id && replyId) {
+      feedReply = replyId
+    }
+    const ev = {
+      seq,
+      type,
+      ...(running ? { turnId: running } : {}),
+      ...frame,
+      ...(replyId && !repeated ? { replyId } : {}),
+    }
+    state = applyStreamEvent(state, ev, options).state
+  }
+  const drawn = (type: string, rest: Partial<PwCodeStreamEvent> = {}) =>
+    send(type, { ...rest, replyId: current() })
+  const joins = (
+    kind: PwCodeHistoryItem['kind'],
+    rest: Partial<PwCodeHistoryItem> = {}
+  ) => {
+    items.push(item(kind, { ...rest, replyId: current() }))
+  }
+  const opens = (rest: Partial<PwCodeHistoryItem>, id: string) => {
+    reply = id
+    items.push(item('user', { ...rest, replyId: id }))
+  }
+  const line = (type: 'notice' | 'warning') => {
+    const text = `${type} ${seq}`
+    drawn(type, { content: text, recorded: true })
+    joins(type, { text })
+  }
+  const delivery = () => {
+    const notice = delivered(seq)
+    drawn('subagent_delivered', { id: 'task-1', notice })
+    joins('notice', { text: notice })
+  }
+  const approval = (rest: { callId?: string; subagentId?: string }) => {
+    const id = `ap_${seq}`
+    drawn('approval_request', {
+      approval: {
+        id,
+        kind: 'confirm',
+        createdAt: '2026-12-01T10:00:00Z',
+        tool: 'Bash',
+        command: 'ls',
+        ...rest,
+      },
+    })
+    send('approval_resolved', { approvalId: id })
+  }
+
+  const begin = () => {
+    running = `t${turns++}`
+    const id = `msg_${seq}`
+    switch (r.below(9)) {
+      case 0: {
+        const scheduled = { taskId: 'nightly' }
+        send('user_message', { content: 'check', messageId: id, scheduled })
+        opens({ text: 'check', messageId: id, scheduled }, id)
+        return
+      }
+      case 1: {
+        // A note a stopped turn left leads the next off, recorded ahead of its prompt.
+        const note = `note_${seq}`
+        send('user_message', { content: 'ask', messageId: id })
+        send('user_note', { content: 'also', messageId: note, before: id })
+        opens({ text: 'also', messageId: note }, note)
+        opens({ text: 'ask', messageId: id }, id)
+        return
+      }
+      case 7: {
+        // A result delivered as the turn begins, recorded ahead of its prompt.
+        const notice = delivered(seq)
+        send('user_message', { content: 'ask', messageId: id })
+        drawn('subagent_delivered', { id: 'task-1', notice, before: id })
+        joins('notice', { text: notice })
+        opens({ text: 'ask', messageId: id }, id)
+        return
+      }
+      case 2:
+        send('user_message', { content: '/tidy', messageId: id })
+        opens({ text: '/tidy', messageId: id }, id)
+        drawn('notice', { content: skillLine('tidy'), recorded: true })
+        joins('notice', { text: skillLine('tidy') })
+        return
+      case 3:
+      case 4:
+        // A turn no message started, as a goal's next step.
+        send('turn_start')
+        return
+      default:
+        send('user_message', { content: `ask ${turns}`, messageId: id })
+        opens({ text: `ask ${turns}`, messageId: id }, id)
+    }
+  }
+
+  const step = () => {
+    switch (r.below(9)) {
+      case 0:
+        drawn('reasoning', { content: 'plan' })
+        joins('thinking', { text: 'plan' })
+        return
+      case 1:
+        // Taken back and written again, as when a step is retried.
+        drawn('chunk', { content: 'sai' })
+        drawn('retract')
+        drawn('chunk', { content: 'said' })
+        joins('assistant', { text: 'said' })
+        return
+      case 2: {
+        const ids = Array.from({ length: 1 + r.below(3) }, () => `c${calls++}`)
+        const args = '{"command":"ls"}'
+        for (const callId of ids) {
+          drawn('tool_start', { name: 'Bash', args, callId })
+          joins('tool_call', { toolName: 'Bash', toolArgs: args, callId })
+        }
+        sometimesReread()
+        if (r.chance(0.3)) {
+          approval(ids[0] ? { callId: ids[0] } : {})
+        }
+        for (const callId of ids) {
+          drawn('tool_end', { name: 'Bash', callId, result: 'a.txt' })
+          joins('tool_result', { text: 'a.txt' })
+        }
+        return
+      }
+      case 3:
+        line('notice')
+        return
+      case 4:
+        line('warning')
+        return
+      case 5:
+        delivery()
+        return
+      case 6: {
+        // A note steered into the turn, handed to the model where it next asks.
+        const note = `note_${seq}`
+        send('user_note', { content: 'and the tests', messageId: note })
+        opens({ text: 'and the tests', messageId: note }, note)
+        return
+      }
+      default:
+        drawn('chunk', { content: 'said' })
+        joins('assistant', { text: 'said' })
+    }
+  }
+
+  const work = () => {
+    for (let i = 0, n = r.below(6); i < n; i++) {
+      step()
+      sometimesReread()
+    }
+  }
+
+  const end = () => {
+    if (r.chance(0.85)) {
+      const turnEnd = {
+        durationMs: 1,
+        endedAt: '2026-12-01T10:00:00Z',
+        ...(r.chance(0.3) ? { pendingAgents: 1 } : {}),
+      }
+      drawn('done', { turnEnd })
+      joins('turn_end', { turnEnd })
+    } else {
+      drawn('error', { content: 'model unavailable' })
+      joins('error', { text: 'model unavailable' })
+    }
+    running = undefined
+  }
+
+  const between = () => {
+    switch (r.below(8)) {
+      case 0: {
+        // A ! run this page ran; the machine records it, then starts the reply that reads its output.
+        const run = `run_${items.length}`
+        opens({ text: ranLs }, run)
+        if (!r.chance(0.6)) {
+          state = appendShellRun(state, 'ls', 'a', run)
+          return
+        }
+        if (r.chance(0.4)) {
+          // The reply's frames can reach the page before the run's answer.
+          running = `t${turns++}`
+          send('turn_start')
+          drawn('chunk', { content: 'one file' })
+          joins('assistant', { text: 'one file' })
+          state = appendShellRun(state, 'ls', 'a', run)
+          seen.lateRuns++
+        } else {
+          state = appendShellRun(state, 'ls', 'a', run)
+          running = `t${turns++}`
+          send('turn_start')
+        }
+        work()
+        end()
+        return
+      }
+      case 1:
+        line('notice')
+        return
+      case 2:
+        line('warning')
+        return
+      case 3:
+        delivery()
+        return
+      case 4:
+        drawn('recap', { content: 'Shipped.' })
+        joins('recap', { text: 'Shipped.' })
+        return
+      case 5:
+        // A background subagent's request, while its reply is drawn.
+        if (reply !== undefined) {
+          approval({ subagentId: 'task-1' })
+        }
+        return
+      case 6: {
+        // A recorded command names the reply that follows it; a /compact's line, which no message records, names none.
+        const recorded = r.below(3)
+        const command = [
+          item('goal_view', { toolName: '/goal', text: 'Goal: ship' }),
+          item('user', {
+            text: '<command-input>/status</command-input>\n<command-stdout>Model: test</command-stdout>',
+          }),
+          item('compaction', { toolName: '/compact', text: '# Sum' }),
+        ][recorded]
+        if (command) {
+          reply = undefined
+          next = recorded < 2 ? `r${fresh++}` : undefined
+          items.push(next ? { ...command, replyId: next } : command)
+          reread()
+        }
+        return
+      }
+      default:
+    }
+  }
+
+  for (let i = 0, n = 2 + r.below(6); i < n; i++) {
+    for (let j = 0, m = r.below(3); j < m; j++) {
+      between()
+      sometimesReread()
+    }
+    begin()
+    sometimesReread()
+    work()
+    // The session can be read while its last turn still runs.
+    if (i < n - 1 || r.chance(0.7)) {
+      end()
+      sometimesReread()
+    }
+  }
+  return { state, items, running: !!running, detail: detail(), seen }
+}
+
+describe('a session streamed live and read again', () => {
+  it('names and orders its rows alike live and read again, whole and a page at a time', () => {
+    let split = 0
+    let rereadsMidTurn = 0
+    let lateRuns = 0
+    for (const seed of SEEDS) {
+      const session = watched(seed)
+      const named = `seed ${seed}`
+      const live = [...all(session.state), ...session.state.notes].map(
+        m => m.id
+      )
+      expect(
+        all(initialTranscript(session.detail, options)).map(m => m.id),
+        named
+      ).toEqual(live)
+      // A skill's line hangs under its /name, which a page between the two leaves apart.
+      const boundaries = cuts(seed, session.items).filter(
+        at => !session.items[at]?.text?.startsWith('⚡')
+      )
+      for (const paged of [
+        scrolledUp(session.items, boundaries, session.running),
+        readUnderPages(session.items, boundaries, session.running),
+      ]) {
+        split += all(paged).filter(m => m.id.endsWith('~')).length
+        expect(
+          joined(all(paged)).map(m => m.id),
+          named
+        ).toEqual(live)
+      }
+      rereadsMidTurn += session.seen.rereadsMidTurn
+      lateRuns += session.seen.lateRuns
+    }
+    // The sessions read pages that split a reply, read again mid-turn, and drew a ! run after its reply began.
+    expect(split).toBeGreaterThan(0)
+    expect(rereadsMidTurn).toBeGreaterThan(0)
+    expect(lateRuns).toBeGreaterThan(0)
   })
 })

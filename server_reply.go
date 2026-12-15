@@ -11,6 +11,7 @@ import (
 // messages the conversation held when it began: once it holds more, the history has the whole reply.
 type streamedReply struct {
 	replies       int64
+	replyId       string
 	thinkingSince time.Time
 	// Only ever appended to, never truncated: a detail's copy shares their arrays outside the lock.
 	thinking []byte
@@ -32,6 +33,7 @@ func (ls *liveSession) emitReplyChunk(ev serverapi.StreamEvent, replies int64) {
 	if reply.replies != replies {
 		reply = streamedReply{replies: replies}
 	}
+	reply.replyId = ev.ReplyId
 	if ev.Type == "reasoning" {
 		if reply.thinkingSince.IsZero() {
 			// The clients time a thought from its request's start, before its first chunk; a subagent's reply has no step clock.
@@ -60,9 +62,9 @@ func (ls *liveSession) emitReplyCall(ev serverapi.StreamEvent, replies int64) {
 	if reply.replies != replies {
 		reply = streamedReply{replies: replies}
 	}
-	item := serverapi.HistoryItem{Kind: "tool_call", ToolName: ev.Name, ToolArgs: ev.Args, CallId: ev.CallId, StartLine: ev.StartLine}
+	item := serverapi.HistoryItem{Kind: "tool_call", ToolName: ev.Name, ToolArgs: ev.Args, CallId: ev.CallId, StartLine: ev.StartLine, ReplyId: ev.ReplyId}
 	if ev.Type == "tool_end" {
-		item = serverapi.HistoryItem{Kind: "tool_result", Text: ev.Result, CallId: ev.CallId}
+		item = serverapi.HistoryItem{Kind: "tool_result", Text: ev.Result, CallId: ev.CallId, ReplyId: ev.ReplyId}
 	}
 	reply.calls = append(slices.Clip(reply.calls), item)
 	ls.reply = reply
@@ -99,7 +101,7 @@ func (r streamedReply) withStreamedReply(history []serverapi.HistoryItem, replie
 		history = append(history, serverapi.HistoryItem{Kind: "thinking", Text: string(r.thinking), DurationMs: now.Sub(r.thinkingSince).Milliseconds()})
 	}
 	if len(r.text) > 0 {
-		history = append(history, serverapi.HistoryItem{Kind: "assistant", Text: string(r.text)})
+		history = append(history, serverapi.HistoryItem{Kind: "assistant", Text: string(r.text), ReplyId: r.replyId})
 	}
 	return append(history, r.calls...)
 }

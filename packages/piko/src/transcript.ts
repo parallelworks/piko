@@ -104,6 +104,12 @@ export interface TranscriptState {
   start?: number
   // How many messages at the front came from those pages.
   paged?: number
+  // Where a turn that went on the reply before it begins its parts: it writes and takes back only after them.
+  turnPartsFrom?: number | undefined
+  // The reply the feed named last, which a frame naming none is drawn in.
+  feedReply?: string | undefined
+  // What the echoes of own messages renamed them, by the id each was sent under.
+  echoed?: Readonly<Record<string, string>>
 }
 
 /** A part of a session's history reduced on its own, from `start`: its
@@ -138,6 +144,81 @@ let synthCounter = 0
 function synthId(prefix: string): string {
   synthCounter += 1
   return `${prefix}-${synthCounter}`
+}
+
+/** A prompt or note the daemon named is called by its messageId, and a reply by its replyId, however they reach the page. */
+function named(
+  role: 'u' | 'a',
+  messageId: string | undefined
+): string | undefined {
+  return messageId ? `${role}:${messageId}` : undefined
+}
+
+function namedId(
+  role: 'u' | 'a',
+  messageId: string | undefined,
+  taken: (id: string) => boolean
+): string | undefined {
+  const id = named(role, messageId)
+  return id && !taken(id) ? id : undefined
+}
+
+function heldMessages(state: TranscriptState): ChatMessage[] {
+  return [
+    ...state.messages,
+    ...(state.streaming ? [state.streaming] : []),
+    ...pendingMessages(state),
+  ]
+}
+
+function holds(state: TranscriptState, id: string): boolean {
+  return heldMessages(state).some(m => m.id === id)
+}
+
+function liveId(
+  state: TranscriptState,
+  role: 'u' | 'a',
+  messageId: string | undefined
+): string | undefined {
+  return namedId(role, messageId, id => holds(state, id))
+}
+
+const ECHOED_KEPT = 50
+
+function withEchoed(
+  state: TranscriptState,
+  local: string,
+  name: string
+): Readonly<Record<string, string>> {
+  return Object.fromEntries(
+    [...Object.entries(state.echoed ?? {}), [local, name] as const].slice(
+      -ECHOED_KEPT
+    )
+  )
+}
+
+const unsplit = (id: string) => id.replace(/~+$/, '')
+
+/** A split reply keeps its name in its lowest half; each half above takes one ~ per half below, so any join order names them alike. */
+function renamedApart(
+  above: ChatMessage[],
+  below: ReadonlySet<string>
+): ChatMessage[] {
+  const halves = new Map<string, number>()
+  for (const id of below) {
+    halves.set(unsplit(id), (halves.get(unsplit(id)) ?? 0) + 1)
+  }
+  if (!above.some(m => halves.has(unsplit(m.id)))) {
+    return above
+  }
+  return above.map(m => {
+    const under = halves.get(unsplit(m.id))
+    return under ? { ...m, id: `${m.id}${'~'.repeat(under)}` } : m
+  })
+}
+
+function idsOf(state: TranscriptState): Set<string> {
+  return new Set(heldMessages(state).map(m => m.id))
 }
 
 function userMessage(
@@ -242,18 +323,28 @@ function shellRunPart(command: string, output: string): MessagePart {
   }
 }
 
-/** The daemon emits nothing for a `!` run, so the page that ran it shows it. */
+/** A `!` run has no frame, so the page that ran it draws it, first in its reply, whose frames may come before the run's answer. */
 export function appendShellRun(
   state: TranscriptState,
   command: string,
-  output: string
+  output: string,
+  replyId?: string
 ): TranscriptState {
+  const run = shellRunPart(command, output)
+  const row = replyId ? replyRow(state, replyId) : null
+  const lead = (m: ChatMessage) => ({ ...m, parts: [run, ...(m.parts ?? [])] })
+  if (row === 'streaming' && state.streaming) {
+    return { ...state, streaming: lead(state.streaming) }
+  }
+  if (typeof row === 'number') {
+    return {
+      ...state,
+      messages: state.messages.map((m, i) => (i === row ? lead(m) : m)),
+    }
+  }
   return {
     ...state,
-    messages: [
-      ...state.messages,
-      assistantMessage([shellRunPart(command, output)]),
-    ],
+    messages: [...state.messages, assistantMessage([run], named('a', replyId))],
   }
 }
 
@@ -395,9 +486,7 @@ export function settlesTurns(history: readonly PwCodeHistoryItem[]): boolean {
   )
 }
 
-/** Ids come from each item's position in the session's whole history, which
- *  `historyStart` says this part of it begins at: the end of a transcript drawn
- *  early and every read after it name a message alike, so React keeps its row. */
+/** Rows the daemon named keep the feed's names; the rest are named by their place in the whole history. */
 export function historyToMessages(
   history: PwCodeHistoryItem[],
   options: HistoryReadOptions = {}
@@ -421,6 +510,14 @@ function reduceHistory(
   const start = options.historyStart ?? 0
   const { words } = options
   const boundaries = new Set(options.boundaries)
+  const named = new Set<string>()
+  const claim = (role: 'u' | 'a', messageId: string | undefined) => {
+    const id = namedId(role, messageId, taken => named.has(taken))
+    if (id) {
+      named.add(id)
+    }
+    return id
+  }
   // A turn left background agents running reads as waiting on them until a later turn ends with none.
   const lastSettledTurnEnd = options.settledLater
     ? history.length
@@ -429,6 +526,8 @@ function reduceHistory(
       )
   const messages: ChatMessage[] = []
   let current: ChatMessage | null = null
+  // The open message's replyId, or the one a page start closed; undefined when unnamed, null where the read begins.
+  let reply: string | undefined | null = null
   // The open reply's parts are built in place: a long turn is one reply, and copying them for each part is quadratic in it.
   let parts: MessagePart[] = []
   // Where the open reply's calls still running are, oldest first, and its subagent blocks and ask cards by id.
@@ -448,20 +547,43 @@ function reduceHistory(
       current = null
     }
   }
-  const open = (index: number) => {
+  // An item another reply names closes the open message; one the history names no reply for goes on it.
+  const open = (index: number, replyId: string | undefined) => {
+    if (current && replyId && replyId !== reply) {
+      flush(true)
+    }
     if (!current) {
-      current = assistantMessage([], `h-a-${index}`)
-      if (continuing) {
+      let id = claim('a', replyId)
+      // The half below a page start keeps the reply's name, as when the page above is read on its own.
+      if (!id && continuing && replyId && replyId === reply) {
+        id = `a:${replyId}`
+        messages.splice(
+          0,
+          messages.length,
+          ...renamedApart(messages, new Set([id]))
+        )
+      }
+      current = assistantMessage([], id ?? `h-a-${index}`)
+      // A page start splits only the reply it falls in.
+      if (
+        continuing &&
+        (reply === null || replyId === undefined || replyId === reply)
+      ) {
         current.continues = true
       }
+      reply = replyId
       continuing = false
       parts = []
       running.length = 0
       cards.clear()
     }
   }
-  const append = (part: MessagePart, index: number) => {
-    open(index)
+  const append = (
+    part: MessagePart,
+    index: number,
+    replyId: string | undefined
+  ) => {
+    open(index, replyId)
     return parts.push(part) - 1
   }
   // What the user ran is their message, with its answer hung under it as the
@@ -481,7 +603,8 @@ function reduceHistory(
               text: answer.text,
               ...(answer.detail ? { detail: answer.detail } : {}),
             },
-        index
+        index,
+        undefined
       )
       return
     }
@@ -498,9 +621,10 @@ function reduceHistory(
     call: PendingCall,
     result: string,
     index: number,
+    replyId: string | undefined,
     byId: boolean
   ) => {
-    open(index)
+    open(index, replyId)
     const at =
       call.kind === 'tool'
         ? toolSlot(call, parts, running, byId)
@@ -525,6 +649,7 @@ function reduceHistory(
 
   history.forEach((item, at) => {
     const index = start + at
+    const { replyId } = item
     if (at > 0 && boundaries.has(index)) {
       // A reply a page start closes is continued after it; with none open, a
       // page that drew nothing leaves the one above it to say.
@@ -540,20 +665,21 @@ function reduceHistory(
         if (item.scheduled) {
           append(
             scheduledRunPart(item.scheduled, item.text ?? '', words),
-            index
+            index,
+            replyId
           )
           return
         }
         const shell = parseShellRecord(item.text ?? '')
         if (shell) {
-          append(shellRunPart(shell.command, shell.output), index)
+          append(shellRunPart(shell.command, shell.output), index, replyId)
           return
         }
         messages.push(
           userMessage(
             item.text ?? '',
             item.fromMain ? mainConversationAuthor(words) : undefined,
-            `h-u-${index}`,
+            claim('u', item.messageId) ?? `h-u-${index}`,
             item.pastes,
             item.images,
             options.imageUrl
@@ -567,7 +693,8 @@ function reduceHistory(
           interrupted
             ? { kind: 'notice', text: interrupted }
             : { kind: 'text', text: item.text ?? '' },
-          index
+          index,
+          replyId
         )
         return
       }
@@ -578,7 +705,8 @@ function reduceHistory(
             text: item.text ?? '',
             ...(item.durationMs ? { durationMs: item.durationMs } : {}),
           },
-          index
+          index,
+          replyId
         )
         return
       case 'tool_call': {
@@ -597,7 +725,8 @@ function reduceHistory(
                 description,
                 ...(agentType ? { agentType } : {}),
               },
-              index
+              index,
+              replyId
             )
           )
           pending.push({ kind: 'subagent', id, callId: item.callId })
@@ -605,12 +734,12 @@ function reduceHistory(
         }
         if (name === 'AskUserQuestion') {
           const [card, call] = askCard(id, args, item.decision)
-          cards.set(id, append(card, index))
+          cards.set(id, append(card, index, replyId))
           pending.push({ ...call, callId: item.callId })
           return
         }
         if (name === 'ExitPlanMode') {
-          append({ kind: 'text', text: planFromArgs(args) }, index)
+          append({ kind: 'text', text: planFromArgs(args) }, index, replyId)
           pending.push({ kind: 'hidden', callId: item.callId })
           return
         }
@@ -631,7 +760,8 @@ function reduceHistory(
             ...(planFileEdit(name, args) ? { foldDiff: true } : {}),
             ...(decision ? { decision } : {}),
           },
-          index
+          index,
+          replyId
         )
         running.push(at)
         pending.push({ kind: 'tool', at, parts, callId: item.callId })
@@ -643,11 +773,11 @@ function reduceHistory(
           : -1
         const [call] = pending.splice(Math.max(byId, 0), 1)
         if (call) {
-          settle(call, item.text ?? '', index, byId >= 0)
+          settle(call, item.text ?? '', index, replyId, byId >= 0)
         }
         const images = imageAttachments(item.images, options.imageUrl)
         if (images.length) {
-          append({ kind: 'image', images }, index)
+          append({ kind: 'image', images }, index, replyId)
         }
         return
       }
@@ -686,21 +816,26 @@ function reduceHistory(
                 ...(detail ? { detail } : {}),
               }
             : { kind: 'notice', text: text.trim() },
-          index
+          index,
+          replyId
         )
         return
       }
       case 'warning':
-        append({ kind: 'warning', text: item.text ?? '' }, index)
+        append({ kind: 'warning', text: item.text ?? '' }, index, replyId)
         return
       case 'error':
-        append({ kind: 'error', text: item.text ?? '' }, index)
+        append({ kind: 'error', text: item.text ?? '' }, index, replyId)
         return
       case 'goal_view':
         ranCommand(item.toolName, index, { text: item.text ?? '' })
         return
       case 'compaction': {
         const notice = options.compactionNotice
+        if (!notice && item.toolName) {
+          // A typed /compact still stands between the reply before it and the one after, drawn or not.
+          flush(true)
+        }
         if (notice) {
           ranCommand(item.toolName, index, {
             text: item.toolName ? notice.command : notice.automatic,
@@ -714,7 +849,11 @@ function reduceHistory(
         const text = goalText(progress, options.goalNotice)
         const detail = goalDetail(progress, words)
         if (text) {
-          append({ kind: 'notice', text, ...(detail ? { detail } : {}) }, index)
+          append(
+            { kind: 'notice', text, ...(detail ? { detail } : {}) },
+            index,
+            replyId
+          )
         }
         return
       }
@@ -727,7 +866,8 @@ function reduceHistory(
               words.turnEnd(te, turnVerb(te.endedAt), waiting),
               waiting
             ),
-            index
+            index,
+            replyId
           )
         }
         return
@@ -735,7 +875,7 @@ function reduceHistory(
       case 'recap': {
         const text = recapText(item.text, options.recapNotice)
         if (text) {
-          append({ kind: 'notice', text }, index)
+          append({ kind: 'notice', text }, index, replyId)
         }
         return
       }
@@ -750,16 +890,26 @@ function reduceHistory(
 }
 
 /** The message a page's start was taken to continue no longer does once the
- *  page above it says no reply was open there. */
+ *  page above it says no reply was open there, or that the one open, `last`, was another reply. */
 function settleGuess(
   first: ChatMessage | null | undefined,
-  open: boolean
+  open: boolean,
+  last: ChatMessage | undefined
 ): ChatMessage | null | undefined {
-  if (!first?.continues || open) {
+  if (!first?.continues || (open && sameReply(last, first))) {
     return first
   }
   const { continues: _, ...rest } = first
   return rest
+}
+
+/** A message no reply names goes on whatever reply was open, as a read of the whole history draws it. */
+function sameReply(last: ChatMessage | undefined, first: ChatMessage): boolean {
+  return (
+    !last ||
+    !first.id.startsWith('a:') ||
+    unsplit(last.id) === unsplit(first.id)
+  )
 }
 
 /** Pages of history, oldest first and each meeting the next, as one. */
@@ -773,10 +923,14 @@ export function joinHistoryPages(
       continue
     }
     const [first, ...rest] = page.messages
-    const settled = settleGuess(first, joined.open)
+    const settled = settleGuess(first, joined.open, joined.messages.at(-1))
+    const below = settled ? [settled, ...rest] : []
     joined = {
       start: joined.start,
-      messages: [...joined.messages, ...(settled ? [settled, ...rest] : [])],
+      messages: [
+        ...renamedApart(joined.messages, new Set(below.map(m => m.id))),
+        ...below,
+      ],
       open: page.messages.length > 0 ? page.open : page.open && joined.open,
     }
   }
@@ -793,13 +947,15 @@ export function prependHistory(
     return state
   }
   const [first, ...rest] = state.messages
-  const settled = settleGuess(first, page.open)
+  const last = page.messages.at(-1)
+  const settled = settleGuess(first, page.open, last)
+  const above = renamedApart(page.messages, idsOf(state))
   return {
     ...state,
-    messages: settled ? [...page.messages, settled, ...rest] : page.messages,
+    messages: settled ? [...above, settled, ...rest] : above,
     streaming: first
       ? state.streaming
-      : (settleGuess(state.streaming, page.open) ?? null),
+      : (settleGuess(state.streaming, page.open, last) ?? null),
     start: page.start,
     paged: (state.paged ?? 0) + page.messages.length,
   }
@@ -919,13 +1075,19 @@ export function initialTranscript(
   // between goal turns, and just after a done this snapshot already covers.
   const running = detail.status === 'awaiting_approval' || !!detail.turnId
   const { above, now = nowIso, ...read } = options
-  const end = historyToMessages(detail.history ?? [], {
+  const [first, ...rest] = historyToMessages(detail.history ?? [], {
     ...read,
     historyStart: detail.historyStart,
     openBefore: above?.open,
     finalizeOpen: !running,
   })
-  const messages = above ? [...above.messages, ...end] : end
+  const settled = above
+    ? settleGuess(first, above.open, above.messages.at(-1))
+    : first
+  const end = settled ? [settled, ...rest] : []
+  const messages = above
+    ? [...renamedApart(above.messages, new Set(end.map(m => m.id))), ...end]
+    : end
   let streaming: ChatMessage | null = null
   let thoughtStartedAt: string | null = null
   // A turn in flight keeps its history-seeded parts so open calls can complete.
@@ -967,6 +1129,7 @@ export function initialTranscript(
         ? (detail.usageLimitResumeAt ?? null)
         : null,
     seededSeq: detail.lastSeq ?? 0,
+    feedReply: detail.replyId,
     thoughtStartedAt,
     todos: todosFromHistory(detail.history ?? [], detail.earlier?.todoArgs),
     ...(detail.historyStart !== undefined || above
@@ -1008,7 +1171,12 @@ export function subagentFrame(
     return ev
   }
   if (ev.type === 'approval_request') {
-    return ev.approval?.subagentId === id ? ev : null
+    if (ev.approval?.subagentId !== id) {
+      return null
+    }
+    // It names the main conversation's reply, which this view doesn't draw.
+    const { replyId: _main, ...own } = ev
+    return own
   }
   if (ev.id !== id || ev.seq === 0) {
     return null
@@ -1020,10 +1188,16 @@ export function subagentFrame(
   return ev.type.startsWith('subagent_') ? 'refetch' : frame
 }
 
-/** The approvals the live feed is still waiting on. */
+/** Approvals still waiting: on the streaming reply, or between turns on the reply drawn last. */
 export function pendingApprovals(transcript: TranscriptState): ApprovalPart[] {
-  return (transcript.streaming?.parts ?? []).filter(
-    (p): p is ApprovalPart => p.kind === 'approval' && !p.resolved
+  const waiting = (p: MessagePart): p is ApprovalPart =>
+    p.kind === 'approval' && !p.resolved
+  if (transcript.streaming) {
+    return (transcript.streaming.parts ?? []).filter(waiting)
+  }
+  // A turn's own requests end with it; only a subagent's can wait between turns.
+  return (transcript.messages.at(-1)?.parts ?? []).filter(
+    (p): p is ApprovalPart => waiting(p) && !!p.agent
   )
 }
 
@@ -1223,16 +1397,18 @@ export function markQueued(
   }
 }
 
-/** Left in place, a message the machine refused reads as one the session received. */
+/** Left in place, a message the machine refused reads as one the session received; `echoed` finds one its echo renamed. */
 export function dropMessage(
   state: TranscriptState,
   id: string
 ): TranscriptState {
+  const echoed = state.echoed?.[id]
+  const kept = (m: ChatMessage) => m.id !== id && m.id !== echoed
   const dropped = {
     ...state,
-    messages: state.messages.filter(m => m.id !== id),
-    queued: state.queued.filter(m => m.id !== id),
-    steered: state.steered.filter(m => m.id !== id),
+    messages: state.messages.filter(kept),
+    queued: state.queued.filter(kept),
+    steered: state.steered.filter(kept),
   }
   return state.opening === id
     ? { ...dropped, opening: null, turnEnded: true, turnStartedAt: null }
@@ -1684,33 +1860,86 @@ function recapText(
   return recap && recapNotice ? recapNotice(recap) : null
 }
 
-/** Between turns a notice stands alone rather than opening a turn. */
-function appendNotice(
+// The turn's own frames, which always name a reply, and leave it out when it is the one the feed named last.
+const ELIDES_REPLY = new Set([
+  'chunk',
+  'reasoning',
+  'retract',
+  'tool_start',
+  'tool_end',
+])
+
+function inFeedReply(
   state: TranscriptState,
-  text: string,
-  detail?: string,
-  kind: 'notice' | 'warning' = 'notice'
-): TranscriptState {
-  return appendPart(state, {
-    kind,
-    text,
-    ...(detail ? { detail } : {}),
-  })
+  frame: PwCodeStreamEvent
+): PwCodeStreamEvent {
+  return !frame.id &&
+    !frame.replyId &&
+    state.feedReply &&
+    ELIDES_REPLY.has(frame.type)
+    ? { ...frame, replyId: state.feedReply }
+    : frame
 }
 
-function appendPart(
+/** Where reply `replyId` is drawn: the streaming row, a finished row's index, or null for none yet; no id means streaming. */
+function replyRow(
   state: TranscriptState,
-  part: MessagePart
+  replyId: string | undefined
+): 'streaming' | number | null {
+  const id = named('a', replyId)
+  if (!id || state.streaming?.id === id) {
+    return 'streaming'
+  }
+  const at = state.messages.findLastIndex(m => m.id === id)
+  return at === -1 ? null : at
+}
+
+function withPart(message: ChatMessage, part: MessagePart): ChatMessage {
+  return { ...message, parts: [...(message.parts ?? []), part] }
+}
+
+/** A reply no row holds yet begins below everything drawn so far, the reply streaming and the notes handed over included. */
+function beginReply(
+  state: TranscriptState,
+  replyId: string | undefined,
+  parts: MessagePart[]
 ): TranscriptState {
-  return state.streaming
+  return {
+    ...placeNotes(state),
+    streaming: assistantMessage(parts, named('a', replyId)),
+    turnPartsFrom: undefined,
+  }
+}
+
+/** A line goes on its reply's row, opening one if none holds it yet; with no reply named it joins the reply drawn last. */
+function appendNotice(
+  state: TranscriptState,
+  replyId: string | undefined,
+  notice: MessagePart
+): TranscriptState {
+  const row = replyRow(state, replyId)
+  if (row === null) {
+    const begun = beginReply(state, replyId, [notice])
+    return state.turnEnded ? placeNotes(begun) : begun
+  }
+  if (typeof row === 'number') {
+    return {
+      ...state,
+      messages: state.messages.map((m, i) =>
+        i === row ? withPart(m, notice) : m
+      ),
+    }
+  }
+  if (state.streaming) {
+    return { ...state, streaming: withPart(state.streaming, notice) }
+  }
+  const last = state.messages.at(-1)
+  return last?.role === 'assistant'
     ? {
         ...state,
-        streaming: {
-          ...state.streaming,
-          parts: [...(state.streaming.parts ?? []), part],
-        },
+        messages: [...state.messages.slice(0, -1), withPart(last, notice)],
       }
-    : { ...state, messages: [...state.messages, assistantMessage([part])] }
+    : { ...state, messages: [...state.messages, assistantMessage([notice])] }
 }
 
 type NoticePart = Extract<MessagePart, { kind: 'notice' | 'warning' | 'error' }>
@@ -1755,15 +1984,19 @@ export function noteOnLastTurnEnd(
 /** The session files its notice above the reply still streaming, which reaches the history when it ends. */
 function placeSessionNotice(
   state: TranscriptState,
+  replyId: string | undefined,
   text: string,
   kind: 'notice' | 'warning'
 ): TranscriptState {
-  if (!state.streaming) {
-    return appendNotice(state, text, undefined, kind)
+  if (!state.streaming || replyRow(state, replyId) !== 'streaming') {
+    return appendNotice(state, replyId, { kind, text })
   }
   const parts = state.streaming.parts ?? []
   let at = parts.length
-  while (at > 0 && ['text', 'reasoning'].includes(parts[at - 1]?.kind ?? '')) {
+  while (
+    at > (state.turnPartsFrom ?? 0) &&
+    ['text', 'reasoning'].includes(parts[at - 1]?.kind ?? '')
+  ) {
     at--
   }
   return {
@@ -1868,13 +2101,13 @@ function applyToSettledSubagent(
   if (!SUBAGENT_EVENTS.has(ev.type) || !ev.id) {
     return null
   }
-  const holds = (m: ChatMessage) =>
+  const showsAgent = (m: ChatMessage) =>
     !!m.parts?.some(p => p.kind === 'subagent' && p.id === ev.id)
-  if (state.streaming && holds(state.streaming)) {
+  if (state.streaming && showsAgent(state.streaming)) {
     // Moved to the background, it starts again under the same id; its card stays.
     return ev.type === 'subagent_start' ? state : null
   }
-  const idx = state.messages.findLastIndex(holds)
+  const idx = state.messages.findLastIndex(showsAgent)
   const message = state.messages[idx]
   if (!message) {
     return null
@@ -1976,6 +2209,7 @@ function finishTurn(state: TranscriptState): TranscriptState {
     usageLimitResumeAt: null,
     // The turn's reviews end with it; a background subagent's go on.
     reviews: children,
+    turnPartsFrom: undefined,
   }
 }
 
@@ -2043,6 +2277,31 @@ function onlyAnsweredApprovals(message: ChatMessage | null): boolean {
 
 const OUTPUT_EVENTS = new Set(['chunk', 'reasoning', 'approval_request'])
 
+// Frames a running turn draws in its reply; the reply drawn last streams again for them.
+const TURN_CONTENT = new Set([
+  'chunk',
+  'reasoning',
+  'retract',
+  'tool_start',
+  'tool_end',
+  'subagent_start',
+  'error',
+  'done',
+])
+
+/** The reply drawn last streams again, its parts so far kept from what the turn writes and takes back. */
+function streamAgain(state: TranscriptState): TranscriptState {
+  const last = state.messages.at(-1)
+  return last
+    ? {
+        ...state,
+        messages: state.messages.slice(0, -1),
+        streaming: last,
+        turnPartsFrom: last.parts?.length ?? 0,
+      }
+    : state
+}
+
 /** A hidden tool draws nothing, so a note placed there leaves the turn idle. */
 function speaks(ev: PwCodeStreamEvent): boolean {
   if (ev.type === 'tool_start') {
@@ -2078,6 +2337,27 @@ function takeQueued(
     : state
 }
 
+/** A read that already holds the echoed message keeps its own copy. */
+function nameOwn(
+  state: TranscriptState,
+  list: 'messages' | 'notes',
+  local: string,
+  messageId: string | undefined
+): TranscriptState {
+  const name = named('u', messageId)
+  if (!name || !state[list].some(m => m.id === local)) {
+    return state
+  }
+  const held = holds(state, name)
+  return {
+    ...state,
+    [list]: held
+      ? state[list].filter(m => m.id !== local)
+      : state[list].map(m => (m.id === local ? { ...m, id: name } : m)),
+    echoed: withEchoed(state, local, name),
+  }
+}
+
 /** The echo also says how each of the message's pastes was sent. */
 function takeEcho(
   state: TranscriptState,
@@ -2086,10 +2366,11 @@ function takeEcho(
   imageUrl: ImageUrl | undefined
 ): TranscriptState {
   const placed = takeQueued(state, id, ev.content ?? '')
-  return {
+  const sent = {
     ...placed,
     messages: withSentPastesAndImages(placed.messages, ev, id, imageUrl),
   }
+  return id ? nameOwn(sent, 'messages', id, ev.messageId) : sent
 }
 
 /** A handed-over note leaves the steered list, or arrives from another window. */
@@ -2101,22 +2382,82 @@ function noteHandedOver(
 ): TranscriptState {
   const text = ev.content ?? ''
   const [note, steered] = takeOwn(state.steered, id, text)
+  if (note) {
+    const handed = {
+      ...state,
+      steered,
+      notes: withSentPastesAndImages(
+        [...state.notes, note],
+        ev,
+        note.id,
+        imageUrl
+      ),
+    }
+    return nameOwn(handed, 'notes', note.id, ev.messageId)
+  }
+  const name = named('u', ev.messageId)
+  // A read taken after the note was handed over already holds it.
+  if (name && holds(state, name)) {
+    return { ...state, steered }
+  }
   return {
     ...state,
     steered,
-    notes: note
-      ? withSentPastesAndImages([...state.notes, note], ev, note.id, imageUrl)
-      : [
-          ...state.notes,
-          userMessage(
-            text,
-            undefined,
-            undefined,
-            ev.pastes,
-            ev.images,
-            imageUrl
-          ),
-        ],
+    notes: [
+      ...state.notes,
+      userMessage(text, undefined, name, ev.pastes, ev.images, imageUrl),
+    ],
+  }
+}
+
+/** Where prompt `before` is drawn; what the session records ahead of it goes above, though its echo came first. */
+function promptAt(state: TranscriptState, before: string): number {
+  const prompt = state.messages.findIndex(m => m.id === named('u', before))
+  if (prompt !== -1) {
+    return prompt
+  }
+  return state.streaming?.id === named('a', before) ? state.messages.length : -1
+}
+
+function leadOff(
+  state: TranscriptState,
+  from: number,
+  before: string
+): TranscriptState {
+  const leading = state.notes.slice(from)
+  const at = promptAt(state, before)
+  if (leading.length === 0 || at === -1) {
+    return state
+  }
+  return {
+    ...state,
+    notes: state.notes.slice(0, from),
+    messages: [
+      ...state.messages.slice(0, at),
+      ...leading,
+      ...state.messages.slice(at),
+    ],
+  }
+}
+
+/** A reply recorded ahead of a prompt already drawn goes above it, unless its row is drawn already. */
+function leadReply(
+  state: TranscriptState,
+  replyId: string | undefined,
+  before: string,
+  notice: MessagePart
+): TranscriptState {
+  const at = promptAt(state, before)
+  if (replyRow(state, replyId) !== null || at === -1) {
+    return appendNotice(state, replyId, notice)
+  }
+  return {
+    ...state,
+    messages: [
+      ...state.messages.slice(0, at),
+      assistantMessage([notice], named('a', replyId)),
+      ...state.messages.slice(at),
+    ],
   }
 }
 
@@ -2127,7 +2468,7 @@ function nowIso(): string {
 /** Out-of-band frames are classified before seq dedupe, as the TUI does. */
 export function applyStreamEvent(
   state: TranscriptState,
-  ev: PwCodeStreamEvent,
+  frame: PwCodeStreamEvent,
   options: {
     ownTurnIds?: ReadonlySet<string>
     ownTexts?: ReadonlySet<string>
@@ -2143,6 +2484,7 @@ export function applyStreamEvent(
     imageUrl?: ImageUrl | undefined
   } = {}
 ): { state: TranscriptState; effects: StreamEffect[] } {
+  const ev = inFeedReply(state, frame)
   const now = options.now ?? nowIso
   // A cleared session's feed carries the conversation it replaced, up to the
   // frame that names this session; the transcript starts there.
@@ -2164,6 +2506,7 @@ export function applyStreamEvent(
         usageLimitResumeAt: null,
         cursor: ev.seq,
         todos: [],
+        turnPartsFrom: undefined,
       },
       effects: [],
     }
@@ -2214,6 +2557,7 @@ export function applyStreamEvent(
   let next: TranscriptState = {
     ...state,
     cursor: ev.seq,
+    feedReply: ev.id ? state.feedReply : (ev.replyId ?? state.feedReply),
     ...(ev.turnEnd ? { turnEndSeq: ev.seq } : {}),
     ...(todos ? { todos } : {}),
   }
@@ -2295,25 +2639,60 @@ export function applyStreamEvent(
     }
   }
 
-  const parts = applyPartEvent(
-    next.streaming?.parts ?? [],
+  let row = replyRow(next, ev.replyId)
+  if (
+    next.streaming === null &&
+    row === next.messages.length - 1 &&
+    !next.turnEnded &&
+    TURN_CONTENT.has(ev.type)
+  ) {
+    next = streamAgain(next)
+    row = 'streaming'
+  }
+  const into =
+    row === 'streaming'
+      ? next.streaming
+      : row === null
+        ? null
+        : (next.messages[row] ?? null)
+  const before = into?.parts ?? []
+  const from =
+    row === 'streaming' &&
+    (ev.type === 'chunk' || ev.type === 'reasoning' || ev.type === 'retract')
+      ? (next.turnPartsFrom ?? 0)
+      : 0
+  const own = applyPartEvent(
+    before.slice(from),
     ev,
     options.imageUrl,
     options.words,
     now
   )
+  const parts = own && [...before.slice(0, from), ...own]
   // A frame with nothing to pair to (a tool_end whose call is already closed, a
   // retract with nothing in flight) leaves the parts untouched; opening a turn
   // for it would draw an empty bubble and report an idle session as running.
-  if (parts !== null && (next.streaming !== null || parts.length > 0)) {
-    const streaming = next.streaming ?? assistantMessage()
+  if (parts !== null && (into !== null || parts.length > 0)) {
     // A frame that opens a turn after the last one ended dates it; a frame
     // joining a turn the fetch already reported is not when it began.
     const opened = next.streaming === null && next.turnEnded
-    next = {
-      ...next,
-      streaming: { ...streaming, parts },
-      turnStartedAt: next.turnStartedAt ?? (opened ? now() : null),
+    if (typeof row === 'number') {
+      next = {
+        ...next,
+        messages: next.messages.map((m, i) =>
+          i === row ? { ...m, parts } : m
+        ),
+      }
+    } else {
+      next = {
+        ...(row === null
+          ? beginReply(next, ev.replyId, parts)
+          : {
+              ...next,
+              streaming: { ...(next.streaming ?? assistantMessage()), parts },
+            }),
+        turnStartedAt: next.turnStartedAt ?? (opened ? now() : null),
+      }
     }
     if (ev.type === 'error') {
       next = finishTurn(next)
@@ -2323,12 +2702,23 @@ export function applyStreamEvent(
 
   switch (ev.type) {
     case 'user_message': {
+      // A read taken between a scheduled run's record and its echo already draws it as the turn under way.
+      if (
+        ev.scheduled &&
+        next.streaming !== null &&
+        next.streaming.id === named('a', ev.messageId)
+      ) {
+        next = { ...next, turnEnded: false }
+        break
+      }
       if (ev.scheduled) {
+        const ended = finishTurn(next)
         next = {
-          ...finishTurn(next),
-          streaming: assistantMessage([
-            scheduledRunPart(ev.scheduled, ev.content ?? '', options.words),
-          ]),
+          ...ended,
+          streaming: assistantMessage(
+            [scheduledRunPart(ev.scheduled, ev.content ?? '', options.words)],
+            liveId(ended, 'a', ev.messageId)
+          ),
           turnEnded: false,
           turnStartedAt: now(),
         }
@@ -2341,31 +2731,37 @@ export function applyStreamEvent(
         (!!ev.turnId && !!options.ownTurnIds?.has(ev.turnId)) ||
         (!!ev.content && !!options.ownTexts?.has(ev.content))
       next = finishTurn(next)
-      next = ownEcho
-        ? takeEcho(next, options.echoOf, ev, options.imageUrl)
-        : {
-            ...next,
-            messages: [
-              ...next.messages,
-              userMessage(
-                ev.content ?? '',
-                undefined,
-                undefined,
-                ev.pastes,
-                ev.images,
-                options.imageUrl
-              ),
-            ],
-          }
+      const name = named('u', ev.messageId)
+      if (ownEcho) {
+        next = takeEcho(next, options.echoOf, ev, options.imageUrl)
+      } else if (!name || !holds(next, name)) {
+        // A read taken between the prompt's record and its echo already holds it.
+        next = {
+          ...next,
+          messages: [
+            ...next.messages,
+            userMessage(
+              ev.content ?? '',
+              undefined,
+              name,
+              ev.pastes,
+              ev.images,
+              options.imageUrl
+            ),
+          ],
+        }
+      }
       next = { ...next, turnEnded: false, turnStartedAt: now() }
       break
     }
     case 'turn_start':
       next = { ...finishTurn(next), turnEnded: false, turnStartedAt: now() }
       break
-    case 'user_note':
-      next = noteHandedOver(next, options.echoOf, ev, options.imageUrl)
+    case 'user_note': {
+      const handed = noteHandedOver(next, options.echoOf, ev, options.imageUrl)
+      next = ev.before ? leadOff(handed, next.notes.length, ev.before) : handed
       break
+    }
     case 'approval_resolved':
       if (ev.approvalId) {
         next = restartHeldCall(
@@ -2389,11 +2785,15 @@ export function applyStreamEvent(
     case 'subagent_delivered': {
       const delivery = readDelivery(ev.notice ?? '')
       if (delivery && !delivery.silent) {
-        next = appendNotice(
-          next,
-          deliveryLine(delivery, options.words),
-          deliveryDetail(delivery)
-        )
+        const detail = deliveryDetail(delivery)
+        const notice: MessagePart = {
+          kind: 'notice',
+          text: deliveryLine(delivery, options.words),
+          ...(detail ? { detail } : {}),
+        }
+        next = ev.before
+          ? leadReply(next, ev.replyId, ev.before, notice)
+          : appendNotice(next, ev.replyId, notice)
       }
       break
     }
@@ -2409,7 +2809,7 @@ export function applyStreamEvent(
           : null
       // The line ends the turn it closes, as the terminal draws it.
       if (turnEnd) {
-        next = appendPart(next, turnEndLine(turnEnd, waiting))
+        next = appendNotice(next, ev.replyId, turnEndLine(turnEnd, waiting))
       }
       next = finishTurn(next)
       // Daemons before user_note took the text without saying where it
@@ -2425,26 +2825,27 @@ export function applyStreamEvent(
     }
     case 'goal': {
       const text = goalText(ev.goalProgress, options.goalNotice)
+      const detail = goalDetail(ev.goalProgress, options.words)
       if (text) {
-        next = appendNotice(
-          next,
+        next = appendNotice(next, ev.replyId, {
+          kind: 'notice',
           text,
-          goalDetail(ev.goalProgress, options.words) ?? undefined
-        )
+          ...(detail ? { detail } : {}),
+        })
       }
       break
     }
     case 'recap': {
       const text = recapText(ev.content, options.recapNotice)
       if (text) {
-        next = appendNotice(next, text)
+        next = appendNotice(next, ev.replyId, { kind: 'notice', text })
       }
       break
     }
     case 'notice':
     case 'warning':
       if (ev.recorded) {
-        next = placeSessionNotice(next, ev.content ?? '', ev.type)
+        next = placeSessionNotice(next, ev.replyId, ev.content ?? '', ev.type)
       }
       break
     default:

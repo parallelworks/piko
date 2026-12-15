@@ -107,17 +107,18 @@ func isPersonsMessage(msg parallelworks.ChatMessage) bool {
 }
 
 // recordRecap keeps the recap with the message it follows, unless the conversation grew from the length it was written for.
-func (a *Agent) recordRecap(text, sessionId string, length int) bool {
+func (a *Agent) recordRecap(text, sessionId string, length int) (replyId string, ok bool) {
 	a.messagesMu.Lock()
 	last := a.transcriptTailLocked()
 	if len(a.messages) != length || last == nil || last.Role == "system" || messageRecap(*last) != "" {
 		a.messagesMu.Unlock()
-		return false
+		return "", false
 	}
 	markRecap(last, text)
+	replyId = messageReplyId(*last)
 	a.messagesMu.Unlock()
 	_ = appendRecap(sessionId, text)
-	return true
+	return replyId, true
 }
 
 func markRecap(m *parallelworks.ChatMessage, text string) {

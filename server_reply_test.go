@@ -92,6 +92,31 @@ func TestDetailCarriesTheReplyStreamingNow(t *testing.T) {
 	after, err := ls.server.sessionDetail(ls.id)
 	require.NoError(t, err)
 	require.Equal(t, []string{"Running the release checklist."}, assistantTexts(after.History))
+	midReply := assistantReplyIds(detail.History)
+	require.Len(t, midReply, 1)
+	require.NotEmpty(t, midReply[0], "a reply read mid-stream names the reply its chunks name")
+	require.Equal(t, midReply, assistantReplyIds(after.History))
+	require.Equal(t, midReply[0], chunkReplyId(t, ls, detail.LastSeq, detail.ReplyId))
+}
+
+func assistantReplyIds(history []serverapi.HistoryItem) []string {
+	var out []string
+	for _, item := range history {
+		if item.Kind == "assistant" {
+			out = append(out, item.ReplyId)
+		}
+	}
+	return out
+}
+
+// chunkReplyId is the reply the first main-conversation chunk after seq is drawn in.
+func chunkReplyId(t *testing.T, ls *liveSession, after int64, named string) string {
+	for _, ev := range feedFrom(t, ls, after, named) {
+		if ev.Type == "chunk" && ev.Id == "" {
+			return ev.ReplyId
+		}
+	}
+	return ""
 }
 
 // A page opened mid-thought resumes the feed past the reasoning already streamed, so the detail must end with it:

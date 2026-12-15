@@ -727,7 +727,7 @@ export function usePwCodeTranscript({
   /** Stop and Send now must not overtake a send, including one from a previous view. */
   delivering: { readonly current: Promise<Delivery> | null }
   resolveApproval: (approvalId: string) => void
-  noteShellRun: (command: string, output: string) => void
+  noteShellRun: (command: string, output: string, replyId?: string) => void
   /** Shows a command as typed while the machine runs it, until the call it
    *  returns: then, `filed`, the record the machine filed of it takes its
    *  place at the next read; otherwise it goes at once. */
@@ -948,6 +948,11 @@ export function usePwCodeTranscript({
       imageUrl: imageUrlRef.current,
       above,
     })
+    // The read names an own message as its echo did, so a turn that hands it back still finds it.
+    const echoed = transcriptRef.current?.echoed
+    if (echoed) {
+      next = { ...next, echoed }
+    }
     // No echo in the replay places a message sent to a subagent, so it goes in ahead of its turn's frames.
     if (subagent) {
       for (const [localId, sent] of unechoed.current) {
@@ -1376,8 +1381,8 @@ export function usePwCodeTranscript({
   )
 
   const noteShellRun = useCallback(
-    (command: string, output: string) =>
-      apply(state => appendShellRun(state, command, output)),
+    (command: string, output: string, replyId?: string) =>
+      apply(state => appendShellRun(state, command, output, replyId)),
     [apply]
   )
 

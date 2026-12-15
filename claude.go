@@ -850,6 +850,7 @@ func (a *Agent) waitOutClaudeOutage(ctx context.Context, emit turnEmitter, accou
 func (a *Agent) keepClaudePrompt(message parallelworks.ChatMessage, emit turnEmitter) {
 	a.promptDropped = false
 	a.messagesMu.Lock()
+	a.joinReplyLocked(&message)
 	a.messages = append(a.messages, message)
 	a.holdAnnouncedLocked(true)
 	a.messagesMu.Unlock()
@@ -1101,6 +1102,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			mu.Lock()
 			mirrored = append(mirrored, *userMessage)
 			a.messagesMu.Lock()
+			a.joinReplyLocked(userMessage)
 			a.messages = append(a.messages, *userMessage)
 			a.holdAnnouncedLocked(true)
 			a.messagesMu.Unlock()
