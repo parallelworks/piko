@@ -1,4 +1,4 @@
-package piko
+package inputhistory
 
 import (
 	"crypto/sha256"
@@ -16,6 +16,16 @@ import (
 const maxInputHistory = 500
 
 const historyDirName = "code-history"
+
+// HasEntries reports whether the history directory is nonempty, without parsing its contents.
+func HasEntries() bool {
+	dir, err := appdirs.StatePath(historyDirName)
+	if err != nil {
+		return false
+	}
+	entries, err := os.ReadDir(dir)
+	return err == nil && len(entries) > 0
+}
 
 // historyFilePath returns the per-workspace history file, keyed by a hash of the workspace path.
 func historyFilePath(workspace string) (string, error) {
@@ -48,8 +58,8 @@ func parseHistoryLine(line string) (tui.InputEntry, bool) {
 	return tui.InputEntry{Text: l.Text, Pastes: l.Pastes}, true
 }
 
-// LoadInputHistory returns the workspace's prompts oldest-first, capped to the last maxInputHistory.
-func LoadInputHistory(workspace string) []tui.InputEntry {
+// Load returns the workspace's prompts oldest-first, capped to the last maxInputHistory.
+func Load(workspace string) []tui.InputEntry {
 	path, err := historyFilePath(workspace)
 	if err != nil {
 		return nil
@@ -76,8 +86,8 @@ func LoadInputHistory(workspace string) []tui.InputEntry {
 	return out
 }
 
-// AppendInputHistory appends one prompt as a JSON line so multi-line inputs survive.
-func AppendInputHistory(workspace string, e tui.InputEntry) error {
+// Append prepares the workspace file and passes one history record to appendJSONL.
+func Append(workspace string, e tui.InputEntry, appendJSONL func(string, ...any) error) error {
 	path, err := historyFilePath(workspace)
 	if err != nil {
 		return err

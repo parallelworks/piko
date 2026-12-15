@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/inputhistory"
 	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
@@ -1434,6 +1435,16 @@ func (r *ClientRunner) SearchFiles(query string) []string {
 		return nil
 	}
 	return matches
+}
+
+// LoadInputHistory returns the workspace's prompts oldest-first, capped to the last 500.
+func LoadInputHistory(workspace string) []tui.InputEntry {
+	return inputhistory.Load(workspace)
+}
+
+// AppendInputHistory appends one prompt as a JSON line so multi-line inputs survive.
+func AppendInputHistory(workspace string, e tui.InputEntry) error {
+	return inputhistory.Append(workspace, e, appendJSONL)
 }
 
 // Input recall history belongs to the human's machine: under attach you keep

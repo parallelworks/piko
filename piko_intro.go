@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/piko/appdirs"
+	"github.com/parallelworks/piko/internal/inputhistory"
 	"golang.org/x/term"
 )
 
@@ -39,10 +40,8 @@ func introducesPiko(spec sessionSpec, created string) bool {
 
 // usedPwCodeBefore reports whether this machine kept anything of pw code's from before: a prompt typed in its window, or a session.
 func usedPwCodeBefore(created string) bool {
-	if dir, err := appdirs.StatePath(historyDirName); err == nil {
-		if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 {
-			return true
-		}
+	if inputhistory.HasEntries() {
+		return true
 	}
 	dir, err := sessionDirPath()
 	if err != nil {
