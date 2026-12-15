@@ -1,4 +1,4 @@
-package piko
+package hostkey
 
 import (
 	"bytes"
@@ -18,6 +18,10 @@ func hardwareHostKey() (string, bool) {
 	if err != nil {
 		return "", false
 	}
+	return parseHardwareHostKey(out)
+}
+
+func parseHardwareHostKey(out []byte) (string, bool) {
 	_, rest, ok := bytes.Cut(out, []byte(`"IOPlatformUUID" = "`))
 	if !ok {
 		return "", false
