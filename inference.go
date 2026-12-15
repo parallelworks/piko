@@ -115,9 +115,8 @@ func (s *appServer) registerInferenceRoutes(api huma.API) {
 		RemoteUser string `header:"X-PW-User"`
 	}
 	type sessionInput struct {
-		Refresh    bool   `query:"refresh"`
-		Id         string `path:"id"`
-		RemoteUser string `header:"X-PW-User"`
+		Refresh bool   `query:"refresh"`
+		Id      string `path:"id"`
 	}
 	type output struct {
 		Body inference.Catalog
@@ -136,7 +135,7 @@ func (s *appServer) registerInferenceRoutes(api huma.API) {
 		return catalog(ctx, in.Refresh)
 	})
 	huma.Get(api, "/v1/sessions/{id}/inference/models", func(ctx context.Context, in *sessionInput) (*output, error) {
-		if _, err := s.steeredSession(in.Id, in.RemoteUser != ""); err != nil {
+		if _, err := s.catalogSession(in.Id, currentPlatformSubject()); err != nil {
 			return nil, err
 		}
 		return catalog(ctx, in.Refresh)

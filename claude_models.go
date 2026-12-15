@@ -195,16 +195,15 @@ func (s *appServer) registerClaudeModelRoutes(api huma.API) {
 func (s *appServer) registerModelRoutes(api huma.API) {
 	s.registerInferenceRoutes(api)
 	type input struct {
-		Id         string `path:"id"`
-		Refresh    bool   `query:"refresh"`
-		RemoteUser string `header:"X-PW-User"`
-		Account    string `query:"account"`
+		Id      string `path:"id"`
+		Refresh bool   `query:"refresh"`
+		Account string `query:"account"`
 	}
 	type output struct {
 		Body []parallelworks.ModelEntry
 	}
 	huma.Get(api, "/v1/sessions/{id}/models", func(ctx context.Context, input *input) (*output, error) {
-		ls, err := s.steeredSession(input.Id, input.RemoteUser != "")
+		ls, err := s.catalogSession(input.Id, currentPlatformSubject())
 		if err != nil {
 			return nil, err
 		}

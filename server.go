@@ -1421,12 +1421,16 @@ func displaySubject(subject string) string {
 // allowed (the OS user can read the transcript files regardless), and an
 // explicit /auth inside the session re-stamps it deliberately.
 func (ls *liveSession) refuseForeignOwner() error {
-	owner := ls.agent.Owner()
-	if owner == "" || ls.agent.HoldsOwnCredential() {
+	if ls.agent.Owner() == "" || ls.agent.HoldsOwnCredential() {
 		return nil
 	}
-	current := currentPlatformSubject()
-	if current == "" || current == owner {
+	return ls.refuseOwnerOtherThan(currentPlatformSubject())
+}
+
+// Catalog readers reuse one sign-in so the owner check and the returned rows agree.
+func (ls *liveSession) refuseOwnerOtherThan(current string) error {
+	owner := ls.agent.Owner()
+	if current == "" || owner == "" || current == owner {
 		return nil
 	}
 	return problems.OwnerMismatch.Newf("this session belongs to %s, but this computer's pw is now signed in as %s; sign in as %s with /auth to continue, or start a new session", displaySubject(owner), displaySubject(current), displaySubject(owner)).WithCause(errOwnerMismatch)

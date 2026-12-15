@@ -298,6 +298,14 @@ func (s *claudeLoginService) close() {
 	wg.Wait()
 }
 
+// refuseSignInChange refuses an answer read while this computer's pw signed in as someone other than subject.
+func refuseSignInChange(subject, during string) error {
+	if subject == currentPlatformSubject() {
+		return nil
+	}
+	return problems.OwnerMismatch.New("this computer's pw signed in as a different user while " + during + "; sign in there as yourself with /auth, then try again")
+}
+
 func (s *appServer) authorizeClaudeAccounts(ctx context.Context, session, actor string) (string, error) {
 	subject := currentPlatformSubject()
 	if actor != "" && subject == "" {
@@ -314,8 +322,8 @@ func (s *appServer) authorizeClaudeAccounts(ctx context.Context, session, actor 
 	if err := requireClaudeCode(ctx, client); err != nil {
 		return "", err
 	}
-	if subject != currentPlatformSubject() {
-		return "", problems.OwnerMismatch.New("this computer's pw signed in as a different user while its Claude Code policy was checked; sign in there as yourself with /auth, then try again")
+	if err := refuseSignInChange(subject, "its Claude Code policy was checked"); err != nil {
+		return "", err
 	}
 	if session == "" {
 		if actor != "" && !loadRemotePolicy().remoteStart {
