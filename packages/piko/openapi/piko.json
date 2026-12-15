@@ -8025,7 +8025,8 @@
               "read-only",
               "accept-edits",
               "auto",
-              "bypass-permissions"
+              "bypass-permissions",
+              "plan"
             ],
             "type": "string"
           }
@@ -9304,7 +9305,8 @@
               "read-only",
               "accept-edits",
               "auto",
-              "bypass-permissions"
+              "bypass-permissions",
+              "plan"
             ],
             "type": "string"
           },
@@ -10790,7 +10792,8 @@
               "read-only",
               "accept-edits",
               "auto",
-              "bypass-permissions"
+              "bypass-permissions",
+              "plan"
             ],
             "type": "string"
           },
