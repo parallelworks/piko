@@ -1,8 +1,11 @@
 package piko
 
 import (
+	"bytes"
 	"errors"
 	"os"
+	"os/exec"
+	"regexp"
 	"testing"
 	"time"
 
@@ -28,40 +31,58 @@ func renameHost(t *testing.T, host string) {
 	t.Cleanup(func() { hostname = prev })
 }
 
-func TestResolveHostKey(t *testing.T) {
-	noHardware := func() (string, bool) { return "", false }
-	tests := []struct {
-		name      string
-		inherited string
-		hardware  func() (string, bool)
-		hostname  func() (string, error)
-		want      string
-	}{
-		{name: "a successor keeps its predecessor's key", inherited: "mac-0123456789ab", hardware: func() (string, bool) { return "mac-ba9876543210", true }, want: "mac-0123456789ab"},
-		{name: "an inherited key that is not a plain name is ignored", inherited: "../escape", hardware: noHardware, want: "MacBook-Pro-2.local"},
-		{name: "the hardware names the machine over the hostname", hardware: func() (string, bool) { return "mac-0123456789ab", true }, want: "mac-0123456789ab"},
-		{name: "without a hardware id the hostname does", hardware: noHardware, want: "MacBook-Pro-2.local"},
-		{name: "a machine with no hostname is local", hardware: noHardware, hostname: func() (string, error) { return "", errors.New("no hostname") }, want: "local"},
+func TestDaemonHostKeyIsConsumedOnce(t *testing.T) {
+	const child = "PIKO_TEST_DAEMON_HOST_KEY"
+	const predecessor = "predecessor-0123456789ab"
+	const checked = "daemon host key assertions completed"
+	if wantInherited, childProcess := os.LookupEnv(child); childProcess {
+		if inherited, set := os.LookupEnv(env.DaemonHostKey); !set || inherited != wantInherited {
+			t.Fatalf("inherited key = %q (set: %t), want %q", inherited, set, wantInherited)
+		}
+		key := hostKey()
+		if wantInherited == predecessor && key != predecessor {
+			t.Fatalf("hostKey() = %q, want inherited key %q", key, predecessor)
+		}
+		if wantInherited != predecessor && key == wantInherited {
+			t.Fatalf("hostKey() accepted invalid inherited key %q", wantInherited)
+		}
+		if _, set := os.LookupEnv(env.DaemonHostKey); set {
+			t.Fatal("the inherited key stayed in the environment for the daemon's subprocesses")
+		}
+		next := "another-key"
+		if next == key {
+			next = predecessor
+		}
+		t.Setenv(env.DaemonHostKey, next)
+		if got := hostKey(); got != key {
+			t.Fatalf("after changing the environment hostKey() = %q, want its original value %q", got, key)
+		}
+		_, _ = os.Stdout.WriteString(checked + "\n")
+		return
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			prevHardware, prevHostname := hardwareKey, hostname
-			t.Cleanup(func() { hardwareKey, hostname = prevHardware, prevHostname })
-			hardwareKey = tt.hardware
-			hostname = func() (string, error) { return "MacBook-Pro-2.local", nil }
-			if tt.hostname != nil {
-				hostname = tt.hostname
-			}
-			if tt.inherited != "" {
-				t.Setenv(env.DaemonHostKey, tt.inherited)
-			}
-			if got := resolveHostKey(); got != tt.want {
-				t.Fatalf("resolveHostKey() = %q, want %q", got, tt.want)
-			}
-			if _, set := os.LookupEnv(env.DaemonHostKey); set {
-				t.Fatal("the inherited key stayed in the environment for the daemon's subprocesses")
-			}
-		})
+
+	// A fresh process has not already cached its key in another test.
+	selector := "-test.run=^" + regexp.QuoteMeta(t.Name()) + "$"
+	for _, inherited := range []string{predecessor, "../escape", ""} {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], selector)
+		cmd.Env = append(cmd.Environ(), child+"="+inherited, env.DaemonHostKey+"="+inherited)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("with inherited key %q: %v\n%s", inherited, err, out)
+		} else if !bytes.Contains(out, []byte(checked+"\n")) {
+			t.Errorf("with inherited key %q: child exited without completing assertions\n%s", inherited, out)
+		}
+	}
+}
+
+func TestLegacyLeaseRequiresAWorkingHostname(t *testing.T) {
+	setMachine(t, "this-machine", "local")
+	lease := SessionLease{Host: "local", Pid: os.Getpid()}
+	if !lease.local() || !lease.sameProcess() {
+		t.Fatal("a legacy lease matches an actual hostname of local")
+	}
+	hostname = func() (string, error) { return "local", errors.New("no hostname") }
+	if lease.local() || lease.sameProcess() {
+		t.Fatal("a failed hostname lookup must not identify a legacy lease as local")
 	}
 }
 

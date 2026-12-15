@@ -75,7 +75,6 @@ func runHandoffTestBackends() {
 func runHandoffTestDaemon() {
 	if name := os.Getenv(handoffTestHostnameEnv); name != "" {
 		hostname = func() (string, error) { return name, nil }
-		hardwareKey = func() (string, bool) { return "", false }
 	}
 	if key := os.Getenv(handoffTestHostKeyEnv); key != "" {
 		hostKey = func() string { return key }

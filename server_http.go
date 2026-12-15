@@ -30,6 +30,8 @@ import (
 	"github.com/parallelworks/foundation/problem/humaproblem"
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/backend"
+	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/internal/hostkey"
 	"github.com/parallelworks/piko/internal/process"
 	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/problems"
@@ -43,6 +45,22 @@ const maxUnixSocketPath = 103
 // quietWindowWait bounds how long clear, and a fork with no turn running, wait for the
 // session to settle before reporting it busy.
 var quietWindowWait = 2 * time.Second
+
+// hostname is os.Hostname; tests replace it to rename the machine.
+var hostname = os.Hostname
+
+// hostKey is resolved once so the daemon keeps using the same files and leases
+// across a hostname change. A successor inherits its predecessor's key.
+var hostKey = sync.OnceValue(func() string {
+	inherited, _ := env.TakeDaemonHostKey()
+	return hostkey.Resolve(inherited, hostname)
+})
+
+// currentHostname is the machine's hostname now, which older builds named
+// state files and leases by, and what people see it as.
+func currentHostname() string {
+	return hostkey.HostnameOrLocal(hostname())
+}
 
 // DaemonSocketPath returns the app-server's Unix socket path. Binding past the
 // kernel's sun_path limit fails as a bare "invalid argument", so refuse early
