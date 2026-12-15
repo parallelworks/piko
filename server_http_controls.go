@@ -56,6 +56,7 @@ type directoryCheckInput struct {
 }
 type rewindInput struct {
 	Id         string `path:"id"`
+	Client     string `header:"X-Piko-Client"`
 	RemoteUser string `header:"X-PW-User"`
 	Body       serverapi.RewindRequest
 }
@@ -233,12 +234,16 @@ func claimTaskControl(ls *liveSession, err error) (*liveSession, func(), error) 
 }
 
 func (s *appServer) registerControlRoutes(api huma.API) {
-	huma.Get(api, "/v1/sessions/{id}/checkpoints", func(ctx context.Context, input *clearInput) (*struct{ Body []serverapi.RewindCheckpoint }, error) {
+	type checkpointsInput struct {
+		Id        string `path:"id"`
+		Timelines bool   `query:"timelines"`
+	}
+	huma.Get(api, "/v1/sessions/{id}/checkpoints", func(ctx context.Context, input *checkpointsInput) (*struct{ Body []serverapi.RewindCheckpoint }, error) {
 		ls, err := s.liveOnly(input.Id)
 		if err != nil {
 			return nil, err
 		}
-		return &struct{ Body []serverapi.RewindCheckpoint }{Body: ls.agent.RewindCheckpoints()}, nil
+		return &struct{ Body []serverapi.RewindCheckpoint }{Body: ls.agent.rewindCheckpoints(input.Timelines)}, nil
 	})
 
 	huma.Get(api, "/v1/sessions/{id}/diff", func(ctx context.Context, input *clearInput) (*struct{ Body serverapi.WorkspaceDiff }, error) {
@@ -351,7 +356,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			ls.mu.Lock()
 			ls.signedOut = nil
 			ls.mu.Unlock()
-			ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged, Content: "rewind"})
+			ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged, Content: "rewind", Client: input.Client})
 		}
 		return &rewindOutput{Body: result}, nil
 	})

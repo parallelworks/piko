@@ -15,6 +15,47 @@ import (
 	"github.com/parallelworks/piko/serverapi"
 )
 
+func TestRewindAndBranchOnOlderDaemon(t *testing.T) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var response string
+		switch r.URL.Path {
+		case "/v1/status":
+			response = `{"protocolVersion":2}`
+		case "/v1/sessions/s/rewind":
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read rewind request: %v", err)
+				return
+			}
+			if strings.Contains(string(body), `"client"`) {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				return
+			}
+			response = `{"prompt":"edit this","mode":"conversation"}`
+		default:
+			t.Errorf("unexpected request to %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if _, err := io.WriteString(w, response); err != nil {
+			t.Errorf("write %s response: %v", r.URL.Path, err)
+		}
+	}))
+	dial := srv.Client().Transport.(*http.Transport).DialContext
+	conn := newDaemonConn(func(ctx context.Context) (net.Conn, error) {
+		return dial(ctx, "tcp", "daemon")
+	})
+	t.Cleanup(conn.http.CloseIdleConnections)
+	got, err := conn.rewind(t.Context(), "s", "one", serverapi.RewindConversation, "window")
+	if err != nil || got.Prompt != "edit this" {
+		t.Fatalf("rewind = %+v, %v", got, err)
+	}
+	runner := &ClientRunner{ctx: t.Context(), conn: conn}
+	if _, err := runner.BranchSession(); err == nil || !strings.Contains(err.Error(), "update the daemon") {
+		t.Fatalf("expected /branch to require a newer daemon, got %v", err)
+	}
+}
+
 func TestEnableExistingOnOlderDaemon(t *testing.T) {
 	srv := httptest.NewTestServer(t, http.NotFoundHandler())
 	dial := srv.Client().Transport.(*http.Transport).DialContext

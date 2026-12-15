@@ -179,7 +179,7 @@ func saveCheckpointsIn(dir string, checkpoints []sessionCheckpoint) error {
 	return pruneCheckpointBlobs(filepath.Join(dir, "blobs"), checkpoints)
 }
 
-func pruneCheckpointBlobs(dir string, checkpoints []sessionCheckpoint) error {
+func checkpointBlobs(checkpoints []sessionCheckpoint) map[string]bool {
 	referenced := map[string]bool{}
 	for _, checkpoint := range checkpoints {
 		for _, files := range []map[string]checkpointFile{checkpoint.Files, checkpoint.After, checkpoint.Earlier} {
@@ -190,6 +190,11 @@ func pruneCheckpointBlobs(dir string, checkpoints []sessionCheckpoint) error {
 			}
 		}
 	}
+	return referenced
+}
+
+func pruneCheckpointBlobs(dir string, checkpoints []sessionCheckpoint) error {
+	referenced := checkpointBlobs(checkpoints)
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -383,6 +388,10 @@ func snapshotFile(dir, path string) (state checkpointFile, ok bool, err error) {
 	if err != nil {
 		return checkpointFile{}, false, err
 	}
+	return storeSnapshot(dir, data, info.Mode())
+}
+
+func storeSnapshot(dir string, data []byte, mode fs.FileMode) (state checkpointFile, ok bool, err error) {
 	hash := sha256.Sum256(data)
 	blob := hex.EncodeToString(hash[:])
 	blobPath := filepath.Join(dir, "blobs", blob)
@@ -408,7 +417,7 @@ func snapshotFile(dir, path string) (state checkpointFile, ok bool, err error) {
 			}
 		}
 	}
-	return checkpointFile{Exists: true, Mode: info.Mode().Perm(), Blob: blob}, true, nil
+	return checkpointFile{Exists: true, Mode: mode.Perm(), Blob: blob}, true, nil
 }
 
 // turnStart is where the checkpoint's turn began in messages, or -1 once they no longer hold it.
@@ -473,7 +482,7 @@ func checkpointStates(checkpoints []sessionCheckpoint, start int) map[string]che
 	return states
 }
 
-type checkpointRestore func(dir string, states map[string]checkpointFile) (int, error)
+type checkpointRestore func(dir string, current []sessionCheckpoint, states map[string]checkpointFile) (int, error)
 
 func restoreCheckpointFiles(dir string, states map[string]checkpointFile) (int, error) {
 	restored := 0
@@ -535,7 +544,9 @@ func (s *checkpointStore) expanded(id string) string {
 }
 
 func (s *checkpointStore) rewind(id string, mode serverapi.RewindMode, messages []parallelworks.ChatMessage) ([]parallelworks.ChatMessage, []SessionSkillActivation, string, int, error) {
-	return s.rewindWith(id, mode, messages, restoreCheckpointFiles)
+	return s.rewindWith(id, mode, messages, func(dir string, _ []sessionCheckpoint, states map[string]checkpointFile) (int, error) {
+		return restoreCheckpointFiles(dir, states)
+	})
 }
 
 func (s *checkpointStore) rewindWith(id string, mode serverapi.RewindMode, messages []parallelworks.ChatMessage, restore checkpointRestore) ([]parallelworks.ChatMessage, []SessionSkillActivation, string, int, error) {
@@ -559,12 +570,13 @@ func (s *checkpointStore) rewindWith(id string, mode serverapi.RewindMode, messa
 	if conversation && start < 0 {
 		return nil, nil, "", 0, errors.New("checkpoint conversation is no longer available")
 	}
-	restored := 0
+	var targets map[string]checkpointFile
 	if mode == serverapi.RewindCode || mode == serverapi.RewindCodeAndConversation {
-		restored, err = restore(dir, checkpointStates(checkpoints, idx))
-		if err != nil {
-			return nil, nil, "", restored, err
-		}
+		targets = checkpointStates(checkpoints, idx)
+	}
+	restored, err := restore(dir, checkpoints, targets)
+	if err != nil {
+		return nil, nil, "", restored, err
 	}
 	if conversation {
 		messages = append([]parallelworks.ChatMessage(nil), messages[:start]...)

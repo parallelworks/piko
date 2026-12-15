@@ -348,6 +348,7 @@ func (s *appServer) daemonStatus() serverapi.Status {
 		SessionWorktreeLeave:    true,
 		ArchiveAfterTurn:        true,
 		ForkMidTurn:             true,
+		BranchMessages:          true,
 		SessionGroups:           true,
 		Directories:             true,
 		SubagentDismiss:         true,
@@ -730,6 +731,15 @@ func (s *appServer) registerRoutes(api huma.API) {
 		return &forkOutput{Body: out}, nil
 	})
 
+	huma.Post(api, "/v1/sessions/{id}/branch", func(ctx context.Context, input *branchInput) (*forkOutput, error) {
+		out, err := s.branchSession(input.Id, input.Body, input.RemoteUser != "")
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		s.lists.notify(out.Id)
+		return &forkOutput{Body: *out}, nil
+	})
+
 	huma.Delete(api, "/v1/sessions/{id}", func(ctx context.Context, input *deleteInput) (*struct{}, error) {
 		if err := checkSessionId(input.Id); err != nil {
 			return nil, mapSessionErr(err)
@@ -1102,7 +1112,8 @@ func (s *appServer) readTranscriptEnd(input *transcriptInput) (*serverapi.Sessio
 	at := serverapi.TailFrom(history, input.Tail, input.Since)
 	detail.History = withStartLines(history[at:], detail.Workspace)
 	detail.HistoryStart = at
-	detail.HistoryPrefix = serverapi.HistoryPrefix(history[:at])
+	prefixes := serverapi.HistoryPrefixes(history, at, len(history))
+	detail.HistoryPrefix, detail.HistoryRevision = prefixes[0], prefixes[1]
 	detail.Earlier = serverapi.Earlier(history, at)
 	if input.Previews == serverapi.PreviewsByRef {
 		s.leavePreviewsToRefs(input.Id, detail.History)
@@ -1202,6 +1213,11 @@ type forkInput struct {
 	RemoteUser string `header:"X-PW-User"`
 	// A pointer: huma requires a value-typed body whatever its required tag says.
 	Body *serverapi.ForkRequest
+}
+type branchInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.BranchRequest
 }
 type forkOutput struct {
 	Body serverapi.ForkResponse
@@ -1391,6 +1407,7 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 func (s *appServer) sessionDetailWith(id string, withHistory bool) (*serverapi.SessionDetail, error) {
 	detail, err := s.sessionRead(id, withHistory)
 	if err == nil && withHistory {
+		detail.HistoryRevision = serverapi.HistoryPrefix(detail.History)
 		withStartLines(detail.History, detail.Workspace)
 	}
 	return detail, err

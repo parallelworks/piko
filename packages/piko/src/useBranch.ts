@@ -1,0 +1,185 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { Schemas } from './apiClient'
+import { invocationName } from './command'
+import type { PwCodeApi } from './createPwCodeApi'
+import { usePwCodeTranslations } from './messages'
+import type { PwCodeConversation } from './useConversation'
+import { useMounted } from './useMounted'
+import type { PwCodeTakenBack } from './useTranscript'
+
+export type OnBranched = (
+  copy: Schemas['AgentSessionForked'],
+  draft?: PwCodeTakenBack
+) => void
+
+function isBranch(typed: string) {
+  return invocationName(typed) === 'branch'
+}
+
+export function useBranch({
+  conversation: { session, transcript, showError, warn, refetch },
+  forkSession,
+  onBranched,
+  ready,
+  supported,
+}: {
+  conversation: PwCodeConversation
+  forkSession: ReturnType<PwCodeApi['useSessionMutations']>['forkSession']
+  onBranched: OnBranched | undefined
+  ready: boolean
+  supported: boolean
+}) {
+  const t = usePwCodeTranslations('agents')
+  const mounted = useMounted()
+  const pending = useRef(false)
+  const [busy, setBusy] = useState(false)
+  const current = useRef(onBranched)
+  current.current = onBranched
+  const enabled = !!onBranched && supported
+  const messages = transcript?.messages
+  const last = messages?.at(-1)
+  // Frames don't carry absolute history positions, including for a reply joined mid-turn.
+  const needsRead =
+    !!transcript?.turnEndSeq || (last && last.historyIndex === undefined)
+  const cursor = needsRead && ready && enabled ? transcript?.cursor : undefined
+  const requested = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    if (cursor !== undefined && cursor !== requested.current) {
+      requested.current = cursor
+      void refetch()
+    }
+  }, [cursor, refetch])
+
+  const expectedTotal = transcript?.historyTotal
+  const historyRevision = transcript?.historyRevision
+  const available = enabled && ready && !needsRead
+  const points = useMemo(() => {
+    if (
+      !available ||
+      !messages ||
+      expectedTotal === undefined ||
+      !historyRevision
+    ) {
+      return undefined
+    }
+    const index = new Map<
+      string,
+      {
+        body: Schemas['AgentBranchBody']
+        draft?: PwCodeTakenBack
+      }
+    >()
+    for (const { id, role, historyIndex, content, pastes } of messages) {
+      if (
+        historyIndex === undefined ||
+        (role !== 'user' && role !== 'assistant')
+      ) {
+        continue
+      }
+      const body = {
+        historyIndex,
+        kind: role,
+        expectedTotal,
+        historyRevision,
+      } as const
+      index.set(
+        id,
+        role === 'user'
+          ? {
+              body,
+              draft: { text: content ?? '', pastes: pastes ?? undefined },
+            }
+          : { body }
+      )
+    }
+    return index
+  }, [available, messages, expectedTotal, historyRevision])
+  const branch = useCallback(
+    async (id?: string) => {
+      if (pending.current) {
+        return false
+      }
+      if (!enabled) {
+        warn(t('detail.branchUnsupported'))
+        return false
+      }
+      if (!session || !ready) {
+        warn(t('detail.branchBusy'))
+        return false
+      }
+      const point = id !== undefined ? points?.get(id) : undefined
+      if (id !== undefined && !point) {
+        return false
+      }
+      pending.current = true
+      setBusy(true)
+      try {
+        const { forked, refusal } = await forkSession(
+          session,
+          point?.body ?? 'latest'
+        )
+        if (!mounted.current || !current.current) {
+          return !!forked
+        }
+        if (!forked) {
+          showError(refusal)
+          if (point) {
+            void refetch()
+          }
+          return false
+        }
+        const { draftImages, ...copy } = forked
+        const draft = point?.draft
+        current.current(
+          copy,
+          draft && draftImages?.length
+            ? {
+                ...draft,
+                images: draftImages.map(({ placeholder, path, mime }) => ({
+                  placeholder,
+                  path,
+                  mime,
+                })),
+                previews: draftImages.map(({ previewMime, preview }) => ({
+                  mime: previewMime,
+                  data: preview,
+                })),
+              }
+            : draft
+        )
+        return true
+      } catch (error) {
+        if (mounted.current) {
+          showError(error)
+        }
+        return false
+      } finally {
+        pending.current = false
+        if (mounted.current) {
+          setBusy(false)
+        }
+      }
+    },
+    [
+      enabled,
+      forkSession,
+      mounted,
+      points,
+      ready,
+      refetch,
+      session,
+      showError,
+      t,
+      warn,
+    ]
+  )
+  return onBranched
+    ? {
+        enabled,
+        matches: isBranch,
+        branch,
+        busy,
+        points,
+      }
+    : undefined
+}

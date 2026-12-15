@@ -221,6 +221,7 @@ func (c *childRunner) SessionLabel() string { return c.root.SessionLabel() }
 func (c *childRunner) ForkSession(prompt string, pastes []serverapi.PasteRef) (tui.ForkResult, error) {
 	return c.root.ForkSession(prompt, pastes)
 }
+func (c *childRunner) BranchSession() (tui.ForkResult, error) { return c.root.BranchSession() }
 func (c *childRunner) RenameSavedSession(id, name string) error {
 	return c.root.RenameSavedSession(id, name)
 }

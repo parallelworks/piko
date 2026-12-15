@@ -1357,6 +1357,17 @@ func (r *ClientRunner) ForkSession(prompt string, pastes []serverapi.PasteRef) (
 	return r.conn.forkSession(r.ctx, r.currentSession(), serverapi.ForkRequest{Prompt: prompt, Pastes: r.wirePastes(pastes)})
 }
 
+func (r *ClientRunner) BranchSession() (tui.ForkResult, error) {
+	status, err := r.conn.status(r.ctx)
+	if err != nil {
+		return tui.ForkResult{}, err
+	}
+	if !status.BranchMessages {
+		return tui.ForkResult{}, errors.New("update the daemon to use /branch")
+	}
+	return r.conn.forkSession(r.ctx, r.currentSession(), serverapi.ForkRequest{RequireIdle: true})
+}
+
 func (r *ClientRunner) RewindCheckpoints() []serverapi.RewindCheckpoint {
 	checkpoints, err := r.conn.rewindCheckpoints(r.ctx, r.currentSession())
 	if err != nil {
@@ -1390,7 +1401,7 @@ func (r *ClientRunner) ApproveReviewDenial(ctx context.Context, id string) error
 }
 
 func (r *ClientRunner) Rewind(ctx context.Context, checkpointID string, mode serverapi.RewindMode) (serverapi.RewindResponse, error) {
-	result, err := r.conn.rewind(ctx, r.currentSession(), checkpointID, mode)
+	result, err := r.conn.rewind(ctx, r.currentSession(), checkpointID, mode, r.clientId)
 	if err != nil {
 		return serverapi.RewindResponse{}, err
 	}

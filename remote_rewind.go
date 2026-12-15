@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -16,7 +17,7 @@ import (
 )
 
 // A checkpoint can span local turns, one-off approvals and worktrees. Check every target before changing any of them.
-func (a *Agent) restoreRemoteCheckpointFiles(ctx context.Context, dir string, states map[string]checkpointFile) (int, error) {
+func (a *Agent) restoreRemoteCheckpointFiles(ctx context.Context, dir string, states map[string]checkpointFile, preserve func(map[string]checkpointFile) error) (int, error) {
 	a.worktreeMu.Lock()
 	defer a.worktreeMu.Unlock()
 	refused := problems.RewindReadOnly.New("this session can't restore these files remotely")
@@ -72,12 +73,56 @@ func (a *Agent) restoreRemoteCheckpointFiles(ctx context.Context, dir string, st
 		return 0, err
 	}
 	defer blobs.Close()
+	before := make(map[string]checkpointFile, len(targets))
+	for _, target := range targets {
+		state, err := snapshotRemoteFile(root, dir, target.rel)
+		if err != nil {
+			return 0, err
+		}
+		before[filepath.Join(workspace, target.rel)] = state
+	}
+	if err := preserve(before); err != nil {
+		return 0, err
+	}
 	for i, target := range targets {
 		if err := restoreRemoteFile(root, blobs, target.rel, target.state); err != nil {
 			return i, err
 		}
 	}
 	return len(targets), nil
+}
+
+func snapshotRemoteFile(root *os.Root, dir, rel string) (checkpointFile, error) {
+	parent, err := rewindParent(root, filepath.Dir(rel), false)
+	if errors.Is(err, os.ErrNotExist) {
+		return checkpointFile{}, nil
+	}
+	if err != nil {
+		return checkpointFile{}, err
+	}
+	defer parent.Close()
+	name := filepath.Base(rel)
+	info, err := parent.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return checkpointFile{}, nil
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return checkpointFile{}, problems.RewindReadOnly.New("a file changed during the restore")
+	}
+	f, err := parent.Open(name)
+	if err != nil {
+		return checkpointFile{}, err
+	}
+	defer f.Close()
+	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
+		return checkpointFile{}, problems.RewindReadOnly.New("a file changed during the restore")
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return checkpointFile{}, err
+	}
+	state, _, err := storeSnapshot(dir, data, info.Mode())
+	return state, err
 }
 
 func safeRewindTarget(root *os.Root, rel string) bool {

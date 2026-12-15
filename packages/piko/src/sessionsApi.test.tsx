@@ -446,6 +446,40 @@ describe('useSessionDetail', () => {
 })
 
 describe('useSessionMutations', () => {
+  it('only requires idle for the /branch command, not ordinary forks', async () => {
+    const { client, calls } = fakeApi(call =>
+      call.method === 'GET'
+        ? { body: { machines: [], sessions: [] } }
+        : { body: { machineId: 'm1', id: 'copy' } }
+    )
+    const api = createPwCodeApi(client)
+    const hook = renderHook(() => api.useSessionMutations(), {
+      wrapper: wrapper(),
+    })
+    const point = {
+      historyIndex: 0,
+      expectedTotal: 10,
+      historyRevision: 'original',
+      kind: 'user',
+    } as const
+    await act(async () => {
+      await hook.result.current.forkSession(session())
+      await hook.result.current.forkSession(session(), 'latest')
+      await hook.result.current.forkSession(session(), point)
+    })
+    const fork = '/api/code/machines/m1/sessions/a/fork'
+    expect(calls.filter(c => c.method === 'POST')).toMatchObject([
+      { path: fork, query: {} },
+      { path: fork, query: { requireIdle: 'true' } },
+      {
+        path: '/api/code/machines/m1/sessions/a/branch',
+        query: {},
+        body: point,
+      },
+    ])
+    expect(calls.find(c => c.path === fork)?.query).toEqual({})
+  })
+
   it('patches the listed row at once and reads the list again', async () => {
     const listing = { machines: [], sessions: [session({ id: 's1' })] }
     const { client, calls } = fakeApi(call =>
