@@ -220,11 +220,18 @@
     "copy": "복사",
     "copied": "복사됨",
     "copyThing": "{label} 복사",
+    "codeOf": "{language} 코드",
+    "code": "코드",
     "close": "닫기",
     "back": "뒤로",
     "cancel": "취소",
+    "create": "생성",
+    "loading": "로딩 중…",
+    "search": "검색",
+    "clearSearch": "검색어 지우기",
     "showLess": "간략히 보기",
     "copyAll": "모두 복사",
+    "moreActions": "추가 작업",
     "noOptionsFound": "옵션을 찾을 수 없습니다"
   },
   "replyActions": {
@@ -233,8 +240,5 @@
   },
   "messageActions": {
     "title": "메시지"
-  },
-  "markdown": {
-    "copyCode": "코드 복사"
   }
 }

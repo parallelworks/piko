@@ -482,7 +482,7 @@
     "loopWakeup": "✻ /loop のウェイクアップにより開始",
     "expandAll": "すべて展開",
     "collapseAll": "すべて折りたたむ",
-    "earlierMessages": "以前のメッセージ",
+    "earlierPrompts": "以前のプロンプト",
     "attachImage": "画像を添付",
     "runInBackground": "バックグラウンドで実行",
     "sandboxStoppedTitle": "このセッションのサンドボックスは停止しています",

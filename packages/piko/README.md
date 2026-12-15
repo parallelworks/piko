@@ -442,8 +442,8 @@ pick in an open session where new sessions start.
 - For a host that draws a session's screens with its own components:
   `@parallelworks/ui`'s own words those screens show, such as Copy, Close
   and Show less, worded as the web words them, to give `UIStringsProvider`
-  (`usePwCodeUIStrings`), and the words of the controls the web draws with
-  its own components, such as a reply's Select text, markdown's Copy code
+  (`usePwCodeUIStrings`), and the words of the controls such a host draws
+  itself, such as a reply's Select text, markdown's "Image not available"
   and the composer's Attach image, by where they show
   (`usePwCodeHostStrings`).
 - How long ago something happened, as "5m", for labels passed as strings

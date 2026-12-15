@@ -482,7 +482,7 @@
     "loopWakeup": "✻ 由 /loop 唤醒启动",
     "expandAll": "全部展开",
     "collapseAll": "全部折叠",
-    "earlierMessages": "之前的消息",
+    "earlierPrompts": "之前的提示词",
     "attachImage": "附加图片",
     "runInBackground": "在后台运行",
     "sandboxStoppedTitle": "此会话的沙箱已停止",

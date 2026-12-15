@@ -8,13 +8,20 @@ function uiStrings(t: PwCodeTranslator<'agentTranscript'>) {
       copy: t('ui.copy'),
       copied: t('ui.copied'),
       copyThing: (label: string) => t('ui.copyThing', { label }),
+      codeOf: (language: string) =>
+        language ? t('ui.codeOf', { language }) : t('ui.code'),
       close: t('ui.close'),
       back: t('ui.back'),
       cancel: t('ui.cancel'),
+      create: t('ui.create'),
+      loading: t('ui.loading'),
+      search: t('ui.search'),
+      clearSearch: t('ui.clearSearch'),
       showLess: t('ui.showLess'),
     },
     logviewer: { copyAll: t('ui.copyAll') },
     dropdown: { noOptionsFound: t('ui.noOptionsFound') },
+    list: { moreActions: t('ui.moreActions') },
   } satisfies UIStringOverrides
 }
 
@@ -46,7 +53,6 @@ function hostStrings(
       copied: t('ui.copied'),
     },
     markdown: {
-      copyCode: t('markdown.copyCode'),
       /** In place of a picture in a reply that loads from nowhere. */
       imageUnavailable: t('markdownImage.unavailable'),
     },
@@ -58,8 +64,8 @@ function hostStrings(
       noMatches: tAgents('sidebar.noMatches'),
     },
     composer: {
-      /** Offers the messages sent before, to send again, as the web's ↑ does. */
-      earlierMessages: tAgents('detail.earlierMessages'),
+      /** Offers the prompts sent before, to send again, as the web's ↑ does. */
+      earlierPrompts: tAgents('detail.earlierPrompts'),
       attachImage: tAgents('detail.attachImage'),
       /** Moves the running commands to the background, as the terminal's key does. */
       runInBackground: tAgents('detail.runInBackground'),
@@ -122,7 +128,8 @@ function hostStrings(
 export type PwCodeHostStrings = ReturnType<typeof hostStrings>
 
 /** The words a host that draws a session's screens itself needs, such as a
- *  reply's Select text and markdown's Copy code, in the reader's language. */
+ *  reply's Select text and markdown's "Image not available", in the reader's
+ *  language. */
 export function usePwCodeHostStrings(): PwCodeHostStrings {
   const t = usePwCodeTranslations('agentTranscript')
   const tAgents = usePwCodeTranslations('agents')

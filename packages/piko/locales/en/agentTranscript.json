@@ -220,11 +220,18 @@
     "copy": "Copy",
     "copied": "Copied",
     "copyThing": "Copy {label}",
+    "codeOf": "{language} code",
+    "code": "Code",
     "close": "Close",
     "back": "Back",
     "cancel": "Cancel",
+    "create": "Create",
+    "loading": "Loading…",
+    "search": "Search",
+    "clearSearch": "Clear search",
     "showLess": "Show less",
     "copyAll": "Copy all",
+    "moreActions": "More actions",
     "noOptionsFound": "No options found"
   },
   "replyActions": {
@@ -233,8 +240,5 @@
   },
   "messageActions": {
     "title": "Message"
-  },
-  "markdown": {
-    "copyCode": "Copy code"
   }
 }
