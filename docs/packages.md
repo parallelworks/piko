@@ -9,6 +9,7 @@ embedding program, look in [`host`](../host) first.
 | Change | Entry points |
 | --- | --- |
 | Standalone command and host setup | [`cmd/piko`](../cmd/piko) configures `piko.Cmd`, installs a `host.Host` and adds [`agents.Cmd`](../agents). Keep standalone-only flags and overrides here. |
+| Skill metadata | [`skills.go`](../skills.go) discovers skills and sanitizes fields. [`internal/skillmeta`](../internal/skillmeta) decodes and validates YAML frontmatter and parses lists for skills and custom commands. |
 | Turn execution and tool registration | [`agent.go`](../agent.go) runs turns; [`tools.go`](../tools.go) wires tools to the session and workspace. See [`backend`](../backend) for provider interfaces and [`permissions`](../permissions) for policy. |
 | Streaming tool calls | [`stream.go`](../stream.go) handles provider events and dispatches calls. [`internal/toolcalls`](../internal/toolcalls) assembles argument fragments and reports ready calls in order. |
 | Daemon and session lifecycle | [`server.go`](../server.go) owns live sessions and queues; [`session.go`](../session.go) defines saved session data. |

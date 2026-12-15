@@ -18,13 +18,12 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"github.com/parallelworks/piko/builtinskills"
+	"github.com/parallelworks/piko/internal/skillmeta"
 	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/settings"
 	"github.com/parallelworks/piko/textutil"
-	"gopkg.in/yaml.v3"
 )
 
 type SkillSource string
@@ -450,170 +449,6 @@ func cutFrontmatter(content string) (frontmatter, body string, ok bool) {
 	}
 }
 
-// isIndentedLine reports whether a frontmatter line is nested under another key.
-func isIndentedLine(line string) bool {
-	return len(line) > 0 && (line[0] == ' ' || line[0] == '\t')
-}
-
-// cutFrontmatterLine splits a "key: value" line on its first colon (values may
-// contain further colons) and strips surrounding quotes from the value.
-func cutFrontmatterLine(line string) (key, val string, ok bool) {
-	key, val, ok = strings.Cut(line, ":")
-	if !ok {
-		return "", "", false
-	}
-	return strings.TrimSpace(key), strings.Trim(strings.TrimSpace(val), `"'`), true
-}
-
-// splitScalarList accepts the list syntax used by pw custom commands and
-// invocation extensions. Whitespace and commas inside Tool(...) are kept.
-func splitScalarList(s string) []string {
-	var out []string
-	var current strings.Builder
-	depth := 0
-	flush := func() {
-		if item := strings.TrimSpace(current.String()); item != "" {
-			out = append(out, item)
-		}
-		current.Reset()
-	}
-	for _, r := range s {
-		switch r {
-		case '(':
-			depth++
-			current.WriteRune(r)
-		case ')':
-			if depth > 0 {
-				depth--
-			}
-			current.WriteRune(r)
-		case ',':
-			if depth == 0 {
-				flush()
-			} else {
-				current.WriteRune(r)
-			}
-		case ' ', '\t', '\n', '\r':
-			if depth == 0 {
-				flush()
-			} else {
-				current.WriteRune(r)
-			}
-		default:
-			current.WriteRune(r)
-		}
-	}
-	flush()
-	return out
-}
-
-// stringOrList accepts either a YAML sequence or a space/comma-separated scalar.
-type stringOrList []string
-
-func (s *stringOrList) UnmarshalYAML(node *yaml.Node) error {
-	switch node.Kind {
-	case yaml.SequenceNode:
-		var items []string
-		if err := node.Decode(&items); err != nil {
-			return err
-		}
-		*s = items
-	default:
-		var raw string
-		if err := node.Decode(&raw); err != nil {
-			return err
-		}
-		*s = splitScalarList(raw)
-	}
-	return nil
-}
-
-type allowedToolsValue []string
-
-func (a *allowedToolsValue) UnmarshalYAML(node *yaml.Node) error {
-	if node.Kind == yaml.SequenceNode {
-		var items []string
-		if err := node.Decode(&items); err != nil {
-			return err
-		}
-		*a = items
-		return nil
-	}
-	var raw string
-	if err := node.Decode(&raw); err != nil {
-		return err
-	}
-	depth := 0
-	for _, r := range raw {
-		switch r {
-		case '(':
-			depth++
-		case ')':
-			if depth > 0 {
-				depth--
-			}
-		case ',':
-			if depth == 0 {
-				return errors.New("allowed-tools scalar must be space-separated")
-			}
-		}
-	}
-	*a = splitAllowedToolsScalar(raw)
-	return nil
-}
-
-func splitAllowedToolsScalar(raw string) []string {
-	var out []string
-	var current strings.Builder
-	depth := 0
-	flush := func() {
-		if item := strings.TrimSpace(current.String()); item != "" {
-			out = append(out, item)
-		}
-		current.Reset()
-	}
-	for _, r := range raw {
-		switch r {
-		case '(':
-			depth++
-			current.WriteRune(r)
-		case ')':
-			if depth > 0 {
-				depth--
-			}
-			current.WriteRune(r)
-		case ' ', '\t', '\n', '\r':
-			if depth == 0 {
-				flush()
-			} else {
-				current.WriteRune(r)
-			}
-		default:
-			current.WriteRune(r)
-		}
-	}
-	flush()
-	return out
-}
-
-type skillFrontmatter struct {
-	Name                   string            `yaml:"name"`
-	Description            string            `yaml:"description"`
-	License                string            `yaml:"license"`
-	Compatibility          string            `yaml:"compatibility"`
-	Metadata               map[string]string `yaml:"metadata"`
-	ArgumentHint           string            `yaml:"argument-hint"`
-	AllowedTools           allowedToolsValue `yaml:"allowed-tools"`
-	Arguments              stringOrList      `yaml:"arguments"`
-	DisableModelInvocation bool              `yaml:"disable-model-invocation"`
-	UserInvocable          *bool             `yaml:"user-invocable"`
-	Context                string            `yaml:"context"`
-	Agent                  string            `yaml:"agent"`
-	Background             *bool             `yaml:"background"`
-	Model                  string            `yaml:"model"`
-	Effort                 string            `yaml:"effort"`
-}
-
 // parseSkillFile parses the open Agent Skills format. Nonstandard leniency is
 // intentionally not applied: invalid YAML or missing required metadata is
 // diagnosed and rejected by discovery.
@@ -625,32 +460,9 @@ func parseSkillFile(dirName, content, dir string) (Skill, string) {
 		s.InvalidReason = "SKILL.md must start with complete YAML frontmatter"
 		return s, ""
 	}
-	keys := topLevelFrontmatterKeys(fm)
-	if duplicates := duplicateFrontmatterKeys(keys); len(duplicates) > 0 {
-		s.InvalidReason = "duplicate frontmatter field(s) are ambiguous: " + strings.Join(duplicates, ", ")
-		return s, ""
-	}
-	var meta skillFrontmatter
-	if err := yaml.Unmarshal([]byte(fm), &meta); err != nil {
-		s.InvalidReason = "frontmatter is not valid YAML: " + err.Error()
-		return s, ""
-	}
-	if err := validateSkillFrontmatterTypes(fm); err != nil {
+	meta, err := skillmeta.Decode(fm)
+	if err != nil {
 		s.InvalidReason = err.Error()
-		return s, ""
-	}
-	unsupported := make([]string, 0, 6)
-	for _, key := range []string{
-		"allowedTools", "allowed_tools", "disable_model_invocation",
-		"disallowed-tools", "disallowedTools", "hooks", "paths",
-		"shell", "user_invocable", "when_to_use",
-	} {
-		if keys[key] > 0 {
-			unsupported = append(unsupported, key)
-		}
-	}
-	if len(unsupported) > 0 {
-		s.InvalidReason = "unsupported behavior-changing frontmatter field(s): " + strings.Join(unsupported, ", ")
 		return s, ""
 	}
 	// Frontmatter is untrusted terminal-facing text; strip control characters
@@ -667,106 +479,14 @@ func parseSkillFile(dirName, content, dir string) (Skill, string) {
 	if meta.UserInvocable != nil {
 		s.UserInvocable = *meta.UserInvocable
 	}
-	if reason := applyExecutionFrontmatter(&s, meta, keys); reason != "" {
+	if reason := applyExecutionFrontmatter(&s, meta); reason != "" {
 		s.InvalidReason = reason
 		return s, ""
 	}
-	if s.DeclaredName == "" {
-		s.InvalidReason = "required frontmatter field \"name\" is missing or empty"
-	} else if s.Description == "" {
-		s.InvalidReason = "required frontmatter field \"description\" is missing or empty"
-	}
-	if utf8.RuneCountInString(s.Description) > maxSkillDescriptionLen {
-		s.InvalidReason = fmt.Sprintf("description is longer than the %d-character Agent Skills limit", maxSkillDescriptionLen)
-	}
-	if utf8.RuneCountInString(s.Compatibility) > 500 {
-		s.InvalidReason = "compatibility is longer than the 500-character Agent Skills limit"
-	}
-	if keys["compatibility"] > 0 && s.Compatibility == "" {
-		s.InvalidReason = "compatibility must be a non-empty string when provided"
+	if err := skillmeta.Validate(s.DeclaredName, s.Description, s.Compatibility, meta.HasCompatibility); err != nil {
+		s.InvalidReason = err.Error()
 	}
 	return s, ""
-}
-
-func duplicateFrontmatterKeys(keys map[string]int) []string {
-	var duplicates []string
-	for key, count := range keys {
-		if count > 1 {
-			duplicates = append(duplicates, key)
-		}
-	}
-	sort.Strings(duplicates)
-	return duplicates
-}
-
-func validateSkillFrontmatterTypes(fm string) error {
-	var document yaml.Node
-	if err := yaml.Unmarshal([]byte(fm), &document); err != nil {
-		return err
-	}
-	if len(document.Content) == 0 || document.Content[0].Kind != yaml.MappingNode {
-		return errors.New("frontmatter must be a YAML mapping")
-	}
-	root := document.Content[0]
-	for i := 0; i+1 < len(root.Content); i += 2 {
-		key, value := root.Content[i].Value, root.Content[i+1]
-		switch key {
-		case "name", "description", "license", "compatibility", "argument-hint", "context", "agent", "model", "effort":
-			if value.Kind != yaml.ScalarNode || value.Tag != "!!str" {
-				return fmt.Errorf("frontmatter field %q must be a string", key)
-			}
-		case "allowed-tools", "arguments":
-			if value.Kind == yaml.ScalarNode && value.Tag == "!!str" {
-				continue
-			}
-			if value.Kind != yaml.SequenceNode {
-				return fmt.Errorf("frontmatter field %q must be a string or list of strings", key)
-			}
-			for _, item := range value.Content {
-				if item.Kind != yaml.ScalarNode || item.Tag != "!!str" {
-					return fmt.Errorf("frontmatter field %q must contain only strings", key)
-				}
-			}
-		case "metadata":
-			if value.Kind != yaml.MappingNode {
-				return fmt.Errorf("frontmatter field %q must be a string-to-string mapping", key)
-			}
-			for j := 0; j+1 < len(value.Content); j += 2 {
-				if value.Content[j].Kind != yaml.ScalarNode || value.Content[j].Tag != "!!str" ||
-					value.Content[j+1].Kind != yaml.ScalarNode || value.Content[j+1].Tag != "!!str" {
-					return fmt.Errorf("frontmatter field %q must be a string-to-string mapping", key)
-				}
-			}
-		case "disable-model-invocation", "user-invocable", "background":
-			if value.Kind != yaml.ScalarNode || value.Tag != "!!bool" {
-				return fmt.Errorf("frontmatter field %q must be a boolean", key)
-			}
-		}
-	}
-	return nil
-}
-
-func topLevelFrontmatterKeys(fm string) map[string]int {
-	keys := map[string]int{}
-	var document yaml.Node
-	if yaml.Unmarshal([]byte(fm), &document) == nil && len(document.Content) > 0 {
-		node := document.Content[0]
-		if node.Kind == yaml.MappingNode {
-			for i := 0; i+1 < len(node.Content); i += 2 {
-				keys[node.Content[i].Value]++
-			}
-			return keys
-		}
-	}
-	for line := range strings.SplitSeq(fm, "\n") {
-		if isIndentedLine(line) {
-			continue
-		}
-		if key, _, ok := cutFrontmatterLine(line); ok {
-			keys[key]++
-		}
-	}
-	return keys
 }
 
 func sanitizeMetadataMap(metadata map[string]string) map[string]string {
@@ -1929,7 +1649,7 @@ func sanitizeMetadataText(s string) string {
 	}, s)
 }
 
-const maxSkillDescriptionLen = 1024
+const maxSkillDescriptionLen = skillmeta.MaxDescriptionLen
 
 // advertisedDescription collapses newlines and truncates for the system prompt
 // so a multi-line description can't break the Skills bullet list.
