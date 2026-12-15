@@ -23,6 +23,7 @@ import (
 	"github.com/parallelworks/piko/claudecode"
 	"github.com/parallelworks/piko/hooks"
 	"github.com/parallelworks/piko/host"
+	"github.com/parallelworks/piko/internal/claudeusage"
 	"github.com/parallelworks/piko/internal/prstatus"
 	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/problems"
@@ -292,10 +293,10 @@ func newAppServerWithPullRequestLookup(ctx context.Context, client *parallelwork
 	s.pullRequests = prstatus.New(ctx, lookup, s.sharePullRequestStates)
 	s.githubImages = newGitHubImages(ghPullRequestBody, fetchSignedAttachment)
 	s.claudeUsagePolicy = newClaudeUsagePolicy(s.sdkClient)
-	s.claudeUsage = newClaudeUsageCache(ctx, func(ctx context.Context, name string) claudeUsageRead {
+	s.claudeUsage = &claudeUsageCache{cache: claudeusage.New(ctx, func(ctx context.Context, name string) claudeusage.Read {
 		return readClaudeAccountUsage(ctx, s.claudeUsagePolicy.allow, name)
-	})
-	s.claudeLogins = newClaudeLoginService(ctx, s.authorizeClaudeAccounts, s.claudePolicy, s.claudeUsage.forget)
+	}, formatClaudeAccountUsage, time.Now)}
+	s.claudeLogins = newClaudeLoginService(ctx, s.authorizeClaudeAccounts, s.claudePolicy, s.claudeUsage.cache.Forget)
 	s.tunnel = newAgentdTunnel(s)
 	if path, err := host.Current().Executable(); err == nil {
 		s.execPath = path

@@ -18,6 +18,7 @@ import (
 
 	"github.com/parallelworks/foundation/problem"
 	"github.com/parallelworks/piko/claudecode"
+	"github.com/parallelworks/piko/internal/claudeusage"
 	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/problems"
@@ -715,12 +716,12 @@ func TestClaudeAccountsSendOnlyAFixedMessageOffTheComputer(t *testing.T) {
 	installClaudeTestBinary(t)
 	noSaveErr(t, settings.SaveCodeRemoteStart(true))
 	leak := "Claude Code exited: OAuth token sk-ant-secret in /Users/someone/.claude/.credentials.json"
-	rig.server.claudeUsage = newClaudeUsageCache(t.Context(), func(_ context.Context, name string) claudeUsageRead {
+	rig.server.claudeUsage.cache = claudeusage.New(t.Context(), func(_ context.Context, name string) claudeusage.Read {
 		if name == "default" {
-			return claudeUsageRead{account: serverapi.ClaudeAccount{Name: name}, err: errors.New(leak)}
+			return claudeusage.Read{Account: serverapi.ClaudeAccount{Name: name}, Err: errors.New(leak)}
 		}
-		return claudeUsageRead{account: serverapi.ClaudeAccount{Name: name}, err: fmt.Errorf("%s: %w", leak, claudecode.ErrTimedOut)}
-	})
+		return claudeusage.Read{Account: serverapi.ClaudeAccount{Name: name}, Err: fmt.Errorf("%s: %w", leak, claudecode.ErrTimedOut)}
+	}, formatClaudeAccountUsage, time.Now)
 	_, err := claudecode.AccountConfig("slow", true)
 	require.NoError(t, err)
 	accounts := func(user string) (string, []serverapi.ClaudeAccount) {
