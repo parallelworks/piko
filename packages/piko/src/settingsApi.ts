@@ -4,6 +4,7 @@ import type {
   PermissionMode,
 } from '@parallelworks/ui/ai/headless'
 import { useCallback, useMemo, useRef, useState } from 'react'
+import { billsAllocation } from './allocations'
 import type { PwCodeClient, PwCodeResult, Schemas } from './apiClient'
 
 type SettingsBody = Schemas['AgentSessionSettingsBody']
@@ -47,9 +48,6 @@ type Picked = {
   allocation?: string
   claudeAccount?: string
 }
-
-const isClaude = (model: string | undefined) =>
-  !!model?.startsWith('claude-code/')
 
 /** `act` as one function from render to render, calling the latest render's. */
 function useLatest<A extends unknown[]>(
@@ -112,7 +110,7 @@ export function settingsApi(client: PwCodeClient) {
     const [inFlight, setInFlight] = useState(0)
     const saving = inFlight > 0
     const platformAllocation = useRef(allocation || '')
-    if (!isClaude(model) && allocation) {
+    if (billsAllocation(model) && allocation) {
       platformAllocation.current = allocation
     }
     // A pick shows at once, until the session reports a value of its own.
@@ -155,18 +153,17 @@ export function settingsApi(client: PwCodeClient) {
     const disabled = !live || locked || saving
 
     const modelSetting = useBoundSetting(shownModel, disabled, next => {
-      const nextAllocation = isClaude(next)
-        ? ''
-        : shownAllocation ||
+      const bills = billsAllocation(next)
+      const nextAllocation = bills
+        ? shownAllocation ||
           platformAllocation.current ||
           nativeAllocation ||
           ''
+        : ''
       pickNext({ model: next, allocation: nextAllocation })
       void patch({
         model: next,
-        ...(nextAllocation || isClaude(next)
-          ? { allocation: nextAllocation }
-          : {}),
+        ...(nextAllocation || !bills ? { allocation: nextAllocation } : {}),
       })
     })
     const allocationSetting = useBoundSetting(

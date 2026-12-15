@@ -142,6 +142,39 @@ describe('useSessionSettings', () => {
     )
   })
 
+  it("bills no allocation to the reader's own provider, and restores it on the way back", async () => {
+    const { render, bodies } = setup()
+    const { result, rerender } = render({
+      model: ORG,
+      allocation: 'research',
+      live: true,
+    })
+    act(() => result.current.model.onChange('acme/gpt'))
+    await waitFor(() => expect(bodies()).toHaveLength(1))
+    rerender({ model: 'acme/gpt', allocation: '', live: true })
+    act(() => result.current.model.onChange(ORG))
+    await waitFor(() =>
+      expect(bodies()).toEqual([
+        { model: 'acme/gpt', allocation: '' },
+        { model: ORG, allocation: 'research' },
+      ])
+    )
+  })
+
+  it("bills no fallback allocation to the reader's own provider", async () => {
+    const { render, bodies } = setup()
+    const { result } = render({
+      model: 'claude-code/sonnet',
+      allocation: '',
+      nativeAllocation: 'misc',
+      live: true,
+    })
+    act(() => result.current.model.onChange('acme/gpt'))
+    await waitFor(() =>
+      expect(bodies()).toEqual([{ model: 'acme/gpt', allocation: '' }])
+    )
+  })
+
   it('bills a platform model to the fallback allocation when the session has none', async () => {
     const { render, bodies } = setup()
     const { result } = render({
