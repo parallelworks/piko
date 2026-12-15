@@ -3,6 +3,7 @@ package piko
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sync"
 	"time"
 
@@ -221,12 +222,16 @@ func (n *attentionNotifier) turnEndedLocked(ls *liveSession, kind string, schedu
 			// An approval still waiting gets its own push, and "done" over it would tell the user nothing is left to do.
 			current := ls.turnGen == gen && !ls.closed && !ls.awaitingApprovalLocked()
 			settled := n.settledLocked(ls)
+			// A message of yours queued behind a quiet turn is a newer turn of yours, which reports.
+			if current && settled {
+				current = !slices.ContainsFunc(ls.queued, turnPrompt.isUserMessage)
+			}
 			// Your direction, or your work in the background, makes the turn that takes it yours, and its end the one to report; a
 			// scheduled run's or a monitor's events report nothing. Read under ls.mu, where a turn taking either moves turnGen before
-			// it leaves the queue.
+			// it leaves the queue. Direction with no turn running to read it waits on you, so this end reports.
 			if current && settled && kind == attentionDone {
 				_, current = ls.agent.pendingWorkQuiet()
-				current = current && !ls.agent.hasPendingNotes()
+				current = current && !(ls.turnActive && ls.agent.hasPendingNotes())
 			}
 			id = ls.id
 			ls.mu.Unlock()

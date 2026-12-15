@@ -166,6 +166,48 @@ func heldModelFor(t *testing.T, prompt string) (url string, release func()) {
 	return srv.URL, release
 }
 
+// stepLimitedModel answers prompt's first request with a call, so at a step limit of 1 the turn's next request is its last,
+// which it holds until release once atLimit fires; it answers every other request at once.
+func stepLimitedModel(t *testing.T, prompt string) (url string, atLimit <-chan struct{}, release func()) {
+	t.Helper()
+	reached, held := make(chan struct{}, 1), make(chan struct{})
+	var called atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"data":[]}`)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch {
+		case strings.Contains(string(body), limitSummaryInstruction):
+			select {
+			case reached <- struct{}{}:
+			default:
+			}
+			<-held
+		case strings.Contains(string(body), prompt) && strings.Contains(string(body), `"tools"`) && called.CompareAndSwap(false, true):
+			fmt.Fprint(w, sseCall(0, "call-1", "ListDir", "{}")+"data: [DONE]\n\n")
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"on it\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	release = sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release)
+	return srv.URL, reached, release
+}
+
+func awaitStepLimit(t *testing.T, atLimit <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-atLimit:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the turn never reached its step limit")
+	}
+}
+
 func runTurn(t *testing.T, ls *liveSession) {
 	t.Helper()
 	runPrompt(t, ls, turnPrompt{text: "fix the build", turnId: newTurnId()})
@@ -1208,6 +1250,93 @@ func TestAttentionWhenTheMainTurnEnds(t *testing.T) {
 		waitTurnFlagCleared(t, ls)
 		if req := awaitAttention(t, got); req.Kind != attentionDone {
 			t.Fatalf("push = %+v, want done", req)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("a turn of yours that stops at its step limit with your direction unread pushes done", func(t *testing.T) {
+		url, atLimit, release := stepLimitedModel(t, "fix the build")
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		ls.agent.maxTurns = 1
+		if _, err := ls.submit(turnPrompt{text: "fix the build", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		awaitStepLimit(t, atLimit)
+		if _, delivered := ls.agent.Steer("and check the logs"); !delivered {
+			t.Fatal("the direction did not reach the turn")
+		}
+		release()
+		waitTurnFlagCleared(t, ls)
+		if !ls.agent.hasPendingNotes() {
+			t.Fatal("the turn read the direction past its step limit")
+		}
+		attentionSettled(t, s)
+		if len(got) == 0 {
+			t.Fatal("no push for a turn that left your direction for you to pick up")
+		}
+		if req := <-got; req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want done", req)
+		}
+	})
+	t.Run("a scheduled run you direct that stops at its step limit unread pushes once in place of your reply", func(t *testing.T) {
+		url, atLimit, release := stepLimitedModel(t, "check the deploy")
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		ls.agent.maxTurns = 1
+		leave := watchAttention(t, ls)
+		runTurn(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		if _, err := ls.submit(turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		awaitStepLimit(t, atLimit)
+		if _, delivered := ls.agent.Steer("and check the logs"); !delivered {
+			t.Fatal("the direction did not reach the scheduled run")
+		}
+		leave()
+		attentionSettled(t, s)
+		if len(got) > 0 {
+			t.Fatalf("pushed %+v while the run you directed still ran", <-got)
+		}
+		release()
+		waitTurnFlagCleared(t, ls)
+		if !ls.agent.hasPendingNotes() {
+			t.Fatal("the scheduled run read the direction past its step limit")
+		}
+		attentionSettled(t, s)
+		if len(got) == 0 {
+			t.Fatal("no push for a run that left your direction for you to pick up")
+		}
+		if req := <-got; req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want done", req)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("your message queued behind a scheduled run pushes once, at its own end", func(t *testing.T) {
+		url, release := heldModelFor(t, "check the deploy")
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		runTurn(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		if _, err := ls.submit(turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		if queued, err := ls.submit(turnPrompt{text: "and update the docs", turnId: newTurnId()}); err != nil || !queued {
+			t.Fatalf("submit = %v, %v; want your message queued behind the scheduled run", queued, err)
+		}
+		leave()
+		attentionSettled(t, s)
+		if len(got) > 0 {
+			t.Fatalf("pushed %+v while your message still waited", <-got)
+		}
+		release()
+		waitTurnFlagCleared(t, ls)
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want your message's turn done", req)
 		}
 		noAttention(t, s, got)
 	})

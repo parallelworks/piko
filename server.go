@@ -2421,6 +2421,10 @@ func (ls *liveSession) finishTurn() {
 		go ls.archiveAtTurnEnd(ls.id, archive)
 		return
 	}
+	// Direction the turn ends without reading waits on the user, so a quiet turn's end is theirs, as if it had read it.
+	if ls.agent.hasPendingNotes() {
+		ls.tookUsersWorkLocked()
+	}
 	gen, outcome, scheduled := ls.turnGen, ls.turnOutcome, ls.turnScheduled
 	// A turn that handed its wait over goes on in the next daemon, or in a turn resuming it here, whose end reports.
 	if ls.agent.handedOffWait.Load() != nil {
@@ -2437,6 +2441,10 @@ func (ls *liveSession) finishTurn() {
 func (ls *liveSession) tookUsersWork() {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
+	ls.tookUsersWorkLocked()
+}
+
+func (ls *liveSession) tookUsersWorkLocked() {
 	if ls.turnActive && ls.turnScheduled {
 		ls.turnScheduled = false
 		ls.supersedeTurnEndLocked()
