@@ -66,21 +66,14 @@ type Listed = Pick<
 /** Where a session dropped on a section goes: with the pinned ones, into one
  *  of the reader's groups or out of any, or into the archive. */
 export type SessionDropTarget =
-  | { pinned: true }
-  | { groupId: string | null }
-  | { archived: true }
+  { pinned: true } | { groupId: string | null } | { archived: true }
 
 const PINNED: SessionDropTarget = { pinned: true }
 const UNGROUPED: SessionDropTarget = { groupId: null }
 const ARCHIVED: SessionDropTarget = { archived: true }
 
 export type SessionSectionKind =
-  | 'pinned'
-  | 'group'
-  | 'needsYou'
-  | 'active'
-  | 'inactive'
-  | 'archived'
+  'pinned' | 'group' | 'needsYou' | 'active' | 'inactive' | 'archived'
 
 export interface SessionSection<S> {
   /** The same on every visit, so a host can keep which sections are folded by it. */

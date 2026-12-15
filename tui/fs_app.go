@@ -60,6 +60,7 @@ type FSModel struct {
 	detach *agentCenterDetachMsg
 	// worktreePick is the new worktree session a pick is opening, named to the user if the switch fails.
 	worktreePick SessionInfo
+	branchPick   *ForkResult
 	// openAgents is the agentsKeymap open_agents binding, unbound by default.
 	openAgents key.Binding
 	// sessionWorkspace is where the root session runs, which a resume can move away from the launch workspace.
@@ -94,12 +95,15 @@ type FSModel struct {
 	footerCache string // footer rendered once by relayout, reused by View
 	reflowGen   int    // guards debounced resize reflows against stale timers
 
-	quitting    bool
-	exitArmed   bool
-	exitArmGen  int
-	clearArmed  bool
-	rewindArmed bool
-	clearArmGen int
+	quitting      bool
+	exitArmed     bool
+	exitArmGen    int
+	clearArmed    bool
+	rewindArmed   bool
+	rewindUndo    *rewindIntentMsg
+	rewindGen     int
+	rewindEchoGen int
+	clearArmGen   int
 	// sendNowArmed: ctrl+x came first, so ctrl+s sends now.
 	sendNowArmed bool
 
@@ -428,11 +432,15 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case rewindIntentMsg:
 		// A turn sent before the rewind lands would race it truncating the conversation.
-		s := newSpinnerSurface("Rewinding...")
+		label := "Rewinding..."
+		if msg.checkpoint.Timeline {
+			label = "Switching timelines..."
+		}
+		s := newSpinnerSurface(label)
 		m.openSurface(s)
 		return m, s.start(func() tea.Msg {
 			result, err := m.agent.Rewind(m.ctx, msg.checkpoint.ID, msg.mode)
-			return rewindResultMsg{from: s, result: result, err: err}
+			return rewindResultMsg{from: s, timeline: msg.checkpoint.Timeline, gen: m.rewindGen, result: result, err: err}
 		})
 
 	case approveIntentMsg:
@@ -497,10 +505,27 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.rebuild()
 			return m.drainQueue(nil)
 		}
+		// Only an older daemon's single untagged echo can precede our own result.
+		legacyEcho := msg.result.UndoID == "" && msg.gen+1 == m.rewindGen && m.rewindEchoGen == m.rewindGen
+		if msg.gen != m.rewindGen && !legacyEcho {
+			// A queued peer turn may already be streaming on the rewritten history.
+			if msg.result.Mode != RewindCode {
+				m.refreshRootHistory(true)
+			}
+			return m.drainQueue(nil)
+		}
+		m.rewindUndo = nil
+		if id := msg.result.UndoID; id != "" {
+			m.rewindUndo = &rewindIntentMsg{checkpoint: RewindCheckpoint{ID: id, Timeline: true}, mode: timelineMode(msg.result.FilesRestored > 0)}
+		}
 		if msg.result.Mode == RewindConversation || msg.result.Mode == RewindCodeAndConversation {
 			m.cur().items = nil
+			m.cur().resetTimelineState()
+			m.appendBanner(m.cur())
 			m.seedHistory(m.agent.ConversationHistory())
-			m.composer.setValue(msg.result.Prompt)
+			if !msg.timeline {
+				m.composer.setValue(msg.result.Prompt)
+			}
 		}
 		notice := "Conversation restored"
 		switch msg.result.Mode {
@@ -738,6 +763,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.spinner.Tick, readNextAgentEvent(msg.events, msg.session))
 
 	case TurnStartedMsg:
+		if msg.Session == rootSessionID {
+			m.forgetRewind()
+		}
 		// Another client's turn on this session streams exactly like one of ours.
 		s := m.session(msg.Session)
 		if s == nil {
@@ -786,20 +814,18 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Session != rootSessionID {
 			return m, nil
 		}
-		root := m.sessions[0]
-		if root.events != nil || m.host.holdingSession() {
-			// Nothing announces the change twice, so the flag makes the turn's end reseed.
-			root.historyStale = true
-			return m, nil
+		m.forgetRewind()
+		if msg.UntaggedRewind {
+			m.rewindEchoGen = m.rewindGen
 		}
-		m.reseedFromHistory(root)
-		m.rebuild()
+		m.refreshRootHistory(msg.Rewind)
 		return m, nil
 
 	case ForeignMessageMsg:
 		if msg.Session != rootSessionID {
 			return m, nil
 		}
+		m.forgetRewind()
 		root := m.sessions[0]
 		if msg.Scheduled != nil {
 			// Not a peer's send, so nothing goes back to a composer and no draft was sent.
@@ -1300,6 +1326,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			return m.update(noticeMsg{text: "Error: " + msg.err.Error(), style: errorStyle})
 		}
+		if msg.branch {
+			m.branchPick = &msg.res
+			return m.resumeSelected(SessionInfo{Id: msg.res.Id}, false)
+		}
 		notice := msg.res.Output + "\nOpen it: " + m.resumeCommand(msg.res.Id)
 		m.agent.RecordCommandOutput("fork", msg.prompt, notice)
 		return m.update(noticeMsg{text: notice, style: dimStyle})
@@ -1442,7 +1472,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			// A refused resume changes nothing: the outgoing turn was never let go of.
 			m.addNotice("Failed to resume session: "+msg.err.Error(), errorStyle)
-			m.noteKeptWorktree()
+			m.noteKeptSession()
 			m.rebuild()
 			model, cmd := m.leaveSessionPicker()
 			return model, tea.Batch(clearStrayWrites(), cmd)
@@ -1466,7 +1496,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.clearSelection()
 		m.cur().items = nil
 		m.appendBanner(m.cur())
-		m.cur().items = append(m.cur().items, &noticeItem{mark: "⏷", text: "Resumed session — " + msg.sel.Title(), style: dimStyle, local: true})
+		if m.branchPick == nil {
+			m.cur().items = append(m.cur().items, &noticeItem{mark: "⏷", text: "Resumed session — " + msg.sel.Title(), style: dimStyle, local: true})
+		}
 		if msg.moved {
 			m.addNotice("Now runs in "+homePath(m.workspace)+" instead of "+homePath(msg.sel.Workspace), dimStyle)
 		}
@@ -1476,6 +1508,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.addNotice("Permission mode: "+cur+" (was "+msg.prevMode+"), restored from the resumed session", errorStyle)
 		}
 		m.seedHistory(hist)
+		if branch := m.branchPick; branch != nil {
+			m.addNotice(branch.Output+" Switched to the copy.", dimStyle)
+			m.branchPick = nil
+		}
 		// After seedHistory, so the revived children can claim the task blocks it rebuilt.
 		m.populateSubagentRows()
 		// Only now: the reset above would deny the session's waiting prompts and stop its running turn.
@@ -1805,6 +1841,7 @@ func (m *FSModel) drainChildQueue(id string) []tea.Cmd {
 
 // resetToRootSession stops all turns and collapses to the root; clearAgentChildren drops children.
 func (m *FSModel) resetToRootSession(clearAgentChildren bool) {
+	m.forgetRewind()
 	// Every session, not just the root: a child prompted from the switcher runs on its own context.
 	m.stopAllSessions(clearAgentChildren)
 	if clearAgentChildren {
@@ -1814,11 +1851,8 @@ func (m *FSModel) resetToRootSession(clearAgentChildren bool) {
 	m.cur().streaming = nil
 	root := m.sessions[0]
 	root.items, root.streaming = nil, nil
-	// Choices key on tool-call ordinal, so kept ones would hit the next conversation's calls.
-	root.collapse.clear()
+	root.resetTimelineState()
 	root.draft = ""
-	// An abandoned conversation's plan must not stay pinned over the next one.
-	root.todos = nil
 	root.historyStale = false
 	m.sessions = []*agentSession{root}
 	m.sessionByID = map[string]*agentSession{rootSessionID: root}
@@ -2708,6 +2742,7 @@ func (m *FSModel) addCommandAnswer(result string) {
 }
 
 func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
+	m.rewindUndo = nil
 	m.idleGen++
 	// A leading `!` is always shell mode, never a message to the model; a bare `!` is a no-op.
 	if strings.HasPrefix(text, "!") {
@@ -2738,8 +2773,8 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			return m.handleAuthCommand(cmdArgs)
 		case "remote-control":
 			return m.handleRemoteCommand(cmdArgs)
-		case "fork":
-			return m.fork(cmdArgs)
+		case "fork", "branch":
+			return m.fork(cmdName, cmdArgs)
 		case "goal":
 			return m.handleGoalCommand(cmdArgs)
 		case "plan":

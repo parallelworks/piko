@@ -69,6 +69,10 @@ export interface PwCodeTakenBack {
   shown?: boolean | undefined
 }
 
+export interface PwCodeOpeningPrompt extends PwCodeTakenBack {
+  turnId: string
+}
+
 interface Unechoed {
   text: string
   typed?: string | undefined
@@ -99,6 +103,8 @@ interface Outbox {
   unechoed: Map<string, Unechoed>
   active: Unechoed | null
   outcomes: Map<string, TurnOutcome>
+  openingSettled?: string
+  openingStopSeq?: number
   listeners: Set<(event: OutboxEvent) => void>
 }
 
@@ -258,7 +264,7 @@ const MAX_REPLAY_FRAMES = 5000
 /** A turn this window sent, until the model reads its prompt or the turn ends. */
 interface UnreadTurn {
   /** The id its message is drawn under. */
-  localId: string
+  localId: string | undefined
   sent: Unechoed
 }
 
@@ -298,8 +304,9 @@ function turnOutcome(
 ): TurnOutcome | null {
   switch (ev.type) {
     case 'prompt_read':
-    case 'done':
       return 'settled'
+    case 'done':
+      return ev.interrupted ? 'stopped' : 'settled'
     case 'error': {
       const replied = !(before.streaming?.parts ?? []).every(
         p => p.kind === 'notice' || p.kind === 'warning' || p.kind === 'error'
@@ -331,14 +338,33 @@ function stopLineOf(
     : undefined
 }
 
-/** Takes a prompt its turn left out of the conversation off the transcript,
- *  with the stop line that closed it. */
+function openingMessageId(
+  detail: PwCodeSessionDetail,
+  state: TranscriptState,
+  prompt: PwCodeOpeningPrompt
+): string | undefined {
+  const index =
+    detail.history?.findIndex(
+      item => item.kind === 'user' && item.turnId === prompt.turnId
+    ) ?? -1
+  if (index >= 0) {
+    const id = `h-u-${(detail.historyStart ?? 0) + index}`
+    return state.messages.some(message => message.id === id) ? id : undefined
+  }
+  // Older daemons omit the turn ID from the announced prompt.
+  if (detail.turnId === prompt.turnId) {
+    const first = state.messages.find(message => message.role === 'user')
+    return first?.content === prompt.text ? first.id : undefined
+  }
+  return undefined
+}
+
 function withoutPrompt(
   state: TranscriptState,
-  messageId: string,
+  messageId: string | undefined,
   stopLine: string | undefined
 ): TranscriptState {
-  const dropped = dropMessage(state, messageId)
+  const dropped = messageId ? dropMessage(state, messageId) : state
   return stopLine ? dropMessage(dropped, stopLine) : dropped
 }
 
@@ -661,6 +687,7 @@ export function usePwCodeTranscript({
   sessionId,
   subagent,
   detail,
+  openingPrompt,
   history,
   checkDelivery,
   send,
@@ -681,6 +708,7 @@ export function usePwCodeTranscript({
    *  are still the session's, and `detail`, `send` and `steer` are the subagent's. */
   subagent?: string | undefined
   detail: PwCodeSessionDetail | undefined
+  openingPrompt?: PwCodeOpeningPrompt | undefined
   /** The session's history before `detail`'s, read a page at a time: each page
    *  read is drawn above the transcript. */
   history?: PwCodeSessionHistory | undefined
@@ -744,7 +772,7 @@ export function usePwCodeTranscript({
     taken: PwCodeTakenBack[]
     refusal: string | null
   }>
-  restorePrompt: (text: string) => void
+  restorePrompt: (prompt: string | PwCodeTakenBack) => void
   /** Messages this window sent that a turn failed or stopped on before the
    *  model read them, so the conversation left them out: as the terminal
    *  does, they go back to the composer. `takeBackPending` returns them; the
@@ -816,6 +844,7 @@ export function usePwCodeTranscript({
   // This window's turns whose prompt the model has not read, by the turn the
   // machine named, and how turns not named to this window yet ended.
   const unreadTurns = useRef<Map<string, UnreadTurn>>(new Map())
+  const openingReplay = useRef<string | undefined>(undefined)
   const turnOutcomes = useRef(box.outcomes)
   // Another window's unread turns, by the message they are drawn as: a stop leaves nothing of it on the machine.
   const othersUnread = useRef<Map<string, string>>(new Map())
@@ -831,8 +860,10 @@ export function usePwCodeTranscript({
   }, [])
   // Use the same handoff as an interrupted turn, so a draft already in the box survives.
   const restorePrompt = useCallback(
-    (text: string) => {
-      handedBackRef.current.push({ text })
+    (prompt: string | PwCodeTakenBack) => {
+      handedBackRef.current.push(
+        typeof prompt === 'string' ? { text: prompt } : prompt
+      )
       publishHandedBack()
     },
     [publishHandedBack]
@@ -961,15 +992,40 @@ export function usePwCodeTranscript({
       ev => ev.seq > (lastSeq ?? 0)
     )
     appliedSinceSeed.current = replay
+    let openingId =
+      openingPrompt && openingMessageId(detail, next, openingPrompt)
     for (const ev of replay) {
-      // Replayed without the own-message sets: the seed has no optimistic copy
-      // for an echo to stand in for.
+      const openingEcho =
+        openingPrompt &&
+        ev.type === 'user_message' &&
+        ev.turnId === openingPrompt.turnId
+      const before = next
       next = applyStreamEvent(next, ev, {
+        echoOf: openingEcho ? openingId : undefined,
         goalNotice: goalNoticeRef.current,
         recapNotice: recapNoticeRef.current,
         words: wordsRef.current,
         imageUrl: imageUrlRef.current,
       }).state
+      if (openingEcho && next.cursor > before.cursor) {
+        openingId ??= next.messages.at(-1)?.id
+      }
+      if (ev.seq === box.openingStopSeq) {
+        next = withoutPrompt(next, openingId, stopLineOf(before, next))
+      }
+    }
+    if (
+      box.openingStopSeq !== undefined &&
+      (lastSeq ?? 0) <= box.openingStopSeq
+    ) {
+      next = withoutPrompt(next, openingId, undefined)
+    }
+    if (openingPrompt && box.openingSettled !== openingPrompt.turnId) {
+      openingReplay.current = openingPrompt.turnId
+      unreadTurns.current.set(openingPrompt.turnId, {
+        localId: openingId,
+        sent: openingPrompt,
+      })
     }
     if (!subagent) {
       adopt(detail, replay, next)
@@ -994,7 +1050,7 @@ export function usePwCodeTranscript({
     const cursor = Math.max(next.cursor, transcriptRef.current?.cursor ?? 0)
     next = cursor === next.cursor ? next : { ...next, cursor }
     show(next)
-  }, [detail, subagent, history, reducePage, show, adopt])
+  }, [detail, subagent, openingPrompt, history, reducePage, show, adopt, box])
 
   const apply = useCallback(
     (change: (state: TranscriptState) => TranscriptState) => {
@@ -1044,7 +1100,9 @@ export function usePwCodeTranscript({
       noteOutcome(turnOutcomes.current, turnId, 'settled')
       const { text, typed, pastes, images, previews } = sent
       const shown =
-        outcome === 'failed' && (!!subagent || !unechoed.current.has(localId))
+        outcome === 'failed' &&
+        !!localId &&
+        (!!subagent || !unechoed.current.has(localId))
       handedBackRef.current.push({
         text: typed ?? text,
         pastes,
@@ -1054,7 +1112,9 @@ export function usePwCodeTranscript({
       })
       publishHandedBack()
       if (!shown) {
-        unechoed.current.delete(localId)
+        if (localId) {
+          unechoed.current.delete(localId)
+        }
         apply(state => withoutPrompt(state, localId, stopLine))
       }
     },
@@ -1091,7 +1151,14 @@ export function usePwCodeTranscript({
   )
 
   const settleTurn = useCallback(
-    (turnId: string, outcome: TurnOutcome, stopLine?: string) => {
+    (turnId: string, outcome: TurnOutcome, seq: number, stopLine?: string) => {
+      if (openingReplay.current === turnId) {
+        openingReplay.current = undefined
+        box.openingSettled = turnId
+        if (outcome === 'stopped') {
+          box.openingStopSeq = seq
+        }
+      }
       const unread = unreadTurns.current.get(turnId)
       unreadTurns.current.delete(turnId)
       const othersMessage = othersUnread.current.get(turnId)
@@ -1106,7 +1173,7 @@ export function usePwCodeTranscript({
         apply(state => withoutPrompt(state, othersMessage, stopLine))
       }
     },
-    [apply, handBack]
+    [apply, box, handBack]
   )
 
   const onEvent = useCallback(
@@ -1137,7 +1204,16 @@ export function usePwCodeTranscript({
           }
         }
       }
-      const echoOf = echoedSend(unechoed.current, ev)
+      const opening =
+        ev.turnId && ev.turnId === openingReplay.current
+          ? unreadTurns.current.get(ev.turnId)
+          : undefined
+      const echoOf =
+        ev.type === 'user_message' &&
+        openingPrompt &&
+        ev.turnId === openingPrompt.turnId
+          ? opening?.localId
+          : echoedSend(unechoed.current, ev)
       const { state, effects } = applyStreamEvent(current, ev, {
         ownTurnIds: ownTurnIds.current,
         ownTexts: ownTexts.current,
@@ -1148,7 +1224,18 @@ export function usePwCodeTranscript({
         words: wordsRef.current,
         imageUrl: imageUrlRef.current,
       })
+      if (
+        opening &&
+        ev.type === 'user_message' &&
+        state.cursor > current.cursor
+      ) {
+        opening.localId ??= state.messages.at(-1)?.id
+      }
       if (ev.type === 'replay_truncated') {
+        if (openingReplay.current) {
+          box.openingSettled = openingReplay.current
+          openingReplay.current = undefined
+        }
         appliedSinceSeed.current = []
         // The gap may hold the read, and a message given back that was read would be sent twice.
         unreadTurns.current.clear()
@@ -1164,24 +1251,26 @@ export function usePwCodeTranscript({
         forgetSettled(unechoed.current, current, state)
       }
       apply(() => state)
-      const othersMessage = subagent
-        ? undefined
-        : othersPrompt(ev, current, state, {
-            echoOf,
-            turnIds: ownTurnIds.current,
-            texts: ownTexts.current,
-          })
+      const othersMessage =
+        subagent || opening
+          ? undefined
+          : othersPrompt(ev, current, state, {
+              echoOf,
+              turnIds: ownTurnIds.current,
+              texts: ownTexts.current,
+            })
       if (ev.turnId && othersMessage) {
         othersUnread.current.set(ev.turnId, othersMessage)
       }
       const outcome =
-        ev.turnId && state.cursor > current.cursor
+        ev.turnId && (opening || state.cursor > current.cursor)
           ? turnOutcome(ev, current, readsReported.current)
           : null
       if (ev.turnId && outcome) {
         settleTurn(
           ev.turnId,
           outcome,
+          ev.seq,
           outcome === 'stopped' ? stopLineOf(current, state) : undefined
         )
       }
@@ -1197,7 +1286,7 @@ export function usePwCodeTranscript({
         onEffectRef.current({ type: 'refetch' })
       }
     },
-    [apply, sessionId, subagent, settleTurn, box]
+    [apply, sessionId, subagent, settleTurn, box, openingPrompt]
   )
 
   // Commands and shell escapes wait for their own turn, as does anything sent after them.
@@ -1504,7 +1593,11 @@ export function usePwCodeTranscript({
     }
   }, [box, withdrawMessage, publishHandedBack])
 
-  const cursor = useCallback(() => transcriptRef.current?.cursor ?? 0, [])
+  // The opening snapshot may already cover prompt_read, which history cannot reconstruct.
+  const cursor = useCallback(
+    () => (openingReplay.current ? 0 : (transcriptRef.current?.cursor ?? 0)),
+    []
+  )
   const latest = useCallback(() => transcriptRef.current, [])
 
   let shown = transcript

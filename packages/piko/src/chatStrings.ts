@@ -194,6 +194,9 @@ function chatStrings(
       autoHint: tAgents('permission.hint.auto'),
       bypassPermissionsHint: tAgents('permission.hint.bypass-permissions'),
       planHint: tAgents('permission.hint.plan'),
+      planAboveCeiling: (ceiling: string) =>
+        tAgents('permission.planAboveCeiling', { ceiling }),
+      planUnsupported: tAgents('permission.planUnsupported'),
     },
     effort: {
       choose: tAgents('effort.label'),

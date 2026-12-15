@@ -1,7 +1,7 @@
 {
   "name": "piko-repo",
   "private": true,
-  "packageManager": "pnpm@11.29.0",
+  "packageManager": "pnpm@12.29.0",
   "scripts": {
     "lint": "biome lint . --diagnostic-level=error",
     "format:check": "biome format .",
@@ -9,6 +9,6 @@
     "test": "pnpm -F @parallelworks/piko test"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.4"
+    "@biomejs/biome": "2.6.11"
   }
 }

@@ -538,13 +538,25 @@ describe('useStartPermissionMode', () => {
     rerender({ on: machine({ permissionModes: null }) })
     expect(result.current).toMatchObject({
       ceiling: 'accept-edits',
-      accepted: undefined,
+      accepted: ['read-only', 'accept-edits', 'bypass-permissions'],
     })
     rerender({ on: undefined })
     expect(result.current).toMatchObject({
       ceiling: undefined,
-      accepted: undefined,
+      accepted: ['read-only', 'accept-edits', 'bypass-permissions'],
     })
+  })
+
+  it('keeps plan out of the platform start picker even if the daemon lists it', () => {
+    const saved = preference('plan')
+    const { result } = renderHook(() =>
+      useStartPermissionMode(saved, {
+        ...open,
+        permissionModes: ['read-only', 'plan', 'accept-edits'],
+      })
+    )
+    expect(result.current.accepted).toEqual(['read-only', 'accept-edits'])
+    expect(result.current.mode).toBe('read-only')
   })
 })
 
@@ -977,13 +989,16 @@ describe('useStartSession', () => {
     })
     const first = { kind: 'user', text: 'run the tests' }
     await act(async () =>
-      held.release({ body: { ...session({ id: 'new-id' }), history: [first] } })
+      held.release({
+        body: { ...session({ id: 'new-id' }), history: [first], turnId: 't1' },
+      })
     )
     expect(await started).toBe(true)
     expect(seed).toHaveBeenCalledWith(
       'm1',
       'new-id',
-      expect.objectContaining({ id: 'new-id', history: [first] })
+      expect.objectContaining({ id: 'new-id', history: [first] }),
+      { turnId: 't1', text: 'run the tests' }
     )
     expect(onStarted).toHaveBeenCalledWith('m1', 'new-id')
     // Kept, so the screen never shows its composer again on the way to the session.
@@ -1119,6 +1134,12 @@ describe('useStartSession', () => {
     await waitFor(() => expect(listings()).toBe(2))
   })
 
+  it('starts read-only if the host passes an unsupported plan mode', async () => {
+    const { result, posts } = renderStart({ mode: 'plan' })
+    await act(() => result.current.start('review the changes'))
+    expect(posts()[0]?.body).toMatchObject({ permissionMode: 'read-only' })
+  })
+
   it('bills no allocation to a Claude model, and names the account only where Claude Code is allowed', async () => {
     const { result, posts } = renderStart({
       machine: claude,
@@ -1143,14 +1164,29 @@ describe('useStartSession', () => {
     )
   })
 
-  it('sends the first prompt the host makes of what was typed', async () => {
-    const { result, posts } = renderStart({
-      firstPrompt: typed => `${typed}\n\nthe chat so far`,
+  it('sends and seeds the full first prompt the host makes of what was typed', async () => {
+    const text = 'apply it\n\nthe chat so far'
+    const { result, posts, api, onStarted } = renderStart(
+      { firstPrompt: typed => `${typed}\n\nthe chat so far` },
+      call =>
+        call.path === created
+          ? { body: { id: 'new-id', turnId: 't1', history: [] } }
+          : {}
+    )
+    const seed = vi.spyOn(api, 'seedSessionDetail')
+    await act(async () => {
+      expect(await result.current.start('apply it')).toBe(true)
     })
-    await act(() => result.current.start('apply it'))
-    expect(posts()[0]?.body).toMatchObject({
-      prompt: 'apply it\n\nthe chat so far',
-    })
+    expect(posts()[0]?.body).toMatchObject({ prompt: text })
+    expect(seed).toHaveBeenCalledWith(
+      'm1',
+      'new-id',
+      expect.objectContaining({
+        history: [{ kind: 'user', text, turnId: 't1' }],
+      }),
+      { turnId: 't1', text }
+    )
+    expect(seed).toHaveBeenCalledBefore(onStarted)
   })
 
   it.each([
@@ -1583,9 +1619,10 @@ describe('useStartSession', () => {
     it('offers no stop once the message is on its way, which cannot be taken back', async () => {
       const creating = heldAnswers()
       const held = heldAnswers()
-      const { result, answer, listings, onStarted, deleted } = renderStart({
-        images: { count: 1, saveTo: async () => [saved(1)] },
-      })
+      const { result, answer, listings, onStarted, deleted, posts } =
+        renderStart({
+          images: { count: 1, saveTo: async () => [saved(1)] },
+        })
       await waitFor(() => expect(listings()).toBe(1))
       answer(call =>
         call.path === messages
@@ -1612,6 +1649,7 @@ describe('useStartSession', () => {
         held.release({ body: { queued: false, turnId: 't1' } })
       )
       expect(await started).toBe(true)
+      expect(posts().map(c => c.path)).toEqual([created, messages])
       expect(onStarted).toHaveBeenCalledWith('m1', 'new-id')
       expect(deleted()).toEqual([])
     })
@@ -1699,10 +1737,45 @@ describe('useStartSession', () => {
             {
               kind: 'user',
               text: 'look [Image #1]',
+              turnId: 't1',
               images: [{ mime: 'image/png', data: btoa('image-1') }],
             },
           ],
-        })
+        }),
+        {
+          turnId: 't1',
+          text: 'look [Image #1]',
+          images: [ref(1)],
+          previews: [saved(1).preview],
+        }
+      )
+    })
+
+    it('does not use the active turn from creation when sending the image prompt returns no turn id', async () => {
+      const { result, api } = renderStart(
+        { images: { count: 1, saveTo: async () => [saved(1)] } },
+        call =>
+          call.path === created
+            ? { body: { id: 'new-id', turnId: 'unrelated' } }
+            : { body: { queued: false } }
+      )
+      const seed = vi.spyOn(api, 'seedSessionDetail')
+      await act(async () => {
+        expect(await result.current.start('look')).toBe(true)
+      })
+      expect(seed).toHaveBeenCalledWith(
+        'm1',
+        'new-id',
+        expect.objectContaining({
+          history: [
+            {
+              kind: 'user',
+              text: 'look [Image #1]',
+              images: [{ mime: 'image/png', data: btoa('image-1') }],
+            },
+          ],
+        }),
+        undefined
       )
     })
 
