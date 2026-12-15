@@ -371,3 +371,52 @@ func TestASubagentCardNamesTheReplyOfTheTurnThatStartedIt(t *testing.T) {
 
 	require.Equal(t, map[string]string{"task-1": "msg_p", "task-2": ""}, named)
 }
+
+// A subagent files none of its lines, so one its prompted turn shows before the prompt is recorded names no reply: a
+// reader draws it in that turn, not in the reply the subagent gave before.
+func TestASubagentsLineNamesNoReply(t *testing.T) {
+	var parents atomic.Int32
+	_, ls := workflowRig(t, "native", func(r workflowRequest) workflowReply {
+		if strings.Contains(r.Body, "You are a subagent handling one delegated task.") {
+			return workflowReply{Text: "mapped. "}
+		}
+		if parents.Add(1) == 1 {
+			return workflowReply{Tool: "Task", Arguments: `{"description":"Map","prompt":"map the routes","background":false}`}
+		}
+		return workflowReply{Text: "done. "}
+	})
+	_, err := ls.submit(turnPrompt{text: "delegate the map"})
+	require.NoError(t, err)
+	awaitTurnsSettled(t, ls)
+	subs := ls.agent.subagentList(true)
+	require.Len(t, subs, 1)
+	id := subs[0].ID
+	child := ls.agent.subagentById(id)
+	require.NotNil(t, child)
+	read, ok := ls.subagentDetail(id)
+	require.True(t, ok)
+	require.NotEmpty(t, read.History)
+	before := read.History[len(read.History)-1].ReplyId
+	require.NotEmpty(t, before)
+
+	child.queueHookNotices("checked the hooks")
+	_, err = ls.submitChildTurn(id, "and the tests", nil, nil, false)
+	require.NoError(t, err)
+	testwait.For(t, "the subagent's turn to end", func() bool {
+		ls.mu.Lock()
+		defer ls.mu.Unlock()
+		return !ls.childTurns[id]
+	})
+
+	var line *serverapi.StreamEvent
+	ls.mu.Lock()
+	for _, ev := range ls.events {
+		if ev.Id == id && ev.Type == "notice" && strings.Contains(ev.Content, "checked the hooks") {
+			line = &ev
+		}
+	}
+	ls.mu.Unlock()
+	require.NotNil(t, line)
+	require.False(t, line.Recorded)
+	require.Empty(t, line.ReplyId, "it named %s, the reply before the prompt", before)
+}

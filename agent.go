@@ -5596,6 +5596,8 @@ func (a *Agent) runTurnStreamingForOrigin(ctx context.Context, userPrompt string
 		send := func(ev AgentStreamEvent) bool {
 			switch {
 			case ev.ReplyID != "" || !drawnInReply(ev.Type):
+			// No record holds a line nothing filed, as a subagent's own are: a reader draws it where the turn streams.
+			case (ev.Type == "notice" || ev.Type == "warning") && !ev.Recorded:
 			case ev.Type == "done":
 				ev.ReplyID = a.endReply()
 			default:
