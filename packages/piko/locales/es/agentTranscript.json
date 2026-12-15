@@ -220,11 +220,18 @@
     "copy": "Copiar",
     "copied": "Copiado",
     "copyThing": "Copiar {label}",
+    "codeOf": "Código {language}",
+    "code": "Código",
     "close": "Cerrar",
     "back": "Atrás",
     "cancel": "Cancelar",
+    "create": "Crear",
+    "loading": "Cargando…",
+    "search": "Buscar",
+    "clearSearch": "Borrar búsqueda",
     "showLess": "Mostrar menos",
     "copyAll": "Copiar todo",
+    "moreActions": "Más acciones",
     "noOptionsFound": "No se encontraron opciones"
   },
   "replyActions": {

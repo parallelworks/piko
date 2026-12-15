@@ -8,13 +8,20 @@ function uiStrings(t: PwCodeTranslator<'agentTranscript'>) {
       copy: t('ui.copy'),
       copied: t('ui.copied'),
       copyThing: (label: string) => t('ui.copyThing', { label }),
+      codeOf: (language: string) =>
+        language ? t('ui.codeOf', { language }) : t('ui.code'),
       close: t('ui.close'),
       back: t('ui.back'),
       cancel: t('ui.cancel'),
+      create: t('ui.create'),
+      loading: t('ui.loading'),
+      search: t('ui.search'),
+      clearSearch: t('ui.clearSearch'),
       showLess: t('ui.showLess'),
     },
     logviewer: { copyAll: t('ui.copyAll') },
     dropdown: { noOptionsFound: t('ui.noOptionsFound') },
+    list: { moreActions: t('ui.moreActions') },
   } satisfies UIStringOverrides
 }
 
@@ -70,7 +77,7 @@ function hostStrings(
   }
 }
 
-/** The words of a session's screens that the web draws with its own
+/** The words of a session's screens that a host draws with its own
  *  components, by where they show. */
 export type PwCodeHostStrings = ReturnType<typeof hostStrings>
 

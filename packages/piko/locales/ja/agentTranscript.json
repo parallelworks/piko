@@ -220,11 +220,18 @@
     "copy": "コピー",
     "copied": "コピーしました",
     "copyThing": "{label} をコピー",
+    "codeOf": "{language} コード",
+    "code": "コード",
     "close": "閉じる",
     "back": "戻る",
     "cancel": "キャンセル",
+    "create": "作成",
+    "loading": "読み込み中…",
+    "search": "検索",
+    "clearSearch": "検索をクリア",
     "showLess": "折りたたむ",
     "copyAll": "すべてコピー",
+    "moreActions": "その他の操作",
     "noOptionsFound": "オプションが見つかりません"
   },
   "replyActions": {
