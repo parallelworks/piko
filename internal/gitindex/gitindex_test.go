@@ -15,8 +15,7 @@ func runGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...).Output()
 	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 			t.Fatalf("git %v: %v %s", args, err, exit.Stderr)
 		}
 		t.Fatalf("git %v: %v", args, err)
