@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parallelworks/piko/internal/regularfile"
 	"github.com/parallelworks/piko/permissions"
 )
 
@@ -325,21 +326,6 @@ func readSmallFile(path string) (string, bool) {
 
 // readFileCapped reads up to limit bytes of a regular file, as readSmallFile does.
 func readFileCapped(path string, limit int64) (string, bool) {
-	data, ok := readBytesCapped(path, limit)
+	data, ok := regularfile.ReadCapped(path, limit)
 	return string(data), ok
-}
-
-// readBytesCapped is readFileCapped without copying the bytes into a string.
-func readBytesCapped(path string, limit int64) ([]byte, bool) {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, false
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, false
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, limit))
-	return data, err == nil
 }

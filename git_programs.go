@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/parallelworks/piko/internal/gitindex"
 )
 
 const (
@@ -411,7 +413,7 @@ func submodules(repo repository, set commandGit) ([]repository, string) {
 	}
 	var paths []string
 	for _, index := range indexes {
-		links, ok := indexedSubmodules(index, repo.gitDir, hashLen)
+		links, ok := gitindex.Submodules(index, repo.gitDir, hashLen)
 		if !ok {
 			return nil, index + " is an index piko can't read"
 		}

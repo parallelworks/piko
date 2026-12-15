@@ -1,4 +1,4 @@
-package piko
+package gitindex
 
 import (
 	"bytes"
@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+
+	"github.com/parallelworks/piko/internal/regularfile"
 )
 
 // maxGitIndexBytes caps what is read of one git index.
@@ -15,8 +17,11 @@ const maxGitIndexBytes = 64 << 20
 // gitlinkMode is the mode an index gives a submodule's entry.
 const gitlinkMode = 0o160000
 
-// indexedSubmodules are the paths an index file records as submodules, which git status and git diff run git in whether or not .gitmodules lists them, reading the shared index a split one names too, from gitDir first as git does. Nothing for a file that doesn't exist; false for one larger than piko reads or that it can't parse, which git may still read.
-func indexedSubmodules(index, gitDir string, hashLen int) ([]string, bool) {
+// Submodules returns the paths an index records as gitlinks, including those in
+// its shared index. It looks in gitDir for the shared index before falling back
+// to the index file's directory. An unreadable or missing file contributes no
+// paths; an oversized or unsupported index returns false.
+func Submodules(index, gitDir string, hashLen int) ([]string, bool) {
 	paths, shared, ok := readGitIndex(index, hashLen, true)
 	if !ok || shared == "" {
 		return paths, ok
@@ -33,9 +38,17 @@ func indexedSubmodules(index, gitDir string, hashLen int) ([]string, bool) {
 	return append(paths, more...), ok
 }
 
+// SharedIndex returns the hexadecimal object name in the index's link extension,
+// without collecting submodule paths. It returns an empty name if the index is
+// missing, unreadable, or has no shared index, and false if parsing fails.
+func SharedIndex(index string, hashLen int) (string, bool) {
+	_, shared, ok := readGitIndex(index, hashLen, false)
+	return shared, ok
+}
+
 // readGitIndex parses an index file, in format version 2, 3 or 4, for its submodule entries and the shared index its link extension names.
 func readGitIndex(path string, hashLen int, wantPaths bool) (gitlinks []string, shared string, ok bool) {
-	b, exists := readBytesCapped(path, maxGitIndexBytes+1)
+	b, exists := regularfile.ReadCapped(path, maxGitIndexBytes+1)
 	if !exists {
 		return nil, "", true
 	}

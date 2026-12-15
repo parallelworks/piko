@@ -15,6 +15,7 @@ import (
 
 	"github.com/parallelworks/piko/appdirs"
 	"github.com/parallelworks/piko/internal/env"
+	"github.com/parallelworks/piko/internal/gitindex"
 	"github.com/parallelworks/piko/owngit"
 )
 
@@ -216,7 +217,7 @@ func (v *gitView) populate(gitDir, common, format, head, packed string) error {
 	if format == "sha256" {
 		hashLen = 32
 	}
-	if _, shared, ok := readGitIndex(filepath.Join(v.private, "index"), hashLen, false); ok && shared != "" {
+	if shared, ok := gitindex.SharedIndex(filepath.Join(v.private, "index"), hashLen); ok && shared != "" {
 		name := "sharedindex." + shared
 		return copyGitViewFile(filepath.Join(gitDir, name), filepath.Join(v.private, name))
 	}
