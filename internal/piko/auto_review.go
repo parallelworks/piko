@@ -118,8 +118,8 @@ func reviewOrigin(engine *permissions.Engine, workspace string) string {
 		return "Turn origin: local, on the machine hosting the session\n"
 	}
 	policy := loadRemotePolicy()
-	return fmt.Sprintf("Turn origin: remote, driven from the web\nRemote settings: maxPermissionMode=%s, newSessions=%t, start=%t, selfConnect=%t\nUser settings, which a remote turn may not change: %s\n",
-		engine.RemoteCeiling(), policy.newSessionsOn, policy.remoteStart, policy.selfConnect, strings.Join(reviewedUserSettings(workspace), ", "))
+	return fmt.Sprintf("Turn origin: remote, driven from the web\nRemote settings: maxPermissionMode=%s, newSessions=%t, start=%t, shell=%t, selfConnect=%t\nUser settings, which a remote turn may not change: %s\n",
+		engine.RemoteCeiling(), policy.newSessionsOn, policy.remoteStart, policy.remoteShell, policy.selfConnect, strings.Join(reviewedUserSettings(workspace), ", "))
 }
 
 // reviewedUserSettings adds each root's spelling through a symlink, such as a linked home, since a command names it as the shell does.

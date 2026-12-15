@@ -1343,6 +1343,7 @@ const (
 	msgRemoteControlOff     = "remote control is off for this session; run /rc on the machine hosting it"
 	msgClaudeSignInRequired = "Claude Code is not signed in; open /claude-code and press l to sign in"
 	msgRemoteStartOff       = "starting sessions remotely is off on this machine; run /rc setup in piko there to turn it on"
+	msgRemoteShellOff       = "running ! commands remotely is off on this machine; turn on \"Allow remote shell commands\" under /settings in piko there"
 	msgRemoteControlLocal   = "remote control can only be changed from the machine hosting the session"
 	msgMachineManaged       = "this machine's administrator sets remote control in /etc/pw/code.json, so it can't be changed here"
 	msgInvalidSessionId     = "invalid session id"
@@ -1357,6 +1358,7 @@ var (
 	errRemoteAboveCeiling = errors.New("session runs above the remote permission ceiling")
 	errRemoteControlOff   = errors.New(msgRemoteControlOff)
 	errRemoteStartOff     = errors.New(msgRemoteStartOff)
+	errRemoteShellOff     = errors.New(msgRemoteShellOff)
 	errRemoteControlLocal = errors.New(msgRemoteControlLocal)
 	errMachineManaged     = errors.New(msgMachineManaged)
 	errInvalidSessionId   = errors.New(msgInvalidSessionId)
@@ -1451,6 +1453,9 @@ const maxRemoteShellCommand = 64 << 10
 
 // runRemoteShell refuses mid-turn, as waiting would outlast the forward, and runs in bash, the shell its checks model.
 func (ls *liveSession) runRemoteShell(command string) (serverapi.ShellResponse, bool, error) {
+	if !loadRemotePolicy().remoteShell {
+		return serverapi.ShellResponse{}, false, errRemoteShellOff
+	}
 	if utf8.RuneCountInString(command) > maxRemoteShellCommand {
 		return serverapi.ShellResponse{}, false, shellRefused("it is longer than the 64 KiB a remote ! command may be")
 	}
@@ -1507,9 +1512,12 @@ func shellRefused(format string, args ...any) error {
 
 // refuseRemoteShell allows what a remote approval of the same Bash call could; typing it is the approval.
 func (ls *liveSession) refuseRemoteShell(ctx context.Context, command string, ceiling permissions.Mode) (preContext []string, err error) {
-	// The request was let in before the wait; remote control turned off since then still refuses.
+	// The request was let in before the wait; remote control or remote ! commands turned off since then still refuse.
 	if !ls.agent.RemoteControl() {
 		return nil, errRemoteControlOff
+	}
+	if !loadRemotePolicy().remoteShell {
+		return nil, errRemoteShellOff
 	}
 	if err := ls.refuseAboveCeiling(ceiling); err != nil {
 		return nil, err

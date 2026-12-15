@@ -288,6 +288,8 @@ type SettingsService interface {
 	EnableExistingRemoteControl() (serverapi.EnableExistingResult, error)
 	// SetRemoteStart sets whether the web app may start sessions here.
 	SetRemoteStart(enabled bool)
+	// SetRemoteShell sets whether the web app may run ! commands in sessions here.
+	SetRemoteShell(enabled bool)
 	// CycleRemoteCeiling advances the widest mode the web app may drive and returns its name.
 	CycleRemoteCeiling() string
 	// SetRemoteCeiling sets the widest mode the web app may drive, by its name.

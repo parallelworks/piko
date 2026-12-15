@@ -10506,6 +10506,9 @@
           "newSessions": {
             "type": "boolean"
           },
+          "shell": {
+            "type": "boolean"
+          },
           "start": {
             "type": "boolean"
           }
@@ -10513,6 +10516,7 @@
         "required": [
           "newSessions",
           "start",
+          "shell",
           "maxPermissionMode"
         ],
         "type": "object"
