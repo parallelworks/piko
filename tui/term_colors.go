@@ -39,6 +39,8 @@ var (
 	termBand string
 	// themeReports is the terminal theme reports are on for, nil while they're off.
 	themeReports *os.File
+	// themeGen counts the color changes useTerminalColors applied, for renders cached across one.
+	themeGen int
 )
 
 // DetectColorScheme reads the terminal's colors. Call it before anything renders: inputs keep the styles they're built with.
@@ -64,6 +66,7 @@ func useTerminalColors(fg, bg color.Color) bool {
 		return false
 	}
 	termFg, termBg, mdDark = fg, bg, dark
+	themeGen++
 	termBand = ""
 	// Truecolor only: the 256-color palette's nearest entry to a bluish gray can be a saturated cube color, such as teal.
 	if fg != nil && bg != nil && termProfile == colorprofile.TrueColor {

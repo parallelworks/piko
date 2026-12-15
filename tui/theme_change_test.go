@@ -284,3 +284,18 @@ func TestThemeSwitchRedrawsADecidedPlan(t *testing.T) {
 		t.Errorf("after a switch to light, plan = %q, want its code in the light palette's color", line)
 	}
 }
+
+// A capped diff's "more lines" note is in the muted color, which changes without dark when one dark palette replaces another.
+func TestThemeSwitchRedrawsACappedDiffsNote(t *testing.T) {
+	useTestColors(t, "#eeeeee", "#1e3a4a")
+	const blackMutedSGR = "38;2;153;153;153" // #ffffff on #000000
+	item := &toolItem{name: "WriteFile", args: writeArgs(t, "notes.txt", strings.Repeat("line\n", maxWriteDiffLines+10))}
+	note := func() string { return rawLineWith(strings.Join(item.render(80), "\n"), "more lines") }
+	if line := note(); !strings.Contains(line, darkMutedSGR) {
+		t.Fatalf("note = %q, want the first palette's muted color", line)
+	}
+	useTerminalColors(lipgloss.Color("#ffffff"), lipgloss.Color("#000000"))
+	if line := note(); !mdDark || !strings.Contains(line, blackMutedSGR) {
+		t.Errorf("after a switch to another dark palette, note = %q, want its muted color", line)
+	}
+}

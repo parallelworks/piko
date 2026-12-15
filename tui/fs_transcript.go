@@ -830,6 +830,7 @@ type diffInputs struct {
 	width, startLine int
 	scheme           string
 	dark             bool
+	theme            int // themeGen: a capped diff's note is in the muted color, which can change while dark doesn't
 }
 
 func (t *toolItem) setCollapsed(v bool)        { t.collapsed = v }
@@ -945,7 +946,7 @@ func (t *toolItem) wrappedHeader(width int) []string {
 
 // editDiff is cached: every rebuild renders every block, and highlighting a diff takes milliseconds.
 func (t *toolItem) editDiff(width int) []string {
-	in := diffInputs{args: t.args, width: width, startLine: t.startLine, scheme: diffSchemeName, dark: mdDark}
+	in := diffInputs{args: t.args, width: width, startLine: t.startLine, scheme: diffSchemeName, dark: mdDark, theme: themeGen}
 	if t.diff != nil && t.diffFor == in {
 		return t.diff
 	}
