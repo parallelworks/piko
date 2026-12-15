@@ -1,4 +1,5 @@
-package piko
+// Package orgsettings reads and applies the organization's Code settings.
+package orgsettings
 
 import (
 	"context"
@@ -13,15 +14,14 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
 
-const orgSettingsTimeout = 10 * time.Second
-
-// orgLayer holds the organization's piko settings, which replace the member's own key by key.
-var orgLayer orgSettings
+// Timeout bounds a request for the organization's Code settings.
+const Timeout = 10 * time.Second
 
 // orgExcludedKeys are never taken from the organization: each runs code, grants approval, deletes the member's data, or is read per settings file.
 var orgExcludedKeys = []string{"permissions", "allowedTools", "permissionMode", "useAutoModeDuringPlan", "remoteControl", "mcpServers", "hooks", "disableAllHooks", "disableSkillShellExecution", "allowedEnvVars", "webFetchAllowedPrivateNetworks", "trustedSkills", "disabledSkills", "workspaceSettingsTrust", "sessionRetentionDays"}
 
-type orgSettings struct {
+// Layer holds the most recently read organization settings. Its zero value is ready to use.
+type Layer struct {
 	mu      sync.Mutex
 	tried   bool
 	reading chan struct{} // closed when the read in flight ends; nil while none runs
@@ -29,8 +29,8 @@ type orgSettings struct {
 	keys    map[string]json.RawMessage
 }
 
-// refresh reads the organization's settings again, one read at a time, holding callers up only until the first read ends.
-func (o *orgSettings) refresh(ctx context.Context, client *parallelworks.Client) {
+// Refresh reads the organization's settings again, one refresh at a time, holding callers up only until the first read ends.
+func (o *Layer) Refresh(ctx context.Context, client *parallelworks.Client) {
 	o.mu.Lock()
 	tried, reading := o.tried, o.reading
 	if reading == nil {
@@ -44,16 +44,16 @@ func (o *orgSettings) refresh(ctx context.Context, client *parallelworks.Client)
 	}
 }
 
-func (o *orgSettings) read(ctx context.Context, client *parallelworks.Client, done chan struct{}) {
+func (o *Layer) read(ctx context.Context, client *parallelworks.Client, done chan struct{}) {
 	defer close(done)
-	o.fetch(ctx, client)
+	o.Fetch(ctx, client)
 	o.mu.Lock()
 	o.reading = nil
 	o.mu.Unlock()
 }
 
-// fetch reads the organization's settings and reports whether it could; when the read fails, the ones read before stay.
-func (o *orgSettings) fetch(ctx context.Context, client *parallelworks.Client) bool {
+// Fetch reads the organization's settings and reports whether it could; when the read fails, the ones read before stay.
+func (o *Layer) Fetch(ctx context.Context, client *parallelworks.Client) bool {
 	name, keys, ok := readOrgSettings(ctx, client)
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -68,7 +68,7 @@ func readOrgSettings(ctx context.Context, client *parallelworks.Client) (string,
 	if client == nil {
 		return "", nil, false
 	}
-	ctx, cancel := context.WithTimeout(ctx, orgSettingsTimeout)
+	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
 	// Raw, so a key the platform adds applies in every piko that has the setting, not only builds with a newer SDK.
 	body, err := client.GetRaw(ctx, "/api/code/settings")
@@ -85,8 +85,8 @@ func readOrgSettings(ctx context.Context, client *parallelworks.Client) (string,
 	return resp.OrganizationDisplayName, resp.Settings, true
 }
 
-// creditFor names the organization when it sets key, for showing where a value came from.
-func (o *orgSettings) creditFor(key string) string {
+// CreditFor names the organization when it sets key, for showing where a value came from.
+func (o *Layer) CreditFor(key string) string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if _, ok := o.keys[key]; !ok {
@@ -95,15 +95,16 @@ func (o *orgSettings) creditFor(key string) string {
 	return o.name
 }
 
-func (o *orgSettings) sets(key string) bool {
+// Sets reports whether the last successful read contained key.
+func (o *Layer) Sets(key string) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	_, ok := o.keys[key]
 	return ok
 }
 
-// apply sets each key the organization sets, whole and even when zero; one that doesn't decode keeps the member's.
-func (o *orgSettings) apply(s *settings.CodeSettings) {
+// Apply sets each key the organization sets, whole and even when zero; one that doesn't decode keeps the member's.
+func (o *Layer) Apply(s *settings.CodeSettings) {
 	o.mu.Lock()
 	keys := o.keys
 	o.mu.Unlock()
@@ -138,3 +139,18 @@ var codeSettingsKeys = sync.OnceValue(func() []string {
 	}
 	return keys
 })
+
+// ResetForTest clears a shared fixture once its background refresh ends. Tests must stop initiating reads first.
+func (o *Layer) ResetForTest() {
+	for {
+		o.mu.Lock()
+		reading := o.reading
+		if reading == nil {
+			o.tried, o.name, o.keys = false, "", nil
+			o.mu.Unlock()
+			return
+		}
+		o.mu.Unlock()
+		<-reading
+	}
+}

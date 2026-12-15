@@ -59,7 +59,7 @@ func newPwUpdater(s *appServer) *pwUpdater {
 		},
 		enabled: func(ctx context.Context) bool {
 			// Read now: a failed read must not leave the organization's choice out.
-			if !orgLayer.fetch(ctx, s.sdkClient()) {
+			if !orgLayer.Fetch(ctx, s.sdkClient()) {
 				return false
 			}
 			own, err := settings.LoadCodeStrict()
@@ -74,10 +74,10 @@ func newPwUpdater(s *appServer) *pwUpdater {
 // pw can't read leaves no choice of the member's to go by, so then only the
 // organization's can turn updates on.
 func autoUpdateWanted(own settings.CodeSettings, ownErr error) bool {
-	if ownErr != nil && !orgLayer.sets("autoUpdate") {
+	if ownErr != nil && !orgLayer.Sets("autoUpdate") {
 		return false
 	}
-	orgLayer.apply(&own)
+	orgLayer.Apply(&own)
 	return own.AutoUpdateEnabled()
 }
 

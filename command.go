@@ -1371,10 +1371,10 @@ func runWindow(ctx context.Context, dial DaemonDialer, sdkClient *parallelworks.
 	}
 	defer runner.Close()
 	go func() {
-		orgLayer.fetch(ctx, sdkClient)
+		orgLayer.Fetch(ctx, sdkClient)
 		s := cfgSettings
-		orgLayer.apply(&s)
-		if msg := launchAnnouncement(s, orgLayer.creditFor("announcements")); msg.Text != "" {
+		orgLayer.Apply(&s)
+		if msg := launchAnnouncement(s, orgLayer.CreditFor("announcements")); msg.Text != "" {
 			runner.sendUI(msg)
 		}
 	}()

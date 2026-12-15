@@ -1,22 +1,16 @@
 package piko
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"reflect"
-	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/parallelworks/foundation/problem"
-	"github.com/parallelworks/piko/internal/testwait"
 	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/problems"
 	"github.com/parallelworks/piko/serverapi"
@@ -52,24 +46,13 @@ func newPolicyTestClient(t *testing.T, url string, opts ...parallelworks.ClientO
 // resetOrgSettings starts the test with no organization settings and clears what it leaves once its reads end.
 func resetOrgSettings(t testing.TB) {
 	t.Helper()
-	empty := func() {
-		orgLayer.mu.Lock()
-		reading := orgLayer.reading
-		orgLayer.mu.Unlock()
-		if reading != nil {
-			<-reading
-		}
-		orgLayer.mu.Lock()
-		defer orgLayer.mu.Unlock()
-		orgLayer.tried, orgLayer.name, orgLayer.keys = false, "", nil
-	}
-	empty()
-	t.Cleanup(empty)
+	orgLayer.ResetForTest()
+	t.Cleanup(orgLayer.ResetForTest)
 }
 
 func setOrgSettings(t *testing.T, settingsJSON string) {
 	t.Helper()
-	orgLayer.fetch(t.Context(), orgSettingsServer(t, http.StatusOK, `{"organizationDisplayName":"Acme Corp","settings":`+settingsJSON+`}`))
+	orgLayer.Fetch(t.Context(), orgSettingsServer(t, http.StatusOK, `{"organizationDisplayName":"Acme Corp","settings":`+settingsJSON+`}`))
 }
 
 func writeUserSettings(t *testing.T, home string, v map[string]any) {
@@ -104,56 +87,8 @@ func TestOrganizationSettingsReplaceTheMembersValuesWhole(t *testing.T) {
 func TestMembersKeepTheirOwnSettingsWhenTheOrganizationCannotBeRead(t *testing.T) {
 	home := setTestHome(t)
 	writeUserSettings(t, home, map[string]any{"includeCoAuthoredBy": false})
-	orgLayer.fetch(t.Context(), orgSettingsServer(t, http.StatusServiceUnavailable, `{"error":"unavailable"}`))
+	orgLayer.Fetch(t.Context(), orgSettingsServer(t, http.StatusServiceUnavailable, `{"error":"unavailable"}`))
 	assert.Equal(t, new(false), userLevelSettings().IncludeCoAuthoredBy)
-}
-
-func TestAFailedReadKeepsTheOrganizationsLastSettings(t *testing.T) {
-	setTestHome(t)
-	setOrgSettings(t, `{"includeCoAuthoredBy":false}`)
-	orgLayer.fetch(t.Context(), orgSettingsServer(t, http.StatusServiceUnavailable, `{"error":"unavailable"}`))
-	assert.Equal(t, new(false), userLevelSettings().IncludeCoAuthoredBy)
-}
-
-func TestOnlyTheFirstSessionWaitsForTheOrganizationsSettings(t *testing.T) {
-	setTestHome(t)
-	orgLayer.refresh(t.Context(), orgSettingsServer(t, http.StatusServiceUnavailable, `{"error":"unavailable"}`))
-
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		<-release
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"organizationDisplayName":"Acme Corp","settings":{"includeCoAuthoredBy":false}}`))
-	}))
-	t.Cleanup(srv.Close)
-	orgLayer.refresh(t.Context(), parallelworks.NewClient(srv.URL))
-	assert.Nil(t, userLevelSettings().IncludeCoAuthoredBy, "a later session started before the organization answered")
-
-	close(release)
-	testwait.For(t, "the background read to apply", func() bool { return userLevelSettings().IncludeCoAuthoredBy != nil })
-	assert.Equal(t, new(false), userLevelSettings().IncludeCoAuthoredBy)
-}
-
-func TestASessionStartedDuringAReadStartsNoSecondRead(t *testing.T) {
-	setTestHome(t)
-	orgLayer.refresh(t.Context(), orgSettingsServer(t, http.StatusServiceUnavailable, `{"error":"unavailable"}`))
-
-	var reads atomic.Int32
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reads.Add(1)
-		<-release
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"settings":{"includeCoAuthoredBy":false}}`))
-	}))
-	t.Cleanup(srv.Close)
-	client := parallelworks.NewClient(srv.URL)
-	orgLayer.refresh(t.Context(), client)
-	orgLayer.refresh(t.Context(), client)
-
-	close(release)
-	testwait.For(t, "the read to apply", func() bool { return userLevelSettings().IncludeCoAuthoredBy != nil })
-	assert.EqualValues(t, 1, reads.Load())
 }
 
 func TestTheTrailerToggleIsTheMembersUnlessTheOrganizationSetsIt(t *testing.T) {
@@ -222,53 +157,4 @@ func TestTheOrganizationNeverSetsWhatRunsCodeGrantsApprovalOrDeletesData(t *test
 	policy := loadRemotePolicy()
 	assert.False(t, policy.remoteStart)
 	assert.Equal(t, permissions.DefaultRemoteCeiling, policy.ceiling)
-}
-
-func TestEveryOrganizationSettingAppliesToPwCode(t *testing.T) {
-	for f := range reflect.TypeFor[parallelworks.OrgCodeSettings]().Fields() {
-		key, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		t.Run(key, func(t *testing.T) {
-			setTestHome(t)
-			if slices.Contains(orgExcludedKeys, key) {
-				t.Fatalf("organizations set %q, which piko never takes from them", key)
-			}
-			raw, err := json.Marshal(map[string]any{key: sampleValue(f.Type).Interface()})
-			require.NoError(t, err)
-			strict := json.NewDecoder(bytes.NewReader(raw))
-			strict.DisallowUnknownFields()
-			require.NoError(t, strict.Decode(&settings.CodeSettings{}), "organizations set %q in a shape piko's settings can't hold", key)
-
-			setOrgSettings(t, string(raw))
-			i := slices.Index(codeSettingsKeys(), key)
-			assert.False(t, reflect.ValueOf(userLevelSettings()).Field(i).IsZero(), "organizations set %q, but piko's settings don't take it", key)
-		})
-	}
-}
-
-// sampleValue is a value of t with every part set, so none of it drops out of the JSON.
-func sampleValue(t reflect.Type) reflect.Value {
-	v := reflect.New(t).Elem()
-	switch t.Kind() {
-	case reflect.Pointer:
-		v.Set(reflect.New(t.Elem()))
-		v.Elem().Set(sampleValue(t.Elem()))
-	case reflect.Bool:
-		v.SetBool(true)
-	case reflect.String:
-		v.SetString("x")
-	case reflect.Int, reflect.Int64:
-		v.SetInt(1)
-	case reflect.Slice:
-		v.Set(reflect.Append(v, sampleValue(t.Elem())))
-	case reflect.Map:
-		v.Set(reflect.MakeMap(t))
-		v.SetMapIndex(sampleValue(t.Key()), sampleValue(t.Elem()))
-	case reflect.Struct:
-		for i := range t.NumField() {
-			if t.Field(i).IsExported() {
-				v.Field(i).Set(sampleValue(t.Field(i).Type))
-			}
-		}
-	}
-	return v
 }

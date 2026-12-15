@@ -631,7 +631,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		return nil, err
 	}
 	client := s.sdkClient()
-	orgLayer.refresh(s.ctx, client)
+	orgLayer.Refresh(s.ctx, client)
 	// Workspace trust is a stdin prompt in the CLI; the daemon has no stdin, so
 	// it takes the non-TTY stance: not-yet-trusted workspace settings and
 	// definitions stay unloaded until an interactive run approves them.
