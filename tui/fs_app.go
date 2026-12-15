@@ -2089,6 +2089,8 @@ func (m *FSModel) reflowMarkdown() {
 			renderAssistant(v, w)
 		case *thinkingItem:
 			renderThinking(v, w)
+		case *planItem:
+			v.lines = nil // drawn in the previous terminal colors after a theme change
 		case *toolGroupItem:
 			for _, mem := range v.members {
 				if th, ok := mem.(*thinkingItem); ok {

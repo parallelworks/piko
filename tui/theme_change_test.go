@@ -267,3 +267,20 @@ func TestCommandsReadNoStylesASwitchRewrites(t *testing.T) {
 	useTerminalColors(lipgloss.Color("#000000"), lipgloss.Color("#ffffff"))
 	<-done
 }
+
+// A decided plan keeps its box's render by width, which a theme change doesn't move.
+func TestThemeSwitchRedrawsADecidedPlan(t *testing.T) {
+	useTestColors(t, "#eeeeee", "#1e3a4a")
+	const darkCode, lightCode = "38;5;117", "38;5;31" // markdownStyle's inline code colors
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{}}), 80, 24)
+	m.cur().items = append(m.cur().items, &planItem{plan: "Run `go test` before the merge."})
+	m.rebuild()
+	if line := rawLineWith(m.View().Content, "go test"); !strings.Contains(line, darkCode) {
+		t.Fatalf("plan = %q, want its code in the dark palette's color", line)
+	}
+	next, _ := m.Update(tea.ForegroundColorMsg{Color: lipgloss.Color("#000000")})
+	next, _ = next.(FSModel).Update(tea.BackgroundColorMsg{Color: lipgloss.Color("#ffffff")})
+	if line := rawLineWith(next.(FSModel).View().Content, "go test"); strings.Contains(line, darkCode) || !strings.Contains(line, lightCode) {
+		t.Errorf("after a switch to light, plan = %q, want its code in the light palette's color", line)
+	}
+}

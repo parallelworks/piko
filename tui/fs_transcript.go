@@ -426,7 +426,7 @@ func (c *commandAnswerItem) render(width int) []string {
 type planItem struct {
 	plan string
 	// lines caches the last render: RenderMarkdown memoizes one width, which the plan's inner width
-	// would flush for every assistant item. Invalidated by width and by replacePlanItem.
+	// would flush for every assistant item. Invalidated by width, by replacePlanItem and by reflowMarkdown.
 	lines []string
 	width int
 }
