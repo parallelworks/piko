@@ -426,6 +426,7 @@ func (ls *liveSession) takeWatchers() map[chan serverapi.StreamEvent]struct{} {
 	defer ls.mu.Unlock()
 	watchers := ls.watchers
 	ls.watchers = map[chan serverapi.StreamEvent]struct{}{}
+	ls.watchersLeftLocked()
 	return watchers
 }
 

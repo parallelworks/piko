@@ -100,6 +100,16 @@ func (ls *liveSession) endGoalCheck(gen int64) {
 	}
 }
 
+// goalEnded pushes for a goal loop the check ended without a turn; a turn running now reports at its own end.
+func (ls *liveSession) goalEnded(kind string) {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if ls.closed || ls.turnActive || ls.archiving || ls.server == nil {
+		return
+	}
+	ls.server.attention.turnEndedLocked(ls, kind, ls.agent.scheduledWork.Load())
+}
+
 // runGoalCheck evaluates outside the session lock, the check being a model call;
 // a session that turned busy in the meantime re-arms rather than racing the turn
 // it would have to queue behind.
@@ -154,6 +164,9 @@ func (ls *liveSession) runGoalCheck(gen int64) {
 		}
 		ls.endGoalCheck(gen)
 		ls.emitGoal(progress)
+		if progress.Err != "" {
+			ls.goalEnded(attentionFailed)
+		}
 		return
 	}
 	progress := serverapi.GoalProgress{
@@ -171,6 +184,7 @@ func (ls *liveSession) runGoalCheck(gen int64) {
 		progress.ElapsedMs, progress.Tokens = elapsed.Milliseconds(), in+out
 		ls.endGoalCheck(gen)
 		ls.emitGoal(progress)
+		ls.goalEnded(attentionDone)
 	case !ls.goalCheckArmed(gen):
 		// Stranded: the goal was replaced, or a turn started under this check and
 		// its own end arms a fresh one. Nothing here advanced the loop.

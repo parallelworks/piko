@@ -329,6 +329,8 @@ type Agent struct {
 	subagentEpoch     int                           // bumped by ClearSubagents; a stale spawn may not register into the new conversation
 	shellTasks        *shellTaskRegistry
 	schedules         *scheduleManager
+	// scheduledWork marks the running turn as a scheduled run's, so the background work it starts reports as one.
+	scheduledWork atomic.Bool
 
 	sendToMain func(message string) bool // child-only: queues an interim message for the root session, false = it was dropped
 	decisions  toolDecisions
@@ -564,6 +566,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 	if cfg.SubagentDepth == 0 {
 		a.shellTasks = newShellTaskRegistry(a.currentSubagentEpoch, a.queueShellExit, a.shellsChanged)
 		a.shellTasks.remote = a.engine.RemoteTurn
+		a.shellTasks.scheduled = a.scheduledWork.Load
 		a.shellTasks.onEvents = a.queueMonitorEvents
 	}
 
@@ -6746,7 +6749,8 @@ func (a *Agent) runShortcut(ctx context.Context, command string, run shortcutRun
 		_, before = a.repositoryBaseline().check(a.cwd())
 	}
 	task := a.shellTasks.newTask(command, "")
-	task.remote = !run.owner
+	// A `!` is the user's whatever the last turn was, which may have been a scheduled run's.
+	task.remote, task.scheduled = !run.owner, false
 	moved, stopMoving := a.shortcutMover(run.client)
 	output, cause, err := a.shellTasks.foreground(runCtx, task, a.cwd(), run.shell, nil, run.sandbox, foregroundHooks{byUser: moved, watch: run.watch})
 	stopMoving()

@@ -1,0 +1,832 @@
+package piko
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/piko/internal/testwait"
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/parallelworks/piko/tui"
+	parallelworks "github.com/parallelworks/sdk/go/v8"
+)
+
+// recordAttention swaps the platform call for a channel, with approvals pushed after delay.
+func recordAttention(s *appServer, delay time.Duration) <-chan attentionRequest {
+	got := make(chan attentionRequest, 8)
+	s.attention.approvalDelay = delay
+	s.attention.watchGrace = time.Millisecond
+	s.attention.send = func(_ context.Context, _ *parallelworks.Client, req attentionRequest) { got <- req }
+	return got
+}
+
+func attentionSession(t *testing.T, s *appServer, remoteControl bool) *liveSession {
+	t.Helper()
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{
+		Workspace: t.TempDir(), Model: "o:p/m", RemoteControl: &remoteControl,
+	}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	skipModelMetadata(ls.agent)
+	return ls
+}
+
+func askApproval(t *testing.T, ls *liveSession, kind string) serverapi.ApprovalRequest {
+	t.Helper()
+	go func() {
+		_, _ = ls.requestApproval(t.Context(), serverapi.ApprovalRequest{Kind: kind, Command: "make deploy"}, nil)
+	}()
+	var pending []serverapi.ApprovalRequest
+	testwait.Within(t, 5*time.Second, "an approval to be pending", func() bool {
+		pending = ls.pendingApprovals()
+		return len(pending) == 1
+	})
+	return pending[0]
+}
+
+func awaitAttention(t *testing.T, got <-chan attentionRequest) attentionRequest {
+	t.Helper()
+	select {
+	case req := <-got:
+		return req
+	case <-time.After(10 * time.Second):
+		t.Fatal("no push reached the platform")
+		return attentionRequest{}
+	}
+}
+
+// noAttention waits out every push the notifier armed, then checks none reached the platform.
+func noAttention(t *testing.T, s *appServer, got <-chan attentionRequest) {
+	t.Helper()
+	attentionSettled(t, s)
+	if len(got) > 0 {
+		t.Fatalf("pushed %+v, and should not have", <-got)
+	}
+}
+
+func attentionSettled(t *testing.T, s *appServer) {
+	t.Helper()
+	settled := make(chan struct{})
+	go func() {
+		s.attention.waits.Wait()
+		close(settled)
+	}()
+	select {
+	case <-settled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a push is still waiting")
+	}
+}
+
+// watchAttention opens a feed on ls that reads everything sent to it, and returns closing it.
+func watchAttention(t *testing.T, ls *liveSession) (leave func()) {
+	t.Helper()
+	ch, _, stop := ls.watch(0, false)
+	left := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case _, ok := <-ch:
+				if !ok {
+					return
+				}
+			case <-left:
+				return
+			}
+		}
+	}()
+	var once sync.Once
+	leave = func() {
+		once.Do(func() {
+			stop()
+			close(left)
+		})
+	}
+	t.Cleanup(leave)
+	return leave
+}
+
+// awaitWaitingForWatchers holds until a push on ls waits for its watchers to leave.
+func awaitWaitingForWatchers(t *testing.T, ls *liveSession) {
+	t.Helper()
+	testwait.Within(t, 10*time.Second, "a push to wait for the watchers to leave", func() bool {
+		ls.mu.Lock()
+		defer ls.mu.Unlock()
+		return ls.unwatched != nil
+	})
+}
+
+// awaitWatchGrace holds until a push on ls waits out the grace for a watcher to come back.
+func awaitWatchGrace(t *testing.T, ls *liveSession) {
+	t.Helper()
+	testwait.Within(t, 10*time.Second, "a push to wait for a watcher to come back", func() bool {
+		ls.mu.Lock()
+		defer ls.mu.Unlock()
+		return ls.rewatched != nil
+	})
+}
+
+// heldModel answers chat requests with one chunk once release is called.
+func heldModel(t *testing.T) (url string, release func()) {
+	t.Helper()
+	held := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"data":[]}`)
+			return
+		}
+		<-held
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"on it\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	var once sync.Once
+	release = func() { once.Do(func() { close(held) }) }
+	t.Cleanup(release)
+	return srv.URL, release
+}
+
+func runTurn(t *testing.T, ls *liveSession) {
+	t.Helper()
+	runPrompt(t, ls, turnPrompt{text: "fix the build", turnId: newTurnId()})
+}
+
+func runPrompt(t *testing.T, ls *liveSession, p turnPrompt) {
+	t.Helper()
+	if _, err := ls.submit(p); err != nil {
+		t.Fatal(err)
+	}
+	waitTurnFlagCleared(t, ls)
+}
+
+func TestAttentionNamesQuestionsApartFromApprovals(t *testing.T) {
+	for kind, want := range map[string]string{
+		serverapi.ApprovalKindConfirm: attentionApproval,
+		serverapi.ApprovalKindPlan:    attentionApproval,
+		serverapi.ApprovalKindAsk:     attentionQuestion,
+	} {
+		t.Run(kind, func(t *testing.T) {
+			s, _ := newTestServer(t)
+			got := recordAttention(s, 0)
+			ls := attentionSession(t, s, true)
+			askApproval(t, ls, kind)
+			req := awaitAttention(t, got)
+			if req.Kind != want || req.Session != ls.id {
+				t.Fatalf("push = %+v, want kind %q for session %s", req, want, ls.id)
+			}
+		})
+	}
+}
+
+func TestAttentionSkipsAnApprovalAnsweredInTime(t *testing.T) {
+	s, _ := newTestServer(t)
+	got := recordAttention(s, 250*time.Millisecond)
+	ls := attentionSession(t, s, true)
+	req := askApproval(t, ls, serverapi.ApprovalKindConfirm)
+	if _, err := ls.answerApproval(req.Id, serverapi.ApprovalAnswer{Allowed: true}); err != nil {
+		t.Fatal(err)
+	}
+	noAttention(t, s, got)
+}
+
+func TestAttentionWaitsForAWatchedApprovalsWatchersToLeave(t *testing.T) {
+	t.Run("and pushes it still unanswered", func(t *testing.T) {
+		s, _ := newTestServer(t)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		askApproval(t, ls, serverapi.ApprovalKindAsk)
+		awaitWaitingForWatchers(t, ls)
+		if len(got) > 0 {
+			t.Fatalf("pushed %+v while watched", <-got)
+		}
+		leave()
+		if req := awaitAttention(t, got); req.Kind != attentionQuestion {
+			t.Fatalf("push = %+v, want the question", req)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("and drops it answered first", func(t *testing.T) {
+		s, _ := newTestServer(t)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		req := askApproval(t, ls, serverapi.ApprovalKindConfirm)
+		awaitWaitingForWatchers(t, ls)
+		if _, err := ls.answerApproval(req.Id, serverapi.ApprovalAnswer{Allowed: true}); err != nil {
+			t.Fatal(err)
+		}
+		attentionSettled(t, s)
+		leave()
+		noAttention(t, s, got)
+	})
+	t.Run("and gives up when they stay too long", func(t *testing.T) {
+		s, _ := newTestServer(t)
+		got := recordAttention(s, 0)
+		s.attention.approvalGiveUp = 20 * time.Millisecond
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		askApproval(t, ls, serverapi.ApprovalKindConfirm)
+		attentionSettled(t, s)
+		leave()
+		noAttention(t, s, got)
+	})
+}
+
+func TestAttentionWaitsForAWatchedTurnEndsWatchersToLeave(t *testing.T) {
+	t.Run("and pushes when they leave in time", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		runTurn(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		if len(got) > 0 {
+			t.Fatalf("pushed %+v while watched", <-got)
+		}
+		leave()
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want done", req)
+		}
+	})
+	t.Run("and stays quiet when they leave too late", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		s.attention.turnEndWait = 20 * time.Millisecond
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		runTurn(t, ls)
+		attentionSettled(t, s)
+		leave()
+		noAttention(t, s, got)
+	})
+	t.Run("and reports only the latest turn", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		runTurn(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		runTurn(t, ls)
+		leave()
+		awaitAttention(t, got)
+		noAttention(t, s, got)
+	})
+}
+
+func TestAttentionWaitsOutAWatchersReconnect(t *testing.T) {
+	t.Run("and stays quiet when it comes back", func(t *testing.T) {
+		s, _ := newTestServer(t)
+		got := recordAttention(s, 0)
+		s.attention.watchGrace = time.Hour
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		req := askApproval(t, ls, serverapi.ApprovalKindConfirm)
+		awaitWaitingForWatchers(t, ls)
+		leave()
+		awaitWatchGrace(t, ls)
+		leave = watchAttention(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		leave()
+		awaitWatchGrace(t, ls)
+		if len(got) > 0 {
+			t.Fatalf("pushed %+v while the watcher reconnected", <-got)
+		}
+		if _, err := ls.answerApproval(req.Id, serverapi.ApprovalAnswer{Allowed: true}); err != nil {
+			t.Fatal(err)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("and pushes once it stays gone", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		s.attention.watchGrace = 20 * time.Millisecond
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		runTurn(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		leave()
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want done", req)
+		}
+		noAttention(t, s, got)
+	})
+}
+
+// timedAttention swaps the platform call for one that records when each push went out.
+func timedAttention(s *appServer) <-chan time.Time {
+	sent := make(chan time.Time, 8)
+	s.attention.send = func(context.Context, *parallelworks.Client, attentionRequest) { sent <- time.Now() }
+	return sent
+}
+
+// awaitPushPastGrace checks the push went out no sooner than the grace after the last watcher left.
+func awaitPushPastGrace(t *testing.T, s *appServer, ls *liveSession, sent <-chan time.Time) {
+	t.Helper()
+	var at time.Time
+	select {
+	case at = <-sent:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no push reached the platform")
+	}
+	ls.mu.Lock()
+	left := ls.unwatchedAt
+	ls.mu.Unlock()
+	if waited := at.Sub(left); waited < s.attention.watchGrace {
+		t.Fatalf("pushed %s after the watcher left, within the %s grace", waited, s.attention.watchGrace)
+	}
+	attentionSettled(t, s)
+	if len(sent) > 0 {
+		t.Fatal("pushed more than once")
+	}
+}
+
+func TestAttentionWaitsOutAReconnectBegunBeforeThePush(t *testing.T) {
+	t.Run("a turn end with the watcher back in time stays quiet", func(t *testing.T) {
+		url, release := heldModel(t)
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		s.attention.watchGrace = time.Hour
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		if _, err := ls.submit(turnPrompt{text: "fix the build", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		leave()
+		release()
+		awaitWatchGrace(t, ls)
+		watchAttention(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		if len(got) > 0 {
+			t.Fatalf("pushed %+v while the watcher reconnected", <-got)
+		}
+		s.shutdownAll("other")
+		noAttention(t, s, got)
+	})
+	t.Run("a turn end with the watcher gone pushes once the grace is out", func(t *testing.T) {
+		url, release := heldModel(t)
+		s, _ := newTestServerFor(t, url)
+		recordAttention(s, 0)
+		s.attention.watchGrace = 100 * time.Millisecond
+		sent := timedAttention(s)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		if _, err := ls.submit(turnPrompt{text: "fix the build", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		leave()
+		release()
+		awaitPushPastGrace(t, s, ls, sent)
+	})
+	t.Run("an approval with the watcher back in time stays quiet", func(t *testing.T) {
+		s, _ := newTestServer(t)
+		got := recordAttention(s, 0)
+		s.attention.watchGrace = time.Hour
+		ls := attentionSession(t, s, true)
+		watchAttention(t, ls)()
+		req := askApproval(t, ls, serverapi.ApprovalKindConfirm)
+		awaitWatchGrace(t, ls)
+		watchAttention(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		if len(got) > 0 {
+			t.Fatalf("pushed %+v while the watcher reconnected", <-got)
+		}
+		if _, err := ls.answerApproval(req.Id, serverapi.ApprovalAnswer{Allowed: true}); err != nil {
+			t.Fatal(err)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("an approval with the watcher gone pushes once the grace is out", func(t *testing.T) {
+		s, _ := newTestServer(t)
+		recordAttention(s, 0)
+		s.attention.watchGrace = 100 * time.Millisecond
+		sent := timedAttention(s)
+		ls := attentionSession(t, s, true)
+		watchAttention(t, ls)()
+		askApproval(t, ls, serverapi.ApprovalKindAsk)
+		awaitPushPastGrace(t, s, ls, sent)
+	})
+}
+
+func TestAttentionWhenAGoalEnds(t *testing.T) {
+	goalSession := func(t *testing.T, verdicts ...string) (*appServer, *liveSession, <-chan attentionRequest) {
+		t.Helper()
+		handler, _ := verdictHandler(verdicts...)
+		srv := httptest.NewServer(handler)
+		t.Cleanup(srv.Close)
+		s, _ := newTestServerFor(t, srv.URL)
+		got := recordAttention(s, 0)
+		return s, attentionSession(t, s, true), got
+	}
+	t.Run("met with nobody watching pushes done once", func(t *testing.T) {
+		s, ls, got := goalSession(t, `{"ok": false, "reason": "1 of 2"}`, `{"ok": true, "reason": "both exist"}`)
+		if _, err := ls.goalCommand("two files exist", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		if req := awaitAttention(t, got); req.Kind != attentionDone || req.Session != ls.id {
+			t.Fatalf("push = %+v, want done for session %s", req, ls.id)
+		}
+		if ls.agent.GoalStatus().Active {
+			t.Fatal("pushed while the goal was still pursued")
+		}
+		awaitGoalSettled(t, ls)
+		noAttention(t, s, got)
+	})
+	t.Run("met while watched waits for the watcher to leave", func(t *testing.T) {
+		s, ls, got := goalSession(t, `{"ok": true, "reason": "it exists"}`)
+		leave := watchAttention(t, ls)
+		if _, err := ls.goalCommand("DONE.md exists", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		awaitGoalSettled(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		if len(got) > 0 {
+			t.Fatalf("pushed %+v while watched", <-got)
+		}
+		leave()
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want done", req)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("a check that fails pushes failed", func(t *testing.T) {
+		s, ls, got := goalSession(t, `not a verdict at all`)
+		if _, err := ls.goalCommand("DONE.md exists", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		if req := awaitAttention(t, got); req.Kind != attentionFailed {
+			t.Fatalf("push = %+v, want failed", req)
+		}
+		noAttention(t, s, got)
+	})
+}
+
+// dispatchDuring runs p held at the model, leaves a call running in the background from it, and lets the turn end.
+func dispatchDuring(t *testing.T, ls *liveSession, release func(), p turnPrompt) (finish func(string)) {
+	t.Helper()
+	if _, err := ls.submit(p); err != nil {
+		t.Fatal(err)
+	}
+	finish = ls.agent.detachFunc()("call-1", "WebFetch")
+	release()
+	waitTurnFlagCleared(t, ls)
+	return finish
+}
+
+func TestAttentionWhenBackgroundWorkWakesTheSession(t *testing.T) {
+	t.Run("the user's work after a scheduled run pushes done", func(t *testing.T) {
+		url, release := heldModel(t)
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		finish := dispatchDuring(t, ls, release, turnPrompt{text: "fetch the docs", turnId: newTurnId()})
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want the user's turn done", req)
+		}
+		runPrompt(t, ls, turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()})
+		noAttention(t, s, got)
+		finish("the docs")
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want the work's wake done", req)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("a scheduled run's work after the user's turn stays quiet", func(t *testing.T) {
+		url, release := heldModel(t)
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		finish := dispatchDuring(t, ls, release, turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()})
+		noAttention(t, s, got)
+		runTurn(t, ls)
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want the user's turn done", req)
+		}
+		finish("the deploy is healthy")
+		testwait.Within(t, 10*time.Second, "the work's wake to read it", func() bool { return !ls.agent.PendingSubagentWork() })
+		waitTurnFlagCleared(t, ls)
+		noAttention(t, s, got)
+	})
+	scheduledWork := subagentOutcome{id: "task-1", description: "check the deploy", content: "healthy", scheduled: true}
+	usersWork := subagentOutcome{id: "task-1", description: "check the deploy", content: "healthy"}
+	monitorEvents := subagentOutcome{id: "bash-1", description: "tail the log", monitorBatch: &monitorBatch{lines: []string{"ERROR disk full"}}}
+	monitorEnd := subagentOutcome{id: "bash-1", description: "tail the log", monitorEnd: "exited with code 0"}
+	// queueUnwoken leaves a result waiting as one that lands between a turn's last request and its end does, with no wake yet.
+	queueUnwoken := func(ls *liveSession, r subagentOutcome) {
+		ls.agent.subagentsMu.Lock()
+		defer ls.agent.subagentsMu.Unlock()
+		ls.agent.pendingResults = append(ls.agent.pendingResults, r)
+	}
+	for name, r := range map[string]subagentOutcome{"a scheduled run's work": scheduledWork, "a monitor's events": monitorEvents} {
+		t.Run("the user's reply with only "+name+" waiting pushes done", func(t *testing.T) {
+			s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+			got := recordAttention(s, 0)
+			ls := attentionSession(t, s, true)
+			leave := watchAttention(t, ls)
+			runTurn(t, ls)
+			awaitWaitingForWatchers(t, ls)
+			queueUnwoken(ls, r)
+			leave()
+			if req := awaitAttention(t, got); req.Kind != attentionDone {
+				t.Fatalf("push = %+v, want the user's turn done", req)
+			}
+		})
+	}
+	t.Run("the user's reply with their own work waiting leaves the push to its wake", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		runTurn(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		queueUnwoken(ls, usersWork)
+		leave()
+		noAttention(t, s, got)
+	})
+	wakeFor := func(t *testing.T, r subagentOutcome) (*appServer, *liveSession, <-chan attentionRequest) {
+		t.Helper()
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		ls.agent.queueSubagentOutcome(r, ls.agent.currentSubagentEpoch())
+		testwait.Within(t, 10*time.Second, "the wake to read the result", func() bool { return !ls.agent.PendingSubagentWork() })
+		waitTurnFlagCleared(t, ls)
+		return s, ls, got
+	}
+	t.Run("a wake for a monitor's events stays quiet, and what it starts is the user's", func(t *testing.T) {
+		s, ls, got := wakeFor(t, monitorEvents)
+		noAttention(t, s, got)
+		if ls.agent.scheduledWork.Load() {
+			t.Fatal("work the wake started counts as a scheduled run's")
+		}
+	})
+	t.Run("a goal met after a monitor's wake pushes done", func(t *testing.T) {
+		s, ls, got := wakeFor(t, monitorEvents)
+		noAttention(t, s, got)
+		ls.goalEnded(attentionDone)
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want the goal done", req)
+		}
+	})
+	t.Run("a wake for a monitor's end pushes done", func(t *testing.T) {
+		s, _, got := wakeFor(t, monitorEnd)
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want the wake done", req)
+		}
+		noAttention(t, s, got)
+	})
+}
+
+func TestAttentionCountsAMovedShortcutAsTheUsers(t *testing.T) {
+	rig := newClientTestRigWithModel(t, newShellTurnServer(t).URL)
+	id := rig.newSession(t)
+	ran := rig.runner(t, id)
+	ls := rig.server.get(id)
+	t.Cleanup(func() { ls.agent.shellTasks.KillAllAndWait(t.Context()) })
+	// As the last turn left it when that turn was a scheduled run.
+	ls.agent.scheduledWork.Store(true)
+
+	results := make(chan tui.ShellResult, 1)
+	go func() {
+		res, _ := ran.RunShellCommand(t.Context(), "sleep 30", nil)
+		results <- res
+	}()
+	testwait.Within(t, 15*time.Second, "the command to start", func() bool {
+		ls.agent.shortcutMu.Lock()
+		defer ls.agent.shortcutMu.Unlock()
+		return ls.agent.shortcutMove != nil
+	})
+	if err := ran.BackgroundCommands(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	<-results
+	task := ls.agent.shellTasks.Get("bash-1")
+	if task == nil {
+		t.Fatal("the command did not move to the background")
+	}
+	if task.scheduled {
+		t.Fatal("the moved command counts as a scheduled run's, so its end would never notify the user")
+	}
+}
+
+func TestAttentionCountsASubtaskAsTheUsers(t *testing.T) {
+	agent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(newShellTurnServer(t).URL), Model: "glm-4.6",
+		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits,
+	})
+	agent.modelMetadataLoaded = true
+	// As the last turn left it when that turn was a scheduled run.
+	agent.scheduledWork.Store(true)
+	queued := make(chan struct{}, 1)
+	agent.uiSend = func(msg any) bool {
+		if _, ok := msg.(subagentWorkQueuedMsg); ok {
+			select {
+			case queued <- struct{}{}:
+			default:
+			}
+		}
+		return true
+	}
+	if _, err := handleSubtask(t.Context(), agent, "fix 1 and 2 in a separate pass"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-queued:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the subtask never queued its result")
+	}
+	if !agent.PendingSubagentWork() {
+		t.Fatal("the subtask's result is not pending")
+	}
+	if scheduled, _ := agent.pendingWorkQuiet(); scheduled {
+		t.Fatal("the subtask's result counts as a scheduled run's, so its end would never notify the user")
+	}
+}
+
+func TestAttentionWaitEndsWithTheSession(t *testing.T) {
+	s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+	got := recordAttention(s, 0)
+	ls := attentionSession(t, s, true)
+	watchAttention(t, ls)
+	runTurn(t, ls)
+	askApproval(t, ls, serverapi.ApprovalKindConfirm)
+	awaitWaitingForWatchers(t, ls)
+	s.shutdownAll("other")
+	noAttention(t, s, got)
+}
+
+func TestAttentionWaitEndsWithTheDaemon(t *testing.T) {
+	setTestHome(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	s := newAppServer(ctx, parallelworks.NewClient("http://localhost:0"), "test")
+	t.Cleanup(func() { s.shutdownAll("other") })
+	got := recordAttention(s, 0)
+	ls := attentionSession(t, s, true)
+	watchAttention(t, ls)
+	askApproval(t, ls, serverapi.ApprovalKindConfirm)
+	awaitWaitingForWatchers(t, ls)
+	cancel()
+	noAttention(t, s, got)
+}
+
+func TestAttentionSkipsASessionWithRemoteControlOff(t *testing.T) {
+	s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+	got := recordAttention(s, 0)
+	ls := attentionSession(t, s, false)
+	askApproval(t, ls, serverapi.ApprovalKindAsk)
+	noAttention(t, s, got)
+	runTurn(t, ls)
+	noAttention(t, s, got)
+}
+
+func TestAttentionNeedsAPlatformSignIn(t *testing.T) {
+	s, _ := newTestServer(t)
+	got := recordAttention(s, 0)
+	ls := attentionSession(t, s, true)
+	ls.agent.clientMu.Lock()
+	ls.agent.client = parallelworks.NewClient("")
+	ls.agent.clientMu.Unlock()
+	askApproval(t, ls, serverapi.ApprovalKindConfirm)
+	noAttention(t, s, got)
+}
+
+func TestAttentionWhenTheMainTurnEnds(t *testing.T) {
+	t.Run("done", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		runTurn(t, ls)
+		if req := awaitAttention(t, got); req.Kind != attentionDone || req.Session != ls.id {
+			t.Fatalf("push = %+v, want done for session %s", req, ls.id)
+		}
+	})
+	t.Run("a scheduled run that succeeds stays quiet", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		runPrompt(t, ls, turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()})
+		runTurn(t, ls)
+		awaitAttention(t, got)
+		if len(got) != 0 {
+			t.Fatalf("the scheduled run pushed too: %+v", <-got)
+		}
+	})
+	t.Run("a scheduled run that resumes its usage-limit wait stays quiet", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		ls.resumeLimitWait(handedOffLimitWait{ResumeAt: time.Now(), Scheduled: true})
+		waitTurnFlagCleared(t, ls)
+		noAttention(t, s, got)
+	})
+	t.Run("a turn of yours that resumes its usage-limit wait pushes", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		ls.resumeLimitWait(handedOffLimitWait{ResumeAt: time.Now()})
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want done", req)
+		}
+	})
+	t.Run("a scheduled run's wake that fails pushes", func(t *testing.T) {
+		url, _, _ := failingModel(t, http.StatusBadRequest, []byte(`{"error":{"message":"the model refused"}}`))
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		runPrompt(t, ls, turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()})
+		if req := awaitAttention(t, got); req.Kind != attentionFailed {
+			t.Fatalf("push = %+v, want the scheduled run failed", req)
+		}
+		runPrompt(t, ls, turnPrompt{text: "the deploy check is back", wake: true, turnId: newTurnId()})
+		if req := awaitAttention(t, got); req.Kind != attentionFailed {
+			t.Fatalf("push = %+v, want the wake failed", req)
+		}
+	})
+	t.Run("a reply with a scheduled run queued behind it", func(t *testing.T) {
+		url, release := heldModel(t)
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		if _, err := ls.submit(turnPrompt{text: "fix the build", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		queued, err := ls.submit(turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()})
+		if err != nil || !queued {
+			t.Fatalf("submit = %v, %v; want the scheduled run queued", queued, err)
+		}
+		release()
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want the reply done", req)
+		}
+		waitTurnFlagCleared(t, ls)
+		noAttention(t, s, got)
+	})
+	t.Run("failed", func(t *testing.T) {
+		url, _, _ := failingModel(t, http.StatusBadRequest, []byte(`{"error":{"message":"the model refused"}}`))
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		runTurn(t, ls)
+		if ls.failure() == "" {
+			t.Fatal("the turn was meant to fail")
+		}
+		if req := awaitAttention(t, got); req.Kind != attentionFailed {
+			t.Fatalf("push = %+v, want failed", req)
+		}
+	})
+}
+
+func TestAttentionPostsTheSessionToThePlatform(t *testing.T) {
+	type posted struct {
+		method, contentType string
+		body                []byte
+	}
+	got := make(chan posted, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == attentionPath:
+			body, _ := io.ReadAll(r.Body)
+			got <- posted{r.Method, r.Header.Get("Content-Type"), body}
+			w.WriteHeader(http.StatusAccepted)
+		case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"on it\"}}]}\n\ndata: [DONE]\n\n")
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"data":[]}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	s, _ := newTestServerFor(t, srv.URL)
+	ls := attentionSession(t, s, true)
+	ls.agent.setSessionName("Release prep")
+	runTurn(t, ls)
+
+	var p posted
+	select {
+	case p = <-got:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no push reached the platform")
+	}
+	if p.method != http.MethodPost || p.contentType != "application/json" {
+		t.Fatalf("sent %s with Content-Type %q, want a JSON POST", p.method, p.contentType)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(p.body, &body); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"store": s.storeId(), "session": ls.id, "kind": "done"}
+	if fmt.Sprint(body) != fmt.Sprint(want) {
+		t.Fatalf("body = %s, want exactly %v", p.body, want)
+	}
+}

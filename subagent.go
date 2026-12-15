@@ -127,7 +127,8 @@ type SubagentRequest struct {
 	// and could persist its transcript under the fresh conversation.
 	rootSessionId string
 	// The spawning request can outlive its turn while waiting for a slot.
-	remote bool
+	remote    bool
+	scheduled bool
 	// Written before the child returns, so a completion carries any direction received mid-turn.
 	resultRemote *bool
 	// epoch is snapshotted with rootSessionId: /clear advances it before
@@ -185,7 +186,9 @@ func agentColorOrAuto(defColor, id string) string {
 // subagentOutcome is a finished background task's result — or a running
 // child's interim message — awaiting delivery to the model.
 type subagentOutcome struct {
-	remote      bool
+	remote bool
+	// scheduled: a scheduled run's turn started the work.
+	scheduled   bool
 	id          string
 	description string
 	content     string
@@ -264,6 +267,24 @@ func (a *Agent) pendingSubagentWorkLocked() bool {
 		}
 	}
 	return false
+}
+
+// pendingWorkQuiet reports whether every result PendingSubagentWork counts came from a scheduled run's work, and whether
+// each did or is a monitor's events, whose wake pushes only a failure.
+func (a *Agent) pendingWorkQuiet() (scheduled, quiet bool) {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	scheduled = true
+	for _, r := range a.pendingResults {
+		if r.scheduled || errors.Is(r.err, context.Canceled) {
+			continue
+		}
+		if r.monitorBatch == nil {
+			return false, false
+		}
+		scheduled = false
+	}
+	return scheduled, true
 }
 
 // pendingBackgroundAgents counts the background tasks still running or holding a result the model hasn't read; background commands aren't agents.
@@ -469,8 +490,8 @@ func isSyntheticUserMessage(text string) bool {
 // root model's next request boundary, and surfaces it on the child's live
 // block so the user sees the child spoke up. It reports false when the session
 // is no longer listening (cleared), so the child isn't told a message landed.
-func (a *Agent) queueSubagentMessage(id, description, message string, epoch int, remote bool) bool {
-	if !a.queueSubagentOutcome(subagentOutcome{id: id, description: description, content: scanSubagentReport(message), interim: true, remote: remote}, epoch) {
+func (a *Agent) queueSubagentMessage(id, description, message string, epoch int, remote, scheduled bool) bool {
+	if !a.queueSubagentOutcome(subagentOutcome{id: id, description: description, content: scanSubagentReport(message), interim: true, remote: remote, scheduled: scheduled}, epoch) {
 		return false
 	}
 	a.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: id, Content: "sent a message to the session"})
@@ -584,6 +605,8 @@ func (a *Agent) runSubagent(ctx context.Context, req SubagentRequest) (string, b
 	req.rootSessionId = root.sessionId
 	req.epoch = root.currentSubagentEpoch()
 	req.remote, _ = a.preloadOrigin(ctx)
+	// /subtask runs between turns, where the flag is still the last turn's.
+	req.scheduled = !req.FromUser && root.scheduledWork.Load()
 	req.resultRemote = new(bool)
 	run := a.runSubagentBlocking
 	if req.Resume {
@@ -820,7 +843,7 @@ func (a *Agent) launchBackgroundRun(ctx context.Context, cancel context.CancelFu
 		// A panic in a detached child must not take down the whole session.
 		defer func() {
 			if r := recover(); r != nil {
-				a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, remote: req.remoteOutcome(), err: fmt.Errorf("subagent panicked: %v", r), elapsed: time.Since(start)}, epoch)
+				a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, remote: req.remoteOutcome(), scheduled: req.scheduled, err: fmt.Errorf("subagent panicked: %v", r), elapsed: time.Since(start)}, epoch)
 			}
 		}()
 		content, err := run(ctx, req)
@@ -833,11 +856,11 @@ func (a *Agent) endBackgroundRun(ctx context.Context, req SubagentRequest, conte
 	if handoff, ok := errors.AsType[*waitHandoff](err); ok {
 		a.keepTaskWait(ctx, handedOffTaskWait{
 			Task: req.ID, Description: req.Description, Started: time.Now().Add(-elapsed),
-			ResumeAt: handoff.resumeAt, Outage: handoff.outage, Remote: req.remoteOutcome(), Retry: handoff.retry,
+			ResumeAt: handoff.resumeAt, Outage: handoff.outage, Remote: req.remoteOutcome(), Retry: handoff.retry, Scheduled: req.scheduled,
 		}, epoch)
 		return
 	}
-	a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, remote: req.remoteOutcome(), content: content, err: err, elapsed: elapsed}, epoch)
+	a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, remote: req.remoteOutcome(), scheduled: req.scheduled, content: content, err: err, elapsed: elapsed}, epoch)
 }
 
 // handedOffTaskWait is the usage-limit or outage wait a background task ended so its daemon could hand the session over.
@@ -965,14 +988,14 @@ func (a *Agent) resumeTaskWaits(ctx context.Context, waits []handedOffTaskWait, 
 		delete(a.taskWaits, wait.Task)
 		if a.subagents[wait.Task] == nil {
 			a.subagentsMu.Unlock()
-			a.queueSubagentOutcome(subagentOutcome{id: wait.Task, description: wait.Description, remote: wait.Remote, err: errTaskWaitLost}, epoch)
+			a.queueSubagentOutcome(subagentOutcome{id: wait.Task, description: wait.Description, remote: wait.Remote, scheduled: wait.Scheduled, err: errTaskWaitLost}, epoch)
 			continue
 		}
 		// Swap the wait for its continuation's cancel under the same lock a stop takes.
 		runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 		a.replaceSubagentCancelLocked(wait.Task, cancel)
 		a.subagentsMu.Unlock()
-		req := SubagentRequest{ID: wait.Task, Description: wait.Description, Background: true, Resume: true, remote: wait.Remote, resultRemote: new(bool), epoch: epoch, resumeWait: &waitHandoff{resumeAt: wait.ResumeAt, outage: wait.Outage, retry: wait.Retry}, started: wait.Started}
+		req := SubagentRequest{ID: wait.Task, Description: wait.Description, Background: true, Resume: true, remote: wait.Remote, scheduled: wait.Scheduled, resultRemote: new(bool), epoch: epoch, resumeWait: &waitHandoff{resumeAt: wait.ResumeAt, outage: wait.Outage, retry: wait.Retry}, started: wait.Started}
 		a.launchBackgroundRun(runCtx, cancel, req, a.resumeSubagentBlocking)
 	}
 }
@@ -1168,7 +1191,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		MCPServers:             spec.mcpServers,
 		MCPConfigPaths:         spec.mcpConfigPaths(),
 		SendToMain: func(msg string) bool {
-			return root.queueSubagentMessage(spec.taskId, spec.description, msg, spec.epoch, child.engine.RemoteTurn())
+			return root.queueSubagentMessage(spec.taskId, spec.description, msg, spec.epoch, child.engine.RemoteTurn(), child.scheduledWork.Load())
 		},
 	})
 	// The child resolves its mode from this agent at decision time, so a
@@ -1242,6 +1265,7 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 	defer child.hibernate()
 	defer child.taskHasOutput.Store(false)
 	child.engine.SetRemoteTurn(child.spawnedRemotely || req.remote)
+	child.scheduledWork.Store(req.scheduled)
 	defer func() {
 		if req.resultRemote != nil {
 			*req.resultRemote = child.engine.RemoteTurn()
