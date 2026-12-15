@@ -621,8 +621,9 @@ const stopped = (n: number) =>
  *  it ends, so a read while it streams serves them after the history, naming
  *  the turn streaming them; a line filed meanwhile is recorded ahead of them,
  *  and a compaction a turn's first request forces, ahead of its prompt. A read
- *  mid-batch serves the results it holds naming no reply, and a subagent's
- *  request can wait across reads. The page reads the session again where it
+ *  mid-batch serves the results it holds naming no reply, and a request, the
+ *  turn's own or a subagent's asked as a turn runs or between turns, can wait
+ *  across reads. The page reads the session again where it
  *  would: after a command, whose record only a read brings, and now and then
  *  besides. History an older pw recorded can come first. */
 // The turn's own frames, on which the daemon leaves out a reply the feed named last.
@@ -676,6 +677,8 @@ function watched(seed: number) {
     firstRequestCompactions: 0,
     unlinedEnds: 0,
     waitingRequests: 0,
+    waitingTurnRequests: 0,
+    midTurnSubagentRequests: 0,
   }
   // The reply the feed named last, which, as the daemon does, it leaves out of the frames after it until it changes.
   let feedReply: string | undefined
@@ -741,7 +744,14 @@ function watched(seed: number) {
   // The reply a recorded command names for what follows it, before anything is drawn in it.
   let next: string | undefined
   let fresh = 0
+  // Replies no drawn message opens: a goal step's, and one begun where the last reply was never named.
+  const unopened = new Set<string>()
+  // Replies a read draws something in besides a request.
+  const visible = new Set<string>()
   const current = () => {
+    if (reply === undefined && next === undefined) {
+      unopened.add(`r${fresh}`)
+    }
     reply ??= next ?? `r${fresh++}`
     next = undefined
     return reply
@@ -776,6 +786,7 @@ function watched(seed: number) {
     kind: PwCodeHistoryItem['kind'],
     rest: Partial<PwCodeHistoryItem> = {}
   ) => {
+    visible.add(current())
     items.push(item(kind, { ...rest, replyId: current() }))
   }
   const opens = (rest: Partial<PwCodeHistoryItem>, id: string) => {
@@ -801,6 +812,7 @@ function watched(seed: number) {
     reads = true
   ) => {
     speaking = current()
+    visible.add(speaking)
     spoke = true
     drawn(type, { content })
     if (type === 'reasoning') {
@@ -843,6 +855,13 @@ function watched(seed: number) {
       waiting.push(request)
       seen.waitingRequests++
       return
+    }
+    // The turn's own request holds its call until it is answered, which a read can come before.
+    if (!rest.subagentId && r.chance(0.5)) {
+      waiting.push(request)
+      sometimesReread()
+      waiting.splice(waiting.indexOf(request), 1)
+      seen.waitingTurnRequests++
     }
     send('approval_resolved', { approvalId: id })
   }
@@ -921,11 +940,12 @@ function watched(seed: number) {
         woken = true
         if (r.chance(0.5)) {
           reply = `goal_${seq}`
+          unopened.add(reply)
           seen.goalSteps++
           woken = false
         } else if (r.chance(0.3)) {
           // Delivered to the model alone, as a stopped agent's notice is.
-          joins('notice', { text: stopped(seq) })
+          items.push(item('notice', { text: stopped(seq), replyId: current() }))
         }
         return
       default:
@@ -982,6 +1002,12 @@ function watched(seed: number) {
         settled.clear()
         return
       }
+      case 9:
+        // A background subagent asks between the turn's requests, and its request can outlive the turn.
+        recorded()
+        approval({ subagentId: 'task-1' })
+        seen.midTurnSubagentRequests++
+        return
       case 8:
         // An automatic compaction between requests, whose line a read draws in the reply it cut, which the turn goes on with.
         recorded()
@@ -1002,7 +1028,11 @@ function watched(seed: number) {
         delivery()
         return
       case 6: {
-        // A note steered into the turn, handed to the model where it next asks.
+        // A note steered into the turn, handed to the model where it next asks: after a request, which draws something
+        // in a reply no drawn message opened first.
+        if (reply && unopened.has(reply) && !visible.has(reply)) {
+          return
+        }
         recorded()
         const note = `note_${seq}`
         send('user_note', { content: 'and the tests', messageId: note })
@@ -1170,7 +1200,8 @@ describe('a session streamed live and read again', () => {
     }
     // The sessions read pages that split a reply, read again mid-turn and mid-reply, drew a ! run after its reply
     // began, read a batch's results before it joined the conversation, began goal steps, compacted as a turn ran and
-    // as its first request did, ended turns with no line and read with a subagent's request waiting.
+    // as its first request did, ended turns with no line and read with the turn's own request or a subagent's waiting,
+    // one asked as the turn ran among them.
     expect(split).toBeGreaterThan(0)
     for (const [key, count] of Object.entries(seen)) {
       expect(count, key).toBeGreaterThan(0)

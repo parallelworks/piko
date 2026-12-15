@@ -1763,6 +1763,40 @@ describe('the names of the messages the daemon names', () => {
     expect(kinds(reread)).toEqual(kinds(live))
   })
 
+  it("keeps a subagent's request asked as a goal step began, before it drew anything, in the step's own reply when read", () => {
+    const asked = { ...approval, replyId: 'goal_1' }
+    const [shipIt, ...rest] = shippedRecord
+    const record = [
+      ...(shipIt ? [shipIt] : []),
+      item('thinking', { text: 'plan', replyId: 'msg_p' }),
+      ...rest,
+    ]
+    const live = apply(read(record, { lastSeq: 3 }), [
+      ev(4, 'turn_start', { turnId: 't2' }),
+      ev(5, 'approval_request', {
+        approval: asked,
+        turnId: 't2',
+        replyId: 'goal_1',
+      }),
+    ])
+    const reread = read(record, {
+      status: 'awaiting_approval',
+      turnId: 't2',
+      approvals: [asked],
+      replyId: 'goal_1',
+      lastSeq: 5,
+    })
+    expect(ids(live)).toEqual(['u:msg_p', 'a:msg_p', 'a:goal_1'])
+    expect(ids(reread)).toEqual(ids(live))
+    expect(kinds(reread)).toEqual(kinds(live))
+    // The step's words go on below the request, from the start of its reply.
+    const words = [
+      ev(6, 'chunk', { content: 'Lo', turnId: 't2' }),
+      ev(7, 'retract', { turnId: 't2' }),
+    ]
+    expect(kinds(apply(reread, words))).toEqual(kinds(apply(live, words)))
+  })
+
   it("draws a ! run below the reply a read takes for one streaming while a subagent's request waits", () => {
     const waiting = read(shippedRecord, {
       status: 'awaiting_approval',

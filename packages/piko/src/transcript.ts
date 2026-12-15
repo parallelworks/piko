@@ -1216,6 +1216,12 @@ export function initialTranscript(
       messages[row] = withPart(held, part)
     } else if (after !== -1 && (streaming || after < messages.length - 1)) {
       messages.splice(after + 1, 0, assistantMessage([part], reply))
+    } else if (streaming && reply && replyId === detail.replyId) {
+      // The reply the feed named last, opened by nothing a read draws, as a goal step's is, begins below as it did live.
+      messages.push(streaming)
+      streaming = assistantMessage([part], reply)
+      turnPartsFrom = undefined
+      thoughtStartedAt = null
     } else {
       streaming = streaming
         ? withPart(streaming, part)
