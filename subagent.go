@@ -330,15 +330,18 @@ func (a *Agent) runningBackgroundWork() []backgroundTask {
 
 func (a *Agent) takePendingSubagentResults() []subagentOutcome {
 	a.subagentsMu.Lock()
+	// Told while the work still waits, so a push for the last turn finds it either waiting or taken by a turn of the user's.
+	if a.onUsersWork != nil && slices.ContainsFunc(a.pendingResults, subagentOutcome.usersWork) {
+		a.subagentsMu.Unlock()
+		a.tookUsersWork()
+		a.subagentsMu.Lock()
+	}
 	pending := a.pendingResults
 	if slices.ContainsFunc(pending, func(r subagentOutcome) bool { return r.remote }) {
 		a.engine.SetRemoteTurn(true)
 	}
 	a.pendingResults = nil
 	a.subagentsMu.Unlock()
-	if slices.ContainsFunc(pending, subagentOutcome.usersWork) {
-		a.tookUsersWork()
-	}
 	return pending
 }
 

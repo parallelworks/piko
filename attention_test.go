@@ -766,6 +766,45 @@ func TestAttentionWhenBackgroundWorkWakesTheSession(t *testing.T) {
 		}
 		noAttention(t, s, got)
 	})
+	t.Run("a scheduled run that takes the user's work pushes once when the user leaves as it takes it", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		runTurn(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		queueUnwoken(ls, usersWork)
+		// Holds the run as it tells the session it takes the user's work, so the reply's push decides meanwhile.
+		taking, goOn := make(chan struct{}), make(chan struct{})
+		var once sync.Once
+		release := sync.OnceFunc(func() { close(goOn) })
+		t.Cleanup(release)
+		took := ls.agent.onUsersWork
+		ls.agent.onUsersWork = func() {
+			once.Do(func() { close(taking) })
+			<-goOn
+			took()
+		}
+		if _, err := ls.submit(turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-taking:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the scheduled run never took the user's work")
+		}
+		leave()
+		attentionSettled(t, s)
+		if len(got) > 0 {
+			t.Fatalf("pushed %+v while the run that will report the user's work still ran", <-got)
+		}
+		release()
+		waitTurnFlagCleared(t, ls)
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want done", req)
+		}
+		noAttention(t, s, got)
+	})
 	t.Run("a scheduled run that took the user's work and resumes its usage-limit wait pushes done", func(t *testing.T) {
 		url, limited, _ := usageLimitedModel(t)
 		s, _ := newTestServerFor(t, url)

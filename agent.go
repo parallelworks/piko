@@ -147,7 +147,7 @@ type Agent struct {
 	onPullRequest func(sessionId string)
 	// onDirsChanged, which the daemon installs on the main conversation, hears that an approval opened a directory.
 	onDirsChanged func()
-	// onUsersWork, which the daemon installs on the main conversation, hears that the running turn took the user's direction or
+	// onUsersWork, which the daemon installs on the main conversation, hears that the running turn takes the user's direction or
 	// own finished work. It takes the session's lock, so it runs outside the agent's.
 	onUsersWork func()
 
