@@ -57,6 +57,7 @@ export function createPwCodeApi<P extends {}>(
   const listing = options.sessions ?? createPwCodeSessions(routes, options)
   whenListed(listing, listed)
   const sessions = sessionsApi(routes, options, listing, kept)
+  const account = accountApi(routes, options)
 
   /** The AI chat a new session is to carry on, for `chatHandoffStart`;
    *  undefined without one. */
@@ -87,8 +88,8 @@ export function createPwCodeApi<P extends {}>(
     ...commandsApi(routes),
     ...directoriesApi(routes),
     ...claudeApi(routes),
-    ...settingsApi(routes),
-    ...accountApi(routes, options),
+    ...settingsApi(routes, account),
+    ...account,
     ...sandboxesApi(routes),
     ...skillsApi(routes),
     ...hooksApi(routes),
