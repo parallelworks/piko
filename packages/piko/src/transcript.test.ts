@@ -94,6 +94,58 @@ describe('historyToMessages', () => {
     ])
   })
 
+  // A branch from a row that kept its place offers the history as the read had it, which the machine refuses as changed.
+  it.each([
+    ['a recap', [ev(5, 'recap', { content: 'done', replyId: 'm1' })]],
+    [
+      'a goal check',
+      [ev(5, 'goal', { goalProgress: { turns: 1 }, replyId: 'm1' })],
+    ],
+    [
+      'a filed notice',
+      [ev(5, 'notice', { content: 'saved', recorded: true, replyId: 'm1' })],
+    ],
+    ["an older daemon's recap", [ev(5, 'recap', { content: 'done' })]],
+    [
+      'a wake',
+      [
+        ev(5, 'turn_start', { turnId: 't2' }),
+        ev(6, 'chunk', { content: 'Woke.', turnId: 't2', replyId: 'm1' }),
+        ev(7, 'done', { turnId: 't2' }),
+      ],
+    ],
+  ])(
+    'leaves the reply %s adds to after the read without a branch point until the next read',
+    (_, frames) => {
+      const read = initialTranscript({
+        status: 'idle',
+        lastSeq: 4,
+        historyRevision: 'original',
+        history: [
+          item('user', {
+            text: 'fix the tests',
+            messageId: 'm1',
+            replyId: 'm1',
+          }),
+          item('assistant', { text: 'Fixed.', replyId: 'm1' }),
+        ],
+      })
+      expect(read.messages.map(m => m.historyIndex)).toEqual([0, 1])
+      let state = read
+      for (const frame of frames) {
+        state = applyStreamEvent(state, frame, {
+          recapNotice,
+          goalNotice,
+        }).state
+      }
+      expect(state.messages.map(m => [m.id, m.historyIndex])).toEqual([
+        ['u:m1', 0],
+        ['a:m1', undefined],
+      ])
+      expect(state.messages[1]?.parts?.length).toBe(2)
+    }
+  )
+
   it('groups non-user records into one assistant message and pairs results positionally', () => {
     const messages = historyToMessages([
       item('user', { text: 'list files' }),

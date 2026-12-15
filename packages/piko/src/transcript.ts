@@ -365,7 +365,9 @@ export function appendShellRun(
   if (typeof row === 'number') {
     return {
       ...state,
-      messages: state.messages.map((m, i) => (i === row ? lead(m) : m)),
+      messages: state.messages.map((m, i) =>
+        i === row ? grown(m, [run, ...(m.parts ?? [])]) : m
+      ),
     }
   }
   // A run waits for the turn before it, so a reply still streaming is one a read carried over, as it does the last
@@ -2048,6 +2050,15 @@ function withPart(message: ChatMessage, part: MessagePart): ChatMessage {
   return { ...message, parts: [...(message.parts ?? []), part] }
 }
 
+/** A row a frame adds to holds more of the history than the read that placed it, so it has no place there until the next read. */
+function grown(
+  message: TranscriptMessage,
+  parts: MessagePart[]
+): TranscriptMessage {
+  const { historyIndex: _, ...rest } = message
+  return { ...rest, parts }
+}
+
 /** A reply no row holds yet begins below everything drawn so far, the reply streaming and the notes handed over included. */
 function beginReply(
   state: TranscriptState,
@@ -2076,7 +2087,7 @@ function appendNotice(
     return {
       ...state,
       messages: state.messages.map((m, i) =>
-        i === row ? withPart(m, notice) : m
+        i === row ? grown(m, [...(m.parts ?? []), notice]) : m
       ),
     }
   }
@@ -2087,7 +2098,10 @@ function appendNotice(
   return last?.role === 'assistant'
     ? {
         ...state,
-        messages: [...state.messages.slice(0, -1), withPart(last, notice)],
+        messages: [
+          ...state.messages.slice(0, -1),
+          grown(last, [...(last.parts ?? []), notice]),
+        ],
       }
     : { ...state, messages: [...state.messages, assistantMessage([notice])] }
 }
@@ -2457,7 +2471,7 @@ function streamAgain(state: TranscriptState): TranscriptState {
     ? {
         ...state,
         messages: state.messages.slice(0, -1),
-        streaming: last,
+        streaming: grown(last, last.parts ?? []),
         turnPartsFrom: last.parts?.length ?? 0,
       }
     : state
@@ -2854,7 +2868,7 @@ export function applyStreamEvent(
       next = {
         ...next,
         messages: next.messages.map((m, i) =>
-          i === row ? { ...m, parts } : m
+          i === row ? grown(m, parts) : m
         ),
       }
     } else {
