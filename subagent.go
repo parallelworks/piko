@@ -276,15 +276,19 @@ func (a *Agent) pendingWorkQuiet() (scheduled, quiet bool) {
 	defer a.subagentsMu.Unlock()
 	scheduled = true
 	for _, r := range a.pendingResults {
-		if r.scheduled || errors.Is(r.err, context.Canceled) {
-			continue
-		}
-		if r.monitorBatch == nil {
+		switch {
+		case r.usersWork():
 			return false, false
+		case !r.scheduled && r.monitorBatch != nil:
+			scheduled = false
 		}
-		scheduled = false
 	}
 	return scheduled, true
+}
+
+// usersWork reports a result the user hears of when it arrives: neither a scheduled run's, a monitor's events, nor work the user stopped.
+func (r subagentOutcome) usersWork() bool {
+	return !r.scheduled && r.monitorBatch == nil && !errors.Is(r.err, context.Canceled)
 }
 
 // pendingBackgroundAgents counts the background tasks still running or holding a result the model hasn't read; background commands aren't agents.
@@ -330,6 +334,9 @@ func (a *Agent) takePendingSubagentResults() []subagentOutcome {
 	pending := a.pendingResults
 	if slices.ContainsFunc(pending, func(r subagentOutcome) bool { return r.remote }) {
 		a.engine.SetRemoteTurn(true)
+	}
+	if slices.ContainsFunc(pending, subagentOutcome.usersWork) {
+		a.deliveredUsersWork.Store(true)
 	}
 	a.pendingResults = nil
 	return pending

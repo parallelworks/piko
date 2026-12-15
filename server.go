@@ -393,7 +393,7 @@ type liveSession struct {
 	turnOutcome string
 	// turnScheduled is set for a scheduled run, and for a wake delivering only a scheduled run's background work or a monitor's events.
 	turnScheduled bool
-	// turnGen counts the turns started other than scheduled runs, which don't supersede the user's reply.
+	// turnGen counts the turns started other than scheduled runs, which don't supersede the user's reply unless they took the user's work.
 	turnGen int64
 	// nextTurn closes when turnGen moves, ending waits on the last turn's end; nil until one waits.
 	nextTurn chan struct{}
@@ -1631,7 +1631,7 @@ type turnPrompt struct {
 	images     []ImageAttachment
 	pastes     []sessionPaste
 	scheduleID string
-	// scheduled resumes a scheduled run's turn that handed its usage-limit wait over, and quiet a monitor's wake that did.
+	// scheduled carries on a scheduled run's work, as the goal it set or the usage-limit wait it handed over; quiet resumes a monitor's wake that did.
 	scheduled bool
 	quiet     bool
 	wake      bool // the daemon started the turn to deliver background results
@@ -2254,13 +2254,10 @@ func (ls *liveSession) startTurnLocked(p turnPrompt) {
 	scheduled := p.scheduleID != "" || p.scheduled
 	ls.turnScheduled = scheduled || workQuiet || p.quiet
 	ls.agent.scheduledWork.Store(scheduled || workScheduled)
+	ls.agent.deliveredUsersWork.Store(false)
 	ls.turnActive, ls.turnEnded, ls.turnOutcome = true, false, ""
 	if !ls.turnScheduled {
-		ls.turnGen++
-		if ls.nextTurn != nil {
-			close(ls.nextTurn)
-			ls.nextTurn = nil
-		}
+		ls.supersedeTurnEndLocked()
 	}
 	ls.turnStartedAt = time.Now()
 	ls.waitingForUsageLimit, ls.usageLimitResumeAt = false, nil
@@ -2422,10 +2419,29 @@ func (ls *liveSession) finishTurn() {
 		go ls.archiveAtTurnEnd(ls.id, archive)
 		return
 	}
-	gen, outcome, scheduled := ls.turnGen, ls.turnOutcome, ls.turnScheduled
+	scheduled := ls.quietTurnLocked()
+	if ls.turnScheduled && !scheduled {
+		// The quiet turn took the user's own work, so it reports in the wake's place, and in that of the reply it supersedes.
+		ls.supersedeTurnEndLocked()
+	}
+	gen, outcome := ls.turnGen, ls.turnOutcome
 	ls.nextTurnLocked()
 	if ls.turnGen == gen && ls.server != nil {
 		ls.server.attention.turnEndedLocked(ls, outcome, scheduled)
+	}
+}
+
+// quietTurnLocked reports whether the running or last turn's success notifies no one: a quiet turn that took none of the user's own work.
+func (ls *liveSession) quietTurnLocked() bool {
+	return ls.turnScheduled && !ls.agent.deliveredUsersWork.Load()
+}
+
+// supersedeTurnEndLocked ends the waits to report the last turn of the user's, which a newer one replaces.
+func (ls *liveSession) supersedeTurnEndLocked() {
+	ls.turnGen++
+	if ls.nextTurn != nil {
+		close(ls.nextTurn)
+		ls.nextTurn = nil
 	}
 }
 

@@ -104,7 +104,7 @@ func (ls *liveSession) endGoalCheck(gen int64) {
 func (ls *liveSession) goalEnded(kind string) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	if ls.closed || ls.turnActive && !ls.turnScheduled || ls.archiving || ls.server == nil {
+	if ls.closed || ls.turnActive && !ls.quietTurnLocked() || ls.archiving || ls.server == nil {
 		return
 	}
 	// The failed turn the check followed has already reported the failure.
@@ -369,9 +369,10 @@ func (ls *liveSession) startGoalTurn(gen int64, prompt string) bool {
 	ls.lastActive = time.Now()
 	ls.goalPending = false
 	ls.startTurnLocked(turnPrompt{
-		resolve: func(context.Context) string { return prompt },
-		remote:  ls.agent.goalRemote(),
-		turnId:  newTurnId(),
+		resolve:   func(context.Context) string { return prompt },
+		remote:    ls.agent.goalRemote(),
+		scheduled: ls.agent.goalScheduled(),
+		turnId:    newTurnId(),
 	})
 	return true
 }

@@ -534,6 +534,16 @@ func TestAttentionWhenAGoalEnds(t *testing.T) {
 		awaitGoalSettled(t, ls)
 		noAttention(t, s, got)
 	})
+	t.Run("one a scheduled run set stays quiet when met after another turn", func(t *testing.T) {
+		s, ls, got := goalSession(t, `{"ok": false, "reason": "still rolling out"}`, `{"ok": true, "reason": "healthy"}`)
+		runPrompt(t, ls, turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()})
+		if err := ls.agent.CreateGoal("the deploy is healthy"); err != nil {
+			t.Fatal(err)
+		}
+		ls.armGoalCheck()
+		awaitGoalSettled(t, ls)
+		noAttention(t, s, got)
+	})
 	t.Run("a failed turn whose check fails too pushes once", func(t *testing.T) {
 		url, _, _ := failingModel(t, http.StatusBadRequest, []byte(`{"error":{"message":"the model refused"}}`))
 		s, _ := newTestServerFor(t, url)
@@ -638,6 +648,54 @@ func TestAttentionWhenBackgroundWorkWakesTheSession(t *testing.T) {
 		awaitWaitingForWatchers(t, ls)
 		queueUnwoken(ls, usersWork)
 		leave()
+		noAttention(t, s, got)
+	})
+	t.Run("a scheduled run that takes the user's work pushes done", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		queueUnwoken(ls, usersWork)
+		runPrompt(t, ls, turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()})
+		if ls.agent.PendingSubagentWork() {
+			t.Fatal("the scheduled run left the user's work to a wake")
+		}
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want the user's work done", req)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("a scheduled run that takes the user's work pushes once with the user's reply", func(t *testing.T) {
+		s, _ := newTestServerFor(t, newShellTurnServer(t).URL)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		leave := watchAttention(t, ls)
+		runTurn(t, ls)
+		awaitWaitingForWatchers(t, ls)
+		queueUnwoken(ls, usersWork)
+		runPrompt(t, ls, turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()})
+		leave()
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want done", req)
+		}
+		noAttention(t, s, got)
+	})
+	t.Run("a goal met while a scheduled run that took the user's work runs pushes once", func(t *testing.T) {
+		url, release := heldModel(t)
+		s, _ := newTestServerFor(t, url)
+		got := recordAttention(s, 0)
+		ls := attentionSession(t, s, true)
+		queueUnwoken(ls, usersWork)
+		if _, err := ls.submit(turnPrompt{text: "check the deploy", scheduleID: "sched-1", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 10*time.Second, "the scheduled run to take the work", func() bool { return !ls.agent.PendingSubagentWork() })
+		ls.goalEnded(attentionDone)
+		attentionSettled(t, s)
+		release()
+		waitTurnFlagCleared(t, ls)
+		if req := awaitAttention(t, got); req.Kind != attentionDone {
+			t.Fatalf("push = %+v, want done", req)
+		}
 		noAttention(t, s, got)
 	})
 	wakeFor := func(t *testing.T, r subagentOutcome) (*appServer, *liveSession, <-chan attentionRequest) {
