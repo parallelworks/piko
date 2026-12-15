@@ -5,18 +5,28 @@ import type { ReactNode } from 'react'
 import { IntlProvider } from 'use-intl'
 import { usePwCodeHostStrings, usePwCodeUIStrings } from './hostStrings'
 import en from './locales/en'
+import es from './locales/es'
 import ja from './locales/ja'
+import ko from './locales/ko'
+import zh from './locales/zh'
+import {
+  type PwCodeLocale,
+  pwCodeLocales,
+  usePwCodeTranslations,
+} from './messages'
 
-function inLocale<T>(locale: 'en' | 'ja', hook: () => T): T {
+const catalogs = { en, es, ja, ko, zh }
+
+function inLocale<T>(locale: PwCodeLocale, hook: () => T): T {
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <IntlProvider locale={locale} messages={locale === 'en' ? en : ja}>
+    <IntlProvider locale={locale} messages={catalogs[locale]}>
       {children}
     </IntlProvider>
   )
   return renderHook(hook, { wrapper }).result.current
 }
 
-function shownByUI(locale: 'en' | 'ja') {
+function shownByUI(locale: PwCodeLocale) {
   const strings = inLocale(locale, usePwCodeUIStrings)
   const wrapper = ({ children }: { children: ReactNode }) => (
     <UIStringsProvider strings={strings}>{children}</UIStringsProvider>
@@ -60,11 +70,10 @@ describe('usePwCodeHostStrings', () => {
   it('words what a host draws with its own components', () => {
     const s = inLocale('en', usePwCodeHostStrings)
     expect(s.reply.selectText).toBe('Select text')
-    expect(s.markdown.copyCode).toBe('Copy code')
     expect(s.markdown.imageUnavailable).toBe('Image not available')
     expect(s.imageViewer.saveFailed).toBe("Couldn't save the image")
     expect(s.sessionList.noMatches).toBe('No sessions match')
-    expect(s.composer.earlierMessages).toBe('Earlier messages')
+    expect(s.composer.earlierPrompts).toBe('Earlier prompts')
     expect(s.claudeSignIn.codePlaceholder).toBe('Paste the code here')
     expect(s.claudeSignIn.keys.enter).toBe('Return')
   })
@@ -74,5 +83,24 @@ describe('usePwCodeHostStrings', () => {
     expect(s.reply.selectText).toBe('テキストを選択')
     expect(s.composer.runInBackground).toBe('バックグラウンドで実行')
     expect(s.claudeSignIn.keys.up).toBe('上矢印')
+  })
+
+  it.each(pwCodeLocales)(
+    "names the prompts sent before apart from the transcript's earlier messages in %s",
+    locale => {
+      const { earlierPrompts, earlierFailed } = inLocale(locale, () => ({
+        earlierPrompts: usePwCodeHostStrings().composer.earlierPrompts,
+        earlierFailed: usePwCodeTranslations('agents')('detail.earlierFailed'),
+      }))
+      expect(earlierFailed.toLowerCase()).not.toContain(
+        earlierPrompts.toLowerCase()
+      )
+    }
+  )
+
+  it("leaves a code block's copy label to ui's words", () => {
+    expect(inLocale('en', usePwCodeHostStrings).markdown).not.toHaveProperty(
+      'copyCode'
+    )
   })
 })

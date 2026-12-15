@@ -474,7 +474,7 @@
     "loopWakeup": "✻ Started by a /loop wakeup",
     "expandAll": "Expand all",
     "collapseAll": "Collapse all",
-    "earlierMessages": "Earlier messages",
+    "earlierPrompts": "Earlier prompts",
     "attachImage": "Attach image",
     "runInBackground": "Run in background",
     "sandboxStoppedTitle": "This session's sandbox is stopped",

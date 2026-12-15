@@ -474,7 +474,7 @@
     "loopWakeup": "✻ Iniciado por una reactivación de /loop",
     "expandAll": "Expandir todo",
     "collapseAll": "Contraer todo",
-    "earlierMessages": "Mensajes anteriores",
+    "earlierPrompts": "Prompts anteriores",
     "attachImage": "Adjuntar imagen",
     "runInBackground": "Ejecutar en segundo plano",
     "sandboxStoppedTitle": "El sandbox de esta sesión está detenido",

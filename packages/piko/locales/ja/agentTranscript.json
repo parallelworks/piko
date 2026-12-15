@@ -237,8 +237,5 @@
   "replyActions": {
     "selectText": "テキストを選択",
     "text": "メッセージのテキスト"
-  },
-  "markdown": {
-    "copyCode": "コードをコピー"
   }
 }

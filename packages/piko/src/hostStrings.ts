@@ -45,7 +45,6 @@ function hostStrings(
       text: t('replyActions.text'),
     },
     markdown: {
-      copyCode: t('markdown.copyCode'),
       /** In place of a picture in a reply that loads from nowhere. */
       imageUnavailable: t('markdownImage.unavailable'),
     },
@@ -57,8 +56,8 @@ function hostStrings(
       noMatches: tAgents('sidebar.noMatches'),
     },
     composer: {
-      /** Offers the messages sent before, to send again, as the web's ↑ does. */
-      earlierMessages: tAgents('detail.earlierMessages'),
+      /** Offers the prompts sent before, to send again, as the web's ↑ does. */
+      earlierPrompts: tAgents('detail.earlierPrompts'),
       attachImage: tAgents('detail.attachImage'),
       /** Moves the running commands to the background, as the terminal's key does. */
       runInBackground: tAgents('detail.runInBackground'),

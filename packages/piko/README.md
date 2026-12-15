@@ -443,8 +443,9 @@ pick in an open session where new sessions start.
   `@parallelworks/ui`'s own words those screens show, such as Copy, Close
   and Show less, worded as the web words them, to give `UIStringsProvider`
   (`usePwCodeUIStrings`), and the words of the controls such a host draws
-  itself, such as a reply's Select text, markdown's Copy code and the
-  composer's Attach image, by where they show (`usePwCodeHostStrings`).
+  itself, such as a reply's Select text, markdown's "Image not available"
+  and the composer's Attach image, by where they show
+  (`usePwCodeHostStrings`).
 - How long ago something happened, as "5m", for labels passed as strings
   (`useCompactAgo`). It reads the `agents` messages and re-reads every 30
   seconds on the ui package's clock, unless it is passed `false` while

@@ -474,7 +474,7 @@
     "loopWakeup": "✻ /loop 깨우기에서 시작됨",
     "expandAll": "모두 펼치기",
     "collapseAll": "모두 접기",
-    "earlierMessages": "이전 메시지",
+    "earlierPrompts": "이전 프롬프트",
     "attachImage": "이미지 첨부",
     "runInBackground": "백그라운드에서 실행",
     "sandboxStoppedTitle": "이 세션의 샌드박스가 중지되었습니다",
