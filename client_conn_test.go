@@ -17,19 +17,28 @@ import (
 
 func TestRewindAndBranchOnOlderDaemon(t *testing.T) {
 	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var response string
 		switch r.URL.Path {
 		case "/v1/status":
-			io.WriteString(w, `{"protocolVersion":2}`)
+			response = `{"protocolVersion":2}`
 		case "/v1/sessions/s/rewind":
-			body, _ := io.ReadAll(r.Body)
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read rewind request: %v", err)
+				return
+			}
 			if strings.Contains(string(body), `"client"`) {
 				w.WriteHeader(http.StatusUnprocessableEntity)
 				return
 			}
-			io.WriteString(w, `{"prompt":"edit this","mode":"conversation"}`)
+			response = `{"prompt":"edit this","mode":"conversation"}`
 		default:
 			t.Errorf("unexpected request to %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if _, err := io.WriteString(w, response); err != nil {
+			t.Errorf("write %s response: %v", r.URL.Path, err)
 		}
 	}))
 	dial := srv.Client().Transport.(*http.Transport).DialContext

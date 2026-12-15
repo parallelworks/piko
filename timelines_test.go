@@ -165,7 +165,7 @@ func TestRewindReadOnlyTranscriptKeepsFilesAndHistory(t *testing.T) {
 	log, err := sessionFilePath(a.sessionId)
 	require.NoError(t, err)
 	require.NoError(t, os.Chmod(log, 0o400))
-	defer os.Chmod(log, 0o600)
+	t.Cleanup(func() { require.NoError(t, os.Chmod(log, 0o600)) })
 	if f, err := os.OpenFile(log, os.O_WRONLY|os.O_APPEND, 0); err == nil {
 		_ = f.Close()
 		t.Skip("this user can write read-only files")

@@ -522,7 +522,7 @@ func copySessionAttachments(cache, parent, fork string, keep branchAttachments) 
 			continue
 		}
 		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
-		if keep != nil && !keep[from] && !(cache == "code-pastes" && keep[e.Name()]) {
+		if keep != nil && !keep[from] && (cache != "code-pastes" || !keep[e.Name()]) {
 			continue
 		}
 		// Saved pastes are immutable; image sequence numbers can be reused.

@@ -505,8 +505,8 @@ func delegatedSubagentID(text string) string {
 		}
 	}
 	const footer = "\n\n(subagent_id: "
-	if i := strings.LastIndex(text, footer); i >= 0 {
-		id, _, _ := strings.Cut(text[i+len(footer):], " ")
+	if _, rest, ok := strings.CutLast(text, footer); ok {
+		id, _, _ := strings.Cut(rest, " ")
 		if _, ok := parseSubagentSeq(id); ok && strings.HasSuffix(text, subagentFollowUpNote(id)) {
 			return id
 		}
