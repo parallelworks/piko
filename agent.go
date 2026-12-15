@@ -4345,6 +4345,7 @@ func (a *Agent) RemoteControlStatus() permissions.RemoteControlStatus {
 		URL:         remoteSessionURL(a),
 		NewSessions: policy.newSessionsOn,
 		RemoteStart: policy.remoteStart,
+		RemoteShell: policy.remoteShell,
 		Ceiling:     policy.ceiling.String(),
 		Managed:     policy.managed,
 		Tunnel:      a.remoteLink.snapshot(),
@@ -4357,6 +4358,10 @@ func (a *Agent) SetRemoteControlNewSessions(enabled bool) {
 
 func (a *Agent) SetRemoteStart(enabled bool) {
 	a.persistRemotePolicy(func() error { return settings.SaveCodeRemoteStart(enabled) })
+}
+
+func (a *Agent) SetRemoteShell(enabled bool) {
+	a.persistRemotePolicy(func() error { return settings.SaveCodeRemoteShell(enabled) })
 }
 
 func (a *Agent) CycleRemoteCeiling() string {

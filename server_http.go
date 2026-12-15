@@ -1268,6 +1268,8 @@ func mapSessionErr(err error) error {
 		return problems.RemoteControlOff.New(msgRemoteControlOff).WithCause(err)
 	case errors.Is(err, errRemoteStartOff):
 		return problems.RemoteStartOff.New(msgRemoteStartOff).WithCause(err)
+	case errors.Is(err, errRemoteShellOff):
+		return problems.RemoteShellOff.New(msgRemoteShellOff).WithCause(err)
 	case errors.Is(err, errRemoteControlLocal):
 		return problems.HostOnly.New(msgRemoteControlLocal).WithCause(err)
 	case errors.Is(err, errInvalidSessionId):

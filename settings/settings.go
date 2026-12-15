@@ -810,12 +810,15 @@ func SaveCodePermissionMode(mode string) error {
 
 // RemoteControlSettings is the owner's word on remote drive. nil fields keep
 // the defaults: sessions are reachable only after /rc opens them, nothing
-// starts from the web app, and the ceiling is accept-edits.
+// starts from the web app, ! commands don't run from it, and the ceiling is
+// accept-edits.
 type RemoteControlSettings struct {
 	// NewSessions starts new sessions with remote control on.
 	NewSessions *bool `json:"newSessions,omitempty"`
 	// Start lets the web app start sessions on this machine.
 	Start *bool `json:"start,omitempty"`
+	// Shell lets the web app run ! commands in sessions on this machine.
+	Shell *bool `json:"shell,omitempty"`
 	// MaxPermissionMode caps the permission mode a remote client may select.
 	MaxPermissionMode string `json:"maxPermissionMode,omitempty"`
 	// SelfConnect lets the piko daemon dial the platform itself while
@@ -839,6 +842,11 @@ func SaveCodeRemoteNewSessions(enabled bool) error {
 // SaveCodeRemoteStart persists whether the web app may start sessions here.
 func SaveCodeRemoteStart(enabled bool) error {
 	return updateCode(func(c *CodeSettings) { c.remoteControl().Start = &enabled })
+}
+
+// SaveCodeRemoteShell persists whether the web app may run ! commands here.
+func SaveCodeRemoteShell(enabled bool) error {
+	return updateCode(func(c *CodeSettings) { c.remoteControl().Shell = &enabled })
 }
 
 // SaveCodeRemoteMaxPermissionMode persists the remote permission ceiling.

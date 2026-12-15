@@ -1233,6 +1233,7 @@ type ApprovalAnswer struct {
 type RemotePolicyPatch struct {
 	NewSessions       *bool   `json:"newSessions,omitempty"`
 	Start             *bool   `json:"start,omitempty"`
+	Shell             *bool   `json:"shell,omitempty"`
 	MaxPermissionMode *string `json:"maxPermissionMode,omitempty" enum:",read-only,accept-edits,auto,bypass-permissions,plan"`
 }
 
@@ -1257,6 +1258,7 @@ type RemoteTunnel struct {
 type RemotePolicy struct {
 	NewSessions       bool   `json:"newSessions"`
 	Start             bool   `json:"start"`
+	Shell             bool   `json:"shell"`
 	MaxPermissionMode string `json:"maxPermissionMode"`
 	// Managed reports that the machine's administrator sets the policy, so it can't be changed through piko.
 	Managed bool `json:"managed,omitempty"`
