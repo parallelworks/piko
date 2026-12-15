@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PwCodeApi } from './createPwCodeApi'
 import { usePwCodeTranslations } from './messages'
+import type { PwCodeUploadProgress } from './sessionsApi'
 import type { PwCodeImage, PwCodeImageRef } from './types'
 import { useMounted } from './useMounted'
 import type { PwCodeTakenBack } from './useTranscript'
@@ -37,6 +38,12 @@ export interface PwCodeComposerImage {
   /** The type of the image `previewUrl` draws. */
   mime: string
   saved: boolean
+}
+
+/** Upload percentages (0–100) by image key, only while the image's bytes are going up. */
+export interface PwCodeImageUploads {
+  subscribe: (notify: () => void) => () => void
+  getSnapshot: () => ReadonlyMap<string, number>
 }
 
 /** How much of the images being saved has gone to the machine, in bytes. */
@@ -200,6 +207,88 @@ const stopped = (signal: AbortSignal) =>
     })
   })
 
+function createImageUploads() {
+  const listeners = new Set<() => void>()
+  let percentages = new Map<string, number>()
+  const uploads: PwCodeImageUploads = {
+    subscribe(notify) {
+      listeners.add(notify)
+      return () => {
+        listeners.delete(notify)
+      }
+    },
+    getSnapshot: () => percentages,
+  }
+
+  function update(key: string, percent: number | undefined) {
+    if (percentages.get(key) === percent) {
+      return
+    }
+    percentages = new Map(percentages)
+    if (percent === undefined) {
+      percentages.delete(key)
+    } else {
+      percentages.set(key, percent)
+    }
+    for (const notify of listeners) {
+      notify()
+    }
+  }
+
+  // Reserve the key before encoding, but show progress only once the bytes start going up.
+  const active = new Map<string, () => void>()
+  function track(
+    key: string,
+    signal?: AbortSignal,
+    onSent?: PwCodeUploadProgress
+  ) {
+    // Overlapping saves each report bytes, but only the newest owns the thumbnail.
+    let finished = false
+    const finish = () => {
+      finished = true
+      signal?.removeEventListener('abort', finish)
+      if (active.get(key) === finish) {
+        active.delete(key)
+        update(key, undefined)
+      }
+    }
+    active.set(key, finish)
+    signal?.addEventListener('abort', finish)
+    update(key, undefined)
+    const start = (): PwCodeUploadProgress => {
+      if (active.get(key) === finish) {
+        update(key, 0)
+      }
+      return (sent, total) => {
+        if (finished) {
+          return
+        }
+        if (
+          active.get(key) === finish &&
+          Number.isFinite(sent) &&
+          Number.isFinite(total) &&
+          total > 0
+        ) {
+          update(key, Math.max(0, Math.min(100, (100 * sent) / total)))
+        }
+        onSent?.(sent, total)
+      }
+    }
+    return { start, finish }
+  }
+
+  return {
+    uploads,
+    track,
+    remove: (key: string) => active.get(key)?.(),
+    clear() {
+      for (const finish of active.values()) {
+        finish()
+      }
+    },
+  }
+}
+
 /** An image going up to the machine a session will start on, before there is the session. */
 interface UploadAhead {
   machine: string
@@ -263,6 +352,9 @@ export function useComposerImages<F extends PwCodeImageFile>({
   release?: ((url: string) => void) | undefined
 }): {
   images: PwCodeComposerImage[]
+  /** The draft, or the images taken from it while `take` waits for them to save. */
+  visibleImages: readonly PwCodeComposerImage[]
+  uploads: PwCodeImageUploads
   /** Whether a message is waiting on images still being saved. */
   taking: boolean
   add: (files: readonly F[]) => void
@@ -284,7 +376,9 @@ export function useComposerImages<F extends PwCodeImageFile>({
 } {
   const t = usePwCodeTranslations('agents')
   const [images, setImages] = useState<PwCodeComposerImage[]>([])
-  const [taking, setTaking] = useState(false)
+  const [retained, setRetained] = useState<PwCodeComposerImage[] | null>(null)
+  const [saving, setSaving] = useState(0)
+  const [progress] = useState(createImageUploads)
   const imagesRef = useRef(images)
   imagesRef.current = images
   const messagesRef = useRef(messages)
@@ -299,7 +393,7 @@ export function useComposerImages<F extends PwCodeImageFile>({
       lastSeq.current = after
     }
   }, [after, lastSeq])
-  const uploads = useRef(new Map<string, Promise<PwCodeSavedImage | null>>())
+  const saves = useRef(new Map<string, Promise<PwCodeSavedImage | null>>())
   const staged = useRef(
     new Map<string, { file: F; seq: number; mime: PwCodeImageType }>()
   )
@@ -308,7 +402,11 @@ export function useComposerImages<F extends PwCodeImageFile>({
   /** Starts the image up to `to`, for `saveTo` to name by its token. A failure
    *  says nothing: the image goes up with its bytes when the message is sent. */
   const sendAhead = useCallback(
-    (image: { file: F; mime: PwCodeImageType }, to: string): UploadAhead => {
+    (
+      key: string,
+      image: { file: F; mime: PwCodeImageType },
+      to: string
+    ): UploadAhead => {
       const job: UploadAhead = {
         machine: to,
         stop: new AbortController(),
@@ -322,6 +420,7 @@ export function useComposerImages<F extends PwCodeImageFile>({
           listener(sent, total)
         }
       }
+      const upload = progress.track(key, job.stop.signal, onSent)
       job.done = (async () => {
         try {
           const encoded = await host.current.encode(image.file, image.mime)
@@ -329,7 +428,7 @@ export function useComposerImages<F extends PwCodeImageFile>({
           const { data, error } = await host.current.api.stageImage(
             to,
             { mime: encoded.mime, data: encoded.data, file: encoded.file },
-            onSent,
+            upload.start(),
             job.stop.signal
           )
           return error || !data
@@ -337,11 +436,13 @@ export function useComposerImages<F extends PwCodeImageFile>({
             : { token: data.token, data: encoded.data, mime: encoded.mime }
         } catch {
           return null
+        } finally {
+          upload.finish()
         }
       })()
       return job
     },
-    []
+    [progress]
   )
 
   const stopAhead = useCallback((key: string) => {
@@ -354,7 +455,7 @@ export function useComposerImages<F extends PwCodeImageFile>({
     (key: string, image: { file: F; seq: number; mime: PwCodeImageType }) => {
       staged.current.set(key, image)
       if (uploadAheadTo) {
-        ahead.current.set(key, sendAhead(image, uploadAheadTo))
+        ahead.current.set(key, sendAhead(key, image, uploadAheadTo))
       }
     },
     [sendAhead, uploadAheadTo]
@@ -368,7 +469,7 @@ export function useComposerImages<F extends PwCodeImageFile>({
       }
       stopAhead(key)
       if (uploadAheadTo) {
-        ahead.current.set(key, sendAhead(image, uploadAheadTo))
+        ahead.current.set(key, sendAhead(key, image, uploadAheadTo))
       }
     }
   }, [uploadAheadTo, sendAhead, stopAhead])
@@ -394,54 +495,69 @@ export function useComposerImages<F extends PwCodeImageFile>({
       file: F,
       seq: number,
       mime: PwCodeImageType,
-      onSent?: (sent: number, total: number) => void,
-      signal?: AbortSignal
+      onSent?: PwCodeUploadProgress,
+      signal?: AbortSignal,
+      ahead?: UploadAhead
     ): Promise<PwCodeSavedImage> => {
-      const encoded = await host.current.encode(file, mime)
-      // Stopped while it was being written, so none of it goes up.
       signal?.throwIfAborted()
-      const { data, error } = await host.current.api.saveImage(
-        machine,
-        sessionId,
-        {
-          seq,
-          mime: encoded.mime,
-          data: encoded.data,
-          file: encoded.file,
-        },
-        onSent,
-        signal
-      )
-      if (error || !data) {
-        throw error
-      }
-      return {
-        ref: { placeholder, path: data.path, mime: encoded.mime },
-        preview: { mime: encoded.mime, data: encoded.data },
+      // A late fallback for the previous machine must not replace the new upload.
+      const transfer = ahead?.stop.signal.aborted
+        ? undefined
+        : progress.track(placeholder, signal, onSent)
+      try {
+        const encoded = await host.current.encode(file, mime)
+        // Stopped while it was being written, so none of it goes up.
+        signal?.throwIfAborted()
+        const { data, error } = await host.current.api.saveImage(
+          machine,
+          sessionId,
+          {
+            seq,
+            mime: encoded.mime,
+            data: encoded.data,
+            file: encoded.file,
+          },
+          transfer?.start() ?? onSent,
+          signal
+        )
+        if (error || !data) {
+          throw error
+        }
+        return {
+          ref: { placeholder, path: data.path, mime: encoded.mime },
+          preview: { mime: encoded.mime, data: encoded.data },
+        }
+      } finally {
+        transfer?.finish()
       }
     },
-    []
+    [progress]
   )
 
   const mounted = useMounted()
   useEffect(() => {
     return () => {
+      progress.clear()
       for (const image of imagesRef.current) {
         releasePreview(image.previewUrl)
       }
     }
-  }, [releasePreview])
+  }, [progress, releasePreview])
 
   /** True when the image was still waiting to go with a message. */
   const discard = useCallback(
     (image: PwCodeComposerImage) => {
       releasePreview(image.previewUrl)
-      setImages(current => current.filter(i => i.key !== image.key))
+      const without = (current: PwCodeComposerImage[]) =>
+        current.filter(i => i.key !== image.key)
+      setImages(without)
+      setRetained(current => current && without(current))
       staged.current.delete(image.key)
       stopAhead(image.key)
-      return uploads.current.delete(image.key)
+      progress.remove(image.key)
+      return saves.current.delete(image.key)
     },
-    [releasePreview, stopAhead]
+    [progress, releasePreview, stopAhead]
   )
 
   const reportError = useCallback(
@@ -484,15 +600,16 @@ export function useComposerImages<F extends PwCodeImageFile>({
           hold(image.key, { file, seq, mime })
           continue
         }
-        uploads.current.set(
+        saves.current.set(
           image.key,
           upload(machine, sessionId, placeholder, file, seq, mime).then(
             saved => {
-              setImages(current =>
+              const markSaved = (current: PwCodeComposerImage[]) =>
                 current.map(i =>
                   i.key === image.key ? { ...i, saved: true } : i
                 )
-              )
+              setImages(markSaved)
+              setRetained(current => current && markSaved(current))
               return saved
             },
             (error: unknown) => {
@@ -574,7 +691,7 @@ export function useComposerImages<F extends PwCodeImageFile>({
       onSaving?: (saving: PwCodeImagesSaving) => void,
       signal?: AbortSignal
     ): Promise<PwCodeSavedImage[] | null> => {
-      setTaking(true)
+      setSaving(count => count + 1)
       const pending = Array.from(staged.current)
       // Said once every image has started, so the total never grows under the reader.
       const sending = new Map<string, { sent: number; total: number }>()
@@ -618,7 +735,8 @@ export function useComposerImages<F extends PwCodeImageFile>({
                 image.seq,
                 image.mime,
                 onSent,
-                signal
+                signal,
+                job
               )
             )
           })
@@ -636,7 +754,7 @@ export function useComposerImages<F extends PwCodeImageFile>({
         }
         return saved
       } finally {
-        setTaking(false)
+        setSaving(count => count - 1)
       }
     },
     [reportError, saveAhead, upload]
@@ -658,10 +776,10 @@ export function useComposerImages<F extends PwCodeImageFile>({
       return { saved: [], settle: () => {} }
     }
     setImages([])
-    setTaking(true)
-    const jobs = taken.map(i => uploads.current.get(i.key))
+    setRetained(taken)
+    const jobs = taken.map(i => saves.current.get(i.key))
     const results = await Promise.all(jobs)
-    setTaking(false)
+    setRetained(null)
     return {
       saved: results.filter(
         (image): image is PwCodeSavedImage =>
@@ -678,10 +796,14 @@ export function useComposerImages<F extends PwCodeImageFile>({
           return
         }
         for (const [index, image] of taken.entries()) {
+          // A failed save already discarded its preview.
+          if (results[index] === null) {
+            continue
+          }
           releasePreview(image.previewUrl)
           // Recall can already have restored the same placeholder under a new job.
-          if (uploads.current.get(image.key) === jobs[index]) {
-            uploads.current.delete(image.key)
+          if (saves.current.get(image.key) === jobs[index]) {
+            saves.current.delete(image.key)
           }
         }
       },
@@ -700,7 +822,7 @@ export function useComposerImages<F extends PwCodeImageFile>({
         ) - 1
       const restored = saved.map(image => {
         const { placeholder } = image.ref
-        uploads.current.set(placeholder, Promise.resolve(image))
+        saves.current.set(placeholder, Promise.resolve(image))
         return {
           key: placeholder,
           placeholder,
@@ -714,5 +836,15 @@ export function useComposerImages<F extends PwCodeImageFile>({
     [lastSeq]
   )
 
-  return { images, taking, add, remove, take, restore, saveTo }
+  return {
+    images,
+    visibleImages: retained ?? images,
+    uploads: progress.uploads,
+    taking: retained !== null || saving > 0,
+    add,
+    remove,
+    take,
+    restore,
+    saveTo,
+  }
 }

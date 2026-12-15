@@ -160,6 +160,7 @@ export {
 export {
   type PwCodePanel,
   type PwCodePanelHost,
+  type PwCodePanelTab,
   usePanelHost,
 } from './panels'
 export {
@@ -174,8 +175,20 @@ export {
   type PwCodeSkillRow,
   useSkillsPanel,
 } from './skills'
+export {
+  type PwCodeHookEventGroup,
+  type PwCodeHookEventRow,
+  type PwCodeHookItem,
+  useHooksPanel,
+} from './hooks'
 export { type PwCodeMcpRow, useMcpPanel } from './mcp'
 export { useRewind, useRewindKey } from './rewind'
+export {
+  type PwCodeStatusBlock,
+  type PwCodeStatusItem,
+  type PwCodeStatusSection,
+  useStatusPanel,
+} from './statusPanel'
 export {
   allowedAccess,
   cutSpacing,
@@ -698,6 +711,7 @@ export {
   PwCodeImageTooLarge,
   type PwCodeImagesSaving,
   type PwCodeImageType,
+  type PwCodeImageUploads,
   type PwCodeMessageImages,
   type PwCodeSavedImage,
   type PwCodeTakenImages,

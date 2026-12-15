@@ -23,6 +23,7 @@ import {
 } from './machine'
 import { type PwCodeTranslator, usePwCodeTranslations } from './messages'
 import { canRunModel, isClaudeModel, runsClaude } from './models'
+import { startWireMode, wirePermissionModes } from './permissions'
 import { type PwCodeSandboxTarget, sandboxTargetKey } from './sandboxes'
 import {
   type PwCodeSession,
@@ -36,6 +37,7 @@ import {
   withImagePlaceholders,
 } from './useComposerImages'
 import { useMounted } from './useMounted'
+import type { PwCodeOpeningPrompt } from './useTranscript'
 import { rememberSentPrompt } from './wording'
 
 /** A machine as far as starting a session on it reads it. */
@@ -95,11 +97,13 @@ export function startingMode(
     | Pick<PwCodeStartMachine, 'remoteMaxPermissionMode' | 'permissionModes'>
     | undefined
 ): PermissionMode {
-  const accepted = machine?.permissionModes ?? undefined
-  return clampPermissionMode(
-    clampPermissionMode(mode, mode, accepted),
-    machine?.remoteMaxPermissionMode,
-    accepted
+  const accepted = wirePermissionModes(machine?.permissionModes)
+  return startWireMode(
+    clampPermissionMode(
+      clampPermissionMode(mode, mode, accepted),
+      machine?.remoteMaxPermissionMode,
+      accepted
+    )
   )
 }
 
@@ -276,11 +280,14 @@ export function useStartPermissionMode(
   return {
     mode: startingMode(picked ?? preference.saved, machine),
     pick: mode => {
+      if (mode === 'plan') {
+        return
+      }
       setPicked(mode)
       preference.remember(mode)
     },
     ceiling: machine?.remoteMaxPermissionMode,
-    accepted: machine?.permissionModes ?? undefined,
+    accepted: wirePermissionModes(machine?.permissionModes),
   }
 }
 
@@ -595,7 +602,8 @@ function startingProgress(
 function openingDetail(
   created: Schemas['AgentSessionDetail'],
   text: string,
-  images: readonly PwCodeSavedImage[]
+  images: readonly PwCodeSavedImage[],
+  prompt?: PwCodeOpeningPrompt
 ): Schemas['AgentSessionDetail'] {
   const history = created.history ?? []
   if (history.some(item => item.kind === 'user')) {
@@ -604,6 +612,7 @@ function openingDetail(
   const first: Schemas['HistoryItem'] = {
     kind: 'user',
     text,
+    ...(prompt ? { turnId: prompt.turnId } : {}),
     ...(images.length
       ? {
           images: images.map(({ preview }) => ({
@@ -673,7 +682,7 @@ function sessionBody(
     ...(effort ? { effort } : {}),
     ...(!isClaudeModel(model) && allocation ? { allocation } : {}),
     ...(machine.claudeCodeAllowed && account ? { claudeAccount: account } : {}),
-    permissionMode: mode,
+    permissionMode: startWireMode(mode),
     ...(prompt ? { prompt } : {}),
   }
 }
@@ -771,7 +780,8 @@ export function useStartSession(
     machineId: string,
     id: string,
     text: string,
-    opening?: Schemas['AgentSessionDetail']
+    opening?: Schemas['AgentSessionDetail'],
+    prompt?: PwCodeOpeningPrompt
   ) => {
     rememberSentPrompt(machineId, id, text)
     const { group, onGroupRefused } = options
@@ -786,7 +796,7 @@ export function useStartSession(
     void mutate()
     if (mounted.current) {
       if (opening) {
-        api.seedSessionDetail(machineId, id, opening)
+        api.seedSessionDetail(machineId, id, opening, prompt)
       }
       onStarted(machineId, id)
     }
@@ -839,7 +849,7 @@ export function useStartSession(
     const refs = saved.map(image => image.ref)
     const text = withImagePlaceholders(first, refs)
     step(job, { step: 'sending', text })
-    const { error: failed } = await api.sendMessage(on.id, id, {
+    const { data, error: failed } = await api.sendMessage(on.id, id, {
       text,
       images: refs,
     })
@@ -847,7 +857,21 @@ export function useStartSession(
       setError(failed)
       return false
     }
-    await started(on.id, id, text, openingDetail(created, text, saved))
+    const prompt = data?.turnId
+      ? {
+          turnId: data.turnId,
+          text,
+          images: refs,
+          previews: saved.map(s => s.preview),
+        }
+      : undefined
+    await started(
+      on.id,
+      id,
+      text,
+      openingDetail(created, text, saved, prompt),
+      prompt
+    )
     return true
   }
 
@@ -902,7 +926,7 @@ export function useStartSession(
       setBlocked(t('start.commandAlone', { command: `/${command.kind}` }))
       return false
     }
-    const first = firstPrompt ? firstPrompt(prompt) : prompt
+    const first = firstPrompt?.(prompt) ?? prompt
     const begun = startingProgress(on, first, images)
     setProgress(begun)
     const createsEmpty = begun.imageCount > 0 || command !== null
@@ -910,17 +934,25 @@ export function useStartSession(
     if (!created) {
       return false
     }
-    if (!createsEmpty) {
-      // The machine took the prompt with the session, so its turn is under way.
-      step(job, { step: 'sending' })
-      await started(on.id, created.id, first, openingDetail(created, first, []))
-      return true
+    if (createsEmpty) {
+      return filled(on, created.id, () =>
+        command
+          ? runCommand(on, created, prompt, command, job)
+          : send(on, created, first, job)
+      )
     }
-    return filled(on, created.id, () =>
-      command
-        ? runCommand(on, created, prompt, command, job)
-        : send(on, created, first, job)
+    // The machine took the prompt with the session, so its turn is under way.
+    step(job, { step: 'sending' })
+    const { id, turnId } = created
+    const opening = first && turnId ? { turnId, text: first } : undefined
+    await started(
+      on.id,
+      id,
+      first,
+      openingDetail(created, first, [], opening),
+      opening
     )
+    return true
   }
 
   /** Resolves to whether the session started, or to false at once when the start is stopped. */

@@ -220,6 +220,10 @@ export function settingsApi(client: PwCodeClient) {
     )
 
     const setMode = useLatest((mode: PermissionMode) => {
+      // The platform's settings route cannot enter plan mode.
+      if (mode === 'plan') {
+        return
+      }
       onModePicked?.(mode)
       void patch({ permissionMode: mode })
     })

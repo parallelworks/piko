@@ -32,7 +32,7 @@ jobs:
       - name: Test the Claude Code sign-in terminal
         run: go test -v -p 2 -count=1 -run 'TestLoginTerminalWindows' ./claudecode
       - name: Test the browser helper's launcher, registry keys and socket
-        run: go test -v -p 2 -count=1 ./chrome
+        run: go test -v -p 2 -count=1 ./internal/chrome
       # core never ran piko's whole suite on Windows; run it, without blocking, to find out what it needs.
       - name: Test everything else (informational)
         continue-on-error: true

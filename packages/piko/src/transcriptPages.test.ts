@@ -1,4 +1,4 @@
-import type { ChatMessage, SubagentNotice } from '@parallelworks/ui/ai/headless'
+import type { SubagentNotice } from '@parallelworks/ui/ai/headless'
 import { describe, expect, it } from 'vitest'
 import {
   applyStreamEvent,
@@ -207,13 +207,14 @@ function scrolledUp(
 }
 
 /** A reply the pages split, drawn back as one message. */
-function joined(messages: ChatMessage[]): ChatMessage[] {
-  const out: ChatMessage[] = []
+function joined(messages: TranscriptState['messages']) {
+  const out: TranscriptState['messages'] = []
   for (const m of messages) {
     const prev = out.at(-1)
-    if (m.continues && prev) {
+    if (m.continues && prev && m.historyIndex !== undefined) {
       out[out.length - 1] = {
         ...prev,
+        historyIndex: m.historyIndex,
         parts: [...(prev.parts ?? []), ...(m.parts ?? [])],
       }
     } else {
@@ -314,6 +315,22 @@ describe('a history read a page at a time', () => {
       ['h-a-4', true],
     ])
     expect(state.messages[2]).toBe(end.messages[0])
+  })
+
+  it('keeps a closing tool result as the branch point of a continued reply', () => {
+    const items = [
+      item('user', { text: 'list files' }),
+      item('assistant', { text: 'Looking.' }),
+      item('tool_call', { toolName: 'Bash', callId: 'c1' }),
+      item('tool_result', { callId: 'c1', text: 'routes.go' }),
+    ]
+    const { messages } = scrolledUp(items, [2], false)
+    expect(messages.at(-1)).toMatchObject({ continues: true, historyIndex: 3 })
+    expect(joined(messages).at(-1)).toMatchObject({
+      id: 'h-a-1',
+      historyIndex: 3,
+      parts: [{ kind: 'text' }, { kind: 'tool_call', result: 'routes.go' }],
+    })
   })
 
   it('takes back the guess that a page starts partway through a reply once the page above says it does not', () => {

@@ -26,8 +26,8 @@ import (
 
 	"github.com/parallelworks/foundation/fsutil"
 	"github.com/parallelworks/piko/appdirs"
-	"github.com/parallelworks/piko/configdirs"
-	"github.com/parallelworks/piko/jsonkeep"
+	"github.com/parallelworks/piko/internal/configdirs"
+	"github.com/parallelworks/piko/internal/jsonkeep"
 )
 
 const (

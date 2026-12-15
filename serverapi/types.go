@@ -105,7 +105,8 @@ type Status struct {
 	// ArchiveAfterTurn reports that the archive route takes ArchiveRequest.AfterTurn; an older daemon ignores the body and stops the turn.
 	ArchiveAfterTurn bool `json:"archiveAfterTurn,omitempty"`
 	// ForkMidTurn reports that a fork while a turn runs copies the session up to its last reply; an older daemon refuses it.
-	ForkMidTurn bool `json:"forkMidTurn,omitempty"`
+	ForkMidTurn    bool `json:"forkMidTurn,omitempty"`
+	BranchMessages bool `json:"branchMessages,omitempty"`
 	// SessionGroups reports that /v1/sessions/{id}/group stores a session's group.
 	SessionGroups bool `json:"sessionGroups,omitempty"`
 	// Directories reports that /v1/directories lists the machine's folders.
@@ -423,7 +424,8 @@ type SessionDetail struct {
 	HistoryStart int `json:"historyStart,omitempty"`
 	// HistoryPrefix is the HistoryPrefix of the history before HistoryStart, on the end of a
 	// history read without the rest: a page of it is asked for with it.
-	HistoryPrefix string `json:"historyPrefix,omitempty"`
+	HistoryPrefix   string `json:"historyPrefix,omitempty"`
+	HistoryRevision string `json:"historyRevision,omitempty" doc:"Revision of the whole displayed history, including earlier pages. Send it when branching from a message."`
 	// Earlier is what a reader of the end of a history needs of the history before it.
 	Earlier   *HistoryEarlier   `json:"earlier,omitempty"`
 	Approvals []ApprovalRequest `json:"approvals,omitempty"`
@@ -608,6 +610,7 @@ type PermissionScope struct {
 }
 
 type RewindCheckpoint struct {
+	Timeline   bool      `json:"timeline,omitempty"`
 	ID         string    `json:"id"`
 	Prompt     string    `json:"prompt"`
 	CreatedAt  time.Time `json:"createdAt"`
@@ -622,6 +625,7 @@ type RewindRequest struct {
 }
 
 type RewindResponse struct {
+	UndoID        string     `json:"undoId,omitempty"`
 	Prompt        string     `json:"prompt"`
 	FilesRestored int        `json:"filesRestored"`
 	Mode          RewindMode `json:"mode"`
@@ -769,14 +773,16 @@ type SessionsChangedEvent struct {
 
 // ForkRequest's Prompt, when set, names the copy and starts its first turn.
 type ForkRequest struct {
-	Prompt string     `json:"prompt,omitempty"`
-	Pastes []PasteRef `json:"pastes,omitempty"`
+	RequireIdle bool       `json:"requireIdle,omitempty"`
+	Prompt      string     `json:"prompt,omitempty"`
+	Pastes      []PasteRef `json:"pastes,omitempty"`
 	// TerminalEnv is the local client's terminal, for the hooks of the copy's first turn.
 	TerminalEnv map[string]string `json:"terminalEnv,omitzero"`
 }
 
 type ForkResponse struct {
-	Id string `json:"id"`
+	Id          string        `json:"id"`
+	DraftImages []BranchImage `json:"draftImages,omitempty"`
 	// Output is the line every client shows for /fork, including a prompt the copy refused.
 	Output string `json:"output"`
 }
@@ -1595,6 +1601,113 @@ type CommandResponse struct {
 	Refreshing bool `json:"refreshing,omitempty"`
 	// Cached is set when the answer comes from a cache the daemon keeps current, which a client asks again to stay current.
 	Cached bool `json:"cached,omitempty"`
+	// Status, Cost and Usage are what /status, /cost and /usage printed, as data for a client that draws them.
+	Status *StatusReport  `json:"status,omitempty"`
+	Cost   *SessionUsage  `json:"cost,omitempty"`
+	Usage  *ProviderUsage `json:"usage,omitempty"`
+}
+
+// StatusReport is what /status shows of a session.
+type StatusReport struct {
+	Version    string `json:"version"`
+	Name       string `json:"name,omitempty"`
+	Session    string `json:"session,omitempty"`
+	Transcript string `json:"transcript,omitempty"`
+	Workspace  string `json:"workspace"`
+	// Platform is the host of the platform the session reaches.
+	Platform      string `json:"platform,omitempty"`
+	RemoteControl bool   `json:"remoteControl"`
+	Model         string `json:"model"`
+	ClaudeAccount string `json:"claudeAccount,omitempty"`
+	Effort        string `json:"effort,omitempty"`
+	// EffortApplied is the level the model runs Effort as, empty when it takes no level.
+	EffortApplied  string          `json:"effortApplied,omitempty"`
+	Allocation     string          `json:"allocation,omitempty"`
+	MCPServers     MCPServerCounts `json:"mcpServers"`
+	PermissionMode string          `json:"permissionMode"`
+	// Sandbox is the OS sandbox this caller's shell commands run under by default.
+	Sandbox  ShellSandbox `json:"sandbox"`
+	Messages int          `json:"messages"`
+	Usage    SessionUsage `json:"usage"`
+	// BackgroundCommands counts the background shell commands still running.
+	BackgroundCommands int `json:"backgroundCommands,omitempty"`
+}
+
+// ShellSandbox is the OS sandbox a caller's shell commands run under by default.
+type ShellSandbox struct {
+	// State is on, off, unavailable or blocked.
+	State string `json:"state"`
+	// Method runs commands while on: seatbelt, bwrap, landlock or seccomp.
+	Method string `json:"method,omitempty"`
+	// Network is what a command may reach while on: all, loopback (the host's), private (its own loopback only) or none; empty when the method doesn't say.
+	Network string `json:"network,omitempty"`
+	// Sockets is set when selected Unix sockets are allowed.
+	Sockets bool `json:"sockets,omitempty"`
+	// Off says why it's off: bypass (bypass-permissions mode), disabled (sandbox.enabled is false) or mode (Mode runs commands without it by default).
+	Off  string `json:"off,omitempty"`
+	Mode string `json:"mode,omitempty"`
+	// Reason is why it's unavailable or blocked, as the machine words it.
+	Reason string `json:"reason,omitempty"`
+}
+
+// MCPServerCounts counts a session's MCP servers in each state.
+type MCPServerCounts struct {
+	Connected  int `json:"connected,omitempty"`
+	Connecting int `json:"connecting,omitempty"`
+	Disabled   int `json:"disabled,omitempty"`
+	Failed     int `json:"failed,omitempty"`
+}
+
+// SessionUsage is a session's tokens, context and estimated cost.
+type SessionUsage struct {
+	InputTokens  int64 `json:"inputTokens"`
+	OutputTokens int64 `json:"outputTokens"`
+	// CachedTokens is the share of InputTokens the provider served from its prompt cache.
+	CachedTokens int64 `json:"cachedTokens,omitempty"`
+	Turns        int   `json:"turns"`
+	// Estimated is set when the totals were counted here because the provider reported none.
+	Estimated bool `json:"estimated,omitempty"`
+	// Incomplete is set when earlier requests have no recorded usage, so the totals cover recorded requests only.
+	Incomplete bool `json:"incomplete,omitempty"`
+	// Cost is the estimated cost in US dollars, 0 for a model with no pricing.
+	Cost float64 `json:"cost,omitempty"`
+	// ContextTokens is the live context's size, which compaction shrinks.
+	ContextTokens    int64 `json:"contextTokens"`
+	ContextEstimated bool  `json:"contextEstimated,omitempty"`
+	// ContextLimit is the window the context fills, the user's compaction cap when lower; 0 until the model's is known.
+	ContextLimit          int64 `json:"contextLimit,omitempty"`
+	ContextLimitEstimated bool  `json:"contextLimitEstimated,omitempty"`
+}
+
+// ProviderUsage is the limits of the provider, or Claude Code account, a session's model runs on.
+type ProviderUsage struct {
+	// Provider names the platform provider; a Claude Code subscription has an Account instead.
+	Provider string `json:"provider,omitempty"`
+	Account  string `json:"account,omitempty"`
+	Plan     string `json:"plan,omitempty"`
+	// FetchedAt is when the provider reported its limits or the daemon read the account's limits.
+	FetchedAt *time.Time   `json:"fetchedAt,omitempty"`
+	Limits    []UsageLimit `json:"limits"`
+}
+
+// UsageLimit is one of a provider's limits and how much of it is used.
+type UsageLimit struct {
+	// ID names the limit uniquely among the answer's.
+	ID string `json:"id"`
+	// Kind marks a limit piko names itself rather than by its window: extra_usage, or weekly_scoped for one Claude Code scopes.
+	Kind string `json:"kind,omitempty"`
+	// WindowMinutes is how long the limit's window runs, such as 300 for five hours or 10080 for a week; 0 when it has none.
+	WindowMinutes int64 `json:"windowMinutes,omitempty"`
+	// Name is the provider's own name for the limit, which tells apart limits that share a window.
+	Name string `json:"name,omitempty"`
+	// Model names the model a limit applies to alone.
+	Model       string     `json:"model,omitempty"`
+	UsedPercent *float64   `json:"usedPercent,omitempty"`
+	Used        *float64   `json:"used,omitempty"`
+	Limit       *float64   `json:"limit,omitempty"`
+	Remaining   *float64   `json:"remaining,omitempty"`
+	Unit        string     `json:"unit,omitempty"`
+	ResetsAt    *time.Time `json:"resetsAt,omitempty"`
 }
 
 const ShellSandboxStatusLabel = "Shell sandbox (session default): "

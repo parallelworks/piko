@@ -5,10 +5,12 @@ import { type PwCodePanel, usePanelHost } from './panels'
 const session: readonly PwCodePanel[] = [
   'models',
   'claude',
+  'status',
   'changes',
   'rewind',
   'permissions',
   'skills',
+  'hooks',
   'mcp',
   'addDirectory',
 ]
@@ -26,8 +28,14 @@ describe('usePanelHost', () => {
     ['/claude-code login', null],
     ['/diff --stat', null],
     ['/model sonnet', null],
+    ['/status', 'status'],
+    ['/usage', 'status'],
+    ['/cost', 'status'],
+    ['/usage refresh', null],
     ['/skills', 'skills'],
     ['/skills reload', null],
+    ['/hooks', 'hooks'],
+    ['/hooks trust', null],
     ['/mcp', 'mcp'],
     [' /add-dir ', 'addDirectory'],
     ['/add-dir ../docs', null],
@@ -42,6 +50,30 @@ describe('usePanelHost', () => {
     })
     expect(result.current.current).toBe(panel)
   })
+
+  it.each(['/usage', '/cost', '\u0085/usage\u0085'])(
+    '%s switches to Usage and /status returns to the first tab',
+    typed => {
+      const { result } = renderHook(() => usePanelHost(session))
+      act(() => {
+        result.current.handleLocally('/status')
+      })
+      act(() => {
+        result.current.handleLocally(typed)
+      })
+      expect(result.current.tab).toBe('usage')
+      act(() => {
+        result.current.handleLocally('/status')
+      })
+      expect(result.current.current).toBe('status')
+      expect(result.current.tab).toBeUndefined()
+
+      act(() => result.current.open('status', 'usage'))
+      expect(result.current.tab).toBe('usage')
+      act(() => result.current.open('skills'))
+      expect(result.current.tab).toBeUndefined()
+    }
+  )
 
   it("takes a panel's command out of the transcript, and sends anything else", () => {
     const { result } = renderHook(() => usePanelHost(session))
