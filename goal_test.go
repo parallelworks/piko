@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/parallelworks/piko/internal/oneshot"
 	"github.com/parallelworks/piko/serverapi"
 	"github.com/parallelworks/piko/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
@@ -532,8 +533,9 @@ func TestOneShotGoalStopsBackgroundWorkAtTheWaitLimit(t *testing.T) {
 		oneShotGoal(t, rig, "the app builds and its smoke test passes")
 		waited := time.Since(began)
 
-		if waited < oneShotWaitCeiling || waited > oneShotWaitCeiling+2*oneShotWaitTick {
-			t.Errorf("the run ended after %s, want just past %s", waited, oneShotWaitCeiling)
+		const wantWait = 10 * time.Minute
+		if waited < wantWait || waited > wantWait+2*oneshot.WaitTick {
+			t.Errorf("the run ended after %s, want just past %s", waited, wantWait)
 		}
 		want := `Background work still running 10m after the last turn (command "npm run dev"); stopping it and pausing the goal.`
 		if got := stderr(); !strings.Contains(got, want) {
@@ -593,17 +595,6 @@ func TestOneShotGoalWaitsOutBackgroundWorkWhenTheLimitIsOff(t *testing.T) {
 			t.Errorf("the goal was checked %d times, want once, after the command exited", checks)
 		}
 	})
-}
-
-// A run names what it stops or waits on by kind and label.
-func TestBackgroundWorkNamesItsCommandsAndAgents(t *testing.T) {
-	work := backgroundWork{
-		shells: []serverapi.Shell{{ID: "bash-1", Command: "npm run dev"}},
-		agents: []serverapi.Subagent{{ID: "task-2", Description: "audit the hermes APIs"}},
-	}
-	if got, want := work.String(), `command "npm run dev", agent "audit the hermes APIs"`; got != want {
-		t.Errorf("work = %q, want %q", got, want)
-	}
 }
 
 func TestGoalEvaluatorFailureLeavesGoalIntact(t *testing.T) {
