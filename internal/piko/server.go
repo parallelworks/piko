@@ -2611,6 +2611,7 @@ func (ls *liveSession) turnResult(done AgentStreamEvent) *serverapi.TurnResult {
 func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 	agent := ls.agent
 	input, output := agent.UsageTokens()
+	usage := agent.Usage().Report()
 	effective, active := agent.EffectiveEffort()
 	name, autoName := agent.sessionLabels()
 	shells, monitors := agent.shellTasks.RunningCounts()
@@ -2633,7 +2634,7 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		EffortActive:         active,
 		ToolCallingMode:      agent.ToolCallingMode(),
 		ToolsDisabled:        agent.ToolsEffectivelyDisabled(),
-		UsageStatusLine:      agent.UsageStatusLine(),
+		UsageStatusLine:      contextLine(usage),
 		InputTokens:          input,
 		OutputTokens:         output,
 		PendingSubagentWork:  agent.PendingSubagentWork(),
@@ -2653,6 +2654,13 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		Worktree:             agent.WorktreeDir(),
 		AddDirs:              agent.addedDirectories(),
 		AllowedDirs:          agent.allowedDirectories(),
+		Context: serverapi.ContextUsage{
+			Tokens:          usage.ContextTokens,
+			TokensEstimated: usage.ContextEstimated,
+			Limit:           usage.ContextLimit,
+			LimitEstimated:  usage.ContextLimitEstimated,
+			CompactAt:       agent.compactThreshold(),
+		},
 	}
 }
 
