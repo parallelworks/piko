@@ -28,14 +28,14 @@ func archiveOrigin(remote bool) string {
 	return "from another terminal"
 }
 
-// leavesArchived: /agents, /resume and /archive move the window off an archived session without restoring it.
+// These commands can leave the archived session without restoring it.
 func (m FSModel) leavesArchived(text string) bool {
 	name, _, ok := serverapi.SplitSlashInvocation(text)
 	if !ok {
 		return false
 	}
 	switch m.composer.canonicalCommand(name) {
-	case "agents", "resume", "archive":
+	case "agents", "resume", "archive", "branch":
 		return true
 	}
 	return false

@@ -137,6 +137,8 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.setVerbose(!m.transcript.verbose)
 		m.rebuildAnchored()
 		return m, nil
+	case key.Matches(msg, globalKeys.undoRewind) && m.canUndoRewind():
+		return m.update(*m.rewindUndo)
 	case key.Matches(msg, globalKeys.images) && m.nextDraftImage != "":
 		m.composer.imageFocus = m.nextDraftImage
 		return m, nil
@@ -359,10 +361,12 @@ func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
 				return m.handleGoalCommand(cmdArgs)
 			case "remote-control":
 				return m.handleRemoteCommand(cmdArgs)
+			case "branch":
+				return m.fork(cmdName, cmdArgs)
 			case "fork":
 				// A `!` command or compaction holds main's turn slot, which the daemon's copy still waits for.
 				if root := m.sessions[0]; root.shell == nil && root.compaction == nil {
-					return m.fork(cmdArgs)
+					return m.fork(cmdName, cmdArgs)
 				}
 			}
 			// /rewind replaces the conversation, so it waits for the turn.
@@ -735,14 +739,14 @@ func (m FSModel) resumeSelected(sel SessionInfo, moveHere bool) (tea.Model, tea.
 	// A cheap early refusal (live in another process); the claim in ResumeSession decides.
 	if err := root.agent.CanResumeSession(sel.Id); err != nil {
 		m.addNotice("Failed to resume session: "+err.Error(), errorStyle)
-		m.noteKeptWorktree()
+		m.noteKeptSession()
 		m.rebuild()
 		model, cmd := m.leaveSessionPicker()
 		return model, tea.Batch(clearStrayWrites(), cmd)
 	}
 	if err := m.handOffQueued(root); err != nil {
 		m.addNotice("Failed to switch sessions: "+err.Error(), errorStyle)
-		m.noteKeptWorktree()
+		m.noteKeptSession()
 		m.rebuild()
 		return m.leaveSessionPicker()
 	}
@@ -762,14 +766,18 @@ func (m FSModel) refuseSwitchWithQueuedCommands() (tea.Model, tea.Cmd, bool) {
 		return m, nil, false
 	}
 	m.addNotice(root.name+" has a command queued; let its turn finish first.", dimStyle)
-	m.noteKeptWorktree()
+	m.noteKeptSession()
 	m.rebuild()
 	model, cmd := m.leaveSessionPicker()
 	return model, cmd, true
 }
 
-// noteKeptWorktree says how to open the worktree session a failed switch left behind, whose worktree may hold work.
-func (m *FSModel) noteKeptWorktree() {
+func (m *FSModel) noteKeptSession() {
+	if branch := m.branchPick; branch != nil {
+		m.addNotice("The copy was kept. Open it: "+m.resumeCommand(branch.Id), dimStyle)
+		m.branchPick = nil
+		return
+	}
 	if m.worktreePick.Id == "" {
 		return
 	}

@@ -711,6 +711,7 @@ export {
   PwCodeImageTooLarge,
   type PwCodeImagesSaving,
   type PwCodeImageType,
+  type PwCodeImageUploads,
   type PwCodeMessageImages,
   type PwCodeSavedImage,
   type PwCodeTakenImages,

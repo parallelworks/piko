@@ -41,6 +41,7 @@ import type { PwCodeImageRef, PwCodeSessionState } from './types'
 import { typedPrompts } from './useComposer'
 import { useEarlierHistory } from './useEarlierHistory'
 import {
+  type PwCodeOpeningPrompt,
   type PwCodeSteerResult,
   type PwCodeWithdrawResult,
   usePwCodeTranscript,
@@ -289,6 +290,7 @@ export function usePwCodeConversation({
   detail: {
     data: SessionDetail | undefined
     preview?: SessionDetail | undefined
+    openingPrompt?: PwCodeOpeningPrompt | undefined
     mutate: () => Promise<unknown>
   }
   /** Words a refusal or failure for the reader. */
@@ -496,6 +498,7 @@ export function usePwCodeConversation({
   } = usePwCodeTranscript({
     sessionId,
     detail,
+    openingPrompt: read.openingPrompt,
     history,
     checkDelivery,
     send: postMessage,

@@ -2176,6 +2176,71 @@
         "x-internal": true
       }
     },
+    "/api/code/machines/{machine}/sessions/{id}/branch": {
+      "post": {
+        "description": "> This is a user-centric route, so the response will always be in the context of the currently authenticated user.\n\nCopies the conversation up to a selected message into a new session on the same machine, without changing files or the original session. A user message is excluded and an assistant reply is included. Refused while the session is busy or when its history no longer matches.",
+        "operationId": "branch-agent-session",
+        "parameters": [
+          {
+            "description": "Machine id from the machines list.",
+            "in": "path",
+            "name": "machine",
+            "required": true,
+            "schema": {
+              "description": "Machine id from the machines list.",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Session id as the daemon reports it.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "Session id as the daemon reports it.",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentBranchBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSessionForked"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Branch a piko session at a message",
+        "tags": [
+          "Agents"
+        ],
+        "x-internal": true
+      }
+    },
     "/api/code/machines/{machine}/sessions/{id}/checkpoints": {
       "get": {
         "description": "> This is a user-centric route, so the response will always be in the context of the currently authenticated user.\n\nLists the checkpoints available for /rewind, newest first. A summarized turn can only restore code. Opens the session first when the machine isn't running it.",
@@ -2199,6 +2264,16 @@
             "schema": {
               "description": "Session id as the daemon reports it.",
               "type": "string"
+            }
+          },
+          {
+            "description": "Include saved timelines as well as prompt checkpoints.",
+            "explode": false,
+            "in": "query",
+            "name": "timelines",
+            "schema": {
+              "description": "Include saved timelines as well as prompt checkpoints.",
+              "type": "boolean"
             }
           }
         ],
@@ -2766,6 +2841,16 @@
             "schema": {
               "description": "Session id as the daemon reports it.",
               "type": "string"
+            }
+          },
+          {
+            "description": "Refuse the copy if a turn has started since the session was last read.",
+            "explode": false,
+            "in": "query",
+            "name": "requireIdle",
+            "schema": {
+              "description": "Refuse the copy if a turn has started since the session was last read.",
+              "type": "boolean"
             }
           }
         ],
@@ -5753,6 +5838,43 @@
         },
         "type": "object"
       },
+      "AgentBranchBody": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedTotal": {
+            "description": "Total displayed history length when the message was selected, including earlier pages.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "historyIndex": {
+            "description": "Absolute zero-based index of the message's last item in the displayed history.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "historyRevision": {
+            "description": "Revision of the whole history when the message was selected, including earlier pages.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "description": "Stop before a user message or include an assistant reply.",
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "historyRevision",
+          "historyIndex",
+          "kind",
+          "expectedTotal"
+        ],
+        "type": "object"
+      },
       "AgentClaudeAccount": {
         "additionalProperties": false,
         "properties": {
@@ -6727,6 +6849,10 @@
             "description": "The daemon can archive a session once its running turn ends.",
             "type": "boolean"
           },
+          "branchMessages": {
+            "description": "The daemon can branch a session at a specific message.",
+            "type": "boolean"
+          },
           "claudeAccountRemove": {
             "description": "The daemon supports removing Claude Code accounts from the web.",
             "type": "boolean"
@@ -7255,6 +7381,10 @@
           },
           "prompt": {
             "description": "The selected turn's prompt, ready to edit and resend.",
+            "type": "string"
+          },
+          "undoId": {
+            "description": "Saved timeline to switch back to.",
             "type": "string"
           }
         },
@@ -7821,6 +7951,10 @@
             "description": "On the tail of a transcript read with older=omit, the name of the history before historyStart, which only a rewrite of it changes. Send it as prefix, with historyStart as before, to read the page before the tail or to search the history. Absent when the machine's pw predates reading a transcript a page at a time, which then sends older whole.",
             "type": "string"
           },
+          "historyRevision": {
+            "description": "Revision of the whole displayed history, including earlier pages. Send it when branching from a message.",
+            "type": "string"
+          },
           "historyStart": {
             "description": "Where history begins in the session's whole history: on the tail of a transcript, how many items come before it. Absent when history is the whole of it.",
             "format": "int64",
@@ -7960,6 +8094,15 @@
       "AgentSessionForked": {
         "additionalProperties": false,
         "properties": {
+          "draftImages": {
+            "items": {
+              "$ref": "#/components/schemas/BranchImage"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "id": {
             "description": "Session id of the copy.",
             "type": "string"
@@ -9091,6 +9234,41 @@
           "contentType",
           "size",
           "uploadedAt"
+        ],
+        "type": "object"
+      },
+      "BranchImage": {
+        "additionalProperties": false,
+        "properties": {
+          "mime": {
+            "enum": [
+              "image/png",
+              "image/jpeg",
+              "image/gif",
+              "image/webp"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "placeholder": {
+            "type": "string"
+          },
+          "preview": {
+            "contentEncoding": "base64",
+            "type": "string"
+          },
+          "previewMime": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "placeholder",
+          "path",
+          "mime",
+          "previewMime",
+          "preview"
         ],
         "type": "object"
       },
@@ -10345,6 +10523,9 @@
             "type": "string"
           },
           "summarized": {
+            "type": "boolean"
+          },
+          "timeline": {
             "type": "boolean"
           }
         },
