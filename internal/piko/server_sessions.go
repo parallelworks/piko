@@ -322,7 +322,7 @@ func forkHeader(session *Session, prompt string) *Session {
 		Worktree:       session.Worktree.borrowed(),
 		PermissionMode: session.PermissionMode, Effort: session.Effort, Allocation: session.Allocation,
 		RemoteControl: session.RemoteControl, Owner: session.Owner, ClaudeAccount: session.ClaudeAccount,
-		NoTools: session.NoTools, Notebook: session.Notebook, MainAgent: session.MainAgent, AgentsJSON: session.AgentsJSON,
+		NoTools: session.NoTools, Notebook: session.Notebook, Chrome: session.Chrome, MainAgent: session.MainAgent, AgentsJSON: session.AgentsJSON,
 		CreatedAt: now, UpdatedAt: now,
 	}
 }

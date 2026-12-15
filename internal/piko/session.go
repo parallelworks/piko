@@ -52,6 +52,7 @@ type Session struct {
 	Workspace            string                     `json:"workspace"`
 	NoTools              bool                       `json:"no_tools,omitempty"`
 	Notebook             *serverapi.NotebookPairing `json:"notebook,omitempty"`
+	Chrome               bool                       `json:"chrome,omitempty"`
 	MainAgent            string                     `json:"main_agent,omitempty"`
 	AgentsJSON           string                     `json:"agents_json,omitempty"`
 	// Worktree is where the session works after EnterWorktree moved it, which a resume returns to; Workspace stays where it launched.

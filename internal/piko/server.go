@@ -93,6 +93,7 @@ const (
 type appServer struct {
 	claudeModels      claudeModelCache
 	claudeLogins      *claudeLoginService
+	browser           *browserService
 	claudeUsage       *claudeUsageCache
 	claudeUsagePolicy *claudeUsagePolicy
 	imageIndex        sessionImageIndex
@@ -297,6 +298,7 @@ func newAppServerWithPullRequestLookup(ctx context.Context, client *parallelwork
 		return readClaudeAccountUsage(ctx, s.claudeUsagePolicy.allow, name)
 	}, formatClaudeAccountUsage, time.Now)}
 	s.claudeLogins = newClaudeLoginService(ctx, s.authorizeClaudeAccounts, s.claudePolicy, s.claudeUsage.cache.Forget)
+	s.browser = newBrowserService()
 	s.tunnel = newAgentdTunnel(s)
 	if path, err := host.Current().Executable(); err == nil {
 		s.execPath = path
@@ -595,9 +597,13 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if remote && req.AgentsJSON != "" {
 		return nil, problems.HostOnly.New("ad-hoc agent definitions can start MCP processes and must be supplied on the hosting machine")
 	}
+	if remote && req.Chrome {
+		return nil, problems.HostOnly.New("the browser tools act with the browser's sign-ins and must be turned on on the hosting machine")
+	}
 	if resumeSession != nil {
 		req.NoTools = req.NoTools || resumeSession.NoTools
 		req.Notebook = cmp.Or(req.Notebook, resumeSession.Notebook)
+		req.Chrome = req.Chrome || resumeSession.Chrome
 		req.Agent = cmp.Or(req.Agent, resumeSession.MainAgent)
 		req.AgentsJSON = cmp.Or(req.AgentsJSON, resumeSession.AgentsJSON)
 	}
@@ -967,6 +973,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		Rules:                  rules,
 		AddDirs:                addDirs,
 		Notebook:               req.Notebook,
+		Browser:                s.browserSession(req.Chrome),
 		MainAgent:              req.Agent,
 		AgentsJSON:             req.AgentsJSON,
 		RemoteControl:          remoteControl,
