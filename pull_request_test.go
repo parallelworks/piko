@@ -16,98 +16,15 @@ import (
 
 func TestOpenedPullRequests(t *testing.T) {
 	const url = "https://github.com/example/repo/pull/23375"
-	const next = "https://github.com/example/repo/pull/23376"
-	const mr = "https://gitlab.com/example/repo/-/merge_requests/12"
-	const selfManaged = "https://gitlab.example.com/hpc/solvers/mesh/-/merge_requests/7"
-	// GitLab's lines as git relays them, padded, with its own after.
-	pushed := func(mr string) string {
-		return "remote: \nremote: View merge request for x:        \nremote:   " + mr + "        \nremote: \nTo gitlab.com:example/repo.git\n * [new branch]      x -> x"
+	args := json.RawMessage(`{"command":"gh pr create --fill"}`)
+	if got := openedPullRequests("Bash", args, url, nil); !slices.Equal(got, []string{url}) {
+		t.Errorf("Bash linked %q, want [%q]", got, url)
 	}
-	const offered = "STDERR:\nremote: \nremote: To create a merge request for x, visit:        \nremote:   https://gitlab.com/example/repo/-/merge_requests/new?merge_request%5Bsource_branch%5D=x        \nremote: \nTo gitlab.com:example/repo.git\n * [new branch]      x -> x"
-	const own = "worktree-mine"
-	exists := func(branch, pr string) string {
-		return `a pull request for branch "` + branch + `" into branch "canary" already exists:` + "\n" + pr
+	if got := openedPullRequests("Other", args, url, nil); got != nil {
+		t.Errorf("non-Bash call linked %q", got)
 	}
-	// want is the linked URLs, one per line.
-	tests := []struct {
-		name, tool, command, output, want string
-	}{
-		{"gh pr create", "Bash", "gh pr create --title x --body y", url + "\nSTDERR:\nCreating pull request for x into canary in example/repo", url},
-		{"gh pr new", "Bash", "gh pr new --fill", url, url},
-		{"repo flag before pr", "Bash", "gh -R example/repo pr create --fill", url, url},
-		{"compound command takes the last URL", "Bash", "gh pr view 1 --json url -q .url && gh pr create", "https://github.com/example/repo/pull/1\n" + url, url},
-		{"two creates", "Bash", "gh pr create --head a 2>&1 | tail -1\ngh pr create --head b 2>&1 | tail -1", url + "\n" + next + "\n", url + "\n" + next},
-		{"captured create followed by a direct create", "Bash", `pr=$(gh pr create); echo "first ${pr}"; gh pr create`, url + "\nfirst " + next + "\n" + url, next + "\n" + url},
-		{"captured create printed with a different variable", "Bash", `pr=$(gh pr create); echo "first $other"`, "first " + url, ""},
-		{"captured create fails but echo succeeds", "Bash", `gh pr view --json url -q .url; pr=$(gh pr create); echo "first $pr"`, next + "\nfirst \nSTDERR:\na pull request already exists:\n" + url, ""},
-		{"ambiguous output label", "Bash", `pr=$(gh pr create); echo "first $pr"; cat notes`, "first " + url + "\nfirst " + next, ""},
-		{"two creates reuse a label", "Bash", `a=$(gh pr create); echo "new $a"; b=$(gh pr create); echo "new $b"`, "new " + url + "\nnew " + next, ""},
-		{"quoted command substitution", "Bash", `pr="$(gh pr create --fill)"; echo "review $pr"`, "review " + url, url},
-		{"label from a reassigned variable", "Bash", `pr=$(gh pr create); pr=other; echo "first $pr"`, "first " + next, ""},
-		{"transformed create variable", "Bash", `pr=$(gh pr create); echo "first ${pr:-other}"`, "first " + next, ""},
-		{"URL from a different forge under the label", "Bash", `pr=$(gh pr create); echo "first $pr"`, "first " + mr, ""},
-		{"unrelated labeled URL after a direct create", "Bash", `gh pr create; cat notes`, url + "\nfirst " + next, url},
-		{"failed labeled create folded into stdout", "Bash", `pr=$(gh pr create 2>&1); echo "first $pr"`, "first a pull request already exists:\n" + url, ""},
-		{"empty echo before a labeled log line", "Bash", `pr=$(gh pr create); echo "first $pr"; cat log`, "first \nfirst " + next, ""},
-		{"label of several words", "Bash", `pr=$(gh pr create --fill); echo "Opened PR: $pr"`, "Opened PR: " + url, url},
-		{"echo chained to its create", "Bash", `cd repo && pr=$(gh pr create --fill) && echo "review $pr"`, "review " + url, url},
-		{"echo chained to a create before another statement", "Bash", `pr=$(gh pr create) && echo "first $pr"; cat notes`, "first " + next, ""},
-		{"two creates after another step's URL", "Bash", "gh pr view 1 --json url -q .url && gh pr create --head a && gh pr create --head b", "https://github.com/example/repo/pull/1\n" + url + "\n" + next, url + "\n" + next},
-		{"creates on both forges", "Bash", "glab mr create --fill --yes; gh pr view 1 --json url -q .url; gh pr create --fill", mr + "\nhttps://github.com/example/repo/pull/1\n" + url, mr + "\n" + url},
-		{"failed create", "Bash", "gh pr view 1 --json url -q .url; gh pr create", "https://github.com/example/repo/pull/1\nSTDERR:\nGraphQL: something went wrong\nExit code: 1", ""},
-		{"URL only on stderr", "Bash", "gh pr create --fill || true", "STDERR:\na pull request for branch \"x\" into branch \"canary\" already exists:\n" + url, ""},
-		{"failed create folded into stdout", "Bash", "gh pr create --fill 2>&1 || true", "a pull request for branch \"x\" into branch \"canary\" already exists:\n" + url, ""},
-		{"failed create folded beside a new one", "Bash", "gh pr view 1 --json url -q .url; gh pr create --head a 2>&1; gh pr create --head b 2>&1", "https://github.com/example/repo/pull/1\na pull request for branch \"a\" into branch \"canary\" already exists:\n" + url + "\n" + next, next},
-		{"other gh command", "Bash", "gh pr view 23375", url, ""},
-		{"no url printed", "Bash", "gh pr create", "STDERR:\nno commits between canary and x\nExit code: 1", ""},
-		{"grep pattern naming it", "Bash", "grep -l 'gh pr create' *.jsonl | wc -l; cat *.view", "92\n" + `{"pull_requests":["` + url + `"]}`, ""},
-		{"script text naming it", "Bash", "python3 - <<'EOF'\nif 'gh pr create' in command:\n    print(url)\nEOF", url, ""},
-		{"URL inside other output", "Bash", "gh pr create --fill && cat notes.json", url + "\n" + `{"url": "https://github.com/example/repo/pull/1"}`, url},
-		{"script handed a shell", "Bash", "bash -c 'gh pr create --fill'", url, url},
-		{"wrapper", "Bash", "timeout 120 gh pr create --fill && rm -rf /tmp/pr", url + "\n", url},
-		{"glab mr create", "Bash", "glab mr create --fill --yes", mr + "\nSTDERR:\n\nCreating merge request for x into main in example/repo", mr},
-		{"glab mr new", "Bash", "glab mr new --fill", mr, mr},
-		{"glab on a terminal", "Bash", "glab mr create --fill --yes", "!12 Add x (x)\n " + mr + "\n", mr},
-		{"repo flag before create", "Bash", "glab mr -R example/repo create --fill", mr, mr},
-		{"self-managed GitLab", "Bash", "glab mr create --fill --yes", selfManaged, selfManaged},
-		{"failed glab create", "Bash", "glab mr create --fill --yes", "STDERR:\nAnother open merge request already exists for this source branch: !12\nExit code: 1", ""},
-		{"other glab command", "Bash", "glab mr view 12 --web", mr, ""},
-		{"glab create that previews in a browser", "Bash", "glab mr create --fill --web", "https://gitlab.com/example/repo/-/merge_requests/new?merge_request%5Btitle%5D=x", ""},
-		{"gh create beside a merge request", "Bash", "gh pr create --fill; cat notes", url + "\n" + mr, url},
-		{"glab create beside a pull request", "Bash", "glab mr create --fill --yes; cat notes", mr + "\n" + url, mr},
-		{"push that creates", "Bash", "git push -o merge_request.create -o merge_request.target=main origin x", "STDERR:\n" + pushed(mr), mr},
-		{"push option joined to its flag", "Bash", "git push -omr.create origin x", "STDERR:\n" + pushed(mr), mr},
-		{"push option spelled out", "Bash", "git push --push-option=merge_request.create origin x", "STDERR:\n" + pushed(mr), mr},
-		{"push option after the branch", "Bash", "git push -u origin x --push-option merge_request.create", "STDERR:\n" + pushed(mr), mr},
-		{"push option as configuration", "Bash", "git -C repo -c push.pushOption=merge_request.create push origin x", "STDERR:\n" + pushed(mr), mr},
-		{"push to a self-managed GitLab", "Bash", "git push -o merge_request.create", "STDERR:\n" + pushed(selfManaged), selfManaged},
-		{"push with stderr folded into stdout", "Bash", "git push -o merge_request.create 2>&1", pushed(mr), mr},
-		{"push after other output", "Bash", "git commit -qm x && git push -o merge_request.create", "[x 1a2b3c4] x\nSTDERR:\n" + pushed(mr), mr},
-		{"push without the option", "Bash", "git push origin x", "STDERR:\n" + pushed(mr), ""},
-		{"push with another option", "Bash", "git push -o merge_request.target=main -o ci.skip origin x", "STDERR:\n" + pushed(mr), ""},
-		{"push that created nothing", "Bash", "git push -o merge_request.create origin x", offered, ""},
-		{"failed push", "Bash", "git push -o merge_request.create origin x", "STDERR:\n" + pushed(mr) + "\nerror: failed to push some refs\nExit code: 1", ""},
-		{"commit message naming the option", "Bash", "git commit -m 'push -o merge_request.create'", "STDERR:\n" + pushed(mr), ""},
-		{"option that is a refspec", "Bash", "git push origin -- -omr.create", "STDERR:\n" + pushed(mr), ""},
-		{"merge request named off a remote line", "Bash", "git push -o merge_request.create", "STDERR:\nremote: View merge request for x:\n" + mr, ""},
-		{"own branch's PR after a create that failed", "Bash", "gh pr create --fill", "STDERR:\n" + exists(own, url) + "\nExit code: 1", url},
-		{"own branch's PR folded into stdout", "Bash", "gh pr create --fill 2>&1 || true", exists(own, url), url},
-		{"own branch's PR on stderr of a command that succeeded", "Bash", "gh pr create --fill || true", "STDERR:\n" + exists(own, url), url},
-		{"own branch in a fork", "Bash", "gh pr create --fill", "STDERR:\n" + exists("me:"+own, url) + "\nExit code: 1", url},
-		{"own branch's PR after a new one", "Bash", "gh pr create --head a 2>&1; gh pr create 2>&1", next + "\n" + exists(own, url), next + "\n" + url},
-		{"branch named like the own one", "Bash", "gh pr create --fill", "STDERR:\n" + exists(own+"-2", url) + "\nExit code: 1", ""},
-		{"own branch's PR printed by a command that creates none", "Bash", "gh pr view --json url", exists(own, url), ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			args, err := json.Marshal(bashArgs{Command: tt.command})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := openedPullRequests(tt.tool, args, tt.output, func() string { return own }); strings.Join(got, "\n") != tt.want {
-				t.Errorf("openedPullRequests = %q, want %q", got, tt.want)
-			}
-		})
+	if got := openedPullRequests("Bash", json.RawMessage(`{"command":"gh pr create --fill","timeout":"invalid"}`), url, nil); got != nil {
+		t.Errorf("invalid Bash arguments linked %q", got)
 	}
 }
 

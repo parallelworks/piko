@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"github.com/parallelworks/piko/internal/grep"
 	"github.com/parallelworks/piko/permissions"
 	"github.com/parallelworks/piko/settings"
 	"golang.org/x/text/cases"
@@ -221,29 +222,29 @@ func (ds pathRules) walkDenied(p string, info os.FileInfo) bool {
 }
 
 // searchRows drops the rows of files a deny rule covers, and a "--" that leaves at an end or doubled.
-func (ds pathRules) searchRows(rows []grepRow) []grepRow {
+func (ds pathRules) searchRows(rows []grep.Row) []grep.Row {
 	if len(ds) == 0 {
 		return rows
 	}
 	judged := map[string]bool{}
-	var kept []grepRow
+	var kept []grep.Row
 	for _, row := range rows {
-		if row.path != "" {
-			denied, ok := judged[row.path]
+		if row.Path != "" {
+			denied, ok := judged[row.Path]
 			if !ok {
-				denied = ds.searchDenied(row.path)
-				judged[row.path] = denied
+				denied = ds.searchDenied(row.Path)
+				judged[row.Path] = denied
 			}
 			if denied {
 				continue
 			}
 		}
-		if row.path == "" && (len(kept) == 0 || kept[len(kept)-1].path == "") {
+		if row.Path == "" && (len(kept) == 0 || kept[len(kept)-1].Path == "") {
 			continue
 		}
 		kept = append(kept, row)
 	}
-	if len(kept) > 0 && kept[len(kept)-1].path == "" {
+	if len(kept) > 0 && kept[len(kept)-1].Path == "" {
 		kept = kept[:len(kept)-1]
 	}
 	return kept

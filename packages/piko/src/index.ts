@@ -160,6 +160,7 @@ export {
 export {
   type PwCodePanel,
   type PwCodePanelHost,
+  type PwCodePanelTab,
   usePanelHost,
 } from './panels'
 export {
@@ -182,6 +183,12 @@ export {
 } from './hooks'
 export { type PwCodeMcpRow, useMcpPanel } from './mcp'
 export { useRewind, useRewindKey } from './rewind'
+export {
+  type PwCodeStatusBlock,
+  type PwCodeStatusItem,
+  type PwCodeStatusSection,
+  useStatusPanel,
+} from './statusPanel'
 export {
   allowedAccess,
   cutSpacing,

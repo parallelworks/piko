@@ -8,10 +8,15 @@ embedding program, look in [`host`](../host) first.
 
 | Change | Entry points |
 | --- | --- |
+| File content search | [`tools_grep.go`](../tools_grep.go) selects allowed paths and runs ripgrep. [`internal/grep`](../internal/grep) decodes ripgrep results and searches approved files in Go. |
 | Standalone command and host setup | [`cmd/piko`](../cmd/piko) configures `piko.Cmd`, installs a `host.Host` and adds [`agents.Cmd`](../agents). Keep standalone-only flags and overrides here. |
+| Skill metadata | [`skills.go`](../skills.go) discovers skills and sanitizes fields. [`internal/skillmeta`](../internal/skillmeta) decodes and validates YAML frontmatter and parses lists for skills and custom commands. |
 | Turn execution and tool registration | [`agent.go`](../agent.go) runs turns; [`tools.go`](../tools.go) wires tools to the session and workspace. See [`backend`](../backend) for provider interfaces and [`permissions`](../permissions) for policy. |
+| Streaming tool calls | [`stream.go`](../stream.go) handles provider events and dispatches calls. [`internal/toolcalls`](../internal/toolcalls) assembles argument fragments and reports ready calls in order. |
 | Daemon and session lifecycle | [`server.go`](../server.go) owns live sessions and queues; [`session.go`](../session.go) defines saved session data. |
+| Pull request links | [`internal/prdetect`](../internal/prdetect) matches Bash commands to the pull or merge request URLs they print. [`pull_request.go`](../pull_request.go) records the links on the session. |
 | Client/server protocol | [`serverapi`](../serverapi) defines wire types shared by the daemon and [`tui`](../tui) without importing the agent. Check the [npm client](../packages/piko/CONTRIBUTING.md) for corresponding types and reducers. |
+| Workspace diffs | [`workspace_diff.go`](../workspace_diff.go) reads checkpoints, Git and files on disk. [`internal/filediff`](../internal/filediff) compares file versions, builds hunks and limits the file list. |
 | Scheduled prompts | [`cron.go`](../cron.go) owns the scheduler and saved jobs. [`internal/cronspec`](../internal/cronspec) parses expressions and calculates times. |
 
 ## Compatibility checklist
@@ -47,9 +52,9 @@ and keep tests for host interaction and persistence at the call site.
    arguments, returning the expanded text, typed changes and reviewer effort override.
    [`code_review_args.go`](../code_review_args.go) selects the built-in skill and reads defaults.
    Only user invocations save changes, applying them to the latest settings under lock.
-3. **Next candidate: notebook documents.** Isolate `.ipynb` encoding and cell operations
-   in [`tools_notebook.go`](../tools_notebook.go). Test unknown-field round trips and cell IDs;
-   keep approvals, workspace I/O and kernel execution in the tools.
+3. **Notebook documents:** [`internal/notebookdoc`](../internal/notebookdoc) edits `.ipynb` cells,
+   preserves unknown fields and renders notebook outputs. [`tools_notebook.go`](../tools_notebook.go)
+   handles approvals, local and remote file access and kernel execution.
 
 Each candidate can ship in its own PR. Run tests for the new package and its callers, then
 `go build ./...`, `go vet ./...` and `golangci-lint run ./...`. The [Go workflow](../.github/workflows/go.yml)

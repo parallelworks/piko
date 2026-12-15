@@ -2,8 +2,6 @@ package piko
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
@@ -11,18 +9,14 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/parallelworks/piko/internal/notebookdoc"
 	"github.com/parallelworks/piko/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v8"
 )
-
-// notebookDoc keeps every field of the .ipynb it was read from, so a cell edit
-// writes back only what it changed.
-type notebookDoc map[string]any
 
 // workspaceNotebookPrefix names a notebook by its path in the user's workspace,
 // reached through the platform so piko can pair with it from any machine.
@@ -124,25 +118,36 @@ func workspaceFileURL(rel string) string {
 	return "/me/3004/api/files/~/" + strings.Join(segments, "/")
 }
 
-func (f notebookFile) read(ctx context.Context) (notebookDoc, []map[string]any, error) {
+func (f notebookFile) read(ctx context.Context) (*notebookdoc.Document, error) {
 	var data []byte
 	var err error
 	if f.remote != "" {
 		data, err = f.client.GetRaw(ctx, f.remote)
 		if err == nil && !json.Valid(data) && strings.HasPrefix(strings.TrimSpace(string(data)), "<") {
-			return nil, nil, fmt.Errorf("the platform did not accept this session's sign-in when reading %s; run /auth and try again", f.path)
+			return nil, fmt.Errorf("the platform did not accept this session's sign-in when reading %s; run /auth and try again", f.path)
 		}
 	} else {
 		data, err = os.ReadFile(f.local)
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	return decodeNotebook(f.path, data)
 }
 
-func (f notebookFile) write(ctx context.Context, nb notebookDoc, cells []map[string]any) error {
-	data, err := encodeNotebook(nb, cells)
+// Keep the JSON target type in the tool: its name appears in type errors.
+type notebookDoc map[string]any
+
+func decodeNotebook(path string, data []byte) (*notebookdoc.Document, error) {
+	var fields notebookDoc
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, fmt.Errorf("%s is not a notebook: %w", path, err)
+	}
+	return notebookdoc.FromFields(fields), nil
+}
+
+func (f notebookFile) write(ctx context.Context, doc *notebookdoc.Document) error {
+	data, err := doc.Encode()
 	if err != nil {
 		return err
 	}
@@ -151,73 +156,6 @@ func (f notebookFile) write(ctx context.Context, nb notebookDoc, cells []map[str
 		return err
 	}
 	return atomicWrite(f.local, data)
-}
-
-func decodeNotebook(path string, data []byte) (notebookDoc, []map[string]any, error) {
-	var nb notebookDoc
-	if err := json.Unmarshal(data, &nb); err != nil {
-		return nil, nil, fmt.Errorf("%s is not a notebook: %w", path, err)
-	}
-	raw, _ := nb["cells"].([]any)
-	cells := make([]map[string]any, 0, len(raw))
-	for _, c := range raw {
-		if cell, ok := c.(map[string]any); ok {
-			cells = append(cells, cell)
-		}
-	}
-	return nb, cells, nil
-}
-
-func encodeNotebook(nb notebookDoc, cells []map[string]any) ([]byte, error) {
-	out := make([]any, len(cells))
-	for i, c := range cells {
-		out[i] = c
-	}
-	nb["cells"] = out
-	data, err := json.MarshalIndent(nb, "", " ")
-	if err != nil {
-		return nil, err
-	}
-	return append(data, '\n'), nil
-}
-
-// nbText joins nbformat's "multiline string", which may be a string or a list of lines.
-func nbText(v any) string {
-	switch t := v.(type) {
-	case string:
-		return t
-	case []any:
-		var b strings.Builder
-		for _, line := range t {
-			if s, ok := line.(string); ok {
-				b.WriteString(s)
-			}
-		}
-		return b.String()
-	}
-	return ""
-}
-
-func newCellID() string {
-	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
-}
-
-func cellID(cell map[string]any, index int) string {
-	if id, ok := cell["id"].(string); ok && id != "" {
-		return id
-	}
-	return fmt.Sprintf("cell-%d", index)
-}
-
-func findCell(cells []map[string]any, id string) int {
-	for i, c := range cells {
-		if cellID(c, i) == id {
-			return i
-		}
-	}
-	return -1
 }
 
 func pairedNotebookNote(p *serverapi.NotebookPairing) string {
@@ -279,65 +217,29 @@ func (t *NotebookReadTool) Execute(ctx context.Context, rawArgs json.RawMessage)
 	if err != nil || deny != "" {
 		return deny, err
 	}
-	_, cells, err := file.read(ctx)
+	doc, err := file.read(ctx)
 	if err != nil {
 		return "", err
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s: %d cells\n", file.path, len(cells))
-	for i, c := range cells {
+	fmt.Fprintf(&b, "%s: %d cells\n", file.path, len(doc.Cells))
+	for i, c := range doc.Cells {
 		kind, _ := c["cell_type"].(string)
 		count := ""
 		if n, ok := c["execution_count"].(float64); ok {
 			count = fmt.Sprintf(" [%d]", int(n))
 		}
-		fmt.Fprintf(&b, "\n--- cell %s (%s)%s ---\n%s\n", cellID(c, i), kind, count, nbText(c["source"]))
+		fmt.Fprintf(&b, "\n--- cell %s (%s)%s ---\n%s\n", c.ID(i), kind, count, notebookdoc.Text(c["source"]))
 		if outputs, ok := c["outputs"].([]any); ok && len(outputs) > 0 {
 			b.WriteString("--- outputs ---\n")
 			for _, o := range outputs {
 				if out, ok := o.(map[string]any); ok {
-					b.WriteString(outputText(out))
+					b.WriteString(notebookdoc.OutputText(out))
 				}
 			}
 		}
 	}
 	return b.String(), nil
-}
-
-// outputText renders one nbformat output (or iopub content of the same shape) as text.
-func outputText(out map[string]any) string {
-	switch out["output_type"] {
-	case "stream":
-		return nbText(out["text"])
-	case "error":
-		return errorText(out)
-	default:
-		data, _ := out["data"].(map[string]any)
-		if text := nbText(data["text/plain"]); text != "" {
-			return strings.TrimRight(text, "\n") + "\n"
-		}
-		for mime := range data {
-			return fmt.Sprintf("[%s output]\n", mime)
-		}
-	}
-	return ""
-}
-
-var ansiCodes = regexp.MustCompile(`\x1b\[[0-9;]*m`)
-
-func errorText(out map[string]any) string {
-	var lines []string
-	if tb, ok := out["traceback"].([]any); ok {
-		for _, l := range tb {
-			if s, ok := l.(string); ok {
-				lines = append(lines, ansiCodes.ReplaceAllString(s, ""))
-			}
-		}
-	}
-	if len(lines) == 0 {
-		lines = append(lines, fmt.Sprintf("%v: %v", out["ename"], out["evalue"]))
-	}
-	return strings.Join(lines, "\n") + "\n"
 }
 
 // NotebookEditTool replaces, inserts or deletes one cell of a notebook.
@@ -398,88 +300,34 @@ func (t *NotebookEditTool) Execute(ctx context.Context, rawArgs json.RawMessage)
 	if err != nil || deny != "" {
 		return deny, err
 	}
-	nb, cells, err := file.read(ctx)
+	doc, err := file.read(ctx)
 	if err != nil {
 		return "", err
 	}
-	mode := args.EditMode
-	if mode == "" {
-		mode = "replace"
+	result, err := doc.Apply(notebookdoc.Edit{
+		Mode: args.EditMode, CellID: args.CellID, CellType: args.CellType, NewSource: args.NewSource,
+	})
+	if errors.Is(err, notebookdoc.ErrCellNotFound) {
+		return fmt.Sprintf("Error: no cell with id %q. Use NotebookRead to list cell ids.", args.CellID), nil
 	}
-	index := -1
-	if args.CellID != "" {
-		if index = findCell(cells, args.CellID); index < 0 {
-			return fmt.Sprintf("Error: no cell with id %q. Use NotebookRead to list cell ids.", args.CellID), nil
-		}
+	if err != nil {
+		return fmt.Sprintf("Error: %v.", err), nil
 	}
-
-	switch mode {
-	case "replace":
-		if index < 0 {
-			return "Error: cell_id is required to replace a cell.", nil
-		}
-		cell := cells[index]
-		if args.CellType != "" && args.CellType != cell["cell_type"] {
-			cell["cell_type"] = args.CellType
-		}
-		cell["source"] = args.NewSource
-		resetCellRun(cell)
-	case "insert":
-		if args.CellType != "code" && args.CellType != "markdown" {
-			return "Error: cell_type (code or markdown) is required to insert a cell.", nil
-		}
-		cell := map[string]any{"cell_type": args.CellType, "id": newCellID(), "metadata": map[string]any{}, "source": args.NewSource}
-		resetCellRun(cell)
-		at := index + 1
-		cells = append(cells[:at], append([]map[string]any{cell}, cells[at:]...)...)
-		index = at
-	case "delete":
-		if index < 0 {
-			return "Error: cell_id is required to delete a cell.", nil
-		}
-		cells = append(cells[:index], cells[index+1:]...)
-	default:
-		return fmt.Sprintf("Error: unknown edit_mode %q; use replace, insert or delete.", mode), nil
-	}
-
-	// Positional ids shift once a cell is inserted or deleted, so pin real ones.
-	note := ""
-	if mode != "replace" && stampCellIDs(nb, cells) {
-		note = " Cell ids were assigned; use NotebookRead before the next edit."
-	}
-	if err := file.write(ctx, nb, cells); err != nil {
+	if err := file.write(ctx, doc); err != nil {
 		return "", err
 	}
-	if mode == "delete" {
-		return fmt.Sprintf("Deleted cell %s from %s.%s", args.CellID, file.path, note), nil
+	note := ""
+	if result.IDsAssigned {
+		note = " Cell ids were assigned; use NotebookRead before the next edit."
 	}
-	return fmt.Sprintf("%s cell %s in %s.%s", map[string]string{"replace": "Replaced", "insert": "Inserted"}[mode], cellID(cells[index], index), file.path, note), nil
-}
-
-// stampCellIDs gives every cell without an id one, moving the notebook to nbformat 4.5, the first version with cell ids.
-func stampCellIDs(nb notebookDoc, cells []map[string]any) bool {
-	stamped := false
-	for _, c := range cells {
-		if id, _ := c["id"].(string); id == "" {
-			c["id"] = newCellID()
-			stamped = true
-		}
+	switch args.EditMode {
+	case "delete":
+		return fmt.Sprintf("Deleted cell %s from %s.%s", result.CellID, file.path, note), nil
+	case "insert":
+		return fmt.Sprintf("Inserted cell %s in %s.%s", result.CellID, file.path, note), nil
+	default:
+		return fmt.Sprintf("Replaced cell %s in %s.", result.CellID, file.path), nil
 	}
-	if minor, _ := nb["nbformat_minor"].(float64); stamped && minor < 5 {
-		nb["nbformat_minor"] = 5
-	}
-	return stamped
-}
-
-// resetCellRun gives a code cell empty outputs and no execution count, as a freshly edited cell has; markdown cells carry neither.
-func resetCellRun(cell map[string]any) {
-	if cell["cell_type"] == "code" {
-		cell["outputs"] = []any{}
-		cell["execution_count"] = nil
-		return
-	}
-	delete(cell, "outputs")
-	delete(cell, "execution_count")
 }
 
 // NotebookRunTool runs code in the paired notebook's kernel, so it sees the same variables as the notebook.
@@ -607,7 +455,7 @@ func (t *NotebookRunTool) execute(ctx context.Context, base, jupyterKernel, code
 	if err != nil {
 		return "", err
 	}
-	session := newCellID() + newCellID()
+	session := randomHex(8)
 	wsURL := fmt.Sprintf("wss://%s%sapi/kernels/%s/channels?session_id=%s", t.client().PlatformHost(), base, jupyterKernel, session)
 	//nolint:bodyclose // the websocket library owns the handshake response body
 	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: header})
@@ -617,7 +465,7 @@ func (t *NotebookRunTool) execute(ctx context.Context, base, jupyterKernel, code
 	defer func() { _ = conn.CloseNow() }()
 	conn.SetReadLimit(64 << 20)
 
-	msgID := newCellID() + newCellID()
+	msgID := randomHex(8)
 	request := jupyterMessage{
 		Header: map[string]any{
 			"msg_id": msgID, "msg_type": "execute_request", "session": session,
@@ -651,11 +499,11 @@ func (t *NotebookRunTool) execute(ctx context.Context, base, jupyterKernel, code
 		}
 		switch msg.Header["msg_type"] {
 		case "stream":
-			out.WriteString(nbText(msg.Content["text"]))
+			out.WriteString(notebookdoc.Text(msg.Content["text"]))
 		case "execute_result", "display_data":
-			out.WriteString(outputText(msg.Content))
+			out.WriteString(notebookdoc.OutputText(msg.Content))
 		case "error":
-			out.WriteString(errorText(msg.Content))
+			out.WriteString(notebookdoc.ErrorText(msg.Content))
 		case "status":
 			if msg.Content["execution_state"] == "idle" {
 				return out.String(), nil

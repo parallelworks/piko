@@ -648,83 +648,121 @@ func handleUpgradeOutsideTheDaemon(context.Context, *Agent, string) (string, err
 }
 
 func handleStatus(ctx context.Context, agent *Agent, _ string) (string, error) {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Version:     %s\n", runningPw().release)
-	if label := agent.SessionLabel(); label != "" {
-		fmt.Fprintf(&b, "Name:        %s\n", label)
+	report := statusReport(ctx, agent)
+	if answer := commandAnswer(ctx); answer != nil {
+		answer.ShellSandboxDefault, answer.Status = describeShellSandbox(report.Sandbox), &report
 	}
-	if agent.sessionId != "" {
-		fmt.Fprintf(&b, "Session:     %s\n", agent.sessionId)
-		if path, err := sessionFilePath(agent.sessionId); err == nil {
-			fmt.Fprintf(&b, "Transcript:  %s\n", path)
-		}
-	}
-	fmt.Fprintf(&b, "Workspace:   %s\n", agent.workspace)
-	if client := agent.currentClient(); client != nil {
-		if host := client.PlatformHost(); host != "" {
-			fmt.Fprintf(&b, "Platform:    %s\n", host)
-		}
-	}
-	fmt.Fprintf(&b, "Remote:      %s\n", onOff(agent.RemoteControl()))
-
-	fmt.Fprintf(&b, "\nModel:       %s\n", agent.Model())
-	for _, line := range commandBackendFor(agent.Model()).statusLines(agent) {
-		fmt.Fprintln(&b, line)
-	}
-	if effort := agent.Effort(); effort != "" {
-		switch effective, active := agent.EffectiveEffort(); {
-		case !active:
-			fmt.Fprintf(&b, "Effort:      %s (not applied by this model)\n", effort)
-		case effective != effort:
-			fmt.Fprintf(&b, "Effort:      %s (applied as %s)\n", effort, effective)
-		default:
-			fmt.Fprintf(&b, "Effort:      %s\n", effort)
-		}
-	}
-	if alloc := agent.EffectiveAllocation(); alloc != "" {
-		fmt.Fprintf(&b, "Allocation:  %s\n", alloc)
-	}
-	if servers := mcpServerCounts(agent.subagentRoot().MCPServers()); servers != "" {
-		fmt.Fprintf(&b, "MCP servers: %s · /mcp\n", servers)
-	}
-	fmt.Fprintf(&b, "Permissions: %s\n", agent.PermissionModeString())
-	sandbox := agent.shellSandboxDefault(ctx)
-	fmt.Fprintln(&b, serverapi.ShellSandboxStatusLabel+sandbox)
-	if answer, ok := ctx.Value(commandAnswerKey{}).(*serverapi.CommandResponse); ok {
-		answer.ShellSandboxDefault = sandbox
-	}
-
-	fmt.Fprintf(&b, "\nMessages:    %d\n", agent.MessageCount())
-	fmt.Fprintf(&b, "Context:     %s\n", agent.usage.StatusLine())
-	fmt.Fprintf(&b, "Tokens:      %s\n", agent.usage.TokensLine())
-	if n := agent.subagentRoot().shellTasks.Running(); n > 0 {
-		fmt.Fprintf(&b, "Background:  %d running command(s), /tasks to manage\n", n)
-	}
-	return b.String(), nil
+	return formatStatus(report), nil
 }
 
-// mcpServerCounts counts the servers in each state, empty when none are configured.
-func mcpServerCounts(servers []serverapi.MCPServer) string {
-	var connected, connecting, disabled, failed int
+func statusReport(ctx context.Context, agent *Agent) serverapi.StatusReport {
+	root := agent.subagentRoot()
+	r := serverapi.StatusReport{
+		Version:            runningPw().release,
+		Name:               agent.SessionLabel(),
+		Session:            agent.sessionId,
+		Workspace:          agent.workspace,
+		RemoteControl:      agent.RemoteControl(),
+		Model:              agent.Model(),
+		Effort:             agent.Effort(),
+		Allocation:         agent.EffectiveAllocation(),
+		MCPServers:         mcpServerCounts(root.MCPServers()),
+		PermissionMode:     agent.PermissionModeString(),
+		Messages:           agent.MessageCount(),
+		Usage:              agent.usage.Report(),
+		BackgroundCommands: root.shellTasks.Running(),
+		Sandbox:            agent.shellSandboxDefault(ctx),
+	}
+	if r.Session != "" {
+		if path, err := sessionFilePath(r.Session); err == nil {
+			r.Transcript = path
+		}
+	}
+	if client := agent.currentClient(); client != nil {
+		r.Platform = client.PlatformHost()
+	}
+	commandBackendFor(r.Model).addStatus(agent, &r)
+	if effective, active := agent.EffectiveEffort(); active && r.Effort != "" {
+		r.EffortApplied = effective
+	}
+	return r
+}
+
+func formatStatus(r serverapi.StatusReport) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Version:     %s\n", r.Version)
+	if r.Name != "" {
+		fmt.Fprintf(&b, "Name:        %s\n", r.Name)
+	}
+	if r.Session != "" {
+		fmt.Fprintf(&b, "Session:     %s\n", r.Session)
+		if r.Transcript != "" {
+			fmt.Fprintf(&b, "Transcript:  %s\n", r.Transcript)
+		}
+	}
+	fmt.Fprintf(&b, "Workspace:   %s\n", r.Workspace)
+	if r.Platform != "" {
+		fmt.Fprintf(&b, "Platform:    %s\n", r.Platform)
+	}
+	fmt.Fprintf(&b, "Remote:      %s\n", onOff(r.RemoteControl))
+
+	fmt.Fprintf(&b, "\nModel:       %s\n", r.Model)
+	for _, line := range commandBackendFor(r.Model).statusLines(r) {
+		fmt.Fprintln(&b, line)
+	}
+	switch {
+	case r.Effort == "":
+	case r.EffortApplied == "":
+		fmt.Fprintf(&b, "Effort:      %s (not applied by this model)\n", r.Effort)
+	case r.EffortApplied != r.Effort:
+		fmt.Fprintf(&b, "Effort:      %s (applied as %s)\n", r.Effort, r.EffortApplied)
+	default:
+		fmt.Fprintf(&b, "Effort:      %s\n", r.Effort)
+	}
+	if r.Allocation != "" {
+		fmt.Fprintf(&b, "Allocation:  %s\n", r.Allocation)
+	}
+	if servers := mcpServerSummary(r.MCPServers); servers != "" {
+		fmt.Fprintf(&b, "MCP servers: %s · /mcp\n", servers)
+	}
+	fmt.Fprintf(&b, "Permissions: %s\n", r.PermissionMode)
+	fmt.Fprintln(&b, serverapi.ShellSandboxStatusLabel+describeShellSandbox(r.Sandbox))
+
+	fmt.Fprintf(&b, "\nMessages:    %d\n", r.Messages)
+	fmt.Fprintf(&b, "Context:     %s\n", contextLine(r.Usage))
+	fmt.Fprintf(&b, "Tokens:      %s\n", tokensLine(r.Usage))
+	if r.BackgroundCommands > 0 {
+		fmt.Fprintf(&b, "Background:  %d running command(s), /tasks to manage\n", r.BackgroundCommands)
+	}
+	return b.String()
+}
+
+func mcpServerCounts(servers []serverapi.MCPServer) serverapi.MCPServerCounts {
+	var c serverapi.MCPServerCounts
 	for _, s := range servers {
 		switch {
 		case s.Connected:
-			connected++
+			c.Connected++
 		case s.Disabled:
-			disabled++
+			c.Disabled++
 		case s.Err != "":
-			failed++
+			c.Failed++
 		default:
-			connecting++
+			c.Connecting++
 		}
 	}
+	return c
+}
+
+// mcpServerSummary counts the servers in each state, empty when none are configured.
+func mcpServerSummary(c serverapi.MCPServerCounts) string {
 	var parts []string
-	for _, c := range []struct {
+	for _, n := range []struct {
 		n     int
 		state string
-	}{{connected, "connected"}, {connecting, "connecting"}, {disabled, "disabled"}, {failed, "failed"}} {
-		if c.n > 0 {
-			parts = append(parts, fmt.Sprintf("%d %s", c.n, c.state))
+	}{{c.Connected, "connected"}, {c.Connecting, "connecting"}, {c.Disabled, "disabled"}, {c.Failed, "failed"}} {
+		if n.n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n.n, n.state))
 		}
 	}
 	return strings.Join(parts, ", ")
@@ -774,17 +812,26 @@ func handleMCP(_ context.Context, agent *Agent, _ string) (string, error) {
 	return b.String(), nil
 }
 
-func handleCost(_ context.Context, agent *Agent, _ string) (string, error) {
-	return agent.usage.Summary(), nil
+func handleCost(ctx context.Context, agent *Agent, _ string) (string, error) {
+	report := agent.usage.Report()
+	if answer := commandAnswer(ctx); answer != nil {
+		answer.Cost = &report
+	}
+	return usageSummary(report), nil
+}
+
+// providerLimitName is the provider's own name for a limit, read from its ID.
+func providerLimitName(limit parallelworks.AiProviderUsageLimit) string {
+	label := strings.TrimSpace(strings.NewReplacer("_", " ", "-", " ").Replace(limit.ID))
+	if label == "" {
+		return "Limit"
+	}
+	return strings.ToUpper(label[:1]) + label[1:]
 }
 
 func providerUsageWindowLabel(limit parallelworks.AiProviderUsageLimit) string {
 	if limit.WindowMinutes == nil {
-		label := strings.TrimSpace(strings.NewReplacer("_", " ", "-", " ").Replace(limit.ID))
-		if label == "" {
-			return "Limit"
-		}
-		return strings.ToUpper(label[:1]) + label[1:]
+		return providerLimitName(limit)
 	}
 	windowMinutes := *limit.WindowMinutes
 	switch windowMinutes {
@@ -898,8 +945,12 @@ func handleUsage(ctx context.Context, agent *Agent, args string) (string, error)
 }
 
 func (nativeBackend) usage(ctx context.Context, agent *Agent, _ bool) (string, error) {
+	answer := commandAnswer(ctx)
 	target, ok := agent.providerUsageTarget(ctx)
 	if !ok {
+		if answer != nil {
+			answer.Usage = &serverapi.ProviderUsage{Limits: []serverapi.UsageLimit{}}
+		}
 		return "This model's provider doesn't report usage.", nil
 	}
 	// Not the process's organization: the session may hold its own credential, from another one.
@@ -916,6 +967,16 @@ func (nativeBackend) usage(ctx context.Context, agent *Agent, _ bool) (string, e
 	}
 	if err != nil {
 		return "", err
+	}
+	if answer != nil {
+		answer.Usage = &serverapi.ProviderUsage{
+			Provider:  target.name,
+			FetchedAt: usage.ObservedAt,
+			Limits:    usageLimits(usage, nil),
+		}
+		if usage.Plan != nil {
+			answer.Usage.Plan = *usage.Plan
+		}
 	}
 	return formatProviderUsage(usage, time.Now()), nil
 }

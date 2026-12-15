@@ -171,10 +171,10 @@ func TestEstimatedUsageIsLabeledAndExactUsageRestoresLivePrecision(t *testing.T)
 	if line := tracker.StatusLine(); !strings.HasPrefix(line, "~5.5K ctx") {
 		t.Errorf("estimated usage is not labeled in the status line: %q", line)
 	}
-	if line := tracker.TokensLine(); !strings.HasPrefix(line, "~5.0K in · ~500 out") {
+	if line := tokensLine(tracker.Report()); !strings.HasPrefix(line, "~5.0K in · ~500 out") {
 		t.Errorf("estimated usage is not labeled in the tokens line: %q", line)
 	}
-	if summary := tracker.Summary(); !strings.Contains(summary, "Input:  ~5.0K") {
+	if summary := usageSummary(tracker.Report()); !strings.Contains(summary, "Input:  ~5.0K") {
 		t.Errorf("estimated usage is not labeled in the summary: %q", summary)
 	}
 
@@ -182,7 +182,7 @@ func TestEstimatedUsageIsLabeledAndExactUsageRestoresLivePrecision(t *testing.T)
 	if line := tracker.StatusLine(); !strings.HasPrefix(line, "6.6K ctx") || strings.Contains(line, "total") {
 		t.Errorf("exact follow-up should restore live precision and show no session total: %q", line)
 	}
-	if line := tracker.TokensLine(); !strings.HasPrefix(line, "~11.0K in") {
+	if line := tokensLine(tracker.Report()); !strings.HasPrefix(line, "~11.0K in") {
 		t.Errorf("mixed totals should stay labeled as estimated in the tokens line: %q", line)
 	}
 }
@@ -199,7 +199,7 @@ func TestStatusLineShowsLiveContext(t *testing.T) {
 	if !strings.Contains(line, "5.5K ctx") {
 		t.Errorf("status line should lead with live context 5.5K ctx, got %q", line)
 	}
-	if tokens := u.TokensLine(); !strings.Contains(tokens, "125.0K in · 1.5K out") {
+	if tokens := tokensLine(u.Report()); !strings.Contains(tokens, "125.0K in · 1.5K out") {
 		t.Errorf("tokens line should carry the cumulative count, got %q", tokens)
 	}
 	if strings.Contains(line, "total") {

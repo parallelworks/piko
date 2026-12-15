@@ -8,16 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"github.com/parallelworks/piko/internal/grep"
 	"github.com/parallelworks/piko/serverapi"
 )
 
@@ -263,109 +262,29 @@ func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepA
 		out = nil
 	}
 
-	var found grepFound
+	var found grep.Result
 	switch outputMode {
 	case "files_with_matches":
 		for p := range strings.SplitSeq(string(out), "\x00") {
 			if p == "" || denied.searchDenied(p) {
 				continue
 			}
-			hit := grepHit{path: p}
+			hit := grep.Hit{Path: p}
 			if info, err := os.Stat(p); err == nil {
-				hit.modified = info.ModTime()
+				hit.Modified = info.ModTime()
 			}
-			found.files = append(found.files, hit)
+			found.Files = append(found.Files, hit)
 		}
 	case "count":
-		for _, c := range ripgrepCounts(out) {
-			if !denied.searchDenied(c.path) {
-				found.counts = append(found.counts, c)
+		for _, c := range grep.RipgrepCounts(out) {
+			if !denied.searchDenied(c.Path) {
+				found.Counts = append(found.Counts, c)
 			}
 		}
 	default:
-		found.rows = denied.searchRows(ripgrepRows(out, contextLines.before > 0 || contextLines.after > 0))
+		found.Rows = denied.searchRows(grep.RipgrepRows(out, contextLines.before > 0 || contextLines.after > 0))
 	}
 	return t.view(args, searchPath, offset, headLimit).show(outputMode, found), nil
-}
-
-// ripgrepCounts reads rg --count --with-filename --null: each file's path, a NUL, and how many lines matched.
-func ripgrepCounts(out []byte) []grepCount {
-	var counts []grepCount
-	for len(out) > 0 {
-		path, rest, ok := bytes.Cut(out, []byte{0})
-		if !ok {
-			break
-		}
-		count, after, _ := bytes.Cut(rest, []byte("\n"))
-		if n, err := strconv.Atoi(string(bytes.TrimPrefix(count, []byte(":")))); err == nil && n > 0 {
-			counts = append(counts, grepCount{path: string(path), n: n})
-		}
-		out = after
-	}
-	return counts
-}
-
-// rgText is a path or lines in rg's JSON: UTF-8 text, or base64 bytes when they aren't valid UTF-8.
-type rgText struct {
-	Text  *string `json:"text"`
-	Bytes []byte  `json:"bytes"`
-}
-
-func (t rgText) String() string {
-	if t.Text != nil {
-		return *t.Text
-	}
-	return string(t.Bytes)
-}
-
-// ripgrepRows builds a content search's rows from rg --json.
-func ripgrepRows(out []byte, separate bool) []grepRow {
-	var rows, file []grepRow
-	lastPath, lastLine := "", 0
-	for line := range bytes.Lines(out) {
-		var event struct {
-			Type string `json:"type"`
-			Data struct {
-				Path         rgText `json:"path"`
-				Lines        rgText `json:"lines"`
-				LineNumber   int    `json:"line_number"`
-				BinaryOffset *int   `json:"binary_offset"`
-			} `json:"data"`
-		}
-		if !bytes.HasPrefix(line, []byte("{")) || json.Unmarshal(line, &event) != nil {
-			continue
-		}
-		data := event.Data
-		switch event.Type {
-		case "begin":
-			file = nil
-		case "end":
-			rows = append(rows, file...)
-			// rg read a binary file it was given with each NUL as a line break, and says where the first was.
-			if data.BinaryOffset != nil && len(file) > 0 {
-				rows = append(rows, grepRow{path: data.Path.String(), sep: ':', text: binaryMatchNote(*data.BinaryOffset)})
-			}
-			file = nil
-		case "match", "context":
-			path, n := data.Path.String(), data.LineNumber
-			if separate && lastPath != "" && (path != lastPath || n > lastLine+1) {
-				file = append(file, grepRow{})
-			}
-			match, sep := event.Type == "match", byte('-')
-			if match {
-				sep = ':'
-			}
-			text := strings.TrimSuffix(data.Lines.String(), "\n")
-			// A multiline match covers several lines, each shown on its own.
-			parts := strings.Split(text, "\n")
-			for i, part := range parts {
-				file = append(file, grepRow{path: path, n: n + i, sep: sep, text: grepLine([]byte(part), match)})
-			}
-			lastPath, lastLine = path, n+len(parts)-1
-		}
-	}
-	// A search cut off at its deadline ends mid-file.
-	return append(rows, file...)
 }
 
 type contextSpec struct {
@@ -397,8 +316,6 @@ func resolveContextLines(args grepArgs) contextSpec {
 	return spec
 }
 
-const binarySniffBytes = 8000
-
 // vcsDirs are the version control folders a search leaves out.
 var vcsDirs = []string{".git", ".svn", ".hg", ".bzr", ".jj", ".sl"}
 
@@ -412,7 +329,14 @@ func inVCSDir(root, path string) bool {
 }
 
 func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPath, outputMode string, headLimit, offset int, denied pathRules) (string, error) {
-	m, err := newGrepMatcher(args, outputMode)
+	lines := resolveContextLines(args)
+	m, err := grep.Compile(args.Pattern, grep.Options{
+		Mode:       outputMode,
+		IgnoreCase: args.CaseInsens != nil && *args.CaseInsens,
+		Multiline:  args.Multiline != nil && *args.Multiline,
+		Before:     lines.before,
+		After:      lines.after,
+	})
 	if err != nil {
 		return "", err
 	}
@@ -427,7 +351,7 @@ func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPat
 		}
 	}
 
-	var files []grepFile
+	var files []grep.File
 	collect := func(path string, info os.FileInfo) error {
 		if inVCSDir(searchPath, path) {
 			return nil
@@ -446,7 +370,7 @@ func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPat
 		}
 		// A pipe or device could block the search for good.
 		if info.Mode().IsRegular() {
-			files = append(files, grepFile{path: path, size: info.Size(), modified: info.ModTime()})
+			files = append(files, grep.File{Path: path, Size: info.Size(), Modified: info.ModTime(), Named: path == searchPath})
 		}
 		return nil
 	}
@@ -488,31 +412,7 @@ func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPat
 		return "", listErr
 	}
 
-	// Count and files modes show totals and an order over every file, so only content mode stops at the page's end.
-	need := math.MaxInt
-	if outputMode == "content" && headLimit > 0 {
-		need = offset + headLimit + 1
-	}
-	separate := m.before > 0 || m.after > 0
-	var found grepFound
-	err = inOrder(ctx, len(files), func(ctx context.Context, i int) grepFileResult {
-		// A file named outright is searched whatever its content, e.g. a saved paste.
-		return m.search(ctx, files[i], files[i].path == searchPath, need)
-	}, func(r grepFileResult) bool {
-		switch {
-		case r.count == 0:
-		case outputMode == "count":
-			found.counts = append(found.counts, grepCount{path: r.file.path, n: r.count})
-		case outputMode == "files_with_matches":
-			found.files = append(found.files, grepHit{path: r.file.path, modified: r.file.modified})
-		default:
-			if separate && len(found.rows) > 0 {
-				found.rows = append(found.rows, grepRow{})
-			}
-			found.rows = append(found.rows, r.rows...)
-		}
-		return len(found.rows) < need
-	})
+	found, err := m.Search(ctx, files, offset, headLimit)
 	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
 		return "", err
 	}

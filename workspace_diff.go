@@ -2,7 +2,6 @@ package piko
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,33 +9,21 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/pmezard/go-difflib/difflib"
-
+	"github.com/parallelworks/piko/internal/filediff"
 	"github.com/parallelworks/piko/serverapi"
 )
 
 const (
 	// maxDiffTurns keeps the turn tabs to the newest few; Session still covers older turns.
 	maxDiffTurns     = 10
-	maxDiffFiles     = 50
 	maxDiffFileBytes = 1 << 20
-	diffContextLines = 3
 	gitDiffTimeout   = 5 * time.Second
 )
-
-// fileVersion holds a regular file's content, or marks a large or non-regular file that wasn't read.
-type fileVersion struct {
-	exists  bool
-	large   bool
-	special bool
-	data    []byte
-}
 
 func (a *Agent) WorkspaceDiff(ctx context.Context) serverapi.WorkspaceDiff {
 	var out serverapi.WorkspaceDiff
@@ -91,10 +78,10 @@ func checkpointDiffs(checkpoints []sessionCheckpoint, blobs, workspace string) (
 		}
 		if len(files) > 0 {
 			number := checkpoints[0].Dropped + i + 1
-			turns = append(turns, serverapi.DiffTurn{Number: number, Prompt: checkpoints[i].Prompt, Diff: capDiffFiles(files)})
+			turns = append(turns, serverapi.DiffTurn{Number: number, Prompt: checkpoints[i].Prompt, Diff: filediff.Source(files)})
 		}
 	}
-	return capDiffFiles(session), turns, nil
+	return filediff.Source(session), turns, nil
 }
 
 // turnAfter is how turn i left path: its own record, else the next turn's before-state, else nil for the file as it is now.
@@ -116,7 +103,7 @@ func checkpointFileDiff(blobs, workspace, path string, before checkpointFile, af
 	if err != nil {
 		return serverapi.DiffFile{}, false, err
 	}
-	var current fileVersion
+	var current filediff.Version
 	if after != nil {
 		current, err = checkpointVersion(blobs, *after)
 	} else {
@@ -125,60 +112,60 @@ func checkpointFileDiff(blobs, workspace, path string, before checkpointFile, af
 	if err != nil {
 		return serverapi.DiffFile{}, false, err
 	}
-	f, changed := fileDiff(workspacePath(workspace, path), old, current)
+	f, changed := filediff.Compare(workspacePath(workspace, path), old, current)
 	return f, changed, nil
 }
 
-func checkpointVersion(blobs string, state checkpointFile) (fileVersion, error) {
+func checkpointVersion(blobs string, state checkpointFile) (filediff.Version, error) {
 	if !state.Exists {
-		return fileVersion{}, nil
+		return filediff.Version{}, nil
 	}
 	v, err := diskVersion(filepath.Join(blobs, state.Blob))
-	if err == nil && !v.exists {
+	if err == nil && !v.Exists {
 		err = errors.New("a checkpoint's copy of a file is missing")
 	}
 	return v, err
 }
 
-func diskVersion(path string) (fileVersion, error) {
+func diskVersion(path string) (filediff.Version, error) {
 	return readDiskVersion(path, os.Lstat, os.OpenFile)
 }
 
-func readDiskVersion(path string, lstat func(string) (os.FileInfo, error), open func(string, int, os.FileMode) (*os.File, error)) (fileVersion, error) {
+func readDiskVersion(path string, lstat func(string) (os.FileInfo, error), open func(string, int, os.FileMode) (*os.File, error)) (filediff.Version, error) {
 	info, err := lstat(path)
 	// A path whose folder was replaced by a file reads as ENOTDIR.
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-		return fileVersion{}, nil
+		return filediff.Version{}, nil
 	}
 	if err != nil {
-		return fileVersion{}, err
+		return filediff.Version{}, err
 	}
 	if !info.Mode().IsRegular() {
-		return fileVersion{exists: true, special: true}, nil
+		return filediff.Version{Exists: true, Special: true}, nil
 	}
 	if info.Size() > maxDiffFileBytes {
-		return fileVersion{exists: true, large: true}, nil
+		return filediff.Version{Exists: true, Large: true}, nil
 	}
 	f, err := open(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return fileVersion{}, err
+		return filediff.Version{}, err
 	}
 	defer f.Close()
 	opened, err := f.Stat()
 	if err != nil {
-		return fileVersion{}, err
+		return filediff.Version{}, err
 	}
 	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
-		return fileVersion{}, errors.New("file changed while opening it")
+		return filediff.Version{}, errors.New("file changed while opening it")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxDiffFileBytes+1))
 	if err != nil {
-		return fileVersion{}, err
+		return filediff.Version{}, err
 	}
 	if len(data) > maxDiffFileBytes {
-		return fileVersion{exists: true, large: true}, nil
+		return filediff.Version{Exists: true, Large: true}, nil
 	}
-	return fileVersion{exists: true, data: data}, nil
+	return filediff.Version{Exists: true, Data: data}, nil
 }
 
 // workspacePath names path relative to the workspace when it is inside it.
@@ -187,76 +174,6 @@ func workspacePath(workspace, path string) string {
 		return filepath.ToSlash(rel)
 	}
 	return path
-}
-
-// fileDiff compares two versions of a file; changed is false when they match. A large file is listed as changed without reading it.
-func fileDiff(name string, old, current fileVersion) (serverapi.DiffFile, bool) {
-	f := serverapi.DiffFile{Path: name, Status: serverapi.DiffModified}
-	switch {
-	case !old.exists && !current.exists, old.special || current.special:
-		return f, false
-	case !old.exists:
-		f.Status = serverapi.DiffAdded
-	case !current.exists:
-		f.Status = serverapi.DiffDeleted
-	}
-	switch {
-	case old.large || current.large:
-		f.Large = true
-	case old.exists && current.exists && bytes.Equal(old.data, current.data):
-		return f, false
-	case binaryContent(old.data) || binaryContent(current.data):
-		f.Binary = true
-	default:
-		f.Hunks, f.Added, f.Removed = diffHunks(splitDiffLines(old.data), splitDiffLines(current.data))
-	}
-	return f, true
-}
-
-// binaryContent is git's test: a NUL byte in the first 8000 bytes.
-func binaryContent(data []byte) bool {
-	return bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0
-}
-
-// splitDiffLines reads CRLF as LF, as git's worktree copy of a file can hold CRLF where its blob holds LF.
-func splitDiffLines(data []byte) []string {
-	s := strings.TrimSuffix(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
-	if s == "" {
-		return nil
-	}
-	return strings.Split(s, "\n")
-}
-
-func diffHunks(old, current []string) (hunks []serverapi.DiffHunk, added, removed int) {
-	for _, group := range difflib.NewMatcher(old, current).GetGroupedOpCodes(diffContextLines) {
-		h := serverapi.DiffHunk{OldStart: group[0].I1 + 1, NewStart: group[0].J1 + 1}
-		for _, op := range group {
-			if op.Tag == 'e' {
-				for _, line := range old[op.I1:op.I2] {
-					h.Lines = append(h.Lines, " "+line)
-				}
-				continue
-			}
-			for _, line := range old[op.I1:op.I2] {
-				h.Lines = append(h.Lines, "-"+line)
-			}
-			for _, line := range current[op.J1:op.J2] {
-				h.Lines = append(h.Lines, "+"+line)
-			}
-			removed += op.I2 - op.I1
-			added += op.J2 - op.J1
-		}
-		hunks = append(hunks, h)
-	}
-	return hunks, added, removed
-}
-
-func capDiffFiles(files []serverapi.DiffFile) serverapi.DiffSource {
-	slices.SortFunc(files, func(a, b serverapi.DiffFile) int { return strings.Compare(a.Path, b.Path) })
-	if len(files) <= maxDiffFiles {
-		return serverapi.DiffSource{Files: files}
-	}
-	return serverapi.DiffSource{Files: files[:maxDiffFiles], More: len(files) - maxDiffFiles}
 }
 
 // uncommittedDiff is the repository's changes against HEAD, untracked files included, or nil outside a git repository.
@@ -301,9 +218,7 @@ func gitChangedFiles(ctx context.Context, workspace string) (serverapi.DiffSourc
 			changes[path] = rawDiffEntry{}
 		}
 	}
-	paths := slices.Sorted(maps.Keys(changes))
-	more := max(len(paths)-maxDiffFiles, 0)
-	paths = paths[:len(paths)-more]
+	paths, more := filediff.LimitPaths(maps.Keys(changes))
 	olds, err := gitBlobs(ctx, view, changes, paths)
 	if err != nil {
 		return serverapi.DiffSource{}, err
@@ -320,13 +235,13 @@ func gitChangedFiles(ctx context.Context, workspace string) (serverapi.DiffSourc
 			continue
 		}
 		// Git found no file, as behind a folder replaced by a link, which the root won't follow out of the checkout.
-		var current fileVersion
+		var current filediff.Version
 		if changes[path].newMode != "000000" {
 			if current, err = readDiskVersion(filepath.FromSlash(path), root.Lstat, root.OpenFile); err != nil {
 				return serverapi.DiffSource{}, err
 			}
 		}
-		if f, changed := fileDiff(path, olds[path], current); changed {
+		if f, changed := filediff.Compare(path, olds[path], current); changed {
 			files = append(files, f)
 		}
 	}
@@ -384,11 +299,11 @@ func (e rawDiffEntry) gitlinkDiff(path string) (serverapi.DiffFile, bool) {
 	} else if e.newMode != "000000" {
 		return f, true
 	}
-	f.Hunks, f.Added, f.Removed = diffHunks(old, current)
+	f.Hunks, f.Added, f.Removed = filediff.Hunks(old, current)
 	return f, true
 }
 
-func gitBlobs(ctx context.Context, view *gitView, changes map[string]rawDiffEntry, paths []string) (map[string]fileVersion, error) {
+func gitBlobs(ctx context.Context, view *gitView, changes map[string]rawDiffEntry, paths []string) (map[string]filediff.Version, error) {
 	var in strings.Builder
 	var blobs []string
 	for _, path := range paths {
@@ -421,8 +336,8 @@ func gitBlobs(ctx context.Context, view *gitView, changes map[string]rawDiffEntr
 }
 
 // Each requested OID came from the tree: a missing blob is an error, not an absent path.
-func readBatch(r *bufio.Reader, paths []string) (map[string]fileVersion, error) {
-	versions := make(map[string]fileVersion, len(paths))
+func readBatch(r *bufio.Reader, paths []string) (map[string]filediff.Version, error) {
+	versions := make(map[string]filediff.Version, len(paths))
 	for _, path := range paths {
 		header, err := r.ReadString('\n')
 		if err != nil {
@@ -434,15 +349,15 @@ func readBatch(r *bufio.Reader, paths []string) (map[string]fileVersion, error) 
 		if kind != "blob" || err != nil || size < 0 {
 			return nil, fmt.Errorf("committed blob unavailable for %q", path)
 		}
-		var v fileVersion
+		var v filediff.Version
 		switch {
 		case size > maxDiffFileBytes:
-			v = fileVersion{exists: true, large: true}
+			v = filediff.Version{Exists: true, Large: true}
 			_, err = io.CopyN(io.Discard, r, size+1)
 		default:
 			buf := make([]byte, size+1)
 			_, err = io.ReadFull(r, buf)
-			v = fileVersion{exists: true, data: buf[:size]}
+			v = filediff.Version{Exists: true, Data: buf[:size]}
 		}
 		if err != nil {
 			return nil, err

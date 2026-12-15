@@ -1,6 +1,6 @@
 import type { BoundSetting } from '@parallelworks/ui/ai/headless'
 import { DateTime } from 'luxon'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useFormatter } from 'use-intl'
 import type { Schemas } from './apiClient'
 import type { claudeApi } from './claudeApi'
@@ -612,13 +612,50 @@ export interface ClaudeAccountUsage {
   limits: ClaudeUsageLimit[]
 }
 
+/** When a usage limit resets, worded as the Claude accounts panel words it. */
+export function useUsageReset(): (
+  resetsAt: string | undefined
+) => ClaudeUsageReset | null {
+  const t = usePwCodeTranslations('agents')
+  const format = useFormatter()
+  return useCallback(
+    (resetsAt: string | undefined) => {
+      const at = resetsAt ? DateTime.fromISO(resetsAt) : null
+      if (!at?.isValid) {
+        return null
+      }
+      const minutes = Math.max(0, Math.ceil(at.diffNow('minutes').minutes))
+      const unit = minutes >= 1440 ? 'day' : minutes >= 60 ? 'hour' : 'minute'
+      const duration = format.number(
+        Math.ceil(minutes / (unit === 'day' ? 1440 : unit === 'hour' ? 60 : 1)),
+        { style: 'unit', unit, unitDisplay: 'narrow' }
+      )
+      return {
+        at: t('claude.resets', {
+          time: format.dateTime(at.toJSDate(), {
+            weekday: 'short',
+            month: 'short',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit',
+            timeZoneName: 'short',
+          }),
+        }),
+        countdown: t('claude.resetsIn', { time: duration }),
+        shortCountdown: t('claude.resetsInShort', { time: duration }),
+      }
+    },
+    [t, format]
+  )
+}
+
 /** An account's usage limits as its row words them. */
 export function useClaudeAccountUsage(
   account: ClaudeAccount,
   loaded: boolean
 ): ClaudeAccountUsage {
   const t = usePwCodeTranslations('agents')
-  const format = useFormatter()
+  const reset = useUsageReset()
   const status = account.signInRequired
     ? t('claude.signedOut')
     : account.error
@@ -628,32 +665,6 @@ export function useClaudeAccountUsage(
         : null
   if (status) {
     return { status, limits: [] }
-  }
-  const reset = (resetsAt: string | undefined): ClaudeUsageReset | null => {
-    const at = resetsAt ? DateTime.fromISO(resetsAt) : null
-    if (!at?.isValid) {
-      return null
-    }
-    const minutes = Math.max(0, Math.ceil(at.diffNow('minutes').minutes))
-    const unit = minutes >= 1440 ? 'day' : minutes >= 60 ? 'hour' : 'minute'
-    const duration = format.number(
-      Math.ceil(minutes / (unit === 'day' ? 1440 : unit === 'hour' ? 60 : 1)),
-      { style: 'unit', unit, unitDisplay: 'narrow' }
-    )
-    return {
-      at: t('claude.resets', {
-        time: format.dateTime(at.toJSDate(), {
-          weekday: 'short',
-          month: 'short',
-          day: 'numeric',
-          hour: 'numeric',
-          minute: '2-digit',
-          timeZoneName: 'short',
-        }),
-      }),
-      countdown: t('claude.resetsIn', { time: duration }),
-      shortCountdown: t('claude.resetsInShort', { time: duration }),
-    }
   }
   return {
     status: null,
