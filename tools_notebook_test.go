@@ -52,6 +52,18 @@ func runNotebookTool(t *testing.T, tool ToolImpl, args map[string]any) string {
 	return out
 }
 
+func TestDecodeNotebookErrors(t *testing.T) {
+	_, err := decodeNotebook("bad.ipynb", []byte(`{"cells":`))
+	var syntax *json.SyntaxError
+	require.ErrorAs(t, err, &syntax)
+	require.EqualError(t, err, "bad.ipynb is not a notebook: "+syntax.Error())
+
+	_, err = decodeNotebook("bad.ipynb", []byte(`[]`))
+	var mismatch *json.UnmarshalTypeError
+	require.ErrorAs(t, err, &mismatch)
+	require.EqualError(t, err, "bad.ipynb is not a notebook: json: cannot unmarshal array into Go value of type piko.notebookDoc")
+}
+
 func TestNotebookReadListsCellsAndOutputs(t *testing.T) {
 	dir, pairing := writeTestNotebook(t)
 	out := runNotebookTool(t, &NotebookReadTool{workspace: dir, pairing: pairing}, map[string]any{})
@@ -66,27 +78,16 @@ func TestNotebookEditReplaceInsertDelete(t *testing.T) {
 	dir, pairing := writeTestNotebook(t)
 	edit := &NotebookEditTool{workspace: dir, pairing: pairing}
 
-	runNotebookTool(t, edit, map[string]any{"cell_id": "load", "new_source": "df = load(limit=10)"})
-	runNotebookTool(t, edit, map[string]any{"cell_id": "intro", "new_source": "df.head()", "cell_type": "code", "edit_mode": "insert"})
-	runNotebookTool(t, edit, map[string]any{"cell_id": "intro", "new_source": "", "edit_mode": "delete"})
+	out := runNotebookTool(t, edit, map[string]any{"cell_id": "load", "new_source": "df = load(limit=10)"})
+	require.Equal(t, "Replaced cell load in "+pairing.Path+".", out)
+	out = runNotebookTool(t, edit, map[string]any{"cell_id": "intro", "new_source": "df.head()", "cell_type": "code", "edit_mode": "insert"})
+	id := strings.TrimSuffix(strings.TrimPrefix(out, "Inserted cell "), " in "+pairing.Path+".")
+	require.Regexp(t, `^[0-9a-f]{8}$`, id)
+	out = runNotebookTool(t, edit, map[string]any{"cell_id": "intro", "new_source": "", "edit_mode": "delete"})
+	require.Equal(t, "Deleted cell intro from "+pairing.Path+".", out)
 
-	_, cells, err := notebookFile{path: pairing.Path, local: pairing.Path}.read(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cells) != 2 {
-		t.Fatalf("got %d cells, want 2", len(cells))
-	}
-	inserted, loaded := cells[0], cells[1]
-	if nbText(inserted["source"]) != "df.head()" || inserted["id"] == "" || inserted["execution_count"] != nil {
-		t.Errorf("inserted cell = %v", inserted)
-	}
-	if nbText(loaded["source"]) != "df = load(limit=10)" || len(loaded["outputs"].([]any)) != 0 || loaded["execution_count"] != nil {
-		t.Errorf("replaced cell should have new source and cleared outputs: %v", loaded)
-	}
-	if _, ok := loaded["metadata"].(map[string]any)["pw_comments"]; !ok {
-		t.Error("replacing a cell dropped its metadata")
-	}
+	out = runNotebookTool(t, &NotebookReadTool{workspace: dir, pairing: pairing}, map[string]any{})
+	require.Equal(t, pairing.Path+": 2 cells\n\n--- cell "+id+" (code) ---\ndf.head()\n\n--- cell load (code) ---\ndf = load(limit=10)\n", out)
 }
 
 func TestNotebookEditApprovalNamesTarget(t *testing.T) {
@@ -288,14 +289,37 @@ func TestNotebookEditConfirmsProtectedPaths(t *testing.T) {
 	})
 }
 
-func TestNotebookEditRejectsUnknownCellAndMissingType(t *testing.T) {
+func TestNotebookEditDoesNotOverwriteNull(t *testing.T) {
+	dir, pairing := writeTestNotebook(t)
+	const original = "null\n"
+	require.NoError(t, os.WriteFile(pairing.Path, []byte(original), 0o600))
+	edit := &NotebookEditTool{workspace: dir, pairing: pairing}
+	_, err := edit.Execute(t.Context(), json.RawMessage(`{"edit_mode":"insert","cell_type":"code","new_source":"1"}`))
+	require.EqualError(t, err, "cannot write a null notebook")
+	data, err := os.ReadFile(pairing.Path)
+	require.NoError(t, err)
+	if string(data) != original {
+		t.Fatal("insert overwrote a null notebook")
+	}
+}
+
+func TestNotebookEditRejectsInvalidEditWithoutWriting(t *testing.T) {
 	dir, pairing := writeTestNotebook(t)
 	edit := &NotebookEditTool{workspace: dir, pairing: pairing}
-	if out := runNotebookTool(t, edit, map[string]any{"cell_id": "nope", "new_source": "x"}); !strings.Contains(out, "no cell with id") {
-		t.Errorf("unknown cell: %s", out)
+	for _, tc := range []struct{ mode, id, want string }{
+		{"", "nope", `Error: no cell with id "nope". Use NotebookRead to list cell ids.`},
+		{"replace", "", "Error: cell_id is required to replace a cell."},
+		{"insert", "", "Error: cell_type (code or markdown) is required to insert a cell."},
+		{"delete", "", "Error: cell_id is required to delete a cell."},
+		{"other", "load", `Error: unknown edit_mode "other"; use replace, insert or delete.`},
+	} {
+		out := runNotebookTool(t, edit, map[string]any{"cell_id": tc.id, "edit_mode": tc.mode, "new_source": "x"})
+		require.Equal(t, tc.want, out)
 	}
-	if out := runNotebookTool(t, edit, map[string]any{"new_source": "x", "edit_mode": "insert"}); !strings.Contains(out, "cell_type") {
-		t.Errorf("insert without cell_type: %s", out)
+	data, err := os.ReadFile(pairing.Path)
+	require.NoError(t, err)
+	if string(data) != testNotebook {
+		t.Fatal("invalid edits changed the notebook bytes")
 	}
 }
 
@@ -314,13 +338,9 @@ func TestNotebookEditPinsIDsSoStalePositionalIDsFail(t *testing.T) {
 	if out := runNotebookTool(t, edit, map[string]any{"cell_id": "cell-1", "new_source": "meant for B"}); !strings.Contains(out, "no cell with id") {
 		t.Errorf("a stale positional id must not edit a cell: %s", out)
 	}
-	nb, cells, err := notebookFile{path: path, local: path}.read(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if nbText(cells[1]["source"]) != "A" || nb["nbformat_minor"] != float64(5) {
-		t.Errorf("cell A changed or nbformat_minor not 5: %v %v", cells[1]["source"], nb["nbformat_minor"])
-	}
+	out := runNotebookTool(t, &NotebookReadTool{workspace: dir, pairing: edit.pairing}, map[string]any{})
+	require.Contains(t, out, "\nA\n")
+	require.NotContains(t, out, "meant for B")
 }
 
 func TestWorkspaceNotebookPairing(t *testing.T) {
