@@ -5,14 +5,15 @@ import (
 	"fmt"
 	"image/color"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
-	"github.com/alecthomas/chroma/v2"
-	"github.com/alecthomas/chroma/v2/lexers"
-	"github.com/alecthomas/chroma/v2/styles"
+	"github.com/alecthomas/chroma/v3"
+	"github.com/alecthomas/chroma/v3/lexers"
+	"github.com/alecthomas/chroma/v3/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/pmezard/go-difflib/difflib"
 
@@ -492,14 +493,28 @@ func highlightLines(src, path string) [][]string {
 	return append(lines, cur)
 }
 
-// perRuneHex returns one foreground hex per rune of src, "" where the token type has no color.
-func perRuneHex(lexer chroma.Lexer, style *chroma.Style, src string) []string {
-	it, err := lexer.Tokenise(nil, src)
+func highlightTokens(lexer chroma.Lexer, src string) (tokens []chroma.Token) {
+	// Chroma reports errors during iteration as panics. Discard partial highlighting.
+	defer func() {
+		if recover() != nil {
+			tokens = nil
+		}
+	}()
+	seq, err := lexer.Tokenise(src)
 	if err != nil {
 		return nil
 	}
+	return slices.Collect(seq)
+}
+
+// perRuneHex returns one foreground hex per rune of src, "" where the token type has no color.
+func perRuneHex(lexer chroma.Lexer, style *chroma.Style, src string) []string {
+	tokens := highlightTokens(lexer, src)
+	if tokens == nil {
+		return nil
+	}
 	out := make([]string, 0, len(src))
-	for _, tok := range it.Tokens() {
+	for _, tok := range tokens {
 		hex := ""
 		if e := style.Get(tok.Type); e.Colour.IsSet() {
 			hex = e.Colour.String()

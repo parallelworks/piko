@@ -1403,7 +1403,7 @@ describe('usePwCodeTranscript giving back a message its turn left unread', () =>
     return hook
   }
 
-  type Hook = Awaited<ReturnType<typeof sent>>
+  type Hook = Pick<Awaited<ReturnType<typeof sent>>, 'result'>
   const feed = (
     hook: Hook,
     ...events: Parameters<Hook['result']['current']['onEvent']>[0][]
@@ -1425,6 +1425,118 @@ describe('usePwCodeTranscript giving back a message its turn left unread', () =>
     hook.result.current.transcript?.messages.map(m =>
       m.role === 'user' ? m.content : m.parts?.map(p => p.kind)
     )
+
+  it.each([
+    { read: false, earlyStop: false },
+    { read: true, earlyStop: false },
+    { read: false, earlyStop: true },
+  ])(
+    'recalls the opening prompt only if unread (read: $read, early stop: $earlyStop)',
+    async ({ read, earlyStop }) => {
+      const detail: PwCodeSessionDetail = earlyStop
+        ? { status: 'idle', lastSeq: 4, history: [] }
+        : {
+            status: 'running',
+            turnId: 't1',
+            lastSeq: 3,
+            history: [{ kind: 'user', text: prompt, turnId: 't1' }],
+          }
+      const openingPrompt = { turnId: 't1', text: prompt }
+      const hook = renderHook(() =>
+        usePwCodeTranscript({
+          detail,
+          openingPrompt,
+          send: async () => ({}),
+          onEffect: () => {},
+        })
+      )
+      expect(hook.result.current.cursor()).toBe(0)
+      feed(hook, {
+        seq: 1,
+        type: 'user_message',
+        content: prompt,
+        turnId: 't1',
+      })
+      if (read) {
+        feed(hook, { seq: 2, type: 'prompt_read', turnId: 't1' })
+      }
+      feed(hook, {
+        seq: 4,
+        type: earlyStop ? 'done' : 'error',
+        turnId: 't1',
+        ...(earlyStop ? {} : { content: 'context canceled' }),
+        interrupted: true,
+      })
+      expect(hook.result.current.cursor()).toBe(4)
+      expect(
+        hook.result.current.transcript?.messages
+          .filter(m => m.role === 'user')
+          .map(m => m.content)
+      ).toEqual(read ? [prompt] : [])
+      expect(await takeBack(hook)).toEqual(read ? [] : [prompt])
+    }
+  )
+
+  it('does not remove a later prompt with the same text when replaying the opening stop', async () => {
+    const detail: PwCodeSessionDetail = {
+      status: 'running',
+      turnId: 't2',
+      lastSeq: 4,
+      history: [{ kind: 'user', text: prompt, turnId: 't2' }],
+    }
+    const openingPrompt = { turnId: 't1', text: prompt }
+    const hook = renderHook(() =>
+      usePwCodeTranscript({
+        detail,
+        openingPrompt,
+        send: async () => ({}),
+        onEffect: () => {},
+      })
+    )
+    feed(
+      hook,
+      { seq: 1, type: 'user_message', turnId: 't1', content: prompt },
+      { seq: 2, type: 'done', turnId: 't1', interrupted: true }
+    )
+    expect(shown(hook)).toEqual([prompt])
+    expect(await takeBack(hook)).toEqual([prompt])
+  })
+
+  it('keeps a stopped opening prompt out of a refetch that predates the stop', async () => {
+    const detail: PwCodeSessionDetail = {
+      status: 'running',
+      turnId: 't1',
+      lastSeq: 1,
+      history: [{ kind: 'user', text: prompt, turnId: 't1' }],
+    }
+    const openingPrompt = { turnId: 't1', text: prompt }
+    const hook = renderHook(
+      ({ detail }) =>
+        usePwCodeTranscript({
+          detail,
+          openingPrompt,
+          send: async () => ({}),
+          onEffect: () => {},
+        }),
+      { initialProps: { detail } }
+    )
+    feed(
+      hook,
+      { seq: 1, type: 'user_message', content: prompt, turnId: 't1' },
+      {
+        seq: 3,
+        type: 'error',
+        turnId: 't1',
+        content: 'context canceled',
+        interrupted: true,
+      }
+    )
+    expect(shown(hook)).toEqual([])
+    hook.rerender({ detail: { ...detail, lastSeq: 2 } })
+    expect(shown(hook)).toEqual([])
+    expect(hook.result.current.cursor()).toBe(3)
+    expect(await takeBack(hook)).toEqual([prompt])
+  })
 
   it('gives back one its turn failed on, leaving it where it was sent with the error', async () => {
     const hook = await sent()

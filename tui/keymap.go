@@ -14,6 +14,7 @@ type globalKeyMap struct {
 	verbose     key.Binding
 	todos       key.Binding
 	images      key.Binding
+	undoRewind  key.Binding
 	search      key.Binding
 	jumpBottom  key.Binding
 	jumpTop     key.Binding
@@ -35,6 +36,7 @@ var globalKeys = globalKeyMap{
 	verbose:     key.NewBinding(key.WithKeys("ctrl+o")),
 	todos:       key.NewBinding(key.WithKeys("ctrl+t")),
 	images:      key.NewBinding(key.WithKeys("alt+i")),
+	undoRewind:  key.NewBinding(key.WithKeys("alt+u")),
 	search:      key.NewBinding(key.WithKeys("ctrl+f")),
 	jumpBottom:  key.NewBinding(key.WithKeys("ctrl+end")),
 	jumpTop:     key.NewBinding(key.WithKeys("ctrl+home")),

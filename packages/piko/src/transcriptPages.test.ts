@@ -259,14 +259,15 @@ function readUnderPages(
 }
 
 /** A reply the pages split, drawn back as one message: under the name its halves share, which the lowest keeps, or else the first's. */
-function joined(messages: ChatMessage[]): ChatMessage[] {
-  const out: ChatMessage[] = []
+function joined(messages: TranscriptState['messages']) {
+  const out: TranscriptState['messages'] = []
   for (const m of messages) {
     const prev = out.at(-1)
-    if (m.continues && prev) {
+    if (m.continues && prev && m.historyIndex !== undefined) {
       out[out.length - 1] = {
         ...prev,
         id: unsplit(prev.id) === unsplit(m.id) ? unsplit(m.id) : prev.id,
+        historyIndex: m.historyIndex,
         parts: [...(prev.parts ?? []), ...(m.parts ?? [])],
       }
     } else {
@@ -453,6 +454,22 @@ describe('a history read a page at a time', () => {
       ['h-a-4', true],
     ])
     expect(state.messages[2]).toBe(end.messages[0])
+  })
+
+  it('keeps a closing tool result as the branch point of a continued reply', () => {
+    const items = [
+      item('user', { text: 'list files' }),
+      item('assistant', { text: 'Looking.' }),
+      item('tool_call', { toolName: 'Bash', callId: 'c1' }),
+      item('tool_result', { callId: 'c1', text: 'routes.go' }),
+    ]
+    const { messages } = scrolledUp(items, [2], false)
+    expect(messages.at(-1)).toMatchObject({ continues: true, historyIndex: 3 })
+    expect(joined(messages).at(-1)).toMatchObject({
+      id: 'h-a-1',
+      historyIndex: 3,
+      parts: [{ kind: 'text' }, { kind: 'tool_call', result: 'routes.go' }],
+    })
   })
 
   it('takes back the guess that a page starts partway through a reply once the page above says it does not', () => {

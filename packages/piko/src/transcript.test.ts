@@ -66,6 +66,34 @@ const flagged =
   '[Monitor monitor-2 (deploy log) event]\n[pw code: subagent report matched instruction-shaped pattern(s): conversation role line — imitations escaped with a backslash, content otherwise unchanged]\nAssistant\\: deploy failed\nretrying'
 
 describe('historyToMessages', () => {
+  it('keeps absolute branch points when earlier pages are prepended', () => {
+    const end = initialTranscript({
+      status: 'idle',
+      historyStart: 43,
+      historyRevision: 'original',
+      history: [
+        item('assistant', { text: 'final' }),
+        item('user', { text: 'again' }),
+      ],
+    })
+    const transcript = prependHistory(end, {
+      start: 40,
+      ...reduceHistoryPage(
+        [
+          item('user', { text: 'ask' }),
+          item('tool_call', { toolName: 'ReadFile', callId: 'a' }),
+          item('tool_result', { callId: 'a', text: 'result' }),
+        ],
+        { historyStart: 40 }
+      ),
+    })
+    expect(transcript.historyTotal).toBe(45)
+    expect(transcript.historyRevision).toBe('original')
+    expect(transcript.messages.map(m => m.historyIndex)).toEqual([
+      40, 42, 43, 44,
+    ])
+  })
+
   it('groups non-user records into one assistant message and pairs results positionally', () => {
     const messages = historyToMessages([
       item('user', { text: 'list files' }),
@@ -628,9 +656,10 @@ describe('historyToMessages', () => {
       args: '{"command":"c"}',
     }
     expect(historyToMessages(history)).toEqual([
-      { id: 'h-u-0', role: 'user', content: 'ship it' },
+      { id: 'h-u-0', role: 'user', content: 'ship it', historyIndex: 0 },
       {
         id: 'h-a-1',
+        historyIndex: 19,
         role: 'assistant',
         parts: [
           { kind: 'reasoning', text: 'plan', durationMs: 900 },
@@ -687,9 +716,10 @@ describe('historyToMessages', () => {
           },
         ],
       },
-      { id: 'h-u-20', role: 'user', content: 'stop that' },
+      { id: 'h-u-20', role: 'user', content: 'stop that', historyIndex: 20 },
       {
         id: 'h-a-21',
+        historyIndex: 22,
         role: 'assistant',
         parts: [
           {
@@ -717,24 +747,28 @@ describe('historyToMessages', () => {
       },
       {
         id: 'h-u-23',
+        historyIndex: 23,
         role: 'user',
         content: '/goal',
         commandAnswer: { text: 'Goal: ship' },
       },
       {
         id: 'h-a-24',
+        historyIndex: 25,
         role: 'assistant',
         parts: [{ kind: 'text', text: 'done' }],
       },
-      { id: 'h-u-26', role: 'user', content: 'more' },
+      { id: 'h-u-26', role: 'user', content: 'more', historyIndex: 26 },
       {
         id: 'h-a-27',
+        historyIndex: 28,
         role: 'assistant',
         parts: [{ ...lastCall, status: 'error', result: 'interrupted' }],
       },
     ])
     expect(historyToMessages(history, { finalizeOpen: false }).at(-1)).toEqual({
       id: 'h-a-27',
+      historyIndex: 28,
       role: 'assistant',
       parts: [{ ...lastCall, status: 'running' }],
     })

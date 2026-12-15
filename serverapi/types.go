@@ -105,7 +105,8 @@ type Status struct {
 	// ArchiveAfterTurn reports that the archive route takes ArchiveRequest.AfterTurn; an older daemon ignores the body and stops the turn.
 	ArchiveAfterTurn bool `json:"archiveAfterTurn,omitempty"`
 	// ForkMidTurn reports that a fork while a turn runs copies the session up to its last reply; an older daemon refuses it.
-	ForkMidTurn bool `json:"forkMidTurn,omitempty"`
+	ForkMidTurn    bool `json:"forkMidTurn,omitempty"`
+	BranchMessages bool `json:"branchMessages,omitempty"`
 	// SessionGroups reports that /v1/sessions/{id}/group stores a session's group.
 	SessionGroups bool `json:"sessionGroups,omitempty"`
 	// Directories reports that /v1/directories lists the machine's folders.
@@ -428,7 +429,8 @@ type SessionDetail struct {
 	HistoryStart int `json:"historyStart,omitempty"`
 	// HistoryPrefix is the HistoryPrefix of the history before HistoryStart, on the end of a
 	// history read without the rest: a page of it is asked for with it.
-	HistoryPrefix string `json:"historyPrefix,omitempty"`
+	HistoryPrefix   string `json:"historyPrefix,omitempty"`
+	HistoryRevision string `json:"historyRevision,omitempty" doc:"Revision of the whole displayed history, including earlier pages. Send it when branching from a message."`
 	// Earlier is what a reader of the end of a history needs of the history before it.
 	Earlier   *HistoryEarlier   `json:"earlier,omitempty"`
 	Approvals []ApprovalRequest `json:"approvals,omitempty"`
@@ -615,6 +617,7 @@ type PermissionScope struct {
 }
 
 type RewindCheckpoint struct {
+	Timeline   bool      `json:"timeline,omitempty"`
 	ID         string    `json:"id"`
 	Prompt     string    `json:"prompt"`
 	CreatedAt  time.Time `json:"createdAt"`
@@ -629,6 +632,7 @@ type RewindRequest struct {
 }
 
 type RewindResponse struct {
+	UndoID        string     `json:"undoId,omitempty"`
 	Prompt        string     `json:"prompt"`
 	FilesRestored int        `json:"filesRestored"`
 	Mode          RewindMode `json:"mode"`
@@ -776,14 +780,16 @@ type SessionsChangedEvent struct {
 
 // ForkRequest's Prompt, when set, names the copy and starts its first turn.
 type ForkRequest struct {
-	Prompt string     `json:"prompt,omitempty"`
-	Pastes []PasteRef `json:"pastes,omitempty"`
+	RequireIdle bool       `json:"requireIdle,omitempty"`
+	Prompt      string     `json:"prompt,omitempty"`
+	Pastes      []PasteRef `json:"pastes,omitempty"`
 	// TerminalEnv is the local client's terminal, for the hooks of the copy's first turn.
 	TerminalEnv map[string]string `json:"terminalEnv,omitzero"`
 }
 
 type ForkResponse struct {
-	Id string `json:"id"`
+	Id          string        `json:"id"`
+	DraftImages []BranchImage `json:"draftImages,omitempty"`
 	// Output is the line every client shows for /fork, including a prompt the copy refused.
 	Output string `json:"output"`
 }

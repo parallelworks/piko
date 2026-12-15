@@ -53,8 +53,15 @@ import type {
   PwCodeTurnEnd,
 } from './types'
 
+type TranscriptMessage = ChatMessage & {
+  // Last absolute history item represented here. Live messages get a position on the next read.
+  historyIndex?: number
+}
+
 export interface TranscriptState {
-  messages: ChatMessage[]
+  messages: TranscriptMessage[]
+  historyTotal?: number
+  historyRevision?: string | undefined
   streaming: ChatMessage | null
   cursor: number
   // Until a turn is seen to end, the fetched status is the only word on liveness.
@@ -116,7 +123,7 @@ export interface TranscriptState {
  *  messages, and whether a reply is still open where it ends. */
 export interface HistoryPageMessages {
   start: number
-  messages: ChatMessage[]
+  messages: TranscriptMessage[]
   open: boolean
 }
 
@@ -515,7 +522,7 @@ export function settlesTurns(history: readonly PwCodeHistoryItem[]): boolean {
 export function historyToMessages(
   history: PwCodeHistoryItem[],
   options: HistoryReadOptions = {}
-): ChatMessage[] {
+): TranscriptMessage[] {
   return reduceHistory(history, options).messages
 }
 
@@ -557,8 +564,8 @@ function reduceHistory(
     : history.findLastIndex(
         item => item.kind === 'turn_end' && !item.turnEnd?.pendingAgents
       )
-  const messages: ChatMessage[] = []
-  let current: ChatMessage | null = null
+  const messages: TranscriptMessage[] = []
+  let current: TranscriptMessage | null = null
   // The open message's replyId, or the one a page start closed; undefined when unnamed, null where the read begins.
   let reply: string | undefined | null = null
   // The open reply's parts are built in place: a long turn is one reply, and copying them for each part is quadratic in it.
@@ -573,7 +580,7 @@ function reduceHistory(
   let streamed = false
   let streamFrom: number | undefined
   const openedBy = new Map<string, string>()
-  const person = (message: ChatMessage, replyId: string | undefined) => {
+  const person = (message: TranscriptMessage, replyId: string | undefined) => {
     messages.push(message)
     if (replyId) {
       openedBy.set(replyId, message.id)
@@ -620,6 +627,7 @@ function reduceHistory(
       cards.clear()
       streamFrom = undefined
     }
+    current.historyIndex = index
   }
   const append = (
     part: MessagePart,
@@ -659,6 +667,7 @@ function reduceHistory(
     person(
       {
         ...userMessage(command, undefined, `h-u-${index}`),
+        historyIndex: index,
         commandAnswer: answer,
       },
       replyId
@@ -730,14 +739,17 @@ function reduceHistory(
           return
         }
         person(
-          userMessage(
-            item.text ?? '',
-            item.fromMain ? mainConversationAuthor(words) : undefined,
-            claim('u', item.messageId) ?? `h-u-${index}`,
-            item.pastes,
-            item.images,
-            options.imageUrl
-          ),
+          {
+            ...userMessage(
+              item.text ?? '',
+              item.fromMain ? mainConversationAuthor(words) : undefined,
+              claim('u', item.messageId) ?? `h-u-${index}`,
+              item.pastes,
+              item.images,
+              options.imageUrl
+            ),
+            historyIndex: index,
+          },
           replyId
         )
         return
@@ -1234,6 +1246,8 @@ export function initialTranscript(
   )?.turnId
   return {
     messages,
+    historyTotal: (detail.historyStart ?? 0) + (detail.history?.length ?? 0),
+    historyRevision: detail.historyRevision,
     streaming,
     seededTerminal:
       seededTerminalTurnId &&
