@@ -1,6 +1,7 @@
 import type { ChatMessage, MessagePaste } from '@parallelworks/ui/ai/headless'
 import { DateTime } from 'luxon'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { type OnBranched, useBranch } from './useBranch'
 import type { Schemas } from './apiClient'
 import { type SlashAction, shellCommand, slashAction } from './command'
 import type { PwCodeApi } from './createPwCodeApi'
@@ -152,6 +153,7 @@ export function usePwCodeComposer({
   notify,
   onCleared,
   onArchived,
+  onBranched,
 }: {
   api: PwCodeApi
   machine: string
@@ -175,6 +177,7 @@ export function usePwCodeComposer({
   onCleared: (newId: string) => void
   /** Leaves the session `/archive` archived, while this screen is still open. */
   onArchived: () => void
+  onBranched?: OnBranched | undefined
 }) {
   const t = usePwCodeTranslations('agents')
   const {
@@ -264,8 +267,13 @@ export function usePwCodeComposer({
     [commandOutputs.clear, noteShellRun, t, warn]
   )
 
-  const { archiveSession, archiveAfterTurn, restoreSession, stopSession } =
-    api.useSessionMutations()
+  const {
+    archiveSession,
+    archiveAfterTurn,
+    restoreSession,
+    stopSession,
+    forkSession,
+  } = api.useSessionMutations()
   // Archiving or clearing can finish after the reader has left, and following
   // it then would take them away from where they went.
   const mounted = useMounted()
@@ -452,6 +460,29 @@ export function usePwCodeComposer({
       warn,
     ]
   )
+  const idle =
+    status === 'idle' && !unreachable && !archived && !feed.disconnected
+  const ready =
+    idle &&
+    feed.connected &&
+    !restoring &&
+    !images?.taking &&
+    !shellRun &&
+    !conversation.endOnly &&
+    !conversation.sending &&
+    !running &&
+    !checkingGoal &&
+    !queued.length &&
+    !runningCommands.length
+  const branch = useBranch({
+    conversation,
+    forkSession,
+    ready,
+    supported: !!machineInfo?.branchMessages,
+    onBranched,
+  })
+  const branchLatest = branch?.branch
+  const isBranch = branch?.matches
   const sendItNow = sendNow.send
   /** Sends what was typed, restoring an archived session first, then with
    *  `now` has the running turn read what waits at once, as ctrl+enter does
@@ -462,6 +493,13 @@ export function usePwCodeComposer({
       pastes?: MessagePaste[],
       options?: { now?: boolean }
     ): Promise<boolean> => {
+      if (branchLatest && isBranch?.(typed)) {
+        if (typed.trim() !== '/branch') {
+          warn(t('detail.branchUsage'))
+          return false
+        }
+        return branchLatest()
+      }
       if (archived) {
         // As in the terminal, /archive leaves an archived session as it is.
         if (slashAction(typed, palette ?? {}).kind === 'archive') {
@@ -485,6 +523,8 @@ export function usePwCodeComposer({
     },
     [
       archived,
+      branchLatest,
+      isBranch,
       onArchived,
       palette,
       restoreArchived,
@@ -492,6 +532,8 @@ export function usePwCodeComposer({
       sendItNow,
       sendTyped,
       showError,
+      t,
+      warn,
     ]
   )
 
@@ -600,13 +642,16 @@ export function usePwCodeComposer({
     t,
   })
 
-  const idle =
-    status === 'idle' && !unreachable && !archived && !feed.disconnected
   // The end of a conversation still arriving is drawn, but nothing is live yet.
   const disabled =
-    restoring || !!images?.taking || state.locked || conversation.endOnly
+    restoring ||
+    !!images?.taking ||
+    state.locked ||
+    conversation.endOnly ||
+    !!branch?.busy
 
   return {
+    branch,
     /** Sends what was typed; false hands it back to the composer. */
     send,
     runAddDir,
@@ -674,15 +719,7 @@ export function usePwCodeComposer({
     usageLimit: { retry: retryUsageLimit, busy: retrying },
     /** The session rests between turns and can be reached. */
     idle,
-    canRewind:
-      idle &&
-      feed.connected &&
-      !disabled &&
-      !conversation.sending &&
-      !running &&
-      !checkingGoal &&
-      !queued.length &&
-      !runningCommands.length,
+    canRewind: ready && !disabled,
     /** Ends the transcript while the machine cannot be reached. */
     endNote: unreachable
       ? t('detail.transcriptEnds', { machine: machineName })

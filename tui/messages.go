@@ -224,7 +224,11 @@ type TurnStartedMsg struct {
 // HistoryChangedMsg reports the session's recorded conversation was rewritten
 // out of band — another client compacted or cleared it, or the event feed
 // truncated — so the transcript must reseed from ConversationHistory.
-type HistoryChangedMsg struct{ Session string }
+type HistoryChangedMsg struct {
+	Session        string
+	Rewind         bool
+	UntaggedRewind bool
+}
 
 // SessionClearedMsg is a clear made elsewhere; unlike HistoryChangedMsg, nothing is left to reseed.
 type SessionClearedMsg struct{ Text string }

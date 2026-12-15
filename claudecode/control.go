@@ -50,7 +50,10 @@ func metadataRequest(ctx context.Context, cfg Config, query map[string]any) (jso
 		return nil, fmt.Errorf("start Claude metadata query: %w", err)
 	}
 	defer stdout.Close()
-	finish := sync.OnceFunc(func() { cancel(); <-waited })
+	finish := sync.OnceFunc(func() {
+		cancel()
+		<-waited //nolint:errcheck // Cancellation can produce a nonzero exit; only wait for cleanup.
+	})
 	defer finish()
 	requestID, method := "pw-metadata-initialize", "initialize"
 	send := func(request map[string]any) error {

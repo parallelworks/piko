@@ -440,7 +440,7 @@ describe('usePwCodeSessionScreen', () => {
     })
     host.state.machine = machine({
       remoteMaxPermissionMode: 'auto',
-      permissionModes: ['read-only', 'accept-edits', 'auto'],
+      permissionModes: ['read-only', 'plan', 'accept-edits', 'auto'],
       remoteStart: true,
     })
     const screen = openScreen(host)

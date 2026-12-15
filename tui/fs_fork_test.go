@@ -28,8 +28,12 @@ func runFork(t *testing.T, m FSModel, text string) FSModel {
 	requireSurface[*spinnerSurface](t, m)
 	for _, msg := range collectCmdMsgs(cmd) {
 		if forked, ok := msg.(forkedMsg); ok {
-			next, _ := m.Update(forked)
-			return next.(FSModel)
+			next, cmd := m.Update(forked)
+			m = next.(FSModel)
+			if _, switching := m.host.owner().(*switchSpinner); switching {
+				return completeSessionSwitch(t, m, cmd)
+			}
+			return m
 		}
 	}
 	t.Fatal("the fork never ran")
@@ -40,6 +44,50 @@ func requireKeptWorking(t *testing.T, m FSModel) {
 	t.Helper()
 	if m.quitting || m.host.owner() != nil || !m.composer.textarea.Focused() {
 		t.Fatalf("this window did not keep working: quitting %v, owner %T, composer focused %v", m.quitting, m.host.owner(), m.composer.textarea.Focused())
+	}
+}
+
+func TestBranchSwitchesToACopyWithoutAPrompt(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", forkResult: ForkResult{Id: "copy", Output: "Forked into a new worktree."}}
+	m := runFork(t, forkFS(t, stub), "/branch")
+	requireKeptWorking(t, m)
+	if stub.branches != 1 || len(stub.forks) != 0 || stub.resumedSession != "copy" || stub.resumedMoved {
+		t.Fatalf("branches %d, forks %q, resumed %q, moved %v; want to open the idle copy in its own workspace", stub.branches, stub.forks, stub.resumedSession, stub.resumedMoved)
+	}
+	if !slices.Equal(stub.turnPrompts, []string{"refactor the parser"}) || len(stub.recordedCommands) != 0 || len(stub.slashCalls) != 0 {
+		t.Fatalf("unexpected turns %q, recorded %q, slash calls %q", stub.turnPrompts, stub.recordedCommands, stub.slashCalls)
+	}
+	if !transcriptHas(m.cur().items, "Forked into a new worktree. Switched to the copy.") || transcriptHas(m.cur().items, "Resumed session") {
+		t.Fatalf("unexpected branch confirmation: %s", m.View().Content)
+	}
+}
+
+func TestBranchFailedSwitchKeepsOriginalAndNamesCopy(t *testing.T) {
+	for _, precheck := range []bool{true, false} {
+		stub := &stubAgent{mode: "accept-edits", forkResult: ForkResult{Id: "copy"}}
+		if precheck {
+			stub.canResumeErr = errors.New("unavailable")
+		} else {
+			stub.resumeErr = errors.New("unavailable")
+		}
+		m := runFork(t, forkFS(t, stub), "/branch")
+		requireKeptWorking(t, m)
+		if m.branchPick != nil || !transcriptHas(m.cur().items, "refactor the parser") || !transcriptHas(m.cur().items, "Open it: pw piko -r copy") {
+			t.Fatalf("precheck %v: failed switch lost the original conversation or recovery command: %s", precheck, m.View().Content)
+		}
+	}
+}
+
+func TestBranchRefusesArgsEmptyOrBusySession(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	for notice, m := range map[string]FSModel{
+		"Usage: /branch":        submitFS(t, forkFS(t, stub), "/branch something"),
+		"Nothing to branch yet": submitFS(t, sizedFS(t, NewFullscreenModel(forkConfig(t, stub)), 80, 24), "/branch"),
+		"still working":         submitFS(t, workingFS(t, stub), "/branch"),
+	} {
+		if m.host.owner() != nil || len(m.cur().queued) != 0 || !transcriptHas(m.cur().items, notice) {
+			t.Fatalf("wanted %q, got %s", notice, m.View().Content)
+		}
 	}
 }
 

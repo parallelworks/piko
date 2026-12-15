@@ -63,7 +63,8 @@ type agentSession struct {
 	// dirty: history changed outside the event stream; reseeding only then keeps local items.
 	dirty bool
 	// historyStale is a peer's rewrite deferred to the turn's end; nothing announces it twice.
-	historyStale bool
+	historyStale   bool
+	historyRewound bool
 	// steered went into the running turn ahead of queued; the daemon holds them until the model reads them.
 	steered []steeredNote
 }
@@ -360,6 +361,13 @@ func (m FSModel) backgroundAgentsPending() bool {
 	})
 }
 
+// A different timeline can have no plan and reuse tool-call ordinals for unrelated calls.
+func (s *agentSession) resetTimelineState() {
+	s.todos = nil
+	s.collapse.clear()
+	s.historyRewound = false
+}
+
 // reseedFromHistory renders at the current width, so no reflow is needed after.
 func (m *FSModel) reseedFromHistory(s *agentSession) {
 	// A live turn's streamed text is not in history yet, so a reseed would wipe it until it lands.
@@ -369,6 +377,9 @@ func (m *FSModel) reseedFromHistory(s *agentSession) {
 	local := localItems(s.items)
 	s.dirty = false
 	s.historyStale = false
+	if s.historyRewound {
+		s.resetTimelineState()
+	}
 	before := callsBefore(s.items, len(s.items))
 	s.items = nil
 	s.streaming = nil
@@ -386,6 +397,18 @@ func (m *FSModel) reseedFromHistory(s *agentSession) {
 		m.reclaimSubagentBlocks()
 		m.colorRebuiltDeliveries()
 	}
+}
+
+func (m *FSModel) refreshRootHistory(rewind bool) {
+	root := m.sessions[0]
+	root.historyRewound = root.historyRewound || rewind
+	if root.events != nil || m.host.holdingSession() {
+		// Nothing announces the change twice, so the flag makes the turn's end reseed.
+		root.historyStale = true
+		return
+	}
+	m.reseedFromHistory(root)
+	m.rebuild()
 }
 
 // reclaimSubagentBlocks re-points subBlocks at rebuilt items; the old ones render nowhere.
@@ -1005,6 +1028,7 @@ func (m *FSModel) switchSession(target int) {
 	if target < 0 || target >= len(m.sessions) || target == m.active {
 		return
 	}
+	m.forgetRewind()
 	m.saveActive()
 	m.active = target
 	m.transcript.setFollow(true)
