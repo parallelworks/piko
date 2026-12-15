@@ -77,14 +77,14 @@ func TestStagedImagesExpireAndTheOldestMakesRoom(t *testing.T) {
 
 	latest := stage(2)
 	_, err := Read(oldest)
-	assert.ErrorIs(t, err, ErrGone, "the oldest went to make room")
+	require.ErrorIs(t, err, ErrGone, "the oldest went to make room")
 	assert.FileExists(t, stagedPath(t, newer))
 	assert.FileExists(t, stagedPath(t, latest))
 
 	left := stage(1)
 	age(left, stagedImageTTL+time.Minute)
 	_, err = Read(left)
-	assert.ErrorIs(t, err, ErrGone, "a token past its hour is refused though no later staging swept it")
+	require.ErrorIs(t, err, ErrGone, "a token past its hour is refused though no later staging swept it")
 	leftPath := stagedPath(t, left)
 	assert.FileExists(t, leftPath, "an expired read does not remove the file")
 	Reclaim()
