@@ -1982,6 +1982,10 @@ type PlanInfo struct {
 	Path string `json:"path,omitempty"`
 }
 
+type WorkspaceFilePreview struct {
+	Content string `json:"content"`
+}
+
 // Shell is a background command still running, as the background panel lists it.
 type Shell struct {
 	ID      string    `json:"id"`

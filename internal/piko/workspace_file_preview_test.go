@@ -1,0 +1,117 @@
+package piko
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/parallelworks/piko/permissions"
+	"github.com/parallelworks/piko/serverapi"
+	"github.com/stretchr/testify/require"
+)
+
+func TestWorkspaceFilePreview(t *testing.T) {
+	s := newRoutesTestServer(t)
+	id := NewSessionId()
+	workspace := t.TempDir()
+	ls, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: workspace, Model: "o:p/m", RemoteControl: new(true)}, false, false)
+	require.NoError(t, err)
+	write := func(name, content string) {
+		t.Helper()
+		path := filepath.Join(workspace, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	}
+	write("AGENTS.md", "# Documentation\n\nUncommitted text.")
+	write("docs/Package map #1.MARKDOWN", "# Go packages")
+	write("empty.md", "")
+	write("large.md", strings.Repeat("x", maxWorkspacePreviewBytes+1))
+	write("binary.md", "text\x00")
+	write("invalid-utf8.md", "\xff")
+	write("private.md", "Private")
+	write("approval.md", "Requires approval")
+	write(".agents/worktrees/other/README.md", "separate worktree")
+	write(".git/notes.md", "git metadata")
+	write("nested/.git", "nested checkout")
+	write("nested/README.md", "outside the active checkout")
+	require.NoError(t, os.Mkdir(filepath.Join(workspace, "directory.md"), 0o755))
+	ls.agent.engine.SetRules([]permissions.Rule{denyRule("ReadFile(private.md)"), askRule("ReadFile(approval.md)")})
+
+	handler := s.handler()
+	request := func(session, name string, remote bool) *httptest.ResponseRecorder {
+		t.Helper()
+		target := "/v1/sessions/" + session + "/workspace-file?" + url.Values{"path": {name}}.Encode()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+		if remote {
+			req.Header.Set(serverapi.UserHeader, "alice")
+		}
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, req)
+		return out
+	}
+	for _, tc := range []struct{ path, want string }{
+		{"AGENTS.md", "# Documentation\n\nUncommitted text."},
+		{"docs/Package map #1.MARKDOWN", "# Go packages"},
+		{"empty.md", ""},
+	} {
+		out := request(id, tc.path, true)
+		require.Equal(t, http.StatusOK, out.Code, out.Body.String())
+		require.Equal(t, "no-store", out.Header().Get("Cache-Control"))
+		var body serverapi.WorkspaceFilePreview
+		require.NoError(t, json.Unmarshal(out.Body.Bytes(), &body))
+		require.Equal(t, tc.want, body.Content)
+	}
+	for path, status := range map[string]int{
+		"": http.StatusUnprocessableEntity, "../outside.md": http.StatusUnprocessableEntity,
+		"/absolute.md": http.StatusUnprocessableEntity, "docs/../AGENTS.md": http.StatusUnprocessableEntity,
+		`C:\absolute.md`: http.StatusUnprocessableEntity, "example.go": http.StatusUnprocessableEntity,
+		"directory.md": http.StatusNotFound, "missing.md": http.StatusNotFound,
+		"large.md": http.StatusRequestEntityTooLarge, "binary.md": http.StatusUnsupportedMediaType,
+		"invalid-utf8.md": http.StatusUnsupportedMediaType, "private.md": http.StatusForbidden,
+		"approval.md": http.StatusForbidden, ".git/notes.md": http.StatusForbidden,
+		".agents/worktrees/other/README.md": http.StatusForbidden,
+		"nested/README.md":                  http.StatusNotFound,
+	} {
+		out := request(id, path, true)
+		require.Equal(t, status, out.Code, "%q: %s", path, out.Body.String())
+	}
+	t.Run("symbolic links", func(t *testing.T) {
+		if err := os.Symlink("AGENTS.md", filepath.Join(workspace, "link.md")); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		require.NoError(t, os.Symlink("docs", filepath.Join(workspace, "alias")))
+		require.Equal(t, http.StatusNotFound, request(id, "link.md", true).Code)
+		require.Equal(t, http.StatusNotFound, request(id, "alias/Package map #1.MARKDOWN", true).Code)
+	})
+	t.Run("hard link", func(t *testing.T) {
+		outside := filepath.Join(t.TempDir(), "other.md")
+		writeTestFile(t, outside, "outside the workspace")
+		require.NoError(t, os.Link(outside, filepath.Join(workspace, "hard-link.md")))
+		require.Equal(t, http.StatusNotFound, request(id, "hard-link.md", true).Code)
+	})
+	t.Run("active worktree", func(t *testing.T) {
+		gitInit(t, workspace)
+		commitEmpty(t, workspace, "initial commit")
+		worktree := filepath.Join(canonicalizePath(t.TempDir()), "worktree")
+		runGit(t, workspace, "worktree", "add", "--detach", worktree)
+		writeTestFile(t, filepath.Join(worktree, "AGENTS.md"), "worktree version")
+		ls.agent.worktree.Store(&activeWorktree{SessionWorktree: SessionWorktree{Dir: worktree, Root: worktree}})
+		t.Cleanup(func() { ls.agent.worktree.Store(nil) })
+		out := request(id, "AGENTS.md", true)
+		require.Equal(t, http.StatusOK, out.Code, out.Body.String())
+		require.Contains(t, out.Body.String(), "worktree version")
+
+		runGit(t, workspace, "worktree", "remove", "--force", worktree)
+		writeTestFile(t, filepath.Join(worktree, "AGENTS.md"), "replacement directory")
+		require.Equal(t, http.StatusNotFound, request(id, "AGENTS.md", true).Code)
+	})
+	require.Equal(t, http.StatusNotFound, request(NewSessionId(), "AGENTS.md", true).Code)
+	ls.agent.SetRemoteControl(false)
+	require.Equal(t, http.StatusForbidden, request(id, "AGENTS.md", true).Code)
+	require.Equal(t, http.StatusOK, request(id, "AGENTS.md", false).Code)
+}

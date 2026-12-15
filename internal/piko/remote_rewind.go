@@ -32,7 +32,7 @@ func (a *Agent) restoreRemoteCheckpointFiles(ctx context.Context, dir string, st
 		return 0, refused
 	}
 	defer root.Close()
-	if !filepath.IsAbs(workspace) || !sameRewindDirectory(root, workspace) {
+	if !filepath.IsAbs(workspace) || !sameRootDirectory(root, workspace) {
 		return 0, refused
 	}
 	rules := append(newPathDenials(a.engine, workspace), newPathAsks(a.engine, workspace)...)
@@ -144,7 +144,7 @@ func safeRewindTarget(root *os.Root, rel string) bool {
 }
 
 // OpenRoot follows symlinks. Compare the pinned handle to the original, canonical spelling before using it.
-func sameRewindDirectory(root *os.Root, path string) bool {
+func sameRootDirectory(root *os.Root, path string) bool {
 	pinned, err := root.Stat(".")
 	if err != nil {
 		return false
@@ -179,7 +179,7 @@ func rewindParent(root *os.Root, dir string, create bool) (*os.Root, error) {
 			return nil, err
 		}
 		path = filepath.Join(path, part)
-		if !sameRewindDirectory(next, path) {
+		if !sameRootDirectory(next, path) {
 			next.Close()
 			return nil, problems.RewindReadOnly.New("a folder changed during the restore")
 		}
@@ -198,7 +198,7 @@ func restoreRemoteFile(root, blobs *os.Root, rel string, state checkpointFile) e
 		return err
 	}
 	defer parent.Close()
-	if !sameRewindDirectory(parent, filepath.Join(root.Name(), dir)) {
+	if !sameRootDirectory(parent, filepath.Join(root.Name(), dir)) {
 		return problems.RewindReadOnly.New("a folder changed during the restore")
 	}
 	if !state.Exists {
