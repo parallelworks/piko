@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/parallelworks/piko/internal/process"
 )
 
 // claimIdle closes a hosted session that nothing is using: nothing running,
@@ -111,7 +113,7 @@ func taskHandoffSenderGone(id, senderToken string) bool {
 	if err != nil {
 		return errors.Is(err, os.ErrNotExist)
 	}
-	return lease.Token != senderToken || lease.local() && !pidAlive(lease.Pid)
+	return lease.Token != senderToken || lease.local() && !process.Alive(lease.Pid)
 }
 
 // The sender can no longer resume a committed wait if its /adopt request failed.

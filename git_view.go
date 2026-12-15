@@ -40,7 +40,7 @@ func newGitView(ctx context.Context, dir string) (*gitView, error) {
 			return nil, fmt.Errorf("read-only Git view does not support %s", key)
 		}
 	}
-	v.env = mergeEnv(childEnv(), func(name string) bool {
+	v.env = env.Merge(childEnv(), func(name string) bool {
 		return strings.HasPrefix(name, "GIT_") && !strings.HasPrefix(name, "GIT_CONFIG_")
 	}, map[string]string{"LC_ALL": "C", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "", "GIT_TERMINAL_PROMPT": "0"})
 	version, err := v.run(ctx, "--version")
@@ -100,7 +100,7 @@ func newGitView(ctx context.Context, dir string) (*gitView, error) {
 		v.Close()
 		return nil, err
 	}
-	v.env = mergeEnv(v.env, func(name string) bool { return strings.HasPrefix(name, "GIT_CONFIG_") }, map[string]string{
+	v.env = env.Merge(v.env, func(name string) bool { return strings.HasPrefix(name, "GIT_CONFIG_") }, map[string]string{
 		"GIT_DIR": private, "GIT_WORK_TREE": v.root, "GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1",
 	})
 	return v, nil

@@ -107,25 +107,10 @@ func inheritedGitConfig(overrides map[string]string, n int) ([][2]string, bool) 
 }
 
 func commandEnv(overrides map[string]string) []string {
-	return mergeEnv(childEnv(), func(name string) bool {
+	return env.Merge(childEnv(), func(name string) bool {
 		_, replaced := overrides[name]
 		return replaced
 	}, overrides)
-}
-
-// mergeEnv drops base's entries whose name drop matches, then appends set in name order.
-func mergeEnv(base []string, drop func(name string) bool, set map[string]string) []string {
-	out := make([]string, 0, len(base)+len(set))
-	for _, entry := range base {
-		name, _, _ := strings.Cut(entry, "=")
-		if !drop(name) {
-			out = append(out, entry)
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(set)) {
-		out = append(out, name+"="+set[name])
-	}
-	return out
 }
 
 func withoutMallocDebug(env []string) []string {

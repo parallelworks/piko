@@ -1,6 +1,6 @@
 //go:build !windows
 
-package piko
+package process
 
 import (
 	"errors"
@@ -8,7 +8,8 @@ import (
 	"syscall"
 )
 
-func pidAlive(pid int) bool {
+// Alive reports whether the process exists, including processes owned by another user.
+func Alive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}

@@ -1,6 +1,6 @@
 //go:build !windows
 
-package piko
+package process
 
 import (
 	"os"
@@ -20,7 +20,7 @@ func TestDaemonEnvAddsTheLoginShellPath(t *testing.T) {
 	t.Setenv("PATH", "/usr/bin:/bin")
 
 	var paths []string
-	for _, kv := range daemonEnv(t.Context()) {
+	for _, kv := range DaemonEnv(t.Context()) {
 		if value, ok := strings.CutPrefix(kv, "PATH="); ok {
 			paths = append(paths, value)
 		}

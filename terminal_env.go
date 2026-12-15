@@ -111,5 +111,5 @@ func (t *terminalEnvState) get() map[string]string {
 // apply strips base's terminal vars even with nothing recorded, so hooks never
 // see the daemon launcher's terminal.
 func (t *terminalEnvState) apply(base []string) []string {
-	return mergeEnv(base, func(name string) bool { return terminalEnvAllowed[name] }, t.get())
+	return env.Merge(base, func(name string) bool { return terminalEnvAllowed[name] }, t.get())
 }
