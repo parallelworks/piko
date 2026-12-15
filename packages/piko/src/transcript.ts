@@ -53,8 +53,15 @@ import type {
   PwCodeTurnEnd,
 } from './types'
 
+type TranscriptMessage = ChatMessage & {
+  // Last absolute history item represented here. Live messages get a position on the next read.
+  historyIndex?: number
+}
+
 export interface TranscriptState {
-  messages: ChatMessage[]
+  messages: TranscriptMessage[]
+  historyTotal?: number
+  historyRevision?: string | undefined
   streaming: ChatMessage | null
   cursor: number
   // Until a turn is seen to end, the fetched status is the only word on liveness.
@@ -110,7 +117,7 @@ export interface TranscriptState {
  *  messages, and whether a reply is still open where it ends. */
 export interface HistoryPageMessages {
   start: number
-  messages: ChatMessage[]
+  messages: TranscriptMessage[]
   open: boolean
 }
 
@@ -401,7 +408,7 @@ export function settlesTurns(history: readonly PwCodeHistoryItem[]): boolean {
 export function historyToMessages(
   history: PwCodeHistoryItem[],
   options: HistoryReadOptions = {}
-): ChatMessage[] {
+): TranscriptMessage[] {
   return reduceHistory(history, options).messages
 }
 
@@ -427,8 +434,8 @@ function reduceHistory(
     : history.findLastIndex(
         item => item.kind === 'turn_end' && !item.turnEnd?.pendingAgents
       )
-  const messages: ChatMessage[] = []
-  let current: ChatMessage | null = null
+  const messages: TranscriptMessage[] = []
+  let current: TranscriptMessage | null = null
   // The open reply's parts are built in place: a long turn is one reply, and copying them for each part is quadratic in it.
   let parts: MessagePart[] = []
   // Where the open reply's calls still running are, oldest first, and its subagent blocks and ask cards by id.
@@ -459,6 +466,7 @@ function reduceHistory(
       running.length = 0
       cards.clear()
     }
+    current.historyIndex = index
   }
   const append = (part: MessagePart, index: number) => {
     open(index)
@@ -488,6 +496,7 @@ function reduceHistory(
     flush(true)
     messages.push({
       ...userMessage(command, undefined, `h-u-${index}`),
+      historyIndex: index,
       commandAnswer: answer,
     })
   }
@@ -549,16 +558,17 @@ function reduceHistory(
           append(shellRunPart(shell.command, shell.output), index)
           return
         }
-        messages.push(
-          userMessage(
+        messages.push({
+          ...userMessage(
             item.text ?? '',
             item.fromMain ? mainConversationAuthor(words) : undefined,
             `h-u-${index}`,
             item.pastes,
             item.images,
             options.imageUrl
-          )
-        )
+          ),
+          historyIndex: index,
+        })
         return
       }
       case 'assistant': {
@@ -949,6 +959,8 @@ export function initialTranscript(
   )?.turnId
   return {
     messages,
+    historyTotal: (detail.historyStart ?? 0) + (detail.history?.length ?? 0),
+    historyRevision: detail.historyRevision,
     streaming,
     seededTerminal:
       seededTerminalTurnId &&

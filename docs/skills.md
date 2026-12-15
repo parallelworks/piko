@@ -526,18 +526,19 @@ In the TUI: type `/` and confirm `hello` appears; run `/hello world` and confirm
 expands with `world` substituted and the skill dir stated; confirm `git status` is
 pre-approved only *after* invocation.
 
-The skill machinery is covered by unit tests in this package (`skills_test.go`,
-`tools_skill_test.go`, `system_prompt_test.go`, and the parity tests). Run them with:
+The skill machinery is covered by unit tests in [`internal/piko`](../internal/piko)
+(`skills_test.go`, `tools_skill_test.go`, `system_prompt_test.go`, and the parity tests).
+From the repository root, run them with:
 
 ```bash
-go test . -run 'Skill|LoadSkills|ParseSkill' -v
+go test -run 'Skill|LoadSkills|ParseSkill' -v ./internal/piko
 ```
 
 For `/loop`, test the cron calculations separately from the session scheduler:
 
 ```bash
 go test ./internal/cronspec
-go test -run '^Test(Cron|Schedule|SelfPaced|OneShotJitter|Loop)' .
+go test -run '^Test(Cron|Schedule|SelfPaced|OneShotJitter|Loop)' ./internal/piko
 ```
 
 ## Troubleshooting

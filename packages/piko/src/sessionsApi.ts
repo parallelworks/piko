@@ -876,7 +876,8 @@ export function sessionsApi(
     groupSession: (s: SessionRef, group: string | null) => Promise<unknown>
     stopSession: (s: Session) => Promise<unknown>
     forkSession: (
-      s: Session
+      s: Session,
+      point?: Schemas['AgentBranchBody'] | 'latest'
     ) => Promise<{ forked?: Schemas['AgentSessionForked']; refusal?: unknown }>
   } {
     const { mutate } = useSessions()
@@ -1084,11 +1085,27 @@ export function sessionsApi(
       [patched]
     )
     const forkSession = useCallback(
-      async (s: Session) => {
-        const { data, error } = await client.POST(
-          '/api/code/machines/{machine}/sessions/{id}/fork',
-          sessionPath(s)
-        )
+      async (s: Session, point?: Schemas['AgentBranchBody'] | 'latest') => {
+        const { data, error } =
+          point && point !== 'latest'
+            ? await client.POST(
+                '/api/code/machines/{machine}/sessions/{id}/branch',
+                {
+                  ...sessionPath(s),
+                  body: point,
+                }
+              )
+            : await client.POST(
+                '/api/code/machines/{machine}/sessions/{id}/fork',
+                {
+                  params: {
+                    ...sessionPath(s).params,
+                    ...(point === 'latest'
+                      ? { query: { requireIdle: true } }
+                      : {}),
+                  },
+                }
+              )
         if (error) {
           return { refusal: error }
         }
@@ -1333,7 +1350,9 @@ export function sessionsApi(
   function useCheckpoints(machine: string, id: string, enabled: boolean) {
     return useQuery(
       '/api/code/machines/{machine}/sessions/{id}/checkpoints',
-      enabled ? { params: { path: { machine, id } } } : null,
+      enabled
+        ? { params: { path: { machine, id }, query: { timelines: true } } }
+        : null,
       {
         revalidateOnFocus: false,
         dedupingInterval: 0,
