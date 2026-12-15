@@ -297,6 +297,11 @@
       "sockets": "允许选定的 Unix 套接字。"
     }
   },
+  "contextGauge": {
+    "label": "上下文已用 {percent}",
+    "tokens": "{used} / {total} 个令牌",
+    "compacts": "达到 {percent} 时自动压缩"
+  },
   "machine": {
     "connected": "已连接",
     "no_daemon": "piko 未运行",

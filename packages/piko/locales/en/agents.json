@@ -297,6 +297,11 @@
       "sockets": "Selected Unix sockets allowed."
     }
   },
+  "contextGauge": {
+    "label": "Context {percent} full",
+    "tokens": "{used} of {total} tokens",
+    "compacts": "Compacts automatically at {percent}"
+  },
   "machine": {
     "connected": "connected",
     "no_daemon": "piko not running",

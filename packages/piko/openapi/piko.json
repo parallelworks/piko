@@ -9357,6 +9357,35 @@
         ],
         "type": "object"
       },
+      "ContextUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "compactAt": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "limit": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "limitEstimated": {
+            "type": "boolean"
+          },
+          "tokens": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "tokensEstimated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "tokens",
+          "limit",
+          "compactAt"
+        ],
+        "type": "object"
+      },
       "ConversationResponse": {
         "additionalProperties": false,
         "properties": {
@@ -10676,6 +10705,9 @@
           },
           "claudeAccount": {
             "type": "string"
+          },
+          "context": {
+            "$ref": "#/components/schemas/ContextUsage"
           },
           "effectiveAllocation": {
             "type": "string"

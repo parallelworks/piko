@@ -30,7 +30,7 @@ func (s *claudeCompaction) maybe(ctx context.Context, a *Agent, pending int64, f
 	if s.failed || ctx.Err() != nil {
 		return false, false
 	}
-	if !force && !shouldCompactWithPending(a.usage, CompactThreshold(a.compactAt, a.compactionWindow()), pending) {
+	if !force && !shouldCompactWithPending(a.usage, a.compactThreshold(), pending) {
 		return false, false
 	}
 	before := claudeHistoryDigest(a.snapshotMessages())

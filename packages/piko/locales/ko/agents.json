@@ -297,6 +297,11 @@
       "sockets": "선택한 Unix 소켓 허용."
     }
   },
+  "contextGauge": {
+    "label": "컨텍스트 {percent} 사용 중",
+    "tokens": "{used} / {total} 토큰",
+    "compacts": "{percent}에 도달하면 자동으로 압축합니다"
+  },
   "machine": {
     "connected": "연결됨",
     "no_daemon": "piko 실행 안 됨",
